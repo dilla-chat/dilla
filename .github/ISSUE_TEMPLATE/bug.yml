@@ -1,0 +1,52 @@
+name: Bug report
+description: Something does not work as it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security bugs: do not file them here. Use the Security tab ("Report a vulnerability") instead.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "The server's `dillad version`, or the desktop app's About page."
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "Arch Linux, macOS 15, Windows 11"
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Where does it happen?
+      options:
+        - Server (dillad)
+        - Desktop client
+        - Both
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+      description: What happened instead. Add log lines or a screenshot if they help; remove anything private.
+    validations:
+      required: true

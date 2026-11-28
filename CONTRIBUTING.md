@@ -5,6 +5,9 @@
 Every commit must carry a `Signed-off-by:` line (`git commit -s`), which certifies the Developer
 Certificate of Origin in `DCO`. There is no contributor licence agreement and there will not be one.
 
+Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md). Report security problems
+privately, as [SECURITY.md](SECURITY.md) describes, never in a public issue.
+
 ## Cryptography rule
 
 dilla uses only published standards, implemented in public code: MLS (RFC 9420), the RFC 9605

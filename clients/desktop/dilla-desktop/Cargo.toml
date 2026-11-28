@@ -3,7 +3,7 @@ name = "dilla-desktop"
 version = "0.2.0-alpha.4"
 edition.workspace = true
 rust-version.workspace = true
-license = "Apache-2.0"
+license.workspace = true
 repository.workspace = true
 publish = false
 
