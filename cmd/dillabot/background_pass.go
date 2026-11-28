@@ -236,9 +236,9 @@ func (r *botGatewayRuntime) askRespawn(installation id.ID, after time.Duration) 
 	r.requestPass(installation)
 }
 
-// helperServedFor is how long one helper client must stay usable before its installation's respawn backoff ends. A production instance
-// (bot2.1) showed why one served tick is not enough: a helper that dies on the same work after every respawn served a
-// tick each time, which reset the backoff, and was replaced every 10-30 s.
+// helperServedFor is how long one helper client must stay usable before its installation's respawn backoff ends.
+// A production instance (bot2.1) showed why one served tick is not enough: a helper that dies on the same work after
+// every respawn served a tick each time, which reset the backoff, and was replaced every 10-30 s.
 const helperServedFor = 60 * time.Second
 
 // helperServing is since when an installation's helper client has served its maintenance (guarded by mu).

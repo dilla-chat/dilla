@@ -23,8 +23,7 @@ export function findPrivateRefs(files) {
   return hits;
 }
 
-function trackedTextFiles(root) {
-  const names = execFileSync('git', ['ls-files', '-z'], { cwd: root, maxBuffer: 1 << 28 }).toString('utf8').split('\0').filter(Boolean);
+export function textFilesIn(root, names) {
   const files = [];
   for (const name of names) {
     let buf;
@@ -37,6 +36,11 @@ function trackedTextFiles(root) {
     files.push({ path: name, text: buf.toString('utf8') });
   }
   return files;
+}
+
+function trackedTextFiles(root) {
+  const names = execFileSync('git', ['ls-files', '-z'], { cwd: root, maxBuffer: 1 << 28 }).toString('utf8').split('\0').filter(Boolean);
+  return textFilesIn(root, names);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

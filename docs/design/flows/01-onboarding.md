@@ -93,7 +93,7 @@ label `Invite (optional)`):
 |                      Join chat.example.org                                <h1>, has focus    |
 |                      Step 1 of 6                                                             |
 |                                                                                              |
-|                      You need an invite from someone on chat.example.org. Paste it below.      |
+|                      You need an invite from someone on chat.example.org. Paste it below.    |
 |                                                                                              |
 |                      Invite                                                                  |
 |                      +--------------------------------------------------+                    |
@@ -114,7 +114,7 @@ Step 2, identity (the password field only when the instance offers password sign
 +----------------------------------------------------------------------------------------------+
 |                      Choose your name                                     <h1>, has focus    |
 |                      Step 2 of 6                                                             |
-|                      People on chat.example.org see these next to your messages.               |
+|                      People on chat.example.org see these next to your messages.             |
 |                                                                                              |
 |                      Username                                                                |
 |                      +--------------------------------------------------+                    |
@@ -176,7 +176,7 @@ Step 4, this browser:
 |                      What this browser keeps                              <h1>, has focus    |
 |                      Step 4 of 6                                                             |
 |                      This browser now holds the key of this device, in its storage for       |
-|                      chat.example.org. The key never leaves this browser.                      |
+|                      chat.example.org. The key never leaves this browser.                    |
 |                      Clearing this site’s data removes the key and the messages kept         |
 |                      here, and this browser stops being your device.                         |
 |                      To use this account in another browser, sign in there with your         |
@@ -196,7 +196,7 @@ Step 5, second factor (flow 10 draws it in full; this is its place in the sequen
 +----------------------------------------------------------------------------------------------+
 |                      Add a second factor                                  <h1>, has focus    |
 |                      Step 5 of 6                                                             |
-|                      Every account on chat.example.org needs a second factor. ...              |
+|                      Every account on chat.example.org needs a second factor. ...            |
 |                      ( ) authenticator app    ( ) passkey                                    |
 |                      --------------------------------------------------                      |
 |                                                            [ Continue ]    (no skip)         |
@@ -212,7 +212,7 @@ Step 6, done:
 +----------------------------------------------------------------------------------------------+
 |                      You’re in                                            <h1>, has focus    |
 |                      Step 6 of 6                                                             |
-|                      You are ada on chat.example.org.                                          |
+|                      You are ada on chat.example.org.                                        |
 |                      --------------------------------------------------                      |
 |                                                            [ Open dilla ]                    |
 +----------------------------------------------------------------------------------------------+
@@ -230,8 +230,8 @@ footer buttons wrap to a second line when they do not fit, forward button last. 
 +--------------------------------------+   +--------------------------------------+
 |  Join chat.example.org               |   |  Choose your name                    |
 |  Step 1 of 6                         |   |  Step 2 of 6                         |
-|  You need an invite from someone     |   |  People on chat.example.org see these  |
-|  on chat.example.org. Paste it below.  |   |  next to your messages.              |
+|  You need an invite from someone     |   |  People on chat.example.org see      |
+|  on chat.example.org. Paste it below.|   |  these next to your messages.        |
 |  Invite                              |   |  Username                            |
 |  +--------------------------------+  |   |  +--------------------------------+  |
 |  | k7qm3zrdw0pahv5cj8zem4tbs6     |  |   |  | ada                            |  |
@@ -265,7 +265,7 @@ footer buttons wrap to a second line when they do not fit, forward button last. 
 |  +--------------------------------+  |   +--------------------------------------+
 |  [ ] I have written down or          |   |  You’re in                           |
 |      printed my recovery key         |   |  Step 6 of 6                         |
-|  [ Print ]                           |   |  You are ada on chat.example.org.      |
+|  [ Print ]                           |   |  You are ada on chat.example.org.    |
 |  ------------------------------      |   |  ------------------------------      |
 |          [ Back ]  [ Continue ]      |   |                    [ Open dilla ]    |
 |  Tick the box to continue.           |   +--------------------------------------+
@@ -301,8 +301,8 @@ browser (`03-sign-in.md`). Focus moves to its heading.
 +----------------------------------------------------------------------------------------------+
 | [D] DILLA_                                                                                   |
 +----------------------------------------------------------------------------------------------+
-|                      chat.example.org is not taking new accounts            <h1>, has focus    |
-|                      Ask the host of chat.example.org when sign-ups open again.                |
+|                      chat.example.org is not taking new accounts            <h1>, has focus  |
+|                      Ask the host of chat.example.org when sign-ups open again.              |
 |                      [ Use an existing account ]                          (ghost button)     |
 +----------------------------------------------------------------------------------------------+
 ```
@@ -335,7 +335,7 @@ below shows it on the removed step 4):
 
 ```
 |                      A private window forgets all of this when it closes.                    |
-|                      Creating your account on chat.example.org…               (role="status")  |
+|                      Creating your account on chat.example.org…             (role="status")  |
 |                      --------------------------------------------------                      |
 |                                         [ Back ]  [ Creating account… ]                      |
 |                                    aria-disabled   aria-disabled                             |

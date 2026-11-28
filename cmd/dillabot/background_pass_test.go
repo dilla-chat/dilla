@@ -490,9 +490,9 @@ func TestDueTickLogsGoneOncePerClient(t *testing.T) {
 	}
 }
 
-// A production instance (bot2.1) respawned 10/10 s, 20/10 s, 40/30 s apart: a replacement that served one due tick reset the backoff,
-// so a helper dying on the same work after every respawn was replaced at once each time. Only a client that stayed
-// usable for helperServedFor resets it.
+// A production instance (bot2.1) respawned 10/10 s, 20/10 s, 40/30 s apart: a replacement that served one due tick
+// reset the backoff, so a helper dying on the same work after every respawn was replaced at once each time.
+// Only a client that stayed usable for helperServedFor resets it.
 func TestBackoffNotResetByShortLivedReplacement(t *testing.T) {
 	delays, fire := captureRespawns(t)
 	r := newBotGatewayRuntime(t.Context(), nil, true, quietLogger())
