@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/dilla-chat/dilla/internal/testkit/fixturetime"
 )
 
 // R10's thresholds. gap-18 5.2 derives tighter ones (p99 <= 100 ms for a
@@ -124,7 +126,7 @@ func TestGoNoGoTreeImport(t *testing.T) {
 	requireGate(t)
 	ctx := context.Background()
 	f := loadDS1500(t)
-	r, err := New(ctx, loadWasm(t), Options{PoolSize: 1, CacheDir: sharedCacheDir(t)})
+	r, err := New(ctx, loadWasm(t), Options{PoolSize: 1, CacheDir: sharedCacheDir(t), Now: fixturetime.Now})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -172,7 +174,7 @@ func TestGoNoGoCommitLatency(t *testing.T) {
 	requireGate(t)
 	ctx := context.Background()
 	f := loadDS1500(t)
-	r, err := New(ctx, loadWasm(t), Options{PoolSize: 1, CacheDir: sharedCacheDir(t)})
+	r, err := New(ctx, loadWasm(t), Options{PoolSize: 1, CacheDir: sharedCacheDir(t), Now: fixturetime.Now})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -256,7 +258,7 @@ func TestGoNoGoResidentMemory(t *testing.T) {
 	runtime.GC()
 	beforeNew := residentBytes(t)
 
-	r, err := New(ctx, loadWasm(t), Options{PoolSize: gateInstances, CacheDir: sharedCacheDir(t)})
+	r, err := New(ctx, loadWasm(t), Options{PoolSize: gateInstances, CacheDir: sharedCacheDir(t), Now: fixturetime.Now})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

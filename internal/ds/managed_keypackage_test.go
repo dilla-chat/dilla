@@ -29,6 +29,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/store"
 	"github.com/dilla-chat/dilla/internal/store/postgres"
 	pgmigrations "github.com/dilla-chat/dilla/internal/store/postgres/migrations"
+	"github.com/dilla-chat/dilla/internal/testkit/fixturetime"
 )
 
 // This runs the real WASI KeyPackage validator against native Bot KeyPackages on SQLite and
@@ -738,7 +739,10 @@ func newManagedPostgresDS(t *testing.T, dsn string) (store.Repository, store.Rep
 	}
 	repo := postgres.New(db)
 	t.Cleanup(func() { _ = repo.Close() })
-	clk := clock.NewFake(time.Unix(time.Now().Unix(), 0))
+	// The SQLite leg's clock (newDSHarness): the guest validates the native Bot fixture's
+	// KeyPackage lifetimes against it, so it must be a fixed instant inside them, not the wall
+	// clock, under which they expire on a fixed date.
+	clk := clock.NewFake(fixturetime.Anchor())
 	keys := testInstanceKeys(t)
 	wasm, err := mlswasi.New(context.Background(), loadWasmForDS(t), mlswasi.Options{PoolSize: 2, CacheDir: sharedWasmCacheDir(t), Now: clk.Now})
 	if err != nil {

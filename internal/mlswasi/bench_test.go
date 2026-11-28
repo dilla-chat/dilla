@@ -3,6 +3,8 @@ package mlswasi
 import (
 	"context"
 	"testing"
+
+	"github.com/dilla-chat/dilla/internal/testkit/fixturetime"
 )
 
 // benchRuntime builds a runtime outside the measured loop. wazero's own guidance
@@ -11,7 +13,7 @@ import (
 func benchRuntime(b *testing.B, interpreter bool) (*Runtime, *Instance) {
 	b.Helper()
 	ctx := context.Background()
-	r, err := New(ctx, loadWasm(b), Options{PoolSize: 1, CacheDir: sharedCacheDir(b), Interpreter: interpreter})
+	r, err := New(ctx, loadWasm(b), Options{PoolSize: 1, CacheDir: sharedCacheDir(b), Interpreter: interpreter, Now: fixturetime.Now})
 	if err != nil {
 		b.Fatalf("New: %v", err)
 	}

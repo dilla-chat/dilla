@@ -13,6 +13,8 @@ import (
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
+
+	"github.com/dilla-chat/dilla/internal/testkit/fixturetime"
 )
 
 func newTestRuntime(t *testing.T, opts Options) *Runtime {
@@ -20,6 +22,13 @@ func newTestRuntime(t *testing.T, opts Options) *Runtime {
 	ctx := context.Background()
 	if opts.CacheDir == "" {
 		opts.CacheDir = sharedCacheDir(t)
+	}
+	// The committed fixtures carry signed KeyPackage lifetimes the guest checks against this
+	// clock, so a test runtime sees a fixed instant inside them (fixturetime.Anchor), never the
+	// wall clock, which leaves them behind once they expire. TestNowDefaultsToTheSystemWalltime
+	// covers the production default, Now unset, on its own.
+	if opts.Now == nil {
+		opts.Now = fixturetime.Now
 	}
 	r, err := New(ctx, loadWasm(t), opts)
 	if err != nil {
@@ -822,7 +831,7 @@ func TestNewNamesAMissingCredentialVerificationExport(t *testing.T) {
 // asserted against the commit that actually exercises it.
 func TestProcessReportsTheAppliedListAndTheCommitterUpdateFlag(t *testing.T) {
 	ctx := context.Background()
-	r, err := New(ctx, loadWasm(t), Options{PoolSize: 1, CacheDir: sharedCacheDir(t)})
+	r, err := New(ctx, loadWasm(t), Options{PoolSize: 1, CacheDir: sharedCacheDir(t), Now: fixturetime.Now})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -933,7 +942,7 @@ func TestProcessReportsTheAppliedListAndTheCommitterUpdateFlag(t *testing.T) {
 
 func TestValidateGroupInfoAndProposalInspectRoundTrip(t *testing.T) {
 	ctx := context.Background()
-	r, err := New(ctx, loadWasm(t), Options{PoolSize: 1, CacheDir: sharedCacheDir(t)})
+	r, err := New(ctx, loadWasm(t), Options{PoolSize: 1, CacheDir: sharedCacheDir(t), Now: fixturetime.Now})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

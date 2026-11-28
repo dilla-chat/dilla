@@ -9,7 +9,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	_ "modernc.org/sqlite"
@@ -27,6 +26,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/store"
 	"github.com/dilla-chat/dilla/internal/store/sqlite"
 	"github.com/dilla-chat/dilla/internal/store/sqlite/sqlitetest"
+	"github.com/dilla-chat/dilla/internal/testkit/fixturetime"
 )
 
 // dsHarness is a whole delivery service over a real SQLite file, a real wazero runtime and a real
@@ -95,13 +95,17 @@ func newDSHarnessWithFrameBudget(t *testing.T, maxFrameBytes uint64) *dsHarness 
 func newDSHarnessWithPool(t *testing.T, maxFrameBytes uint64, poolSize int) *dsHarness {
 	t.Helper()
 	ctx := context.Background()
-	// The fake clock starts at the wall clock's current second rather than a fixed epoch. The
-	// guest sees this clock (mlswasi.Options.Now) and OpenMLS validates every leaf's KeyPackage
-	// lifetime, so a fixed timestamp would put the whole 1,500-leaf fixture outside its validity
-	// window and every from_external would fail with LeafNodeValidation(Lifetime(...)). Nothing
-	// here depends on the absolute value — a test that needs time to pass calls clk.Advance — so
-	// the tests stay deterministic in everything they actually assert.
-	clk := clock.NewFake(time.Unix(time.Now().Unix(), 0))
+	// The fake clock starts at fixturetime.Anchor, a fixed instant inside the committed fixtures'
+	// validity window, read from their own manifests. The guest sees this clock
+	// (mlswasi.Options.Now) and OpenMLS validates every leaf's KeyPackage lifetime, so the clock
+	// must sit inside that window: an arbitrary fixed epoch would put the whole 1,500-leaf fixture
+	// outside it and every from_external would fail with LeafNodeValidation(Lifetime(...)). It is
+	// not the wall clock either, which only sits inside the window for the 90 days after the
+	// fixture was generated: the tests would start failing on a date, not on a change, and a test
+	// that needs part of the lifetime still ahead of it (a 30-day policy maximum) would fail
+	// earlier still. At the anchor 60 days of every lifetime remain (fixturetime.Remaining); a test
+	// that needs time to pass calls clk.Advance.
+	clk := clock.NewFake(fixturetime.Anchor())
 
 	// A file, not :memory:: restartDS reopens the same database, and an in-memory database
 	// vanishes with its first connection.
@@ -706,9 +710,10 @@ var (
 
 const dsFixtureDir = "../../testkit/fixtures/ds-1500"
 
-// dsFixture reads the committed fixture once per `go test` run and refuses to run once its
-// KeyPackage lifetimes have expired: PublicGroup::from_external validates every leaf's lifetime
-// and would otherwise fail with an opaque MLS error.
+// dsFixture reads the committed fixture once per `go test` run and refuses to run when the
+// harness clock's anchor (fixturetime.Anchor) is not inside its KeyPackage lifetimes:
+// PublicGroup::from_external validates every leaf's lifetime and would otherwise fail with an
+// opaque MLS error. The wall clock plays no part, so the fixture never expires under the tests.
 func dsFixture(tb testing.TB) dsFixtureData {
 	tb.Helper()
 	fixtureOnce.Do(func() { fixtureVal, fixtureErr = loadDSFixture() })
@@ -735,8 +740,8 @@ func loadDSFixture() (dsFixtureData, error) {
 	if m.NotAfter == 0 {
 		return dsFixtureData{}, errors.New("manifest.json carries no not_after")
 	}
-	if now := uint64(time.Now().Unix()); now >= m.NotAfter {
-		return dsFixtureData{}, errors.New("the fixture's KeyPackage lifetimes have expired")
+	if uint64(fixturetime.Anchor().Unix()) >= m.NotAfter {
+		return dsFixtureData{}, errors.New("the harness clock's anchor is past the fixture's KeyPackage lifetimes")
 	}
 	groupID, err := id.Parse(m.GroupIDHex)
 	if err != nil {

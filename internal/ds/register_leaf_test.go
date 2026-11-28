@@ -21,12 +21,12 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/dilla-chat/dilla/internal/auth"
 	"github.com/dilla-chat/dilla/internal/ds"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/store"
+	"github.com/dilla-chat/dilla/internal/testkit/fixturetime"
 )
 
 const registrationFixtureDir = "../../testkit/fixtures/registration"
@@ -94,8 +94,10 @@ func loadRegistrationFixture() (registrationFixtureData, error) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return registrationFixtureData{}, err
 	}
-	if now := uint64(time.Now().Unix()); now >= m.NotAfter {
-		return registrationFixtureData{}, errors.New("the fixture's leaf lifetimes have expired")
+	// The guest validates these leaves against the harness clock, which starts at
+	// fixturetime.Anchor, never against the wall clock.
+	if uint64(fixturetime.Anchor().Unix()) >= m.NotAfter {
+		return registrationFixtureData{}, errors.New("the harness clock's anchor is past the fixture's leaf lifetimes")
 	}
 	var out registrationFixtureData
 	if out.userID, err = id.Parse(m.UserIDHex); err != nil {
