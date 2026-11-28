@@ -31,7 +31,7 @@ func TestNormalizeHandle(t *testing.T) {
 		// ASCII rule then refuses the non-ASCII one.
 		{"sharp s is not folded and is not ASCII", "straße", "", false},
 		{"non-ASCII handles are refused at v1", "åsa", "", false},
-		{"dots inside are allowed", "jonas.thim", "jonas.thim", true},
+		{"dots inside are allowed", "ada.byron", "ada.byron", true},
 		{"a leading dot is refused", ".jonas", "", false},
 		{"a trailing dot is refused", "jonas.", "", false},
 		{"an at sign is refused", "jonas@host", "", false},

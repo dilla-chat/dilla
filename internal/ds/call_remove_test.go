@@ -189,7 +189,7 @@ func TestTheCallSweeperActsWithinThirtyFiveSecondsOfIssue(t *testing.T) {
 }
 
 // A call group is closed when its call ends, and the last device's leave has by then asked for the
-// Remove of its leaf (CT 144: 58 closed call groups, each with an instance Remove issued the second
+// Remove of its leaf (a production instance: 58 closed call groups, each with an instance Remove issued the second
 // it closed). Every proposal sweep walked only open groups, so that Remove stayed non-void forever
 // and kept dilla_ds_proposals raised. The sweep voids the live proposals of a closed group: nobody
 // can commit them, and a closed group is never reopened.

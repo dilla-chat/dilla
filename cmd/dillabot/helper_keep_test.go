@@ -39,7 +39,7 @@ func musicTestChannels(community id.ID) []client.Channel {
 	return []client.Channel{{ID: id.New(), CommunityID: community, Kind: musicVoiceChannelKind}}
 }
 
-// v0.1.0-bot2.1 on CT 144: a pass that Disabled the helper re-retained the closed client in the same pass, and every
+// v0.1.0-bot2.1 on a production instance: a pass that Disabled the helper re-retained the closed client in the same pass, and every
 // due tick after met it (diagnosis section 1, path (a)). A closed client is never registered again.
 func TestRetainRefusesClosedClient(t *testing.T) {
 	installation, community := id.New(), id.New()

@@ -1,7 +1,7 @@
 # SQLCipher 4 fixtures (Task 6b)
 
 Real files written by the native **SQLCipher** build, before the native store moved to SQLite3
-Multiple Ciphers. They prove that stores already on disk (deployed Bots on CT 144) keep opening
+Multiple Ciphers. They prove that stores already on disk (deployed Bots on a production instance) keep opening
 after the switch: `core/dilla-core/tests/native_store.rs` reads the files here, and
 `core/dilla-bot-core/src/store.rs` (`a_store_the_sqlcipher_build_wrote_opens_and_stays_sqlcipher`)
 reads the Bot stores in `core/dilla-bot-core/tests/fixtures/sqlcipher4/`.

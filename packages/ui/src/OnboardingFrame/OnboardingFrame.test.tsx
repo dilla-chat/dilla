@@ -4,8 +4,8 @@ import { OnboardingFrame } from './OnboardingFrame.tsx';
 import { Button } from '../Button/Button.tsx';
 import { expectNoAxeViolations } from '../test/setup.ts';
 
-// L-COPY-01: onboarding.connect.body with {instance} = dilla.thim.dev.
-const CONNECT = 'You need an invite from someone on dilla.thim.dev. Paste it below.';
+// L-COPY-01: onboarding.connect.body with {instance} = chat.example.org.
+const CONNECT = 'You need an invite from someone on chat.example.org. Paste it below.';
 
 function frame(title: string, stepLabel: string, body: string) {
   return (
@@ -18,7 +18,7 @@ function frame(title: string, stepLabel: string, body: string) {
 
 describe('OnboardingFrame', () => {
   it('puts the brand in a top header and the heading, step line, children and footer in main, in that order', () => {
-    const { container } = render(frame('Join dilla.thim.dev', 'Step 1 of 5', CONNECT));
+    const { container } = render(frame('Join chat.example.org', 'Step 1 of 5', CONNECT));
     expect(container.firstElementChild).toHaveClass('d-onboarding-frame');
     expect(within(screen.getByRole('banner')).getByText('DILLA')).toBeInTheDocument();
     const main = screen.getByRole('main');
@@ -26,7 +26,7 @@ describe('OnboardingFrame', () => {
     const order = Array.from(main.children).map(el => el.className);
     // Signal task 10 fix round 1: the step line sits in the card's head row (with the dots), drawn above the title by CSS order.
     expect(order).toEqual(['d-onboarding-frame__title', 'd-onboarding-frame__head', 'd-onboarding-frame__body', 'd-onboarding-frame__footer']);
-    expect(within(main).getByRole('heading', { level: 1, name: 'Join dilla.thim.dev' })).toBeInTheDocument();
+    expect(within(main).getByRole('heading', { level: 1, name: 'Join chat.example.org' })).toBeInTheDocument();
     expect(within(main).getByText('Step 1 of 5')).toBeInTheDocument();
     expect(within(main).getByText(CONNECT)).toBeInTheDocument();
     expect(within(main).getByRole('button', { name: 'Continue' })).toBeInTheDocument();
@@ -40,10 +40,10 @@ describe('OnboardingFrame', () => {
   });
 
   it('moves focus to the heading on mount and whenever the title changes', () => {
-    const { rerender } = render(frame('Join dilla.thim.dev', 'Step 1 of 5', 'one'));
-    expect(screen.getByRole('heading', { level: 1, name: 'Join dilla.thim.dev' })).toHaveFocus();
+    const { rerender } = render(frame('Join chat.example.org', 'Step 1 of 5', 'one'));
+    expect(screen.getByRole('heading', { level: 1, name: 'Join chat.example.org' })).toHaveFocus();
     // Focused by script only, never in the tab order: no focus ring is drawn on it (OnboardingFrame.css).
-    expect(screen.getByRole('heading', { level: 1, name: 'Join dilla.thim.dev' })).toHaveAttribute('tabindex', '-1');
+    expect(screen.getByRole('heading', { level: 1, name: 'Join chat.example.org' })).toHaveAttribute('tabindex', '-1');
     screen.getByRole('button', { name: 'Continue' }).focus();
     rerender(frame('Choose your name', 'Step 2 of 5', 'two'));
     expect(screen.getByRole('heading', { level: 1, name: 'Choose your name' })).toHaveFocus();
@@ -59,17 +59,17 @@ describe('OnboardingFrame', () => {
 
   it('omits the step line for an empty stepLabel and the footer for a null footer', () => {
     const { container } = render(
-      <OnboardingFrame title="dilla.thim.dev is not taking new accounts" stepLabel="" footer={null}>
-        <p>Ask the host of dilla.thim.dev when sign-ups open again.</p>
+      <OnboardingFrame title="chat.example.org is not taking new accounts" stepLabel="" footer={null}>
+        <p>Ask the host of chat.example.org when sign-ups open again.</p>
       </OnboardingFrame>,
     );
     expect(container.querySelector('.d-onboarding-frame__step')).toBeNull();
     expect(container.querySelector('.d-onboarding-frame__footer')).toBeNull();
-    expect(screen.getByRole('heading', { level: 1, name: 'dilla.thim.dev is not taking new accounts' })).toHaveAttribute('tabindex', '-1');
+    expect(screen.getByRole('heading', { level: 1, name: 'chat.example.org is not taking new accounts' })).toHaveAttribute('tabindex', '-1');
   });
 
   it('has no serious axe violations', async () => {
-    const { container } = render(<div className="d-root">{frame('Join dilla.thim.dev', 'Step 1 of 5', CONNECT)}</div>);
+    const { container } = render(<div className="d-root">{frame('Join chat.example.org', 'Step 1 of 5', CONNECT)}</div>);
     await expectNoAxeViolations(container);
   });
 });

@@ -1404,7 +1404,7 @@ fn epoch_fields(m: &MediaEpoch) -> (u64, String, Vec<(UserId, DeviceId, u16)>) {
 /// Whether a leave of `channel`'s call leaves it with no person in it, so the leave ends the call (`DELETE ?if_alone=1`):
 /// every other participant is a managed Bot. A Bot never commits another member's Remove (the gateway does not elect
 /// it), so a call left to it would keep the dropped person's leaf pending removal and refuse their rejoin
-/// `E_REMOVE_PENDING` (CT 144, 2026-11-25). The instance's `CloseIfAlone` checks the same over the group's leaves, so
+/// `E_REMOVE_PENDING` (a production instance, 2026-11-25). The instance's `CloseIfAlone` checks the same over the group's leaves, so
 /// a wrong answer here only costs a refused end. A Bot is known only by its member row's `kind` in the channel's
 /// community, which the instance asserts from the account (`GET /v1/communities/{id}/members`): a participant with no
 /// such row, and every participant of a DM call (no community), counts as a person.
@@ -1546,7 +1546,7 @@ mod tests {
         s
     }
 
-    /// CT 144, 2026-11-25: a leave with only the managed Bot left is alone (`DELETE ?if_alone=1`, which the instance's
+    /// A production instance, 2026-11-25: a leave with only the managed Bot left is alone (`DELETE ?if_alone=1`, which the instance's
     /// `CloseIfAlone` also answers ignoring bot leaves), so the call and its group end instead of leaving a Remove that
     /// only the Bot could commit.
     #[test]

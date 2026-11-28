@@ -3,7 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { LinkBanner } from './LinkBanner.tsx';
 import { expectNoAxeViolations } from '../test/setup.ts';
 
-const labels = { offline: 'offline · reconnecting to dilla.thim.dev', connecting: 'connecting to dilla.thim.dev' };
+const labels = { offline: 'offline · reconnecting to chat.example.org', connecting: 'connecting to chat.example.org' };
 
 describe('LinkBanner', () => {
   it('keeps an empty status region when online, and the text arrives in the same region', () => {

@@ -142,7 +142,7 @@ func newMetrics() *obs.Metrics {
 func runServe(args []string, stdout, stderr io.Writer) error {
 	fs, cfgPath := newFlagSet("serve", stderr)
 	// Deprecated (Task 12): the download page is always on. Still accepted, because a unit that
-	// passes it (CT 144) would otherwise fail with a usage error and restart in a loop.
+	// passes it (a production instance) would otherwise fail with a usage error and restart in a loop.
 	desktopDownloads := fs.Bool("desktop-downloads", false, "deprecated, has no effect: dillad always serves the desktop download page")
 	downloadsChannel := fs.String("desktop-downloads-channel", "beta", "desktop release line the download page serves: beta (Electron beta.5) or gpui-alpha (native GPUI alpha)")
 	if err := parse(fs, args, stdout); err != nil {

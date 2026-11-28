@@ -59,7 +59,7 @@ func (h *dsHarness) putProposalRow(t *testing.T, groupID id.ID, epoch uint64, or
 }
 
 // dilla_ds_proposals_outstanding used to start at zero in every process, so the first sweep's voids
-// of rows an earlier process issued — the closed call groups' backlog on CT 144 — drove it
+// of rows an earlier process issued — the closed call groups' backlog on a production instance — drove it
 // negative. Start seeds it from SQL (live instance proposals, every group), each decrement is
 // clamped at zero, and the sweep ends with it equal to the open groups' live instance proposals.
 func TestTheProposalGaugeIsSeededAndNeverGoesNegative(t *testing.T) {

@@ -223,7 +223,7 @@ func TestRemovedInstallationDoesNotRunMaintenance(t *testing.T) {
 }
 
 // A helper that died after a good pass must be replaced: maintenance meeting a closed helper asks for a pass of that
-// installation, and only that one (v0.1.0-bot2 on CT 144 logged "helper client is closed" every 10 s forever).
+// installation, and only that one (v0.1.0-bot2 on a production instance logged "helper client is closed" every 10 s forever).
 func TestMaintenanceMeetingAClosedHelperAsksForAPassOfThatInstallation(t *testing.T) {
 	r := newBotGatewayRuntime(context.Background(), nil, true, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	dead, healthy := id.New(), id.New()
@@ -490,7 +490,7 @@ func TestDueTickLogsGoneOncePerClient(t *testing.T) {
 	}
 }
 
-// CT 144 (bot2.1) respawned 10/10 s, 20/10 s, 40/30 s apart: a replacement that served one due tick reset the backoff,
+// A production instance (bot2.1) respawned 10/10 s, 20/10 s, 40/30 s apart: a replacement that served one due tick reset the backoff,
 // so a helper dying on the same work after every respawn was replaced at once each time. Only a client that stayed
 // usable for helperServedFor resets it.
 func TestBackoffNotResetByShortLivedReplacement(t *testing.T) {

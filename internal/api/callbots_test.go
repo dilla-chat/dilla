@@ -16,7 +16,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/store"
 )
 
-// CT 144, 2026-10-31: the human (leaf 0) left a call in which the music Bot (leaf 1) stays. The
+// A production instance, 2026-10-31: the human (leaf 0) left a call in which the music Bot (leaf 1) stays. The
 // only member left to commit the human's Remove is the Bot, and a managed Bot is never elected
 // committer (gateway registry onlineIn), so the Remove is never committed: it voids after
 // ProposalTTLCall (30 s) and the sweep proposes it again every sweep (35 s), and every rejoin of
@@ -206,7 +206,7 @@ func putInstanceRemove(t *testing.T, e *env, group, dev id.ID, leaf uint32) {
 	}
 }
 
-// CT 144, 2026-11-25 (Casa Bonita): the human's device dropped and the instance proposed the Remove
+// A production instance, 2026-11-25: the human's device dropped and the instance proposed the Remove
 // of its leaf; the Bot is the only other member and is never elected to commit it, so every rejoin
 // was refused 409 E_REMOVE_PENDING. A human leaf that is both the target of an outstanding
 // instance Remove and absent from the room is no active human, even inside its admission window

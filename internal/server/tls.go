@@ -78,7 +78,7 @@ type acmeSettings struct {
 //   - acme_ip forces the "shortlived" profile, which Let's Encrypt requires for
 //     an IP address certificate, and renews at half the lifetime: certmagic's
 //     1/3 default renews a 160-hour certificate with 53 h left, 0.5 with 80 h,
-//     which a homelab box that sleeps can meet. It validates with TLS-ALPN-01:
+//     which a home server that sleeps can meet. It validates with TLS-ALPN-01:
 //     RFC 8738 §7 rules dns-01 out for an IP identifier.
 //
 // An operator's tls.renewal_window_ratio overrides the mode's default.

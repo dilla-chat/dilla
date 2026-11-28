@@ -94,7 +94,7 @@ type goneGroupError struct{}
 func (goneGroupError) Error() string       { return "native interaction group is no longer active" }
 func (goneGroupError) Undeliverable() bool { return true }
 
-// Production outage (CT 144, 2026-10-25..): one event whose handler can never succeed sits at
+// Production outage (a production instance, 2026-10-25..): one event whose handler can never succeed sits at
 // the head of the durable queue. Every later command, for every user, waits behind it, across
 // reconciliation passes and process restarts, and the log only ever says "group event handler
 // failed".

@@ -941,7 +941,7 @@ func followRegistry(w *loadWorld, reg *registeredHelper, log *slog.Logger) {
 	w.entry.cfg.log = log
 	w.entry.mu.Unlock()
 	w.entry.in.SetLogger(log)
-	w.entry.in.SetParkWindow(0) // long past the start-up window, as on CT 144
+	w.entry.in.SetParkWindow(0) // long past the start-up window, as on a production instance
 }
 
 func (w *loadWorld) lastAnswer() (intake.Answer, int) {

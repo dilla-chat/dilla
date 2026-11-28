@@ -85,7 +85,7 @@ func TestAResyncByTheTargetOfAnOutstandingRemoveIsForbidden(t *testing.T) {
 
 // A closed group answers a resync E_GROUP_CLOSED, also for the target of a Remove that was still
 // outstanding when it closed (the bots-only end of a call whose dropped human only the Bot could
-// commit out, CT 144 2026-11-25): the call is over, and the client registers a fresh group instead
+// commit out, on a production instance, 2026-11-25): the call is over, and the client registers a fresh group instead
 // of waiting on a Remove nobody will ever commit. The refusal is no less strict than guard 1's.
 func TestAResyncByARemoveTargetOfAClosedGroupIsGroupClosed(t *testing.T) {
 	h := newDSHarness(t)

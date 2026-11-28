@@ -44,7 +44,7 @@ func TestTheACMEIPModeForcesShortlivedAndHalfTheWindow(t *testing.T) {
 		t.Fatalf("profile = %q, want shortlived", got.Profile)
 	}
 	// certmagic's default renewal window ratio is 1/3, which for a 160-hour
-	// certificate renews with 53.3 h left. 0.5 renews at 80 h, which a homelab
+	// certificate renews with 53.3 h left. 0.5 renews at 80 h, which a home server
 	// box that sleeps can actually meet.
 	if got.RenewalWindowRatio != 0.5 {
 		t.Fatalf("renewal window ratio = %v, want 0.5", got.RenewalWindowRatio)

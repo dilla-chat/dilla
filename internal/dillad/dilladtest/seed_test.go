@@ -170,7 +170,7 @@ func TestTheMarkRevokedRouteRevokesTheRowAndLeavesTheSession(t *testing.T) {
 }
 
 // POST /debug/mark-bot makes a device's account a managed-bot account (users.kind 1). A scenario whose call needs a Bot member (the bots-only end,
-// CT 144 2026-11-25) has its testkit peer join the call group as a person and then marks it, since
+// 2026-11-25) has its testkit peer join the call group as a person and then marks it, since
 // the testkit has no managed Bot runtime that joins a call group.
 func TestTheMarkBotRouteMakesTheAccountABot(t *testing.T) {
 	h := newHost(t)

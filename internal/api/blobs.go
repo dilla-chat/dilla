@@ -133,7 +133,7 @@ func (b *Blobs) put(w http.ResponseWriter, r *http.Request) {
 	// SetReadDeadline must be the FIRST statement: "Setting the read deadline
 	// after it has been exceeded will not extend it" (go doc
 	// http.ResponseController.SetReadDeadline, Go 1.27), and a 100 MiB upload on
-	// a homelab uplink outruns any whole-request ReadTimeout. The deadline is a
+	// a slow home uplink outruns any whole-request ReadTimeout. The deadline is a
 	// socket deadline, so it is wall-clock time, never the instance clock.
 	if d := b.cfg.UploadTimeout.Value(); d > 0 {
 		if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(d)); err != nil {

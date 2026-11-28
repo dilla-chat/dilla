@@ -55,7 +55,7 @@ export function ComposedShell({ banner = false, ring, shell }: { banner?: boolea
       skipLabel="skip to messages"
       ring={ring}
       {...shell}
-      banner={banner ? <Banner tone="warn" action={{ label: 'retry now', onAction: noop }}>offline · reconnecting to dilla.thim.dev</Banner> : shell?.banner}
+      banner={banner ? <Banner tone="warn" action={{ label: 'retry now', onAction: noop }}>offline · reconnecting to chat.example.org</Banner> : shell?.banner}
       rail={<CommunityRail label="servers" activeId={tab === 'dms' ? null : 'a1'} onSelect={() => setTab('channels')}
         home={{ label: 'direct messages', itemLabel: 'direct messages, unread 2, mentions 0', selected: tab === 'dms', unread: 2, mentions: 0,
           onSelect: () => setTab('dms') }} addLabel="add a server" onAdd={noop}
