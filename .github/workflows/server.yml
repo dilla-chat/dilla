@@ -75,6 +75,8 @@ jobs:
       - run: npm run check:copy
       # The user docs' screenshots against the pages that show them: a docs-only change sets no area, so npm test never runs it.
       - run: npm run check:docs-shots
+      # The repository is public: no tracked file may name the maintainer's own deployment.
+      - run: npm run check:private-refs
       # The workflow checker against the real tree; it reads the Go tests for the race and Postgres rules, so it
       # must run whatever the change was.
       - run: npm run check:ci
