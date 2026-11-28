@@ -643,14 +643,16 @@ fn revoked_device_boot_explains_and_resets(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(second_root);
 }
 
-/// Package 10d: the revoked device's and the lost store's boot splashes (Boot.tsx), against their web references.
+/// Package 10d: the revoked device's and the lost store's boot splashes (Boot.tsx), against their GPUI goldens.
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),
     ignore = "references are Linux and macOS only"
 )]
 fn parity_boot_revoked() {
-    assert_screen(&fixture("boot/revoked")).unwrap_or_else(|f| panic!("{f}"));
+    // A GPUI reference since the open-source pass (Jonas 2026-11-28): `native/boot-revoked`.
+    dilla_parity::screen::assert_native_screen(&fixture("boot/revoked"), "boot-revoked", |_| {})
+        .unwrap_or_else(|e| panic!("boot/revoked differs from its golden shot: {e}"));
 }
 
 #[test]
@@ -659,5 +661,11 @@ fn parity_boot_revoked() {
     ignore = "references are Linux and macOS only"
 )]
 fn parity_boot_store_lost() {
-    assert_screen(&fixture("boot/store-lost")).unwrap_or_else(|f| panic!("{f}"));
+    // A GPUI reference since the open-source pass (Jonas 2026-11-28): `native/boot-store-lost`.
+    dilla_parity::screen::assert_native_screen(
+        &fixture("boot/store-lost"),
+        "boot-store-lost",
+        |_| {},
+    )
+    .unwrap_or_else(|e| panic!("boot/store-lost differs from its golden shot: {e}"));
 }

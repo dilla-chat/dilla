@@ -54,7 +54,7 @@
         "channel": "midgard/general",
         "sender": "mira",
         "ts": 1794481700,
-        "body": "release plan for the preview build: the sealed-command retry fix goes first, then the voice e2e on all three platforms, and only then the tag and the notes for the homelab"
+        "body": "release plan for the preview build: the sealed-command retry fix goes first, then the voice e2e on all three platforms, and only then the tag and the notes for the operator"
       },
       {
         "key": "t1",
