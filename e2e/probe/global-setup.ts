@@ -1,7 +1,7 @@
 // Playwright globalSetup for playwright.probe.config.ts: a dilla-testhost with an in-process LiveKit on the probe's own
 // ports (8485/8486, LiveKit 7892/7894) and the probe page's Vite server on 5191, proxying that test host as it proxies
 // a real instance in the session. Build the test host first:
-//   /home/thim/.local/go/bin/go -C <wt> build -o <wt>/target/dilla-testhost ./cmd/dilla-testhost
+//   go -C <wt> build -o <wt>/target/dilla-testhost ./cmd/dilla-testhost
 // It passes its flags itself and imports nothing from e2e/web/support/host.ts. The test host must be the web-3 build
 // (lane A's call snapshot route, `GET /v1/channels/{id}/call`, which `netprobe arm` reads).
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -52,7 +52,7 @@ function stop(child: ChildProcess): Promise<void> {
 
 export default async function globalSetup(): Promise<() => Promise<void>> {
   for (const [file, how] of [
-    [TESTHOST_BIN, '/home/thim/.local/go/bin/go -C <wt> build -o <wt>/target/dilla-testhost ./cmd/dilla-testhost'],
+    [TESTHOST_BIN, 'go -C <wt> build -o <wt>/target/dilla-testhost ./cmd/dilla-testhost'],
     [WASI_CORE, 'cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked, then copy it there'],
     [MEDIA_WASM, 'npm run build:wasm -w @dilla/media'],
   ] as const) {

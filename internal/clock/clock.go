@@ -11,7 +11,7 @@ import (
 // Timer is what a Clock hands back. It is an interface, not *time.Timer,
 // because since Go 1.23 a time.Timer carries an unexported initTimer field and
 // both Stop and Reset PANIC on a hand-built value
-// (/home/thim/.local/go/src/time/sleep.go:61-64, 85-90, 138-144:
+// ($(go env GOROOT)/src/time/sleep.go:61-64, 85-90, 138-144:
 // `panic("time: Stop called on uninitialized Timer")`). A fake therefore cannot
 // return a *time.Timer at all, and every idiomatic caller writes
 // `t := clk.NewTimer(d); defer t.Stop()`. Deviation ID8.

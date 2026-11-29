@@ -31,9 +31,9 @@ side draws the same ids). A reference without a sidecar is drawn with the fixtur
 | `shell/reconnecting` | Task 34: the `offline` step: the shooter's `context.setOffline(true)`, so the shell's link is offline and the banner reads "Offline. Reconnecting…" under the top bar; GPUI takes the same through the automation command `connection reconnecting` (`ConnectionStatus::Offline`, the enum has no separate Reconnecting) (`dilla-desktop::tests/shell::parity_shell_reconnecting`) |
 
 `shell/channel-view-b` is compared by `parity/tests/screen.rs` (`channel_view_two_fixtures`, with `shell/channel-view`'s native golden) under `../../tolerance.toml`, with no
-per-fixture setting. The two shell sidecars carry `"hand_migrated": true`: they were written by hand from the data of the shots of 2026-11-12 (Playwright 1.64.1
-Chromium 156.0.8078.4, the web client of `feat/gpui-desktop` with Tasks 9b and 11 merged), which predate the screen
-fixtures; shoot them again with `shoot.mjs` to make them pairs of the shooter.
+per-fixture setting. The `shell/channel-view-b` sidecar was first written by hand from the data of the shots of 2026-11-12 (Playwright 1.64.1
+Chromium 156.0.8078.4, the web client of `feat/gpui-desktop` with Tasks 9b and 11 merged) and has since been shot again with
+`shoot.mjs` (`"hand_migrated": false`).
 
 ## GPUI-only references (`native/`)
 
@@ -157,7 +157,7 @@ Chromium (revision 1248) must be in `~/.cache/ms-playwright` (`npx playwright in
 ## Shooting
 
 ```
-node clients/desktop/parity/shoot.mjs clients/desktop/parity/fixtures/shell/channel-view.json --out target/shots/run1
+node clients/desktop/parity/shoot.mjs clients/desktop/parity/fixtures/shell/channel-view-b.json --out target/shots/run1
 ```
 
 The first run in a worktree also compiles `parity_world` (gpui, dilla-client, sqlite3mc): about 15 min on a shared machine;

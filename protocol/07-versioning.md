@@ -28,7 +28,7 @@ explains why.
 
 **Wire 6 (Bot v2) is the only wire.** The instance advertises `[6]`; human clients and managed Bots
 offer and negotiate `[6]`, and every Bot route requires exactly 6. There is no compatibility with
-older clients (Jonas: "We dont need to care about old clients"), which sets § Negotiation's N-2 rule
+older clients (the maintainer: "We dont need to care about old clients"), which sets § Negotiation's N-2 rule
 aside before the first public release: an `identify` or `POST /v1/sessions/negotiate` offering only
 older wires is refused with `E_UPGRADE_REQUIRED` (gateway close 4006 whose reason is that code;
 HTTP 426), and the desktop app shows "Update dilla to continue" with its update button while a

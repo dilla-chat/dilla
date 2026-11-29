@@ -33,6 +33,12 @@ test('a binary file is skipped, a text file is read', () => {
   assert.equal(findPrivateRefs(files).length, 1);
 });
 
+test('the maintainer\'s home directory and old GitHub account are hits', () => {
+  assert.equal(hit('a.md', 'cd /home/thim/x').length, 1);
+  assert.equal(hit('a.md', 'github.com/jonasthim/dilla').length, 1);
+  assert.deepEqual(hit('a.md', '/home/thimble'), []);
+});
+
 test('word boundaries: CTA 1440 and CT 1440 are not hits', () => {
   assert.deepEqual(hit('a.md', 'CTA 1440 and CT 1440 and CT1440'), []);
 });

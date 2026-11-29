@@ -53,8 +53,8 @@ as an appointed representative at an online or offline event.
 Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the
 community leaders responsible for enforcement through the repository's private vulnerability
 reporting form (the Security tab, "Report a vulnerability":
-<https://github.com/dilla-chat/dilla/security/advisories/new>), or by using GitHub's "Report
-content" on the comment, issue or pull request concerned. All complaints will be reviewed and
+<https://github.com/dilla-chat/dilla/security/advisories/new>). As a fallback, GitHub's "Report
+content" on the comment, issue or pull request concerned reaches GitHub itself. All complaints will be reviewed and
 investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the reporter of any

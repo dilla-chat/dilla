@@ -75,6 +75,12 @@ release build), `desktop` (`.github/workflows/desktop-ci.yml`: the script gates,
 integration suites; the native client has its own workflow, `desktop-gpui.yml`). Each reports one check, `server-ok` and `desktop-ok`,
 so a failure in one never blocks a change to the other. `server-ok` and `desktop-ok` are the required checks for `main`.
 
+`npm run ci:local` runs these two workflows on your machine, reading the jobs from the workflow files, so a failure shows up
+before the push. `npm run ci:local -- --changed` runs only the jobs your branch's diff touches, which is what the pull
+request template asks for; `npm run ci:local -- --doctor` checks the prerequisites (Docker for Postgres, Playwright and
+the Rust toolchain among them). If you cannot run some of it, say which parts in the pull request. See
+`docs/dev/ci-local.md`.
+
 The `desktop` workflow also runs nightly on main at 02:17 UTC with every area on, so test drift surfaces
 within a day.
 
@@ -84,7 +90,7 @@ per area:
 
 | Area | Paths | Also forces |
 | --- | --- | --- |
-| docs | `docs/**`, any `*.md`, `LICENSE*`, `DCO` | nothing: only server's `docs` job runs (the docs, brief and copy checks and their tests, and `check:ci`) |
+| docs | `docs/**`, any `*.md`, `LICENSE*`, `DCO` | nothing: only server's `docs` job runs (the docs, brief and copy checks and their tests, the docs screenshots, the private-reference guard and `check:ci`) |
 | go | `internal/**`, `cmd/**`, `go.mod`, `go.sum`, `sqlc*`, `deploy/**`, `packages/design-tokens/**` (a Go test reads its CSS), `protocol/*.md` (a Go test parses the route tables) | nothing: a server change does not run the desktop lane |
 | core | `core/**` (Markdown included: a vendored crate compiles its README), `testkit/**`, `Cargo.*`, `protocol/vectors/**` | go, web, e2e |
 | web | `packages/**`, `package*.json`, `.nvmrc`, `docs/design/flows/**` (tests compare the copy tables with `en.ts`), `internal/sfu/testdata/**` (the LiveKit schema check) | e2e |

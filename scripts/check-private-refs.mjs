@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // The repository is public: nothing tracked may name the maintainer's own deployment (container id, host, venue,
-// home lab, personal domain or address). docs/superpowers, docs/spikes and experiments are kept as written.
+// home lab, personal domain or address, home directory or GitHub account). docs/superpowers, docs/spikes and experiments are kept as written.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const PATTERNS = [/\bCT ?144\b/g, /\bCasa Bonita\b/g, /homelab/gi, /thim\.dev/g, /jonas\.thim/g, /jonas\+/g];
+const PATTERNS = [/\bCT ?144\b/g, /\bCasa Bonita\b/g, /homelab/gi, /thim\.dev/g, /jonas\.thim/g, /jonas\+/g, /\/home\/thim\b/g, /jonasthim/g];
 const SKIPPED = [/^docs\/superpowers\//, /^docs\/spikes\//, /^experiments\//, /^scripts\/check-private-refs(\.test)?\.mjs$/];
 
 export function findPrivateRefs(files) {

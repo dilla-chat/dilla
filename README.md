@@ -4,10 +4,10 @@
 > independent security review, and the project makes no end-to-end encryption claim until one is
 > published. Run it only to develop it.
 
-**dilla is a self-hosted, end-to-end encrypted chat for a group that runs its own server.** Status:
-alpha, not audited.
+**dilla is a self-hosted chat, built on MLS, for a group that runs its own server.** Status: alpha.
 
-- [Download the desktop app and get started](docs/user/getting-started.md)
+- [Download the desktop app](docs/user/desktop.md) (Linux alpha; macOS and Windows build from source), then
+  [get started](docs/user/getting-started.md)
 - [Self-host a server](docs/deploy/README.md)
 - [Contribute](CONTRIBUTING.md), under the [Code of Conduct](CODE_OF_CONDUCT.md)
 - [Report a vulnerability](SECURITY.md)
