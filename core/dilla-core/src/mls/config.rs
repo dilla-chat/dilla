@@ -98,7 +98,8 @@ fn create_config_builder(
 ///
 /// **Test-only (feature `testkit`).** No client, bot or wasm build enables the feature
 /// (`testkit/tests/release_features.rs` checks that), and even where a workspace-wide build
-/// unifies it in, it only adds the `fixture_*` items: `build_key_package`,
+/// unifies it in, it only adds the `fixture_*` items and the `DillaGroup::requeue_member_removes_last`
+/// test hook, and no production path calls either: `build_key_package`,
 /// `build_key_package_with_expiry`, `create_config` and `DillaGroup::create` do not read it, so
 /// production KeyPackages keep `KEY_PACKAGE_LIFETIME_DAYS` and creator leaves keep OpenMLS's
 /// default either way.

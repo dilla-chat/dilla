@@ -338,6 +338,32 @@ func TestPublishRefusesAKeyPackageWhoseLifetimeExceedsThePolicyMaximum(t *testin
 	}
 }
 
+// The backstop for the testkit's century-long KeyPackages: they are valid to the guest (OpenMLS checks
+// only `not_before <= now < not_after`), so it is the delivery service's default 91-day maximum that
+// refuses one. The harness clock sits at the native Bot fixture's generation time, far from the end of the
+// fixtures' lifetime, so about a century is still ahead of the package.
+func TestDefaultPolicyRefusesACenturyLongTestkitKeyPackage(t *testing.T) {
+	h := newDSHarnessAt(t, 0, 2, nativeBotFixtureNow(t))
+	_, session, blob, info := h.keyPackageOwner(t)
+
+	remaining := time.Unix(int64(info.NotAfter), 0).Sub(h.clk.Now())
+	if remaining < 90*365*24*time.Hour {
+		t.Fatalf("the testkit KeyPackage has %s left at the harness clock, want about a century", remaining)
+	}
+	if got := ds.DefaultPolicy().MaxKeyPackageLifetime; got != 91*24*time.Hour {
+		t.Fatalf("the default policy's maximum is %s, want 91 days", got)
+	}
+
+	_, err := h.ds.PublishKeyPackages(context.Background(), session, [][]byte{blob}, nil)
+	var dsErr *ds.Error
+	if !errors.As(err, &dsErr) || dsErr.Code != "E_COMMIT_INVALID" {
+		t.Fatalf("got %v, want E_COMMIT_INVALID for a century-long lifetime under the default policy", err)
+	}
+	if total := h.countRows(t, "key_packages"); total != 0 {
+		t.Fatalf("%d rows were written for a refused publish, want 0", total)
+	}
+}
+
 // The rule on its own, at the values a hostile client picks. `not_after` is a uint64 on the wire,
 // so the ones that matter are u64::MAX, 2^63 (the first value that wraps negative as an int64),
 // int64's own maximum, and the boundary itself.
