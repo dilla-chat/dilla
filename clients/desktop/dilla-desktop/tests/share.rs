@@ -753,7 +753,8 @@ fn the_own_screen_tile_draws_a_still_share(cx: &mut TestAppContext) {
 /// Jonas 2026-11-29, macOS: a Retina screen is captured at its pixel size (`dilla_screen_mac.mm` `dilla_screen_open`:
 /// points x backing scale, e.g. a 16" MacBook Pro's 1728x1117 at 2x is 3456x2234), and a share at the `source`
 /// quality was sent at that size, which the self-view (and every viewer) drops as over 4K. It is sent within 4K,
-/// keeping its aspect (3456x2234 fits as 3342x2160), and the own screen tile shows it.
+/// keeping its aspect (3456x2234 fits as 3342x2160), and the own screen tile shows it. (A viewer receives it at that size:
+/// dilla-media tests/call.rs `a_share_over_4k_reaches_a_viewer_within_4k`.)
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn the_own_screen_tile_draws_a_retina_share_at_source_quality(cx: &mut TestAppContext) {

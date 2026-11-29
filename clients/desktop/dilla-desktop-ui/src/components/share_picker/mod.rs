@@ -1,7 +1,7 @@
 //! `ScreenSourcePicker` (packages/ui/src/ScreenSourcePicker, beta.5's desktop picker window): "Share your screen" in a
-//! 680px Signal dialog, Windows and Screens tabs (Jonas 2026-11-29: Windows first, and it opens there) over a grid of 16:9 thumbnails with each source's name under it. A tile
-//! is selected by a press or the arrows (selection follows focus); Share, Enter or a double press shares it; Cancel or
-//! Escape shares nothing.
+//! 680px Signal dialog, Windows and Screens tabs (Jonas 2026-11-29: Windows first, and it opens there) over a grid of
+//! 16:9 thumbnails with each source's name under it. A tile is selected by a press or the arrows (selection follows
+//! focus); Share, Enter or a double press shares it; Cancel or Escape shares nothing.
 //!
 //! ScreenSourcePicker.css: the tabs 16px apart over a `--hairline` (12px `--fg-3`, the open one `--fg` bold on a 2px
 //! `--accent` underline, 8px under the label); the panel at most `min(52vh, 420px)`, 2px in; the grid

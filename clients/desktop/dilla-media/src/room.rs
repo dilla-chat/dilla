@@ -551,10 +551,11 @@ impl SelfView {
         }
         let (w, h) = (i420.width(), i420.height());
         if w == 0 || h == 0 || w > MAX_VIDEO_W || h > MAX_VIDEO_H {
-            // Never expected (every share is sent within 4K: `send_bound`), so never silent: once per share, its size only.
+            // Never expected (every share is sent within 4K: `send_bound`), so never silent: once per share, its size
+            // only.
             if !self.warned {
                 log::warn!(
-                    "dilla-media: a {w}x{h} {:?} frame is larger than {MAX_VIDEO_W}x{MAX_VIDEO_H}: not shown on the own tile",
+                    "dilla-media: a {w}x{h} {:?} frame is over {MAX_VIDEO_W}x{MAX_VIDEO_H}: not on the own tile",
                     self.tap.kind
                 );
                 self.warned = true;
@@ -730,15 +731,22 @@ struct LocalShare {
 }
 
 /// The largest frame a share of `kind` is sent at: a screen share's chosen quality, never above what a tile shows
-/// ([`MAX_VIDEO_W`] x [`MAX_VIDEO_H`]: the self-view and every viewer drop a larger frame). `source` and a camera are sent
-/// at their own size up to that, so a Retina or 5K screen at `source` is scaled down to fit 4K, keeping its aspect.
+/// ([`MAX_VIDEO_W`] x [`MAX_VIDEO_H`]: the self-view and every viewer drop a larger frame). `source` and a camera are
+/// sent at their own size up to that, so a Retina or 5K screen at `source` is scaled down to fit 4K, keeping its
+/// aspect.
 pub fn send_bound(kind: ShareKind, quality: ShareOptions) -> (u32, u32) {
     let chosen = match kind {
         ShareKind::Screen => quality.resolution.frame(),
         ShareKind::Camera => None,
     };
+    within_4k(chosen)
+}
+
+/// A chosen bound fitted inside 4K by [`fit`], keeping its aspect (a bound over 4K on one axis only shrinks on both,
+/// so a source fitted to it keeps the shape the quality names); no bound is 4K itself.
+fn within_4k(chosen: Option<(u32, u32)>) -> (u32, u32) {
     chosen.map_or((MAX_VIDEO_W, MAX_VIDEO_H), |(w, h)| {
-        (w.min(MAX_VIDEO_W), h.min(MAX_VIDEO_H))
+        fit(w, h, Some((MAX_VIDEO_W, MAX_VIDEO_H)))
     })
 }
 
@@ -2506,6 +2514,14 @@ mod retry_tests {
             (2880, 2160),
             "a camera over 4K too"
         );
+        // A bound over 4K keeps its aspect: a wide 5120x1440 bound is 3840x1080, not 3840x1440.
+        assert_eq!(within_4k(Some((5120, 1440))), (3840, 1080));
+        assert_eq!(
+            within_4k(Some((1920, 1080))),
+            (1920, 1080),
+            "within 4K, as it is"
+        );
+        assert_eq!(within_4k(None), (MAX_VIDEO_W, MAX_VIDEO_H));
         for kind in [ShareKind::Screen, ShareKind::Camera] {
             for resolution in ShareResolution::ALL {
                 let (w, h) = send_bound(
