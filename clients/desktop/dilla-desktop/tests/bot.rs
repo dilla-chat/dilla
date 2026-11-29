@@ -3124,7 +3124,7 @@ fn a_poll_card_votes_and_its_creator_closes_it(cx: &mut gpui::TestAppContext) {
 }
 
 /// A GPUI-only reference (`native/commands-reminders-panel`, the docs' reminders panel): the bell's Reminders panel open
-/// over #general, in a world of fictional chat (the web's `commands/reminders` frame is kept for parity as it is).
+/// over #general, in a world of fictional chat (the web's `commands/reminders` frame was retired in the open-source pass, 2026-11-28; `native/commands-reminders` replaced it).
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),

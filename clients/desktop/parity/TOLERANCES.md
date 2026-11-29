@@ -34,6 +34,8 @@ Limits: one fixture, one Linux GPU, one Chromium. Anti-aliased glyph fringes wid
 Measured on macos-15 (Metal) against the **Linux web references** (macOS CI plan, decision D-A: no macOS goldens), over
 119 honest screens (run 43838350768), with the deliberate defects on `shell/channel-view` and `-b` (run 43847238361):
 
+Note: the web frames of `commands/reminders` and `shell/channel-view` named below were retired in the open-source pass (2026-11-28; GPUI goldens `native/commands-reminders`, `native/shell-channel-view` replace them). The figures are the measurements of 2026-11 and are kept as history; `shell/channel-view-b` still has its web frame.
+
 | gate (`[macos]`) | honest median | honest worst | limit | defect it must catch |
 |---|---|---|---|---|
 | whole frame, delta 96 | 0.12 % | 0.36 % (`commands/reminders`) | 0.8 % | fallback font 1.78 / 2.14 %; 1 px shift 1.59 / 1.76 % |

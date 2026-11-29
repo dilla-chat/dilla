@@ -135,7 +135,26 @@ fn text_fringe_is_the_measured_reach_of_glyphs() {
     ignore = "references are Linux and macOS only"
 )]
 fn channel_view_two_fixtures() {
-    for name in ["shell/channel-view", "shell/channel-view-b"] {
+    // `shell/channel-view` is a GPUI reference since the open-source pass (Jonas 2026-11-28): `native/shell-channel-view`.
+    // Native screens do not replay the fixture's steps, so `prepare` does (it closes the member list).
+    let path = fixture_path("shell/channel-view");
+    let loaded = fixture::load(&path, Os::Linux).unwrap();
+    let report = dilla_parity::screen::assert_native_screen(&path, "shell-channel-view", |d| {
+        for step in &loaded.fixture.steps {
+            dilla_parity::screen::replay(d, step);
+        }
+    })
+    .unwrap_or_else(|e| panic!("shell/channel-view differs from its golden shot: {e}"));
+    println!(
+        "SCREEN shell/channel-view: {} text lines, chrome {:.4} %",
+        report.text_lines, report.chrome_pct
+    );
+    assert!(
+        report.text_lines >= 30,
+        "shell/channel-view: {} text lines",
+        report.text_lines
+    );
+    for name in ["shell/channel-view-b"] {
         let report = assert_screen(&fixture_path(name))
             .unwrap_or_else(|e| panic!("{name} differs from its web reference: {e}"));
         println!(
@@ -162,23 +181,23 @@ fn a_reference_shot_from_another_fixture_is_refused() {
     for rel in ["fixtures/shell", "references/linux/shell"] {
         std::fs::create_dir_all(copy.join(rel)).unwrap();
     }
-    let text = std::fs::read_to_string(fixture_path("shell/channel-view")).unwrap();
+    let text = std::fs::read_to_string(fixture_path("shell/channel-view-b")).unwrap();
     std::fs::write(
-        copy.join("fixtures/shell/channel-view.json"),
+        copy.join("fixtures/shell/channel-view-b.json"),
         text.replace("morning", "evening"),
     )
     .unwrap();
     std::fs::copy(
-        reference("shell/channel-view"),
-        copy.join("references/linux/shell/channel-view-2x.png"),
+        reference("shell/channel-view-b"),
+        copy.join("references/linux/shell/channel-view-b-2x.png"),
     )
     .unwrap();
     std::fs::copy(
-        parity().join("references/linux/shell/channel-view.shot.json"),
-        copy.join("references/linux/shell/channel-view.shot.json"),
+        parity().join("references/linux/shell/channel-view-b.shot.json"),
+        copy.join("references/linux/shell/channel-view-b.shot.json"),
     )
     .unwrap();
-    match assert_screen(&copy.join("fixtures/shell/channel-view.json")) {
+    match assert_screen(&copy.join("fixtures/shell/channel-view-b.json")) {
         Err(ParityFailure::Reference { reason, .. }) => {
             assert!(
                 reason.contains("another version of this fixture"),
@@ -201,16 +220,16 @@ fn a_missing_sidecar_is_a_reference_failure() {
         std::fs::create_dir_all(copy.join(rel)).unwrap();
     }
     std::fs::copy(
-        fixture_path("shell/channel-view"),
-        copy.join("fixtures/shell/channel-view.json"),
+        fixture_path("shell/channel-view-b"),
+        copy.join("fixtures/shell/channel-view-b.json"),
     )
     .unwrap();
     std::fs::copy(
-        reference("shell/channel-view"),
-        copy.join("references/linux/shell/channel-view-2x.png"),
+        reference("shell/channel-view-b"),
+        copy.join("references/linux/shell/channel-view-b-2x.png"),
     )
     .unwrap();
-    match assert_screen(&copy.join("fixtures/shell/channel-view.json")) {
+    match assert_screen(&copy.join("fixtures/shell/channel-view-b.json")) {
         Err(ParityFailure::Reference { reason, .. }) => {
             assert!(reason.contains("no sidecar"), "{reason}");
         }
@@ -324,8 +343,8 @@ fn recolour(img: &RgbaImage, from: [u8; 3], to: [u8; 3]) -> (RgbaImage, u64) {
     ignore = "references are Linux and macOS only"
 )]
 fn wrong_fill_colour_fails() {
-    let (shot, mask) = shoot("shell/channel-view", &[]);
-    let reference = reference("shell/channel-view");
+    let (shot, mask) = shoot("shell/channel-view-b", &[]);
+    let reference = reference("shell/channel-view-b");
     // Positive control: the honest frame passes.
     assert_parity_masked(&shot, &reference, Os::current(), &mask).unwrap();
     // The panel surface one token step off (BG_2 to BG_3): far under the chrome gate's delta, so only the colour gate sees it.
@@ -346,8 +365,8 @@ fn wrong_fill_colour_fails() {
     ignore = "references are Linux and macOS only"
 )]
 fn wrong_border_colour_fails() {
-    let (shot, mask) = shoot("shell/channel-view", &[]);
-    let reference = reference("shell/channel-view");
+    let (shot, mask) = shoot("shell/channel-view-b", &[]);
+    let reference = reference("shell/channel-view-b");
     assert_parity_masked(&shot, &reference, Os::current(), &mask).unwrap();
     // Every hairline one token step off (HAIRLINE to HAIRLINE_2).
     let (wrong, changed) = recolour(&shot, HAIRLINE, HAIRLINE_2);
@@ -368,7 +387,7 @@ fn wrong_border_colour_fails() {
 )]
 fn fallback_font_fails() {
     let result = assert_screen_with(
-        &fixture_path("shell/channel-view"),
+        &fixture_path("shell/channel-view-b"),
         &[("DILLA_AUTOMATION_FALLBACK_FONT", "1")],
     );
     assert!(
@@ -387,7 +406,12 @@ fn parity_negative_controls_measured() {
         return;
     }
     for name in ["shell/channel-view", "shell/channel-view-b"] {
-        let reference = image::open(reference(name)).unwrap().to_rgba8();
+        let golden = if name == "shell/channel-view" {
+            parity().join("references/linux/native/shell-channel-view-2x.png")
+        } else {
+            reference(name)
+        };
+        let reference = image::open(golden).unwrap().to_rgba8();
         let (shot, mask) = shoot(name, &[]);
         let line = |label: &str, frame: &RgbaImage, mask: &TextMask| {
             dilla_parity::screen::measure_line(&format!("{name}+{label}"), frame, &reference, mask)
@@ -693,11 +717,14 @@ fn shooters_agree_on_fixture() {
         // The line carries the file's digest and every world id, the sidecar's where it has them.
         let ids = loaded.fixture.effective_ids(loaded.shot.as_ref()).unwrap();
         assert_eq!(gpui, loaded.fixture.fixture_line_with(&loaded.digest, &ids));
-        let real = loaded.shot.as_ref().unwrap().ids["person:ada"].clone();
-        assert!(
-            gpui.contains(&format!("person:ada={real}")),
-            "the sidecar's ids are the logged ones"
-        );
+        // `shell/channel-view` has no sidecar any more (a GPUI reference); `-b` still does.
+        if let Some(shot) = loaded.shot.as_ref() {
+            let real = shot.ids["person:ada"].clone();
+            assert!(
+                gpui.contains(&format!("person:ada={real}")),
+                "the sidecar's ids are the logged ones"
+            );
+        }
         assert!(gpui.contains(&format!(" {} ", loaded.digest)));
         assert!(gpui.contains("person:ada="));
     }

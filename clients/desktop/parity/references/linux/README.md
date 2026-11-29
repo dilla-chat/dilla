@@ -8,7 +8,6 @@ side draws the same ids). A reference without a sidecar is drawn with the fixtur
 
 | Reference | What |
 | --- | --- |
-| `shell/channel-view` | the channel view, 1280x800, one server |
 | `shell/channel-view-b` | 1440x900, a second server selected, a category with a text and a voice channel, a long channel name (cut in the list, whole in the header), eleven members, a message that wraps over three lines |
 | `messages/log-earlier`, `messages/log-earlier-b` | 101 messages in `#general`: the first page of 100, scrolled to the top (Ctrl+Home), the ghost "load earlier" button centred above the first row instead of the welcome, and "viewing older messages" at the foot (`dilla-desktop::tests/messages::parity_messages_log_earlier{,_b}`) |
 | `messages/compact` | Task 19b: the `#general` log at the compact density: the fixture's `"density": "compact"` is put on the web root as `data-density` (shoot.mjs) and on the GPUI window (`Density::of`); the head lines, the divider and the welcome take its 1.4 line height, a grouped follow-up keeps its 1px pads (`dilla-desktop::tests/messages::parity_messages_compact`) |
@@ -31,7 +30,7 @@ side draws the same ids). A reference without a sidecar is drawn with the fixtur
 | `polls/fallback`, `polls/fallback-b` | Task 40 (Task 39's states): the Bot's poll post whose card never verifies, drawn as the post's own text, the marker line gone and the `<t:…>` tag as a local time, no card. The world has the real Bot make the poll (the post is the Bot's own text, in blank-line separated paragraphs, with the Bot's `Closes:` time: its wall clock plus 24 h, so the shot reads that date where the fixture's tag reads another, the same width) and the shooter leaves the browser's read of it to be refused (`pollGivesUp`: the page's gateway ticket is not rewritten, so the Bot answers its commands `stale` and the web gives up after its 2, 5 and 10 s retries). A Bot cannot be made to post arbitrary text: a webhook post ends in the webhook's label, never the poll marker (`dilla-desktop::tests/bot::parity_polls_fallback{,_b}`) |
 | `shell/reconnecting` | Task 34: the `offline` step: the shooter's `context.setOffline(true)`, so the shell's link is offline and the banner reads "Offline. Reconnecting…" under the top bar; GPUI takes the same through the automation command `connection reconnecting` (`ConnectionStatus::Offline`, the enum has no separate Reconnecting) (`dilla-desktop::tests/shell::parity_shell_reconnecting`) |
 
-Both are compared by `parity/tests/screen.rs` (`channel_view_two_fixtures`) under `../../tolerance.toml`, with no
+`shell/channel-view-b` is compared by `parity/tests/screen.rs` (`channel_view_two_fixtures`, with `shell/channel-view`'s native golden) under `../../tolerance.toml`, with no
 per-fixture setting. The two shell sidecars carry `"hand_migrated": true`: they were written by hand from the data of the shots of 2026-11-12 (Playwright 1.64.1
 Chromium 156.0.8078.4, the web client of `feat/gpui-desktop` with Tasks 9b and 11 merged), which predate the screen
 fixtures; shoot them again with `shoot.mjs` to make them pairs of the shooter.
@@ -92,12 +91,6 @@ by eye, never by the tolerance. There is no fixture of its own for the helper: t
 | `native/members-profile-card-native` | the docs' profile card (`members/profile-card-native`): Björn's card as the native app draws it, with no `WEB` client tag (a docs fixture of `fixture::devices::DESKTOP_ONLY` names no shooter's browser) | `dilla-desktop::tests/members::native_members_profile_card` |
 | `native/user-settings-devices-named` | the docs' Devices (`user-settings/devices-named`): this device named as the native app names itself ("Dilla on <os>") and the sign-up device "Ada's laptop" (`fixture::devices::DESKTOP_ONLY`); the web references name the shooter's browser | `dilla-desktop::tests/user_settings::native_user_settings_devices_named` |
 | `native/user-settings-devices-sign-out-named` | the same list with "Sign out and remove this device?" open over it (`user-settings/devices-sign-out-named`) | `dilla-desktop::tests/user_settings::native_user_settings_devices_sign_out_named` |
-
-Remake them after a deliberate change, on Linux, with
-`DILLA_PARITY_BLESS=1 cargo test -p dilla-desktop --features automation -- parity_ native_` (every native golden above:
-quit, notify, shell, threads, members, bot, bot_admin, server_settings, voice and dms; the bless writes only the
-`native/` goldens, the web-reference tests in the same run compare as usual), or with the one test a row names, and
-look at each changed golden again before committing.
 | `native/commands-picker-open` | `/` typed in the composer (`commands/picker-open`): the command list of the built-in commands over it. A GPUI reference since the open-source pass (Jonas 2026-11-28) | `dilla-desktop::tests/bot::parity_commands_picker_open` |
 | `native/commands-picker-filtered` | `/rem` typed (`commands/picker-filtered`): the command list narrowed to the matching commands. A GPUI reference since the open-source pass (Jonas 2026-11-28) | `dilla-desktop::tests/bot::parity_commands_picker_filtered` |
 | `native/commands-picker-empty` | `/zzz` typed (`commands/picker-empty`): the no-match line with "Send as text" (inside the scroll's 4px padding, the button 28px inside its edges). A GPUI reference since the open-source pass (Jonas 2026-11-28) | `dilla-desktop::tests/bot::parity_commands_picker_empty` |
@@ -110,6 +103,13 @@ look at each changed golden again before committing.
 | `native/reactions-bar-b` | `reactions/bar-b`: 1440x900, twelve members, reaction chips (counts 11, 10, 3, 1 and a single chip) under several messages. A GPUI reference since the open-source pass (Jonas 2026-11-28) | `dilla-desktop::tests/reactions::parity_reactions_bar_b` |
 | `native/boot-revoked` | `boot/revoked`: the revoked device's boot splash (Boot.tsx), explaining that the account no longer accepts this device. A GPUI reference since the open-source pass (Jonas 2026-11-28) | `dilla-desktop::tests/shell::parity_boot_revoked` |
 | `native/boot-store-lost` | `boot/store-lost`: the lost store's boot splash (Boot.tsx). A GPUI reference since the open-source pass (Jonas 2026-11-28) | `dilla-desktop::tests/shell::parity_boot_store_lost` |
+| `native/shell-channel-view` | `shell/channel-view`: the channel view, 1280x800, one server, the member list closed (the fixture's `header-members` step). A GPUI reference since the open-source pass (Jonas 2026-11-28) | `parity/tests/screen::channel_view_two_fixtures` |
+
+Remake them after a deliberate change, on Linux, with
+`DILLA_PARITY_BLESS=1 cargo test -p dilla-desktop --features automation -- parity_ native_` (every native golden above:
+quit, notify, shell, threads, members, bot, bot_admin, server_settings, voice and dms; the bless writes only the
+`native/` goldens, the web-reference tests in the same run compare as usual), or with the one test a row names, and
+look at each changed golden again before committing.
 
 ## How they are made
 
