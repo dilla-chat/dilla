@@ -11,7 +11,7 @@ import (
 )
 
 // Task 12: the download page is always on, so --desktop-downloads is a deprecated no-op. It stays accepted because
-// CT 144's unit passes it, and a removed flag would be a usage error (exit 2) and a restart loop.
+// A production instance's unit passes it, and a removed flag would be a usage error (exit 2) and a restart loop.
 func TestServeDocumentsTheDeprecatedDownloadsFlag(t *testing.T) {
 	out, stderr, err := run(t, "serve", "--help")
 	if err != nil || stderr != "" {

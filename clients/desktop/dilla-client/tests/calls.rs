@@ -1995,7 +1995,7 @@ async fn rejoin_waits_for_pending_remove() {
     drop(host);
 }
 
-/// CT 144, 2026-11-25 (Casa Bonita): `rejoin_waits_for_pending_remove` with the managed Bot as the only other member.
+/// A production instance, 2026-11-25: `rejoin_waits_for_pending_remove` with the managed Bot as the only other member.
 /// Alice drops out of a call whose only other member is a Bot that stays in the room; the instance proposes the Remove
 /// of her leaf, and nobody can commit it: the gateway never elects a managed Bot. Her rejoins are refused
 /// `E_REMOVE_PENDING` until the room sweep's bots-only end closes the call and its group (two sweeps after she is

@@ -40,7 +40,6 @@ parity! {
     parity_threads_reply_chip => "reply-chip",
     parity_threads_reply_chip_b => "reply-chip-b",
     parity_threads_pane_open => "pane-open",
-    parity_threads_pane_open_b => "pane-open-b",
     parity_threads_count => "count",
     parity_threads_count_b => "count-b",
     // Task 19b: replies in the log and the open thread pane at the compact density (`"density": "compact"`).
@@ -48,10 +47,62 @@ parity! {
     parity_threads_pane_compact => "pane-compact",
     // Task 31: `/` typed in the thread's composer opens the command list over it.
     parity_threads_command_list => "command-list",
-    parity_threads_command_list_b => "command-list-b",
     // Task 41: a Bot's poll posted in the thread (`/poll create` from its composer) has its card in the pane.
     parity_threads_poll_card => "poll-card",
-    parity_threads_poll_card_b => "poll-card-b",
+}
+
+/// GPUI references since the open-source pass (Jonas 2026-11-28): the `-b` fixtures' text no longer names the maintainer's
+/// deployment, so their web frames (tied to the old fixture by digest) are gone and the screen is its own golden
+/// (`native/threads-<state>`). `prepare` is the fixture's steps, which a native screen does not replay.
+fn native_thread(state: &str, prepare: impl FnOnce(&mut Driver)) {
+    let report = dilla_parity::screen::assert_native_screen(
+        &fixture(state),
+        &format!("threads-{state}"),
+        prepare,
+    )
+    .unwrap_or_else(|e| panic!("threads/{state} differs from its golden shot: {e}"));
+    println!(
+        "SCREEN native/threads-{state}: {} text lines, chrome {:.4} %",
+        report.text_lines, report.chrome_pct
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_threads_pane_open_b() {
+    native_thread("pane-open-b", |app| {
+        app.click("thread-chip");
+        app.wait_idle();
+    });
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_threads_command_list_b() {
+    native_thread("command-list-b", |app| {
+        app.click("thread-chip");
+        app.wait_idle();
+        app.type_text("thread-composer", "/");
+        app.wait_idle();
+    });
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_threads_poll_card_b() {
+    native_thread("poll-card-b", |app| {
+        app.click("thread-chip");
+        app.wait_idle();
+    });
 }
 
 /// A GPUI-only reference (the web never draws a "load earlier" in a thread): `pane-open`'s world with 201 replies, so the

@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { Banner } from './Banner.tsx';
 
 // Every string is L-COPY-01's (onboarding.keys.registering, onboarding.error.*).
-const meta = { title: 'Form/Banner', component: Banner, args: { tone: 'info', children: 'Creating your account on dilla.thim.dev…' } } satisfies Meta<typeof Banner>;
+const meta = { title: 'Form/Banner', component: Banner, args: { tone: 'info', children: 'Creating your account on chat.example.org…' } } satisfies Meta<typeof Banner>;
 export default meta;
 type Story = StoryObj<typeof meta>;
 export const Info: Story = {};

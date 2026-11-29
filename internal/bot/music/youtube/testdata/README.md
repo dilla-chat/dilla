@@ -23,9 +23,9 @@ The extraction command used the resolver's exact argument sequence, substituting
 only configured executable paths and the canonical video URL:
 
 ```sh
-/home/thim/.cache/dilla-tmp/yt-dlp-venv/bin/yt-dlp \
+$HOME/.cache/dilla-tmp/yt-dlp-venv/bin/yt-dlp \
   --ignore-config --no-plugin-dirs --no-remote-components --flat-playlist \
-  --js-runtimes node:/home/thim/.local/share/nvm/v24.15.0/bin/node \
+  --js-runtimes node:"$(command -v node)" \
   --no-warnings --no-progress --color never --socket-timeout 10 \
   --extractor-retries 1 --playlist-end 501 --dump-single-json \
   'https://www.youtube.com/watch?v=aqz-KE-bpKQ'

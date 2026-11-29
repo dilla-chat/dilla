@@ -1,9 +1,10 @@
 # Dilla desktop
 
-The desktop client is the native Rust/GPUI program in `clients/desktop`. On Linux it is released as an **alpha**
-(`desktop-gpui-v0.2.0-alpha.N`): an AppImage, a tar.gz, a deb, an rpm and an AUR recipe, [installed by
-hand](#install-the-linux-alpha). From the first signed alpha on it checks for updates itself (the tray's "Check for
-updates"). On macOS and Windows it is built from source.
+The desktop client is the native Rust/GPUI program in `clients/desktop`. It is released as an **alpha**
+(`desktop-gpui-v0.2.0-alpha.N`): on Linux an AppImage, a tar.gz, a deb, an rpm and an AUR recipe, [installed by
+hand](#install-the-linux-alpha); on macOS a signed, notarized DMG and on Windows an installer ([Install on macOS and
+Windows](#install-on-macos-and-windows)). From the first signed alpha on it checks for updates itself (the tray's
+"Check for updates").
 
 **The Electron desktop app is discontinued.** Its last release is `desktop-v0.1.0-beta.5`. A copy you already
 installed keeps working against a compatible server, but it gets no further updates and no fixes.
@@ -14,8 +15,8 @@ server's `/desktop-auth` routes; an older instance cannot take them, and the app
 ## The native client (GPUI)
 
 The native client is written in Rust with the GPUI toolkit (`clients/desktop`) and draws the Signal screens at pixel
-parity with the Electron app on Linux. On Linux you install an alpha release; on macOS and Windows you build it from
-source. The list of what works, screen by screen, is in the
+parity with the Electron app on Linux. You install an alpha release on Linux, macOS or
+Windows. The list of what works, screen by screen, is in the
 [README](../../README.md#the-native-desktop-client-gpui).
 
 ![The native client: Midgard Crew with the channel list, a conversation in #general and the members](screenshots/gpui-shell-conversation.png)

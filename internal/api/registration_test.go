@@ -18,11 +18,11 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/store"
+	"github.com/dilla-chat/dilla/internal/testkit/fixturetime"
 )
 
 const apiRegistrationDir = "../../testkit/fixtures/registration"
@@ -79,8 +79,10 @@ func loadAPIRegistration() (apiRegistration, error) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return apiRegistration{}, err
 	}
-	if uint64(time.Now().Unix()) >= m.NotAfter {
-		return apiRegistration{}, errors.New("the fixture's leaf lifetimes have expired")
+	// The guest validates these leaves against the wasm clock newGroupsAPI gives it, which starts
+	// at fixturetime.Anchor, never against the wall clock.
+	if uint64(fixturetime.Anchor().Unix()) >= m.NotAfter {
+		return apiRegistration{}, errors.New("the wasm clock's anchor is past the fixture's leaf lifetimes")
 	}
 	var out apiRegistration
 	for _, f := range []struct {

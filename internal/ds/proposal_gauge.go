@@ -10,7 +10,7 @@ import (
 // a decrement can never take it below zero.
 //
 // A bare Inc/Dec gauge started at zero on every process start: a void of a proposal issued before
-// the restart (voidExpired, the closed-group void) then drove it negative — on CT 144 the closed
+// the restart (voidExpired, the closed-group void) then drove it negative — on a production instance the closed
 // call groups' backlog alone would have left it at about -63. Start seeds it from SQL
 // (CountLiveInstanceProposals), and Sweep re-seeds it every tick, which also corrects the paths
 // that end a proposal without decrementing (a commit deleting the refs it applied, a re-issue of a

@@ -69,7 +69,7 @@ export const Offline: Story = { render: () => <div style={{ ['--d-shell-h' as st
 export const LinkBannerDesktop: Story = {
   render: () => (
     <div style={{ ['--d-shell-h' as string]: '768px' }}>
-      <ComposedShell shell={{ banner: <LinkBanner status="offline" labels={{ offline: 'offline · reconnecting to dilla.thim.dev', connecting: 'connecting to dilla.thim.dev' }} /> }} />
+      <ComposedShell shell={{ banner: <LinkBanner status="offline" labels={{ offline: 'offline · reconnecting to chat.example.org', connecting: 'connecting to chat.example.org' }} /> }} />
     </div>
   ),
 };

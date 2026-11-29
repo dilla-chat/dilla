@@ -148,7 +148,10 @@ func TestSupervisorRestartsWithBackoff(t *testing.T) {
 		clk.Advance(d)
 		pid = keeper.waitStart(t)
 	}
-	// Sixty healthy seconds reset the backoff.
+	// Sixty healthy seconds reset the backoff. The keeper answers Start before the supervisor reads the clock for the
+	// child's start, so wait for the status to show this child first: advancing before that read would make the
+	// child 0 s old, not 60 s healthy.
+	waitRunning(t, s, pid)
 	clk.Advance(60 * time.Second)
 	keeper.exit(pid, "exit status 2")
 	if got := waitDelay(t, delays); got != 250*time.Millisecond {
@@ -157,9 +160,7 @@ func TestSupervisorRestartsWithBackoff(t *testing.T) {
 	clk.Advance(250 * time.Millisecond)
 	pid = keeper.waitStart(t)
 	// The keeper answers Start before the supervisor records the running child, so wait for the status to catch up.
-	for deadline := time.Now().Add(5 * time.Second); s.Status().PID != pid && time.Now().Before(deadline); {
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitRunning(t, s, pid)
 	if st := s.Status(); !st.Running || st.PID != pid || !st.Since.Equal(clk.Now()) {
 		t.Fatalf("status of a running child = %+v, want running pid %d since %s", st, pid, clk.Now())
 	}

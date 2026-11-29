@@ -51,7 +51,14 @@ fn parity_reactions_bar() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn parity_reactions_bar_b() {
-    parity("bar-b");
+    // A GPUI reference since the open-source pass (Jonas 2026-11-28): `native/reactions-bar-b`.
+    let report =
+        dilla_parity::screen::assert_native_screen(&fixture("bar-b"), "reactions-bar-b", |_| {})
+            .unwrap_or_else(|e| panic!("reactions/bar-b differs from its golden shot: {e}"));
+    eprintln!(
+        "native/reactions-bar-b: {} text lines, chrome {:.4}%",
+        report.text_lines, report.chrome_pct
+    );
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

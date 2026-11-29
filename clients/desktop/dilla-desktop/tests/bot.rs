@@ -121,7 +121,17 @@ fn parity_polls_fallback_b() {
     ignore = "references are Linux and macOS only"
 )]
 fn parity_commands_reminders() {
-    dilla_parity::screen::assert_screen(&fixture("commands/reminders.json")).unwrap();
+    // A GPUI reference since the open-source pass (Jonas 2026-11-28): `native/commands-reminders`; the closure is the fixture's steps.
+    dilla_parity::screen::assert_native_screen(
+        &fixture("commands/reminders.json"),
+        "commands-reminders",
+        |app| {
+            app.click("header-members");
+            app.click("topbar-bell");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("commands/reminders differs from its golden shot: {e}"));
 }
 
 #[test]
@@ -140,7 +150,16 @@ fn parity_commands_reminders_b() {
     ignore = "references are Linux and macOS only"
 )]
 fn parity_commands_picker_open() {
-    dilla_parity::screen::assert_screen(&fixture("commands/picker-open.json")).unwrap();
+    // A GPUI reference since the open-source pass (Jonas 2026-11-28): `native/commands-picker-open`; the closure is the fixture's steps.
+    dilla_parity::screen::assert_native_screen(
+        &fixture("commands/picker-open.json"),
+        "commands-picker-open",
+        |app| {
+            app.type_text("composer", "/");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("commands/picker-open differs from its golden shot: {e}"));
 }
 
 #[test]
@@ -149,7 +168,16 @@ fn parity_commands_picker_open() {
     ignore = "references are Linux and macOS only"
 )]
 fn parity_commands_picker_filtered() {
-    dilla_parity::screen::assert_screen(&fixture("commands/picker-filtered.json")).unwrap();
+    // A GPUI reference since the open-source pass (Jonas 2026-11-28): `native/commands-picker-filtered`; the closure is the fixture's steps.
+    dilla_parity::screen::assert_native_screen(
+        &fixture("commands/picker-filtered.json"),
+        "commands-picker-filtered",
+        |app| {
+            app.type_text("composer", "/rem");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("commands/picker-filtered differs from its golden shot: {e}"));
 }
 
 #[test]
@@ -158,7 +186,16 @@ fn parity_commands_picker_filtered() {
     ignore = "references are Linux and macOS only"
 )]
 fn parity_commands_picker_empty() {
-    dilla_parity::screen::assert_screen(&fixture("commands/picker-empty.json")).unwrap();
+    // A GPUI reference since the open-source pass (Jonas 2026-11-28): `native/commands-picker-empty`; the closure is the fixture's steps.
+    dilla_parity::screen::assert_native_screen(
+        &fixture("commands/picker-empty.json"),
+        "commands-picker-empty",
+        |app| {
+            app.type_text("composer", "/zzz");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("commands/picker-empty differs from its golden shot: {e}"));
 }
 
 /// A GPUI-only reference (`native/commands-picker-unavailable`, the docs' greyed command): `/announcement` in a server
@@ -228,7 +265,19 @@ fn parity_commands_picker_chip() {
     ignore = "references are Linux and macOS only"
 )]
 fn parity_commands_modlog_dialog() {
-    dilla_parity::screen::assert_screen(&fixture("commands/modlog-dialog.json")).unwrap();
+    // A GPUI reference since the open-source pass (Jonas 2026-11-28): `native/commands-modlog-dialog`; the closure is the fixture's steps.
+    dilla_parity::screen::assert_native_screen(
+        &fixture("commands/modlog-dialog.json"),
+        "commands-modlog-dialog",
+        |app| {
+            app.click("header-members");
+            app.type_text("composer", "/modlog");
+            app.press("enter");
+            app.press("enter");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("commands/modlog-dialog differs from its golden shot: {e}"));
 }
 
 /// `/delete` of Ada's own message asks first (builtin.ts:142, CommandHost.tsx's `ConfirmDialog`): "Delete this message?"
@@ -239,7 +288,21 @@ fn parity_commands_modlog_dialog() {
     ignore = "references are Linux and macOS only"
 )]
 fn parity_commands_confirm_delete() {
-    dilla_parity::screen::assert_screen(&fixture("commands/confirm-delete.json")).unwrap();
+    // A GPUI reference since the open-source pass (Jonas 2026-11-28): `native/commands-confirm-delete`; the closure is the fixture's steps.
+    dilla_parity::screen::assert_native_screen(
+        &fixture("commands/confirm-delete.json"),
+        "commands-confirm-delete",
+        |app| {
+            app.click("header-members");
+            app.type_text("composer", "/delete");
+            app.press("tab");
+            app.type_text("command-field-0", "morning");
+            app.press("tab");
+            app.press("enter");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("commands/confirm-delete differs from its golden shot: {e}"));
 }
 
 /// RemindersPopover.tsx: the bell opens the popover 36px under its top, its right edge 6px past the bell's, 342px wide,
@@ -3061,7 +3124,7 @@ fn a_poll_card_votes_and_its_creator_closes_it(cx: &mut gpui::TestAppContext) {
 }
 
 /// A GPUI-only reference (`native/commands-reminders-panel`, the docs' reminders panel): the bell's Reminders panel open
-/// over #general, in a world of fictional chat (the web's `commands/reminders` frame is kept for parity as it is).
+/// over #general, in a world of fictional chat (the web's `commands/reminders` frame was retired in the open-source pass, 2026-11-28; `native/commands-reminders` replaced it).
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),

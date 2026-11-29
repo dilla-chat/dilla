@@ -6,7 +6,7 @@ const meta = { title: 'Shell/LinkBanner', component: LinkBanner, parameters: { l
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-const labels = { offline: 'offline · reconnecting to dilla.thim.dev', connecting: 'connecting to dilla.thim.dev' };
+const labels = { offline: 'offline · reconnecting to chat.example.org', connecting: 'connecting to chat.example.org' };
 const frame = (el: React.ReactNode) => <div style={{ maxWidth: 390 }}>{el}</div>;
 
 export const Offline: Story = { args: { status: 'offline', labels }, render: args => frame(<LinkBanner {...args} />) };

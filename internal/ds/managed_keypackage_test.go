@@ -34,7 +34,7 @@ import (
 // This runs the real WASI KeyPackage validator against native Bot KeyPackages on SQLite and
 // Postgres. A separate human fixture is deliberately rejected for the Bot installation.
 func TestManagedBotKeyPackageReceiptSurvivesConsumptionAndGenerationChange(t *testing.T) {
-	h := newDSHarness(t)
+	h := newDSHarnessAt(t, 0, 2, nativeBotFixtureNow(t))
 	ctx := context.Background()
 	fixture := loadNativeBotKeyPackageFixture(t)
 	device, user, credential, batches := fixture.rows(t)
@@ -738,7 +738,10 @@ func newManagedPostgresDS(t *testing.T, dsn string) (store.Repository, store.Rep
 	}
 	repo := postgres.New(db)
 	t.Cleanup(func() { _ = repo.Close() })
-	clk := clock.NewFake(time.Unix(time.Now().Unix(), 0))
+	// The SQLite leg's clock (nativeBotFixtureNow): the guest validates the native Bot fixture's
+	// KeyPackage lifetimes against it, so it must be a fixed instant inside them, not the wall
+	// clock, under which they expire on a fixed date.
+	clk := clock.NewFake(nativeBotFixtureNow(t))
 	keys := testInstanceKeys(t)
 	wasm, err := mlswasi.New(context.Background(), loadWasmForDS(t), mlswasi.Options{PoolSize: 2, CacheDir: sharedWasmCacheDir(t), Now: clk.Now})
 	if err != nil {
@@ -800,6 +803,30 @@ type nativeBotKeyPackage struct {
 	KeyPackageBase64 string `json:"key_package_base64"`
 	KeyPackageRefHex string `json:"key_package_ref_hex"`
 	LastResort       bool   `json:"last_resort"`
+}
+
+// nativeBotFixtureNow is the instant every test that validates the committed native Bot
+// KeyPackages runs at: 30 s after the fixture's generated_at, as internal/mlswasi's own native Bot
+// test does.
+//
+// Not fixturetime.Anchor. The native Bot packages are written by the production Bot path
+// (core/dilla-core/tests/native_bot_keypackages_fixture.rs drives ClientCore's bootstrap and
+// KeyPackage intent), so they carry the production 90-day lifetime, while the testkit fixtures the
+// anchor is computed from are valid for a century and the anchor sits near the end of that. Giving
+// the Bot packages a long lifetime instead would need a test seam inside the production Bot
+// KeyPackage path, and the packages would then no longer be what a Bot publishes. Their own
+// generation time keeps them honest: every package is 30 s old with ~90 days left, which the
+// default MaxKeyPackageLifetime (91 days) accepts. The testkit fixtures are valid here too (their
+// not_before is dilla-core's FIXTURE_NOT_BEFORE, 2026-01-01), so a test may also register a
+// committed group at this instant; it must not publish a testkit KeyPackage here, whose ~100
+// remaining years the default policy refuses.
+func nativeBotFixtureNow(t *testing.T) time.Time {
+	t.Helper()
+	fixture := loadNativeBotKeyPackageFixture(t)
+	if fixture.GeneratedAt <= 0 {
+		t.Fatalf("native Bot fixture generated_at = %d", fixture.GeneratedAt)
+	}
+	return time.Unix(fixture.GeneratedAt+30, 0)
 }
 
 func loadNativeBotKeyPackageFixture(t *testing.T) nativeBotKeyPackageFixture {

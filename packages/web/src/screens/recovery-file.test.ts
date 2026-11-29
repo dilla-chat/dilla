@@ -4,7 +4,7 @@ import { instanceSlug, recoveryKeyFile } from './recovery-file.ts';
 
 describe('instanceSlug', () => {
   it('keeps a plain host name', () => {
-    expect(instanceSlug('dilla.thim.dev')).toBe('dilla.thim.dev');
+    expect(instanceSlug('chat.example.org')).toBe('chat.example.org');
     expect(instanceSlug('Midgard Crew')).toBe('midgard-crew');
   });
   it('drops a bidi override, so nothing reorders the name in a download list', () => {

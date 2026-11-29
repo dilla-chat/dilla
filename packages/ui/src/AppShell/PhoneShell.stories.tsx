@@ -205,7 +205,7 @@ export const Offline: Story = {
   render: () => (
     <Phone>
       <AppShell {...common} layout="phone" phonePane="list" rail={rail} sidebar={serverChannels} tabBar={tabBar('servers')}
-        banner={<LinkBanner status="offline" labels={{ offline: 'offline · reconnecting to dilla.thim.dev', connecting: 'connecting to dilla.thim.dev' }} />}>{null}</AppShell>
+        banner={<LinkBanner status="offline" labels={{ offline: 'offline · reconnecting to chat.example.org', connecting: 'connecting to chat.example.org' }} />}>{null}</AppShell>
     </Phone>
   ),
 };
@@ -214,7 +214,7 @@ export const CallBarOnList: Story = {
   render: () => <Phone><AppShell {...common} layout="phone" phonePane="list" rail={rail} sidebar={serverChannels} tabBar={tabBar('servers')} callBar={callBar}>{null}</AppShell></Phone>,
 };
 // A channel the server can read: the small eye stays beside the title on a phone.
-const readableHeader = <ChannelHeader name="lfg" readable readableLabel="readable by dilla.thim.dev" phone={{ backLabel: 'back to channels', onBack: noop, menu }} />;
+const readableHeader = <ChannelHeader name="lfg" readable readableLabel="readable by chat.example.org" phone={{ backLabel: 'back to channels', onBack: noop, menu }} />;
 export const ReadableChannelView: Story = {
   render: () => (
     <Phone><AppShell {...common} layout="phone" phonePane="view" tabBar={tabBar('servers')} rail={rail} sidebar={serverChannels} header={readableHeader} composer={composer}>{log}</AppShell></Phone>

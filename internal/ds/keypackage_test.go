@@ -297,10 +297,19 @@ func TestPublishRefusesAKeyPackageWhoseLifetimeExceedsThePolicyMaximum(t *testin
 	h := newDSHarness(t)
 	_, session, blob, info := h.keyPackageOwner(t)
 
-	// The fixture's own lifetime is 90 days; a policy that allows 30 must refuse it. This is the
-	// route end to end: the guest accepts the package, the delivery service does not.
+	// What the policy bounds is the lifetime still ahead of the package on the delivery service's
+	// clock, not_after - now. The harness clock is fixed (fixturetime.Anchor), so this is the same
+	// on every date the test runs; it used to be measured against the wall clock, and the publish
+	// stopped being refused once the fixture had fewer than 30 days left. A policy one second
+	// tighter than what remains must refuse the package. This is the route end to end: the guest
+	// accepts the package, the delivery service does not.
+	remaining := time.Unix(int64(info.NotAfter), 0).Sub(h.clk.Now())
+	if remaining <= time.Second || remaining > ds.DefaultPolicy().MaxKeyPackageLifetime {
+		t.Fatalf("the fixture package has %s left at the harness clock, want 1s < left <= the default "+
+			"policy's %s", remaining, ds.DefaultPolicy().MaxKeyPackageLifetime)
+	}
 	tight := ds.DefaultPolicy()
-	tight.MaxKeyPackageLifetime = 30 * 24 * time.Hour
+	tight.MaxKeyPackageLifetime = remaining - time.Second
 	strict, err := ds.New(ds.Options{
 		Store: h.repo, Wasm: h.wasm, Gateway: h.gw, Clock: h.clk,
 		Keys: testInstanceKeys(t), Policy: tight, Channels: h.channels, ACL: h.acl,
@@ -319,12 +328,39 @@ func TestPublishRefusesAKeyPackageWhoseLifetimeExceedsThePolicyMaximum(t *testin
 		t.Fatalf("%d rows were written for a refused publish, want 0", total)
 	}
 
-	// The default policy accepts the same package, and the row carries the guest's not_after.
+	// The default policy accepts the same package (fixturetime.Remaining of its lifetime is left at the
+	// anchor, under the 91-day maximum), and the row carries the guest's not_after.
 	if _, err := h.ds.PublishKeyPackages(context.Background(), session, [][]byte{blob}, nil); err != nil {
-		t.Fatalf("the default policy must accept a client-default 90-day package: %v", err)
+		t.Fatalf("the default policy must accept a package with %s left: %v", remaining, err)
 	}
 	if got := h.keyPackageExpiry(t); got != int64(info.NotAfter) {
 		t.Fatalf("stored expires = %d, want the package's not_after %d", got, info.NotAfter)
+	}
+}
+
+// The backstop for the testkit's century-long KeyPackages: they are valid to the guest (OpenMLS checks
+// only `not_before <= now < not_after`), so it is the delivery service's default 91-day maximum that
+// refuses one. The harness clock sits at the native Bot fixture's generation time, far from the end of the
+// fixtures' lifetime, so about a century is still ahead of the package.
+func TestDefaultPolicyRefusesACenturyLongTestkitKeyPackage(t *testing.T) {
+	h := newDSHarnessAt(t, 0, 2, nativeBotFixtureNow(t))
+	_, session, blob, info := h.keyPackageOwner(t)
+
+	remaining := time.Unix(int64(info.NotAfter), 0).Sub(h.clk.Now())
+	if remaining < 90*365*24*time.Hour {
+		t.Fatalf("the testkit KeyPackage has %s left at the harness clock, want about a century", remaining)
+	}
+	if got := ds.DefaultPolicy().MaxKeyPackageLifetime; got != 91*24*time.Hour {
+		t.Fatalf("the default policy's maximum is %s, want 91 days", got)
+	}
+
+	_, err := h.ds.PublishKeyPackages(context.Background(), session, [][]byte{blob}, nil)
+	var dsErr *ds.Error
+	if !errors.As(err, &dsErr) || dsErr.Code != "E_COMMIT_INVALID" {
+		t.Fatalf("got %v, want E_COMMIT_INVALID for a century-long lifetime under the default policy", err)
+	}
+	if total := h.countRows(t, "key_packages"); total != 0 {
+		t.Fatalf("%d rows were written for a refused publish, want 0", total)
 	}
 }
 

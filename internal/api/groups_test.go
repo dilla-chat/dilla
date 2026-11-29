@@ -26,6 +26,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/mlswasi"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
+	"github.com/dilla-chat/dilla/internal/testkit/fixturetime"
 )
 
 // The three routes of endpoints 1-3, end to end over a real mux, a real session, a real delivery
@@ -389,8 +390,10 @@ func newGroupsAPIWithHandler(t *testing.T, handler http.Handler, deps api.Deps, 
 	f := apiFixtureData(t)
 
 	// The guest validates every leaf's KeyPackage lifetime against the clock it is given, so the
-	// harness clock must sit inside the committed fixture's validity window.
-	clk := clock.NewFake(time.Unix(time.Now().Unix(), 0))
+	// harness clock must sit inside the committed fixture's validity window: a fixed instant read
+	// from the fixtures' manifests (fixturetime.Anchor), not the wall clock, which leaves the
+	// window on a date and fails these tests from then on.
+	clk := clock.NewFake(fixturetime.Anchor())
 	ctx := context.Background()
 	wasm, err := mlswasi.New(ctx, f.wasm, mlswasi.Options{
 		PoolSize: 2, CacheDir: apiWasmCacheDir(t), Now: clk.Now,

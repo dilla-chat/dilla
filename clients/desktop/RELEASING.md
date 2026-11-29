@@ -38,7 +38,7 @@ build-provenance attestation. The AUR recipe is a release asset only; nobody pub
    gh attestation verify dilla-0.2.0-alpha.N-linux-x64.AppImage --repo dilla-chat/dilla
    ```
 
-There is no server change in a desktop release, so no Homelab upgrade follows it.
+There is no server change in a desktop release, so no server upgrade follows it.
 
 ### When a run fails
 
@@ -133,7 +133,7 @@ publishes.
    node scripts/desktop-gpui-feed.mjs verify desktop-gpui-alpha.json desktop-gpui-alpha.json.sig
    ```
 
-4. Once the feed is live, the Homelab session can set `--desktop-downloads-channel=gpui-alpha` on CT 144 (D7).
+4. Once the feed is live, the operator can set `--desktop-downloads-channel=gpui-alpha` on a production instance (D7).
 
 ### Dry run (D9)
 

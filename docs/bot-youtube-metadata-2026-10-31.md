@@ -77,13 +77,13 @@ enqueue, obtaining complete video metadata.
 
 ## Environment and extraction
 
-Host execution in `/home/thim/.cache/dilla-combined`, using:
+Host execution in `$HOME/.cache/dilla-combined`, using:
 
-- `/home/thim/.cache/dilla-tmp/yt-dlp-venv/bin/yt-dlp`: `2026.10.21`;
+- `$HOME/.cache/dilla-tmp/yt-dlp-venv/bin/yt-dlp`: `2026.10.21`;
   installed `yt-dlp-ejs`: `0.8.0` (the versions locked by
   `experiments/bot-providers/youtube-requirements.txt`).
-- `/home/thim/.cache/dilla-tmp/youtube-tools/bin/yt-dlp`: also `2026.10.21`.
-- Node `/home/thim/.local/share/nvm/v24.15.0/bin/node`: `v24.15.0`;
+- `$HOME/.cache/dilla-tmp/youtube-tools/bin/yt-dlp`: also `2026.10.21`.
+- Node (`node` on the `PATH`): `v24.15.0`;
   host Python `3.14.8`; `/usr/bin/bwrap`.
 
 Direct extraction used exactly the resolver's arguments, including

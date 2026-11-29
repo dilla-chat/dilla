@@ -91,8 +91,8 @@ describe('ChannelHeader', () => {
   it('shows the readable glyph with its default name, or the name the caller gives', () => {
     const { rerender } = render(<ChannelHeader name="lfg" readable />);
     expect(screen.getByRole('img', { name: 'Readable by this server' }).querySelector('[data-icon="eye"]')).not.toBeNull();
-    rerender(<ChannelHeader name="lfg" readable readableLabel="readable by dilla.thim.dev" />);
-    expect(screen.getByRole('img', { name: 'readable by dilla.thim.dev' })).toBeInTheDocument();
+    rerender(<ChannelHeader name="lfg" readable readableLabel="readable by chat.example.org" />);
+    expect(screen.getByRole('img', { name: 'readable by chat.example.org' })).toBeInTheDocument();
   });
 
   it('holds nothing focusable', () => {
@@ -171,8 +171,8 @@ describe('ChannelHeader', () => {
       expect(h.querySelector('[data-icon="at-sign"]')).not.toBeNull();
     });
     it('keeps the readable cue next to the title on a phone', () => {
-      const { container } = render(<ChannelHeader name="lfg" readable readableLabel="readable by dilla.thim.dev" phone={{ backLabel: 'back', onBack: () => {} }} />);
-      const cue = screen.getByRole('img', { name: 'readable by dilla.thim.dev' });
+      const { container } = render(<ChannelHeader name="lfg" readable readableLabel="readable by chat.example.org" phone={{ backLabel: 'back', onBack: () => {} }} />);
+      const cue = screen.getByRole('img', { name: 'readable by chat.example.org' });
       expect(cue.querySelector('[data-icon="eye"]')).not.toBeNull();
       expect(container.querySelector('.d-phone-header')).toContainElement(cue);
       expect(screen.getByRole('heading', { level: 2 })).toHaveAccessibleName('lfg');

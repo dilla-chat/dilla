@@ -48,6 +48,16 @@ pub use config::{
     PADDING_SIZE, build_key_package, build_key_package_with_expiry, create_config,
     group_context_extensions, join_config, leaf_capabilities, rotate_external_senders_extensions,
 };
+// Test-only (feature `testkit`): long-lived leaves for the committed MLS fixtures. See
+// `config::FIXTURE_LIFETIME_SECS`.
+#[cfg(all(
+    feature = "testkit",
+    any(not(target_arch = "wasm32"), target_os = "unknown")
+))]
+pub use config::{
+    FIXTURE_LIFETIME_SECS, FIXTURE_NOT_BEFORE, build_fixture_key_package, fixture_create_config,
+    fixture_lifetime,
+};
 #[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
 pub use group::{
     CommitBundle, DillaGroup, DillaProcessed, MediaEpoch, MlsError, ReceivedApplication,

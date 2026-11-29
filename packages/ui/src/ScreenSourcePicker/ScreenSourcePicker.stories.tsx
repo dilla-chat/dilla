@@ -9,7 +9,7 @@ const icon = (hue: number): string =>
 const SOURCES: ScreenSourceTile[] = [
   { id: 's1', name: 'Built-in Retina Display', kind: 'screen', thumbnail: shot(210, 'Built-in'), icon: null },
   { id: 's2', name: 'Studio Display', kind: 'screen', thumbnail: shot(150, 'Studio Display'), icon: null },
-  { id: 'w1', name: 'Terminal — ssh homelab', kind: 'window', thumbnail: shot(100, 'Terminal'), icon: icon(100) },
+  { id: 'w1', name: 'Terminal — ssh build-box', kind: 'window', thumbnail: shot(100, 'Terminal'), icon: icon(100) },
   { id: 'w2', name: 'Notes', kind: 'window', thumbnail: shot(45, 'Notes'), icon: icon(45) },
   { id: 'w3', name: 'Figma — dilla signal handoff with a very long window title', kind: 'window', thumbnail: shot(280, 'Figma'), icon: icon(280) },
   { id: 'w4', name: 'Minimised window', kind: 'window', thumbnail: null, icon: null },

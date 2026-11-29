@@ -24,6 +24,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/mlswasi"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
+	"github.com/dilla-chat/dilla/internal/testkit/fixturetime"
 )
 
 // Row 10 answers `201 [count]`, and row 11 answers the three-element
@@ -469,8 +470,9 @@ func apiKeyPackageInfo(t *testing.T) mlswasi.KeyPackageInfo {
 	ctx := context.Background()
 	f := apiFixtureData(t)
 	// A runtime of its own, over the SAME compilation cache the harness uses, so this costs a
-	// module instantiation rather than a compile.
-	rt, err := mlswasi.New(ctx, f.wasm, mlswasi.Options{PoolSize: 1, CacheDir: apiWasmCacheDir(t)})
+	// module instantiation rather than a compile. Its clock is the harness's wasm clock
+	// (fixturetime.Anchor): the guest checks the package's signed lifetime against it.
+	rt, err := mlswasi.New(ctx, f.wasm, mlswasi.Options{PoolSize: 1, CacheDir: apiWasmCacheDir(t), Now: fixturetime.Now})
 	if err != nil {
 		t.Fatalf("mlswasi.New: %v", err)
 	}

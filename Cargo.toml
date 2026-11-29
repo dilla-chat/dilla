@@ -20,6 +20,7 @@ exclude = ["core/vendor", "experiments/gpui-*"]
 
 [workspace.package]
 edition = "2024"
+license = "AGPL-3.0-or-later"
 rust-version = "1.98"
 repository = "https://github.com/dilla-chat/dilla"
 

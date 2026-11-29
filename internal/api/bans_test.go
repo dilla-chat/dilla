@@ -25,6 +25,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
 	"github.com/dilla-chat/dilla/internal/store"
+	"github.com/dilla-chat/dilla/internal/testkit/fixturetime"
 )
 
 // recordingDS records the proposals a handler sends to the delivery service.
@@ -862,9 +863,10 @@ func newRealDS(t *testing.T, e *env) (*ds.DS, id.ID) {
 	f := apiFixtureData(t)
 	ctx := context.Background()
 	// The guest validates the fixture's KeyPackage lifetimes against its own
-	// clock, which must sit inside their validity window; the handlers' clock is
+	// clock, which must sit inside their validity window (fixturetime.Anchor,
+	// never the wall clock, which leaves it on a date); the handlers' clock is
 	// the harness's.
-	wasmClk := clock.NewFake(time.Unix(time.Now().Unix(), 0))
+	wasmClk := clock.NewFake(fixturetime.Anchor())
 	wasm, err := mlswasi.New(ctx, f.wasm, mlswasi.Options{
 		PoolSize: 2, CacheDir: apiWasmCacheDir(t), Now: wasmClk.Now,
 	})

@@ -10,7 +10,7 @@ account again. Wireframed before it is built (F16). Built by web-2a task 16 (`Re
 ceremony is `01-onboarding.md`; the recovery key it shows is `02-recovery-key.md`.
 
 Every user-visible string is a key of `packages/web/src/strings/en.ts`; the "Copy" table at the end is
-the exact English text. `{instance}` is `AccountState.instance.name` (for example `dilla.thim.dev`),
+the exact English text. `{instance}` is `AccountState.instance.name` (for example `chat.example.org`),
 `{username}` the username the person typed in step 1 as the server stored it, `{n}` a number,
 `{seconds}` a whole number, `{code}` an error code such as `E_CORE_STATE`, `{when}` a time
 from `formatTime` (today) or a date from `formatDay` (earlier).
@@ -130,10 +130,10 @@ Onboarding step 2 with the entry (the rest of onboarding is unchanged):
 | [D] DILLA_                                                                                   |
 +----------------------------------------------------------------------------------------------+
 |                                                                                              |
-|                      Join dilla.thim.dev                                  <h1>, has focus    |
+|                      Join chat.example.org                                <h1>, has focus    |
 |                      Step 1 of 6                                                             |
 |                                                                                              |
-|                      You need an invite from someone on dilla.thim.dev. Paste it below.      |
+|                      You need an invite from someone on chat.example.org. Paste it below.    |
 |                                                                                              |
 |                      Invite                                                                  |
 |                      +--------------------------------------------------+                    |
@@ -153,10 +153,10 @@ Step 1, login:
 | [D] DILLA_                                                                                   |
 +----------------------------------------------------------------------------------------------+
 |                                                                                              |
-|                      Sign in to dilla.thim.dev                            <h1>, has focus    |
+|                      Sign in to chat.example.org                          <h1>, has focus    |
 |                      Step 1 of 4                                                             |
 |                                                                                              |
-|                      Use the username and password of your account on dilla.thim.dev.        |
+|                      Use the username and password of your account on chat.example.org.      |
 |                                                                                              |
 |                      Username                                                                |
 |                      +--------------------------------------------------+                    |
@@ -189,7 +189,7 @@ Step 2, second factor:
 |                      +--------------------------------------------------+                    |
 |                      [ Use a backup code instead ]                        (ghost button)     |
 |                      Lost your phone? Use a backup code, or ask the operator of              |
-|                      dilla.thim.dev to reset your second factor.                             |
+|                      chat.example.org to reset your second factor.                           |
 |                      --------------------------------------------------                      |
 |                                               [ Cancel ]    [ Continue ]                     |
 +----------------------------------------------------------------------------------------------+
@@ -212,7 +212,7 @@ Step 2, code form after a passkey that did not check the person (the note sits a
 ```
 |                      Your second factor                                   <h1>, has focus    |
 |                      Step 2 of 4                                                             |
-|                      This passkey did not check that it is you, so dilla.thim.dev also       |
+|                      This passkey did not check that it is you, so chat.example.org also     |
 |                      asks for your code.                                                     |
 |                      Enter the six-digit code from your authenticator app.                   |
 |                      Code                                                                    |
@@ -305,7 +305,7 @@ Step 4, done:
 |                      You’re in                                            <h1>, has focus    |
 |                      Step 4 of 4                                                             |
 |                                                                                              |
-|                      This browser is now a device of ada on dilla.thim.dev. Messages sent    |
+|                      This browser is now a device of ada on chat.example.org. Messages sent  |
 |                      before now are not shown here.                                          |
 |                      --------------------------------------------------                      |
 |                                                          [ Open dilla ]                      |
@@ -322,10 +322,10 @@ field keeps one line and scrolls inside itself.
 +--------------------------------------+   +--------------------------------------+
 | [D] DILLA_                           |   | [D] DILLA_                           |
 +--------------------------------------+   +--------------------------------------+
-|  Sign in to dilla.thim.dev           |   |  Your second factor                  |
+|  Sign in to chat.example.org         |   |  Your second factor                  |
 |  Step 1 of 4                         |   |  Step 2 of 4                         |
 |  Use the username and password of    |   |  Enter the six-digit code from your  |
-|  your account on dilla.thim.dev.     |   |  authenticator app.                  |
+|  your account on chat.example.org.   |   |  authenticator app.                  |
 |  Username                            |   |  Code                                |
 |  +--------------------------------+  |   |  +--------------------------------+  |
 |  | ada                            |  |   |  | 482913                         |  |
@@ -345,7 +345,7 @@ field keeps one line and scrolls inside itself.
 |  Your recovery key                   |   |  You’re in                           |
 |  Step 3 of 4                         |   |  Step 4 of 4                         |
 |  Type or paste the 52-character      |   |  This browser is now a device of ada |
-|  recovery key you wrote down when    |   |  on dilla.thim.dev. Messages sent    |
+|  recovery key you wrote down when    |   |  on chat.example.org. Messages sent  |
 |  you created the account. Spaces and |   |  before now are not shown here.      |
 |  hyphens do not matter. Backup codes |   |  ------------------------------      |
 |  are not your recovery key: they     |   |                    [ Open dilla ]    |
@@ -432,12 +432,12 @@ takes focus (after the frame focused the new step's heading), and the warn banne
 `signin.error.totpFailed` stands first in the step's body:
 
 ```
-|                      Sign in to dilla.thim.dev                                               |
+|                      Sign in to chat.example.org                                             |
 |                      Step 1 of 4                                                             |
 |                      +------------------------------------------------------------------+    |
 |                      | ▲ That code did not work. Sign in again with a fresh code.       |    |
 |                      +------------------------------------------------------------------+    |
-|                      Use the username and password of your account on dilla.thim.dev.        |
+|                      Use the username and password of your account on chat.example.org.      |
 |                                                                                              |
 |                      Username                                                                |
 |                      +--------------------------------------------------+                    |
@@ -469,7 +469,7 @@ is the only way on:
 |                      Your recovery key                                    <h1>, has focus    |
 |                      Step 3 of 4                                                             |
 |                      +------------------------------------------------------------------+    |
-|                      | ✕ This account has no recovery data on dilla.thim.dev. It was    |    |
+|                      | ✕ This account has no recovery data on chat.example.org. It was    |  |
 |                      |   created before recovery existed, and its browser has not been  |    |
 |                      |   online since. Open it there first.                             |    |
 |                      +------------------------------------------------------------------+    |
@@ -484,7 +484,7 @@ read): the same view, with the danger banner `signin.error.noBackupState` in pla
 
 ```
 |                      +------------------------------------------------------------------+    |
-|                      | ✕ This account has no backup to recover from on dilla.thim.dev.  |    |
+|                      | ✕ This account has no backup to recover from on chat.example.org.  |  |
 |                      |   Sign in on a device that still holds this account and open     |    |
 |                      |   dilla there; it repairs the backup. Then try again.            |    |
 |                      +------------------------------------------------------------------+    |
@@ -502,13 +502,13 @@ enabled again. From step 1 focus stays on the pressed button and the banner anno
 (danger), on step 1:
 
 ```
-|                      Sign in to dilla.thim.dev                                               |
+|                      Sign in to chat.example.org                                             |
 |                      Step 1 of 4                                                             |
 |                      +------------------------------------------------------------------+    |
-|                      | ✕ This account already has as many devices as dilla.thim.dev     |    |
+|                      | ✕ This account already has as many devices as chat.example.org   |    |
 |                      |   allows. Remove one in Settings on another device first.        |    |
 |                      +------------------------------------------------------------------+    |
-|                      Use the username and password of your account on dilla.thim.dev.        |
+|                      Use the username and password of your account on chat.example.org.      |
 ```
 
 Too many attempts (`E_RATE_LIMITED` 429 from `signInLogin`, `signInTotp` or `signInKey`: the login, the
@@ -519,12 +519,12 @@ banner, `signin.error.tooMany`, on step 1 (the worker leaves or returns the phas
 the username kept and the same focus rules as the device cap:
 
 ```
-|                      Sign in to dilla.thim.dev                                               |
+|                      Sign in to chat.example.org                                             |
 |                      Step 1 of 4                                                             |
 |                      +------------------------------------------------------------------+    |
 |                      | ▲ Too many sign-in attempts. Try again in 40 s.                  |    |
 |                      +------------------------------------------------------------------+    |
-|                      Use the username and password of your account on dilla.thim.dev.        |
+|                      Use the username and password of your account on chat.example.org.      |
 ```
 
 Network failure and other refusals: a `Banner` is the first child of the body of the step `account.phase`
@@ -540,13 +540,13 @@ and the page reloads to `/welcome?signin=evicted`, where onboarding step 1 shows
 way the page never shows the revoked splash for it:
 
 ```
-|                      Sign in to dilla.thim.dev                            <h1>, has focus    |
+|                      Sign in to chat.example.org                          <h1>, has focus    |
 |                      Step 1 of 4                                                             |
 |                      +------------------------------------------------------------------+    |
 |                      | ✕ Someone else is signing in to this account. Change your        |    |
 |                      |   password from a device you still have, or ask the operator.    |    |
 |                      +------------------------------------------------------------------+    |
-|                      Use the username and password of your account on dilla.thim.dev.        |
+|                      Use the username and password of your account on chat.example.org.      |
 ```
 
 The devices changed while signing in (`E_LIST_RACE`, from `signInKey`): another device published a new
@@ -558,13 +558,13 @@ start and enters the key last, after the next login and factor. The query is dro
 the connect step:
 
 ```
-|                      Join dilla.thim.dev                                  <h1>, has focus    |
+|                      Join chat.example.org                                <h1>, has focus    |
 |                      Step 1 of 6                                                             |
 |                      +------------------------------------------------------------------+    |
 |                      | ▲ The account’s devices changed while you were signing in. Sign  |    |
 |                      |   in again.                                                      |    |
 |                      +------------------------------------------------------------------+    |
-|                      You need an invite from someone on dilla.thim.dev. Paste it below.      |
+|                      You need an invite from someone on chat.example.org. Paste it below.    |
 |                      ...                                                                     |
 |                      [ Use an existing account ]                          (ghost button)     |
 ```
@@ -573,8 +573,8 @@ Closed instance (`instance.registrationMode` 2, `instance.passwordSignup` true):
 `01-onboarding.md` gains the entry, so an existing account can still add a browser:
 
 ```
-|                      dilla.thim.dev is not taking new accounts            <h1>, has focus    |
-|                      Ask the host of dilla.thim.dev when sign-ups open again.                |
+|                      chat.example.org is not taking new accounts            <h1>, has focus  |
+|                      Ask the host of chat.example.org when sign-ups open again.              |
 |                      [ Use an existing account ]                          (ghost button)     |
 ```
 

@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/dilla-chat/dilla/internal/testkit/fixturetime"
 )
 
 // fixtureDir is testkit/fixtures/ds-1500 relative to internal/mlswasi.
@@ -99,10 +101,12 @@ func loadWasm(tb testing.TB) []byte {
 	return b
 }
 
-// loadDS1500 reads the committed 1,500-leaf fixture and refuses to run once its
-// KeyPackage lifetimes have expired, because PublicGroup::from_external
-// validates every leaf's lifetime and would otherwise fail with an opaque MLS
-// error (gap-18 item 10).
+// loadDS1500 reads the committed 1,500-leaf fixture and refuses to run when the
+// test clock (fixturetime.Anchor, what newTestRuntime hands the guest) is not
+// inside its KeyPackage lifetimes, because PublicGroup::from_external validates
+// every leaf's lifetime and would otherwise fail with an opaque MLS error
+// (gap-18 item 10). The wall clock plays no part: it would expire the fixture
+// on a date rather than on a change.
 func loadDS1500(tb testing.TB) fixture {
 	tb.Helper()
 
@@ -126,10 +130,10 @@ func loadDS1500(tb testing.TB) fixture {
 			tb.Fatalf("manifest.json: field %q missing or zero", key)
 		}
 	}
-	if now := uint64(time.Now().Unix()); now >= m.NotAfter {
-		tb.Fatalf("fixture expired at %s (now %s), run\n"+
+	if anchor := fixturetime.Anchor(); uint64(anchor.Unix()) >= m.NotAfter {
+		tb.Fatalf("the test clock's anchor %s is past the fixture's expiry %s, run\n"+
 			"  cargo run -p dilla-testkit --bin dilla-testkit -- gen-public-group --leaves 1500 --out testkit/fixtures/ds-1500/",
-			time.Unix(int64(m.NotAfter), 0).UTC(), time.Unix(int64(now), 0).UTC())
+			anchor.UTC(), time.Unix(int64(m.NotAfter), 0).UTC())
 	}
 
 	read := func(name string) []byte {

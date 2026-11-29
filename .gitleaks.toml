@@ -1,0 +1,21 @@
+# gitleaks config for dilla. A full-history scan (2026-11-28, gitleaks v8.21.2, 4655 commits) found no real
+# secret: every finding was a test constant, a protocol vector, a fixture, a throwaway test key or vendored code.
+# Those paths are allow-listed here so a scan shows only new findings. Never allow-list a path that ships.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test data, vectors, fixtures and vendored code"
+paths = [
+  '''(^|/)testdata/''',
+  '''_test\.go$''',
+  '''\.test\.(ts|tsx|mjs)$''',
+  '''\.spec\.ts$''',
+  '''^protocol/vectors/''',
+  '''^testkit/''',
+  '''^core/vendor/''',
+  '''^clients/desktop/parity/''',
+  '''^packages/client-core/src/testing/''',
+  '''^docs/superpowers/''',
+  '''^scripts/check-ci-workflow\.mjs$''',
+]

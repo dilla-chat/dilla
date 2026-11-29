@@ -658,7 +658,7 @@ func TestMetricsIsNotOpenWhenNoScrapeTokenWasSupplied(t *testing.T) {
 }
 
 // goToolPath resolves the `go` command to shell out to. It must NOT be a
-// literal absolute path: the toolchain lives at /home/thim/.local/go on the
+// literal absolute path: the toolchain lives under the developer's own GOROOT on a
 // development box and under /opt/hostedtoolcache/go/<version>/x64 on the CI
 // runner actions/setup-go provisions, so a hard-coded path makes exec.Command
 // fail to start in CI ("fork/exec …: no such file or directory") and turns the

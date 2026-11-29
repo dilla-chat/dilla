@@ -112,8 +112,8 @@ func TestRootServeRefusesTheBot(t *testing.T) {
 	if leg := doctorBotLeg(c); !strings.Contains(leg.Detail, "runs as root") {
 		t.Fatalf("doctor as root over a data directory it cannot judge = %+v", leg)
 	}
-	// An operator's root shell on a normal install (v0.1.0-bot2 on CT 144): the data directory is dillad's, so the
-	// serve is not root and doctor must not send the operator after a problem that does not exist.
+	// An operator's root shell on a normal install (v0.1.0-bot2 on a production instance): the data directory is dillad's,
+	// so the serve is not root and doctor must not send the operator after a problem that does not exist.
 	dataDirOwner = func(string) (int, bool) { return 997, true }
 	if leg := doctorBotLeg(c); strings.Contains(leg.Detail, "runs as root") {
 		t.Fatalf("doctor as root over dillad's data directory blamed the serve: %+v", leg)

@@ -2,28 +2,28 @@
   "leaves": 1500,
   "epoch": 6,
   "group_id_hex": "66666666666666666666666666666666",
-  "tree_hash_hex": "9b4d85c13a1d29192b520759c5b37aeaad7e302f67a455f959cbda5f13003a14",
+  "tree_hash_hex": "2a884d27ff807840a13a60750fd2c4932f92e3b875952b5d9830878cebb82da7",
   "group_info_signer_leaf": 0,
-  "key_package_ref_hex": "0aba12f74405c29167c429a48200b3a6f30bee3d0541c15885371f72db5377ba",
+  "key_package_ref_hex": "7e6753806c871b3aa47076cd5c569e839c51341fb994d303ad9b9b0e0ceb4ef9",
   "application_message_commitment_hex": "e6437259f480be3ca7da3068c6a0668c4239154c2dd5fc43ed7f62f40f2166ce",
   "application_message_epoch": 6,
-  "not_after": 1798468891,
+  "not_after": 4949553816,
   "openmls_version": "0.9.0",
   "files": [
     {
       "path": "group_info.mls",
-      "sha256_hex": "e594567286998169aa5da38b6ccc987e66d7d2e93f11e22c247f971735ccfa9a",
+      "sha256_hex": "d59d1fca88f224e89f90ee257b593e05a74b06b6adf1615d64589dd37e29e6f8",
       "bytes": 365
     },
     {
       "path": "ratchet_tree.mls",
-      "sha256_hex": "e250b59c7e6af02abdd373361d868618dbac5fa063f4c6796c415a828dca7032",
-      "bytes": 620236
+      "sha256_hex": "2d3535d9cc08e5ae9721a58630368b95f333a4a97e67739991b55d3760ea3b7c",
+      "bytes": 623236
     },
     {
       "path": "key_package.mls",
-      "sha256_hex": "4631bdf92ca2ca16f023e20a0a53591423175a5a03f7861cfc98dabeea9c4a1b",
-      "bytes": 518
+      "sha256_hex": "6a1ed475b51cadb2918369c57abd70eacebbd50af29c0f7c179b472af383c295",
+      "bytes": 520
     },
     {
       "path": "remove_leaf0.mls",
@@ -32,67 +32,67 @@
     },
     {
       "path": "application_message.mls",
-      "sha256_hex": "17265b2ea73dfc6be94fbcc0ae1a5cb9fb3bb650d2eda821d094502bb4b45057",
+      "sha256_hex": "a0d07919fba6f04dc03b7233467764441f804376e38f1d3c97fb6cf6a5bce355",
       "bytes": 350
     },
     {
       "path": "public_group_state.bin",
-      "sha256_hex": "051861235e56ab59b94505b00c88d911770d962d340761d6bdfd4064217ee250",
-      "bytes": 1575560
+      "sha256_hex": "a75219bc9eb57caff660654a2154fcc6481ede947a206c3ceb3b4e0509e2a26a",
+      "bytes": 1598079
     },
     {
       "path": "commits/00.mls",
-      "sha256_hex": "01f878423df987087d6116b3774e2c8afd0b75129cde74070678d89a18e1c1da",
-      "bytes": 256265
+      "sha256_hex": "13f55af4235b73a5a4d4ba804df57f50903645b19613999a0255c28535ed2c52",
+      "bytes": 256779
     },
     {
       "path": "commits/01.mls",
-      "sha256_hex": "9a2b3abbae541b09ee3efe795135e9c669cb29cacea84c3141fa2bf6b30d20f1",
-      "bytes": 256265
+      "sha256_hex": "8a5e15bec64b7fd69d7d6d6f1b45da8f02eeed456e7d8c9987991e9a98f92cef",
+      "bytes": 256779
     },
     {
       "path": "commits/02.mls",
-      "sha256_hex": "d2e700c9e7e38f73c7a5376507f4decf60888660fd4bd9bfc3503b0f12343092",
-      "bytes": 256265
+      "sha256_hex": "6b2dc55e6358db6e43124799f477709f7f9e51188a4f73eeb506c36bc58685fd",
+      "bytes": 256779
     },
     {
       "path": "commits/03.mls",
-      "sha256_hex": "26f7d5f0498c1e6006867097b8f7a7301cffeb3202f6049dda78a11ebf36df36",
-      "bytes": 256265
+      "sha256_hex": "ab053ef47a5b5f2841bc0c99fe42ab7625c2a95027ab6ed0344e821877f9eaef",
+      "bytes": 256779
     },
     {
       "path": "commits/04.mls",
-      "sha256_hex": "68e9ffbeccce56b56a610b8297d4fd4921082297d6802d176d1626d9ad90e37b",
-      "bytes": 256265
+      "sha256_hex": "931ea95dfba69e6df2ecf3afc18fa8d994beacd1059d9c5dd2323bcad717c27b",
+      "bytes": 256779
     },
     {
       "path": "commits/05.mls",
-      "sha256_hex": "eb7e7ad5b67a7b6180703c6ecb727f2c89403bbb17562a256755d6e539908c23",
-      "bytes": 256265
+      "sha256_hex": "8b06f300ec53b11f85dd557c417133fc580e46489d9b235cf67326a9f558dffd",
+      "bytes": 256779
     },
     {
       "path": "commits/06.mls",
-      "sha256_hex": "095c7e732ea079362eba347e9591cca067f25b6618c0d6a1cb06ab5167f0cd7c",
-      "bytes": 256265
+      "sha256_hex": "ed68695890c623f16bec22afa1d9f3ff69a549c12402964ab65268dd9249d21d",
+      "bytes": 256779
     },
     {
       "path": "commits/07.mls",
-      "sha256_hex": "78ff082e19cdc99f0e8ddf1114c4b6bbabf3b2b8350d4166954a3dfd437c7481",
-      "bytes": 256265
+      "sha256_hex": "0bd78e200655472b731b6db5ae5c7738d18d0a0c2067798ef0f90f228f23df37",
+      "bytes": 256779
     },
     {
       "path": "commits/08.mls",
-      "sha256_hex": "9fa665eb3bcefd31b86269b710e66e43ab4813dc87be60115ebf23765e2428da",
-      "bytes": 123800
+      "sha256_hex": "712d0fcabc75186a35300bdfeb47b0d22b4015224d8df6adf9c94e9afa79aa13",
+      "bytes": 123802
     },
     {
       "path": "commits/09.mls",
-      "sha256_hex": "f8a5dde3b3f10708154c42f5c564b68f7409308fbf30d32f73936ff3d5096537",
-      "bytes": 123910
+      "sha256_hex": "f86144260082c46e1186acfe07e490e4af284725dca209ce6fcef987b14fabcc",
+      "bytes": 123912
     },
     {
       "path": "commits/09.group_info.mls",
-      "sha256_hex": "b2c60ab8567c29577af545454b86ccf63a1459ad0ccecda069d6d7f0c0860b99",
+      "sha256_hex": "e8af2ee133db6436dc363e49ee1b11f9fe8909dd6cc0eabf3e59e92cf66db597",
       "bytes": 365
     }
   ]
