@@ -193,8 +193,8 @@ call panel as well as on the stage's toolbar, and show in green while they are o
 your camera, mirrored as a mirror shows you (the others see it the right way round). In a voice channel, **Share**
 opens the share picker above it:
 
-- **Resolution**: 720p, 1080p, 1440p or Source (your screen's or window's own size, up to 4K: a larger one, like a
-  Retina or 5K display, is scaled down to fit), and **Frame rate**: 15, 30 or 60.
+- **Resolution**: 720p, 1080p, 1440p or Source (up to 4K): your screen's or window's own size, and a larger one, like a
+  Retina or 5K display, scaled down to fit 4K. **Frame rate**: 15, 30 or 60.
 - **Also share system audio**, where the system can share sound from the picked source (see below).
 - The estimate, like "≈ 4.5 Mb/s up": what the stream will send. It is never above the server's share cap (8 Mb/s
   unless the server's operator changed it; a share also sends a small lower-quality copy on top). Above 9 Mb/s, which

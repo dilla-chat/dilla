@@ -1,4 +1,5 @@
-// The native desktop app's own copy for keys whose web wording names the browser, a tab or a page reload.
+// The native desktop app's own copy for keys whose web wording names the browser, a tab or a page reload, or does not
+// hold for the desktop app (its share quality).
 // The web client does not read this table (it is not spread into `en`); scripts/gen-gpui-strings.mjs puts these values in
 // place of the web's when it writes clients/desktop/dilla-desktop/src/strings.rs, so a key still names one meaning in both
 // clients. On the desktop the app on this computer is the device, as a browser is on the web. Each key must exist in `en`
@@ -71,6 +72,8 @@ export const desktopOverrides = {
   'voice.micDenied': 'The microphone is blocked. You can listen; allow dilla to use the microphone in the system settings to talk.',
   'voice.otherTab': 'Voice is open in another dilla window.',
   'voice.why.noShare': 'not available here',
+  // The share panel's quality (Jonas 2026-11-29): the desktop sends a larger screen (Retina, 5K) scaled down to 4K.
+  'callStage.share.source': 'Source (up to 4K)',
   // Invites: the system clipboard, not the browser's.
   'invite.blocked': 'dilla could not copy the link. Press copy link to try again, or select the link and copy it yourself.',
 };

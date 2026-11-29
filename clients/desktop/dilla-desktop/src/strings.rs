@@ -498,7 +498,7 @@ pub static STRINGS: [(&str, &str); 2220] = [
     ("callStage.share.quality", "Stream quality"),
     ("callStage.share.resolution", "Resolution"),
     ("callStage.share.screen", "Screen"),
-    ("callStage.share.source", "Source"),
+    ("callStage.share.source", "Source (up to 4K)"),
     ("callStage.share.tab", "Tab"),
     ("callStage.share.title", "Share your screen"),
     ("callStage.share.titleSharing", "Stream quality"),
