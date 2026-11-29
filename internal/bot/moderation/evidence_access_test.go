@@ -112,9 +112,15 @@ func (a *evidenceAuthority) BotActorAuthority(context.Context, id.ID, id.ID) (cl
 
 var testEvidenceID = id.ID{1}
 
+// evidenceCreated is when the tests' evidence was taken: an hour before the run started, to the
+// second. EvidenceWriter.Save and EvidenceReader (without WithClock) check the 90-day retention
+// against the real clock, so a fixed date here made these tests fail once it was 90 days old.
+// One value for the whole run, so an identical retry is identical.
+var evidenceCreated = time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+
 func encodedEvidence(t *testing.T, binding native.Binding, evidenceID id.ID) native.StateValue {
 	t.Helper()
-	created := time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)
+	created := evidenceCreated
 	body, err := cborx.Marshal([]any{uint64(1), binding.Instance, binding.Community, binding.Installation,
 		evidenceID, evidenceID, id.ID{2}, "remove", string(RuleDuplicate), "accepted reason", "bounded excerpt", uint64(created.Unix()), uint64(created.Add(EvidenceRetention).Unix())})
 	if err != nil {
@@ -421,7 +427,7 @@ func TestEvidencePurgeResumesAcrossRestartAndKeepsUnexpiredRecords(t *testing.T)
 
 func validEvidenceInput() EvidenceInput {
 	return EvidenceInput{OperationID: id.ID{1}, MessageID: id.ID{2}, Action: ActionRemove, Rule: RuleDuplicate,
-		Reason: "Repeated message", Excerpt: "bounded excerpt", CreatedAt: time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)}
+		Reason: "Repeated message", Excerpt: "bounded excerpt", CreatedAt: evidenceCreated}
 }
 
 func TestEvidenceListReturnsBoundedManualRowsAndRechecksAuthority(t *testing.T) {
