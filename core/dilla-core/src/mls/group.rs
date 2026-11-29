@@ -276,8 +276,35 @@ impl DillaGroup {
         ext_senders: Option<ExternalSendersExtension>,
     ) -> Result<Self, MlsError> {
         let config = create_config(&binding, ext_senders)?;
+        Self::create_with_config(provider, signer, credential, group_id, binding, &config)
+    }
+
+    /// `create` with the creator's leaf lifetime set to `fixture_lifetime()`
+    /// (`config::fixture_create_config`), for the committed test fixtures only (feature
+    /// `testkit`). Production code calls `create`, whose creator leaf keeps OpenMLS's default.
+    #[cfg(feature = "testkit")]
+    pub fn create_fixture(
+        provider: &DillaProvider,
+        signer: &SignatureKeyPair,
+        credential: CredentialWithKey,
+        group_id: GroupId,
+        binding: DillaBinding,
+        ext_senders: Option<ExternalSendersExtension>,
+    ) -> Result<Self, MlsError> {
+        let config = super::config::fixture_create_config(&binding, ext_senders)?;
+        Self::create_with_config(provider, signer, credential, group_id, binding, &config)
+    }
+
+    fn create_with_config(
+        provider: &DillaProvider,
+        signer: &SignatureKeyPair,
+        credential: CredentialWithKey,
+        group_id: GroupId,
+        binding: DillaBinding,
+        config: &MlsGroupCreateConfig,
+    ) -> Result<Self, MlsError> {
         let group = provider.storage().transaction(|| {
-            MlsGroup::new_with_group_id(provider, signer, &config, group_id, credential)
+            MlsGroup::new_with_group_id(provider, signer, config, group_id, credential)
                 .map_err(mls_err)
         })?;
         Ok(Self { group, binding })
@@ -1159,6 +1186,75 @@ mod media_tests {
             .iter()
             .map(|e| (e.leaf_index, e.device_id.as_bytes()[0]))
             .collect()
+    }
+
+    /// The fixture seam (feature `testkit`, `config::fixture_lifetime`) must not reach the
+    /// production builders: a KeyPackage from `build_key_package` spans 90 days and a creator leaf
+    /// from `create` OpenMLS's 84-day default (each plus OpenMLS's 1 h skew margin), with the
+    /// feature on or off. CI's `--all-features` run is the "on" half; the `cfg` block checks the
+    /// fixture builders do what the committed fixtures rely on.
+    #[test]
+    fn production_leaf_lifetimes_ignore_the_testkit_feature() {
+        const MARGIN: u64 = 60 * 60;
+        const DAY: u64 = 24 * 60 * 60;
+        fn span(l: &Lifetime) -> u64 {
+            l.not_after() - l.not_before()
+        }
+        fn creator_lifetime(g: &DillaGroup) -> Lifetime {
+            match g
+                .group
+                .own_leaf_node()
+                .expect("own leaf")
+                .leaf_node_source()
+            {
+                openmls::treesync::LeafNodeSource::KeyPackage(l) => *l,
+                other => panic!("a fresh group's creator leaf has a lifetime, not {other:?}"),
+            }
+        }
+        let (p, s, c) = member(0xaa, 0x01);
+        let kp = build_key_package(&p, &s, c.clone(), false).expect("key package");
+        assert_eq!(
+            span(kp.key_package().life_time()),
+            crate::mls::KEY_PACKAGE_LIFETIME_DAYS * DAY + MARGIN
+        );
+        let created = DillaGroup::create(
+            &p,
+            &s,
+            c.clone(),
+            GroupId::from_slice(&[0x45; 16]),
+            call_binding(),
+            None,
+        )
+        .expect("create");
+        assert_eq!(span(&creator_lifetime(&created)), 28 * 3 * DAY + MARGIN);
+
+        #[cfg(feature = "testkit")]
+        {
+            use crate::mls::{
+                FIXTURE_LIFETIME_SECS, FIXTURE_NOT_BEFORE, build_fixture_key_package,
+            };
+            let now = || Lifetime::new(0).not_after();
+            let is_fixture = |l: Lifetime, from: u64, to: u64| {
+                l.not_before() == FIXTURE_NOT_BEFORE
+                    && (from + FIXTURE_LIFETIME_SECS..=to + FIXTURE_LIFETIME_SECS)
+                        .contains(&l.not_after())
+            };
+            let from = now();
+            let kp = build_fixture_key_package(&p, &s, c.clone()).expect("fixture key package");
+            let fixture = DillaGroup::create_fixture(
+                &p,
+                &s,
+                c,
+                GroupId::from_slice(&[0x46; 16]),
+                call_binding(),
+                None,
+            )
+            .expect("create_fixture");
+            let to = now();
+            assert!(is_fixture(*kp.key_package().life_time(), from, to));
+            assert!(!kp.key_package().last_resort());
+            assert!(is_fixture(creator_lifetime(&fixture), from, to));
+        }
     }
 
     /// The upstream export result owns and zeroizes the secret after we copy the base key.

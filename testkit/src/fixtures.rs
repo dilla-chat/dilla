@@ -1,14 +1,23 @@
 //! Generates the committed benchmark fixture: a 1,500-leaf group's public state plus ten
 //! alternative commits valid at its base epoch (R10).
+//!
+//! Every leaf these generators write carries a signed lifetime, and OpenMLS checks it natively
+//! against the real clock (`Lifetime::validate` reads `SystemTime::now()`). So every KeyPackage
+//! here is built with `build_fixture_key_package` and every group with `DillaGroup::create_fixture`
+//! (dilla-core feature `testkit`): the same builders an honest client uses, with a lifetime of
+//! `fixture_lifetime()` (valid from 2026-01-01 for 100 years) instead of 90 / 84 days from now, so
+//! the committed fixtures do not expire. Regenerate all three sets together (ds-1500,
+//! key-packages, registration); the Go tests anchor their clock at the earliest manifest
+//! `not_after` (internal/testkit/fixturetime).
 
 use crate::{TestClient, TestkitError};
 use dilla_core::envelope::{Envelope, EnvelopeType};
 use dilla_core::identity::{Kind, Tier};
 use dilla_core::ids::{CommunityId, InstanceId, MsgId, UserId};
 use dilla_core::mls::{
-    CIPHERSUITE, DILLA_BINDING, DillaBinding, DillaGroup, GroupKind, MAX_ADDS_PER_COMMIT,
-    PADDING_SIZE, build_key_package, external_senders, group_context_extensions, leaf_capabilities,
-    past_epoch_policy,
+    CIPHERSUITE, DILLA_BINDING, DillaBinding, DillaGroup, FIXTURE_LIFETIME_SECS, GroupKind,
+    MAX_ADDS_PER_COMMIT, PADDING_SIZE, build_fixture_key_package, external_senders,
+    fixture_lifetime, group_context_extensions, leaf_capabilities, past_epoch_policy,
 };
 use dilla_core::public_group::{DillaPublicGroup, external_propose_remove};
 use openmls::prelude::*;
@@ -88,6 +97,10 @@ fn serialize<T: tls_codec::Serialize>(value: &T) -> Result<Vec<u8>, TestkitError
 /// freezes the base state and produces ten alternative commits against it.
 pub fn gen_public_group(spec: &FixtureSpec) -> Result<FixtureManifest, TestkitError> {
     assert!(spec.leaves >= 2, "a fixture needs at least two leaves");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| TestkitError::Scenario(e.to_string()))?
+        .as_secs();
     let creator = TestClient::new(
         "creator",
         UserId::from_bytes([0x01; 16]),
@@ -126,7 +139,7 @@ pub fn gen_public_group(spec: &FixtureSpec) -> Result<FixtureManifest, TestkitEr
         SignaturePublicKey::from(instance_signer.public()),
         &binding.instance_id,
     );
-    let mut group = DillaGroup::create(
+    let mut group = DillaGroup::create_fixture(
         creator.provider(),
         creator.signer(),
         creator.credential(),
@@ -149,12 +162,8 @@ pub fn gen_public_group(spec: &FixtureSpec) -> Result<FixtureManifest, TestkitEr
     for batch in members.chunks(MAX_ADDS_PER_COMMIT) {
         let mut packages = Vec::with_capacity(batch.len());
         for member in batch {
-            let kp = build_key_package(
-                member.provider(),
-                member.signer(),
-                member.credential(),
-                false,
-            )?;
+            let kp =
+                build_fixture_key_package(member.provider(), member.signer(), member.credential())?;
             packages.push(kp.key_package().clone());
         }
         group.add_members(creator.provider(), creator.signer(), &packages)?;
@@ -207,12 +216,8 @@ pub fn gen_public_group(spec: &FixtureSpec) -> Result<FixtureManifest, TestkitEr
                     .wrapping_add(1_000_000)
                     .wrapping_add((batch * MAX_ADDS_PER_COMMIT + i) as u64),
             )?;
-            let kp = build_key_package(
-                member.provider(),
-                member.signer(),
-                member.credential(),
-                false,
-            )?;
+            let kp =
+                build_fixture_key_package(member.provider(), member.signer(), member.credential())?;
             packages.push(kp.key_package().clone());
         }
         let bundle = fresh.add_members(creator.provider(), creator.signer(), &packages)?;
@@ -261,12 +266,8 @@ pub fn gen_public_group(spec: &FixtureSpec) -> Result<FixtureManifest, TestkitEr
         Kind::User,
         spec.seed.wrapping_add(9_000_000),
     )?;
-    let joiner_kp = build_key_package(
-        joiner.provider(),
-        joiner.signer(),
-        joiner.credential(),
-        false,
-    )?;
+    let joiner_kp =
+        build_fixture_key_package(joiner.provider(), joiner.signer(), joiner.credential())?;
     // Deviation from the brief, forced by the ABI: the brief wrote
     // `serialize(joiner_kp.key_package())`, a **bare** KeyPackage. Every KeyPackage crossing the
     // wasi ABI is read by `abi::tls::key_package_in`, which deserialises an `MLSMessage` and then
@@ -344,16 +345,11 @@ pub fn gen_public_group(spec: &FixtureSpec) -> Result<FixtureManifest, TestkitEr
         &mut files,
     )?;
 
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| TestkitError::Scenario(e.to_string()))?
-        .as_secs();
-    // Every leaf of this fixture carries a KeyPackage built by `build_key_package`, which
-    // overrides OpenMLS's 84-day default with `Lifetime::new(KEY_PACKAGE_LIFETIME_DAYS * 24 * 60 *
-    // 60)` = 90 days (task 10). Deriving `not_after` from that constant rather than restating
-    // gap-18's 84 keeps the manifest honest: an under-reported expiry makes the benchmark cry
-    // "fixture expired" six days early.
-    let lifetime_secs = dilla_core::mls::KEY_PACKAGE_LIFETIME_DAYS * 24 * 60 * 60;
+    // Every leaf of this fixture carries a lifetime of `FIXTURE_LIFETIME_SECS`: the members'
+    // KeyPackages come from `build_fixture_key_package` and the creator's leaf from
+    // `DillaGroup::create_fixture`. `now` was read before the first leaf was built, so every
+    // leaf's lifetime ends at `not_after` or a little later.
+    let lifetime_secs = FIXTURE_LIFETIME_SECS;
     // `group_info.mls` is exported with `creator.signer()`, so its signer is the creator's own
     // leaf. Reading it off the group rather than writing `0` keeps the manifest honest if a
     // future generator ever moves the creator.
@@ -440,12 +436,8 @@ pub fn gen_key_packages(spec: &KeyPackageSetSpec) -> Result<KeyPackageSetManifes
             Kind::User,
             spec.seed.wrapping_add(i as u64),
         )?;
-        let kp = build_key_package(
-            client.provider(),
-            client.signer(),
-            client.credential(),
-            false,
-        )?;
+        let kp =
+            build_fixture_key_package(client.provider(), client.signer(), client.credential())?;
         let bytes = serialize(&MlsMessageOut::from(kp.key_package().clone()))?;
         let path = format!("{i:02}.mls");
         std::fs::write(spec.out.join(&path), &bytes)
@@ -464,7 +456,7 @@ pub fn gen_key_packages(spec: &KeyPackageSetSpec) -> Result<KeyPackageSetManifes
         });
     }
     let manifest = KeyPackageSetManifest {
-        not_after: now + dilla_core::mls::KEY_PACKAGE_LIFETIME_DAYS * 24 * 60 * 60,
+        not_after: now + FIXTURE_LIFETIME_SECS,
         openmls_version: "0.9.0".to_owned(),
         key_packages: entries,
     };
@@ -570,7 +562,7 @@ pub fn gen_registration_groups(
         let mut id = [0x67; 16];
         id[15] = if hidden { 0xff } else { i as u8 };
         let group_id = GroupId::from_slice(&id);
-        let mut group = DillaGroup::create(
+        let mut group = DillaGroup::create_fixture(
             creator.provider(),
             creator.signer(),
             creator.credential(),
@@ -594,7 +586,7 @@ pub fn gen_registration_groups(
                 credential: BasicCredential::new(b"not a dilla identity".to_vec()).into(),
                 signature_key: nameless.signer().public().into(),
             };
-            let kp = build_key_package(nameless.provider(), nameless.signer(), with_key, false)?;
+            let kp = build_fixture_key_package(nameless.provider(), nameless.signer(), with_key)?;
             // `DillaGroup::add_members` names every device it adds, so the nameless leaf goes in
             // through the raw OpenMLS group, as a patched client would add it.
             let mut raw = MlsGroup::load(creator.provider().storage(), &group_id)
@@ -639,7 +631,7 @@ pub fn gen_registration_groups(
         let mut id = [0x67; 16];
         id[15] = last;
         let group_id = GroupId::from_slice(&id);
-        let mut group = DillaGroup::create(
+        let mut group = DillaGroup::create_fixture(
             creator.provider(),
             creator.signer(),
             creator.credential(),
@@ -728,6 +720,8 @@ pub fn gen_registration_groups(
                 .set_past_epoch_deletion_policy(past_epoch_policy(GroupKind::Pairing))
                 .with_group_context_extensions(extensions)
                 .capabilities(leaf_capabilities())
+                // What `DillaGroup::create_fixture` gives every other fixture group's creator.
+                .lifetime(fixture_lifetime())
                 .build();
             MlsGroup::new_with_group_id(
                 creator.provider(),
@@ -740,7 +734,7 @@ pub fn gen_registration_groups(
             DillaGroup::load(creator.provider(), &group_id)?
                 .ok_or_else(|| TestkitError::Scenario("the created group is not stored".into()))?
         } else {
-            DillaGroup::create(
+            DillaGroup::create_fixture(
                 creator.provider(),
                 creator.signer(),
                 creator.credential(),
@@ -775,7 +769,7 @@ pub fn gen_registration_groups(
         ..binding.clone()
     };
     let community_group_id = GroupId::from_slice(&community_target);
-    let community_group = DillaGroup::create(
+    let community_group = DillaGroup::create_fixture(
         creator.provider(),
         creator.signer(),
         creator.credential(),
@@ -798,11 +792,10 @@ pub fn gen_registration_groups(
         commit_hex: None,
         commit_group_info_hex: None,
     });
-    // The creator's own leaf takes OpenMLS's default leaf lifetime (84 days: 28 * 3, openmls-0.9.0
-    // key_packages/lifetime.rs), shorter than the 90 days `build_key_package` gives the nameless
-    // leaf, and `from_external` validates every leaf's lifetime, so the shorter one is the
-    // fixture's expiry.
-    let not_after = now + 60 * 60 * 24 * 28 * 3;
+    // Every leaf here, the creator's and the nameless one, carries `FIXTURE_LIFETIME_SECS` from
+    // `now` (read before the first group was created), and `from_external` validates every leaf's
+    // lifetime, so this is the fixture's expiry.
+    let not_after = now + FIXTURE_LIFETIME_SECS;
     let manifest = RegistrationManifest {
         user_id_hex: hex(creator.user_id().as_bytes()),
         device_id_hex: hex(creator.device_id().as_bytes()),

@@ -185,18 +185,33 @@ fn the_committed_manifest_lists_every_file_with_a_matching_digest() {
     }
 }
 
+/// OpenMLS validates every leaf's lifetime against the real clock, so the committed fixtures are
+/// generated with dilla-core's long-lived fixture builders (`FIXTURE_LIFETIME_SECS`, 100 years).
+/// A set regenerated with the production builders would expire 90 days later; this catches that
+/// on the day it is committed rather than three months on.
 #[test]
 fn the_fixture_has_not_expired() {
-    let m = manifest();
-    let not_after = m["not_after"].as_u64().expect("not_after");
+    const TEN_YEARS: u64 = 10 * 365 * 24 * 60 * 60;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
         .as_secs();
-    assert!(
-        not_after > now,
-        "fixture expired, run dilla-testkit gen-public-group --leaves 1500 --out {FIXTURE_DIR}"
-    );
+    let fixtures = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures");
+    for set in ["ds-1500", "key-packages", "registration"] {
+        let path = std::path::Path::new(fixtures)
+            .join(set)
+            .join("manifest.json");
+        let m: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())),
+        )
+        .expect("manifest.json is JSON");
+        let not_after = m["not_after"].as_u64().expect("not_after");
+        assert!(
+            not_after > now + TEN_YEARS,
+            "{set} expires at {not_after}: regenerate all three sets with `dilla-testkit gen-*` \
+             (their leaves must carry dilla_core::mls::FIXTURE_LIFETIME_SECS)"
+        );
+    }
 }
 
 #[test]

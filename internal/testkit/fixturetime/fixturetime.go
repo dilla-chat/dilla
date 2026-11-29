@@ -1,13 +1,15 @@
 // Package fixturetime is the instant every Go test that validates a committed MLS fixture runs at.
 //
 // The fixtures under testkit/fixtures (ds-1500, key-packages, registration) are real OpenMLS
-// material, and every leaf in them carries a signed KeyPackage lifetime: valid from about the
-// moment `dilla-testkit` generated it until 84 to 90 days later. The guest checks that lifetime
-// against the clock the host hands it (mlswasi.Options.Now), so a test whose clock is the wall
-// clock passes on the day the fixture was generated and fails once the lifetime has run out, or
-// earlier, when a test needs some of the lifetime still ahead of it (a policy maximum, a clock
-// advanced by days). Anchor is a fixed instant inside every committed fixture's window, read from
-// the fixtures' own manifests, so those tests mean the same thing on any date.
+// material, and every leaf in them carries a signed KeyPackage lifetime: valid from 2026-01-01
+// (dilla-core's FIXTURE_NOT_BEFORE) until 100 years after `dilla-testkit` generated it
+// (FIXTURE_LIFETIME_SECS; the generators use dilla-core's test-only `testkit` builders). The guest
+// checks that lifetime against the clock the host hands it (mlswasi.Options.Now). The wall clock
+// would sit inside it, but a test that needs a bounded part of the lifetime ahead of it (the
+// delivery service's 91-day MaxKeyPackageLifetime, a policy one second tighter than what is left,
+// a clock advanced by days) needs a clock near the end. Anchor is a fixed instant near the end of
+// every committed fixture's window, read from the fixtures' own manifests, so those tests mean
+// the same thing on any date.
 //
 // Nothing in a production build imports this package; it is imported only from _test.go files.
 package fixturetime
@@ -26,10 +28,9 @@ import (
 //
 // It is measured back from the earliest manifest `not_after`, not forward from a `not_before`,
 // because the manifests record only the expiry, and because that is the end the tests care about:
-//   - every leaf of a fixture is generated at most 90 days (build_key_package's
-//     KEY_PACKAGE_LIFETIME_DAYS) or 84 days (OpenMLS's default leaf lifetime) before its
-//     not_after, so 60 days back is past every not_before by weeks, even when the fixture sets
-//     were generated days apart, as they were;
+//   - every leaf's not_before is 2026-01-01 and its not_after a century later, so 60 days back
+//     is past every not_before by decades. The sets must still be regenerated together:
+//     MaxSpread bounds how far apart their expiries may lie;
 //   - 60 days ahead is more than any test advances its fake clock by while still using the
 //     fixtures, and comfortably more than the 30 days the lifetime-policy tests tighten to;
 //   - it stays below the delivery service's default MaxKeyPackageLifetime (91 days), so a
@@ -43,6 +44,13 @@ var manifests = []string{
 	"key-packages/manifest.json",
 	"registration/manifest.json",
 }
+
+// MaxSpread is how far the latest manifest `not_after` may lie after the earliest. The anchor is
+// read from the earliest, so a set that expires much later than the others has far more than
+// Remaining left at the anchor, and a test publishing one of its KeyPackages under the default
+// 91-day policy would be refused. Regenerating all three sets together keeps them seconds apart;
+// a lopsided regeneration fails here, loudly, instead.
+const MaxSpread = 31 * 24 * time.Hour
 
 var (
 	once   sync.Once
@@ -75,7 +83,7 @@ func dir() string {
 }
 
 func load() (time.Time, error) {
-	var earliest uint64
+	var earliest, latest uint64
 	for _, rel := range manifests {
 		path := filepath.Join(dir(), rel)
 		raw, err := os.ReadFile(path) //nolint:gosec // G304: a fixed manifest under the repository's own testkit/fixtures
@@ -94,6 +102,19 @@ func load() (time.Time, error) {
 		if earliest == 0 || m.NotAfter < earliest {
 			earliest = m.NotAfter
 		}
+		latest = max(latest, m.NotAfter)
+	}
+	if err := checkSpread(earliest, latest); err != nil {
+		return time.Time{}, err
 	}
 	return time.Unix(int64(earliest), 0).Add(-Remaining), nil
+}
+
+// checkSpread refuses manifests whose not_after values lie more than MaxSpread apart.
+func checkSpread(earliest, latest uint64) error {
+	if latest < earliest || latest-earliest > uint64(MaxSpread/time.Second) {
+		return fmt.Errorf("fixturetime: the manifests' not_after values %d and %d lie more than %s apart; "+
+			"regenerate ds-1500, key-packages and registration together with dilla-testkit", earliest, latest, MaxSpread)
+	}
+	return nil
 }

@@ -10,10 +10,11 @@ package ds_test
 // WHAT THE COMMITTED FIXTURE GIVES, AND WHAT IT WITHHOLDS, shapes every helper here.
 //
 //   - `testkit/fixtures/ds-1500` ships exactly ONE KeyPackage (`key_package.mls`), built for one
-//     device with `last_resort = false` and the 90-day `KEY_PACKAGE_LIFETIME_DAYS` lifetime. There
-//     is no generator in this repository that can mint a second one: `build_key_package` is Rust,
-//     the wasi ABI exports no builder (interfaces §3.2 lists the 17 names), and Go MLS code is
-//     forbidden by the Global Constraints. So `PublishKeyPackages` — which validates every blob
+//     device with `last_resort = false` and the long test-only fixture lifetime (dilla-core's
+//     `fixture_lifetime`, 100 years). There is no generator in this repository that can mint a
+//     second one: `build_key_package` is Rust, the wasi ABI exports no builder (interfaces §3.2
+//     lists the 17 names), and Go MLS code is forbidden by the Global Constraints. So
+//     `PublishKeyPackages` — which validates every blob
 //     inside the guest and keys the row by the guest's own `kp_ref` — is driven with that one
 //     package, and the TAKE side, whose rule lives in SQL, is driven over a directory seeded
 //     through the store. Seeding is not a double: `store.Repository` is the real SQLite one, and

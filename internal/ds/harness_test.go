@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	_ "modernc.org/sqlite"
@@ -94,18 +95,23 @@ func newDSHarnessWithFrameBudget(t *testing.T, maxFrameBytes uint64) *dsHarness 
 // mlswasi's own default, the size a production dillad gets from GOMAXPROCS.
 func newDSHarnessWithPool(t *testing.T, maxFrameBytes uint64, poolSize int) *dsHarness {
 	t.Helper()
-	ctx := context.Background()
 	// The fake clock starts at fixturetime.Anchor, a fixed instant inside the committed fixtures'
 	// validity window, read from their own manifests. The guest sees this clock
 	// (mlswasi.Options.Now) and OpenMLS validates every leaf's KeyPackage lifetime, so the clock
 	// must sit inside that window: an arbitrary fixed epoch would put the whole 1,500-leaf fixture
 	// outside it and every from_external would fail with LeafNodeValidation(Lifetime(...)). It is
-	// not the wall clock either, which only sits inside the window for the 90 days after the
-	// fixture was generated: the tests would start failing on a date, not on a change, and a test
-	// that needs part of the lifetime still ahead of it (a 30-day policy maximum) would fail
-	// earlier still. At the anchor 60 days of every lifetime remain (fixturetime.Remaining); a test
-	// that needs time to pass calls clk.Advance.
-	clk := clock.NewFake(fixturetime.Anchor())
+	// not the wall clock either: the tests would then depend on the date, not on a change. At the
+	// anchor 60 days of every lifetime remain (fixturetime.Remaining); a test that needs time to
+	// pass calls clk.Advance.
+	return newDSHarnessAt(t, maxFrameBytes, poolSize, fixturetime.Anchor())
+}
+
+// newDSHarnessAt is newDSHarnessWithPool with the fake clock starting at start. Only the tests that
+// validate the native Bot KeyPackages (nativeBotFixtureNow) start elsewhere than the anchor.
+func newDSHarnessAt(t *testing.T, maxFrameBytes uint64, poolSize int, start time.Time) *dsHarness {
+	t.Helper()
+	ctx := context.Background()
+	clk := clock.NewFake(start)
 
 	// A file, not :memory:: restartDS reopens the same database, and an in-memory database
 	// vanishes with its first connection.

@@ -328,9 +328,10 @@ func TestPublishRefusesAKeyPackageWhoseLifetimeExceedsThePolicyMaximum(t *testin
 		t.Fatalf("%d rows were written for a refused publish, want 0", total)
 	}
 
-	// The default policy accepts the same package, and the row carries the guest's not_after.
+	// The default policy accepts the same package (fixturetime.Remaining of its lifetime is left at the
+	// anchor, under the 91-day maximum), and the row carries the guest's not_after.
 	if _, err := h.ds.PublishKeyPackages(context.Background(), session, [][]byte{blob}, nil); err != nil {
-		t.Fatalf("the default policy must accept a client-default 90-day package: %v", err)
+		t.Fatalf("the default policy must accept a package with %s left: %v", remaining, err)
 	}
 	if got := h.keyPackageExpiry(t); got != int64(info.NotAfter) {
 		t.Fatalf("stored expires = %d, want the package's not_after %d", got, info.NotAfter)

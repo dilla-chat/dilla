@@ -152,7 +152,8 @@ func TestPublishRefusesABotKindKeyPackageFromAHumanAccount(t *testing.T) {
 		kind uint8
 	}{{"human account", 0}, {"Bot account", 1}} {
 		t.Run(c.name, func(t *testing.T) {
-			h := newDSHarness(t)
+			// The native Bot packages are validated: their own clock (nativeBotFixtureNow).
+			h := newDSHarnessAt(t, 0, 2, nativeBotFixtureNow(t))
 			device, user, batches := h.nativeBotAccount(t, c.kind)
 			session := auth.Session{UserID: user, DeviceID: device, Scope: auth.ScopeEnrolled}
 
@@ -269,7 +270,8 @@ func TestProposeAddDropsADirectoryPackageWhoseKindIsNotTheAccounts(t *testing.T)
 		kind uint8
 	}{{"human account", 0}, {"Bot account", 1}} {
 		t.Run(c.name, func(t *testing.T) {
-			h := newDSHarness(t)
+			// The native Bot packages are validated: their own clock (nativeBotFixtureNow).
+			h := newDSHarnessAt(t, 0, 2, nativeBotFixtureNow(t))
 			ctx := context.Background()
 			reg, _ := h.mustRegister(t)
 			device, _, batches := h.nativeBotAccount(t, c.kind)
