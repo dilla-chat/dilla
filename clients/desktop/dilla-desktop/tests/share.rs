@@ -919,6 +919,11 @@ fn cancelling_the_picker_creates_no_capture(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert!(opened, "a focused window's press opens the picker");
+    // Jonas 2026-11-29: the picker opens on its first tab, Windows.
+    assert_eq!(
+        cx.read(|cx| share_picker::picker_of(id, cx).map(|p| p.tab)),
+        Some(dilla_desktop_ui::components::share_picker::TileKind::Window)
+    );
     wait_listed(cx, id);
     assert!(rec.listed() >= 1);
     // A source the enumeration never offered is refused, and the picker stays.
