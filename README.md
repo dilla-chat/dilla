@@ -6,7 +6,7 @@
 
 **dilla is a self-hosted chat, built on MLS, for a group that runs its own server.** Status: alpha.
 
-- [Download the desktop app](docs/user/desktop.md) (Linux alpha; macOS and Windows build from source), then
+- [Download the desktop app](docs/user/desktop.md) (alpha for Linux, macOS and Windows), then
   [get started](docs/user/getting-started.md)
 - [Self-host a server](docs/deploy/README.md)
 - [Contribute](CONTRIBUTING.md), under the [Code of Conduct](CODE_OF_CONDUCT.md)
@@ -139,8 +139,8 @@ As of 2026-10-22, in the client:
 
 For the native desktop preview:
 
-- The macOS and Windows packages (DMG, Windows installer): build it from source there. Linux has
-  alpha packages (AppImage, tar.gz, deb, rpm, AUR recipe), installed by hand. Clicking a `dilla://invite` link opens it in the
+- The first install is by hand from the alpha release (Linux AppImage, tar.gz, deb, rpm or AUR recipe; macOS
+  DMG; Windows installer, not yet code-signed). Clicking a `dilla://invite` link opens it in the
   app: the deb, rpm and Arch packages register the `dilla:` scheme, as do the macOS and Windows packages (an AppImage
   only through an integration tool such as AppImageLauncher; the tar.gz does not).
 - Push to talk while another window has focus (system-wide push to talk). Screen readers are supported (AccessKit).
@@ -171,7 +171,7 @@ camera and screen share, push to talk, the call code, AFK channels, sounds, and 
 |---|---|
 | `protocol/` | Normative protocol documents and conformance test vectors (Apache-2.0) |
 | `packages/protocol-vectors` | TypeScript reference implementation that generates the vectors (Apache-2.0) |
-| `clients/desktop` | The native Rust/GPUI desktop client (Linux alpha releases; built from source on macOS and Windows) |
+| `clients/desktop` | The native Rust/GPUI desktop client (alpha releases for Linux, macOS and Windows) |
 | `docs/superpowers/specs` | Product and system design specifications |
 | `docs/superpowers/plans` | Implementation plans |
 | `docs/design` | Design brief, and the Signal design reference in `docs/design/signal` (the current design) |
