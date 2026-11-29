@@ -518,6 +518,8 @@ struct SelfView {
     /// The buffer of the frame the newest one replaced: written again by the next frame once no viewer holds it any
     /// more, so a 4K share does not allocate ~33 MB a frame (final review I1).
     spare: Option<Arc<Vec<u8>>>,
+    /// A frame too large to show was logged (once per share).
+    warned: bool,
 }
 
 impl SelfView {
@@ -527,6 +529,7 @@ impl SelfView {
             every: Duration::from_micros(1_000_000 / u64::from(SELF_VIEW_FPS)),
             last: None,
             spare: None,
+            warned: false,
         }
     }
 
@@ -548,6 +551,14 @@ impl SelfView {
         }
         let (w, h) = (i420.width(), i420.height());
         if w == 0 || h == 0 || w > MAX_VIDEO_W || h > MAX_VIDEO_H {
+            // Never expected (every share is sent within 4K: `send_bound`), so never silent: once per share, its size only.
+            if !self.warned {
+                log::warn!(
+                    "dilla-media: a {w}x{h} {:?} frame is larger than {MAX_VIDEO_W}x{MAX_VIDEO_H}: not shown on the own tile",
+                    self.tap.kind
+                );
+                self.warned = true;
+            }
             return;
         }
         let len = (w * h * 4) as usize;
@@ -716,6 +727,19 @@ struct LocalShare {
     self_view: SelfViewTap,
     /// Its last sent picture, for the next feeder after a quality change.
     resend: SharedResend,
+}
+
+/// The largest frame a share of `kind` is sent at: a screen share's chosen quality, never above what a tile shows
+/// ([`MAX_VIDEO_W`] x [`MAX_VIDEO_H`]: the self-view and every viewer drop a larger frame). `source` and a camera are sent
+/// at their own size up to that, so a Retina or 5K screen at `source` is scaled down to fit 4K, keeping its aspect.
+pub fn send_bound(kind: ShareKind, quality: ShareOptions) -> (u32, u32) {
+    let chosen = match kind {
+        ShareKind::Screen => quality.resolution.frame(),
+        ShareKind::Camera => None,
+    };
+    chosen.map_or((MAX_VIDEO_W, MAX_VIDEO_H), |(w, h)| {
+        (w.min(MAX_VIDEO_W), h.min(MAX_VIDEO_H))
+    })
 }
 
 /// The size a `width` x `height` source is sent at under `bound` (`None`: as it is): scaled down to fit, keeping its
@@ -1620,10 +1644,7 @@ impl Call {
             };
             (s.kind(), s.size())
         };
-        let bound = match kind {
-            ShareKind::Screen => quality.resolution.frame(),
-            ShareKind::Camera => None,
-        };
+        let bound = Some(send_bound(kind, quality));
         let (width, height) = fit(width, height, bound);
         let (slot, track_source, name) = match kind {
             ShareKind::Camera => (Slot::Camera, TrackSource::Camera, "camera"),
@@ -2443,6 +2464,63 @@ mod retry_tests {
         );
         assert_eq!(fit(5120, 2880, None), (5120, 2880), "source size");
         assert_eq!(fit(4, 4, None), (16, 16), "at least 16 x 16");
+    }
+
+    /// Jonas 2026-11-29 (macOS, 5K display, `source` quality): his own screen tile showed nothing, as the self-view and
+    /// every viewer drop a frame over 4K. Every share is sent within 4K, keeping its aspect, whatever its quality.
+    #[test]
+    fn a_share_larger_than_4k_is_sent_within_4k_at_source_quality() {
+        use crate::capture_source::ShareResolution;
+        let source = ShareOptions {
+            resolution: ShareResolution::Source,
+            fps: 30,
+        };
+        let at = |kind, (w, h), quality| fit(w, h, Some(send_bound(kind, quality)));
+        assert_eq!(
+            at(ShareKind::Screen, (5120, 2880), source),
+            (MAX_VIDEO_W, MAX_VIDEO_H),
+            "a 5K screen at source: 4K, 16:9 kept"
+        );
+        assert_eq!(
+            at(ShareKind::Screen, (3456, 2234), source),
+            (3342, 2160),
+            "a 16-inch MacBook Pro's Retina screen: its aspect kept"
+        );
+        assert_eq!(
+            at(ShareKind::Screen, (6016, 3384), source),
+            (3840, 2160),
+            "a 6K screen"
+        );
+        assert_eq!(
+            at(ShareKind::Screen, (2560, 1600), source),
+            (2560, 1600),
+            "a source within 4K is sent as it is"
+        );
+        assert_eq!(
+            at(ShareKind::Screen, (5120, 2880), ShareOptions::default()),
+            (1920, 1080),
+            "a chosen quality still bounds it"
+        );
+        assert_eq!(
+            at(ShareKind::Camera, (4096, 3072), source),
+            (2880, 2160),
+            "a camera over 4K too"
+        );
+        for kind in [ShareKind::Screen, ShareKind::Camera] {
+            for resolution in ShareResolution::ALL {
+                let (w, h) = send_bound(
+                    kind,
+                    ShareOptions {
+                        resolution,
+                        fps: 30,
+                    },
+                );
+                assert!(
+                    w <= MAX_VIDEO_W && h <= MAX_VIDEO_H,
+                    "{kind:?} {resolution:?}"
+                );
+            }
+        }
     }
 
     /// Every frame format converts to the same colours, and a frame whose bytes are short is never encoded.
