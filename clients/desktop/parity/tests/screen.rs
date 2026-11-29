@@ -154,19 +154,18 @@ fn channel_view_two_fixtures() {
         "shell/channel-view: {} text lines",
         report.text_lines
     );
-    for name in ["shell/channel-view-b"] {
-        let report = assert_screen(&fixture_path(name))
-            .unwrap_or_else(|e| panic!("{name} differs from its web reference: {e}"));
-        println!(
-            "SCREEN {name}: {} text lines, chrome {:.4} %",
-            report.text_lines, report.chrome_pct
-        );
-        assert!(
-            report.text_lines >= 30,
-            "{name}: {} text lines",
-            report.text_lines
-        );
-    }
+    let name = "shell/channel-view-b";
+    let report = assert_screen(&fixture_path(name))
+        .unwrap_or_else(|e| panic!("{name} differs from its web reference: {e}"));
+    println!(
+        "SCREEN {name}: {} text lines, chrome {:.4} %",
+        report.text_lines, report.chrome_pct
+    );
+    assert!(
+        report.text_lines >= 30,
+        "{name}: {} text lines",
+        report.text_lines
+    );
 }
 
 #[test]
