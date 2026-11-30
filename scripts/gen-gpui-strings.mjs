@@ -47,12 +47,15 @@ export function placeholders(s) {
   return [...new Set([...s.matchAll(/\{([A-Za-z]+)\}/g)].map((m) => m[1]))].sort();
 }
 
+/** Keys whose desktop copy shows `{token}` as typed text, read with `t()` and never formatted: the override may add braces. */
+export const LITERAL_BRACES = new Set(['admin.bot.welcomeSettings.tokens']);
+
 /** Puts each override's value in place of the web's in `table`. An override of a key the web lacks, or one that changes
  * the placeholders, is a mistake the desktop would only find at run time, so it throws here. */
-export function applyOverrides(table, overrides) {
+export function applyOverrides(table, overrides, literal = LITERAL_BRACES) {
   for (const [k, v] of Object.entries(overrides)) {
     if (!(k in table)) throw new Error(`desktopOverrides: no web key ${k}`);
-    if (placeholders(table[k]).join() !== placeholders(v).join()) throw new Error(`desktopOverrides: ${k} changes its placeholders`);
+    if (!literal.has(k) && placeholders(table[k]).join() !== placeholders(v).join()) throw new Error(`desktopOverrides: ${k} changes its placeholders`);
     table[k] = v;
   }
   return table;

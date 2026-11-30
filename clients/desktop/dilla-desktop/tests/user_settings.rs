@@ -106,9 +106,26 @@ parity! {
     parity_user_settings_devices_b => "devices-b";
     parity_user_settings_appearance => "appearance";
     parity_user_settings_appearance_b => "appearance-b";
-    // Task 19b: Appearance at the compact density (`"density": "compact"` on the window, the setting left regular, as the
-    // web shooter's `data-density` leaves it).
-    parity_user_settings_appearance_compact => "appearance-compact";
+}
+
+/// Task 19b: Appearance at the compact density (`"density": "compact"` on the window, the setting left regular, as the
+/// web shooter's `data-density` leaves it). A GPUI reference since desktop polish 1 (Jonas 2026-11-29): the copy pass's
+/// "Self-service roles" in the settings list differs from the web frame's "Self-assignable roles".
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_user_settings_appearance_compact() {
+    let report = dilla_parity::screen::assert_native_screen(
+        &fixture_path("appearance-compact"),
+        "user-settings-appearance-compact",
+        |app| {
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("appearance-compact differs from its golden shot: {e}"));
+    assert!(report.text_lines > 0);
 }
 
 /// Settings → Sign-in (a GPUI-only reference, plan "Desktop docs screenshots" Task 2d): the password, the authenticator

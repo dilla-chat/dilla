@@ -53,7 +53,9 @@ pub mod copy {
     pub const QUIT_ANYWAY: &str = "Quit anyway";
     pub const IN_USE_TITLE: &str = "Quit Dilla?";
     pub const IN_USE_MESSAGE: &str =
-        "Quitting leaves your call and discards text you haven't sent.";
+        "Quitting leaves your call and discards text you haven’t sent.";
+    pub const IN_USE_CALL: &str = "Quitting leaves your call.";
+    pub const IN_USE_DRAFT: &str = "Quitting discards text you haven’t sent.";
     pub const CANCEL: &str = "Cancel";
     pub const QUIT: &str = "Quit";
     pub const STILL_IN_USE_TITLE: &str = "Dilla is still in use";
@@ -100,8 +102,14 @@ impl Dialog {
         }
     }
 
-    /// beta.5's message, then its detail: the dialog's body.
+    /// beta.5's message, then its detail: the dialog's body (the question for both reasons).
     pub fn body(self) -> String {
+        self.body_for(true, true)
+    }
+
+    /// The dialog's body naming what quitting would lose: `call` is a call in progress, `draft` text not sent
+    /// (polish 1 Task 6; only "Quit Dilla?" differs by reason).
+    pub fn body_for(self, call: bool, draft: bool) -> String {
         match self {
             Self::NotResponding => {
                 format!(
@@ -110,7 +118,11 @@ impl Dialog {
                     copy::NOT_RESPONDING_DETAIL
                 )
             }
-            Self::InUse => copy::IN_USE_MESSAGE.to_owned(),
+            Self::InUse => match (call, draft) {
+                (true, false) => copy::IN_USE_CALL.to_owned(),
+                (false, true) => copy::IN_USE_DRAFT.to_owned(),
+                _ => copy::IN_USE_MESSAGE.to_owned(),
+            },
             Self::StillInUse => {
                 format!(
                     "{} {}",
@@ -263,6 +275,9 @@ fn unwritten_in(
 struct Asking {
     window: WindowId,
     dialog: Dialog,
+    /// What is in use: a call, unsent text (the body of "Quit Dilla?" names it).
+    call: bool,
+    draft: bool,
 }
 
 impl Global for Asking {}
@@ -286,9 +301,13 @@ fn ask(request: QuitRequest, cx: &mut App) {
         NativeShell::finish_quit(QuitAnswer::Stay, cx);
         return;
     };
+    let call = request.guards.iter().any(|(_, g)| g.active_call);
+    let draft = request.guards.iter().any(|(_, g)| g.unsaved_draft);
     cx.set_global(Asking {
         window: window.window_id(),
         dialog,
+        call,
+        draft,
     });
     let _ = window.update(cx, |_, window, _| window.activate_window());
     cx.activate(true);
@@ -338,18 +357,21 @@ pub fn answer(answer: QuitAnswer, cx: &mut App) {
 }
 
 /// The quit dialog, drawn by the window that carries it (the roots of the app's and the instances window call this).
-pub fn overlay(window: &Window, _cx: &App) -> Option<AnyElement> {
-    let (id, dialog) = showing(_cx)?;
+pub fn overlay(window: &Window, cx: &App) -> Option<AnyElement> {
+    let (id, dialog) = showing(cx)?;
     if id != window.window_handle().window_id() {
         return None;
     }
-    Some(element(dialog))
+    let (call, draft) = cx
+        .try_global::<Asking>()
+        .map_or((true, true), |a| (a.call, a.draft));
+    Some(element(dialog, call, draft))
 }
 
 /// The Signal confirmation for `dialog`: [`ConfirmDialog`] for a question, a [`Modal`] with only the safe button for
 /// "Dilla is still in use".
-pub fn element(dialog: Dialog) -> AnyElement {
-    let body = dialog.body();
+pub fn element(dialog: Dialog, call: bool, draft: bool) -> AnyElement {
+    let body = dialog.body_for(call, draft);
     match dialog.quit_label() {
         Some(quit) => ConfirmDialog::new(
             DIALOG_ID,
@@ -573,6 +595,27 @@ mod tests {
                 "the thread's text is unsaved"
             );
         });
+    }
+
+    /// "Quit Dilla?" says only what quitting would lose: the call, the unsent text or both; every title names Dilla.
+    #[test]
+    fn quit_names_its_reason() {
+        assert_eq!(
+            Dialog::InUse.body_for(true, false),
+            "Quitting leaves your call."
+        );
+        assert_eq!(
+            Dialog::InUse.body_for(false, true),
+            "Quitting discards text you haven’t sent."
+        );
+        assert_eq!(
+            Dialog::InUse.body_for(true, true),
+            "Quitting leaves your call and discards text you haven’t sent."
+        );
+        assert_eq!(Dialog::InUse.body(), Dialog::InUse.body_for(true, true));
+        for dialog in [Dialog::NotResponding, Dialog::InUse, Dialog::StillInUse] {
+            assert!(dialog.title().contains("Dilla"), "{dialog:?}");
+        }
     }
 
     #[test]

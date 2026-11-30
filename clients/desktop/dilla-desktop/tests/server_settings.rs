@@ -48,7 +48,6 @@ parity_tests! {
     parity_server_settings_gifs => "gifs",
     parity_server_settings_gifs_b => "gifs-b",
     parity_server_settings_channels => "channels",
-    parity_server_settings_channels_b => "channels-b",
 }
 
 parity_tests! {
@@ -318,6 +317,24 @@ fn parity_server_settings_welcome_loaded() {
         },
     )
     .unwrap_or_else(|e| panic!("welcome-loaded differs from its golden shot: {e}"));
+}
+
+/// Channels, the Midgard Crew of the long name (`channels-b`). A GPUI reference since desktop polish 1 (Jonas 2026-11-29):
+/// the copy pass's sentence-case labels ("No category", "Edit channel", "Off") differ from the web frame's.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_server_settings_channels_b() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("channels-b"),
+        "server-settings-channels-b",
+        |app| {
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("server-settings/channels-b differs from its golden shot: {e}"));
 }
 
 /// Edit channel with its permissions panel, at both sizes. A GPUI reference since desktop polish 1 (Jonas 2026-11-29): the

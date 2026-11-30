@@ -1331,7 +1331,7 @@ fn member_builtin_plan(
                 return failed("Timeout duration must be from 1m to 28d.");
             };
             let ask = Ask {
-                verb: None,
+                verb: Some("Timeout".to_owned()),
                 danger: true,
                 title: format!("Timeout {name}?"),
                 body: format!("Restrict this member for {duration}."),
@@ -1537,7 +1537,7 @@ fn role_plan(
                 );
             };
             let confirm = (!add).then(|| Ask {
-                verb: None,
+                verb: Some("Remove".to_owned()),
                 danger: true,
                 title: format!("Remove {} from {}?", role.name, member.name),
                 body: "This changes the member’s roles.".to_owned(),
@@ -3329,7 +3329,7 @@ mod tests {
                     seconds: 600,
                 },
                 confirm: Some(Ask {
-                    verb: None,
+                    verb: Some("Timeout".into()),
                     danger: true,
                     title: "Timeout bea?".into(),
                     body: "Restrict this member for 10m.".into(),
@@ -3638,7 +3638,7 @@ mod tests {
                     member_name: "bea".into(),
                 },
                 confirm: Some(Ask {
-                    verb: None,
+                    verb: Some("Remove".into()),
                     danger: true,
                     title: "Remove Crew from bea?".into(),
                     body: "This changes the member’s roles.".into(),

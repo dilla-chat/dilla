@@ -85,9 +85,9 @@ Windows parity is measured with a real window later.
 
 ## Linux per-screen
 
-Nine screens carry their own Linux limits in `[linux_screens."<fixture>"]` (Jonas 2026-11-19: "fix crop, tolerate emoji"),
-each 2x its honest score, the way the macOS ones are, except `user-settings/appearance-compact` (Jonas 2026-11-20:
-"design, not pixels"), whose limit is just over its score. Scores are the `DILLA_PARITY_MEASURE` lines of the Linux run.
+Eight screens carry their own Linux limits in `[linux_screens."<fixture>"]` (Jonas 2026-11-19: "fix crop, tolerate emoji"),
+each 2x its honest score, the way the macOS ones are. (`user-settings/appearance-compact` carried a limit of 0.26 until desktop polish 1
+moved it to a native reference.) Scores are the `DILLA_PARITY_MEASURE` lines of the Linux run.
 
 | screen | gate | before the crop fix | after | limit | reason |
 |---|---|---|---|---|---|
@@ -98,7 +98,6 @@ each 2x its honest score, the way the macOS ones are, except `user-settings/appe
 | `reactions/many-wrapping` | chrome / colour | 0.2392 / 0.2719 | unchanged | 0.48 / 0.54 | colour emoji bitmap scaled to 15 px otherwise than Skia's (raster) |
 | `reactions/many-wrapping-b` | chrome / colour | 0.2331 / 0.2545 | unchanged | 0.47 / 0.51 | as many-wrapping |
 | `reactions/emoji-grid` | chrome / colour | 0.2812 / 0.4397 | unchanged | 0.57 / 0.88 | the picker grid's colour emoji, as many-wrapping |
-| `user-settings/appearance-compact` | chrome (shared 0.2) | — | 0.2562 | 0.26 | Jonas 2026-11-20, "design, not pixels" (Task 19b): a browser-rendering artefact, accepted. Chromium places `.d-segmented`'s inline-flex group from its line's rounded baseline: laid out at y 213.5, the group's baseline is 213.5 + 19.95 = 233.45 at compact, rounded to 233, so the group paints at 213 (at regular 233.875 rounds to 234 and it paints at 214). GPUI's layout rounds the row's 1.5 px centring to whole px first (214 at both densities), so the three Segmented groups sit 1 px low at compact only. The label takes the root line height as the web's does |
 | `polls/card` | chrome (shared 0.2) | 0.5945 | unchanged | 1.19 | Jonas 2026-11-20, "design, not pixels" (Task 40): a browser-rendering artefact, accepted. Chromium lays the rows of the log at the fractions of its 20.14 px body lines (the third row starts at 475.61, its card at 535.5), where GPUI's log keeps whole-pixel row tops (476, card 536), so the card and everything in it sits half a pixel low and its borders, answer rows and the Close poll button snap one device pixel apart. Every difference is that offset: the card's height, its 6 + 6 px margins, the answers and the meta line were measured against the web's layout (`shoot.mjs --out`) and agree. `polls/card-b` (0.1789) and `polls/dialog` (0.1146) pass the shared limit |
 | `dms/picker` | chrome (shared 0.2) | 0.2366 | unchanged | 0.48 | Jonas 2026-11-21, "design, not pixels" (Task 42): a browser-rendering artefact, accepted. The labels of the dialog's small `message` buttons are centred at a fractional x in Chromium and one device pixel further right in GPUI (the buttons' edges, the rows, the DM list behind (rows step 44 px, fixed in this task), the sizes and the colours agree). The world holds no DM message another person sent, so neither side draws an unread dot (`dms/home` and `-b` are GPUI references for that, `native/dms-home{,-b}`) |
 | `dms/picker-b` | chrome (shared 0.2) | 0.2859 | unchanged | 0.58 | as `dms/picker`, over the labels of three rows |

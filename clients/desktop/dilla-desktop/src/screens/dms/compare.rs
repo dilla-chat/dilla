@@ -343,7 +343,6 @@ pub fn compare_overlay(state: &AppState, window: &mut Window, cx: &mut App) -> O
             } else {
                 "privacy.showQr"
             }),
-            shown,
             move |_, _, cx| {
                 let m = model(wid, cx);
                 m.qr_shown = !m.qr_shown;

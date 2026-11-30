@@ -152,7 +152,7 @@ fn pins_dialog(
         // Pins.tsx: `canUnpin === false` hides the unpin buttons (the reader may not pin here).
         let unpin = can_unpin.then(|| {
             let msg = pin.msg_id;
-            Button::new(("pins-unpin", n), t("shell.message.unpin"))
+            Button::new(("pins-unpin", n), t("pins.unpin"))
                 .variant(ButtonVariant::Ghost)
                 .on_click(move |_, window, cx| unpin_from_pins(channel, msg, window, cx))
         });
