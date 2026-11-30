@@ -192,6 +192,8 @@ impl Moderating {
 pub struct MessageUi {
     pub editing: Option<Editing>,
     pub deleting: Option<Deleting>,
+    /// The delete confirmation was sent and is not answered yet: its confirm is busy and a second press is ignored.
+    pub deleting_busy: bool,
     /// The moderated removal asked for, being sent, or with its result.
     pub moderating: Option<Moderating>,
     /// The row whose "more" menu is open.
@@ -393,6 +395,7 @@ pub fn release(client: &Rc<Client>, cx: &mut App) {
                 ui.ctx = None;
                 ui.pins = None;
                 ui.deleting = None;
+                ui.deleting_busy = false;
                 ui.menu = None;
             }
             if ui.moderating.as_ref().is_some_and(|m| holds(&m.client)) {
@@ -590,11 +593,13 @@ impl MessageUi {
     pub fn ask_delete(&mut self, channel: ChannelId, msg: MessageId, cx: &mut Context<Self>) {
         self.menu = None;
         self.deleting = Some(Deleting { channel, msg });
+        self.deleting_busy = false;
         cx.notify();
     }
 
     pub fn cancel_delete(&mut self, cx: &mut Context<Self>) {
         self.deleting = None;
+        self.deleting_busy = false;
         cx.notify();
     }
 

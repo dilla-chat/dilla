@@ -79,7 +79,8 @@ pub struct UserSettings {
     rename_busy: bool,
     plain_busy: bool,
     plain_error: Option<String>,
-    load_error: Option<String>,
+    /// The code of the section's read that failed (Profile, Devices and Appearance each say so in a banner).
+    pub(super) load_error: Option<String>,
     // Appearance
     pub(super) appearance_pending: bool,
     /// The density chosen in a window without a client (a fixture's), shown instead of the store's; `None` with a client.
@@ -257,8 +258,9 @@ impl UserSettings {
         match which {
             UserSection::Profile => {
                 let rx = client.profile().load();
-                cx.spawn(async move |_, _| {
-                    let _ = rx.await;
+                cx.spawn(async move |this, cx| {
+                    let r = rx.await;
+                    let _ = this.update(cx, |this, cx| this.loaded(r, cx));
                 })
                 .detach();
             }
@@ -266,24 +268,42 @@ impl UserSettings {
                 let rx = client.devices().refresh();
                 cx.spawn(async move |this, cx| {
                     let r = rx.await;
-                    let _ = this.update(cx, |this, cx| {
-                        if let Ok(Err(e)) = r {
-                            this.load_error = Some(code_of(&e));
-                        }
-                        cx.notify();
-                    });
+                    let _ = this.update(cx, |this, cx| this.loaded(r, cx));
                 })
                 .detach();
             }
             UserSection::Appearance => {
                 let rx = client.profile().load_appearance();
-                cx.spawn(async move |_, _| {
-                    let _ = rx.await;
+                cx.spawn(async move |this, cx| {
+                    let r = rx.await;
+                    let _ = this.update(cx, |this, cx| this.loaded(r, cx));
                 })
                 .detach();
             }
             _ => {}
         }
+    }
+
+    /// A section's read answered: a refusal is the section's `load_error` (its banner), as the Devices list has always shown.
+    pub(super) fn loaded<E>(
+        &mut self,
+        r: Result<Result<(), ClientError>, E>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(Err(e)) = r {
+            self.load_error = Some(code_of(&e));
+        }
+        cx.notify();
+    }
+
+    /// The banner of a failed read, `id` its element id.
+    pub(super) fn load_banner(&self, id: &'static str) -> Option<Banner> {
+        let code = self.load_error.as_ref()?;
+        Some(Banner::new(
+            id,
+            BannerTone::Danger,
+            tf("settings.error.other", &[("code", code)]),
+        ))
     }
 
     /// The Profile form's three controls in tab order: display name, status message, bio (the keyboard test reads them).
@@ -670,13 +690,9 @@ impl UserSettings {
             .flex_col()
             .w_full()
             .child(section_header(t("devices.title"), Some(t("devices.body"))));
-        if let Some(code) = &self.load_error {
-            // The frame steps a section's blocks a fixed 14px apart (`> * + *`), at every density.
-            col = col.child(div().pb(gpui::px(SECTION_GAP)).child(Banner::new(
-                "devices-load-error",
-                BannerTone::Danger,
-                tf("settings.error.other", &[("code", code)]),
-            )));
+        // The frame steps a section's blocks a fixed 14px apart (`> * + *`), at every density.
+        if let Some(banner) = self.load_banner("devices-load-error") {
+            col = col.child(div().pb(gpui::px(SECTION_GAP)).child(banner));
         }
         col.child(list).into_any_element()
     }
@@ -914,5 +930,32 @@ impl Render for UserSettings {
             .w_full()
             .child(body)
             .children(dialogs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Profile (or Appearance) read the instance refused is the section's `load_error`, shown in its banner, as the
+    /// Devices list has always done; a read that went well leaves it clear.
+    #[gpui::test]
+    fn profile_load_failure_sets_load_error(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let mut v = UserSettings::new(window, cx);
+            v.which = UserSection::Profile;
+            v
+        });
+        view.update(vcx, |v, cx| v.loaded(Ok::<_, ()>(Ok(())), cx));
+        assert_eq!(view.read_with(vcx, |v, _| v.load_error.clone()), None);
+        view.update(vcx, |v, cx| {
+            v.loaded(Ok::<_, ()>(Err(ClientError::Sync("E_NETWORK".into()))), cx)
+        });
+        assert_eq!(
+            view.read_with(vcx, |v, _| v.load_error.clone()),
+            Some("E_NETWORK".to_owned())
+        );
+        assert!(view.read_with(vcx, |v, _| v.load_banner("x").is_some()));
     }
 }

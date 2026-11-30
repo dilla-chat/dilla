@@ -138,6 +138,9 @@ impl UserSettings {
             .child(density_row.position(GroupPosition::Middle))
             .child(motion_row.position(GroupPosition::Last));
         let mut section = Section::new(section_header(t("appearance.title"), None)).block(rows);
+        if let Some(banner) = self.load_banner("appearance-load-error") {
+            section = section.block(banner);
+        }
         if self.appearance_pending {
             section = section.paragraph(line(
                 t("workspace.preference.pending"),

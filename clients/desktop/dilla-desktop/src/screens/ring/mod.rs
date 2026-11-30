@@ -516,11 +516,12 @@ pub fn afk_page(ctx: &SlotCx, community: CommunityId, come_back: OnComeBack) -> 
             if away {
                 come_back(window, cx);
             } else if let Some(client) = client.clone() {
-                let answered = client.ring().go_afk(community);
-                cx.background_spawn(async move {
-                    let _ = answered.await;
-                })
-                .detach();
+                let id = window.window_handle().window_id();
+                crate::screens::messages::actions::report_when_done(
+                    id,
+                    client.ring().go_afk(community),
+                    cx,
+                );
             }
         },
     );
@@ -542,4 +543,27 @@ pub fn afk_moved(state: &AppState, channel_name: impl Fn(ChannelId) -> String) -
             )],
         ),
     })
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use dilla_client::ClientError;
+
+    /// R-AFK: Go AFK that the instance refuses is the command error toast in the window of the press, not silence.
+    #[gpui::test]
+    fn go_afk_failure_toasts(cx: &mut gpui::TestAppContext) {
+        let (_, vcx) = cx.add_window_view(|_, _| gpui::Empty);
+        let id = vcx.update(|window, _| window.window_handle().window_id());
+        let answered = async { Ok::<_, ()>(Err(ClientError::Sync("E_FORBIDDEN".into()))) };
+        vcx.update(|_, cx| crate::screens::messages::actions::report_when_done(id, answered, cx));
+        vcx.run_until_parked();
+        let shown = vcx.update(|_, cx| dilla_desktop_ui::components::toast::current_in(id, cx));
+        assert_eq!(
+            shown.as_deref(),
+            Some(
+                crate::strings::tf("shell.banner.commandError", &[("code", "E_FORBIDDEN")])
+                    .as_str()
+            )
+        );
+    }
 }

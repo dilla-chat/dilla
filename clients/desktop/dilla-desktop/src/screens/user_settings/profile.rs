@@ -244,6 +244,9 @@ impl UserSettings {
             .flex_col()
             .w_full()
             .child(section_header(t("profile.title"), Some(t("profile.body"))));
+        if let Some(banner) = self.load_banner("profile-load-error") {
+            col = col.child(div().pb(px(SECTION_GAP)).child(banner));
+        }
         if let Some(f) = failed {
             let key = match f {
                 Failure::Text => "profile.error.chars",

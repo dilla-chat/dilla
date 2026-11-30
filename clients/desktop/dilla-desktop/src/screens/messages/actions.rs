@@ -9,7 +9,7 @@ use std::rc::Rc;
 use dilla_client::Area;
 use dilla_client::features::moderation::may_remove_for_everyone;
 use dilla_client::state::{TimelineItem, TimelineItemState};
-use gpui::{AppContext as _, SharedString};
+use gpui::SharedString;
 use zeroize::Zeroizing;
 
 use dilla_desktop_ui::IconName;
@@ -17,6 +17,45 @@ use dilla_desktop_ui::IconName;
 use super::mentions::plain_body;
 use super::ui;
 use crate::slots::MessageAction;
+use crate::strings::tf;
+
+/// The code of a failed client command, `None` for success: the client's own refusal code (`Sync`), `E_NETWORK` for any
+/// other failure of the call, `E_STOPPED` when the client went away before it answered (the one mapping of Shell.tsx's
+/// `report`, shared by the load-earlier read and every command that tells its person it failed).
+pub fn failure_code<E>(r: &Result<Result<(), dilla_client::ClientError>, E>) -> Option<String> {
+    match r {
+        Ok(Ok(())) => None,
+        Ok(Err(dilla_client::ClientError::Sync(code))) => Some(code.clone()),
+        Ok(Err(_)) => Some("E_NETWORK".to_owned()),
+        Err(_) => Some("E_STOPPED".to_owned()),
+    }
+}
+
+/// Awaits a command's answer and tells `window` when it failed (`report_failure`): the one wiring of "a user action that
+/// fails says so".
+pub fn report_when_done<E: 'static>(
+    window: gpui::WindowId,
+    answered: impl std::future::Future<Output = Result<Result<(), dilla_client::ClientError>, E>>
+    + 'static,
+    cx: &mut gpui::App,
+) {
+    cx.spawn(async move |cx| {
+        let code = failure_code(&answered.await);
+        cx.update(|cx| report_failure(window, code, cx));
+    })
+    .detach();
+}
+
+/// A failed command (`failure_code` said `Some`) is the command error toast in `window`; `None` shows nothing.
+pub fn report_failure(window: gpui::WindowId, code: Option<String>, cx: &mut gpui::App) {
+    if let Some(code) = code {
+        dilla_desktop_ui::components::toast::show_toast_in(
+            Some(window),
+            tf("shell.banner.commandError", &[("code", &code)]),
+            cx,
+        );
+    }
+}
 
 /// The `pin_messages` bit of a channel's permission bits (internal/server/permissions.go, `roles::perm::PIN_MESSAGES`).
 const PIN_MESSAGES: u64 = dilla_client::features::roles::perm::PIN_MESSAGES as u64;
@@ -57,13 +96,11 @@ pub fn message_actions(item: &TimelineItem, bits: Option<u64>) -> Vec<MessageAct
             },
             icon: IconName::Pin,
             area: Area::Messages,
-            run: Rc::new(move |ctx, _window, cx| {
+            run: Rc::new(move |ctx, window, cx| {
                 if let (Some(client), Some(channel)) = (&ctx.client, ctx.channel) {
                     let done = client.messages().pin(channel, msg, !pinned);
-                    cx.background_spawn(async move {
-                        let _ = done.await;
-                    })
-                    .detach();
+                    let id = window.window_handle().window_id();
+                    report_when_done(id, done, cx);
                 }
             }),
         });
@@ -156,6 +193,38 @@ mod tests {
             mention: false,
             actions: Vec::new(),
         }
+    }
+
+    #[test]
+    fn failure_code_maps_like_load_earlier() {
+        use dilla_client::ClientError;
+        type Canceled = ();
+        let ok: Result<Result<(), ClientError>, Canceled> = Ok(Ok(()));
+        assert_eq!(failure_code(&ok), None);
+        let sync: Result<Result<(), ClientError>, Canceled> =
+            Ok(Err(ClientError::Sync("E_FORBIDDEN".into())));
+        assert_eq!(failure_code(&sync), Some("E_FORBIDDEN".to_owned()));
+        let other: Result<Result<(), ClientError>, Canceled> = Ok(Err(ClientError::Revoked));
+        assert_eq!(failure_code(&other), Some("E_NETWORK".to_owned()));
+        let gone: Result<Result<(), ClientError>, Canceled> = Err(());
+        assert_eq!(failure_code(&gone), Some("E_STOPPED".to_owned()));
+    }
+
+    #[gpui::test]
+    fn report_failure_toasts_in_its_window(cx: &mut gpui::TestAppContext) {
+        let (_, vcx) = cx.add_window_view(|_, _| gpui::Empty);
+        let id = vcx.update(|window, _| window.window_handle().window_id());
+        vcx.update(|_, cx| report_failure(id, None, cx));
+        assert_eq!(
+            vcx.update(|_, cx| dilla_desktop_ui::components::toast::current_in(id, cx)),
+            None
+        );
+        vcx.update(|_, cx| report_failure(id, Some("E_FORBIDDEN".into()), cx));
+        let shown = vcx.update(|_, cx| dilla_desktop_ui::components::toast::current_in(id, cx));
+        assert_eq!(
+            shown.as_deref(),
+            Some(tf("shell.banner.commandError", &[("code", "E_FORBIDDEN")]).as_str())
+        );
     }
 
     fn ids(item: &TimelineItem) -> Vec<String> {

@@ -59,12 +59,7 @@ fn load_earlier(
         let answer = client.load_earlier(channel);
         let ui = ui.clone();
         cx.spawn(async move |cx| {
-            let failed = match answer.await {
-                Ok(Ok(())) => None,
-                Ok(Err(dilla_client::ClientError::Sync(code))) => Some(code),
-                Ok(Err(_)) => Some("E_NETWORK".to_owned()),
-                Err(_) => Some("E_STOPPED".to_owned()),
-            };
+            let failed = crate::screens::messages::actions::failure_code(&answer.await);
             cx.update(|cx| {
                 ui.update(cx, |u, cx| {
                     if u.loading_earlier == Some(channel) {
@@ -72,13 +67,7 @@ fn load_earlier(
                     }
                     cx.notify();
                 });
-                if let Some(code) = failed {
-                    dilla_desktop_ui::components::toast::show_toast_in(
-                        Some(window),
-                        tf("shell.banner.commandError", &[("code", &code)]),
-                        cx,
-                    );
-                }
+                crate::screens::messages::actions::report_failure(window, failed, cx);
             });
         })
         .detach();

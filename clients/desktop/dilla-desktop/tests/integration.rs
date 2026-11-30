@@ -774,6 +774,78 @@ fn edit_reply_react_pin_delete_one_flow(cx: &mut TestAppContext) {
     bjorn.stop();
 }
 
+/// Desktop polish 1, task 1 (failures say so): the delete dialog's Delete is sent once however often it is pressed, the
+/// dialog stays open with its confirm busy until the instance answers, and a refusal is the command error toast of this
+/// window (then the dialog closes), not silence. Ada's own message is deleted from her other device after the dialog
+/// asked, so the instance refuses the second delete.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn delete_confirm_sends_once_and_toasts_a_refusal(cx: &mut TestAppContext) {
+    use dilla_desktop::screens::messages::{actions::failure_code, dialogs};
+    let mut w = world("polish1-delete", 0);
+    let ada = Rc::new(w.start(&w.ada));
+    let general = w.general(&ada);
+    w.open(&ada, general);
+    let root = scratch_root("polish1-delete-b");
+    let (cfg, kc) = ada_signs_in(&mut w, &root);
+    let b = start_device(&w, &cfg, &kc);
+    w.wait(&b, "B ready", |s| s.account.user_id.is_some());
+    w.general(&b);
+    w.open(&b, general);
+    let (app, vcx) = window_on(cx, &w.ada, &ada);
+    until(vcx, "the shell", |vcx| {
+        app.read_with(vcx, |a, _| a.shell().is_some())
+    });
+    go_to(&app, vcx, w.community, general);
+
+    let mine = w.send(&ada, general, "to be deleted twice");
+    let item = until_item(vcx, &ada, general, mine, "stored", |i| i.seq.is_some());
+    w.wait(&b, "B holds it", |s| {
+        s.timelines.get(&general).is_some_and(|t| {
+            t.items
+                .iter()
+                .any(|i| i.msg_id == Some(mine) && i.seq.is_some())
+        })
+    });
+    run_action(&app, vcx, &item, "delete");
+    assert!(message_ui(vcx, |ui| ui.deleting.is_some()), "asks first");
+    // Her other device deletes it while the dialog is open.
+    w.rt.block_on(b.messages().delete(general, mine))
+        .unwrap()
+        .expect("B deletes");
+    until_item(vcx, &ada, general, mine, "deleted on A", |i| {
+        i.state == TimelineItemState::Deleted
+    });
+    let want =
+        w.rt.block_on(ada.messages().delete(general, mine))
+            .map_err(|_| ());
+    let code = failure_code(&want).expect("the instance refuses a second delete");
+
+    // Two presses of Delete before the answer: one request, the dialog stays with its confirm busy.
+    vcx.update(|window, cx| {
+        dialogs::confirm_delete(window, cx);
+        dialogs::confirm_delete(window, cx);
+    });
+    assert!(
+        message_ui(vcx, |ui| ui.deleting.is_some() && ui.deleting_busy),
+        "the dialog stays, its confirm busy, until the answer"
+    );
+    until(vcx, "the dialog closed", |vcx| {
+        message_ui(vcx, |ui| ui.deleting.is_none())
+    });
+    assert!(!message_ui(vcx, |ui| ui.deleting_busy));
+    let id = vcx.update(|window, _| window.window_handle().window_id());
+    let toast = vcx.update(|_, cx| dilla_desktop_ui::components::toast::current_in(id, cx));
+    assert_eq!(
+        toast.as_deref(),
+        Some(dilla_desktop::strings::tf("shell.banner.commandError", &[("code", &code)]).as_str()),
+        "the refusal is the toast of this window"
+    );
+    drop(app);
+    b.stop();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 // ---- two devices of one account, and restarts ----
 
 /// A new device of Ada's on the data root `root`: the sign-in's login, authenticator code and recovery key (the app's

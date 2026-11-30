@@ -3,13 +3,14 @@
 //! shell hosts them with the other overlays (`slots::overlays` calls [`overlays`]).
 
 use dilla_client::state::{AppState, ChannelId, Member, MessageId};
-use gpui::{AnyElement, App, AppContext as _, IntoElement, ParentElement, Styled, Window, div};
+use gpui::{AnyElement, App, IntoElement, ParentElement, Styled, Window, div};
 
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::dialog::Dialog;
 use dilla_desktop_ui::text::{line, paragraph};
 use dilla_desktop_ui::tokens::{color, font, text};
 
+use super::actions::{failure_code, report_failure};
 use super::mentions::excerpt;
 use super::moderation;
 use super::ui::{self, handle};
@@ -28,9 +29,9 @@ pub fn overlays(window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
         return Vec::new();
     };
     let ctx = &ctx;
-    let (deleting, pins) = {
+    let (deleting, pins, busy) = {
         let s = ui.read(cx);
-        (s.deleting, s.pins)
+        (s.deleting, s.pins, s.deleting_busy)
     };
     let mut out = Vec::new();
     if deleting.is_some() {
@@ -38,6 +39,7 @@ pub fn overlays(window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
         let button = Button::new("message-delete-confirm", t("shell.delete.confirm"))
             .variant(ButtonVariant::Danger)
             .size(ButtonSize::Dialog)
+            .blocked(busy)
             .on_click(move |_, window, cx| confirm_delete(window, cx));
         let body = div().flex().flex_col().children(paragraph(
             t("shell.delete.body"),
@@ -217,26 +219,54 @@ fn pins_dialog(
     .into_any_element()
 }
 
-/// The delete dialog's confirm: the message waiting for its confirmation is deleted for everyone, and the dialog closes.
+/// The delete dialog's confirm: the message waiting for its confirmation is deleted for everyone. The dialog stays, its
+/// confirm busy, until the answer; then it closes, after the command error toast when the delete was refused. A second
+/// press while busy sends nothing.
 pub fn confirm_delete(window: &mut Window, cx: &mut App) {
     let Some(ui) = handle(window, cx) else {
         return;
     };
-    let (deleting, client) = {
+    let (deleting, busy, client) = {
         let s = ui.read(cx);
-        (s.deleting, s.ctx.as_ref().and_then(|c| c.client.clone()))
+        (
+            s.deleting,
+            s.deleting_busy,
+            s.ctx.as_ref().and_then(|c| c.client.clone()),
+        )
     };
-    if let (Some(d), Some(client)) = (deleting, client) {
-        let done = client.messages().delete(d.channel, d.msg);
-        cx.background_spawn(async move {
-            let _ = done.await;
-        })
-        .detach();
+    if busy {
+        return;
     }
-    ui.update(cx, |ui, cx| ui.cancel_delete(cx));
+    let (Some(d), Some(client)) = (deleting, client) else {
+        ui.update(cx, |ui, cx| ui.cancel_delete(cx));
+        return;
+    };
+    let done = client.messages().delete(d.channel, d.msg);
+    let id = window.window_handle().window_id();
+    ui.update(cx, |ui, cx| {
+        ui.deleting_busy = true;
+        cx.notify();
+    });
+    cx.spawn(async move |cx| {
+        let code = failure_code(&done.await);
+        cx.update(|cx| {
+            report_failure(id, code, cx);
+            ui.update(cx, |ui, cx| {
+                // Only this confirmation's dialog closes: another message may be asked about by now.
+                if ui
+                    .deleting
+                    .is_some_and(|x| x.channel == d.channel && x.msg == d.msg)
+                {
+                    ui.cancel_delete(cx);
+                }
+            });
+        });
+    })
+    .detach();
 }
 
 /// The pins dialog's Unpin on the pin of `msg` in `channel`: the pin goes and the list is read again; the dialog stays.
+/// A refused unpin is the command error toast.
 pub fn unpin_from_pins(channel: ChannelId, msg: MessageId, window: &mut Window, cx: &mut App) {
     let Some(ui) = handle(window, cx) else {
         return;
@@ -253,9 +283,11 @@ pub fn unpin_from_pins(channel: ChannelId, msg: MessageId, window: &mut Window, 
     if let Some(client) = ui.read(cx).ctx.as_ref().and_then(|c| c.client.clone()) {
         let done = client.messages().pin(channel, msg, false);
         let reload = client.messages().load_pins(channel);
-        cx.background_spawn(async move {
-            let _ = done.await;
+        let id = window.window_handle().window_id();
+        cx.spawn(async move |cx| {
+            let code = failure_code(&done.await);
             let _ = reload.await;
+            cx.update(|cx| report_failure(id, code, cx));
         })
         .detach();
     }

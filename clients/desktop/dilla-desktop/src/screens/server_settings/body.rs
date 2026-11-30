@@ -560,11 +560,21 @@ impl Body {
         };
         let reply = client.server_admin().load_access(self.community);
         let afk = client.server_admin().load_afk(self.community);
-        cx.spawn(async move |_, _| {
-            let _ = reply.wait().await;
+        cx.spawn(async move |this, cx| {
+            let access = reply.wait().await;
             let _ = afk.wait().await;
+            let _ = this.update(cx, |this, cx| this.access_read(access, cx));
         })
         .detach();
+    }
+
+    /// The access read answered: a refusal is the permission panel's error (the section's own `perm_error`), worded as a
+    /// refused save is, not silence.
+    fn access_read<T>(&mut self, result: Result<T, AdminError>, cx: &mut Context<Self>) {
+        if let Err(e) = result {
+            self.perm_error = Some(permission_error(&e).into());
+        }
+        cx.notify();
     }
 
     /// Reads what `section` shows, once per opening.
@@ -597,7 +607,9 @@ impl Body {
             }
             ServerSection::Channels => {
                 let reply = admin.load_access(community);
-                self.run(reply, window, cx, |_, _, _, cx| cx.notify());
+                self.run(reply, window, cx, |this, result, _, cx| {
+                    this.access_read(result, cx)
+                });
             }
             ServerSection::JoinRoles => self.load_join_role(cx),
             // The Welcome page reads on its Load button; what it depends on is the installation and the catalog.
@@ -1016,7 +1028,9 @@ impl Body {
         self.dialogue = Dialogue::Edit(channel);
         if let Some(client) = self.client.clone() {
             let reply = client.server_admin().load_access(self.community);
-            self.run(reply, window, cx, |_, _, _, cx| cx.notify());
+            self.run(reply, window, cx, |this, result, _, cx| {
+                this.access_read(result, cx)
+            });
         }
         cx.notify();
     }
