@@ -79,8 +79,9 @@ pub struct UserSettings {
     rename_busy: bool,
     plain_busy: bool,
     plain_error: Option<String>,
-    /// The code of the section's read that failed (Profile, Devices and Appearance each say so in a banner).
-    pub(super) load_error: Option<String>,
+    /// The section whose read failed, and its code (Profile, Devices and Appearance each say so in a banner, their own
+    /// only).
+    pub(super) load_error: Option<(UserSection, String)>,
     // Appearance
     pub(super) appearance_pending: bool,
     /// The density chosen in a window without a client (a fixture's), shown instead of the store's; `None` with a client.
@@ -255,12 +256,16 @@ impl UserSettings {
             return;
         };
         self.requested.push(which);
+        // The read starts again: the banner of its last refusal goes (review I5).
+        if self.load_error.as_ref().is_some_and(|(s, _)| *s == which) {
+            self.load_error = None;
+        }
         match which {
             UserSection::Profile => {
                 let rx = client.profile().load();
                 cx.spawn(async move |this, cx| {
                     let r = rx.await;
-                    let _ = this.update(cx, |this, cx| this.loaded(r, cx));
+                    let _ = this.update(cx, |this, cx| this.loaded(which, r, cx));
                 })
                 .detach();
             }
@@ -268,7 +273,7 @@ impl UserSettings {
                 let rx = client.devices().refresh();
                 cx.spawn(async move |this, cx| {
                     let r = rx.await;
-                    let _ = this.update(cx, |this, cx| this.loaded(r, cx));
+                    let _ = this.update(cx, |this, cx| this.loaded(which, r, cx));
                 })
                 .detach();
             }
@@ -276,7 +281,7 @@ impl UserSettings {
                 let rx = client.profile().load_appearance();
                 cx.spawn(async move |this, cx| {
                     let r = rx.await;
-                    let _ = this.update(cx, |this, cx| this.loaded(r, cx));
+                    let _ = this.update(cx, |this, cx| this.loaded(which, r, cx));
                 })
                 .detach();
             }
@@ -284,21 +289,32 @@ impl UserSettings {
         }
     }
 
-    /// A section's read answered: a refusal is the section's `load_error` (its banner), as the Devices list has always shown.
+    /// Section `which`'s read answered: a refusal is that section's `load_error` (its banner), as the Devices list has
+    /// always shown; a read that went well clears that section's (review I5: one section's refusal never shows on
+    /// another, and never outlives a good read).
     pub(super) fn loaded<E>(
         &mut self,
+        which: UserSection,
         r: Result<Result<(), ClientError>, E>,
         cx: &mut Context<Self>,
     ) {
-        if let Ok(Err(e)) = r {
-            self.load_error = Some(code_of(&e));
+        match r {
+            Ok(Err(e)) => self.load_error = Some((which, code_of(&e))),
+            Ok(Ok(())) if self.load_error.as_ref().is_some_and(|(s, _)| *s == which) => {
+                self.load_error = None;
+            }
+            _ => {}
         }
         cx.notify();
     }
 
-    /// The banner of a failed read, `id` its element id.
-    pub(super) fn load_banner(&self, id: &'static str) -> Option<Banner> {
-        let code = self.load_error.as_ref()?;
+    /// The banner of section `which`'s failed read, `id` its element id.
+    pub(super) fn load_banner(&self, which: UserSection, id: &'static str) -> Option<Banner> {
+        let code = self
+            .load_error
+            .as_ref()
+            .filter(|(s, _)| *s == which)
+            .map(|(_, code)| code)?;
         Some(Banner::new(
             id,
             BannerTone::Danger,
@@ -691,7 +707,7 @@ impl UserSettings {
             .w_full()
             .child(section_header(t("devices.title"), Some(t("devices.body"))));
         // The frame steps a section's blocks a fixed 14px apart (`> * + *`), at every density.
-        if let Some(banner) = self.load_banner("devices-load-error") {
+        if let Some(banner) = self.load_banner(UserSection::Devices, "devices-load-error") {
             col = col.child(div().pb(gpui::px(SECTION_GAP)).child(banner));
         }
         col.child(list).into_any_element()
@@ -941,15 +957,50 @@ mod tests {
             v.which = UserSection::Profile;
             v
         });
-        view.update(vcx, |v, cx| v.loaded(Ok::<_, ()>(Ok(())), cx));
+        let profile = UserSection::Profile;
+        view.update(vcx, |v, cx| v.loaded(profile, Ok::<_, ()>(Ok(())), cx));
         assert_eq!(view.read_with(vcx, |v, _| v.load_error.clone()), None);
         view.update(vcx, |v, cx| {
-            v.loaded(Ok::<_, ()>(Err(ClientError::Sync("E_NETWORK".into()))), cx)
+            v.loaded(
+                profile,
+                Ok::<_, ()>(Err(ClientError::Sync("E_NETWORK".into()))),
+                cx,
+            )
         });
         assert_eq!(
             view.read_with(vcx, |v, _| v.load_error.clone()),
-            Some("E_NETWORK".to_owned())
+            Some((profile, "E_NETWORK".to_owned()))
         );
-        assert!(view.read_with(vcx, |v, _| v.load_banner("x").is_some()));
+        assert!(view.read_with(vcx, |v, _| v.load_banner(profile, "x").is_some()));
+    }
+
+    /// Review I5: a section's refused read shows on that section only (a failed Devices refresh is no banner on Profile or
+    /// Appearance), and a read of it that goes well clears it.
+    #[gpui::test]
+    fn a_later_good_read_clears_the_load_error(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let (view, vcx) = cx.add_window_view(UserSettings::new);
+        let banner = |s: UserSection, vcx: &mut gpui::VisualTestContext| {
+            view.read_with(vcx, |v, _| v.load_banner(s, "x").is_some())
+        };
+        view.update(vcx, |v, cx| {
+            v.loaded(
+                UserSection::Devices,
+                Ok::<_, ()>(Err(ClientError::Sync("E_NETWORK".into()))),
+                cx,
+            );
+        });
+        assert!(banner(UserSection::Devices, vcx));
+        assert!(!banner(UserSection::Profile, vcx), "not on Profile");
+        assert!(!banner(UserSection::Appearance, vcx), "not on Appearance");
+        // Another section's good read leaves it; its own clears it.
+        view.update(vcx, |v, cx| {
+            v.loaded(UserSection::Profile, Ok::<_, ()>(Ok(())), cx)
+        });
+        assert!(banner(UserSection::Devices, vcx));
+        view.update(vcx, |v, cx| {
+            v.loaded(UserSection::Devices, Ok::<_, ()>(Ok(())), cx)
+        });
+        assert!(!banner(UserSection::Devices, vcx));
     }
 }

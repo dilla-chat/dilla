@@ -137,9 +137,20 @@ impl WelcomeDraft {
             && self.template.len() <= TEMPLATE_MAX_BYTES
     }
 
-    /// `canSave`.
+    /// `canSave`: a change, or a never-configured server's filled-in default as it is (review I3: the default is not on
+    /// the Bot yet, so keeping it is worth a save; `dirty` stays for the "Unsaved changes" guard only).
     pub fn can_save(&self, i: &WelcomeInputs) -> bool {
-        self.dirty(i.server_name) && !Self::unavailable(i) && self.valid() && self.pending.is_none()
+        self.loaded
+            && (self.config.is_none() || self.dirty(i.server_name))
+            && !Self::unavailable(i)
+            && self.valid()
+            && self.pending.is_none()
+    }
+
+    /// Whether the footer offers Save for a draft that is no change of the person's: a never-configured server's filled-in
+    /// default, which is not on the Bot yet (review I3). Leaving does not ask, as nothing the person typed is lost.
+    pub fn offers_save(&self, i: &WelcomeInputs) -> bool {
+        self.config.is_none() && self.can_save(i)
     }
 
     /// The save to send, with the revision it quotes: `None`, with the `invalid` refusal, when the draft is not a valid one.
@@ -652,6 +663,38 @@ mod tests {
         );
         d.template.push('!');
         assert!(d.dirty("Midgard Crew"), "an edit makes it a change");
+    }
+
+    /// Review I3 (a T8 regression): a server that never configured Welcome can save the filled-in default as it is, though
+    /// the draft is clean (no "Unsaved changes" guard when leaving); after the save it is the configured draft and Save
+    /// waits for an edit.
+    #[test]
+    fn the_default_of_an_unconfigured_server_saves_without_an_edit() {
+        let channels = [(G, "general".to_owned())];
+        let i = inputs(&channels, "Midgard");
+        let mut d = WelcomeDraft::default();
+        answer(&mut d, 1, read(None, 3), false);
+        assert!(!d.dirty("Midgard"));
+        assert!(d.can_save(&i), "the default saves as it is");
+        assert!(d.offers_save(&i));
+        let (value, revision) = d.to_save(&i).expect("a valid draft");
+        assert_eq!(
+            (value.channel, value.template.as_str(), revision),
+            (G, DEFAULT_TEMPLATE, 3)
+        );
+        answer(&mut d, 2, Ok(WelcomeAnswer::Saved { revision: 4 }), false);
+        assert!(
+            !d.can_save(&i) && !d.offers_save(&i),
+            "saved: an edit comes first"
+        );
+        // Not while a request is in flight, nor where the page is unavailable.
+        let mut d = WelcomeDraft::default();
+        answer(&mut d, 1, read(None, 3), false);
+        d.begin(1);
+        assert!(!d.can_save(&i));
+        let mut d = WelcomeDraft::default();
+        answer(&mut d, 1, read(None, 3), false);
+        assert!(!d.can_save(&inputs(&[], "Midgard")));
     }
 
     #[test]
