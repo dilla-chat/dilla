@@ -20,8 +20,8 @@ use dilla_client::instances::Instances;
 use dilla_client::seams::{InstanceConfig, Keychain};
 use dilla_client::signin::{Enrolled, Owed, SignIn, SignInError, normalise_recovery_key};
 use gpui::{
-    AnyElement, AppContext as _, ClickEvent, Context, Entity, EventEmitter, InteractiveElement,
-    IntoElement, ParentElement, Render, Styled, Subscription, Window, div,
+    AnyElement, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
+    InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Window, div,
 };
 use gpui_component::input::{InputEvent, InputState};
 use zeroize::Zeroizing;
@@ -108,6 +108,10 @@ pub struct SignInView {
     signed_in: Option<InstanceConfig>,
     /// The system-browser ceremony under way: Cancel, Back, Escape and the view going away end it.
     ceremony: Option<Cancel>,
+    /// The screen's own focus, for a step with no field (the passkey, no backup, done): the field focused before it is
+    /// no longer drawn, and a key sent to a control that is not drawn reaches no handler, so Tab would never move.
+    /// Held here, Tab (handled on the screen's root) walks the step's controls (Package 11).
+    screen_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -312,6 +316,7 @@ impl SignInView {
             instance: None,
             signed_in: None,
             ceremony: None,
+            screen_focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
         match pin {
@@ -522,7 +527,8 @@ impl SignInView {
             Shown::Totp => self.focus(Field::Code, window, cx),
             Shown::Backup => self.focus(Field::Backup, window, cx),
             Shown::Key => self.focus(Field::Key, window, cx),
-            _ => {}
+            Shown::Passkey | Shown::NoBackup | Shown::Done => window.focus(&self.screen_focus, cx),
+            Shown::Login => {}
         }
         cx.notify();
     }
@@ -1301,6 +1307,7 @@ impl Render for SignInView {
         };
         div()
             .id("signin")
+            .track_focus(&self.screen_focus)
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
                 // Escape ends a ceremony waiting on the system browser.
                 if e.keystroke.key == "escape" && this.cancel_ceremony() {

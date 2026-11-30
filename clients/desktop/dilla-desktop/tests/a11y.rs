@@ -342,6 +342,9 @@ fn sign_in_onboarding_and_factor_pass_the_tree_lint() {
         "onboarding/identity",
         "onboarding/keys",
         "onboarding/done",
+        "onboarding/factor-choose",
+        "onboarding/factor-app",
+        "sign-in/done",
     ] {
         lint_fixture(name);
     }

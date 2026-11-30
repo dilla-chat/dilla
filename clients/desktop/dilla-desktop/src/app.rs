@@ -1812,15 +1812,11 @@ impl Render for AppView {
         // The focus outside the root (none, or a stale one on a control that went away) lets push to talk go and, while
         // the call is on, comes back to the root (review B; a stale focus is judged on the next frame, re-review B2).
         crate::screens::voice::guard_focus(w, &self.root_focus, window, cx);
-        // A splash (starting, a failed start) holds no focus of its own: the root takes it, so the keyboard's Tab (bound
-        // on the root below) reaches the splash's buttons (Package 11).
-        let splash = matches!(
-            self.screen,
-            Screen::Starting | Screen::Fatal(..) | Screen::Resetting
-        );
-        #[cfg(feature = "automation")]
-        let splash = splash || matches!(self.screen, Screen::FixtureBoot(_));
-        if splash && window.focused(cx).is_none() {
+        // A screen that holds no focus (a splash; a screen that focuses nothing when it opens, as the second-factor
+        // choice after the sign-up's keys, whose view went away with its focus): the root takes it, so the keyboard's
+        // Tab (bound on the root below) reaches the screen's controls (Package 11). With nothing focused, a key is
+        // dispatched to the window's root view alone, which has no Tab handler: Tab would never move.
+        if window.focused(cx).is_none() {
             let root = self.root_focus.clone();
             window.defer(cx, move |window, cx| root.focus(window, cx));
         }
