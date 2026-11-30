@@ -248,7 +248,9 @@ mod tap {
         fn CFRunLoopRemoveSource(run_loop: CFRef, source: CFRef, mode: CFRef);
         fn CFRunLoopRunInMode(mode: CFRef, seconds: f64, return_after_source_handled: u8) -> i32;
         fn CFRunLoopStop(run_loop: CFRef);
-        fn CFRelease(object: CFRef);
+        // Apple's `CFRelease(CFTypeRef)` takes a `const void *`; updater/apply_mac.rs
+        // declares it the same way, and two declarations must match.
+        fn CFRelease(object: *const c_void);
     }
 
     #[link(name = "IOKit", kind = "framework")]
