@@ -241,11 +241,14 @@ mod driven {
     )]
     fn native_messages_pins() {
         dilla_parity::screen::assert_native_screen(&fixture("pins"), "messages-pins", |app| {
-            // The row takes the focus, the keyboard opens its menu with the focus on its first item, pins, and Enter
-            // opens the dialog.
+            // The row takes the focus, the keyboard opens its menu with the focus on its first item (Mark as read);
+            // six Downs pass Mute and the four notify modes to Pinned messages, and Enter opens the dialog.
             app.click("channel-general");
             app.press("shift-f10");
             app.wait_idle();
+            for _ in 0..6 {
+                app.press("down");
+            }
             app.press("enter");
             app.wait_idle();
         })

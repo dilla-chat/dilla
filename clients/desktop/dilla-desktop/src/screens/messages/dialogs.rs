@@ -7,11 +7,10 @@ use gpui::{AnyElement, App, IntoElement, ParentElement, Styled, Window, div};
 
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::dialog::Dialog;
-use dilla_desktop_ui::text::{line, paragraph};
+use dilla_desktop_ui::text::{line, paragraph, wrap_mono};
 use dilla_desktop_ui::tokens::{color, font, text};
 
 use super::actions::{failure_code, report_failure};
-use super::mentions::excerpt;
 use super::moderation;
 use super::ui::{self, handle};
 use crate::format;
@@ -142,13 +141,14 @@ fn pins_dialog(
             &[("name", &name_of(state, channel, Some(pin.pinned_by)))],
         );
         let when = pin_time(pin.ts, ctx.clock);
-        let text_lines = paragraph(
-            &excerpt(&pin.excerpt, 120),
-            text::SM,
-            dilla_desktop_ui::text::root_line_height(text::SM),
-            color::FG_BODY,
-            480.0 - 32.0,
-        );
+        let lh = dilla_desktop_ui::text::root_line_height(text::SM);
+        let text_lines: Vec<_> = pin_preview(
+            &pin.excerpt,
+            dilla_desktop_ui::text::columns(text::SM, 480.0 - 32.0),
+        )
+        .into_iter()
+        .map(|l| line(l, text::SM, lh, color::FG_BODY))
+        .collect();
         // Pins.tsx: `canUnpin === false` hides the unpin buttons (the reader may not pin here).
         let unpin = can_unpin.then(|| {
             let msg = pin.msg_id;
@@ -331,6 +331,32 @@ pub fn jump_from_pins(channel: ChannelId, msg: MessageId, window: &mut Window, c
     });
 }
 
+/// How many lines of a pinned message the pins dialog shows.
+pub const PIN_PREVIEW_LINES: usize = 3;
+
+/// A pin's preview (Task 9): the message's own line breaks kept, wrapped to `columns`, at most [`PIN_PREVIEW_LINES`]
+/// lines; when there is more, the last shown line ends in "…" (within `columns`).
+pub fn pin_preview(text: &str, columns: usize) -> Vec<String> {
+    let columns = columns.max(2);
+    // A bounded read: a very long message needs no more than the lines it can show.
+    let bounded: String = text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .take(columns * PIN_PREVIEW_LINES * 4)
+        .collect();
+    let mut lines = wrap_mono(bounded.trim_end_matches('\n'), columns);
+    let cut = text.chars().count() > bounded.chars().count();
+    if lines.len() > PIN_PREVIEW_LINES || (cut && lines.len() == PIN_PREVIEW_LINES) {
+        lines.truncate(PIN_PREVIEW_LINES);
+        if let Some(last) = lines.last_mut() {
+            let kept: String = last.trim_end().chars().take(columns - 1).collect();
+            *last = format!("{kept}…");
+        }
+    }
+    lines
+}
+
 /// A pin's time in the dialog (Pins.tsx `formatRelative`), in the zone the log draws its rows in (the clock's: a fixture's
 /// frozen clock is UTC whatever the OS zone), so a pin reads the same time as its message in the log.
 pub fn pin_time(ts: u64, clock: crate::screens::shell::Clock) -> String {
@@ -375,6 +401,27 @@ mod tests {
     use super::*;
 
     const PIN: u64 = dilla_client::features::roles::perm::PIN_MESSAGES as u64;
+
+    /// Task 9: a pin's preview keeps the message's line breaks and shows at most three lines, the last ending in "…".
+    #[test]
+    fn a_pin_preview_keeps_line_breaks_up_to_three_lines() {
+        assert_eq!(pin_preview("one\ntwo", 20), ["one", "two"]);
+        assert_eq!(pin_preview("one\r\ntwo\r\n", 20), ["one", "two"]);
+        assert_eq!(
+            pin_preview("a\n\nb", 20),
+            ["a", "", "b"],
+            "a blank line stays"
+        );
+        assert_eq!(
+            pin_preview("one\ntwo\nthree\nfour", 20),
+            ["one", "two", "three…"]
+        );
+        // A long line wraps, and the three lines of a longer text end in the ellipsis within the width.
+        let long = pin_preview(&"word ".repeat(40), 10);
+        assert_eq!(long.len(), 3);
+        assert!(long[2].ends_with('…') && long[2].chars().count() <= 10);
+        assert_eq!(pin_preview("short", 20), ["short"]);
+    }
 
     /// Task 28 item 11 (Conversation.tsx's jump effect): a jump to a message the log has not loaded (a pin of an older
     /// one) does not vanish: the conversation says the original is further back (`shell.message.replyNotLoaded`), until

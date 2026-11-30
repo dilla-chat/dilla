@@ -20,6 +20,7 @@ export const layout = {
   'layout.rail.add': 'add a server',
   'layout.row.new': '{n} new',
   'layout.sidebar.online': '{n} online',
+  'layout.sidebar.inVoice': '{n} in voice',
   'layout.header.threads': 'Threads',
   'layout.header.members': 'Members',
   'layout.header.membersCount': 'Members, {n}',

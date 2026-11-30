@@ -126,7 +126,7 @@
   "steps": [
     {
       "do": "click",
-      "web": "css=button[aria-label=\"message someone\"]",
+      "web": "css=button[aria-label=\"Message someone\"]",
       "gpui": "dm-new"
     },
     {

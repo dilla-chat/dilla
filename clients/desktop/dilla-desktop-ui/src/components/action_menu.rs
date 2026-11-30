@@ -83,6 +83,12 @@ impl MenuItem {
         self
     }
 
+    /// A group break: the 1px rule above this item, so it starts a new group (the same as [`Self::sep`], named for
+    /// what a menu of groups reads).
+    pub fn separator(self) -> Self {
+        self.sep()
+    }
+
     pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
         self.hint = Some(hint.into());
         self
@@ -745,6 +751,19 @@ fn focus_ring_inset() -> Vec<gpui::BoxShadow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_separator_starts_a_group_and_only_marks_its_own_item() {
+        let items = [
+            MenuItem::new("a", "A"),
+            MenuItem::new("b", "B").separator(),
+            MenuItem::new("c", "C"),
+        ];
+        assert_eq!(
+            items.iter().map(|i| i.sep).collect::<Vec<_>>(),
+            [false, true, false]
+        );
+    }
 
     #[test]
     fn heights_and_open_behaviour_follow_the_css() {

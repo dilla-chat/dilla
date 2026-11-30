@@ -3,7 +3,7 @@
 //! The views run in a real (test) window over a trust slice as the client publishes it, and are driven with keystrokes.
 //! The trust behaviours against a real dillad (trust-polish.spec.ts) are the client's `tests/dms.rs`; here: what the
 //! Privacy section and the compare dialog do with the slice, the focus rules, and the DM picker's keys.
-//! `parity_dms_*` compare each fixture of `parity/fixtures/dms/` with its web reference (`assert_screen`, Linux and macOS).
+//! `parity_dms_*` compare each fixture of `parity/fixtures/dms/` with its native golden (`assert_native_screen`, Linux and macOS).
 
 use std::sync::Arc;
 
@@ -13,7 +13,6 @@ use dilla_desktop::screens::dms::{compare, conversation, picker, privacy};
 use dilla_desktop::screens::shell::Clock;
 use dilla_desktop::screens::{FocusNext, FocusPrevious};
 use dilla_desktop::slots::SlotCx;
-use dilla_parity::screen::assert_screen;
 use gpui::{
     Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Styled,
     TestAppContext, VisualTestContext, Window, div, px,
@@ -355,32 +354,31 @@ fn conversation_block_and_removed_note(cx: &mut TestAppContext) {
     assert!(state.trust.removed_here(channel));
 }
 
-fn parity(name: &str) {
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../parity/fixtures/dms")
-        .join(format!("{name}.json"));
-    let report = assert_screen(&fixture)
-        .unwrap_or_else(|e| panic!("dms/{name} differs from its web reference: {e}"));
-    println!(
-        "SCREEN dms/{name}: {} text lines, chrome {:.4} %",
-        report.text_lines, report.chrome_pct
-    );
-}
-
 /// A GPUI-only reference (`native/dms-<name>`): the web's live unread dots on the DM list are nondeterministic (a random one
 /// per shoot, as for `notify/unread-badge-b`), while the app marks every DM that got another person's message while the
 /// route showed another screen, with the dot and the bold name (Jonas 2026-11-21).
 fn native(name: &str) {
+    native_with(name, |_| {});
+}
+
+/// [`native`] after `steps` have driven the app (the fixture's web steps are not run by a native golden).
+fn native_with(name: &str, steps: impl FnOnce(&mut dilla_parity::Driver)) {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../parity/fixtures/dms")
         .join(format!("{name}.json"));
     let report =
-        dilla_parity::screen::assert_native_screen(&fixture, &format!("dms-{name}"), |_| {})
+        dilla_parity::screen::assert_native_screen(&fixture, &format!("dms-{name}"), steps)
             .unwrap_or_else(|e| panic!("dms/{name} differs from its golden shot: {e}"));
     println!(
         "SCREEN native/dms-{name}: {} text lines, chrome {:.4} %",
         report.text_lines, report.chrome_pct
     );
+}
+
+/// The fixture's step: the new-message button pressed, and the dialog settled.
+fn open_picker(app: &mut dilla_parity::Driver) {
+    app.click("dm-new");
+    app.wait_idle();
 }
 
 #[test]
@@ -407,7 +405,7 @@ fn parity_dms_home_b() {
     ignore = "references are Linux and macOS only"
 )]
 fn parity_dms_conversation() {
-    parity("conversation");
+    native("conversation");
 }
 
 #[test]
@@ -416,7 +414,7 @@ fn parity_dms_conversation() {
     ignore = "references are Linux and macOS only"
 )]
 fn parity_dms_conversation_b() {
-    parity("conversation-b");
+    native("conversation-b");
 }
 
 /// Task 42: the new-DM button opens "Message someone" over the DM list.
@@ -426,7 +424,7 @@ fn parity_dms_conversation_b() {
     ignore = "references are Linux and macOS only"
 )]
 fn parity_dms_picker() {
-    parity("picker");
+    native_with("picker", open_picker);
 }
 
 #[test]
@@ -435,7 +433,7 @@ fn parity_dms_picker() {
     ignore = "references are Linux and macOS only"
 )]
 fn parity_dms_picker_b() {
-    parity("picker-b");
+    native_with("picker-b", open_picker);
 }
 
 /// A GPUI-only reference of a trust screen (the docs' shots, plan "Desktop docs screenshots" Task 2): fixture `fixture`

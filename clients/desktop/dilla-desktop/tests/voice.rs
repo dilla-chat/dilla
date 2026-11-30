@@ -873,6 +873,7 @@ fn the_user_panel_tags_push_to_talk(cx: &mut TestAppContext) {
                 &PanelModel {
                     name: "Ada",
                     choice: dilla_client::state::profile::PresenceChoice::Online,
+                    shown: dilla_client::state::profile::PresenceChoice::Online,
                     status_msg: "",
                     status_menu_open: false,
                     in_room: None,
@@ -933,6 +934,7 @@ fn the_user_panel_opens_the_status_menu_and_picks_a_status(cx: &mut TestAppConte
                     &PanelModel {
                         name: "Ada",
                         choice: PresenceChoice::Idle,
+                        shown: PresenceChoice::Idle,
                         status_msg: "",
                         status_menu_open: seen.open,
                         in_room: None,

@@ -629,6 +629,19 @@ pub fn card_view_of(
 /// The card's gap above it (MessageRow.css `.d-message-row__card`'s `margin-top`).
 const CARD_MARGIN: f32 = 6.0;
 
+/// The height of a card in `phase` (Task 9): an ended card is one line of text under the card's margin, with no art, bar,
+/// controls or queue; the others are the player's (`NowPlaying::card_height`).
+pub fn card_height_of(phase: CardPhase, queue_rows: usize, queue_open: bool) -> f32 {
+    match phase {
+        CardPhase::Ended => CARD_MARGIN + ended_line_height(),
+        _ => CARD_MARGIN + NowPlaying::card_height(queue_rows, queue_open),
+    }
+}
+
+fn ended_line_height() -> f32 {
+    dilla_desktop_ui::text::line_height(dilla_desktop_ui::tokens::text::SM, 1.4)
+}
+
 /// The card's width: NowPlaying.css's 440px inside its 1px edge.
 const CARD_WIDTH: f32 = 442.0;
 
@@ -710,11 +723,30 @@ pub fn music_card(
         |_, _| false,
     );
     let queue_open = *open.read(cx);
+    // An ended card is one line: "{bot} played this in {room}", no controls, bar or queue.
+    if phase == CardPhase::Ended {
+        let pad = CARD_MARGIN - crate::screens::timeline::attachments_slot(last);
+        return Some(Extra {
+            element: div()
+                .debug_selector(|| "music-card-box".to_owned())
+                .pt(px(pad))
+                .child(
+                    dilla_desktop_ui::text::line(
+                        view.meta.clone(),
+                        dilla_desktop_ui::tokens::text::SM,
+                        ended_line_height(),
+                        dilla_desktop_ui::tokens::color::FG_3,
+                    )
+                    .ellipsis(),
+                )
+                .into_any_element(),
+            height: card_height_of(phase, 0, false),
+        });
+    }
     let mut card_labels = labels(up_next(&view.queue));
     match phase {
         CardPhase::Neutral => card_labels.idle = t("music.region").into(),
-        CardPhase::Ended => card_labels.idle = t("music.finished").into(),
-        CardPhase::Left | CardPhase::Live => {}
+        CardPhase::Left | CardPhase::Ended | CardPhase::Live => {}
     }
     let paused = !view.playing;
     let client = ctx.client.as_ref().map(Rc::downgrade);
@@ -771,7 +803,7 @@ pub fn music_card(
             .pt(px(pad))
             .child(player)
             .into_any_element(),
-        height: CARD_MARGIN + NowPlaying::card_height(view.queue.len(), queue_open),
+        height: card_height_of(phase, view.queue.len(), queue_open),
     })
 }
 
@@ -1320,6 +1352,34 @@ mod tests {
         let (phase, v) = card_view_of(true, Some(&none), "i1", "harbour", "Glenn", &names, true, 0);
         assert_eq!(phase, CardPhase::Ended);
         assert_eq!(v.meta, "Glenn played this in harbour");
+    }
+
+    /// Task 9: an ended card is one line of text: no track, queue or control, and far shorter than the live player.
+    #[test]
+    fn an_ended_card_has_no_controls() {
+        let mut s = snapshot();
+        s.track = Some(track("i2", "Another", None));
+        let other = MusicState::Available(s);
+        let (phase, v) = card_view_of(
+            true,
+            Some(&other),
+            "i1",
+            "harbour",
+            "Glenn",
+            &names,
+            true,
+            0,
+        );
+        assert_eq!(phase, CardPhase::Ended);
+        assert!(v.track.is_none() && v.queue.is_empty() && !v.can_control);
+        assert_eq!(v.meta, "Glenn played this in harbour");
+        let one_line = card_height_of(CardPhase::Ended, 2, true);
+        assert_eq!(one_line, CARD_MARGIN + ended_line_height());
+        assert!(one_line < card_height_of(CardPhase::Live, 0, false) / 2.0);
+        assert_eq!(
+            card_height_of(CardPhase::Live, 2, true),
+            CARD_MARGIN + NowPlaying::card_height(2, true)
+        );
     }
 
     #[test]

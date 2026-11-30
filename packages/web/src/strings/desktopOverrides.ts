@@ -109,6 +109,13 @@ export const desktopOverrides = {
   'admin.bot.welcomeSettings.tokens': 'Available placeholders: {member}, {server}, {channel}.',
   // The reminders popover says "/remind" once (its footer); the Devices row says "this device" once (its tag, above).
   'reminder.emptyUpcoming': 'No upcoming reminders.',
+  // Sentence case for what the shell and the feed show (desktop polish 1, Task 9; "send ↵" stays as designed).
+  'shell.message.pin': 'Pin',
+  'shell.message.unpin': 'Unpin',
+  'shell.pins.by': 'Pinned by {name}',
+  'privacy.keyDetails': 'Public key',
+  'shell.dms.empty': 'No direct messages yet',
+  'shell.dms.new': 'Message someone',
   // Brand casing (D12): "Dilla" in sentences.
   'boot.error.status': 'Dilla could not start',
   'boot.loading.status': 'Starting Dilla',
