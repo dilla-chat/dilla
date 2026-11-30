@@ -47,6 +47,18 @@ impl Utilities {
         });
     }
 
+    /// [`Utilities::hold_poll`], answered once the held poll is in the snapshot: [`Utilities::poll`] after it reads this
+    /// record, so a read, vote or close that answered is what the next vote or close starts from.
+    async fn hold_poll_settled(&self, message: MessageId, poll: PollView) {
+        // A stopped client publishes nothing more: there is no snapshot left to wait for.
+        let _ = self
+            .inner
+            .publish_settled(move |s| {
+                s.bot.polls.insert(message, poll);
+            })
+            .await;
+    }
+
     /// Starts reading the record of the poll the post `item` claims, once. Nothing happens when a check is under way or
     /// given up, or the poll is held. Otherwise the check is `Pending` and [`Utilities::read_poll`] runs on the client's
     /// runtime: success holds the poll and removes the check; a [`definitive`] failure or the last retry ([`retry_after`])
@@ -489,7 +501,7 @@ impl Utilities {
             .ok()
             .filter(|p| poll_in_place(p, channel, thread))
             .ok_or(UtilityError::Invalid)?;
-        self.hold_poll(message, poll.clone());
+        self.hold_poll_settled(message, poll.clone()).await;
         Ok(poll)
     }
 
@@ -568,7 +580,7 @@ impl Utilities {
             ..poll
         };
         let next = vote_over(&self.operations(community), &sent, &choices, request).await?;
-        self.hold_poll(message, next.clone());
+        self.hold_poll_settled(message, next.clone()).await;
         Ok(next)
     }
 
@@ -603,7 +615,7 @@ impl Utilities {
             ..poll
         };
         let next = close_over(&self.operations(community), &sent, request).await?;
-        self.hold_poll(message, next.clone());
+        self.hold_poll_settled(message, next.clone()).await;
         Ok(next)
     }
 
