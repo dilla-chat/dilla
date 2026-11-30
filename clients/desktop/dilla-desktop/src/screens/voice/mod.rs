@@ -553,6 +553,26 @@ pub fn window_closed(window: WindowId, cx: &mut App) {
         drop(client.voice().leave());
     }
     drop(ui);
+    // A call never outlives its window (it is left above), so with the last window gone system-wide shortcuts stop
+    // observing until a window opens again (#161, I3).
+    crate::native::global_keys::refresh(cx);
+}
+
+/// Whether a window has a voice area (an open window of the app): system-wide shortcuts observe only then.
+pub fn has_windows(cx: &App) -> bool {
+    cx.try_global::<VoiceAreas>()
+        .is_some_and(|a| !a.windows.is_empty())
+}
+
+/// Lets go of push to talk in every window (system-wide shortcuts stopped or registered again while the key was held).
+pub fn release_all_ptt(cx: &mut App) {
+    let windows: Vec<WindowId> = cx
+        .try_global::<VoiceAreas>()
+        .map(|a| a.windows.keys().copied().collect())
+        .unwrap_or_default();
+    for w in windows {
+        release_ptt(w, cx);
+    }
 }
 
 /// Lets go of the voice areas of windows that are gone and were not let go by the close hook.
@@ -1262,6 +1282,8 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
             _ => false,
         }
     };
+    // A window is open (or one was pruned): system-wide shortcuts observe while one is (#161, the controller's I3 ruling).
+    crate::native::global_keys::refresh(cx);
     if fresh_client && let Some(client) = client {
         client.voice().start();
         let sources = cx
@@ -2777,6 +2799,12 @@ pub fn global_ptt_chord(cx: &App) -> Option<String> {
         .or_else(|| areas.windows.values().find_map(key))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many mute or deafen toggles system-wide shortcuts made (`native::global_keys` tests, review I1).
+    pub(crate) static GLOBAL_TOGGLES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// A system-wide shortcut's edge (#161, `native::global_keys`), for every window whose call is not idle: mute and
 /// deafen toggle when pressed; push to talk presses and lets go (with its release delay) where it has a key.
 pub fn global_key(action: keys::VoiceAction, edge: crate::native::global_keys::Edge, cx: &mut App) {
@@ -2792,6 +2820,10 @@ pub fn global_key(action: keys::VoiceAction, edge: crate::native::global_keys::E
         })
         .unwrap_or_default();
     for w in windows {
+        #[cfg(test)]
+        if action != keys::VoiceAction::PushToTalk && edge == Edge::Pressed {
+            GLOBAL_TOGGLES.with(|n| n.set(n.get() + 1));
+        }
         match (action, edge) {
             (keys::VoiceAction::Mute, Edge::Pressed) => toggle_mute_in(w, cx),
             (keys::VoiceAction::Deafen, Edge::Pressed) => toggle_deafen_in(w, cx),

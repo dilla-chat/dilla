@@ -150,11 +150,24 @@ pub fn registration_note(registration: &Registration) -> String {
     match registration {
         Registration::Active => t("signalSettings.keyboard.globalActive").to_owned(),
         Registration::NeedsPermission => t("signalSettings.keyboard.globalWaiting").to_owned(),
+        // The person cleared the trigger in the system's settings (review M6).
+        Registration::Assigned { trigger } if trigger.trim().is_empty() => {
+            t("signalSettings.keyboard.globalUnassigned").to_owned()
+        }
         Registration::Assigned { trigger } => tf(
             "signalSettings.keyboard.globalAssigned",
             &[("trigger", trigger)],
         ),
         Registration::Unsupported(why) => global_reason(*why).to_owned(),
+    }
+}
+
+/// The section's body: with the switch on it no longer says the shortcuts work only in Dilla's window (review M5).
+pub fn section_body(cx: &App) -> &'static str {
+    if global_keys::on(cx) {
+        t("signalSettings.keyboard.bodyGlobal")
+    } else {
+        t("signalSettings.keyboard.body")
     }
 }
 
@@ -175,7 +188,8 @@ pub fn global_switch(cx: &App) -> SettingsRow {
                 global_keys::on(cx),
             )
             .fit(Fit::Row)
-            .disabled(matches!(support, Some(Err(_))))
+            // A switch that is on can always be turned off (review M1).
+            .disabled(matches!(support, Some(Err(_))) && !global_keys::on(cx))
             .on_change(|on, _, cx| global_keys::set_enabled(on, cx)),
         )
 }
@@ -435,10 +449,7 @@ impl Render for KeyboardSection {
             .flex()
             .flex_col()
             .w_full()
-            .child(section_header(
-                t("keyboard.title"),
-                Some(t("signalSettings.keyboard.body")),
-            ))
+            .child(section_header(t("keyboard.title"), Some(section_body(cx))))
             .child(table)
             .children(prompt.and_then(|p| {
                 layout::prompt(Some(&p), layout::group_inner()).map(|p| div().mt(px(12.0)).child(p))
@@ -674,6 +685,95 @@ mod tests {
         assert_eq!(printed, ["⇧", "F10"]);
         cx.update(|_, cx| voice_keys::set_key(VoiceAction::Deafen, None, cx))
             .unwrap();
+    }
+
+    /// A system-wide backend that answers the same registration for every action.
+    struct Answers(Registration);
+
+    impl global_keys::Backend for Answers {
+        fn register(&mut self, keys: &VoiceKeys) -> Vec<(VoiceAction, Registration)> {
+            VoiceAction::ALL
+                .into_iter()
+                .filter(|a| keys.get(*a).is_some())
+                .map(|a| (a, self.0.clone()))
+                .collect()
+        }
+
+        fn clear(&mut self) {}
+    }
+
+    /// The descriptions of the drawn window's accessibility nodes (a row's hint is its text's description).
+    fn descriptions(cx: &mut gpui::VisualTestContext) -> Vec<String> {
+        cx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window
+                .a11y_tree_update()
+                .map(|u| {
+                    u.nodes
+                        .iter()
+                        .filter_map(|(_, n)| n.description().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+    }
+
+    /// Review M8, M5, M6: with the switch on, each voice row draws what became of its shortcut as its hint, and the
+    /// section's body no longer says shortcuts work only in Dilla's window; a trigger the person cleared in the system's
+    /// settings says so instead of "In other apps: .".
+    #[gpui::test]
+    fn a_voice_row_draws_its_registration(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let assigned = Registration::Assigned {
+            trigger: "Ctrl+Shift+M".into(),
+        };
+        let a = assigned.clone();
+        cx.update(|cx| {
+            global_keys::use_backend(
+                Rc::new(move |_, _, _| Box::new(Answers(a.clone()))),
+                Ok(()),
+                cx,
+            )
+        });
+        let (_, vcx) = cx.add_window_view(KeyboardSection::new);
+        assert!(
+            !descriptions(vcx).contains(&registration_note(&assigned)),
+            "off: no row says it"
+        );
+        assert_eq!(
+            vcx.update(|_, cx| section_body(cx)),
+            t("signalSettings.keyboard.body")
+        );
+        vcx.update(|window, cx| {
+            let w = crate::screens::voice::wid(window);
+            crate::screens::voice::sync(w, Default::default(), None, cx);
+            global_keys::set_enabled(true, cx);
+        });
+        let drawn = descriptions(vcx);
+        let note = "In other apps: Ctrl+Shift+M. Change it in your system settings.";
+        assert_eq!(
+            drawn.iter().filter(|d| *d == note).count(),
+            2,
+            "mute's and deafen's rows: {drawn:?}"
+        );
+        assert_eq!(
+            vcx.update(|_, cx| section_body(cx)),
+            t("signalSettings.keyboard.bodyGlobal")
+        );
+        assert_eq!(
+            registration_note(&Registration::Assigned {
+                trigger: String::new()
+            }),
+            "No key assigned in other apps. Set one in your system settings."
+        );
+        vcx.update(|_, cx| global_keys::set_enabled(false, cx));
     }
 
     /// A capture started in another window cancels the first one visibly, and a section that goes away stops listening.

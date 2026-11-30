@@ -89,6 +89,12 @@ pub trait Backend {
     fn register(&mut self, keys: &VoiceKeys) -> Vec<(VoiceAction, Registration)>;
     /// Lets go of everything registered: nothing is observed any more.
     fn clear(&mut self);
+    /// Whether the key also reaches the app that has the focus (an observer, X11): a Dilla window that has it then acts
+    /// on mute and deafen through its own key binding, so the observed edge is not acted on a second time (review I1).
+    /// The portal's compositor takes the key from every app, Dilla's windows included.
+    fn passes_keys_on(&self) -> bool {
+        false
+    }
 }
 
 /// No backend in this session: every action is [`Unsupported::NoBackend`].
@@ -155,6 +161,8 @@ struct GlobalKeys {
     /// The tests' backend, instead of the session's.
     factory: Option<(Factory, Result<(), Unsupported>)>,
     backend: Option<Box<dyn Backend>>,
+    /// The backend passes keys on ([`Backend::passes_keys_on`]).
+    observer: bool,
     /// The keys registered now.
     registered: Option<VoiceKeys>,
     registrations: Vec<(VoiceAction, Registration)>,
@@ -173,6 +181,9 @@ fn events(cx: &mut App) -> Events {
     if let Some(tx) = state(cx).and_then(|s| s.events.clone()) {
         return tx;
     }
+    // Unbounded on purpose: only matched chord edges and registration answers are sent (a few per key press at most,
+    // repeats dropped by the matcher), and a bounded channel's full `try_send` could drop a Released and leave the
+    // microphone open.
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Event>();
     let listen = cx.spawn(async move |cx| {
         while let Some(event) = rx.recv().await {
@@ -190,33 +201,59 @@ pub fn handle(event: Event, cx: &mut App) {
     match event {
         Event::Key(action, edge) => {
             // A key observed after the switch went off (still in the channel) is dropped.
-            if on(cx) {
-                crate::screens::voice::global_key(action, edge, cx);
+            if !on(cx) {
+                return;
             }
+            // Review I1: an observer sees the key a focused Dilla window also gets, whose own binding already toggled.
+            let in_window = state(cx).is_some_and(|s| s.observer) && cx.active_window().is_some();
+            if in_window && action != VoiceAction::PushToTalk {
+                return;
+            }
+            crate::screens::voice::global_key(action, edge, cx);
         }
         Event::Registered(registrations) => {
-            if !on(cx) {
+            if !on(cx) || state(cx).is_none_or(|s| s.backend.is_none()) {
                 return;
             }
             let no_portal = !registrations.is_empty()
                 && registrations
                     .iter()
                     .all(|(_, r)| *r == Registration::Unsupported(Unsupported::NoPortal));
+            if no_portal {
+                unavailable(Unsupported::NoPortal, cx);
+                return;
+            }
+            let held = ptt_system_wide(cx);
             let s = cx.default_global::<GlobalKeys>();
             s.registrations = registrations;
-            if no_portal {
-                s.support = Some(Err(Unsupported::NoPortal));
-            }
             log_outcome(&s.registrations);
+            // Review I2: push to talk stopped working outside the window (the observer ended): nothing may stay held.
+            if held && !ptt_system_wide(cx) {
+                crate::screens::voice::release_all_ptt(cx);
+            }
             cx.refresh_windows();
         }
         Event::Support(support) => {
             let s = cx.default_global::<GlobalKeys>();
-            s.support = Some(support);
             s.probing = false;
+            match support {
+                Err(why) => unavailable(why, cx),
+                Ok(()) => s.support = Some(Ok(())),
+            }
             cx.refresh_windows();
         }
     }
+}
+
+/// The session turned out to have no system-wide shortcuts (`why`): the switch shows off and disabled with the reason
+/// (review M1: never a disabled switch stuck on). The device's choice is kept, for a session that has them.
+fn unavailable(why: Unsupported, cx: &mut App) {
+    stop(cx);
+    let s = cx.default_global::<GlobalKeys>();
+    s.support = Some(Err(why));
+    s.on = false;
+    log::info!("global_keys: unsupported");
+    cx.refresh_windows();
 }
 
 /// The outcome code of a registration, for the log (never a key).
@@ -289,32 +326,41 @@ pub fn registration(action: VoiceAction, cx: &App) -> Option<Registration> {
 /// Whether push to talk works in other apps now: the switch is on and its shortcut registered. Then losing the window's
 /// focus does not let go of it.
 pub fn ptt_system_wide(cx: &App) -> bool {
-    matches!(
-        registration(VoiceAction::PushToTalk, cx),
-        Some(Registration::Active | Registration::Assigned { .. })
-    )
-}
-
-/// The keys system-wide shortcuts register: the device's mute and deafen, and push to talk's from the window in a call
-/// (else any window with one).
-fn wanted_keys(cx: &App) -> VoiceKeys {
-    VoiceKeys {
-        ptt: crate::screens::voice::global_ptt_chord(cx),
-        ..crate::screens::voice::keys::bound(cx)
+    match registration(VoiceAction::PushToTalk, cx) {
+        Some(Registration::Active) => true,
+        // A trigger the person cleared in the system's settings works nowhere.
+        Some(Registration::Assigned { trigger }) => !trigger.is_empty(),
+        _ => false,
     }
 }
 
+/// The keys system-wide shortcuts register: the device's mute and deafen, and push to talk's from the window in a call
+/// (else any window with one). `None` while no window is open: the observer runs only while it can act (review I3; a
+/// call never outlives its window, `screens::voice::window_closed`).
+fn wanted_keys(cx: &App) -> Option<VoiceKeys> {
+    crate::screens::voice::has_windows(cx).then(|| VoiceKeys {
+        ptt: crate::screens::voice::global_ptt_chord(cx),
+        ..crate::screens::voice::keys::bound(cx)
+    })
+}
+
 /// Registers `keys` with this session's backend (made on first use) and answers each action's registration. Events then
-/// reach the UI thread over the channel.
+/// reach the UI thread over the channel. Registering again lets go of a held push to talk first: the new registration
+/// does not know the key is down, so its release would never be seen (review I2).
 pub fn start(cx: &mut App, keys: &VoiceKeys) -> Vec<(VoiceAction, Registration)> {
     let tx = events(cx);
+    if state(cx).is_some_and(|s| s.registered.is_some()) {
+        crate::screens::voice::release_all_ptt(cx);
+    }
     if state(cx).is_none_or(|s| s.backend.is_none()) {
         let device = crate::screens::voice::keys::device(cx);
         let backend = match state(cx).and_then(|s| s.factory.clone()) {
             Some((factory, _)) => factory(tx, device, cx),
             None => backend_for_this_session(tx, device, cx),
         };
-        cx.default_global::<GlobalKeys>().backend = Some(backend);
+        let s = cx.default_global::<GlobalKeys>();
+        s.observer = backend.passes_keys_on();
+        s.backend = Some(backend);
     }
     let s = cx.default_global::<GlobalKeys>();
     let registrations = s
@@ -328,7 +374,8 @@ pub fn start(cx: &mut App, keys: &VoiceKeys) -> Vec<(VoiceAction, Registration)>
     registrations
 }
 
-/// Lets go of the backend: nothing is observed any more.
+/// Lets go of the backend: nothing is observed any more. A push to talk the backend held is let go: its release will
+/// not be seen (review I2).
 fn stop(cx: &mut App) {
     if let Some(s) = cx.try_global::<GlobalKeys>()
         && s.backend.is_none()
@@ -340,8 +387,10 @@ fn stop(cx: &mut App) {
     if let Some(mut backend) = s.backend.take() {
         backend.clear();
     }
+    s.observer = false;
     s.registered = None;
     s.registrations.clear();
+    crate::screens::voice::release_all_ptt(cx);
 }
 
 /// Turns the switch on or off: kept in the device's prefs, and the backend registers or lets go. A session without
@@ -357,8 +406,7 @@ pub fn set_enabled(on: bool, cx: &mut App) {
     }
     cx.default_global::<GlobalKeys>().on = on;
     if on {
-        let keys = wanted_keys(cx);
-        start(cx, &keys);
+        refresh(cx);
     } else {
         stop(cx);
     }
@@ -372,13 +420,17 @@ pub fn use_device(device: &Prefs, cx: &mut App) {
     }
 }
 
-/// The voice keys changed (a rebind, push to talk's key, the call's window): registers again when the switch is on and
-/// the keys differ from the ones registered.
+/// The voice keys or the windows changed (a rebind, push to talk's key, the call's window, a window opened or closed):
+/// registers again when the switch is on and the keys differ from the ones registered; stops observing while no window
+/// is open (review I3), and starts again when one opens.
 pub fn refresh(cx: &mut App) {
     if !on(cx) {
         return;
     }
-    let keys = wanted_keys(cx);
+    let Some(keys) = wanted_keys(cx) else {
+        stop(cx);
+        return;
+    };
     if state(cx).is_some_and(|s| s.registered.as_ref() == Some(&keys)) {
         return;
     }
@@ -428,6 +480,8 @@ fn needs(m: HeldModifiers, modifier: Modifier) -> bool {
 pub struct Matcher {
     chords: Vec<(VoiceAction, HeldModifiers, u32)>,
     held: Vec<(u32, Modifier)>,
+    /// The codes of chord keys that are down (whatever the modifiers).
+    down: Vec<u32>,
     active: Vec<(VoiceAction, u32, HeldModifiers)>,
 }
 
@@ -459,6 +513,7 @@ impl Matcher {
         Self {
             chords,
             held: Vec::new(),
+            down: Vec::new(),
             active: Vec::new(),
         }
     }
@@ -474,8 +529,23 @@ impl Matcher {
         }
     }
 
-    /// One key event; the bound actions it presses or releases are pushed to `out`.
-    pub fn feed(&mut self, code: u32, keysym: u32, down: bool, out: &mut Vec<(VoiceAction, Edge)>) {
+    /// The observer ends: every action still pressed is released (review I2: no push to talk left held).
+    pub fn release_all(&mut self, out: &mut Vec<(VoiceAction, Edge)>) {
+        out.extend(self.active.drain(..).map(|(a, _, _)| (a, Edge::Released)));
+        self.down.clear();
+        self.held.clear();
+    }
+
+    /// One key event (`repeat`: the server marks it as auto-repeat); the bound actions it presses or releases are pushed
+    /// to `out`.
+    pub fn feed(
+        &mut self,
+        code: u32,
+        keysym: u32,
+        down: bool,
+        repeat: bool,
+        out: &mut Vec<(VoiceAction, Edge)>,
+    ) {
         if let Some(modifier) = modifier_of(keysym) {
             if down {
                 if !self.held.iter().any(|(c, _)| *c == code) {
@@ -496,7 +566,12 @@ impl Matcher {
             });
             return;
         }
+        // Only a chord's key is remembered as down, and only by its code: every other key is dropped here.
+        if !self.chords.iter().any(|(_, _, ks)| *ks == keysym) {
+            return;
+        }
         if !down {
+            self.down.retain(|c| *c != code);
             self.active.retain(|(action, c, _)| {
                 let release = *c == code;
                 if release {
@@ -506,9 +581,12 @@ impl Matcher {
             });
             return;
         }
-        if self.active.iter().any(|(_, c, _)| *c == code) {
+        // Review M4: a key already down (held before its modifiers, its auto-repeat) or one the server marks as a repeat
+        // (held when the observer started) is no new press.
+        if repeat || self.down.contains(&code) {
             return;
         }
+        self.down.push(code);
         let now = self.modifiers();
         for (action, m, ks) in &self.chords {
             if *ks == keysym && *m == now && !self.active.iter().any(|(a, _, _)| a == action) {
@@ -709,7 +787,7 @@ mod tests {
 
     fn feed(m: &mut Matcher, key: (u32, u32), down: bool) -> Vec<(VoiceAction, Edge)> {
         let mut out = Vec::new();
-        m.feed(key.0, key.1, down, &mut out);
+        m.feed(key.0, key.1, down, false, &mut out);
         out
     }
 
@@ -859,9 +937,14 @@ mod tests {
     struct FakeBackend {
         log: Rc<RefCell<Vec<String>>>,
         outcome: Registration,
+        observer: bool,
     }
 
     impl Backend for FakeBackend {
+        fn passes_keys_on(&self) -> bool {
+            self.observer
+        }
+
         fn register(&mut self, keys: &VoiceKeys) -> Vec<(VoiceAction, Registration)> {
             self.log
                 .borrow_mut()
@@ -881,6 +964,15 @@ mod tests {
         support: Result<(), Unsupported>,
         cx: &mut gpui::TestAppContext,
     ) -> Rc<RefCell<Vec<String>>> {
+        fake_backend(outcome, support, false, cx)
+    }
+
+    fn fake_backend(
+        outcome: Registration,
+        support: Result<(), Unsupported>,
+        observer: bool,
+        cx: &mut gpui::TestAppContext,
+    ) -> Rc<RefCell<Vec<String>>> {
         let log = Rc::new(RefCell::new(Vec::new()));
         let l = log.clone();
         cx.update(|cx| {
@@ -889,6 +981,7 @@ mod tests {
                     Box::new(FakeBackend {
                         log: l.clone(),
                         outcome: outcome.clone(),
+                        observer,
                     })
                 }),
                 support,
@@ -898,12 +991,33 @@ mod tests {
         log
     }
 
+    /// A window of the app (its voice area synced), in a call or not; push to talk on F13 with no release delay.
+    fn open_window(in_call: bool, cx: &mut gpui::TestAppContext) -> gpui::WindowId {
+        let (_, vcx) = cx.add_window_view(|_, _| gpui::EmptyView);
+        vcx.update(|window, cx| sync_window(crate::screens::voice::wid(window), in_call, cx))
+    }
+
+    fn sync_window(w: gpui::WindowId, in_call: bool, cx: &mut App) -> gpui::WindowId {
+        let mut s = dilla_client::state::AppState::default();
+        if in_call {
+            s.voice.call.phase = dilla_client::calls::CallPhase::In;
+        }
+        crate::screens::voice::sync(w, std::sync::Arc::new(s), None, cx);
+        crate::screens::voice::set_ptt_key(w, Some(("f13".into(), 0)), cx);
+        w
+    }
+
+    fn ptt(w: gpui::WindowId, cx: &mut gpui::TestAppContext) -> bool {
+        cx.update(|cx| crate::screens::voice::ptt_sending(w, cx))
+    }
+
     /// D3: on registers the device's keys; off clears the backend, drops the registrations and lets a focus loss release
     /// push to talk again; a key still in the channel after the switch went off does nothing.
     #[gpui::test]
     fn turning_the_switch_off_clears_the_backend(cx: &mut gpui::TestAppContext) {
         cx.update(crate::install);
         let log = fake(Registration::Active, Ok(()), cx);
+        open_window(false, cx);
         assert!(!cx.update(|cx| on(cx)), "off by default");
         cx.update(|cx| set_enabled(true, cx));
         assert!(cx.update(|cx| on(cx)));
@@ -917,7 +1031,7 @@ mod tests {
         })
         .unwrap();
         cx.update(refresh);
-        assert_eq!(*log.borrow(), ["register 2", "register 2"]);
+        assert_eq!(*log.borrow(), ["register 3", "register 3"]);
         cx.update(|cx| set_enabled(false, cx));
         assert_eq!(log.borrow().last().map(String::as_str), Some("clear"));
         assert!(!cx.update(|cx| on(cx)));
@@ -961,6 +1075,7 @@ mod tests {
     fn the_portal_s_answer_replaces_the_waiting_state(cx: &mut gpui::TestAppContext) {
         cx.update(crate::install);
         fake(Registration::NeedsPermission, Ok(()), cx);
+        open_window(false, cx);
         cx.update(|cx| set_enabled(true, cx));
         assert_eq!(
             cx.update(|cx| registration(VoiceAction::Deafen, cx)),
@@ -988,6 +1103,203 @@ mod tests {
             cx.update(|cx| support(cx)),
             Some(Err(Unsupported::NoPortal))
         );
+        cx.update(|cx| set_enabled(false, cx));
+    }
+
+    /// Review M1: a switch that was on (from the device's prefs) when the portal turns out to be missing shows off, with
+    /// the reason, instead of on and disabled; turning it off still works.
+    #[gpui::test]
+    fn a_switch_that_becomes_unavailable_shows_off(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let log = fake(Registration::NeedsPermission, Ok(()), cx);
+        open_window(false, cx);
+        cx.update(|cx| set_enabled(true, cx));
+        cx.update(|cx| handle(Event::Support(Err(Unsupported::NoPortal)), cx));
+        assert!(!cx.update(|cx| on(cx)), "shown off");
+        assert_eq!(log.borrow().last().map(String::as_str), Some("clear"));
+        assert_eq!(cx.update(|cx| registration(VoiceAction::Mute, cx)), None);
+        // The same when the portal's own answer is "no portal".
+        let log = fake(Registration::NeedsPermission, Ok(()), cx);
+        cx.update(|cx| set_enabled(true, cx));
+        assert!(cx.update(|cx| on(cx)));
+        cx.update(|cx| {
+            handle(
+                Event::Registered(vec![(
+                    VoiceAction::Mute,
+                    Registration::Unsupported(Unsupported::NoPortal),
+                )]),
+                cx,
+            )
+        });
+        assert!(!cx.update(|cx| on(cx)));
+        assert_eq!(log.borrow().last().map(String::as_str), Some("clear"));
+        cx.update(|cx| set_enabled(false, cx));
+        assert!(!cx.update(|cx| on(cx)));
+    }
+
+    /// Review I1: an observer (X11) sees the mute chord a focused Dilla window also gets through its own key binding, so
+    /// the observed edge is dropped while a Dilla window is active, and acted on when another app has the focus. The
+    /// portal's edges (the compositor takes the key from Dilla's windows too) are always acted on.
+    #[gpui::test]
+    fn an_observed_mute_does_not_toggle_twice_in_a_focused_window(cx: &mut gpui::TestAppContext) {
+        use crate::screens::voice::GLOBAL_TOGGLES;
+        cx.update(crate::install);
+        fake_backend(Registration::Active, Ok(()), true, cx);
+        let (_, vcx) = cx.add_window_view(|_, _| gpui::EmptyView);
+        vcx.update(|window, cx| {
+            sync_window(crate::screens::voice::wid(window), true, cx);
+            window.activate_window();
+            set_enabled(true, cx);
+        });
+        vcx.run_until_parked();
+        let toggles = || GLOBAL_TOGGLES.with(std::cell::Cell::get);
+        let before = toggles();
+        vcx.update(|_, cx| {
+            assert!(cx.active_window().is_some(), "a Dilla window has the focus");
+            handle(Event::Key(VoiceAction::Mute, Edge::Pressed), cx);
+            handle(Event::Key(VoiceAction::Deafen, Edge::Pressed), cx);
+        });
+        assert_eq!(toggles(), before, "the window's own binding acts, once");
+        vcx.deactivate_window();
+        vcx.update(|_, cx| handle(Event::Key(VoiceAction::Mute, Edge::Pressed), cx));
+        assert_eq!(toggles(), before + 1, "another app has the focus: acted on");
+        // The portal: acted on whatever has the focus.
+        vcx.update(|window, cx| {
+            set_enabled(false, cx);
+            window.activate_window();
+        });
+        vcx.run_until_parked();
+        vcx.update(|_, cx| {
+            use_backend(
+                Rc::new(|_, _, _| {
+                    Box::new(FakeBackend {
+                        log: Rc::default(),
+                        outcome: Registration::Active,
+                        observer: false,
+                    })
+                }),
+                Ok(()),
+                cx,
+            );
+            set_enabled(true, cx);
+            handle(Event::Key(VoiceAction::Mute, Edge::Pressed), cx);
+            set_enabled(false, cx);
+        });
+        assert_eq!(toggles(), before + 2);
+    }
+
+    /// Review I2: push to talk never stays held when system-wide shortcuts stop working: the observer ending on its own
+    /// (its Released, then the actions reported unsupported, which the row says), the switch turned off while the key is
+    /// held, and a re-registration while it is held.
+    #[gpui::test]
+    fn push_to_talk_is_let_go_when_the_observer_ends(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        fake(Registration::Active, Ok(()), cx);
+        let w = open_window(true, cx);
+        cx.update(|cx| set_enabled(true, cx));
+        let press = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| handle(Event::Key(VoiceAction::PushToTalk, Edge::Pressed), cx));
+        };
+        // The observer ends on its own, its Released lost: the unsupported answer lets go all the same.
+        press(cx);
+        assert!(ptt(w, cx));
+        let gone = |a| (a, Registration::Unsupported(Unsupported::NoBackend));
+        cx.update(|cx| {
+            handle(
+                Event::Registered(VoiceAction::ALL.into_iter().map(gone).collect()),
+                cx,
+            )
+        });
+        assert!(!ptt(w, cx), "the observer ended: released");
+        assert!(!cx.update(|cx| ptt_system_wide(cx)));
+        assert_eq!(
+            cx.update(|cx| registration(VoiceAction::PushToTalk, cx)),
+            Some(Registration::Unsupported(Unsupported::NoBackend))
+        );
+        // Turned off while held.
+        cx.update(|cx| {
+            set_enabled(false, cx);
+            set_enabled(true, cx);
+        });
+        press(cx);
+        assert!(ptt(w, cx));
+        cx.update(|cx| set_enabled(false, cx));
+        assert!(!ptt(w, cx), "switched off: released");
+        // Registered again (a rebind) while held.
+        cx.update(|cx| set_enabled(true, cx));
+        press(cx);
+        assert!(ptt(w, cx));
+        cx.update(|cx| {
+            crate::screens::voice::keys::set_key(VoiceAction::Deafen, Some("shift-f10"), cx)
+        })
+        .unwrap();
+        assert!(!ptt(w, cx), "registered again: released");
+        cx.update(|cx| {
+            set_enabled(false, cx);
+            crate::screens::voice::keys::set_key(VoiceAction::Deafen, None, cx).unwrap();
+        });
+    }
+
+    /// Review I2, the observer's own side: when it ends, every action still pressed is released.
+    #[test]
+    fn the_matcher_releases_what_is_pressed_when_it_ends() {
+        let mut m = Matcher::new(&keys(Some("f13")));
+        assert_eq!(
+            feed(&mut m, F13, true),
+            [(VoiceAction::PushToTalk, Edge::Pressed)]
+        );
+        let mut out = Vec::new();
+        m.release_all(&mut out);
+        assert_eq!(out, [(VoiceAction::PushToTalk, Edge::Released)]);
+        out.clear();
+        m.release_all(&mut out);
+        assert!(out.is_empty(), "once");
+    }
+
+    /// Review M4: a chord's key held before its modifiers (its auto-repeat then arrives with them), or held when the
+    /// observer started (the server marks it as a repeat), presses nothing.
+    #[test]
+    fn a_key_held_before_its_modifiers_presses_nothing() {
+        let mut m = Matcher::new(&keys(None));
+        assert!(feed(&mut m, M, true).is_empty());
+        assert!(feed(&mut m, CTRL_L, true).is_empty());
+        assert!(feed(&mut m, SHIFT_L, true).is_empty());
+        assert!(feed(&mut m, M, true).is_empty(), "M's auto-repeat");
+        assert!(feed(&mut m, M, false).is_empty());
+        assert_eq!(
+            feed(&mut m, M, true),
+            [(VoiceAction::Mute, Edge::Pressed)],
+            "a fresh press"
+        );
+        assert_eq!(
+            feed(&mut m, M, false),
+            [(VoiceAction::Mute, Edge::Released)]
+        );
+        let mut fresh = Matcher::new(&keys(None));
+        let mut out = Vec::new();
+        fresh.feed(CTRL_L.0, CTRL_L.1, true, false, &mut out);
+        fresh.feed(SHIFT_L.0, SHIFT_L.1, true, false, &mut out);
+        fresh.feed(M.0, M.1, true, true, &mut out);
+        assert!(out.is_empty(), "held when the observer started");
+    }
+
+    /// Review I3 (the controller's ruling): a call never outlives its window, so the observer runs only while a window
+    /// is open: it stops when the last window closes and starts again when one opens.
+    #[gpui::test]
+    fn the_observer_runs_only_while_a_window_is_open(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let log = fake(Registration::Active, Ok(()), cx);
+        cx.update(|cx| set_enabled(true, cx));
+        assert!(cx.update(|cx| on(cx)));
+        assert!(log.borrow().is_empty(), "no window: nothing observed");
+        let w = open_window(true, cx);
+        assert_eq!(log.borrow().last().map(String::as_str), Some("register 3"));
+        cx.update(|cx| crate::screens::voice::window_closed(w, cx));
+        assert_eq!(log.borrow().last().map(String::as_str), Some("clear"));
+        assert!(cx.update(|cx| on(cx)), "the switch stays on");
+        assert_eq!(cx.update(|cx| registration(VoiceAction::Mute, cx)), None);
+        open_window(false, cx);
+        assert_eq!(log.borrow().last().map(String::as_str), Some("register 3"));
         cx.update(|cx| set_enabled(false, cx));
     }
 }

@@ -154,15 +154,27 @@ async fn session(
         .map_err(|_| Unsupported::PortalRefused)?
         .map(|d| (d.shortcut_id().to_owned(), Edge::Released));
     let mut edges = activated.or(deactivated);
+    // The actions pressed now (by id only), so an end of the session lets go of them (review I2).
+    let mut pressed: Vec<VoiceAction> = Vec::new();
     while let Some((id, edge)) = edges.next().await {
-        if let Some(action) = action_of(&id)
-            && events.send(Event::Key(action, edge)).is_err()
-        {
-            break;
+        let Some(action) = action_of(&id) else {
+            continue;
+        };
+        match edge {
+            Edge::Pressed if !pressed.contains(&action) => pressed.push(action),
+            Edge::Released => pressed.retain(|a| *a != action),
+            Edge::Pressed => {}
+        }
+        if events.send(Event::Key(action, edge)).is_err() {
+            return Ok(());
         }
     }
+    // The portal's signals ended (the portal or the bus went away): nothing stays pressed, and the rows say it stopped.
+    for action in pressed {
+        let _ = events.send(Event::Key(action, Edge::Released));
+    }
     drop(session);
-    Ok(())
+    Err(Unsupported::PortalRefused)
 }
 
 impl Backend for Portal {

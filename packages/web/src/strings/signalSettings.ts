@@ -86,4 +86,7 @@ export const signalSettings = {
   'signalSettings.keyboard.globalRefused': 'Your system didn’t allow system-wide shortcuts',
   'signalSettings.keyboard.globalNoBackend': 'System-wide shortcuts aren’t available here',
   'signalSettings.keyboard.globalDenied': 'Dilla isn’t allowed to see keys pressed in other apps',
+  'signalSettings.keyboard.globalUnassigned': 'No key assigned in other apps. Set one in your system settings.',
+  'signalSettings.keyboard.bodyGlobal':
+    'Mute, deafen and push to talk work in other apps too; the other shortcuts work while the Dilla window is active.',
 } as const;

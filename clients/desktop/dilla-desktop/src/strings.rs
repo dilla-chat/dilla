@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2246] = [
+pub static STRINGS: [(&str, &str); 2248] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1913,6 +1913,7 @@ pub static STRINGS: [(&str, &str); 2246] = [
     ("shell.unsupported.voice", "Voice channels arrive in a later version of the web client."),
     ("signIn.key.isBackupCode", "That looks like a backup code, not the recovery key. This step needs the 52-character recovery key you saved when you created the account."),
     ("signalSettings.keyboard.body", "Shortcuts work while the Dilla window is active."),
+    ("signalSettings.keyboard.bodyGlobal", "Mute, deafen and push to talk work in other apps too; the other shortcuts work while the Dilla window is active."),
     ("signalSettings.keyboard.change", "Change"),
     ("signalSettings.keyboard.close", "Close a window"),
     ("signalSettings.keyboard.closeKeys", "Esc"),
@@ -1927,6 +1928,7 @@ pub static STRINGS: [(&str, &str); 2246] = [
     ("signalSettings.keyboard.globalNoBackend", "System-wide shortcuts aren’t available here"),
     ("signalSettings.keyboard.globalNoPortal", "This desktop doesn’t offer system-wide shortcuts"),
     ("signalSettings.keyboard.globalRefused", "Your system didn’t allow system-wide shortcuts"),
+    ("signalSettings.keyboard.globalUnassigned", "No key assigned in other apps. Set one in your system settings."),
     ("signalSettings.keyboard.globalWaiting", "Waiting for your system’s permission"),
     ("signalSettings.keyboard.jump", "Jump to present"),
     ("signalSettings.keyboard.jumpKeys", "Ctrl+End"),
