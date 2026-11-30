@@ -163,10 +163,18 @@ fn chords(keystroke: &str) -> Vec<String> {
 pub fn bind(cx: &mut App) {
     let keys = bound(cx);
     let mut bindings = Vec::new();
-    for (keystroke, action) in [
-        (&keys.mute, Box::new(ToggleMute) as Box<dyn Action>),
-        (&keys.deafen, Box::new(ToggleDeafen)),
+    for (keystroke, action, voice) in [
+        (
+            &keys.mute,
+            Box::new(ToggleMute) as Box<dyn Action>,
+            VoiceAction::Mute,
+        ),
+        (&keys.deafen, Box::new(ToggleDeafen), VoiceAction::Deafen),
     ] {
+        // The system-wide portal owns the action: its edge toggles, whatever has the focus (#161, fix round 1c).
+        if crate::native::global_keys::suspended(voice, cx) {
+            continue;
+        }
         for chord in chords(keystroke) {
             if let Ok(b) = KeyBinding::load(&chord, action.boxed_clone(), None, false, None, cx) {
                 bindings.push(b);

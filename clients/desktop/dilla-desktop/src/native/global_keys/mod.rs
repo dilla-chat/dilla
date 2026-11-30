@@ -158,6 +158,8 @@ struct GlobalKeys {
     /// The keys registered now.
     registered: Option<VoiceKeys>,
     registrations: Vec<(VoiceAction, Registration)>,
+    /// Mute and deafen while the portal owns them: their in-window bindings are left out ([`suspended`]).
+    suspended: Vec<VoiceAction>,
     events: Option<Events>,
     _listen: Option<Task<()>>,
 }
@@ -196,11 +198,14 @@ pub fn handle(event: Event, cx: &mut App) {
             if !on(cx) {
                 return;
             }
-            // Review I1 (and the controller's ruling for the portal, fix round 1b): while a Dilla window is active its own
-            // key binding acts on mute and deafen, so an edge from any backend is not acted on a second time. The X11
-            // observer always sees that key too; a compositor's portal is not relied on to keep it from the window.
-            // Push to talk is acted on: its `is_down` guard keeps it to one press.
-            if cx.active_window().is_some() && action != VoiceAction::PushToTalk {
+            // Review I1: while a Dilla window is active and mute's or deafen's in-window binding is bound, that binding
+            // acts on the press, so the edge is not acted on a second time (the X11 observer always sees the key too).
+            // Where the portal owns the action its in-window binding is suspended ([`suspended`], fix round 1c), and the
+            // portal's edge acts in every case. Push to talk is acted on: its `is_down` guard keeps it to one press.
+            if action != VoiceAction::PushToTalk
+                && cx.active_window().is_some()
+                && !suspended(action, cx)
+            {
                 return;
             }
             crate::screens::voice::global_key(action, edge, cx);
@@ -221,6 +226,7 @@ pub fn handle(event: Event, cx: &mut App) {
             let s = cx.default_global::<GlobalKeys>();
             s.registrations = registrations;
             log_outcome(&s.registrations);
+            sync_suspended(cx);
             // Review I2: push to talk stopped working outside the window (the observer ended): nothing may stay held.
             if held && !ptt_system_wide(cx) {
                 crate::screens::voice::release_all_ptt(cx);
@@ -317,6 +323,37 @@ pub fn registration(action: VoiceAction, cx: &App) -> Option<Registration> {
         .map(|(_, r)| r.clone())
 }
 
+/// Whether `action`'s in-window binding is suspended (fix round 1c): the portal owns mute or deafen (the system assigned
+/// it a trigger), and its edge acts whatever has the focus, so the window's own binding is left out of the keymap and one
+/// press toggles once, whether or not the compositor also lets the key reach the window.
+pub fn suspended(action: VoiceAction, cx: &App) -> bool {
+    state(cx).is_some_and(|s| s.suspended.contains(&action))
+}
+
+/// Brings the suspended in-window bindings in line with the registrations now: rebinds (the T13 path,
+/// `crate::keys::rebind_all`) only when the set changed. Every end (the portal refused or ended, the switch off, no
+/// window) leaves no assigned registration, so the bindings come back.
+fn sync_suspended(cx: &mut App) {
+    let next: Vec<VoiceAction> = state(cx)
+        .filter(|s| s.on)
+        .map(|s| {
+            s.registrations
+                .iter()
+                .filter(|(a, r)| {
+                    *a != VoiceAction::PushToTalk
+                        && matches!(r, Registration::Assigned { trigger } if !trigger.trim().is_empty())
+                })
+                .map(|(a, _)| *a)
+                .collect()
+        })
+        .unwrap_or_default();
+    if state(cx).map_or(next.is_empty(), |s| s.suspended == next) {
+        return;
+    }
+    cx.default_global::<GlobalKeys>().suspended = next;
+    crate::keys::rebind_all(cx);
+}
+
 /// Whether push to talk works in other apps now: the switch is on and its shortcut registered. Then losing the window's
 /// focus does not let go of it.
 pub fn ptt_system_wide(cx: &App) -> bool {
@@ -364,6 +401,7 @@ pub fn start(cx: &mut App, keys: &VoiceKeys) -> Vec<(VoiceAction, Registration)>
     s.registered = Some(keys.clone());
     s.registrations = registrations.clone();
     log_outcome(&registrations);
+    sync_suspended(cx);
     registrations
 }
 
@@ -383,6 +421,7 @@ fn stop(cx: &mut App) {
     s.registered = None;
     s.registrations.clear();
     crate::screens::voice::release_all_ptt(cx);
+    sync_suspended(cx);
 }
 
 /// Turns the switch on or off: kept in the device's prefs, and the backend registers or lets go. A session without
@@ -1115,8 +1154,8 @@ mod tests {
     }
 
     /// Review I1: an observer (X11) sees the mute chord a focused Dilla window also gets through its own key binding, so
-    /// the observed edge is dropped while a Dilla window is active, and acted on when another app has the focus. The
-    /// portal's edges are treated the same way (fix round 1b); push to talk is never dropped.
+    /// the observed edge is dropped while a Dilla window is active, and acted on when another app has the focus; push to
+    /// talk is never dropped. (The portal: `a_portal_mute_toggles_once_in_a_focused_window`.)
     #[gpui::test]
     fn an_observed_mute_does_not_toggle_twice_in_a_focused_window(cx: &mut gpui::TestAppContext) {
         use crate::screens::voice::GLOBAL_TOGGLES;
@@ -1140,38 +1179,10 @@ mod tests {
         vcx.deactivate_window();
         vcx.update(|_, cx| handle(Event::Key(VoiceAction::Mute, Edge::Pressed), cx));
         assert_eq!(toggles(), before + 1, "another app has the focus: acted on");
-        // The portal (controller's ruling, fix round 1b): its edges are dropped the same way while a Dilla window is
-        // active (the compositor is not relied on to keep the key from the window), and acted on otherwise.
-        vcx.update(|window, cx| {
-            set_enabled(false, cx);
-            window.activate_window();
-        });
-        vcx.run_until_parked();
-        vcx.update(|_, cx| {
-            use_backend(
-                Rc::new(|_, _, _| {
-                    Box::new(FakeBackend {
-                        log: Rc::default(),
-                        outcome: Registration::Active,
-                    })
-                }),
-                Ok(()),
-                cx,
-            );
-            set_enabled(true, cx);
-            handle(Event::Key(VoiceAction::Mute, Edge::Pressed), cx);
-        });
+        // The in-window bindings stay (the observer passes the key on to the window that acts on it).
         assert_eq!(
-            toggles(),
-            before + 1,
-            "the portal, a Dilla window active: dropped"
-        );
-        vcx.deactivate_window();
-        vcx.update(|_, cx| handle(Event::Key(VoiceAction::Deafen, Edge::Pressed), cx));
-        assert_eq!(
-            toggles(),
-            before + 2,
-            "the portal, another app active: acted on"
+            vcx.update(|_, cx| mute_actions(cx)),
+            ["dilla_voice::ToggleMute"]
         );
         // Push to talk is never dropped (its own is_down guard keeps it to one press).
         vcx.update(|window, _| window.activate_window());
@@ -1180,6 +1191,88 @@ mod tests {
         vcx.update(|_, cx| handle(Event::Key(VoiceAction::PushToTalk, Edge::Pressed), cx));
         assert!(vcx.update(|_, cx| crate::screens::voice::ptt_sending(w, cx)));
         vcx.update(|_, cx| set_enabled(false, cx));
+    }
+
+    /// What the keymap does on Ctrl+Shift+M (mute's default chord).
+    fn mute_actions(cx: &App) -> Vec<&'static str> {
+        let input = [gpui::Keystroke::parse("ctrl-shift-m").unwrap()];
+        cx.all_bindings_for_input(&input)
+            .iter()
+            .map(|b| b.action().name())
+            .collect()
+    }
+
+    /// Fix round 1c (the controller's ruling): with the portal's registration (an assigned trigger) mute's and deafen's
+    /// in-window bindings are suspended and the portal's edge acts in every case, a Dilla window focused or not, so one
+    /// press toggles exactly once whatever the compositor does with the key. The bindings come back when the portal
+    /// ends, refuses, or the switch goes off.
+    #[gpui::test]
+    fn a_portal_mute_toggles_once_in_a_focused_window(cx: &mut gpui::TestAppContext) {
+        use crate::screens::voice::GLOBAL_TOGGLES;
+        cx.update(crate::install);
+        fake(
+            Registration::Assigned {
+                trigger: "Ctrl+Shift+M".into(),
+            },
+            Ok(()),
+            cx,
+        );
+        let (_, vcx) = cx.add_window_view(|_, _| gpui::EmptyView);
+        vcx.update(|window, cx| {
+            sync_window(crate::screens::voice::wid(window), true, cx);
+            window.activate_window();
+            set_enabled(true, cx);
+        });
+        vcx.run_until_parked();
+        let toggles = || GLOBAL_TOGGLES.with(std::cell::Cell::get);
+        let before = toggles();
+        assert!(
+            vcx.update(|_, cx| mute_actions(cx)).is_empty(),
+            "the in-window mute binding is suspended"
+        );
+        vcx.update(|_, cx| {
+            assert!(cx.active_window().is_some());
+            handle(Event::Key(VoiceAction::Mute, Edge::Pressed), cx);
+        });
+        assert_eq!(
+            toggles(),
+            before + 1,
+            "focused: the portal's edge acts, once"
+        );
+        vcx.deactivate_window();
+        vcx.update(|_, cx| handle(Event::Key(VoiceAction::Deafen, Edge::Pressed), cx));
+        assert_eq!(toggles(), before + 2, "another app focused: acts");
+        // The portal ends (its session's end is reported as refused): the in-window bindings come back.
+        vcx.update(|_, cx| {
+            handle(
+                Event::Registered(vec![
+                    (
+                        VoiceAction::Mute,
+                        Registration::Unsupported(Unsupported::PortalRefused),
+                    ),
+                    (
+                        VoiceAction::Deafen,
+                        Registration::Unsupported(Unsupported::PortalRefused),
+                    ),
+                ]),
+                cx,
+            )
+        });
+        assert_eq!(
+            vcx.update(|_, cx| mute_actions(cx)),
+            ["dilla_voice::ToggleMute"]
+        );
+        // Bound again, then the switch off: back again.
+        vcx.update(|_, cx| {
+            set_enabled(false, cx);
+            set_enabled(true, cx);
+        });
+        assert!(vcx.update(|_, cx| mute_actions(cx)).is_empty());
+        vcx.update(|_, cx| set_enabled(false, cx));
+        assert_eq!(
+            vcx.update(|_, cx| mute_actions(cx)),
+            ["dilla_voice::ToggleMute"]
+        );
     }
 
     /// Review I2: push to talk never stays held when system-wide shortcuts stop working: the observer ending on its own
