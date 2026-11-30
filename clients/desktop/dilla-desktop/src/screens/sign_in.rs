@@ -476,6 +476,10 @@ impl SignInView {
         if let Some(key) = view.no_backup {
             self.no_backup = Some(key);
             self.shown = Shown::NoBackup;
+            // The key field that held the focus is no longer drawn: the screen takes it, so Tab reaches Cancel.
+            if view.field.is_none() {
+                window.focus(&self.screen_focus, cx);
+            }
         }
         if let Some((field, text)) = view.field {
             if field == Field::Key {
@@ -1423,6 +1427,56 @@ mod tests {
             })
             .unwrap();
         assert!(!red(cx), "to the backup code: plain boxes");
+    }
+
+    /// The recovery key refused for an account with no backup: the screen shows only its notice and Cancel, and the key
+    /// field that held the focus is no longer drawn. The screen takes the focus, so Tab reaches Cancel (a key sent to a
+    /// control that is not drawn reaches no handler: Tab would never move, and the reader would say the window).
+    #[gpui::test]
+    fn tab_reaches_cancel_after_the_no_backup_refusal(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            SignInView::new(
+                None,
+                Arc::new(dilla_client::keychain::MemoryKeychain::new()),
+                None,
+                None,
+                window,
+                cx,
+            )
+        });
+        let draw = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            vcx.run_until_parked();
+        };
+        vcx.update(|window, cx| view.update(cx, |v, cx| v.go(Shown::Key, window, cx)));
+        draw(vcx);
+        use gpui::Focusable as _;
+        let (key, screen) = view.read_with(vcx, |v, cx| {
+            (v.key.read(cx).focus_handle(cx), v.screen_focus.clone())
+        });
+        vcx.update(|window, _| assert!(key.is_focused(window), "the key step focuses its field"));
+        vcx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.apply(&SignInError::NoBackup, Command::Key, window, cx)
+            })
+        });
+        draw(vcx);
+        assert_eq!(view.read_with(vcx, |v, _| v.shown), Shown::NoBackup);
+        vcx.simulate_keystrokes("tab");
+        draw(vcx);
+        vcx.update(|window, cx| {
+            let focused = window.focused(cx);
+            assert!(focused.is_some(), "Tab leaves the focus somewhere");
+            assert!(
+                !key.is_focused(window),
+                "Tab moved off the undrawn key field"
+            );
+            assert!(
+                !screen.is_focused(window),
+                "Tab moved from the screen to its control (Cancel)"
+            );
+        });
     }
 
     /// SignIn.tsx `signInRefusal`: the step a refusal shows on and what it says, by kind only.
