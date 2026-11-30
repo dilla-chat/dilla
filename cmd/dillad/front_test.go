@@ -44,6 +44,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/ops"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/sfu"
+	"github.com/dilla-chat/dilla/internal/sfu/sfutest"
 )
 
 // rewriteConfig loads cfgPath, applies tune and writes it back.
@@ -70,16 +71,11 @@ func rewriteConfig(t *testing.T, cfgPath string, tune func(*config.Config)) {
 	}
 }
 
-// freePort is a TCP port on 127.0.0.1 nothing listens on right now.
+// freePort is a 127.0.0.1 address on a port leased for the rest of the test (sfutest.Lease): a
+// port asked of the kernel on :0 and released can be taken by another test before serve binds it.
 func freePort(t *testing.T) string {
 	t.Helper()
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
-	return addr
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(sfutest.Lease(t)))
 }
 
 // behind_proxy with turn.enabled: the API on server.plain_listen, and the TURN
@@ -254,16 +250,10 @@ func seedCertificate(t *testing.T, storageDir, ca, domain string) *x509.CertPool
 	return pool
 }
 
-// freeUDPPort is a UDP port on 127.0.0.1 nothing is bound to right now.
+// freeUDPPort is a port leased for the rest of the test (sfutest.Lease), free for UDP.
 func freeUDPPort(t *testing.T) int {
 	t.Helper()
-	pc, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen udp: %v", err)
-	}
-	port := pc.LocalAddr().(*net.UDPAddr).Port
-	pc.Close()
-	return port
+	return sfutest.Lease(t)
 }
 
 // livekit.enabled starts LiveKit in this process through internal/sfu, and
@@ -331,17 +321,10 @@ func TestServeStartsTheSFU(t *testing.T) {
 	}
 }
 
+// freeTCPPort is a port leased for the rest of the test (sfutest.Lease), free for TCP.
 func freeTCPPort(t *testing.T) int {
 	t.Helper()
-	_, p, err := net.SplitHostPort(freePort(t))
-	if err != nil {
-		t.Fatalf("split: %v", err)
-	}
-	port, err := strconv.Atoi(p)
-	if err != nil {
-		t.Fatalf("port: %v", err)
-	}
-	return port
+	return sfutest.Lease(t)
 }
 
 // turn.proxy_protocol: a trusted proxy's PROXY header names the client; a peer

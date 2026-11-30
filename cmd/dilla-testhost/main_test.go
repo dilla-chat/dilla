@@ -141,7 +141,7 @@ func TestAWebRootThatIsNotADirectoryIsRefused(t *testing.T) {
 }
 
 // CI run 44520186466: -sfu-any-port leaves the SFU's ports to the host (dilladtest.HostOptions.SFUAnyPorts), which
-// alone can retry a port another process took; it does not mix with the fixed-port flags it replaces.
+// leases them so no other process takes one first; it does not mix with the fixed-port flags it replaces.
 func TestTheSFUAnyPortFlagLeavesThePortsToTheHost(t *testing.T) {
 	o, err := parseFlags([]string{"-sfu", "-sfu-any-port"})
 	if err != nil {

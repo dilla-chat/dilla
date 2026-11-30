@@ -47,6 +47,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/store"
 	"github.com/dilla-chat/dilla/internal/store/sqlite"
 	sqlitemigrations "github.com/dilla-chat/dilla/internal/store/sqlite/migrations"
+	"github.com/dilla-chat/dilla/internal/testports"
 )
 
 // InviteUses is how many accounts each of the harness's invites admits: the schema's own ceiling
@@ -88,11 +89,11 @@ type HostOptions struct {
 	// SFUUDPPort are its signalling and media ports; 0 means 7880 and 7882.
 	SFU                 bool
 	SFUPort, SFUUDPPort int
-	// SFUAnyPorts ignores SFUPort and SFUUDPPort: the host asks the kernel for a free TCP and a free
-	// UDP port itself and, should another process take one before LiveKit binds it, starts the SFU
-	// again on fresh ones (startSFU). A caller that probes a port and passes it on races every other
-	// test on the box for it in between (CI run 44520186466: "bind: address already in use"); only
-	// the process that binds can retry. SFU().URL() names the ports it got.
+	// SFUAnyPorts ignores SFUPort and SFUUDPPort: the host leases the TCP and the UDP port itself
+	// (leaseSFUPorts) and holds them until the SFU stops. A caller that asks the kernel for a port
+	// and passes it on races every other test on the box for it in between (CI run 44520186466 and
+	// ci:local go-2 on 2026-11-30: "bind: address already in use"); a lease is taken from outside the
+	// kernel's ephemeral range and no other lease gets it. SFU().URL() names the ports it got.
 	SFUAnyPorts bool
 	// SFUNoInternalIP is SP-27's negative leg: Firefox cannot pair its non-loopback
 	// local candidate with the loopback-only SFU candidate. Zero keeps the test default.
@@ -218,6 +219,8 @@ type Host struct {
 	// sfu is the in-process LiveKit when HostOptions.SFU; it outlives a Restore, as the SFU
 	// outlives a database restore inside one dillad process.
 	sfu *sfu.Server
+	// sfuLeases hold an SFUAnyPorts SFU's port numbers until it stops (leaseSFUPorts).
+	sfuLeases []*testports.Lease
 	// debugRooms are the rooms the control listener's POST /debug/sfu/token opened, hidden from
 	// the room sweep (harnessSFU).
 	debugRooms debugRooms
@@ -457,27 +460,21 @@ func (h *Host) startSFU(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("dilladtest: listen for the SFU's webhooks: %w", err)
 	}
-	var cfg sfu.Config
-	var s *sfu.Server
-	for attempt := 1; ; attempt++ {
-		if h.o.SFUAnyPorts {
-			if port, udp, err = sfuPorts(ctx); err != nil {
-				_ = ln.Close()
-				return fmt.Errorf("dilladtest: pick the SFU's ports: %w", err)
-			}
+	if h.o.SFUAnyPorts {
+		tcpLease, udpLease, err := leaseSFUPorts(ctx)
+		if err != nil {
+			_ = ln.Close()
+			return fmt.Errorf("dilladtest: lease the SFU's ports: %w", err)
 		}
-		cfg = h.o.sfuConfig(port, udp, h.cfg.LiveKit.APIKey, secret)
-		cfg.WebhookURL = "http://" + ln.Addr().String() + sfu.WebhookPath
-		s, err = sfu.Start(ctx, cfg)
-		if err == nil {
-			break
-		}
-		// A port picked here is free only until LiveKit binds it: another process can take it in
-		// between. Fresh ports, then, a bounded number of times; a fixed port is the caller's to fix.
-		if h.o.SFUAnyPorts && attempt < sfuPortAttempts && addrInUse(err) {
-			continue
-		}
+		h.sfuLeases = []*testports.Lease{tcpLease, udpLease}
+		port, udp = tcpLease.Port, udpLease.Port
+	}
+	cfg := h.o.sfuConfig(port, udp, h.cfg.LiveKit.APIKey, secret)
+	cfg.WebhookURL = "http://" + ln.Addr().String() + sfu.WebhookPath
+	s, err := sfu.Start(ctx, cfg)
+	if err != nil {
 		_ = ln.Close()
+		h.releaseSFUPorts()
 		return fmt.Errorf("dilladtest: start the SFU on 127.0.0.1:%d (udp %d): %w", port, udp, err)
 	}
 	h.sfu = s
@@ -503,6 +500,7 @@ func (h *Host) stopSFU(ctx context.Context) {
 		_ = h.sfu.Stop(ctx)
 		h.sfu = nil
 	}
+	h.releaseSFUPorts()
 	if h.hook != nil {
 		_ = h.hook.Shutdown(ctx)
 		if c, ok := h.hookHandler.(io.Closer); ok {
@@ -510,6 +508,14 @@ func (h *Host) stopSFU(ctx context.Context) {
 		}
 		h.hook, h.hookHandler = nil, nil
 	}
+}
+
+// releaseSFUPorts ends the SFUAnyPorts leases, once LiveKit has stopped or never started.
+func (h *Host) releaseSFUPorts() {
+	for _, l := range h.sfuLeases {
+		_ = l.Release()
+	}
+	h.sfuLeases = nil
 }
 
 // PutCommunityChannel writes a text channel of community under target, with visibility and mode,
