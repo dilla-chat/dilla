@@ -928,6 +928,17 @@ impl VoiceUi {
     /// remote share takes the focus ([`auto_focus`]).
     fn take_state(&mut self, next: Arc<AppState>) {
         self.user_focused = user_focus_kept(&self.state, &next, self.user_focused);
+        // Review minor 2: a focused tile that is gone (a share that ended) is dropped, as the draw already shows the grid;
+        // an Escape there is then no choice of the person's.
+        let here = next
+            .voice
+            .call
+            .channel
+            .map(|ch| tiles(&next, ch))
+            .unwrap_or_default();
+        if self.focused.as_ref().is_some_and(|f| !here.contains(f)) {
+            self.focused = None;
+        }
         if let Some(share) = auto_focus(&self.state, &next, self) {
             self.focused = Some(share);
         }
@@ -2984,10 +2995,14 @@ fn user_focus_kept(prev: &AppState, next: &AppState, chose: bool) -> bool {
 }
 
 /// A stage tile's caption text, and whether it carries the LIVE tag: a share's is "{name} · screen" with the tag (§5.6),
-/// the own person tile's "{name} (you)", another person's their name.
+/// your own share's "Your screen", the own person tile's "{name} (you)", another person's their name.
 fn tile_caption(state: &AppState, channel: &Channel, k: &TileKey) -> (String, bool) {
     let name = name_of(state, Some(channel), k.user);
     if k.screen {
+        // The prototype's own share is "Your screen".
+        if own_device(state) == Some(k.device) {
+            return (t("callStage.screenYours").to_owned(), true);
+        }
         return (tf("callStage.screenOf", &[("name", &name)]), true);
     }
     let own = state
@@ -3000,6 +3015,12 @@ fn tile_caption(state: &AppState, channel: &Channel, k: &TileKey) -> (String, bo
     } else {
         (name, false)
     }
+}
+
+/// A DM call card's edge: the stage tile's, 1px soft while speaking (ruling: the Signal design wins); a card is never
+/// selected.
+fn dm_tile_edge(speaking: bool) -> (f32, gpui::Hsla) {
+    tile_edge(speaking, false)
 }
 
 /// A stage tile's edge, its width and colour (§5.6): the keyboard's selection a 2px `--accent`, a speaking tile a 1px
@@ -3267,18 +3288,46 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                     .justify_center()
                     .child(main_box),
             )
-            .child(div().flex().justify_center().gap(px(m::TILE_GAP)).children(
-                views.into_iter().zip(ages).map(|(v, age)| {
-                    stage_tile_enter(
-                        div()
-                            .flex_none()
-                            .w(px(m::FILM_TILE_W))
-                            .aspect_ratio(16.0 / 9.0)
-                            .child(v),
-                        age,
-                    )
-                }),
-            ))
+            // CallStage.css:64-71: the film strip, its 188px tiles together and centred, scrolls sideways when they
+            // overflow; it bleeds one gap past each side of the stage body, and its row starts a gap in. The holder is the
+            // body's width and adds nothing to the stage's own width (a 0 width with a 100 % minimum), so the strip's tiles
+            // never widen the stage past the window.
+            .child(
+                div().flex_none().w_0().min_w_full().flex().child(
+                    div()
+                        .id("voice-film-strip")
+                        .debug_selector(|| "voice-film-strip".into())
+                        .flex_1()
+                        .min_w_0()
+                        .mx(px(-m::TILE_GAP))
+                        .flex()
+                        .overflow_x_scroll()
+                        .child(
+                            div()
+                                .flex_none()
+                                .min_w_full()
+                                .flex()
+                                .justify_center()
+                                .gap(px(m::TILE_GAP))
+                                .px(px(m::TILE_GAP))
+                                .children(views.into_iter().zip(ages).enumerate().map(
+                                    |(i, (v, age))| {
+                                        stage_tile_enter(
+                                            div()
+                                                .debug_selector(move || {
+                                                    format!("voice-strip-tile-{i}")
+                                                })
+                                                .flex_none()
+                                                .w(px(m::FILM_TILE_W))
+                                                .aspect_ratio(16.0 / 9.0)
+                                                .child(v),
+                                            age,
+                                        )
+                                    },
+                                )),
+                        ),
+                ),
+            )
             .into_any_element()
     } else {
         let (share, max) = band(keys.len());
@@ -4471,11 +4520,7 @@ fn card(
         .collect()
     };
     let speaking = channel.is_some_and(|c| shows_speaking(state, c, k.device)) && p.is_some();
-    let edge = if speaking {
-        m::TILE_EDGE_STRONG
-    } else {
-        m::TILE_EDGE
-    };
+    let (edge, edge_color) = dm_tile_edge(speaking);
     let caption = div()
         .flex()
         .items_center()
@@ -4524,7 +4569,7 @@ fn card(
         .bg(color::STAGE_TILE)
         .rounded(radius::XL)
         .border(px(edge))
-        .border_color(if speaking { color::OK } else { color::HAIRLINE })
+        .border_color(edge_color)
         .children(video.map(|image| {
             div()
                 .debug_selector(move || media_selector.clone())
@@ -6503,12 +6548,6 @@ mod tests {
             (tf("callStage.screenOf", &[("name", &name)]), true)
         );
         assert_eq!(tf("callStage.screenOf", &[("name", "Sam")]), "Sam · screen");
-        let own = name_of(&s, Some(&ch), UserId([1; 16]));
-        assert_eq!(
-            tile_caption(&s, &ch, &share_of(1)),
-            (tf("callStage.screenOf", &[("name", &own)]), true),
-            "your own share"
-        );
         let person = TileKey {
             screen: false,
             ..share_of(2)
@@ -6532,6 +6571,45 @@ mod tests {
         assert_eq!(tile_edge(false, true), (m::TILE_EDGE_STRONG, color::ACCENT));
         assert_eq!(tile_edge(true, true), (m::TILE_EDGE_STRONG, color::ACCENT));
         assert_eq!(tile_edge(false, false), (m::TILE_EDGE, color::HAIRLINE));
+    }
+
+    /// Ruling (Signal design wins): a DM call card's speaking edge is the stage tile's 1px soft one.
+    #[test]
+    fn a_dm_card_s_speaking_edge_is_the_stage_s() {
+        assert_eq!(dm_tile_edge(true), tile_edge(true, false));
+        assert_eq!(dm_tile_edge(false), (m::TILE_EDGE, color::HAIRLINE));
+    }
+
+    /// Ruling (the prototype's copy): your own share's caption is "Your screen", with the LIVE tag.
+    #[test]
+    fn your_own_share_says_your_screen() {
+        let s = share_call(&[], true);
+        let ch = s.channels[0].clone();
+        assert_eq!(
+            tile_caption(&s, &ch, &share_of(1)),
+            (t("callStage.screenYours").to_owned(), true)
+        );
+        assert_eq!(t("callStage.screenYours"), "Your screen");
+    }
+
+    /// Review minor 2: a focused share that ended is dropped as the state moves on, so an Escape on the grid it left is
+    /// no choice of the person's and the next share still takes the focus.
+    #[test]
+    fn a_focused_share_that_ended_is_dropped() {
+        let mut ui = VoiceUi {
+            state: Arc::new(share_call(&[2], false)),
+            focused: Some(share_of(2)),
+            ..VoiceUi::default()
+        };
+        ui.take_state(Arc::new(share_call(&[], false)));
+        assert_eq!(ui.focused, None, "the share is gone");
+        let person = TileKey {
+            screen: false,
+            ..share_of(2)
+        };
+        ui.focused = Some(person.clone());
+        ui.take_state(Arc::new(share_call(&[], false)));
+        assert_eq!(ui.focused, Some(person), "a tile still there keeps it");
     }
 }
 

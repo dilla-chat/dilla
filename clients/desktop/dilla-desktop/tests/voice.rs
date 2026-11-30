@@ -396,9 +396,23 @@ fn a_new_remote_share_takes_the_stage_s_focus_until_you_choose(cx: &mut TestAppC
     assert_eq!(area(cx, |ui| ui.focused.clone()), Some(share(1)));
     assert!(!area(cx, |ui| ui.user_focused));
     redraw(cx);
-    // The person goes back to the grid with the keyboard: their choice holds against the next share.
+    // Review minor 2: the share ends, so the stage shows the grid; an Escape there is no choice, and the next share
+    // takes the focus again.
+    cx.update(|window, cx| voice::sync(voice::wid(window), sharing(4, &[]), None, cx));
+    assert_eq!(
+        area(cx, |ui| ui.focused.clone()),
+        None,
+        "the ended share is dropped"
+    );
+    redraw(cx);
     let focus = stage_focus(cx);
     cx.update(|window, cx| focus.focus(window, cx));
+    press(cx, "escape");
+    assert!(!area(cx, |ui| ui.user_focused), "no choice was made");
+    cx.update(|window, cx| voice::sync(voice::wid(window), sharing(4, &[1]), None, cx));
+    assert_eq!(area(cx, |ui| ui.focused.clone()), Some(share(1)));
+    redraw(cx);
+    // The person goes back to the grid with the keyboard: their choice holds against the next share.
     press(cx, "escape");
     assert!(area(cx, |ui| ui.user_focused));
     cx.update(|window, cx| voice::sync(voice::wid(window), sharing(4, &[1, 2]), None, cx));
@@ -408,6 +422,44 @@ fn a_new_remote_share_takes_the_stage_s_focus_until_you_choose(cx: &mut TestAppC
     idle.voice.call = OwnCall::default();
     cx.update(|window, cx| voice::sync(voice::wid(window), Arc::new(idle), None, cx));
     assert!(!area(cx, |ui| ui.user_focused), "cleared with the call");
+}
+
+/// Review of Task 11 (CallStage.css:64-71): the focus layout's film strip scrolls sideways when its tiles do not fit, one
+/// gap past each side of the stage body, and starts at its own start: no tile is cut off where it cannot be scrolled to.
+#[gpui::test]
+fn the_film_strip_scrolls_when_its_tiles_do_not_fit(cx: &mut TestAppContext) {
+    let cx = host(cx, sharing(6, &[]));
+    cx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(800.0)));
+    cx.update(|window, cx| voice::sync(voice::wid(window), sharing(6, &[1]), None, cx));
+    for _ in 0..3 {
+        redraw(cx);
+    }
+    assert!(
+        area(cx, |ui| ui.focused.is_some()),
+        "the share took the focus"
+    );
+    let stage = cx.debug_bounds("voice-stage-root").expect("the stage");
+    let strip = cx
+        .debug_bounds("voice-film-strip")
+        .expect("the film strip is its own scrolling row");
+    assert!(
+        strip.left() >= stage.left() && strip.right() <= stage.right(),
+        "the strip stays inside the stage: {strip:?} in {stage:?}"
+    );
+    let first = cx
+        .debug_bounds("voice-strip-tile-0")
+        .expect("the strip's first tile");
+    let last = cx
+        .debug_bounds("voice-strip-tile-5")
+        .expect("the strip's last tile");
+    assert!(
+        first.left() >= strip.left(),
+        "the first tile starts inside the strip: {first:?} in {strip:?}"
+    );
+    assert!(
+        last.right() > strip.right(),
+        "six tiles at 1280px overflow, to be scrolled to: {last:?} past {strip:?}"
+    );
 }
 
 /// Package 8b (VoiceView.tsx `personMenu`, Signal §5.4): a right-click on another person's tile opens their menu (their

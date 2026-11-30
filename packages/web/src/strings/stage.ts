@@ -16,6 +16,8 @@ export const stage = {
   'callStage.tile.bot': '{name} · playback only',
   // Desktop polish 1 (§5.6): a share tile's caption, beside its LIVE tag.
   'callStage.screenOf': '{name} · screen',
+  // Ruling (the prototype's copy): your own share's caption.
+  'callStage.screenYours': 'Your screen',
   'callStage.preview.join': 'Join voice',
   'callStage.preview.one': '{name} is here',
   'callStage.preview.many': '{names} are here',
