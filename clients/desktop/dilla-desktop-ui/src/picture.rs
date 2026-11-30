@@ -14,6 +14,13 @@ pub fn inner_radius(outer: Pixels, border: Pixels) -> Pixels {
     (outer - border).max(px(0.0))
 }
 
+/// The aspect a picture pins to its box (`RoundedPicture`'s prepaint): the box's width over its height, only when both
+/// are above zero (review M1: a minimised window's 0×0 viewport would give 0 or about 1/ε).
+pub fn box_aspect(size: gpui::Size<Pixels>) -> Option<f32> {
+    let (w, h) = (f32::from(size.width), f32::from(size.height));
+    (w > 0.0 && h > 0.0).then(|| w / h)
+}
+
 /// A picture filling its rounded box (`fit` in the whole box), with the box's [`inner_radius`] at each corner the
 /// fitted picture reaches, as CSS's clip shows it: a picture that fills the box (any `Cover`, a `Contain` of the box's
 /// aspect) is rounded at all four; a letterboxed `Contain` picture keeps its square corners inside the box, where the
@@ -170,10 +177,12 @@ impl Element for RoundedPicture {
         // The box's own aspect, pinned: without one, GPUI's `Img` takes the picture's, which taffy keeps as a minimum
         // height (width over ratio), so a picture taller than its box was laid out below it; the box's rectangular clip
         // then cut its rounded bottom corners square, and a `Cover` crop sat at the top instead of the centre.
-        let ratio = f32::from(bounds.size.width) / f32::from(bounds.size.height).max(f32::EPSILON);
-        let picture = img(self.source.clone())
-            .size_full()
-            .aspect_ratio(ratio)
+        let picture = img(self.source.clone()).size_full();
+        let picture = match box_aspect(bounds.size) {
+            Some(ratio) => picture.aspect_ratio(ratio),
+            None => picture,
+        };
+        let picture = picture
             .object_fit(fit)
             .rounded_tl(r(reached.top_left, self.corners.top_left))
             .rounded_tr(r(reached.top_right, self.corners.top_right))
@@ -461,6 +470,17 @@ mod tests {
             });
             assert_eq!(n, 1, "{fit}: one picture");
         }
+    }
+
+    /// Review M1 (T17): a box with no width or no height (a minimised window's 0×0 viewport, a tile not laid out yet) pins
+    /// no aspect, where the ratio would be 0 or about 1/ε; a box with both sides pins its own.
+    #[test]
+    fn a_box_without_both_sides_pins_no_aspect() {
+        let s = |w: f32, h: f32| gpui::size(px(w), px(h));
+        assert_eq!(box_aspect(s(0., 0.)), None);
+        assert_eq!(box_aspect(s(160., 0.)), None);
+        assert_eq!(box_aspect(s(0., 90.)), None);
+        assert_eq!(box_aspect(s(160., 80.)), Some(2.0));
     }
 
     /// The corners a fitted picture reaches: all when it fills the box, none when it is letterboxed, two when it sits

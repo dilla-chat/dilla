@@ -1306,7 +1306,7 @@ fn member_builtin_plan(
                 name: ban.name.clone(),
             },
             Some(Ask {
-                verb: None,
+                verb: Some("Unban".to_owned()),
                 danger: false,
                 title: format!("Unban {}?", ban.name),
                 body: "This restores the member’s ability to join the community.".to_owned(),
@@ -1362,7 +1362,7 @@ fn member_builtin_plan(
                 );
             }
             let ask = Ask {
-                verb: None,
+                verb: Some("Warn".to_owned()),
                 danger: false,
                 title: format!("Warn {name}?"),
                 body: reason.to_owned(),
@@ -3380,7 +3380,7 @@ mod tests {
                     reason: "spam".into(),
                 },
                 confirm: Some(Ask {
-                    verb: None,
+                    verb: Some("Warn".into()),
                     danger: false,
                     title: "Warn bea?".into(),
                     body: "spam".into(),
@@ -3421,7 +3421,7 @@ mod tests {
                     name: "Bea B".into(),
                 },
                 confirm: Some(Ask {
-                    verb: None,
+                    verb: Some("Unban".into()),
                     danger: false,
                     title: "Unban Bea B?".into(),
                     body: "This restores the member’s ability to join the community.".into(),
