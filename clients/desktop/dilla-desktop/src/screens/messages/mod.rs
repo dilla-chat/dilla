@@ -27,10 +27,12 @@ use gpui::{AnyElement, App, Window};
 
 pub use ui::open_pins;
 
-/// Forgets the parse, height and code memos (final review sweep). They are content-keyed and shared by every window,
-/// so they hold no client; but their keys and values are decrypted message text, which a release (Forget, sign-out)
-/// must not leave behind in the process. They fill again as the log draws.
+/// Forgets the parse, height and code memos (final review sweep), each window's row memo and the logs' author books
+/// (desktop polish 1, Task 2). They hold no client; but their keys and values are decrypted message text and member
+/// names, which a release (Forget, sign-out) must not leave behind in the process. They fill again as the log draws.
 pub fn forget_memos() {
+    ui::forget_row_memos();
+    crate::screens::timeline::forget_books();
     markdown::forget_cached();
     body::forget_cached();
     highlight::forget_cached();
