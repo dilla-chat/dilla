@@ -5,7 +5,9 @@
 //! near. The procedure allocates nothing (the matcher's lists have room to spare), takes no lock that can wait and logs
 //! nothing; a bound action's edge is posted to the thread's own queue, and the loop sends it to the UI thread. Keys
 //! another program sent (`LLKHF_INJECTED`: an AutoHotkey script, a mouse's own utility) count like typed ones, as in
-//! Discord (Jonas 2026-11-30), so any program that sends the bound key can trigger the action ([`key_edge`]).
+//! Discord (Jonas 2026-11-30), so any program that sends the bound key can trigger the action ([`key_edge`]); a key a
+//! lower-integrity process sent (`LLKHF_LOWER_IL_INJECTED`, such as a sandboxed browser's content process) is refused,
+//! so it cannot open the microphone (security review of the change).
 //!
 //! The hook does not see every key-up (review I2): input on the secure desktop (Win+L, Ctrl+Alt+Del, UAC) and, under
 //! UIPI, input to an elevated window never reaches it. So before a chord's key is fed, the held modifiers are checked
@@ -130,12 +132,21 @@ const WM_KEYUP: u32 = 0x0101;
 const WM_SYSKEYDOWN: u32 = 0x0104;
 const WM_SYSKEYUP: u32 = 0x0105;
 
+/// `KBDLLHOOKSTRUCT.flags`: the key was sent by a program (`LLKHF_INJECTED`), and that program runs at a lower integrity
+/// level than Dilla (`LLKHF_LOWER_IL_INJECTED`; checked against Windows' constants in the hook module).
+const LLKHF_INJECTED: u32 = 0x10;
+const LLKHF_LOWER_IL_INJECTED: u32 = 0x02;
+
 /// What the low-level hook feeds the matcher for one event: `Some(true)` a key going down, `Some(false)` one coming up,
-/// `None` anything else. The event's flags are not asked (Jonas 2026-11-30): a key another program sent
-/// (`LLKHF_INJECTED`) counts like a typed one, so push to talk works from an AutoHotkey script or a mouse's utility, as in
-/// Discord. Every other rule is the matcher's and stays (a printable key needs Control or Alt, AltGr is refused, an
+/// `None` anything else. A key another program sent (`LLKHF_INJECTED`) counts like a typed one (Jonas 2026-11-30), so
+/// push to talk works from an AutoHotkey script or a mouse's utility, as in Discord. A key sent by a program at a lower
+/// integrity level than Dilla (`LLKHF_LOWER_IL_INJECTED`, such as a sandboxed browser's content process) is refused, down
+/// and up, so such a program cannot open the microphone (security review). Every other rule is the matcher's and stays (a printable key needs Control or Alt, AltGr is refused, an
 /// action is released when the hook ends); nothing is logged either way.
-fn key_edge(message: u32, _flags: u32) -> Option<bool> {
+fn key_edge(message: u32, flags: u32) -> Option<bool> {
+    if flags & LLKHF_LOWER_IL_INJECTED != 0 {
+        return None;
+    }
     match message {
         WM_KEYDOWN | WM_SYSKEYDOWN => Some(true),
         WM_KEYUP | WM_SYSKEYUP => Some(false),
@@ -208,6 +219,8 @@ mod hook {
         assert!(super::WM_KEYUP == wm::WM_KEYUP);
         assert!(super::WM_SYSKEYDOWN == wm::WM_SYSKEYDOWN);
         assert!(super::WM_SYSKEYUP == wm::WM_SYSKEYUP);
+        assert!(super::LLKHF_INJECTED == wm::LLKHF_INJECTED);
+        assert!(super::LLKHF_LOWER_IL_INJECTED == wm::LLKHF_LOWER_IL_INJECTED);
     };
 
     /// A bound action's edge, posted from the hook procedure to its own thread's queue: `wParam` the action's index in
@@ -630,14 +643,11 @@ mod tests {
         );
     }
 
-    /// Jonas 2026-11-30: a key another program sent (`LLKHF_INJECTED`, 0x10; `LLKHF_LOWER_IL_INJECTED`, 0x02) is fed like
-    /// a typed one, down and up, so push to talk from an AutoHotkey script presses and releases; other messages are not
-    /// keys.
+    /// Jonas 2026-11-30: a key another program sent (`LLKHF_INJECTED`) is fed like a typed one, down and up, so push to
+    /// talk from an AutoHotkey script presses and releases; other messages are not keys.
     #[test]
     fn injected_keys_count() {
-        const LLKHF_INJECTED: u32 = 0x10;
-        const LLKHF_LOWER_IL_INJECTED: u32 = 0x02;
-        for flags in [0, LLKHF_INJECTED, LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED] {
+        for flags in [0, LLKHF_INJECTED] {
             assert_eq!(key_edge(WM_KEYDOWN, flags), Some(true), "{flags:#x}");
             assert_eq!(key_edge(WM_SYSKEYDOWN, flags), Some(true), "{flags:#x}");
             assert_eq!(key_edge(WM_KEYUP, flags), Some(false), "{flags:#x}");
@@ -662,6 +672,21 @@ mod tests {
                 (VoiceAction::PushToTalk, Edge::Released)
             ]
         );
+    }
+
+    /// Security review of the change: a key a lower-integrity process sent (`LLKHF_LOWER_IL_INJECTED` with
+    /// `LLKHF_INJECTED`, e.g. a sandboxed browser's content process) is refused, down and up, so push to talk never opens.
+    #[test]
+    fn lower_integrity_injected_keys_are_refused() {
+        let flags = LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED;
+        for message in [WM_KEYDOWN, WM_SYSKEYDOWN, WM_KEYUP, WM_SYSKEYUP] {
+            assert_eq!(key_edge(message, flags), None, "{message:#x}");
+            assert_eq!(
+                key_edge(message, LLKHF_LOWER_IL_INJECTED),
+                None,
+                "{message:#x}"
+            );
+        }
     }
 
     /// Review M1: Windows has no Cmd twin of mute and deafen (Win+Shift+M is Windows' own shortcut).
