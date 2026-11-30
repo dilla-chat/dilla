@@ -2417,6 +2417,9 @@ pub fn link_text(ms: Option<u32>, rate: Option<(u32, u32)>) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VoiceChip {
     pub room: String,
+    /// Where the call is as the dock says it ([`call_place`]: a DM's call is "the call with {name}"): the paused chip's
+    /// accessible name.
+    pub place: String,
     pub ping: Option<String>,
     pub paused: bool,
 }
@@ -2426,6 +2429,7 @@ pub fn call_chip(state: &AppState) -> Option<VoiceChip> {
     let call = &state.voice.call;
     Some(VoiceChip {
         room: call_room(state)?,
+        place: call_place(state)?,
         ping: (call.phase == CallPhase::In)
             .then(|| ping_text(call.ping_ms))
             .flatten(),
@@ -5893,6 +5897,7 @@ mod tests {
             call_chip(&s),
             Some(VoiceChip {
                 room: "Lounge".into(),
+                place: "Lounge".into(),
                 ping: Some("24 ms".into()),
                 paused: true,
             })
@@ -5913,6 +5918,7 @@ mod tests {
             call_chip(&s),
             Some(VoiceChip {
                 room: "Lounge".into(),
+                place: "Lounge".into(),
                 ping: None,
                 paused: false,
             })
@@ -5921,6 +5927,25 @@ mod tests {
         assert_eq!(call_chip(&s).and_then(|c| c.ping).as_deref(), Some("24 ms"));
         s.voice.call.phase = CallPhase::Joining;
         assert_eq!(call_chip(&s).and_then(|c| c.ping), None, "joining");
+    }
+
+    /// Fix round 1: a DM call's chip carries the dock's place ("the call with Mira") for its paused name.
+    #[test]
+    fn a_dm_call_s_chip_carries_the_dock_s_place() {
+        let dm = ChannelId([0xd4; 16]);
+        let mut s = own_call_in(dm);
+        s.dms.list = Some(vec![dilla_client::state::dms::DmSummary {
+            id: dm,
+            kind: dilla_client::state::dms::DM_KIND_PAIR,
+            members: vec![UserId([1; 16]), UserId([2; 16])],
+            name: "Mira".into(),
+            group: dilla_client::state::ChannelGroupState::Unsupported,
+        }]);
+        let chip = call_chip(&s).expect("in a DM call");
+        assert_eq!(
+            (chip.room.as_str(), chip.place.as_str()),
+            ("Mira", "the call with Mira")
+        );
     }
 
     fn state_with(people: &[(u8, u8, u8)]) -> (AppState, Channel) {

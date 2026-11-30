@@ -492,6 +492,26 @@ pub fn chip_text(chip: &VoiceChip) -> String {
     }
 }
 
+/// The voice chip's fill, border and ink (text and still bars): Signal §5.2's green chip, or while the call is paused
+/// the warn one (desktop polish 1: `--warn` text and border).
+pub fn chip_colours(paused: bool) -> (gpui::Hsla, gpui::Hsla, gpui::Hsla) {
+    if paused {
+        (color::WARN_FAINT, color::WARN, color::WARN)
+    } else {
+        (color::OK_TINT, color::OK_BORDER, color::OK_TEXT)
+    }
+}
+
+/// The voice chip's accessible name: the room, or while paused the dock's line ("paused in {where}", where a DM's call
+/// is "the call with {name}").
+pub fn chip_name(chip: &VoiceChip) -> String {
+    if chip.paused {
+        tf("voice.dock.paused", &[("where", &chip.place)])
+    } else {
+        chip.room.clone()
+    }
+}
+
 /// The voice chip's meter (prototype line 97, `sBar`): three 2x12px bars in `ink`, bouncing from their bottom while
 /// `moving`, each a third of the beat after the one before (the motion module's equaliser curve, [`bar_scale`]).
 /// Still bars, under reduced motion or for a paused call, stand at full height.
@@ -645,16 +665,8 @@ pub fn render(
     // TopBar.tsx's voice chip, only while in a call (Signal §5.2): the meter bars, then the room and the link's ping once
     // the client reads one. A paused call's chip is drawn in the warn colours, its bars still.
     let voice = model.voice.clone().map(|chip_model| {
-        let (fill, edge, ink) = if chip_model.paused {
-            (color::WARN_FAINT, color::WARN_LINE, color::WARN)
-        } else {
-            (color::OK_TINT, color::OK_BORDER, color::OK_TEXT)
-        };
-        let name = if chip_model.paused {
-            tf("voice.dock.paused", &[("where", &chip_model.room)])
-        } else {
-            chip_model.room.clone()
-        };
+        let (fill, edge, ink) = chip_colours(chip_model.paused);
+        let name = chip_name(&chip_model);
         let chip = interactive(div().id("topbar-voice"))
             .a11y(Role::Button, name)
             .tab_index(0)
@@ -1058,9 +1070,40 @@ mod tests {
     fn chip(room: &str) -> VoiceChip {
         VoiceChip {
             room: room.into(),
+            place: room.into(),
             ping: Some("24 ms".into()),
             paused: false,
         }
+    }
+
+    /// Fix round 1 (the brief: "Paused uses `WARN` text and border"): the paused chip's border is the solid `--warn`
+    /// token, its text and bars `--warn`; the live chip keeps §5.2's green. A paused DM call is named as the dock says it.
+    #[test]
+    fn the_paused_chip_has_a_warn_border_and_the_dock_s_name() {
+        assert_eq!(
+            chip_colours(true),
+            (color::WARN_FAINT, color::WARN, color::WARN),
+            "paused: fill, border, ink"
+        );
+        assert_eq!(
+            chip_colours(false),
+            (color::OK_TINT, color::OK_BORDER, color::OK_TEXT),
+            "live: fill, border, ink"
+        );
+        let paused = VoiceChip {
+            room: "Mira".into(),
+            place: "the call with Mira".into(),
+            ping: None,
+            paused: true,
+        };
+        assert_eq!(chip_name(&paused), "paused in the call with Mira");
+        assert_eq!(
+            chip_name(&VoiceChip {
+                paused: false,
+                ..paused
+            }),
+            "Mira"
+        );
     }
 
     /// Signal §5.2 (prototype line 97): the voice chip draws three 2x12px meter bars, then "{room} · {ms} ms"; with no
