@@ -687,6 +687,184 @@ fn the_own_share_s_sent_frames_reach_its_window_until_it_stops(cx: &mut TestAppC
     drop(session);
 }
 
+/// A source that sends a frame only when its picture changes and never asks to be repeated (macOS's `SCStream` on a
+/// still screen: one complete frame, then only idle ones; `repeats_when_idle` is false there): its first frame, then
+/// nothing new.
+struct ChangesOnly {
+    pattern: TestPattern,
+    sent: bool,
+}
+
+impl CaptureSource for ChangesOnly {
+    fn kind(&self) -> ShareKind {
+        self.pattern.kind()
+    }
+    fn size(&self) -> (u32, u32) {
+        self.pattern.size()
+    }
+    fn fps(&self) -> u32 {
+        self.pattern.fps()
+    }
+    fn pull(&mut self) -> Pull {
+        if self.sent {
+            return Pull::Idle;
+        }
+        self.sent = true;
+        self.pattern.pull()
+    }
+}
+
+/// A window that draws the voice channel's stage as the shell does, its voice area following `client`.
+struct StageHost {
+    client: Rc<dilla_client::Client>,
+    voice: ChannelId,
+}
+
+impl Render for StageHost {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ch = self.client.state().borrow().channel(self.voice).cloned();
+        div()
+            .size_full()
+            .flex()
+            .children(ch.and_then(|ch| voice::stage(&ch, window, cx)))
+    }
+}
+
+/// Jonas 2026-11-29 (macOS, 0.2.0-alpha.3/4): sharing his screen, his own screen tile showed nothing. The share runs
+/// through the real media session and the stage is drawn as the shell draws it; the own screen tile must hold the
+/// picture the share sends. The source is `ChangesOnly` (a still macOS screen). Sizes only, never pixels.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn the_own_screen_tile_draws_a_still_share(cx: &mut TestAppContext) {
+    own_screen_tile_draws(
+        cx,
+        "t-share-own-still",
+        ShareOptions::default(),
+        (320, 180),
+        |r| {
+            Box::new(ChangesOnly {
+                pattern: TestPattern::new(r.kind, 320, 180, 15),
+                sent: false,
+            })
+        },
+    );
+}
+
+/// Jonas 2026-11-29, macOS: a Retina screen is captured at its pixel size (`dilla_screen_mac.mm` `dilla_screen_open`:
+/// points x backing scale, e.g. a 16" MacBook Pro's 1728x1117 at 2x is 3456x2234), and a share at the `source`
+/// quality was sent at that size, which the self-view (and every viewer) drops as over 4K. It is sent within 4K,
+/// keeping its aspect (3456x2234 fits as 3342x2160), and the own screen tile shows it. (A viewer receives it at that size:
+/// dilla-media tests/call.rs `a_share_over_4k_reaches_a_viewer_within_4k`.)
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn the_own_screen_tile_draws_a_retina_share_at_source_quality(cx: &mut TestAppContext) {
+    let source = ShareOptions {
+        resolution: ShareResolution::Source,
+        fps: 30,
+    };
+    own_screen_tile_draws(cx, "t-share-own-retina", source, (3342, 2160), |r| {
+        Box::new(ChangesOnly {
+            pattern: TestPattern::new(r.kind, 3456, 2234, 15),
+            sent: false,
+        })
+    });
+}
+
+fn own_screen_tile_draws(
+    cx: &mut TestAppContext,
+    tag: &'static str,
+    options: ShareOptions,
+    // The size the share is sent (and drawn) at.
+    (width, height): (u32, u32),
+    source: fn(&voice::session::ShareRequest) -> Box<dyn CaptureSource>,
+) {
+    let w = world(tag);
+    cx.update(dilla_desktop::install);
+    let rec = Arc::new(Recorder::default());
+    rec.install(cx);
+    cx.update(|cx| cx.set_global(ShareSources(Arc::new(move |r| Ok(source(r))))));
+    let client = w.alice.clone();
+    let voice_id = w.voice;
+    let a = cx.add_window(|_, _| StageHost {
+        client: client.clone(),
+        voice: voice_id,
+    });
+    let wa = a.window_id();
+    resync(cx, wa, &w.alice);
+    cx.update(|cx| voice::join(w.voice, wa, cx));
+    cx.run_until_parked();
+    w.rt.block_on(until(&w.alice, "alice is in the call", |s| {
+        s.voice.call.phase == CallPhase::In
+    }));
+    resync(cx, wa, &w.alice);
+    a.update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    // The quality the person chose in the share panel (it stays for the window's later shares).
+    cx.update(|cx: &mut App| voice::ui_mut(wa, cx).share_options = options);
+    a.update(cx, |_, window, cx| {
+        voice::toggle_share(ShareKind::Screen, window, cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    wait_listed(cx, wa);
+    assert!(cx.update(|cx| share_picker::share(wa, &"screen:1".into(), cx)));
+    w.rt.block_on(until(&w.alice, "alice's share is on", |s| {
+        s.voice.share.screen
+    }));
+    let session = cx
+        .update(|cx: &mut App| voice::session_of(wa, cx))
+        .expect("alice's session");
+    let own = w
+        .alice
+        .state()
+        .borrow()
+        .account
+        .device_id
+        .expect("alice's device");
+    let key = dilla_media::StreamKey {
+        device: own.hex(),
+        kind: ShareKind::Screen,
+    };
+    let screen_tile = |cx: &mut TestAppContext| {
+        cx.update(|cx: &mut App| {
+            let ui = voice::ui_of(wa, cx).expect("alice's voice area");
+            voice::tiles(&ui.state, voice_id)
+                .iter()
+                .any(|k| k.screen && k.device == own)
+        })
+    };
+    // The shell keeps the window on the newest state and draws it; give it the repaint loop's time.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut drawn = None;
+    while Instant::now() < deadline {
+        // Only what the app itself does: the shell's sync on a state change, and the repaint loop's timer (33 ms).
+        resync(cx, wa, &w.alice);
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        drawn = cx.update(|cx: &mut App| {
+            voice::ui_of(wa, cx)
+                .and_then(|ui| ui.frame_image_for_tests(&key))
+                .and_then(|i| i.as_bytes(0).map(<[u8]>::len))
+        });
+        if drawn.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(screen_tile(cx), "the own screen tile is on the stage");
+    assert_eq!(
+        drawn,
+        Some((width * height * 4) as usize),
+        "the own screen tile draws the share's sent frame (local_videos has {:?})",
+        session
+            .local_videos()
+            .get(&ShareKind::Screen)
+            .map(|f| (f.width, f.height, f.frames))
+    );
+    drop(session);
+}
+
 /// share.spec.ts "a share without sound says so on both sides": alice shares a screen (a source without sound). She is
 /// told the share carries none (`voice.shareAudio.none.application`); bob's view of her screen tile carries the no-sound
 /// mark (a remote screen without a screen-audio stream), and her own tile does not.
@@ -742,6 +920,11 @@ fn cancelling_the_picker_creates_no_capture(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert!(opened, "a focused window's press opens the picker");
+    // Jonas 2026-11-29: the picker opens on its first tab, Windows.
+    assert_eq!(
+        cx.read(|cx| share_picker::picker_of(id, cx).map(|p| p.tab)),
+        Some(dilla_desktop_ui::components::share_picker::TileKind::Window)
+    );
     wait_listed(cx, id);
     assert!(rec.listed() >= 1);
     // A source the enumeration never offered is refused, and the picker stays.

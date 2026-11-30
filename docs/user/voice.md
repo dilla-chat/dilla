@@ -193,8 +193,8 @@ call panel as well as on the stage's toolbar, and show in green while they are o
 your camera, mirrored as a mirror shows you (the others see it the right way round). In a voice channel, **Share**
 opens the share picker above it:
 
-- **Source**: Screen or Window, which the picker then opens on.
-- **Resolution**: 720p, 1080p, 1440p or Source, and **Frame rate**: 15, 30 or 60.
+- **Resolution**: 720p, 1080p, 1440p or Source ≤4K: your screen's or window's own size, and a larger one, like a
+  Retina or 5K display, scaled down to fit 4K. **Frame rate**: 15, 30 or 60.
 - **Also share system audio**, where the system can share sound from the picked source (see below).
 - The estimate, like "≈ 4.5 Mb/s up": what the stream will send. It is never above the server's share cap (8 Mb/s
   unless the server's operator changed it; a share also sends a small lower-quality copy on top). Above 9 Mb/s, which
@@ -206,7 +206,7 @@ opens the share picker above it:
   picker the running share goes on unchanged.
 
 In the desktop app on macOS, Windows and Linux with X11, **Go live** opens a picker of your own: thumbnails of your
-screens and windows, one tile each, under **Screens** and **Windows** tabs. Choose a tile with the pointer or the arrow keys, then press
+windows and screens, one tile each, under **Windows** and **Screens** tabs; it opens on **Windows**. Choose a tile with the pointer or the arrow keys, then press
 Enter or **Share**. Escape or **Cancel** closes it without starting a share. On Linux with Wayland the desktop app keeps the system's own picker.
 
 In a DM call, **share screen** starts at once with your last choices. Pressed again it ends the share. A share is its own tile, "{name}’s screen",

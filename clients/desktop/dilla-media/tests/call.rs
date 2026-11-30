@@ -1135,6 +1135,60 @@ fn the_local_tap_yields_the_sent_frames_while_publishing_and_none_after() {
     });
 }
 
+/// Jonas 2026-11-29 (macOS, Retina/5K at the `source` quality): a screen over 4K was sent at its own size, and every
+/// viewer dropped it (`read_video`'s 4K cap). It is sent within 4K, keeping its aspect, so bob receives a 3456x2234
+/// screen at 3342x2160. Sizes and counters only, never pixels.
+#[test]
+#[ignore = "needs dillad with its SFU: target/dilla-testhost and the wasi core"]
+fn a_share_over_4k_reaches_a_viewer_within_4k() {
+    let _serial = serial();
+    let rt = call_runtime();
+    let (call, mut bob, _host) = seat_alice_with_bob(&rt);
+    rt.block_on(async {
+        call.publish_video_with(
+            Box::new(dilla_media::TestPattern::new(
+                dilla_media::ShareKind::Screen,
+                3456,
+                2234,
+                15,
+            )),
+            dilla_media::ShareOptions {
+                resolution: dilla_media::ShareResolution::Source,
+                fps: 15,
+            },
+        )
+        .await
+        .expect("the screen is published");
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let size = loop {
+        bob.send("videos");
+        let v = bob.next("videos", Duration::from_secs(5));
+        let screen = v["videos"].as_object().and_then(|m| {
+            m.iter()
+                .find(|(k, _)| k.ends_with(":Screen"))
+                .map(|(_, f)| f.clone())
+        });
+        if let Some(f) = screen.filter(|f| f["frames"].as_u64().is_some_and(|n| n >= 1)) {
+            break (f["width"].as_u64(), f["height"].as_u64());
+        }
+        assert!(
+            Instant::now() < deadline,
+            "bob never received alice's screen: {v}"
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    // Sent at 3342x2160 (`fit`); libwebrtc's VP8 path may align the width to 4, so bob decodes 3340 or 3342 wide: a
+    // 4K-tall picture with the source's aspect either way (a frame over 4K would never arrive).
+    let (w, h) = (size.0.unwrap_or(0), size.1.unwrap_or(0));
+    assert_eq!(h, 2160, "bob receives it 4K tall: {w}x{h}");
+    assert!(
+        (3340..=3342).contains(&w),
+        "the source's aspect kept: {w}x{h}"
+    );
+    rt.block_on(call.leave());
+}
+
 #[test]
 #[ignore = "needs dillad with its SFU: target/dilla-testhost and the wasi core"]
 fn a_dropped_call_releases_every_frame_transformer() {

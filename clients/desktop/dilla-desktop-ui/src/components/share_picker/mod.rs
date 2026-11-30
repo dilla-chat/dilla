@@ -1,7 +1,7 @@
 //! `ScreenSourcePicker` (packages/ui/src/ScreenSourcePicker, beta.5's desktop picker window): "Share your screen" in a
-//! 680px Signal dialog, Screens and Windows tabs over a grid of 16:9 thumbnails with each source's name under it. A tile
-//! is selected by a press or the arrows (selection follows focus); Share, Enter or a double press shares it; Cancel or
-//! Escape shares nothing.
+//! 680px Signal dialog, Windows and Screens tabs (Jonas 2026-11-29: Windows first, and it opens there) over a grid of
+//! 16:9 thumbnails with each source's name under it. A tile is selected by a press or the arrows (selection follows
+//! focus); Share, Enter or a double press shares it; Cancel or Escape shares nothing.
 //!
 //! ScreenSourcePicker.css: the tabs 16px apart over a `--hairline` (12px `--fg-3`, the open one `--fg` bold on a 2px
 //! `--accent` underline, 8px under the label); the panel at most `min(52vh, 420px)`, 2px in; the grid
@@ -94,6 +94,24 @@ pub fn grid_next(key: &str, from: usize, len: usize, columns: usize) -> Option<u
     }
 }
 
+/// The tabs in their order, left to right (and for assistive technology): Windows, then Screens.
+pub const KINDS: [TileKind; 2] = [TileKind::Window, TileKind::Screen];
+
+/// `kind`'s place among the tabs.
+fn tab_index(kind: TileKind) -> usize {
+    KINDS.iter().position(|k| *k == kind).unwrap_or(0)
+}
+
+/// The tab a key moves to from tab `i`: the arrows to the other one (two tabs), Home the first, End the last.
+fn tab_next(key: &str, i: usize) -> Option<usize> {
+    match key {
+        "right" | "left" => Some(1 - i),
+        "home" => Some(0),
+        "end" => Some(KINDS.len() - 1),
+        _ => None,
+    }
+}
+
 #[derive(IntoElement)]
 pub struct SharePicker {
     id: ElementId,
@@ -112,7 +130,7 @@ impl SharePicker {
         Self {
             id: id.into(),
             tiles: Vec::new(),
-            tab: TileKind::Screen,
+            tab: TileKind::Window,
             selected: None,
             labels,
             on_tab: None,
@@ -178,14 +196,13 @@ impl RenderOnce for SharePicker {
             .clone()
             .filter(|k| shown.iter().any(|t| &t.key == k));
         let id = self.id.clone();
-        let kinds = [TileKind::Screen, TileKind::Window];
-        let tab_handles = focus_handles((id.clone(), "tab-focus"), 2, window, cx);
+        let tab_handles = focus_handles((id.clone(), "tab-focus"), KINDS.len(), window, cx);
         let tile_handles = focus_handles((id.clone(), "tile-focus"), shown.len(), window, cx);
         let on_tab = self.on_tab.clone();
         let on_select = self.on_select.clone();
         let on_share = self.on_share.clone();
 
-        // The tabs: Screens, Windows; the arrows, Home and End move between them (and show the other kind).
+        // The tabs: Windows, Screens; the arrows, Home and End move between them (and show the other kind).
         let tab_name = match self.tab {
             TileKind::Screen => self.labels.screens.clone(),
             TileKind::Window => self.labels.windows.clone(),
@@ -197,7 +214,7 @@ impl RenderOnce for SharePicker {
             .gap(px(16.0))
             .border_b_1()
             .border_color(color::HAIRLINE);
-        for (i, kind) in kinds.into_iter().enumerate() {
+        for (i, kind) in KINDS.into_iter().enumerate() {
             let open = kind == self.tab;
             let label = match kind {
                 TileKind::Screen => self.labels.screens.clone(),
@@ -240,17 +257,12 @@ impl RenderOnce for SharePicker {
                         }
                     })
                     .on_key_down(move |event, window, cx| {
-                        let to = match event.keystroke.key.as_str() {
-                            "right" | "left" => Some(1 - i),
-                            "home" => Some(0),
-                            "end" => Some(1),
-                            _ => None,
-                        };
+                        let to = tab_next(event.keystroke.key.as_str(), i);
                         if let Some(to) = to {
                             cx.stop_propagation();
                             handles[to].focus(window, cx);
                             if let Some(f) = &key_pick {
-                                f(kinds[to], window, cx);
+                                f(KINDS[to], window, cx);
                             }
                         }
                     }),
@@ -413,7 +425,7 @@ impl RenderOnce for SharePicker {
         // SharePicker.css:8: `d-modal` over `--duration-popover`, not the dialog's `--duration-dialog`.
         .enter_run(crate::tokens::motion::POPOVER)
         .initial_focus(InitialFocus::Handle(
-            tab_handles[if self.tab == TileKind::Screen { 0 } else { 1 }].clone(),
+            tab_handles[tab_index(self.tab)].clone(),
         ))
         .body(body)
         .footer(
@@ -470,6 +482,31 @@ mod tests {
         assert_eq!(panel_max_height(1200.0), 420.0);
     }
 
+    /// Jonas 2026-11-29: Windows is the first tab and the one a picker opens on; Screens comes after it.
+    #[test]
+    fn the_windows_tab_comes_first_and_is_where_the_picker_opens() {
+        assert_eq!(KINDS, [TileKind::Window, TileKind::Screen]);
+        let labels = PickerLabels {
+            title: "".into(),
+            screens: "".into(),
+            windows: "".into(),
+            share: "".into(),
+            cancel: "".into(),
+            empty: "".into(),
+        };
+        assert_eq!(SharePicker::new("share", labels).tab, TileKind::Window);
+        assert_eq!(tab_index(TileKind::Window), 0, "focus starts on Windows");
+        assert_eq!(tab_index(TileKind::Screen), 1);
+        assert_eq!(tab_next("right", 0), Some(1), "Windows → Screens");
+        assert_eq!(tab_next("left", 1), Some(0), "Screens → Windows");
+        assert_eq!(
+            tab_next("home", 1).map(|i| KINDS[i]),
+            Some(TileKind::Window)
+        );
+        assert_eq!(tab_next("end", 0).map(|i| KINDS[i]), Some(TileKind::Screen));
+        assert_eq!(tab_next("a", 0), None);
+    }
+
     #[test]
     fn the_arrows_move_through_the_grid_by_tile_and_by_row() {
         assert_eq!(grid_next("right", 0, 5, 3), Some(1));
@@ -505,7 +542,8 @@ mod tests {
                 .tiles(vec![PickerTile {
                     key: "a".into(),
                     name: "".into(),
-                    kind: TileKind::Screen,
+                    // The tab the picker opens on.
+                    kind: TileKind::Window,
                     thumbnail: Some(frame.clone()),
                 }])
                 .into_any_element()

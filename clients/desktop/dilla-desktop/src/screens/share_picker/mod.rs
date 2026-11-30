@@ -181,7 +181,8 @@ pub fn open(options: ShareOptions, window: &mut Window, cx: &mut App) -> bool {
     pickers.open.insert(
         id,
         Picker {
-            tab: TileKind::Screen,
+            // Windows first (Jonas 2026-11-29): the picker opens on its first tab.
+            tab: TileKind::Window,
             selected: None,
             tiles: None,
             denied: false,

@@ -277,7 +277,7 @@ pub enum ShareResolution {
     #[default]
     P1080,
     P1440,
-    /// The source's own size.
+    /// The source's own size, up to 4K (`room::send_bound`: a larger one is scaled down, keeping its aspect).
     Source,
 }
 
@@ -298,7 +298,7 @@ impl ShareResolution {
         Self::ALL.into_iter().find(|r| r.name() == name)
     }
 
-    /// The frame's bound, `None` for the source's size.
+    /// The frame's bound, `None` for the source's size (a share never exceeds 4K whatever this says: `room::send_bound`).
     pub fn frame(self) -> Option<(u32, u32)> {
         match self {
             Self::P720 => Some((1280, 720)),
