@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Branch `feat/desktop-polish-1`, stacked on `chore/open-source-ready` until that merges (both touch parity fixtures and README rows), then rebased onto `main`. One PR.
+- Branch `feat/desktop-polish-1`, cut from `main` after #208 and #209 merged (2026-11-30). One PR.
 - **Gate:** Jonas answers D1–D12 (AskUserQuestion, one prompt per decision) before T4, T6, T9 and T13–T15 start. A task whose decision differs from the recommendation follows the answer, and the controller edits the step before dispatch.
 - Never log E2EE content, decrypted bodies, drafts, member names, window titles, key presses or chords, or screen pixels. New caches that hold decrypted text are cleared in `screens::messages::forget_memos` (on release).
 - Flakes are bugs: no retries, no raised tolerance, no raised timeouts, no timing thresholds. Performance is proven by counting work.
@@ -30,7 +30,7 @@
 1. **The dock and the stage.** You leave the stage for a text channel or a DM, or you are in a DM call: the dock must come back at once (T10, `the_dock_returns_when_the_stage_is_left`).
 2. **Delete under failure.** You press Delete twice, the server refuses, or you switch channels while it waits. You expect one request, a toast that names the error code, and a dialog that closes only on success (T1, `delete_confirm_sends_once_and_toasts_a_refusal`).
 3. **A memo that goes stale.** A row edited, deleted or re-decrypted, a resized window, or a renamed member in a mention must not keep its old body or height (T2, `an_edited_or_renamed_row_lays_out_again`).
-4. **System-wide push to talk and focus.** With the switch on, losing window focus must not cut the microphone. With it off, focus loss still releases at once. In both cases a failed registration (taken, portal refused, no portal) is visible on the row and is never silent (T14, `focus_loss_releases_only_when_not_system_wide`, `a_taken_chord_is_reported_and_stays_in_window`).
+4. **System-wide push to talk and focus.** With the switch on, losing window focus must not cut the microphone. With it off, focus loss still releases at once. In both cases a failed registration (permission needed or denied, portal refused, no portal) is visible on the row and is never silent (T14, `focus_loss_releases_only_when_not_system_wide`, `a_chord_matcher_reports_only_bound_chords`).
 5. **Re-resolving share sound.** The lookup must stop once the person chooses a sound, when the share ends, and at the next share, and it never attaches an application from outside the window owner's process tree (T12, `re_resolve_stops_on_choice_end_or_next_share`).
 
 ## Lanes and models
