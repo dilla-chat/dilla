@@ -266,13 +266,14 @@ impl AuthFrame {
         self
     }
 
-    /// A row under the action (the links, the nav row).
-    /// An element under the card itself, [`AFTER_CARD_GAP`] below its edge (the forced screen's Forget this device).
+    /// An element under the card itself, [`AFTER_CARD_GAP`] below its edge (the forced screen's Forget this device). The
+    /// desktop authentication window is fitted to the card and this element together.
     pub fn after(mut self, element: AnyElement) -> Self {
         self.after = Some(element);
         self
     }
 
+    /// A row under the action (the links, the nav row).
     pub fn below(mut self, row: AnyElement) -> Self {
         self.below.push(row);
         self
@@ -361,7 +362,11 @@ impl AuthFrame {
             c.w_full().max_w(px(CARD_MAX))
         })
         .relative()
-        .children(dilla_desktop_ui::components::onboarding::frame::card_measure(desktop))
+        .children(
+            dilla_desktop_ui::components::onboarding::frame::card_measure(
+                desktop && self.after.is_none(),
+            ),
+        )
         .flex()
         .flex_col()
         .gap(px(CARD_GAP))
@@ -429,7 +434,10 @@ impl AuthFrame {
         // An element under the card follows it, not the window's bottom.
         let card = match self.after {
             Some(after) => div()
+                .relative()
                 .w_full()
+                // The window fits the card and what is under it.
+                .children(dilla_desktop_ui::components::onboarding::frame::card_measure(desktop))
                 .flex()
                 .flex_col()
                 .items_center()
@@ -456,4 +464,51 @@ fn brand_mark() -> impl IntoElement {
         .left(px(BAR_LEFT))
         .top(px(BAR_TOP))
         .child(dilla_desktop_ui::components::onboarding::BrandMark)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, Render, Window};
+
+    /// Review important 1: in the desktop authentication window the window is fitted to the height the frame notes; an
+    /// element under the card (Forget this device) must be inside it, not below it.
+    #[gpui::test]
+    fn the_element_under_the_card_is_inside_the_fitted_height(cx: &mut gpui::TestAppContext) {
+        struct Host;
+        impl Render for Host {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                AuthFrame::new("Add a second factor")
+                    .after(link(
+                        "factor-forget",
+                        "Forget this device",
+                        false,
+                        |_, _, _| {},
+                    ))
+                    .render(window, cx)
+            }
+        }
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, vcx) = cx.add_window_view(|_, _| Host);
+        vcx.update(|window, cx| {
+            dilla_desktop_ui::components::onboarding::frame::set_desktop_window(window, true, cx)
+        });
+        for _ in 0..3 {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let link = vcx
+            .debug_bounds("factor-forget")
+            .expect("the link is drawn");
+        let fitted = vcx
+            .update(|window, cx| {
+                dilla_desktop_ui::components::onboarding::frame::desktop_card_height(window, cx)
+            })
+            .expect("the card height is noted");
+        assert!(
+            f32::from(link.bottom()) <= fitted,
+            "the link ends at {} but the window is fitted to {fitted}",
+            f32::from(link.bottom())
+        );
+    }
 }

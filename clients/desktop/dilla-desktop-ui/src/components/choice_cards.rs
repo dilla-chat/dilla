@@ -328,6 +328,12 @@ mod tests {
             .debug_bounds("choice-radio-0")
             .expect("the radio is drawn");
         assert_eq!(f32::from(radio.size.width), RADIO_SLOT);
+        let shown = crate::text::SHOWN.with(|s| s.borrow().get("choice-hint-0").cloned().unwrap());
+        assert!(
+            shown.ends_with('…'),
+            "the hint is cut with an ellipsis: {shown}"
+        );
+        assert!(shown.chars().count() < 98, "{shown}");
         assert!(
             f32::from(hint.right()) <= f32::from(radio.left()) - 12.0,
             "hint ends at {}, radio starts at {}",
