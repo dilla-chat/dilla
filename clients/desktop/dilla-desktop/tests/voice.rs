@@ -3867,6 +3867,7 @@ impl dilla_desktop::native::global_keys::Backend for Observed {
     fn register(
         &mut self,
         keys: &voice::keys::VoiceKeys,
+        _: dilla_desktop::native::global_keys::Generation,
     ) -> Vec<(
         voice::keys::VoiceAction,
         dilla_desktop::native::global_keys::Registration,
@@ -3945,6 +3946,53 @@ fn focus_loss_releases_only_when_not_system_wide(cx: &mut TestAppContext) {
         !vcx.update(|_, cx| voice::ptt_sending(w, cx)),
         "the observed release lets go"
     );
+    vcx.update(|_, cx| global_keys::set_enabled(false, cx));
+}
+
+/// #161, re-review N1: a hold only the window's own key started (no system-wide Pressed edge reached it: a portal
+/// trigger that differs from Dilla's key, an observer that missed it) is released when the window loses the focus, even
+/// while push to talk works system-wide, since nothing would see its release in the other app.
+#[gpui::test]
+fn a_window_hold_without_a_global_edge_is_released_on_focus_loss(cx: &mut TestAppContext) {
+    use dilla_desktop::native::global_keys::{self, Edge};
+    use voice::keys::VoiceAction::PushToTalk;
+    let vcx = host(cx, state(2));
+    let w = vcx.update(|window, _| voice::wid(window));
+    vcx.update(|_, cx| {
+        observed(cx);
+        voice::set_ptt_key(w, Some(("f13".into(), 0)), cx);
+        global_keys::set_enabled(true, cx);
+    });
+    assert!(vcx.update(|_, cx| global_keys::ptt_system_wide(cx)));
+    let focus = stage_focus(vcx);
+    vcx.update(|window, cx| focus.focus(window, cx));
+    vcx.update(|window, _| window.activate_window());
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    let press = |vcx: &mut VisualTestContext| {
+        vcx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("f13").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        vcx.run_until_parked();
+    };
+    press(vcx);
+    assert!(vcx.update(|_, cx| voice::ptt_sending(w, cx)));
+    vcx.update(|_, cx| voice::window_deactivated(w, cx));
+    assert!(
+        !vcx.update(|_, cx| voice::ptt_sending(w, cx)),
+        "no global edge reached the hold: released"
+    );
+    // The same key, also seen system-wide (the observer's edge after the window's own): held through the focus loss.
+    vcx.update(|window, _| window.activate_window());
+    vcx.run_until_parked();
+    press(vcx);
+    vcx.update(|_, cx| observe(PushToTalk, Edge::Pressed, cx));
+    vcx.update(|_, cx| voice::window_deactivated(w, cx));
+    assert!(vcx.update(|_, cx| voice::ptt_sending(w, cx)));
+    vcx.update(|_, cx| observe(PushToTalk, Edge::Released, cx));
+    assert!(!vcx.update(|_, cx| voice::ptt_sending(w, cx)));
     vcx.update(|_, cx| global_keys::set_enabled(false, cx));
 }
 

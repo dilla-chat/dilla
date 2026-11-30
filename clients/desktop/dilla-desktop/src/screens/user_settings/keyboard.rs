@@ -691,7 +691,11 @@ mod tests {
     struct Answers(Registration);
 
     impl global_keys::Backend for Answers {
-        fn register(&mut self, keys: &VoiceKeys) -> Vec<(VoiceAction, Registration)> {
+        fn register(
+            &mut self,
+            keys: &VoiceKeys,
+            _: global_keys::Generation,
+        ) -> Vec<(VoiceAction, Registration)> {
             VoiceAction::ALL
                 .into_iter()
                 .filter(|a| keys.get(*a).is_some())

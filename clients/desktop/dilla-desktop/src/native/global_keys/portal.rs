@@ -16,9 +16,15 @@ use dilla_client::prefs::{GlobalKeysPrefs, Prefs};
 use futures_lite::StreamExt as _;
 use tokio::sync::oneshot;
 
+/// What the session's signals say: a shortcut's press or release, or the shortcuts as the system's settings now have them.
+enum Signal {
+    Edge(String, Edge),
+    Changed(Vec<Shortcut>),
+}
+
 use super::{
-    Backend, Edge, Event, Events, Registration, Unsupported, VoiceAction, VoiceKeys, action_of,
-    bound_set, needs_bind, portal_shortcuts, shortcut_id,
+    Backend, Edge, Event, Events, Generation, Registration, Unsupported, VoiceAction, VoiceKeys,
+    action_of, bound_set, needs_bind, portal_shortcuts, shortcut_id,
 };
 use crate::strings::t;
 
@@ -88,6 +94,7 @@ fn all(wanted: &[(VoiceAction, String)], r: Registration) -> Vec<(VoiceAction, R
 async fn session(
     wanted: Vec<(VoiceAction, String)>,
     device: Option<Prefs>,
+    generation: Generation,
     events: &Events,
 ) -> Result<(), Unsupported> {
     let conn = zbus::Connection::session()
@@ -114,10 +121,10 @@ async fn session(
     let ids: Vec<&str> = listed.iter().map(Shortcut::id).collect();
     let stored = device.as_ref().and_then(GlobalKeysPrefs::bound);
     let shortcuts = if needs_bind(stored.as_deref(), &wanted, &ids) {
-        let _ = events.send(Event::Registered(all(
-            &wanted,
-            Registration::NeedsPermission,
-        )));
+        let _ = events.send(Event::Registered(
+            generation,
+            all(&wanted, Registration::NeedsPermission),
+        ));
         let new: Vec<NewShortcut> = wanted
             .iter()
             .map(|(a, trigger)| {
@@ -142,21 +149,44 @@ async fn session(
     } else {
         listed
     };
-    let _ = events.send(Event::Registered(assigned(&wanted, &shortcuts)));
+    let _ = events.send(Event::Registered(generation, assigned(&wanted, &shortcuts)));
     let activated = portal
         .receive_activated()
         .await
         .map_err(|_| Unsupported::PortalRefused)?
-        .map(|a| (a.shortcut_id().to_owned(), Edge::Pressed));
+        .map(|a| Signal::Edge(a.shortcut_id().to_owned(), Edge::Pressed));
     let deactivated = portal
         .receive_deactivated()
         .await
         .map_err(|_| Unsupported::PortalRefused)?
-        .map(|d| (d.shortcut_id().to_owned(), Edge::Released));
-    let mut edges = activated.or(deactivated);
+        .map(|d| Signal::Edge(d.shortcut_id().to_owned(), Edge::Released));
+    // Re-review N2: a trigger changed or cleared in the system's settings while the session runs updates the rows and
+    // the suspended in-window bindings at once (a cleared one brings Dilla's own chord back).
+    let changed = portal
+        .receive_shortcuts_changed()
+        .await
+        .map_err(|_| Unsupported::PortalRefused)?
+        .map(|c| Signal::Changed(c.shortcuts().to_vec()));
+    let mut signals = activated.or(deactivated).or(changed);
+    let mut current = shortcuts;
     // The actions pressed now (by id only), so an end of the session lets go of them (review I2).
     let mut pressed: Vec<VoiceAction> = Vec::new();
-    while let Some((id, edge)) = edges.next().await {
+    while let Some(signal) = signals.next().await {
+        let (id, edge) = match signal {
+            Signal::Edge(id, edge) => (id, edge),
+            Signal::Changed(changed) => {
+                // The signal may name only the shortcuts that changed: each replaces its own entry.
+                for s in changed {
+                    current.retain(|c| c.id() != s.id());
+                    current.push(s);
+                }
+                let answer = Event::Registered(generation, assigned(&wanted, &current));
+                if events.send(answer).is_err() {
+                    return Ok(());
+                }
+                continue;
+            }
+        };
         let Some(action) = action_of(&id) else {
             continue;
         };
@@ -178,7 +208,11 @@ async fn session(
 }
 
 impl Backend for Portal {
-    fn register(&mut self, keys: &VoiceKeys) -> Vec<(VoiceAction, Registration)> {
+    fn register(
+        &mut self,
+        keys: &VoiceKeys,
+        generation: Generation,
+    ) -> Vec<(VoiceAction, Registration)> {
         self.clear();
         let wanted = portal_shortcuts(keys);
         let (stop, stopped) = oneshot::channel::<()>();
@@ -187,14 +221,17 @@ impl Backend for Portal {
             .name("dilla-global-keys".into())
             .spawn(move || {
                 let ended = futures_lite::future::block_on(futures_lite::future::or(
-                    session(w.clone(), device, &events),
+                    session(w.clone(), device, generation, &events),
                     async {
                         let _ = stopped.await;
                         Ok(())
                     },
                 ));
                 if let Err(why) = ended {
-                    let _ = events.send(Event::Registered(all(&w, Registration::Unsupported(why))));
+                    let _ = events.send(Event::Registered(
+                        generation,
+                        all(&w, Registration::Unsupported(why)),
+                    ));
                 }
             });
         if spawned.is_err() {

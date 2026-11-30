@@ -340,6 +340,9 @@ pub struct VoiceUi {
     come_back: Option<crate::screens::ring::OnComeBack>,
     /// The push-to-talk key (Task 19's `PttHold`): held, or let go less than the release delay ago.
     ptt: dilla_client::features::voice_prefs::ptt::PttHold,
+    /// A system-wide Pressed edge reached the push-to-talk hold now down (#161, re-review N1): only then does the
+    /// system-wide side watch its release, and only then may a focus loss leave it held. Cleared on every release.
+    ptt_global: bool,
     /// Push to talk's chord and release delay, from the settings ([`set_ptt_key`]).
     ptt_key: Option<(dilla_client::features::voice_prefs::ptt::Chord, u32)>,
     /// The DM call box's tile grid's width, logical px, as last laid out ([`dm_call_box`]): its column count follows it.
@@ -2829,7 +2832,13 @@ pub fn global_key(action: keys::VoiceAction, edge: crate::native::global_keys::E
             (keys::VoiceAction::Deafen, Edge::Pressed) => toggle_deafen_in(w, cx),
             (keys::VoiceAction::PushToTalk, Edge::Pressed) => {
                 let Some(ui) = ui_of(w, cx) else { continue };
-                if ui.ptt_key.is_none() || ui.ptt.is_down() {
+                if ui.ptt_key.is_none() {
+                    continue;
+                }
+                // N1: the system-wide side watches this hold now, also one the window's own key started.
+                let down = ui.ptt.is_down();
+                ui_mut(w, cx).ptt_global = true;
+                if down {
                     continue;
                 }
                 ui_mut(w, cx).ptt.press();
@@ -2852,7 +2861,9 @@ pub fn global_key(action: keys::VoiceAction, edge: crate::native::global_keys::E
 
 /// Push to talk's key comes up in `w`: it keeps sending for the release delay, then the microphone closes.
 fn ptt_let_go(w: WindowId, release_ms: u32, cx: &mut App) {
-    ui_mut(w, cx).ptt.let_go(ptt_now_ms());
+    let ui = ui_mut(w, cx);
+    ui.ptt.let_go(ptt_now_ms());
+    ui.ptt_global = false;
     cx.spawn(async move |cx| {
         cx.background_executor()
             .timer(Duration::from_millis(u64::from(release_ms)))
@@ -2878,7 +2889,7 @@ pub fn ptt_sending(window: WindowId, cx: &App) -> bool {
 /// Push to talk lets go, and while the call is on the root takes the focus (so the next key reaches the root's
 /// handlers). While push to talk works system-wide (#161) its release is observed outside the window, so it holds.
 fn take_back(w: WindowId, root: &FocusHandle, window: &mut Window, cx: &mut App) {
-    if !crate::native::global_keys::ptt_system_wide(cx) {
+    if !held_system_wide(w, cx) {
         release_ptt(w, cx);
     }
     if call_live(w, cx) {
@@ -2905,9 +2916,16 @@ pub fn focus_lost(w: WindowId, root: &FocusHandle, window: &mut Window, cx: &mut
 /// The app calls it from the window's activation observer, which needs no frame (a hidden Wayland surface gets none).
 /// While push to talk works system-wide (#161) the key is still observed in the other app: only its release lets go.
 pub fn window_deactivated(w: WindowId, cx: &mut App) {
-    if !crate::native::global_keys::ptt_system_wide(cx) {
+    if !held_system_wide(w, cx) {
         release_ptt(w, cx);
     }
+}
+
+/// Whether `w`'s push-to-talk hold is watched by the system-wide side (re-review N1): push to talk works there, and a
+/// system-wide Pressed edge reached this very hold. A hold only the window's key started (a portal trigger that differs
+/// from Dilla's key, an observer that missed it) is released on focus loss as without the switch.
+fn held_system_wide(w: WindowId, cx: &App) -> bool {
+    crate::native::global_keys::ptt_system_wide(cx) && ui_of(w, cx).is_some_and(|u| u.ptt_global)
 }
 
 /// Whether `window`'s call is on (joining or in it).
@@ -2918,6 +2936,10 @@ pub fn call_live(window: WindowId, cx: &App) -> bool {
 /// Lets go of push to talk in `window` at once (review I1): the screen left the shell, the window lost the focus or
 /// closed, or the call ended. The microphone closes; idempotent.
 pub fn release_ptt(window: WindowId, cx: &mut App) {
+    if ui_of(window, cx).is_none() {
+        return;
+    }
+    ui_mut(window, cx).ptt_global = false;
     let Some(ui) = ui_of(window, cx) else { return };
     let held = ui.ptt.is_down() || ptt_sending(window, cx);
     let published = ui

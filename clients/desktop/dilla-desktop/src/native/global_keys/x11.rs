@@ -17,7 +17,9 @@ use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{self, ConnectionExt as _};
 use x11rb::rust_connection::RustConnection;
 
-use super::{Backend, Event, Events, Matcher, Registration, Unsupported, VoiceAction, VoiceKeys};
+use super::{
+    Backend, Event, Events, Generation, Matcher, Registration, Unsupported, VoiceAction, VoiceKeys,
+};
 
 /// XInput2's `XIAllMasterDevices`: the master keyboard's events, once each (a slave's would come twice).
 const ALL_MASTER_DEVICES: u16 = 1;
@@ -107,8 +109,9 @@ fn observe() -> Option<(RustConnection, Mapping)> {
 }
 
 /// The actions unsupported: the observer could not start, or ended on its own.
-fn failed(actions: &[VoiceAction]) -> Event {
+fn failed(actions: &[VoiceAction], generation: Generation) -> Event {
     Event::Registered(
+        generation,
         actions
             .iter()
             .map(|a| (*a, Registration::Unsupported(Unsupported::NoBackend)))
@@ -117,10 +120,16 @@ fn failed(actions: &[VoiceAction]) -> Event {
 }
 
 /// The thread: connects, then reads events until the connection ends ([`X11::clear`] shuts its socket down).
-fn run(mut matcher: Matcher, actions: Vec<VoiceAction>, events: Events, running: Running) {
+fn run(
+    mut matcher: Matcher,
+    actions: Vec<VoiceAction>,
+    generation: Generation,
+    events: Events,
+    running: Running,
+) {
     let Some((conn, mut mapping)) = observe() else {
         if !lock(&running).stopped {
-            let _ = events.send(failed(&actions));
+            let _ = events.send(failed(&actions, generation));
         }
         return;
     };
@@ -164,14 +173,18 @@ fn run(mut matcher: Matcher, actions: Vec<VoiceAction>, events: Events, running:
     // The socket is closed with the connection while `clear` cannot reach for it.
     let mut shared = lock(&running);
     if !shared.stopped {
-        let _ = events.send(failed(&actions));
+        let _ = events.send(failed(&actions, generation));
     }
     shared.fd = None;
     drop(conn);
 }
 
 impl Backend for X11 {
-    fn register(&mut self, keys: &VoiceKeys) -> Vec<(VoiceAction, Registration)> {
+    fn register(
+        &mut self,
+        keys: &VoiceKeys,
+        generation: Generation,
+    ) -> Vec<(VoiceAction, Registration)> {
         self.clear();
         let actions: Vec<VoiceAction> = super::bound_actions(keys).map(|(a, _)| a).collect();
         let running: Running = Arc::default();
@@ -183,7 +196,7 @@ impl Backend for X11 {
         );
         let spawned = std::thread::Builder::new()
             .name("dilla-global-keys".into())
-            .spawn(move || run(matcher, a, events, r));
+            .spawn(move || run(matcher, a, generation, events, r));
         if spawned.is_err() {
             return actions
                 .into_iter()

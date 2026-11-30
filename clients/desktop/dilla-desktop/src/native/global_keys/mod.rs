@@ -74,8 +74,10 @@ pub enum Unsupported {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Key(VoiceAction, Edge),
-    /// The registrations changed after `register` answered (the portal's dialog was answered).
-    Registered(Vec<(VoiceAction, Registration)>),
+    /// The registrations changed after `register` answered (the portal's dialog was answered, its shortcuts changed in
+    /// the system's settings, the observer ended), for the registration `register` was given (re-review N4: an older
+    /// one's answer is ignored).
+    Registered(Generation, Vec<(VoiceAction, Registration)>),
     /// Whether this session can have system-wide shortcuts at all (the portal's presence, probed off the UI thread).
     Support(Result<(), Unsupported>),
 }
@@ -83,10 +85,18 @@ pub enum Event {
 /// The sending end of the backend's channel to the UI thread.
 pub type Events = tokio::sync::mpsc::UnboundedSender<Event>;
 
+/// Which registration an answer belongs to: counted up by every [`start`].
+pub type Generation = u64;
+
 /// A system-wide shortcut backend.
 pub trait Backend {
-    /// Registers the bound chords of `keys` (push to talk only when it has one), replacing what was registered.
-    fn register(&mut self, keys: &VoiceKeys) -> Vec<(VoiceAction, Registration)>;
+    /// Registers the bound chords of `keys` (push to talk only when it has one), replacing what was registered. Later
+    /// answers about this registration are sent as [`Event::Registered`] with `generation`.
+    fn register(
+        &mut self,
+        keys: &VoiceKeys,
+        generation: Generation,
+    ) -> Vec<(VoiceAction, Registration)>;
     /// Lets go of everything registered: nothing is observed any more.
     fn clear(&mut self);
 }
@@ -95,7 +105,7 @@ pub trait Backend {
 pub struct NoBackend;
 
 impl Backend for NoBackend {
-    fn register(&mut self, keys: &VoiceKeys) -> Vec<(VoiceAction, Registration)> {
+    fn register(&mut self, keys: &VoiceKeys, _: Generation) -> Vec<(VoiceAction, Registration)> {
         bound_actions(keys)
             .map(|(a, _)| (a, Registration::Unsupported(Unsupported::NoBackend)))
             .collect()
@@ -160,6 +170,8 @@ struct GlobalKeys {
     registrations: Vec<(VoiceAction, Registration)>,
     /// Mute and deafen while the portal owns them: their in-window bindings are left out ([`suspended`]).
     suspended: Vec<VoiceAction>,
+    /// The registration now ([`start`] counts it up); answers of an older one are ignored.
+    generation: Generation,
     events: Option<Events>,
     _listen: Option<Task<()>>,
 }
@@ -210,8 +222,10 @@ pub fn handle(event: Event, cx: &mut App) {
             }
             crate::screens::voice::global_key(action, edge, cx);
         }
-        Event::Registered(registrations) => {
-            if !on(cx) || state(cx).is_none_or(|s| s.backend.is_none()) {
+        Event::Registered(generation, registrations) => {
+            if !on(cx)
+                || state(cx).is_none_or(|s| s.backend.is_none() || s.generation != generation)
+            {
                 return;
             }
             let no_portal = !registrations.is_empty()
@@ -323,6 +337,11 @@ pub fn registration(action: VoiceAction, cx: &App) -> Option<Registration> {
         .map(|(_, r)| r.clone())
 }
 
+/// The registration now: an answer about it carries this [`Generation`].
+pub fn generation(cx: &App) -> Generation {
+    state(cx).map_or(0, |s| s.generation)
+}
+
 /// Whether `action`'s in-window binding is suspended (fix round 1c): the portal owns mute or deafen (the system assigned
 /// it a trigger), and its edge acts whatever has the focus, so the window's own binding is left out of the keymap and one
 /// press toggles once, whether or not the compositor also lets the key reach the window.
@@ -360,7 +379,7 @@ pub fn ptt_system_wide(cx: &App) -> bool {
     match registration(VoiceAction::PushToTalk, cx) {
         Some(Registration::Active) => true,
         // A trigger the person cleared in the system's settings works nowhere.
-        Some(Registration::Assigned { trigger }) => !trigger.is_empty(),
+        Some(Registration::Assigned { trigger }) => !trigger.trim().is_empty(),
         _ => false,
     }
 }
@@ -393,10 +412,12 @@ pub fn start(cx: &mut App, keys: &VoiceKeys) -> Vec<(VoiceAction, Registration)>
         s.backend = Some(backend);
     }
     let s = cx.default_global::<GlobalKeys>();
+    s.generation += 1;
+    let generation = s.generation;
     let registrations = s
         .backend
         .as_mut()
-        .map(|b| b.register(keys))
+        .map(|b| b.register(keys, generation))
         .unwrap_or_default();
     s.registered = Some(keys.clone());
     s.registrations = registrations.clone();
@@ -971,7 +992,11 @@ mod tests {
     }
 
     impl Backend for FakeBackend {
-        fn register(&mut self, keys: &VoiceKeys) -> Vec<(VoiceAction, Registration)> {
+        fn register(
+            &mut self,
+            keys: &VoiceKeys,
+            _: Generation,
+        ) -> Vec<(VoiceAction, Registration)> {
             self.log
                 .borrow_mut()
                 .push(format!("register {}", bound_actions(keys).count()));
@@ -1103,10 +1128,13 @@ mod tests {
         };
         cx.update(|cx| {
             handle(
-                Event::Registered(vec![
-                    (VoiceAction::Mute, Registration::Active),
-                    (VoiceAction::Deafen, assigned.clone()),
-                ]),
+                Event::Registered(
+                    generation(cx),
+                    vec![
+                        (VoiceAction::Mute, Registration::Active),
+                        (VoiceAction::Deafen, assigned.clone()),
+                    ],
+                ),
                 cx,
             )
         });
@@ -1140,10 +1168,13 @@ mod tests {
         assert!(cx.update(|cx| on(cx)));
         cx.update(|cx| {
             handle(
-                Event::Registered(vec![(
-                    VoiceAction::Mute,
-                    Registration::Unsupported(Unsupported::NoPortal),
-                )]),
+                Event::Registered(
+                    generation(cx),
+                    vec![(
+                        VoiceAction::Mute,
+                        Registration::Unsupported(Unsupported::NoPortal),
+                    )],
+                ),
                 cx,
             )
         });
@@ -1245,16 +1276,19 @@ mod tests {
         // The portal ends (its session's end is reported as refused): the in-window bindings come back.
         vcx.update(|_, cx| {
             handle(
-                Event::Registered(vec![
-                    (
-                        VoiceAction::Mute,
-                        Registration::Unsupported(Unsupported::PortalRefused),
-                    ),
-                    (
-                        VoiceAction::Deafen,
-                        Registration::Unsupported(Unsupported::PortalRefused),
-                    ),
-                ]),
+                Event::Registered(
+                    generation(cx),
+                    vec![
+                        (
+                            VoiceAction::Mute,
+                            Registration::Unsupported(Unsupported::PortalRefused),
+                        ),
+                        (
+                            VoiceAction::Deafen,
+                            Registration::Unsupported(Unsupported::PortalRefused),
+                        ),
+                    ],
+                ),
                 cx,
             )
         });
@@ -1275,6 +1309,62 @@ mod tests {
         );
     }
 
+    /// Re-review N3: a whitespace-only trigger works nowhere: no system-wide push to talk, nothing suspended.
+    #[gpui::test]
+    fn a_blank_trigger_is_not_system_wide(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        fake(
+            Registration::Assigned {
+                trigger: "  ".into(),
+            },
+            Ok(()),
+            cx,
+        );
+        open_window(true, cx);
+        cx.update(|cx| set_enabled(true, cx));
+        assert!(!cx.update(|cx| ptt_system_wide(cx)));
+        assert!(!cx.update(|cx| suspended(VoiceAction::Mute, cx)));
+        cx.update(|cx| set_enabled(false, cx));
+    }
+
+    /// Re-review N4: an answer from an earlier registration (an old X11 thread, an old portal session) arriving after a
+    /// re-registration is ignored; the current one applies.
+    #[gpui::test]
+    fn a_stale_registration_answer_is_ignored(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        fake(Registration::NeedsPermission, Ok(()), cx);
+        open_window(false, cx);
+        cx.update(|cx| set_enabled(true, cx));
+        let old = cx.update(|cx| generation(cx));
+        cx.update(|cx| {
+            crate::screens::voice::keys::set_key(VoiceAction::Deafen, Some("shift-f10"), cx)
+        })
+        .unwrap();
+        let now = cx.update(|cx| generation(cx));
+        assert!(now > old, "registered again");
+        let assigned = || {
+            vec![(
+                VoiceAction::Mute,
+                Registration::Assigned {
+                    trigger: "Ctrl+Shift+M".into(),
+                },
+            )]
+        };
+        cx.update(|cx| handle(Event::Registered(old, assigned()), cx));
+        assert_eq!(
+            cx.update(|cx| registration(VoiceAction::Mute, cx)),
+            Some(Registration::NeedsPermission),
+            "stale: ignored"
+        );
+        assert!(!cx.update(|cx| suspended(VoiceAction::Mute, cx)));
+        cx.update(|cx| handle(Event::Registered(now, assigned()), cx));
+        assert!(cx.update(|cx| suspended(VoiceAction::Mute, cx)));
+        cx.update(|cx| {
+            set_enabled(false, cx);
+            crate::screens::voice::keys::set_key(VoiceAction::Deafen, None, cx).unwrap();
+        });
+    }
+
     /// Review I2: push to talk never stays held when system-wide shortcuts stop working: the observer ending on its own
     /// (its Released, then the actions reported unsupported, which the row says), the switch turned off while the key is
     /// held, and a re-registration while it is held.
@@ -1293,7 +1383,10 @@ mod tests {
         let gone = |a| (a, Registration::Unsupported(Unsupported::NoBackend));
         cx.update(|cx| {
             handle(
-                Event::Registered(VoiceAction::ALL.into_iter().map(gone).collect()),
+                Event::Registered(
+                    generation(cx),
+                    VoiceAction::ALL.into_iter().map(gone).collect(),
+                ),
                 cx,
             )
         });
