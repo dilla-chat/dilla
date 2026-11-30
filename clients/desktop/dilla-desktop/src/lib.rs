@@ -125,6 +125,7 @@ pub fn install(cx: &mut App) {
     gpui_component::init(cx);
     signal_theme(cx);
     keys::bind_all(cx);
+    keys::register_all(cx);
     // Task 21's Bot page asks for a fresh second factor through Task 26's step-up dialog (drawn by the overlays slot).
     cx.set_global(screens::bot_admin::bot_page::StepUp(std::rc::Rc::new(
         screens::factor::ask_step_up,

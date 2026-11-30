@@ -325,6 +325,8 @@ mod tests {
             "layout.sidebarWidth",
             "keyboard.hints",
             "voice.pttChord",
+            "keys.mute",
+            "keys.deafen",
             "monkey",
             "tokens.seen",
         ] {

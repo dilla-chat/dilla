@@ -17,6 +17,7 @@ use dilla_desktop::router::UserSection;
 use dilla_desktop::screens::FocusNext;
 use dilla_desktop::screens::user_settings::UserSettings;
 use dilla_desktop::screens::user_settings::keys::SHORTCUTS;
+use dilla_desktop::screens::voice::keys::{self as voice_keys, VoiceKeys};
 use dilla_desktop::slots::SlotCx;
 use dilla_parity::Driver;
 use gpui::{
@@ -105,8 +106,6 @@ parity! {
     parity_user_settings_devices_b => "devices-b";
     parity_user_settings_appearance => "appearance";
     parity_user_settings_appearance_b => "appearance-b";
-    parity_user_settings_keyboard => "keyboard";
-    parity_user_settings_keyboard_b => "keyboard-b";
     // Task 19b: Appearance at the compact density (`"density": "compact"` on the window, the setting left regular, as the
     // web shooter's `data-density` leaves it).
     parity_user_settings_appearance_compact => "appearance-compact";
@@ -136,6 +135,38 @@ fn native_user_settings_sign_in() {
         )
     });
     assert!(report.text_lines > 0);
+}
+
+/// Settings → Keyboard (`keyboard`, 1280x800, and `keyboard-b`): the shortcuts table with push to talk's row after Deafen
+/// and Change on the three voice rows. GPUI references since desktop polish 1 (Jonas 2026-11-29): the web's table has no
+/// rebinding.
+macro_rules! native_keyboard {
+    ($($test:ident => $name:literal);* $(;)?) => {$(
+        #[test]
+        #[cfg_attr(
+            not(any(target_os = "linux", target_os = "macos")),
+            ignore = "references are Linux and macOS only"
+        )]
+        fn $test() {
+            let report = dilla_parity::screen::assert_native_screen(
+                &fixture_path($name),
+                concat!("user-settings-", $name),
+                |_| {},
+            )
+            .unwrap_or_else(|e| {
+                panic!(
+                    "user-settings/{} differs from its golden shot native/user-settings-{}: {e}",
+                    $name, $name
+                )
+            });
+            assert!(report.text_lines > 0);
+        }
+    )*};
+}
+
+native_keyboard! {
+    native_user_settings_keyboard => "keyboard";
+    native_user_settings_keyboard_b => "keyboard-b";
 }
 
 /// A window with the Profile section in it and Tab bound to the next focus, as the app's root does.
@@ -212,24 +243,41 @@ fn keyboard_table_follows_the_registered_bindings(cx: &mut TestAppContext) {
             other => panic!("{other}: a Settings -> Keyboard row this test does not know"),
         }
     };
-    for s in SHORTCUTS {
-        let Some(want) = expected(s.action) else {
-            continue;
-        };
-        let input = [gpui::Keystroke::parse(s.keystroke).unwrap()];
-        let names: Vec<String> = cx.update(|cx| {
-            cx.all_bindings_for_input(&input)
-                .iter()
-                .map(|b| b.action().name().to_owned())
-                .collect()
-        });
-        assert!(
-            names.iter().any(|n| n == want),
-            "{} ({}) is listed in Settings -> Keyboard but {want} is not bound to it: {names:?}",
-            s.action,
-            s.keystroke
-        );
+    // Desktop polish 1 (D5): a voice row lists the key bound now. The table holds with the defaults, after mute and
+    // deafen are rebound, and after they are reset.
+    let rebound = VoiceKeys {
+        mute: "ctrl-alt-f9".into(),
+        deafen: "shift-f10".into(),
+        ptt: None,
+    };
+    for keys in [VoiceKeys::default(), rebound, VoiceKeys::default()] {
+        cx.update(|cx| voice_keys::sync(keys.clone(), cx));
+        for s in SHORTCUTS {
+            let Some(want) = expected(s.action) else {
+                continue;
+            };
+            let keystroke = match s.voice {
+                Some(action) => keys.get(action).unwrap().to_owned(),
+                None => s.keystroke.to_owned(),
+            };
+            let keystroke: &'static str = Box::leak(keystroke.into_boxed_str());
+            let input = [gpui::Keystroke::parse(keystroke).unwrap()];
+            let names: Vec<String> = cx.update(|cx| {
+                cx.all_bindings_for_input(&input)
+                    .iter()
+                    .map(|b| b.action().name().to_owned())
+                    .collect()
+            });
+            assert!(
+                names.iter().any(|n| n == want),
+                "{} ({keystroke}) is listed in Settings -> Keyboard but {want} is not bound to it: {names:?}",
+                s.action,
+            );
+        }
     }
+    // The rebound mute key was let go with the reset.
+    let old = [gpui::Keystroke::parse("ctrl-alt-f9").unwrap()];
+    assert!(cx.update(|cx| cx.all_bindings_for_input(&old).is_empty()));
 }
 
 /// Final review I3: every chord Settings -> Keyboard prints is bound as printed, on macOS (`⌘` is Cmd, `Ctrl` stays

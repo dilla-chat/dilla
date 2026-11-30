@@ -26,6 +26,114 @@ pub const AGC: &str = "voice.agc";
 pub const VOLUMES: &str = "voice.volumes";
 /// `voice.streamVolume.<user>` of the web, as one object.
 pub const STREAM_VOLUMES: &str = "voice.streamVolumes";
+/// The mute chord of Settings -> Keyboard (desktop polish 1, D5), as GPUI writes a keystroke; absent: the default.
+pub const MUTE_CHORD: &str = "keys.mute";
+/// The deafen chord, the same way.
+pub const DEAFEN_CHORD: &str = "keys.deafen";
+
+/// The three actions whose keys the person may change (D5): every other shortcut stays fixed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VoiceAction {
+    Mute,
+    Deafen,
+    PushToTalk,
+}
+
+impl VoiceAction {
+    pub const ALL: [Self; 3] = [Self::Mute, Self::Deafen, Self::PushToTalk];
+}
+
+/// The keys of the three voice actions on this device, as GPUI keystroke strings (`ctrl-shift-m`): mute and deafen fall
+/// back to their defaults, push to talk has none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VoiceKeys {
+    pub mute: String,
+    pub deafen: String,
+    pub ptt: Option<String>,
+}
+
+impl Default for VoiceKeys {
+    fn default() -> Self {
+        Self {
+            mute: Self::DEFAULT_MUTE.to_owned(),
+            deafen: Self::DEFAULT_DEAFEN.to_owned(),
+            ptt: None,
+        }
+    }
+}
+
+impl VoiceKeys {
+    pub const DEFAULT_MUTE: &'static str = "ctrl-shift-m";
+    pub const DEFAULT_DEAFEN: &'static str = "ctrl-shift-d";
+
+    /// The keys `prefs` holds; a stored chord that names no key, or types text, reads as the default.
+    pub fn read(prefs: &Prefs) -> Self {
+        let chord = |key: &str, default: &str| {
+            super::ptt::stored_chord(prefs.get::<String>(key).as_deref())
+                .unwrap_or_else(|| default.to_owned())
+        };
+        Self {
+            mute: chord(MUTE_CHORD, Self::DEFAULT_MUTE),
+            deafen: chord(DEAFEN_CHORD, Self::DEFAULT_DEAFEN),
+            ptt: VoiceValues::read(prefs).ptt_chord,
+        }
+    }
+
+    /// The key of `action`.
+    pub fn get(&self, action: VoiceAction) -> Option<&str> {
+        match action {
+            VoiceAction::Mute => Some(&self.mute),
+            VoiceAction::Deafen => Some(&self.deafen),
+            VoiceAction::PushToTalk => self.ptt.as_deref(),
+        }
+    }
+
+    /// The key `action` has when the person never changed it.
+    pub fn default_of(action: VoiceAction) -> Option<&'static str> {
+        match action {
+            VoiceAction::Mute => Some(Self::DEFAULT_MUTE),
+            VoiceAction::Deafen => Some(Self::DEFAULT_DEAFEN),
+            VoiceAction::PushToTalk => None,
+        }
+    }
+
+    /// These keys with `action` on `chord` (`None`: its default), or `Invalid` when the chord names no key or types text.
+    /// Nothing is written. Whether another shortcut uses the chord is the desktop's check (it knows the shortcuts).
+    pub fn with(&self, action: VoiceAction, chord: Option<&str>) -> Result<Self, VoiceError> {
+        let chord = match chord {
+            None => None,
+            Some(c) => Some(super::ptt::stored_chord(Some(c)).ok_or(VoiceError::Invalid)?),
+        };
+        let mut next = self.clone();
+        match action {
+            VoiceAction::Mute => next.mute = chord.unwrap_or_else(|| Self::DEFAULT_MUTE.into()),
+            VoiceAction::Deafen => {
+                next.deafen = chord.unwrap_or_else(|| Self::DEFAULT_DEAFEN.into());
+            }
+            VoiceAction::PushToTalk => next.ptt = chord,
+        }
+        Ok(next)
+    }
+
+    /// Checks the chord, writes `action`'s one key to `prefs` (removing it for the default) and returns the keys after it.
+    pub fn apply(
+        prefs: &Prefs,
+        action: VoiceAction,
+        chord: Option<&str>,
+    ) -> Result<Self, VoiceError> {
+        let next = Self::read(prefs).with(action, chord)?;
+        let key = match action {
+            VoiceAction::Mute => MUTE_CHORD,
+            VoiceAction::Deafen => DEAFEN_CHORD,
+            VoiceAction::PushToTalk => PTT_CHORD,
+        };
+        match next.get(action) {
+            Some(c) if Some(c) != Self::default_of(action) => prefs.set(key, &c)?,
+            _ => prefs.remove(key)?,
+        }
+        Ok(Self::read(prefs))
+    }
+}
 
 /// `voice.mode`: voice activity (the default) or push to talk.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -96,7 +204,8 @@ pub struct VoiceValues {
     /// The manual threshold, -100..0 dB.
     pub sensitivity_db: i32,
     pub mode: InputMode,
-    /// The push-to-talk key as a `KeyboardEvent.code`; `None`: no key set (there is no default key).
+    /// The push-to-talk chord as GPUI writes a keystroke (`f13`, `ctrl-space`; [`super::ptt::stored_chord`]); `None`: no key
+    /// set (there is no default key).
     pub ptt_chord: Option<String>,
     /// Push to talk keeps sending this long after the key is let go: 0..1000 ms in steps of 20.
     pub ptt_release_ms: u32,
@@ -219,7 +328,7 @@ impl VoiceValues {
                 .unwrap_or(d.mode),
             ptt_chord: prefs
                 .get::<String>(PTT_CHORD)
-                .filter(|c| super::ptt::is_push_to_talk_key(c)),
+                .and_then(|c| super::ptt::stored_chord(Some(&c))),
             ptt_release_ms: prefs
                 .get::<u32>(PTT_RELEASE)
                 .filter(|v| *v <= 1000 && v % 20 == 0)
@@ -268,13 +377,10 @@ impl VoiceValues {
             }
             Setting::Mode(mode) => next.mode = *mode,
             Setting::PttChord(chord) => {
-                if chord
-                    .as_deref()
-                    .is_some_and(|c| !super::ptt::is_push_to_talk_key(c))
-                {
-                    return Err(VoiceError::Invalid);
-                }
-                next.ptt_chord = chord.clone();
+                next.ptt_chord = match chord {
+                    None => None,
+                    Some(c) => Some(super::ptt::stored_chord(Some(c)).ok_or(VoiceError::Invalid)?),
+                };
             }
             Setting::PttRelease(ms) => {
                 if *ms > 1000 || ms % 20 != 0 {
@@ -417,7 +523,7 @@ mod tests {
             (-100, 150, 0)
         );
         assert_eq!(v.mode, InputMode::Ptt);
-        assert_eq!(v.ptt_chord.as_deref(), Some("Insert"));
+        assert_eq!(v.ptt_chord.as_deref(), Some("insert"));
         assert_eq!(v.ptt_release_ms, 400);
         assert_eq!(v.noise, NoisePreference::Automatic);
         assert_eq!(v.input.as_deref(), Some("alsa:front"));
@@ -527,6 +633,48 @@ mod tests {
             })
             .is_ok()
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// D5: mute and deafen keep their keys in `keys.mute` and `keys.deafen` (the default is never written), push to talk in
+    /// `voice.pttChord`; a stored chord that types text or names no key reads as the default.
+    #[test]
+    fn the_voice_keys_persist_and_reset() {
+        let (dir, prefs) = temp();
+        assert_eq!(VoiceKeys::read(&prefs), VoiceKeys::default());
+        assert_eq!(VoiceKeys::default().mute, "ctrl-shift-m");
+        assert_eq!(VoiceKeys::default().deafen, "ctrl-shift-d");
+        let k = VoiceKeys::apply(&prefs, VoiceAction::Mute, Some("ctrl-alt-f9")).unwrap();
+        assert_eq!(k.mute, "ctrl-alt-f9");
+        VoiceKeys::apply(&prefs, VoiceAction::Deafen, Some("shift-ctrl-F10")).unwrap();
+        VoiceKeys::apply(&prefs, VoiceAction::PushToTalk, Some("ctrl-space")).unwrap();
+        let k = VoiceKeys::read(&Prefs::instance(&dir));
+        assert_eq!(
+            (k.mute.as_str(), k.deafen.as_str(), k.ptt.as_deref()),
+            ("ctrl-alt-f9", "ctrl-shift-f10", Some("ctrl-space"))
+        );
+        assert_eq!(
+            VoiceValues::read(&prefs).ptt_chord.as_deref(),
+            Some("ctrl-space")
+        );
+        // A key that types text is refused and nothing is written.
+        assert_eq!(
+            VoiceKeys::apply(&prefs, VoiceAction::Mute, Some("m")),
+            Err(VoiceError::Invalid)
+        );
+        assert_eq!(VoiceKeys::read(&prefs).mute, "ctrl-alt-f9");
+        // Reset: the default comes back and its key leaves the file.
+        let k = VoiceKeys::apply(&prefs, VoiceAction::Mute, None).unwrap();
+        assert_eq!(k.mute, VoiceKeys::DEFAULT_MUTE);
+        assert_eq!(prefs.get::<String>(MUTE_CHORD), None);
+        let k = VoiceKeys::apply(&prefs, VoiceAction::PushToTalk, None).unwrap();
+        assert_eq!(k.ptt, None);
+        // A hand-edited file: a text key reads as the default.
+        prefs.set(DEAFEN_CHORD, &"d").unwrap();
+        assert_eq!(VoiceKeys::read(&prefs).deafen, VoiceKeys::DEFAULT_DEAFEN);
+        for key in [MUTE_CHORD, DEAFEN_CHORD] {
+            assert!(!crate::prefs::names_a_secret(key), "{key}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

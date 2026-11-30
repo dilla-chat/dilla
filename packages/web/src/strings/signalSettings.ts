@@ -68,4 +68,10 @@ export const signalSettings = {
   'signalSettings.keyboard.searchSlashKeys': 'Ctrl+/',
   'signalSettings.keyboard.dmCallKeys': '⌘+⇧+Enter',
   'signalSettings.keyboard.body': 'Shortcuts work while the dilla tab is active.',
+  // Desktop polish 1 (D5, D6): the desktop's Keyboard page rebinds mute, deafen and push to talk.
+  'signalSettings.keyboard.ptt': 'Push to talk',
+  'signalSettings.keyboard.change': 'Change',
+  'signalSettings.keyboard.reset': 'Reset',
+  'signalSettings.keyboard.prompt': 'Press the key or keys to use. Escape cancels.',
+  'signalSettings.keyboard.usedBy': 'Already used for {action}',
 } as const;

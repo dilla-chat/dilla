@@ -340,8 +340,8 @@ pub struct VoiceUi {
     come_back: Option<crate::screens::ring::OnComeBack>,
     /// The push-to-talk key (Task 19's `PttHold`): held, or let go less than the release delay ago.
     ptt: dilla_client::features::voice_prefs::ptt::PttHold,
-    /// Push to talk's key (as GPUI names it) and release delay, from the settings ([`set_ptt_key`]).
-    ptt_key: Option<(String, u32)>,
+    /// Push to talk's chord and release delay, from the settings ([`set_ptt_key`]).
+    ptt_key: Option<(dilla_client::features::voice_prefs::ptt::Chord, u32)>,
     /// The DM call box's tile grid's width, logical px, as last laid out ([`dm_call_box`]): its column count follows it.
     dm_grid_w: f32,
     /// The tile shown full screen ([`toggle_tile_fullscreen`]).
@@ -1282,11 +1282,12 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
     }
     if let Some(client) = client {
         tell_ring(window, &state, client, cx);
-        let v = dilla_client::features::voice_prefs::values::VoiceValues::read(&client.prefs());
-        let key = v
-            .ptt_chord
-            .map(|chord| (keys::ptt_key(&chord), v.ptt_release_ms));
+        let prefs = client.prefs();
+        let v = dilla_client::features::voice_prefs::values::VoiceValues::read(&prefs);
+        let key = v.ptt_chord.map(|chord| (chord, v.ptt_release_ms));
         set_ptt_key(window, key, cx);
+        // The mute and deafen keys this instance's prefs hold are the ones bound (rebinding only when they changed).
+        keys::sync(keys::VoiceKeys::read(&prefs), cx);
     }
     if ui_mut(window, cx).state.voice.call.phase != CallPhase::Idle
         && state.voice.call.phase == CallPhase::Idle
@@ -2753,10 +2754,12 @@ fn ptt_now_ms() -> f64 {
         * 1000.0
 }
 
-/// Push to talk's key and its release delay for `window` (`None`: no key set). The shell's sync keeps it from Task 19's
-/// validated values (`voice.pttChord`, `voice.pttRelease`).
+/// Push to talk's chord (GPUI's keystroke form, or an older build's `Insert`) and its release delay for `window` (`None`,
+/// or a chord that names no key: no key set). The shell's sync keeps it from Task 19's validated values
+/// (`voice.pttChord`, `voice.pttRelease`).
 pub fn set_ptt_key(window: WindowId, key: Option<(String, u32)>, cx: &mut App) {
-    ui_mut(window, cx).ptt_key = key;
+    ui_mut(window, cx).ptt_key =
+        key.and_then(|(chord, ms)| keys::ptt_key(&chord).map(|chord| (chord, ms)));
 }
 
 /// Whether push to talk sends from `window` now (the key held, or let go less than the release delay ago).
@@ -2856,17 +2859,10 @@ pub fn ptt_keys<E: InteractiveElement>(w: WindowId, root: E) -> E {
             release_ptt(w, cx);
             return;
         }
-        let Some((key, _)) = key_of(cx) else { return };
-        // ptt.ts: only the bare key (no Ctrl, Alt, Shift, Cmd/Meta or AltGr, which comes as Ctrl+Alt), and never while
-        // a text field holds the focus, where the key types as usual (Shift+Insert pastes).
-        let m = e.keystroke.modifiers;
-        if !e.keystroke.key.eq_ignore_ascii_case(&key)
-            || m.control
-            || m.alt
-            || m.shift
-            || m.platform
-            || m.function
-            || altgr_held()
+        let Some((chord, _)) = key_of(cx) else { return };
+        // ptt.ts: the chord's key with exactly the chord's modifiers (Insert alone, not Shift+Insert; never with AltGr,
+        // which types a character), and never while a text field holds the focus, where the key types as usual.
+        if !chord.matches(&e.keystroke.key, keys::held(&e.keystroke.modifiers))
             || stack.iter().any(|c| c.contains(TEXT_FIELD_CONTEXT))
         {
             return;
@@ -2882,12 +2878,15 @@ pub fn ptt_keys<E: InteractiveElement>(w: WindowId, root: E) -> E {
         }
     })
     .capture_key_up(move |e: &gpui::KeyUpEvent, _, cx| {
-        let Some((key, release_ms)) = key_of(cx) else {
+        let Some((chord, release_ms)) = key_of(cx) else {
             return;
         };
-        if !e.keystroke.key.eq_ignore_ascii_case(&key)
-            || !ui_of(w, cx).is_some_and(|u| u.ptt.is_down())
-        {
+        // The chord's key let go ends it, whatever modifiers are still held (or were let go first).
+        let up = dilla_client::features::voice_prefs::ptt::Chord::of(
+            &e.keystroke.key,
+            Default::default(),
+        );
+        if up.key != chord.key || !ui_of(w, cx).is_some_and(|u| u.ptt.is_down()) {
             return;
         }
         cx.stop_propagation();

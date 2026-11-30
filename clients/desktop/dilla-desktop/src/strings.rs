@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2225] = [
+pub static STRINGS: [(&str, &str); 2230] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1676,8 +1676,8 @@ pub static STRINGS: [(&str, &str); 2225] = [
     ("settings.voice.ptt", "Push to talk"),
     ("settings.voice.pttKey", "Shortcut"),
     ("settings.voice.pttNone", "No key set"),
-    ("settings.voice.pttPrompt", "Press the key to use. Escape cancels. It works only while the dilla window is active."),
-    ("settings.voice.pttRefused", "That key types text, moves the focus or needs another key. Use one key on its own, such as Pause, Scroll Lock or F13 to F24."),
+    ("settings.voice.pttPrompt", "Press the key or keys to use. Escape cancels. It works only while the Dilla window is active."),
+    ("settings.voice.pttRefused", "That key types text. Use one that doesn’t, such as F5 or Insert, or hold Ctrl or Alt with it."),
     ("settings.voice.pttSet", "Change"),
     ("settings.voice.section", "Voice"),
     ("settings.voice.systemDefault", "System default"),
@@ -1908,6 +1908,7 @@ pub static STRINGS: [(&str, &str); 2225] = [
     ("shell.unsupported.voice", "Voice channels arrive in a later version of the web client."),
     ("signIn.key.isBackupCode", "That looks like a backup code, not the recovery key. This step needs the 52-character recovery key you saved when you created the account."),
     ("signalSettings.keyboard.body", "Shortcuts work while the dilla window is active."),
+    ("signalSettings.keyboard.change", "Change"),
     ("signalSettings.keyboard.close", "Close a window"),
     ("signalSettings.keyboard.closeKeys", "Esc"),
     ("signalSettings.keyboard.deafen", "Deafen"),
@@ -1917,10 +1918,14 @@ pub static STRINGS: [(&str, &str); 2225] = [
     ("signalSettings.keyboard.jumpKeys", "Ctrl+End"),
     ("signalSettings.keyboard.mute", "Mute"),
     ("signalSettings.keyboard.muteKeys", "⌘+⇧+M"),
+    ("signalSettings.keyboard.prompt", "Press the key or keys to use. Escape cancels."),
+    ("signalSettings.keyboard.ptt", "Push to talk"),
+    ("signalSettings.keyboard.reset", "Reset"),
     ("signalSettings.keyboard.search", "Search"),
     ("signalSettings.keyboard.searchKeys", "⌘+K"),
     ("signalSettings.keyboard.searchSlash", "Open search"),
     ("signalSettings.keyboard.searchSlashKeys", "Ctrl+/"),
+    ("signalSettings.keyboard.usedBy", "Already used for {action}"),
     ("signalSettings.menu.device", "{name} menu"),
     ("signalSettings.menu.dms", "Direct messages menu"),
     ("signalSettings.menu.dmsMentions", "Notify: direct messages and mentions"),
@@ -1953,7 +1958,7 @@ pub static STRINGS: [(&str, &str); 2225] = [
     ("signalSettings.voice.outputVolume", "Output volume"),
     ("signalSettings.voice.processing", "Processing"),
     ("signalSettings.voice.pttCancel", "Cancel"),
-    ("signalSettings.voice.pttHint", "Works only while the dilla window is active. F13–F24, Pause, Scroll Lock or Insert."),
+    ("signalSettings.voice.pttHint", "Works only while the Dilla window is active. Any key that doesn’t type text, alone or with Ctrl, Alt or Shift."),
     ("signalSettings.voice.pttListening", "Press a key…"),
     ("signalSettings.voice.release", "Release delay"),
     ("signalSettings.voice.releaseHint", "Keeps sending this long after you let go, so word endings aren’t cut."),

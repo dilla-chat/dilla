@@ -611,8 +611,8 @@ fn keyboard_voice_settings_focus_order(cx: &mut gpui::TestAppContext) {
     assert_eq!(order, expect, "{order:?}");
 }
 
-/// Binding the push-to-talk key captures the next chord, Escape cancels the capture, and a key that types text or needs
-/// another key is refused with the capture still listening.
+/// Binding the push-to-talk key captures the next chord, Escape cancels the capture, and a key that types text, or a chord
+/// another shortcut uses, is refused with the capture still listening.
 #[gpui::test]
 fn keyboard_voice_settings_ptt_capture_and_escape(cx: &mut gpui::TestAppContext) {
     let _turn = window::SERIAL.lock().unwrap_or_else(|p| p.into_inner());
@@ -633,28 +633,33 @@ fn keyboard_voice_settings_ptt_capture_and_escape(cx: &mut gpui::TestAppContext)
     assert!(capturing(cx));
     assert!(cx.update(|w, _| h.capture.is_focused(w)));
 
-    // A key that types text is refused and the capture goes on; a chord with a modifier too.
+    // A key that types text is refused and the capture goes on, with Shift too; so is a chord another shortcut uses
+    // (Ctrl+K is search's, and mute's chord is mute's: neither opens search nor mutes while the button listens).
     window::press(cx, "a");
     assert!(capturing(cx) && chord(cx).is_none());
-    window::press(cx, "ctrl-f14");
+    window::press(cx, "shift-a");
+    assert!(capturing(cx) && chord(cx).is_none());
+    window::press(cx, "ctrl-k");
+    assert!(capturing(cx) && chord(cx).is_none());
+    window::press(cx, "ctrl-shift-m");
     assert!(capturing(cx) && chord(cx).is_none());
 
-    // The next accepted key is the chord.
-    window::press(cx, "f14");
+    // The next accepted key is the chord: any non-text key, alone or with modifiers (#162).
+    window::press(cx, "ctrl-f14");
     assert!(!capturing(cx));
-    assert_eq!(chord(cx).as_deref(), Some("F14"));
+    assert_eq!(chord(cx).as_deref(), Some("ctrl-f14"));
 
     // Escape cancels a second capture and keeps the key.
     window::press(cx, "enter");
     assert!(capturing(cx));
     window::press(cx, "escape");
     assert!(!capturing(cx));
-    assert_eq!(chord(cx).as_deref(), Some("F14"));
+    assert_eq!(chord(cx).as_deref(), Some("ctrl-f14"));
 
     // Insert binds on its own, too.
     window::press(cx, "enter");
     window::press(cx, "insert");
-    assert_eq!(chord(cx).as_deref(), Some("Insert"));
+    assert_eq!(chord(cx).as_deref(), Some("insert"));
 }
 
 /// Let's check through the window: the button starts the loopback on the fake machine, shows the level, and Stop testing
@@ -747,7 +752,19 @@ mod parity {
         ignore = "references are Linux and macOS only"
     )]
     fn parity_voice_settings_section_b() {
-        check("section-b");
+        // Push to talk's field (the fixture's steps turn the mode to push to talk) says which keys bind since desktop
+        // polish 1 (#162): a GPUI reference since then (Jonas 2026-11-29), its steps replayed as the web shooter did.
+        let path = fixture("section-b");
+        let text = std::fs::read_to_string(&path).expect("the fixture");
+        let spec = dilla_parity::fixture::ScreenFixture::parse(&text).expect("the fixture parses");
+        dilla_parity::screen::assert_native_screen(&path, "voice-settings-section-b", |app| {
+            for step in &spec.steps {
+                dilla_parity::screen::replay(app, step);
+            }
+        })
+        .unwrap_or_else(|e| {
+            panic!("voice-settings/section-b differs from its golden native/voice-settings-section-b: {e}")
+        });
     }
 
     #[test]

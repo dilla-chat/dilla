@@ -1599,6 +1599,33 @@ fn push_to_talk_ignores_a_modified_key(cx: &mut TestAppContext) {
     );
 }
 
+/// Issue #162: a push-to-talk chord with a modifier opens the mic only with exactly its modifiers, and letting go of its
+/// key ends it even after the modifier was let go first. An older build's stored code (`Insert`) still binds.
+#[gpui::test]
+fn push_to_talk_takes_a_chord_with_modifiers(cx: &mut TestAppContext) {
+    let (vcx, w, _) = field_host(cx);
+    vcx.update(|_, cx| voice::set_ptt_key(w, Some(("ctrl-space".into(), 0)), cx));
+    key_down(vcx, "space");
+    assert!(!vcx.update(|_, cx| voice::ptt_sending(w, cx)), "bare Space");
+    key_down(vcx, "ctrl-shift-space");
+    assert!(
+        !vcx.update(|_, cx| voice::ptt_sending(w, cx)),
+        "another modifier"
+    );
+    key_down(vcx, "ctrl-space");
+    assert!(vcx.update(|_, cx| voice::ptt_sending(w, cx)), "the chord");
+    // Ctrl let go first, then Space: the key's release ends it.
+    vcx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    vcx.run_until_parked();
+    assert!(!vcx.update(|_, cx| voice::ptt_sending(w, cx)), "let go");
+    // The stored code of an older build.
+    vcx.update(|_, cx| voice::set_ptt_key(w, Some(("Insert".into(), 0)), cx));
+    key_down(vcx, "insert");
+    assert!(vcx.update(|_, cx| voice::ptt_sending(w, cx)), "Insert");
+}
+
 /// Package 9 (web ptt.ts refuses `getModifierState('AltGraph')`): on Linux AltGr (xkb's Level3) with the key never opens
 /// the mic, though gpui reports no modifier for it; the bare key still does once AltGr is let go.
 #[cfg(target_os = "linux")]
