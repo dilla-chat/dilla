@@ -259,6 +259,11 @@ impl Composer {
         }
     }
 
+    /// The channel the draft goes to, as the placeholder names it (`#general`).
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+
     pub fn value(&self, cx: &gpui::App) -> SharedString {
         self.input.read(cx).value()
     }

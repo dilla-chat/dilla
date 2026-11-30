@@ -537,16 +537,20 @@ impl ShellView {
                 self.focus_channel(first, cx);
             }
         }
-        let target: SharedString = self
-            .channel
-            .and_then(|c| self.state.channel(c))
-            .map_or_else(String::new, |c| format!("#{}", c.name))
-            .into();
+        let target = self.channel_target();
         let slots = self.slot_cx();
         self.composer.update(cx, |composer, cx| {
             composer.set_slots(slots);
             composer.set_target(target, cx);
         });
+    }
+
+    /// What the composer names for the channel shown (`#general`; nothing without one).
+    fn channel_target(&self) -> SharedString {
+        self.channel
+            .and_then(|c| self.state.channel(c))
+            .map_or_else(String::new, |c| format!("#{}", c.name))
+            .into()
     }
 
     /// What the slots draw this shell's view with (the settings host opened over it takes it too).
@@ -666,9 +670,13 @@ impl ShellView {
         if let Some(c) = self.state.channel(channel).filter(|c| c.is_text()) {
             self.last_text.insert(c.community_id, channel);
         }
-        let slots = self.slot_cx();
-        self.composer
-            .update(cx, |composer, _| composer.set_slots(slots));
+        // The composer names the channel at once, not when the next state publish lands (polish 1 docs-shot run: the
+        // placeholder said "Message #Lounge" under #general's header).
+        let (slots, target) = (self.slot_cx(), self.channel_target());
+        self.composer.update(cx, |composer, cx| {
+            composer.set_slots(slots);
+            composer.set_target(target, cx);
+        });
         if let Some(client) = &self.client {
             client.focus(Some(channel));
             let opened = client.open_channel(channel);
@@ -3250,6 +3258,35 @@ mod tests {
             s.navigate(Route::Settings(None), cx);
             assert_eq!(s.route(), &Route::Settings(None));
             assert_eq!(s.back(cx), Some(at(3)));
+        });
+    }
+
+    /// The docs-shot run (polish 1 Task 16): the composer said "Message #Lounge" under #general's header. A channel picked
+    /// (a click, Alt+Down, Back) names itself in the composer at once, not only when the next state publish lands (a
+    /// fixture has none; a client's comes later, so the old name showed until then).
+    #[gpui::test]
+    fn the_composer_names_the_channel_picked(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let state = world();
+        let (shell, vcx) = cx.add_window_view(move |window, cx| {
+            ShellView::new(
+                state,
+                None,
+                None,
+                Clock::Fixed { now: 0, utc: true },
+                window,
+                cx,
+            )
+        });
+        shell.update(vcx, |s, cx| {
+            let target = |s: &ShellView, cx: &gpui::App| s.composer.read(cx).target().to_owned();
+            assert_eq!(target(s, cx), "#general");
+            s.select(ChannelId([3; 16]), cx);
+            assert_eq!(target(s, cx), "#random", "a click");
+            s.back(cx);
+            assert_eq!(target(s, cx), "#general", "Back");
+            s.step_channel(1, cx);
+            assert_eq!(target(s, cx), "#random", "Alt+Down");
         });
     }
 
