@@ -303,6 +303,8 @@ pub struct VoiceUi {
     /// its ring only on `:focus-visible`).
     pub pointer: bool,
     stage_focus: Option<FocusHandle>,
+    /// #37: the Tab stops of Add sound, on the own share tile's caption and in the share panel's sound row.
+    add_sound_focus: Option<(FocusHandle, FocusHandle)>,
     images: HashMap<StreamKey, (u64, Arc<RenderImage>)>,
     /// Each stream's frame rate, measured over the last second: `(at, frames then, fps)`.
     rates: HashMap<StreamKey, (std::time::Instant, u64, u32)>,
@@ -980,6 +982,11 @@ impl VoiceUi {
     /// The stage's focus handle, once the stage has drawn (the arrows and Escape act while it holds the focus).
     pub fn stage_focus_handle(&self) -> Option<FocusHandle> {
         self.stage_focus.clone()
+    }
+
+    /// #37: Add sound's focus handles (the own share tile's, the sound row's), once the stage drew.
+    pub fn add_sound_focus(&self) -> Option<(FocusHandle, FocusHandle)> {
+        self.add_sound_focus.clone()
     }
 
     /// Test hook: `image` is the newest frame of `stream`, drawn while this window has no media session.
@@ -3173,6 +3180,13 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
         let handle = cx.focus_handle();
         ui_mut(w, cx).stage_focus = Some(handle);
     }
+    if ui_of(w, cx)?.add_sound_focus.is_none() {
+        let handles = (
+            cx.focus_handle().tab_stop(true),
+            cx.focus_handle().tab_stop(true),
+        );
+        ui_mut(w, cx).add_sound_focus = Some(handles);
+    }
     let images = refresh_images(window, cx);
     let stats: HashMap<StreamKey, (u32, u32)> = ui_of(w, cx)
         .map(|u| {
@@ -3186,7 +3200,11 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
     let menu = ui_of(w, cx).and_then(|ui| share_menu(ui, viewport_w));
     let share_anchor = ui_of(w, cx)?.share_anchor.clone();
     let sound = screen_sound_of(w, cx);
-    let own_hint = own_sound_hint(w, cx);
+    let own_hint = own_sound_hint(w, cx).zip(
+        ui_of(w, cx)
+            .and_then(|u| u.add_sound_focus.as_ref())
+            .map(|(tile, _)| tile.clone()),
+    );
     let person_menu = menu::person_menu(w, channel, cx);
     let profile_card = menu::profile_card(w, channel, window, cx);
     let values = client_of(w, cx).map(|c| c.voice_prefs().values());
@@ -3266,7 +3284,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                 ),
                 (&images, &stats),
                 (values.as_ref(), &bounds),
-                (silent(&state, k, &sound), own_hint),
+                (silent(&state, k, &sound), own_hint.clone()),
                 (&fading_meters, cx),
             )
         })
@@ -3282,7 +3300,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
             (false, Some(&k), true),
             (&images, &stats),
             (values.as_ref(), &bounds),
-            (silent(&state, &k, &sound), own_hint),
+            (silent(&state, &k, &sound), own_hint.clone()),
             (&fading_meters, cx),
         );
         let size = window.viewport_size();
@@ -3444,6 +3462,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
     let title = stage_title(channel, IconName::Volume2, topic);
     let n = keys.len();
     let wide = f32::from(window.viewport_size().width) >= m::BAR_WORDS_MIN_W;
+    let stage_keys = focus.clone();
     let stage = div()
         .id("voice-stage")
         .landmark(Role::Region, channel.name.clone())
@@ -3454,6 +3473,13 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
         .flex_col()
         .bg(color::BG)
         .on_key_down(move |e, window, cx| {
+            // #37 fix round 1: Enter and Space choose the selected tile only while the stage itself has the focus; on a
+            // control inside it (Add sound) they are that control's press.
+            if matches!(e.keystroke.key.as_str(), "enter" | "space")
+                && !stage_keys.is_focused(window)
+            {
+                return;
+            }
             if dilla_desktop_ui::components::action_menu::opens_context_menu(&e.keystroke) {
                 // Shift+F10 or the Menu key: the selected tile's person menu.
                 let w = wid(window);
@@ -3771,7 +3797,7 @@ fn tile(
         Option<&dilla_client::features::voice_prefs::values::VoiceValues>,
         &TileBounds,
     ),
-    (silent, hint): (bool, Option<SoundHint>),
+    (silent, hint): (bool, Option<(SoundHint, FocusHandle)>),
     (meters_fading, cx): (&std::collections::HashSet<DeviceId>, &App),
 ) -> AnyElement {
     let p = state
@@ -3888,22 +3914,28 @@ fn tile(
     // CallStage.css: the focused tile's caption is 24px over its top left (10px in), 8px in, on the tile scrim.
     let caption = if is_focused {
         div()
-            .absolute()
-            .left(px(m::TOOLS_INSET - edge))
-            .top(px(m::TOOLS_INSET - edge))
             .h(px(m::FOCUSED_CAPTION_H))
             .px(px(m::FOCUSED_CAPTION_PAD_X))
             .rounded(radius::MD)
             .bg(color::SCRIM_TILE)
     } else {
         div()
-            .absolute()
-            .left(px(m::CAPTION_INSET - edge))
-            .bottom(px(m::CAPTION_INSET - edge))
             .h(px(m::CAPTION_H))
             .px(px(m::CAPTION_CHIP_PAD_X))
             .rounded(radius::ROW)
             .bg(color::SCRIM_CAPTION)
+    };
+    let caption_inset = if is_focused {
+        m::TOOLS_INSET
+    } else {
+        m::CAPTION_INSET
+    } - edge;
+    let place = move |d: Div| {
+        if is_focused {
+            d.top(px(caption_inset))
+        } else {
+            d.bottom(px(caption_inset))
+        }
     };
     let caption_text = if is_focused { text::BTN } else { text::XS };
     let caption = caption
@@ -3936,16 +3968,28 @@ fn tile(
                     .color(color::FG_2),
             )
         })
-        .child(
-            line(
+        .child({
+            let title = line(
                 title,
                 caption_text,
                 dilla_desktop_ui::text::root_line_height(caption_text),
                 color::FG,
             )
-            .weight(font::WEIGHT_LABEL),
+            .weight(font::WEIGHT_LABEL);
+            // #37 fix round 1: beside the hint, on a tile too narrow even once the hint's words are gone, the title
+            // gives way with an ellipsis, so Add sound stays whole. Any other caption draws its title as before.
+            if hint.is_some() {
+                div().min_w_0().child(title.ellipsis()).into_any_element()
+            } else {
+                title.into_any_element()
+            }
+        })
+        .children(
+            hint.as_ref()
+                .map(|(h, focus)| caption_hint(*h, focus, caption_text))
+                .into_iter()
+                .flatten(),
         )
-        .children(hint.map(|h| caption_hint(h, caption_text)))
         // The bars bounce only while speaking (`d-bar`, the equaliser's helper); a silent tile holds the meter's room
         // and schedules no frames.
         .child(if speaking {
@@ -3983,6 +4027,21 @@ fn tile(
             dilla_desktop_ui::text::root_line_height(caption_text),
         ))
         .children(volume.map(menu::volume_chip));
+    // #37 fix round 1: a caption with the hint is bounded by the tile (one inset from each side): the hint's words give
+    // way with an ellipsis, so "LIVE Your screen", the glyph and Add sound stay whole on a narrow tile. Any other caption
+    // keeps its own width, as before.
+    let caption = if hint.is_some() {
+        place(
+            div()
+                .absolute()
+                .left(px(caption_inset))
+                .right(px(caption_inset))
+                .flex(),
+        )
+        .child(caption.min_w_0())
+    } else {
+        place(caption.absolute().left(px(caption_inset)))
+    };
     #[cfg(feature = "automation")]
     let probe = (own && !k.screen).then(|| crate::automation::bounds_probe("voice-tile-own"));
     #[cfg(not(feature = "automation"))]
@@ -5602,44 +5661,71 @@ fn shown_sound(ui: &VoiceUi) -> Option<dilla_media::app_audio::AppSource> {
 
 /// #37: the own share tile's caption after "Your screen": the muted-sound glyph and "Sharing without sound" in `--warn`,
 /// then Add sound (`--accent`), which opens the application chooser; where application audio does not exist, the
-/// "can't" line alone.
-fn caption_hint(hint: SoundHint, size: gpui::Pixels) -> AnyElement {
+/// "can't" line alone. On a narrow tile the words give way with an ellipsis; the glyph and Add sound stay whole.
+///
+/// The parts are the caption chip's own flex items (not one row of their own: a row's least width would still count the
+/// words), so the words shrink first, then the title, and the glyph and Add sound never do.
+fn caption_hint(hint: SoundHint, focus: &FocusHandle, size: gpui::Pixels) -> Vec<AnyElement> {
     let lh = dilla_desktop_ui::text::root_line_height(size);
     let words = match hint {
         SoundHint::AddSound => t("callStage.share.noSound"),
         SoundHint::Unsupported => t("callStage.share.soundUnsupported"),
     };
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(m::CAPTION_GAP))
-        .child(
-            Icon::new(IconName::VolumeOff)
-                .size(px(m::GLYPH))
-                .color(color::WARN),
-        )
-        .child(line(words, size, lh, color::WARN))
-        .when(hint == SoundHint::AddSound, |d| {
-            d.child(tracked_box(
-                "voice-tile-add-sound",
-                div()
-                    .id("voice-tile-add-sound-b")
-                    .a11y(Role::Button, t("callStage.share.addSound"))
-                    .cursor_pointer()
-                    .on_click(|_, window, cx| {
-                        // The tile under it focuses on a press: this one only opens the chooser.
-                        cx.stop_propagation();
-                        crate::screens::share_picker::apps::open(window, cx);
-                        window.refresh();
-                    })
-                    .child(
-                        line(t("callStage.share.addSound"), size, lh, color::ACCENT)
-                            .weight(font::WEIGHT_LABEL),
-                    ),
-            ))
-        })
-        .into_any_element()
+    let mut parts = vec![
+        div()
+            .flex_none()
+            .child(
+                Icon::new(IconName::VolumeOff)
+                    .size(px(m::GLYPH))
+                    .color(color::WARN),
+            )
+            .into_any_element(),
+        div()
+            .debug_selector(|| "voice-tile-sound-words".to_owned())
+            .min_w_0()
+            // The words give way before the title does (a flex item's shrink is weighted by this factor).
+            .flex_shrink(HINT_WORDS_SHRINK)
+            .child(line(words, size, lh, color::WARN).ellipsis())
+            .into_any_element(),
+    ];
+    if hint == SoundHint::AddSound {
+        parts.push(add_sound_button("voice-tile-add-sound", focus, size, lh).into_any_element());
+    }
+    parts
+}
+
+/// #37 fix round 1: how much faster the hint's words shrink than the tile's title on a narrow tile, so the words go
+/// first (to their ellipsis) and "Your screen" gives way only after them.
+const HINT_WORDS_SHRINK: f32 = 1000.0;
+
+/// #37: Add sound, in `--accent`: a Tab stop with the app's focus ring; a press, Enter or Space opens the application
+/// chooser (and nothing under it: the tile's own press focuses it).
+fn add_sound_button(
+    id: &'static str,
+    focus: &FocusHandle,
+    size: gpui::Pixels,
+    line_h: f32,
+) -> impl IntoElement {
+    tracked_box(
+        id,
+        div()
+            .id(ElementId::Name(format!("{id}-b").into()))
+            .a11y(Role::Button, t("callStage.share.addSound"))
+            .track_focus(focus)
+            .tab_stop(true)
+            .rounded(radius::SM)
+            .cursor_pointer()
+            .focus_visible(|s| s.shadow(focus_ring()))
+            .on_click(|_, window, cx| {
+                cx.stop_propagation();
+                crate::screens::share_picker::apps::open(window, cx);
+                window.refresh();
+            })
+            .child(
+                line(t("callStage.share.addSound"), size, line_h, color::ACCENT)
+                    .weight(font::WEIGHT_LABEL),
+            ),
+    )
 }
 
 /// SharePicker.tsx's sound row on the desktop (`.d-share-picker__audio`: the 12px label over its 10.5px `--fg-3`
@@ -5685,28 +5771,19 @@ fn sound_row(ui: &VoiceUi) -> Option<AnyElement> {
             line_height(text::META, 1.35),
             note_color,
         ))
-        .when(hint == Some(SoundHint::AddSound), |d| {
-            d.child(tracked_box(
-                "voice-share-add-sound",
-                div()
-                    .id("voice-share-add-sound-b")
-                    .a11y(Role::Button, t("callStage.share.addSound"))
-                    .cursor_pointer()
-                    .on_click(|_, window, cx| {
-                        crate::screens::share_picker::apps::open(window, cx);
-                        window.refresh();
-                    })
-                    .child(
-                        line(
-                            t("callStage.share.addSound"),
-                            text::META,
-                            line_height(text::META, 1.35),
-                            color::ACCENT,
-                        )
-                        .weight(font::WEIGHT_LABEL),
-                    ),
-            ))
-        });
+        .when_some(
+            ui.add_sound_focus
+                .as_ref()
+                .filter(|_| hint == Some(SoundHint::AddSound)),
+            |d, (_, focus)| {
+                d.child(add_sound_button(
+                    "voice-share-add-sound",
+                    focus,
+                    text::META,
+                    line_height(text::META, 1.35),
+                ))
+            },
+        );
     Some(
         div()
             .debug_selector(|| "voice-share-sound".to_owned())

@@ -462,6 +462,93 @@ fn the_film_strip_scrolls_when_its_tiles_do_not_fit(cx: &mut TestAppContext) {
     );
 }
 
+/// #37 fix round 1: your own share without sound, in the film strip while another person's share has the focus (a
+/// narrow tile): Add sound stays whole inside the tile, the words give way first.
+#[gpui::test]
+fn add_sound_stays_on_a_narrow_own_share_tile(cx: &mut TestAppContext) {
+    let own_sharing = |screens: &[u8]| {
+        let mut s = (*sharing(6, screens)).clone();
+        s.voice.share.screen = true;
+        Arc::new(s)
+    };
+    let cx = host(cx, own_sharing(&[]));
+    cx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(800.0)));
+    cx.update(|window, cx| voice::sync(voice::wid(window), own_sharing(&[1]), None, cx));
+    for _ in 0..3 {
+        redraw(cx);
+    }
+    assert!(
+        area(cx, |ui| ui.focused.is_some()),
+        "the other share took the focus"
+    );
+    let add = cx
+        .debug_bounds("voice-tile-add-sound")
+        .expect("the own share tile offers Add sound");
+    const STRIP: [&str; 8] = [
+        "voice-strip-tile-0",
+        "voice-strip-tile-1",
+        "voice-strip-tile-2",
+        "voice-strip-tile-3",
+        "voice-strip-tile-4",
+        "voice-strip-tile-5",
+        "voice-strip-tile-6",
+        "voice-strip-tile-7",
+    ];
+    let tile = STRIP
+        .iter()
+        .filter_map(|id| cx.debug_bounds(id))
+        .find(|t| t.contains(&add.origin))
+        .expect("Add sound is on a film-strip tile");
+    assert!(
+        add.right() <= tile.right() && add.bottom() <= tile.bottom(),
+        "Add sound ({add:?}) is whole inside its narrow tile ({tile:?})"
+    );
+}
+
+/// #37 fix round 1 (keyboard first): Tab reaches the own share tile's Add sound, and Enter opens the application chooser
+/// without choosing the tile.
+#[gpui::test]
+fn tab_reaches_add_sound_and_enter_opens_the_chooser(cx: &mut TestAppContext) {
+    let mut s = (*state(2)).clone();
+    s.voice.share.screen = true;
+    let cx = host(cx, Arc::new(s));
+    cx.update(|window, _| window.activate_window());
+    redraw(cx);
+    let (tile_add, _) = area(cx, |ui| ui.add_sound_focus().expect("the stage drew"));
+    let stage = stage_focus(cx);
+    cx.update(|window, cx| stage.focus(window, cx));
+    let mut reached = false;
+    for _ in 0..30 {
+        // Tab is the app's `FocusNext` (screens::bind_keys), which the shell runs as `focus_next`; this test's host has
+        // no shell, so it runs it itself.
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        if cx.update(|window, _| tile_add.is_focused(window)) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches Add sound");
+    // The focused control draws once with its focus (its key listeners are a focused element's) before the key.
+    redraw(cx);
+    // A key press is its down and its up: a focused control's Enter clicks on the up (as a browser's button does).
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").expect("a key"),
+    });
+    cx.run_until_parked();
+    let id = cx.update(|window, _| voice::wid(window));
+    assert!(
+        cx.update(|_, cx| dilla_desktop::screens::share_picker::apps::is_open(id, cx)),
+        "Enter opens the application chooser"
+    );
+    assert_eq!(
+        area(cx, |ui| ui.focused.clone()),
+        None,
+        "no tile was chosen"
+    );
+}
+
 /// Package 8b (VoiceView.tsx `personMenu`, Signal §5.4): a right-click on another person's tile opens their menu (their
 /// volume, Profile, Message, Mute for me, Copy username); Shift+F10 on the own tile opens yours (Mute, Deafen, Profile,
 /// Move to the server's other voice channel with its head count, the AFK channel left out, and Leave voice). Escape closes.
@@ -3631,6 +3718,25 @@ fn native_voice_share_no_sound() {
         "share-no-sound",
         "voice-share-no-sound",
         &["share ada test-pattern"],
+    );
+}
+
+/// #37 fix round 1: the same hint on a narrow tile: Ada shares without sound while Sam's share has the stage's focus
+/// (`voice/stage-group`, every other person's media there), so her share sits in the film strip. Its caption keeps "LIVE
+/// Your screen", the glyph and Add sound whole; "Sharing without sound" gives way with an ellipsis.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_voice_share_no_sound_strip() {
+    shoot_group(
+        "voice-share-no-sound-strip",
+        &[
+            ALL_MEDIA,
+            &["screen sam test-pattern", "share ada test-pattern"],
+        ]
+        .concat(),
     );
 }
 
