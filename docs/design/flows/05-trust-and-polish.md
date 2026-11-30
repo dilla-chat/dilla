@@ -160,6 +160,11 @@ The compare dialog traps focus and returns it to a surviving opener on close. Ac
 | privacy.confirm | Yes, all 12 blocks match | dialog checkbox |
 | privacy.firstSeen | This is the first key this device saw for {name}. The server could have shown a different one. Compare numbers to verify. | under first-seen state on Privacy page and in dialog |
 | privacy.firstSeenLabel | First seen here — not verified | first-seen state label on Privacy page and in dialog |
+| privacy.body | People you share conversations with. Compare safety numbers with someone to verify them. | Privacy page intro |
+| privacy.state.verified | Verified | contact row state |
+| privacy.state.notCompared | Not compared yet | contact row state |
+| privacy.state.changed | Identity changed | contact row state |
+| privacy.changedAlert | {name}’s safety number changed. Compare before sending. | changed alert |
 | privacy.verifiedLabel | verified | verified state label beside the compared key |
 | privacy.changed | This contact’s identity changed. Compare the number before sending. | changed alert; reason under the blocked composer of that conversation |
 | privacy.unlisted | This device is not on the contact’s list. | unlisted state |

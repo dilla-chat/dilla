@@ -1275,8 +1275,9 @@ Other people's changes show in your member list the next time it is read, which 
 
 ### Contacts and safety numbers
 
-![Settings → Privacy with three contacts: Björn "verified" with his key, and Lin and Mira "First seen here — not
-verified", each with Compare with and the name](screenshots/privacy-section.png)
+![Settings → Privacy with three contacts, one state under each name: Björn "Verified", and Lin and Mira "Not compared
+yet" ("Identity changed" shows the same way when a key changes), each with "Compare safety numbers with" and the
+name](screenshots/privacy-section.png)
 
 Before this device shows a message, it checks that the device which sent it is on its owner's signed device list.
 The first key it sees for a person is kept as that person's key. **Settings → privacy** lists the people you share
