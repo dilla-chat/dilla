@@ -85,6 +85,9 @@ pub struct RowText {
     pub compare: Option<String>,
     /// `privacy.noShared` in Compare's place.
     pub note: Option<&'static str>,
+    /// The secondary line under the state: `privacy.changedNoKey` for a changed contact in a shared conversation with
+    /// no key to compare (review I1: no Compare and no note, so the row says why).
+    pub detail: Option<&'static str>,
 }
 
 /// [`RowText`] of `record`.
@@ -93,12 +96,15 @@ pub fn row_text(record: &TrustSummary) -> RowText {
     let line = trust_line(&row);
     let compare = (row.compare || row.alert_compare)
         .then(|| tf("privacy.compare", &[("name", &record.name)]));
+    let detail = (row.changed.is_some() && compare.is_none() && !row.no_shared)
+        .then(|| t("privacy.changedNoKey"));
     RowText {
         name: record.name.clone(),
         line,
         state: t(line.key()),
         compare,
         note: row.no_shared.then(|| t("privacy.noShared")),
+        detail,
     }
 }
 
@@ -158,6 +164,9 @@ pub fn section(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
         let text = row_text(&record);
         let mut row = TrustRow::new(i, text.name, text.state, text.line.tone())
             .position(GroupPosition::of(i, n));
+        if let Some(detail) = text.detail {
+            row = row.detail(detail);
+        }
         if let Some(label) = text.compare {
             let (record, client) = (record.clone(), ctx.client.clone());
             let button = Button::new(("privacy-compare", i), label)
@@ -301,6 +310,7 @@ mod tests {
                 Some(text.state),
                 text.compare.as_deref(),
                 text.note,
+                text.detail,
             ];
             for s in shown.into_iter().flatten() {
                 assert!(!s.contains(&r.umk), "the pinned key in {s:?}");
@@ -324,6 +334,27 @@ mod tests {
                 "{line:?}"
             );
             assert_eq!(text.note.is_some(), row.no_shared, "{line:?}");
+        }
+    }
+
+    /// Review I1: only a changed contact in a shared conversation with no key to compare carries the reason line, and
+    /// every changed row offers one of Compare, the not-shared note or that reason. (An unlisted row's state line is its
+    /// own reason.)
+    #[test]
+    fn a_changed_row_without_a_key_says_why() {
+        let mut no_key = record("Mira");
+        no_key.blocked = Some(TrustBlock::UmkChanged);
+        assert_eq!(row_text(&no_key).detail, Some(t("privacy.changedNoKey")));
+        for (r, line) in every_state() {
+            let text = row_text(&r);
+            let expected = r.is_changed() && r.changed_umk.is_none() && r.shared;
+            assert_eq!(text.detail.is_some(), expected, "{line:?}");
+            if line == TrustLine::Changed {
+                assert!(
+                    text.compare.is_some() || text.note.is_some() || text.detail.is_some(),
+                    "{line:?}: a changed row with nothing to do and no reason"
+                );
+            }
         }
     }
 }

@@ -457,7 +457,15 @@ fn native_trust(fixture: &str, golden: &str) {
 /// The bright pixels (a channel over 96: glyph ink; the rows' hairlines and fills peak at 35) of the content column of
 /// `fixture`'s frame that no reported line box covers. Text the text mask does not know of is compared as chrome, where
 /// another rasteriser's anti-aliasing (macOS CoreText against the Linux goldens) fails the chrome gate.
-fn unmasked_ink(fixture: &str, prepare: impl FnOnce(&mut dilla_parity::Driver)) -> Vec<(u32, u32)> {
+///
+/// The avatar discs of `avatars` (the rows' contacts, by name) are shapes, not ink: a pixel of a disc's own fill, or of
+/// its edge (the fill blended into the background), is skipped. Any other coloured pixel (a danger, warn or accent text
+/// outside a line box) still counts.
+fn unmasked_ink(
+    fixture: &str,
+    avatars: &[&str],
+    prepare: impl FnOnce(&mut dilla_parity::Driver),
+) -> Vec<(u32, u32)> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../parity/fixtures")
         .join(format!("{fixture}.json"));
@@ -474,15 +482,54 @@ fn unmasked_ink(fixture: &str, prepare: impl FnOnce(&mut dilla_parity::Driver)) 
             .any(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
     };
     // The settings content column at 2x: right of the sidebar (280 px), under the close button (y 75), left of it.
-    let mut ink = Vec::new();
-    for y in 150..shot.height() {
-        for x in 560..2440.min(shot.width()) {
+    let (x0, x1, y0) = (560, 2440.min(shot.width()), 150);
+    // The background: the column's most common colour.
+    let mut counts = std::collections::HashMap::<[u8; 3], u32>::new();
+    for y in y0..shot.height() {
+        for x in x0..x1 {
             let p = shot.get_pixel(x, y).0;
-            // A coloured fill is chrome, not glyph ink: the rows' avatar discs (`hsl(h, 45%, 42%)`, their channels about
-            // 100 apart) are shapes, while the text tokens' ink is near grey (`--fg`, `--fg-2`, `--fg-3`).
-            let (hi, lo) = (p[..3].iter().max().unwrap(), p[..3].iter().min().unwrap());
-            let coloured_fill = hi - lo > 48;
-            if p[..3].iter().any(|&c| c > 96) && !coloured_fill && !masked(x, y) {
+            *counts.entry([p[0], p[1], p[2]]).or_default() += 1;
+        }
+    }
+    let bg = counts
+        .into_iter()
+        .max_by_key(|(_, n)| *n)
+        .map(|(c, _)| c.map(f32::from))
+        .expect("a frame");
+    // Each disc's fill (`Avatar`: `colour_of(name)` as hsl), in 0-255 sRGB.
+    let fills: Vec<[f32; 3]> = avatars
+        .iter()
+        .map(|name| {
+            let (h, s, l) = dilla_desktop_ui::components::avatar::colour_of(name);
+            let c: gpui::Rgba = gpui::hsla(
+                f32::from(h) / 360.0,
+                f32::from(s) / 100.0,
+                f32::from(l) / 100.0,
+                1.0,
+            )
+            .into();
+            [c.r * 255.0, c.g * 255.0, c.b * 255.0]
+        })
+        .collect();
+    // On the line from the background to a disc's fill: the fill itself, or its anti-aliased edge.
+    let on_disc = |p: [f32; 3]| {
+        fills.iter().any(|f| {
+            let k = (0..3)
+                .max_by(|&a, &b| (f[a] - bg[a]).abs().total_cmp(&(f[b] - bg[b]).abs()))
+                .unwrap();
+            let t = (p[k] - bg[k]) / (f[k] - bg[k]);
+            (-0.05..=1.05).contains(&t)
+                && (0..3).all(|c| (bg[c] + t * (f[c] - bg[c]) - p[c]).abs() <= 8.0)
+        })
+    };
+    let mut ink = Vec::new();
+    for y in y0..shot.height() {
+        for x in x0..x1 {
+            let p = shot.get_pixel(x, y).0;
+            if p[..3].iter().any(|&c| c > 96)
+                && !masked(x, y)
+                && !on_disc([p[0], p[1], p[2]].map(f32::from))
+            {
                 ink.push((x, y));
             }
         }
@@ -490,22 +537,25 @@ fn unmasked_ink(fixture: &str, prepare: impl FnOnce(&mut dilla_parity::Driver)) 
     ink
 }
 
-/// Every text of Settings -> Privacy is in the text mask: its rows' labels, key, body text and Compare buttons report
-/// their line boxes. The rows' key and body text were bare GPUI text children, which report none, so their glyphs were
-/// compared as chrome and macOS failed the Linux goldens' chrome gate (0.74 %, allowed 0.4 %).
+/// Every text of Settings -> Privacy is in the text mask: its rows' names, state lines, notes and Compare buttons report
+/// their line boxes, in `trust/privacy` and in `trust/privacy-changed` (the danger "Identity changed"). The rows' key and
+/// body text were once bare GPUI text children, which report none, so their glyphs were compared as chrome and macOS
+/// failed the Linux goldens' chrome gate (0.74 %, allowed 0.4 %).
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),
     ignore = "the headless renderer is Linux and macOS only"
 )]
 fn privacy_text_is_masked() {
-    let ink = unmasked_ink("trust/privacy", |_| {});
-    assert!(
-        ink.is_empty(),
-        "{} bright pixels outside every text line box, first {:?}",
-        ink.len(),
-        &ink[..ink.len().min(5)]
-    );
+    for fixture in ["trust/privacy", "trust/privacy-changed"] {
+        let ink = unmasked_ink(fixture, &["Björn", "Lin", "Mira"], |_| {});
+        assert!(
+            ink.is_empty(),
+            "{fixture}: {} bright pixels outside every text line box, first {:?}",
+            ink.len(),
+            &ink[..ink.len().min(5)]
+        );
+    }
 }
 /// The trust screens' frames do not depend on the host's fonts: with DejaVu Sans as the only system face
 /// (`one_system_font`, the face the CI runner resolves) each frame still equals its golden. The Privacy rows' body text,
@@ -775,4 +825,70 @@ fn the_trust_alert_uses_the_shield(cx: &mut TestAppContext) {
     let copy = bounds(cx, "trust-alert-copy").expect("the copy");
     assert!(name.right() < sep.left(), "a gap after the name");
     assert!(sep.right() < copy.left(), "a gap before the copy");
+}
+
+/// D10: the banner that ships with a key to compare (`TrustAlert::sentence`, "{name}’s safety number changed. Compare
+/// before sending.") draws the shield too, and no separate bold name or separator: its copy names the contact.
+#[gpui::test]
+fn the_sentence_alert_uses_the_shield_and_no_separate_name(cx: &mut TestAppContext) {
+    struct Alert;
+    impl Render for Alert {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(900.0))
+                .child(dilla_desktop_ui::components::dms::TrustAlert::sentence(
+                    "alert",
+                    dilla_desktop::strings::tf("privacy.changedAlert", &[("name", "Mira")]),
+                ))
+        }
+    }
+    install(cx);
+    let (_view, cx) = cx.add_window_view(|_, _| Alert);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        bounds(cx, "trust-alert-glyph-shield").is_some(),
+        "the alert's glyph is the shield"
+    );
+    assert!(bounds(cx, "trust-alert-glyph-x").is_none(), "not the x");
+    assert!(bounds(cx, "trust-alert-copy").is_some(), "the copy");
+    assert!(bounds(cx, "trust-alert-name").is_none(), "no separate name");
+    assert!(bounds(cx, "trust-alert-sep").is_none(), "no separator");
+}
+
+/// Review I1: a changed contact with no key to compare (shared, so no Compare and no not-shared note) still says why under
+/// its one state line: `privacy.changedNoKey` as the row's secondary line, not a dead end. Other rows have no such line.
+#[gpui::test]
+fn a_changed_contact_without_a_key_says_why(cx: &mut TestAppContext) {
+    let mut no_key = contact(1, "Ada");
+    no_key.blocked = Some(dilla_client::state::trust::TrustBlock::UmkChanged);
+    let mut with_key = contact(2, "Bo");
+    with_key.changed_umk = Some("cc".repeat(32));
+    let (_host, cx) = host(cx, state_with(vec![no_key, with_key]));
+    cx.simulate_resize(gpui::size(px(1400.0), px(900.0)));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    let state = bounds(cx, "trust-0-state").expect("row 0's state line");
+    let detail = bounds(cx, "trust-0-detail").expect("row 0 says why there is nothing to compare");
+    assert!(
+        detail.top() >= state.bottom(),
+        "the reason sits under the state"
+    );
+    assert!(
+        state.size.height < px(2.0 * 11.0 * 1.2),
+        "the state stays one line"
+    );
+    assert!(
+        bounds(cx, "trust-0-compare").is_none(),
+        "no Compare without a key"
+    );
+    assert!(
+        bounds(cx, "trust-1-compare").is_some(),
+        "Compare with a key"
+    );
+    assert!(
+        bounds(cx, "trust-1-detail").is_none(),
+        "a row with Compare needs no reason"
+    );
 }

@@ -88,6 +88,7 @@ pub struct TrustRow {
     name: SharedString,
     state: SharedString,
     tone: TrustTone,
+    detail: Option<SharedString>,
     position: GroupPosition,
     control: Vec<AnyElement>,
 }
@@ -104,9 +105,17 @@ impl TrustRow {
             name: name.into(),
             state: state.into(),
             tone,
+            detail: None,
             position: GroupPosition::Only,
             control: Vec::new(),
         }
+    }
+
+    /// A secondary line under the state (`--fg-3`, small, wrapping): why the row offers nothing to do. Debug selector
+    /// `trust-<i>-detail`.
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into());
+        self
     }
 
     pub fn position(mut self, position: GroupPosition) -> Self {
@@ -149,11 +158,20 @@ impl RenderOnce for TrustRow {
             .flex_none()
             .debug_selector(move || format!("trust-{i}-avatar"))
             .child(Avatar::new(("trust-avatar", i), self.name.clone()));
-        // The name and its state: one node, named by the name, described by the state.
+        // The name and its state: one node, named by the name, described by the state (and its reason, when there is one).
+        let description: SharedString = match &self.detail {
+            Some(detail) => format!("{}. {detail}", self.state).into(),
+            None => self.state.clone(),
+        };
+        let detail = self.detail.map(|detail| {
+            trust_note(detail)
+                .pt(px(2.0))
+                .debug_selector(move || format!("trust-{i}-detail"))
+        });
         let text_col = div()
             .id(("trust-text", i))
             .a11y(Role::Label, self.name.clone())
-            .aria_description(self.state.clone())
+            .aria_description(description)
             .flex_1()
             .min_w_0()
             .flex()
@@ -171,7 +189,8 @@ impl RenderOnce for TrustRow {
             .child(
                 trust_state(self.state, self.tone)
                     .debug_selector(move || format!("trust-{i}-state")),
-            );
+            )
+            .children(detail);
         let control = div()
             .flex_none()
             .ml_auto()
