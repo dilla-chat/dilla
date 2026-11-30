@@ -261,6 +261,9 @@ pub struct VoiceUi {
     session: Option<Rc<MediaSession>>,
     /// The stage's focused stream (focus layout), `None`: the grid.
     pub focused: Option<TileKey>,
+    /// The person chose the stage's focus during this call (a click on a tile, Enter on one, Escape or Grid back to the
+    /// grid): a new remote share then no longer takes it ([`auto_focus`]). Cleared when the call ends.
+    pub user_focused: bool,
     /// Task 36c: when each stage tile entered (`d-up`, CallStage.css:56-62) and when the focused tile's face did
     /// (CallStage.css:82). Remembered by tile, because the focus layout draws the tiles under other parents and an element's
     /// own state would be lost, where the web's tile keeps its DOM node.
@@ -564,6 +567,7 @@ pub fn toggle_tile_fullscreen(key: TileKey, window: &mut Window, cx: &mut App) {
     window.focus(&focus, cx);
     let ui = ui_mut(w, cx);
     ui.focused = Some(key.clone());
+    ui.user_focused = true;
     ui.fullscreen = Some(TileFullscreen {
         key,
         made_window,
@@ -920,6 +924,16 @@ fn compare_changed(user: UserId, window: &mut Window, cx: &mut App) {
 }
 
 impl VoiceUi {
+    /// `next` becomes the state the stage draws from: the person's own choice of focus goes when the call does, and a new
+    /// remote share takes the focus ([`auto_focus`]).
+    fn take_state(&mut self, next: Arc<AppState>) {
+        self.user_focused = user_focus_kept(&self.state, &next, self.user_focused);
+        if let Some(share) = auto_focus(&self.state, &next, self) {
+            self.focused = Some(share);
+        }
+        self.state = next;
+    }
+
     /// The stage's focus handle, once the stage has drawn (the arrows and Escape act while it holds the focus).
     pub fn stage_focus_handle(&self) -> Option<FocusHandle> {
         self.stage_focus.clone()
@@ -999,7 +1013,8 @@ pub fn simulate(
     if what == "stranger" {
         // A stream in the room whose identity is no device of the call: `voice-sim stranger <identity>`.
         ui.sim.remotes.push(SfuRemote::Other(person.to_owned()));
-        ui.state = ui.sim.over(ui.state.clone());
+        let next = ui.sim.over(ui.state.clone());
+        ui.take_state(next);
         return Ok(());
     }
     let state = ui.state.clone();
@@ -1023,7 +1038,8 @@ pub fn simulate(
     if what == "paused" {
         // The call is paused by `person`'s changed identity: `voice-sim paused <person>`.
         ui.sim.paused = Some(user);
-        ui.state = ui.sim.over(ui.state.clone());
+        let next = ui.sim.over(ui.state.clone());
+        ui.take_state(next);
         return Ok(());
     }
     // `media`, `speaking`, `camera` and `screen` give the device a verified peer (roster, room and frames); `connecting`
@@ -1070,7 +1086,8 @@ pub fn simulate(
         }
         _ => return Err(format!("unknown voice-sim `{what}`")),
     }
-    ui.state = ui.sim.over(ui.state.clone());
+    let next = ui.sim.over(ui.state.clone());
+    ui.take_state(next);
     Ok(())
 }
 
@@ -1248,7 +1265,7 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
     }
     #[cfg(feature = "test-hooks")]
     let state = ui.sim.over(state);
-    ui.state = state;
+    ui.take_state(state);
     if live && !ui.repainting {
         ui.repainting = true;
         repaint_on_video(window, cx);
@@ -2933,6 +2950,76 @@ pub fn shows_speaking(state: &AppState, channel: ChannelId, device: DeviceId) ->
     !media_hidden(state, channel) && state.voice.speaking.contains(&device)
 }
 
+/// Desktop polish 1 (§5.6): the share tile that takes the stage's focus as the state goes from `prev` to `next`: a remote
+/// screen share that appeared in this device's voice-channel call (it was not a tile of the same call before), unless the
+/// person chose the focus themselves during this call (`ui.user_focused`). Your own share never takes it, nor a share in
+/// a DM call (its box has no focus layout).
+pub fn auto_focus(prev: &AppState, next: &AppState, ui: &VoiceUi) -> Option<TileKey> {
+    if ui.user_focused {
+        return None;
+    }
+    let call = &next.voice.call;
+    let channel = call.channel?;
+    let same_call = call.phase != CallPhase::Idle
+        && prev.voice.call.phase != CallPhase::Idle
+        && prev.voice.call.channel == Some(channel);
+    if !same_call || next.channel(channel).is_none_or(|c| c.kind != 1) {
+        return None;
+    }
+    let own_user = next.account.user_id;
+    let own_device = own_device(next);
+    let before = tiles(prev, channel);
+    tiles(next, channel).into_iter().find(|k| {
+        k.screen && Some(k.user) != own_user && Some(k.device) != own_device && !before.contains(k)
+    })
+}
+
+/// Whether the person's own choice of the stage's focus (`chose`) still holds as the state goes from `prev` to `next`: it
+/// lasts while the call does, and goes when it ends or moves to another channel.
+fn user_focus_kept(prev: &AppState, next: &AppState, chose: bool) -> bool {
+    chose
+        && next.voice.call.phase != CallPhase::Idle
+        && next.voice.call.channel.is_some()
+        && next.voice.call.channel == prev.voice.call.channel
+}
+
+/// A stage tile's caption text, and whether it carries the LIVE tag: a share's is "{name} · screen" with the tag (§5.6),
+/// the own person tile's "{name} (you)", another person's their name.
+fn tile_caption(state: &AppState, channel: &Channel, k: &TileKey) -> (String, bool) {
+    let name = name_of(state, Some(channel), k.user);
+    if k.screen {
+        return (tf("callStage.screenOf", &[("name", &name)]), true);
+    }
+    let own = state
+        .voice
+        .participants(channel.id)
+        .iter()
+        .any(|p| p.device_id == k.device && p.own);
+    if own {
+        (tf("callStage.tile.you", &[("name", &name)]), false)
+    } else {
+        (name, false)
+    }
+}
+
+/// A stage tile's edge, its width and colour (§5.6): the keyboard's selection a 2px `--accent`, a speaking tile a 1px
+/// inset `rgba(124,255,142,.6)`, any other the 1px hairline.
+fn tile_edge(speaking: bool, selected: bool) -> (f32, gpui::Hsla) {
+    if selected {
+        (m::TILE_EDGE_STRONG, color::ACCENT)
+    } else if speaking {
+        (
+            m::TILE_EDGE,
+            gpui::Hsla {
+                a: 0.6,
+                ..color::OK
+            },
+        )
+    } else {
+        (m::TILE_EDGE, color::HAIRLINE)
+    }
+}
+
 /// The tiles whose meter is fading out at this draw: `speaking` is who is drawn speaking now; a tile that was and is not has
 /// its meter drawn for `--duration-fast` longer, falling to clear (the web's `opacity` transition), and one redraw takes it
 /// off. Nothing is drawn, and nothing scheduled, with reduced motion.
@@ -3322,10 +3409,12 @@ fn stage_key(key: &str, n: usize, window: WindowId, cx: &mut App) {
         "enter" | "space" => {
             if let Some(ch) = channel {
                 ui.focused = tiles(&ui.state, ch).get(ui.selected).cloned();
+                ui.user_focused = true;
             }
         }
         "escape" => {
-            ui.focused = None;
+            // Back to the grid is the person's choice too; an Escape that only closes the share menu is none.
+            ui.user_focused |= ui.focused.take().is_some();
             ui.share_menu = false;
         }
         _ => {}
@@ -3609,12 +3698,8 @@ fn tile(
                     )
                 })
         });
-    // Signal §5.6: the own tile is "{name} (you)".
-    let title = if own && !k.screen {
-        tf("callStage.tile.you", &[("name", &name)])
-    } else {
-        name.clone()
-    };
+    // Signal §5.6: the own tile is "{name} (you)", a share "{name} · screen" with the LIVE tag.
+    let (title, live) = tile_caption(state, channel, k);
     let muted = p.is_some_and(|p| p.muted() || p.deafened());
     let deafened = p.is_some_and(VoiceParticipant::deafened);
     // CallTile.tsx: another person's tile says their volume while it is not 100 (the own tile and a screen have none).
@@ -3632,11 +3717,7 @@ fn tile(
     };
     // The web draws the tile's edge as an inset shadow, which moves nothing; here it is a border, inside which absolute
     // children are placed, so their insets are counted from the tile's outer edge.
-    let edge = if speaking || selected {
-        m::TILE_EDGE_STRONG
-    } else {
-        m::TILE_EDGE
-    };
+    let (edge, edge_color) = tile_edge(speaking, selected);
     let media = match video {
         Some(image) => {
             let selector = format!(
@@ -3702,8 +3783,9 @@ fn tile(
         .flex()
         .items_center()
         .gap(px(m::CAPTION_GAP))
-        // CallTile.tsx's stage caption: the mute glyph, the name, then the three-bar live meter (drawn while speaking; it
-        // holds its room otherwise).
+        // CallTile.tsx's stage caption: a share's LIVE tag (the prototype's, §5.6), the mute glyph, the name, then the
+        // three-bar live meter (drawn while speaking; it holds its room otherwise).
+        .when(live, |d| d.child(live_tag()))
         .when(deafened, |d| {
             d.child(
                 Icon::new(IconName::HeadphoneOff)
@@ -3795,13 +3877,7 @@ fn tile(
         .rounded(radius::XL)
         .bg(color::STAGE_TILE)
         .border(px(edge))
-        .border_color(if speaking {
-            color::OK
-        } else if selected {
-            color::ACCENT
-        } else {
-            color::HAIRLINE
-        })
+        .border_color(edge_color)
         .cursor_pointer()
         .on_mouse_down(gpui::MouseButton::Right, move |e, window, cx| {
             menu::open(wid(window), menu_key.clone(), e.position, cx);
@@ -3844,6 +3920,7 @@ fn tile(
                     ui.selected = at;
                 }
                 ui.pointer = true;
+                ui.user_focused = true;
                 ui.focused = if ui.focused.as_ref() == Some(&key) {
                     None
                 } else {
@@ -3920,7 +3997,9 @@ fn tile_tools(edge: f32, key: TileKey, full: bool) -> AnyElement {
                     let w = wid(window);
                     exit_tile_fullscreen(w, cx);
                     if ui_of(w, cx).is_some() {
-                        ui_mut(w, cx).focused = None;
+                        let ui = ui_mut(w, cx);
+                        ui.focused = None;
+                        ui.user_focused = true;
                     }
                     window.refresh();
                 })
@@ -6337,6 +6416,122 @@ mod tests {
         assert_eq!(band(2), (0.46, 560.0));
         assert_eq!(band(4), (0.46, 420.0));
         assert_eq!(band(12), (0.315, 340.0));
+    }
+
+    /// Task 11: `state_with`'s call with this device (1) and person 2 heard, in phase `In`; `screens` are the devices a
+    /// screen stream arrives from, and `own_share` this device's own share.
+    fn share_call(screens: &[u8], own_share: bool) -> AppState {
+        let (mut s, ch) = state_with(&[(1, 1, flags::IN_CALL), (2, 2, flags::IN_CALL)]);
+        in_call(&mut s, &ch, 1, (&[2], &[2], &[2], screens));
+        s.voice.call.phase = CallPhase::In;
+        s.voice.share.screen = own_share;
+        s
+    }
+
+    fn share_of(device: u8) -> TileKey {
+        TileKey {
+            user: UserId([device; 16]),
+            device: DeviceId([device; 16]),
+            screen: true,
+        }
+    }
+
+    /// Desktop polish 1 (§5.6): a remote share that appears in the call takes the stage's focus.
+    #[test]
+    fn a_new_remote_share_takes_focus() {
+        let ui = VoiceUi::default();
+        let before = share_call(&[], false);
+        let after = share_call(&[2], false);
+        assert_eq!(auto_focus(&before, &after, &ui), Some(share_of(2)));
+        assert_eq!(
+            auto_focus(&after, &after, &ui),
+            None,
+            "a share that was there already takes nothing"
+        );
+        // A DM call's box has no focus layout: its shares take nothing.
+        let mut dm_before = before.clone();
+        let mut dm_after = after.clone();
+        for s in [&mut dm_before, &mut dm_after] {
+            s.channels[0].kind = 3;
+        }
+        assert_eq!(auto_focus(&dm_before, &dm_after, &ui), None, "a DM call");
+    }
+
+    /// Your own share never takes the focus.
+    #[test]
+    fn your_own_share_does_not() {
+        let ui = VoiceUi::default();
+        let before = share_call(&[], false);
+        let after = share_call(&[], true);
+        assert!(
+            tiles(&after, LOUNGE).contains(&share_of(1)),
+            "the own share's tile"
+        );
+        assert_eq!(auto_focus(&before, &after, &ui), None);
+    }
+
+    /// A tile the person focused (or the grid they went back to) during this call keeps the stage as they left it; the
+    /// choice goes with the call.
+    #[test]
+    fn a_tile_you_focused_keeps_focus() {
+        let ui = VoiceUi {
+            user_focused: true,
+            ..VoiceUi::default()
+        };
+        let before = share_call(&[], false);
+        let after = share_call(&[2], false);
+        assert_eq!(auto_focus(&before, &after, &ui), None);
+        assert!(user_focus_kept(&before, &after, true), "the call goes on");
+        let mut ended = after.clone();
+        ended.voice.call.phase = CallPhase::Idle;
+        ended.voice.call.channel = None;
+        assert!(!user_focus_kept(&after, &ended, true), "the call ended");
+        let mut moved = after.clone();
+        moved.voice.call.channel = Some(ChannelId([8; 16]));
+        assert!(!user_focus_kept(&after, &moved, true), "another call");
+    }
+
+    /// Desktop polish 1 (§5.6): a share tile's caption is "{name} · screen" with the LIVE tag; a person tile's is their
+    /// name and no tag.
+    #[test]
+    fn a_share_tile_says_screen_and_live() {
+        let s = share_call(&[2], true);
+        let ch = s.channels[0].clone();
+        let name = name_of(&s, Some(&ch), UserId([2; 16]));
+        assert_eq!(
+            tile_caption(&s, &ch, &share_of(2)),
+            (tf("callStage.screenOf", &[("name", &name)]), true)
+        );
+        assert_eq!(tf("callStage.screenOf", &[("name", "Sam")]), "Sam · screen");
+        let own = name_of(&s, Some(&ch), UserId([1; 16]));
+        assert_eq!(
+            tile_caption(&s, &ch, &share_of(1)),
+            (tf("callStage.screenOf", &[("name", &own)]), true),
+            "your own share"
+        );
+        let person = TileKey {
+            screen: false,
+            ..share_of(2)
+        };
+        assert_eq!(tile_caption(&s, &ch, &person), (name, false));
+    }
+
+    /// Desktop polish 1 (§5.6): the speaking edge is a 1px inset `rgba(124,255,142,.6)`; the keyboard's selection keeps
+    /// its 2px `--accent`; a quiet tile its 1px hairline.
+    #[test]
+    fn the_speaking_edge_is_one_px_soft() {
+        let (w, c) = tile_edge(true, false);
+        assert_eq!(w, 1.0);
+        assert_eq!(
+            c,
+            gpui::Hsla {
+                a: 0.6,
+                ..color::OK
+            }
+        );
+        assert_eq!(tile_edge(false, true), (m::TILE_EDGE_STRONG, color::ACCENT));
+        assert_eq!(tile_edge(true, true), (m::TILE_EDGE_STRONG, color::ACCENT));
+        assert_eq!(tile_edge(false, false), (m::TILE_EDGE, color::HAIRLINE));
     }
 }
 

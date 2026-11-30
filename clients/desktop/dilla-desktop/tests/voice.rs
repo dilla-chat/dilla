@@ -373,6 +373,43 @@ fn stage_tile_per_stream_focuses_share(cx: &mut TestAppContext) {
     assert_eq!(area(cx, |ui| ui.focused.clone()), None);
 }
 
+/// `state(n)` with screen streams arriving from `screens` (person 1 alone in `state`).
+fn sharing(n: u8, screens: &[u8]) -> Arc<AppState> {
+    let mut s = (*state(n)).clone();
+    s.voice.screen_streams = screens.iter().map(|i| DeviceId([100 + i; 16])).collect();
+    Arc::new(s)
+}
+
+/// Desktop polish 1 (§5.6), through the shell's sync: a remote share that appears in the call takes the stage's focus;
+/// once the person chose a tile (or the grid) by hand, the next share leaves the stage as they left it, until the call
+/// ends.
+#[gpui::test]
+fn a_new_remote_share_takes_the_stage_s_focus_until_you_choose(cx: &mut TestAppContext) {
+    let cx = host(cx, sharing(4, &[]));
+    assert_eq!(area(cx, |ui| ui.focused.clone()), None, "no share yet");
+    cx.update(|window, cx| voice::sync(voice::wid(window), sharing(4, &[1]), None, cx));
+    let share = |i: u8| voice::TileKey {
+        user: UserId([i; 16]),
+        device: DeviceId([100 + i; 16]),
+        screen: true,
+    };
+    assert_eq!(area(cx, |ui| ui.focused.clone()), Some(share(1)));
+    assert!(!area(cx, |ui| ui.user_focused));
+    redraw(cx);
+    // The person goes back to the grid with the keyboard: their choice holds against the next share.
+    let focus = stage_focus(cx);
+    cx.update(|window, cx| focus.focus(window, cx));
+    press(cx, "escape");
+    assert!(area(cx, |ui| ui.user_focused));
+    cx.update(|window, cx| voice::sync(voice::wid(window), sharing(4, &[1, 2]), None, cx));
+    assert_eq!(area(cx, |ui| ui.focused.clone()), None, "the grid holds");
+    // The call ends: the choice goes with it.
+    let mut idle = (*sharing(4, &[1, 2])).clone();
+    idle.voice.call = OwnCall::default();
+    cx.update(|window, cx| voice::sync(voice::wid(window), Arc::new(idle), None, cx));
+    assert!(!area(cx, |ui| ui.user_focused), "cleared with the call");
+}
+
 /// Package 8b (VoiceView.tsx `personMenu`, Signal §5.4): a right-click on another person's tile opens their menu (their
 /// volume, Profile, Message, Mute for me, Copy username); Shift+F10 on the own tile opens yours (Mute, Deafen, Profile,
 /// Move to the server's other voice channel with its head count, the AFK channel left out, and Leave voice). Escape closes.
