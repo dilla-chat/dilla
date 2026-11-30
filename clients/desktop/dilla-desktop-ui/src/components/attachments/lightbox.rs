@@ -181,6 +181,36 @@ mod tests {
         assert_eq!(frames_painted(cx, true, draw), 1, "reduced motion");
     }
 
+    /// Task 17 (Jonas 2026-11-30): a picture taller than the window is fitted into the lightbox, not laid out past it.
+    #[gpui::test]
+    fn a_tall_picture_fits_the_lightbox(cx: &mut gpui::TestAppContext) {
+        use crate::picture::testing::png_sized;
+        let image = png_sized(40, 1500);
+        let (sprites, scale) = crate::components::attachments::testing::sprites(
+            cx,
+            move |_: &mut gpui::Window, cx: &mut App| {
+                div()
+                    .relative()
+                    .size_full()
+                    .child(lightbox(props(Some(image.clone()), cx), cx))
+                    .into_any_element()
+            },
+        );
+        let viewport = cx.update(|cx| {
+            cx.windows()
+                .first()
+                .and_then(|w| w.update(cx, |_, window, _| window.viewport_size()).ok())
+        });
+        let viewport = viewport.expect("the window");
+        let picture = sprites.last().expect("the picture").bounds;
+        let bottom = (picture.origin.y.0 + picture.size.height.0) / scale;
+        assert!(
+            bottom <= f32::from(viewport.height) + 0.5,
+            "the picture ends at {bottom}, in a {} high window",
+            f32::from(viewport.height)
+        );
+    }
+
     /// A click on the backdrop, outside the picture and its bar, closes the lightbox (Jonas, 2026-11-26; the old
     /// `<dialog>` did not); a click on the picture or on the bar does not.
     #[gpui::test]

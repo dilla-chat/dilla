@@ -167,8 +167,13 @@ impl Element for RoundedPicture {
                 px(0.0)
             }
         };
+        // The box's own aspect, pinned: without one, GPUI's `Img` takes the picture's, which taffy keeps as a minimum
+        // height (width over ratio), so a picture taller than its box was laid out below it; the box's rectangular clip
+        // then cut its rounded bottom corners square, and a `Cover` crop sat at the top instead of the centre.
+        let ratio = f32::from(bounds.size.width) / f32::from(bounds.size.height).max(f32::EPSILON);
         let picture = img(self.source.clone())
             .size_full()
+            .aspect_ratio(ratio)
             .object_fit(fit)
             .rounded_tl(r(reached.top_left, self.corners.top_left))
             .rounded_tr(r(reached.top_right, self.corners.top_right))
@@ -236,6 +241,101 @@ pub(crate) mod testing {
             gpui::ImageFormat::Png,
             PNG.to_vec(),
         ))
+    }
+
+    /// A `w` x `h` grey PNG (8-bit greyscale, stored deflate): a still picture of any shape.
+    pub fn png_sized(w: u32, h: u32) -> Arc<gpui::Image> {
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut crc = !0u32;
+            for &b in bytes {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    crc = if crc & 1 == 1 {
+                        (crc >> 1) ^ 0xedb8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            !crc
+        }
+        fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            let start = out.len();
+            out.extend_from_slice(kind);
+            out.extend_from_slice(data);
+            let crc = crc32(&out[start..]);
+            out.extend_from_slice(&crc.to_be_bytes());
+        }
+        // Each row: filter 0, then `w` mid-grey samples.
+        let mut raw = Vec::new();
+        for _ in 0..h {
+            raw.push(0u8);
+            raw.extend(std::iter::repeat_n(0x80u8, w as usize));
+        }
+        assert!(raw.len() <= 0xffff, "one stored block");
+        let mut zlib = vec![0x78, 0x01, 0x01];
+        let len = raw.len() as u16;
+        zlib.extend_from_slice(&len.to_le_bytes());
+        zlib.extend_from_slice(&(!len).to_le_bytes());
+        zlib.extend_from_slice(&raw);
+        let (mut a, mut b) = (1u32, 0u32);
+        for &x in &raw {
+            a = (a + u32::from(x)) % 65521;
+            b = (b + a) % 65521;
+        }
+        zlib.extend_from_slice(&((b << 16) | a).to_be_bytes());
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&w.to_be_bytes());
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 0, 0, 0, 0]);
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        chunk(&mut out, b"IHDR", &ihdr);
+        chunk(&mut out, b"IDAT", &zlib);
+        chunk(&mut out, b"IEND", &[]);
+        Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, out))
+    }
+
+    /// Every picture a host drawing `build` paints (with `rounded_only`, every rounded one) lies inside its content mask
+    /// (the rectangle its box clips to), so its rounded corners are on screen; answers how many it checked. A square
+    /// picture may overflow its mask (`exact_cover`'s bands are clipped on purpose).
+    pub fn pictures_stay_in_their_masks(
+        cx: &mut gpui::TestAppContext,
+        what: &str,
+        rounded_only: bool,
+        build: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> usize {
+        let (sprites, _) = crate::components::attachments::testing::sprites(cx, build);
+        let mut rounded = 0;
+        for s in sprites.iter() {
+            let c = s.corner_radii;
+            if rounded_only
+                && [c.top_left, c.top_right, c.bottom_left, c.bottom_right]
+                    .iter()
+                    .all(|r| r.0 == 0.0)
+            {
+                continue;
+            }
+            rounded += 1;
+            let (b, m) = (s.bounds, s.content_mask.bounds);
+            let inside = b.origin.x.0 >= m.origin.x.0 - 0.5
+                && b.origin.y.0 >= m.origin.y.0 - 0.5
+                && b.origin.x.0 + b.size.width.0 <= m.origin.x.0 + m.size.width.0 + 0.5
+                && b.origin.y.0 + b.size.height.0 <= m.origin.y.0 + m.size.height.0 + 0.5;
+            assert!(
+                inside,
+                "{what}: a picture of {}x{} at ({}, {}) leaves its {}x{} box at ({}, {})",
+                b.size.width.0,
+                b.size.height.0,
+                b.origin.x.0,
+                b.origin.y.0,
+                m.size.width.0,
+                m.size.height.0,
+                m.origin.x.0,
+                m.origin.y.0
+            );
+        }
+        rounded
     }
 
     /// The corner radii of every picture a host drawing `build` paints, in painting order, in logical px.
@@ -331,6 +431,36 @@ mod tests {
             .last()
             .expect("the picture");
         assert_eq!(c, Corners::all(px(7.0)), "filling: the inner radius");
+    }
+
+    /// Task 17 (Jonas 2026-11-30): a picture taller than its box stays in the box, `Cover` and `Contain` alike. GPUI's
+    /// `Img` takes the picture's own aspect as its minimum height, which laid a portrait picture out below its box: its
+    /// rounded bottom corners were cut square by the box's rectangular clip.
+    #[gpui::test]
+    fn a_tall_picture_stays_in_its_box(cx: &mut gpui::TestAppContext) {
+        use gpui::Styled;
+        let portrait = testing::decoded(cx, 48, 64);
+        for fit in ["cover", "contain"] {
+            let image = portrait.clone();
+            let n = testing::pictures_stay_in_their_masks(cx, fit, false, move |_, _| {
+                div()
+                    .w(px(160.0))
+                    .h(px(90.0))
+                    .overflow_hidden()
+                    .child(rounded_picture(
+                        ImageSource::Render(image.clone()),
+                        px(8.0),
+                        px(1.0),
+                        if fit == "cover" {
+                            ObjectFit::Cover
+                        } else {
+                            ObjectFit::Contain
+                        },
+                    ))
+                    .into_any_element()
+            });
+            assert_eq!(n, 1, "{fit}: one picture");
+        }
     }
 
     /// The corners a fitted picture reaches: all when it fills the box, none when it is letterboxed, two when it sits
