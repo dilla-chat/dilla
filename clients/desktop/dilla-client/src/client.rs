@@ -1008,6 +1008,56 @@ impl Inner {
     }
 }
 
+/// Test-only fault injection (feature `testing`): a device's structure reads wait until released, so a test can land a
+/// change on the instance between the device's ready and the first list it reads.
+#[cfg(feature = "testing")]
+pub mod structure_faults {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    use tokio::sync::watch;
+
+    static HELD: Mutex<Option<HashMap<[u8; 16], watch::Sender<bool>>>> = Mutex::new(None);
+
+    fn held_map() -> std::sync::MutexGuard<'static, Option<HashMap<[u8; 16], watch::Sender<bool>>>>
+    {
+        HELD.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Every structure read of `device` from now on waits until [`release_structure_reads`].
+    pub fn hold_structure_reads(device: [u8; 16]) {
+        held_map()
+            .get_or_insert_with(HashMap::new)
+            .insert(device, watch::channel(false).0);
+    }
+
+    /// Lets `device`'s held structure reads (and later ones) go.
+    pub fn release_structure_reads(device: [u8; 16]) {
+        if let Some(tx) = held_map().as_mut().and_then(|m| m.remove(&device)) {
+            tx.send_replace(true);
+        }
+    }
+
+    /// Whether a structure read of `device` is waiting for [`release_structure_reads`].
+    pub fn structure_read_waiting(device: [u8; 16]) -> bool {
+        held_map()
+            .as_ref()
+            .and_then(|m| m.get(&device))
+            .is_some_and(|tx| tx.receiver_count() > 0)
+    }
+
+    pub(super) async fn held(device: [u8; 16]) {
+        let rx = held_map()
+            .as_ref()
+            .and_then(|m| m.get(&device))
+            .map(watch::Sender::subscribe);
+        if let Some(mut rx) = rx {
+            let _ = rx.wait_for(|go| *go).await;
+        }
+    }
+}
+
 async fn load_structure(api: &Api) -> Result<Loaded, ClientError> {
     let net = |e: crate::sync::api::ApiError| ClientError::Sync(e.code);
     let communities = decode_communities(&api.list_communities().await.map_err(net)?)
@@ -1961,6 +2011,8 @@ impl Publisher {
         // group changed first): the store may still hold a message removed while this device was away.
         let generation = removals.as_ref().map(|_| self.removals.start());
         let seq = self.structure.start();
+        #[cfg(feature = "testing")]
+        let device = self.own_device;
         tokio::spawn(async move {
             if let (Some(inner), Some((generation, started))) = (removals, generation) {
                 let unread = crate::sync::removals::recover_moderation_removals(&inner).await;
@@ -1970,6 +2022,8 @@ impl Publisher {
                     answers: (started, unread),
                 });
             }
+            #[cfg(feature = "testing")]
+            structure_faults::held(device).await;
             if let Ok(loaded) = load_structure(&api).await {
                 let _ = updates.send(Update::Loaded(seq, Box::new(loaded)));
             }
@@ -2045,7 +2099,8 @@ impl Publisher {
             .iter()
             .map(|c| (c.id, c.name.clone()))
             .collect();
-        if let Some(before) = self.listed.replace(names) {
+        let before = self.listed.replace(names);
+        if let Some(before) = &before {
             // controller.ts 3073-3100: a server the previous read listed and this one does not, that this account did
             // not leave or delete, is a removal. A server listed again drops its notice (a superset of the web's
             // join-only drop: a join made elsewhere shows up in the list alone).
@@ -2054,7 +2109,7 @@ impl Publisher {
                     .self_removed
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let fresh = notices(&before, &now, &mine, &mut self.removal_seq);
+                let fresh = notices(before, &now, &mine, &mut self.removal_seq);
                 for c in &now {
                     mine.listed(*c);
                 }
@@ -2070,40 +2125,59 @@ impl Publisher {
                 .len()
                 .saturating_sub(REMOVALS_MAX);
             self.state.removal_notices.drain(..over);
-            let rejoined: Vec<CommunityId> = now
+        }
+        let rejoined: Vec<CommunityId> = match &before {
+            Some(before) => now
                 .iter()
                 .filter(|c| !before.contains_key(c))
                 .copied()
-                .collect();
-            if !rejoined.is_empty() {
-                // Jonas (2026-11-13), stricter than the web: a server joined again keeps its history hidden until each
-                // text group's removal feed is read (a moderator may have removed a message while the account was
-                // out). The rejoin's activation reads it at once (`Engine::activate`); a group that stays active is
-                // read by the retry, whose 404 resyncs a lost leaf first.
+                .collect(),
+            // The first read this client lands has no earlier list to compare with, yet the account may have been
+            // admitted again since this device's ready: the ready's catch-up or removal-feed read met the lost leaf
+            // and its resync was refused (not-member), and the join landed before this read. A listed server holding
+            // a group this client was told it is no longer a member of is one joined again.
+            None => {
                 let rows = self.engine.groups().await;
-                let groups = loaded
-                    .channels
-                    .iter()
-                    .filter(|c| rejoined.contains(&c.community_id))
-                    .filter_map(|c| c.text_group_id.map(|g| g.0))
-                    .chain(
-                        rows.iter()
-                            .filter(|r| {
-                                r.kind == 0
-                                    && r.community_id
-                                        .is_some_and(|c| rejoined.contains(&CommunityId(c)))
-                            })
-                            .map(|r| r.group_id),
-                    );
-                self.removals.unread.extend(groups);
-                self.retry_removals();
+                now.iter()
+                    .filter(|c| {
+                        rows.iter().any(|r| {
+                            r.kind == 0
+                                && r.community_id == Some(c.0)
+                                && self.not_member.contains(&GroupId(r.group_id))
+                        })
+                    })
+                    .copied()
+                    .collect()
             }
-            // controller.ts `joinPath`: a server joined again resyncs what was refused while the account was out. This
-            // client learns of the join from the list (it may have been made elsewhere), so a server the previous load
-            // left out is one joined again.
-            for c in rejoined {
-                self.engine.rejoined(c.0);
-            }
+        };
+        if !rejoined.is_empty() {
+            // Jonas (2026-11-13), stricter than the web: a server joined again keeps its history hidden until each
+            // text group's removal feed is read (a moderator may have removed a message while the account was
+            // out). The rejoin's activation reads it at once (`Engine::activate`); a group that stays active is
+            // read by the retry, whose 404 resyncs a lost leaf first.
+            let rows = self.engine.groups().await;
+            let groups = loaded
+                .channels
+                .iter()
+                .filter(|c| rejoined.contains(&c.community_id))
+                .filter_map(|c| c.text_group_id.map(|g| g.0))
+                .chain(
+                    rows.iter()
+                        .filter(|r| {
+                            r.kind == 0
+                                && r.community_id
+                                    .is_some_and(|c| rejoined.contains(&CommunityId(c)))
+                        })
+                        .map(|r| r.group_id),
+                );
+            self.removals.unread.extend(groups);
+            self.retry_removals();
+        }
+        // controller.ts `joinPath`: a server joined again resyncs what was refused while the account was out. This
+        // client learns of the join from the list (it may have been made elsewhere), so a server the previous load
+        // left out is one joined again.
+        for c in rejoined {
+            self.engine.rejoined(c.0);
         }
         self.state.communities = loaded.communities;
         self.state.communities_loaded = true;
