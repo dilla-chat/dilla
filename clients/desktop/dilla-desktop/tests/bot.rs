@@ -588,6 +588,61 @@ fn a_pressed_chip_field_takes_the_typing() {
 mod support;
 use support::world;
 
+/// Reads the client's state from one snapshot, taken and let go of before `read` runs, so `read` holds no lock on the
+/// client's state channel.
+///
+/// A `watch::Ref` holds the channel's read lock: std's `RwLock`, which queues a new reader behind a waiting writer. A
+/// second `borrow()` on a thread whose first guard is still alive deadlocks once the client's publisher calls `send`
+/// between the two: the publisher waits for the first guard, the second borrow waits for the publisher, and the client
+/// heartbeats on while nothing settles. The selfrole and announcement settle loops read the last row under one borrow and
+/// the row count under a second, in one expression, and hung `selfrole_commands_list_add_and_remove` for an hour in a
+/// loaded ci:local run.
+fn read_state<T>(
+    state: &tokio::sync::watch::Receiver<std::sync::Arc<dilla_client::state::AppState>>,
+    read: impl FnOnce(&dilla_client::state::AppState) -> T,
+) -> T {
+    let snapshot = state.borrow().clone();
+    read(&snapshot)
+}
+
+/// The last private result of `conversation` once the conversation holds `sent` rows and that row settled.
+fn settled_last(
+    state: &dilla_client::state::AppState,
+    conversation: &dilla_client::state::bot::Conversation,
+    sent: usize,
+) -> Option<(dilla_client::state::bot::ResultStatus, String)> {
+    let rows = state.bot.results(conversation);
+    rows.last()
+        .filter(|r| {
+            rows.len() == sent && r.status != dilla_client::state::bot::ResultStatus::Pending
+        })
+        .map(|r| (r.status, r.text.clone()))
+}
+
+/// [`read_state`] has let go of the state channel's read lock when its reader runs: a publish the reader starts and waits
+/// for completes. Holding the guard across the reader (the settle loops' old expression) leaves the publish waiting on it,
+/// which is the first half of their deadlock; the reader's own second borrow is the other.
+#[test]
+fn a_state_read_holds_no_lock_while_its_reader_waits_for_a_publish() {
+    use std::sync::{Arc, mpsc};
+
+    use dilla_client::state::AppState;
+
+    let (tx, rx) = tokio::sync::watch::channel(Arc::new(AppState::default()));
+    let tx = Arc::new(tx);
+    let published = read_state(&rx, |_| {
+        let (done, finished) = mpsc::channel();
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            tx.send_replace(Arc::new(AppState::default()));
+            let _ = done.send(());
+        });
+        finished.recv_timeout(Duration::from_secs(10)).is_ok()
+    });
+    assert!(published, "the publish waited on the reader's lock");
+    assert!(rx.has_changed().unwrap(), "the publish landed");
+}
+
 /// A fresh data directory under `target/`.
 fn scratch_dir(tag: &str) -> PathBuf {
     let dir = world::repo_root().join(format!("target/{tag}-{}", std::process::id()));
@@ -1662,15 +1717,9 @@ fn selfrole_commands_list_add_and_remove(cx: &mut gpui::TestAppContext) {
         sent += 1;
         for _ in 0..600 {
             cx.run_until_parked();
-            let last = client
-                .state()
-                .borrow()
-                .bot
-                .results(&conversation)
-                .last()
-                .filter(|_| client.state().borrow().bot.results(&conversation).len() == sent)
-                .map(|r| (r.status, r.text.clone()));
-            if let Some(last) = last.filter(|(s, _)| *s != ResultStatus::Pending) {
+            if let Some(last) =
+                read_state(&client.state(), |s| settled_last(s, &conversation, sent))
+            {
                 return last;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -1780,15 +1829,14 @@ fn role_commands_grant_then_ask_and_revoke(cx: &mut gpui::TestAppContext) {
     let settled = |cx: &mut gpui::VisualTestContext, row: Option<u64>| -> (ResultStatus, String) {
         for _ in 0..600 {
             cx.run_until_parked();
-            let found = {
-                let state = client.state().borrow().clone();
+            let found = read_state(&client.state(), |state| {
                 let rows = state.bot.results(&conversation);
                 match row {
                     Some(id) => rows.iter().find(|r| r.id == id),
                     None => rows.first().filter(|_| rows.len() == 1),
                 }
                 .map(|r| (r.status, r.text.clone()))
-            };
+            });
             if let Some(found) = found.filter(|(s, _)| *s != ResultStatus::Pending) {
                 return found;
             }
@@ -1975,15 +2023,9 @@ fn an_announcement_scheduled_from_the_editor_is_listed(cx: &mut gpui::TestAppCon
         for _ in 0..600 {
             cx.run_until_parked();
             drive(cx);
-            let last = client
-                .state()
-                .borrow()
-                .bot
-                .results(&conversation)
-                .last()
-                .filter(|_| client.state().borrow().bot.results(&conversation).len() == sent)
-                .map(|r| (r.status, r.text.clone()));
-            if let Some(last) = last.filter(|(s, _)| *s != ResultStatus::Pending) {
+            if let Some(last) =
+                read_state(&client.state(), |s| settled_last(s, &conversation, sent))
+            {
                 return last;
             }
             std::thread::sleep(Duration::from_millis(50));
