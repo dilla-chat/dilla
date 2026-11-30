@@ -92,4 +92,10 @@ export const signalSettings = {
     'Allow Dilla in System Settings → Privacy & Security → Input Monitoring',
   'signalSettings.keyboard.bodyGlobal':
     'Mute, deafen and push to talk work in other apps too; the other shortcuts work while the Dilla window is active.',
+  // Desktop polish 1 fix wave (Jonas 2026-11-30, "Refuse all printable"): a key kept from before that types text no
+  // longer works, and its row says so; push to talk's hint and prompt with "Shortcuts work in other apps" on.
+  'signalSettings.keyboard.dropped': 'Your key {key} types text, so it no longer works. Change it or reset it.',
+  'signalSettings.voice.pttHintGlobal':
+    'Works in other apps too. Any key that doesn’t type text, such as F5 or Insert, or a key held with Ctrl or Alt.',
+  'signalSettings.voice.pttPromptGlobal': 'Press the key or keys to use. Escape cancels. It works in other apps too.',
 } as const;

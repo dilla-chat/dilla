@@ -1,6 +1,4 @@
 export const utility = {
-  // The pins dialog's own button (desktop polish 1); the message menu keeps its 'unpin'.
-  'pins.unpin': 'Unpin',
   'poll.asked': '{name} asked:',
   'poll.botName': 'Glenn',
   'poll.titleWithoutChannel': 'New poll', 'poll.title': 'New poll in #{channel}', 'poll.closedTag': 'CLOSED', 'poll.cancel': 'Cancel', 'poll.post': 'Post poll', 'poll.dismiss': 'Close',

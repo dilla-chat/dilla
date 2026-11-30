@@ -2,9 +2,10 @@
 //! Keyboard): opt-in, no default key, and it acts only while the key is held and this window has the focus.
 //!
 //! The key, like the mute and deafen keys of Settings -> Keyboard, is a [`Chord`]: any key that does not type text, alone
-//! or with Ctrl, Alt, Shift or Cmd (desktop polish 1, issue #162). A plain letter or digit, Space, Enter, Tab and Escape
-//! stay refused, alone or with Shift only ([`Chord::types_text`]): a push-to-talk key that types would open the
-//! microphone while the person types. The preference `voice.pttChord` holds the chord as GPUI writes a keystroke (`f5`,
+//! or with Ctrl, Alt, Shift or Cmd (desktop polish 1, issue #162). Every key that types a character (a letter, a digit,
+//! punctuation or a symbol, on any layout), Space, Enter, Tab and Escape stay refused, alone or with Shift only
+//! ([`Chord::types_text`], Jonas 2026-11-30 "Refuse all printable"): a push-to-talk key that types would open the
+//! microphone while the person types, in Dilla or, with the system-wide switch on, in any app. The preference `voice.pttChord` holds the chord as GPUI writes a keystroke (`f5`,
 //! `ctrl-space`); an older build stored a `KeyboardEvent.code` (`Insert`, `F13`, `ScrollLock`), which reads as the same
 //! key ([`stored_chord`]).
 
@@ -131,8 +132,9 @@ impl Chord {
         (known && !MODIFIER_KEYS.contains(&chord.key.as_str())).then_some(chord)
     }
 
-    /// Whether the chord types text or operates the window: a letter or digit (of any script), Space, Enter, Tab or
-    /// Escape, alone or with Shift only. On Windows Ctrl with Alt and one character counts too: AltGr arrives there as
+    /// Whether the chord types text or operates the window: any key that types a character (a letter or digit of any
+    /// script, punctuation or a symbol: `-`, `` ` ``, `§`, `+`), Space, Enter, Tab or Escape, alone or with Shift only
+    /// (Jonas 2026-11-30, "Refuse all printable"). On Windows Ctrl with Alt and one character counts too: AltGr arrives there as
     /// Ctrl+Alt and types `@`, `{` or `€` on many layouts (Linux reports AltGr apart, [`HeldModifiers::altgr`]; macOS has
     /// none).
     pub fn types_text(&self) -> bool {
@@ -144,7 +146,7 @@ impl Chord {
         let mut chars = self.key.chars();
         let one = chars.next().filter(|_| chars.next().is_none());
         if !(self.ctrl || self.alt || self.cmd) {
-            return one.is_some_and(char::is_alphanumeric)
+            return one.is_some()
                 || matches!(self.key.as_str(), "space" | "enter" | "tab" | "escape");
         }
         windows && self.ctrl && self.alt && !self.cmd && one.is_some()
@@ -328,15 +330,15 @@ mod tests {
         Chord::parse(text).unwrap_or_else(|| panic!("{text} does not parse"))
     }
 
-    /// Issue #162: push to talk takes any key that does not type text, alone or with modifiers; a letter, a digit, Space,
-    /// Enter, Tab and Escape on their own are refused.
+    /// Issue #162: push to talk takes any key that does not type text, alone or with modifiers; a key that types a
+    /// character (a letter, a digit, punctuation or a symbol), Space, Enter, Tab and Escape on their own or with Shift
+    /// only are refused (Jonas 2026-11-30, "Refuse all printable"); with Ctrl, Alt or Cmd they bind.
     #[test]
     fn ptt_takes_any_non_text_key_and_chords() {
         for ok in [
             "f5",
             "ctrl-space",
             "alt-1",
-            "`",
             "insert",
             "f13",
             "pause",
@@ -345,14 +347,16 @@ mod tests {
             "shift-f5",
             "ctrl-f14",
             "home",
-            "-",
             "ctrl--",
+            "alt-`",
+            "cmd-§",
         ] {
             assert!(!chord(ok).types_text(), "{ok} types no text");
             assert_eq!(stored_chord(Some(ok)), Some(chord(ok).keystroke()), "{ok}");
         }
         for text in [
-            "a", "1", "space", "enter", "tab", "escape", "shift-a", "shift-1", "å",
+            "a", "1", "space", "enter", "tab", "escape", "shift-a", "shift-1", "å", "-", "`", "/",
+            "'", "§", "+", "=", ",", ".", "´", "<", ";", "[", "\\", "shift--", "shift-§",
         ] {
             assert!(chord(text).types_text(), "{text} types text");
             assert_eq!(stored_chord(Some(text)), None, "{text}");
@@ -372,8 +376,8 @@ mod tests {
             Capture::Accepted("ctrl-space".into())
         );
         assert_eq!(capture("1", alt), Capture::Accepted("alt-1".into()));
-        assert_eq!(capture("`", none), Capture::Accepted("`".into()));
-        for key in ["a", "1", "tab"] {
+        assert_eq!(capture("`", alt), Capture::Accepted("alt-`".into()));
+        for key in ["a", "1", "tab", "`", "-", "§", "+", "/"] {
             assert_eq!(capture(key, none), Capture::Refused, "{key}");
         }
     }

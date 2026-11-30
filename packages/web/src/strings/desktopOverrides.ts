@@ -67,8 +67,9 @@ export const desktopOverrides = {
   'notify.permission.denied': 'Blocked by the system. Allow notifications for Dilla in the system settings.',
   'notify.permission.unsupported': 'This system cannot show notifications.',
   'signalSettings.keyboard.body': 'Shortcuts work while the Dilla window is active.',
-  // Push to talk takes any key that does not type text, alone or with modifiers (desktop polish 1, issue #162).
-  'signalSettings.voice.pttHint': 'Works only while the Dilla window is active. Any key that doesn’t type text, alone or with Ctrl, Alt or Shift.',
+  // Push to talk takes any key that does not type text, alone or with modifiers, and a key that types only held with Ctrl
+  // or Alt (desktop polish 1, issue #162; Jonas 2026-11-30, "Refuse all printable").
+  'signalSettings.voice.pttHint': 'Works only while the Dilla window is active. Any key that doesn’t type text, such as F5 or Insert, or a key held with Ctrl or Alt.',
   'settings.voice.pttPrompt': 'Press the key or keys to use. Escape cancels. It works only while the Dilla window is active.',
   'settings.voice.pttRefused': 'That key types text. Use one that doesn’t, such as F5 or Insert, or hold Ctrl or Alt with it.',
   'voice.micDenied': 'The microphone is blocked. You can listen; allow Dilla to use the microphone in the system settings to talk.',
@@ -120,25 +121,18 @@ export const desktopOverrides = {
   // Brand casing (D12): "Dilla" in sentences.
   'boot.error.status': 'Dilla could not start',
   'boot.loading.status': 'Starting Dilla',
-  'boot.otherTab.status': 'Dilla is open in another tab',
   'boot.storeNewer.detail': 'That data needs data version {found}; this version of Dilla reads up to {supported}. Update to the newer version of Dilla, or ask the host of this server.',
-  'boot.unsupported.detail': 'Dilla needs storage that lasts. Private windows and some privacy settings turn it off. Open this address in a normal window.',
-  'boot.unsupported.status': 'This window cannot keep Dilla’s data',
   'call.ring.notifyBody': 'Open Dilla to answer.',
   'factor.done.next': 'Open Dilla',
-  'notify.body': 'Desktop notifications show while a Dilla tab is open. Nothing is shown when every tab is closed.',
   'onboarding.done.next': 'Open Dilla',
-  'onboarding.keys.printTitle': 'Dilla recovery key for {instance}. You need it to add another browser to your account.',
   'profile.error.chars': 'That has characters Dilla can’t show.',
   'signalSettings.voice.autoHintOn': 'Dilla picks the threshold from your room noise. Turn off to drag the line yourself.',
   'signalSettings.voice.testHint': 'Talk normally. The bar is your level; the white line is where Dilla starts sending your voice. Your voice plays back so you hear what others hear, so wear headphones.',
   'signin.done.next': 'Open Dilla',
   'signin.error.noBackupState': 'This account has no backup to recover from on {instance}. Sign in on a device that still holds this account and open Dilla there; it repairs the backup. Then try again.',
   'signin.login.body': 'Use your Dilla username and password.',
-  'tabs.pausedDetail': 'Dilla moved to another tab. This tab takes over when that one closes, or you can use it here now.',
   'update.required': 'Update Dilla to continue',
   'update.requiredManual': 'Update Dilla with your package manager to continue.',
-  'voice.unsupported.body': 'This browser lacks a feature Dilla needs for voice. Use a current Chromium-based browser or Firefox.',
   // The Bot's features, described from a capital.
   'serverSettings.bot.cap.music.hint': 'Play, queue, skip and volume in voice channels',
   'serverSettings.bot.cap.welcome.hint': 'Greet new members in a channel you pick',

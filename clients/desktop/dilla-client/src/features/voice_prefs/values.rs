@@ -112,6 +112,17 @@ impl VoiceKeys {
         Ok(changed)
     }
 
+    /// The key `prefs` (the device's for mute and deafen, the instance's for push to talk) holds for `action` when it no
+    /// longer binds because it types text, as GPUI writes it: a build before "Refuse all printable" (Jonas 2026-11-30)
+    /// took `-` or `§`, or the file was edited by hand. The action then uses its default (mute, deafen) or no key (push
+    /// to talk), and Settings -> Keyboard says why until the key is changed or reset. `None`: the stored key binds, names
+    /// no key, or there is none.
+    pub fn dropped(prefs: &Prefs, action: VoiceAction) -> Option<String> {
+        let stored = prefs.get::<String>(Self::pref_key(action))?;
+        let chord = super::ptt::Chord::parse(&stored)?;
+        chord.types_text().then(|| chord.keystroke())
+    }
+
     /// The key of `action`.
     pub fn get(&self, action: VoiceAction) -> Option<&str> {
         match action {
@@ -733,6 +744,42 @@ mod tests {
         assert_eq!(VoiceKeys::adopt(&device, &b), Ok(false));
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::remove_dir_all(dir_b);
+    }
+
+    /// Jonas 2026-11-30, "Refuse all printable": a key an earlier build of this batch took (`-`, `§`) no longer binds.
+    /// Mute and deafen fall back to their defaults and push to talk has no key, so nothing toggles or opens the
+    /// microphone while the person types; `dropped` names the stored key, so Settings -> Keyboard can say why, until it
+    /// is changed or reset.
+    #[test]
+    fn a_stored_printable_key_is_dropped_with_its_reason() {
+        let (dir, instance) = temp();
+        let device = Prefs::app(&dir);
+        device.set(MUTE_CHORD, &"-").unwrap();
+        device.set(DEAFEN_CHORD, &"§").unwrap();
+        instance.set(PTT_CHORD, &"`").unwrap();
+        let k = VoiceKeys::read(Some(&device), Some(&instance));
+        assert_eq!(k, VoiceKeys::default());
+        assert_eq!(VoiceValues::read(&instance).ptt_chord, None);
+        assert_eq!(
+            VoiceKeys::dropped(&device, VoiceAction::Mute).as_deref(),
+            Some("-")
+        );
+        assert_eq!(
+            VoiceKeys::dropped(&device, VoiceAction::Deafen).as_deref(),
+            Some("§")
+        );
+        assert_eq!(
+            VoiceKeys::dropped(&instance, VoiceAction::PushToTalk).as_deref(),
+            Some("`")
+        );
+        // A key that binds, or none, is not dropped; Reset clears the reason with the key.
+        VoiceKeys::apply(&device, VoiceAction::Mute, Some("ctrl--")).unwrap();
+        assert_eq!(VoiceKeys::dropped(&device, VoiceAction::Mute), None);
+        VoiceKeys::apply(&device, VoiceAction::Deafen, None).unwrap();
+        assert_eq!(VoiceKeys::dropped(&device, VoiceAction::Deafen), None);
+        VoiceValues::apply(&instance, &Setting::PttChord(None)).unwrap();
+        assert_eq!(VoiceKeys::dropped(&instance, VoiceAction::PushToTalk), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

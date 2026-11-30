@@ -192,6 +192,25 @@ pub fn section_body(cx: &App) -> &'static str {
     }
 }
 
+/// Push to talk's hint under its key in Settings -> Voice: with the switch on it says the key works in other apps too,
+/// not only while Dilla's window is active (review I2).
+pub fn ptt_hint(cx: &App) -> &'static str {
+    if global_keys::on(cx) {
+        t("signalSettings.voice.pttHintGlobal")
+    } else {
+        t("signalSettings.voice.pttHint")
+    }
+}
+
+/// What Settings -> Voice says while push to talk's key listens, as [`ptt_hint`] does.
+pub fn ptt_prompt(cx: &App) -> &'static str {
+    if global_keys::on(cx) {
+        t("signalSettings.voice.pttPromptGlobal")
+    } else {
+        t("settings.voice.pttPrompt")
+    }
+}
+
 /// The switch "Shortcuts work in other apps" (D3: off by default; disabled with the reason where the session has no
 /// backend or no portal).
 pub fn global_switch(cx: &App) -> SettingsRow {
@@ -280,6 +299,17 @@ impl KeyboardSection {
             ptt,
             ..voice_keys::bound(cx)
         }
+    }
+
+    /// The key `action` kept from before "Refuse all printable" (Jonas 2026-11-30) that no longer binds because it types
+    /// text, as the row prints it (`-`, `§`): mute and deafen use their default meanwhile, push to talk has no key. The
+    /// row says so and shows Reset until the key is changed or reset ([`VoiceKeys::dropped`]).
+    pub fn dropped(&self, action: VoiceAction, cx: &App) -> Option<String> {
+        let prefs = match action {
+            VoiceAction::PushToTalk => self.client.as_ref()?.prefs(),
+            VoiceAction::Mute | VoiceAction::Deafen => voice_keys::device(cx)?,
+        };
+        VoiceKeys::dropped(&prefs, action).map(|k| chord_keys(&k, is_apple()).join("+"))
     }
 
     /// Change: `action`'s row listens for the next chord (its button keeps the focus); pressed again it cancels. Another
@@ -438,7 +468,15 @@ impl KeyboardSection {
 impl Render for KeyboardSection {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity();
-        let rows = rows(is_apple(), &self.keys(cx));
+        let mut rows = rows(is_apple(), &self.keys(cx));
+        // A key that no longer binds (it types text) is named in its row's hint, with Reset.
+        let dropped: Vec<Option<String>> = rows
+            .iter()
+            .map(|row| row.voice.and_then(|a| self.dropped(a, cx)))
+            .collect();
+        for (row, dropped) in rows.iter_mut().zip(&dropped) {
+            row.changed |= dropped.is_some();
+        }
         let n = rows.len();
         let table =
             rows.iter()
@@ -453,11 +491,14 @@ impl Render for KeyboardSection {
                     };
                     let mut settings_row = SettingsRow::new(("keyboard-row", i), row.action)
                         .position(GroupPosition::of(i, n));
-                    if let Some(note) = row
-                        .voice
-                        .and_then(|a| global_keys::registration(a, cx))
-                        .map(|r| registration_note(&r))
-                    {
+                    let dropped = dropped[i]
+                        .as_ref()
+                        .map(|key| tf("signalSettings.keyboard.dropped", &[("key", key)]));
+                    if let Some(note) = dropped.or_else(|| {
+                        row.voice
+                            .and_then(|a| global_keys::registration(a, cx))
+                            .map(|r| registration_note(&r))
+                    }) {
                         settings_row = settings_row.hint(note);
                     }
                     table.child(settings_row.child(control))
@@ -738,6 +779,56 @@ mod tests {
             .unwrap();
     }
 
+    /// Jonas 2026-11-30, "Refuse all printable": a mute key kept from before (`-`) no longer binds. Mute's row shows its
+    /// default, says why in its hint and offers Reset; Reset clears the key and the reason, and `-` toggles nothing.
+    #[gpui::test]
+    fn a_dropped_printable_key_says_why_until_reset(cx: &mut gpui::TestAppContext) {
+        use dilla_client::prefs::Prefs;
+        cx.update(crate::install);
+        let root = std::env::temp_dir().join(format!(
+            "dilla-keyboard-dropped-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let device = Prefs::app(&root);
+        device
+            .set(
+                dilla_client::features::voice_prefs::values::MUTE_CHORD,
+                &"-",
+            )
+            .unwrap();
+        cx.update(|cx| voice_keys::use_device(device.clone(), cx));
+        let (view, vcx) = cx.add_window_view(KeyboardSection::new);
+        let note = "Your key - types text, so it no longer works. Change it or reset it.";
+        assert_eq!(
+            view.read_with(vcx, |v, cx| (
+                v.keys(cx).mute,
+                v.dropped(VoiceAction::Mute, cx)
+            )),
+            (VoiceKeys::DEFAULT_MUTE.into(), Some("-".into()))
+        );
+        assert!(
+            descriptions(vcx).iter().any(|d| d == note),
+            "the row says why"
+        );
+        assert!(
+            vcx.update(|_, cx| cx.all_bindings_for_input(&[gpui::Keystroke::parse("-").unwrap()]))
+                .is_empty(),
+            "`-` is no binding"
+        );
+        view.update(vcx, |v, cx| v.set(VoiceAction::Mute, None, cx));
+        assert_eq!(
+            view.read_with(vcx, |v, cx| v.dropped(VoiceAction::Mute, cx)),
+            None
+        );
+        assert!(!descriptions(vcx).iter().any(|d| d == note));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// A system-wide backend that answers the same registration for every action.
     struct Answers(Registration);
 
@@ -829,6 +920,39 @@ mod tests {
             "No key assigned in other apps. Set one in your system settings."
         );
         vcx.update(|_, cx| global_keys::set_enabled(false, cx));
+    }
+
+    /// Review I2: Settings -> Voice's push-to-talk hint and prompt say the key works only in Dilla's window while the
+    /// switch is off, and that it works in other apps too while it is on.
+    #[gpui::test]
+    fn push_to_talk_says_where_it_works(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        cx.update(|cx| {
+            global_keys::use_backend(
+                Rc::new(|_, _, _| Box::new(Answers(Registration::Active))),
+                Ok(()),
+                cx,
+            )
+        });
+        let said = |cx: &mut gpui::TestAppContext| cx.update(|cx| (ptt_hint(cx), ptt_prompt(cx)));
+        assert_eq!(
+            said(cx),
+            (
+                t("signalSettings.voice.pttHint"),
+                t("settings.voice.pttPrompt")
+            )
+        );
+        cx.update(|cx| global_keys::set_enabled(true, cx));
+        let (hint, prompt) = said(cx);
+        assert_eq!(
+            (hint, prompt),
+            (
+                t("signalSettings.voice.pttHintGlobal"),
+                t("signalSettings.voice.pttPromptGlobal")
+            )
+        );
+        assert!(!hint.contains("only") && !prompt.contains("only"));
+        cx.update(|cx| global_keys::set_enabled(false, cx));
     }
 
     /// A capture started in another window cancels the first one visibly, and a section that goes away stops listening.

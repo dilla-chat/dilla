@@ -248,7 +248,7 @@ Control+/ stay Control there).
 | Control+Shift+D | ⌘+Shift+D | Deafens or undeafens, in a call or before the next one |
 | Control+End | Control+End | Jumps the open conversation to its newest message |
 | Control+Shift+Enter | ⌘+Shift+Enter | Starts the open direct message's call |
-| Push-to-talk key (Settings → Keyboard or Voice) | the same | Opens the microphone while held, in a call, when no text field has focus; with "Shortcuts work in other apps" on, from any window |
+| Push-to-talk key (Settings → Keyboard or Voice) | the same | Opens the microphone while held, in a call, when no text field has focus; with "Shortcuts work in other apps" on, from any window, a text field included (a key that types text cannot be the push-to-talk key) |
 | Page Up, Page Down | the same | Scrolls the message log |
 | Up, in an empty composer | the same | Edits your newest message |
 | Enter, Shift+Enter | the same | Sends, starts a new line |
@@ -257,7 +257,7 @@ Control+/ stay Control there).
 | Enter, Escape on an incoming ring | the same | Answers, declines |
 | Arrow Up, Arrow Down, Tab, Enter, Escape in the `/` list | the same | Chooses, completes, runs, closes |
 
-Settings → Keyboard lists seven of these, and lets you rebind mute, deafen and push to talk (**Change**, **Reset**; a chord Dilla already uses is refused with the reason). Mute and deafen keys are kept per device, the push-to-talk key per instance. [More in Voice](voice.md#rebinding-the-keys). A direct message's header has no call button: right-click the direct message in the list for its menu, which starts (or joins) its call and opens its pinned
+Settings → Keyboard lists seven of these, and lets you rebind mute, deafen and push to talk (**Change**, **Reset**; a chord Dilla already uses, or a key that types text without Control, Alt or ⌘, is refused with the reason). Mute and deafen keys are kept per device, the push-to-talk key per instance. [More in Voice](voice.md#rebinding-the-keys). A direct message's header has no call button: right-click the direct message in the list for its menu, which starts (or joins) its call and opens its pinned
 messages.
 
 ### Platform notes

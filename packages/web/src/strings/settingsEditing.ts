@@ -3,6 +3,8 @@ export const settingsEditing = {
   save: 'Save',
   reset: 'Reset',
   unsaved: 'Unsaved changes',
+  // A draft that is no change of the person's but is not saved yet (the desktop's never-configured Welcome default).
+  notSaved: 'Not saved yet',
   saveFailed: 'Changes could not be saved. Try again.',
   leaveTitle: 'Discard unsaved changes?',
   leaveBody: 'You have unsaved changes. Leaving now will discard them.',

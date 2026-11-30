@@ -450,6 +450,18 @@ mod tests {
                 "{text}"
             );
         }
+        // Jonas 2026-11-30, "Refuse all printable": punctuation and symbols type too, for every voice action (review
+        // I1: mute on `-` would eat every `-` typed in Dilla, and system-wide in every app).
+        for action in VoiceAction::ALL {
+            for text in ["-", "`", "§", "+", "/", "'", "shift--"] {
+                assert_eq!(
+                    used(text, action),
+                    Err(Refusal::TypesText),
+                    "{text} for {action:?}"
+                );
+            }
+        }
+        assert_eq!(used("alt-§", VoiceAction::Mute), Ok(()));
         let with_ptt = VoiceKeys {
             ptt: Some("f5".into()),
             ..VoiceKeys::default()

@@ -62,9 +62,9 @@ tile, never over the face. Your own tile has no volume.
 
 ### The call panel
 
-The call panel, and the compact Now playing card when music plays, stay visible while you are on the voice channel's own
-view, not only in other channels; the stage keeps its own Now playing too. The dock leaves the call's own stage and holds Now playing there. The top bar's voice chip shows meter bars and
-the ping.
+The call panel, and the compact Now playing card when music plays, show while you read anything but the call's own
+stage: a text channel, another voice channel, the direct messages. On the call's own stage they step aside, and the
+stage's toolbar and its own Now playing take their place. The top bar's voice chip shows meter bars and the ping.
 
 At the bottom left, above your user panel, the call panel shows the channel name (hover it for the server) over your ping and data rates, like "24 ms · ↑48 ↓96 kb/s" (or "connecting", "reconnecting" or "paused
 in {where}" in place of the rates when that is so; before the first reading the ping is left out, with no "— ms"). The figures change colour with the connection: the normal text colour under 150 ms, amber from 150 to 300 ms, and red above 300 ms or with more than 5 % of packets lost. The colour is never the only signal: a screen reader can read the quality ("good", "poor" or "bad") along with the ping and rates, and the numbers are not announced as they change. ↑ is what this device sends (voice, and camera or screen when they are on) and ↓ is what it receives, in kb/s, read every two seconds on your own device and never sent to the server. On the right of the panel is one icon button, **leave**. Camera and share screen are on the stage's toolbar. Press the channel name to open Settings → Diagnostics, which shows the connection. The
@@ -141,9 +141,15 @@ search shortcut, with **Change** and **Reset** on each of mute, deafen and push 
 
 In **Settings → Keyboard**, press **Change** beside **Mute**, **Deafen** or **Push to talk**; the row says "Press a
 key…" (Escape or **Cancel** leaves it as it was), and you press the chord you want. **Reset** goes back to the default.
-Push to talk takes any key that does not type text, alone or with
-modifiers. A chord Dilla already uses, text editing such as Control+C included, is refused with the reason. The mute and
-deafen keys belong to this device; the push-to-talk key is kept for the instance.
+Mute, deafen and push to talk take any key that does not type text, alone or with modifiers, such as F5 or Insert. A key
+that types a character, a letter, a digit or punctuation such as - or § included, works only held with Control, Alt or
+⌘ (Shift alone is not enough), so a shortcut never takes a key you type with, in Dilla or in another app. A chord Dilla
+already uses, text editing such as Control+C included, is refused with the reason. The mute and deafen keys belong to
+this device; the push-to-talk key is kept for the instance.
+
+A key set before this rule that types text (- or §, for example) no longer works: its row says "Your key … types text,
+so it no longer works", mute and deafen use their default key meanwhile and push to talk has none, until you press
+**Change** or **Reset**.
 
 ### Shortcuts in other apps
 
@@ -169,11 +175,15 @@ When push to talk is on, the mute button in the user panel carries a small "PTT"
 2. Next to "Shortcut", press **Change** (the same as Change in Settings → Keyboard). The row says "Press a key…" with
    **Cancel** (Escape cancels too).
 3. Press the key. Any key that does not type text works, alone or with modifiers, such as Pause, Scroll Lock, F13 to
-   F24 or Control+Alt+T. A chord Dilla already uses, including text editing such as Control+C, is refused with the
-   reason. Insert works too, but screen readers use it as their own key, so it is not suggested.
+   F24, Control+Space or Alt+F5. A key that types a character (a letter, a digit, or punctuation such as - or §) works
+   only held with Control, Alt or ⌘; Shift alone is not enough. A chord Dilla already uses, including text editing such
+   as Control+C, is refused with the reason. Insert works too, but screen readers use it as their own key, so it is not
+   suggested.
 
-There is no key until you set one ("No key set"). Hold it to talk. It works while the Dilla window has focus, never
-while you type in a text field, and in other apps when [Shortcuts work in other apps](#shortcuts-in-other-apps) is on. **Release delay** (0 to 1000 ms, 200 ms unless you change it) keeps sending that
+There is no key until you set one ("No key set"). Hold it to talk. With [Shortcuts work in other
+apps](#shortcuts-in-other-apps) off it works while the Dilla window has focus and no text field does. With the switch on
+it works from any window, a Dilla text field included; the key never types there, since a key that types text is
+refused. **Release delay** (0 to 1000 ms, 200 ms unless you change it) keeps sending that
 long after you let go, so word endings are not cut; pressing the key again within the delay keeps the microphone open,
 and **mute** closes it at once. While push to talk is in force the call panel says "hold {key} to talk" (for example
 "hold Pause to talk"), or "push to talk: no key set" with **set a key**, which opens Settings → Voice.

@@ -763,7 +763,7 @@ impl Render for VoiceSection {
                         layout::field()
                             .child(layout::label(t("settings.voice.pttKey")))
                             .child(tracked_box("voice-ptt", capture))
-                            .child(layout::note(t("signalSettings.voice.pttHint"), column)),
+                            .child(layout::note(keyboard::ptt_hint(cx), column)),
                     )
                     .child(
                         layout::field()
@@ -782,7 +782,7 @@ impl Render for VoiceSection {
         }
         let prompt = (v.mode == InputMode::Ptt && self.capturing).then(|| match self.refused {
             Some(refusal) => keyboard::refusal_text(refusal),
-            None => t("settings.voice.pttPrompt").to_owned(),
+            None => keyboard::ptt_prompt(cx).to_owned(),
         });
         mode_group = mode_group.children(layout::prompt(prompt.as_deref(), width));
 

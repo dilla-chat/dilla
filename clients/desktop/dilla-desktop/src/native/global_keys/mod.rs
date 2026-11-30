@@ -558,8 +558,9 @@ fn needs(m: HeldModifiers, modifier: Modifier) -> bool {
 /// own key value in its place and says how its chords' keys and modifiers read in it ([`Matcher::with`]: Windows'
 /// virtual-key codes, macOS's virtual key codes). Held modifiers are tracked by key code (left and right apart),
 /// a key that is already down (auto-repeat) presses nothing again, and an action is released when its key comes up or
-/// the last key of a modifier it needs does. Mute and deafen match their Ctrl/Cmd twin as well, as the in-window keymap
-/// binds both.
+/// the last key of a modifier it needs does. On macOS mute and deafen match their Ctrl/Cmd twin as well, as the
+/// in-window keymap binds both; X11 and Windows do not (`twins`, review M2 and Task 15 M1: Super+Shift+M and Win+Shift+M
+/// are the window manager's and Windows' own chords).
 pub struct Matcher {
     chords: Vec<(VoiceAction, HeldModifiers, u32)>,
     held: Vec<(u32, Modifier)>,
@@ -571,13 +572,13 @@ pub struct Matcher {
 }
 
 impl Matcher {
-    /// The matcher of X11's keysyms.
+    /// The matcher of X11's keysyms, without the Super twin of mute and deafen (review M2).
     pub fn new(keys: &VoiceKeys) -> Self {
         Self::with(
             keys,
             |key| keysym(key).map(|(value, _)| value),
             modifier_of,
-            true,
+            false,
         )
     }
 
@@ -981,10 +982,19 @@ mod tests {
         assert!(feed(&mut m, SUPER_L, true).is_empty());
         assert!(feed(&mut m, F13, true).is_empty());
         assert!(feed(&mut m, F13, false).is_empty());
-        // Mute's Cmd twin (Super+Shift+M) is mute, as in the window.
+        // Review M2: X11 has no Super twin of mute and deafen system-wide (Super+Shift+M and Super+Shift+D are common
+        // window-manager chords), as Windows has no Win twin; only macOS, where ⌘ is the platform key, keeps the twin.
         assert!(feed(&mut m, SHIFT_L, true).is_empty());
-        assert_eq!(feed(&mut m, M, true), [(Mute, Pressed)]);
-        assert_eq!(feed(&mut m, M, false), [(Mute, Released)]);
+        assert!(
+            feed(&mut m, M, true).is_empty(),
+            "Super+Shift+M is not mute"
+        );
+        assert!(feed(&mut m, M, false).is_empty());
+        assert!(
+            feed(&mut m, D, true).is_empty(),
+            "Super+Shift+D is not deafen"
+        );
+        assert!(feed(&mut m, D, false).is_empty());
         assert!(feed(&mut m, SUPER_L, false).is_empty());
         assert!(feed(&mut m, SHIFT_L, false).is_empty());
         // With AltGr held the chord types a character: nothing.

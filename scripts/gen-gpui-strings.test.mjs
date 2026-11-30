@@ -47,7 +47,7 @@ test('copy_pass: sentence case, one name per action, Dilla in sentences, placeho
   const names = ['members.menu.compare', 'voice.pausedAction'];
   for (const k of names) assert.equal(table.get(k), 'Compare safety numbers');
   assert.equal(table.get('privacy.compare'), 'Compare safety numbers with {name}');
-  for (const [k, v] of [['shell.log.earlier', 'Load earlier'], ['shell.pins.jump', 'Go to message'], ['pins.unpin', 'Unpin'],
+  for (const [k, v] of [['shell.log.earlier', 'Load earlier'], ['shell.pins.jump', 'Go to message'], ['shell.message.unpin', 'Unpin'],
     ['shell.banner.dismiss', 'Dismiss'], ['layout.add.title', 'Add a server'], ['layout.add.join', 'Join a server'],
     ['layout.add.create', 'New server'], ['shell.pins.open', 'Pinned messages'], ['admin.channel.open', 'Edit channel'],
     ['invite.copy', 'Copy link'], ['chperm.create.private', 'Private channel'], ['admin.channels.noCategory', 'No category'],
