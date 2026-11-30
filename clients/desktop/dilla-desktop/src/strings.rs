@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2237] = [
+pub static STRINGS: [(&str, &str); 2246] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1919,6 +1919,15 @@ pub static STRINGS: [(&str, &str); 2237] = [
     ("signalSettings.keyboard.deafen", "Deafen"),
     ("signalSettings.keyboard.deafenKeys", "⌘+⇧+D"),
     ("signalSettings.keyboard.dmCallKeys", "⌘+⇧+Enter"),
+    ("signalSettings.keyboard.global", "Shortcuts work in other apps"),
+    ("signalSettings.keyboard.globalActive", "Works in other apps"),
+    ("signalSettings.keyboard.globalAssigned", "In other apps: {trigger}. Change it in your system settings."),
+    ("signalSettings.keyboard.globalDenied", "Dilla isn’t allowed to see keys pressed in other apps"),
+    ("signalSettings.keyboard.globalHint", "Mute, deafen and push to talk work while another app has focus."),
+    ("signalSettings.keyboard.globalNoBackend", "System-wide shortcuts aren’t available here"),
+    ("signalSettings.keyboard.globalNoPortal", "This desktop doesn’t offer system-wide shortcuts"),
+    ("signalSettings.keyboard.globalRefused", "Your system didn’t allow system-wide shortcuts"),
+    ("signalSettings.keyboard.globalWaiting", "Waiting for your system’s permission"),
     ("signalSettings.keyboard.jump", "Jump to present"),
     ("signalSettings.keyboard.jumpKeys", "Ctrl+End"),
     ("signalSettings.keyboard.mute", "Mute"),

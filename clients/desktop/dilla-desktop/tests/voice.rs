@@ -3857,3 +3857,130 @@ fn input_in_a_call_keeps_it_from_the_afk_move(cx: &mut TestAppContext) {
     // The process's call media slot goes last.
     drop(media);
 }
+
+// ---- system-wide shortcuts (desktop polish 1, #161) ------------------------------------------------------------------
+
+/// A system-wide backend that registers every bound action as observed (the X11 observer's answer), with no thread.
+struct Observed;
+
+impl dilla_desktop::native::global_keys::Backend for Observed {
+    fn register(
+        &mut self,
+        keys: &voice::keys::VoiceKeys,
+    ) -> Vec<(
+        voice::keys::VoiceAction,
+        dilla_desktop::native::global_keys::Registration,
+    )> {
+        voice::keys::VoiceAction::ALL
+            .into_iter()
+            .filter(|a| keys.get(*a).is_some())
+            .map(|a| (a, dilla_desktop::native::global_keys::Registration::Active))
+            .collect()
+    }
+
+    fn clear(&mut self) {}
+}
+
+fn observed(cx: &mut gpui::App) {
+    dilla_desktop::native::global_keys::use_backend(
+        Rc::new(|_, _, _| Box::new(Observed)),
+        Ok(()),
+        cx,
+    );
+}
+
+/// What a system-wide backend observed, delivered on the UI thread.
+fn observe(
+    action: voice::keys::VoiceAction,
+    edge: dilla_desktop::native::global_keys::Edge,
+    cx: &mut gpui::App,
+) {
+    use dilla_desktop::native::global_keys;
+    global_keys::handle(global_keys::Event::Key(action, edge), cx);
+}
+
+/// #161: while push to talk works system-wide, the window losing the focus does not let go of it (the key is still held
+/// in the other app); only the observed release does. With the switch off a focus loss lets go at once (review B).
+#[gpui::test]
+fn focus_loss_releases_only_when_not_system_wide(cx: &mut TestAppContext) {
+    use dilla_desktop::native::global_keys::{self, Edge};
+    use voice::keys::VoiceAction::PushToTalk;
+    let vcx = host(cx, state(2));
+    let w = vcx.update(|window, _| voice::wid(window));
+    // No release delay: a let-go is seen at once.
+    vcx.update(|_, cx| {
+        observed(cx);
+        voice::set_ptt_key(w, Some(("f13".into(), 0)), cx);
+    });
+    let focus = stage_focus(vcx);
+    vcx.update(|window, cx| focus.focus(window, cx));
+    vcx.update(|window, _| window.activate_window());
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    // Off: the window deactivating lets go.
+    vcx.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("f13").unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    vcx.run_until_parked();
+    assert!(vcx.update(|_, cx| voice::ptt_sending(w, cx)));
+    vcx.update(|_, cx| voice::window_deactivated(w, cx));
+    assert!(
+        !vcx.update(|_, cx| voice::ptt_sending(w, cx)),
+        "off: released"
+    );
+    // On: held through the focus loss, until the observer sees the key come up.
+    vcx.update(|_, cx| global_keys::set_enabled(true, cx));
+    assert!(vcx.update(|_, cx| global_keys::ptt_system_wide(cx)));
+    vcx.update(|_, cx| observe(PushToTalk, Edge::Pressed, cx));
+    assert!(vcx.update(|_, cx| voice::ptt_sending(w, cx)));
+    vcx.update(|_, cx| voice::window_deactivated(w, cx));
+    assert!(
+        vcx.update(|_, cx| voice::ptt_sending(w, cx)),
+        "on: still held in the other app"
+    );
+    vcx.update(|_, cx| observe(PushToTalk, Edge::Released, cx));
+    assert!(
+        !vcx.update(|_, cx| voice::ptt_sending(w, cx)),
+        "the observed release lets go"
+    );
+    vcx.update(|_, cx| global_keys::set_enabled(false, cx));
+}
+
+/// #161: an observed edge goes to the windows whose call is not idle, and to no other; after the switch went off, an
+/// edge still in the channel reaches nobody.
+#[gpui::test]
+fn events_reach_only_windows_in_a_call(cx: &mut TestAppContext) {
+    use dilla_desktop::native::global_keys::{self, Edge};
+    use voice::keys::VoiceAction::PushToTalk;
+    let vcx = host(cx, state(2));
+    let in_call = vcx.update(|window, _| voice::wid(window));
+    let (_, idle_cx) = vcx.add_window_view(|_, _| Host);
+    let idle = idle_cx.update(|window, cx| {
+        let w = voice::wid(window);
+        voice::sync(w, Arc::new(AppState::default()), None, cx);
+        w
+    });
+    idle_cx.update(|_, cx| {
+        observed(cx);
+        voice::set_ptt_key(in_call, Some(("f13".into(), 0)), cx);
+        voice::set_ptt_key(idle, Some(("f13".into(), 0)), cx);
+        global_keys::set_enabled(true, cx);
+        observe(PushToTalk, Edge::Pressed, cx);
+    });
+    assert!(idle_cx.update(|_, cx| voice::ptt_sending(in_call, cx)));
+    assert!(
+        !idle_cx.update(|_, cx| voice::ptt_sending(idle, cx)),
+        "an idle window's microphone stays closed"
+    );
+    idle_cx.update(|_, cx| {
+        observe(PushToTalk, Edge::Released, cx);
+        global_keys::set_enabled(false, cx);
+        observe(PushToTalk, Edge::Pressed, cx);
+    });
+    assert!(
+        !idle_cx.update(|_, cx| voice::ptt_sending(in_call, cx)),
+        "off: dropped"
+    );
+}

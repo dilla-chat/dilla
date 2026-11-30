@@ -2761,6 +2761,78 @@ fn ptt_now_ms() -> f64 {
 pub fn set_ptt_key(window: WindowId, key: Option<(String, u32)>, cx: &mut App) {
     ui_mut(window, cx).ptt_key =
         key.and_then(|(chord, ms)| keys::ptt_key(&chord).map(|chord| (chord, ms)));
+    // System-wide shortcuts register push to talk's key too (they compare and do nothing while it is unchanged).
+    crate::native::global_keys::refresh(cx);
+}
+
+/// Push to talk's key for system-wide shortcuts (#161): the one of the window in a call, else of any window that has one.
+pub fn global_ptt_chord(cx: &App) -> Option<String> {
+    let areas = cx.try_global::<VoiceAreas>()?;
+    let key = |u: &VoiceUi| u.ptt_key.as_ref().map(|(chord, _)| chord.keystroke());
+    areas
+        .windows
+        .values()
+        .filter(|u| in_a_call(u))
+        .find_map(key)
+        .or_else(|| areas.windows.values().find_map(key))
+}
+
+/// A system-wide shortcut's edge (#161, `native::global_keys`), for every window whose call is not idle: mute and
+/// deafen toggle when pressed; push to talk presses and lets go (with its release delay) where it has a key.
+pub fn global_key(action: keys::VoiceAction, edge: crate::native::global_keys::Edge, cx: &mut App) {
+    use crate::native::global_keys::Edge;
+    let windows: Vec<WindowId> = cx
+        .try_global::<VoiceAreas>()
+        .map(|a| {
+            a.windows
+                .iter()
+                .filter(|(_, u)| in_a_call(u))
+                .map(|(w, _)| *w)
+                .collect()
+        })
+        .unwrap_or_default();
+    for w in windows {
+        match (action, edge) {
+            (keys::VoiceAction::Mute, Edge::Pressed) => toggle_mute_in(w, cx),
+            (keys::VoiceAction::Deafen, Edge::Pressed) => toggle_deafen_in(w, cx),
+            (keys::VoiceAction::PushToTalk, Edge::Pressed) => {
+                let Some(ui) = ui_of(w, cx) else { continue };
+                if ui.ptt_key.is_none() || ui.ptt.is_down() {
+                    continue;
+                }
+                ui_mut(w, cx).ptt.press();
+                if let Some(v) = voice(w, cx) {
+                    v.set_ptt_held(true);
+                }
+            }
+            (keys::VoiceAction::PushToTalk, Edge::Released) => {
+                let Some((_, release_ms)) = ui_of(w, cx).and_then(|u| u.ptt_key.clone()) else {
+                    continue;
+                };
+                if ui_of(w, cx).is_some_and(|u| u.ptt.is_down()) {
+                    ptt_let_go(w, release_ms, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Push to talk's key comes up in `w`: it keeps sending for the release delay, then the microphone closes.
+fn ptt_let_go(w: WindowId, release_ms: u32, cx: &mut App) {
+    ui_mut(w, cx).ptt.let_go(ptt_now_ms());
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(Duration::from_millis(u64::from(release_ms)))
+            .await;
+        cx.update(|cx| {
+            let sending = ui_of(w, cx).is_some_and(|u| u.ptt.sending(ptt_now_ms(), release_ms));
+            if !sending && let Some(v) = voice(w, cx) {
+                v.set_ptt_held(false);
+            }
+        });
+    })
+    .detach();
 }
 
 /// Whether push to talk sends from `window` now (the key held, or let go less than the release delay ago).
@@ -2772,9 +2844,11 @@ pub fn ptt_sending(window: WindowId, cx: &App) -> bool {
 }
 
 /// Push to talk lets go, and while the call is on the root takes the focus (so the next key reaches the root's
-/// handlers).
+/// handlers). While push to talk works system-wide (#161) its release is observed outside the window, so it holds.
 fn take_back(w: WindowId, root: &FocusHandle, window: &mut Window, cx: &mut App) {
-    release_ptt(w, cx);
+    if !crate::native::global_keys::ptt_system_wide(cx) {
+        release_ptt(w, cx);
+    }
     if call_live(w, cx) {
         window.focus(root, cx);
     }
@@ -2797,8 +2871,11 @@ pub fn focus_lost(w: WindowId, root: &FocusHandle, window: &mut Window, cx: &mut
 
 /// Review B: the window stopped being the active one (it lost the focus, or was hidden): push to talk lets go at once.
 /// The app calls it from the window's activation observer, which needs no frame (a hidden Wayland surface gets none).
+/// While push to talk works system-wide (#161) the key is still observed in the other app: only its release lets go.
 pub fn window_deactivated(w: WindowId, cx: &mut App) {
-    release_ptt(w, cx);
+    if !crate::native::global_keys::ptt_system_wide(cx) {
+        release_ptt(w, cx);
+    }
 }
 
 /// Whether `window`'s call is on (joining or in it).
@@ -2891,19 +2968,7 @@ pub fn ptt_keys<E: InteractiveElement>(w: WindowId, root: E) -> E {
             return;
         }
         cx.stop_propagation();
-        ui_mut(w, cx).ptt.let_go(ptt_now_ms());
-        cx.spawn(async move |cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(u64::from(release_ms)))
-                .await;
-            cx.update(|cx| {
-                let sending = ui_of(w, cx).is_some_and(|u| u.ptt.sending(ptt_now_ms(), release_ms));
-                if !sending && let Some(v) = voice(w, cx) {
-                    v.set_ptt_held(false);
-                }
-            });
-        })
-        .detach();
+        ptt_let_go(w, release_ms, cx);
     })
 }
 

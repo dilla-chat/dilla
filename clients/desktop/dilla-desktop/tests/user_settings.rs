@@ -482,3 +482,37 @@ fn native_user_settings_devices_sign_out_named() {
         panic!("user-settings/devices-sign-out-named differs from its golden shot: {e}")
     });
 }
+
+/// #161 (D3, D7): Settings -> Keyboard's switch "Shortcuts work in other apps" is off by default; in a session without a
+/// backend (the tests' headless one) it is disabled with the reason; each voice row says what became of its shortcut.
+#[gpui::test]
+fn the_system_wide_switch_says_why_and_what(cx: &mut TestAppContext) {
+    use dilla_desktop::native::global_keys::{self, Registration, Unsupported};
+    use dilla_desktop::screens::user_settings::keyboard::{global_reason, registration_note};
+    cx.update(dilla_desktop::install);
+    assert!(!cx.update(|cx| global_keys::on(cx)), "off by default");
+    assert_eq!(
+        cx.update(|cx| global_keys::support(cx)),
+        Some(Err(Unsupported::NoBackend))
+    );
+    cx.update(|cx| global_keys::set_enabled(true, cx));
+    assert!(!cx.update(|cx| global_keys::on(cx)), "disabled: stays off");
+    assert_eq!(
+        global_reason(Unsupported::NoBackend),
+        "System-wide shortcuts aren’t available here"
+    );
+    assert_eq!(
+        registration_note(&Registration::Assigned {
+            trigger: "Ctrl+Shift+M".into()
+        }),
+        "In other apps: Ctrl+Shift+M. Change it in your system settings."
+    );
+    assert_eq!(
+        registration_note(&Registration::NeedsPermission),
+        "Waiting for your system’s permission"
+    );
+    assert_eq!(
+        registration_note(&Registration::Active),
+        "Works in other apps"
+    );
+}

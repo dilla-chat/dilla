@@ -76,4 +76,14 @@ export const signalSettings = {
   'signalSettings.keyboard.usedBy': 'Already used for {action}',
   'signalSettings.keyboard.textEditing': 'text editing',
   'signalSettings.keyboard.otherShortcut': 'another shortcut in Dilla',
+  // Desktop polish 1 (#161, D3, D4, D7): mute, deafen and push to talk while another app has focus; one switch, off by default.
+  'signalSettings.keyboard.global': 'Shortcuts work in other apps',
+  'signalSettings.keyboard.globalHint': 'Mute, deafen and push to talk work while another app has focus.',
+  'signalSettings.keyboard.globalActive': 'Works in other apps',
+  'signalSettings.keyboard.globalWaiting': 'Waiting for your system’s permission',
+  'signalSettings.keyboard.globalAssigned': 'In other apps: {trigger}. Change it in your system settings.',
+  'signalSettings.keyboard.globalNoPortal': 'This desktop doesn’t offer system-wide shortcuts',
+  'signalSettings.keyboard.globalRefused': 'Your system didn’t allow system-wide shortcuts',
+  'signalSettings.keyboard.globalNoBackend': 'System-wide shortcuts aren’t available here',
+  'signalSettings.keyboard.globalDenied': 'Dilla isn’t allowed to see keys pressed in other apps',
 } as const;

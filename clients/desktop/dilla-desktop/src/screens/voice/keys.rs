@@ -208,6 +208,8 @@ pub fn sync(keys: VoiceKeys, cx: &mut App) {
     }
     cx.set_global(Bound(keys));
     crate::keys::rebind_all(cx);
+    // System-wide shortcuts follow a rebind (#161).
+    crate::native::global_keys::refresh(cx);
 }
 
 /// The device's prefs are `device` from now on: its mute and deafen keys are bound (as a window of the app opens).
@@ -219,8 +221,10 @@ pub fn use_device(device: Prefs, cx: &mut App) {
         return;
     }
     let keys = VoiceKeys::read(Some(&device), None);
-    cx.set_global(Device(device));
+    cx.set_global(Device(device.clone()));
     sync(keys, cx);
+    // The device's system-wide switch, as the person left it (#161, off by default).
+    crate::native::global_keys::use_device(&device, cx);
 }
 
 /// The device's prefs, when the app has them.

@@ -10,6 +10,11 @@
 //! ("Press a key…", Escape cancels, Tab leaves): a chord that types text, or that another shortcut uses ("Already used for
 //! {action}", D6), is refused with the reason under the table and the capture goes on. The keys are the instance's prefs
 //! ([`VoiceKeys`]); a fixture's window, which has no client, keeps them in the section.
+//!
+//! Under the table, one switch: "Shortcuts work in other apps" (#161, D3: the device's, off by default;
+//! `native::global_keys`). Where the session has no backend or no portal it is disabled with the reason; while it is on,
+//! each voice row's hint says what became of its shortcut (works, waiting for the system's dialog, the trigger the system
+//! assigned, or why not).
 
 use std::rc::Rc;
 
@@ -18,7 +23,7 @@ use dilla_client::features::voice_prefs::Setting;
 use dilla_client::features::voice_prefs::ptt::{self, Capture, Chord, HeldModifiers};
 use dilla_desktop_ui::components::button::{Button, ButtonVariant};
 use dilla_desktop_ui::components::key_hint::KeyHint;
-use dilla_desktop_ui::components::settings::frame::section_header;
+use dilla_desktop_ui::components::settings::frame::{SECTION_GAP, section_header};
 use dilla_desktop_ui::components::settings::row::{GroupPosition, SettingsRow};
 use dilla_desktop_ui::components::voice_settings::layout;
 use dilla_desktop_ui::text::{line, root_line_height};
@@ -28,7 +33,10 @@ use gpui::{
     Subscription, Window, div, px,
 };
 
+use dilla_desktop_ui::components::toggle::{Fit, Toggle};
+
 use super::keys::{SHORTCUTS, Shortcut};
+use crate::native::global_keys::{self, Registration, Unsupported};
 use crate::screens::voice::keys::{self as voice_keys, Refusal, VoiceAction, VoiceKeys};
 use crate::slots::SlotCx;
 use crate::strings::{t, tf};
@@ -126,6 +134,52 @@ pub fn refusal_text(refusal: Refusal) -> String {
     }
 }
 
+/// Why system-wide shortcuts are not available (#161), as the switch's row says it.
+pub fn global_reason(why: Unsupported) -> &'static str {
+    t(match why {
+        Unsupported::NoPortal => "signalSettings.keyboard.globalNoPortal",
+        Unsupported::PortalRefused => "signalSettings.keyboard.globalRefused",
+        Unsupported::NoBackend => "signalSettings.keyboard.globalNoBackend",
+        Unsupported::PermissionDenied => "signalSettings.keyboard.globalDenied",
+    })
+}
+
+/// What a voice row says about its system-wide shortcut while the switch is on: it works, the system's dialog waits, the
+/// trigger the system assigned (changed in the system's settings), or why it does not work.
+pub fn registration_note(registration: &Registration) -> String {
+    match registration {
+        Registration::Active => t("signalSettings.keyboard.globalActive").to_owned(),
+        Registration::NeedsPermission => t("signalSettings.keyboard.globalWaiting").to_owned(),
+        Registration::Assigned { trigger } => tf(
+            "signalSettings.keyboard.globalAssigned",
+            &[("trigger", trigger)],
+        ),
+        Registration::Unsupported(why) => global_reason(*why).to_owned(),
+    }
+}
+
+/// The switch "Shortcuts work in other apps" (D3: off by default; disabled with the reason where the session has no
+/// backend or no portal).
+pub fn global_switch(cx: &App) -> SettingsRow {
+    let support = global_keys::support(cx);
+    let hint = match support {
+        Some(Err(why)) => global_reason(why),
+        _ => t("signalSettings.keyboard.globalHint"),
+    };
+    SettingsRow::new("keyboard-global", t("signalSettings.keyboard.global"))
+        .hint(hint)
+        .child(
+            Toggle::new(
+                "keyboard-global-switch",
+                t("signalSettings.keyboard.global"),
+                global_keys::on(cx),
+            )
+            .fit(Fit::Row)
+            .disabled(matches!(support, Some(Err(_))))
+            .on_change(|on, _, cx| global_keys::set_enabled(on, cx)),
+        )
+}
+
 /// The section's state: which voice row listens, why the last chord was refused, the Change buttons' focus, and push to
 /// talk's key in a window without a client. Mute and deafen are the device's (`voice::keys::bound`, Jonas 2026-11-30).
 pub struct KeyboardSection {
@@ -166,6 +220,8 @@ impl KeyboardSection {
                 })
             })
             .collect();
+        // Whether this session can have system-wide shortcuts (the portal is probed once per app).
+        global_keys::probe(cx);
         Self {
             client: None,
             local_ptt: None,
@@ -360,11 +416,16 @@ impl Render for KeyboardSection {
                             KeyHint::new(("keyboard-keys", i), &keys).into_any_element()
                         }
                     };
-                    table.child(
-                        SettingsRow::new(("keyboard-row", i), row.action)
-                            .position(GroupPosition::of(i, n))
-                            .child(control),
-                    )
+                    let mut settings_row = SettingsRow::new(("keyboard-row", i), row.action)
+                        .position(GroupPosition::of(i, n));
+                    if let Some(note) = row
+                        .voice
+                        .and_then(|a| global_keys::registration(a, cx))
+                        .map(|r| registration_note(&r))
+                    {
+                        settings_row = settings_row.hint(note);
+                    }
+                    table.child(settings_row.child(control))
                 });
         let prompt = self.capturing.map(|_| match self.refusal {
             Some(refusal) => refusal_text(refusal),
@@ -382,6 +443,7 @@ impl Render for KeyboardSection {
             .children(prompt.and_then(|p| {
                 layout::prompt(Some(&p), layout::group_inner()).map(|p| div().mt(px(12.0)).child(p))
             }))
+            .child(div().mt(px(SECTION_GAP)).child(global_switch(cx)))
     }
 }
 
