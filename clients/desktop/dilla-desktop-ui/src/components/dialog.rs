@@ -576,16 +576,28 @@ mod tests {
         vcx
     }
 
-    /// Every dialog, wherever the screen draws it (Settings included), sits at `top_offset`: 12 % of the window.
+    /// Every dialog, wherever the screen draws it, sits at `top_offset`: 12 % of the window. These are children of a padded
+    /// column like a settings section (where the web's section rhythm used to pull them up to 14px): a form and a
+    /// confirmation.
     #[gpui::test]
     fn every_dialog_sits_at_twelve_percent(cx: &mut gpui::TestAppContext) {
-        let vcx = shown(cx, || {
-            Dialog::new("d", "Edit channel", "Close")
-                .body(div().h(px(40.0)))
-                .into_any_element()
-        });
-        let panel = vcx.debug_bounds("dialog-panel").expect("the panel");
-        assert_eq!(f32::from(panel.origin.y), top_offset(800.0));
+        for kind in [DialogKind::Form, DialogKind::Confirm] {
+            let vcx = shown(cx, move || {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .p(px(14.0))
+                    .child(
+                        Dialog::new("d", "Edit channel", "Close")
+                            .kind(kind)
+                            .body(div().h(px(40.0))),
+                    )
+                    .into_any_element()
+            });
+            let panel = vcx.debug_bounds("dialog-panel").expect("the panel");
+            assert_eq!(f32::from(panel.origin.y), top_offset(800.0), "{kind:?}");
+        }
     }
 
     /// A body taller than the window scrolls between a fixed head and a fixed footer: the footer's button stays inside the

@@ -1332,7 +1332,7 @@ fn member_builtin_plan(
             };
             let ask = Ask {
                 verb: None,
-                danger: false,
+                danger: true,
                 title: format!("Timeout {name}?"),
                 body: format!("Restrict this member for {duration}."),
             };
@@ -1538,7 +1538,7 @@ fn role_plan(
             };
             let confirm = (!add).then(|| Ask {
                 verb: None,
-                danger: false,
+                danger: true,
                 title: format!("Remove {} from {}?", role.name, member.name),
                 body: "This changes the member’s roles.".to_owned(),
             });
@@ -3330,7 +3330,7 @@ mod tests {
                 },
                 confirm: Some(Ask {
                     verb: None,
-                    danger: false,
+                    danger: true,
                     title: "Timeout bea?".into(),
                     body: "Restrict this member for 10m.".into(),
                 }),
@@ -3639,7 +3639,7 @@ mod tests {
                 },
                 confirm: Some(Ask {
                     verb: None,
-                    danger: false,
+                    danger: true,
                     title: "Remove Crew from bea?".into(),
                     body: "This changes the member’s roles.".into(),
                 }),
