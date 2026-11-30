@@ -18,12 +18,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dilla_client::Client;
 use dilla_client::features::attachments::{
-    attachment_kind, safe_name, AttachmentKind, NewFile, SendCancel, Tray, ATTACHMENT_CAP,
+    ATTACHMENT_CAP, AttachmentKind, NewFile, SendCancel, Tray, attachment_kind, safe_name,
 };
 use dilla_client::features::gifs::{GifItem, GifVariant};
 use dilla_client::state::{ChannelId, CommunityId};
-use dilla_client::Client;
 use gpui::{App, AppContext as _, FocusHandle, Global, Image, ImageFormat, Window, WindowId};
 
 use super::media::{self, MediaDecoder, MediaError, Playback};
@@ -554,6 +554,9 @@ fn land_image(open: u64, key: ImageKey, slot: Slot, cx: &mut App) -> bool {
     let u = ui(cx);
     u.images.insert(key, slot);
     if key.thumb {
+        if !u.thumb_lru.contains(&key) {
+            u.thumb_lru.push_back(key);
+        }
         u.touch_thumb(key);
         u.evict_thumbs();
     }
@@ -561,12 +564,12 @@ fn land_image(open: u64, key: ImageKey, slot: Slot, cx: &mut App) -> bool {
 }
 
 impl AttachmentsUi {
-    /// Marks the landed thumbnail `key` the most recently used.
+    /// Marks the landed thumbnail `key` the most recently used; a no-op when it is not listed.
     pub fn touch_thumb(&mut self, key: ImageKey) {
         if let Some(at) = self.thumb_lru.iter().position(|k| *k == key) {
             self.thumb_lru.remove(at);
+            self.thumb_lru.push_back(key);
         }
-        self.thumb_lru.push_back(key);
     }
 
     /// Drops the least recently used thumbnails (and their owner entries) beyond [`THUMBS_KEPT`].
@@ -817,9 +820,7 @@ pub fn ensure_image(client: &Client, key: ImageKey, cx: &mut App) {
     let u = ui(cx);
     if u.images.contains_key(&key) {
         // A thumbnail drawn again is the most recently used.
-        if key.thumb && u.thumb_lru.contains(&key) {
-            u.touch_thumb(key);
-        }
+        u.touch_thumb(key);
         return;
     }
     let rx = client
@@ -1904,9 +1905,10 @@ mod tests {
                 "a thumbnail used again outlives older ones"
             );
             assert!(!u.images.contains_key(&thumb(88, true)));
-            assert!(!u
-                .media_owners
-                .contains_key(&MediaKey::Image(thumb(1, true))));
+            assert!(
+                !u.media_owners
+                    .contains_key(&MediaKey::Image(thumb(1, true)))
+            );
         });
     }
 
