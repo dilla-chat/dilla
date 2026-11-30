@@ -12,19 +12,19 @@
 //! in the instance's own directory, wiped at start and exit): only a video the inline player cannot decode
 //! ([`super::video`], parity plan Package 12) goes there.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dilla_client::Client;
 use dilla_client::features::attachments::{
-    ATTACHMENT_CAP, AttachmentKind, NewFile, SendCancel, Tray, attachment_kind, safe_name,
+    attachment_kind, safe_name, AttachmentKind, NewFile, SendCancel, Tray, ATTACHMENT_CAP,
 };
 use dilla_client::features::gifs::{GifItem, GifVariant};
 use dilla_client::state::{ChannelId, CommunityId};
-use gpui::{App, FocusHandle, Global, Image, ImageFormat, Window, WindowId};
+use dilla_client::Client;
+use gpui::{App, AppContext as _, FocusHandle, Global, Image, ImageFormat, Window, WindowId};
 
 use super::media::{self, MediaDecoder, MediaError, Playback};
 use super::video::{self, VideoPlayback};
@@ -41,6 +41,9 @@ pub struct ImageKey {
     pub index: u32,
     pub thumb: bool,
 }
+
+/// How many opened thumbnails are kept in a session; the least recently used goes first.
+pub const THUMBS_KEPT: usize = 512;
 
 /// An entry of the images, the cards or the players, for [`AttachmentsUi::media_owners`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -227,6 +230,9 @@ pub struct AttachmentsUi {
     pub trays: HashMap<(u64, ChannelId), Tray>,
     pub tray_previews: HashMap<(u64, ChannelId, String), TrayPreview>,
     pub images: HashMap<ImageKey, Slot>,
+    /// The landed thumbnails of `images`, least recently used first; at most [`THUMBS_KEPT`]. A whole picture is not
+    /// listed: it goes when the lightbox closes, never by this bound.
+    pub thumb_lru: VecDeque<ImageKey>,
     pub cards: HashMap<CardKey, CardStatus>,
     pub players: HashMap<CardKey, Player>,
     /// Each posted GIF's play (its visibility and its first play), by card.
@@ -515,6 +521,7 @@ pub fn forget_owner(owner: u64, cx: &mut App) {
     }
     // Every entry names its client: a card's save state (kept by `saves`, not `media_owners`) goes too.
     u.images.retain(|k, _| k.client != owner);
+    u.thumb_lru.retain(|k| k.client != owner);
     u.cards.retain(|k, _| k.client != owner);
     u.players.retain(|k, _| k.client != owner);
     u.gif_plays.retain(|k, _| k.client != owner);
@@ -544,8 +551,33 @@ fn land_image(open: u64, key: ImageKey, slot: Slot, cx: &mut App) -> bool {
     if !still_waiting(open, MediaKey::Image(key), cx) {
         return false;
     }
-    ui(cx).images.insert(key, slot);
+    let u = ui(cx);
+    u.images.insert(key, slot);
+    if key.thumb {
+        u.touch_thumb(key);
+        u.evict_thumbs();
+    }
     true
+}
+
+impl AttachmentsUi {
+    /// Marks the landed thumbnail `key` the most recently used.
+    pub fn touch_thumb(&mut self, key: ImageKey) {
+        if let Some(at) = self.thumb_lru.iter().position(|k| *k == key) {
+            self.thumb_lru.remove(at);
+        }
+        self.thumb_lru.push_back(key);
+    }
+
+    /// Drops the least recently used thumbnails (and their owner entries) beyond [`THUMBS_KEPT`].
+    pub fn evict_thumbs(&mut self) {
+        while self.thumb_lru.len() > THUMBS_KEPT {
+            if let Some(old) = self.thumb_lru.pop_front() {
+                self.images.remove(&old);
+                self.media_owners.remove(&MediaKey::Image(old));
+            }
+        }
+    }
 }
 
 /// A save starts: it has its own generation in `saves` (two saves of one card each write their own path), and the
@@ -782,7 +814,12 @@ pub type OpenAnswer = tokio::sync::oneshot::Receiver<
 
 /// Opens a thumbnail or a whole picture once; the card or the lightbox draws it when it is ready.
 pub fn ensure_image(client: &Client, key: ImageKey, cx: &mut App) {
-    if ui(cx).images.contains_key(&key) {
+    let u = ui(cx);
+    if u.images.contains_key(&key) {
+        // A thumbnail drawn again is the most recently used.
+        if key.thumb && u.thumb_lru.contains(&key) {
+            u.touch_thumb(key);
+        }
         return;
     }
     let rx = client
@@ -797,8 +834,14 @@ pub fn ensure_image_from(key: ImageKey, rx: OpenAnswer, cx: &mut App) {
     let open = owns(MediaKey::Image(key), cx);
     cx.spawn(async move |cx| {
         // The decrypted bytes are `Zeroizing`: they are wiped when `opened` drops, here.
+        // The decode budget check and the byte copy run off the UI thread; it receives a ready `Arc<Image>`.
         let slot = match rx.await {
-            Ok(Ok(opened)) => picture(&opened.bytes).map_or(Slot::Failed, Slot::Ready),
+            Ok(Ok(opened)) => {
+                cx.background_spawn(async move {
+                    picture(&opened.bytes).map_or(Slot::Failed, Slot::Ready)
+                })
+                .await
+            }
             _ => Slot::Failed,
         };
         cx.update(|cx| {
@@ -1817,6 +1860,66 @@ mod tests {
                 !u.images.contains_key(&key(1, mine)) && u.images.contains_key(&key(2, theirs))
             );
             assert_eq!(u.cards.len(), 1);
+        });
+    }
+
+    fn thumb(seq: u64, thumb: bool) -> ImageKey {
+        ImageKey {
+            client: 5,
+            channel: ChannelId([4; 16]),
+            seq,
+            index: 0,
+            thumb,
+        }
+    }
+
+    /// An open of `key` landing, as `ensure_image_from` does it.
+    fn land(key: ImageKey, cx: &mut App) {
+        let open = owns(MediaKey::Image(key), cx);
+        ui(cx).images.insert(key, Slot::Loading);
+        assert!(land_image(open, key, Slot::Failed, cx));
+    }
+
+    #[gpui::test]
+    fn thumbnails_are_bounded(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let full = thumb(9999, false);
+            land(full, cx);
+            // The oldest thumbnail is used again after the others: it must outlive the next ones.
+            for seq in 0..600 {
+                land(thumb(seq, true), cx);
+                if seq == 100 {
+                    ui(cx).touch_thumb(thumb(0, true));
+                }
+            }
+            let u = ui(cx);
+            let thumbs = u.images.keys().filter(|k| k.thumb).count();
+            assert_eq!(thumbs, THUMBS_KEPT);
+            assert_eq!(u.thumb_lru.len(), THUMBS_KEPT);
+            assert!(u.images.contains_key(&full), "an open full picture stays");
+            assert!(u.images.contains_key(&thumb(599, true)));
+            assert!(!u.images.contains_key(&thumb(1, true)));
+            assert!(
+                u.images.contains_key(&thumb(0, true)),
+                "a thumbnail used again outlives older ones"
+            );
+            assert!(!u.images.contains_key(&thumb(88, true)));
+            assert!(!u
+                .media_owners
+                .contains_key(&MediaKey::Image(thumb(1, true))));
+        });
+    }
+
+    #[gpui::test]
+    fn forget_owner_still_clears_all(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            for seq in 0..10 {
+                land(thumb(seq, true), cx);
+            }
+            land(thumb(77, false), cx);
+            forget_owner(5, cx);
+            let u = ui(cx);
+            assert!(u.images.is_empty() && u.thumb_lru.is_empty() && u.media_owners.is_empty());
         });
     }
 
