@@ -3618,6 +3618,22 @@ fn parity_music_stage_bar() {
     shoot_fixture("music-stage-bar", "music-stage-bar", &[]);
 }
 
+/// #37 (desktop polish 1, Task 12): your own live share sends no sound (`voice/share-no-sound`: Ada alone in the Lounge,
+/// sharing, `voice-sim share ada test-pattern`). Its tile's caption reads "LIVE Your screen", then the no-sound glyph and
+/// "Sharing without sound" in `--warn`, then Add sound, which opens the application chooser.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_voice_share_no_sound() {
+    shoot_fixture(
+        "share-no-sound",
+        "voice-share-no-sound",
+        &["share ada test-pattern"],
+    );
+}
+
 /// Task 10 (Jonas, 2026-11-26: two people talking in a voice channel were both moved to AFK): the window's call reports
 /// activity (`POST …/afk/activity`), so a device in a call with input is not moved. The community's AFK timeout is 60 s;
 /// alice joins, her window reads the AFK snapshot, and 45 s (the host's clock) later her window has input: 90 s after the

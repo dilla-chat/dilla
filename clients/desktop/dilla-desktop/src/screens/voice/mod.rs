@@ -251,6 +251,34 @@ impl ShareSound {
     }
 }
 
+/// #37: how often a window share whose application was not found is looked up again, and for how long after the share
+/// started (the first lookup, then one every 2 s up to 20 s: eleven in all).
+pub const SOUND_RETRY: Duration = Duration::from_secs(2);
+pub const SOUND_RETRY_FOR: Duration = Duration::from_secs(20);
+
+/// #37: what your own live share that sends no sound says (on its tile's caption and in the share panel's sound row).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoundHint {
+    /// "Sharing without sound", with Add sound (the application chooser).
+    AddSound,
+    /// Application audio does not exist here (macOS before 14.2, Windows before build 19041): only the line.
+    Unsupported,
+}
+
+/// #37: the hint while your own share is live (`sharing`) and sends no application's sound (`app` is the session's
+/// `app_sound`); `supported` is whether this system has application audio.
+pub fn sound_hint(
+    supported: bool,
+    sharing: bool,
+    app: Option<&dilla_media::app_audio::AppSource>,
+) -> Option<SoundHint> {
+    match (sharing, app, supported) {
+        (true, None, true) => Some(SoundHint::AddSound),
+        (true, None, false) => Some(SoundHint::Unsupported),
+        _ => None,
+    }
+}
+
 /// What one window's voice hooks draw from: the newest state of its instance, its running client and that client's
 /// call media, and the stage's own view state (which tile is focused, which is selected). One per instance window
 /// ([`VoiceAreas`]): a call belongs to its instance, and another window's state never replaces it.
@@ -355,6 +383,8 @@ struct Sim {
     speaking: std::collections::BTreeSet<DeviceId>,
     /// The call is paused by this contact's changed identity (`voice-sim paused <person>`).
     paused: Option<UserId>,
+    /// This device shares its screen (`voice-sim share <own person> test-pattern`).
+    own_share: bool,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -364,6 +394,7 @@ impl Sim {
             && self.remotes.is_empty()
             && self.speaking.is_empty()
             && self.paused.is_none()
+            && !self.own_share
     }
 
     /// `state` with the simulated devices in the call's roster, SFU room, verified set and screen streams, and the
@@ -392,6 +423,7 @@ impl Sim {
         }
         s.voice.verified_peers.extend(self.verified.iter().copied());
         s.voice.screen_streams.extend(self.screens.iter().copied());
+        s.voice.share.screen |= self.own_share;
         if let Some(user) = self.paused {
             // `RefusedEpoch::Pause` for a changed identity: the call stays `In` with the refusal's code and the contact
             // it names, whose trust record (its changed key) the notice's comparison opens.
@@ -1046,6 +1078,23 @@ pub fn simulate(
         .map(|(_, p)| (p.user_id, p.device_id))
         .ok_or_else(|| format!("nobody called `{person}` is in a call"))?;
     let (user, found) = found;
+    if what == "share" && pattern == Some("test-pattern") {
+        // This device shares its screen, a static test pattern on its tile: `voice-sim share <own person> test-pattern`.
+        if own_device(&state) != Some(found) {
+            return Err(format!("`{person}` is not this device"));
+        }
+        ui.sim.own_share = true;
+        ui.test_frames.insert(
+            StreamKey {
+                device: found.hex(),
+                kind: ShareKind::Screen,
+            },
+            test_pattern_image(),
+        );
+        let next = ui.sim.over(ui.state.clone());
+        ui.take_state(next);
+        return Ok(());
+    }
     if what == "paused" {
         // The call is paused by `person`'s changed identity: `voice-sim paused <person>`.
         ui.sim.paused = Some(user);
@@ -2272,31 +2321,55 @@ pub fn share_source(
         // gives the new share exactly that once it is up, and the running share keeps its own until then.
         s.share_screen(Some(source.clone()), options, seq, ui_sound, call);
     }
-    // A shared window brings its application's sound (D21): found off the UI thread, applied only to this share.
+    // A shared window brings its application's sound (D21): found off the UI thread, applied only to this share. #37: an
+    // application that starts playing a little later is found too: while nothing is found and nothing chosen, the
+    // lookup runs again every `SOUND_RETRY` up to `SOUND_RETRY_FOR`, and stops with this share or the call.
     let Some(find) = look_up else { return };
     cx.spawn(async move |cx| {
-        let found = cx
-            .background_executor()
-            .spawn(async move { find(&source) })
-            .await;
-        cx.update(|cx| {
-            let Some(ui) = ui_of(window, cx) else { return };
-            if ui.share_seq != seq
-                || ui.state.voice.call.phase != CallPhase::In
-                || ui.share_sound != ShareSound::Unset
-            {
+        let tries = SOUND_RETRY_FOR.as_millis() / SOUND_RETRY.as_millis();
+        for attempt in 0..=tries {
+            if attempt > 0 {
+                cx.background_executor().timer(SOUND_RETRY).await;
+            }
+            // Still this share, in the call, with nothing found or chosen: else no lookup runs.
+            let wanted = cx.update(|cx| ui_of(window, cx).is_some_and(|ui| looking(ui, seq)));
+            if !wanted {
                 return;
             }
-            let session = ui.session.clone();
-            let ui = ui_mut(window, cx);
-            ui.share_sound = std::mem::take(&mut ui.share_sound).found(found.clone());
-            if let (Some(s), Some(app)) = (session, found) {
-                s.window_sound(seq, Some(app));
-            }
-            crate::screens::share_picker::refresh(window, cx);
-        });
+            let (find, source) = (find.clone(), source.clone());
+            let found = cx
+                .background_executor()
+                .spawn(async move { find(&source) })
+                .await;
+            let Some(app) = found else { continue };
+            cx.update(|cx| {
+                let Some(ui) = ui_of(window, cx) else { return };
+                if !looking(ui, seq) {
+                    return;
+                }
+                if attempt > 0 {
+                    log::info!("app audio: window sound found after retry");
+                }
+                let session = ui.session.clone();
+                let ui = ui_mut(window, cx);
+                ui.share_sound = std::mem::take(&mut ui.share_sound).found(Some(app.clone()));
+                if let Some(s) = session {
+                    s.window_sound(seq, Some(app));
+                }
+                crate::screens::share_picker::refresh(window, cx);
+            });
+            return;
+        }
     })
     .detach();
+}
+
+/// The window share `seq` still wants its application looked up: it is the running (or starting) share of a live call,
+/// and neither a lookup nor the person chose its sound.
+fn looking(ui: &VoiceUi, seq: u64) -> bool {
+    ui.share_seq == seq
+        && ui.state.voice.call.phase == CallPhase::In
+        && ui.share_sound == ShareSound::Unset
 }
 
 // ---- the voice row's people ---------------------------------------------------------------------------------------
@@ -3113,6 +3186,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
     let menu = ui_of(w, cx).and_then(|ui| share_menu(ui, viewport_w));
     let share_anchor = ui_of(w, cx)?.share_anchor.clone();
     let sound = screen_sound_of(w, cx);
+    let own_hint = own_sound_hint(w, cx);
     let person_menu = menu::person_menu(w, channel, cx);
     let profile_card = menu::profile_card(w, channel, window, cx);
     let values = client_of(w, cx).map(|c| c.voice_prefs().values());
@@ -3192,7 +3266,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                 ),
                 (&images, &stats),
                 (values.as_ref(), &bounds),
-                silent(&state, k, &sound),
+                (silent(&state, k, &sound), own_hint),
                 (&fading_meters, cx),
             )
         })
@@ -3208,7 +3282,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
             (false, Some(&k), true),
             (&images, &stats),
             (values.as_ref(), &bounds),
-            silent(&state, &k, &sound),
+            (silent(&state, &k, &sound), own_hint),
             (&fading_meters, cx),
         );
         let size = window.viewport_size();
@@ -3697,7 +3771,7 @@ fn tile(
         Option<&dilla_client::features::voice_prefs::values::VoiceValues>,
         &TileBounds,
     ),
-    silent: bool,
+    (silent, hint): (bool, Option<SoundHint>),
     (meters_fading, cx): (&std::collections::HashSet<DeviceId>, &App),
 ) -> AnyElement {
     let p = state
@@ -3749,6 +3823,11 @@ fn tile(
         });
     // Signal §5.6: the own tile is "{name} (you)", a share "{name} · screen" with the LIVE tag.
     let (title, live) = tile_caption(state, channel, k);
+    // #37: your own share that sends no sound says so after "Your screen", with Add sound.
+    let own_share = k.screen && own_device(state) == Some(k.device);
+    let hint = hint.filter(|_| own_share);
+    // The no-sound glyph is another person's share's (`silent`); your own share says it with the hint.
+    let silent = silent && !own_share;
     let muted = p.is_some_and(|p| p.muted() || p.deafened());
     let deafened = p.is_some_and(VoiceParticipant::deafened);
     // CallTile.tsx: another person's tile says their volume while it is not 100 (the own tile and a screen have none).
@@ -3866,6 +3945,7 @@ fn tile(
             )
             .weight(font::WEIGHT_LABEL),
         )
+        .children(hint.map(|h| caption_hint(h, caption_text)))
         // The bars bounce only while speaking (`d-bar`, the equaliser's helper); a silent tile holds the meter's room
         // and schedules no frames.
         .child(if speaking {
@@ -5500,24 +5580,133 @@ fn share_menu(ui: &VoiceUi, viewport_w: gpui::Pixels) -> Option<AnyElement> {
     )
 }
 
-/// SharePicker.tsx's sound row on the desktop (`.d-share-picker__audio`: the 12px label over its 10.5px `--fg-3`
-/// note, the switch at the right): one application's sound with the share. On, it opens the application chooser; off,
-/// the share goes on without sound. Only where application audio exists (Linux, macOS 14.2+, Windows 10 2004+).
-fn sound_row(ui: &VoiceUi) -> Option<AnyElement> {
-    if !crate::screens::share_picker::apps::available_now() {
-        return None;
-    }
-    // A running share shows what its session publishes (a source switch that is still opening, or one that failed,
-    // keeps the old share's sound on the row); before a share, the choice made.
-    let shown = match (&ui.session, ui.state.voice.share.screen) {
+/// #37: the hint of `window`'s own live share ([`sound_hint`]): the running session's application sound, where
+/// application audio exists.
+fn own_sound_hint(window: WindowId, cx: &App) -> Option<SoundHint> {
+    let ui = ui_of(window, cx)?;
+    sound_hint(
+        crate::screens::share_picker::apps::available_now(),
+        ui.state.voice.share.screen,
+        shown_sound(ui).as_ref(),
+    )
+}
+
+/// The application whose sound the share carries: a running share's is what its session publishes (a source switch
+/// that is still opening, or one that failed, keeps the old share's sound); before a share, the choice made.
+fn shown_sound(ui: &VoiceUi) -> Option<dilla_media::app_audio::AppSource> {
+    match (&ui.session, ui.state.voice.share.screen) {
         (Some(session), true) => session.app_sound(),
         _ => ui.share_sound.app().cloned(),
+    }
+}
+
+/// #37: the own share tile's caption after "Your screen": the muted-sound glyph and "Sharing without sound" in `--warn`,
+/// then Add sound (`--accent`), which opens the application chooser; where application audio does not exist, the
+/// "can't" line alone.
+fn caption_hint(hint: SoundHint, size: gpui::Pixels) -> AnyElement {
+    let lh = dilla_desktop_ui::text::root_line_height(size);
+    let words = match hint {
+        SoundHint::AddSound => t("callStage.share.noSound"),
+        SoundHint::Unsupported => t("callStage.share.soundUnsupported"),
     };
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(m::CAPTION_GAP))
+        .child(
+            Icon::new(IconName::VolumeOff)
+                .size(px(m::GLYPH))
+                .color(color::WARN),
+        )
+        .child(line(words, size, lh, color::WARN))
+        .when(hint == SoundHint::AddSound, |d| {
+            d.child(tracked_box(
+                "voice-tile-add-sound",
+                div()
+                    .id("voice-tile-add-sound-b")
+                    .a11y(Role::Button, t("callStage.share.addSound"))
+                    .cursor_pointer()
+                    .on_click(|_, window, cx| {
+                        // The tile under it focuses on a press: this one only opens the chooser.
+                        cx.stop_propagation();
+                        crate::screens::share_picker::apps::open(window, cx);
+                        window.refresh();
+                    })
+                    .child(
+                        line(t("callStage.share.addSound"), size, lh, color::ACCENT)
+                            .weight(font::WEIGHT_LABEL),
+                    ),
+            ))
+        })
+        .into_any_element()
+}
+
+/// SharePicker.tsx's sound row on the desktop (`.d-share-picker__audio`: the 12px label over its 10.5px `--fg-3`
+/// note, the switch at the right): one application's sound with the share. On, it opens the application chooser; off,
+/// the share goes on without sound. Only where application audio exists (Linux, macOS 14.2+, Windows 10 2004+); #37:
+/// a live share without sound says "Sharing without sound" with Add sound there, and elsewhere only the "can't" line.
+fn sound_row(ui: &VoiceUi) -> Option<AnyElement> {
+    let supported = crate::screens::share_picker::apps::available_now();
+    let sharing = ui.state.voice.share.screen;
+    let shown = shown_sound(ui);
+    // #37: a live share that sends no sound says so here too.
+    let hint = sound_hint(supported, sharing, shown.as_ref());
+    if !supported {
+        // No application audio here: only the line, with no action.
+        return hint.map(|_| {
+            div()
+                .debug_selector(|| "voice-share-sound".to_owned())
+                .child(line(
+                    t("callStage.share.soundUnsupported"),
+                    text::META,
+                    line_height(text::META, 1.35),
+                    color::WARN,
+                ))
+                .into_any_element()
+        });
+    }
     let on = shown.is_some();
-    let note = match &shown {
-        Some(app) => tf("callStage.share.audioAppOf", &[("app", app.label.as_str())]),
-        None => t("callStage.share.audioAppNote").to_owned(),
+    let (note, note_color) = match (&shown, hint) {
+        (Some(app), _) => (
+            tf("callStage.share.audioAppOf", &[("app", app.label.as_str())]),
+            color::FG_3,
+        ),
+        (None, Some(_)) => (t("callStage.share.noSound").to_owned(), color::WARN),
+        (None, None) => (t("callStage.share.audioAppNote").to_owned(), color::FG_3),
     };
+    let note = div()
+        .flex()
+        .items_center()
+        .gap(px(AUDIO_APP_GAP))
+        .child(line(
+            note,
+            text::META,
+            line_height(text::META, 1.35),
+            note_color,
+        ))
+        .when(hint == Some(SoundHint::AddSound), |d| {
+            d.child(tracked_box(
+                "voice-share-add-sound",
+                div()
+                    .id("voice-share-add-sound-b")
+                    .a11y(Role::Button, t("callStage.share.addSound"))
+                    .cursor_pointer()
+                    .on_click(|_, window, cx| {
+                        crate::screens::share_picker::apps::open(window, cx);
+                        window.refresh();
+                    })
+                    .child(
+                        line(
+                            t("callStage.share.addSound"),
+                            text::META,
+                            line_height(text::META, 1.35),
+                            color::ACCENT,
+                        )
+                        .weight(font::WEIGHT_LABEL),
+                    ),
+            ))
+        });
     Some(
         div()
             .debug_selector(|| "voice-share-sound".to_owned())
@@ -5536,12 +5725,7 @@ fn sound_row(ui: &VoiceUi) -> Option<AnyElement> {
                         line_height(text::UI, 1.35),
                         color::FG,
                     ))
-                    .child(line(
-                        note,
-                        text::META,
-                        line_height(text::META, 1.35),
-                        color::FG_3,
-                    )),
+                    .child(note),
             )
             .child(
                 dilla_desktop_ui::components::toggle::Toggle::new(
@@ -5815,6 +5999,32 @@ mod tests {
         assert_eq!(Window(a).ended(), Unset);
         assert_eq!(Person(None).ended(), Unset);
         assert_eq!(Person(Some(m)).ended(), Unset);
+    }
+
+    /// #37: your own live share that sends no sound says so, with Add sound where application audio exists and the
+    /// "can't" line where it does not; a share with an application's sound, or no share, says nothing.
+    #[test]
+    fn sound_hint_states() {
+        use super::{SoundHint, sound_hint};
+        let app = dilla_media::app_audio::AppSource {
+            serial: 1,
+            pid: 1,
+            label: "Music".to_owned(),
+        };
+        assert_eq!(sound_hint(true, true, None), Some(SoundHint::AddSound));
+        assert_eq!(sound_hint(false, true, None), Some(SoundHint::Unsupported));
+        assert_eq!(sound_hint(true, true, Some(&app)), None);
+        assert_eq!(sound_hint(true, false, None), None);
+        assert_eq!(sound_hint(false, false, None), None);
+        assert_eq!(
+            crate::strings::t("callStage.share.noSound"),
+            "Sharing without sound"
+        );
+        assert_eq!(crate::strings::t("callStage.share.addSound"), "Add sound");
+        assert_eq!(
+            crate::strings::t("callStage.share.soundUnsupported"),
+            "This system can’t share an app’s sound"
+        );
     }
 
     /// Wave 2 review I-G1, useCall.tsx `outgoingText` (VoiceView.wb2.test.tsx's cases): the ring's line before and after

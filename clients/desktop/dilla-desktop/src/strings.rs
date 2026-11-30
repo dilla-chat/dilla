@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2222] = [
+pub static STRINGS: [(&str, &str); 2225] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -468,6 +468,7 @@ pub static STRINGS: [(&str, &str); 2222] = [
     ("callStage.preview.one", "{name} is here"),
     ("callStage.screenOf", "{name} · screen"),
     ("callStage.screenYours", "Your screen"),
+    ("callStage.share.addSound", "Add sound"),
     ("callStage.share.appCancel", "Cancel"),
     ("callStage.share.appChoose", "Choose the application others will hear"),
     ("callStage.share.appNone", "No playback applications are available. Start audio in the application, then try again."),
@@ -488,6 +489,7 @@ pub static STRINGS: [(&str, &str); 2222] = [
     ("callStage.share.go", "Go live"),
     ("callStage.share.live", "You’re live"),
     ("callStage.share.native", "Source"),
+    ("callStage.share.noSound", "Sharing without sound"),
     ("callStage.share.pickerCancel", "Cancel"),
     ("callStage.share.pickerEmpty", "Nothing to share here"),
     ("callStage.share.pickerPermission", "Dilla needs Screen Recording to show your screens and windows. Allow it in System Settings → Privacy & Security → Screen Recording, then quit and reopen Dilla."),
@@ -500,6 +502,7 @@ pub static STRINGS: [(&str, &str); 2222] = [
     ("callStage.share.quality", "Stream quality"),
     ("callStage.share.resolution", "Resolution"),
     ("callStage.share.screen", "Screen"),
+    ("callStage.share.soundUnsupported", "This system can’t share an app’s sound"),
     ("callStage.share.source", "Source ≤4K"),
     ("callStage.share.tab", "Tab"),
     ("callStage.share.title", "Share your screen"),

@@ -79,6 +79,11 @@ export const stage = {
   'callStage.share.appChoose': 'Choose the application others will hear',
   'callStage.share.appNone': 'No playback applications are available. Start audio in the application, then try again.',
   'callStage.share.appCancel': 'Cancel',
+  // Desktop polish 1 (#37): your own share sends no sound, on its tile and in the sound row; Add sound opens the
+  // application chooser. Where application audio does not exist, only the line, with no action.
+  'callStage.share.noSound': 'Sharing without sound',
+  'callStage.share.addSound': 'Add sound',
+  'callStage.share.soundUnsupported': 'This system can’t share an app’s sound',
   // Tile stats (the prototype's): the own microphone's codec and rate, a screen's frame height and rate.
   'callStage.stat.codec': '{codec} {khz}k',
   // Fix round 1: another person's ping, as their own device publishes it.

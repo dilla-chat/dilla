@@ -1221,6 +1221,111 @@ fn a_late_window_sound_is_dropped(cx: &mut TestAppContext) {
     assert_eq!(sound(cx, id), voice::ShareSound::Unset);
 }
 
+// ---- #37: a window whose application starts playing late is found (desktop polish 1, Task 12) ----------------------
+
+/// A window lookup that answers `None` for its first `misses` calls, then `music`; it counts every call.
+fn late_sound(
+    cx: &mut TestAppContext,
+    misses: usize,
+    music: dilla_media::app_audio::AppSource,
+) -> Arc<AtomicUsize> {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = asked.clone();
+    cx.update(|cx| {
+        apps::set_window_sound(
+            Arc::new(move |_| {
+                let n = counted.fetch_add(1, Ordering::SeqCst);
+                (n >= misses).then(|| music.clone())
+            }),
+            cx,
+        )
+    });
+    asked
+}
+
+/// Moves the test executor's clock on by `d` and runs what came due (no wall-clock wait).
+fn advance(cx: &mut TestAppContext, d: Duration) {
+    cx.executor().advance_clock(d);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_late_window_sound_is_found(cx: &mut TestAppContext) {
+    let (w, id, music, _) = sound_world(cx);
+    let asked = late_sound(cx, 2, music.clone());
+    pick(cx, &w, "window:7");
+    cx.run_until_parked();
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(sound(cx, id), voice::ShareSound::Unset);
+    advance(cx, voice::SOUND_RETRY);
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    assert_eq!(sound(cx, id), voice::ShareSound::Unset);
+    advance(cx, voice::SOUND_RETRY);
+    assert_eq!(asked.load(Ordering::SeqCst), 3, "found on the third try");
+    assert_eq!(sound(cx, id), voice::ShareSound::Window(music));
+    // Found: no further lookup.
+    advance(cx, voice::SOUND_RETRY_FOR);
+    assert_eq!(asked.load(Ordering::SeqCst), 3);
+}
+
+/// The lookup runs every 2 s for 20 s (the first one, then ten more), then gives up; the hint stays.
+#[gpui::test]
+fn the_re_resolve_gives_up_after_its_window(cx: &mut TestAppContext) {
+    let (w, id, music, _) = sound_world(cx);
+    let asked = late_sound(cx, usize::MAX, music);
+    pick(cx, &w, "window:7");
+    cx.run_until_parked();
+    for _ in 0..20 {
+        advance(cx, voice::SOUND_RETRY);
+    }
+    let tries = 1 + (voice::SOUND_RETRY_FOR.as_millis() / voice::SOUND_RETRY.as_millis()) as usize;
+    assert_eq!(tries, 11);
+    assert_eq!(asked.load(Ordering::SeqCst), tries);
+    assert_eq!(sound(cx, id), voice::ShareSound::Unset);
+}
+
+#[gpui::test]
+fn re_resolve_stops_on_choice_end_or_next_share(cx: &mut TestAppContext) {
+    let (w, id, music, _) = sound_world(cx);
+    let asked = late_sound(cx, usize::MAX, music.clone());
+    // The person chooses (here: no sound) while the lookup still finds nothing.
+    pick(cx, &w, "window:7");
+    cx.run_until_parked();
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    cx.update(|cx| voice::set_share_app(id, None, cx));
+    advance(cx, voice::SOUND_RETRY_FOR);
+    assert_eq!(asked.load(Ordering::SeqCst), 1, "after the person's choice");
+    // The share ends.
+    cx.update(|cx| voice::sync(id, call_state(true), None, cx));
+    cx.update(|cx| voice::sync(id, call_state(false), None, cx));
+    pick(cx, &w, "window:7");
+    cx.run_until_parked();
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    cx.update(|cx| voice::sync(id, call_state(true), None, cx));
+    cx.update(|cx| voice::sync(id, call_state(false), None, cx));
+    advance(cx, voice::SOUND_RETRY_FOR);
+    assert_eq!(asked.load(Ordering::SeqCst), 2, "after the share ended");
+    // The next share starts (a screen, which looks nothing up).
+    pick(cx, &w, "window:7");
+    cx.run_until_parked();
+    assert_eq!(asked.load(Ordering::SeqCst), 3);
+    pick(cx, &w, "screen:1");
+    advance(cx, voice::SOUND_RETRY_FOR);
+    assert_eq!(asked.load(Ordering::SeqCst), 3, "after the next share");
+    assert_eq!(sound(cx, id), voice::ShareSound::Unset);
+}
+
+#[gpui::test]
+fn no_lookup_for_a_screen_share(cx: &mut TestAppContext) {
+    let (w, id, music, _) = sound_world(cx);
+    let asked = late_sound(cx, 0, music);
+    pick(cx, &w, "screen:1");
+    cx.run_until_parked();
+    advance(cx, voice::SOUND_RETRY_FOR);
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert_eq!(sound(cx, id), voice::ShareSound::Unset);
+}
+
 // ---- Dilla's own share picker on macOS (Task 45, D22) ---------------------------------------------------------------
 
 /// A listing the system refused (macOS without Screen Recording) leaves the picker open with no tiles and marks it
