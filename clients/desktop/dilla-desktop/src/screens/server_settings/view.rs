@@ -507,6 +507,7 @@ impl Render for ServerSettingsView {
                     dirty: d.dirty(),
                     busy: d.busy,
                     can_save: d.dirty(),
+                    offer_save: false,
                 });
             }
             Some(ServerSection::JoinRoles) => {
@@ -521,6 +522,7 @@ impl Render for ServerSettingsView {
                     dirty: d.dirty(),
                     busy: d.busy,
                     can_save: d.can_save(),
+                    offer_save: false,
                 });
             }
             Some(ServerSection::Welcome) => {
@@ -546,6 +548,7 @@ impl Render for ServerSettingsView {
                     dirty: d.dirty(&name),
                     busy: d.pending.is_some(),
                     can_save: d.can_save(&inputs),
+                    offer_save: d.offers_save(&inputs),
                 });
             }
             _ => {}

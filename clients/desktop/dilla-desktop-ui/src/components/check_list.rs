@@ -113,20 +113,12 @@ impl CheckList {
     }
 }
 
-/// The edge of the web's check box in CSS px. `.d-check-list__box` is `1.5rem` and Chromium's native box fills all of it:
-/// the accent square of `create/channel-private` spans 794..841 in the 2x shot, 48 device px, 24 CSS px. (The plan's
-/// "22px" is that box less its two border pixels; the outer edge, which is what parity compares, is 24.)
-pub const BOX_EDGE: f32 = 24.0;
-/// The tick's icon size. The native tick spans about 16 CSS px (33 device px across in the same shot); `check.svg`'s path
-/// spans two thirds of its 24 unit box, so the 24px icon is the one whose tick is 16px across (it overhangs the 22px
-/// inside the edge, which is invisible: the icon has no fill).
-const TICK: f32 = 24.0;
-/// Chromium's native box in the dark scheme: the unchecked fill (`#3B3B3B`, the reference pixel at the box centre), the
-/// 1px edge (`#858585`) and the tick drawn on the accent (the same grey, not `--accent-ink`).
-const FIELD: u32 = 0x3B_3B_3B;
-const EDGE: u32 = 0x85_85_85;
-/// Chromium rounds the native box by 2px.
-const BOX_RADIUS: f32 = 2.0;
+/// The check box's outer edge in px (the design's 18px box).
+pub const BOX_SIZE: f32 = 18.0;
+/// The tick's icon size: `check.svg`'s path spans two thirds of its box, so the tick is 12px across.
+const TICK: f32 = 18.0;
+/// The box's corner radius.
+const BOX_RADIUS: f32 = 4.0;
 
 /// How the box is painted: fill, edge and whether it carries the tick.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -136,24 +128,24 @@ pub struct BoxLook {
     pub tick: Option<Hsla>,
 }
 
-/// The two states of the native box with `accent-color: var(--accent)`: the accent square with a grey tick, or the grey field.
+/// The two states from the design tokens: an `--accent` fill with an `--accent-ink` tick, or a 1px `--edge` outline on `--surface`.
 pub fn box_look(checked: bool) -> BoxLook {
     if checked {
         BoxLook {
             fill: color::ACCENT,
             edge: color::ACCENT,
-            tick: Some(Hsla::from(rgb(FIELD))),
+            tick: Some(color::ACCENT_INK),
         }
     } else {
         BoxLook {
-            fill: Hsla::from(rgb(FIELD)),
-            edge: Hsla::from(rgb(EDGE)),
+            fill: color::SURFACE,
+            edge: color::EDGE,
             tick: None,
         }
     }
 }
 
-/// The web's check box alone (`<input type="checkbox">` at `1.5rem`): every checkbox of the app draws this one, rows
+/// The web's check box alone (18px): every checkbox of the app draws this one, rows
 /// of a `CheckList`, the safety number's confirmation, the two-step setup's acknowledgement and the role panel's roles.
 /// The caller makes it a target and handles the click; a disabled box is dimmed.
 pub fn check_box(id: impl Into<ElementId>, checked: bool, disabled: bool) -> Stateful<Div> {
@@ -164,7 +156,7 @@ pub fn check_box(id: impl Into<ElementId>, checked: bool, disabled: bool) -> Sta
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(BOX_EDGE))
+        .size(px(BOX_SIZE))
         .rounded(px(BOX_RADIUS))
         .border_1()
         .border_color(look.edge)
@@ -290,17 +282,25 @@ mod tests {
         assert!(!can_toggle(&item.clone().disabled(true), None));
     }
 
-    /// The box is the web's: 24px outer edge (the reference's accent square), the grey field unchecked with a 1px grey
-    /// edge, the accent square with a tick checked.
+    /// The box is drawn from the tokens: surface with an edge outline unchecked, accent with an accent-ink tick checked.
     #[test]
-    fn box_matches_the_web_box() {
-        assert_eq!(BOX_EDGE, 24.0);
-        let off = box_look(false);
-        assert_eq!(off.fill, Hsla::from(rgb(0x3B_3B_3B)));
-        assert_eq!(off.edge, Hsla::from(rgb(0x85_85_85)));
-        assert_eq!(off.tick, None);
-        let on = box_look(true);
-        assert_eq!((on.fill, on.edge), (color::ACCENT, color::ACCENT));
-        assert!(on.tick.is_some());
+    fn box_look_uses_tokens() {
+        assert_eq!(BOX_SIZE, 18.0);
+        assert_eq!(
+            box_look(false),
+            BoxLook {
+                fill: color::SURFACE,
+                edge: color::EDGE,
+                tick: None
+            }
+        );
+        assert_eq!(
+            box_look(true),
+            BoxLook {
+                fill: color::ACCENT,
+                edge: color::ACCENT,
+                tick: Some(color::ACCENT_INK)
+            }
+        );
     }
 }

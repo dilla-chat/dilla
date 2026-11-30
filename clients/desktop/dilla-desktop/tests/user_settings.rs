@@ -17,6 +17,7 @@ use dilla_desktop::router::UserSection;
 use dilla_desktop::screens::FocusNext;
 use dilla_desktop::screens::user_settings::UserSettings;
 use dilla_desktop::screens::user_settings::keys::SHORTCUTS;
+use dilla_desktop::screens::voice::keys::{self as voice_keys, VoiceKeys};
 use dilla_desktop::slots::SlotCx;
 use dilla_parity::Driver;
 use gpui::{
@@ -103,15 +104,28 @@ parity! {
     parity_user_settings_profile_short_wide_b => "profile-short-wide-b";
     parity_user_settings_devices => "devices";
     parity_user_settings_devices_b => "devices-b";
-    parity_user_settings_devices_sign_out => "devices-sign-out";
-    parity_user_settings_devices_sign_out_b => "devices-sign-out-b";
     parity_user_settings_appearance => "appearance";
     parity_user_settings_appearance_b => "appearance-b";
-    parity_user_settings_keyboard => "keyboard";
-    parity_user_settings_keyboard_b => "keyboard-b";
-    // Task 19b: Appearance at the compact density (`"density": "compact"` on the window, the setting left regular, as the
-    // web shooter's `data-density` leaves it).
-    parity_user_settings_appearance_compact => "appearance-compact";
+}
+
+/// Task 19b: Appearance at the compact density (`"density": "compact"` on the window, the setting left regular, as the
+/// web shooter's `data-density` leaves it). A GPUI reference since desktop polish 1 (Jonas 2026-11-29): the copy pass's
+/// "Self-service roles" in the settings list differs from the web frame's "Self-assignable roles".
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_user_settings_appearance_compact() {
+    let report = dilla_parity::screen::assert_native_screen(
+        &fixture_path("appearance-compact"),
+        "user-settings-appearance-compact",
+        |app| {
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("appearance-compact differs from its golden shot: {e}"));
+    assert!(report.text_lines > 0);
 }
 
 /// Settings → Sign-in (a GPUI-only reference, plan "Desktop docs screenshots" Task 2d): the password, the authenticator
@@ -138,6 +152,38 @@ fn native_user_settings_sign_in() {
         )
     });
     assert!(report.text_lines > 0);
+}
+
+/// Settings → Keyboard (`keyboard`, 1280x800, and `keyboard-b`): the shortcuts table with push to talk's row after Deafen
+/// and Change on the three voice rows. GPUI references since desktop polish 1 (Jonas 2026-11-29): the web's table has no
+/// rebinding.
+macro_rules! native_keyboard {
+    ($($test:ident => $name:literal);* $(;)?) => {$(
+        #[test]
+        #[cfg_attr(
+            not(any(target_os = "linux", target_os = "macos")),
+            ignore = "references are Linux and macOS only"
+        )]
+        fn $test() {
+            let report = dilla_parity::screen::assert_native_screen(
+                &fixture_path($name),
+                concat!("user-settings-", $name),
+                |_| {},
+            )
+            .unwrap_or_else(|e| {
+                panic!(
+                    "user-settings/{} differs from its golden shot native/user-settings-{}: {e}",
+                    $name, $name
+                )
+            });
+            assert!(report.text_lines > 0);
+        }
+    )*};
+}
+
+native_keyboard! {
+    native_user_settings_keyboard => "keyboard";
+    native_user_settings_keyboard_b => "keyboard-b";
 }
 
 /// A window with the Profile section in it and Tab bound to the next focus, as the app's root does.
@@ -214,24 +260,41 @@ fn keyboard_table_follows_the_registered_bindings(cx: &mut TestAppContext) {
             other => panic!("{other}: a Settings -> Keyboard row this test does not know"),
         }
     };
-    for s in SHORTCUTS {
-        let Some(want) = expected(s.action) else {
-            continue;
-        };
-        let input = [gpui::Keystroke::parse(s.keystroke).unwrap()];
-        let names: Vec<String> = cx.update(|cx| {
-            cx.all_bindings_for_input(&input)
-                .iter()
-                .map(|b| b.action().name().to_owned())
-                .collect()
-        });
-        assert!(
-            names.iter().any(|n| n == want),
-            "{} ({}) is listed in Settings -> Keyboard but {want} is not bound to it: {names:?}",
-            s.action,
-            s.keystroke
-        );
+    // Desktop polish 1 (D5): a voice row lists the key bound now. The table holds with the defaults, after mute and
+    // deafen are rebound, and after they are reset.
+    let rebound = VoiceKeys {
+        mute: "ctrl-alt-f9".into(),
+        deafen: "shift-f10".into(),
+        ptt: None,
+    };
+    for keys in [VoiceKeys::default(), rebound, VoiceKeys::default()] {
+        cx.update(|cx| voice_keys::sync(keys.clone(), cx));
+        for s in SHORTCUTS {
+            let Some(want) = expected(s.action) else {
+                continue;
+            };
+            let keystroke = match s.voice {
+                Some(action) => keys.get(action).unwrap().to_owned(),
+                None => s.keystroke.to_owned(),
+            };
+            let keystroke: &'static str = Box::leak(keystroke.into_boxed_str());
+            let input = [gpui::Keystroke::parse(keystroke).unwrap()];
+            let names: Vec<String> = cx.update(|cx| {
+                cx.all_bindings_for_input(&input)
+                    .iter()
+                    .map(|b| b.action().name().to_owned())
+                    .collect()
+            });
+            assert!(
+                names.iter().any(|n| n == want),
+                "{} ({keystroke}) is listed in Settings -> Keyboard but {want} is not bound to it: {names:?}",
+                s.action,
+            );
+        }
     }
+    // The rebound mute key was let go with the reset.
+    let old = [gpui::Keystroke::parse("ctrl-alt-f9").unwrap()];
+    assert!(cx.update(|cx| cx.all_bindings_for_input(&old).is_empty()));
 }
 
 /// Final review I3: every chord Settings -> Keyboard prints is bound as printed, on macOS (`⌘` is Cmd, `Ctrl` stays
@@ -378,6 +441,46 @@ fn native_user_settings_devices_named() {
     .unwrap_or_else(|e| panic!("user-settings/devices-named differs from its golden shot: {e}"));
 }
 
+/// The sign-out dialog over the list, at both sizes. A GPUI reference since desktop polish 1 (Jonas 2026-11-29): the dialog
+/// sits at 12 % and the recovery-key field has room over its label, which the web's frame does not.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_user_settings_devices_sign_out() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture_path("devices-sign-out"),
+        "user-settings-devices-sign-out",
+        |app| {
+            app.wait_for("device-0-action", Duration::from_secs(60));
+            app.click("device-0-action");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("user-settings/devices-sign-out differs from its golden shot: {e}"));
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_user_settings_devices_sign_out_b() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture_path("devices-sign-out-b"),
+        "user-settings-devices-sign-out-b",
+        |app| {
+            app.wait_for("device-0-action", Duration::from_secs(60));
+            app.click("device-0-action");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| {
+        panic!("user-settings/devices-sign-out-b differs from its golden shot: {e}")
+    });
+}
+
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),
@@ -395,4 +498,43 @@ fn native_user_settings_devices_sign_out_named() {
     .unwrap_or_else(|e| {
         panic!("user-settings/devices-sign-out-named differs from its golden shot: {e}")
     });
+}
+
+/// #161 (D3, D7): Settings -> Keyboard's switch "Shortcuts work in other apps" is off by default; in a session without a
+/// backend (the tests' headless one) it is disabled with the reason; each voice row says what became of its shortcut.
+#[gpui::test]
+fn the_system_wide_switch_says_why_and_what(cx: &mut TestAppContext) {
+    use dilla_desktop::native::global_keys::{self, Registration, Unsupported};
+    use dilla_desktop::screens::user_settings::keyboard::{global_reason, registration_note};
+    cx.update(dilla_desktop::install);
+    assert!(!cx.update(|cx| global_keys::on(cx)), "off by default");
+    assert_eq!(
+        cx.update(|cx| global_keys::support(cx)),
+        Some(Err(Unsupported::NoBackend))
+    );
+    cx.update(|cx| global_keys::set_enabled(true, cx));
+    assert!(!cx.update(|cx| global_keys::on(cx)), "disabled: stays off");
+    assert_eq!(
+        global_reason(Unsupported::NoBackend),
+        "System-wide shortcuts aren’t available here"
+    );
+    assert_eq!(
+        registration_note(&Registration::Assigned {
+            trigger: "Ctrl+Shift+M".into()
+        }),
+        "In other apps: Ctrl+Shift+M. Change it in your system settings."
+    );
+    // macOS names where to allow Input Monitoring instead (Task 15 review I4).
+    assert_eq!(
+        registration_note(&Registration::NeedsPermission),
+        if cfg!(target_os = "macos") {
+            "Allow Dilla in System Settings → Privacy & Security → Input Monitoring"
+        } else {
+            "Waiting for your system’s permission"
+        }
+    );
+    assert_eq!(
+        registration_note(&Registration::Active),
+        "Works in other apps"
+    );
 }

@@ -57,14 +57,15 @@ colour_max_pct = 1.35
 colour_max_pct = 0.86
 [macos_screens."members/profile-card-b"]
 colour_max_pct = 0.73
-[macos_screens."voice/stage-focused"]
-colour_max_pct = 0.77
-[macos_screens."voice/person-menu"]
-colour_max_pct = 0.66
 # Task 40's poll card: the same half-pixel row-top snap as on Linux (linux_screens."polls/card" below), chrome 0.586 % on
 # macos-15 (run 44883563855); the limit is twice that.
 [macos_screens."polls/card"]
 chrome_max_pct = 1.17
+# GPUI-only golden (made on Linux) of a group call where everyone has a camera: four scaled camera pictures, which Metal
+# samples otherwise than the Linux renderer. Honest colour score 0.3604 % on macos-15 (run 46504892931, desktop polish 1,
+# after the dock left the stage and the tiles grew); the limit is twice that. Native goldens are keyed `native/<golden>`.
+[macos_screens."native/voice-camera-tile"]
+colour_max_pct = 0.72
 
 # Per-screen Linux limits: twice the screen's honest Linux score (TOLERANCES.md "Linux per-screen"). The picture screens
 # scale a thumbnail bilinearly where Skia filters bicubically; the emoji screens draw the colour bitmap face scaled
@@ -83,19 +84,8 @@ colour_max_pct = 0.51
 [linux_screens."reactions/emoji-grid"]
 chrome_max_pct = 0.57
 colour_max_pct = 0.88
-# Task 19b (Jonas 2026-11-20, "design, not pixels"): Chromium's baseline rounding puts the Segmented groups 1 px higher at
-# compact than GPUI's whole-px layout does (TOLERANCES.md "Linux per-screen"); the limit just covers the measured score.
-[linux_screens."user-settings/appearance-compact"]
-chrome_max_pct = 0.26
 # Task 40 (Jonas 2026-11-20, "design, not pixels"): the log keeps whole-pixel row tops where Chromium keeps the fractions of
 # its 20.14 px body lines, so the card of a poll post (three rows down) sits half a pixel lower than the web's and its borders
 # and answer rows snap a pixel apart (TOLERANCES.md "Linux per-screen"); the limit is twice the measured score.
 [linux_screens."polls/card"]
 chrome_max_pct = 1.19
-# Task 42 (Jonas 2026-11-21, "design, not pixels"): the labels of the DM picker's small "message" buttons are centred at a
-# fractional offset in Chromium and one device pixel over in GPUI, row after row (TOLERANCES.md "Linux per-screen"); the limits
-# are twice the measured scores.
-[linux_screens."dms/picker"]
-chrome_max_pct = 0.48
-[linux_screens."dms/picker-b"]
-chrome_max_pct = 0.58

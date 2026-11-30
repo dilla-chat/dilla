@@ -145,6 +145,7 @@ fn a_dirty_draft_blocks_the_switch_until_discard(cx: &mut TestAppContext) {
         dirty: true,
         busy: false,
         can_save: true,
+        offer_save: false,
     });
     host.update(vcx, |_, cx| cx.notify());
     vcx.run_until_parked();
@@ -240,6 +241,7 @@ fn hook(ctx: &SlotCx, resets: &Rc<RefCell<usize>>) {
         dirty: true,
         busy: false,
         can_save: true,
+        offer_save: false,
     });
 }
 

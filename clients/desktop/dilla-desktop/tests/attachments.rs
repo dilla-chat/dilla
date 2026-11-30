@@ -87,6 +87,43 @@ parity! {
     parity_attachments_media_player_b => "media-player-b";
 }
 
+/// Task 17 (Jonas 2026-11-30): a posted GIF taller than its 4:3 tile (`gif-tall`, 240x320), drawn still with its "GIF"
+/// mark. A GPUI reference: the web client never posted a GIF in a fixture.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_attachments_gif_tall() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("gif-tall"),
+        "attachments-gif-tall",
+        |_| {},
+    )
+    .unwrap_or_else(|e| panic!("attachments/gif-tall differs from its golden shot: {e}"));
+}
+
+/// Task 17 (Jonas 2026-11-30): a tall GIF's tile is round at all four corners. Just outside the border's arc, the
+/// bottom corners show the timeline as the top corners do, not the picture (it was laid out below the tile and cut
+/// square by the tile's rectangular clip). The goldens cannot see it: a leaked corner is a few dozen device pixels.
+#[test]
+#[cfg_attr(not(target_os = "linux"), ignore = "the headless renderer is Linux's")]
+fn gif_tall_corners_are_round() {
+    let mut app = dilla_parity::Driver::launch_fixture(&fixture("gif-tall"), None, &[]);
+    app.fixture_line()
+        .expect("a fixture launch answers `fixture`");
+    app.wait_idle();
+    let tile = app.element("attachment-m3-0").expect("the GIF's tile");
+    let shot = app.screenshot();
+    // 1.5 px in from each outer corner: outside the 8 px arc, inside the 1 px border's box (where the picture leaked).
+    let at =
+        |x: f32, y: f32| *shot.get_pixel(((tile.x + x) * 2.0) as u32, ((tile.y + y) * 2.0) as u32);
+    let (l, r) = (1.5, tile.width - 1.5);
+    let (t, b) = (1.5, tile.height - 1.5);
+    assert_eq!(at(l, b), at(l, t), "the bottom-left corner is round");
+    assert_eq!(at(r, b), at(r, t), "the bottom-right corner is round");
+}
+
 mod behaviour {
     //! e2e/voice/media-attachments.spec.ts, "bob plays alice's webm and WAV inline; a truncated file shows the error and
     //! save" (the brief's `audio_attachment_plays`), against a real dillad and through this app's own audio path
@@ -1007,4 +1044,129 @@ fn a_dm_gif_notice_for_a_closed_window_holds_no_client(cx: &mut gpui::TestAppCon
         "nothing holds the client for a closed window"
     );
     Rc::try_unwrap(client).ok().expect("the last handle").stop();
+}
+
+/// Task 17 (Jonas 2026-11-30, the Signal prototype): a posted GIF that plays keeps its "GIF" mark at the top left. The
+/// mark went whenever the whole GIF had landed and played (`moving`), which is nearly always.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_playing_gif_still_shows_its_label(cx: &mut gpui::TestAppContext) {
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use dilla_client::Client;
+    use dilla_client::state::messages::Attachment;
+    use dilla_client::state::{ChannelId, TimelineItem, TimelineItemState};
+    use dilla_client::testing::host as world;
+    use dilla_desktop::screens::attachments::attachment_cards;
+    use dilla_desktop::screens::attachments::ui::{self, CardKey, GifPlay, ImageKey, Slot};
+    use dilla_desktop::slots::SlotCx;
+    use gpui::{Context, Image, ImageFormat, IntoElement, ParentElement, Render, Styled, Window};
+
+    /// A 1x1 GIF89a of two frames, 100ms each.
+    const TWO_FRAMES: &[u8] = &[
+        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0xff, 0xff, 0xff, 0x21, 0xf9, 0x04, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x21, 0xf9, 0x04,
+        0x00, 0x0a, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+        0x02, 0x02, 0x4c, 0x01, 0x00, 0x3b,
+    ];
+
+    struct Card {
+        client: Rc<Client>,
+        channel: ChannelId,
+        item: TimelineItem,
+    }
+
+    impl Render for Card {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let ctx = SlotCx {
+                client: Some(self.client.clone()),
+                channel: Some(self.channel),
+                ..SlotCx::default()
+            };
+            let extra = attachment_cards(&self.item, &ctx, window, cx);
+            gpui::div().size_full().children(extra.map(|e| e.element))
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let host = world::start_host("t17-gif-label", "127.0.0.1:0", None);
+    let invite = host.invites.last().unwrap().clone();
+    let alice = rt.block_on(world::sign_up(&host, &invite, "alice", "Alice", "t17"));
+    let client = Rc::new(rt.block_on(world::start(&alice)));
+    cx.update(dilla_desktop::install);
+
+    let channel = ChannelId([3; 16]);
+    let seq = 5;
+    let owner = ui::owner_of(&client);
+    let gif = Arc::new(Image::from_bytes(ImageFormat::Gif, TWO_FRAMES.to_vec()));
+    // The thumbnail and the whole GIF have landed, and the card may play: it is visible and has not played yet.
+    cx.update(|cx| {
+        let u = ui::ui(cx);
+        for thumb in [true, false] {
+            let key = ImageKey {
+                client: owner,
+                channel,
+                seq,
+                index: 0,
+                thumb,
+            };
+            u.images.insert(key, Slot::Ready(gif.clone()));
+        }
+        u.gif_plays.insert(
+            CardKey {
+                client: owner,
+                channel,
+                seq,
+                index: 0,
+            },
+            GifPlay {
+                visible: true,
+                since: None,
+            },
+        );
+    });
+    let item = TimelineItem {
+        key: "m1".into(),
+        state: TimelineItemState::Ok,
+        reason: String::new(),
+        sender_user: None,
+        sender_device: None,
+        own: false,
+        bot: false,
+        ts: 0,
+        body: String::new(),
+        msg_id: None,
+        seq: Some(seq),
+        edited: false,
+        reply: None,
+        reactions: Vec::new(),
+        pinned: false,
+        attachments: vec![Attachment {
+            index: 0,
+            size: 1024,
+            mime: "image/gif".into(),
+            name: "tall.gif".into(),
+        }],
+        mention: false,
+        actions: Vec::new(),
+    };
+    let card_client = client.clone();
+    let (_, vcx) = cx.add_window_view(move |_, _| Card {
+        client: card_client,
+        channel,
+        item,
+    });
+    vcx.run_until_parked();
+    let played = vcx.update(|_, cx| ui::ui(cx).gif_plays.values().next().and_then(|p| p.since));
+    assert!(played.is_some(), "the GIF plays");
+    assert!(
+        vcx.debug_bounds("attachment-m1-0-gif").is_some(),
+        "a playing GIF keeps its mark"
+    );
 }

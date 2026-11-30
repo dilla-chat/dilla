@@ -836,6 +836,16 @@ fn moderated(
         .detach();
 }
 
+/// The question `/untimeout` asks when `name` has a timeout.
+pub(super) fn untimeout_ask(name: &str) -> Ask {
+    Ask {
+        verb: Some("Remove timeout".to_owned()),
+        danger: false,
+        title: format!("Remove {name}’s timeout?"),
+        body: "This restores the member’s ability to send messages.".to_owned(),
+    }
+}
+
 /// builtin.ts:245-254: `/untimeout` reads the member's timeout first. None: the row says so and nothing is asked; one:
 /// the question ([`super::confirm::ask_builtin`]), its run [`Builtin::UntimeoutConfirmed`] on this same pending row and
 /// attempt.
@@ -865,10 +875,7 @@ fn untimeout(
             super::confirm::ask_builtin(
                 window,
                 super::confirm::AskingBuiltin {
-                    ask: Ask {
-                        title: format!("Remove {name}’s timeout?"),
-                        body: "This restores the member’s ability to send messages.".to_owned(),
-                    },
+                    ask: untimeout_ask(&name),
                     run: Builtin::UntimeoutConfirmed {
                         community,
                         user,
@@ -1033,6 +1040,15 @@ pub(super) mod tests {
     use dilla_client::state::{
         ChannelGroupState, Timeline, TimelineItem, TimelineItemState, UserId,
     };
+
+    /// Review M5: Remove timeout's confirm names its verb, as Delete, Timeout and Remove do; its tone stays the accent.
+    #[test]
+    fn the_remove_timeout_confirm_names_its_verb() {
+        let ask = untimeout_ask("bea");
+        assert_eq!(ask.verb.as_deref(), Some("Remove timeout"));
+        assert!(!ask.danger);
+        assert_eq!(ask.title, "Remove bea’s timeout?");
+    }
 
     /// A DM channel (no community) holding this account's message `[0xa; 16]` with `body`, and the state reading it.
     pub(in crate::screens::commands) fn dm_with(body: &str) -> (AppState, ChannelId, MessageId) {

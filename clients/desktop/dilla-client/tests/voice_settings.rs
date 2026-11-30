@@ -42,6 +42,7 @@ async fn voice_prefs_publish_and_survive_a_restart() {
     voice.set(Setting::Sensitivity(-100)).unwrap();
     voice.set(Setting::InputVolume(150)).unwrap();
     voice.set(Setting::Mode(InputMode::Ptt)).unwrap();
+    // An older build's `KeyboardEvent.code` is still taken, and kept as GPUI writes the keystroke (`insert`).
     voice.set(Setting::PttChord(Some("Insert".into()))).unwrap();
     voice
         .set(Setting::Noise(NoisePreference::Automatic))
@@ -53,7 +54,7 @@ async fn voice_prefs_publish_and_survive_a_restart() {
         Duration::from_secs(10),
         "the written values",
         |s| {
-            s.voice_prefs.values.ptt_chord.as_deref() == Some("Insert")
+            s.voice_prefs.values.ptt_chord.as_deref() == Some("insert")
                 && s.voice_prefs.values.noise == NoisePreference::Automatic
                 && s.voice_prefs.values.input_volume == 150
         },
@@ -102,7 +103,7 @@ async fn voice_prefs_publish_and_survive_a_restart() {
     assert!(!v.sensitivity_auto);
     assert_eq!((v.sensitivity_db, v.input_volume), (-100, 150));
     assert_eq!(v.mode, InputMode::Ptt);
-    assert_eq!(v.ptt_chord.as_deref(), Some("Insert"));
+    assert_eq!(v.ptt_chord.as_deref(), Some("insert"));
     assert_eq!(v.noise, NoisePreference::Automatic);
 }
 

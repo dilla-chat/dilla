@@ -1253,6 +1253,22 @@ impl Render for SignInView {
                             )
                             .child(f),
                     ));
+                // The key as typed, read back in mono groups of four, so a slip shows. Drawn text only: it is never logged,
+                // never in the accessibility tree, and the parity harness paints its glyphs transparent like all text.
+                if n > 0 {
+                    frame = frame.child(tracked_box(
+                        "signin-key-readback",
+                        dilla_desktop_ui::text::grouped_key(
+                            &normalise_recovery_key(&typed),
+                            dilla_desktop_ui::tokens::text::SM,
+                            dilla_desktop_ui::text::line_height(
+                                dilla_desktop_ui::tokens::text::SM,
+                                1.35,
+                            ),
+                            dilla_desktop_ui::tokens::color::FG_3,
+                        ),
+                    ));
+                }
                 if looks && self.note_settled {
                     frame = frame.child(tracked_box(
                         "signin-key-backup",

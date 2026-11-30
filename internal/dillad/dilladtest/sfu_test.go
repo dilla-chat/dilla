@@ -6,7 +6,6 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,27 +26,6 @@ import (
 	"github.com/dilla-chat/dilla/internal/store"
 )
 
-// freePorts asks the kernel for an unused TCP port and an unused UDP port on loopback, so this
-// package's SFU never collides with internal/sfu's fixed test ports when `go test ./...` runs the
-// packages in parallel.
-func freePorts(t *testing.T) (tcp, udp int) {
-	t.Helper()
-	var lc net.ListenConfig
-	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen tcp: %v", err)
-	}
-	tcp = ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-	pc, err := lc.ListenPacket(t.Context(), "udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen udp: %v", err)
-	}
-	udp = pc.LocalAddr().(*net.UDPAddr).Port
-	_ = pc.Close()
-	return tcp, udp
-}
-
 // corePath is the committed wasi core the hosts here run.
 func corePath(t *testing.T) string {
 	t.Helper()
@@ -66,9 +44,8 @@ func corePath(t *testing.T) string {
 func sfuHost(t *testing.T, withSFU bool) *Host {
 	t.Helper()
 	core := corePath(t)
-	tcp, udp := freePorts(t)
 	h, err := NewHost(context.Background(), HostOptions{
-		DataDir: t.TempDir(), CorePath: core, SFU: withSFU, SFUPort: tcp, SFUUDPPort: udp,
+		DataDir: t.TempDir(), CorePath: core, SFU: withSFU, SFUAnyPorts: withSFU,
 	})
 	if err != nil {
 		t.Fatalf("NewHost: %v", err)
@@ -290,9 +267,8 @@ func TestAHostWithAnSFUMintsCallTokens(t *testing.T) {
 // web-3 task 3: HostOptions.LiveKitURL replaces the call response's livekit_url, so a browser on
 // 127.0.0.1 reaches the host's /rtc over ws:// instead of the instance domain's wss:// URL.
 func TestLiveKitURLOverride(t *testing.T) {
-	tcp, udp := freePorts(t)
 	h, err := NewHost(context.Background(), HostOptions{
-		DataDir: t.TempDir(), CorePath: corePath(t), SFU: true, SFUPort: tcp, SFUUDPPort: udp,
+		DataDir: t.TempDir(), CorePath: corePath(t), SFU: true, SFUAnyPorts: true,
 		LiveKitURL: "ws://127.0.0.1:8481",
 	})
 	if err != nil {

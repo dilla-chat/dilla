@@ -1,14 +1,15 @@
 //! Home (`/dm`, `/dm/<id>`): the sidebar's DM list in place of a server's channels (Shell.tsx `onDms`): the plain
-//! "Direct messages" title, the "message someone" button, the online and conversation counts, the section label and one
-//! person row per DM with its unread dot and mention count. A DM's conversation is Task 9's log and composer on the DM's
-//! channel id, with this area's [`super::conversation::banners`] over it.
+//! "Direct messages" title, the "Message someone" button, the online and conversation counts and one person row per DM
+//! with its unread dot and mention count. A DM's conversation is Task 9's log and composer on the DM's channel id, with
+//! this area's [`super::conversation::banners`] over it.
 
+use dilla_client::Client;
 use dilla_client::features::dms::home_counts;
 use dilla_client::state::dms::DM_KIND_GROUP;
 use dilla_client::state::dms::DmSummary;
 use dilla_client::state::members::{Member, Presence};
 use dilla_client::state::unread::BadgeState;
-use dilla_client::state::{AppState, ChannelId, UserId};
+use dilla_client::state::{AppState, ChannelId, CommunityId, UserId};
 use gpui::{AnyElement, App, IntoElement, Window};
 
 use std::rc::Rc;
@@ -16,6 +17,7 @@ use std::rc::Rc;
 use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::components::action_menu::{ActionMenu, MenuItem};
 use dilla_desktop_ui::components::dms::{DmItem, DmList};
+use dilla_desktop_ui::components::empty_state::EmptyState;
 use gpui::Pixels;
 
 use crate::screens::channel_list::css as head;
@@ -236,6 +238,29 @@ pub fn dms_menu_items(current: Option<&str>) -> Vec<MenuItem> {
         .collect()
 }
 
+/// The main column of `/dm` with no conversation open (Task 9): what to do, and the way to start one: the same picker as
+/// the sidebar's new-message button.
+pub fn empty_view(community: Option<CommunityId>, client: Option<Rc<Client>>) -> gpui::AnyElement {
+    crate::tracked(
+        "dms-empty",
+        EmptyState::new(
+            "dms-empty-state",
+            t("home.empty.title"),
+            t("home.empty.body"),
+        )
+        .action(t("shell.dms.new"), move |_, window, cx| {
+            picker::open(
+                window.window_handle().window_id(),
+                community,
+                client.clone(),
+                cx,
+            )
+        })
+        .wrap_actions(|_, el| crate::tracked_box("dms-empty-new", el).into_any_element()),
+    )
+    .into_any_element()
+}
+
 /// The Home sidebar.
 pub fn sidebar(
     ctx: &SlotCx,
@@ -265,11 +290,11 @@ pub fn sidebar(
             tf("shell.dms.online", &[("n", &online.to_string())]).into(),
             count.into(),
         ],
-        t("shell.dms.section"),
         t("shell.dms.empty"),
         t("shell.dms.new"),
         items(&state, selected),
     )
+    .live(online > 0)
     .on_select({
         let ids = ids.clone();
         move |i, window, cx| {

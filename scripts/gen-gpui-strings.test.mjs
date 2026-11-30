@@ -42,6 +42,25 @@ test('desktop overrides replace the web copy and keep its placeholders', async (
   assert.throws(() => applyOverrides({ a: 'x {n}' }, { a: 'y {m}' }), /changes its placeholders/);
 });
 
+test('copy_pass: sentence case, one name per action, Dilla in sentences, placeholders kept', async () => {
+  const table = new Map(await entries());
+  const names = ['members.menu.compare', 'voice.pausedAction'];
+  for (const k of names) assert.equal(table.get(k), 'Compare safety numbers');
+  assert.equal(table.get('privacy.compare'), 'Compare safety numbers with {name}');
+  for (const [k, v] of [['shell.log.earlier', 'Load earlier'], ['shell.pins.jump', 'Go to message'], ['shell.message.unpin', 'Unpin'],
+    ['shell.banner.dismiss', 'Dismiss'], ['layout.add.title', 'Add a server'], ['layout.add.join', 'Join a server'],
+    ['layout.add.create', 'New server'], ['shell.pins.open', 'Pinned messages'], ['admin.channel.open', 'Edit channel'],
+    ['invite.copy', 'Copy link'], ['chperm.create.private', 'Private channel'], ['admin.channels.noCategory', 'No category'],
+    ['slow.off', 'Off'], ['workspace.selfRoles', 'Self-service roles'], ['privacy.showQr', 'Show QR code'],
+    ['privacy.hideQr', 'Hide QR code'], ['boot.error.status', 'Dilla could not start']]) assert.equal(table.get(k), v, k);
+  assert.equal(table.get('admin.bot.welcomeSettings.tokens'), 'Available placeholders: {member}, {server}, {channel}.');
+  assert.equal(table.get('devices.subOwn'), 'active now · {id}');
+  assert.ok(!/\/remind/.test(table.get('reminder.emptyUpcoming')));
+  for (const [k, v] of table) if (k.startsWith('serverSettings.bot.cap.') && k.endsWith('.hint')) assert.match(v, /^[A-Z]/, k);
+  // Only the welcome tokens may bring braces the web's copy lacks.
+  assert.deepEqual(applyOverrides({ a: 'x' }, { a: 'y {member}' }, new Set(['a'])), { a: 'y {member}' });
+});
+
 test('no_web_wording_on_the_desktop: no key the desktop reads names the browser, a tab or a page reload', async () => {
   const table = new Map(await entries());
   const desktop = join(resolve(dirname(fileURLToPath(import.meta.url)), '..'), 'clients', 'desktop');

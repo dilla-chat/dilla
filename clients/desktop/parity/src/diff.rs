@@ -557,4 +557,15 @@ chrome_max_pct = 0.9
             0.4
         );
     }
+
+    #[test]
+    fn a_native_golden_finds_its_own_limit_under_native_slash_its_name() {
+        // `native_screen` looks a golden up as `native/<golden>`; the shipped file's camera tile entry must match it.
+        let mac =
+            tolerance_for_screen(Os::MacOs, "native/voice-camera-tile").expect("tolerance.toml");
+        assert_eq!(mac.colour_max_pct, 0.72);
+        let linux =
+            tolerance_for_screen(Os::Linux, "native/voice-camera-tile").expect("tolerance.toml");
+        assert_eq!(linux.colour_max_pct, 0.3);
+    }
 }

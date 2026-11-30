@@ -24,6 +24,13 @@ export const privacy = {
   'privacy.changed': 'This contact’s identity changed. Compare the number before sending.',
   'privacy.changedNoKey': 'This contact’s identity changed, but no device list shows the new key, so there is nothing to compare yet. Sending is paused where their changed device is a member until it’s removed.',
   'privacy.unlisted': 'This device is not on the contact’s list.',
+  // Desktop polish 1 (D10): the Privacy section's intro, each contact's one-line state, and the changed-identity alert
+  // that carries the contact's name itself. The composer's paused line keeps `privacy.changed`.
+  'privacy.body': 'People you share conversations with. Compare safety numbers with someone to verify them.',
+  'privacy.state.verified': 'Verified',
+  'privacy.state.notCompared': 'Not compared yet',
+  'privacy.state.changed': 'Safety number changed',
+  'privacy.changedAlert': '{name}’s safety number changed. Compare before sending.',
   // A message held because its device is not on its sender's signed device list (E_DEVICE_UNLISTED): the sender adding
   // the device to their account is what makes it readable, so the row says that, not only the state. It opens at this
   // reader's next ready (also an epoch change of the group, a verify of the contact or a send the verdict refuses), when

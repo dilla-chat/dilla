@@ -336,7 +336,7 @@ fn a_block_names_the_changed_contact_and_offers_the_comparison_until_it_clears()
     let n = block_notice(&s, DM, name).unwrap();
     assert_eq!(
         n.text,
-        "peerbd2233’s identity changed. Compare safety numbers in Privacy before joining."
+        "peerbd2233’s safety number changed. Compare safety numbers in Privacy before joining."
     );
     assert_eq!(n.compare, Some(BOB));
     assert!(join_held(&s, DM));

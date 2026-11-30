@@ -160,14 +160,19 @@ The compare dialog traps focus and returns it to a surviving opener on close. Ac
 | privacy.confirm | Yes, all 12 blocks match | dialog checkbox |
 | privacy.firstSeen | This is the first key this device saw for {name}. The server could have shown a different one. Compare numbers to verify. | under first-seen state on Privacy page and in dialog |
 | privacy.firstSeenLabel | First seen here — not verified | first-seen state label on Privacy page and in dialog |
+| privacy.body | People you share conversations with. Compare safety numbers with someone to verify them. | Privacy page intro |
+| privacy.state.verified | Verified | contact row state |
+| privacy.state.notCompared | Not compared yet | contact row state |
+| privacy.state.changed | Safety number changed | contact row state (desktop; Jonas 2026-11-30) |
+| privacy.changedAlert | {name}’s safety number changed. Compare before sending. | changed alert |
 | privacy.verifiedLabel | verified | verified state label beside the compared key |
-| privacy.changed | This contact’s identity changed. Compare the number before sending. | changed alert; reason under the blocked composer of that conversation |
+| privacy.changed | This contact’s identity changed. Compare the number before sending. | changed alert; reason under the blocked composer of that conversation. The desktop app says “This contact’s safety number changed. Compare before sending.” (`desktopOverrides`, Jonas 2026-11-30) |
 | privacy.unlisted | This device is not on the contact’s list. | unlisted state |
 | privacy.unlistedMessage | Sent from a device that is not on the sender’s device list. Ask them to add it to their account; the message opens once they do. | under a message that could not be read because its device is unlisted (E_DEVICE_UNLISTED), also a row that was held for the list and then took the verdict |
 | privacy.revokedMessage | Sent from a device the sender removed from their account. It will not open. | under a message from a device its sender revoked (E_DEVICE_REVOKED); final, it never opens |
 | privacy.noShared | Open a conversation with this person to compare numbers. | no shared group |
-| privacy.removed | You can send in this conversation after this member leaves. Their changed identity is still unverified elsewhere. | group recovery |
-| privacy.changedNoKey | This contact’s identity changed, but no device list shows the new key, so there is nothing to compare yet. Sending is paused where their changed device is a member until it’s removed. | changed alert without Compare (no pending key); reason under the blocked composer when no changed member has a key |
+| privacy.removed | You can send in this conversation after this member leaves. Their changed identity is still unverified elsewhere. | group recovery. The desktop app says “… Their changed safety number is still unverified elsewhere.” (`desktopOverrides`) |
+| privacy.changedNoKey | This contact’s identity changed, but no device list shows the new key, so there is nothing to compare yet. Sending is paused where their changed device is a member until it’s removed. | changed alert without Compare (no pending key); reason under the blocked composer when no changed member has a key. The desktop app says “This contact’s safety number changed, but …” (`desktopOverrides`) |
 | privacy.leafFailed | A device in this conversation failed the identity check. Sending is paused here until it’s removed. | reason under the blocked composer (failed device); a refused edit, reaction, delete or pin there |
 | privacy.ownChanged | A device using your account under a different identity is in some of your conversations. Sending is paused there. Open Devices and remove any device you don’t recognise. | shell and Devices danger banner, persistent; reason under a composer only own devices block (other identity) |
 | privacy.ownUnlisted | A device that is not on your device list is using your account in some conversations. Sending is paused there. Remove it in Devices. | shell and Devices danger banner, persistent; reason under a composer only own devices block (unlisted) |

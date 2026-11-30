@@ -45,8 +45,6 @@ parity! {
     // Task 19b: replies in the log and the open thread pane at the compact density (`"density": "compact"`).
     parity_threads_reply_compact => "reply-compact",
     parity_threads_pane_compact => "pane-compact",
-    // Task 31: `/` typed in the thread's composer opens the command list over it.
-    parity_threads_command_list => "command-list",
     // Task 41: a Bot's poll posted in the thread (`/poll create` from its composer) has its card in the pane.
     parity_threads_poll_card => "poll-card",
 }
@@ -75,6 +73,22 @@ fn native_thread(state: &str, prepare: impl FnOnce(&mut Driver)) {
 fn parity_threads_pane_open_b() {
     native_thread("pane-open-b", |app| {
         app.click("thread-chip");
+        app.wait_idle();
+    });
+}
+
+/// Task 31: `/` typed in the thread's composer opens the command list over it. A GPUI reference since desktop polish 1
+/// (Jonas 2026-11-29): the list now starts at the pane's edge and shows whole rows, which the web's frame does not.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_threads_command_list() {
+    native_thread("command-list", |app| {
+        app.click("thread-chip");
+        app.wait_idle();
+        app.type_text("thread-composer", "/");
         app.wait_idle();
     });
 }
@@ -271,6 +285,18 @@ fn a_slash_in_the_thread_composer_opens_the_list_over_it() {
     app.press("escape");
     app.wait_idle();
     assert!(app.element("command-picker").is_none(), "no list stays");
+}
+
+/// Desktop polish 1, Task 7: in the thread pane too the list starts at the log's left edge (the pane's), not 16px in.
+#[test]
+fn the_thread_picker_covers_the_gutter() {
+    let mut app = launch("pane-open");
+    app.click("thread-chip");
+    app.wait_for("thread-composer", SOON);
+    app.type_text("thread-composer", "/");
+    let list = app.wait_for("command-picker", SOON);
+    let pane = app.element("thread-pane-box").expect("the thread pane");
+    assert!(list.x <= pane.x, "{list:?} starts inside the pane {pane:?}");
 }
 
 mod support;

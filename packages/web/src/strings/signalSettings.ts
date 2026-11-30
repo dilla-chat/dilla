@@ -68,4 +68,34 @@ export const signalSettings = {
   'signalSettings.keyboard.searchSlashKeys': 'Ctrl+/',
   'signalSettings.keyboard.dmCallKeys': '⌘+⇧+Enter',
   'signalSettings.keyboard.body': 'Shortcuts work while the dilla tab is active.',
+  // Desktop polish 1 (D5, D6): the desktop's Keyboard page rebinds mute, deafen and push to talk.
+  'signalSettings.keyboard.ptt': 'Push to talk',
+  'signalSettings.keyboard.change': 'Change',
+  'signalSettings.keyboard.reset': 'Reset',
+  'signalSettings.keyboard.prompt': 'Press the key or keys to use. Escape cancels.',
+  'signalSettings.keyboard.usedBy': 'Already used for {action}',
+  'signalSettings.keyboard.textEditing': 'text editing',
+  'signalSettings.keyboard.otherShortcut': 'another shortcut in Dilla',
+  // Desktop polish 1 (#161, D3, D4, D7): mute, deafen and push to talk while another app has focus; one switch, off by default.
+  'signalSettings.keyboard.global': 'Shortcuts work in other apps',
+  'signalSettings.keyboard.globalHint': 'Mute, deafen and push to talk work while another app has focus.',
+  'signalSettings.keyboard.globalActive': 'Works in other apps',
+  'signalSettings.keyboard.globalWaiting': 'Waiting for your system’s permission',
+  'signalSettings.keyboard.globalAssigned': 'In other apps: {trigger}. Change it in your system settings.',
+  'signalSettings.keyboard.globalNoPortal': 'This desktop doesn’t offer system-wide shortcuts',
+  'signalSettings.keyboard.globalRefused': 'Your system didn’t allow system-wide shortcuts',
+  'signalSettings.keyboard.globalNoBackend': 'System-wide shortcuts aren’t available here',
+  'signalSettings.keyboard.globalDenied': 'Dilla isn’t allowed to see keys pressed in other apps',
+  'signalSettings.keyboard.globalUnassigned': 'No key assigned in other apps. Set one in your system settings.',
+  // Desktop polish 1 Task 15 (review I4): macOS observes keys only with the Input Monitoring permission.
+  'signalSettings.keyboard.globalInputMonitoring':
+    'Allow Dilla in System Settings → Privacy & Security → Input Monitoring',
+  'signalSettings.keyboard.bodyGlobal':
+    'Mute, deafen and push to talk work in other apps too; the other shortcuts work while the Dilla window is active.',
+  // Desktop polish 1 fix wave (Jonas 2026-11-30, "Refuse all printable"): a key kept from before that types text no
+  // longer works, and its row says so; push to talk's hint and prompt with "Shortcuts work in other apps" on.
+  'signalSettings.keyboard.dropped': 'Your key {key} types text, so it no longer works. Change it or reset it.',
+  'signalSettings.voice.pttHintGlobal':
+    'Works in other apps too. Any key that doesn’t type text, such as F5, Insert or Ctrl+Space.',
+  'signalSettings.voice.pttPromptGlobal': 'Press the key or keys to use. Escape cancels. It works in other apps too.',
 } as const;

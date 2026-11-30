@@ -507,6 +507,10 @@ impl std::fmt::Debug for RunOutcome {
 pub struct Ask {
     pub title: String,
     pub body: String,
+    /// The confirm button's word ("Delete"); without one the button reads "Continue".
+    pub verb: Option<String>,
+    /// The confirm button is in the danger tone (a deletion), not the accent.
+    pub danger: bool,
 }
 
 impl std::fmt::Debug for Ask {
@@ -1202,6 +1206,8 @@ fn message_plan(
                 return run(
                     Builtin::DeleteOwn { msg },
                     Some(Ask {
+                        verb: Some("Delete".to_owned()),
+                        danger: true,
                         title,
                         body: "This permanently deletes your message.".to_owned(),
                     }),
@@ -1219,6 +1225,8 @@ fn message_plan(
                     excerpt: String::new(),
                 },
                 Some(Ask {
+                    verb: Some("Delete".to_owned()),
+                    danger: true,
                     title,
                     body: format!("Remove this message from everyone? Reason: {reason}"),
                 }),
@@ -1298,6 +1306,8 @@ fn member_builtin_plan(
                 name: ban.name.clone(),
             },
             Some(Ask {
+                verb: Some("Unban".to_owned()),
+                danger: false,
                 title: format!("Unban {}?", ban.name),
                 body: "This restores the member’s ability to join the community.".to_owned(),
             }),
@@ -1321,6 +1331,8 @@ fn member_builtin_plan(
                 return failed("Timeout duration must be from 1m to 28d.");
             };
             let ask = Ask {
+                verb: Some("Timeout".to_owned()),
+                danger: true,
                 title: format!("Timeout {name}?"),
                 body: format!("Restrict this member for {duration}."),
             };
@@ -1350,6 +1362,8 @@ fn member_builtin_plan(
                 );
             }
             let ask = Ask {
+                verb: Some("Warn".to_owned()),
+                danger: false,
                 title: format!("Warn {name}?"),
                 body: reason.to_owned(),
             };
@@ -1523,6 +1537,8 @@ fn role_plan(
                 );
             };
             let confirm = (!add).then(|| Ask {
+                verb: Some("Remove".to_owned()),
+                danger: true,
                 title: format!("Remove {} from {}?", role.name, member.name),
                 body: "This changes the member’s roles.".to_owned(),
             });
@@ -2265,6 +2281,8 @@ mod tests {
                     msg: MessageId([0xa; 16])
                 },
                 confirm: Some(Ask {
+                    verb: Some("Delete".into()),
+                    danger: true,
                     title: "Delete this message?".into(),
                     body: "This permanently deletes your message.".into(),
                 }),
@@ -2330,6 +2348,8 @@ mod tests {
                     excerpt: String::new(),
                 },
                 confirm: Some(Ask {
+                    verb: Some("Delete".into()),
+                    danger: true,
                     title: "Delete this message?".into(),
                     body: "Remove this message from everyone? Reason: spam".into(),
                 }),
@@ -2581,6 +2601,8 @@ mod tests {
         let plan = Plan::Builtin {
             run: remove.clone(),
             confirm: Some(Ask {
+                verb: None,
+                danger: false,
                 title: "Delete this message?".into(),
                 body: "Remove this message from everyone? Reason: secret reason".into(),
             }),
@@ -2594,6 +2616,8 @@ mod tests {
                 reason: "secret reason".into(),
             },
             confirm: Some(Ask {
+                verb: None,
+                danger: false,
                 title: "Warn bea?".into(),
                 body: "secret reason".into(),
             }),
@@ -3305,6 +3329,8 @@ mod tests {
                     seconds: 600,
                 },
                 confirm: Some(Ask {
+                    verb: Some("Timeout".into()),
+                    danger: true,
                     title: "Timeout bea?".into(),
                     body: "Restrict this member for 10m.".into(),
                 }),
@@ -3354,6 +3380,8 @@ mod tests {
                     reason: "spam".into(),
                 },
                 confirm: Some(Ask {
+                    verb: Some("Warn".into()),
+                    danger: false,
                     title: "Warn bea?".into(),
                     body: "spam".into(),
                 }),
@@ -3393,6 +3421,8 @@ mod tests {
                     name: "Bea B".into(),
                 },
                 confirm: Some(Ask {
+                    verb: Some("Unban".into()),
+                    danger: false,
                     title: "Unban Bea B?".into(),
                     body: "This restores the member’s ability to join the community.".into(),
                 }),
@@ -3608,6 +3638,8 @@ mod tests {
                     member_name: "bea".into(),
                 },
                 confirm: Some(Ask {
+                    verb: Some("Remove".into()),
+                    danger: true,
                     title: "Remove Crew from bea?".into(),
                     body: "This changes the member’s roles.".into(),
                 }),

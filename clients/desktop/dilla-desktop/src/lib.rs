@@ -125,6 +125,7 @@ pub fn install(cx: &mut App) {
     gpui_component::init(cx);
     signal_theme(cx);
     keys::bind_all(cx);
+    keys::register_all(cx);
     // Task 21's Bot page asks for a fresh second factor through Task 26's step-up dialog (drawn by the overlays slot).
     cx.set_global(screens::bot_admin::bot_page::StepUp(std::rc::Rc::new(
         screens::factor::ask_step_up,
@@ -164,6 +165,7 @@ pub fn open_main_window_with(cx: &mut App, launch: Launch) -> Result<WindowHandl
         Some(mode) => open_window_in(cx, launch, mode),
         None => {
             install(cx);
+            use_device_keys(&launch, cx);
             let (width, height) = launch.window;
             let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
             cx.open_window(main_window_options(bounds), |window, cx| {
@@ -171,6 +173,13 @@ pub fn open_main_window_with(cx: &mut App, launch: Launch) -> Result<WindowHandl
                 cx.new(|cx| AppView::new(launch, window, cx))
             })
         }
+    }
+}
+
+/// The mute and deafen keys are the device's (`<root>/desktop.json`, Jonas 2026-11-30): a launch with a root binds them.
+fn use_device_keys(launch: &Launch, cx: &mut App) {
+    if let Some(root) = launch.root.as_deref() {
+        screens::voice::keys::use_device(Prefs::app(root), cx);
     }
 }
 
@@ -206,6 +215,7 @@ pub fn open_window_in(
     mode: WindowMode,
 ) -> Result<WindowHandle<AppView>> {
     install(cx);
+    use_device_keys(&launch, cx);
     let shape = window_shape(mode, None, work_area_height(cx));
     let screens: Vec<Screen> = cx
         .displays()

@@ -428,7 +428,8 @@ elif [ "$INSTALLED" -eq 1 ]; then
 	die "an instance is already installed here ($CONF or $DATA_DIR exists); run with --upgrade to replace the binary and the core, which never touches the config or the data"
 fi
 
-WORK="$(mktemp -d)"
+STAGING_PREFIX="dilla-install"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/$STAGING_PREFIX.XXXXXXXXXX")"
 
 # ------------------------------------------------------------- artefacts ----
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -676,6 +677,38 @@ rollback_stuck() {
 	exit 1
 }
 
+# --- upgrade leftovers: begin (install.sh and install-bot.sh carry this block verbatim; install_bot_test.sh compares them) ---
+# STAGING_PREFIX names this installer's staging directories: mktemp -d "${TMPDIR:-/tmp}/$STAGING_PREFIX.XXXXXXXXXX".
+# The EXIT trap removes this run's; a run killed before its trap ran (SIGKILL, a power cut) leaves one behind.
+#
+# prune_staging, after a successful upgrade, removes those leftovers and nothing else: only an entry of
+# ${TMPDIR:-/tmp} named "$STAGING_PREFIX." and ten letters or digits (the pattern above), that is a directory and not a
+# symlink, owned by the user this run's own staging directory belongs to, untouched for over an hour (so a run going on
+# beside this one keeps its own), and not this run's. Each removal is logged with its path and size. It never looks in
+# the backup directory (/var/backups), at a *.tar.gz, or at any other path, and no option turns it into a backup
+# cleaner. The rollback copies (*.prev) have one fixed name each, so every upgrade replaces the previous set and exactly
+# one set is kept; there is no older generation to remove.
+prune_staging() {
+	ps_parent="${TMPDIR:-/tmp}"
+	ps_parent="${ps_parent%/}"
+	ps_uid="$(stat -c %u "$WORK")" || return 0
+	for ps_dir in "$ps_parent/$STAGING_PREFIX".??????????; do
+		ps_rand="${ps_dir##*/"$STAGING_PREFIX".}"
+		case "$ps_rand" in *[!0-9A-Za-z]*) continue ;; esac
+		[ "$ps_dir" != "$WORK" ] || continue
+		if [ -L "$ps_dir" ] || [ ! -d "$ps_dir" ]; then continue; fi
+		[ "$(stat -c %u "$ps_dir")" = "$ps_uid" ] || continue
+		[ -n "$(find "$ps_dir" -maxdepth 0 -mmin +60 2>/dev/null)" ] || continue
+		ps_kib="$(du -sk "$ps_dir" 2>/dev/null | cut -f1)"
+		if rm -rf "$ps_dir"; then
+			log "removed the staging directory $ps_dir (${ps_kib:-?} KiB) an interrupted run left behind"
+		else
+			log "warning: could not remove the staging directory $ps_dir"
+		fi
+	done
+}
+# --- upgrade leftovers: end ---
+
 # live_calls_preflight refuses (exit 1, nothing touched) while a room has participants or when the
 # check cannot be made, unless --yes. It runs at the moment the upgrade is about to stop things:
 # an answer from earlier does not count. `media --rooms` prints "no live rooms", or per room
@@ -864,6 +897,7 @@ if [ "$UPGRADE" -eq 1 ]; then
 		die "the API upgraded, but dilla-media did not become ready; read journalctl -o cat -u dilla-media"
 	fi
 	log "upgrade done; the previous binary, core and config are kept as $BIN_DIR/dillad.prev, $CORE_NAME.prev and $CONF.prev"
+	prune_staging
 	log "dilla.service was not rewritten; compare it with the release's deploy/dilla.service"
 	if [ -e "$ROOT/etc/systemd/system/dillabot.service" ] || [ -e "$BIN_DIR/dillabot" ]; then
 		# The Bot ships with dillad: install-bot.sh installs its binaries and dilla.service, and retires a v1 dillabot.service.

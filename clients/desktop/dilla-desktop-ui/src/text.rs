@@ -21,8 +21,9 @@
 use std::sync::OnceLock;
 
 use gpui::{
-    AnyElement, Bounds, FontStyle, FontWeight, Hsla, IntoElement, ParentElement, Pixels,
-    SharedString, Styled, TextAlign, TextRun, div, point, px, transparent_black,
+    AnyElement, Bounds, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, SharedString, Styled, TextAlign, TextRun, div, point, px,
+    transparent_black,
 };
 
 use crate::tokens::font;
@@ -157,6 +158,15 @@ pub struct Line {
     ellipsis: bool,
     clip: bool,
     fallback: Option<&'static str>,
+    /// A test's handle on the box (`debug_bounds`).
+    probe_id: Option<SharedString>,
+}
+
+// What each probed line painted last (test only): by probe id, the text after the ellipsis cut.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SHOWN: std::cell::RefCell<std::collections::HashMap<String, String>> =
+        std::cell::RefCell::default();
 }
 
 /// A line of JetBrains Mono.
@@ -172,6 +182,7 @@ pub fn line(text: impl Into<SharedString>, size: Pixels, line_height: f32, color
         ellipsis: false,
         clip: false,
         fallback: None,
+        probe_id: None,
     }
 }
 
@@ -197,6 +208,12 @@ impl Line {
     /// Sans on the reference machine) and the text system would pick another face with another advance.
     pub fn fallback(mut self, family: &'static str) -> Self {
         self.fallback = Some(family);
+        self
+    }
+
+    /// Names the line's box for a test's `debug_bounds`.
+    pub fn probe(mut self, id: impl Into<SharedString>) -> Self {
+        self.probe_id = Some(id.into());
         self
     }
 
@@ -304,6 +321,37 @@ fn fitted(line: &Line, laid_out: f32, scale: f32) -> SharedString {
     cut.into()
 }
 
+/// An ellipsis line whose width is the text system's (it has a glyph the mono face lacks): all of it when it fits
+/// `laid_out`, else as many characters as fit before "…".
+fn cut_measured(line: &Line, laid_out: f32, window: &mut gpui::Window) -> SharedString {
+    let width_of = |text: &str, window: &mut gpui::Window| -> f32 {
+        let run = line.run(text.len());
+        f32::from(
+            window
+                .text_system()
+                .shape_line(text.to_owned().into(), px(line.size), &[run], None)
+                .width,
+        )
+    };
+    if width_of(&line.text, window) <= laid_out + 0.01 {
+        return line.text.clone();
+    }
+    let chars: Vec<char> = line.text.chars().collect();
+    let (mut lo, mut hi) = (0, chars.len());
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let candidate: String = chars[..mid].iter().chain(['…'].iter()).collect();
+        if width_of(&candidate, window) <= laid_out + 0.01 {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut cut: String = chars[..lo].iter().collect();
+    cut.push('…');
+    cut.into()
+}
+
 /// The glyph painter's element: a canvas over the line's box (absolute, its full size) whose prepaint also gets the box's
 /// laid-out width, before the edges snap (`Window::laid_out_size`): the width Chromium decides an ellipsis against.
 struct LinePaint<T> {
@@ -407,7 +455,15 @@ impl Line {
         let this = self.clone();
         LinePaint::new(
             move |laid_out: f32, window: &mut gpui::Window| {
-                let text = fitted(&this, laid_out, window.scale_factor());
+                let text = match (this.ellipsis, this.natural_width()) {
+                    // A text the mono face does not cover (a fallback face's glyphs) is measured as shaped.
+                    (true, None) => cut_measured(&this, laid_out, window),
+                    _ => fitted(&this, laid_out, window.scale_factor()),
+                };
+                #[cfg(test)]
+                if let Some(id) = &this.probe_id {
+                    SHOWN.with(|s| s.borrow_mut().insert(id.to_string(), text.to_string()));
+                }
                 // Letter-spaced text is shaped one character at a time; anything else in one run.
                 let pieces: Vec<(SharedString, TextRun)> = if this.spacing == 0.0 {
                     vec![(text.clone(), this.run(text.len()))]
@@ -467,6 +523,9 @@ impl Line {
         if let Some(probe) = hooks().and_then(|h| h.probe) {
             boxed = boxed.child(probe());
         }
+        if let Some(id) = self.probe_id {
+            boxed = boxed.debug_selector(move || id.to_string());
+        }
         boxed
     }
 
@@ -490,6 +549,29 @@ impl IntoElement for Line {
     fn into_element(self) -> Self::Element {
         self.boxed((0.0, 0.0)).into_any_element()
     }
+}
+
+/// A key in groups of four characters (`ABCD EFGH IJ`): whitespace and dashes (hyphen, en and em) are dropped first. Each group is one unit, so
+/// a view that wraps them breaks between groups, never inside one.
+pub fn groups_of_four(key: &str) -> Vec<String> {
+    let chars: Vec<char> = key
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '-' | '–' | '—'))
+        .collect();
+    chars.chunks(4).map(|c| c.iter().collect()).collect()
+}
+
+/// A key as mono groups of four, one space apart, wrapping between groups (never inside one) at `line_height` apart.
+pub fn grouped_key(key: &str, size: Pixels, line_height: f32, color: Hsla) -> gpui::Div {
+    let gap = f32::from(size) * MONO_ADVANCE;
+    div().flex().flex_wrap().gap_x(px(gap)).children(
+        groups_of_four(key)
+            .into_iter()
+            .enumerate()
+            .map(|(i, group)| {
+                line(group, size, line_height, color).probe(format!("key-group-{i}"))
+            }),
+    )
 }
 
 /// Mono text broken into lines of at most `columns` characters the way Chromium breaks `white-space: pre-wrap;
@@ -835,6 +917,88 @@ mod tests {
     fn line_heights_are_layout_units() {
         assert_eq!(line_height(px(13.0), 1.55), 20.140625);
         assert_eq!(line_height(px(12.5), 1.5), 18.75);
+    }
+
+    /// Review minor 5: every kind of whitespace and the dashes people paste a key with are dropped.
+    #[test]
+    fn groups_of_four_drops_all_whitespace_and_dashes() {
+        assert_eq!(
+            groups_of_four("AB\tCD\u{a0}EF\nGH–IJ—KL-MN"),
+            ["ABCD", "EFGH", "IJKL", "MN"]
+        );
+    }
+
+    /// A text the mono face lacks glyphs for (the shrug) is cut with a real "…" when its box is too narrow, as mono text
+    /// is: it was clipped mid-glyph.
+    #[gpui::test]
+    fn a_non_mono_line_is_cut_with_an_ellipsis(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render, Window};
+
+        struct Host(f32);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(self.0)).flex().child(
+                    line(
+                        "Appends ¯\\_(ツ)_/¯ to your message",
+                        px(11.0),
+                        15.0,
+                        gpui::black(),
+                    )
+                    .ellipsis()
+                    .probe("shrug-line"),
+                )
+            }
+        }
+        cx.update(|cx| cx.set_reduce_motion(true));
+        for (width, cut) in [(120.0, true), (600.0, false)] {
+            let (_, vcx) = cx.add_window_view(|_, _| Host(width));
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            let shown = SHOWN.with(|s| s.borrow().get("shrug-line").cloned().unwrap());
+            assert_eq!(shown.ends_with('…'), cut, "{width}px: {shown}");
+            if !cut {
+                assert!(shown.ends_with("message"), "{shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn groups_of_four_splits_and_ignores_separators() {
+        assert_eq!(groups_of_four("ABCD-EFGH IJ"), ["ABCD", "EFGH", "IJ"]);
+        assert_eq!(groups_of_four("abcdefgh"), ["abcd", "efgh"]);
+        assert!(groups_of_four(" - ").is_empty());
+    }
+
+    /// A key wraps between its groups: at a width for two groups, 12 characters make three lines of one or two whole
+    /// groups, never a group split.
+    #[gpui::test]
+    fn a_grouped_key_wraps_at_group_boundaries(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render, Window};
+
+        struct Host;
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                // Two groups and a gap are 9 characters of 13px mono: 70.2px; give it 80.
+                div().w(px(80.0)).child(grouped_key(
+                    "ABCD-EFGH-IJKL-MN",
+                    px(13.0),
+                    20.0,
+                    gpui::black(),
+                ))
+            }
+        }
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, vcx) = cx.add_window_view(|_, _| Host);
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        const IDS: [&str; 4] = ["key-group-0", "key-group-1", "key-group-2", "key-group-3"];
+        let mut at = |i: usize| vcx.debug_bounds(IDS[i]).expect("group");
+        let ys: Vec<f32> = (0..4).map(|i| f32::from(at(i).origin.y)).collect();
+        assert_eq!(ys[0], ys[1], "two groups share the first line");
+        assert!(ys[2] > ys[1], "the third group wraps whole");
+        assert_eq!(ys[2], ys[3]);
+        assert!((f32::from(at(0).size.width) - 4.0 * 13.0 * MONO_ADVANCE).abs() < 1.0);
+        assert!((f32::from(at(3).size.width) - 2.0 * 13.0 * MONO_ADVANCE).abs() < 1.0);
     }
 
     #[test]

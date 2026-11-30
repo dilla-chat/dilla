@@ -1662,6 +1662,8 @@ mod tests {
                     w,
                     confirm::AskingBuiltin {
                         ask: Ask {
+                            verb: None,
+                            danger: false,
                             title: "Warn bea?".into(),
                             body: "spam".into(),
                         },

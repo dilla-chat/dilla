@@ -88,6 +88,9 @@ pub enum Lost {
     Again,
 }
 
+/// What the forced screen runs when its Forget this device is pressed.
+type ForgetHandler = std::rc::Rc<dyn Fn(&mut gpui::App)>;
+
 /// What the view tells its host.
 pub enum SetupEvent {
     /// The factor is in place; the host finishes (the forced and sign-in hosts read the factors and go on). `codes` are
@@ -143,6 +146,8 @@ pub struct FactorSetupView {
     secret_text: Option<SharedString>,
     /// The passkey ceremony waiting on the system browser: Back, Close and the view going away end it.
     ceremony: Option<Cancel>,
+    /// The forced screen's Forget this device, drawn under the card while set.
+    forget: Option<ForgetHandler>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -362,8 +367,14 @@ impl FactorSetupView {
             token_spent: false,
             secret_text: None,
             ceremony: None,
+            forget: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Draws "Forget this device" under the card (the forced screen's), calling `forget` when it is pressed.
+    pub fn on_forget(&mut self, forget: impl Fn(&mut gpui::App) + 'static) {
+        self.forget = Some(std::rc::Rc::new(forget));
     }
 
     /// The system browser the passkey ceremonies open (tests give their own).
@@ -948,7 +959,15 @@ impl FactorSetupView {
                                                 .text_size(text::SM)
                                                 .font_family(dilla_desktop_ui::tokens::font::MONO)
                                                 .text_color(color::FG)
-                                                .child(secret)
+                                                .child(dilla_desktop_ui::text::grouped_key(
+                                                    &secret,
+                                                    text::SM,
+                                                    dilla_desktop_ui::text::line_height(
+                                                        text::SM,
+                                                        1.35,
+                                                    ),
+                                                    color::FG,
+                                                ))
                                                 .child({
                                                     let key = Zeroizing::new(
                                                         key.secret.as_str().to_owned(),
@@ -1168,6 +1187,14 @@ impl Render for FactorSetupView {
         }
         for b in below {
             frame = frame.below(b);
+        }
+        if let Some(forget) = self.forget.clone() {
+            frame = frame.after(super::frame::link(
+                "factor-forget",
+                t("devices.forget"),
+                false,
+                move |_, _, cx| forget(cx),
+            ));
         }
         div()
             .id("factor-setup")

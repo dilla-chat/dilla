@@ -10,21 +10,24 @@ use dilla_client::state::server_admin::{WelcomeSettings, access_in};
 use dilla_client::state::{AppState, ChannelId, CommunityId};
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement, Styled, Window, div,
-    prelude::FluentBuilder as _,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::Textarea;
 
 use dilla_desktop_ui::components::button::Button;
 use dilla_desktop_ui::components::select::Select;
 use dilla_desktop_ui::components::server_settings::layout;
-use dilla_desktop_ui::components::settings::row::{Layout, SettingsRow};
+use dilla_desktop_ui::components::settings::row::{GroupPosition, SettingsRow};
 use dilla_desktop_ui::metrics::OPACITY_MUTED;
-use dilla_desktop_ui::text::{line, root_line_height};
+use dilla_desktop_ui::text::{line, line_height};
 use dilla_desktop_ui::tokens::{color, font, radius, text};
 
 use super::body::Body;
 use super::body::draw::{act_click, act_value, alert, parse_id};
 use crate::strings::t;
+
+/// The gap above the card and above the Load button, under the help and the reasons.
+const SECTION_GAP: f32 = 12.0;
 
 /// The template a server that never configured one starts from (`'Welcome {member} to {server}!'`, a literal in the panel).
 pub const DEFAULT_TEMPLATE: &str = "Welcome {member} to {server}!";
@@ -71,6 +74,9 @@ pub struct WelcomeDraft {
     /// The select's value (`None`: "Choose a channel").
     pub channel: Option<ChannelId>,
     pub template: String,
+    /// The draft a read of a server with no configuration filled in: it is what the form starts from, so it is not a
+    /// change until the person edits it.
+    pub untouched: Option<(Option<ChannelId>, String)>,
     /// A read landed: the form shows instead of the Load button.
     pub loaded: bool,
     /// A conflict says the settings changed: a read must come before any save.
@@ -107,9 +113,19 @@ impl WelcomeDraft {
         })
     }
 
-    /// `dirty`: loaded, and the Bot has no configuration or the draft is not it.
+    /// `dirty`: loaded, and the draft is not what the Bot has. A server with no configuration starts from a filled-in
+    /// draft that is clean until the person edits it.
     pub fn dirty(&self, server_name: &str) -> bool {
-        self.loaded && (self.config.is_none() || !self.configured_draft(server_name))
+        if !self.loaded {
+            return false;
+        }
+        match (&self.config, &self.untouched) {
+            (None, Some((channel, template))) => {
+                *channel != self.channel || *template != self.template
+            }
+            (None, None) => true,
+            (Some(_), _) => !self.configured_draft(server_name),
+        }
     }
 
     /// Whether the draft is a valid save (`submitSave`'s guard): read, not stale, a channel, a template.
@@ -121,9 +137,20 @@ impl WelcomeDraft {
             && self.template.len() <= TEMPLATE_MAX_BYTES
     }
 
-    /// `canSave`.
+    /// `canSave`: a change, or a never-configured server's filled-in default as it is (review I3: the default is not on
+    /// the Bot yet, so keeping it is worth a save; `dirty` stays for the "Unsaved changes" guard only).
     pub fn can_save(&self, i: &WelcomeInputs) -> bool {
-        self.dirty(i.server_name) && !Self::unavailable(i) && self.valid() && self.pending.is_none()
+        self.loaded
+            && (self.config.is_none() || self.dirty(i.server_name))
+            && !Self::unavailable(i)
+            && self.valid()
+            && self.pending.is_none()
+    }
+
+    /// Whether the footer offers Save for a draft that is no change of the person's: a never-configured server's filled-in
+    /// default, which is not on the Bot yet (review I3). Leaving does not ask, as nothing the person typed is lost.
+    pub fn offers_save(&self, i: &WelcomeInputs) -> bool {
+        self.config.is_none() && self.can_save(i)
     }
 
     /// The save to send, with the revision it quotes: `None`, with the `invalid` refusal, when the draft is not a valid one.
@@ -159,6 +186,10 @@ impl WelcomeDraft {
             .config
             .as_ref()
             .map_or_else(|| DEFAULT_TEMPLATE.to_owned(), |c| c.template.clone());
+        self.untouched = self
+            .config
+            .is_none()
+            .then(|| (self.channel, self.template.clone()));
     }
 
     /// The answer of request `ticket` (operation `op`; `retried`: it was a Retry). `fallback` is the first Bot channel and
@@ -415,15 +446,6 @@ impl Body {
         let mut panel = div()
             .flex()
             .flex_col()
-            .child(
-                line(
-                    t("admin.bot.welcomeSettings.title"),
-                    text::PREVIEW,
-                    root_line_height(text::PREVIEW),
-                    color::FG,
-                )
-                .weight(font::WEIGHT_DISPLAY),
-            )
             .child(para("admin.bot.welcomeSettings.help"));
         if !enabled {
             panel = panel.child(para(REQUIRES_CAPABILITY));
@@ -450,7 +472,7 @@ impl Body {
                 t("admin.bot.welcomeSettings.load")
             };
             panel = panel.child(
-                div().flex().child(probed(
+                div().flex().mt(px(SECTION_GAP)).child(probed(
                     Button::new("welcome-load", label)
                         .disabled(busy)
                         .on_click(act_click(cx, |this, _, cx| {
@@ -483,16 +505,18 @@ impl Body {
                 cx.notify();
             }));
             panel = panel.child(
-                SettingsRow::new(
-                    "welcome-channel-row",
-                    t("admin.bot.welcomeSettings.channel"),
-                )
-                .child(div().w_full().child(select)),
+                div().mt(px(SECTION_GAP)).child(
+                    SettingsRow::new(
+                        "welcome-channel-row",
+                        t("admin.bot.welcomeSettings.channel"),
+                    )
+                    .position(GroupPosition::First)
+                    .child(div().w_full().child(select)),
+                ),
             );
             let frame = div()
                 .id("welcome-template")
                 .w_full()
-                .max_w(layout::TEXTAREA_MAX_W)
                 .min_h(layout::TEXTAREA_MIN_H)
                 .px(layout::TEXTAREA_PAD_X)
                 .py(layout::TEXTAREA_PAD_Y)
@@ -512,24 +536,40 @@ impl Body {
                         .text_size(text::BASE)
                         .size_full(),
                 );
+            // The template's row is the group's last: the field at the card's full width, the placeholders under it,
+            // Reload inside the card.
             panel = panel.child(
-                SettingsRow::new(
-                    "welcome-template-row",
-                    t("admin.bot.welcomeSettings.template"),
-                )
-                .layout(Layout::Stacked)
-                .child(frame)
-                .child(para("admin.bot.welcomeSettings.tokens")),
-            );
-            panel = panel.child(
-                div().flex().child(probed(
-                    Button::new("welcome-reload", t("admin.bot.welcomeSettings.reload"))
-                        .disabled(d.pending.is_some())
-                        .on_click(act_click(cx, |this, _, cx| {
-                            this.welcome_request(WelcomeOp::Read, cx);
-                        })),
-                    "welcome-reload",
-                )),
+                div()
+                    .id("welcome-template-row")
+                    .flex()
+                    .flex_col()
+                    .gap(layout::SECTION_GAP)
+                    .w_full()
+                    .p(layout::CARD_PAD)
+                    .border_1()
+                    .border_color(color::HAIRLINE)
+                    .rounded_b(radius::XL)
+                    .child(
+                        line(
+                            t("admin.bot.welcomeSettings.template"),
+                            text::SM,
+                            line_height(text::SM, 1.4),
+                            color::FG,
+                        )
+                        .weight(font::WEIGHT_LABEL),
+                    )
+                    .child(frame)
+                    .child(para("admin.bot.welcomeSettings.tokens"))
+                    .child(
+                        div().flex().child(probed(
+                            Button::new("welcome-reload", t("admin.bot.welcomeSettings.reload"))
+                                .disabled(d.pending.is_some())
+                                .on_click(act_click(cx, |this, _, cx| {
+                                    this.welcome_request(WelcomeOp::Read, cx);
+                                })),
+                            "welcome-reload",
+                        )),
+                    ),
             );
         }
         // The status line: waiting, an unanswered request, or the last notice.
@@ -617,7 +657,44 @@ mod tests {
         assert_eq!(d.channel, Some(G));
         assert_eq!(d.template, DEFAULT_TEMPLATE);
         assert_eq!(d.revision, Some(3));
-        assert!(d.dirty("Midgard Crew"));
+        assert!(
+            !d.dirty("Midgard Crew"),
+            "the filled-in draft is a clean start"
+        );
+        d.template.push('!');
+        assert!(d.dirty("Midgard Crew"), "an edit makes it a change");
+    }
+
+    /// Review I3 (a T8 regression): a server that never configured Welcome can save the filled-in default as it is, though
+    /// the draft is clean (no "Unsaved changes" guard when leaving); after the save it is the configured draft and Save
+    /// waits for an edit.
+    #[test]
+    fn the_default_of_an_unconfigured_server_saves_without_an_edit() {
+        let channels = [(G, "general".to_owned())];
+        let i = inputs(&channels, "Midgard");
+        let mut d = WelcomeDraft::default();
+        answer(&mut d, 1, read(None, 3), false);
+        assert!(!d.dirty("Midgard"));
+        assert!(d.can_save(&i), "the default saves as it is");
+        assert!(d.offers_save(&i));
+        let (value, revision) = d.to_save(&i).expect("a valid draft");
+        assert_eq!(
+            (value.channel, value.template.as_str(), revision),
+            (G, DEFAULT_TEMPLATE, 3)
+        );
+        answer(&mut d, 2, Ok(WelcomeAnswer::Saved { revision: 4 }), false);
+        assert!(
+            !d.can_save(&i) && !d.offers_save(&i),
+            "saved: an edit comes first"
+        );
+        // Not while a request is in flight, nor where the page is unavailable.
+        let mut d = WelcomeDraft::default();
+        answer(&mut d, 1, read(None, 3), false);
+        d.begin(1);
+        assert!(!d.can_save(&i));
+        let mut d = WelcomeDraft::default();
+        answer(&mut d, 1, read(None, 3), false);
+        assert!(!d.can_save(&inputs(&[], "Midgard")));
     }
 
     #[test]
@@ -663,6 +740,7 @@ mod tests {
         let i = inputs(&channels, "Midgard");
         let mut d = WelcomeDraft::default();
         answer(&mut d, 1, read(None, 1), false);
+        d.template.push('!');
         assert!(d.can_save(&i));
         answer(&mut d, 2, Ok(WelcomeAnswer::Conflict), false);
         assert!(d.must_reload);

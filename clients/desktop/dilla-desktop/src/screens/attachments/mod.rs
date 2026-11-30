@@ -283,8 +283,8 @@ pub fn attachment_cards(
                     .flatten()
                     .and_then(|b| ui::picture(b));
                 let shown = moving.clone().or_else(|| ready(thumb_key, cx)).or(fixture);
-                let badge = (gif && moving.is_none())
-                    .then(|| SharedString::from(t("shell.attachment.gif")));
+                // Every GIF card carries its mark, playing or still (the Signal prototype; Jonas 2026-11-30).
+                let badge = gif.then(|| SharedString::from(t("shell.attachment.gif")));
                 let w = if gif { GIF_W } else { IMAGE_W };
                 let open = key.map(|k| {
                     let images = images.clone();

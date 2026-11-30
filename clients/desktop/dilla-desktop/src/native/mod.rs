@@ -32,6 +32,8 @@
 
 pub mod autostart;
 pub mod badge;
+/// System-wide mute, deafen and push to talk (desktop polish 1, #161): observed, never grabbed.
+pub mod global_keys;
 pub mod links;
 pub mod menus;
 pub mod notifier;

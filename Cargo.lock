@@ -2253,6 +2253,7 @@ dependencies = [
  "dilla-testkit",
  "dispatch2",
  "ed25519-dalek",
+ "futures-lite",
  "getrandom 0.3.4",
  "gpui-component",
  "gpui-pre",
@@ -2286,6 +2287,7 @@ dependencies = [
  "url",
  "webrtc-sys",
  "windows-sys 0.61.2",
+ "x11rb",
  "zbus 5.19.0",
  "zeroize",
 ]

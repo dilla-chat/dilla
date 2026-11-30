@@ -3,7 +3,7 @@
 //! The views run in a real (test) window over a trust slice as the client publishes it, and are driven with keystrokes.
 //! The trust behaviours against a real dillad (trust-polish.spec.ts) are the client's `tests/dms.rs`; here: what the
 //! Privacy section and the compare dialog do with the slice, the focus rules, and the DM picker's keys.
-//! `parity_dms_*` compare each fixture of `parity/fixtures/dms/` with its web reference (`assert_screen`, Linux and macOS).
+//! `parity_dms_*` compare each fixture of `parity/fixtures/dms/` with its native golden (`assert_native_screen`, Linux and macOS).
 
 use std::sync::Arc;
 
@@ -13,7 +13,6 @@ use dilla_desktop::screens::dms::{compare, conversation, picker, privacy};
 use dilla_desktop::screens::shell::Clock;
 use dilla_desktop::screens::{FocusNext, FocusPrevious};
 use dilla_desktop::slots::SlotCx;
-use dilla_parity::screen::assert_screen;
 use gpui::{
     Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Styled,
     TestAppContext, VisualTestContext, Window, div, px,
@@ -129,6 +128,48 @@ fn keyboard_dms_focus_order(cx: &mut TestAppContext) {
     assert!(focused(cx, &second), "then Compare with Bo");
     cx.simulate_keystrokes("shift-tab");
     assert!(focused(cx, &first), "Shift+Tab goes back");
+}
+
+/// The DM home's empty state: its "Message someone" button is the window's tab stop, and Enter opens the DM picker.
+#[gpui::test]
+fn the_dm_home_button_is_reached_with_tab_and_enter_opens_the_picker(cx: &mut TestAppContext) {
+    // The opener stands for the controls before the button in the shell: focus starts there, Tab goes on.
+    struct Empty {
+        opener: FocusHandle,
+    }
+    impl Render for Empty {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("empty-host")
+                .size_full()
+                .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+                .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
+                .child(
+                    div()
+                        .id("opener")
+                        .track_focus(&self.opener)
+                        .tab_stop(true)
+                        .w(px(80.0))
+                        .h(px(24.0)),
+                )
+                .child(dilla_desktop::screens::dms::home::empty_view(None, None))
+        }
+    }
+    install(cx);
+    let (host, cx) = cx.add_window_view(|_, cx| Empty {
+        opener: cx.focus_handle().tab_stop(true),
+    });
+    let opener = host.read_with(cx, |h, _| h.opener.clone());
+    cx.update(|window, cx| opener.focus(window, cx));
+    let w = cx.update(|window, _| window.window_handle().window_id());
+    cx.run_until_parked();
+    assert!(!cx.update(|_, cx| picker::model_in(w, cx).open));
+    cx.simulate_keystrokes("tab");
+    press(cx, "enter");
+    assert!(
+        cx.update(|_, cx| picker::model_in(w, cx).open),
+        "Tab reaches the button and Enter opens the picker"
+    );
 }
 
 /// The Compare dialog opens from Compare, traps focus, and Escape closes it and returns focus to that Compare.
@@ -355,32 +396,31 @@ fn conversation_block_and_removed_note(cx: &mut TestAppContext) {
     assert!(state.trust.removed_here(channel));
 }
 
-fn parity(name: &str) {
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../parity/fixtures/dms")
-        .join(format!("{name}.json"));
-    let report = assert_screen(&fixture)
-        .unwrap_or_else(|e| panic!("dms/{name} differs from its web reference: {e}"));
-    println!(
-        "SCREEN dms/{name}: {} text lines, chrome {:.4} %",
-        report.text_lines, report.chrome_pct
-    );
-}
-
 /// A GPUI-only reference (`native/dms-<name>`): the web's live unread dots on the DM list are nondeterministic (a random one
 /// per shoot, as for `notify/unread-badge-b`), while the app marks every DM that got another person's message while the
 /// route showed another screen, with the dot and the bold name (Jonas 2026-11-21).
 fn native(name: &str) {
+    native_with(name, |_| {});
+}
+
+/// [`native`] after `steps` have driven the app (the fixture's web steps are not run by a native golden).
+fn native_with(name: &str, steps: impl FnOnce(&mut dilla_parity::Driver)) {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../parity/fixtures/dms")
         .join(format!("{name}.json"));
     let report =
-        dilla_parity::screen::assert_native_screen(&fixture, &format!("dms-{name}"), |_| {})
+        dilla_parity::screen::assert_native_screen(&fixture, &format!("dms-{name}"), steps)
             .unwrap_or_else(|e| panic!("dms/{name} differs from its golden shot: {e}"));
     println!(
         "SCREEN native/dms-{name}: {} text lines, chrome {:.4} %",
         report.text_lines, report.chrome_pct
     );
+}
+
+/// The fixture's step: the new-message button pressed, and the dialog settled.
+fn open_picker(app: &mut dilla_parity::Driver) {
+    app.click("dm-new");
+    app.wait_idle();
 }
 
 #[test]
@@ -407,7 +447,7 @@ fn parity_dms_home_b() {
     ignore = "references are Linux and macOS only"
 )]
 fn parity_dms_conversation() {
-    parity("conversation");
+    native("conversation");
 }
 
 #[test]
@@ -416,7 +456,7 @@ fn parity_dms_conversation() {
     ignore = "references are Linux and macOS only"
 )]
 fn parity_dms_conversation_b() {
-    parity("conversation-b");
+    native("conversation-b");
 }
 
 /// Task 42: the new-DM button opens "Message someone" over the DM list.
@@ -426,7 +466,7 @@ fn parity_dms_conversation_b() {
     ignore = "references are Linux and macOS only"
 )]
 fn parity_dms_picker() {
-    parity("picker");
+    native_with("picker", open_picker);
 }
 
 #[test]
@@ -435,7 +475,7 @@ fn parity_dms_picker() {
     ignore = "references are Linux and macOS only"
 )]
 fn parity_dms_picker_b() {
-    parity("picker-b");
+    native_with("picker-b", open_picker);
 }
 
 /// A GPUI-only reference of a trust screen (the docs' shots, plan "Desktop docs screenshots" Task 2): fixture `fixture`
@@ -457,7 +497,15 @@ fn native_trust(fixture: &str, golden: &str) {
 /// The bright pixels (a channel over 96: glyph ink; the rows' hairlines and fills peak at 35) of the content column of
 /// `fixture`'s frame that no reported line box covers. Text the text mask does not know of is compared as chrome, where
 /// another rasteriser's anti-aliasing (macOS CoreText against the Linux goldens) fails the chrome gate.
-fn unmasked_ink(fixture: &str, prepare: impl FnOnce(&mut dilla_parity::Driver)) -> Vec<(u32, u32)> {
+///
+/// The avatar discs of `avatars` (the rows' contacts, by name) are shapes, not ink: a pixel of a disc's own fill, or of
+/// its edge (the fill blended into the background), is skipped. Any other coloured pixel (a danger, warn or accent text
+/// outside a line box) still counts.
+fn unmasked_ink(
+    fixture: &str,
+    avatars: &[&str],
+    prepare: impl FnOnce(&mut dilla_parity::Driver),
+) -> Vec<(u32, u32)> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../parity/fixtures")
         .join(format!("{fixture}.json"));
@@ -474,11 +522,54 @@ fn unmasked_ink(fixture: &str, prepare: impl FnOnce(&mut dilla_parity::Driver)) 
             .any(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
     };
     // The settings content column at 2x: right of the sidebar (280 px), under the close button (y 75), left of it.
-    let mut ink = Vec::new();
-    for y in 150..shot.height() {
-        for x in 560..2440.min(shot.width()) {
+    let (x0, x1, y0) = (560, 2440.min(shot.width()), 150);
+    // The background: the column's most common colour.
+    let mut counts = std::collections::HashMap::<[u8; 3], u32>::new();
+    for y in y0..shot.height() {
+        for x in x0..x1 {
             let p = shot.get_pixel(x, y).0;
-            if p[..3].iter().any(|&c| c > 96) && !masked(x, y) {
+            *counts.entry([p[0], p[1], p[2]]).or_default() += 1;
+        }
+    }
+    let bg = counts
+        .into_iter()
+        .max_by_key(|(_, n)| *n)
+        .map(|(c, _)| c.map(f32::from))
+        .expect("a frame");
+    // Each disc's fill (`Avatar`: `colour_of(name)` as hsl), in 0-255 sRGB.
+    let fills: Vec<[f32; 3]> = avatars
+        .iter()
+        .map(|name| {
+            let (h, s, l) = dilla_desktop_ui::components::avatar::colour_of(name);
+            let c: gpui::Rgba = gpui::hsla(
+                f32::from(h) / 360.0,
+                f32::from(s) / 100.0,
+                f32::from(l) / 100.0,
+                1.0,
+            )
+            .into();
+            [c.r * 255.0, c.g * 255.0, c.b * 255.0]
+        })
+        .collect();
+    // On the line from the background to a disc's fill: the fill itself, or its anti-aliased edge.
+    let on_disc = |p: [f32; 3]| {
+        fills.iter().any(|f| {
+            let k = (0..3)
+                .max_by(|&a, &b| (f[a] - bg[a]).abs().total_cmp(&(f[b] - bg[b]).abs()))
+                .unwrap();
+            let t = (p[k] - bg[k]) / (f[k] - bg[k]);
+            (-0.05..=1.05).contains(&t)
+                && (0..3).all(|c| (bg[c] + t * (f[c] - bg[c]) - p[c]).abs() <= 8.0)
+        })
+    };
+    let mut ink = Vec::new();
+    for y in y0..shot.height() {
+        for x in x0..x1 {
+            let p = shot.get_pixel(x, y).0;
+            if p[..3].iter().any(|&c| c > 96)
+                && !masked(x, y)
+                && !on_disc([p[0], p[1], p[2]].map(f32::from))
+            {
                 ink.push((x, y));
             }
         }
@@ -486,22 +577,25 @@ fn unmasked_ink(fixture: &str, prepare: impl FnOnce(&mut dilla_parity::Driver)) 
     ink
 }
 
-/// Every text of Settings -> Privacy is in the text mask: its rows' labels, key, body text and Compare buttons report
-/// their line boxes. The rows' key and body text were bare GPUI text children, which report none, so their glyphs were
-/// compared as chrome and macOS failed the Linux goldens' chrome gate (0.74 %, allowed 0.4 %).
+/// Every text of Settings -> Privacy is in the text mask: its rows' names, state lines, notes and Compare buttons report
+/// their line boxes, in `trust/privacy` and in `trust/privacy-changed` (the danger "Identity changed"). The rows' key and
+/// body text were once bare GPUI text children, which report none, so their glyphs were compared as chrome and macOS
+/// failed the Linux goldens' chrome gate (0.74 %, allowed 0.4 %).
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),
     ignore = "the headless renderer is Linux and macOS only"
 )]
 fn privacy_text_is_masked() {
-    let ink = unmasked_ink("trust/privacy", |_| {});
-    assert!(
-        ink.is_empty(),
-        "{} bright pixels outside every text line box, first {:?}",
-        ink.len(),
-        &ink[..ink.len().min(5)]
-    );
+    for fixture in ["trust/privacy", "trust/privacy-changed"] {
+        let ink = unmasked_ink(fixture, &["Björn", "Lin", "Mira"], |_| {});
+        assert!(
+            ink.is_empty(),
+            "{fixture}: {} bright pixels outside every text line box, first {:?}",
+            ink.len(),
+            &ink[..ink.len().min(5)]
+        );
+    }
 }
 /// The trust screens' frames do not depend on the host's fonts: with DejaVu Sans as the only system face
 /// (`one_system_font`, the face the CI runner resolves) each frame still equals its golden. The Privacy rows' body text,
@@ -630,5 +724,211 @@ fn native_privacy_compare() {
     println!(
         "SCREEN native/privacy-compare: {} text lines, chrome {:.4} %",
         report.text_lines, report.chrome_pct
+    );
+}
+
+/// The bounds of the element drawn with debug selector `selector`.
+fn bounds(
+    cx: &mut VisualTestContext,
+    selector: &'static str,
+) -> Option<gpui::Bounds<gpui::Pixels>> {
+    cx.debug_bounds(selector)
+}
+
+/// Desktop polish 1 Task 4 (D10): Settings -> Privacy draws each contact as one row of one bordered group: the avatar,
+/// the name over one state line, and Compare as a ghost button in the control slot on the right. The rows touch (no
+/// gap between them) and the list stays within the settings column's 720px. (That no row carries the public key is
+/// `screens::dms::privacy`'s `no_row_shows_a_key`.)
+#[gpui::test]
+fn each_contact_is_one_row_with_one_state(cx: &mut TestAppContext) {
+    let mut verified = contact(1, "Ada");
+    verified.verified = true;
+    let first_seen = contact(2, "Bo");
+    let mut changed = contact(3, "Cy");
+    changed.changed_umk = Some("cc".repeat(32));
+    let mut unlisted = contact(4, "Di");
+    unlisted.unlisted = true;
+    let mut not_shared = contact(5, "Ed");
+    not_shared.shared = false;
+    let (_host, cx) = host(
+        cx,
+        state_with(vec![verified, first_seen, changed, unlisted, not_shared]),
+    );
+    cx.simulate_resize(gpui::size(px(1400.0), px(900.0)));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+
+    const ROWS: [&str; 5] = ["trust-0", "trust-1", "trust-2", "trust-3", "trust-4"];
+    const AVATARS: [&str; 5] = [
+        "trust-0-avatar",
+        "trust-1-avatar",
+        "trust-2-avatar",
+        "trust-3-avatar",
+        "trust-4-avatar",
+    ];
+    const NAMES: [&str; 5] = [
+        "trust-0-name",
+        "trust-1-name",
+        "trust-2-name",
+        "trust-3-name",
+        "trust-4-name",
+    ];
+    const STATES: [&str; 5] = [
+        "trust-0-state",
+        "trust-1-state",
+        "trust-2-state",
+        "trust-3-state",
+        "trust-4-state",
+    ];
+    const COMPARES: [&str; 5] = [
+        "trust-0-compare",
+        "trust-1-compare",
+        "trust-2-compare",
+        "trust-3-compare",
+        "trust-4-compare",
+    ];
+    // Verified, first seen and changed (a key to compare) have Compare; unlisted and not shared have none.
+    let has_compare = [true, true, true, false, false];
+    let mut previous_bottom = None;
+    for i in 0..5 {
+        let row = bounds(cx, ROWS[i]).unwrap_or_else(|| panic!("row {i}"));
+        let avatar = bounds(cx, AVATARS[i]).unwrap_or_else(|| panic!("row {i}'s avatar"));
+        let name = bounds(cx, NAMES[i]).unwrap_or_else(|| panic!("row {i}'s name"));
+        let state = bounds(cx, STATES[i]).unwrap_or_else(|| panic!("row {i}'s state line"));
+        assert!(
+            row.size.width <= px(720.0),
+            "row {i} is within the 720px column"
+        );
+        assert!(
+            avatar.right() <= name.left(),
+            "row {i}: the avatar left of the name"
+        );
+        assert!(
+            state.top() >= name.bottom(),
+            "row {i}: the state under the name"
+        );
+        assert!(
+            state.size.height < px(2.0 * 11.0 * 1.2),
+            "row {i}: one state line, not a paragraph ({:?})",
+            state.size.height
+        );
+        if let Some(bottom) = previous_bottom {
+            assert_eq!(
+                row.top(),
+                bottom,
+                "row {i} touches the row above it (one group)"
+            );
+        }
+        previous_bottom = Some(row.bottom());
+        match bounds(cx, COMPARES[i]) {
+            Some(compare) => {
+                assert!(has_compare[i], "row {i} has no Compare");
+                assert!(compare.left() > state.right() && compare.left() > name.right());
+                assert!(
+                    row.right() - compare.right() <= px(17.0),
+                    "row {i}: Compare in the control slot on the right"
+                );
+            }
+            None => assert!(!has_compare[i], "row {i} has Compare"),
+        }
+    }
+}
+
+/// D10: the changed-identity alert draws the shield glyph (not the danger banner's x), and a separator stands between
+/// the bold name and the copy, so the two never run together.
+#[gpui::test]
+fn the_trust_alert_uses_the_shield(cx: &mut TestAppContext) {
+    struct Alert;
+    impl Render for Alert {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(900.0))
+                .child(dilla_desktop_ui::components::dms::TrustAlert::new(
+                    "alert",
+                    "Mira",
+                    "This contact’s safety number changed, but no device list shows the new key.",
+                ))
+        }
+    }
+    install(cx);
+    let (_view, cx) = cx.add_window_view(|_, _| Alert);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        bounds(cx, "trust-alert-glyph-shield").is_some(),
+        "the alert's glyph is the shield"
+    );
+    assert!(bounds(cx, "trust-alert-glyph-x").is_none(), "not the x");
+    let name = bounds(cx, "trust-alert-name").expect("the bold name");
+    let sep = bounds(cx, "trust-alert-sep").expect("a separator");
+    let copy = bounds(cx, "trust-alert-copy").expect("the copy");
+    assert!(name.right() < sep.left(), "a gap after the name");
+    assert!(sep.right() < copy.left(), "a gap before the copy");
+}
+
+/// D10: the banner that ships with a key to compare (`TrustAlert::sentence`, "{name}’s safety number changed. Compare
+/// before sending.") draws the shield too, and no separate bold name or separator: its copy names the contact.
+#[gpui::test]
+fn the_sentence_alert_uses_the_shield_and_no_separate_name(cx: &mut TestAppContext) {
+    struct Alert;
+    impl Render for Alert {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(900.0))
+                .child(dilla_desktop_ui::components::dms::TrustAlert::sentence(
+                    "alert",
+                    dilla_desktop::strings::tf("privacy.changedAlert", &[("name", "Mira")]),
+                ))
+        }
+    }
+    install(cx);
+    let (_view, cx) = cx.add_window_view(|_, _| Alert);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        bounds(cx, "trust-alert-glyph-shield").is_some(),
+        "the alert's glyph is the shield"
+    );
+    assert!(bounds(cx, "trust-alert-glyph-x").is_none(), "not the x");
+    assert!(bounds(cx, "trust-alert-copy").is_some(), "the copy");
+    assert!(bounds(cx, "trust-alert-name").is_none(), "no separate name");
+    assert!(bounds(cx, "trust-alert-sep").is_none(), "no separator");
+}
+
+/// Review I1: a changed contact with no key to compare (shared, so no Compare and no not-shared note) still says why under
+/// its one state line: `privacy.changedNoKey` as the row's secondary line, not a dead end. Other rows have no such line.
+#[gpui::test]
+fn a_changed_contact_without_a_key_says_why(cx: &mut TestAppContext) {
+    let mut no_key = contact(1, "Ada");
+    no_key.blocked = Some(dilla_client::state::trust::TrustBlock::UmkChanged);
+    let mut with_key = contact(2, "Bo");
+    with_key.changed_umk = Some("cc".repeat(32));
+    let (_host, cx) = host(cx, state_with(vec![no_key, with_key]));
+    cx.simulate_resize(gpui::size(px(1400.0), px(900.0)));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    let state = bounds(cx, "trust-0-state").expect("row 0's state line");
+    let detail = bounds(cx, "trust-0-detail").expect("row 0 says why there is nothing to compare");
+    assert!(
+        detail.top() >= state.bottom(),
+        "the reason sits under the state"
+    );
+    assert!(
+        state.size.height < px(2.0 * 11.0 * 1.2),
+        "the state stays one line"
+    );
+    assert!(
+        bounds(cx, "trust-0-compare").is_none(),
+        "no Compare without a key"
+    );
+    assert!(
+        bounds(cx, "trust-1-compare").is_some(),
+        "Compare with a key"
+    );
+    assert!(
+        bounds(cx, "trust-1-detail").is_none(),
+        "a row with Compare needs no reason"
     );
 }

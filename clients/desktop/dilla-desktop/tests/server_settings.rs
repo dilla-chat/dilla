@@ -39,7 +39,6 @@ macro_rules! parity_tests {
 }
 
 parity_tests! {
-    parity_server_settings_welcome => "welcome",
     parity_server_settings_overview => "overview",
     parity_server_settings_overview_b => "overview-b",
     parity_server_settings_afk => "afk",
@@ -49,15 +48,11 @@ parity_tests! {
     parity_server_settings_gifs => "gifs",
     parity_server_settings_gifs_b => "gifs-b",
     parity_server_settings_channels => "channels",
-    parity_server_settings_channels_b => "channels-b",
-    parity_server_settings_channel_permissions => "channel-permissions",
-    parity_server_settings_channel_permissions_b => "channel-permissions-b",
 }
 
 parity_tests! {
     parity_server_settings_danger => "danger",
     parity_server_settings_danger_b => "danger-b",
-    parity_server_settings_welcome_b => "welcome-b",
     parity_server_settings_join_roles => "join-roles",
     parity_server_settings_join_roles_b => "join-roles-b",
 }
@@ -324,6 +319,65 @@ fn parity_server_settings_welcome_loaded() {
     .unwrap_or_else(|e| panic!("welcome-loaded differs from its golden shot: {e}"));
 }
 
+/// Channels, the Midgard Crew of the long name (`channels-b`). A GPUI reference since desktop polish 1 (Jonas 2026-11-29):
+/// the copy pass's sentence-case labels ("No category", "Edit channel", "Off") differ from the web frame's.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_server_settings_channels_b() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("channels-b"),
+        "server-settings-channels-b",
+        |app| {
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("server-settings/channels-b differs from its golden shot: {e}"));
+}
+
+/// Edit channel with its permissions panel, at both sizes. A GPUI reference since desktop polish 1 (Jonas 2026-11-29): the
+/// dialog sits at 12 %, its body scrolls under a fixed head and its Cancel and Save footer stays in the window, which the
+/// web's frame does not do.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_channel_permissions() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("channel-permissions"),
+        "server-settings-channel-permissions",
+        |app| {
+            app.click("edit-dev");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| {
+        panic!("server-settings/channel-permissions differs from its golden shot: {e}")
+    });
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_channel_permissions_b() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("channel-permissions-b"),
+        "server-settings-channel-permissions-b",
+        |app| {
+            app.click("edit-Lounge");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| {
+        panic!("server-settings/channel-permissions-b differs from its golden shot: {e}")
+    });
+}
+
 /// A GPUI-only reference (`native/server-settings-bot-channel`, the docs' Bot channel switch): the owner edits #dev, one
 /// of the Bot's channels, and its editor shows the Bot channel switch on.
 #[test]
@@ -342,6 +396,27 @@ fn native_server_settings_bot_channel() {
         },
     )
     .unwrap_or_else(|e| panic!("server-settings/bot-channel differs from its golden shot: {e}"));
+}
+
+/// Desktop polish 1: Edit channel is the tallest editor (fields, the Bot channel switch, the permissions panel); in a 1280x800
+/// window its body scrolls between the head and the footer, so Save stays inside the window, and the dialog sits at 12 %.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "the automation build is driven on Linux and macOS"
+)]
+fn a_tall_dialog_scrolls_its_body_and_keeps_its_footer() {
+    let mut app = dilla_parity::Driver::launch_fixture(&fixture("bot-channel"), None, &[]);
+    app.click("edit-dev");
+    app.wait_for("edit-channel-save", std::time::Duration::from_secs(10));
+    app.wait_idle();
+    let save = app.element("edit-channel-save").expect("Save is drawn");
+    assert!(
+        save.y >= 0.0 && save.y + save.height <= 800.0,
+        "Save spans {}..{} in an 800px window",
+        save.y,
+        save.y + save.height
+    );
 }
 
 // ---- keyboard (S6) ----
@@ -997,4 +1072,68 @@ fn a_settings_handoff_has_no_entrance_in_either_direction(cx: &mut gpui::TestApp
         Some(true),
         "the server settings replace the user's"
     );
+}
+
+/// A read of a server with no configuration fills the form with the default draft: that is the form's start, not a change.
+/// "Unsaved changes" (the footer) follows `dirty`, so it appears only after an edit.
+#[gpui::test]
+fn welcome_is_clean_after_load(cx: &mut gpui::TestAppContext) {
+    use dilla_client::features::bot_admin::WelcomeAnswer;
+    let (body, cx) = body_in(cx, ServerSection::Welcome);
+    let draft = body.read_with(cx, |b, _| b.welcome.clone());
+    let first = dilla_client::state::ChannelId([7; 16]);
+    draft.borrow_mut().answer(
+        1,
+        1,
+        Ok(WelcomeAnswer::Read {
+            config: None,
+            revision: 1,
+        }),
+        Some(first),
+        false,
+        "Midgard Crew",
+    );
+    body.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(draft.borrow().loaded);
+    assert!(
+        !draft.borrow().dirty("Midgard Crew"),
+        "right after the load nothing is unsaved"
+    );
+    let field = body.read_with(cx, |b, _| b.welcome_template.clone());
+    paste_into(cx, &field, "x");
+    assert!(
+        draft.borrow().dirty("Midgard Crew"),
+        "typing makes the draft a change"
+    );
+}
+
+/// `welcome` as a GPUI reference since desktop polish 1 (Jonas 2026-11-29).
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_welcome() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("welcome"),
+        "server-settings-welcome",
+        |_| {},
+    )
+    .unwrap_or_else(|e| panic!("server-settings/welcome differs from its golden shot: {e}"));
+}
+
+/// `welcome-b` as a GPUI reference since desktop polish 1 (Jonas 2026-11-29).
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_welcome_b() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("welcome-b"),
+        "server-settings-welcome-b",
+        |_| {},
+    )
+    .unwrap_or_else(|e| panic!("server-settings/welcome-b differs from its golden shot: {e}"));
 }

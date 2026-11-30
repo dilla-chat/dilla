@@ -2,7 +2,9 @@
 //! No row takes focus: the draft field keeps it and ↑↓ move the selection. A greyed command stays listed at half
 //! opacity and says why in its description. With no match the list says so and offers "Send as text".
 //!
-//! CommandPicker.css is content-box: a 40px row with 4px padding is 48px tall, the 260px list 268px.
+//! CommandPicker.css is content-box: a 40px row with 4px padding is 48px tall. The list shows whole rows (five, 240px
+//! in 4px of padding), so no row is cut by its bottom edge; its rows' text ends in an ellipsis, and a list narrower than
+//! 320px drops the source tag column.
 
 use std::rc::Rc;
 
@@ -18,12 +20,17 @@ use crate::metrics::{LABEL_TRACKING_WIDE, TRACKING_TAG};
 use crate::text::{line, line_height};
 use crate::tokens::{color, font, motion, radius, text};
 
-/// The list's scroll box: 260px of rows (`max-height: 16.25rem`) inside 4px of padding.
-pub const LIST_MAX: f32 = 260.0;
+/// The rows the list shows before it scrolls.
+pub const LIST_ROWS: usize = 5;
+/// The list's scroll box: five whole rows inside 4px of padding.
+pub const LIST_MAX: f32 = LIST_ROWS as f32 * ROW_HEIGHT;
+/// A list narrower than this draws no source tag ("built-in") column.
+pub const SOURCE_MIN_WIDTH: f32 = 320.0;
 /// One row: `min-height: 2.5rem` and 4px above and below (content-box).
 pub const ROW_HEIGHT: f32 = 48.0;
-/// CommandPicker.css: the list sits this far in from the composer's sides.
-pub const PICKER_INSET_X: gpui::Pixels = gpui::px(16.0);
+/// The list sits this far in from the composer's sides: none, so it covers the feed from the log's left edge (the
+/// time gutter included) to its right edge.
+pub const PICKER_INSET_X: gpui::Pixels = gpui::px(0.0);
 /// CommandPicker.css: the gap between the list and the composer under it.
 pub const PICKER_GAP: gpui::Pixels = gpui::px(6.0);
 const ROW_PAD_Y: f32 = 4.0;
@@ -115,6 +122,11 @@ impl CommandList {
         self
     }
 
+    /// The scroll box's content height for `rows` matching rows: a whole number of rows.
+    pub fn rows_height(rows: usize) -> f32 {
+        rows.min(LIST_ROWS) as f32 * ROW_HEIGHT
+    }
+
     /// The list's height for `rows` matching rows (0: the no-match line), header and borders included.
     pub fn height(rows: usize) -> f32 {
         let head = 2.0 * 8.0 + crate::text::root_line_height(text::MICRO) + 1.0;
@@ -123,20 +135,21 @@ impl CommandList {
             // edges (`.d-cmd-list__send` is content-box) + 10.
             2.0 * SCROLL_PAD + 2.0 * 10.0 + 28.0 + 2.0
         } else {
-            (rows as f32 * ROW_HEIGHT).min(LIST_MAX) + 2.0 * SCROLL_PAD
+            Self::rows_height(rows) + 2.0 * SCROLL_PAD
         };
         2.0 + head + body
     }
 }
 
-fn row(item: &ListItem, active: bool) -> impl IntoElement {
+fn row(item: &ListItem, active: bool, index: usize, show_source: bool) -> impl IntoElement {
     let name_line = line(
         format!("/{}", item.name),
         text::SM,
         line_height(text::SM, 1.35),
         color::FG,
     )
-    .weight(font::WEIGHT_DISPLAY);
+    .weight(font::WEIGHT_DISPLAY)
+    .ellipsis();
     let args = (!item.args.is_empty()).then(|| {
         line(
             format!(" {}", item.args),
@@ -177,7 +190,14 @@ fn row(item: &ListItem, active: bool) -> impl IntoElement {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(div().flex().min_w_0().child(name_line).children(args))
+                .child(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(name_line)
+                        .children(args),
+                )
                 .child(
                     line(
                         item.description.clone(),
@@ -188,8 +208,9 @@ fn row(item: &ListItem, active: bool) -> impl IntoElement {
                     .ellipsis(),
                 ),
         )
-        .child(
+        .children(show_source.then(|| {
             div()
+                .debug_selector(move || format!("command-source-{index}"))
                 .flex_none()
                 .px(px(5.0))
                 .border_1()
@@ -197,8 +218,8 @@ fn row(item: &ListItem, active: bool) -> impl IntoElement {
                 .rounded(radius::TAG)
                 .child(
                     line(item.source.clone(), text::CHIP, 15.0, color::FG_2).tracking(TRACKING_TAG),
-                ),
-        );
+                )
+        }));
     if active {
         r = r.bg(color::SURFACE_HI).child(accent_bar());
     }
@@ -209,7 +230,29 @@ fn row(item: &ListItem, active: bool) -> impl IntoElement {
 }
 
 impl RenderOnce for CommandList {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // The list's own width, measured as it paints (a frame behind): no source column below 320px, and none until
+        // it is measured.
+        let measured = window.use_keyed_state((self.id.clone(), "width"), cx, |_, _| 0.0f32);
+        let show_source = *measured.read(cx) >= SOURCE_MIN_WIDTH;
+        let probe = {
+            let measured = measured.clone();
+            gpui::canvas(
+                |bounds, _, _| bounds,
+                move |_, bounds, _, cx| {
+                    // The probe fills the list inside its 1px edges.
+                    let width = f32::from(bounds.size.width) + 2.0;
+                    if (width - *measured.read(cx)).abs() > 0.5 {
+                        measured.update(cx, |w, cx| {
+                            *w = width;
+                            cx.notify();
+                        });
+                    }
+                },
+            )
+            .absolute()
+            .size_full()
+        };
         let head = div()
             .flex()
             .items_center()
@@ -263,7 +306,7 @@ impl RenderOnce for CommandList {
                             f(i, window, cx);
                         }
                     })
-                    .child(row(item, self.active == Some(i)))
+                    .child(row(item, self.active == Some(i), i, show_source))
                     .into_any_element()
             })
             .collect();
@@ -315,6 +358,8 @@ impl RenderOnce for CommandList {
             .border_color(color::LINE_STRONG)
             .rounded(radius::XL)
             .shadow(shadow_2())
+            .relative()
+            .child(probe)
             .child(head)
             .child(
                 div()
@@ -335,10 +380,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_command_list_shows_whole_rows() {
+        for rows in 1..=12 {
+            assert_eq!(
+                CommandList::rows_height(rows) % ROW_HEIGHT,
+                0.0,
+                "{rows} rows"
+            );
+        }
+        assert_eq!(LIST_MAX % ROW_HEIGHT, 0.0, "the scroll box's cap");
+        assert_eq!(CommandList::rows_height(40), LIST_MAX);
+    }
+
+    fn item(i: usize) -> ListItem {
+        ListItem {
+            id: format!("cmd{i}").into(),
+            icon: IconName::Hash,
+            name: format!("cmd{i}").into(),
+            args: "<a-very-long-argument-name> [and-another-long-one]".into(),
+            description: "A description that is far too long to fit beside its tag".into(),
+            source: "built-in".into(),
+            disabled: false,
+        }
+    }
+
+    /// A list under 320px draws no source tag; a wider one does.
+    #[gpui::test]
+    fn a_narrow_list_drops_the_source_column(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render};
+
+        struct Host(f32);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(self.0)).child(CommandList::new(
+                    "list",
+                    vec![item(0)],
+                    ListLabels {
+                        title: "Commands".into(),
+                        hint: "esc close".into(),
+                        no_match: "none".into(),
+                        send_as_text: "Send".into(),
+                    },
+                ))
+            }
+        }
+
+        cx.update(|cx| cx.set_reduce_motion(true));
+        for (width, shown) in [(300.0, false), (319.0, false), (320.0, true), (500.0, true)] {
+            let (_, vcx) = cx.add_window_view(|_, _| Host(width));
+            for _ in 0..3 {
+                vcx.run_until_parked();
+                vcx.update(|window, cx| window.draw(cx).clear(cx));
+            }
+            assert_eq!(
+                vcx.debug_bounds("command-source-0").is_some(),
+                shown,
+                "{width}px"
+            );
+        }
+    }
+
+    #[test]
     fn heights_follow_the_content_box_rules() {
         // Header: 8 + 15 + 8 + 1 border; rows 48 each to 260, plus 4+4 padding; plus the 1px borders.
         assert_eq!(CommandList::height(1), 2.0 + 32.0 + 48.0 + 8.0);
-        assert_eq!(CommandList::height(10), 2.0 + 32.0 + 260.0 + 8.0);
+        assert_eq!(CommandList::height(10), 2.0 + 32.0 + 240.0 + 8.0);
         // The no-match line: the scroll's 4px padding, 10 + a 30px button + 10.
         assert_eq!(CommandList::height(0), 2.0 + 32.0 + 8.0 + 50.0);
     }

@@ -25,6 +25,7 @@ use dilla_desktop_ui::components::action_menu::MenuItem;
 use dilla_desktop_ui::components::confirm_dialog::ConfirmDialog;
 use dilla_desktop_ui::components::dialog::{Dialog, InitialFocus};
 use dilla_desktop_ui::components::select::Select;
+use dilla_desktop_ui::components::server_settings::layout::HEADING_TOP;
 use dilla_desktop_ui::components::settings::frame::{group_heading, section_header_full};
 use dilla_desktop_ui::components::settings::row::{GroupPosition, SettingsRow};
 use dilla_desktop_ui::components::text_field::TextField;
@@ -929,15 +930,34 @@ impl BotPage {
                 .map(|(_, n)| n.clone())
                 .unwrap_or_default()
         };
+        // The first row names the webhooks and carries "Create webhook" at its right; one webhook per row below.
+        let no_channel = channels.is_empty();
+        let n = hooks.as_ref().map_or(0, Vec::len) + 1;
+        let mut head =
+            SettingsRow::new("bot-webhooks", t("bot.webhooks.title")).icon(IconName::Link);
+        if no_channel {
+            head = head.hint(t("bot.webhooks.needsChannel"));
+        } else if hooks.as_ref().is_some_and(Vec::is_empty) {
+            head = head.hint(t("bot.webhooks.empty"));
+        }
+        let this = cx.entity();
+        head = head.child(
+            Button::new("bot-webhook-create", t("bot.webhooks.create"))
+                .disabled(no_channel)
+                .on_click(move |_: &ClickEvent, _, cx| {
+                    this.update(cx, |page, cx| {
+                        page.creating = true;
+                        cx.notify();
+                    });
+                }),
+        );
         let mut group = div()
             .flex()
             .flex_col()
-            .child(group_heading(t("bot.webhooks.title")));
-        if hooks.as_ref().is_some_and(Vec::is_empty) {
-            group = group.child(div().child(t("bot.webhooks.empty")));
-        }
+            // 22px under the group above, as a group heading sits under its block.
+            .pt(HEADING_TOP)
+            .child(head.position(GroupPosition::of(0, n)));
         let rows = hooks.unwrap_or_default();
-        let n = rows.len();
         for (i, hook) in rows.into_iter().enumerate() {
             let id_hex = hex(&hook.webhook_id);
             let (toggle_page, rotate_page, delete_page) = (cx.entity(), cx.entity(), cx.entity());
@@ -951,7 +971,7 @@ impl BotPage {
                         "bot.webhooks.posts",
                         &[("channel", &name_of(hook.channel_id))],
                     ))
-                    .position(GroupPosition::of(i, n))
+                    .position(GroupPosition::of(i + 1, n))
                     .child(
                         Toggle::new(
                             format!("bot-hook-{id_hex}-everyone"),
@@ -997,25 +1017,7 @@ impl BotPage {
                     ),
             );
         }
-        let no_channel = channels.is_empty();
-        if no_channel {
-            group = group.child(div().child(t("bot.webhooks.needsChannel")));
-        }
-        let this = cx.entity();
-        group
-            .child(
-                div().pt_3().child(
-                    Button::new("bot-webhook-create", t("bot.webhooks.create"))
-                        .disabled(no_channel)
-                        .on_click(move |_: &ClickEvent, _, cx| {
-                            this.update(cx, |page, cx| {
-                                page.creating = true;
-                                cx.notify();
-                            });
-                        }),
-                ),
-            )
-            .into_any_element()
+        group.into_any_element()
     }
 
     /// The create dialog, the one-time address and the delete confirmation.

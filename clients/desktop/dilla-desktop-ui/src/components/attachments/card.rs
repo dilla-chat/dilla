@@ -118,7 +118,8 @@ pub fn file_meta(name: &str, size: &str) -> String {
 }
 
 /// An image card: one button holding the thumbnail (cover-cropped in the 4:3 tile, the `hairline-2` line, radius
-/// `lg`), or a neutral box of the same size while there is none. A GIF still carries its mark at the top left.
+/// `lg`), or a neutral box of the same size while there is none. A GIF carries its mark at the top left, playing
+/// or still.
 pub fn image_tile(
     id: impl Into<SharedString>,
     width: f32,
@@ -165,6 +166,8 @@ pub fn image_tile(
             .bg(color::SURFACE_2)
             .into_any_element(),
     };
+    // The mark's test handle is `{id}-gif`.
+    let mark = id.clone();
     let mut tile = div()
         .id(gpui::ElementId::Name(id))
         .relative()
@@ -179,6 +182,7 @@ pub fn image_tile(
     if let Some(badge) = badge {
         tile = tile.child(
             div()
+                .debug_selector(move || format!("{mark}-gif"))
                 .absolute()
                 .left(px(6.0))
                 .top(px(6.0))
@@ -516,5 +520,83 @@ mod tests {
             ),
         );
         assert_eq!(gif[0].top_left, inner, "a GIF");
+    }
+
+    /// Task 17 (Jonas 2026-11-30): a picture taller than the 4:3 tile keeps its rounded corners on screen. Every
+    /// rounded picture lies inside the tile's clip (GPUI's content mask is a rectangle, so one laid out below it lost
+    /// its bottom corners to a square cut): a portrait GIF playing and still, a portrait still through `exact_cover`,
+    /// and one with no known size (GPUI's Cover).
+    #[gpui::test]
+    fn every_sprite_stays_inside_its_rounded_mask(cx: &mut gpui::TestAppContext) {
+        use crate::components::attachments::testing::gif_sized;
+        use crate::picture::testing::{pictures_stay_in_their_masks, png_sized};
+        let tile = |width: f32, size: Option<(u32, u32)>, image: Arc<Image>, moving: bool| {
+            move |_: &mut gpui::Window, _: &mut gpui::App| {
+                image_tile("t", width, size, Some(image.clone()), None, moving, None)
+            }
+        };
+        // What, the tile's width, the picture's known size, the picture, and whether it plays.
+        type Case = (&'static str, f32, Option<(u32, u32)>, Arc<Image>, bool);
+        let cases: [Case; 4] = [
+            (
+                "a playing GIF",
+                GIF_W,
+                Some((120, 220)),
+                gif_sized(120, 220),
+                true,
+            ),
+            (
+                "a still GIF",
+                GIF_W,
+                Some((120, 220)),
+                gif_sized(120, 220),
+                false,
+            ),
+            (
+                "exact_cover",
+                IMAGE_W,
+                Some((120, 160)),
+                png_sized(120, 160),
+                false,
+            ),
+            ("the fallback", IMAGE_W, None, png_sized(120, 160), false),
+        ];
+        for (what, width, size, image, moving) in cases {
+            let n = pictures_stay_in_their_masks(cx, what, true, tile(width, size, image, moving));
+            assert!(n >= 1, "{what}: a rounded picture is painted");
+        }
+    }
+
+    /// Task 17 (Jonas 2026-11-30, the Signal prototype): a GIF's mark is on its card whether it plays or not.
+    #[gpui::test]
+    fn a_gif_tile_draws_its_mark_playing_or_still(cx: &mut gpui::TestAppContext) {
+        for moving in [true, false] {
+            let (_, vcx) = cx.add_window_view(move |_, _| GifHost(moving));
+            vcx.run_until_parked();
+            assert!(
+                vcx.debug_bounds("attachment-1-0-gif").is_some(),
+                "moving {moving}: the mark is drawn"
+            );
+        }
+    }
+
+    struct GifHost(bool);
+
+    impl gpui::Render for GifHost {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            image_tile(
+                "attachment-1-0",
+                GIF_W,
+                Some((1, 1)),
+                Some(crate::components::attachments::testing::gif()),
+                Some("GIF".into()),
+                self.0,
+                None,
+            )
+        }
     }
 }

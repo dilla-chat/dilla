@@ -56,9 +56,9 @@ parity! {
     parity_shell_reconnecting => "shell/reconnecting",
 }
 
-/// A GPUI-only reference (`native/row-menu`): the channel row's menu with the web's items (pins, Mute, the four notify
-/// modes, Edit channel for the owner) and, after them, Mark as read and copy link, which only the desktop has (Decision
-/// D6, Jonas 2026-11-19), so the web's frame of `shell/row-menu` cannot be its reference.
+/// A GPUI-only reference (`native/row-menu`): the channel row's menu in three groups (Mark as read and Mute; the four
+/// notify modes; Pinned messages, Edit channel for the owner and Copy link). Mark as read and Copy link are the desktop's
+/// own (Decision D6, Jonas 2026-11-19), so the web's frame of `shell/row-menu` cannot be its reference.
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),
@@ -145,7 +145,7 @@ fn a_row_menu_opened_by_the_keyboard_sits_under_its_row(cx: &mut TestAppContext)
     );
     vcx.simulate_keystrokes("shift-f10");
     vcx.run_until_parked();
-    let item = vcx.debug_bounds("menu-item-pins").expect("the open menu");
+    let item = vcx.debug_bounds("menu-item-read").expect("the open menu");
     let edge = 5.0;
     let (dx, dy) = (
         f32::from(item.origin.x) - (f32::from(row.origin.x) + 8.0 + edge),

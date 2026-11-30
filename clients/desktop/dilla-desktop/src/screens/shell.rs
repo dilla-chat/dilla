@@ -59,12 +59,7 @@ fn load_earlier(
         let answer = client.load_earlier(channel);
         let ui = ui.clone();
         cx.spawn(async move |cx| {
-            let failed = match answer.await {
-                Ok(Ok(())) => None,
-                Ok(Err(dilla_client::ClientError::Sync(code))) => Some(code),
-                Ok(Err(_)) => Some("E_NETWORK".to_owned()),
-                Err(_) => Some("E_STOPPED".to_owned()),
-            };
+            let failed = crate::screens::messages::actions::failure_code(&answer.await);
             cx.update(|cx| {
                 ui.update(cx, |u, cx| {
                     if u.loading_earlier == Some(channel) {
@@ -72,13 +67,7 @@ fn load_earlier(
                     }
                     cx.notify();
                 });
-                if let Some(code) = failed {
-                    dilla_desktop_ui::components::toast::show_toast_in(
-                        Some(window),
-                        tf("shell.banner.commandError", &[("code", &code)]),
-                        cx,
-                    );
-                }
+                crate::screens::messages::actions::report_failure(window, failed, cx);
             });
         })
         .detach();
@@ -548,16 +537,20 @@ impl ShellView {
                 self.focus_channel(first, cx);
             }
         }
-        let target: SharedString = self
-            .channel
-            .and_then(|c| self.state.channel(c))
-            .map_or_else(String::new, |c| format!("#{}", c.name))
-            .into();
+        let target = self.channel_target();
         let slots = self.slot_cx();
         self.composer.update(cx, |composer, cx| {
             composer.set_slots(slots);
             composer.set_target(target, cx);
         });
+    }
+
+    /// What the composer names for the channel shown (`#general`; nothing without one).
+    fn channel_target(&self) -> SharedString {
+        self.channel
+            .and_then(|c| self.state.channel(c))
+            .map_or_else(String::new, |c| format!("#{}", c.name))
+            .into()
     }
 
     /// What the slots draw this shell's view with (the settings host opened over it takes it too).
@@ -677,9 +670,13 @@ impl ShellView {
         if let Some(c) = self.state.channel(channel).filter(|c| c.is_text()) {
             self.last_text.insert(c.community_id, channel);
         }
-        let slots = self.slot_cx();
-        self.composer
-            .update(cx, |composer, _| composer.set_slots(slots));
+        // The composer names the channel at once, not when the next state publish lands (polish 1 docs-shot run: the
+        // placeholder said "Message #Lounge" under #general's header).
+        let (slots, target) = (self.slot_cx(), self.channel_target());
+        self.composer.update(cx, |composer, cx| {
+            composer.set_slots(slots);
+            composer.set_target(target, cx);
+        });
         if let Some(client) = &self.client {
             client.focus(Some(channel));
             let opened = client.open_channel(channel);
@@ -894,10 +891,9 @@ impl ShellView {
             client.send_text(channel, text)
         };
         self.pinned = true;
-        cx.background_spawn(async move {
-            let _ = queued.await;
-        })
-        .detach();
+        // An error before the outbox took the post (too many files, a blob confirm refused, no group) is the command error
+        // toast; once queued, a failure is the row's Failed state with Retry.
+        crate::screens::messages::actions::report_when_done(self.window_id, queued, cx);
     }
 
     // ---- panes ------------------------------------------------------------------------------------------------
@@ -1090,14 +1086,17 @@ impl ShellView {
         if kind != 0 {
             return Vec::new();
         }
-        // Shell.tsx `rowMenu`: pins, Mute, the four notify modes, then Edit channel for managers. Mark as read and copy
-        // link are desktop only (Decision D6), after the web's items.
+        // Three groups (desktop polish 1, Task 9): Mark as read and Mute; the four notify modes; then Pinned messages,
+        // Edit channel for managers and Copy link. Mark as read and Copy link are desktop only (Decision D6); Ruling X:
+        // the row's menu holds the pins (the header has no pin button).
         let mut items = vec![
-            // Ruling X: the channel row's menu holds the pins (the header has no pin button).
-            MenuItem::new("pins", t("shell.pins.open")),
+            MenuItem::new("read", t("shell.channels.markRead")),
             MenuItem::new("mute", t("notify.mute")).check(muted),
         ];
-        items.extend(self.row_modes(channel));
+        let mut modes = self.row_modes(channel).into_iter();
+        items.extend(modes.next().map(MenuItem::sep));
+        items.extend(modes);
+        items.push(MenuItem::new("pins", t("shell.pins.open")).sep());
         if self
             .state
             .channel(channel)
@@ -1105,7 +1104,6 @@ impl ShellView {
         {
             items.push(MenuItem::new("edit", t("admin.channel.open")));
         }
-        items.push(MenuItem::new("read", t("shell.channels.markRead")));
         items.push(MenuItem::new("link", t("invite.copy")));
         items
     }
@@ -1435,7 +1433,6 @@ impl Render for ShellView {
         // UserPanel.tsx: in a call the panel's line says where ("in {channel}"), else the presence.
         let in_room = crate::screens::voice::in_room(&state)
             .map(|room| crate::strings::tf("members.inChannel", &[("channel", &room)]));
-        let call_room = crate::screens::voice::call_room(&state);
         let call_route = crate::screens::voice::call_route(&state);
         // The call's changes are read out as useCall.tsx announces them: joined, left, the microphone and the sound.
         let (muted_now, deaf_now) = self.mic_and_deaf();
@@ -1677,6 +1674,7 @@ impl Render for ShellView {
             &user_panel::PanelModel {
                 name: &me,
                 choice: state.profile.presence_choice.unwrap_or_default(),
+                shown: user_panel::shown_choice(&state, self.community),
                 status_msg: &status_msg,
                 status_menu_open: self.status_menu_open,
                 in_room: in_room.as_deref(),
@@ -1709,7 +1707,7 @@ impl Render for ShellView {
                 }),
             },
         );
-        let dock = slots::dock(window, cx);
+        let dock = slots::dock(self.route(), window, cx);
         // `.d-app-shell__sidebar` is --bg-2 throughout: the dock's translucent card lies on it too.
         let sidebar = div()
             .relative()
@@ -1974,8 +1972,15 @@ impl Render for ShellView {
             Some(stage) => main.child(div().flex_1().min_h_0().flex().flex_col().child(stage)),
             // Shell.tsx checks `noServerState` before it leaves `main` null, so the no-server view wins on `/dm` too.
             None if no_server => main.child(div().flex_1().min_h_0().relative().child(log)),
-            // `/dm` with no conversation open: Shell.tsx leaves `main` null, so the column is empty (no header, no composer).
-            None if dm_home_is_empty(self.dm_view, channel.is_some()) => main,
+            // `/dm` with no conversation open: no header and no composer, and the column says what to do (Task 9; Shell.tsx
+            // left it null).
+            None if dm_home_is_empty(self.dm_view, channel.is_some()) => main.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .bg(color::BG)
+                    .child(dms::home::empty_view(self.community, self.client.clone())),
+            ),
             None => main
                 .child(header::render(
                     &header::HeaderModel {
@@ -2135,7 +2140,7 @@ impl Render for ShellView {
                 reminders_due,
                 reminders_open,
                 bell_focus: Some(bell_focus),
-                voice: call_room,
+                voice: crate::screens::voice::window_chip(self.window_id, cx),
                 menu_open: titlebar::window_menu_open(window, cx),
                 instance: self
                     .client
@@ -2315,8 +2320,8 @@ fn start_dm_call(id: ChannelId, window: &mut Window, cx: &mut gpui::App) {
     );
 }
 
-/// `/dm` with no conversation open draws an empty main column (Shell.tsx leaves `main` null). The caller has already
-/// answered the no-server state, which Shell.tsx checks first.
+/// `/dm` with no conversation open draws no header and no composer, only the "Pick a conversation or start one" state.
+/// The caller has already answered the no-server state, which Shell.tsx checks first.
 fn dm_home_is_empty(dm_view: bool, has_channel: bool) -> bool {
     dm_view && !has_channel
 }
@@ -2808,6 +2813,33 @@ mod tests {
         assert!(!dm_home_is_empty(false, false));
     }
 
+    /// Task 9: `/dm` with no conversation open says what to do ("Pick a conversation or start one") and offers the new
+    /// message button, instead of an empty column.
+    #[gpui::test]
+    fn the_dm_home_says_what_to_do(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let mut owned = (*world()).clone();
+        owned.communities_loaded = true;
+        let state = Arc::new(owned);
+        let (shell, vcx) = cx.add_window_view(move |window, cx| {
+            ShellView::new(
+                state,
+                None,
+                None,
+                Clock::Fixed { now: 0, utc: true },
+                window,
+                cx,
+            )
+        });
+        shell.update(vcx, |s, cx| s.navigate(Route::Dms, cx));
+        vcx.run_until_parked();
+        shell.read_with(vcx, |s, _| assert!(s.dm_view && !no_server(&s.state)));
+        assert!(vcx.debug_bounds("dms-empty").is_some(), "the empty state");
+        assert!(vcx.debug_bounds("dms-empty-new").is_some(), "its button");
+        assert_eq!(t("home.empty.title"), "Pick a conversation or start one");
+        assert_eq!(t("shell.dms.new"), "Message someone");
+    }
+
     /// Integration 3, step 1: Ctrl+, in the shell asks the app for the user settings host (`OpenSettings`).
     #[gpui::test]
     fn ctrl_comma_asks_for_the_settings_host(cx: &mut gpui::TestAppContext) {
@@ -2936,9 +2968,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Shell.tsx `rowMenu`: a channel's row menu holds pins, Mute, the four notify modes, Edit channel for managers, then the
-    /// desktop-only Mark as read and copy link (Decision D6); a mode writes the channel's own key and `default` deletes it; a
-    /// DM's menu has the modes and no edit.
+    /// A channel's row menu is three groups (Task 9): Mark as read and Mute, the four notify modes, then Pinned messages,
+    /// Edit channel for managers and Copy link (Decision D6); a mode writes the channel's own key and `default` deletes
+    /// it; a DM's menu has the modes and no edit.
     #[gpui::test]
     fn the_row_menu_sets_the_channel_notify_mode_and_offers_edit_to_managers(
         cx: &mut gpui::TestAppContext,
@@ -2975,6 +3007,7 @@ mod tests {
             s.menu_items(c).iter().map(|i| i.id.to_string()).collect()
         };
         let modes = ["mode:default", "mode:all", "mode:mentions", "mode:nothing"];
+        // A DM's menu keeps its own order: the call, pins, Mute, then the modes.
         let with = |head: &[&str], tail: &[&str]| -> Vec<String> {
             head.iter()
                 .chain(modes.iter())
@@ -2985,10 +3018,15 @@ mod tests {
         shell.update_in(vcx, |s, window, cx| {
             assert_eq!(
                 ids(s, ch),
-                with(&["pins", "mute"], &["edit", "read", "link"])
+                [
+                    ["read", "mute"].as_slice(),
+                    &modes,
+                    &["pins", "edit", "link"]
+                ]
+                .concat()
             );
             assert_eq!(
-                s.menu_items(ch)[7].label.as_ref(),
+                s.menu_items(ch)[0].label.as_ref(),
                 t("shell.channels.markRead")
             );
             assert_eq!(t("shell.channels.markRead"), "Mark as read");
@@ -3015,7 +3053,10 @@ mod tests {
         let member = Arc::new(member);
         shell.update_in(vcx, |s, _, cx| {
             s.set_state(member.clone(), cx);
-            assert_eq!(ids(s, ch), with(&["pins", "mute"], &["read", "link"]));
+            assert_eq!(
+                ids(s, ch),
+                [["read", "mute"].as_slice(), &modes, &["pins", "link"]].concat()
+            );
         });
         // The same viewer once the access read says they manage channels.
         let mut manager = (*member).clone();
@@ -3031,10 +3072,50 @@ mod tests {
             s.set_state(Arc::new(manager), cx);
             assert_eq!(
                 ids(s, ch),
-                with(&["pins", "mute"], &["edit", "read", "link"])
+                [
+                    ["read", "mute"].as_slice(),
+                    &modes,
+                    &["pins", "edit", "link"]
+                ]
+                .concat()
             );
         });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Task 9: the channel row's menu breaks into three groups: a rule after Mute (index 1) and one after the last notify
+    /// mode, and nowhere else.
+    #[gpui::test]
+    fn the_row_menu_has_three_groups(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let ch = ChannelId([3; 16]);
+        let (shell, vcx) = cx.add_window_view({
+            let state = world();
+            move |window, cx| {
+                ShellView::new(
+                    state,
+                    None,
+                    None,
+                    Clock::Fixed { now: 0, utc: true },
+                    window,
+                    cx,
+                )
+            }
+        });
+        shell.update(vcx, |s, _| {
+            let items = s.menu_items(ch);
+            let breaks: Vec<usize> = items
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| i.sep)
+                .map(|(n, _)| n)
+                .collect();
+            // Mark as read, Mute | four modes | Pinned messages, Copy link.
+            assert_eq!(breaks, [2, 6], "a rule opens the modes and the last group");
+            assert_eq!(items[1].id.as_ref(), "mute");
+            assert_eq!(items[5].id.as_ref(), "mode:nothing");
+            assert_eq!(items[6].label.as_ref(), "Pinned messages");
+        });
     }
 
     /// Shell.tsx `rowMenu`: a voice row's menu holds only the call code while this device is in its call; outside it, and
@@ -3177,6 +3258,35 @@ mod tests {
             s.navigate(Route::Settings(None), cx);
             assert_eq!(s.route(), &Route::Settings(None));
             assert_eq!(s.back(cx), Some(at(3)));
+        });
+    }
+
+    /// The docs-shot run (polish 1 Task 16): the composer said "Message #Lounge" under #general's header. A channel picked
+    /// (a click, Alt+Down, Back) names itself in the composer at once, not only when the next state publish lands (a
+    /// fixture has none; a client's comes later, so the old name showed until then).
+    #[gpui::test]
+    fn the_composer_names_the_channel_picked(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let state = world();
+        let (shell, vcx) = cx.add_window_view(move |window, cx| {
+            ShellView::new(
+                state,
+                None,
+                None,
+                Clock::Fixed { now: 0, utc: true },
+                window,
+                cx,
+            )
+        });
+        shell.update(vcx, |s, cx| {
+            let target = |s: &ShellView, cx: &gpui::App| s.composer.read(cx).target().to_owned();
+            assert_eq!(target(s, cx), "#general");
+            s.select(ChannelId([3; 16]), cx);
+            assert_eq!(target(s, cx), "#random", "a click");
+            s.back(cx);
+            assert_eq!(target(s, cx), "#general", "Back");
+            s.step_channel(1, cx);
+            assert_eq!(target(s, cx), "#random", "Alt+Down");
         });
     }
 

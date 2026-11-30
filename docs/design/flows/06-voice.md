@@ -323,9 +323,9 @@ Amended 2026-10-14 (controller ruling on WB a11y I4): mute, deafen, camera and s
 *Refusals and notices:*
 - `voice.blocked='A device in this voice failed the identity check, so you left. Joining stays paused until it is removed.'`
 - `voice.blockedJoin='A device in this voice failed the identity check. Joining is paused until it is removed.'`
-- `voice.blockedChanged='{name}’s identity changed. Compare safety numbers in Privacy before joining.'`
+- `voice.blockedChanged='{name}’s identity changed. Compare safety numbers in Privacy before joining.'` (the desktop app says “{name}’s safety number changed. …”, `desktopOverrides`, Jonas 2026-11-30)
 - `voice.blockedLeft='A device in this voice failed the identity check, so you left. You can try to join again.'`, `voice.blockedRetry='A device in this voice failed the identity check. You can try to join again.'` (a block that offers the join again, mid-call and before joining, in place of `voice.blocked` and `voice.blockedJoin`, which say joining is paused; added 2026-10-14, product walk M10)
-- `voice.paused='{name}’s identity changed, so this call is paused for you: nothing you say is sent and nothing is played. Compare safety numbers in Privacy to continue, or wait until {name} leaves.'` (RV-3; the banner on the stage and the dock, `role="status"`, focus moves to its `compare safety numbers` button once)
+- `voice.paused='{name}’s identity changed, so this call is paused for you: nothing you say is sent and nothing is played. Compare safety numbers in Privacy to continue, or wait until {name} leaves.'` (RV-3; the desktop app says “{name}’s safety number changed, so …”, `desktopOverrides`; the banner on the stage and the dock, `role="status"`, focus moves to its `compare safety numbers` button once)
 - `voice.pausedAction='compare safety numbers'`
 - `voice.held='A device in this call could not be checked yet, so this call is paused for you: nothing you say is sent and nothing is played. It continues once the check is done.'` (the hold after a refused mid-call rekey: the stage and the dock banner, `role="status"`, no action; added 2026-10-14, WB security I1)
 - `voice.resumed='The call continues.'` (announced once in the dock's status region when the pause ends)

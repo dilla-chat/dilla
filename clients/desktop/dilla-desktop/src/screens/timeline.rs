@@ -7,13 +7,17 @@
 //!
 //! Every height is the web CSS's (MessageLog.css, MessageRow.css) in Chromium's layout units, so the log's content has
 //! the web's height and, at its end, the web's (whole-pixel) scroll offset. The log is not virtualised: every row of the
-//! open timeline (the client's page: 100 rows, and 100 more for each "load earlier") is laid out.
+//! open timeline (the client's page: 100 rows, and 100 more for each "load earlier") is laid out. A plain row's parts and
+//! height are remembered per window ([`ui::RowMemo`]) and the author book per state ([`author_book`]), so a draw of an
+//! unchanged log parses no body (desktop polish 1, Task 2).
 //!
 //! While the history has more, a ghost "load earlier" button sits centred above the first row in the welcome's place; the
 //! welcome shows only at the history's true start. Rows put in front keep the reader's place (MessageLog.tsx:103-114).
 //!
 //! Each row is a box of its own at its CSS position: it takes the hover fill and bar (`--bg-3`, 2px `--accent`), the
 //! mention tint (`--warn-soft`, 2px `--mention`) and the flash of a jump, and holds the toolbar over its top edge.
+
+use std::sync::Arc;
 
 use dilla_client::features::utilities::polls;
 use dilla_client::state::bot::PollCheck;
@@ -210,7 +214,7 @@ impl Shown<'_> {
 enum Plan {
     Editor(Laid),
     Text {
-        parts: Vec<Body>,
+        parts: Arc<Vec<Body>>,
         color: gpui::Hsla,
         height: f32,
     },
@@ -327,25 +331,84 @@ pub fn day_label(ts: u64, clock: Clock) -> String {
 
 /// The people a conversation names its authors from: a channel's server members; a DM's (a channel of no server) every
 /// server's members, a person's first row kept (Shell.tsx `allMembers`, which `nameBook` reads for a DM).
-fn log_members<'a>(state: &'a AppState, channel: &Channel) -> std::borrow::Cow<'a, [Member]> {
-    use std::borrow::Cow;
+///
+/// Remembered per state (desktop polish 1, Task 2): a draw of the same `Arc<AppState>` reads the book it built, so it is
+/// built again only when `set_state` brings a new state. A book is kept by its state's pointer with a `Weak` to it, which
+/// keeps the allocation (so no later state can take that address) but not the state.
+pub fn author_book(state: &Arc<AppState>, channel: &Channel) -> Arc<[Member]> {
+    // `None` is a DM's book (every server's members), else the channel's server's.
+    let place = state
+        .dms
+        .get(channel.id)
+        .is_none()
+        .then_some(channel.community_id);
+    BOOKS.with(|books| {
+        let mut books = books.borrow_mut();
+        books.retain(|b| b.state.strong_count() > 0);
+        if let Some(b) = books
+            .iter()
+            .find(|b| std::ptr::eq(b.state.as_ptr(), Arc::as_ptr(state)) && b.place == place)
+        {
+            return b.members.clone();
+        }
+        let members = build_book(state, channel);
+        if books.len() >= BOOKS_KEPT {
+            books.remove(0);
+        }
+        books.push(Book {
+            state: Arc::downgrade(state),
+            place,
+            members: members.clone(),
+        });
+        members
+    })
+}
+
+/// How many books are kept: one per window's open conversation is plenty.
+const BOOKS_KEPT: usize = 8;
+
+struct Book {
+    state: std::sync::Weak<AppState>,
+    place: Option<CommunityId>,
+    members: Arc<[Member]>,
+}
+
+thread_local! {
+    static BOOKS: std::cell::RefCell<Vec<Book>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn build_book(state: &AppState, channel: &Channel) -> Arc<[Member]> {
+    #[cfg(test)]
+    BOOK_BUILDS.with(|n| n.set(n.get() + 1));
     if state.dms.get(channel.id).is_none() {
-        return Cow::Borrowed(
-            state
-                .members
-                .get(&channel.community_id)
-                .map_or(&[][..], Vec::as_slice),
-        );
+        return state
+            .members
+            .get(&channel.community_id)
+            .map_or(&[][..], Vec::as_slice)
+            .into();
     }
+    let mut seen = std::collections::HashSet::new();
     let mut all: Vec<Member> = Vec::new();
     for community in &state.communities {
         for m in state.members.get(&community.id).into_iter().flatten() {
-            if !all.iter().any(|a| a.user_id == m.user_id) {
+            if seen.insert(m.user_id) {
                 all.push(m.clone());
             }
         }
     }
-    Cow::Owned(all)
+    all.into()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: how many author books were built, and how many logs drawn, on this thread.
+    static BOOK_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static DRAWN_LOGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Forgets the remembered author books (`messages::forget_memos`, on release): they hold member names.
+pub fn forget_books() {
+    BOOKS.with(|books| books.borrow_mut().clear());
 }
 
 /// webhook.ts and shell-model.ts `authorName`: the member's display name, else the username, else the viewer's own,
@@ -648,7 +711,31 @@ fn body_parts(
     live: bool,
     zone: &jiff::tz::TimeZone,
 ) -> Vec<Body> {
-    match item.state {
+    special_body(state, members, community, item, live, zone)
+        .unwrap_or_else(|| plain_body(state, members, item).0)
+}
+
+/// The plain markdown of `item.body`, and whether a mention in it was resolved from the names.
+fn plain_body(state: &AppState, members: &[Member], item: &TimelineItem) -> (Vec<Body>, bool) {
+    let named = std::cell::Cell::new(false);
+    let parts = markdown::parse_markdown(&item.body, &|target| {
+        named.set(true);
+        mention_pill(state, members, target, item.mention)
+    });
+    (parts, named.get())
+}
+
+/// A row's body when it is not the plain markdown of its text ([`plain_body`]): a state's note, a poll post, the music
+/// announcement or a webhook post. These read other state than the row's, so they are made on every draw.
+fn special_body(
+    state: &AppState,
+    members: &[Member],
+    community: CommunityId,
+    item: &TimelineItem,
+    live: bool,
+    zone: &jiff::tz::TimeZone,
+) -> Option<Vec<Body>> {
+    Some(match item.state {
         TimelineItemState::CannotRead => vec![Body::Text(t("shell.message.cannotRead").to_owned())],
         TimelineItemState::Deleted => vec![Body::Text(t("shell.message.deleted").to_owned())],
         _ => {
@@ -657,13 +744,16 @@ fn body_parts(
             match &poll {
                 PollBody::NoMarker => {}
                 PollBody::Asked(name) => {
-                    return vec![Body::Text(tf("poll.asked", &[("name", name.as_str())]))];
+                    return Some(vec![Body::Text(tf(
+                        "poll.asked",
+                        &[("name", name.as_str())],
+                    ))]);
                 }
-                PollBody::Pending => return Vec::new(),
+                PollBody::Pending => return Some(Vec::new()),
                 PollBody::Fallback(text) => {
-                    return markdown::parse_markdown(text, &|target| {
+                    return Some(markdown::parse_markdown(text, &|target| {
                         mention_pill(state, members, target, item.mention)
-                    });
+                    }));
                 }
             }
             // The announcement's text is the Bot's line, whoever the marker names (MessageItem.tsx `displayBody`).
@@ -674,20 +764,52 @@ fn body_parts(
                     .find(|c| c.id == marker.voice_channel && c.community_id == community)
                     .map_or_else(|| t("music.someRoom").to_owned(), |c| c.name.clone());
                 let name = user_name(state, members, marker.requester);
-                return vec![Body::Text(tf(
+                return Some(vec![Body::Text(tf(
                     "music.started",
                     &[("name", name.as_str()), ("room", room.as_str())],
-                ))];
+                ))]);
             }
-            let webhook = webhook_of(state, community, item);
-            let text = webhook
-                .as_ref()
-                .map_or(item.body.as_str(), |w| w.text.as_str());
-            markdown::parse_markdown(text, &|target| {
+            // A webhook post's text is before its label line; any other post is plain.
+            let webhook = webhook_of(state, community, item)?;
+            markdown::parse_markdown(&webhook.text, &|target| {
                 mention_pill(state, members, target, item.mention)
             })
         }
+    })
+}
+
+/// A row's body parts and height in `width` ([`body::height_cached`]; an empty body keeps its line). A plain row comes
+/// from `memo` while its body, the names a mention in it reads (`names`) and the width are unchanged, so a draw of an
+/// unchanged log parses nothing; the other rows ([`special_body`]) are made again.
+#[allow(clippy::too_many_arguments)]
+fn row_text(
+    memo: &ui::RowMemo,
+    names: u64,
+    state: &AppState,
+    members: &[Member],
+    community: CommunityId,
+    item: &TimelineItem,
+    live: bool,
+    zone: &jiff::tz::TimeZone,
+    width: f32,
+) -> (Arc<Vec<Body>>, f32) {
+    let height_of = |parts: &[Body]| {
+        if parts.is_empty() {
+            body_line()
+        } else {
+            body::height_cached(parts, width)
+        }
+    };
+    if let Some(parts) = special_body(state, members, community, item, live, zone) {
+        let height = height_of(&parts);
+        return (Arc::new(parts), height);
     }
+    let body = ui::RowMemo::body_print(item);
+    memo.row(&item.key, body, names, width, || {
+        let (parts, named) = plain_body(state, members, item);
+        let height = height_of(&parts);
+        (parts, named, height)
+    })
 }
 
 /// The body as a screen reader reads it: the text with each mention as its pill's label (`@name`), code as written.
@@ -722,6 +844,20 @@ pub fn spoken_item(
     clock: Clock,
     live: bool,
 ) -> String {
+    spoken_item_of(state, members, community, item, clock, live, None)
+}
+
+/// [`spoken_item`] of a row whose body `parts` are already made (the log's draw: a plain row's come from its memo, so
+/// naming the row parses nothing); `None` makes them.
+fn spoken_item_of(
+    state: &AppState,
+    members: &[Member],
+    community: CommunityId,
+    item: &TimelineItem,
+    clock: Clock,
+    live: bool,
+    parts: Option<&[Body]>,
+) -> String {
     let name = author(state, members, item);
     let zone = |secs: i64| zone_of(clock, secs);
     let time = format::time_in(item.ts, &zone);
@@ -731,8 +867,11 @@ pub fn spoken_item(
     if poll_body(item, state, Some(community), live, &zone) == PollBody::Pending {
         return spoken_row(&name, &time, t("poll.loading"));
     }
-    let parts = body_parts(state, members, community, item, live, &zone);
-    spoken_row(&name, &time, &spoken_body(&parts))
+    let body = match parts {
+        Some(parts) => spoken_body(parts),
+        None => spoken_body(&body_parts(state, members, community, item, live, &zone)),
+    };
+    spoken_row(&name, &time, &body)
 }
 
 /// What the log reads out as it arrives (MessageLog.tsx `aria-live="polite" aria-relevant="additions"`): the newest
@@ -768,7 +907,8 @@ pub fn arrival(
         None => Some((key, None)),
         Some(_) if last.own || !readable(last) => Some((key, None)),
         Some(_) => {
-            let members = log_members(state, channel);
+            // Built once per new arrival, not per draw.
+            let members = build_book(state, channel);
             // Only the running shell announces arrivals, so a poll's card can verify.
             let text = spoken_item(state, &members, channel.community_id, last, clock, true);
             Some((key, Some(text)))
@@ -1158,6 +1298,11 @@ fn draw_row(
         .then(|| ui.read(cx).log.of(&item.key, cx_row.now))
         .flatten()
         .map(|(elapsed, _)| elapsed);
+    // The parts the row was prepared with name it below; the editor's row makes its own.
+    let parts = match &shown.body {
+        Plan::Text { parts, .. } => Some(parts.clone()),
+        Plan::Editor(_) => None,
+    };
     let laid = shown
         .body
         .laid(cx_row.width - CONTENT_X - ROW_RIGHT, frac, code_age);
@@ -1317,13 +1462,14 @@ fn draw_row(
     let flash = ui.update(cx, |u, cx| u.flash_of(&item.key, cx));
     // MessageRow.tsx's `<article>`: one node per message, named by its author, time and text. Its id is the message's
     // key, so a row keeps its node while earlier messages load above it.
-    let spoken = spoken_item(
+    let spoken = spoken_item_of(
         cx_row.state,
         cx_row.members,
         cx_row.community,
         item,
         cx_row.clock,
         cx_row.live,
+        parts.as_deref().map(Vec::as_slice),
     );
     // The keyboard (Conversation.tsx `rowKey`, MessageRow.css): the active row is the log's one tab stop; Up and Down
     // step to the row above and below, Home and End to the first and the newest, Escape goes to the composer. A row
@@ -1550,7 +1696,7 @@ fn inset_ring() -> Vec<gpui::BoxShadow> {
 /// [`slots::message_extras`] sits under its body. `on_earlier` is the "load earlier" button's press.
 #[allow(clippy::too_many_arguments)]
 pub fn render(
-    state: &AppState,
+    state: &Arc<AppState>,
     channel: &Channel,
     clock: Clock,
     width: f32,
@@ -1575,13 +1721,22 @@ pub fn render(
                 u.editing = None;
                 u.pins = None;
                 u.deleting = None;
+                // Review M10: a delete in flight at release must not block the next dialog (`ask_delete` waits for it).
+                u.deleting_busy = false;
                 u.menu = None;
             },
             cx,
         );
     }
-    let log_members = log_members(state, channel);
-    let members: &[Member] = &log_members;
+    #[cfg(test)]
+    DRAWN_LOGS.with(|n| n.set(n.get() + 1));
+    let book = author_book(state, channel);
+    let members: &[Member] = &book;
+    let names = ui::RowMemo::names_print(members, state.account.user_id, &state.account.username);
+    let memo = ui.read(cx).rows.clone();
+    memo.begin(channel.id);
+    let zone = zone_for(clock);
+    let live = ctx.client.is_some();
     let items: Vec<&TimelineItem> = state
         .timelines
         .get(&channel.id)
@@ -1639,20 +1794,18 @@ pub fn render(
                 }),
             }
         } else {
-            let parts = body_parts(
+            // A plain row's parts and height come from the window's row memo: an unchanged row parses nothing.
+            let (parts, height) = row_text(
+                &memo,
+                names,
                 state,
                 members,
                 channel.community_id,
                 item,
-                ctx.client.is_some(),
-                &zone_for(clock),
+                live,
+                &zone,
+                body_width,
             );
-            // The height comes from the memo (by the parts and the width): a body is laid out once, not on every draw.
-            let mut height = body::height_cached(&parts, body_width);
-            // An empty body still keeps its line (the web's row holds the empty text node's line box).
-            if parts.is_empty() {
-                height = body_line();
-            }
             Plan::Text {
                 parts,
                 color: body_color,
@@ -1676,6 +1829,7 @@ pub fn render(
             index: n,
         });
     }
+    memo.end(items.len());
     // The rows are built: what is drawn after them is in no log.
     motion::end_scope(cx);
     // A DM's log: its channel record is the DM's (Shell.tsx: the at-sign and the DM's name).
@@ -2905,5 +3059,319 @@ mod tests {
             anchored_offset(Some("k5"), Some("k0"), 1000.0, 1640.0, 40.0, false),
             680.0
         );
+    }
+
+    // Desktop polish 1, Task 2: the log's per-frame cost, proven by counting work.
+
+    fn person(user: u8, name: &str) -> Member {
+        Member {
+            user_id: UserId([user; 16]),
+            username: name.to_lowercase(),
+            display: name.to_owned(),
+            kind: 0,
+            role_ids: Vec::new(),
+            status_msg: String::new(),
+            bio: String::new(),
+        }
+    }
+
+    /// Server 1 ("Midgard") with #general (channel 2), Ada (1) and Bo (2), and `rows` messages in #general: plain
+    /// markdown, some naming Ada, some code.
+    fn long_log(rows: usize) -> AppState {
+        let community = CommunityId([1; 16]);
+        let mut s = AppState::default();
+        s.communities.push(dilla_client::state::Community {
+            id: community,
+            name: "Midgard".into(),
+            owner: UserId([9; 16]),
+            policy_version: 0,
+        });
+        s.channels.push(Channel {
+            id: ChannelId([2; 16]),
+            community_id: community,
+            kind: 0,
+            mode: 0,
+            name: "general".into(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            slowmode: 0,
+            text_group_id: None,
+            group: Default::default(),
+        });
+        s.members
+            .insert(community, vec![person(1, "Ada"), person(2, "Bo")]);
+        let ada = UserId([1; 16]).hex();
+        let items = (0..rows)
+            .map(|n| {
+                let mut i = item(1 + (n % 2) as u8, 1_000 + n as u64 * 60);
+                i.body = match n % 4 {
+                    0 => format!("row {n} **bold** and _em_"),
+                    1 => format!("hi <@{ada}>, row {n}"),
+                    2 => format!("row {n} with `code`"),
+                    _ => format!("a longer row {n} that wraps across the width of the log, more than once at a narrow one"),
+                };
+                i
+            })
+            .collect();
+        s.timelines.insert(
+            ChannelId([2; 16]),
+            Timeline {
+                channel_id: ChannelId([2; 16]),
+                group: Default::default(),
+                items,
+                has_earlier: false,
+            },
+        );
+        s
+    }
+
+    /// The log's prep of every row's body, as [`render`] does it: (parts, height) per row.
+    fn prep(memo: &ui::RowMemo, s: &Arc<AppState>, width: f32) -> Vec<(Arc<Vec<Body>>, f32)> {
+        let channel = s.channels[0].clone();
+        let book = author_book(s, &channel);
+        let names = ui::RowMemo::names_print(&book, s.account.user_id, &s.account.username);
+        memo.begin(channel.id);
+        let items = &s.timelines[&channel.id].items;
+        let out = items
+            .iter()
+            .map(|i| {
+                row_text(
+                    memo,
+                    names,
+                    s,
+                    &book,
+                    channel.community_id,
+                    i,
+                    false,
+                    &UTC,
+                    width,
+                )
+            })
+            .collect();
+        memo.end(items.len());
+        out
+    }
+
+    /// A row as a fresh parse and layout gives it, with no memo.
+    fn fresh(s: &AppState, i: &TimelineItem, width: f32) -> (Vec<Body>, f32) {
+        let book = build_book(s, &s.channels[0]);
+        let parts = body_parts(s, &book, s.channels[0].community_id, i, false, &UTC);
+        let height = if parts.is_empty() {
+            body_line()
+        } else {
+            body::layout(&parts, width, color::FG_BODY).height
+        };
+        (parts, height)
+    }
+
+    fn drawn_logs() -> usize {
+        DRAWN_LOGS.with(std::cell::Cell::get)
+    }
+
+    fn book_builds() -> usize {
+        BOOK_BUILDS.with(std::cell::Cell::get)
+    }
+
+    /// A 2000-row log drawn twice at the same width parses no body the second time: each plain row's parts and height
+    /// come from the window's row memo.
+    #[gpui::test]
+    fn a_second_draw_parses_nothing(cx: &mut gpui::TestAppContext) {
+        use crate::screens::shell::ShellView;
+        cx.update(crate::install);
+        let state = Arc::new(long_log(2000));
+        let (_shell, vcx) = cx.add_window_view(move |window, cx| {
+            ShellView::new(
+                state,
+                None,
+                None,
+                Clock::Fixed { now: 0, utc: true },
+                window,
+                cx,
+            )
+        });
+        vcx.run_until_parked();
+        let drawn = drawn_logs();
+        assert!(drawn > 0, "the log was drawn");
+        let parsed = markdown::parse_count();
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        assert!(drawn_logs() > drawn, "the log was drawn again");
+        assert_eq!(
+            markdown::parse_count(),
+            parsed,
+            "the second draw parsed no body"
+        );
+    }
+
+    /// An edited body, a renamed member and a new width each lay out again only the rows they change, and those rows are
+    /// what a fresh parse and layout give.
+    #[test]
+    fn an_edited_or_renamed_row_lays_out_again() {
+        let memo = ui::RowMemo::default();
+        let mut s = long_log(8);
+        let first = prep(&memo, &Arc::new(s.clone()), 400.0);
+        let p = markdown::parse_count();
+        let again = prep(&memo, &Arc::new(s.clone()), 400.0);
+        assert_eq!(
+            markdown::parse_count(),
+            p,
+            "an unchanged log parses nothing"
+        );
+        assert_eq!(first, again);
+
+        let ch = ChannelId([2; 16]);
+        // One row edited: that row alone parses again.
+        s.timelines.get_mut(&ch).unwrap().items[2].body =
+            "row 2, edited ```rust\nfn main() {}\n```".into();
+        let state = Arc::new(s.clone());
+        let p = markdown::parse_count();
+        let rows = prep(&memo, &state, 400.0);
+        assert_eq!(markdown::parse_count(), p + 1, "only the edited row");
+        let items = &state.timelines[&ch].items;
+        let (parts, height) = fresh(&state, &items[2], 400.0);
+        assert_eq!(*rows[2].0, parts);
+        assert_eq!(rows[2].1, height);
+
+        // Ada renamed: only the rows that name her (1 and 5) parse again, and their pills say her new name.
+        s.members.get_mut(&CommunityId([1; 16])).unwrap()[0].display = "Ada Lovelace".into();
+        let state = Arc::new(s.clone());
+        let p = markdown::parse_count();
+        let rows = prep(&memo, &state, 400.0);
+        assert_eq!(
+            markdown::parse_count(),
+            p + 2,
+            "only the rows that name her"
+        );
+        let items = &state.timelines[&ch].items;
+        for n in [1, 5] {
+            let (parts, height) = fresh(&state, &items[n], 400.0);
+            assert!(spoken_body(&parts).contains("@Ada Lovelace"));
+            assert_eq!(*rows[n].0, parts);
+            assert_eq!(rows[n].1, height);
+        }
+
+        // A new width: every row lays out again, each as tall as a fresh layout in it.
+        let p = markdown::parse_count();
+        let rows = prep(&memo, &state, 150.0);
+        assert_eq!(markdown::parse_count(), p + 8, "every row at the new width");
+        for (n, i) in items.iter().enumerate() {
+            let (parts, height) = fresh(&state, i, 150.0);
+            assert_eq!(*rows[n].0, parts);
+            assert_eq!(rows[n].1, height, "row {n}");
+        }
+        assert!(
+            rows[3].1 > first[3].1,
+            "the long row wraps more at the narrow width"
+        );
+    }
+
+    /// The memo keeps at most twice the loaded rows, and forgets another channel's rows.
+    #[test]
+    fn the_row_memo_keeps_twice_the_loaded_rows() {
+        let memo = ui::RowMemo::default();
+        let s = long_log(4);
+        prep(&memo, &Arc::new(s.clone()), 400.0);
+        assert_eq!(memo.len(), 4);
+        // Every row edited, then again: the old entries go once there are more than twice the rows.
+        let mut s2 = s.clone();
+        for i in &mut s2.timelines.get_mut(&ChannelId([2; 16])).unwrap().items {
+            i.key.push('b');
+        }
+        prep(&memo, &Arc::new(s2.clone()), 400.0);
+        assert_eq!(memo.len(), 8, "within twice the rows");
+        for i in &mut s2.timelines.get_mut(&ChannelId([2; 16])).unwrap().items {
+            i.key.push('c');
+        }
+        prep(&memo, &Arc::new(s2), 400.0);
+        assert_eq!(memo.len(), 4, "past twice the rows, only this draw's");
+        // Another channel: the first channel's rows are forgotten.
+        let mut other = s.clone();
+        other.channels[0].id = ChannelId([3; 16]);
+        let tl = other.timelines.remove(&ChannelId([2; 16])).unwrap();
+        other.timelines.insert(ChannelId([3; 16]), tl);
+        memo.begin(ChannelId([3; 16]));
+        assert!(memo.is_empty());
+        prep(&memo, &Arc::new(other), 400.0);
+        assert_eq!(memo.len(), 4);
+    }
+
+    /// A DM's author book is built once per state (not per draw) and keeps each person's first row, as the per-draw
+    /// build did; a new state builds it again.
+    #[test]
+    fn the_dm_book_is_built_once_per_state() {
+        let mut s = AppState::default();
+        for (n, name) in [(1u8, "Midgard"), (5, "Asgard")] {
+            s.communities.push(dilla_client::state::Community {
+                id: CommunityId([n; 16]),
+                name: name.into(),
+                owner: UserId([9; 16]),
+                policy_version: 0,
+            });
+        }
+        s.members.insert(
+            CommunityId([1; 16]),
+            vec![person(1, "Ada"), person(2, "Bo")],
+        );
+        s.members.insert(
+            CommunityId([5; 16]),
+            vec![person(1, "Ada Two"), person(3, "Cy")],
+        );
+        let dm = ChannelId([50; 16]);
+        s.dms.list = Some(vec![dilla_client::state::dms::DmSummary {
+            id: dm,
+            kind: dilla_client::state::dms::DM_KIND_PAIR,
+            members: vec![UserId([1; 16]), UserId([9; 16])],
+            name: "Ada".into(),
+            group: Default::default(),
+        }]);
+        let channel = Channel {
+            id: dm,
+            community_id: CommunityId([0; 16]),
+            kind: 0,
+            mode: 0,
+            name: "Ada".into(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            slowmode: 0,
+            text_group_id: None,
+            group: Default::default(),
+        };
+        let state = Arc::new(s);
+        let built = book_builds();
+        let one = author_book(&state, &channel);
+        let two = author_book(&state, &channel);
+        assert_eq!(
+            book_builds(),
+            built + 1,
+            "two draws of one state build it once"
+        );
+        assert!(Arc::ptr_eq(&one, &two));
+        let names: Vec<&str> = one.iter().map(|m| m.display.as_str()).collect();
+        assert_eq!(names, ["Ada", "Bo", "Cy"], "each person's first row");
+        // `set_state` brings a new state: the book is built again.
+        let next = Arc::new((*state).clone());
+        let three = author_book(&next, &channel);
+        assert_eq!(book_builds(), built + 2);
+        assert_eq!(*three, *one);
+    }
+
+    /// A release (`forget_memos`) empties every window's row memo and the author books: they hold decrypted bodies and
+    /// member names.
+    #[test]
+    fn a_release_forgets_the_row_memo() {
+        let memo = ui::RowMemo::default();
+        let state = Arc::new(long_log(6));
+        prep(&memo, &state, 400.0);
+        assert_eq!(memo.len(), 6);
+        let built = book_builds();
+        crate::screens::messages::forget_memos();
+        assert!(memo.is_empty(), "the row memo is empty");
+        author_book(&state, &state.channels[0]);
+        assert_eq!(book_builds(), built + 1, "the book is built again");
+        let p = markdown::parse_count();
+        prep(&memo, &state, 400.0);
+        assert_eq!(markdown::parse_count(), p + 6, "the rows parse again");
     }
 }

@@ -62,19 +62,19 @@ tile, never over the face. Your own tile has no volume.
 
 ### The call panel
 
-The call panel, and the compact Now playing card when music plays, stay visible while you are on the voice channel's own
-view, not only in other channels; the stage keeps its own Now playing too. Neither the panel nor the top bar's voice chip
-shows animated signal bars: the ping and rates are the only signal.
+The call panel, and the compact Now playing card when music plays, show while you read anything but the call's own
+stage: a text channel, another voice channel, the direct messages. On the call's own stage they step aside, and the
+stage's toolbar and its own Now playing take their place. The top bar's voice chip shows meter bars and the ping.
 
 At the bottom left, above your user panel, the call panel shows the channel name (hover it for the server) over your ping and data rates, like "24 ms · ↑48 ↓96 kb/s" (or "connecting", "reconnecting" or "paused
-in {where}" in place of the rates when that is so; before the first reading it says "— ms"). The figures change colour with the connection: the normal text colour under 150 ms, amber from 150 to 300 ms, and red above 300 ms or with more than 5 % of packets lost. The colour is never the only signal: a screen reader can read the quality ("good", "poor" or "bad") along with the ping and rates, and the numbers are not announced as they change. ↑ is what this device sends (voice, and camera or screen when they are on) and ↓ is what it receives, in kb/s, read every two seconds on your own device and never sent to the server. On the right of the panel is one icon button, **leave**. Camera and share screen are on the stage's toolbar. Press the channel name to open Settings → Diagnostics, which shows the connection. The
+in {where}" in place of the rates when that is so; before the first reading the ping is left out, with no "— ms"). The figures change colour with the connection: the normal text colour under 150 ms, amber from 150 to 300 ms, and red above 300 ms or with more than 5 % of packets lost. The colour is never the only signal: a screen reader can read the quality ("good", "poor" or "bad") along with the ping and rates, and the numbers are not announced as they change. ↑ is what this device sends (voice, and camera or screen when they are on) and ↓ is what it receives, in kb/s, read every two seconds on your own device and never sent to the server. On the right of the panel is one icon button, **leave**. Camera and share screen are on the stage's toolbar. Press the channel name to open Settings → Diagnostics, which shows the connection. The
 panel has no microphone meter: the level of your microphone is in Settings → Voice. It has no mute or deafen either:
 those are in the user panel under it, which is always there ([the user panel](getting-started.md#the-user-panel)). It
 stays on screen while you read other channels, so you can leave from anywhere. Point at an icon, or reach it with Tab and the arrow keys, and its name shows above it; Escape hides the name
 again.
 
-![The bottom row in a call: Ada's user panel ("in Lounge") with mute and deafen, the channel Lounge with "— ms",
-and Mute, Deafen, Camera, Share and Leave](screenshots/voice-dock.png)
+![The call dock in the sidebar while Ada reads #general: the card for the channel Lounge with Leave, above Ada's
+user panel ("in Lounge") with mute and deafen](screenshots/voice-dock.png)
 
 The stage has a toolbar of its own, pinned at the bottom centre of the stage: **mute**, **deafen**, **camera**,
 **share screen** and **leave**, with a thin line before **leave**. Its mute and deafen are the same ones as in the user
@@ -93,8 +93,8 @@ sharing it is a grid.
   the grid. Each tile has a button that covers its picture, named by the tile and pressed while it is focused, so Tab
   and Enter or Space do the same.
 - **A new screen share** from someone else comes to the front on its own, when no tile is focused. It happens once
-  for a share: if you unfocus it, it stays a tile. Your own screen comes to the front when you start it (and after
-  **Apply** restarts it); a share someone starts while another tile is focused does not take over.
+  for a share: if you unfocus it, it stays a tile. Your own share does not take the focus when you start it, and a share someone starts while another tile is
+  focused does not take over.
 - **Full screen** for one tile: the button in its top right corner, or a double-click on the picture. Only a tile that
   shows a camera or a screen has it (not an avatar), Escape leaves it.
 - Nothing restarts when you change the focus: the pictures keep playing.
@@ -103,6 +103,8 @@ sharing it is a grid.
   through the server ("18 ms"; none until it has one, and none while their call is paused or reconnecting), and a
   focused screen its picture as it arrives ("1440p · 30 fps", with "· audio" on your own share when its sound goes too).
   Your ping is visible to the others in the call this way.
+- **Your own share** is named "Your screen". A new share from someone else takes the focus on its own; yours does not
+  take it from what you are watching. The film strip of the other tiles scrolls when they do not fit.
 
 An open voice channel's call setup that nobody has used for 10 minutes is renewed by the instance the next time
 someone joins. You do not have to do anything.
@@ -132,8 +134,40 @@ to come back.
 | Control/⌘+Shift+D | Deafens or undeafens, from anywhere in the app, in a call or out of one |
 | Arrow Left, Arrow Right, Home, End | Move between the buttons of the call panel, the user panel or the stage's controls |
 
-Control or ⌘ works on every system. There are no single-key shortcuts. Settings → Keyboard lists both, next to the
-search shortcut.
+Control or ⌘ works on every system. There are no single-key shortcuts. Settings → Keyboard lists them, next to the
+search shortcut, with **Change** and **Reset** on each of mute, deafen and push to talk.
+
+### Rebinding the keys
+
+In **Settings → Keyboard**, press **Change** beside **Mute**, **Deafen** or **Push to talk**; the row says "Press a
+key…" (Escape or **Cancel** leaves it as it was), and you press the chord you want. **Reset** goes back to the default.
+Mute, deafen and push to talk take any key that does not type text, alone or with modifiers, such as F5 or Insert. A key
+that types a character, a letter, a digit or punctuation such as - or § included, works only held with Control, Alt or
+⌘ (Shift alone is not enough; on a Mac only Control or ⌘, since Option with a key types a character, as AltGr does on
+Windows), so a shortcut never takes a key you type with, in Dilla or in another app. A chord Dilla
+already uses, text editing such as Control+C included, is refused with the reason. The mute and deafen keys belong to
+this device; the push-to-talk key is kept for the instance.
+
+A key set before this rule that types text (- or §, for example) no longer works: its row says "Your key … types text,
+so it no longer works", mute and deafen use their default key meanwhile and push to talk has none, until you press
+**Change** or **Reset**.
+
+### Shortcuts in other apps
+
+By default these keys work while Dilla has focus. Turn on **Shortcuts work in other apps** in Settings → Keyboard and
+they work while another window has focus too. The switch is kept per device and is off by default.
+
+- **Linux with X11, Windows and macOS:** Dilla observes the keys; it does not take them from the app in front. On macOS
+  the first time asks for Input Monitoring, with the line "Allow Dilla in System Settings → Privacy & Security → Input
+  Monitoring". On Windows a key another program sends (an AutoHotkey script, a mouse's own utility) counts like one you
+  press, as in Discord, so a program that sends the bound key can trigger it; a key sent by a program with fewer rights
+  than Dilla (such as a browser's sandboxed page process) does not.
+- **Linux with Wayland:** Dilla uses the desktop's GlobalShortcuts portal (KDE Plasma 5.27 or newer, GNOME 48 or newer,
+  Hyprland). The desktop shows its own dialog, and asks again only when you change a binding. Where the portal is
+  missing the switch is unavailable, and says why.
+
+With the switch off, a push-to-talk key held when the window loses focus is released; with it on, it stays held until
+you let go.
 
 When push to talk is on, the mute button in the user panel carries a small "PTT" tag.
 
@@ -141,15 +175,18 @@ When push to talk is on, the mute button in the user panel carries a small "PTT"
 **push to talk** instead:
 
 1. Open **Settings → Voice**, and under "Input mode" choose "Push to talk". The microphone closes at once.
-2. Next to "Shortcut", press **Change**. The row says "Press a key…" with **Cancel** (Escape cancels too). It works only
-   while dilla has focus.
-3. Press one key on its own: F13 to F24, Pause or Scroll Lock. Any other key, and any key held with Control, Alt, ⌘,
-   Shift or AltGr, is refused with "That key types text, moves the focus or needs another key. Use one key on its own,
-   such as Pause, Scroll Lock or F13 to F24." Insert works too, but screen readers use it as their own key, so it
-   is not suggested.
+2. Next to "Shortcut", press **Change** (the same as Change in Settings → Keyboard). The row says "Press a key…" with
+   **Cancel** (Escape cancels too).
+3. Press the key. Any key that does not type text works, alone or with modifiers, such as Pause, Scroll Lock, F13 to
+   F24, Control+Space or Alt+F5. A key that types a character (a letter, a digit, or punctuation such as - or §) works
+   only held with Control, Alt or ⌘ (on a Mac Control or ⌘); Shift alone is not enough. A chord Dilla already uses, including text editing such
+   as Control+C, is refused with the reason. Insert works too, but screen readers use it as their own key, so it is not
+   suggested.
 
-There is no key until you set one ("No key set"). Hold it to talk. It works only while the dilla window has focus,
-never while you type in a text field. **Release delay** (0 to 1000 ms, 200 ms unless you change it) keeps sending that
+There is no key until you set one ("No key set"). Hold it to talk. With [Shortcuts work in other
+apps](#shortcuts-in-other-apps) off it works while the Dilla window has focus and no text field does. With the switch on
+it works from any window, a Dilla text field included; the key never types there, since a key that types text is
+refused. **Release delay** (0 to 1000 ms, 200 ms unless you change it) keeps sending that
 long after you let go, so word endings are not cut; pressing the key again within the delay keeps the microphone open,
 and **mute** closes it at once. While push to talk is in force the call panel says "hold {key} to talk" (for example
 "hold Pause to talk"), or "push to talk: no key set" with **set a key**, which opens Settings → Voice.
@@ -211,7 +248,10 @@ Enter or **Share**. Escape or **Cancel** closes it without starting a share. On 
 
 In a DM call, **share screen** starts at once with your last choices. Pressed again it ends the share. A share is its own tile, "{name}’s screen",
 beside the person's own tile, so with the camera and a share both on, a person has two tiles
-([The stage](#the-stage)). A share carries sound where the system allows it: tick "Also share system audio" in the share picker, or choose an
+([The stage](#the-stage)). A share carries sound where the system allows it. Your own share tile and the sound row say "Sharing without sound",
+with **Add sound**, when it has none. A window share looks for its application's sound for 20 seconds; a whole-screen
+share has sound only from an application you choose, and sound from outside the window's process tree is not found
+automatically. Tick "Also share system audio" in the share picker, or choose an
 application under "sound from" to share only its sound. dilla leaves the call's own sound out of a shared screen. If a
 share has no sound, dilla tells the person sharing and shows "no sound" on the screen tile for everyone watching. Each
 person's stream also gets its own volume and mute. dilla never sends your microphone or another audio input as a
@@ -328,19 +368,19 @@ another program.
 
 ## When voice stops or pauses
 
-### A contact's identity changed
+### A contact's safety number changed
 
-![The voice channel Lounge with Mira and Björn in it: "Mira’s identity changed. Compare safety numbers in Privacy
+![The voice channel Lounge with Mira and Björn in it: "Mira’s safety number changed. Compare safety numbers in Privacy
 before joining." with compare safety numbers, and no join button](screenshots/voice-join-blocked.png)
 
-If someone in the call has a changed identity that you have not compared yet, the join is refused before anything is
-sent: "{name}’s identity changed. Compare safety numbers in Privacy before joining." **compare safety numbers**,
+If someone in the call has a changed safety number that you have not compared yet, the join is refused before anything
+is sent: "{name}’s safety number changed. Compare safety numbers in Privacy before joining." **compare safety numbers**,
 next to it, opens the comparison. Compare the number with them (Settings → privacy, [Contacts and safety numbers](getting-started.md#contacts-and-safety-numbers)); once you have
 verified them, **join voice** is offered again straight away.
 
-If the identity of someone changes while you are in the call, the call pauses for you: "{name}’s identity changed, so
-this call is paused for you: nothing you say is sent and nothing is played. Compare safety numbers in Privacy to
-continue, or wait until {name} leaves." The call panel says "paused in {where}" and **compare safety numbers** opens the
+If the safety number of someone changes while you are in the call, the call pauses for you: "{name}’s safety number
+changed, so this call is paused for you: nothing you say is sent and nothing is played. Compare safety numbers in
+Privacy to continue, or wait until {name} leaves." The call panel says "paused in {where}" and **compare safety numbers** opens the
 comparison. Nothing you say is sent and nothing is played until you verify them or they leave; then "The call
 continues." The call goes on for the others.
 
@@ -394,6 +434,8 @@ more than a moment, ask the missing person to leave and join again.
 ## Known limits
 
 - No voice on a phone: there is no phone app yet.
+- Shortcuts in other apps are unavailable on a Wayland desktop without the GlobalShortcuts portal.
+- Letter chords follow the US layout on macOS and on X11 with a non-Latin layout.
 - No ring while dilla is closed, and no answering from the notification itself.
 - No preview frames and no captions for videos; only the listed types play.
 - You cannot block a person so that their calls never ring.

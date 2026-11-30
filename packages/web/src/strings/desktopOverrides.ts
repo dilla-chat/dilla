@@ -1,5 +1,5 @@
-// The native desktop app's own copy for keys whose web wording names the browser, a tab or a page reload, or does not
-// hold for the desktop app (its share quality).
+// The native desktop app's own copy: keys whose web wording names the browser, a tab or a page reload, does not hold for
+// the desktop app (its share quality), or is not sentence case, a second name for an action or repeats itself.
 // The web client does not read this table (it is not spread into `en`); scripts/gen-gpui-strings.mjs puts these values in
 // place of the web's when it writes clients/desktop/dilla-desktop/src/strings.rs, so a key still names one meaning in both
 // clients. On the desktop the app on this computer is the device, as a browser is on the web. Each key must exist in `en`
@@ -12,23 +12,23 @@ export const desktopOverrides = {
   'boot.revoked.detail': 'Your account no longer accepts this device. Ask the host if you did not expect this. To start over here, forget this device.',
   'boot.revoked.action': 'Forget this device',
   'boot.revoked.confirmTitle': 'Forget this device?',
-  'boot.revoked.confirmBody': 'This deletes dilla’s data for this instance from this device. To use your account here again, sign in with your password and your recovery key.',
+  'boot.revoked.confirmBody': 'This deletes Dilla’s data for this instance from this device. To use your account here again, sign in with your password and your recovery key.',
   'boot.storeLost.status': 'This device can no longer open its saved data',
-  'boot.storeLost.detail': 'The key that opens dilla’s storage on this device is gone, so the account on this device cannot be used here. Resetting clears this device so you can sign up again.',
+  'boot.storeLost.detail': 'The key that opens Dilla’s storage on this device is gone, so the account on this device cannot be used here. Resetting clears this device so you can sign up again.',
   'boot.storeLost.action': 'Reset this device',
   'boot.storeLost.confirmTitle': 'Reset this device?',
-  'boot.storeLost.confirmBody': 'This deletes dilla’s data for this instance from this device. It cannot be undone.',
-  'boot.storeNewer.status': 'This version of dilla is too old for the data saved on this device',
+  'boot.storeLost.confirmBody': 'This deletes Dilla’s data for this instance from this device. It cannot be undone.',
+  'boot.storeNewer.status': 'This version of Dilla is too old for the data saved on this device',
   // Search (⌘K): the index is the app's local store.
   'search.note': 'Searches messages held on this device',
   'search.empty': 'Nothing on this device matches “{query}”.',
   // Devices, sign-in and second factors: "a new browser" is "a new device".
   'devices.body': 'Every device that holds your keys.',
   'devices.thisBrowser': 'This device',
-  'devices.subOwn': 'this device · active now · {id}',
+  'devices.subOwn': 'active now · {id}',
   'devices.forget': 'Forget this device',
   'devices.forgetTitle': 'Forget this device?',
-  'devices.forgetBody': 'This clears dilla’s data from this device and signs it out. The device stays in your account’s device list until you remove it from another device.',
+  'devices.forgetBody': 'This clears Dilla’s data from this device and signs it out. The device stays in your account’s device list until you remove it from another device.',
   'devices.signOutTitle': 'Sign out and remove this device?',
   'devices.signOutBody': 'This device is removed from your account and its data here is cleared. You can sign in again later with your password and recovery key. Enter the key to confirm.',
   'enrol.expired': 'Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again.',
@@ -48,7 +48,7 @@ export const desktopOverrides = {
   'onboarding.error.network': 'The connection dropped while creating your account. Try again to finish.',
   'onboarding.error.reload': 'Try again',
   'onboarding.keys.body': 'Shown once. You need it to add another device.',
-  'onboarding.keys.fileBody': 'Your dilla recovery key for {instance}. You need it to add another device to your account. Keep this file away from this computer, and delete it here once it is stored elsewhere.',
+  'onboarding.keys.fileBody': 'Your Dilla recovery key for {instance}. You need it to add another device to your account. Keep this file away from this computer, and delete it here once it is stored elsewhere.',
   'signin.done.body': 'This device is now one of your devices.',
   'signin.error.noBackup': 'This account has no recovery data on {instance}. It was created before recovery existed, and its first device has not been online since. Open it there first.',
   'signin.key.body': 'This device is new. Paste your recovery key to read your conversations here.',
@@ -61,19 +61,92 @@ export const desktopOverrides = {
   'shell.log.empty': 'nothing here yet. Messages sent before this device joined are not shown.',
   'shell.attachment.tooLarge': 'too large to open here',
   'shell.tray.overLimitToast': 'Files over 25 MB can’t be sent',
-  'media.error': 'dilla cannot play this file.',
+  'media.error': 'Dilla cannot play this file.',
   'media.control.backToTab': 'Back to window',
-  'notify.desktop.hint': 'Only while dilla is running',
-  'notify.permission.denied': 'Blocked by the system. Allow notifications for dilla in the system settings.',
+  'notify.desktop.hint': 'Only while Dilla is running',
+  'notify.permission.denied': 'Blocked by the system. Allow notifications for Dilla in the system settings.',
   'notify.permission.unsupported': 'This system cannot show notifications.',
-  'signalSettings.keyboard.body': 'Shortcuts work while the dilla window is active.',
-  'signalSettings.voice.pttHint': 'Works only while the dilla window is active. F13–F24, Pause, Scroll Lock or Insert.',
-  'settings.voice.pttPrompt': 'Press the key to use. Escape cancels. It works only while the dilla window is active.',
-  'voice.micDenied': 'The microphone is blocked. You can listen; allow dilla to use the microphone in the system settings to talk.',
-  'voice.otherTab': 'Voice is open in another dilla window.',
+  'signalSettings.keyboard.body': 'Shortcuts work while the Dilla window is active.',
+  // Push to talk takes any key that does not type text, alone or with modifiers, and a key that types only held with Ctrl
+  // or Alt (desktop polish 1, issue #162; Jonas 2026-11-30, "Refuse all printable").
+  'signalSettings.voice.pttHint': 'Works only while the Dilla window is active. Any key that doesn’t type text, such as F5, Insert or Ctrl+Space.',
+  'settings.voice.pttPrompt': 'Press the key or keys to use. Escape cancels. It works only while the Dilla window is active.',
+  'settings.voice.pttRefused': 'That key types text. Use one that doesn’t, such as F5 or Insert, or hold Ctrl with it.',
+  'voice.micDenied': 'The microphone is blocked. You can listen; allow Dilla to use the microphone in the system settings to talk.',
+  'voice.otherTab': 'Voice is open in another Dilla window.',
   'voice.why.noShare': 'not available here',
   // The share panel's quality (Jonas 2026-11-29): the desktop sends a larger screen (Retina, 5K) scaled down to 4K.
   'callStage.share.source': 'Source ≤4K',
   // Invites: the system clipboard, not the browser's.
-  'invite.blocked': 'dilla could not copy the link. Press copy link to try again, or select the link and copy it yourself.',
+  'invite.blocked': 'Dilla could not copy the link. Press Copy link to try again, or select the link and copy it yourself.',
+  // The comparison's button (desktop polish 1, D11): the check box already says the blocks match, so the button says what
+  // it does.
+  'privacy.verify': 'Mark as verified',
+  // Copy pass (desktop polish 1, Task 6): sentence case, one name per action, as the prototype.
+  'shell.log.earlier': 'Load earlier',
+  'shell.pins.jump': 'Go to message',
+  'shell.pins.open': 'Pinned messages',
+  'shell.banner.dismiss': 'Dismiss',
+  'layout.rail.add': 'Add a server',
+  'layout.add.title': 'Add a server',
+  'layout.add.join': 'Join a server',
+  'layout.add.create': 'New server',
+  'admin.channel.open': 'Edit channel',
+  'invite.copy': 'Copy link',
+  'chperm.create.private': 'Private channel',
+  'admin.channels.noCategory': 'No category',
+  'admin.channels.newCategory': 'New category',
+  'slow.off': 'Off',
+  // One term for the check: "Compare safety numbers" (the member menu, the paused call, the DM button).
+  'members.menu.compare': 'Compare safety numbers',
+  'voice.pausedAction': 'Compare safety numbers',
+  'privacy.compare': 'Compare safety numbers with {name}',
+  'privacy.showQr': 'Show QR code',
+  'privacy.hideQr': 'Hide QR code',
+  // One name for what changed, as the banner `privacy.changedAlert` says it: the safety number, not "identity" (Jonas
+  // 2026-11-30). The composer's paused line, the send state and the thread reply carry `privacy.changed`.
+  'privacy.changed': 'This contact’s safety number changed. Compare before sending.',
+  'privacy.changedNoKey': 'This contact’s safety number changed, but no device list shows the new key, so there is nothing to compare yet. Sending is paused where their changed device is a member until it’s removed.',
+  'privacy.removed': 'You can send in this conversation after this member leaves. Their changed safety number is still unverified elsewhere.',
+  'voice.blockedChanged': '{name}’s safety number changed. Compare safety numbers in Privacy before joining.',
+  'voice.paused': '{name}’s safety number changed, so this call is paused for you: nothing you say is sent and nothing is played. Compare safety numbers in Privacy to continue, or wait until {name} leaves.',
+  // The page's own name for the role panels.
+  'workspace.selfRoles': 'Self-service roles',
+  'admin.bot.selfRoles.empty': 'No roles are self-service yet. Choose them below.',
+  // The welcome message box lists its tokens as they are typed; the generator lets this key keep its braces.
+  'admin.bot.welcomeSettings.tokens': 'Available placeholders: {member}, {server}, {channel}.',
+  // The reminders popover says "/remind" once (its footer); the Devices row says "this device" once (its tag, above).
+  'reminder.emptyUpcoming': 'No upcoming reminders.',
+  // Sentence case for what the shell and the feed show (desktop polish 1, Task 9; "send ↵" stays as designed).
+  'shell.message.pin': 'Pin',
+  'shell.message.unpin': 'Unpin',
+  'shell.pins.by': 'Pinned by {name}',
+  'privacy.keyDetails': 'Public key',
+  'shell.dms.empty': 'No direct messages yet',
+  'shell.dms.new': 'Message someone',
+  'shell.dms.open': 'Message',
+  // Brand casing (D12): "Dilla" in sentences.
+  'boot.error.status': 'Dilla could not start',
+  'boot.loading.status': 'Starting Dilla',
+  'boot.storeNewer.detail': 'That data needs data version {found}; this version of Dilla reads up to {supported}. Update to the newer version of Dilla, or ask the host of this server.',
+  'call.ring.notifyBody': 'Open Dilla to answer.',
+  'factor.done.next': 'Open Dilla',
+  'onboarding.done.next': 'Open Dilla',
+  'profile.error.chars': 'That has characters Dilla can’t show.',
+  'signalSettings.voice.autoHintOn': 'Dilla picks the threshold from your room noise. Turn off to drag the line yourself.',
+  'signalSettings.voice.testHint': 'Talk normally. The bar is your level; the white line is where Dilla starts sending your voice. Your voice plays back so you hear what others hear, so wear headphones.',
+  'signin.done.next': 'Open Dilla',
+  'signin.error.noBackupState': 'This account has no backup to recover from on {instance}. Sign in on a device that still holds this account and open Dilla there; it repairs the backup. Then try again.',
+  'signin.login.body': 'Use your Dilla username and password.',
+  'update.required': 'Update Dilla to continue',
+  'update.requiredManual': 'Update Dilla with your package manager to continue.',
+  // The Bot's features, described from a capital.
+  'serverSettings.bot.cap.music.hint': 'Play, queue, skip and volume in voice channels',
+  'serverSettings.bot.cap.welcome.hint': 'Greet new members in a channel you pick',
+  'serverSettings.bot.cap.roles.hint': 'Join roles and self-service role panels',
+  'serverSettings.bot.cap.announcements.hint': 'Scheduled posts in announcement channels',
+  'serverSettings.bot.cap.warnings.hint': 'Warn and timeout, logged in modlog',
+  'serverSettings.bot.cap.removal.hint': 'Remove messages, logged in modlog',
+  'serverSettings.bot.cap.kick.hint': 'Kick members, logged in modlog',
+  'serverSettings.bot.cap.ban.hint': 'Ban members, logged in modlog',
 };

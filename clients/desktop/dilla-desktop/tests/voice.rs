@@ -98,8 +98,80 @@ impl Render for Host {
             .size_full()
             .flex()
             .children(voice::channel_people(&ch, window, cx))
-            .children(voice::dock(window, cx))
+            // Off the stage's route (the dock's own tests and the call bar's controls are both drawn).
+            .children(voice::dock(
+                &dilla_desktop::router::Route::Activity,
+                |_, _| None,
+                window,
+                cx,
+            ))
             .children(voice::stage(&ch, window, cx))
+    }
+}
+
+/// The sidebar's dock on `route`, with a stand-in for the Bot's now-playing row.
+struct DockHost(dilla_desktop::router::Route);
+
+impl Render for DockHost {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().children(voice::dock(
+            &self.0,
+            |_, _| {
+                Some(
+                    div()
+                        .debug_selector(|| "dock-music".to_owned())
+                        .h(gpui::px(20.0))
+                        .into_any_element(),
+                )
+            },
+            window,
+            cx,
+        ))
+    }
+}
+
+/// Desktop polish 1 (Signal §5.4, prototype line 176-178): the dock is gone on the call's own stage and back on any other
+/// route; the now-playing row is drawn inside its card, below the call's row.
+#[gpui::test]
+fn the_dock_leaves_the_call_s_own_stage_and_holds_now_playing(cx: &mut TestAppContext) {
+    use dilla_desktop::router::Route;
+    cx.update(dilla_desktop::install);
+    for (route, shown) in [
+        (
+            Route::Channel {
+                community: COMMUNITY,
+                channel: Some(VOICE),
+            },
+            false,
+        ),
+        (
+            Route::Channel {
+                community: COMMUNITY,
+                channel: Some(ChannelId([2; 16])),
+            },
+            true,
+        ),
+        (Route::Dms, true),
+    ] {
+        let (_, vcx) = cx.add_window_view(|_, _| DockHost(route.clone()));
+        vcx.update(|window, cx| {
+            voice::sync(voice::wid(window), state(3), None, cx);
+            window.refresh();
+        });
+        vcx.run_until_parked();
+        let dock = vcx.debug_bounds("voice-dock");
+        let music = vcx.debug_bounds("dock-music");
+        assert_eq!(dock.is_some(), shown, "the dock on {route:?}");
+        assert_eq!(music.is_some(), shown, "now playing on {route:?}");
+        if let (Some(dock), Some(music), Some(leave)) =
+            (dock, music, vcx.debug_bounds("voice-leave"))
+        {
+            assert!(
+                dock.contains(&music.origin) && music.bottom() <= dock.bottom(),
+                "now playing ({music:?}) is inside the dock's card ({dock:?})"
+            );
+            assert!(music.top() >= leave.bottom(), "below the call's row");
+        }
     }
 }
 
@@ -299,6 +371,182 @@ fn stage_tile_per_stream_focuses_share(cx: &mut TestAppContext) {
     assert_eq!(area(cx, |ui| ui.selected), 1);
     press(cx, "escape");
     assert_eq!(area(cx, |ui| ui.focused.clone()), None);
+}
+
+/// `state(n)` with screen streams arriving from `screens` (person 1 alone in `state`).
+fn sharing(n: u8, screens: &[u8]) -> Arc<AppState> {
+    let mut s = (*state(n)).clone();
+    s.voice.screen_streams = screens.iter().map(|i| DeviceId([100 + i; 16])).collect();
+    Arc::new(s)
+}
+
+/// Desktop polish 1 (§5.6), through the shell's sync: a remote share that appears in the call takes the stage's focus;
+/// once the person chose a tile (or the grid) by hand, the next share leaves the stage as they left it, until the call
+/// ends.
+#[gpui::test]
+fn a_new_remote_share_takes_the_stage_s_focus_until_you_choose(cx: &mut TestAppContext) {
+    let cx = host(cx, sharing(4, &[]));
+    assert_eq!(area(cx, |ui| ui.focused.clone()), None, "no share yet");
+    cx.update(|window, cx| voice::sync(voice::wid(window), sharing(4, &[1]), None, cx));
+    let share = |i: u8| voice::TileKey {
+        user: UserId([i; 16]),
+        device: DeviceId([100 + i; 16]),
+        screen: true,
+    };
+    assert_eq!(area(cx, |ui| ui.focused.clone()), Some(share(1)));
+    assert!(!area(cx, |ui| ui.user_focused));
+    redraw(cx);
+    // Review minor 2: the share ends, so the stage shows the grid; an Escape there is no choice, and the next share
+    // takes the focus again.
+    cx.update(|window, cx| voice::sync(voice::wid(window), sharing(4, &[]), None, cx));
+    assert_eq!(
+        area(cx, |ui| ui.focused.clone()),
+        None,
+        "the ended share is dropped"
+    );
+    redraw(cx);
+    let focus = stage_focus(cx);
+    cx.update(|window, cx| focus.focus(window, cx));
+    press(cx, "escape");
+    assert!(!area(cx, |ui| ui.user_focused), "no choice was made");
+    cx.update(|window, cx| voice::sync(voice::wid(window), sharing(4, &[1]), None, cx));
+    assert_eq!(area(cx, |ui| ui.focused.clone()), Some(share(1)));
+    redraw(cx);
+    // The person goes back to the grid with the keyboard: their choice holds against the next share.
+    press(cx, "escape");
+    assert!(area(cx, |ui| ui.user_focused));
+    cx.update(|window, cx| voice::sync(voice::wid(window), sharing(4, &[1, 2]), None, cx));
+    assert_eq!(area(cx, |ui| ui.focused.clone()), None, "the grid holds");
+    // The call ends: the choice goes with it.
+    let mut idle = (*sharing(4, &[1, 2])).clone();
+    idle.voice.call = OwnCall::default();
+    cx.update(|window, cx| voice::sync(voice::wid(window), Arc::new(idle), None, cx));
+    assert!(!area(cx, |ui| ui.user_focused), "cleared with the call");
+}
+
+/// Review of Task 11 (CallStage.css:64-71): the focus layout's film strip scrolls sideways when its tiles do not fit, one
+/// gap past each side of the stage body, and starts at its own start: no tile is cut off where it cannot be scrolled to.
+#[gpui::test]
+fn the_film_strip_scrolls_when_its_tiles_do_not_fit(cx: &mut TestAppContext) {
+    let cx = host(cx, sharing(6, &[]));
+    cx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(800.0)));
+    cx.update(|window, cx| voice::sync(voice::wid(window), sharing(6, &[1]), None, cx));
+    for _ in 0..3 {
+        redraw(cx);
+    }
+    assert!(
+        area(cx, |ui| ui.focused.is_some()),
+        "the share took the focus"
+    );
+    let stage = cx.debug_bounds("voice-stage-root").expect("the stage");
+    let strip = cx
+        .debug_bounds("voice-film-strip")
+        .expect("the film strip is its own scrolling row");
+    assert!(
+        strip.left() >= stage.left() && strip.right() <= stage.right(),
+        "the strip stays inside the stage: {strip:?} in {stage:?}"
+    );
+    let first = cx
+        .debug_bounds("voice-strip-tile-0")
+        .expect("the strip's first tile");
+    let last = cx
+        .debug_bounds("voice-strip-tile-5")
+        .expect("the strip's last tile");
+    assert!(
+        first.left() >= strip.left(),
+        "the first tile starts inside the strip: {first:?} in {strip:?}"
+    );
+    assert!(
+        last.right() > strip.right(),
+        "six tiles at 1280px overflow, to be scrolled to: {last:?} past {strip:?}"
+    );
+}
+
+/// #37 fix round 1: your own share without sound, in the film strip while another person's share has the focus (a
+/// narrow tile): Add sound stays whole inside the tile, the words give way first.
+#[gpui::test]
+fn add_sound_stays_on_a_narrow_own_share_tile(cx: &mut TestAppContext) {
+    let own_sharing = |screens: &[u8]| {
+        let mut s = (*sharing(6, screens)).clone();
+        s.voice.share.screen = true;
+        Arc::new(s)
+    };
+    let cx = host(cx, own_sharing(&[]));
+    cx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(800.0)));
+    cx.update(|window, cx| voice::sync(voice::wid(window), own_sharing(&[1]), None, cx));
+    for _ in 0..3 {
+        redraw(cx);
+    }
+    assert!(
+        area(cx, |ui| ui.focused.is_some()),
+        "the other share took the focus"
+    );
+    let add = cx
+        .debug_bounds("voice-tile-add-sound")
+        .expect("the own share tile offers Add sound");
+    const STRIP: [&str; 8] = [
+        "voice-strip-tile-0",
+        "voice-strip-tile-1",
+        "voice-strip-tile-2",
+        "voice-strip-tile-3",
+        "voice-strip-tile-4",
+        "voice-strip-tile-5",
+        "voice-strip-tile-6",
+        "voice-strip-tile-7",
+    ];
+    let tile = STRIP
+        .iter()
+        .filter_map(|id| cx.debug_bounds(id))
+        .find(|t| t.contains(&add.origin))
+        .expect("Add sound is on a film-strip tile");
+    assert!(
+        add.right() <= tile.right() && add.bottom() <= tile.bottom(),
+        "Add sound ({add:?}) is whole inside its narrow tile ({tile:?})"
+    );
+}
+
+/// #37 fix round 1 (keyboard first): Tab reaches the own share tile's Add sound, and Enter opens the application chooser
+/// without choosing the tile.
+#[gpui::test]
+fn tab_reaches_add_sound_and_enter_opens_the_chooser(cx: &mut TestAppContext) {
+    let mut s = (*state(2)).clone();
+    s.voice.share.screen = true;
+    let cx = host(cx, Arc::new(s));
+    cx.update(|window, _| window.activate_window());
+    redraw(cx);
+    let (tile_add, _) = area(cx, |ui| ui.add_sound_focus().expect("the stage drew"));
+    let stage = stage_focus(cx);
+    cx.update(|window, cx| stage.focus(window, cx));
+    let mut reached = false;
+    for _ in 0..30 {
+        // Tab is the app's `FocusNext` (screens::bind_keys), which the shell runs as `focus_next`; this test's host has
+        // no shell, so it runs it itself.
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        if cx.update(|window, _| tile_add.is_focused(window)) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches Add sound");
+    // The focused control draws once with its focus (its key listeners are a focused element's) before the key.
+    redraw(cx);
+    // A key press is its down and its up: a focused control's Enter clicks on the up (as a browser's button does).
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").expect("a key"),
+    });
+    cx.run_until_parked();
+    let id = cx.update(|window, _| voice::wid(window));
+    assert!(
+        cx.update(|_, cx| dilla_desktop::screens::share_picker::apps::is_open(id, cx)),
+        "Enter opens the application chooser"
+    );
+    assert_eq!(
+        area(cx, |ui| ui.focused.clone()),
+        None,
+        "no tile was chosen"
+    );
 }
 
 /// Package 8b (VoiceView.tsx `personMenu`, Signal §5.4): a right-click on another person's tile opens their menu (their
@@ -625,6 +873,7 @@ fn the_user_panel_tags_push_to_talk(cx: &mut TestAppContext) {
                 &PanelModel {
                     name: "Ada",
                     choice: dilla_client::state::profile::PresenceChoice::Online,
+                    shown: dilla_client::state::profile::PresenceChoice::Online,
                     status_msg: "",
                     status_menu_open: false,
                     in_room: None,
@@ -685,6 +934,7 @@ fn the_user_panel_opens_the_status_menu_and_picks_a_status(cx: &mut TestAppConte
                     &PanelModel {
                         name: "Ada",
                         choice: PresenceChoice::Idle,
+                        shown: PresenceChoice::Idle,
                         status_msg: "",
                         status_menu_open: seen.open,
                         in_room: None,
@@ -1349,6 +1599,33 @@ fn push_to_talk_ignores_a_modified_key(cx: &mut TestAppContext) {
         !vcx.update(|_, cx| voice::ptt_sending(w, cx)),
         "a modifier: not push to talk"
     );
+}
+
+/// Issue #162: a push-to-talk chord with a modifier opens the mic only with exactly its modifiers, and letting go of its
+/// key ends it even after the modifier was let go first. An older build's stored code (`Insert`) still binds.
+#[gpui::test]
+fn push_to_talk_takes_a_chord_with_modifiers(cx: &mut TestAppContext) {
+    let (vcx, w, _) = field_host(cx);
+    vcx.update(|_, cx| voice::set_ptt_key(w, Some(("ctrl-space".into(), 0)), cx));
+    key_down(vcx, "space");
+    assert!(!vcx.update(|_, cx| voice::ptt_sending(w, cx)), "bare Space");
+    key_down(vcx, "ctrl-shift-space");
+    assert!(
+        !vcx.update(|_, cx| voice::ptt_sending(w, cx)),
+        "another modifier"
+    );
+    key_down(vcx, "ctrl-space");
+    assert!(vcx.update(|_, cx| voice::ptt_sending(w, cx)), "the chord");
+    // Ctrl let go first, then Space: the key's release ends it.
+    vcx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    vcx.run_until_parked();
+    assert!(!vcx.update(|_, cx| voice::ptt_sending(w, cx)), "let go");
+    // The stored code of an older build.
+    vcx.update(|_, cx| voice::set_ptt_key(w, Some(("Insert".into(), 0)), cx));
+    key_down(vcx, "insert");
+    assert!(vcx.update(|_, cx| voice::ptt_sending(w, cx)), "Insert");
 }
 
 /// Package 9 (web ptt.ts refuses `getModifierState('AltGraph')`): on Linux AltGr (xkb's Level3) with the key never opens
@@ -3164,8 +3441,35 @@ macro_rules! parity {
 }
 
 parity! {
-    parity_voice_stage => "stage",
     parity_voice_stage_b => "stage-b",
+}
+
+/// The voice frames that were compared with the web's until desktop polish 1 and are GPUI references since (D1, Jonas
+/// 2026-11-29): on the call's own stage the dock is gone and the top bar's chip carries its meter, so the web's frames no
+/// longer hold. Each is its fixture's frame with the fixture's own steps replayed, `native/voice-<state>`.
+macro_rules! native_since_polish {
+    ($($test:ident => $name:literal),* $(,)?) => {$(
+        #[test]
+        #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), ignore = "references are Linux and macOS only")]
+        fn $test() {
+            // A GPUI reference since desktop polish 1 (Jonas 2026-11-29): `native/voice-<state>`; the closure is the
+            // fixture's steps.
+            let path = parity_fixture($name);
+            let steps = dilla_parity::fixture::load_unchecked(&path)
+                .expect("the fixture loads")
+                .steps;
+            dilla_parity::screen::assert_native_screen(&path, concat!("voice-", $name), |driver| {
+                for step in &steps {
+                    dilla_parity::screen::replay(driver, step);
+                }
+            })
+            .unwrap_or_else(|e| panic!("voice/{} differs from its golden shot: {e}", $name));
+        }
+    )*};
+}
+
+native_since_polish! {
+    parity_voice_stage => "stage",
     parity_voice_stage_group => "stage-group",
     parity_voice_stage_group_b => "stage-group-b",
     parity_voice_dm_call => "dm-call",
@@ -3292,6 +3596,28 @@ fn native_voice_stage_paused() {
         ]
         .concat(),
     );
+}
+
+/// The docs' call dock (desktop polish 1 Task 16): Ada joins the Lounge (`voice/stage`), then opens #general. Off the
+/// call's own stage the sidebar's dock is back: Ada's user panel ("in Lounge"), the channel, and Mute, Deafen, Camera,
+/// Share and Leave.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_voice_dock() {
+    let path = parity_fixture("stage");
+    let steps = dilla_parity::fixture::load_unchecked(&path)
+        .expect("the fixture loads")
+        .steps;
+    dilla_parity::screen::assert_native_screen(&path, "voice-dock", |driver| {
+        for step in &steps {
+            dilla_parity::screen::replay(driver, step);
+        }
+        driver.click("channel-general");
+    })
+    .unwrap_or_else(|e| panic!("native/voice-dock differs from its golden shot: {e}"));
 }
 
 /// The docs' blocked join (`voice/join-blocked`): Mira and Björn talk in Lounge, Mira's identity changed, and Ada's join
@@ -3430,6 +3756,41 @@ fn parity_music_stage_bar() {
     shoot_fixture("music-stage-bar", "music-stage-bar", &[]);
 }
 
+/// #37 (desktop polish 1, Task 12): your own live share sends no sound (`voice/share-no-sound`: Ada alone in the Lounge,
+/// sharing, `voice-sim share ada test-pattern`). Its tile's caption reads "LIVE Your screen", then the no-sound glyph and
+/// "Sharing without sound" in `--warn`, then Add sound, which opens the application chooser.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_voice_share_no_sound() {
+    shoot_fixture(
+        "share-no-sound",
+        "voice-share-no-sound",
+        &["share ada test-pattern"],
+    );
+}
+
+/// #37 fix round 1: the same hint on a narrow tile: Ada shares without sound while Sam's share has the stage's focus
+/// (`voice/stage-group`, every other person's media there), so her share sits in the film strip. Its caption keeps "LIVE
+/// Your screen", the glyph and Add sound whole; "Sharing without sound" gives way with an ellipsis.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_voice_share_no_sound_strip() {
+    shoot_group(
+        "voice-share-no-sound-strip",
+        &[
+            ALL_MEDIA,
+            &["screen sam test-pattern", "share ada test-pattern"],
+        ]
+        .concat(),
+    );
+}
+
 /// Task 10 (Jonas, 2026-11-26: two people talking in a voice channel were both moved to AFK): the window's call reports
 /// activity (`POST …/afk/activity`), so a device in a call with input is not moved. The community's AFK timeout is 60 s;
 /// alice joins, her window reads the AFK snapshot, and 45 s (the host's clock) later her window has input: 90 s after the
@@ -3519,4 +3880,179 @@ fn input_in_a_call_keeps_it_from_the_afk_move(cx: &mut TestAppContext) {
     drop((win, alice, host, rt));
     // The process's call media slot goes last.
     drop(media);
+}
+
+// ---- system-wide shortcuts (desktop polish 1, #161) ------------------------------------------------------------------
+
+/// A system-wide backend that registers every bound action as observed (the X11 observer's answer), with no thread.
+struct Observed;
+
+impl dilla_desktop::native::global_keys::Backend for Observed {
+    fn register(
+        &mut self,
+        keys: &voice::keys::VoiceKeys,
+        _: dilla_desktop::native::global_keys::Generation,
+    ) -> Vec<(
+        voice::keys::VoiceAction,
+        dilla_desktop::native::global_keys::Registration,
+    )> {
+        voice::keys::VoiceAction::ALL
+            .into_iter()
+            .filter(|a| keys.get(*a).is_some())
+            .map(|a| (a, dilla_desktop::native::global_keys::Registration::Active))
+            .collect()
+    }
+
+    fn clear(&mut self) {}
+}
+
+fn observed(cx: &mut gpui::App) {
+    dilla_desktop::native::global_keys::use_backend(
+        Rc::new(|_, _, _| Box::new(Observed)),
+        Ok(()),
+        cx,
+    );
+}
+
+/// What a system-wide backend observed, delivered on the UI thread.
+fn observe(
+    action: voice::keys::VoiceAction,
+    edge: dilla_desktop::native::global_keys::Edge,
+    cx: &mut gpui::App,
+) {
+    use dilla_desktop::native::global_keys;
+    global_keys::handle(global_keys::Event::Key(action, edge), cx);
+}
+
+/// #161: while push to talk works system-wide, the window losing the focus does not let go of it (the key is still held
+/// in the other app); only the observed release does. With the switch off a focus loss lets go at once (review B).
+#[gpui::test]
+fn focus_loss_releases_only_when_not_system_wide(cx: &mut TestAppContext) {
+    use dilla_desktop::native::global_keys::{self, Edge};
+    use voice::keys::VoiceAction::PushToTalk;
+    let vcx = host(cx, state(2));
+    let w = vcx.update(|window, _| voice::wid(window));
+    // No release delay: a let-go is seen at once.
+    vcx.update(|_, cx| {
+        observed(cx);
+        voice::set_ptt_key(w, Some(("f13".into(), 0)), cx);
+    });
+    let focus = stage_focus(vcx);
+    vcx.update(|window, cx| focus.focus(window, cx));
+    vcx.update(|window, _| window.activate_window());
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    // Off: the window deactivating lets go.
+    vcx.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("f13").unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    vcx.run_until_parked();
+    assert!(vcx.update(|_, cx| voice::ptt_sending(w, cx)));
+    vcx.update(|_, cx| voice::window_deactivated(w, cx));
+    assert!(
+        !vcx.update(|_, cx| voice::ptt_sending(w, cx)),
+        "off: released"
+    );
+    // On: held through the focus loss, until the observer sees the key come up.
+    vcx.update(|_, cx| global_keys::set_enabled(true, cx));
+    assert!(vcx.update(|_, cx| global_keys::ptt_system_wide(cx)));
+    vcx.update(|_, cx| observe(PushToTalk, Edge::Pressed, cx));
+    assert!(vcx.update(|_, cx| voice::ptt_sending(w, cx)));
+    vcx.update(|_, cx| voice::window_deactivated(w, cx));
+    assert!(
+        vcx.update(|_, cx| voice::ptt_sending(w, cx)),
+        "on: still held in the other app"
+    );
+    vcx.update(|_, cx| observe(PushToTalk, Edge::Released, cx));
+    assert!(
+        !vcx.update(|_, cx| voice::ptt_sending(w, cx)),
+        "the observed release lets go"
+    );
+    vcx.update(|_, cx| global_keys::set_enabled(false, cx));
+}
+
+/// #161, re-review N1: a hold only the window's own key started (no system-wide Pressed edge reached it: a portal
+/// trigger that differs from Dilla's key, an observer that missed it) is released when the window loses the focus, even
+/// while push to talk works system-wide, since nothing would see its release in the other app.
+#[gpui::test]
+fn a_window_hold_without_a_global_edge_is_released_on_focus_loss(cx: &mut TestAppContext) {
+    use dilla_desktop::native::global_keys::{self, Edge};
+    use voice::keys::VoiceAction::PushToTalk;
+    let vcx = host(cx, state(2));
+    let w = vcx.update(|window, _| voice::wid(window));
+    vcx.update(|_, cx| {
+        observed(cx);
+        voice::set_ptt_key(w, Some(("f13".into(), 0)), cx);
+        global_keys::set_enabled(true, cx);
+    });
+    assert!(vcx.update(|_, cx| global_keys::ptt_system_wide(cx)));
+    let focus = stage_focus(vcx);
+    vcx.update(|window, cx| focus.focus(window, cx));
+    vcx.update(|window, _| window.activate_window());
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    let press = |vcx: &mut VisualTestContext| {
+        vcx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("f13").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        vcx.run_until_parked();
+    };
+    press(vcx);
+    assert!(vcx.update(|_, cx| voice::ptt_sending(w, cx)));
+    vcx.update(|_, cx| voice::window_deactivated(w, cx));
+    assert!(
+        !vcx.update(|_, cx| voice::ptt_sending(w, cx)),
+        "no global edge reached the hold: released"
+    );
+    // The same key, also seen system-wide (the observer's edge after the window's own): held through the focus loss.
+    vcx.update(|window, _| window.activate_window());
+    vcx.run_until_parked();
+    press(vcx);
+    vcx.update(|_, cx| observe(PushToTalk, Edge::Pressed, cx));
+    vcx.update(|_, cx| voice::window_deactivated(w, cx));
+    assert!(vcx.update(|_, cx| voice::ptt_sending(w, cx)));
+    vcx.update(|_, cx| observe(PushToTalk, Edge::Released, cx));
+    assert!(!vcx.update(|_, cx| voice::ptt_sending(w, cx)));
+    vcx.update(|_, cx| global_keys::set_enabled(false, cx));
+}
+
+/// #161: an observed edge goes to the windows whose call is not idle, and to no other; after the switch went off, an
+/// edge still in the channel reaches nobody.
+#[gpui::test]
+fn events_reach_only_windows_in_a_call(cx: &mut TestAppContext) {
+    use dilla_desktop::native::global_keys::{self, Edge};
+    use voice::keys::VoiceAction::PushToTalk;
+    let vcx = host(cx, state(2));
+    let in_call = vcx.update(|window, _| voice::wid(window));
+    let (_, idle_cx) = vcx.add_window_view(|_, _| Host);
+    let idle = idle_cx.update(|window, cx| {
+        let w = voice::wid(window);
+        voice::sync(w, Arc::new(AppState::default()), None, cx);
+        w
+    });
+    idle_cx.update(|_, cx| {
+        observed(cx);
+        voice::set_ptt_key(in_call, Some(("f13".into(), 0)), cx);
+        voice::set_ptt_key(idle, Some(("f13".into(), 0)), cx);
+        global_keys::set_enabled(true, cx);
+        observe(PushToTalk, Edge::Pressed, cx);
+    });
+    assert!(idle_cx.update(|_, cx| voice::ptt_sending(in_call, cx)));
+    assert!(
+        !idle_cx.update(|_, cx| voice::ptt_sending(idle, cx)),
+        "an idle window's microphone stays closed"
+    );
+    idle_cx.update(|_, cx| {
+        observe(PushToTalk, Edge::Released, cx);
+        global_keys::set_enabled(false, cx);
+        observe(PushToTalk, Edge::Pressed, cx);
+    });
+    assert!(
+        !idle_cx.update(|_, cx| voice::ptt_sending(in_call, cx)),
+        "off: dropped"
+    );
 }

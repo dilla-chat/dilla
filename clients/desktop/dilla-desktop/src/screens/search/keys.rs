@@ -10,12 +10,16 @@ use gpui::{App, KeyBinding, actions};
 
 actions!(dilla_search, [OpenSearch]);
 
-/// Registers this area's bindings.
+/// Registers this area's bindings: keys only, so binding again (`crate::keys::rebind_all`) adds no second handler.
 pub fn bind(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-k", OpenSearch, None),
         KeyBinding::new("cmd-k", OpenSearch, None),
         KeyBinding::new("ctrl-/", OpenSearch, None),
     ]);
+}
+
+/// Registers the app-wide handler of [`OpenSearch`], once per app (`crate::keys::register_all`).
+pub fn register_actions(cx: &mut App) {
     cx.on_action(|_: &OpenSearch, cx| super::request_open(cx));
 }

@@ -143,7 +143,8 @@ OLD_COPIES="$ROOT/var/backups/dillabot"
 id dillad >/dev/null 2>&1 || die "the dillad user does not exist; install dillad with install.sh first"
 [ ! -L "$STATE_DIR" ] || die "$STATE_DIR is a symlink; the Bot's state directory must be a real directory"
 
-WORK="$(mktemp -d)"
+STAGING_PREFIX="dilla-install-bot"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/$STAGING_PREFIX.XXXXXXXXXX")"
 # $WORK holds only downloads and the new credential on its way in; the rollback material lives in the backup
 # directory and beside dilla.toml, so an interrupted run leaves it for the next one. Until the change phase begins, an
 # interrupt just exits; from then on it rolls back.
@@ -300,6 +301,38 @@ bot_toml() {
 		END { if (!table) { print ""; print "[bot]"; print "  enabled = true"; print "  state_dir = " sd } }
 	' "$1" "$1"
 }
+
+# --- upgrade leftovers: begin (install.sh and install-bot.sh carry this block verbatim; install_bot_test.sh compares them) ---
+# STAGING_PREFIX names this installer's staging directories: mktemp -d "${TMPDIR:-/tmp}/$STAGING_PREFIX.XXXXXXXXXX".
+# The EXIT trap removes this run's; a run killed before its trap ran (SIGKILL, a power cut) leaves one behind.
+#
+# prune_staging, after a successful upgrade, removes those leftovers and nothing else: only an entry of
+# ${TMPDIR:-/tmp} named "$STAGING_PREFIX." and ten letters or digits (the pattern above), that is a directory and not a
+# symlink, owned by the user this run's own staging directory belongs to, untouched for over an hour (so a run going on
+# beside this one keeps its own), and not this run's. Each removal is logged with its path and size. It never looks in
+# the backup directory (/var/backups), at a *.tar.gz, or at any other path, and no option turns it into a backup
+# cleaner. The rollback copies (*.prev) have one fixed name each, so every upgrade replaces the previous set and exactly
+# one set is kept; there is no older generation to remove.
+prune_staging() {
+	ps_parent="${TMPDIR:-/tmp}"
+	ps_parent="${ps_parent%/}"
+	ps_uid="$(stat -c %u "$WORK")" || return 0
+	for ps_dir in "$ps_parent/$STAGING_PREFIX".??????????; do
+		ps_rand="${ps_dir##*/"$STAGING_PREFIX".}"
+		case "$ps_rand" in *[!0-9A-Za-z]*) continue ;; esac
+		[ "$ps_dir" != "$WORK" ] || continue
+		if [ -L "$ps_dir" ] || [ ! -d "$ps_dir" ]; then continue; fi
+		[ "$(stat -c %u "$ps_dir")" = "$ps_uid" ] || continue
+		[ -n "$(find "$ps_dir" -maxdepth 0 -mmin +60 2>/dev/null)" ] || continue
+		ps_kib="$(du -sk "$ps_dir" 2>/dev/null | cut -f1)"
+		if rm -rf "$ps_dir"; then
+			log "removed the staging directory $ps_dir (${ps_kib:-?} KiB) an interrupted run left behind"
+		else
+			log "warning: could not remove the staging directory $ps_dir"
+		fi
+	done
+}
+# --- upgrade leftovers: end ---
 
 # livekit_mode and live_calls_preflight are install.sh's, verbatim (install_bot_test.sh compares them): every
 # change restarts dilla, and dilla-media is PartOf=dilla.service, so live calls are checked first.
@@ -812,6 +845,7 @@ if [ "$LEGACY" -eq 1 ] && { [ -e "$LEGACY_HELPER" ] || [ -e "$LEGACY_MODULE" ]; 
 	if rm -f "$LEGACY_HELPER" "$LEGACY_MODULE"; then log "removed the v1 helper and module"; else log "warning: could not remove $LEGACY_HELPER or $LEGACY_MODULE"; fi
 fi
 remove_old_copies
+prune_staging
 # A backup that kept no unit is empty now.
 rmdir "$BACKUP" 2>/dev/null || :
 rmdir "$BACKUP_PARENT" 2>/dev/null || :

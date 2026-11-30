@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use crate::a11y::{Accessible, Role};
-use crate::components::button::Button;
+use crate::components::button::{Button, ButtonVariant};
 use crate::components::check_list::check_box;
 use crate::components::qr_code::QrCode;
 use crate::icon::Icon;
@@ -44,7 +44,7 @@ pub struct SafetyCompareBody {
     error: Option<SharedString>,
     qr: Option<(String, SharedString)>,
     copy: (SharedString, Handler),
-    qr_toggle: Option<(SharedString, bool, Handler)>,
+    qr_toggle: Option<(SharedString, Handler)>,
     confirm: (SharedString, bool, Handler),
 }
 
@@ -118,14 +118,13 @@ impl SafetyCompareBody {
         self
     }
 
-    /// The show/hide QR toggle (its label and whether the QR is shown).
+    /// The show/hide QR button, a ghost button whose label says what a press does ("Show QR code", "Hide QR code").
     pub fn qr_toggle(
         mut self,
         label: impl Into<SharedString>,
-        pressed: bool,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.qr_toggle = Some((label.into(), pressed, Box::new(on_click)));
+        self.qr_toggle = Some((label.into(), Box::new(on_click)));
         self
     }
 }
@@ -245,10 +244,10 @@ impl RenderOnce for SafetyCompareBody {
             .items_center()
             .gap(px(GAP))
             .child(Button::new("safety-copy", copy_label).on_click(copy));
-        if let Some((label, pressed, toggle)) = self.qr_toggle {
+        if let Some((label, toggle)) = self.qr_toggle {
             actions = actions.child(
                 Button::new("safety-qr-toggle", label)
-                    .pressed(pressed)
+                    .variant(ButtonVariant::Ghost)
                     .on_click(toggle),
             );
         }

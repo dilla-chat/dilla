@@ -734,8 +734,22 @@ pub struct Pill {
     pub user: Option<String>,
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests (desktop polish 1, Task 2): how many bodies [`parse_markdown`] has turned into parts on this thread, the work a
+/// log's draw is measured by. Per thread, so tests running side by side never count each other's.
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn parse_count() -> usize {
+    PARSES.with(std::cell::Cell::get)
+}
+
 /// The tree with each mention token turned into the pill `resolve` names (the web's `parseMarkdown`).
 pub fn parse_markdown(body: &str, resolve: &dyn Fn(&str) -> Pill) -> Vec<Body> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    PARSES.with(|n| n.set(n.get() + 1));
     let parsed = parse_cached(body);
     resolve_tree(&parsed.tree, resolve, parsed.links)
 }

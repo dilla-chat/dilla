@@ -329,7 +329,8 @@ fn native_screen(
 ) -> Result<ScreenReport, ParityFailure> {
     let os = Os::current();
     let loaded = fixture::load(fixture, os).map_err(|e| fixture_failure(e.to_string(), fixture))?;
-    let tolerance = tolerance_for(os)?;
+    // A native golden's own limits are keyed by the name its report carries, `native/<golden>`.
+    let tolerance = tolerance_for_screen(os, &format!("native/{golden}"))?;
     let mut driver = Driver::launch_fixture(fixture, None, env);
     let fixture_line = driver
         .fixture_line()

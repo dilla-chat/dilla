@@ -217,9 +217,16 @@ fn parity_onboarding_identity() {
     parity("onboarding/identity");
 }
 
+/// The recovery-key step of a new account. A GPUI reference since desktop polish 1 (Jonas 2026-11-29): its
+/// acknowledgement check box is drawn from the design tokens, not as the web's native box.
 #[test]
 fn parity_onboarding_keys() {
-    parity("onboarding/keys");
+    dilla_parity::screen::assert_native_screen(
+        &fixture("onboarding/keys"),
+        "onboarding-keys",
+        |_| {},
+    )
+    .unwrap_or_else(|e| panic!("onboarding/keys differs from its golden shot: {e}"));
 }
 
 #[test]
@@ -243,9 +250,25 @@ fn parity_create_join() {
 }
 
 /// Package 10b: the create-channel dialog of an owner, private on, one role ticked (Create.tsx).
+/// A GPUI reference since desktop polish 1 (Jonas 2026-11-29): the role check boxes are drawn from the design tokens.
 #[test]
 fn parity_create_channel_private() {
-    parity("create/channel-private");
+    dilla_parity::screen::assert_native_screen(
+        &fixture("create/channel-private"),
+        "create-channel-private",
+        |app| {
+            // The fixture's steps are not replayed: open the dialog, switch private on and tick a role.
+            app.click("channel-list-add-button");
+            app.wait_idle();
+            app.press("tab");
+            app.press("space");
+            app.wait_idle();
+            app.press("tab");
+            app.press("space");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("create/channel-private differs from its golden shot: {e}"));
 }
 
 /// The sign-in's recovery-key step on a new device, "Step 3 of 4" (a GPUI-only reference, plan "Desktop docs
@@ -301,6 +324,48 @@ fn native_factor_choose() {
 #[test]
 fn native_factor_app() {
     native_pre_account("onboarding/factor-app", "factor-app", "factor-totp-code");
+}
+
+/// Desktop polish 1, Task 7: "Forget this device" sits 24px under the card's edge, not at the window's bottom.
+#[test]
+fn forget_this_device_follows_the_card() {
+    let mut app = Driver::launch_fixture(&fixture("onboarding/factor-choose"), None, &[]);
+    app.wait_for("factor-forget", WAIT);
+    let card = app.element("auth-card").expect("the card");
+    let forget = app.element("factor-forget").expect("the link");
+    // The card's probe lies inside its 1px edge (the fixture draws the web's bordered card): 24px from the edge is 25
+    // from the probe.
+    assert_eq!(
+        (forget.y - (card.y + card.height)).round(),
+        25.0,
+        "{card:?} {forget:?}"
+    );
+}
+
+/// Desktop polish 1, Task 7: the recovery key typed on the sign-in's key step is read back under its field, and only
+/// once something is typed.
+#[test]
+fn the_typed_recovery_key_is_read_back_in_groups() {
+    let mut app = Driver::launch_fixture(&fixture("sign-in/key"), None, &[]);
+    app.wait_for("signin-use-backup", WAIT);
+    app.click("signin-use-backup");
+    app.wait_for("signin-backup", WAIT);
+    app.type_text("signin-backup", "FIXTUREBACKUPCODEABCDEFGHJ");
+    app.click("signin-backup-submit");
+    app.wait_for("signin-key", WAIT);
+    assert!(
+        app.element("signin-key-readback").is_none(),
+        "nothing typed"
+    );
+    app.type_text("signin-key", "0123456789ABCDEFGHJKMNPQRSTVWXYZ0123456789AB");
+    let field = app.wait_for("signin-key-readback", WAIT);
+    let input = app.element("signin-key").expect("the field");
+    assert!(
+        field.y >= input.y + input.height,
+        "{field:?} under {input:?}"
+    );
+    // 44 characters in groups of four, 13 groups wrapping: more than one line of 13px text.
+    assert!(field.height > 20.0, "{field:?}");
 }
 
 /// The three fixtures start where their screens are: the sign-in's done step, the sign-up's factor step (the choice and

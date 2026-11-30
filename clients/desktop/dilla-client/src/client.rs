@@ -116,6 +116,11 @@ enum Update {
     PageClosed(ChannelId),
     /// An area's change to its own slice ([`Inner::publish`]).
     Apply(Box<dyn FnOnce(&mut AppState) + Send>),
+    /// [`Update::Apply`] answered once the snapshot carrying it is published ([`Inner::publish_settled`]).
+    ApplyPublished(
+        Box<dyn FnOnce(&mut AppState) + Send>,
+        oneshot::Sender<Result<(), ClientError>>,
+    ),
     /// The account's second factor was set up ([`Client::factor_completed`]).
     FactorCompleted,
     /// The instance's answer to the factor read [`Client::factor_completed`] starts: whether a factor is still owed.
@@ -908,6 +913,20 @@ impl Inner {
         let _ = self.updates.send(Update::Apply(Box::new(f)));
     }
 
+    /// [`Inner::publish`], answered once the snapshot carrying `f` is published: a caller that reads the snapshot after
+    /// the answer sees its own change (an [`Inner::publish`] is applied a moment later, on the publisher's loop). Answers
+    /// [`ClientError::Stopped`] when the client stops first.
+    pub(crate) async fn publish_settled(
+        &self,
+        f: impl FnOnce(&mut AppState) + Send + 'static,
+    ) -> Result<(), ClientError> {
+        let (tx, rx) = oneshot::channel();
+        self.updates
+            .send(Update::ApplyPublished(Box::new(f), tx))
+            .map_err(|_| ClientError::Stopped)?;
+        rx.await.unwrap_or(Err(ClientError::Stopped))
+    }
+
     /// The gateway's request transport (op 59/60) for areas that request over the socket.
     pub(crate) fn socket_requests(&self) -> Arc<SocketRequests> {
         self.link.socket.clone()
@@ -1630,7 +1649,7 @@ impl Publisher {
             // Channels whose page changed (a "load earlier", a grown page opened again at one page): their timelines are
             // read again (read only: no read marker moves for it).
             let mut reread: HashSet<[u8; 16]> = HashSet::new();
-            // The "load earlier" presses answered once the longer timelines are published.
+            // The "load earlier" presses and the settled applies, answered once their snapshot is published.
             let mut earlier: Vec<oneshot::Sender<Result<(), ClientError>>> = Vec::new();
             for update in batch {
                 match update {
@@ -1716,6 +1735,10 @@ impl Publisher {
                         earlier.push(done);
                     }
                     Update::Apply(f) => f(&mut self.state),
+                    Update::ApplyPublished(f, done) => {
+                        f(&mut self.state);
+                        earlier.push(done);
+                    }
                     Update::FactorCompleted => self.check_factor(),
                     Update::FactorChecked(owed) => self.factor_completed(owed),
                     Update::Panicked => panicked = true,
@@ -1754,7 +1777,10 @@ impl Publisher {
                     let _ = done.send(Err(ClientError::Stopped));
                 }
                 while let Ok(update) = rx.try_recv() {
-                    if let Update::MarkRead(_, done) | Update::LoadEarlier(_, done) = update {
+                    if let Update::MarkRead(_, done)
+                    | Update::LoadEarlier(_, done)
+                    | Update::ApplyPublished(_, done) = update
+                    {
                         let _ = done.send(Err(ClientError::Stopped));
                     }
                 }

@@ -188,7 +188,8 @@ fn start_host_with(tag: &str, reachable: bool, wss: bool) -> Host {
     std::fs::create_dir_all(&data).unwrap();
     // Every port is the host's own pick, never one probed here and released: a parallel test could take it before the
     // host binds it (CI run 44520186466, "bind: address already in use"). The host binds its listeners before it names
-    // one as the LiveKit URL, and prints them (`public …`); `-sfu-any-port` picks the SFU's and retries a lost one.
+    // one as the LiveKit URL, and prints them (`public …`); with `-sfu-any-port` it leases the SFU's signalling and
+    // ICE ports below every OS's ephemeral range (internal/testports), held until it stops, so no :0 bind takes them.
     let listen = "127.0.0.1:0";
     let mut cmd = Command::new(bin);
     if reachable {

@@ -146,6 +146,12 @@ pub fn server_menu_items(settings: &dyn SettingsSource, community: CommunityId) 
     items
 }
 
+/// The stats line's dot: the live green while anyone is online, `--fg-4` at zero (a green dot over "0 online" says
+/// someone is there).
+pub fn live_dot_colour(online: usize) -> gpui::Hsla {
+    dilla_desktop_ui::components::dms::dm_list::stat_dot(online > 0)
+}
+
 /// A channel row menu's item id prefix (Shell.tsx `mode:`): `mode:<value>` per notify mode.
 pub const ROW_MODE: &str = "mode:";
 
@@ -694,7 +700,7 @@ pub fn render(
             div().flex_1().min_w_0().flex().child(
                 line(title, text::TITLE, line_height(text::TITLE, 1.5), color::FG)
                     .face(Face::SerifItalic)
-                    .clip(),
+                    .ellipsis(),
             ),
         )
         .children(model.can_add.then(|| {
@@ -778,7 +784,7 @@ pub fn render(
                     div()
                         .size(Pixels::from(css::LIVE_DOT))
                         .rounded_full()
-                        .bg(color::OK),
+                        .bg(live_dot_colour(model.online)),
                 )
                 .child(meta(tf(
                     "layout.sidebar.online",
@@ -786,7 +792,10 @@ pub fn render(
                 ))),
         )
         .child(meta("·".to_owned()))
-        .child(meta(format!("{} in voice", model.in_voice)));
+        .child(meta(tf(
+            "layout.sidebar.inVoice",
+            &[("n", &model.in_voice.to_string())],
+        )));
     let entries = community.map_or_else(Vec::new, |c| {
         items(state, c.id, model.selected, model.collapsed)
     });
@@ -921,6 +930,28 @@ mod tests {
                 Item::Channel(c) => c.name.clone(),
             })
             .collect()
+    }
+
+    /// Task 9: the stat line's dot is the live green only while someone is online, `--fg-4` at zero.
+    #[test]
+    fn the_live_dot_is_grey_at_zero() {
+        assert_eq!(live_dot_colour(0), color::FG_4);
+        assert_eq!(live_dot_colour(1), color::OK);
+        assert_eq!(live_dot_colour(7), color::OK);
+    }
+
+    /// Task 9: "{n} in voice" is a string-table key, not a `format!` in the sidebar.
+    #[test]
+    fn in_voice_is_translated() {
+        assert_eq!(tf("layout.sidebar.inVoice", &[("n", "2")]), "2 in voice");
+        let source = include_str!("channel_list.rs");
+        let needle = concat!("\"{}", " in voice\"");
+        assert_eq!(
+            source.matches(needle).count(),
+            0,
+            "no English format! string is left"
+        );
+        assert!(source.contains("layout.sidebar.inVoice"));
     }
 
     #[test]

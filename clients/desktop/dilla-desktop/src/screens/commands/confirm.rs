@@ -15,7 +15,7 @@ use gpui::{AnyElement, App, IntoElement, ParentElement, Styled, Window, div, px}
 
 use dilla_desktop_ui::components::avatar::{Avatar, AvatarSize};
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
-use dilla_desktop_ui::components::confirm_dialog::ConfirmDialog;
+use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::dialog::{Dialog, DialogKind, InitialFocus};
 use dilla_desktop_ui::text::{line, paragraph, root_line_height};
 use dilla_desktop_ui::tokens::{color, radius, text};
@@ -289,6 +289,23 @@ pub fn overlay(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<AnyEle
     )
 }
 
+/// The confirm button of a built-in's question: the question's own verb ("Delete"), else "Continue", in the danger tone
+/// when the question says so, else the accent.
+fn confirm_look(ask: &Ask) -> (String, Tone) {
+    let verb = ask
+        .verb
+        .clone()
+        .unwrap_or_else(|| copy::CONTINUE.to_owned());
+    (
+        verb,
+        if ask.danger {
+            Tone::Danger
+        } else {
+            Tone::Accent
+        },
+    )
+}
+
 /// The generic question's dialog (CommandHost.tsx: `ConfirmDialog` with Continue, Working…, Cancel).
 fn builtin_overlay(ctx: &SlotCx, w: gpui::WindowId, cx: &mut App) -> Option<AnyElement> {
     let (asking, _) = crate::per_window::get::<OpenBuiltin>(w, cx)?.0.clone()?;
@@ -298,15 +315,18 @@ fn builtin_overlay(ctx: &SlotCx, w: gpui::WindowId, cx: &mut App) -> Option<AnyE
         return None;
     }
     crate::per_window::get_mut::<OpenBuiltin>(w, cx).0 = Some((asking.clone(), Some(ctx.clone())));
+    let (verb, tone) = confirm_look(&asking.ask);
+    let ask = asking.ask;
     Some(
         ConfirmDialog::new(
             "command-builtin-confirm",
-            asking.ask.title,
-            asking.ask.body,
-            copy::CONTINUE,
+            ask.title,
+            ask.body,
+            verb,
             copy::WORKING,
             copy::CANCEL,
         )
+        .tone(tone)
         .on_confirm(move |window, cx| {
             answer_builtin(w, Some(true), cx);
             window.refresh();
@@ -365,6 +385,8 @@ mod tests {
                     w,
                     AskingBuiltin {
                         ask: Ask {
+                            verb: None,
+                            danger: false,
                             title: "Delete this message?".into(),
                             body: "This permanently deletes your message.".into(),
                         },
@@ -407,5 +429,25 @@ mod tests {
         assert!(still_current(&here, Some(ChannelId([1; 16]))));
         assert!(!still_current(&here, Some(ChannelId([2; 16]))));
         assert!(!still_current(&here, None));
+    }
+
+    /// `/delete` confirms with "Delete" in the danger tone (the plan's question carries both: dilla-client's
+    /// `message_builtins_check_before_running`); a question with no verb says "Continue" in the accent.
+    #[test]
+    fn delete_command_confirms_with_delete() {
+        let ask = |verb: Option<&str>, danger| Ask {
+            verb: verb.map(str::to_owned),
+            danger,
+            title: "Delete this message?".into(),
+            body: "This permanently deletes your message.".into(),
+        };
+        assert_eq!(
+            confirm_look(&ask(Some("Delete"), true)),
+            ("Delete".to_owned(), Tone::Danger)
+        );
+        assert_eq!(
+            confirm_look(&ask(None, false)),
+            ("Continue".to_owned(), Tone::Accent)
+        );
     }
 }

@@ -81,7 +81,7 @@ func parseFlags(args []string) (options, error) {
 	withSFU := fs.Bool("sfu", false, "start an in-process LiveKit beside the instance (browser media tests)")
 	sfuPort := fs.Int("sfu-port", dilladtest.DefaultSFUPort, "the in-process LiveKit's signalling port")
 	sfuUDPPort := fs.Int("sfu-udp-port", dilladtest.DefaultSFUUDPPort, "the in-process LiveKit's ICE/UDP port")
-	sfuAnyPort := fs.Bool("sfu-any-port", false, "with -sfu: the host picks free signalling and ICE/UDP ports itself, and fresh ones if another process takes one first (printed as `sfu ws://…`); instead of -sfu-port and -sfu-udp-port")
+	sfuAnyPort := fs.Bool("sfu-any-port", false, "with -sfu: the host leases free signalling and ICE/UDP ports itself, held until it stops (printed as `sfu ws://…`); instead of -sfu-port and -sfu-udp-port")
 	sfuNoInternalIP := fs.Bool("sfu-no-internal-ip", false,
 		"SP-27 only: render advertise_internal_ip: false (Firefox then cannot pair with the loopback node_ip)")
 	sfuAV1 := fs.Bool("sfu-av1", false, "browser test only: enable AV1 in the real SFU")
@@ -148,8 +148,9 @@ func parseFlags(args []string) (options, error) {
 }
 
 // sfuOptions are the -sfu flags: whether the host starts an in-process LiveKit, and on which ports.
-// anyPort (-sfu-any-port) leaves the ports to the host (dilladtest.HostOptions.SFUAnyPorts): a port
-// a caller probed and released can be taken by a parallel test before LiveKit binds it.
+// anyPort (-sfu-any-port) leaves the ports to the host (dilladtest.HostOptions.SFUAnyPorts), which
+// leases them: a port a caller probed and released can be taken by a parallel test before LiveKit
+// binds it.
 type sfuOptions struct {
 	enabled       bool
 	port, udpPort int

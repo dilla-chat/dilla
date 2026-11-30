@@ -1,46 +1,616 @@
-//! The voice area's key bindings (Task 17; packages/web/src/screens/voice/shortcuts.ts): Ctrl+Shift+M mutes,
-//! Ctrl+Shift+D deafens (Cmd+Shift+M and Cmd+Shift+D too, as the web's `ctrlKey || metaKey`), in a call or out of one
-//! (out of one the next join starts that way). Push to talk is the dock's key listener (`super::dock`); the arrows and
-//! Escape are the stage's own (`super::stage`).
-//! `crate::keys::bind_all` calls [`bind`] once per app.
+//! The voice area's key bindings (Task 17; packages/web/src/screens/voice/shortcuts.ts; desktop polish 1 Task 13): Ctrl+Shift+M
+//! mutes and Ctrl+Shift+D deafens by default, in a call or out of one (out of one the next join starts that way), acting
+//! on whichever call this device is in. The person may change both, and push to talk's key, in Settings -> Keyboard (D5).
+//! Mute and deafen are the device's (`<root>/desktop.json`, Jonas 2026-11-30), as the keymap and its handlers are the
+//! app's: a change in any instance's Settings -> Keyboard changes them everywhere. Push to talk is the instance's
+//! (`voice.pttChord`): it is the window root's key listener (`super::ptt_keys`), one per window. A Ctrl chord is bound
+//! with its Cmd twin too, as the web's `ctrlKey || metaKey` (and the other way round). The arrows and Escape are the
+//! stage's own (`super::stage`).
+//!
+//! [`bind`] binds the keys only; [`register_actions`] registers the app-wide handlers and the capture's keystroke
+//! interceptor, once per app (`crate::install`), so binding again (`crate::keys::rebind_all`) never adds a second handler.
+//! The keymap is rebuilt only when the device's keys change: at start ([`use_device`]), when an instance's older keys are
+//! adopted ([`adopt_from`], once per instance), and on a change in Settings -> Keyboard ([`set_key`]); never on a state
+//! publish.
+//!
+//! A set-key button ([`listen`]) takes every key while it listens, bound chords included: an interceptor sees the key
+//! before the keymap does, so pressing Ctrl+K to be refused does not open search. Nothing here logs a key or a chord.
 
-use gpui::{App, KeyBinding, actions};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use dilla_client::features::voice_prefs::VoiceError;
+use dilla_client::features::voice_prefs::ptt::{Chord, HeldModifiers};
+use dilla_client::prefs::Prefs;
+use gpui::{
+    Action, App, FocusHandle, Global, KeyBinding, KeystrokeEvent, WeakFocusHandle, Window,
+    WindowId, actions,
+};
+
+pub use dilla_client::features::voice_prefs::{VoiceAction, VoiceKeys};
+
+use crate::screens::user_settings::keys::SHORTCUTS;
 
 actions!(dilla_voice, [ToggleMute, ToggleDeafen]);
 
-/// Registers this area's bindings and their app-wide handlers.
-pub fn bind(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("ctrl-shift-m", ToggleMute, None),
-        KeyBinding::new("ctrl-shift-d", ToggleDeafen, None),
-        // Final review I3: Settings -> Keyboard prints ⌘+⇧+M and ⌘+⇧+D on macOS; the web takes either modifier.
-        KeyBinding::new("cmd-shift-m", ToggleMute, None),
-        KeyBinding::new("cmd-shift-d", ToggleDeafen, None),
-    ]);
-    cx.on_action(|_: &ToggleMute, cx| super::toggle_mute(cx));
-    cx.on_action(|_: &ToggleDeafen, cx| super::toggle_deafen(cx));
+/// Why a chord cannot be a voice action's key (D6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// A letter, a digit, Space, Enter, Tab or Escape, alone or with Shift (`Chord::types_text`), or no key at all.
+    TypesText,
+    /// Another dilla shortcut has it: the `strings.rs` key of that shortcut's name ("Already used for {action}").
+    UsedBy(&'static str),
 }
 
-/// The key of a push-to-talk chord as gpui names it (`voice.pttChord` holds the web's `KeyboardEvent.code`-like name:
-/// `Insert`, `KeyV`, `Digit1`, `Space`, `F13`).
-pub fn ptt_key(chord: &str) -> String {
-    let last = chord.rsplit('+').next().unwrap_or(chord);
-    let key = last
-        .strip_prefix("Key")
-        .or_else(|| last.strip_prefix("Digit"))
-        .unwrap_or(last);
-    key.to_ascii_lowercase()
+/// The `strings.rs` key of a voice action's name, as Settings -> Keyboard lists it.
+pub fn action_name(action: VoiceAction) -> &'static str {
+    match action {
+        VoiceAction::Mute => "signalSettings.keyboard.mute",
+        VoiceAction::Deafen => "signalSettings.keyboard.deafen",
+        VoiceAction::PushToTalk => "signalSettings.keyboard.ptt",
+    }
+}
+
+/// The name of what a binding of the keymap does, for "Already used for {action}": text editing for a text field's keys,
+/// else another shortcut.
+fn binding_name(binding: &KeyBinding) -> &'static str {
+    let in_text = binding.predicate().is_some_and(|p| {
+        let p = p.to_string();
+        p.contains(super::TEXT_FIELD_CONTEXT) || p.contains("TextView")
+    });
+    if in_text || binding.action().name().starts_with("input::") {
+        TEXT_EDITING
+    } else {
+        "signalSettings.keyboard.otherShortcut"
+    }
+}
+
+/// The modifiers of a bound keystroke (no AltGr: a binding never names it).
+fn bound_modifiers(m: &gpui::Modifiers) -> HeldModifiers {
+    HeldModifiers {
+        ctrl: m.control,
+        alt: m.alt,
+        meta: m.platform,
+        shift: m.shift,
+        altgr: false,
+    }
+}
+
+/// Whether `chord` may be `for_action`'s key with the voice keys `keys` (D6): it must not type text, and nothing else may
+/// use it or its Ctrl/Cmd twin: a fixed row of Settings -> Keyboard (named by its row), another voice action's key, or
+/// any other binding of the app's keymap in any context, a text field's editing keys included (the first key of a
+/// sequence counts: pressing it would wait for the rest).
+pub fn check_chord(
+    chord: &str,
+    keys: &VoiceKeys,
+    for_action: VoiceAction,
+    cx: &App,
+) -> Result<(), Refusal> {
+    let chord = Chord::parse(chord).ok_or(Refusal::TypesText)?;
+    if chord.types_text() {
+        return Err(Refusal::TypesText);
+    }
+    let taken = |other: &str| Chord::parse(other).is_some_and(|o| chord.same_keys(&o));
+    if let Some(fixed) = SHORTCUTS
+        .iter()
+        .find(|s| s.voice.is_none() && taken(s.keystroke))
+    {
+        return Err(Refusal::UsedBy(fixed.action));
+    }
+    if let Some(a) = VoiceAction::ALL
+        .into_iter()
+        .filter(|a| *a != for_action)
+        .find(|a| keys.get(*a).is_some_and(taken))
+    {
+        return Err(Refusal::UsedBy(action_name(a)));
+    }
+    let keymap = cx.key_bindings();
+    let keymap = keymap.borrow();
+    let names: Vec<&'static str> = keymap
+        .bindings()
+        .filter(|b| {
+            !is_voice_binding(b)
+                && b.keystrokes().first().is_some_and(|k| {
+                    let k = k.inner();
+                    chord.same_keys(&Chord::of(&k.key, bound_modifiers(&k.modifiers)))
+                })
+        })
+        .map(binding_name)
+        .collect();
+    // A chord a text field edits with is named so, whatever else also binds it.
+    match names.iter().find(|n| **n == TEXT_EDITING).or(names.first()) {
+        Some(name) => Err(Refusal::UsedBy(name)),
+        None => Ok(()),
+    }
+}
+
+const TEXT_EDITING: &str = "signalSettings.keyboard.textEditing";
+
+/// The mute and deafen keys bound now, app-wide: the device's ([`use_device`]), the defaults until they are read.
+#[derive(Default)]
+struct Bound(VoiceKeys);
+impl Global for Bound {}
+
+/// The device's prefs (`<root>/desktop.json`), where the mute and deafen keys are kept; none in a fixture's or a test's
+/// app, whose keys then live only in [`Bound`].
+struct Device(Prefs);
+impl Global for Device {}
+
+/// The instances whose older keys were looked at ([`adopt_from`]), by their prefs file.
+#[derive(Default)]
+struct Adopted(HashSet<PathBuf>);
+impl Global for Adopted {}
+
+/// The mute and deafen keys bound now (`ptt` is always `None`: push to talk is the instance's).
+pub fn bound(cx: &App) -> VoiceKeys {
+    cx.try_global::<Bound>()
+        .map(|b| b.0.clone())
+        .unwrap_or_default()
+}
+
+/// The chords a voice action binds: the chord and its Ctrl/Cmd twin.
+fn chords(keystroke: &str) -> Vec<String> {
+    let Some(chord) = Chord::parse(keystroke) else {
+        return Vec::new();
+    };
+    std::iter::once(chord.keystroke())
+        .chain(chord.twin().map(|t| t.keystroke()))
+        .collect()
+}
+
+/// Binds the mute and deafen keys bound now ([`bound`]): keys only, the handlers are [`register_actions`]'.
+pub fn bind(cx: &mut App) {
+    let keys = bound(cx);
+    let mut bindings = Vec::new();
+    for (keystroke, action, voice) in [
+        (
+            &keys.mute,
+            Box::new(ToggleMute) as Box<dyn Action>,
+            VoiceAction::Mute,
+        ),
+        (&keys.deafen, Box::new(ToggleDeafen), VoiceAction::Deafen),
+    ] {
+        // The system-wide portal owns the action: its edge toggles, whatever has the focus (#161, fix round 1c).
+        if crate::native::global_keys::suspended(voice, cx) {
+            continue;
+        }
+        for chord in chords(keystroke) {
+            if let Ok(b) = KeyBinding::load(&chord, action.boxed_clone(), None, false, None, cx) {
+                bindings.push(b);
+            }
+        }
+    }
+    cx.bind_keys(bindings);
+}
+
+/// Whether `binding` is one [`bind`] made.
+pub fn is_voice_binding(binding: &KeyBinding) -> bool {
+    let action = binding.action();
+    action.partial_eq(&ToggleMute) || action.partial_eq(&ToggleDeafen)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times the mute handler ran (`rebinding_twice_keeps_one_handler`).
+    pub(crate) static MUTE_HANDLED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Registers the app-wide handlers of mute and deafen and the set-key capture's interceptor: once per app.
+pub fn register_actions(cx: &mut App) {
+    cx.on_action(|_: &ToggleMute, cx| {
+        #[cfg(test)]
+        MUTE_HANDLED.with(|n| n.set(n.get() + 1));
+        super::toggle_mute(cx);
+    });
+    cx.on_action(|_: &ToggleDeafen, cx| super::toggle_deafen(cx));
+    cx.intercept_keystrokes(intercept).detach();
+}
+
+/// Binds the mute and deafen keys of `keys` from now on, when they differ from the keys bound now. Push to talk is not a
+/// binding: the window's root listener reads its key.
+pub fn sync(keys: VoiceKeys, cx: &mut App) {
+    let keys = VoiceKeys { ptt: None, ..keys };
+    if bound(cx) == keys {
+        return;
+    }
+    cx.set_global(Bound(keys));
+    crate::keys::rebind_all(cx);
+    // System-wide shortcuts follow a rebind (#161).
+    crate::native::global_keys::refresh(cx);
+}
+
+/// The device's prefs are `device` from now on: its mute and deafen keys are bound (as a window of the app opens).
+pub fn use_device(device: Prefs, cx: &mut App) {
+    if cx
+        .try_global::<Device>()
+        .is_some_and(|d| d.0.path() == device.path())
+    {
+        return;
+    }
+    let keys = VoiceKeys::read(Some(&device), None);
+    cx.set_global(Device(device.clone()));
+    sync(keys, cx);
+    // The device's system-wide switch, as the person left it (#161, off by default).
+    crate::native::global_keys::use_device(&device, cx);
+}
+
+/// The device's prefs, when the app has them.
+pub fn device(cx: &App) -> Option<Prefs> {
+    cx.try_global::<Device>().map(|d| d.0.clone())
+}
+
+/// Once per instance (its first state publish in a window): a mute or deafen key an earlier build kept in `instance`'s
+/// prefs moves to the device's when the device has none, and is bound. Later calls for the instance read nothing.
+pub fn adopt_from(instance: &Prefs, cx: &mut App) {
+    let adopted = &mut cx.default_global::<Adopted>().0;
+    if adopted.contains(instance.path()) {
+        return;
+    }
+    adopted.insert(instance.path().to_path_buf());
+    let Some(device) = device(cx) else {
+        return;
+    };
+    match VoiceKeys::adopt(&device, instance) {
+        Ok(true) => sync(VoiceKeys::read(Some(&device), None), cx),
+        Ok(false) => {}
+        Err(e) => log::warn!("keyboard: an instance's voice keys were not moved: {e}"),
+    }
+}
+
+/// Sets mute's or deafen's key (`None`: its default) on this device: written to the device's prefs (when the app has
+/// them) and bound in every window. Push to talk is the instance's (`Setting::PttChord`); it is refused here.
+pub fn set_key(action: VoiceAction, chord: Option<&str>, cx: &mut App) -> Result<(), VoiceError> {
+    if action == VoiceAction::PushToTalk {
+        return Err(VoiceError::Invalid);
+    }
+    let next = bound(cx).with(action, chord)?;
+    if let Some(device) = device(cx) {
+        VoiceKeys::apply(&device, action, chord)?;
+    }
+    sync(next, cx);
+    Ok(())
+}
+
+/// Push to talk's chord, from a stored `voice.pttChord` (an older build's `Insert` reads as `insert`).
+pub fn ptt_key(chord: &str) -> Option<Chord> {
+    dilla_client::features::voice_prefs::ptt::stored_chord(Some(chord))
+        .and_then(|c| Chord::parse(&c))
+}
+
+/// What a listening set-key button does with the next key (GPUI's key name and the modifiers held); `false`: its
+/// section is gone, and the capture ends.
+pub type OnCaptureKey = Rc<dyn Fn(&str, HeldModifiers, &mut Window, &mut App) -> bool>;
+
+/// What a capture's section does when another capture takes over (it shows it is no longer listening).
+pub type OnCaptureCancel = Rc<dyn Fn(&mut App)>;
+
+/// The set-key button that listens now: its window, its focus and what it does with a key.
+struct Listening {
+    token: u64,
+    window: WindowId,
+    focus: WeakFocusHandle,
+    on_key: OnCaptureKey,
+    on_cancel: OnCaptureCancel,
+}
+
+#[derive(Default)]
+struct Capture {
+    now: Option<Listening>,
+    next_token: u64,
+}
+impl Global for Capture {}
+
+/// A set-key button starts listening: every key pressed in `window` while `focus` holds the focus goes to `on_key`, and to
+/// nothing else (no binding, no other listener), except Tab, which leaves the button and so ends the capture. A capture
+/// that was listening (in this window or another) is cancelled: its `on_cancel` runs. Returns the capture's token, for
+/// [`stop_listening`].
+pub fn listen(
+    window: &Window,
+    focus: &FocusHandle,
+    on_key: OnCaptureKey,
+    on_cancel: OnCaptureCancel,
+    cx: &mut App,
+) -> u64 {
+    let capture = cx.default_global::<Capture>();
+    capture.next_token += 1;
+    let token = capture.next_token;
+    let before = capture.now.replace(Listening {
+        token,
+        window: window.window_handle().window_id(),
+        focus: focus.downgrade(),
+        on_key,
+        on_cancel,
+    });
+    if let Some(before) = before {
+        (before.on_cancel)(cx);
+    }
+    token
+}
+
+/// The capture `token` stops listening (a later capture is left alone).
+pub fn stop_listening(token: u64, cx: &mut App) {
+    if let Some(capture) = cx.try_global::<Capture>()
+        && capture.now.as_ref().is_some_and(|l| l.token == token)
+    {
+        cx.global_mut::<Capture>().now = None;
+    }
+}
+
+/// Whether a capture listens now (tests).
+pub fn listening(cx: &App) -> bool {
+    cx.try_global::<Capture>().is_some_and(|c| c.now.is_some())
+}
+
+/// The modifiers of a keystroke, with AltGr as the platform reports it.
+pub fn held(modifiers: &gpui::Modifiers) -> HeldModifiers {
+    HeldModifiers {
+        altgr: super::altgr_held(),
+        ..bound_modifiers(modifiers)
+    }
+}
+
+fn intercept(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
+    let Some(listening) = cx.try_global::<Capture>().and_then(|c| c.now.as_ref()) else {
+        return;
+    };
+    if listening.window != window.window_handle().window_id() {
+        return;
+    }
+    let token = listening.token;
+    if !listening
+        .focus
+        .upgrade()
+        .is_some_and(|f| f.is_focused(window))
+    {
+        // The button is gone or lost the focus some other way (a click elsewhere): the capture is over.
+        let on_cancel = listening.on_cancel.clone();
+        stop_listening(token, cx);
+        on_cancel(cx);
+        return;
+    }
+    if event.keystroke.key == "tab" {
+        return;
+    }
+    let on_key = listening.on_key.clone();
+    cx.stop_propagation();
+    if !on_key(
+        &event.keystroke.key,
+        held(&event.keystroke.modifiers),
+        window,
+        cx,
+    ) {
+        stop_listening(token, cx);
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ptt_key;
+    use super::*;
 
+    fn check(
+        chord: &str,
+        keys: &VoiceKeys,
+        action: VoiceAction,
+        cx: &mut gpui::TestAppContext,
+    ) -> Result<(), Refusal> {
+        cx.update(|cx| check_chord(chord, keys, action, cx))
+    }
+
+    /// D6: a chord another dilla shortcut uses is refused, with that shortcut's name; a text field's editing keys too
+    /// (Ctrl+C copies, Ctrl+A selects all); a chord that types text too.
+    #[gpui::test]
+    fn a_chord_used_elsewhere_is_refused(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let keys = VoiceKeys::default();
+        let mut used = |chord: &str, action: VoiceAction| check(chord, &keys, action, cx);
+        assert_eq!(
+            used("ctrl-k", VoiceAction::Mute),
+            Err(Refusal::UsedBy("signalSettings.keyboard.search"))
+        );
+        // The Cmd twin of a fixed chord is that shortcut's as well.
+        assert_eq!(
+            used("cmd-k", VoiceAction::PushToTalk),
+            Err(Refusal::UsedBy("signalSettings.keyboard.search"))
+        );
+        assert_eq!(
+            used("ctrl-end", VoiceAction::Deafen),
+            Err(Refusal::UsedBy("signalSettings.keyboard.jump"))
+        );
+        assert_eq!(
+            used("ctrl-/", VoiceAction::Deafen),
+            Err(Refusal::UsedBy("signalSettings.keyboard.searchSlash"))
+        );
+        // Mute's chord is refused for deafen and push to talk.
+        assert_eq!(
+            used("ctrl-shift-m", VoiceAction::Deafen),
+            Err(Refusal::UsedBy("signalSettings.keyboard.mute"))
+        );
+        assert_eq!(
+            used("cmd-shift-m", VoiceAction::PushToTalk),
+            Err(Refusal::UsedBy("signalSettings.keyboard.mute"))
+        );
+        // A text field's keys, bound in its context, and their Cmd twins.
+        for editing in ["ctrl-c", "ctrl-a", "ctrl-v", "cmd-c"] {
+            assert_eq!(
+                used(editing, VoiceAction::Mute),
+                Err(Refusal::UsedBy("signalSettings.keyboard.textEditing")),
+                "{editing}"
+            );
+        }
+        // An action's own chord is no conflict, and a free chord passes.
+        assert_eq!(used("ctrl-shift-m", VoiceAction::Mute), Ok(()));
+        assert_eq!(used("ctrl-alt-f9", VoiceAction::Mute), Ok(()));
+        assert_eq!(used("f5", VoiceAction::PushToTalk), Ok(()));
+        assert_eq!(used("ctrl-f14", VoiceAction::PushToTalk), Ok(()));
+        for text in ["m", "1", "space", "escape", "shift-a", "nonsense-key"] {
+            assert_eq!(
+                used(text, VoiceAction::PushToTalk),
+                Err(Refusal::TypesText),
+                "{text}"
+            );
+        }
+        // Jonas 2026-11-30, "Refuse all printable": punctuation and symbols type too, for every voice action (review
+        // I1: mute on `-` would eat every `-` typed in Dilla, and system-wide in every app).
+        for action in VoiceAction::ALL {
+            for text in ["-", "`", "§", "+", "/", "'", "shift--"] {
+                assert_eq!(
+                    used(text, action),
+                    Err(Refusal::TypesText),
+                    "{text} for {action:?}"
+                );
+            }
+        }
+        assert_eq!(used("ctrl-§", VoiceAction::Mute), Ok(()));
+        let with_ptt = VoiceKeys {
+            ptt: Some("f5".into()),
+            ..VoiceKeys::default()
+        };
+        assert_eq!(
+            check("f5", &with_ptt, VoiceAction::Mute, cx),
+            Err(Refusal::UsedBy("signalSettings.keyboard.ptt"))
+        );
+    }
+
+    /// An older build's `voice.pttChord` (`Insert`, `F13`) still binds push to talk, as the same key.
     #[test]
-    fn a_chord_names_its_key_as_gpui_does() {
-        assert_eq!(ptt_key("Insert"), "insert");
-        assert_eq!(ptt_key("KeyV"), "v");
-        assert_eq!(ptt_key("Ctrl+Digit1"), "1");
-        assert_eq!(ptt_key("Space"), "space");
+    fn a_stored_old_chord_still_works() {
+        let none = HeldModifiers::default();
+        assert!(ptt_key("Insert").is_some_and(|c| c.matches("insert", none)));
+        assert!(ptt_key("F13").is_some_and(|c| c.matches("f13", none)));
+        assert!(ptt_key("ScrollLock").is_some_and(|c| c.matches("scroll_lock", none)));
+        let ctrl = HeldModifiers { ctrl: true, ..none };
+        assert!(ptt_key("ctrl-space").is_some_and(|c| c.matches("space", ctrl)));
+        assert!(!ptt_key("ctrl-space").is_some_and(|c| c.matches("space", none)));
+        assert_eq!(ptt_key("KeyA"), None);
+        assert_eq!(ptt_key("a"), None);
+    }
+
+    fn actions_on(keystroke: &'static str, cx: &mut gpui::TestAppContext) -> Vec<&'static str> {
+        let input = [gpui::Keystroke::parse(keystroke).unwrap()];
+        cx.update(|cx| {
+            cx.all_bindings_for_input(&input)
+                .iter()
+                .map(|b| b.action().name())
+                .collect()
+        })
+    }
+
+    /// Binding again (after a rebind) never adds a second handler: one press of mute runs it once.
+    #[gpui::test]
+    fn rebinding_twice_keeps_one_handler(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        cx.update(|cx| {
+            crate::keys::rebind_all(cx);
+            crate::keys::rebind_all(cx);
+        });
+        MUTE_HANDLED.with(|n| n.set(0));
+        cx.update(|cx| cx.dispatch_action(&ToggleMute));
+        cx.run_until_parked();
+        assert_eq!(MUTE_HANDLED.with(std::cell::Cell::get), 1);
+        // And each chord is bound once.
+        assert_eq!(actions_on("ctrl-shift-m", cx), ["dilla_voice::ToggleMute"]);
+        // Every other binding is still there: search, and the text field's own keys.
+        assert!(actions_on("ctrl-k", cx).contains(&"dilla_search::OpenSearch"));
+        let before = cx.update(|cx| cx.key_bindings().borrow().bindings().len());
+        cx.update(crate::keys::rebind_all);
+        let after = cx.update(|cx| cx.key_bindings().borrow().bindings().len());
+        assert_eq!(before, after);
+    }
+
+    /// A rebound mute key is bound with its Cmd twin (as the default is, on macOS too), and the old key is let go.
+    #[gpui::test]
+    fn the_cmd_twin_follows_a_rebind(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        assert_eq!(actions_on("cmd-shift-m", cx), ["dilla_voice::ToggleMute"]);
+        cx.update(|cx| set_key(VoiceAction::Mute, Some("ctrl-alt-f9"), cx))
+            .unwrap();
+        assert_eq!(actions_on("ctrl-alt-f9", cx), ["dilla_voice::ToggleMute"]);
+        assert_eq!(actions_on("alt-cmd-f9", cx), ["dilla_voice::ToggleMute"]);
+        assert!(actions_on("ctrl-shift-m", cx).is_empty());
+        assert!(actions_on("cmd-shift-m", cx).is_empty());
+        assert_eq!(
+            actions_on("ctrl-shift-d", cx),
+            ["dilla_voice::ToggleDeafen"]
+        );
+        cx.update(|cx| set_key(VoiceAction::Mute, None, cx))
+            .unwrap();
+        assert_eq!(actions_on("ctrl-shift-m", cx), ["dilla_voice::ToggleMute"]);
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dilla-voice-keys-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn keymap_version(cx: &mut gpui::TestAppContext) -> gpui::KeymapVersion {
+        cx.update(|cx| cx.key_bindings().borrow().version())
+    }
+
+    /// Jonas 2026-11-30: mute and deafen are the device's. The device's keys are bound at start and written on a change;
+    /// two instances whose older prefs disagree cannot flip the keymap (the first one's key is adopted once, the second's
+    /// never replaces it), and an instance's state publishes, however many, do not rebuild the keymap.
+    #[gpui::test]
+    fn the_keys_are_the_devices_and_instances_cannot_flip_them(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let root = scratch("device");
+        let device = Prefs::app(&root);
+        device
+            .set(
+                dilla_client::features::voice_prefs::values::DEAFEN_CHORD,
+                &"shift-f10",
+            )
+            .unwrap();
+        cx.update(|cx| use_device(device.clone(), cx));
+        assert_eq!(cx.update(|cx| bound(cx)).deafen, "shift-f10");
+        let a_dir = scratch("a");
+        let b_dir = scratch("b");
+        let (a, b) = (Prefs::instance(&a_dir), Prefs::instance(&b_dir));
+        let mute = dilla_client::features::voice_prefs::values::MUTE_CHORD;
+        a.set(mute, &"ctrl-alt-f9").unwrap();
+        b.set(mute, &"ctrl-alt-f8").unwrap();
+        cx.update(|cx| adopt_from(&a, cx));
+        assert_eq!(cx.update(|cx| bound(cx)).mute, "ctrl-alt-f9");
+        let settled = keymap_version(cx);
+        for _ in 0..5 {
+            cx.update(|cx| {
+                adopt_from(&b, cx);
+                adopt_from(&a, cx);
+            });
+        }
+        assert_eq!(
+            cx.update(|cx| bound(cx)).mute,
+            "ctrl-alt-f9",
+            "B never takes over"
+        );
+        assert!(
+            keymap_version(cx) == settled,
+            "publishes do not rebuild the keymap"
+        );
+        // A change in Settings -> Keyboard is the device's, for every instance.
+        cx.update(|cx| set_key(VoiceAction::Mute, Some("ctrl-alt-f7"), cx))
+            .unwrap();
+        assert_eq!(device.get::<String>(mute).as_deref(), Some("ctrl-alt-f7"));
+        assert_eq!(
+            VoiceKeys::read(Some(&Prefs::app(&root)), None).mute,
+            "ctrl-alt-f7"
+        );
+        assert_eq!(actions_on("ctrl-alt-f7", cx), ["dilla_voice::ToggleMute"]);
+        // Push to talk is never set here.
+        assert_eq!(
+            cx.update(|cx| set_key(VoiceAction::PushToTalk, Some("f5"), cx)),
+            Err(VoiceError::Invalid)
+        );
+        for dir in [root, a_dir, b_dir] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }

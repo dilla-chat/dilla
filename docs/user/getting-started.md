@@ -710,7 +710,7 @@ them encrypted. This device decrypts them and keeps a copy in that same store, i
 that only this device can unwrap. The next time you open the instance in the app, it signs in with
 its device key, without a password. (Nothing here has had an independent security review yet. Each device of
 a contact is checked against that person's signed device list, but the first key this device sees for a person
-is only "first seen", not verified, until you compare safety numbers; see [section 10](#10-privacy-search-and-settings).)
+is only "Not compared yet" until you compare safety numbers; see [section 10](#10-privacy-search-and-settings).)
 
 What follows from that:
 
@@ -827,11 +827,12 @@ The bottom left of the app is yours, across the rail and the channel list:
   or in a call. The member list groups people by role and shows who is online; offline and invisible people sit
   together at the bottom, and the headings of roles shown apart carry the role's colour.
 
-While you are in a call, [the call panel](voice.md#the-call-panel) sits above the user panel, and the call's own
-controls run along the bottom beside it.
+While you are in a call and read anything but the call itself, [the call panel](voice.md#the-call-panel) sits above the
+user panel, with the call's name, its connection and **leave**. On the call's own stage the panel steps aside: the
+stage's toolbar, at the bottom centre of the stage, has mute, deafen, camera, share screen and leave.
 
-![The bottom row in a call: Ada's user panel ("in Lounge") with mute and deafen, the channel Lounge with "— ms", and
-Mute, Deafen, Camera, Share and Leave](screenshots/voice-dock.png)
+![The call dock in the sidebar while Ada reads #general: the card for the channel Lounge with Leave, above Ada's
+user panel ("in Lounge") with mute and deafen](screenshots/voice-dock.png)
 
 ### Keyboard
 
@@ -1274,22 +1275,27 @@ Other people's changes show in your member list the next time it is read, which 
 
 ### Contacts and safety numbers
 
-![Settings → Privacy with three contacts: Björn "verified" with his key, and Lin and Mira "First seen here — not
-verified", each with Compare with and the name](screenshots/privacy-section.png)
+![Settings → Privacy with three contacts, one state under each name: Björn "Verified", and Lin and Mira "Not compared
+yet" ("Safety number changed" shows the same way when a key changes), each with "Compare safety numbers with" and the
+name](screenshots/privacy-section.png)
 
 Before this device shows a message, it checks that the device which sent it is on its owner's signed device list.
 The first key it sees for a person is kept as that person's key. **Settings → privacy** lists the people you share
 a conversation with:
 
-- "First seen here — not verified": "This is the first key this device saw for {name}. The server could have shown
-  a different one. Compare numbers to verify." First sight is not verification: an instance can show this device a
-  different key, or hold back a newer device list, the first time it meets a person, and nothing here can tell.
-- "verified": you compared numbers with this person.
+- "Not compared yet": you have not compared numbers with this person. This is the first key this device saw for
+  them, and the server could have shown a different one. First sight is not verification: an instance can show this
+  device a different key, or hold back a newer device list, the first time it meets a person, and nothing here can
+  tell.
+- "Verified": you compared numbers with this person.
+- "Safety number changed": the person's key is not the one this device had. A shield banner says "{name}’s safety
+  number changed. Compare before sending." and sending pauses until you compare the new number (see "When a contact's
+  safety number changes" below).
 - "This device is not on the contact’s list.": a device of this person is not on their list, or their list could
   not be read yet. Its messages are not shown, and there is no **Compare** until the list is read.
 
 Verification belongs to this device: a second device of your account keeps its own list and starts again at
-"First seen here — not verified".
+"Not compared yet".
 
 To verify someone:
 
@@ -1300,12 +1306,11 @@ To verify someone:
 3. Read the 12 blocks to each other "in person or on a call you started yourself": a voice call that one of you
    started independently, not a link or a message the instance delivered. **Copy number** only copies it; copying
    approves nothing.
-4. Only when all 12 blocks match, tick "Yes, all 12 blocks match" and press **All 12 blocks match**. The dialog
-   closes and the person shows as "verified" with the key you compared. **Close** leaves without approving.
+4. Only when all 12 blocks match, tick "Yes, all 12 blocks match" and press **Mark as verified**. The dialog
+   closes and the person shows as "Verified" with the key you compared. **Close** leaves without approving.
 
-![The dialog "Compare safety numbers" for Mira: "This contact’s identity changed. Compare the number before
-sending.", public key (closed), the 12 blocks of five digits, Copy number, show qr, the box "Yes, all 12 blocks match",
-Close and All 12 blocks match](screenshots/privacy-compare.png)
+![The dialog "Compare safety numbers" for Mira: "Mira · Safety number changed", public key (closed), the 12 blocks of five digits, Copy number, show qr, the box "Yes, all 12 blocks match",
+Close and Mark as verified](screenshots/privacy-compare.png)
 
 If the key changes while the dialog is open, it says "The key changed while you compared. Close this and compare
 the new number." and approves nothing.
@@ -1313,27 +1318,28 @@ the new number." and approves nothing.
 A number needs a conversation you share: for someone you share none with, Privacy says "Open a conversation with
 this person to compare numbers." and shows no number.
 
-### When a contact's identity changes
+### When a contact's safety number changes
 
-![A direct message with Mira after her identity changed: the alert "This contact’s identity changed. Compare the
-number before sending." with Compare with Mira at the top, and the same line under the message
-field](screenshots/dms-identity-changed.png)
+![A direct message with Mira after her safety number changed: the alert "Mira’s safety number changed. Compare before
+sending." with Compare safety numbers with Mira at the top, and "This contact’s safety number changed. Compare before
+sending." under the message field](screenshots/dms-identity-changed.png)
 
-When a contact's identity key changes, the app shows the alert "This contact’s identity changed. Compare the number
-before sending." with **Compare with {name}**, and sending pauses in every conversation you share with that person:
-the message field and a reply in a thread show the same line instead of sending, and an edit of your own message
+When a contact's identity key changes, their safety number changes, and the app shows the alert "{name}’s safety
+number changed. Compare before sending." with **Compare safety numbers with {name}**, and sending pauses in every
+conversation you share with that person: the message field and a reply in a thread say "This contact’s safety number
+changed. Compare before sending." instead of sending, and an edit of your own message
 does not open while the conversation is paused. A
 send is refused before it leaves this device, so nothing reaches the conversation. Nothing you received before is
 removed. What they send under the new key waits, and shows once you compare the new number and approve it. Sending in
 a conversation starts again when you compare the new number (the steps above), or, in that one conversation only,
 when that person's changed device is removed from it ("You can send in this conversation after this member leaves.
-Their changed identity is still unverified elsewhere."). **Compare with {name}** on the alert opens the comparison;
-so does **Compare with {name}** in Settings → Privacy.
+Their changed safety number is still unverified elsewhere."). **Compare safety numbers with {name}** on the alert
+opens the comparison; so does **Compare safety numbers with {name}** in Settings → Privacy.
 
-![Settings → Privacy with Mira's identity changed: the alert "This contact’s identity changed. Compare the number
-before sending." and Compare with Mira](screenshots/privacy-changed.png)
+![Settings → Privacy with Mira's safety number changed: her row says "Safety number changed" with Compare safety
+numbers with Mira](screenshots/privacy-changed.png)
 
-If no device list shows the new key, there is nothing to compare yet: the alert says "This contact’s identity
+If no device list shows the new key, there is nothing to compare yet: the alert says "This contact’s safety number
 changed, but no device list shows the new key, so there is nothing to compare yet. Sending is paused where their
 changed device is a member until it’s removed." and has no **Compare**.
 
@@ -1429,7 +1435,7 @@ second copy, so two copies never fight over one conversation.
 - The first key seen for a person is trusted as first seen until you compare numbers, and an instance can hold back
   a newer device list at that moment. Numbers are compared by reading them aloud (the QR code is shown for reading, nothing scans it), and there is no number for
   someone you share no conversation with. Privacy shows no date for a verification. Verifications belong to the
-  app that made them: your other devices start again at "First seen here — not verified".
+  app that made them: your other devices start again at "Not compared yet".
 - If your account's identity key changes on another device, a device still on the old key shows the "different
   identity" warning in your conversations and must sign in again (section 6); it cannot be compared.
 - After a restart, Privacy forgets that a changed contact left a conversation (the contact still shows as changed

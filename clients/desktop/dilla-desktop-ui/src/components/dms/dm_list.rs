@@ -1,9 +1,8 @@
 //! The Home sidebar's DM list (packages/ui ChannelList on `/dm`, ChannelList.css): the title in the server head's
 //! display serif (Shell.tsx passes `titleKind="server"`), the square-pen "message someone" button and the host's menu
-//! (the DM defaults' ⌄) in the head, the stats line (online, conversations), the section label in tracked
-//! capitals over a hairline, and the DMs as person rows (Row with `person`, 42px), each with its context menu (a
-//! right-click; ChannelList.tsx `rowMenu`, Ruling Z: a DM's call and pins). Automation ids: `dm-list`, `dm-new`,
-//! `dm-<i>` (a row); test selector `dm-row-<i>`.
+//! (the DM defaults' ⌄) in the head, the stats line (online, conversations), a hairline, and the DMs as person rows
+//! (Row with `person`, 42px), each with its context menu (a right-click; ChannelList.tsx `rowMenu`, Ruling Z: a DM's
+//! call and pins). Automation ids: `dm-list`, `dm-new`, `dm-<i>` (a row); test selector `dm-row-<i>`.
 
 use std::rc::Rc;
 
@@ -15,9 +14,9 @@ use gpui::{
 use crate::components::icon_button::{IconButton, IconButtonSize};
 use crate::components::row::{Person, Row, RowKind};
 use crate::icon_names::IconName;
-use crate::metrics::{Density, LABEL_TRACKING_WIDE};
+use crate::metrics::Density;
 use crate::text::{Face, line, line_height};
-use crate::tokens::{color, font, layout, text};
+use crate::tokens::{color, text};
 
 /// `.d-channel-list__empty`: `padding: 1rem var(--row-pad-x)`.
 const EMPTY_PAD_Y: f32 = 16.0;
@@ -32,10 +31,6 @@ pub struct DmItem {
     pub mentions: u32,
 }
 
-/// `.d-channel-list__section`: 14px above its label box, and the 1px hairline over it.
-const SECTION_PAD_TOP: f32 = 14.0;
-const HAIRLINE: f32 = 1.0;
-
 type Select = Rc<dyn Fn(usize, &mut Window, &mut App) + 'static>;
 type Menu = Rc<dyn Fn(usize, Point<Pixels>, &mut Window, &mut App) + 'static>;
 type Click = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -44,7 +39,7 @@ type Click = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 pub struct DmList {
     title: SharedString,
     stats: Vec<SharedString>,
-    section: SharedString,
+    live: bool,
     empty: SharedString,
     new_label: SharedString,
     items: Vec<DmItem>,
@@ -56,13 +51,14 @@ pub struct DmList {
 }
 
 impl DmList {
-    /// `stats` are the stats line's parts (`shell.dms.online`, `shell.dms.count`), `section` the section label
-    /// (`shell.dms.section`), `empty` the empty list's line (`shell.dms.empty`), `new_label` the head button's name
-    /// (`shell.dms.new`).
+    /// `stats` are the stats line's parts (`shell.dms.online`, `shell.dms.count`), `empty` the empty list's line
+    /// (`shell.dms.empty`), `new_label` the head button's name (`shell.dms.new`). The list has no section label of its
+    /// own: it would repeat the title above it.
+    ///
+    /// The stats line's dot is live (green) from [`Self::live`], grey until then.
     pub fn new(
         title: impl Into<SharedString>,
         stats: Vec<SharedString>,
-        section: impl Into<SharedString>,
         empty: impl Into<SharedString>,
         new_label: impl Into<SharedString>,
         items: Vec<DmItem>,
@@ -70,7 +66,7 @@ impl DmList {
         Self {
             title: title.into(),
             stats,
-            section: section.into(),
+            live: true,
             empty: empty.into(),
             new_label: new_label.into(),
             items,
@@ -80,6 +76,12 @@ impl DmList {
             on_menu: None,
             menu: None,
         }
+    }
+
+    /// Whether anyone is online: the stats line's dot is the live green, else `--fg-4`.
+    pub fn live(mut self, live: bool) -> Self {
+        self.live = live;
+        self
     }
 
     /// The head's menu after the "message someone" button (Shell.tsx `dmsMenu`, the host's own `ActionMenu`).
@@ -119,8 +121,13 @@ impl DmList {
     }
 }
 
+/// The stats line's 6px dot: the live green while anyone is online, `--fg-4` at zero.
+pub fn stat_dot(live: bool) -> gpui::Hsla {
+    if live { color::OK } else { color::FG_4 }
+}
+
 /// The rows' step: a person row (42px) carries its own 1px margins (`.d-chrow[data-person] { margin: 1px 0 }` in a flow-root
-/// `li`), and the cells add no gap of their own, so the first row starts 1px under the section label and rows step 44px.
+/// `li`), and the cells add no gap of their own, so rows step 44px.
 pub const ROW_PITCH: f32 = crate::components::row::PERSON_HEIGHT + 2.0;
 
 impl RenderOnce for DmList {
@@ -180,33 +187,13 @@ impl RenderOnce for DmList {
                         .flex()
                         .items_center()
                         .gap(px(5.0))
-                        .child(div().size(px(6.0)).rounded_full().bg(color::OK))
+                        .child(div().size(px(6.0)).rounded_full().bg(stat_dot(self.live)))
                         .child(meta(s)),
                 );
             } else {
                 stats = stats.child(meta("·".into())).child(meta(s));
             }
         }
-        // `.d-channel-list__section` is content-box: its 1.625rem label box under 14px of padding and the hairline.
-        let section = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .h(layout::ROW_H_SUB + px(SECTION_PAD_TOP + HAIRLINE))
-            .pt(px(SECTION_PAD_TOP))
-            .px(px(16.0))
-            .border_t_1()
-            .border_color(color::HAIRLINE)
-            .child(
-                line(
-                    self.section.to_uppercase(),
-                    text::MICRO,
-                    crate::text::root_line_height(text::MICRO),
-                    color::FG_3,
-                )
-                .weight(font::WEIGHT_LABEL)
-                .tracking(LABEL_TRACKING_WIDE),
-            );
         // ChannelList.tsx: with no DMs the list's body is `.d-channel-list__empty` alone (no section label), `1rem
         // var(--row-pad-x)` around a line in the root's `--line-height`, both with the window's density.
         if self.items.is_empty() {
@@ -260,14 +247,16 @@ impl RenderOnce for DmList {
             .flex_col()
             .child(head)
             .child(stats)
-            .child(section)
             .child(
                 div()
                     .id("dm-list")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    // `.d-channel-list__section + .d-channel-list__list`: no top padding under the label.
+                    // The hairline the section label carried, then the channel list's own 4px above the rows.
+                    .border_t_1()
+                    .border_color(color::HAIRLINE)
+                    .pt(px(4.0))
                     .px(px(8.0))
                     .flex()
                     .flex_col()
@@ -279,6 +268,12 @@ impl RenderOnce for DmList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_live_dot_is_grey_at_zero() {
+        assert_eq!(stat_dot(false), color::FG_4);
+        assert_eq!(stat_dot(true), color::OK);
+    }
 
     #[test]
     fn person_rows_step_by_their_own_44px() {

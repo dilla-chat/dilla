@@ -1,7 +1,9 @@
 //! The safety-number comparison (packages/ui SafetyCompare in settings/Privacy, Flow 05): a dialog over the window that
 //! shows the twelve groups for exactly the key it would approve, the key itself behind a disclosure, and the QR on
-//! request. "All 12 blocks match" approves only once the person ticked the confirmation for exactly this comparison
-//! (`state::trust::compare_permitted`); Copy puts the number on the clipboard and approves nothing.
+//! request. For a contact first seen here it also says what that means (`privacy.firstSeen`, the only place that paragraph
+//! shows: desktop polish 1, D10). "Mark as verified" approves only once the person ticked "Yes, all 12 blocks match" for
+//! exactly this comparison (`state::trust::compare_permitted`; D11 keeps the check box as deliberate friction); Copy puts
+//! the number on the clipboard and approves nothing.
 //!
 //! The number and the approval come from the core through the client (`Trust::safety_number`, `Trust::verify`). The
 //! dialog never approves a key other than the one it showed: when the trust slice's comparison key moves while it is
@@ -36,7 +38,7 @@ use crate::strings::{t, tf};
 pub struct CompareModel {
     pub open: bool,
     pub user: Option<UserId>,
-    /// The key the number was worked out for, and the only key "All 12 blocks match" approves.
+    /// The key the number was worked out for, and the only key "Mark as verified" approves.
     pub approved_umk: Option<String>,
     pub groups: Vec<String>,
     /// The number is being worked out.
@@ -175,7 +177,7 @@ pub fn toggle_confirm(wid: WindowId, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Whether "All 12 blocks match" would approve now, against the trust slice of `state`: a verifiable contact whose
+/// Whether "Mark as verified" would approve now, against the trust slice of `state`: a verifiable contact whose
 /// comparison key is still the one shown, twelve groups, and the person's confirmation of exactly this comparison.
 pub fn permitted(state: &AppState, wid: WindowId, cx: &App) -> bool {
     permitted_by(&state.trust, wid, cx)
@@ -255,13 +257,15 @@ fn approve(window: &mut Window, cx: &mut App) {
 }
 
 fn state_label(state: CompareState) -> &'static str {
-    // SafetyCompare's `labels.states`: the Privacy section names each state with its own copy.
-    match state {
-        CompareState::FirstSeen => t("privacy.firstSeenLabel"),
-        CompareState::Changed => t("privacy.changed"),
-        CompareState::Verified => t("privacy.verifiedLabel"),
-        CompareState::Unlisted => t("privacy.unlisted"),
+    // SafetyCompare's `labels.states`: the Privacy rows' one-line states (desktop polish 1, D10).
+    use super::privacy::TrustLine;
+    t(match state {
+        CompareState::FirstSeen => TrustLine::NotCompared,
+        CompareState::Changed => TrustLine::Changed,
+        CompareState::Verified => TrustLine::Verified,
+        CompareState::Unlisted => TrustLine::Unlisted,
     }
+    .key())
 }
 
 fn dialog() -> Dialog {
@@ -339,7 +343,6 @@ pub fn compare_overlay(state: &AppState, window: &mut Window, cx: &mut App) -> O
             } else {
                 "privacy.showQr"
             }),
-            shown,
             move |_, _, cx| {
                 let m = model(wid, cx);
                 m.qr_shown = !m.qr_shown;

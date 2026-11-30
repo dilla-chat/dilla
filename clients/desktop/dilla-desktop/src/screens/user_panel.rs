@@ -76,6 +76,9 @@ pub struct PanelModel<'a> {
     pub name: &'a str,
     /// The account's presence choice (the avatar's dot and the menu's tick); online until it is read.
     pub choice: PresenceChoice,
+    /// What the avatar's dot and the line under the name show (D9): the choice, except that Online reads Idle while the
+    /// server has auto-idled this account ([`shown_choice`]), so the panel and the Members row agree.
+    pub shown: PresenceChoice,
     /// The account's custom status ("packing rope"); empty, the presence label stands.
     pub status_msg: &'a str,
     /// UserPanel.tsx `inRoom`: in a call the line under the name says where ("in {channel}") in place of the presence.
@@ -111,6 +114,24 @@ pub fn status_line(choice: PresenceChoice, status_msg: &str, in_room: Option<&st
         Some(room) => room.to_owned(),
         None if !status_msg.is_empty() => status_msg.to_owned(),
         None => presence_label(choice).to_owned(),
+    }
+}
+
+/// D9: what the panel shows for this account in `community`: the chosen status, except Online while the server has
+/// auto-idled the account (`shown_presence`, the Members row's own rule), which reads Idle, as Discord's panel does.
+pub fn shown_choice(
+    state: &dilla_client::state::AppState,
+    community: Option<dilla_client::state::CommunityId>,
+) -> PresenceChoice {
+    use dilla_client::state::members::Presence as Wire;
+    let choice = state.profile.presence_choice.unwrap_or_default();
+    let (Some(community), Some(me)) = (community, state.account.user_id) else {
+        return choice;
+    };
+    let shown = dilla_client::features::members::shown_presence(state, community, me);
+    match (choice, shown) {
+        (PresenceChoice::Online, Wire::Idle) => PresenceChoice::Idle,
+        _ => choice,
     }
 }
 
@@ -154,6 +175,12 @@ pub fn status_items(current: PresenceChoice) -> Vec<MenuItem> {
 /// `panel.status`: "your status: {status}", the menu's name.
 pub fn status_menu_label(choice: PresenceChoice) -> String {
     tf("panel.status", &[("status", presence_label(choice))])
+}
+
+/// WCAG 2.5.3: the status button's name holds its visible text, then the status it shows (UserPanel.tsx `nameId`; D9:
+/// the shown one, not the chosen one).
+pub fn trigger_name(model: &PanelModel<'_>) -> String {
+    format!("{}, {}", model.name, status_menu_label(model.shown))
 }
 
 /// The tooltip chord of a shortcut: Ctrl+Shift+M on Windows and Linux, the Command key on macOS.
@@ -216,7 +243,7 @@ pub fn ring_lit(model: &PanelModel<'_>) -> bool {
 fn who(model: &PanelModel<'_>) -> impl IntoElement {
     let avatar = Avatar::new("user-panel-avatar", model.name.to_owned())
         .size(AvatarSize::Panel)
-        .presence(dot_of(model.choice));
+        .presence(dot_of(model.shown));
     // Push to talk held, or this device speaking: the speaking ring, 2px of the panel and 1.5px of `--ok`.
     let lit = ring_lit(model);
     let inner = div()
@@ -241,7 +268,7 @@ fn who(model: &PanelModel<'_>) -> impl IntoElement {
         })
         .m(Pixels::from(-css::RING))
         .child(inner);
-    let text_line = status_line(model.choice, model.status_msg, model.in_room);
+    let text_line = status_line(model.shown, model.status_msg, model.in_room);
     let sub = |colour| {
         line(
             text_line.clone(),
@@ -303,9 +330,8 @@ fn who(model: &PanelModel<'_>) -> impl IntoElement {
 }
 
 pub fn render(model: &PanelModel<'_>, handlers: &PanelHandlers) -> impl IntoElement + use<> {
-    let label = status_menu_label(model.choice);
-    // WCAG 2.5.3: the button's name holds its visible text, then the status (UserPanel.tsx `nameId`).
-    let trigger_name = format!("{}, {label}", model.name);
+    let label = status_menu_label(model.shown);
+    let trigger_name = trigger_name(model);
     let (on_open, on_pick) = (
         handlers.on_status_open.clone(),
         handlers.on_status_pick.clone(),
@@ -409,6 +435,7 @@ mod tests {
         let model = |ptt, speaking| PanelModel {
             name: "Ada",
             choice: PresenceChoice::Online,
+            shown: PresenceChoice::Online,
             status_msg: "",
             in_room: None,
             muted: false,
@@ -422,6 +449,60 @@ mod tests {
         assert!(ring_lit(&model(Some(true), false)));
         assert!(ring_lit(&model(None, true)));
         assert!(ring_lit(&model(Some(false), true)));
+    }
+
+    /// D9: Online chosen while the server auto-idles this account shows Idle in the panel, and the Members row (which reads
+    /// `shown_presence`) agrees; every other choice shows as chosen.
+    #[test]
+    fn the_panel_follows_auto_idle() {
+        use dilla_client::features::members::shown_presence;
+        use dilla_client::state::members::Presence as Wire;
+        use dilla_client::state::{AppState, CommunityId, UserId};
+        let (c, me) = (CommunityId([1; 16]), UserId([2; 16]));
+        let mut s = AppState::default();
+        s.account.user_id = Some(me);
+        s.profile.presence_choice = Some(PresenceChoice::Online);
+        let snapshot = |s: &mut AppState, mine| {
+            s.people
+                .presence
+                .insert(c, [(me, mine)].into_iter().collect());
+        };
+        snapshot(&mut s, Wire::Online);
+        assert_eq!(shown_choice(&s, Some(c)), PresenceChoice::Online);
+        snapshot(&mut s, Wire::Idle);
+        assert_eq!(shown_choice(&s, Some(c)), PresenceChoice::Idle);
+        assert_eq!(shown_presence(&s, c, me), Wire::Idle, "the Members row");
+        assert_eq!(dot_of(shown_choice(&s, Some(c))), Presence::Idle);
+        assert_eq!(
+            status_line(shown_choice(&s, Some(c)), "", None),
+            presence_label(PresenceChoice::Idle)
+        );
+        // Do not disturb stays do not disturb; no community open: the choice.
+        s.profile.presence_choice = Some(PresenceChoice::Dnd);
+        assert_eq!(shown_choice(&s, Some(c)), PresenceChoice::Dnd);
+        s.profile.presence_choice = Some(PresenceChoice::Online);
+        assert_eq!(shown_choice(&s, None), PresenceChoice::Online);
+    }
+
+    /// D9 and WCAG 2.5.3: the trigger's accessible name holds what the panel shows (idle), while the menu's tick stays on
+    /// the chosen status (Online).
+    #[test]
+    fn the_trigger_name_says_what_the_panel_shows() {
+        let model = PanelModel {
+            name: "Ada",
+            choice: PresenceChoice::Online,
+            shown: PresenceChoice::Idle,
+            status_msg: "",
+            in_room: None,
+            muted: false,
+            deafened: false,
+            ptt: None,
+            speaking: false,
+            status_menu_open: false,
+        };
+        assert_eq!(trigger_name(&model), "Ada, your status: idle");
+        let items = status_items(model.choice);
+        assert_eq!(items[0].checked, Some(true), "the tick stays on Online");
     }
 
     #[test]

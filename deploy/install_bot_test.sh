@@ -681,6 +681,63 @@ hproc 11 "$U" $B /var/lib/dillabot/evil "$ZERO" 1 1
 health_case "argv[0] dillabot, another executable" 1 "pid 11 calls itself /usr/local/bin/dillabot but runs /var/lib/dillabot/evil; it is not the Bot"
 pass "the Bot check: CapEff, CapAmb, NoNewPrivs, a missing set, the cgroup, the uid, two Bots and /proc/<pid>/exe"
 
+# ------------------------------------------------------------ upgrade leftovers ----
+# Jonas 2026-11-30: a successful upgrade removes only install-bot.sh's own old staging directories
+# (dilla-install-bot.<ten letters or digits>, older than an hour, a real directory of this user), logging each with its
+# size, and keeps exactly one set of *.prev binaries: the ones this run replaced. Backups (old ones included), tarballs,
+# install.sh's staging directories, fresh ones, symlinks and unrelated files are never touched.
+RP="$TMP/leftovers"
+v1_root "$RP"
+BS="$TMP/bot-staging"
+mkdir -p "$BS" "$TMP/bot-link-target"
+mkdir "$BS/dilla-install-bot.Old0000001" "$BS/dilla-install-bot.Fresh00002" "$BS/dilla-install.Old0000003" "$BS/tmp.Old0000004"
+head -c 2048 /dev/zero >"$BS/dilla-install-bot.Old0000001/dillabot-linux-amd64"
+for d in "$BS/dilla-install-bot.Fresh00002" "$BS/dilla-install.Old0000003" "$BS/tmp.Old0000004" "$TMP/bot-link-target"; do
+	printf 'keep\n' >"$d/file"
+done
+ln -s "$TMP/bot-link-target" "$BS/dilla-install-bot.Link000005"
+printf 'old backup\n' >"$BS/dilla-install-bot.bak.tar.gz"
+mkdir -p "$RP/var/backups/dilla/bot-upgrade-20200101T000000Z"
+printf 'bot-binary-v0\n' >"$RP/var/backups/dilla/bot-upgrade-20200101T000000Z/prev-dillabot"
+printf 'tarball\n' >"$RP/var/backups/dilla/dilla-20200101.tar.gz"
+printf 'operator copy\n' >"$RP/usr/local/bin/dillabot.prev.keep"
+touch -h -d '3 hours ago' "$BS"/* "$BS/dilla-install-bot.Old0000001/dillabot-linux-amd64" "$TMP/bot-link-target" \
+	"$RP/var/backups/dilla/bot-upgrade-20200101T000000Z/prev-dillabot" "$RP/var/backups/dilla/dilla-20200101.tar.gz" \
+	"$RP/usr/local/bin/dillabot.prev.keep"
+touch "$BS/dilla-install-bot.Fresh00002"
+# The files that were there before: the runs add their own backup directories beside them.
+kept_files() { (cd "$RP" && sha256sum var/backups/dilla/bot-upgrade-20200101T000000Z/prev-dillabot var/backups/dilla/dilla-20200101.tar.gz usr/local/bin/dillabot.prev.keep); }
+KEPT_BEFORE="$(kept_files)"
+TMPDIR="$BS" inst "$RP" --upgrade --release-url="file://$REL"
+[ "$RC" = 0 ] || fail "upgrade leftovers: the first upgrade exited $RC: $(cat "$TMP/err")"
+[ ! -e "$BS/dilla-install-bot.Old0000001" ] || fail "upgrade leftovers: the old staging directory was kept"
+grep -qF "removed the staging directory $BS/dilla-install-bot.Old0000001 (" "$TMP/err" || fail "upgrade leftovers: the removal was not logged with its path: $(cat "$TMP/err")"
+grep -qF " KiB) an interrupted run left behind" "$TMP/err" || fail "upgrade leftovers: the removal was not logged with its size"
+[ "$(grep -c 'removed the staging directory' "$TMP/err")" = 1 ] || fail "upgrade leftovers: more than one staging directory was removed: $(cat "$TMP/err")"
+for kept in dilla-install-bot.Fresh00002/file dilla-install.Old0000003/file tmp.Old0000004/file dilla-install-bot.bak.tar.gz; do
+	[ -f "$BS/$kept" ] || fail "upgrade leftovers: $kept was removed"
+done
+[ -L "$BS/dilla-install-bot.Link000005" ] && [ -f "$TMP/bot-link-target/file" ] || fail "upgrade leftovers: the symlinked staging name or its target was removed"
+[ "$(find "$BS" -maxdepth 1 -type d -name 'dilla-install-bot.??????????' | wc -l)" = 1 ] || fail "upgrade leftovers: staging left: $(find "$BS" -mindepth 1 -maxdepth 1 -printf '%f ')"
+[ "$(kept_files)" = "$KEPT_BEFORE" ] || fail "upgrade leftovers: a backup, a tarball or the operator's copy changed"
+# A second upgrade (a newer release) replaces the rollback set: one set, the binaries it replaced.
+REL3="$TMP/release3"
+mkdir -p "$REL3"
+printf 'bot-binary-v3\n' >"$REL3/dillabot-linux-amd64"
+printf 'native-helper-v3\n' >"$REL3/dilla-bot-core-linux-amd64"
+(cd "$REL3" && sha256sum dillabot-linux-amd64 dilla-bot-core-linux-amd64 >SHA256SUMS)
+TMPDIR="$BS" inst "$RP" --upgrade --release-url="file://$REL3"
+[ "$RC" = 0 ] || fail "upgrade leftovers: the second upgrade exited $RC: $(cat "$TMP/err")"
+[ "$(cat "$RP/usr/local/bin/dillabot")" = bot-binary-v3 ] || fail "upgrade leftovers: the second upgrade did not install v3"
+[ "$(cat "$RP/usr/local/bin/dillabot.prev")" = bot-binary-v2 ] || fail "upgrade leftovers: dillabot.prev is not the binary the second upgrade replaced"
+[ "$(cat "$RP/usr/local/lib/dilla/dilla-bot-core.prev")" = native-helper-v2 ] || fail "upgrade leftovers: dilla-bot-core.prev is not the helper the second upgrade replaced"
+PREVS="$(find "$RP/usr/local" -name '*.prev' -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ')"
+[ "$PREVS" = "dilla-bot-core.prev dillabot.prev " ] || fail "upgrade leftovers: rollback copies \"$PREVS\", want one set"
+[ "$(kept_files)" = "$KEPT_BEFORE" ] || fail "upgrade leftovers: the second upgrade changed a backup, a tarball or the operator's copy"
+[ -f "$BS/dilla-install-bot.Fresh00002/file" ] || fail "upgrade leftovers: the second upgrade removed a fresh staging directory"
+pass "an upgrade removes only its own old staging directories and keeps one rollback set and every backup"
+rm -rf "$BS" "$TMP/bot-link-target"
+
 # ------------------------------------------------------------ the scripts ----
 # The live-call preflight is install.sh's, verbatim.
 for fn in livekit_mode live_calls_preflight; do
@@ -693,6 +750,12 @@ health_block() { sed -n '/^# --- bot health: begin/,/^# --- bot health: end/p' "
 [ -n "$(health_block "$INSTALL")" ] || fail "install-bot.sh has no bot health block"
 [ "$(health_block "$INSTALL")" = "$(health_block "$HERE/install.sh")" ] || fail "the bot health blocks of install.sh and install-bot.sh differ"
 pass "install.sh and install-bot.sh share one Bot health check"
+# The staging clean-up is the same code in both installers, and neither names a backup in it.
+leftovers_block() { sed -n '/^# --- upgrade leftovers: begin/,/^# --- upgrade leftovers: end/p' "$1"; }
+[ -n "$(leftovers_block "$INSTALL")" ] || fail "install-bot.sh has no upgrade leftovers block"
+[ "$(leftovers_block "$INSTALL")" = "$(leftovers_block "$HERE/install.sh")" ] || fail "the upgrade leftovers blocks of install.sh and install-bot.sh differ"
+if sed -n '/^prune_staging() {/,/^}/p' "$INSTALL" | grep -nE 'backups|BACKUP|tar\.gz|\.prev'; then fail "prune_staging names a backup or a rollback copy"; fi
+pass "install.sh and install-bot.sh share one staging clean-up, which never names a backup"
 # Nothing that touches a secret runs under xtrace.
 if grep -nE '^[[:space:]]*set -[a-wyz]*x|set -o xtrace' "$INSTALL" "$HERE/install.sh"; then fail "an installer turns on xtrace"; fi
 pass "neither installer turns on xtrace"

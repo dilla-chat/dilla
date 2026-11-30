@@ -97,7 +97,7 @@ func Start(tb testing.TB, o Options) *Harness {
 		ProductionACL: o.ProductionACL,
 		SFU:           o.SFU,
 		// Free ports, never the 7880/7882 default: parallel shards and jobs each start their own SFU.
-		// The host picks them where it binds them, and picks again if another process got there first.
+		// The host leases them and holds them until the SFU stops, so no other test takes one.
 		SFUAnyPorts: o.SFU,
 	})
 	if err != nil {

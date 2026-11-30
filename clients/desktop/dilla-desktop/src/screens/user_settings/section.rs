@@ -20,8 +20,8 @@ use dilla_desktop_ui::components::banner::{Banner, BannerTone};
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::dialog::{Dialog, InitialFocus};
-use dilla_desktop_ui::components::settings::frame::SECTION_GAP;
 use dilla_desktop_ui::components::settings::frame::section_header;
+use dilla_desktop_ui::components::settings::frame::{FIELD_AIR, SECTION_GAP};
 use dilla_desktop_ui::components::settings::row::GroupPosition;
 use dilla_desktop_ui::components::text_field::{Frame, TextField};
 use dilla_desktop_ui::components::toast::show_toast_in;
@@ -79,7 +79,9 @@ pub struct UserSettings {
     rename_busy: bool,
     plain_busy: bool,
     plain_error: Option<String>,
-    load_error: Option<String>,
+    /// The section whose read failed, and its code (Profile, Devices and Appearance each say so in a banner, their own
+    /// only).
+    pub(super) load_error: Option<(UserSection, String)>,
     // Appearance
     pub(super) appearance_pending: bool,
     /// The density chosen in a window without a client (a fixture's), shown instead of the store's; `None` with a client.
@@ -254,11 +256,16 @@ impl UserSettings {
             return;
         };
         self.requested.push(which);
+        // The read starts again: the banner of its last refusal goes (review I5).
+        if self.load_error.as_ref().is_some_and(|(s, _)| *s == which) {
+            self.load_error = None;
+        }
         match which {
             UserSection::Profile => {
                 let rx = client.profile().load();
-                cx.spawn(async move |_, _| {
-                    let _ = rx.await;
+                cx.spawn(async move |this, cx| {
+                    let r = rx.await;
+                    let _ = this.update(cx, |this, cx| this.loaded(which, r, cx));
                 })
                 .detach();
             }
@@ -266,24 +273,53 @@ impl UserSettings {
                 let rx = client.devices().refresh();
                 cx.spawn(async move |this, cx| {
                     let r = rx.await;
-                    let _ = this.update(cx, |this, cx| {
-                        if let Ok(Err(e)) = r {
-                            this.load_error = Some(code_of(&e));
-                        }
-                        cx.notify();
-                    });
+                    let _ = this.update(cx, |this, cx| this.loaded(which, r, cx));
                 })
                 .detach();
             }
             UserSection::Appearance => {
                 let rx = client.profile().load_appearance();
-                cx.spawn(async move |_, _| {
-                    let _ = rx.await;
+                cx.spawn(async move |this, cx| {
+                    let r = rx.await;
+                    let _ = this.update(cx, |this, cx| this.loaded(which, r, cx));
                 })
                 .detach();
             }
             _ => {}
         }
+    }
+
+    /// Section `which`'s read answered: a refusal is that section's `load_error` (its banner), as the Devices list has
+    /// always shown; a read that went well clears that section's (review I5: one section's refusal never shows on
+    /// another, and never outlives a good read).
+    pub(super) fn loaded<E>(
+        &mut self,
+        which: UserSection,
+        r: Result<Result<(), ClientError>, E>,
+        cx: &mut Context<Self>,
+    ) {
+        match r {
+            Ok(Err(e)) => self.load_error = Some((which, code_of(&e))),
+            Ok(Ok(())) if self.load_error.as_ref().is_some_and(|(s, _)| *s == which) => {
+                self.load_error = None;
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// The banner of section `which`'s failed read, `id` its element id.
+    pub(super) fn load_banner(&self, which: UserSection, id: &'static str) -> Option<Banner> {
+        let code = self
+            .load_error
+            .as_ref()
+            .filter(|(s, _)| *s == which)
+            .map(|(_, code)| code)?;
+        Some(Banner::new(
+            id,
+            BannerTone::Danger,
+            tf("settings.error.other", &[("code", code)]),
+        ))
     }
 
     /// The Profile form's three controls in tab order: display name, status message, bio (the keyboard test reads them).
@@ -670,13 +706,9 @@ impl UserSettings {
             .flex_col()
             .w_full()
             .child(section_header(t("devices.title"), Some(t("devices.body"))));
-        if let Some(code) = &self.load_error {
-            // The frame steps a section's blocks a fixed 14px apart (`> * + *`), at every density.
-            col = col.child(div().pb(gpui::px(SECTION_GAP)).child(Banner::new(
-                "devices-load-error",
-                BannerTone::Danger,
-                tf("settings.error.other", &[("code", code)]),
-            )));
+        // The frame steps a section's blocks a fixed 14px apart (`> * + *`), at every density.
+        if let Some(banner) = self.load_banner(UserSection::Devices, "devices-load-error") {
+            col = col.child(div().pb(gpui::px(SECTION_GAP)).child(banner));
         }
         col.child(list).into_any_element()
     }
@@ -756,8 +788,6 @@ impl UserSettings {
                 t("devices.renameTitle"),
                 t("dialog.close"),
             )
-            // Devices.tsx renders its dialogs as its section's children (`Dialog::in_settings_section`).
-            .in_settings_section()
             .open(renaming)
             .can_close(!self.rename_busy)
             .body(field)
@@ -791,7 +821,7 @@ impl UserSettings {
             ),
         };
         // KeyDialog.tsx: a form dialog (Close in its footer beside the danger action, which is aria-disabled while the key
-        // is not whole), its body the subject, the warning, a refusal, the recovery-key field and the length line.
+        // is not whole), its body the subject, the warning, a refusal and the recovery-key field with its length count.
         let mut key_field = TextField::new("devices-key", t("devices.keyLabel"), &self.key)
             .frame(KEY_FIELD)
             .hint(self.key_entry.hint());
@@ -818,10 +848,8 @@ impl UserSettings {
                 banner.clone(),
             ));
         }
-        fields = fields.child(key_field);
-        if self.key_entry.short() {
-            fields = fields.child(body_line(t("signin.error.keyLength").to_owned()));
-        }
+        // 12px of air over the label, and one length helper: the field's own count ("n of 52"), not a second line.
+        fields = fields.child(div().mt(gpui::px(FIELD_AIR)).child(key_field));
         let first = self.key.read(cx).focus_handle(cx);
         let confirm_button = {
             let this = this.clone();
@@ -842,7 +870,6 @@ impl UserSettings {
         };
         out.push(
             Dialog::new("devices-key-dialog", title, t("dialog.close"))
-                .in_settings_section()
                 .open(open_key)
                 .can_close(!self.key_entry.busy)
                 .initial_focus(InitialFocus::Handle(first))
@@ -866,7 +893,6 @@ impl UserSettings {
                 t("devices.working"),
                 t("settings.editing.keepEditing"),
             )
-            .in_settings_section()
             .open(unlisted.is_some())
             .tone(Tone::Danger)
             .busy(self.plain_busy)
@@ -914,5 +940,67 @@ impl Render for UserSettings {
             .w_full()
             .child(body)
             .children(dialogs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Profile (or Appearance) read the instance refused is the section's `load_error`, shown in its banner, as the
+    /// Devices list has always done; a read that went well leaves it clear.
+    #[gpui::test]
+    fn profile_load_failure_sets_load_error(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let mut v = UserSettings::new(window, cx);
+            v.which = UserSection::Profile;
+            v
+        });
+        let profile = UserSection::Profile;
+        view.update(vcx, |v, cx| v.loaded(profile, Ok::<_, ()>(Ok(())), cx));
+        assert_eq!(view.read_with(vcx, |v, _| v.load_error.clone()), None);
+        view.update(vcx, |v, cx| {
+            v.loaded(
+                profile,
+                Ok::<_, ()>(Err(ClientError::Sync("E_NETWORK".into()))),
+                cx,
+            )
+        });
+        assert_eq!(
+            view.read_with(vcx, |v, _| v.load_error.clone()),
+            Some((profile, "E_NETWORK".to_owned()))
+        );
+        assert!(view.read_with(vcx, |v, _| v.load_banner(profile, "x").is_some()));
+    }
+
+    /// Review I5: a section's refused read shows on that section only (a failed Devices refresh is no banner on Profile or
+    /// Appearance), and a read of it that goes well clears it.
+    #[gpui::test]
+    fn a_later_good_read_clears_the_load_error(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let (view, vcx) = cx.add_window_view(UserSettings::new);
+        let banner = |s: UserSection, vcx: &mut gpui::VisualTestContext| {
+            view.read_with(vcx, |v, _| v.load_banner(s, "x").is_some())
+        };
+        view.update(vcx, |v, cx| {
+            v.loaded(
+                UserSection::Devices,
+                Ok::<_, ()>(Err(ClientError::Sync("E_NETWORK".into()))),
+                cx,
+            );
+        });
+        assert!(banner(UserSection::Devices, vcx));
+        assert!(!banner(UserSection::Profile, vcx), "not on Profile");
+        assert!(!banner(UserSection::Appearance, vcx), "not on Appearance");
+        // Another section's good read leaves it; its own clears it.
+        view.update(vcx, |v, cx| {
+            v.loaded(UserSection::Profile, Ok::<_, ()>(Ok(())), cx)
+        });
+        assert!(banner(UserSection::Devices, vcx));
+        view.update(vcx, |v, cx| {
+            v.loaded(UserSection::Devices, Ok::<_, ()>(Ok(())), cx)
+        });
+        assert!(!banner(UserSection::Devices, vcx));
     }
 }

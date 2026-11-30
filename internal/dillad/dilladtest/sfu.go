@@ -5,8 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
-	"net"
 	"net/http"
 	"runtime"
 	"slices"
@@ -16,6 +14,7 @@ import (
 	"github.com/livekit/protocol/livekit"
 
 	"github.com/dilla-chat/dilla/internal/sfu"
+	"github.com/dilla-chat/dilla/internal/testports"
 )
 
 // Default ports of the harness SFU, the same as dillad's own livekit.port and livekit.udp_port.
@@ -24,39 +23,19 @@ const (
 	DefaultSFUUDPPort = 7882
 )
 
-// sfuPortAttempts bounds HostOptions.SFUAnyPorts' retries: a port lost to another process in the
-// moment between the kernel's pick and LiveKit's bind is rare, so losing five in a row means
-// something else is wrong, and the last error says what.
-const sfuPortAttempts = 5
-
-// sfuPorts picks the ports of a HostOptions.SFUAnyPorts SFU; a variable so a test can hand out a
-// port it holds first.
-var sfuPorts = freeSFUPorts
-
-// freeSFUPorts asks the kernel for a free TCP port (LiveKit's signalling) and a free UDP port (its
-// ICE mux) on loopback, each probed in its own protocol, and releases both for LiveKit to bind.
-func freeSFUPorts(ctx context.Context) (tcp, udp int, err error) {
-	var lc net.ListenConfig
-	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0, 0, err
+// leaseSFUPorts leases a HostOptions.SFUAnyPorts SFU's signalling and ICE ports (internal/testports):
+// LiveKit takes them only as numbers and binds them itself, so the host cannot hand it a bound
+// socket, and a number asked of the kernel on :0 and released can be taken by another test before
+// LiveKit binds it (ci:local go-2, 2026-11-30). A lease is outside the kernel's ephemeral range and
+// held until the SFU stops.
+func leaseSFUPorts(ctx context.Context) (tcp, udp *testports.Lease, err error) {
+	if tcp, err = testports.Take(ctx); err != nil {
+		return nil, nil, err
 	}
-	ta, ok := ln.Addr().(*net.TCPAddr)
-	_ = ln.Close()
-	if !ok {
-		return 0, 0, fmt.Errorf("dilladtest: a tcp listener on %s", ln.Addr())
+	if udp, err = testports.Take(ctx); err != nil {
+		_ = tcp.Release()
+		return nil, nil, err
 	}
-	tcp = ta.Port
-	pc, err := lc.ListenPacket(ctx, "udp", "127.0.0.1:0")
-	if err != nil {
-		return 0, 0, err
-	}
-	ua, ok := pc.LocalAddr().(*net.UDPAddr)
-	_ = pc.Close()
-	if !ok {
-		return 0, 0, fmt.Errorf("dilladtest: a udp socket on %s", pc.LocalAddr())
-	}
-	udp = ua.Port
 	return tcp, udp, nil
 }
 

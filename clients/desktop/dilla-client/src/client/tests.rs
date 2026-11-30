@@ -389,6 +389,56 @@ async fn engine_panic_reports_failed_not_stopped() {
         .unwrap();
 }
 
+/// Bot flake 1 (2026-11-30, the held poll): an applied change is answered only once the snapshot that carries it is
+/// published, so a caller that reads the snapshot after the answer sees its own change; an [`Update::Apply`] is applied
+/// later on the publisher's loop. The publisher starts only after the change is queued, so without the wait the read
+/// would always miss it. A stopped publisher answers `Stopped`.
+#[tokio::test]
+async fn an_applied_change_is_answered_after_its_snapshot_is_published() {
+    let (publisher, rx, state_rx, _core, _engine) = offline_publisher();
+    let updates = publisher.updates.clone();
+    let (tx, mut done) = oneshot::channel();
+    updates
+        .send(Update::ApplyPublished(
+            Box::new(|s: &mut AppState| s.connection.readies = 7),
+            tx,
+        ))
+        .unwrap();
+    assert!(
+        done.try_recv().is_err(),
+        "not answered before it is applied"
+    );
+    assert_ne!(state_rx.borrow().connection.readies, 7);
+    tokio::spawn(publisher.run(rx));
+    tokio::time::timeout(Duration::from_secs(5), done)
+        .await
+        .expect("answered")
+        .expect("the publisher answers")
+        .expect("applied");
+    assert_eq!(
+        state_rx.borrow().connection.readies,
+        7,
+        "the answered change is in the snapshot"
+    );
+
+    // A failed publisher answers the queued change Stopped instead of dropping it.
+    let (publisher, rx, _state_rx, _core, _engine) = offline_publisher();
+    let updates = publisher.updates.clone();
+    updates.send(Update::Panicked).unwrap();
+    let (tx, done) = oneshot::channel();
+    updates
+        .send(Update::ApplyPublished(Box::new(|_: &mut AppState| {}), tx))
+        .unwrap();
+    tokio::spawn(publisher.run(rx));
+    let answer = tokio::time::timeout(Duration::from_secs(5), done)
+        .await
+        .expect("answered");
+    assert!(
+        matches!(answer, Ok(Err(ClientError::Stopped))),
+        "{answer:?}"
+    );
+}
+
 fn quick(_: u32) -> Duration {
     Duration::from_millis(5)
 }

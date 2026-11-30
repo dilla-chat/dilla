@@ -220,6 +220,41 @@ impl LayoutPrefs {
     }
 }
 
+/// System-wide shortcuts (desktop polish 1, #161, D3, D7), the device's (`<root>/desktop.json`, as the mute and deafen keys
+/// are): the switch "Shortcuts work in other apps", off unless the person turned it on, and the set of shortcuts last bound
+/// through the GlobalShortcuts portal, so a start with the same set binds without the system's dialog. The set names the
+/// shortcut ids and their XDG triggers only (`mute=CTRL+SHIFT+m;deafen=CTRL+SHIFT+d`).
+pub struct GlobalKeysPrefs;
+
+impl GlobalKeysPrefs {
+    pub const ON: &'static str = "keys.global";
+    pub const BOUND: &'static str = "keys.globalBound";
+
+    /// Whether the switch is on (absent or not a bool: off, D3).
+    pub fn on(prefs: &Prefs) -> bool {
+        prefs.get::<bool>(Self::ON).unwrap_or(false)
+    }
+
+    /// Turns the switch on or off (off is the default, so it is removed).
+    pub fn set_on(prefs: &Prefs, on: bool) -> Result<(), PrefsError> {
+        if on {
+            prefs.set(Self::ON, &true)
+        } else {
+            prefs.remove(Self::ON)
+        }
+    }
+
+    /// The set last bound through the portal.
+    pub fn bound(prefs: &Prefs) -> Option<String> {
+        prefs.get::<String>(Self::BOUND)
+    }
+
+    /// Keeps the set just bound through the portal.
+    pub fn set_bound(prefs: &Prefs, set: &str) -> Result<(), PrefsError> {
+        prefs.set(Self::BOUND, &set)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,11 +360,36 @@ mod tests {
             "layout.sidebarWidth",
             "keyboard.hints",
             "voice.pttChord",
+            "keys.mute",
+            "keys.deafen",
+            GlobalKeysPrefs::ON,
+            GlobalKeysPrefs::BOUND,
             "monkey",
             "tokens.seen",
         ] {
             assert!(!names_a_secret(key), "{key}");
         }
+    }
+
+    /// #161, D3: the system-wide switch is the device's and off by default; turning it off removes the key; the bound set
+    /// is kept apart from it.
+    #[test]
+    fn the_system_wide_switch_is_off_by_default() {
+        let dir = scratch("global-keys");
+        let device = Prefs::app(&dir);
+        assert!(!GlobalKeysPrefs::on(&device));
+        device.set(GlobalKeysPrefs::ON, &"yes").unwrap();
+        assert!(!GlobalKeysPrefs::on(&device), "not a bool: off");
+        GlobalKeysPrefs::set_on(&device, true).unwrap();
+        assert!(GlobalKeysPrefs::on(&Prefs::app(&dir)));
+        GlobalKeysPrefs::set_bound(&device, "mute=CTRL+SHIFT+m").unwrap();
+        GlobalKeysPrefs::set_on(&device, false).unwrap();
+        assert_eq!(device.get::<bool>(GlobalKeysPrefs::ON), None);
+        assert_eq!(
+            GlobalKeysPrefs::bound(&Prefs::app(&dir)).as_deref(),
+            Some("mute=CTRL+SHIFT+m")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

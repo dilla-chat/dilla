@@ -2,14 +2,18 @@
 //! pins dialog and the row a jump flashes. The timeline is a function of the client's state, so this lives in one keyed
 //! entity of the window ([`ui`]); a message action (a closure the toolbar calls) reaches it through [`handle`].
 
-use std::rc::Rc;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{BuildHasher as _, Hash as _, Hasher as _, RandomState};
+use std::rc::{Rc, Weak};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use dilla_client::Client;
 use dilla_client::features::moderation::{
     Evidence, REMOVAL_EXCERPT_CHARS, Removal, RemovalOutcome, removal_reason_ok,
 };
-use dilla_client::state::{ChannelId, CommunityId, MessageId, TimelineItem};
+use dilla_client::state::{ChannelId, CommunityId, Member, MessageId, TimelineItem, UserId};
 use gpui::{
     App, AppContext as _, Context, Entity, EntityInputHandler as _, Focusable as _, Subscription,
     Window,
@@ -17,6 +21,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, TextareaState};
 use zeroize::Zeroizing;
 
+use super::markdown::Body;
 use super::mentions::{
     MentionMember, MentionRole, edit_roles, editable_text, encode_mentions, mention_roles,
 };
@@ -192,6 +197,8 @@ impl Moderating {
 pub struct MessageUi {
     pub editing: Option<Editing>,
     pub deleting: Option<Deleting>,
+    /// The delete confirmation was sent and is not answered yet: its confirm is busy and a second press is ignored.
+    pub deleting_busy: bool,
     /// The moderated removal asked for, being sent, or with its result.
     pub moderating: Option<Moderating>,
     /// The row whose "more" menu is open.
@@ -232,6 +239,170 @@ pub struct MessageUi {
     /// mounted, whether its first paint is still to come, and when each row entered. The rows are not all drawn, so a row's
     /// entrance cannot live in its element state (it would play again when the row scrolls back into the drawn range).
     pub log: LogEntrances<(ChannelId, bool)>,
+    /// Desktop polish 1, Task 2: each plain row's body parts and height, so a draw of an unchanged row parses nothing.
+    pub rows: RowMemo,
+}
+
+/// A row's remembered body: its parts and its height, and what they were made from. The row is found by `item.key`; the
+/// rest of its key (`body`, `names`, `width`) is checked against the row's now, and a mismatch makes the parts again.
+struct RowEntry {
+    /// The body's fingerprint ([`RowMemo::body_print`]).
+    body: u64,
+    /// The conversation's names ([`RowMemo::names_print`]) the parts' mention pills were resolved with; `None` when the
+    /// body names nobody, so a renamed member never makes it again.
+    names: Option<u64>,
+    width: u32,
+    /// The draw that last used it ([`RowMemo::begin`]).
+    used: u64,
+    parts: Arc<Vec<Body>>,
+    height: f32,
+}
+
+#[derive(Default)]
+struct RowMemoInner {
+    channel: Option<ChannelId>,
+    frame: u64,
+    rows: HashMap<String, RowEntry>,
+}
+
+thread_local! {
+    /// Every window's row memo, so [`forget_row_memos`] reaches them without a window (`messages::forget_memos`).
+    static ROW_MEMOS: RefCell<Vec<Weak<RefCell<RowMemoInner>>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// One window's memo of its log's plain rows (desktop polish 1, Task 2): a row is keyed by `(item.key, body fingerprint,
+/// names, width)` and holds its parts and height. It holds decrypted text, so a release empties it
+/// ([`forget_row_memos`]), and it never appears in a log: it has no Debug, and nothing reads its keys or values out but
+/// the log's draw. It keeps at most twice the loaded rows and forgets everything when the channel changes.
+#[derive(Clone)]
+pub struct RowMemo(Rc<RefCell<RowMemoInner>>);
+
+impl Default for RowMemo {
+    fn default() -> Self {
+        let inner = Rc::new(RefCell::new(RowMemoInner::default()));
+        ROW_MEMOS.with(|all| {
+            let mut all = all.borrow_mut();
+            all.retain(|m| m.strong_count() > 0);
+            all.push(Rc::downgrade(&inner));
+        });
+        Self(inner)
+    }
+}
+
+/// The hasher of the memo's fingerprints: keyed at random once per process, so no sender can make an edited body
+/// collide with the text it replaced.
+fn prints() -> &'static RandomState {
+    static KEYS: OnceLock<RandomState> = OnceLock::new();
+    KEYS.get_or_init(RandomState::new)
+}
+
+impl RowMemo {
+    /// The fingerprint of a row's body: its text, its state's variant and whether it mentions the viewer.
+    pub fn body_print(item: &TimelineItem) -> u64 {
+        let mut h = prints().build_hasher();
+        item.body.hash(&mut h);
+        std::mem::discriminant(&item.state).hash(&mut h);
+        item.mention.hash(&mut h);
+        h.finish()
+    }
+
+    /// The fingerprint of what a mention pill is named from: each person's id and names, and the viewer's own.
+    pub fn names_print(members: &[Member], me: Option<UserId>, my_name: &str) -> u64 {
+        let mut h = prints().build_hasher();
+        for m in members {
+            m.user_id.0.hash(&mut h);
+            m.display.hash(&mut h);
+            m.username.hash(&mut h);
+        }
+        me.map(|u| u.0).hash(&mut h);
+        my_name.hash(&mut h);
+        h.finish()
+    }
+
+    /// A draw of `channel`'s log starts: another channel's rows are forgotten.
+    pub fn begin(&self, channel: ChannelId) {
+        let mut m = self.0.borrow_mut();
+        if m.channel != Some(channel) {
+            m.rows = HashMap::new();
+            m.channel = Some(channel);
+        }
+        m.frame += 1;
+    }
+
+    /// The row `key`'s parts and height: the remembered ones while its body, the names it uses and the width are the
+    /// same, else `make`'s (parts, whether they name anyone, height), remembered.
+    pub fn row(
+        &self,
+        key: &str,
+        body: u64,
+        names: u64,
+        width: f32,
+        make: impl FnOnce() -> (Vec<Body>, bool, f32),
+    ) -> (Arc<Vec<Body>>, f32) {
+        let width = width.to_bits();
+        let mut m = self.0.borrow_mut();
+        let frame = m.frame;
+        if let Some(e) = m.rows.get_mut(key)
+            && e.body == body
+            && e.width == width
+            && e.names.is_none_or(|n| n == names)
+        {
+            e.used = frame;
+            return (e.parts.clone(), e.height);
+        }
+        // `make` runs with the memo let go.
+        drop(m);
+        let (parts, named, height) = make();
+        let parts = Arc::new(parts);
+        self.0.borrow_mut().rows.insert(
+            key.to_owned(),
+            RowEntry {
+                body,
+                names: named.then_some(names),
+                width,
+                used: frame,
+                parts: parts.clone(),
+                height,
+            },
+        );
+        (parts, height)
+    }
+
+    /// The draw is over with `loaded` rows in the log: past twice that, only the rows this draw used are kept.
+    pub fn end(&self, loaded: usize) {
+        let mut m = self.0.borrow_mut();
+        if m.rows.len() > 2 * loaded {
+            let frame = m.frame;
+            m.rows.retain(|_, e| e.used == frame);
+        }
+    }
+
+    /// How many rows it holds.
+    pub fn len(&self) -> usize {
+        self.0.borrow().rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Forgets every row.
+    pub fn clear(&self) {
+        let mut m = self.0.borrow_mut();
+        m.rows = HashMap::new();
+        m.channel = None;
+    }
+}
+
+/// Empties every window's row memo (`messages::forget_memos`, on release): their keys and values are decrypted bodies.
+pub fn forget_row_memos() {
+    ROW_MEMOS.with(|all| {
+        let mut all = all.borrow_mut();
+        all.retain(|m| m.strong_count() > 0);
+        for m in all.iter().filter_map(Weak::upgrade) {
+            RowMemo(m).clear();
+        }
+    });
 }
 
 /// A message log's entrances: its mount (the web's `key={logKey}`: Conversation.tsx:394 for the channel's log, Shell.tsx:2257
@@ -393,6 +564,7 @@ pub fn release(client: &Rc<Client>, cx: &mut App) {
                 ui.ctx = None;
                 ui.pins = None;
                 ui.deleting = None;
+                ui.deleting_busy = false;
                 ui.menu = None;
             }
             if ui.moderating.as_ref().is_some_and(|m| holds(&m.client)) {
@@ -587,14 +759,21 @@ impl MessageUi {
         }
     }
 
+    /// The delete dialog asks about `msg`. Ignored while a delete is in flight (review I4): its answer closes the dialog
+    /// it was asked in, so a new question would be closed by it, and a second request could go out.
     pub fn ask_delete(&mut self, channel: ChannelId, msg: MessageId, cx: &mut Context<Self>) {
+        if self.deleting_busy {
+            return;
+        }
         self.menu = None;
         self.deleting = Some(Deleting { channel, msg });
+        self.deleting_busy = false;
         cx.notify();
     }
 
     pub fn cancel_delete(&mut self, cx: &mut Context<Self>) {
         self.deleting = None;
+        self.deleting_busy = false;
         cx.notify();
     }
 

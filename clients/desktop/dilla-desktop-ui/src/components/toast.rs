@@ -40,6 +40,11 @@ pub fn freeze(cx: &mut App) {
     cx.global_mut::<Toasts>().frozen = true;
 }
 
+/// How many toasts were shown so far (tests count the toasts an action caused, which one slot of text cannot).
+pub fn shown_count(cx: &App) -> u64 {
+    cx.try_global::<Toasts>().map_or(0, |t| t.n)
+}
+
 /// The text of the toast showing now, if any.
 pub fn current(cx: &App) -> Option<SharedString> {
     cx.try_global::<Toasts>()

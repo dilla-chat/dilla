@@ -217,6 +217,7 @@ impl ProfileDraft {
             dirty: self.unsaveable(),
             busy: self.pending,
             can_save: e.dirty && !self.pending && !e.invalid,
+            offer_save: false,
         }
     }
 

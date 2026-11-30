@@ -20,7 +20,9 @@ pub mod speaking;
 pub mod values;
 pub mod volume;
 
-pub use values::{InputMode, NoisePreference, Setting, VoiceError, VoiceValues};
+pub use values::{
+    InputMode, NoisePreference, Setting, VoiceAction, VoiceError, VoiceKeys, VoiceValues,
+};
 
 /// Whether a call holds this device's microphone, so Let's check cannot start. Task 17's `AppState::voice` has no call
 /// phase yet, so this answers false until it adds one (the one place to change then).

@@ -268,12 +268,10 @@ pub fn aside(route: &Route, window: &mut Window, cx: &mut App) -> Option<AnyElem
     threads::pane(route, window, cx).or_else(|| members::pane(route, window, cx))
 }
 
-/// Over the user panel: the voice dock (17), then now playing (21).
-pub fn dock(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    match (voice::dock(window, cx), bot_admin::now_playing(window, cx)) {
-        (None, None) => None,
-        (voice, music) => Some(column([voice, music])),
-    }
+/// Over the user panel: the voice dock (17) with now playing (21) inside its card (prototype line 178), on every `route`
+/// but the call's own stage, whose bar and stage player stand in for both.
+pub fn dock(route: &Route, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    voice::dock(route, bot_admin::now_playing, window, cx)
 }
 
 /// The modal surfaces over everything, in paint order: the create, join and invite dialogs (25), the search palette

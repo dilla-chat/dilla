@@ -614,6 +614,63 @@ if [ -z "$problems" ]; then pass "--upgrade replaces only the binary and the cor
 '
 fi
 
+# Upgrade leftovers (Jonas 2026-11-30): a successful upgrade removes only the old staging directories install.sh's own
+# naming marks (dilla-install.<ten letters or digits>, older than an hour, a real directory of this user) and logs each
+# with its size. It keeps exactly one rollback set (*.prev, the pair this run replaced), and never touches a backup, a
+# *.tar.gz, another installer's staging directory, a fresh one, a symlink or anything else.
+STAGE="$TMP/staging"
+mkdir -p "$STAGE" "$TMP/link-target"
+old() { touch -d '3 hours ago' "$@"; }
+mkdir "$STAGE/dilla-install.Old0000001" "$STAGE/dilla-install.Fresh00002" "$STAGE/dilla-install-bot.Old0000003" \
+	"$STAGE/tmp.Old0000004" "$STAGE/dilla-install.short"
+head -c 3072 /dev/zero >"$STAGE/dilla-install.Old0000001/dillad-linux-amd64"
+for d in "$STAGE/dilla-install-bot.Old0000003" "$STAGE/tmp.Old0000004" "$STAGE/dilla-install.short" "$TMP/link-target"; do
+	printf 'keep\n' >"$d/file"
+done
+printf 'keep\n' >"$STAGE/dilla-install.Fresh00002/file"
+ln -s "$TMP/link-target" "$STAGE/dilla-install.Link000005"
+printf 'old backup\n' >"$STAGE/dilla-install.bak.tar.gz"
+B="$ROOT/var/backups"
+mkdir -p "$B/dilla/bot-upgrade-20200101T000000Z" "$B/dillad"
+printf 'previous dillabot\n' >"$B/dilla/bot-upgrade-20200101T000000Z/prev-dillabot"
+printf 'tarball\n' >"$B/dilla/dilla-20200101.tar.gz"
+printf 'tarball\n' >"$B/dillad/dillad-20200101.tar.gz"
+printf 'operator copy\n' >"$ROOT/usr/local/bin/dillad.prev.keep"
+old -h "$STAGE"/* "$STAGE/dilla-install.Old0000001/dillad-linux-amd64" "$TMP/link-target"
+touch "$STAGE/dilla-install.Fresh00002"
+old "$B/dilla/bot-upgrade-20200101T000000Z/prev-dillabot" "$B/dilla/dilla-20200101.tar.gz" "$B/dillad/dillad-20200101.tar.gz" \
+	"$ROOT/usr/local/bin/dillad.prev.keep"
+(cd "$ROOT" && find var/backups usr/local/bin/dillad.prev.keep -type f -exec sha256sum {} + | LC_ALL=C sort) >"$TMP/kept.before"
+cp "$ROOT/usr/local/bin/dillad" "$TMP/dillad.before-second"
+cp "$ROOT/usr/local/bin/dilla_core_wasi.wasm" "$TMP/core.before-second"
+TMPDIR="$STAGE" KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
+problems=""
+[ "$RC" -eq 0 ] || problems="$problems|upgrade exited $RC: $ERR"
+[ ! -e "$STAGE/dilla-install.Old0000001" ] || problems="$problems|the old staging directory was kept"
+has "$ERR" "removed the staging directory $STAGE/dilla-install.Old0000001 (" || problems="$problems|the removal was not logged with its path"
+has "$ERR" " KiB) an interrupted run left behind" || problems="$problems|the removal was not logged with its size"
+for kept in dilla-install.Fresh00002/file dilla-install-bot.Old0000003/file tmp.Old0000004/file dilla-install.short/file dilla-install.bak.tar.gz; do
+	[ -f "$STAGE/$kept" ] || problems="$problems|$kept was removed"
+done
+[ -L "$STAGE/dilla-install.Link000005" ] && [ -f "$TMP/link-target/file" ] || problems="$problems|the symlinked staging name or its target was removed"
+[ "$(grep -c 'removed the staging directory' "$TMP/err")" -eq 1 ] || problems="$problems|more than one removal was logged: $ERR"
+# This run's own staging directory went with its EXIT trap; nothing else of its naming is new.
+[ "$(find "$STAGE" -maxdepth 1 -type d -name 'dilla-install.??????????' | wc -l)" -eq 1 ] || problems="$problems|staging left: $(find "$STAGE" -mindepth 1 -maxdepth 1 -printf '%f ')"
+(cd "$ROOT" && find var/backups usr/local/bin/dillad.prev.keep -type f -exec sha256sum {} + | LC_ALL=C sort) >"$TMP/kept.after"
+cmp -s "$TMP/kept.before" "$TMP/kept.after" || problems="$problems|a backup, a tarball or the operator's copy changed: $(diff "$TMP/kept.before" "$TMP/kept.after" | tr '\n' ' ')"
+cmp -s "$ROOT/usr/local/bin/dillad.prev" "$TMP/dillad.before-second" || problems="$problems|dillad.prev is not the binary this upgrade replaced"
+cmp -s "$ROOT/usr/local/bin/dilla_core_wasi.wasm.prev" "$TMP/core.before-second" || problems="$problems|the core's .prev is not the core this upgrade replaced"
+prevs="$(find "$ROOT/usr/local/bin" -maxdepth 1 -name '*.prev' -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ')"
+[ "$prevs" = "dilla_core_wasi.wasm.prev dillad.prev " ] || problems="$problems|rollback copies: \"$prevs\", want one set"
+if [ -z "$problems" ]; then pass "an upgrade removes only its own old staging directories and keeps one rollback set and every backup"; else
+	IFS='|'
+	# shellcheck disable=SC2086
+	fail "an upgrade removes only its own old staging directories and keeps one rollback set and every backup" $problems
+	IFS='
+'
+fi
+rm -rf "$STAGE" "$TMP/link-target" "$B" "$ROOT/usr/local/bin/dillad.prev.keep"
+
 # The live-call preflight: --upgrade asks `dillad media --rooms` as the service user, just before
 # it changes anything. The target release differs from the installed one, so "untouched" is visible.
 printf 'room-a\t2 participants\n  alice\n  bob\nroom-b\t0 participants\nroom-c\t1 participants\n  carol\n' >"$TMP/rooms.live"

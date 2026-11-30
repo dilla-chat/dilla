@@ -38,6 +38,8 @@ use gpui::{
 use super::devices::{DeviceMonitor, POLL};
 use super::mic_test::{MicTest, OnEvent, TestEvent, TestSettings};
 use super::{SPEAKER_LOST, audio_host, audio_host_is_set, sounds};
+use crate::screens::user_settings::keyboard;
+use crate::screens::voice::keys::{self as voice_keys, Refusal, VoiceAction, VoiceKeys};
 use crate::slots::SlotCx;
 use crate::strings::{t, tf};
 use crate::tracked_box;
@@ -74,7 +76,9 @@ pub struct VoiceSection {
     /// The set-key button listens for the next key.
     pub capturing: bool,
     /// The last captured key was refused (the prompt says why).
-    refused: bool,
+    refused: Option<Refusal>,
+    /// The listening capture's token (`voice::keys::stop_listening`).
+    capture_token: Option<u64>,
     /// A write was refused or failed: its E_ code.
     pub error: Option<&'static str>,
     test: Option<MicTest>,
@@ -138,7 +142,8 @@ impl VoiceSection {
             ctx,
             local,
             capturing: false,
-            refused: false,
+            refused: None,
+            capture_token: None,
             error: None,
             test: None,
             generation: 0,
@@ -323,11 +328,42 @@ impl VoiceSection {
         cx.notify();
     }
 
-    /// The set-key button: start the capture, or cancel it.
-    pub fn toggle_capture(&mut self, cx: &mut Context<Self>) {
-        self.capturing = !self.capturing;
-        self.refused = false;
+    /// The set-key button: start the capture (Settings -> Keyboard's: every key goes to it, bound chords included), or
+    /// cancel it.
+    pub fn toggle_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.capturing {
+            self.cancel_capture(cx);
+            return;
+        }
+        self.capturing = true;
+        self.refused = None;
+        let focus = self.handles.capture.clone();
+        focus.focus(window, cx);
+        let (me, me_cancel) = (cx.weak_entity(), cx.weak_entity());
+        self.capture_token = Some(voice_keys::listen(
+            window,
+            &focus,
+            std::rc::Rc::new(move |key, modifiers, _, cx| {
+                me.update(cx, |this, cx| this.capture_key(key, modifiers, cx))
+                    .is_ok()
+            }),
+            std::rc::Rc::new(move |cx| {
+                // Another capture took over: this one shows it no longer listens.
+                me_cancel
+                    .update(cx, |this, cx| {
+                        this.capture_token = None;
+                        this.cancel_capture(cx);
+                    })
+                    .ok();
+            }),
+            cx,
+        ));
         cx.notify();
+    }
+
+    /// The voice keys the push-to-talk key must not take: the device's mute and deafen keys, as bound.
+    fn voice_keys(&self, cx: &App) -> VoiceKeys {
+        voice_keys::bound(cx)
     }
 
     /// The next key of a capture: it binds, is refused (the capture goes on), or cancels.
@@ -336,26 +372,31 @@ impl VoiceSection {
             return;
         }
         match ptt::capture(key, modifiers) {
-            Capture::Cancel => {
-                self.capturing = false;
-                self.refused = false;
-            }
+            Capture::Cancel => self.cancel_capture(cx),
             Capture::Wait => {}
-            Capture::Refused => self.refused = true,
-            Capture::Accepted(code) => {
-                self.capturing = false;
-                self.refused = false;
-                self.set(Setting::PttChord(Some(code.to_owned())), cx);
+            Capture::Refused => self.refused = Some(Refusal::TypesText),
+            Capture::Accepted(chord) => {
+                let keys = self.voice_keys(cx);
+                match voice_keys::check_chord(&chord, &keys, VoiceAction::PushToTalk, cx) {
+                    Ok(()) => {
+                        self.cancel_capture(cx);
+                        self.set(Setting::PttChord(Some(chord)), cx);
+                    }
+                    Err(refusal) => self.refused = Some(refusal),
+                }
             }
         }
         cx.notify();
     }
 
-    /// The capture ends without a key (Tab left the button).
+    /// The capture ends without a key (Escape, Tab left the button, another capture took over, or the section is let go).
     pub fn cancel_capture(&mut self, cx: &mut Context<Self>) {
+        if let Some(token) = self.capture_token.take() {
+            voice_keys::stop_listening(token, cx);
+        }
         if self.capturing {
             self.capturing = false;
-            self.refused = false;
+            self.refused = None;
             cx.notify();
         }
     }
@@ -669,14 +710,18 @@ impl Render for VoiceSection {
             .child(layout::heading(t("signalSettings.voice.inputMode")))
             .child(div().flex().child(tracked_box("voice-mode", mode)));
         if v.mode == InputMode::Ptt {
-            let chord = ptt::stored_chord(v.ptt_chord.as_deref());
+            // The chord as Settings -> Keyboard prints it (`Ctrl+Space`, `F13`).
+            let chord = ptt::stored_chord(v.ptt_chord.as_deref())
+                .map(|c| keyboard::chord_keys(&c, keyboard::is_apple()).join("+"));
             let key_text = if self.capturing {
-                t("signalSettings.voice.pttListening")
+                t("signalSettings.voice.pttListening").to_owned()
             } else {
-                chord.unwrap_or_else(|| t("settings.voice.pttNone"))
+                chord
+                    .clone()
+                    .unwrap_or_else(|| t("settings.voice.pttNone").to_owned())
             };
             let capture = {
-                let (me_click, me_key, me_tab) = (me.clone(), me.clone(), me.clone());
+                let (me_click, me_tab) = (me.clone(), me.clone());
                 KeyCapture::new(
                     "voice-ptt-key",
                     key_text,
@@ -689,21 +734,10 @@ impl Render for VoiceSection {
                 .focus_handle(&handles.capture)
                 .empty(chord.is_none())
                 .listening(self.capturing)
-                .on_click(move |_, _, cx| {
-                    me_click.update(cx, |this, cx| this.toggle_capture(cx));
+                .on_click(move |_, window, cx| {
+                    me_click.update(cx, |this, cx| this.toggle_capture(window, cx));
                 })
-                .on_key(move |event, _, cx| {
-                    let m = event.keystroke.modifiers;
-                    let held = HeldModifiers {
-                        ctrl: m.control,
-                        alt: m.alt,
-                        meta: m.platform,
-                        shift: m.shift,
-                    };
-                    me_key.update(cx, |this, cx| {
-                        this.capture_key(&event.keystroke.key, held, cx);
-                    });
-                })
+                // The keys reach the capture through `voice::keys::listen`, before any binding sees them.
                 .on_blur(move |_, cx| {
                     me_tab.update(cx, |this, cx| this.cancel_capture(cx));
                 })
@@ -729,7 +763,7 @@ impl Render for VoiceSection {
                         layout::field()
                             .child(layout::label(t("settings.voice.pttKey")))
                             .child(tracked_box("voice-ptt", capture))
-                            .child(layout::note(t("signalSettings.voice.pttHint"), column)),
+                            .child(layout::note(keyboard::ptt_hint(cx), column)),
                     )
                     .child(
                         layout::field()
@@ -746,14 +780,11 @@ impl Render for VoiceSection {
                     ),
             );
         }
-        let prompt = (v.mode == InputMode::Ptt && self.capturing).then(|| {
-            if self.refused {
-                t("settings.voice.pttRefused")
-            } else {
-                t("settings.voice.pttPrompt")
-            }
+        let prompt = (v.mode == InputMode::Ptt && self.capturing).then(|| match self.refused {
+            Some(refusal) => keyboard::refusal_text(refusal),
+            None => keyboard::ptt_prompt(cx).to_owned(),
         });
-        mode_group = mode_group.children(layout::prompt(prompt, width));
+        mode_group = mode_group.children(layout::prompt(prompt.as_deref(), width));
 
         // ---- Processing
         let noise = {

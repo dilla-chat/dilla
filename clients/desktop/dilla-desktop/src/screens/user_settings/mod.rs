@@ -48,8 +48,8 @@ pub fn settings_section(
         return gpui::Empty.into_any_element();
     }
     if which == UserSection::Keyboard {
-        // No state: the table is a pure function of the shortcuts.
-        return keyboard::view(window, cx);
+        // Its own state: the voice rows' capture (desktop polish 1 Task 13).
+        return keyboard::view(ctx, window, cx);
     }
     let view = window.use_keyed_state("user-settings", cx, |window, cx| {
         UserSettings::new(window, cx)

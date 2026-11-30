@@ -251,6 +251,34 @@ impl ShareSound {
     }
 }
 
+/// #37: how often a window share whose application was not found is looked up again, and for how long after the share
+/// started (the first lookup, then one every 2 s up to 20 s: eleven in all).
+pub const SOUND_RETRY: Duration = Duration::from_secs(2);
+pub const SOUND_RETRY_FOR: Duration = Duration::from_secs(20);
+
+/// #37: what your own live share that sends no sound says (on its tile's caption and in the share panel's sound row).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoundHint {
+    /// "Sharing without sound", with Add sound (the application chooser).
+    AddSound,
+    /// Application audio does not exist here (macOS before 14.2, Windows before build 19041): only the line.
+    Unsupported,
+}
+
+/// #37: the hint while your own share is live (`sharing`) and sends no application's sound (`app` is the session's
+/// `app_sound`); `supported` is whether this system has application audio.
+pub fn sound_hint(
+    supported: bool,
+    sharing: bool,
+    app: Option<&dilla_media::app_audio::AppSource>,
+) -> Option<SoundHint> {
+    match (sharing, app, supported) {
+        (true, None, true) => Some(SoundHint::AddSound),
+        (true, None, false) => Some(SoundHint::Unsupported),
+        _ => None,
+    }
+}
+
 /// What one window's voice hooks draw from: the newest state of its instance, its running client and that client's
 /// call media, and the stage's own view state (which tile is focused, which is selected). One per instance window
 /// ([`VoiceAreas`]): a call belongs to its instance, and another window's state never replaces it.
@@ -261,6 +289,9 @@ pub struct VoiceUi {
     session: Option<Rc<MediaSession>>,
     /// The stage's focused stream (focus layout), `None`: the grid.
     pub focused: Option<TileKey>,
+    /// The person chose the stage's focus during this call (a click on a tile, Enter on one, Escape or Grid back to the
+    /// grid): a new remote share then no longer takes it ([`auto_focus`]). Cleared when the call ends.
+    pub user_focused: bool,
     /// Task 36c: when each stage tile entered (`d-up`, CallStage.css:56-62) and when the focused tile's face did
     /// (CallStage.css:82). Remembered by tile, because the focus layout draws the tiles under other parents and an element's
     /// own state would be lost, where the web's tile keeps its DOM node.
@@ -272,6 +303,8 @@ pub struct VoiceUi {
     /// its ring only on `:focus-visible`).
     pub pointer: bool,
     stage_focus: Option<FocusHandle>,
+    /// #37: the Tab stops of Add sound, on the own share tile's caption and in the share panel's sound row.
+    add_sound_focus: Option<(FocusHandle, FocusHandle)>,
     images: HashMap<StreamKey, (u64, Arc<RenderImage>)>,
     /// Each stream's frame rate, measured over the last second: `(at, frames then, fps)`.
     rates: HashMap<StreamKey, (std::time::Instant, u64, u32)>,
@@ -307,8 +340,11 @@ pub struct VoiceUi {
     come_back: Option<crate::screens::ring::OnComeBack>,
     /// The push-to-talk key (Task 19's `PttHold`): held, or let go less than the release delay ago.
     ptt: dilla_client::features::voice_prefs::ptt::PttHold,
-    /// Push to talk's key (as GPUI names it) and release delay, from the settings ([`set_ptt_key`]).
-    ptt_key: Option<(String, u32)>,
+    /// A system-wide Pressed edge reached the push-to-talk hold now down (#161, re-review N1): only then does the
+    /// system-wide side watch its release, and only then may a focus loss leave it held. Cleared on every release.
+    ptt_global: bool,
+    /// Push to talk's chord and release delay, from the settings ([`set_ptt_key`]).
+    ptt_key: Option<(dilla_client::features::voice_prefs::ptt::Chord, u32)>,
     /// The DM call box's tile grid's width, logical px, as last laid out ([`dm_call_box`]): its column count follows it.
     dm_grid_w: f32,
     /// The tile shown full screen ([`toggle_tile_fullscreen`]).
@@ -352,6 +388,8 @@ struct Sim {
     speaking: std::collections::BTreeSet<DeviceId>,
     /// The call is paused by this contact's changed identity (`voice-sim paused <person>`).
     paused: Option<UserId>,
+    /// This device shares its screen (`voice-sim share <own person> test-pattern`).
+    own_share: bool,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -361,6 +399,7 @@ impl Sim {
             && self.remotes.is_empty()
             && self.speaking.is_empty()
             && self.paused.is_none()
+            && !self.own_share
     }
 
     /// `state` with the simulated devices in the call's roster, SFU room, verified set and screen streams, and the
@@ -389,6 +428,7 @@ impl Sim {
         }
         s.voice.verified_peers.extend(self.verified.iter().copied());
         s.voice.screen_streams.extend(self.screens.iter().copied());
+        s.voice.share.screen |= self.own_share;
         if let Some(user) = self.paused {
             // `RefusedEpoch::Pause` for a changed identity: the call stays `In` with the refusal's code and the contact
             // it names, whose trust record (its changed key) the notice's comparison opens.
@@ -516,6 +556,26 @@ pub fn window_closed(window: WindowId, cx: &mut App) {
         drop(client.voice().leave());
     }
     drop(ui);
+    // A call never outlives its window (it is left above), so with the last window gone system-wide shortcuts stop
+    // observing until a window opens again (#161, I3).
+    crate::native::global_keys::refresh(cx);
+}
+
+/// Whether a window has a voice area (an open window of the app): system-wide shortcuts observe only then.
+pub fn has_windows(cx: &App) -> bool {
+    cx.try_global::<VoiceAreas>()
+        .is_some_and(|a| !a.windows.is_empty())
+}
+
+/// Lets go of push to talk in every window (system-wide shortcuts stopped or registered again while the key was held).
+pub fn release_all_ptt(cx: &mut App) {
+    let windows: Vec<WindowId> = cx
+        .try_global::<VoiceAreas>()
+        .map(|a| a.windows.keys().copied().collect())
+        .unwrap_or_default();
+    for w in windows {
+        release_ptt(w, cx);
+    }
 }
 
 /// Lets go of the voice areas of windows that are gone and were not let go by the close hook.
@@ -564,6 +624,7 @@ pub fn toggle_tile_fullscreen(key: TileKey, window: &mut Window, cx: &mut App) {
     window.focus(&focus, cx);
     let ui = ui_mut(w, cx);
     ui.focused = Some(key.clone());
+    ui.user_focused = true;
     ui.fullscreen = Some(TileFullscreen {
         key,
         made_window,
@@ -920,9 +981,35 @@ fn compare_changed(user: UserId, window: &mut Window, cx: &mut App) {
 }
 
 impl VoiceUi {
+    /// `next` becomes the state the stage draws from: the person's own choice of focus goes when the call does, and a new
+    /// remote share takes the focus ([`auto_focus`]).
+    fn take_state(&mut self, next: Arc<AppState>) {
+        self.user_focused = user_focus_kept(&self.state, &next, self.user_focused);
+        // Review minor 2: a focused tile that is gone (a share that ended) is dropped, as the draw already shows the grid;
+        // an Escape there is then no choice of the person's.
+        let here = next
+            .voice
+            .call
+            .channel
+            .map(|ch| tiles(&next, ch))
+            .unwrap_or_default();
+        if self.focused.as_ref().is_some_and(|f| !here.contains(f)) {
+            self.focused = None;
+        }
+        if let Some(share) = auto_focus(&self.state, &next, self) {
+            self.focused = Some(share);
+        }
+        self.state = next;
+    }
+
     /// The stage's focus handle, once the stage has drawn (the arrows and Escape act while it holds the focus).
     pub fn stage_focus_handle(&self) -> Option<FocusHandle> {
         self.stage_focus.clone()
+    }
+
+    /// #37: Add sound's focus handles (the own share tile's, the sound row's), once the stage drew.
+    pub fn add_sound_focus(&self) -> Option<(FocusHandle, FocusHandle)> {
+        self.add_sound_focus.clone()
     }
 
     /// Test hook: `image` is the newest frame of `stream`, drawn while this window has no media session.
@@ -999,7 +1086,8 @@ pub fn simulate(
     if what == "stranger" {
         // A stream in the room whose identity is no device of the call: `voice-sim stranger <identity>`.
         ui.sim.remotes.push(SfuRemote::Other(person.to_owned()));
-        ui.state = ui.sim.over(ui.state.clone());
+        let next = ui.sim.over(ui.state.clone());
+        ui.take_state(next);
         return Ok(());
     }
     let state = ui.state.clone();
@@ -1020,10 +1108,28 @@ pub fn simulate(
         .map(|(_, p)| (p.user_id, p.device_id))
         .ok_or_else(|| format!("nobody called `{person}` is in a call"))?;
     let (user, found) = found;
+    if what == "share" && pattern == Some("test-pattern") {
+        // This device shares its screen, a static test pattern on its tile: `voice-sim share <own person> test-pattern`.
+        if own_device(&state) != Some(found) {
+            return Err(format!("`{person}` is not this device"));
+        }
+        ui.sim.own_share = true;
+        ui.test_frames.insert(
+            StreamKey {
+                device: found.hex(),
+                kind: ShareKind::Screen,
+            },
+            test_pattern_image(),
+        );
+        let next = ui.sim.over(ui.state.clone());
+        ui.take_state(next);
+        return Ok(());
+    }
     if what == "paused" {
         // The call is paused by `person`'s changed identity: `voice-sim paused <person>`.
         ui.sim.paused = Some(user);
-        ui.state = ui.sim.over(ui.state.clone());
+        let next = ui.sim.over(ui.state.clone());
+        ui.take_state(next);
         return Ok(());
     }
     // `media`, `speaking`, `camera` and `screen` give the device a verified peer (roster, room and frames); `connecting`
@@ -1070,7 +1176,8 @@ pub fn simulate(
         }
         _ => return Err(format!("unknown voice-sim `{what}`")),
     }
-    ui.state = ui.sim.over(ui.state.clone());
+    let next = ui.sim.over(ui.state.clone());
+    ui.take_state(next);
     Ok(())
 }
 
@@ -1178,6 +1285,8 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
             _ => false,
         }
     };
+    // A window is open (or one was pruned): system-wide shortcuts observe while one is (#161, the controller's I3 ruling).
+    crate::native::global_keys::refresh(cx);
     if fresh_client && let Some(client) = client {
         client.voice().start();
         let sources = cx
@@ -1198,11 +1307,13 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
     }
     if let Some(client) = client {
         tell_ring(window, &state, client, cx);
-        let v = dilla_client::features::voice_prefs::values::VoiceValues::read(&client.prefs());
-        let key = v
-            .ptt_chord
-            .map(|chord| (keys::ptt_key(&chord), v.ptt_release_ms));
+        let prefs = client.prefs();
+        let v = dilla_client::features::voice_prefs::values::VoiceValues::read(&prefs);
+        let key = v.ptt_chord.map(|chord| (chord, v.ptt_release_ms));
         set_ptt_key(window, key, cx);
+        // Mute and deafen are the device's: an earlier build's keys in this instance's prefs are adopted once (no keymap work on
+        // later publishes).
+        keys::adopt_from(&prefs, cx);
     }
     if ui_mut(window, cx).state.voice.call.phase != CallPhase::Idle
         && state.voice.call.phase == CallPhase::Idle
@@ -1248,7 +1359,7 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
     }
     #[cfg(feature = "test-hooks")]
     let state = ui.sim.over(state);
-    ui.state = state;
+    ui.take_state(state);
     if live && !ui.repainting {
         ui.repainting = true;
         repaint_on_video(window, cx);
@@ -2244,31 +2355,55 @@ pub fn share_source(
         // gives the new share exactly that once it is up, and the running share keeps its own until then.
         s.share_screen(Some(source.clone()), options, seq, ui_sound, call);
     }
-    // A shared window brings its application's sound (D21): found off the UI thread, applied only to this share.
+    // A shared window brings its application's sound (D21): found off the UI thread, applied only to this share. #37: an
+    // application that starts playing a little later is found too: while nothing is found and nothing chosen, the
+    // lookup runs again every `SOUND_RETRY` up to `SOUND_RETRY_FOR`, and stops with this share or the call.
     let Some(find) = look_up else { return };
     cx.spawn(async move |cx| {
-        let found = cx
-            .background_executor()
-            .spawn(async move { find(&source) })
-            .await;
-        cx.update(|cx| {
-            let Some(ui) = ui_of(window, cx) else { return };
-            if ui.share_seq != seq
-                || ui.state.voice.call.phase != CallPhase::In
-                || ui.share_sound != ShareSound::Unset
-            {
+        let tries = SOUND_RETRY_FOR.as_millis() / SOUND_RETRY.as_millis();
+        for attempt in 0..=tries {
+            if attempt > 0 {
+                cx.background_executor().timer(SOUND_RETRY).await;
+            }
+            // Still this share, in the call, with nothing found or chosen: else no lookup runs.
+            let wanted = cx.update(|cx| ui_of(window, cx).is_some_and(|ui| looking(ui, seq)));
+            if !wanted {
                 return;
             }
-            let session = ui.session.clone();
-            let ui = ui_mut(window, cx);
-            ui.share_sound = std::mem::take(&mut ui.share_sound).found(found.clone());
-            if let (Some(s), Some(app)) = (session, found) {
-                s.window_sound(seq, Some(app));
-            }
-            crate::screens::share_picker::refresh(window, cx);
-        });
+            let (find, source) = (find.clone(), source.clone());
+            let found = cx
+                .background_executor()
+                .spawn(async move { find(&source) })
+                .await;
+            let Some(app) = found else { continue };
+            cx.update(|cx| {
+                let Some(ui) = ui_of(window, cx) else { return };
+                if !looking(ui, seq) {
+                    return;
+                }
+                if attempt > 0 {
+                    log::info!("app audio: window sound found after retry");
+                }
+                let session = ui.session.clone();
+                let ui = ui_mut(window, cx);
+                ui.share_sound = std::mem::take(&mut ui.share_sound).found(Some(app.clone()));
+                if let Some(s) = session {
+                    s.window_sound(seq, Some(app));
+                }
+                crate::screens::share_picker::refresh(window, cx);
+            });
+            return;
+        }
     })
     .detach();
+}
+
+/// The window share `seq` still wants its application looked up: it is the running (or starting) share of a live call,
+/// and neither a lookup nor the person chose its sound.
+fn looking(ui: &VoiceUi, seq: u64) -> bool {
+    ui.share_seq == seq
+        && ui.state.voice.call.phase == CallPhase::In
+        && ui.share_sound == ShareSound::Unset
 }
 
 // ---- the voice row's people ---------------------------------------------------------------------------------------
@@ -2395,20 +2530,70 @@ const AUDIO_APP_GAP: f32 = 10.0;
 
 // ---- the dock -----------------------------------------------------------------------------------------------------
 
-/// The link's line (VoiceDock.tsx's line 2, VoiceView.tsx `StatsLine`): the ping, then what this device sends and receives
-/// ("24 ms · ↑ 38 ↓ 71 kb/s") once a rate was read.
+/// The link's line (VoiceDock.tsx's line 2, VoiceView.tsx `StatsLine`): the ping once one is read, then what this device
+/// sends and receives once a rate was read ("24 ms · ↑ 38 ↓ 71 kb/s"). Desktop polish 1: with no ping yet the line is the
+/// rate alone, or empty.
 pub fn link_text(ms: Option<u32>, rate: Option<(u32, u32)>) -> String {
-    let ping = ping_text(ms);
-    match rate {
-        Some((up, down)) => format!(
-            "{ping} · {}",
-            tf(
-                "voice.dock.rate",
-                &[("up", &up.to_string()), ("down", &down.to_string())]
-            )
-        ),
-        None => ping,
+    let rate = rate.map(|(up, down)| {
+        tf(
+            "voice.dock.rate",
+            &[("up", &up.to_string()), ("down", &down.to_string())],
+        )
+    });
+    [ping_text(ms), rate]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// The top bar's voice chip (Signal §5.2): where the call is, its ping once one is read while the call is in, and whether
+/// the call is paused (`OwnCall::paused`: the chip's warn colours, its bars still).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VoiceChip {
+    pub room: String,
+    /// Where the call is as the dock says it ([`call_place`]: a DM's call is "the call with {name}"): the paused chip's
+    /// accessible name.
+    pub place: String,
+    pub ping: Option<String>,
+    pub paused: bool,
+}
+
+/// The chip of this device's call while it is joining or in one ([`call_room`]); `None` outside a call.
+pub fn call_chip(state: &AppState) -> Option<VoiceChip> {
+    let call = &state.voice.call;
+    Some(VoiceChip {
+        room: call_room(state)?,
+        place: call_place(state)?,
+        ping: (call.phase == CallPhase::In)
+            .then(|| ping_text(call.ping_ms))
+            .flatten(),
+        paused: call.paused(),
+    })
+}
+
+/// The chip of `window`'s call, read from the voice area's own state as the dock reads it (the shell's state with the
+/// automation's `voice-sim` steps over it).
+pub fn window_chip(window: WindowId, cx: &App) -> Option<VoiceChip> {
+    call_chip(&ui_of(window, cx)?.state)
+}
+
+/// Signal §5.4, desktop polish 1: the dock is drawn while the call is not idle and the route is not the call's own stage
+/// (its voice channel, or its DM, whose stage carries the call bar instead).
+pub fn dock_shown(state: &AppState, route: &crate::router::Route) -> bool {
+    use crate::router::Route;
+    let call = &state.voice.call;
+    if call.phase == CallPhase::Idle {
+        return false;
     }
+    let shown = match route {
+        Route::Channel {
+            channel: Some(id), ..
+        }
+        | Route::Dm(id) => Some(*id),
+        _ => None,
+    };
+    shown.is_none() || shown != call.channel
 }
 
 /// How good the link is (call/stats.ts `linkQuality`).
@@ -2450,45 +2635,55 @@ pub fn link_spoken(ms: u32, q: LinkQuality, rate: Option<(u32, u32)>) -> String 
     )
 }
 
-/// VoiceView.tsx `Dock`'s ping of the link (`call.ping_ms`, the media's read): "— ms" until one is read (a parity
-/// fixture's call has none), "<1 ms" under a millisecond, else "{ms} ms".
-pub fn ping_text(ms: Option<u32>) -> String {
-    match ms {
-        None => t("voice.dock.pingNone").to_owned(),
-        Some(0) => t("voice.dock.pingSub").to_owned(),
-        Some(ms) => tf("voice.dock.ping", &[("ms", &ms.to_string())]),
+/// VoiceView.tsx `Dock`'s ping of the link (`call.ping_ms`, the media's read): nothing until one is read (desktop polish
+/// 1: "— ms" is never drawn; a parity fixture's call has none), "<1 ms" under a millisecond, else "{ms} ms".
+pub fn ping_text(ms: Option<u32>) -> Option<String> {
+    match ms? {
+        0 => Some(t("voice.dock.pingSub").to_owned()),
+        ms => Some(tf("voice.dock.ping", &[("ms", &ms.to_string())])),
     }
 }
 
-/// The dock's line under the place (VoiceView.tsx `callPhase`): the link once the call is in, else "connecting", a rejoin
-/// that waits for this device's earlier Remove included (useCall.tsx :1101-1102: "the dock says connecting"; its sentence,
-/// `voice.announce.rejoining`, is only spoken: the shell's call announcements).
-pub fn dock_line(call: &dilla_client::state::voice::OwnCall) -> String {
+/// The dock's line under the place (VoiceView.tsx `callPhase`): "paused in {where}" while the call is paused
+/// (`OwnCall::paused`), the link once the call is in, else "connecting", a rejoin that waits for this device's earlier
+/// Remove included (useCall.tsx :1101-1102: "the dock says connecting"; its sentence, `voice.announce.rejoining`, is only
+/// spoken: the shell's call announcements). `place` is the call's [`call_place`].
+pub fn dock_line(call: &dilla_client::state::voice::OwnCall, place: &str) -> String {
     match call.phase {
+        CallPhase::In if call.paused() => tf("voice.dock.paused", &[("where", place)]),
         CallPhase::In => link_text(call.ping_ms, call.rate_kbps),
         _ => t("voice.dock.connecting").to_owned(),
     }
 }
 
-/// The voice dock over the user panel (`slots::dock`, first): the call's channel, its state and leave. Shown from the
-/// join's start to the leave.
-pub fn dock(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+/// The voice dock over the user panel (`slots::dock`): the call's channel, its state and leave, then `music` (the Bot's
+/// now-playing row, prototype line 178) inside the card. Drawn while [`dock_shown`]: from the join's start to the leave,
+/// except on the call's own stage. `music` is asked for only when the dock is drawn.
+pub fn dock(
+    route: &crate::router::Route,
+    music: impl FnOnce(&mut Window, &mut App) -> Option<AnyElement>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
     let w = wid(window);
     let state = ui_of(w, cx)?.state.clone();
-    let call = &state.voice.call;
-    if call.phase == CallPhase::Idle {
+    if !dock_shown(&state, route) {
         return None;
     }
+    let call = &state.voice.call;
     // VoiceView.tsx `Dock`'s `where`: the channel, or "the call with {name}" for a DM.
     let name = call_place(&state).unwrap_or_default();
-    let where_ = dock_line(call);
+    let where_ = dock_line(call, &name);
     // VoiceDock.css:21-24: the line is `--fg-3`, `--warn` when poor and `--danger` when bad, once the call is in and both
-    // the ping and the loss are read; then it also has its spoken text (never announced).
+    // the ping and the loss are read; then it also has its spoken text (never announced). A paused call's line is `--warn`.
     let quality = match (call.phase, call.ping_ms, call.loss_pct) {
-        (CallPhase::In, Some(ms), Some(loss)) => Some((ms, link_quality(ms, loss))),
+        (CallPhase::In, Some(ms), Some(loss)) if !call.paused() => {
+            Some((ms, link_quality(ms, loss)))
+        }
         _ => None,
     };
     let tint = match quality {
+        _ if call.paused() => color::WARN,
         Some((_, LinkQuality::Poor)) => color::WARN,
         Some((_, LinkQuality::Bad)) => color::DANGER,
         _ => color::FG_3,
@@ -2547,7 +2742,10 @@ pub fn dock(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
                 .min_w_0()
                 .child(status)
                 .child(controls),
-        );
+        )
+        // Prototype line 178: now playing sits in the card, `DOCK_GAP` under the call's row, after its own 1px
+        // `--ok-divider` rule (the compact row's top border).
+        .children(music(window, cx));
     // `.d-voice-dock`'s 8px bottom margin collapses through `.dw-voice-dock` (no padding or border below): the band under
     // the card is the shell's `--bg`, not the wrapper's `--bg-2`.
     Some(
@@ -2582,10 +2780,102 @@ fn ptt_now_ms() -> f64 {
         * 1000.0
 }
 
-/// Push to talk's key and its release delay for `window` (`None`: no key set). The shell's sync keeps it from Task 19's
-/// validated values (`voice.pttChord`, `voice.pttRelease`).
+/// Push to talk's chord (GPUI's keystroke form, or an older build's `Insert`) and its release delay for `window` (`None`,
+/// or a chord that names no key: no key set). The shell's sync keeps it from Task 19's validated values
+/// (`voice.pttChord`, `voice.pttRelease`).
 pub fn set_ptt_key(window: WindowId, key: Option<(String, u32)>, cx: &mut App) {
-    ui_mut(window, cx).ptt_key = key;
+    ui_mut(window, cx).ptt_key =
+        key.and_then(|(chord, ms)| keys::ptt_key(&chord).map(|chord| (chord, ms)));
+    // System-wide shortcuts register push to talk's key too (they compare and do nothing while it is unchanged).
+    crate::native::global_keys::refresh(cx);
+}
+
+/// Push to talk's key for system-wide shortcuts (#161): the one of the window in a call, else of any window that has one.
+pub fn global_ptt_chord(cx: &App) -> Option<String> {
+    let areas = cx.try_global::<VoiceAreas>()?;
+    let key = |u: &VoiceUi| u.ptt_key.as_ref().map(|(chord, _)| chord.keystroke());
+    areas
+        .windows
+        .values()
+        .filter(|u| in_a_call(u))
+        .find_map(key)
+        .or_else(|| areas.windows.values().find_map(key))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many mute or deafen toggles system-wide shortcuts made (`native::global_keys` tests, review I1).
+    pub(crate) static GLOBAL_TOGGLES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// A system-wide shortcut's edge (#161, `native::global_keys`), for every window whose call is not idle: mute and
+/// deafen toggle when pressed; push to talk presses and lets go (with its release delay) where it has a key.
+pub fn global_key(action: keys::VoiceAction, edge: crate::native::global_keys::Edge, cx: &mut App) {
+    use crate::native::global_keys::Edge;
+    let windows: Vec<WindowId> = cx
+        .try_global::<VoiceAreas>()
+        .map(|a| {
+            a.windows
+                .iter()
+                .filter(|(_, u)| in_a_call(u))
+                .map(|(w, _)| *w)
+                .collect()
+        })
+        .unwrap_or_default();
+    for w in windows {
+        #[cfg(test)]
+        if action != keys::VoiceAction::PushToTalk && edge == Edge::Pressed {
+            GLOBAL_TOGGLES.with(|n| n.set(n.get() + 1));
+        }
+        match (action, edge) {
+            (keys::VoiceAction::Mute, Edge::Pressed) => toggle_mute_in(w, cx),
+            (keys::VoiceAction::Deafen, Edge::Pressed) => toggle_deafen_in(w, cx),
+            (keys::VoiceAction::PushToTalk, Edge::Pressed) => {
+                let Some(ui) = ui_of(w, cx) else { continue };
+                if ui.ptt_key.is_none() {
+                    continue;
+                }
+                // N1: the system-wide side watches this hold now, also one the window's own key started.
+                let down = ui.ptt.is_down();
+                ui_mut(w, cx).ptt_global = true;
+                if down {
+                    continue;
+                }
+                ui_mut(w, cx).ptt.press();
+                if let Some(v) = voice(w, cx) {
+                    v.set_ptt_held(true);
+                }
+            }
+            (keys::VoiceAction::PushToTalk, Edge::Released) => {
+                let Some((_, release_ms)) = ui_of(w, cx).and_then(|u| u.ptt_key.clone()) else {
+                    continue;
+                };
+                if ui_of(w, cx).is_some_and(|u| u.ptt.is_down()) {
+                    ptt_let_go(w, release_ms, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Push to talk's key comes up in `w`: it keeps sending for the release delay, then the microphone closes.
+fn ptt_let_go(w: WindowId, release_ms: u32, cx: &mut App) {
+    let ui = ui_mut(w, cx);
+    ui.ptt.let_go(ptt_now_ms());
+    ui.ptt_global = false;
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(Duration::from_millis(u64::from(release_ms)))
+            .await;
+        cx.update(|cx| {
+            let sending = ui_of(w, cx).is_some_and(|u| u.ptt.sending(ptt_now_ms(), release_ms));
+            if !sending && let Some(v) = voice(w, cx) {
+                v.set_ptt_held(false);
+            }
+        });
+    })
+    .detach();
 }
 
 /// Whether push to talk sends from `window` now (the key held, or let go less than the release delay ago).
@@ -2597,9 +2887,11 @@ pub fn ptt_sending(window: WindowId, cx: &App) -> bool {
 }
 
 /// Push to talk lets go, and while the call is on the root takes the focus (so the next key reaches the root's
-/// handlers).
+/// handlers). While push to talk works system-wide (#161) its release is observed outside the window, so it holds.
 fn take_back(w: WindowId, root: &FocusHandle, window: &mut Window, cx: &mut App) {
-    release_ptt(w, cx);
+    if !held_system_wide(w, cx) {
+        release_ptt(w, cx);
+    }
     if call_live(w, cx) {
         window.focus(root, cx);
     }
@@ -2622,8 +2914,18 @@ pub fn focus_lost(w: WindowId, root: &FocusHandle, window: &mut Window, cx: &mut
 
 /// Review B: the window stopped being the active one (it lost the focus, or was hidden): push to talk lets go at once.
 /// The app calls it from the window's activation observer, which needs no frame (a hidden Wayland surface gets none).
+/// While push to talk works system-wide (#161) the key is still observed in the other app: only its release lets go.
 pub fn window_deactivated(w: WindowId, cx: &mut App) {
-    release_ptt(w, cx);
+    if !held_system_wide(w, cx) {
+        release_ptt(w, cx);
+    }
+}
+
+/// Whether `w`'s push-to-talk hold is watched by the system-wide side (re-review N1): push to talk works there, and a
+/// system-wide Pressed edge reached this very hold. A hold only the window's key started (a portal trigger that differs
+/// from Dilla's key, an observer that missed it) is released on focus loss as without the switch.
+fn held_system_wide(w: WindowId, cx: &App) -> bool {
+    crate::native::global_keys::ptt_system_wide(cx) && ui_of(w, cx).is_some_and(|u| u.ptt_global)
 }
 
 /// Whether `window`'s call is on (joining or in it).
@@ -2634,6 +2936,10 @@ pub fn call_live(window: WindowId, cx: &App) -> bool {
 /// Lets go of push to talk in `window` at once (review I1): the screen left the shell, the window lost the focus or
 /// closed, or the call ended. The microphone closes; idempotent.
 pub fn release_ptt(window: WindowId, cx: &mut App) {
+    if ui_of(window, cx).is_none() {
+        return;
+    }
+    ui_mut(window, cx).ptt_global = false;
     let Some(ui) = ui_of(window, cx) else { return };
     let held = ui.ptt.is_down() || ptt_sending(window, cx);
     let published = ui
@@ -2685,17 +2991,10 @@ pub fn ptt_keys<E: InteractiveElement>(w: WindowId, root: E) -> E {
             release_ptt(w, cx);
             return;
         }
-        let Some((key, _)) = key_of(cx) else { return };
-        // ptt.ts: only the bare key (no Ctrl, Alt, Shift, Cmd/Meta or AltGr, which comes as Ctrl+Alt), and never while
-        // a text field holds the focus, where the key types as usual (Shift+Insert pastes).
-        let m = e.keystroke.modifiers;
-        if !e.keystroke.key.eq_ignore_ascii_case(&key)
-            || m.control
-            || m.alt
-            || m.shift
-            || m.platform
-            || m.function
-            || altgr_held()
+        let Some((chord, _)) = key_of(cx) else { return };
+        // ptt.ts: the chord's key with exactly the chord's modifiers (Insert alone, not Shift+Insert; never with AltGr,
+        // which types a character), and never while a text field holds the focus, where the key types as usual.
+        if !chord.matches(&e.keystroke.key, keys::held(&e.keystroke.modifiers))
             || stack.iter().any(|c| c.contains(TEXT_FIELD_CONTEXT))
         {
             return;
@@ -2711,28 +3010,19 @@ pub fn ptt_keys<E: InteractiveElement>(w: WindowId, root: E) -> E {
         }
     })
     .capture_key_up(move |e: &gpui::KeyUpEvent, _, cx| {
-        let Some((key, release_ms)) = key_of(cx) else {
+        let Some((chord, release_ms)) = key_of(cx) else {
             return;
         };
-        if !e.keystroke.key.eq_ignore_ascii_case(&key)
-            || !ui_of(w, cx).is_some_and(|u| u.ptt.is_down())
-        {
+        // The chord's key let go ends it, whatever modifiers are still held (or were let go first).
+        let up = dilla_client::features::voice_prefs::ptt::Chord::of(
+            &e.keystroke.key,
+            Default::default(),
+        );
+        if up.key != chord.key || !ui_of(w, cx).is_some_and(|u| u.ptt.is_down()) {
             return;
         }
         cx.stop_propagation();
-        ui_mut(w, cx).ptt.let_go(ptt_now_ms());
-        cx.spawn(async move |cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(u64::from(release_ms)))
-                .await;
-            cx.update(|cx| {
-                let sending = ui_of(w, cx).is_some_and(|u| u.ptt.sending(ptt_now_ms(), release_ms));
-                if !sending && let Some(v) = voice(w, cx) {
-                    v.set_ptt_held(false);
-                }
-            });
-        })
-        .detach();
+        ptt_let_go(w, release_ms, cx);
     })
 }
 
@@ -2870,6 +3160,86 @@ pub fn shows_speaking(state: &AppState, channel: ChannelId, device: DeviceId) ->
     !media_hidden(state, channel) && state.voice.speaking.contains(&device)
 }
 
+/// Desktop polish 1 (§5.6): the share tile that takes the stage's focus as the state goes from `prev` to `next`: a remote
+/// screen share that appeared in this device's voice-channel call (it was not a tile of the same call before), unless the
+/// person chose the focus themselves during this call (`ui.user_focused`). Your own share never takes it, nor a share in
+/// a DM call (its box has no focus layout).
+pub fn auto_focus(prev: &AppState, next: &AppState, ui: &VoiceUi) -> Option<TileKey> {
+    if ui.user_focused {
+        return None;
+    }
+    let call = &next.voice.call;
+    let channel = call.channel?;
+    let same_call = call.phase != CallPhase::Idle
+        && prev.voice.call.phase != CallPhase::Idle
+        && prev.voice.call.channel == Some(channel);
+    if !same_call || next.channel(channel).is_none_or(|c| c.kind != 1) {
+        return None;
+    }
+    let own_user = next.account.user_id;
+    let own_device = own_device(next);
+    let before = tiles(prev, channel);
+    tiles(next, channel).into_iter().find(|k| {
+        k.screen && Some(k.user) != own_user && Some(k.device) != own_device && !before.contains(k)
+    })
+}
+
+/// Whether the person's own choice of the stage's focus (`chose`) still holds as the state goes from `prev` to `next`: it
+/// lasts while the call does, and goes when it ends or moves to another channel.
+fn user_focus_kept(prev: &AppState, next: &AppState, chose: bool) -> bool {
+    chose
+        && next.voice.call.phase != CallPhase::Idle
+        && next.voice.call.channel.is_some()
+        && next.voice.call.channel == prev.voice.call.channel
+}
+
+/// A stage tile's caption text, and whether it carries the LIVE tag: a share's is "{name} · screen" with the tag (§5.6),
+/// your own share's "Your screen", the own person tile's "{name} (you)", another person's their name.
+fn tile_caption(state: &AppState, channel: &Channel, k: &TileKey) -> (String, bool) {
+    let name = name_of(state, Some(channel), k.user);
+    if k.screen {
+        // The prototype's own share is "Your screen".
+        if own_device(state) == Some(k.device) {
+            return (t("callStage.screenYours").to_owned(), true);
+        }
+        return (tf("callStage.screenOf", &[("name", &name)]), true);
+    }
+    let own = state
+        .voice
+        .participants(channel.id)
+        .iter()
+        .any(|p| p.device_id == k.device && p.own);
+    if own {
+        (tf("callStage.tile.you", &[("name", &name)]), false)
+    } else {
+        (name, false)
+    }
+}
+
+/// A DM call card's edge: the stage tile's, 1px soft while speaking (ruling: the Signal design wins); a card is never
+/// selected.
+fn dm_tile_edge(speaking: bool) -> (f32, gpui::Hsla) {
+    tile_edge(speaking, false)
+}
+
+/// A stage tile's edge, its width and colour (§5.6): the keyboard's selection a 2px `--accent`, a speaking tile a 1px
+/// inset `rgba(124,255,142,.6)`, any other the 1px hairline.
+fn tile_edge(speaking: bool, selected: bool) -> (f32, gpui::Hsla) {
+    if selected {
+        (m::TILE_EDGE_STRONG, color::ACCENT)
+    } else if speaking {
+        (
+            m::TILE_EDGE,
+            gpui::Hsla {
+                a: 0.6,
+                ..color::OK
+            },
+        )
+    } else {
+        (m::TILE_EDGE, color::HAIRLINE)
+    }
+}
+
 /// The tiles whose meter is fading out at this draw: `speaking` is who is drawn speaking now; a tile that was and is not has
 /// its meter drawn for `--duration-fast` longer, falling to clear (the web's `opacity` transition), and one redraw takes it
 /// off. Nothing is drawn, and nothing scheduled, with reduced motion.
@@ -2929,6 +3299,13 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
         let handle = cx.focus_handle();
         ui_mut(w, cx).stage_focus = Some(handle);
     }
+    if ui_of(w, cx)?.add_sound_focus.is_none() {
+        let handles = (
+            cx.focus_handle().tab_stop(true),
+            cx.focus_handle().tab_stop(true),
+        );
+        ui_mut(w, cx).add_sound_focus = Some(handles);
+    }
     let images = refresh_images(window, cx);
     let stats: HashMap<StreamKey, (u32, u32)> = ui_of(w, cx)
         .map(|u| {
@@ -2942,6 +3319,11 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
     let menu = ui_of(w, cx).and_then(|ui| share_menu(ui, viewport_w));
     let share_anchor = ui_of(w, cx)?.share_anchor.clone();
     let sound = screen_sound_of(w, cx);
+    let own_hint = own_sound_hint(w, cx).zip(
+        ui_of(w, cx)
+            .and_then(|u| u.add_sound_focus.as_ref())
+            .map(|(tile, _)| tile.clone()),
+    );
     let person_menu = menu::person_menu(w, channel, cx);
     let profile_card = menu::profile_card(w, channel, window, cx);
     let values = client_of(w, cx).map(|c| c.voice_prefs().values());
@@ -3021,7 +3403,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                 ),
                 (&images, &stats),
                 (values.as_ref(), &bounds),
-                silent(&state, k, &sound),
+                (silent(&state, k, &sound), own_hint.clone()),
                 (&fading_meters, cx),
             )
         })
@@ -3037,7 +3419,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
             (false, Some(&k), true),
             (&images, &stats),
             (values.as_ref(), &bounds),
-            silent(&state, &k, &sound),
+            (silent(&state, &k, &sound), own_hint.clone()),
             (&fading_meters, cx),
         );
         let size = window.viewport_size();
@@ -3117,18 +3499,46 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                     .justify_center()
                     .child(main_box),
             )
-            .child(div().flex().justify_center().gap(px(m::TILE_GAP)).children(
-                views.into_iter().zip(ages).map(|(v, age)| {
-                    stage_tile_enter(
-                        div()
-                            .flex_none()
-                            .w(px(m::FILM_TILE_W))
-                            .aspect_ratio(16.0 / 9.0)
-                            .child(v),
-                        age,
-                    )
-                }),
-            ))
+            // CallStage.css:64-71: the film strip, its 188px tiles together and centred, scrolls sideways when they
+            // overflow; it bleeds one gap past each side of the stage body, and its row starts a gap in. The holder is the
+            // body's width and adds nothing to the stage's own width (a 0 width with a 100 % minimum), so the strip's tiles
+            // never widen the stage past the window.
+            .child(
+                div().flex_none().w_0().min_w_full().flex().child(
+                    div()
+                        .id("voice-film-strip")
+                        .debug_selector(|| "voice-film-strip".into())
+                        .flex_1()
+                        .min_w_0()
+                        .mx(px(-m::TILE_GAP))
+                        .flex()
+                        .overflow_x_scroll()
+                        .child(
+                            div()
+                                .flex_none()
+                                .min_w_full()
+                                .flex()
+                                .justify_center()
+                                .gap(px(m::TILE_GAP))
+                                .px(px(m::TILE_GAP))
+                                .children(views.into_iter().zip(ages).enumerate().map(
+                                    |(i, (v, age))| {
+                                        stage_tile_enter(
+                                            div()
+                                                .debug_selector(move || {
+                                                    format!("voice-strip-tile-{i}")
+                                                })
+                                                .flex_none()
+                                                .w(px(m::FILM_TILE_W))
+                                                .aspect_ratio(16.0 / 9.0)
+                                                .child(v),
+                                            age,
+                                        )
+                                    },
+                                )),
+                        ),
+                ),
+            )
             .into_any_element()
     } else {
         let (share, max) = band(keys.len());
@@ -3171,6 +3581,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
     let title = stage_title(channel, IconName::Volume2, topic);
     let n = keys.len();
     let wide = f32::from(window.viewport_size().width) >= m::BAR_WORDS_MIN_W;
+    let stage_keys = focus.clone();
     let stage = div()
         .id("voice-stage")
         .landmark(Role::Region, channel.name.clone())
@@ -3181,6 +3592,13 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
         .flex_col()
         .bg(color::BG)
         .on_key_down(move |e, window, cx| {
+            // #37 fix round 1: Enter and Space choose the selected tile only while the stage itself has the focus; on a
+            // control inside it (Add sound) they are that control's press.
+            if matches!(e.keystroke.key.as_str(), "enter" | "space")
+                && !stage_keys.is_focused(window)
+            {
+                return;
+            }
             if dilla_desktop_ui::components::action_menu::opens_context_menu(&e.keystroke) {
                 // Shift+F10 or the Menu key: the selected tile's person menu.
                 let w = wid(window);
@@ -3259,10 +3677,12 @@ fn stage_key(key: &str, n: usize, window: WindowId, cx: &mut App) {
         "enter" | "space" => {
             if let Some(ch) = channel {
                 ui.focused = tiles(&ui.state, ch).get(ui.selected).cloned();
+                ui.user_focused = true;
             }
         }
         "escape" => {
-            ui.focused = None;
+            // Back to the grid is the person's choice too; an Escape that only closes the share menu is none.
+            ui.user_focused |= ui.focused.take().is_some();
             ui.share_menu = false;
         }
         _ => {}
@@ -3496,7 +3916,7 @@ fn tile(
         Option<&dilla_client::features::voice_prefs::values::VoiceValues>,
         &TileBounds,
     ),
-    silent: bool,
+    (silent, hint): (bool, Option<(SoundHint, FocusHandle)>),
     (meters_fading, cx): (&std::collections::HashSet<DeviceId>, &App),
 ) -> AnyElement {
     let p = state
@@ -3546,12 +3966,13 @@ fn tile(
                     )
                 })
         });
-    // Signal §5.6: the own tile is "{name} (you)".
-    let title = if own && !k.screen {
-        tf("callStage.tile.you", &[("name", &name)])
-    } else {
-        name.clone()
-    };
+    // Signal §5.6: the own tile is "{name} (you)", a share "{name} · screen" with the LIVE tag.
+    let (title, live) = tile_caption(state, channel, k);
+    // #37: your own share that sends no sound says so after "Your screen", with Add sound.
+    let own_share = k.screen && own_device(state) == Some(k.device);
+    let hint = hint.filter(|_| own_share);
+    // The no-sound glyph is another person's share's (`silent`); your own share says it with the hint.
+    let silent = silent && !own_share;
     let muted = p.is_some_and(|p| p.muted() || p.deafened());
     let deafened = p.is_some_and(VoiceParticipant::deafened);
     // CallTile.tsx: another person's tile says their volume while it is not 100 (the own tile and a screen have none).
@@ -3569,11 +3990,7 @@ fn tile(
     };
     // The web draws the tile's edge as an inset shadow, which moves nothing; here it is a border, inside which absolute
     // children are placed, so their insets are counted from the tile's outer edge.
-    let edge = if speaking || selected {
-        m::TILE_EDGE_STRONG
-    } else {
-        m::TILE_EDGE
-    };
+    let (edge, edge_color) = tile_edge(speaking, selected);
     let media = match video {
         Some(image) => {
             let selector = format!(
@@ -3616,22 +4033,28 @@ fn tile(
     // CallStage.css: the focused tile's caption is 24px over its top left (10px in), 8px in, on the tile scrim.
     let caption = if is_focused {
         div()
-            .absolute()
-            .left(px(m::TOOLS_INSET - edge))
-            .top(px(m::TOOLS_INSET - edge))
             .h(px(m::FOCUSED_CAPTION_H))
             .px(px(m::FOCUSED_CAPTION_PAD_X))
             .rounded(radius::MD)
             .bg(color::SCRIM_TILE)
     } else {
         div()
-            .absolute()
-            .left(px(m::CAPTION_INSET - edge))
-            .bottom(px(m::CAPTION_INSET - edge))
             .h(px(m::CAPTION_H))
             .px(px(m::CAPTION_CHIP_PAD_X))
             .rounded(radius::ROW)
             .bg(color::SCRIM_CAPTION)
+    };
+    let caption_inset = if is_focused {
+        m::TOOLS_INSET
+    } else {
+        m::CAPTION_INSET
+    } - edge;
+    let place = move |d: Div| {
+        if is_focused {
+            d.top(px(caption_inset))
+        } else {
+            d.bottom(px(caption_inset))
+        }
     };
     let caption_text = if is_focused { text::BTN } else { text::XS };
     let caption = caption
@@ -3639,8 +4062,9 @@ fn tile(
         .flex()
         .items_center()
         .gap(px(m::CAPTION_GAP))
-        // CallTile.tsx's stage caption: the mute glyph, the name, then the three-bar live meter (drawn while speaking; it
-        // holds its room otherwise).
+        // CallTile.tsx's stage caption: a share's LIVE tag (the prototype's, §5.6), the mute glyph, the name, then the
+        // three-bar live meter (drawn while speaking; it holds its room otherwise).
+        .when(live, |d| d.child(live_tag()))
         .when(deafened, |d| {
             d.child(
                 Icon::new(IconName::HeadphoneOff)
@@ -3663,14 +4087,27 @@ fn tile(
                     .color(color::FG_2),
             )
         })
-        .child(
-            line(
+        .child({
+            let title = line(
                 title,
                 caption_text,
                 dilla_desktop_ui::text::root_line_height(caption_text),
                 color::FG,
             )
-            .weight(font::WEIGHT_LABEL),
+            .weight(font::WEIGHT_LABEL);
+            // #37 fix round 1: beside the hint, on a tile too narrow even once the hint's words are gone, the title
+            // gives way with an ellipsis, so Add sound stays whole. Any other caption draws its title as before.
+            if hint.is_some() {
+                div().min_w_0().child(title.ellipsis()).into_any_element()
+            } else {
+                title.into_any_element()
+            }
+        })
+        .children(
+            hint.as_ref()
+                .map(|(h, focus)| caption_hint(*h, focus, caption_text))
+                .into_iter()
+                .flatten(),
         )
         // The bars bounce only while speaking (`d-bar`, the equaliser's helper); a silent tile holds the meter's room
         // and schedules no frames.
@@ -3709,6 +4146,21 @@ fn tile(
             dilla_desktop_ui::text::root_line_height(caption_text),
         ))
         .children(volume.map(menu::volume_chip));
+    // #37 fix round 1: a caption with the hint is bounded by the tile (one inset from each side): the hint's words give
+    // way with an ellipsis, so "LIVE Your screen", the glyph and Add sound stay whole on a narrow tile. Any other caption
+    // keeps its own width, as before.
+    let caption = if hint.is_some() {
+        place(
+            div()
+                .absolute()
+                .left(px(caption_inset))
+                .right(px(caption_inset))
+                .flex(),
+        )
+        .child(caption.min_w_0())
+    } else {
+        place(caption.absolute().left(px(caption_inset)))
+    };
     #[cfg(feature = "automation")]
     let probe = (own && !k.screen).then(|| crate::automation::bounds_probe("voice-tile-own"));
     #[cfg(not(feature = "automation"))]
@@ -3732,13 +4184,7 @@ fn tile(
         .rounded(radius::XL)
         .bg(color::STAGE_TILE)
         .border(px(edge))
-        .border_color(if speaking {
-            color::OK
-        } else if selected {
-            color::ACCENT
-        } else {
-            color::HAIRLINE
-        })
+        .border_color(edge_color)
         .cursor_pointer()
         .on_mouse_down(gpui::MouseButton::Right, move |e, window, cx| {
             menu::open(wid(window), menu_key.clone(), e.position, cx);
@@ -3781,6 +4227,7 @@ fn tile(
                     ui.selected = at;
                 }
                 ui.pointer = true;
+                ui.user_focused = true;
                 ui.focused = if ui.focused.as_ref() == Some(&key) {
                     None
                 } else {
@@ -3857,7 +4304,9 @@ fn tile_tools(edge: f32, key: TileKey, full: bool) -> AnyElement {
                     let w = wid(window);
                     exit_tile_fullscreen(w, cx);
                     if ui_of(w, cx).is_some() {
-                        ui_mut(w, cx).focused = None;
+                        let ui = ui_mut(w, cx);
+                        ui.focused = None;
+                        ui.user_focused = true;
                     }
                     window.refresh();
                 })
@@ -4329,11 +4778,7 @@ fn card(
         .collect()
     };
     let speaking = channel.is_some_and(|c| shows_speaking(state, c, k.device)) && p.is_some();
-    let edge = if speaking {
-        m::TILE_EDGE_STRONG
-    } else {
-        m::TILE_EDGE
-    };
+    let (edge, edge_color) = dm_tile_edge(speaking);
     let caption = div()
         .flex()
         .items_center()
@@ -4382,7 +4827,7 @@ fn card(
         .bg(color::STAGE_TILE)
         .rounded(radius::XL)
         .border(px(edge))
-        .border_color(if speaking { color::OK } else { color::HAIRLINE })
+        .border_color(edge_color)
         .children(video.map(|image| {
             div()
                 .debug_selector(move || media_selector.clone())
@@ -4918,7 +5363,7 @@ fn bar_control(
 
 /// The 64px call bar (CallStage.tsx `bar`, Signal §5.6): the room with its `--ok` dot and the stats line under it on the
 /// left, then mute, deafen, camera, share (with the stream-quality chevron while sharing) and leave, worded. The stats
-/// are the link's ping as the dock reads it ([`ping_text`]: `voice.dock.pingNone` until the media reads one). The share
+/// are the dock's link line ([`link_text`]: the ping and the rate once read, nothing before). The share
 /// control's bounds go to `share_anchor` as it is drawn: the share panel hangs from them ([`share_menu`]).
 fn call_bar(
     state: &AppState,
@@ -5313,24 +5758,151 @@ fn share_menu(ui: &VoiceUi, viewport_w: gpui::Pixels) -> Option<AnyElement> {
     )
 }
 
-/// SharePicker.tsx's sound row on the desktop (`.d-share-picker__audio`: the 12px label over its 10.5px `--fg-3`
-/// note, the switch at the right): one application's sound with the share. On, it opens the application chooser; off,
-/// the share goes on without sound. Only where application audio exists (Linux, macOS 14.2+, Windows 10 2004+).
-fn sound_row(ui: &VoiceUi) -> Option<AnyElement> {
-    if !crate::screens::share_picker::apps::available_now() {
-        return None;
-    }
-    // A running share shows what its session publishes (a source switch that is still opening, or one that failed,
-    // keeps the old share's sound on the row); before a share, the choice made.
-    let shown = match (&ui.session, ui.state.voice.share.screen) {
+/// #37: the hint of `window`'s own live share ([`sound_hint`]): the running session's application sound, where
+/// application audio exists.
+fn own_sound_hint(window: WindowId, cx: &App) -> Option<SoundHint> {
+    let ui = ui_of(window, cx)?;
+    sound_hint(
+        crate::screens::share_picker::apps::available_now(),
+        ui.state.voice.share.screen,
+        shown_sound(ui).as_ref(),
+    )
+}
+
+/// The application whose sound the share carries: a running share's is what its session publishes (a source switch
+/// that is still opening, or one that failed, keeps the old share's sound); before a share, the choice made.
+fn shown_sound(ui: &VoiceUi) -> Option<dilla_media::app_audio::AppSource> {
+    match (&ui.session, ui.state.voice.share.screen) {
         (Some(session), true) => session.app_sound(),
         _ => ui.share_sound.app().cloned(),
+    }
+}
+
+/// #37: the own share tile's caption after "Your screen": the muted-sound glyph and "Sharing without sound" in `--warn`,
+/// then Add sound (`--accent`), which opens the application chooser; where application audio does not exist, the
+/// "can't" line alone. On a narrow tile the words give way with an ellipsis; the glyph and Add sound stay whole.
+///
+/// The parts are the caption chip's own flex items (not one row of their own: a row's least width would still count the
+/// words), so the words shrink first, then the title, and the glyph and Add sound never do.
+fn caption_hint(hint: SoundHint, focus: &FocusHandle, size: gpui::Pixels) -> Vec<AnyElement> {
+    let lh = dilla_desktop_ui::text::root_line_height(size);
+    let words = match hint {
+        SoundHint::AddSound => t("callStage.share.noSound"),
+        SoundHint::Unsupported => t("callStage.share.soundUnsupported"),
     };
+    let mut parts = vec![
+        div()
+            .flex_none()
+            .child(
+                Icon::new(IconName::VolumeOff)
+                    .size(px(m::GLYPH))
+                    .color(color::WARN),
+            )
+            .into_any_element(),
+        div()
+            .debug_selector(|| "voice-tile-sound-words".to_owned())
+            .min_w_0()
+            // The words give way before the title does (a flex item's shrink is weighted by this factor).
+            .flex_shrink(HINT_WORDS_SHRINK)
+            .child(line(words, size, lh, color::WARN).ellipsis())
+            .into_any_element(),
+    ];
+    if hint == SoundHint::AddSound {
+        parts.push(add_sound_button("voice-tile-add-sound", focus, size, lh).into_any_element());
+    }
+    parts
+}
+
+/// #37 fix round 1: how much faster the hint's words shrink than the tile's title on a narrow tile, so the words go
+/// first (to their ellipsis) and "Your screen" gives way only after them.
+const HINT_WORDS_SHRINK: f32 = 1000.0;
+
+/// #37: Add sound, in `--accent`: a Tab stop with the app's focus ring; a press, Enter or Space opens the application
+/// chooser (and nothing under it: the tile's own press focuses it).
+fn add_sound_button(
+    id: &'static str,
+    focus: &FocusHandle,
+    size: gpui::Pixels,
+    line_h: f32,
+) -> impl IntoElement {
+    tracked_box(
+        id,
+        div()
+            .id(ElementId::Name(format!("{id}-b").into()))
+            .a11y(Role::Button, t("callStage.share.addSound"))
+            .track_focus(focus)
+            .tab_stop(true)
+            .rounded(radius::SM)
+            .cursor_pointer()
+            .focus_visible(|s| s.shadow(focus_ring()))
+            .on_click(|_, window, cx| {
+                cx.stop_propagation();
+                crate::screens::share_picker::apps::open(window, cx);
+                window.refresh();
+            })
+            .child(
+                line(t("callStage.share.addSound"), size, line_h, color::ACCENT)
+                    .weight(font::WEIGHT_LABEL),
+            ),
+    )
+}
+
+/// SharePicker.tsx's sound row on the desktop (`.d-share-picker__audio`: the 12px label over its 10.5px `--fg-3`
+/// note, the switch at the right): one application's sound with the share. On, it opens the application chooser; off,
+/// the share goes on without sound. Only where application audio exists (Linux, macOS 14.2+, Windows 10 2004+); #37:
+/// a live share without sound says "Sharing without sound" with Add sound there, and elsewhere only the "can't" line.
+fn sound_row(ui: &VoiceUi) -> Option<AnyElement> {
+    let supported = crate::screens::share_picker::apps::available_now();
+    let sharing = ui.state.voice.share.screen;
+    let shown = shown_sound(ui);
+    // #37: a live share that sends no sound says so here too.
+    let hint = sound_hint(supported, sharing, shown.as_ref());
+    if !supported {
+        // No application audio here: only the line, with no action.
+        return hint.map(|_| {
+            div()
+                .debug_selector(|| "voice-share-sound".to_owned())
+                .child(line(
+                    t("callStage.share.soundUnsupported"),
+                    text::META,
+                    line_height(text::META, 1.35),
+                    color::WARN,
+                ))
+                .into_any_element()
+        });
+    }
     let on = shown.is_some();
-    let note = match &shown {
-        Some(app) => tf("callStage.share.audioAppOf", &[("app", app.label.as_str())]),
-        None => t("callStage.share.audioAppNote").to_owned(),
+    let (note, note_color) = match (&shown, hint) {
+        (Some(app), _) => (
+            tf("callStage.share.audioAppOf", &[("app", app.label.as_str())]),
+            color::FG_3,
+        ),
+        (None, Some(_)) => (t("callStage.share.noSound").to_owned(), color::WARN),
+        (None, None) => (t("callStage.share.audioAppNote").to_owned(), color::FG_3),
     };
+    let note = div()
+        .flex()
+        .items_center()
+        .gap(px(AUDIO_APP_GAP))
+        .child(line(
+            note,
+            text::META,
+            line_height(text::META, 1.35),
+            note_color,
+        ))
+        .when_some(
+            ui.add_sound_focus
+                .as_ref()
+                .filter(|_| hint == Some(SoundHint::AddSound)),
+            |d, (_, focus)| {
+                d.child(add_sound_button(
+                    "voice-share-add-sound",
+                    focus,
+                    text::META,
+                    line_height(text::META, 1.35),
+                ))
+            },
+        );
     Some(
         div()
             .debug_selector(|| "voice-share-sound".to_owned())
@@ -5349,12 +5921,7 @@ fn sound_row(ui: &VoiceUi) -> Option<AnyElement> {
                         line_height(text::UI, 1.35),
                         color::FG,
                     ))
-                    .child(line(
-                        note,
-                        text::META,
-                        line_height(text::META, 1.35),
-                        color::FG_3,
-                    )),
+                    .child(note),
             )
             .child(
                 dilla_desktop_ui::components::toggle::Toggle::new(
@@ -5562,11 +6129,11 @@ mod tests {
             ..OwnCall::default()
         };
         assert_eq!(
-            super::dock_line(&at(super::CallPhase::WaitingForRemove)),
+            super::dock_line(&at(super::CallPhase::WaitingForRemove), "Lounge"),
             "connecting"
         );
         assert_eq!(
-            super::dock_line(&at(super::CallPhase::Joining)),
+            super::dock_line(&at(super::CallPhase::Joining), "Lounge"),
             "connecting"
         );
         for phase in [
@@ -5574,7 +6141,10 @@ mod tests {
             super::CallPhase::WaitingForRemove,
             super::CallPhase::In,
         ] {
-            assert!(!super::dock_line(&at(phase)).contains('{'), "{phase:?}");
+            assert!(
+                !super::dock_line(&at(phase), "Lounge").contains('{'),
+                "{phase:?}"
+            );
         }
     }
 
@@ -5625,6 +6195,32 @@ mod tests {
         assert_eq!(Window(a).ended(), Unset);
         assert_eq!(Person(None).ended(), Unset);
         assert_eq!(Person(Some(m)).ended(), Unset);
+    }
+
+    /// #37: your own live share that sends no sound says so, with Add sound where application audio exists and the
+    /// "can't" line where it does not; a share with an application's sound, or no share, says nothing.
+    #[test]
+    fn sound_hint_states() {
+        use super::{SoundHint, sound_hint};
+        let app = dilla_media::app_audio::AppSource {
+            serial: 1,
+            pid: 1,
+            label: "Music".to_owned(),
+        };
+        assert_eq!(sound_hint(true, true, None), Some(SoundHint::AddSound));
+        assert_eq!(sound_hint(false, true, None), Some(SoundHint::Unsupported));
+        assert_eq!(sound_hint(true, true, Some(&app)), None);
+        assert_eq!(sound_hint(true, false, None), None);
+        assert_eq!(sound_hint(false, false, None), None);
+        assert_eq!(
+            crate::strings::t("callStage.share.noSound"),
+            "Sharing without sound"
+        );
+        assert_eq!(crate::strings::t("callStage.share.addSound"), "Add sound");
+        assert_eq!(
+            crate::strings::t("callStage.share.soundUnsupported"),
+            "This system can’t share an app’s sound"
+        );
     }
 
     /// Wave 2 review I-G1, useCall.tsx `outgoingText` (VoiceView.wb2.test.tsx's cases): the ring's line before and after
@@ -5729,17 +6325,156 @@ mod tests {
         assert!(link_spoken(24, LinkQuality::Good, None).contains("Sending —, receiving —"));
     }
 
-    /// VoiceView.tsx `Dock`'s ping: "— ms" until a ping is read, "<1 ms" under a millisecond, else "{ms} ms".
+    /// VoiceView.tsx `Dock`'s ping: nothing until a ping is read (desktop polish 1: "— ms" is never drawn), "<1 ms" under
+    /// a millisecond, else "{ms} ms".
     #[test]
     fn the_ping_reads_as_the_web_s_dock_says_it() {
-        assert_eq!(ping_text(None), "— ms");
-        assert_eq!(ping_text(Some(0)), "<1 ms");
-        assert_eq!(ping_text(Some(42)), "42 ms");
+        assert_eq!(ping_text(None), None);
+        assert_eq!(ping_text(Some(0)).as_deref(), Some("<1 ms"));
+        assert_eq!(ping_text(Some(42)).as_deref(), Some("42 ms"));
         // Package 8c: the rate follows the ping once one was read.
         assert_eq!(link_text(Some(24), None), "24 ms");
         assert_eq!(
             link_text(Some(24), Some((38, 71))),
             "24 ms · ↑ 38 ↓ 71 kb/s"
+        );
+    }
+
+    /// Desktop polish 1 (design, Voice): with no ping read yet the line shows the rate alone, or nothing; "— ms" is never
+    /// drawn.
+    #[test]
+    fn no_ping_draws_no_ping() {
+        assert_eq!(link_text(None, None), "");
+        assert_eq!(link_text(None, Some((38, 71))), "↑ 38 ↓ 71 kb/s");
+    }
+
+    /// A voice channel's call (`state_with`'s Lounge) and a DM's, in phase `In`.
+    fn own_call_in(channel: ChannelId) -> AppState {
+        let (mut s, _) = state_with(&[]);
+        s.voice.call = dilla_client::state::voice::OwnCall {
+            phase: CallPhase::In,
+            channel: Some(channel),
+            ..Default::default()
+        };
+        s
+    }
+
+    const LOUNGE: ChannelId = ChannelId([9; 16]);
+
+    fn channel_route(id: ChannelId) -> crate::router::Route {
+        crate::router::Route::Channel {
+            community: dilla_client::state::CommunityId([1; 16]),
+            channel: Some(id),
+        }
+    }
+
+    /// Signal §5.4, desktop polish 1: the dock is drawn while a call is not idle and the route is not the call's own stage
+    /// (its voice channel, or its DM), where the stage's own call bar stands in for it.
+    #[test]
+    fn dock_shown_hides_on_its_own_stage() {
+        let s = own_call_in(LOUNGE);
+        assert!(!dock_shown(&s, &channel_route(LOUNGE)), "the call's stage");
+        let dm = ChannelId([0xd4; 16]);
+        assert!(
+            !dock_shown(&own_call_in(dm), &crate::router::Route::Dm(dm)),
+            "the DM call's own conversation"
+        );
+        let (idle, _) = state_with(&[]);
+        assert!(
+            !dock_shown(&idle, &crate::router::Route::Activity),
+            "no call"
+        );
+    }
+
+    /// The dock comes back as soon as the stage is left: a text channel, another voice channel, or another DM while in a
+    /// DM call.
+    #[test]
+    fn the_dock_returns_when_the_stage_is_left() {
+        let s = own_call_in(LOUNGE);
+        assert!(
+            dock_shown(&s, &channel_route(ChannelId([2; 16]))),
+            "a text channel"
+        );
+        assert!(
+            dock_shown(&s, &channel_route(ChannelId([8; 16]))),
+            "another voice channel"
+        );
+        assert!(dock_shown(&s, &crate::router::Route::Dms), "the DM list");
+        let dm = ChannelId([0xd4; 16]);
+        assert!(
+            dock_shown(
+                &own_call_in(dm),
+                &crate::router::Route::Dm(ChannelId([0xd5; 16]))
+            ),
+            "another DM"
+        );
+        assert!(
+            dock_shown(&own_call_in(dm), &channel_route(LOUNGE)),
+            "a voice channel while in a DM call"
+        );
+    }
+
+    /// Design, Voice: while `OwnCall::paused()` the dock's line says "paused in {where}" (drawn in `--warn`), and the top
+    /// bar's chip is the paused one.
+    #[test]
+    fn a_paused_call_says_paused() {
+        let mut s = own_call_in(LOUNGE);
+        s.voice.call.ping_ms = Some(24);
+        s.voice.call.error = Some("E_UMK_CHANGED".into());
+        assert!(s.voice.call.paused());
+        assert_eq!(dock_line(&s.voice.call, "Lounge"), "paused in Lounge");
+        assert_eq!(
+            call_chip(&s),
+            Some(VoiceChip {
+                room: "Lounge".into(),
+                place: "Lounge".into(),
+                ping: Some("24 ms".into()),
+                paused: true,
+            })
+        );
+        s.voice.call.error = None;
+        assert_eq!(dock_line(&s.voice.call, "Lounge"), "24 ms");
+        assert!(!call_chip(&s).expect("in a call").paused);
+    }
+
+    /// The chip holds the room and the ping once one is read; none outside a call, no ping before one is read or while
+    /// the call is joining.
+    #[test]
+    fn the_chip_names_the_room_and_its_ping() {
+        let (idle, _) = state_with(&[]);
+        assert_eq!(call_chip(&idle), None);
+        let mut s = own_call_in(LOUNGE);
+        assert_eq!(
+            call_chip(&s),
+            Some(VoiceChip {
+                room: "Lounge".into(),
+                place: "Lounge".into(),
+                ping: None,
+                paused: false,
+            })
+        );
+        s.voice.call.ping_ms = Some(24);
+        assert_eq!(call_chip(&s).and_then(|c| c.ping).as_deref(), Some("24 ms"));
+        s.voice.call.phase = CallPhase::Joining;
+        assert_eq!(call_chip(&s).and_then(|c| c.ping), None, "joining");
+    }
+
+    /// Fix round 1: a DM call's chip carries the dock's place ("the call with Mira") for its paused name.
+    #[test]
+    fn a_dm_call_s_chip_carries_the_dock_s_place() {
+        let dm = ChannelId([0xd4; 16]);
+        let mut s = own_call_in(dm);
+        s.dms.list = Some(vec![dilla_client::state::dms::DmSummary {
+            id: dm,
+            kind: dilla_client::state::dms::DM_KIND_PAIR,
+            members: vec![UserId([1; 16]), UserId([2; 16])],
+            name: "Mira".into(),
+            group: dilla_client::state::ChannelGroupState::Unsupported,
+        }]);
+        let chip = call_chip(&s).expect("in a DM call");
+        assert_eq!(
+            (chip.room.as_str(), chip.place.as_str()),
+            ("Mira", "the call with Mira")
         );
     }
 
@@ -6132,6 +6867,155 @@ mod tests {
         assert_eq!(band(2), (0.46, 560.0));
         assert_eq!(band(4), (0.46, 420.0));
         assert_eq!(band(12), (0.315, 340.0));
+    }
+
+    /// Task 11: `state_with`'s call with this device (1) and person 2 heard, in phase `In`; `screens` are the devices a
+    /// screen stream arrives from, and `own_share` this device's own share.
+    fn share_call(screens: &[u8], own_share: bool) -> AppState {
+        let (mut s, ch) = state_with(&[(1, 1, flags::IN_CALL), (2, 2, flags::IN_CALL)]);
+        in_call(&mut s, &ch, 1, (&[2], &[2], &[2], screens));
+        s.voice.call.phase = CallPhase::In;
+        s.voice.share.screen = own_share;
+        s
+    }
+
+    fn share_of(device: u8) -> TileKey {
+        TileKey {
+            user: UserId([device; 16]),
+            device: DeviceId([device; 16]),
+            screen: true,
+        }
+    }
+
+    /// Desktop polish 1 (§5.6): a remote share that appears in the call takes the stage's focus.
+    #[test]
+    fn a_new_remote_share_takes_focus() {
+        let ui = VoiceUi::default();
+        let before = share_call(&[], false);
+        let after = share_call(&[2], false);
+        assert_eq!(auto_focus(&before, &after, &ui), Some(share_of(2)));
+        assert_eq!(
+            auto_focus(&after, &after, &ui),
+            None,
+            "a share that was there already takes nothing"
+        );
+        // A DM call's box has no focus layout: its shares take nothing.
+        let mut dm_before = before.clone();
+        let mut dm_after = after.clone();
+        for s in [&mut dm_before, &mut dm_after] {
+            s.channels[0].kind = 3;
+        }
+        assert_eq!(auto_focus(&dm_before, &dm_after, &ui), None, "a DM call");
+    }
+
+    /// Your own share never takes the focus.
+    #[test]
+    fn your_own_share_does_not() {
+        let ui = VoiceUi::default();
+        let before = share_call(&[], false);
+        let after = share_call(&[], true);
+        assert!(
+            tiles(&after, LOUNGE).contains(&share_of(1)),
+            "the own share's tile"
+        );
+        assert_eq!(auto_focus(&before, &after, &ui), None);
+    }
+
+    /// A tile the person focused (or the grid they went back to) during this call keeps the stage as they left it; the
+    /// choice goes with the call.
+    #[test]
+    fn a_tile_you_focused_keeps_focus() {
+        let ui = VoiceUi {
+            user_focused: true,
+            ..VoiceUi::default()
+        };
+        let before = share_call(&[], false);
+        let after = share_call(&[2], false);
+        assert_eq!(auto_focus(&before, &after, &ui), None);
+        assert!(user_focus_kept(&before, &after, true), "the call goes on");
+        let mut ended = after.clone();
+        ended.voice.call.phase = CallPhase::Idle;
+        ended.voice.call.channel = None;
+        assert!(!user_focus_kept(&after, &ended, true), "the call ended");
+        let mut moved = after.clone();
+        moved.voice.call.channel = Some(ChannelId([8; 16]));
+        assert!(!user_focus_kept(&after, &moved, true), "another call");
+    }
+
+    /// Desktop polish 1 (§5.6): a share tile's caption is "{name} · screen" with the LIVE tag; a person tile's is their
+    /// name and no tag.
+    #[test]
+    fn a_share_tile_says_screen_and_live() {
+        let s = share_call(&[2], true);
+        let ch = s.channels[0].clone();
+        let name = name_of(&s, Some(&ch), UserId([2; 16]));
+        assert_eq!(
+            tile_caption(&s, &ch, &share_of(2)),
+            (tf("callStage.screenOf", &[("name", &name)]), true)
+        );
+        assert_eq!(tf("callStage.screenOf", &[("name", "Sam")]), "Sam · screen");
+        let person = TileKey {
+            screen: false,
+            ..share_of(2)
+        };
+        assert_eq!(tile_caption(&s, &ch, &person), (name, false));
+    }
+
+    /// Desktop polish 1 (§5.6): the speaking edge is a 1px inset `rgba(124,255,142,.6)`; the keyboard's selection keeps
+    /// its 2px `--accent`; a quiet tile its 1px hairline.
+    #[test]
+    fn the_speaking_edge_is_one_px_soft() {
+        let (w, c) = tile_edge(true, false);
+        assert_eq!(w, 1.0);
+        assert_eq!(
+            c,
+            gpui::Hsla {
+                a: 0.6,
+                ..color::OK
+            }
+        );
+        assert_eq!(tile_edge(false, true), (m::TILE_EDGE_STRONG, color::ACCENT));
+        assert_eq!(tile_edge(true, true), (m::TILE_EDGE_STRONG, color::ACCENT));
+        assert_eq!(tile_edge(false, false), (m::TILE_EDGE, color::HAIRLINE));
+    }
+
+    /// Ruling (Signal design wins): a DM call card's speaking edge is the stage tile's 1px soft one.
+    #[test]
+    fn a_dm_card_s_speaking_edge_is_the_stage_s() {
+        assert_eq!(dm_tile_edge(true), tile_edge(true, false));
+        assert_eq!(dm_tile_edge(false), (m::TILE_EDGE, color::HAIRLINE));
+    }
+
+    /// Ruling (the prototype's copy): your own share's caption is "Your screen", with the LIVE tag.
+    #[test]
+    fn your_own_share_says_your_screen() {
+        let s = share_call(&[], true);
+        let ch = s.channels[0].clone();
+        assert_eq!(
+            tile_caption(&s, &ch, &share_of(1)),
+            (t("callStage.screenYours").to_owned(), true)
+        );
+        assert_eq!(t("callStage.screenYours"), "Your screen");
+    }
+
+    /// Review minor 2: a focused share that ended is dropped as the state moves on, so an Escape on the grid it left is
+    /// no choice of the person's and the next share still takes the focus.
+    #[test]
+    fn a_focused_share_that_ended_is_dropped() {
+        let mut ui = VoiceUi {
+            state: Arc::new(share_call(&[2], false)),
+            focused: Some(share_of(2)),
+            ..VoiceUi::default()
+        };
+        ui.take_state(Arc::new(share_call(&[], false)));
+        assert_eq!(ui.focused, None, "the share is gone");
+        let person = TileKey {
+            screen: false,
+            ..share_of(2)
+        };
+        ui.focused = Some(person.clone());
+        ui.take_state(Arc::new(share_call(&[], false)));
+        assert_eq!(ui.focused, Some(person), "a tile still there keeps it");
     }
 }
 

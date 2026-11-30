@@ -747,6 +747,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_sep_starts_a_group_and_only_marks_its_own_item() {
+        let items = [
+            MenuItem::new("a", "A"),
+            MenuItem::new("b", "B").sep(),
+            MenuItem::new("c", "C"),
+        ];
+        assert_eq!(
+            items.iter().map(|i| i.sep).collect::<Vec<_>>(),
+            [false, true, false]
+        );
+    }
+
+    #[test]
     fn heights_and_open_behaviour_follow_the_css() {
         let plain = MenuItem::new("a", "Copy");
         assert_eq!(item_height(&plain), 32.0);

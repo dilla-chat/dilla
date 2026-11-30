@@ -227,6 +227,9 @@ fn header_at(title: impl Into<SharedString>, sub: Option<&str>, measure: f32) ->
 /// The space between a section's blocks (`.d-settings-frame__body > section > * + * { margin-top: 14px }`).
 pub const SECTION_GAP: f32 = 14.0;
 
+/// The air over a field or prompt that follows a block inside a section (12px).
+pub const FIELD_AIR: f32 = 12.0;
+
 /// A section (`.d-settings-frame__body > section`, `gap: 0`): its [`section_header`], then its blocks. The first block sits
 /// the header's 22px under the title (`h2 + :not(p)`, `h2 + p + *`); each later block is [`SECTION_GAP`] under the one
 /// above (`> * + *`), except a paragraph: the web app's `.dw-settings-section p { margin: 0 }` (app.css) ties that rule's

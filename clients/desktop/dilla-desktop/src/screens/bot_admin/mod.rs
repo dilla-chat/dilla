@@ -18,9 +18,9 @@ use gpui::{AnyElement, App, Empty, IntoElement, Window};
 use crate::router::ServerSection;
 use crate::slots::{SectionId, SlotCx};
 
-/// The now-playing row in the dock (`slots::dock`, after the voice dock).
+/// The now-playing row inside the voice dock's card (`slots::dock`, prototype line 178).
 pub fn now_playing(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    player::dock(window, cx)
+    player::compact_in_dock(window, cx)
 }
 /// The Bot and Music pages' manager (BotSection.tsx `access.loaded && access.manageCommunity`): Manage server in the
 /// page's community (the owner holds it), nobody before the access read lands. It reads the one access slice

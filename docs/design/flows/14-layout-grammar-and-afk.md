@@ -104,6 +104,7 @@
 `layout.rail.add='add a server'`
 `layout.row.new='{n} new'`
 `layout.sidebar.online='{n} online'`
+`layout.sidebar.inVoice='{n} in voice'`
 `layout.header.threads='Threads'`
 `layout.header.members='Members'`
 `layout.header.membersCount='Members, {n}'`
@@ -116,3 +117,5 @@
 `home.tile='direct messages'`
 `home.tileLabel='direct messages, unread {unread}, mentions {mentions}'`
 `home.tab='Home'`
+`home.empty.title='Pick a conversation or start one'`
+`home.empty.body='Direct messages stay between you and the people in them.'`

@@ -632,6 +632,48 @@ mod tests {
         assert_eq!(picked_speed("download"), None);
     }
 
+    /// Task 17 (Jonas 2026-11-30): a portrait video stays in its 16:9 frame (letterboxed, centred). GPUI's `Img` took the
+    /// picture's own aspect as its minimum height, which laid it out below the frame.
+    #[gpui::test]
+    fn a_portrait_video_stays_in_its_frame(cx: &mut gpui::TestAppContext) {
+        use crate::picture::testing::{decoded, pictures_stay_in_their_masks};
+        let image = decoded(cx, 90, 160);
+        let none: OnClick = Rc::new(|_, _, _| {});
+        let fraction: OnFraction = Rc::new(|_, _, _| {});
+        let view = VideoView {
+            id: "v".into(),
+            image,
+            picture: (90, 160),
+            playing: false,
+            position: Duration::ZERO,
+            duration: None,
+            volume: 1.0,
+            muted: false,
+            sound: false,
+            controls: false,
+            fullscreen: false,
+            label: "".into(),
+            play_label: "".into(),
+            pause_label: "".into(),
+            mute_label: "".into(),
+            unmute_label: "".into(),
+            fullscreen_label: "".into(),
+            exit_fullscreen_label: "".into(),
+            on_toggle: none.clone(),
+            on_mute: none.clone(),
+            on_fullscreen: none,
+            on_seek: fraction.clone(),
+            on_volume: fraction,
+            on_motion: Rc::new(|_, _| {}),
+            menu: menu(false, 1.0),
+            pip: PipMode::Inline,
+        };
+        let n = pictures_stay_in_their_masks(cx, "a portrait video", false, move |_, _| {
+            video_frame(view.clone(), 320.0, 180.0)
+        });
+        assert_eq!(n, 1, "one picture");
+    }
+
     #[test]
     fn the_timeline_fills_by_the_played_fraction() {
         let s = Duration::from_secs;
