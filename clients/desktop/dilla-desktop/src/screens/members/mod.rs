@@ -1619,30 +1619,15 @@ pub(crate) fn moderation_log_section(
         .flex()
         .flex_col()
         .gap(space::S10)
-        .child(if in_dialog {
-            let size = text::UI * 1.17;
-            // 1em above and below; the column's own gap already gives the 10px of the bottom one.
-            div().mt(size).mb(size - space::S10).child(
-                line(
-                    t("admin.bot.moderationLog.title").to_owned(),
-                    size,
-                    dilla_desktop_ui::text::root_line_height(size),
-                    color::FG_2,
-                )
-                .weight(font::WEIGHT_DISPLAY),
-            )
-        } else {
-            section_head(t("admin.bot.moderationLog.title"), None)
+        // In the dialog the title above is the heading: none repeats it.
+        .when(!in_dialog, |root| {
+            root.child(section_head(t("admin.bot.moderationLog.title"), None))
         })
         .child(
             div()
                 .flex()
-                // The web's two buttons are inline, side by side (the settings page lays them 8px apart).
-                .gap(if in_dialog {
-                    gpui::Pixels::default()
-                } else {
-                    space::S8
-                })
+                // The two load buttons sit side by side, 8px apart, in the page and in the dialog.
+                .gap(space::S8)
                 .child(
                     Button::new(
                         "modlog-automatic",

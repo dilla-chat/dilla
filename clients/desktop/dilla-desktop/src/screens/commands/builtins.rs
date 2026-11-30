@@ -866,6 +866,8 @@ fn untimeout(
                 window,
                 super::confirm::AskingBuiltin {
                     ask: Ask {
+                        verb: None,
+                        danger: false,
                         title: format!("Remove {name}’s timeout?"),
                         body: "This restores the member’s ability to send messages.".to_owned(),
                     },

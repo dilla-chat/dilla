@@ -1072,6 +1072,8 @@ fn a_cancelled_builtin_question_leaves_no_row(cx: &mut gpui::TestAppContext) {
         );
         let asking = confirm::AskingBuiltin {
             ask: Ask {
+                verb: None,
+                danger: false,
                 title: "Delete this message?".into(),
                 body: "This permanently deletes your message.".into(),
             },

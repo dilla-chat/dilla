@@ -772,8 +772,6 @@ impl UserSettings {
                 t("devices.renameTitle"),
                 t("dialog.close"),
             )
-            // Devices.tsx renders its dialogs as its section's children (`Dialog::in_settings_section`).
-            .in_settings_section()
             .open(renaming)
             .can_close(!self.rename_busy)
             .body(field)
@@ -807,7 +805,7 @@ impl UserSettings {
             ),
         };
         // KeyDialog.tsx: a form dialog (Close in its footer beside the danger action, which is aria-disabled while the key
-        // is not whole), its body the subject, the warning, a refusal, the recovery-key field and the length line.
+        // is not whole), its body the subject, the warning, a refusal and the recovery-key field with its length count.
         let mut key_field = TextField::new("devices-key", t("devices.keyLabel"), &self.key)
             .frame(KEY_FIELD)
             .hint(self.key_entry.hint());
@@ -834,10 +832,8 @@ impl UserSettings {
                 banner.clone(),
             ));
         }
-        fields = fields.child(key_field);
-        if self.key_entry.short() {
-            fields = fields.child(body_line(t("signin.error.keyLength").to_owned()));
-        }
+        // 12px of air over the label, and one length helper: the field's own count ("n of 52"), not a second line.
+        fields = fields.child(div().mt(gpui::px(12.0)).child(key_field));
         let first = self.key.read(cx).focus_handle(cx);
         let confirm_button = {
             let this = this.clone();
@@ -858,7 +854,6 @@ impl UserSettings {
         };
         out.push(
             Dialog::new("devices-key-dialog", title, t("dialog.close"))
-                .in_settings_section()
                 .open(open_key)
                 .can_close(!self.key_entry.busy)
                 .initial_focus(InitialFocus::Handle(first))
@@ -882,7 +877,6 @@ impl UserSettings {
                 t("devices.working"),
                 t("settings.editing.keepEditing"),
             )
-            .in_settings_section()
             .open(unlisted.is_some())
             .tone(Tone::Danger)
             .busy(self.plain_busy)

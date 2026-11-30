@@ -45,7 +45,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 
 use dilla_desktop_ui::a11y::{Accessible, Live, Role};
-use dilla_desktop_ui::components::button::{Button, ButtonSize};
+use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::confirm_dialog::ConfirmDialog;
 use dilla_desktop_ui::components::dialog::Dialog;
 use dilla_desktop_ui::components::select::Select;
@@ -1388,6 +1388,7 @@ fn editor(w: WindowId, cx: &mut App) -> Option<impl IntoElement> {
             window.refresh();
         });
     let save = Button::new("announcement-save-button", t("botCommand.save"))
+        .variant(ButtonVariant::Accent)
         .size(ButtonSize::Dialog)
         .disabled(busy)
         .on_click(move |_, window, cx| {
@@ -1404,6 +1405,7 @@ fn editor(w: WindowId, cx: &mut App) -> Option<impl IntoElement> {
             }),
             t("dialog.close"),
         )
+        .show_default_close(false)
         .body(body)
         .footer(crate::tracked_box("announcement-cancel", cancel_button))
         .footer(crate::tracked_box("announcement-save", save))
@@ -2140,5 +2142,46 @@ mod tests {
         let many: Vec<(u8, &str)> = (1..=30).map(|i| (i, "x")).collect();
         s.bot.announcements.insert(COMMUNITY, rows(&many));
         assert_eq!(offer(&s, "").len(), 25);
+    }
+
+    /// A view that draws the editor's overlay over the window.
+    struct Host(SlotCx);
+    impl gpui::Render for Host {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            overlay(&self.0, window, cx).unwrap_or_else(|| div().into_any_element())
+        }
+    }
+
+    /// Desktop polish 1, one close path: the editor's footer is Cancel and the accent primary; there is no Close beside
+    /// them (Escape and a press outside still close it, as they cancel).
+    #[gpui::test]
+    fn editors_have_one_close_path(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let ctx = ctx(state(true, true));
+        let (_host, window) = cx.add_window_view(|_, _| Host(ctx.clone()));
+        let w = window.update(|w, _| w.window_handle().window_id());
+        window.update(|_, cx| {
+            super::super::on_send(&ctx, "/announcement create", &|t| t.to_owned(), w, cx);
+            assert!(is_open(w, cx));
+        });
+        window.update(|window, _| window.refresh());
+        window.run_until_parked();
+        assert!(
+            window.debug_bounds("announcement-cancel").is_some(),
+            "Cancel"
+        );
+        assert!(
+            window.debug_bounds("announcement-save").is_some(),
+            "the primary"
+        );
+        assert!(
+            window.debug_bounds("dialog-close-button").is_none(),
+            "no Close beside Cancel"
+        );
     }
 }

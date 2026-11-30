@@ -103,8 +103,6 @@ parity! {
     parity_user_settings_profile_short_wide_b => "profile-short-wide-b";
     parity_user_settings_devices => "devices";
     parity_user_settings_devices_b => "devices-b";
-    parity_user_settings_devices_sign_out => "devices-sign-out";
-    parity_user_settings_devices_sign_out_b => "devices-sign-out-b";
     parity_user_settings_appearance => "appearance";
     parity_user_settings_appearance_b => "appearance-b";
     parity_user_settings_keyboard => "keyboard";
@@ -376,6 +374,46 @@ fn native_user_settings_devices_named() {
         },
     )
     .unwrap_or_else(|e| panic!("user-settings/devices-named differs from its golden shot: {e}"));
+}
+
+/// The sign-out dialog over the list, at both sizes. A GPUI reference since desktop polish 1 (Jonas 2026-11-29): the dialog
+/// sits at 12 % and the recovery-key field has room over its label, which the web's frame does not.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_user_settings_devices_sign_out() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture_path("devices-sign-out"),
+        "user-settings-devices-sign-out",
+        |app| {
+            app.wait_for("device-0-action", Duration::from_secs(60));
+            app.click("device-0-action");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("user-settings/devices-sign-out differs from its golden shot: {e}"));
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_user_settings_devices_sign_out_b() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture_path("devices-sign-out-b"),
+        "user-settings-devices-sign-out-b",
+        |app| {
+            app.wait_for("device-0-action", Duration::from_secs(60));
+            app.click("device-0-action");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| {
+        panic!("user-settings/devices-sign-out-b differs from its golden shot: {e}")
+    });
 }
 
 #[test]

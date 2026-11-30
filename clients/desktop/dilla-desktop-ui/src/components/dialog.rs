@@ -9,8 +9,9 @@
 //! that already moved focus elsewhere keeps it there.
 //!
 //! **Placement.** The dialog is modal (`showModal`, the browser's top layer): it covers the window, wherever its element sits
-//! in the tree, and a closed dialog draws nothing. Its top margin is Dialog.css's 12vh, except for a dialog whose element is
-//! a child of a settings section ([`Dialog::in_settings_section`]).
+//! in the tree, and a closed dialog draws nothing. Every dialog sits at Dialog.css's 12vh (desktop polish 1: the web's
+//! settings-section offset is gone), under one anatomy: a fixed head, a body that scrolls when the dialog is taller than
+//! its max height, a fixed footer.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -187,7 +188,6 @@ pub struct Dialog {
     close_handle: Option<FocusHandle>,
     on_close: Option<CloseHandler>,
     on_backdrop: Option<CloseHandler>,
-    in_section: bool,
     /// A wider form dialog's own width (`min(width, 100vw - 24px)`), as a component's CSS widens `.d-dialog` (the
     /// screen-share picker's 680px).
     wide: Option<f32>,
@@ -221,7 +221,6 @@ impl Dialog {
             close_handle: None,
             on_close: None,
             on_backdrop: None,
-            in_section: false,
             wide: None,
             heading_min: None,
             a11y_description: None,
@@ -245,15 +244,6 @@ impl Dialog {
     /// `.d-dialog:has(...) { width: min(<width>px, calc(100vw - 24px)) }`: a form dialog wider than 520px.
     pub fn width(mut self, width: f32) -> Self {
         self.wide = Some(width);
-        self
-    }
-
-    /// The web renders this dialog's `<dialog>` as a child of a settings section (`.d-settings-frame__body > section`, a
-    /// channel's editor, a device's sign-out): the section's rhythm (`> * { margin-block: 0 }`, `> * + * { margin-top:
-    /// 14px }`) outranks Dialog.css's `margin: 12vh auto auto`, so the modal sits the section gap from the window's top. Its
-    /// `max-height` (`100dvh - 12vh - 20px`) stays Dialog.css's.
-    pub fn in_settings_section(mut self) -> Self {
-        self.in_section = true;
         self
     }
 
@@ -451,18 +441,24 @@ impl RenderOnce for Dialog {
         if self.show_default_close {
             let on_close = on_close.clone();
             footer = footer.child(
-                Button::new((self.id.clone(), "close-button"), self.close_label)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Dialog)
-                    .focus_handle(&close)
-                    .disabled(!can_close)
-                    .on_click(move |_, window, cx| on_close(window, cx)),
+                div()
+                    .debug_selector(|| "dialog-close-button".to_owned())
+                    .child(
+                        Button::new((self.id.clone(), "close-button"), self.close_label)
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Dialog)
+                            .focus_handle(&close)
+                            .disabled(!can_close)
+                            .on_click(move |_, window, cx| on_close(window, cx)),
+                    ),
             );
         }
         footer = footer.children(self.footer);
 
         // `<dialog aria-modal aria-labelledby=title>`; a confirm is an alert dialog (it asks before something happens).
-        let panel_el = div().id((self.id.clone(), "panel"));
+        let panel_el = div()
+            .id((self.id.clone(), "panel"))
+            .debug_selector(|| "dialog-panel".to_owned());
         let mut panel_el = if confirm {
             panel_el.modal_alert(self.title.clone())
         } else {
@@ -487,9 +483,7 @@ impl RenderOnce for Dialog {
             .border_color(color::LINE_STRONG)
             .rounded(radius::XXL)
             .shadow(shadow_3())
-            // Taller than its max height, the dialog scrolls as one box (the `<dialog>`'s `overflow: auto`): its parts
-            // keep their heights.
-            .overflow_y_scroll()
+            // One anatomy: a fixed head, a body that scrolls when the dialog is taller than its max height, a fixed footer.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().flex_none().child(head));
         if let Some(body) = self.body {
@@ -498,7 +492,14 @@ impl RenderOnce for Dialog {
             } else {
                 div().p(px(16.0))
             };
-            panel_el = panel_el.child(pad.flex_none().child(body));
+            panel_el = panel_el.child(
+                div()
+                    .id((self.id.clone(), "body"))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(pad.child(body)),
+            );
         }
         panel_el = panel_el.child(div().flex_none().child(footer));
         let (next_panel, prev_panel) = (panel.clone(), panel.clone());
@@ -521,11 +522,7 @@ impl RenderOnce for Dialog {
         });
         let panel_el = crate::motion::modal_in(panel_el, (self.id.clone(), "enter"), run, cx);
         let scrim = crate::motion::scrim_layer((self.id.clone(), "scrim"), color::SCRIM, cx);
-        let top = if self.in_section {
-            super::settings::frame::SECTION_GAP
-        } else {
-            top_offset(f32::from(viewport.height))
-        };
+        let top = top_offset(f32::from(viewport.height));
         // The top layer: the scrim and the panel cover the window, whatever box the dialog's element is in.
         deferred(
             anchored().position(point(px(0.0), px(0.0))).child(
@@ -558,5 +555,65 @@ mod tests {
         assert_eq!(DialogKind::Confirm.width(1280.0), 440.0);
         assert_eq!(DialogKind::Form.width(360.0), 336.0);
         assert_eq!(top_offset(800.0), 96.0);
+    }
+
+    /// A view that draws one element.
+    struct Host(Box<dyn Fn() -> AnyElement>);
+    impl gpui::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            (self.0)()
+        }
+    }
+
+    fn shown(
+        cx: &mut gpui::TestAppContext,
+        build: impl Fn() -> AnyElement + 'static,
+    ) -> &mut gpui::VisualTestContext {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_host, vcx) = cx.add_window_view(|_, _| Host(Box::new(build)));
+        vcx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+        vcx.run_until_parked();
+        vcx
+    }
+
+    /// Every dialog, wherever the screen draws it (Settings included), sits at `top_offset`: 12 % of the window.
+    #[gpui::test]
+    fn every_dialog_sits_at_twelve_percent(cx: &mut gpui::TestAppContext) {
+        let vcx = shown(cx, || {
+            Dialog::new("d", "Edit channel", "Close")
+                .body(div().h(px(40.0)))
+                .into_any_element()
+        });
+        let panel = vcx.debug_bounds("dialog-panel").expect("the panel");
+        assert_eq!(f32::from(panel.origin.y), top_offset(800.0));
+    }
+
+    /// A body taller than the window scrolls between a fixed head and a fixed footer: the footer's button stays inside the
+    /// window, under the panel's max height.
+    #[gpui::test]
+    fn a_tall_dialog_scrolls_its_body_and_keeps_its_footer(cx: &mut gpui::TestAppContext) {
+        let vcx = shown(cx, || {
+            Dialog::new("d", "Edit channel", "Close")
+                .body(div().h(px(3000.0)))
+                .footer(
+                    div()
+                        .id("foot")
+                        .debug_selector(|| "foot".to_owned())
+                        .h(px(32.0))
+                        .w(px(60.0)),
+                )
+                .into_any_element()
+        });
+        let panel = vcx.debug_bounds("dialog-panel").expect("the panel");
+        let foot = vcx.debug_bounds("foot").expect("the footer");
+        assert!(
+            f32::from(foot.bottom()) <= 800.0,
+            "the footer ends at {} inside the 800px window",
+            foot.bottom()
+        );
+        assert!(
+            f32::from(panel.bottom()) <= 800.0 - 20.0,
+            "the panel keeps its 20px margin"
+        );
     }
 }

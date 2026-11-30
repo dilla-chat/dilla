@@ -22,7 +22,7 @@ use dilla_desktop_ui::components::server_settings::permission_grid::{
 use dilla_desktop_ui::components::settings::frame::{section_header, section_header_full};
 use dilla_desktop_ui::components::settings::row::{GroupPosition, Layout, SettingsRow};
 use dilla_desktop_ui::components::text_field::TextField;
-use dilla_desktop_ui::components::toggle::Toggle;
+use dilla_desktop_ui::components::toggle::{Fit, Toggle};
 use dilla_desktop_ui::components::trailing_slot::TrailingSlot;
 use dilla_desktop_ui::metrics::Density;
 use dilla_desktop_ui::text::{line, line_height};
@@ -594,22 +594,27 @@ impl Body {
         // Bot v2 Task 22 (integration 3, step 5): the "Bot channel" switch, beside the form.
         if model::can_mark_bot_channel(&c, afk, &access) {
             let id = c.id;
+            // One row layout for both switches: the label and its hint at the left, the switch at the right.
             body = body.child(
-                Toggle::new(
-                    "bot-channel",
-                    t("bot.channel.toggle"),
-                    model::is_bot_channel(&self.state, &c),
-                )
-                .show_label(true)
-                .hint(
-                    self.bot_mark_error
-                        .clone()
-                        .unwrap_or_else(|| t("bot.channel.toggleHint").to_owned()),
-                )
-                .disabled(self.bot_marking)
-                .on_change(act_bool(cx, move |this, on, cx| {
-                    this.mark_bot_channel(id, on, cx)
-                })),
+                SettingsRow::new("bot-channel-row", t("bot.channel.toggle"))
+                    .hint(
+                        self.bot_mark_error
+                            .clone()
+                            .unwrap_or_else(|| t("bot.channel.toggleHint").to_owned()),
+                    )
+                    .child(
+                        Toggle::new(
+                            "bot-channel",
+                            t("bot.channel.toggle"),
+                            model::is_bot_channel(&self.state, &c),
+                        )
+                        .fit(Fit::Row)
+                        .backdrop(color::SURFACE)
+                        .disabled(self.bot_marking)
+                        .on_change(act_bool(cx, move |this, on, cx| {
+                            this.mark_bot_channel(id, on, cx)
+                        })),
+                    ),
             );
         }
         if afk {
@@ -644,16 +649,14 @@ impl Body {
         .on_click(act_click(cx, move |this, window, cx| {
             this.save_edit(channel_id, window, cx)
         }));
-        // Taller than the `.d-dialog`'s max-height, the dialog scrolls as one box, its footer under the body (the `<dialog>`'s
-        // own overflow): `Dialog` does that.
-        // ChannelsSection.tsx renders the editor as its section's child (`Dialog::in_settings_section`).
+        // Taller than the dialog's max height, the body scrolls and the footer (Cancel, Save) stays in the window: `Dialog`.
         Dialog::new("edit-channel", title, t("admin.cancel"))
-            .in_settings_section()
             .kind(DialogKind::Form)
             .show_default_close(false)
             .body(body)
             .footer(footer_cancel)
-            .footer(save)
+            // Tracked, so a test can see that the footer stays inside the window.
+            .footer(crate::tracked_box("edit-channel-save", save))
             .on_close(self.close_dialogue(cx))
             .into_any_element()
     }
@@ -749,15 +752,19 @@ impl Body {
             .gap(density.group_gap())
             .child(heading());
         panel = panel.child(
-            Toggle::new("channel-private", t("chperm.private"), private)
-                .show_label(true)
+            SettingsRow::new("channel-private-row", t("chperm.private"))
                 .hint(t("chperm.privateHint"))
-                .disabled(self.dialogue_busy)
-                .on_change(act_bool(cx, move |this, on, cx| {
-                    this.dialogue = Dialogue::PrivateAsk(id, on);
-                    this.dialogue_error = None;
-                    cx.notify();
-                })),
+                .child(
+                    Toggle::new("channel-private", t("chperm.private"), private)
+                        .fit(Fit::Row)
+                        .backdrop(color::SURFACE)
+                        .disabled(self.dialogue_busy)
+                        .on_change(act_bool(cx, move |this, on, cx| {
+                            this.dialogue = Dialogue::PrivateAsk(id, on);
+                            this.dialogue_error = None;
+                            cx.notify();
+                        })),
+                ),
         );
         // `h4.dw-admin-name`: the user agent's heading, bold at the section's 12px, its 1.33em block margins kept.
         panel = panel.child(
@@ -1036,7 +1043,6 @@ impl Body {
             t("admin.channelDelete.busy"),
             t("admin.cancel"),
         )
-        .in_settings_section()
         .open(open)
         .busy(self.dialogue_busy)
         .error(self.dialogue_error.clone())
@@ -1069,7 +1075,6 @@ impl Body {
             t("admin.cancel"),
         )
         .open(self.dialogue == Dialogue::Category)
-        .in_settings_section()
         .kind(DialogKind::Form)
         .body(body)
         .footer(

@@ -65,7 +65,6 @@ pub struct ConfirmDialog {
     on_close: Option<Handler>,
     on_backdrop: Option<Handler>,
     confirm_wrap: Option<Box<dyn FnOnce(AnyElement) -> AnyElement>>,
-    in_section: bool,
 }
 
 impl ConfirmDialog {
@@ -97,14 +96,7 @@ impl ConfirmDialog {
             on_close: None,
             on_backdrop: None,
             confirm_wrap: None,
-            in_section: false,
         }
-    }
-
-    /// The dialog's element is a settings section's child in the web ([`Dialog::in_settings_section`]).
-    pub fn in_settings_section(mut self) -> Self {
-        self.in_section = true;
-        self
     }
 
     pub fn open(mut self, open: bool) -> Self {
@@ -234,9 +226,6 @@ impl RenderOnce for ConfirmDialog {
                 Some(h) => InitialFocus::Handle(h.clone()),
                 None => InitialFocus::Close,
             });
-        if self.in_section {
-            dialog = dialog.in_settings_section();
-        }
         if let Some(handler) = self.on_close {
             dialog = dialog.on_close(move |window, cx| handler(window, cx));
         }
