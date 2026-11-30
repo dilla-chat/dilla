@@ -13,7 +13,11 @@
 //!   release. The bound set is kept per device ([`GlobalKeysPrefs::BOUND`]): a start with an unchanged set binds nothing
 //!   again, so the dialog shows only when a binding changed. Where the portal is missing the switch is disabled with the
 //!   reason.
-//! - Anything else (a headless run, Windows and macOS until Task 15): none, and the switch says so.
+//! - **Windows** ([`windows`], Task 15): a `WH_KEYBOARD_LL` low-level hook on a thread of its own; the hook only feeds
+//!   the [`Matcher`] (virtual-key codes) and passes every key on at once.
+//! - **macOS** ([`macos`], Task 15): a listen-only `CGEventTap` on a run-loop thread of its own (virtual key codes),
+//!   with the Input Monitoring permission asked once when the switch turns on.
+//! - Anything else (a headless run): none, and the switch says so.
 //!
 //! The events reach the UI thread over a channel ([`Events`]) and go to every window whose call is not idle
 //! (`screens::voice::global_key`): mute and deafen toggle on Pressed; push to talk presses and lets go. While push to
@@ -31,8 +35,12 @@ use gpui::{App, Global, Task};
 
 pub use dilla_client::features::voice_prefs::{VoiceAction, VoiceKeys};
 
+// The Windows and macOS observers (Task 15). Their chord tables are plain functions, compiled and tested everywhere;
+// the hook and the event tap themselves are behind their platform's cfg inside.
+mod macos;
 #[cfg(target_os = "linux")]
 mod portal;
+mod windows;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -129,7 +137,16 @@ pub fn backend_for_this_session(
         "Wayland" => return Box::new(portal::Portal::new(events, device)),
         _ => {}
     }
-    let _ = (events, device, cx);
+    let _ = device;
+    #[cfg(target_os = "windows")]
+    if windowed(cx) {
+        return Box::new(windows::Hook::new(events));
+    }
+    #[cfg(target_os = "macos")]
+    if windowed(cx) {
+        return Box::new(macos::Tap::new(events));
+    }
+    let _ = (events, cx);
     Box::new(NoBackend)
 }
 
@@ -142,8 +159,20 @@ fn session_support(cx: &App) -> Option<Result<(), Unsupported>> {
         "Wayland" => return None,
         _ => {}
     }
+    // Windows' hook needs nothing; macOS's tap asks for its permission when the switch turns on (the rows say so).
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    if windowed(cx) {
+        return Some(Ok(()));
+    }
     let _ = cx;
     Some(Err(Unsupported::NoBackend))
+}
+
+/// Whether the app runs windowed on Windows or macOS: GPUI's platform there names its graphical session, a headless
+/// or test platform none (as the tests' own, which therefore have no backend, as on Linux).
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn windowed(cx: &App) -> bool {
+    cx.graphical_environment().is_some()
 }
 
 /// The actions `keys` binds, with their chords: mute and deafen always, push to talk when it has a key.
@@ -494,7 +523,7 @@ pub fn refresh(cx: &mut App) {
 
 /// A modifier, as an observer tells it from its key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Modifier {
+pub(super) enum Modifier {
     Ctrl,
     Alt,
     Shift,
@@ -525,7 +554,9 @@ fn needs(m: HeldModifiers, modifier: Modifier) -> bool {
 }
 
 /// Compares key events (key code, keysym, down or up) with the three bound chords and yields `(action, Edge)` for them
-/// only; every other key is dropped where it is compared. Held modifiers are tracked by key code (left and right apart),
+/// only; every other key is dropped where it is compared. The keysym is X11's; another platform's observer gives its
+/// own key value in its place and says how its chords' keys and modifiers read in it ([`Matcher::with`]: Windows'
+/// virtual-key codes, macOS's virtual key codes). Held modifiers are tracked by key code (left and right apart),
 /// a key that is already down (auto-repeat) presses nothing again, and an action is released when its key comes up or
 /// the last key of a modifier it needs does. Mute and deafen match their Ctrl/Cmd twin as well, as the in-window keymap
 /// binds both.
@@ -535,10 +566,24 @@ pub struct Matcher {
     /// The codes of chord keys that are down (whatever the modifiers).
     down: Vec<u32>,
     active: Vec<(VoiceAction, u32, HeldModifiers)>,
+    /// The modifier a key value is ([`modifier_of`] for X11's keysyms).
+    modifier_of: fn(u32) -> Option<Modifier>,
 }
 
 impl Matcher {
+    /// The matcher of X11's keysyms.
     pub fn new(keys: &VoiceKeys) -> Self {
+        Self::with(keys, |key| keysym(key).map(|(value, _)| value), modifier_of)
+    }
+
+    /// The matcher of another key value: `key_of` reads a chord's key (GPUI's name) as it, `modifier_of` tells a
+    /// modifier's. Its lists are made with room to spare, so feeding it a key allocates nothing (the Windows hook and the
+    /// macOS tap call it in their callbacks).
+    pub(super) fn with(
+        keys: &VoiceKeys,
+        key_of: impl Fn(&str) -> Option<u32>,
+        modifier_of: fn(u32) -> Option<Modifier>,
+    ) -> Self {
         let mut chords = Vec::new();
         for (action, keystroke) in bound_actions(keys) {
             let Some(chord) = Chord::parse(keystroke) else {
@@ -550,7 +595,7 @@ impl Matcher {
                 chord.twin()
             };
             for c in std::iter::once(chord).chain(twin) {
-                if let Some((keysym, _)) = keysym(&c.key) {
+                if let Some(keysym) = key_of(&c.key) {
                     let m = HeldModifiers {
                         ctrl: c.ctrl,
                         alt: c.alt,
@@ -564,9 +609,10 @@ impl Matcher {
         }
         Self {
             chords,
-            held: Vec::new(),
-            down: Vec::new(),
-            active: Vec::new(),
+            held: Vec::with_capacity(16),
+            down: Vec::with_capacity(8),
+            active: Vec::with_capacity(VoiceAction::ALL.len()),
+            modifier_of,
         }
     }
 
@@ -598,7 +644,7 @@ impl Matcher {
         repeat: bool,
         out: &mut Vec<(VoiceAction, Edge)>,
     ) {
-        if let Some(modifier) = modifier_of(keysym) {
+        if let Some(modifier) = (self.modifier_of)(keysym) {
             if down {
                 if !self.held.iter().any(|(c, _)| *c == code) {
                     self.held.push((code, modifier));
