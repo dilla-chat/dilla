@@ -510,7 +510,11 @@ It checks the new binary and core against `SHA256SUMS`, restarts the API while t
 stays up, runs doctor, then restarts the media service. Restarting `dilla` also restarts the Bot it supervises, and
 the rollback's stop stops it too. `install.sh --upgrade` does not replace the Bot's binaries: run
 `install-bot.sh --upgrade` from the same release afterwards (see [Dilla Bot installation](#dilla-bot-installation)). The previous pair stays as `dillad.prev`
-and `dilla_core_wasi.wasm.prev`. For a first upgrade from `in_process`, it saves `dilla.toml.prev`,
+and `dilla_core_wasi.wasm.prev`: one rollback set, which the next upgrade replaces. After a successful upgrade it
+removes the staging directories an interrupted earlier run left in `$TMPDIR` (or `/tmp`): only its own
+(`dilla-install.<10 letters or digits>`, a directory of the same user, untouched for over an hour), each logged with
+its path and size. It never deletes a backup (nothing under `/var/backups`, no `*.tar.gz`) or any path it did not
+create, and has no option to. For a first upgrade from `in_process`, it saves `dilla.toml.prev`,
 stops the old combined process, changes `livekit.mode` to `sidecar`, and starts the two services.
 That one-time migration briefly interrupts calls. Later API restarts leave the SFU running;
 media restarts end their rooms; updated community voice clients try to rejoin during the upgrade
@@ -709,7 +713,11 @@ When it replaced the Bot binaries and the Bot came up healthy, it keeps the repl
 (root:root 0755, each logged as `kept the previous … as …`). A v1 host had no helper at `/usr/local/lib/dilla`, so its
 first upgrade keeps only `dillabot.prev`. To go back by hand, stop `dilla`, copy both back with `cp -p` (for example
 `cp -p /usr/local/bin/dillabot.prev /usr/local/bin/dillabot`), and start `dilla`; go back to the `dillad` of the same
-release as well (see [Rolling back by hand](#rolling-back-by-hand)).
+release as well (see [Rolling back by hand](#rolling-back-by-hand)). There is one such set: the next upgrade
+replaces it. Like `install.sh`, a successful upgrade then removes only its own staging directories an interrupted
+earlier run left (`dilla-install-bot.<10 letters or digits>` in `$TMPDIR` or `/tmp`, over an hour old), logging each
+with its path and size. That clean-up never touches `/var/backups` or a `*.tar.gz` (the v1 key copies under
+`/var/backups/dillabot` go by their own rule, **Old key copies** below).
 
 `install-bot.sh` also does the following:
 
