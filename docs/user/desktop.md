@@ -248,7 +248,7 @@ Control+/ stay Control there).
 | Control+Shift+D | ⌘+Shift+D | Deafens or undeafens, in a call or before the next one |
 | Control+End | Control+End | Jumps the open conversation to its newest message |
 | Control+Shift+Enter | ⌘+Shift+Enter | Starts the open direct message's call |
-| Push-to-talk key (Settings → Voice) | the same | Opens the microphone while held, in a call, when this window has focus and no text field does |
+| Push-to-talk key (Settings → Keyboard or Voice) | the same | Opens the microphone while held, in a call, when no text field has focus; with "Shortcuts work in other apps" on, from any window |
 | Page Up, Page Down | the same | Scrolls the message log |
 | Up, in an empty composer | the same | Edits your newest message |
 | Enter, Shift+Enter | the same | Sends, starts a new line |
@@ -257,7 +257,7 @@ Control+/ stay Control there).
 | Enter, Escape on an incoming ring | the same | Answers, declines |
 | Arrow Up, Arrow Down, Tab, Enter, Escape in the `/` list | the same | Chooses, completes, runs, closes |
 
-Settings → Keyboard lists seven of these. A direct message's header has no call button: right-click the direct message in the list for its menu, which starts (or joins) its call and opens its pinned
+Settings → Keyboard lists seven of these, and lets you rebind mute, deafen and push to talk (**Change**, **Reset**; a chord Dilla already uses is refused with the reason). Mute and deafen keys are kept per device, the push-to-talk key per instance. [More in Voice](voice.md#rebinding-the-keys). A direct message's header has no call button: right-click the direct message in the list for its menu, which starts (or joins) its call and opens its pinned
 messages.
 
 ### Platform notes
@@ -303,7 +303,8 @@ what the client still does not do.
   on macOS 14.2 or newer. On an older Windows or macOS the share has no application sound. Sharing a window brings that
   window's application's sound by itself, and the sound section then reads "Sound from {app}". You can switch it off
   there or choose another application, for that share only: every new share starts again from what it shares. Sharing a
-  whole screen brings no application's sound unless you choose one. Nothing is chosen for you where the system's dialog
+  whole screen brings no application's sound unless you choose one, and sound from outside the window's process tree is
+  not found automatically; your own tile and the sound row say "Sharing without sound" with Add sound. Nothing is chosen for you where the system's dialog
   picks the window (Wayland outside KDE Plasma), when the window's application isn't playing, or for Windows Store apps.
   The sound row is in the panel while you share, not before. Dilla's own sound is never shared. macOS may ask for
   permission to record system audio the first time. The camera works on Linux, Windows and macOS (the built-in camera,
@@ -315,8 +316,14 @@ what the client still does not do.
   the newest message; Up, Down, Home and End step through the messages, Tab reaches the focused message's actions and
   Escape goes back to the composer. The recovery key and an authenticator's setup key are read out only on request: Tab to "Read aloud" beside them
   (shown while it has the focus) and press it; the key is read once, in groups of four.
-- **Push to talk outside the window:** the key works only while the app has focus. Operating-system-wide push to talk
-  comes after the switch.
+- **Shortcuts in other apps:** the **Shortcuts work in other apps** switch in Settings → Keyboard (per device, off by
+  default) makes mute, deafen and push to talk work while another window has focus. On X11, Windows and macOS Dilla
+  observes the keys without taking them; macOS asks for Input Monitoring once ("Allow Dilla in System Settings →
+  Privacy & Security → Input Monitoring"). On Wayland Dilla uses the desktop's GlobalShortcuts portal (KDE Plasma 5.27
+  or newer, GNOME 48 or newer, Hyprland): the desktop shows its own dialog and asks again only when a binding changes.
+  Where the portal is missing the switch is unavailable and says why. With the switch off, a push-to-talk key is
+  released when the window loses focus. Letter chords follow the US layout on macOS and on X11 with a non-Latin
+  layout.
 - **Video playback speed:** a speed other than Normal changes the pitch of the sound.
 - **Picture in picture on Wayland:** the window opens, but the compositor decides whether it stays above the others
   (as for any window); on X11 it stays on top but cannot be dragged.
