@@ -132,16 +132,22 @@ impl Chord {
     }
 
     /// Whether the chord types text or operates the window: a letter or digit (of any script), Space, Enter, Tab or
-    /// Escape, alone or with Shift only. Ctrl with Alt and one character counts too: AltGr arrives as Ctrl+Alt on
-    /// Windows and types `@`, `{` or `€` on many layouts.
+    /// Escape, alone or with Shift only. On Windows Ctrl with Alt and one character counts too: AltGr arrives there as
+    /// Ctrl+Alt and types `@`, `{` or `€` on many layouts (Linux reports AltGr apart, [`HeldModifiers::altgr`]; macOS has
+    /// none).
     pub fn types_text(&self) -> bool {
+        self.types_text_on(cfg!(target_os = "windows"))
+    }
+
+    /// [`Self::types_text`] with Windows' AltGr rule on or off (`windows`).
+    pub fn types_text_on(&self, windows: bool) -> bool {
         let mut chars = self.key.chars();
         let one = chars.next().filter(|_| chars.next().is_none());
         if !(self.ctrl || self.alt || self.cmd) {
             return one.is_some_and(char::is_alphanumeric)
                 || matches!(self.key.as_str(), "space" | "enter" | "tab" | "escape");
         }
-        self.ctrl && self.alt && !self.cmd && one.is_some()
+        windows && self.ctrl && self.alt && !self.cmd && one.is_some()
     }
 
     /// The same chord with Ctrl and Cmd swapped, when exactly one of them is held: Settings -> Keyboard prints both as `⌘`,
@@ -337,7 +343,7 @@ mod tests {
             "ctrl-shift-m",
             "cmd-k",
             "shift-f5",
-            "ctrl-a",
+            "ctrl-f14",
             "home",
             "-",
             "ctrl--",
@@ -346,20 +352,16 @@ mod tests {
             assert_eq!(stored_chord(Some(ok)), Some(chord(ok).keystroke()), "{ok}");
         }
         for text in [
-            "a",
-            "1",
-            "space",
-            "enter",
-            "tab",
-            "escape",
-            "shift-a",
-            "shift-1",
-            "å",
-            "ctrl-alt-2",
+            "a", "1", "space", "enter", "tab", "escape", "shift-a", "shift-1", "å",
         ] {
             assert!(chord(text).types_text(), "{text} types text");
             assert_eq!(stored_chord(Some(text)), None, "{text}");
         }
+        // Ctrl+Alt with a character is AltGr on Windows only; elsewhere it binds (Linux reports AltGr apart).
+        assert!(chord("ctrl-alt-2").types_text_on(true));
+        assert!(!chord("ctrl-alt-2").types_text_on(false));
+        assert!(!chord("ctrl-alt-f9").types_text_on(true));
+        // Whether another shortcut (Ctrl+A in a text field) has a chord is the desktop's check (`check_chord`), not this.
         // The capture applies the same rule to a key event (GPUI names the backquote key by its character).
         let none = HeldModifiers::default();
         let ctrl = HeldModifiers { ctrl: true, ..none };

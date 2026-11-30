@@ -1286,8 +1286,9 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
         let v = dilla_client::features::voice_prefs::values::VoiceValues::read(&prefs);
         let key = v.ptt_chord.map(|chord| (chord, v.ptt_release_ms));
         set_ptt_key(window, key, cx);
-        // The mute and deafen keys this instance's prefs hold are the ones bound (rebinding only when they changed).
-        keys::sync(keys::VoiceKeys::read(&prefs), cx);
+        // Mute and deafen are the device's: an earlier build's keys in this instance's prefs are adopted once (no keymap work on
+        // later publishes).
+        keys::adopt_from(&prefs, cx);
     }
     if ui_mut(window, cx).state.voice.call.phase != CallPhase::Idle
         && state.voice.call.phase == CallPhase::Idle

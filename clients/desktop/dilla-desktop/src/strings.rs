@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2230] = [
+pub static STRINGS: [(&str, &str); 2232] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1907,7 +1907,7 @@ pub static STRINGS: [(&str, &str); 2230] = [
     ("shell.unsupported.title", "This channel does not open here yet"),
     ("shell.unsupported.voice", "Voice channels arrive in a later version of the web client."),
     ("signIn.key.isBackupCode", "That looks like a backup code, not the recovery key. This step needs the 52-character recovery key you saved when you created the account."),
-    ("signalSettings.keyboard.body", "Shortcuts work while the dilla window is active."),
+    ("signalSettings.keyboard.body", "Shortcuts work while the Dilla window is active."),
     ("signalSettings.keyboard.change", "Change"),
     ("signalSettings.keyboard.close", "Close a window"),
     ("signalSettings.keyboard.closeKeys", "Esc"),
@@ -1918,6 +1918,7 @@ pub static STRINGS: [(&str, &str); 2230] = [
     ("signalSettings.keyboard.jumpKeys", "Ctrl+End"),
     ("signalSettings.keyboard.mute", "Mute"),
     ("signalSettings.keyboard.muteKeys", "⌘+⇧+M"),
+    ("signalSettings.keyboard.otherShortcut", "another shortcut in Dilla"),
     ("signalSettings.keyboard.prompt", "Press the key or keys to use. Escape cancels."),
     ("signalSettings.keyboard.ptt", "Push to talk"),
     ("signalSettings.keyboard.reset", "Reset"),
@@ -1925,6 +1926,7 @@ pub static STRINGS: [(&str, &str); 2230] = [
     ("signalSettings.keyboard.searchKeys", "⌘+K"),
     ("signalSettings.keyboard.searchSlash", "Open search"),
     ("signalSettings.keyboard.searchSlashKeys", "Ctrl+/"),
+    ("signalSettings.keyboard.textEditing", "text editing"),
     ("signalSettings.keyboard.usedBy", "Already used for {action}"),
     ("signalSettings.menu.device", "{name} menu"),
     ("signalSettings.menu.dms", "Direct messages menu"),

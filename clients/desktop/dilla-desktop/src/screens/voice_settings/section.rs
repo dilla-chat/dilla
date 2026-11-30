@@ -77,6 +77,8 @@ pub struct VoiceSection {
     pub capturing: bool,
     /// The last captured key was refused (the prompt says why).
     refused: Option<Refusal>,
+    /// The listening capture's token (`voice::keys::stop_listening`).
+    capture_token: Option<u64>,
     /// A write was refused or failed: its E_ code.
     pub error: Option<&'static str>,
     test: Option<MicTest>,
@@ -141,6 +143,7 @@ impl VoiceSection {
             local,
             capturing: false,
             refused: None,
+            capture_token: None,
             error: None,
             test: None,
             generation: 0,
@@ -336,25 +339,31 @@ impl VoiceSection {
         self.refused = None;
         let focus = self.handles.capture.clone();
         focus.focus(window, cx);
-        let me = cx.weak_entity();
-        voice_keys::listen(
+        let (me, me_cancel) = (cx.weak_entity(), cx.weak_entity());
+        self.capture_token = Some(voice_keys::listen(
             window,
             &focus,
             std::rc::Rc::new(move |key, modifiers, _, cx| {
                 me.update(cx, |this, cx| this.capture_key(key, modifiers, cx))
+                    .is_ok()
+            }),
+            std::rc::Rc::new(move |cx| {
+                // Another capture took over: this one shows it no longer listens.
+                me_cancel
+                    .update(cx, |this, cx| {
+                        this.capture_token = None;
+                        this.cancel_capture(cx);
+                    })
                     .ok();
             }),
             cx,
-        );
+        ));
         cx.notify();
     }
 
-    /// The voice keys the push-to-talk key must not take: this instance's, else the ones bound now.
+    /// The voice keys the push-to-talk key must not take: the device's mute and deafen keys, as bound.
     fn voice_keys(&self, cx: &App) -> VoiceKeys {
-        self.ctx
-            .client
-            .as_ref()
-            .map_or_else(|| voice_keys::bound(cx), |c| VoiceKeys::read(&c.prefs()))
+        voice_keys::bound(cx)
     }
 
     /// The next key of a capture: it binds, is refused (the capture goes on), or cancels.
@@ -368,7 +377,7 @@ impl VoiceSection {
             Capture::Refused => self.refused = Some(Refusal::TypesText),
             Capture::Accepted(chord) => {
                 let keys = self.voice_keys(cx);
-                match voice_keys::check_chord(&chord, &keys, VoiceAction::PushToTalk) {
+                match voice_keys::check_chord(&chord, &keys, VoiceAction::PushToTalk, cx) {
                     Ok(()) => {
                         self.cancel_capture(cx);
                         self.set(Setting::PttChord(Some(chord)), cx);
@@ -380,12 +389,14 @@ impl VoiceSection {
         cx.notify();
     }
 
-    /// The capture ends without a key (Escape, or Tab left the button).
+    /// The capture ends without a key (Escape, Tab left the button, another capture took over, or the section is let go).
     pub fn cancel_capture(&mut self, cx: &mut Context<Self>) {
+        if let Some(token) = self.capture_token.take() {
+            voice_keys::stop_listening(token, cx);
+        }
         if self.capturing {
             self.capturing = false;
             self.refused = None;
-            voice_keys::stop_listening(cx);
             cx.notify();
         }
     }

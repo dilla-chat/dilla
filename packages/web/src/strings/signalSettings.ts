@@ -74,4 +74,6 @@ export const signalSettings = {
   'signalSettings.keyboard.reset': 'Reset',
   'signalSettings.keyboard.prompt': 'Press the key or keys to use. Escape cancels.',
   'signalSettings.keyboard.usedBy': 'Already used for {action}',
+  'signalSettings.keyboard.textEditing': 'text editing',
+  'signalSettings.keyboard.otherShortcut': 'another shortcut in Dilla',
 } as const;

@@ -66,7 +66,7 @@ export const desktopOverrides = {
   'notify.desktop.hint': 'Only while dilla is running',
   'notify.permission.denied': 'Blocked by the system. Allow notifications for dilla in the system settings.',
   'notify.permission.unsupported': 'This system cannot show notifications.',
-  'signalSettings.keyboard.body': 'Shortcuts work while the dilla window is active.',
+  'signalSettings.keyboard.body': 'Shortcuts work while the Dilla window is active.',
   // Push to talk takes any key that does not type text, alone or with modifiers (desktop polish 1, issue #162).
   'signalSettings.voice.pttHint': 'Works only while the Dilla window is active. Any key that doesn’t type text, alone or with Ctrl, Alt or Shift.',
   'settings.voice.pttPrompt': 'Press the key or keys to use. Escape cancels. It works only while the Dilla window is active.',

@@ -639,10 +639,29 @@ fn keyboard_voice_settings_ptt_capture_and_escape(cx: &mut gpui::TestAppContext)
     assert!(capturing(cx) && chord(cx).is_none());
     window::press(cx, "shift-a");
     assert!(capturing(cx) && chord(cx).is_none());
+    let searches = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mutes = std::rc::Rc::new(std::cell::Cell::new(0));
+    cx.update(|_, cx| {
+        let s = searches.clone();
+        cx.on_action(
+            move |_: &dilla_desktop::screens::search::keys::OpenSearch, _| s.set(s.get() + 1),
+        );
+        let m = mutes.clone();
+        cx.on_action(
+            move |_: &dilla_desktop::screens::voice::keys::ToggleMute, _| m.set(m.get() + 1),
+        );
+    });
     window::press(cx, "ctrl-k");
     assert!(capturing(cx) && chord(cx).is_none());
     window::press(cx, "ctrl-shift-m");
     assert!(capturing(cx) && chord(cx).is_none());
+    window::press(cx, "ctrl-c");
+    assert!(capturing(cx) && chord(cx).is_none());
+    assert_eq!(
+        (searches.get(), mutes.get()),
+        (0, 0),
+        "a refused chord opens no search and does not mute"
+    );
 
     // The next accepted key is the chord: any non-text key, alone or with modifiers (#162).
     window::press(cx, "ctrl-f14");

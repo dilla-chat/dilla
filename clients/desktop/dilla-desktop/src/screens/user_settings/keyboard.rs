@@ -126,13 +126,15 @@ pub fn refusal_text(refusal: Refusal) -> String {
     }
 }
 
-/// The section's state: which voice row listens, why the last chord was refused, the Change buttons' focus, and the keys of
-/// a window without a client.
+/// The section's state: which voice row listens, why the last chord was refused, the Change buttons' focus, and push to
+/// talk's key in a window without a client. Mute and deafen are the device's (`voice::keys::bound`, Jonas 2026-11-30).
 pub struct KeyboardSection {
     client: Option<Rc<Client>>,
-    /// The voice keys of a fixture's window (no client to keep them).
-    local: Option<VoiceKeys>,
+    /// Push to talk's key in a fixture's window (no client to keep it); `None`: not changed here.
+    local_ptt: Option<Option<String>>,
     pub capturing: Option<VoiceAction>,
+    /// The listening capture's token (`voice::keys::stop_listening`).
+    token: Option<u64>,
     pub refusal: Option<Refusal>,
     pub change: [FocusHandle; 3],
     _blur: Vec<Subscription>,
@@ -153,55 +155,78 @@ impl KeyboardSection {
             cx.focus_handle().tab_stop(true),
             cx.focus_handle().tab_stop(true),
         ];
-        // Leaving the button (Tab, a click elsewhere) ends its capture.
-        let blur = change
-            .iter()
-            .map(|h| cx.on_blur(h, window, |this, _, cx| this.end_capture(cx)))
+        // Leaving a row's button (Tab, a click elsewhere) ends that row's capture, not one another row started since.
+        let blur = VoiceAction::ALL
+            .into_iter()
+            .map(|action| {
+                cx.on_blur(&change[index(action)], window, move |this, _, cx| {
+                    if this.capturing == Some(action) {
+                        this.end_capture(cx);
+                    }
+                })
+            })
             .collect();
         Self {
             client: None,
-            local: None,
+            local_ptt: None,
             capturing: None,
+            token: None,
             refusal: None,
             change,
             _blur: blur,
         }
     }
 
-    /// The voice keys the rows show: the client's prefs, else the section's own, else the keys bound now.
+    /// The voice keys the rows show: mute and deafen as bound on this device, push to talk from the client's prefs (else
+    /// the section's own).
     pub fn keys(&self, cx: &App) -> VoiceKeys {
-        match (&self.client, &self.local) {
-            (Some(client), _) => VoiceKeys::read(&client.prefs()),
+        let ptt = match (&self.client, &self.local_ptt) {
+            (Some(client), _) => VoiceKeys::read(None, Some(&client.prefs())).ptt,
             (None, Some(local)) => local.clone(),
-            (None, None) => voice_keys::bound(cx),
+            (None, None) => None,
+        };
+        VoiceKeys {
+            ptt,
+            ..voice_keys::bound(cx)
         }
     }
 
-    /// Change: `action`'s row listens for the next chord (its button keeps the focus); pressed again it cancels.
+    /// Change: `action`'s row listens for the next chord (its button keeps the focus); pressed again it cancels. Another
+    /// row's capture ends first.
     pub fn toggle_capture(
         &mut self,
         action: VoiceAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.capturing == Some(action) {
-            self.end_capture(cx);
+        let again = self.capturing == Some(action);
+        self.end_capture(cx);
+        if again {
             return;
         }
         self.capturing = Some(action);
         self.refusal = None;
         let focus = self.change[index(action)].clone();
         focus.focus(window, cx);
-        let me = cx.weak_entity();
-        voice_keys::listen(
+        let (me, me_cancel) = (cx.weak_entity(), cx.weak_entity());
+        self.token = Some(voice_keys::listen(
             window,
             &focus,
             Rc::new(move |key, modifiers, _, cx| {
                 me.update(cx, |this, cx| this.capture_key(key, modifiers, cx))
+                    .is_ok()
+            }),
+            Rc::new(move |cx| {
+                // Another capture took over: this one shows it no longer listens.
+                me_cancel
+                    .update(cx, |this, cx| {
+                        this.token = None;
+                        this.end_capture(cx);
+                    })
                     .ok();
             }),
             cx,
-        );
+        ));
         cx.notify();
     }
 
@@ -215,10 +240,10 @@ impl KeyboardSection {
             Capture::Wait => {}
             Capture::Refused => self.refusal = Some(Refusal::TypesText),
             Capture::Accepted(chord) => {
-                match voice_keys::check_chord(&chord, &self.keys(cx), action) {
+                match voice_keys::check_chord(&chord, &self.keys(cx), action, cx) {
                     Ok(()) => {
-                        self.set(action, Some(&chord), cx);
                         self.end_capture(cx);
+                        self.set(action, Some(&chord), cx);
                     }
                     Err(refusal) => self.refusal = Some(refusal),
                 }
@@ -229,35 +254,36 @@ impl KeyboardSection {
 
     /// The capture ends without a key.
     pub fn end_capture(&mut self, cx: &mut Context<Self>) {
+        if let Some(token) = self.token.take() {
+            voice_keys::stop_listening(token, cx);
+        }
         if self.capturing.take().is_some() {
             self.refusal = None;
-            voice_keys::stop_listening(cx);
             cx.notify();
         }
     }
 
-    /// Writes `action`'s key (`None`: Reset, its default) and binds the keys after it.
+    /// Writes `action`'s key (`None`: Reset, its default): mute and deafen on this device (bound in every window), push to
+    /// talk in the instance's prefs.
     pub fn set(&mut self, action: VoiceAction, chord: Option<&str>, cx: &mut Context<Self>) {
-        let Ok(next) = self.keys(cx).with(action, chord) else {
-            return;
-        };
-        if let Some(client) = &self.client {
-            let saved = if action == VoiceAction::PushToTalk {
-                client
+        let saved = if action == VoiceAction::PushToTalk {
+            match (&self.client, VoiceKeys::default().with(action, chord)) {
+                (_, Err(e)) => Err(e),
+                (Some(client), Ok(next)) => client
                     .voice_prefs()
-                    .set(Setting::PttChord(next.ptt.clone()))
-                    .map(|_| ())
-            } else {
-                VoiceKeys::apply(&client.prefs(), action, next.get(action)).map(|_| ())
-            };
-            if let Err(e) = saved {
-                log::warn!("keyboard: the voice key was not saved: {e}");
-                return;
+                    .set(Setting::PttChord(next.ptt))
+                    .map(|_| ()),
+                (None, Ok(next)) => {
+                    self.local_ptt = Some(next.ptt);
+                    Ok(())
+                }
             }
         } else {
-            self.local = Some(next.clone());
+            voice_keys::set_key(action, chord, cx)
+        };
+        if let Err(e) = saved {
+            log::warn!("keyboard: the voice key was not saved: {e}");
         }
-        voice_keys::sync(next, cx);
         cx.notify();
     }
 
@@ -365,7 +391,15 @@ pub fn section_view(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Entity<K
     let client = ctx.client.clone();
     view.update(cx, |v, _| v.client = client);
     if let Some(client) = &ctx.client {
-        crate::release::hold(client, &view, |v, _| v.client = None, cx);
+        crate::release::hold(
+            client,
+            &view,
+            |v, cx| {
+                v.client = None;
+                v.end_capture(cx);
+            },
+            cx,
+        );
     }
     view
 }
@@ -483,9 +517,22 @@ mod tests {
     /// refused, the next free chord binds mute, Reset brings the default back, Escape cancels.
     #[gpui::test]
     fn change_captures_refuses_and_resets(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
         cx.update(crate::install);
+        // What a refused chord must not do: open search or toggle mute (an action listener of the test's own counts).
+        let searches = Rc::new(Cell::new(0));
+        let mutes = Rc::new(Cell::new(0));
+        cx.update(|cx| {
+            let s = searches.clone();
+            cx.on_action(move |_: &crate::screens::search::keys::OpenSearch, _| s.set(s.get() + 1));
+            let m = mutes.clone();
+            cx.on_action(move |_: &voice_keys::ToggleMute, _| m.set(m.get() + 1));
+        });
         let (view, cx) = cx.add_window_view(KeyboardSection::new);
         cx.run_until_parked();
+        // Outside a capture the chords act (the counters see them).
+        cx.simulate_keystrokes("ctrl-k ctrl-shift-m");
+        assert_eq!((searches.get(), mutes.get()), (1, 1));
         view.update_in(cx, |v, window, cx| {
             v.toggle_capture(VoiceAction::Mute, window, cx)
         });
@@ -511,8 +558,36 @@ mod tests {
             state(cx).1,
             Some(Refusal::UsedBy("signalSettings.keyboard.deafen"))
         );
+        // Deafen's capture refuses mute's chord (and does not mute); back to mute's capture.
+        view.update_in(cx, |v, window, cx| {
+            v.toggle_capture(VoiceAction::Deafen, window, cx)
+        });
+        cx.simulate_keystrokes("ctrl-shift-m");
+        assert_eq!(
+            view.read_with(cx, |v, _| (v.capturing, v.refusal)),
+            (
+                Some(VoiceAction::Deafen),
+                Some(Refusal::UsedBy("signalSettings.keyboard.mute"))
+            )
+        );
+        view.update_in(cx, |v, window, cx| {
+            v.toggle_capture(VoiceAction::Mute, window, cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx).0,
+            Some(VoiceAction::Mute),
+            "switching rows keeps the new capture"
+        );
+        cx.simulate_keystrokes("ctrl-c");
+        assert_eq!(
+            state(cx).1,
+            Some(Refusal::UsedBy("signalSettings.keyboard.textEditing"))
+        );
         cx.simulate_keystrokes("m");
         assert_eq!(state(cx).1, Some(Refusal::TypesText));
+        // None of the refused chords acted: search stayed closed and mute did not toggle.
+        assert_eq!((searches.get(), mutes.get()), (1, 1));
         cx.simulate_keystrokes("ctrl-alt-f9");
         assert_eq!(state(cx), (None, None, "ctrl-alt-f9".into()));
         assert_eq!(cx.update(|_, cx| voice_keys::bound(cx).mute), "ctrl-alt-f9");
@@ -529,5 +604,43 @@ mod tests {
             cx.update(|_, cx| voice_keys::bound(cx)),
             VoiceKeys::default()
         );
+        // A change made elsewhere (another instance's Settings -> Keyboard) is what this section shows: the bound key.
+        cx.update(|_, cx| voice_keys::set_key(VoiceAction::Deafen, Some("shift-f10"), cx))
+            .unwrap();
+        assert_eq!(view.read_with(cx, |v, cx| v.keys(cx).deafen), "shift-f10");
+        let printed = view.read_with(cx, |v, cx| rows(false, &v.keys(cx))[2].keys.clone());
+        assert_eq!(printed, ["⇧", "F10"]);
+        cx.update(|_, cx| voice_keys::set_key(VoiceAction::Deafen, None, cx))
+            .unwrap();
+    }
+
+    /// A capture started in another window cancels the first one visibly, and a section that goes away stops listening.
+    #[gpui::test]
+    fn a_second_capture_cancels_the_first(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let first = cx.add_window(KeyboardSection::new);
+        let second = cx.add_window(KeyboardSection::new);
+        cx.run_until_parked();
+        first
+            .update(cx, |v, window, cx| {
+                v.toggle_capture(VoiceAction::Mute, window, cx)
+            })
+            .unwrap();
+        second
+            .update(cx, |v, window, cx| {
+                v.toggle_capture(VoiceAction::Deafen, window, cx)
+            })
+            .unwrap();
+        let capturing = |w: &gpui::WindowHandle<KeyboardSection>, cx: &mut gpui::TestAppContext| {
+            w.update(cx, |v, _, _| v.capturing).unwrap()
+        };
+        assert_eq!(capturing(&first, cx), None, "the first shows it stopped");
+        assert_eq!(capturing(&second, cx), Some(VoiceAction::Deafen));
+        assert!(cx.update(|cx| voice_keys::listening(cx)));
+        // The first ending again leaves the second listening; the second ending leaves nothing listening.
+        first.update(cx, |v, _, cx| v.end_capture(cx)).unwrap();
+        assert!(cx.update(|cx| voice_keys::listening(cx)));
+        second.update(cx, |v, _, cx| v.end_capture(cx)).unwrap();
+        assert!(!cx.update(|cx| voice_keys::listening(cx)));
     }
 }
