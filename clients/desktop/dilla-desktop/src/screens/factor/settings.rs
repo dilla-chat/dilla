@@ -23,11 +23,11 @@ use dilla_desktop_ui::components::banner::{Banner, BannerTone};
 use dilla_desktop_ui::components::button::{Button, ButtonVariant};
 use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::dialog::Dialog;
-use dilla_desktop_ui::components::factor::{
-    CodeList, FactorRow, Place, code_list_columns, copy_text,
-};
-use dilla_desktop_ui::components::settings::frame::{group_heading, section_header};
+use dilla_desktop_ui::components::factor::{CodeList, code_list_columns, copy_text};
+use dilla_desktop_ui::components::settings::frame::section_header;
+use dilla_desktop_ui::components::settings::row::{GroupPosition, SettingsRow};
 use dilla_desktop_ui::components::text_field::TextField;
+use dilla_desktop_ui::icon_names::IconName;
 
 use super::setup::{Choice, FactorSetupView, Lost, Origin, SetupEvent, shared_refusal};
 use super::step_up::{Notice, Proof, StepUpDialog, StepUpEvent};
@@ -478,6 +478,9 @@ impl SignInSection {
                 .child(t("factorSettings.body"))
                 .into_any_element(),
         ];
+        // One bordered group of settings rows with hairlines between them: each has a 32px icon tile, its title and the
+        // sub-line directly under it, and its action on the right.
+        let mut rows: Vec<SettingsRow> = Vec::new();
         // The password.
         let detail = if !f.has_password {
             t("factorSettings.password.none").to_owned()
@@ -494,9 +497,11 @@ impl SignInSection {
                 })
                 .unwrap_or_default()
         };
-        out.push(
-            FactorRow::new("signin-password", t("factorSettings.password"), detail)
-                .action(tracked_box(
+        rows.push(
+            SettingsRow::new("signin-password", t("factorSettings.password"))
+                .icon(IconName::Lock)
+                .hint(detail)
+                .child(tracked_box(
                     "signin-password-action",
                     Button::new(
                         "signin-password-action",
@@ -511,38 +516,35 @@ impl SignInSection {
                             this.ask_password(window, cx)
                         }),
                     ),
-                ))
-                .into_any_element(),
+                )),
         );
         // The authenticator app.
         let totp = match f.totp {
-            None => FactorRow::new(
-                "signin-totp",
-                t("factorSettings.totp"),
-                t("factorSettings.totp.off"),
-            )
-            .action(tracked_box(
-                "signin-totp-add",
-                Button::new("signin-totp-add", t("factorSettings.totp.add")).on_click(cx.listener(
-                    |this, _: &ClickEvent, window, cx| this.ask(Purpose::Totp, None, window, cx),
-                )),
-            )),
-            Some(at) => {
-                let row = FactorRow::new(
-                    "signin-totp",
-                    t("factorSettings.totp"),
-                    tf(
-                        "factorSettings.totp.on",
-                        &[("date", &crate::format::day(at))],
+            None => SettingsRow::new("signin-totp", t("factorSettings.totp"))
+                .icon(IconName::Smartphone)
+                .hint(t("factorSettings.totp.off"))
+                .child(tracked_box(
+                    "signin-totp-add",
+                    Button::new("signin-totp-add", t("factorSettings.totp.add")).on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.ask(Purpose::Totp, None, window, cx)
+                        }),
                     ),
+                )),
+            Some(at) => {
+                let detail = tf(
+                    "factorSettings.totp.on",
+                    &[("date", &crate::format::day(at))],
                 );
+                let row = SettingsRow::new("signin-totp", t("factorSettings.totp"))
+                    .icon(IconName::Smartphone);
                 let button = Button::new("signin-totp-remove", t("factorSettings.totp.remove"))
                     .variant(ButtonVariant::Danger);
                 match only {
                     Some(reason) => row
-                        .reason(reason)
-                        .action(tracked_box("signin-totp-remove", button.disabled(true))),
-                    None => row.action(tracked_box(
+                        .hint(format!("{detail} · {reason}"))
+                        .child(tracked_box("signin-totp-remove", button.disabled(true))),
+                    None => row.hint(detail).child(tracked_box(
                         "signin-totp-remove",
                         button.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             this.ask(
@@ -559,35 +561,43 @@ impl SignInSection {
                 }
             }
         };
-        out.push(totp.into_any_element());
-        // The passkeys.
-        out.push(group_heading(t("factorSettings.passkeys")).into_any_element());
+        rows.push(totp);
+        // The passkeys: the first row names them and carries "Add passkey" at its right, one passkey per row below.
+        let mut head =
+            SettingsRow::new("signin-passkeys", t("factorSettings.passkeys")).icon(IconName::Key);
         if f.passkeys.is_empty() {
-            out.push(
-                div()
-                    .text_size(dilla_desktop_ui::tokens::text::SM)
-                    .child(t("factorSettings.passkeys.none"))
-                    .into_any_element(),
-            );
+            head = head.hint(t("factorSettings.passkeys.none"));
         }
-        let n = f.passkeys.len();
+        if self.instance.passkeys {
+            head = head.child(tracked_box(
+                "signin-passkey-add",
+                Button::new("signin-passkey-add", t("factorSettings.passkeys.add")).on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.ask(Purpose::Passkey, None, window, cx)
+                    }),
+                ),
+            ));
+        }
+        rows.push(head);
         for (i, p) in f.passkeys.iter().enumerate() {
             let name = p.name.clone();
             let id = p.id.clone();
-            let mut row = FactorRow::new(
+            let detail = crate::format::day(p.created);
+            let row = SettingsRow::new(
                 gpui::ElementId::Name(format!("signin-passkey-{i}").into()),
                 p.name.clone(),
-                crate::format::day(p.created),
             )
-            .place(Place::of(i, n));
+            .icon(IconName::Fingerprint);
             let button = Button::new(
                 gpui::ElementId::Name(format!("signin-passkey-remove-{i}").into()),
                 t("factorSettings.passkeys.remove"),
             )
             .variant(ButtonVariant::Danger);
-            row = match only {
-                Some(reason) => row.reason(reason).action(button.disabled(true)),
-                None => row.action(button.on_click(cx.listener(
+            rows.push(match only {
+                Some(reason) => row
+                    .hint(format!("{detail} · {reason}"))
+                    .child(button.disabled(true)),
+                None => row.hint(detail).child(button.on_click(cx.listener(
                     move |this, _: &ClickEvent, window, cx| {
                         this.ask(
                             Purpose::Remove {
@@ -600,21 +610,7 @@ impl SignInSection {
                         )
                     },
                 ))),
-            };
-            out.push(row.into_any_element());
-        }
-        if self.instance.passkeys {
-            out.push(
-                tracked_box(
-                    "signin-passkey-add",
-                    Button::new("signin-passkey-add", t("factorSettings.passkeys.add")).on_click(
-                        cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.ask(Purpose::Passkey, None, window, cx)
-                        }),
-                    ),
-                )
-                .into_any_element(),
-            );
+            });
         }
         // The backup codes.
         let left = match f.backup_codes_left {
@@ -622,9 +618,11 @@ impl SignInSection {
             1 => t("factorSettings.codes.one").to_owned(),
             n => tf("factorSettings.codes.other", &[("count", &n.to_string())]),
         };
-        out.push(
-            FactorRow::new("signin-codes", t("factorSettings.codes"), left)
-                .action(tracked_box(
+        rows.push(
+            SettingsRow::new("signin-codes", t("factorSettings.codes"))
+                .icon(IconName::Shield)
+                .hint(left)
+                .child(tracked_box(
                     "signin-codes-make",
                     Button::new("signin-codes-make", t("factorSettings.codes.make")).on_click(
                         cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -633,7 +631,19 @@ impl SignInSection {
                             cx.notify();
                         }),
                     ),
-                ))
+                )),
+        );
+        let n = rows.len();
+        out.push(
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .children(
+                    rows.into_iter()
+                        .enumerate()
+                        .map(|(i, row)| row.position(GroupPosition::of(i, n))),
+                )
                 .into_any_element(),
         );
         out

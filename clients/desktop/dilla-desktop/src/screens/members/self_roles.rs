@@ -370,12 +370,6 @@ fn panel_form(
         .weight(font::WEIGHT_DISPLAY),
     );
     form = form.child(body_paragraph(t("admin.bot.rolePanel.help"), width));
-    if !enabled {
-        form = form.child(body_paragraph(t("admin.bot.rolePanel.requiresBot"), width));
-    }
-    if channels.is_empty() {
-        form = form.child(body_paragraph(t("admin.bot.rolePanel.noChannels"), width));
-    }
     let locked = !enabled || ui(w, cx).pending.is_some();
     for role in list {
         let input = ui(w, cx).emojis.get(&role.id).cloned();
@@ -463,6 +457,17 @@ fn panel_form(
             .flex()
             .child(crate::tracked_box("panel-publish", button)),
     );
+    // The setup caveats are one note line under the form.
+    let mut caveats: Vec<&str> = Vec::new();
+    if !enabled {
+        caveats.push(t("admin.bot.rolePanel.requiresBot"));
+    }
+    if channels.is_empty() {
+        caveats.push(t("admin.bot.rolePanel.noChannels"));
+    }
+    if !caveats.is_empty() {
+        form = form.child(body_paragraph(&caveats.join(" "), width));
+    }
     if let Some(n) = notice {
         form = form.child(body_line(n, color::FG_2));
     }
