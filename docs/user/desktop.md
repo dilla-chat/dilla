@@ -319,7 +319,8 @@ what the client still does not do.
 - **Shortcuts in other apps:** the **Shortcuts work in other apps** switch in Settings → Keyboard (per device, off by
   default) makes mute, deafen and push to talk work while another window has focus. On X11, Windows and macOS Dilla
   observes the keys without taking them; macOS asks for Input Monitoring once ("Allow Dilla in System Settings →
-  Privacy & Security → Input Monitoring"). On Wayland Dilla uses the desktop's GlobalShortcuts portal (KDE Plasma 5.27
+  Privacy & Security → Input Monitoring"). On Windows a key another program sends (an AutoHotkey script, a mouse's own
+  utility) counts like one you press, as in Discord, so any program that sends the bound key can trigger it. On Wayland Dilla uses the desktop's GlobalShortcuts portal (KDE Plasma 5.27
   or newer, GNOME 48 or newer, Hyprland): the desktop shows its own dialog and asks again only when a binding changes.
   Where the portal is missing the switch is unavailable and says why. With the switch off, a push-to-talk key is
   released when the window loses focus. Letter chords follow the US layout on macOS and on X11 with a non-Latin

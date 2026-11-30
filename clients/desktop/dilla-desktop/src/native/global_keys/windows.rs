@@ -4,7 +4,8 @@
 //! `CallNextHookEx` at once, so every key still reaches the app that has the focus and Windows' hook timeout is never
 //! near. The procedure allocates nothing (the matcher's lists have room to spare), takes no lock that can wait and logs
 //! nothing; a bound action's edge is posted to the thread's own queue, and the loop sends it to the UI thread. Keys
-//! another program injected (`LLKHF_INJECTED`) are not looked at.
+//! another program sent (`LLKHF_INJECTED`: an AutoHotkey script, a mouse's own utility) count like typed ones, as in
+//! Discord (Jonas 2026-11-30), so any program that sends the bound key can trigger the action ([`key_edge`]).
 //!
 //! The hook does not see every key-up (review I2): input on the secure desktop (Win+L, Ctrl+Alt+Del, UAC) and, under
 //! UIPI, input to an elevated window never reaches it. So before a chord's key is fed, the held modifiers are checked
@@ -123,6 +124,25 @@ fn modifier_of_vk(vk: u32) -> Option<Modifier> {
     })
 }
 
+/// `WM_KEYDOWN`, `WM_KEYUP`, `WM_SYSKEYDOWN`, `WM_SYSKEYUP` (checked against Windows' constants in the hook module).
+const WM_KEYDOWN: u32 = 0x0100;
+const WM_KEYUP: u32 = 0x0101;
+const WM_SYSKEYDOWN: u32 = 0x0104;
+const WM_SYSKEYUP: u32 = 0x0105;
+
+/// What the low-level hook feeds the matcher for one event: `Some(true)` a key going down, `Some(false)` one coming up,
+/// `None` anything else. The event's flags are not asked (Jonas 2026-11-30): a key another program sent
+/// (`LLKHF_INJECTED`) counts like a typed one, so push to talk works from an AutoHotkey script or a mouse's utility, as in
+/// Discord. Every other rule is the matcher's and stays (a printable key needs Control or Alt, AltGr is refused, an
+/// action is released when the hook ends); nothing is logged either way.
+fn key_edge(message: u32, _flags: u32) -> Option<bool> {
+    match message {
+        WM_KEYDOWN | WM_SYSKEYDOWN => Some(true),
+        WM_KEYUP | WM_SYSKEYUP => Some(false),
+        _ => None,
+    }
+}
+
 /// The hook thread's timer tick (review I1, I2): Windows removes a low-level hook that once took longer than
 /// `LowLevelHooksTimeout`, without telling anyone, so the hook is set again (the new one first, then the old one let go;
 /// when no new one can be set the old one is kept), and the matcher is brought in line with the keys that are down
@@ -160,17 +180,16 @@ mod hook {
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{self as vk, GetAsyncKeyState};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, KillTimer, LLKHF_INJECTED,
-        MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW,
-        UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
-        WM_SYSKEYUP, WM_TIMER,
+        self as wm, CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, KillTimer, MSG,
+        PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW,
+        UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP, WM_QUIT, WM_TIMER,
     };
 
     use super::super::{
         Backend, Edge, Event, Events, Generation, Matcher, Registration, Unsupported, VoiceAction,
         VoiceKeys,
     };
-    use super::{VK_F1, key_vk, modifier_of_vk, on_timer};
+    use super::{VK_F1, key_edge, key_vk, modifier_of_vk, on_timer};
 
     // The table's codes are Windows' own (checked here, where the constants exist).
     const _: () = {
@@ -185,6 +204,10 @@ mod hook {
         assert!(0xA2 == vk::VK_LCONTROL as u32);
         assert!(0xA5 == vk::VK_RMENU as u32);
         assert!(0x5C == vk::VK_RWIN as u32);
+        assert!(super::WM_KEYDOWN == wm::WM_KEYDOWN);
+        assert!(super::WM_KEYUP == wm::WM_KEYUP);
+        assert!(super::WM_SYSKEYDOWN == wm::WM_SYSKEYDOWN);
+        assert!(super::WM_SYSKEYUP == wm::WM_SYSKEYUP);
     };
 
     /// A bound action's edge, posted from the hook procedure to its own thread's queue: `wParam` the action's index in
@@ -237,14 +260,8 @@ mod hook {
         if code == HC_ACTION as i32 && lparam != 0 {
             // SAFETY: for HC_ACTION, lParam points at the event's KBDLLHOOKSTRUCT for this call.
             let info = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
-            let down = match wparam as u32 {
-                WM_KEYDOWN | WM_SYSKEYDOWN => Some(true),
-                WM_KEYUP | WM_SYSKEYUP => Some(false),
-                _ => None,
-            };
-            if let Some(down) = down
-                && info.flags & LLKHF_INJECTED == 0
-            {
+            // A key another program sent counts too (Jonas 2026-11-30): see `key_edge`.
+            if let Some(down) = key_edge(wparam as u32, info.flags) {
                 feed(info.vkCode, down);
             }
         }
@@ -610,6 +627,40 @@ mod tests {
         assert_eq!(
             feed(0x7C, false),
             [(VoiceAction::PushToTalk, Edge::Released)]
+        );
+    }
+
+    /// Jonas 2026-11-30: a key another program sent (`LLKHF_INJECTED`, 0x10; `LLKHF_LOWER_IL_INJECTED`, 0x02) is fed like
+    /// a typed one, down and up, so push to talk from an AutoHotkey script presses and releases; other messages are not
+    /// keys.
+    #[test]
+    fn injected_keys_count() {
+        const LLKHF_INJECTED: u32 = 0x10;
+        const LLKHF_LOWER_IL_INJECTED: u32 = 0x02;
+        for flags in [0, LLKHF_INJECTED, LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED] {
+            assert_eq!(key_edge(WM_KEYDOWN, flags), Some(true), "{flags:#x}");
+            assert_eq!(key_edge(WM_SYSKEYDOWN, flags), Some(true), "{flags:#x}");
+            assert_eq!(key_edge(WM_KEYUP, flags), Some(false), "{flags:#x}");
+            assert_eq!(key_edge(WM_SYSKEYUP, flags), Some(false), "{flags:#x}");
+            assert_eq!(key_edge(0x0102, flags), None, "WM_CHAR is no key edge");
+        }
+        // Fed to the matcher, an injected F13 is push to talk until its injected key-up.
+        let keys = VoiceKeys {
+            ptt: Some("f13".into()),
+            ..VoiceKeys::default()
+        };
+        let mut m = Matcher::with(&keys, key_vk, modifier_of_vk, false);
+        let mut out = Vec::new();
+        for message in [WM_KEYDOWN, WM_KEYUP] {
+            let down = key_edge(message, LLKHF_INJECTED).expect("a key edge");
+            m.feed(0x7C, 0x7C, down, false, &mut out);
+        }
+        assert_eq!(
+            out,
+            [
+                (VoiceAction::PushToTalk, Edge::Pressed),
+                (VoiceAction::PushToTalk, Edge::Released)
+            ]
         );
     }
 

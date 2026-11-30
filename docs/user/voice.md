@@ -159,7 +159,8 @@ they work while another window has focus too. The switch is kept per device and 
 
 - **Linux with X11, Windows and macOS:** Dilla observes the keys; it does not take them from the app in front. On macOS
   the first time asks for Input Monitoring, with the line "Allow Dilla in System Settings → Privacy & Security → Input
-  Monitoring".
+  Monitoring". On Windows a key another program sends (an AutoHotkey script, a mouse's own utility) counts like one you
+  press, as in Discord, so any program that sends the bound key can trigger it.
 - **Linux with Wayland:** Dilla uses the desktop's GlobalShortcuts portal (KDE Plasma 5.27 or newer, GNOME 48 or newer,
   Hyprland). The desktop shows its own dialog, and asks again only when you change a binding. Where the portal is
   missing the switch is unavailable, and says why.
