@@ -1,7 +1,7 @@
 //! Home (`/dm`, `/dm/<id>`): the sidebar's DM list in place of a server's channels (Shell.tsx `onDms`): the plain
-//! "Direct messages" title, the "message someone" button, the online and conversation counts and one
-//! person row per DM with its unread dot and mention count. A DM's conversation is Task 9's log and composer on the DM's
-//! channel id, with this area's [`super::conversation::banners`] over it.
+//! "Direct messages" title, the "Message someone" button, the online and conversation counts and one person row per DM
+//! with its unread dot and mention count. A DM's conversation is Task 9's log and composer on the DM's channel id, with
+//! this area's [`super::conversation::banners`] over it.
 
 use dilla_client::Client;
 use dilla_client::features::dms::home_counts;
@@ -238,7 +238,6 @@ pub fn dms_menu_items(current: Option<&str>) -> Vec<MenuItem> {
         .collect()
 }
 
-/// The Home sidebar.
 /// The main column of `/dm` with no conversation open (Task 9): what to do, and the way to start one: the same picker as
 /// the sidebar's new-message button.
 pub fn empty_view(community: Option<CommunityId>, client: Option<Rc<Client>>) -> gpui::AnyElement {
@@ -262,6 +261,7 @@ pub fn empty_view(community: Option<CommunityId>, client: Option<Rc<Client>>) ->
     .into_any_element()
 }
 
+/// The Home sidebar.
 pub fn sidebar(
     ctx: &SlotCx,
     selected: Option<ChannelId>,

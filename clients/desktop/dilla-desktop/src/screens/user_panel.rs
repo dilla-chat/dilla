@@ -177,6 +177,12 @@ pub fn status_menu_label(choice: PresenceChoice) -> String {
     tf("panel.status", &[("status", presence_label(choice))])
 }
 
+/// WCAG 2.5.3: the status button's name holds its visible text, then the status it shows (UserPanel.tsx `nameId`; D9:
+/// the shown one, not the chosen one).
+pub fn trigger_name(model: &PanelModel<'_>) -> String {
+    format!("{}, {}", model.name, status_menu_label(model.shown))
+}
+
 /// The tooltip chord of a shortcut: Ctrl+Shift+M on Windows and Linux, the Command key on macOS.
 fn chord(letter: &'static str) -> [&'static str; 3] {
     [
@@ -324,9 +330,8 @@ fn who(model: &PanelModel<'_>) -> impl IntoElement {
 }
 
 pub fn render(model: &PanelModel<'_>, handlers: &PanelHandlers) -> impl IntoElement + use<> {
-    let label = status_menu_label(model.choice);
-    // WCAG 2.5.3: the button's name holds its visible text, then the status (UserPanel.tsx `nameId`).
-    let trigger_name = format!("{}, {label}", model.name);
+    let label = status_menu_label(model.shown);
+    let trigger_name = trigger_name(model);
     let (on_open, on_pick) = (
         handlers.on_status_open.clone(),
         handlers.on_status_pick.clone(),
@@ -477,6 +482,27 @@ mod tests {
         assert_eq!(shown_choice(&s, Some(c)), PresenceChoice::Dnd);
         s.profile.presence_choice = Some(PresenceChoice::Online);
         assert_eq!(shown_choice(&s, None), PresenceChoice::Online);
+    }
+
+    /// D9 and WCAG 2.5.3: the trigger's accessible name holds what the panel shows (idle), while the menu's tick stays on
+    /// the chosen status (Online).
+    #[test]
+    fn the_trigger_name_says_what_the_panel_shows() {
+        let model = PanelModel {
+            name: "Ada",
+            choice: PresenceChoice::Online,
+            shown: PresenceChoice::Idle,
+            status_msg: "",
+            in_room: None,
+            muted: false,
+            deafened: false,
+            ptt: None,
+            speaking: false,
+            status_menu_open: false,
+        };
+        assert_eq!(trigger_name(&model), "Ada, your status: idle");
+        let items = status_items(model.choice);
+        assert_eq!(items[0].checked, Some(true), "the tick stays on Online");
     }
 
     #[test]

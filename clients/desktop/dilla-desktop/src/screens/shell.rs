@@ -1086,9 +1086,9 @@ impl ShellView {
             MenuItem::new("mute", t("notify.mute")).check(muted),
         ];
         let mut modes = self.row_modes(channel).into_iter();
-        items.extend(modes.next().map(MenuItem::separator));
+        items.extend(modes.next().map(MenuItem::sep));
         items.extend(modes);
-        items.push(MenuItem::new("pins", t("shell.pins.open")).separator());
+        items.push(MenuItem::new("pins", t("shell.pins.open")).sep());
         if self
             .state
             .channel(channel)

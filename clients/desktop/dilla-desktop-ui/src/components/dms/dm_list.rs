@@ -1,8 +1,8 @@
 //! The Home sidebar's DM list (packages/ui ChannelList on `/dm`, ChannelList.css): the title in the server head's
 //! display serif (Shell.tsx passes `titleKind="server"`), the square-pen "message someone" button and the host's menu
-//! (the DM defaults' ⌄) in the head, the stats line (online, conversations), a hairline, and the DMs as person rows (Row with `person`, 42px), each with its context menu (a
-//! right-click; ChannelList.tsx `rowMenu`, Ruling Z: a DM's call and pins). Automation ids: `dm-list`, `dm-new`,
-//! `dm-<i>` (a row); test selector `dm-row-<i>`.
+//! (the DM defaults' ⌄) in the head, the stats line (online, conversations), a hairline, and the DMs as person rows
+//! (Row with `person`, 42px), each with its context menu (a right-click; ChannelList.tsx `rowMenu`, Ruling Z: a DM's
+//! call and pins). Automation ids: `dm-list`, `dm-new`, `dm-<i>` (a row); test selector `dm-row-<i>`.
 
 use std::rc::Rc;
 

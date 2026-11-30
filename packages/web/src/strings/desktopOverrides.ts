@@ -116,6 +116,7 @@ export const desktopOverrides = {
   'privacy.keyDetails': 'Public key',
   'shell.dms.empty': 'No direct messages yet',
   'shell.dms.new': 'Message someone',
+  'shell.dms.open': 'Message',
   // Brand casing (D12): "Dilla" in sentences.
   'boot.error.status': 'Dilla could not start',
   'boot.loading.status': 'Starting Dilla',

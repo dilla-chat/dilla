@@ -1759,7 +1759,7 @@ pub static STRINGS: [(&str, &str); 2253] = [
     ("shell.dms.newTitle", "Message someone"),
     ("shell.dms.noServer", "There is no one to message yet: direct messages are with people you share a server with. Start a server and invite someone, or join one."),
     ("shell.dms.online", "{n} online"),
-    ("shell.dms.open", "message"),
+    ("shell.dms.open", "Message"),
     ("shell.dms.section", "Direct messages"),
     ("shell.dms.title", "Direct messages"),
     ("shell.drop.body", "Up to 10 files, 25 MB each."),

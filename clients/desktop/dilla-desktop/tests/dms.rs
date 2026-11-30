@@ -130,6 +130,48 @@ fn keyboard_dms_focus_order(cx: &mut TestAppContext) {
     assert!(focused(cx, &first), "Shift+Tab goes back");
 }
 
+/// The DM home's empty state: its "Message someone" button is the window's tab stop, and Enter opens the DM picker.
+#[gpui::test]
+fn the_dm_home_button_is_reached_with_tab_and_enter_opens_the_picker(cx: &mut TestAppContext) {
+    // The opener stands for the controls before the button in the shell: focus starts there, Tab goes on.
+    struct Empty {
+        opener: FocusHandle,
+    }
+    impl Render for Empty {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("empty-host")
+                .size_full()
+                .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+                .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
+                .child(
+                    div()
+                        .id("opener")
+                        .track_focus(&self.opener)
+                        .tab_stop(true)
+                        .w(px(80.0))
+                        .h(px(24.0)),
+                )
+                .child(dilla_desktop::screens::dms::home::empty_view(None, None))
+        }
+    }
+    install(cx);
+    let (host, cx) = cx.add_window_view(|_, cx| Empty {
+        opener: cx.focus_handle().tab_stop(true),
+    });
+    let opener = host.read_with(cx, |h, _| h.opener.clone());
+    cx.update(|window, cx| opener.focus(window, cx));
+    let w = cx.update(|window, _| window.window_handle().window_id());
+    cx.run_until_parked();
+    assert!(!cx.update(|_, cx| picker::model_in(w, cx).open));
+    cx.simulate_keystrokes("tab");
+    press(cx, "enter");
+    assert!(
+        cx.update(|_, cx| picker::model_in(w, cx).open),
+        "Tab reaches the button and Enter opens the picker"
+    );
+}
+
 /// The Compare dialog opens from Compare, traps focus, and Escape closes it and returns focus to that Compare.
 #[gpui::test]
 fn compare_dialog_traps_focus_and_escape_returns_it(cx: &mut TestAppContext) {
