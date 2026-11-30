@@ -490,6 +490,22 @@ fn the_composer_reports_its_draft_and_asks_before_it_sends() {
     app.wait_for("command-picker", Duration::from_secs(5));
 }
 
+/// Desktop polish 1, Task 7: the command list covers the feed from the log's left edge, the time gutter included, to
+/// its right edge: it is no longer inset 16px, which left the gutter's timestamps half showing beside it.
+#[test]
+fn the_picker_covers_the_gutter() {
+    let mut app = Driver::launch_fixture(&fixture("shell/channel-view.json"), None, &[]);
+    app.wait_for("composer", Duration::from_secs(20));
+    app.type_text("composer", "/");
+    let list = app.wait_for("command-picker", Duration::from_secs(5));
+    // The channel header spans the log's column.
+    let column = app.element("shell-header").expect("the channel header");
+    assert!(
+        list.x <= column.x,
+        "{list:?} starts inside the column {column:?}"
+    );
+}
+
 /// Task 28 follow-up 14 (CommandPicker.tsx `enterCommand`): picking a command turns the composer's field into its chips,
 /// one per argument; typing fills the active one (it grows with its text), Tab moves to the next, Backspace deletes, and
 /// Escape leaves the chips with the field back. Before, a pick only recorded the command.

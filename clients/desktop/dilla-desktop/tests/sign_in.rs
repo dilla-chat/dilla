@@ -326,6 +326,48 @@ fn native_factor_app() {
     native_pre_account("onboarding/factor-app", "factor-app", "factor-totp-code");
 }
 
+/// Desktop polish 1, Task 7: "Forget this device" sits 24px under the card's edge, not at the window's bottom.
+#[test]
+fn forget_this_device_follows_the_card() {
+    let mut app = Driver::launch_fixture(&fixture("onboarding/factor-choose"), None, &[]);
+    app.wait_for("factor-forget", WAIT);
+    let card = app.element("auth-card").expect("the card");
+    let forget = app.element("factor-forget").expect("the link");
+    // The card's probe lies inside its 1px edge (the fixture draws the web's bordered card): 24px from the edge is 25
+    // from the probe.
+    assert_eq!(
+        (forget.y - (card.y + card.height)).round(),
+        25.0,
+        "{card:?} {forget:?}"
+    );
+}
+
+/// Desktop polish 1, Task 7: the recovery key typed on the sign-in's key step is read back under its field, and only
+/// once something is typed.
+#[test]
+fn the_typed_recovery_key_is_read_back_in_groups() {
+    let mut app = Driver::launch_fixture(&fixture("sign-in/key"), None, &[]);
+    app.wait_for("signin-use-backup", WAIT);
+    app.click("signin-use-backup");
+    app.wait_for("signin-backup", WAIT);
+    app.type_text("signin-backup", "FIXTUREBACKUPCODEABCDEFGHJ");
+    app.click("signin-backup-submit");
+    app.wait_for("signin-key", WAIT);
+    assert!(
+        app.element("signin-key-readback").is_none(),
+        "nothing typed"
+    );
+    app.type_text("signin-key", "0123456789ABCDEFGHJKMNPQRSTVWXYZ0123456789AB");
+    let field = app.wait_for("signin-key-readback", WAIT);
+    let input = app.element("signin-key").expect("the field");
+    assert!(
+        field.y >= input.y + input.height,
+        "{field:?} under {input:?}"
+    );
+    // 44 characters in groups of four, 13 groups wrapping: more than one line of 13px text.
+    assert!(field.height > 20.0, "{field:?}");
+}
+
 /// The three fixtures start where their screens are: the sign-in's done step, the sign-up's factor step (the choice and
 /// the app), each with no account.
 #[test]

@@ -103,6 +103,9 @@ impl ChoiceCards {
     }
 }
 
+/// The radio's slot at the card's right edge: the 16px dot centred in 20.
+const RADIO_SLOT: f32 = 20.0;
+
 /// The 14px dot (`box-sizing: content-box`, a 1px edge: 16 in all): empty, or the accent edge round a `--bg-2` ring and
 /// an 8px accent centre.
 fn dot(checked: bool) -> impl IntoElement {
@@ -194,21 +197,29 @@ impl RenderOnce for ChoiceCards {
                         line_height(text::SM, 1.35),
                         title_fg,
                     )
-                    .weight(font::WEIGHT_LABEL),
+                    .weight(font::WEIGHT_LABEL)
+                    .ellipsis(),
                 )
-                .child(line(
-                    o.hint.clone(),
-                    text::XS,
-                    line_height(text::XS, 1.35),
-                    hint_fg,
-                ));
+                .child(
+                    line(
+                        o.hint.clone(),
+                        text::XS,
+                        line_height(text::XS, 1.35),
+                        hint_fg,
+                    )
+                    .ellipsis()
+                    .probe(format!("choice-hint-{i}")),
+                );
             if let (true, Some(reason)) = (o.disabled, &o.reason) {
-                body = body.child(line(
-                    reason.clone(),
-                    text::XS,
-                    line_height(text::XS, 1.35),
-                    color::FG,
-                ));
+                body = body.child(
+                    line(
+                        reason.clone(),
+                        text::XS,
+                        line_height(text::XS, 1.35),
+                        color::FG,
+                    )
+                    .ellipsis(),
+                );
             }
             let mut card = div()
                 .id((self.id.clone(), format!("card-{}", o.id)))
@@ -236,7 +247,17 @@ impl RenderOnce for ChoiceCards {
             if let Some(tile) = tile {
                 card = card.child(tile);
             }
-            card = card.child(body).child(dot(checked));
+            card = card.child(body).child(
+                // A fixed slot: the text beside it ends 12px before it, whatever the hint's length.
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .w(px(RADIO_SLOT))
+                    .debug_selector(move || format!("choice-radio-{i}"))
+                    .child(dot(checked)),
+            );
             card = if o.disabled {
                 card.cursor_not_allowed()
             } else {
@@ -270,6 +291,49 @@ mod tests {
                 .disabled("This browser has no passkeys"),
             ChoiceCardOption::new("key", "Security key", "Touch"),
         ]
+    }
+
+    /// A hint longer than the card ends in an ellipsis before the radio's slot, 12px short of it, and no longer runs
+    /// under the radio.
+    #[gpui::test]
+    fn a_long_hint_ends_before_the_radio(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Render};
+
+        struct Host;
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(320.0)).child(ChoiceCards::new(
+                    "choice",
+                    vec![
+                        ChoiceCardOption::new(
+                            "totp",
+                            "Authenticator app",
+                            "A six digit code from an authenticator app on your phone, which refreshes every thirty seconds",
+                        )
+                        .icon(IconName::Shield),
+                    ],
+                    "totp",
+                ))
+            }
+        }
+
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, vcx) = cx.add_window_view(|_, _| Host);
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        let hint = vcx
+            .debug_bounds("choice-hint-0")
+            .expect("the hint is drawn");
+        let radio = vcx
+            .debug_bounds("choice-radio-0")
+            .expect("the radio is drawn");
+        assert_eq!(f32::from(radio.size.width), RADIO_SLOT);
+        assert!(
+            f32::from(hint.right()) <= f32::from(radio.left()) - 12.0,
+            "hint ends at {}, radio starts at {}",
+            f32::from(hint.right()),
+            f32::from(radio.left())
+        );
     }
 
     #[test]

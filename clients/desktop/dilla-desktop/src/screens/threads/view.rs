@@ -924,6 +924,7 @@ impl Render for PaneView {
             }))
             .h_full()
             .child(pane(parts))
+            .child(crate::screens::messages::probe("thread-pane-box"))
             .into_any_element()
     }
 }

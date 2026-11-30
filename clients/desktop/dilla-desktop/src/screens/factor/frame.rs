@@ -41,6 +41,8 @@ const STEP_ROW_GAP: f32 = 2.0;
 pub const FIELD_H: f32 = 40.0;
 /// The footer's gap (12px) and the links row's (14px).
 const FOOTER_GAP: f32 = 12.0;
+/// The gap between the card's edge and an element under it.
+pub const AFTER_CARD_GAP: f32 = 24.0;
 const LINKS_GAP: f32 = 14.0;
 const LINKS_PULL_TOP: f32 = 1.5;
 const LINKS_PULL_BOTTOM: f32 = 11.5;
@@ -219,6 +221,7 @@ pub struct AuthFrame {
     body: Vec<Part>,
     action: Option<Action>,
     below: Vec<AnyElement>,
+    after: Option<AnyElement>,
 }
 
 impl AuthFrame {
@@ -264,6 +267,12 @@ impl AuthFrame {
     }
 
     /// A row under the action (the links, the nav row).
+    /// An element under the card itself, [`AFTER_CARD_GAP`] below its edge (the forced screen's Forget this device).
+    pub fn after(mut self, element: AnyElement) -> Self {
+        self.after = Some(element);
+        self
+    }
+
     pub fn below(mut self, row: AnyElement) -> Self {
         self.below.push(row);
         self
@@ -410,12 +419,26 @@ impl AuthFrame {
                     .children(self.below),
             )
         });
+        let card = card.child(crate::screens::messages::probe("auth-card"));
         let card = dilla_desktop_ui::components::onboarding::frame::card_in(
             card,
             "auth-card-enter",
             desktop,
             cx,
         );
+        // An element under the card follows it, not the window's bottom.
+        let card = match self.after {
+            Some(after) => div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(AFTER_CARD_GAP))
+                .child(card)
+                .child(after)
+                .into_any_element(),
+            None => card,
+        };
         dilla_desktop_ui::components::onboarding::frame::centred_scroll(
             "auth-page",
             0.0,

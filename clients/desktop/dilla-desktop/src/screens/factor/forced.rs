@@ -12,13 +12,12 @@ use std::rc::Rc;
 use dilla_client::Client;
 use dilla_client::features::factors::BackupCodes;
 use gpui::{
-    AppContext as _, ClickEvent, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
-    Styled, Subscription, Window, div,
+    AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, Styled,
+    Subscription, Window, div,
 };
 
 use dilla_desktop_ui::components::confirm_dialog::ConfirmDialog;
 
-use super::frame::link;
 use super::setup::{FactorSetupView, Origin, SetupEvent};
 use crate::strings::t;
 
@@ -96,6 +95,15 @@ impl ForcedFactorView {
                     this.finish(setup.clone(), window, cx);
                 }
             });
+        let forced = cx.entity().downgrade();
+        setup.update(cx, |s, _| {
+            s.on_forget(move |cx| {
+                let _ = forced.update(cx, |this, cx| {
+                    this.confirm = true;
+                    cx.notify();
+                });
+            })
+        });
         Self {
             client,
             setup,
@@ -154,24 +162,6 @@ impl Render for ForcedFactorView {
             .size_full()
             .relative()
             .child(self.setup.clone())
-            .child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .justify_center()
-                    .child(link(
-                        "factor-forget",
-                        t("devices.forget"),
-                        false,
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.confirm = true;
-                            cx.notify();
-                        }),
-                    )),
-            )
             .child(
                 ConfirmDialog::new(
                     "factor-forget-confirm",
