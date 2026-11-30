@@ -103,6 +103,13 @@ export const desktopOverrides = {
   'privacy.compare': 'Compare safety numbers with {name}',
   'privacy.showQr': 'Show QR code',
   'privacy.hideQr': 'Hide QR code',
+  // One name for what changed, as the banner `privacy.changedAlert` says it: the safety number, not "identity" (Jonas
+  // 2026-11-30). The composer's paused line, the send state and the thread reply carry `privacy.changed`.
+  'privacy.changed': 'This contact’s safety number changed. Compare before sending.',
+  'privacy.changedNoKey': 'This contact’s safety number changed, but no device list shows the new key, so there is nothing to compare yet. Sending is paused where their changed device is a member until it’s removed.',
+  'privacy.removed': 'You can send in this conversation after this member leaves. Their changed safety number is still unverified elsewhere.',
+  'voice.blockedChanged': '{name}’s safety number changed. Compare safety numbers in Privacy before joining.',
+  'voice.paused': '{name}’s safety number changed, so this call is paused for you: nothing you say is sent and nothing is played. Compare safety numbers in Privacy to continue, or wait until {name} leaves.',
   // The page's own name for the role panels.
   'workspace.selfRoles': 'Self-service roles',
   'admin.bot.selfRoles.empty': 'No roles are self-service yet. Choose them below.',

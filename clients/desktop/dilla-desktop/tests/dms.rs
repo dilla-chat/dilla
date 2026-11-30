@@ -847,7 +847,7 @@ fn the_trust_alert_uses_the_shield(cx: &mut TestAppContext) {
                 .child(dilla_desktop_ui::components::dms::TrustAlert::new(
                     "alert",
                     "Mira",
-                    "This contact’s identity changed, but no device list shows the new key.",
+                    "This contact’s safety number changed, but no device list shows the new key.",
                 ))
         }
     }

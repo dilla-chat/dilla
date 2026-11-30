@@ -291,7 +291,11 @@ mod tests {
         let lines = [
             (TrustLine::Verified, "Verified", TrustTone::Label),
             (TrustLine::NotCompared, "Not compared yet", TrustTone::Muted),
-            (TrustLine::Changed, "Identity changed", TrustTone::Danger),
+            (
+                TrustLine::Changed,
+                "Safety number changed",
+                TrustTone::Danger,
+            ),
             (TrustLine::Unlisted, t("privacy.unlisted"), TrustTone::Warn),
         ];
         for (line, copy, tone) in lines {

@@ -367,19 +367,19 @@ another program.
 
 ## When voice stops or pauses
 
-### A contact's identity changed
+### A contact's safety number changed
 
-![The voice channel Lounge with Mira and Björn in it: "Mira’s identity changed. Compare safety numbers in Privacy
+![The voice channel Lounge with Mira and Björn in it: "Mira’s safety number changed. Compare safety numbers in Privacy
 before joining." with compare safety numbers, and no join button](screenshots/voice-join-blocked.png)
 
-If someone in the call has a changed identity that you have not compared yet, the join is refused before anything is
-sent: "{name}’s identity changed. Compare safety numbers in Privacy before joining." **compare safety numbers**,
+If someone in the call has a changed safety number that you have not compared yet, the join is refused before anything
+is sent: "{name}’s safety number changed. Compare safety numbers in Privacy before joining." **compare safety numbers**,
 next to it, opens the comparison. Compare the number with them (Settings → privacy, [Contacts and safety numbers](getting-started.md#contacts-and-safety-numbers)); once you have
 verified them, **join voice** is offered again straight away.
 
-If the identity of someone changes while you are in the call, the call pauses for you: "{name}’s identity changed, so
-this call is paused for you: nothing you say is sent and nothing is played. Compare safety numbers in Privacy to
-continue, or wait until {name} leaves." The call panel says "paused in {where}" and **compare safety numbers** opens the
+If the safety number of someone changes while you are in the call, the call pauses for you: "{name}’s safety number
+changed, so this call is paused for you: nothing you say is sent and nothing is played. Compare safety numbers in
+Privacy to continue, or wait until {name} leaves." The call panel says "paused in {where}" and **compare safety numbers** opens the
 comparison. Nothing you say is sent and nothing is played until you verify them or they leave; then "The call
 continues." The call goes on for the others.
 

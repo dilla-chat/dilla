@@ -29,7 +29,7 @@ export const privacy = {
   'privacy.body': 'People you share conversations with. Compare safety numbers with someone to verify them.',
   'privacy.state.verified': 'Verified',
   'privacy.state.notCompared': 'Not compared yet',
-  'privacy.state.changed': 'Identity changed',
+  'privacy.state.changed': 'Safety number changed',
   'privacy.changedAlert': '{name}’s safety number changed. Compare before sending.',
   // A message held because its device is not on its sender's signed device list (E_DEVICE_UNLISTED): the sender adding
   // the device to their account is what makes it readable, so the row says that, not only the state. It opens at this
