@@ -45,6 +45,9 @@ Note: the web frames of `commands/reminders` and `shell/channel-view` named belo
 The eight avatar and picture screens get their own colour limit in `[macos_screens."<fixture>"]`, 2x their honest score.
 `polls/card` gets its own chrome limit too, 1.17 %: 2x its honest macOS score, 0.586 % (run 44883563855). That is the
 same half-pixel row-top snap Jonas accepted on Linux (Task 40, see "Linux per-screen").
+The GPUI-only golden `native/voice-camera-tile` (made on Linux, four camera pictures) gets its own colour limit,
+0.72 %: 2x its honest macOS score, 0.3604 % (run 46504892931, desktop polish 1, once the stage's tiles grew). Native
+goldens look up their own limits as `native/<golden>`.
 
 **Margins.** The plan asks every limit to sit at least 2x above the worst honest screen and 2x below the defect. Whole
 frame clears both (2.2x / 2.2x). Chrome is 2.16x above honest but 1.5–1.8x below the shift; colour is 1.9x below the

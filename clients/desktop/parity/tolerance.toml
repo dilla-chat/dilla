@@ -61,6 +61,11 @@ colour_max_pct = 0.73
 # macos-15 (run 44883563855); the limit is twice that.
 [macos_screens."polls/card"]
 chrome_max_pct = 1.17
+# GPUI-only golden (made on Linux) of a group call where everyone has a camera: four scaled camera pictures, which Metal
+# samples otherwise than the Linux renderer. Honest colour score 0.3604 % on macos-15 (run 46504892931, desktop polish 1,
+# after the dock left the stage and the tiles grew); the limit is twice that. Native goldens are keyed `native/<golden>`.
+[macos_screens."native/voice-camera-tile"]
+colour_max_pct = 0.72
 
 # Per-screen Linux limits: twice the screen's honest Linux score (TOLERANCES.md "Linux per-screen"). The picture screens
 # scale a thumbnail bilinearly where Skia filters bicubically; the emoji screens draw the colour bitmap face scaled
