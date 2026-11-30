@@ -51,7 +51,7 @@ pub struct HttpDs {
     token: String,
     device: DeviceId,
     agent: ureq::Agent,
-    ws: Option<WebSocket<TcpStream>>,
+    ws: Option<WebSocket<Restarting>>,
     pending: Vec<Frame>,
     /// What the scenario asked for with `go_offline` / `go_online`. A socket the instance closed
     /// while this is true is reopened by the next `drain`.
@@ -306,11 +306,13 @@ fn host_of(base: &str) -> Result<&str, DsError> {
 fn new_agent() -> ureq::Agent {
     // A non-2xx answer is a protocol/02 error body the scenario matches on, so it must come back
     // as a response, not as ureq's `Error::StatusCode` with the body thrown away.
-    ureq::Agent::new_with_config(
+    ureq::Agent::with_parts(
         ureq::Agent::config_builder()
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(60)))
             .build(),
+        RestartingConnector::default(),
+        ureq::unversioned::resolver::DefaultResolver::default(),
     )
 }
 
@@ -789,8 +791,104 @@ fn decode_response(bytes: &[u8]) -> Option<(u64, u16, Vec<u8>)> {
 
 static SOCKET_REQUEST_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-fn read_timeout(ws: &mut WebSocket<TcpStream>, wait: Duration) -> Result<(), DsError> {
-    ws.get_mut().set_read_timeout(Some(wait)).map_err(transport)
+fn read_timeout(ws: &mut WebSocket<Restarting>, wait: Duration) -> Result<(), DsError> {
+    ws.get_mut()
+        .0
+        .set_read_timeout(Some(wait))
+        .map_err(transport)
+}
+
+/// A blocking socket whose reads and writes a signal interrupts are made again, as a blocking call would be.
+///
+/// A socket with a read timeout (every one here: `pump` returns on it) is never restarted after a signal, `SA_RESTART`
+/// or not (signal(7)): its read answers `EINTR`. The process of a test harness starts and reaps children (dillad, its
+/// Bot, the app under test), and a child that exits while the thread that spawned it still blocks signals sends a
+/// `SIGCHLD` that wakes another thread's read with `EINTR`, even with no handler (the signal is discarded afterwards).
+/// A debugger attached makes it common. Nothing was read or written when it happens, so the call is simply made again
+/// (bot flakes, 2026-11-30: `Transport("IO error: Interrupted system call (os error 4)")` from a join and a gateway
+/// open).
+#[derive(Debug)]
+struct Restarting<S = TcpStream>(S);
+
+impl<S: std::io::Read> std::io::Read for Restarting<S> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            match self.0.read(buf) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                other => return other,
+            }
+        }
+    }
+}
+
+impl<S: std::io::Write> std::io::Write for Restarting<S> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        loop {
+            match self.0.write(buf) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                other => return other,
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// [`Restarting`] for the HTTP agent: ureq's TCP transport answers an interrupted read as an error, with nothing
+/// consumed from its buffers, so the wait is made again. Its writes are `write_all`s, which restart on their own.
+#[derive(Debug)]
+struct RestartingTransport(Box<dyn ureq::unversioned::transport::Transport>);
+
+impl ureq::unversioned::transport::Transport for RestartingTransport {
+    fn buffers(&mut self) -> &mut dyn ureq::unversioned::transport::Buffers {
+        self.0.buffers()
+    }
+
+    fn transmit_output(
+        &mut self,
+        amount: usize,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<(), ureq::Error> {
+        self.0.transmit_output(amount, timeout)
+    }
+
+    fn await_input(
+        &mut self,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<bool, ureq::Error> {
+        loop {
+            match self.0.await_input(timeout) {
+                Err(ureq::Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                other => return other,
+            }
+        }
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.0.is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        self.0.is_tls()
+    }
+}
+
+/// ureq's default connector, its transports made [`RestartingTransport`]s.
+#[derive(Debug, Default)]
+struct RestartingConnector(ureq::unversioned::transport::DefaultConnector);
+
+impl ureq::unversioned::transport::Connector for RestartingConnector {
+    type Out = RestartingTransport;
+
+    fn connect(
+        &self,
+        details: &ureq::unversioned::transport::ConnectionDetails,
+        chained: Option<()>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        Ok(self.0.connect(details, chained)?.map(RestartingTransport))
+    }
 }
 
 fn is_timeout(e: &tungstenite::Error) -> bool {
@@ -2158,7 +2256,8 @@ impl HttpDs {
         stream
             .set_read_timeout(Some(HANDSHAKE_WAIT))
             .map_err(transport)?;
-        let (mut socket, _response) = tungstenite::client(request, stream).map_err(transport)?;
+        let (mut socket, _response) =
+            tungstenite::client(request, Restarting(stream)).map_err(transport)?;
 
         let (wire, e2ee, media, heartbeat_ms) = match Self::read_one(&mut socket)? {
             (
@@ -2245,7 +2344,7 @@ impl HttpDs {
     }
 
     /// One binary frame, blocking up to the socket's current read timeout.
-    fn read_one(socket: &mut WebSocket<TcpStream>) -> Result<(u64, Inbound), DsError> {
+    fn read_one(socket: &mut WebSocket<Restarting>) -> Result<(u64, Inbound), DsError> {
         loop {
             match socket.read().map_err(transport)? {
                 Message::Binary(bytes) => return decode_frame(&bytes),
@@ -3236,6 +3335,109 @@ mod tests {
         encode(f)
     }
 
+    /// A stream whose first read and first write a signal interrupts.
+    struct Interrupted {
+        read_once: bool,
+        write_once: bool,
+        written: Vec<u8>,
+    }
+
+    impl std::io::Read for Interrupted {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if std::mem::take(&mut self.read_once) {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            buf[..3].copy_from_slice(b"abc");
+            Ok(3)
+        }
+    }
+
+    impl std::io::Write for Interrupted {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if std::mem::take(&mut self.write_once) {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Bot flakes (2026-11-30): a socket read or write a signal interrupts (`EINTR`, which a socket with a timeout
+    /// answers) is made again, never answered as a transport error; a timeout still is one.
+    #[test]
+    fn an_interrupted_socket_call_is_made_again() {
+        use std::io::{Read, Write};
+        let mut s = Restarting(Interrupted {
+            read_once: true,
+            write_once: true,
+            written: Vec::new(),
+        });
+        let mut buf = [0; 8];
+        assert_eq!(s.read(&mut buf).unwrap(), 3);
+        assert_eq!(&buf[..3], b"abc");
+        assert_eq!(s.write(b"xyz").unwrap(), 3);
+        assert_eq!(s.0.written, b"xyz");
+
+        struct TimedOut;
+        impl std::io::Read for TimedOut {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::WouldBlock.into())
+            }
+        }
+        let err = Restarting(TimedOut).read(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    /// [`RestartingTransport`]: the HTTP agent's interrupted wait for an answer is made again; other errors pass.
+    #[test]
+    fn an_interrupted_http_wait_is_made_again() {
+        use ureq::unversioned::transport::{Buffers, LazyBuffers, NextTimeout, Transport};
+
+        #[derive(Debug)]
+        struct Fake {
+            buffers: LazyBuffers,
+            answers: Vec<Result<bool, std::io::ErrorKind>>,
+        }
+        impl Transport for Fake {
+            fn buffers(&mut self) -> &mut dyn Buffers {
+                &mut self.buffers
+            }
+            fn transmit_output(&mut self, _: usize, _: NextTimeout) -> Result<(), ureq::Error> {
+                Ok(())
+            }
+            fn await_input(&mut self, _: NextTimeout) -> Result<bool, ureq::Error> {
+                self.answers
+                    .remove(0)
+                    .map_err(|k| ureq::Error::Io(k.into()))
+            }
+            fn is_open(&mut self) -> bool {
+                true
+            }
+        }
+        let timeout = NextTimeout {
+            after: Duration::from_secs(1).into(),
+            reason: ureq::Timeout::Global,
+        };
+        let mut t = RestartingTransport(Box::new(Fake {
+            buffers: LazyBuffers::new(64, 64),
+            answers: vec![
+                Err(std::io::ErrorKind::Interrupted),
+                Err(std::io::ErrorKind::Interrupted),
+                Ok(true),
+                Err(std::io::ErrorKind::ConnectionReset),
+            ],
+        }));
+        assert!(t.await_input(timeout).unwrap());
+        assert!(matches!(
+            t.await_input(timeout),
+            Err(ureq::Error::Io(e)) if e.kind() == std::io::ErrorKind::ConnectionReset
+        ));
+    }
+
     /// protocol/09's eleven-element discovery document: the instance id is element 3 and the
     /// external-sender key id and public key are elements 9 and 10, which a remote scenario puts
     /// in every text group's external_senders extension instead of asking the test host.
@@ -3643,7 +3845,7 @@ mod tests {
 
     /// A client in the state `open_socket` leaves after a first connection, over a socket the test
     /// already holds (or none), so the offline and catch-up paths run without a gateway.
-    fn connected(base: &str, ws: Option<WebSocket<TcpStream>>) -> HttpDs {
+    fn connected(base: &str, ws: Option<WebSocket<Restarting>>) -> HttpDs {
         HttpDs {
             base: base.to_owned(),
             token: "token".into(),
@@ -3712,7 +3914,8 @@ mod tests {
         });
 
         let stream = TcpStream::connect(addr).unwrap();
-        let (mut socket, _) = tungstenite::client(format!("ws://{addr}/gateway"), stream).unwrap();
+        let (mut socket, _) =
+            tungstenite::client(format!("ws://{addr}/gateway"), Restarting(stream)).unwrap();
         read_timeout(&mut socket, PUMP_WAIT).unwrap();
         written.recv().unwrap();
         let mut ds = connected(&format!("http://{addr}"), Some(socket));
@@ -3929,7 +4132,7 @@ mod tests {
     fn gateway_answering(
         route: fn(&str, &str) -> (u16, Vec<u8>),
         log: &Seen,
-    ) -> WebSocket<TcpStream> {
+    ) -> WebSocket<Restarting> {
         let log = std::sync::Arc::clone(log);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -3966,7 +4169,8 @@ mod tests {
             }
         });
         let stream = TcpStream::connect(addr).unwrap();
-        let (mut socket, _) = tungstenite::client(format!("ws://{addr}/gateway"), stream).unwrap();
+        let (mut socket, _) =
+            tungstenite::client(format!("ws://{addr}/gateway"), Restarting(stream)).unwrap();
         read_timeout(&mut socket, PUMP_WAIT).unwrap();
         socket
     }
@@ -4189,7 +4393,8 @@ mod tests {
             ack_every_frame(tungstenite::accept(stream).unwrap());
         });
         let stream = TcpStream::connect(addr).unwrap();
-        let (mut socket, _) = tungstenite::client(format!("ws://{addr}/gateway"), stream).unwrap();
+        let (mut socket, _) =
+            tungstenite::client(format!("ws://{addr}/gateway"), Restarting(stream)).unwrap();
         read_timeout(&mut socket, PUMP_WAIT).unwrap();
         let mut ds = connected(&format!("http://{addr}"), Some(socket));
 
@@ -4309,7 +4514,8 @@ mod tests {
         });
 
         let stream = TcpStream::connect(addr).unwrap();
-        let (mut socket, _) = tungstenite::client(format!("ws://{addr}/gateway"), stream).unwrap();
+        let (mut socket, _) =
+            tungstenite::client(format!("ws://{addr}/gateway"), Restarting(stream)).unwrap();
         read_timeout(&mut socket, PUMP_WAIT).unwrap();
         let mut ds = connected(&format!("http://{addr}"), Some(socket));
         ds.delivered.insert(STALLED.to_vec(), 4);
@@ -4368,7 +4574,8 @@ mod tests {
             while ws.read().is_ok() {}
         });
         let stream = TcpStream::connect(addr).unwrap();
-        let (mut socket, _) = tungstenite::client(format!("ws://{addr}/gateway"), stream).unwrap();
+        let (mut socket, _) =
+            tungstenite::client(format!("ws://{addr}/gateway"), Restarting(stream)).unwrap();
         read_timeout(&mut socket, PUMP_WAIT).unwrap();
         let mut ds = connected(&format!("http://{addr}"), Some(socket));
 
@@ -4813,7 +5020,8 @@ mod tests {
             }
         });
         let stream = TcpStream::connect(addr).unwrap();
-        let (mut socket, _) = tungstenite::client(format!("ws://{addr}/gateway"), stream).unwrap();
+        let (mut socket, _) =
+            tungstenite::client(format!("ws://{addr}/gateway"), Restarting(stream)).unwrap();
         read_timeout(&mut socket, PUMP_WAIT).unwrap();
         written.recv().unwrap();
         let mut ds = connected(&format!("http://{addr}"), Some(socket));
