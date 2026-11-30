@@ -263,6 +263,58 @@ async fn a_resync_refused_while_kicked_is_tried_again_on_readmission() {
     active(&b, ch).await;
 }
 
+/// The same refusal, with the readmission landing before the first list Bob's restarted client reads (its ready reads
+/// every removal feed before the list, which on a loaded runner takes longer than the readmission: the release run of
+/// desktop-gpui-v0.2.0-alpha.5). That first list has no earlier one to compare with, yet the server in it is one joined
+/// again: the refused resync is tried again and a message Alice sends then reaches him.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_resync_refused_while_kicked_is_tried_again_when_the_first_list_shows_the_readmission() {
+    use dilla_client::client::structure_faults;
+    let (host, alice, bob, a, b, c, ch, group) = kicked("readmit-first-list").await;
+    stop(b).await;
+    structure_faults::hold_structure_reads(bob.device_id);
+    let b = start(&bob).await;
+    // The ready's removal-feed reads (and the resyncs they try) are done once its structure read waits.
+    poll(
+        Duration::from_secs(30),
+        "the ready's structure read held",
+        || async { structure_faults::structure_read_waiting(bob.device_id).then_some(()) },
+    )
+    .await;
+    assert!(
+        dilla_client::sync::probes::resyncs_refused(group) >= 1,
+        "the ready's resync was refused"
+    );
+    assert!(
+        !holds_leaf(&host, &bob, group).await,
+        "the resync was refused"
+    );
+
+    readmit(&host, &alice, &bob, c).await;
+    structure_faults::release_structure_reads(bob.device_id);
+    wait_for(&b, Duration::from_secs(30), "bob lists the server", |s| {
+        s.communities.iter().any(|x| x.id == CommunityId(c)) && s.channel(ch).is_some()
+    })
+    .await;
+    poll(
+        Duration::from_secs(30),
+        "bob rejoined the group",
+        || async { holds_leaf(&host, &bob, group).await.then_some(()) },
+    )
+    .await;
+    sends(&a, ch, "after the readmission").await;
+    receives(
+        &b,
+        ch,
+        alice.user_id,
+        "after the readmission",
+        Duration::from_secs(30),
+    )
+    .await;
+    active(&b, ch).await;
+}
+
 const MODERATED: &str = "before the kick";
 
 /// Alice's signed removal of `seq` in `group` (removals.rs `remove`): the proof signed from her store (her client is
