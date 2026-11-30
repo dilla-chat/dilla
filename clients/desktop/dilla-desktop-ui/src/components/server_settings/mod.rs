@@ -23,6 +23,8 @@ pub mod layout {
     /// The space over a micro heading (the group heading's 22px).
     pub const HEADING_TOP: Pixels = px(22.0);
     /// A live invite row's padding and gap.
+    /// The padding on every side of a settings card that holds a control and its note (the welcome template row).
+    pub const CARD_PAD: Pixels = px(16.0);
     pub const INVITE_PAD_X: Pixels = px(16.0);
     pub const INVITE_GAP: Pixels = px(12.0);
     /// The gap between the two choices of the invite maker (`.d-invite-panel__choices`).

@@ -23,7 +23,8 @@ use dilla_client::features::voice_prefs::Setting;
 use dilla_client::features::voice_prefs::ptt::{self, Capture, Chord, HeldModifiers};
 use dilla_desktop_ui::components::button::{Button, ButtonVariant};
 use dilla_desktop_ui::components::key_hint::KeyHint;
-use dilla_desktop_ui::components::settings::frame::{SECTION_GAP, section_header};
+use dilla_desktop_ui::components::server_settings::layout as server_layout;
+use dilla_desktop_ui::components::settings::frame::{FIELD_AIR, SECTION_GAP, section_header};
 use dilla_desktop_ui::components::settings::row::{GroupPosition, SettingsRow};
 use dilla_desktop_ui::components::voice_settings::layout;
 use dilla_desktop_ui::text::{line, root_line_height};
@@ -457,7 +458,7 @@ impl KeyboardSection {
         div()
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(server_layout::ROW_GAP)
             .child(key)
             .children(reset)
             .child(change)
@@ -514,7 +515,8 @@ impl Render for KeyboardSection {
             .child(section_header(t("keyboard.title"), Some(section_body(cx))))
             .child(table)
             .children(prompt.and_then(|p| {
-                layout::prompt(Some(&p), layout::group_inner()).map(|p| div().mt(px(12.0)).child(p))
+                layout::prompt(Some(&p), layout::group_inner())
+                    .map(|p| div().mt(px(FIELD_AIR)).child(p))
             }))
             .child(div().mt(px(SECTION_GAP)).child(global_switch(cx)))
     }

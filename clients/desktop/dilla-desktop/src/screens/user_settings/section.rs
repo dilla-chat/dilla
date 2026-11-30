@@ -20,8 +20,8 @@ use dilla_desktop_ui::components::banner::{Banner, BannerTone};
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::dialog::{Dialog, InitialFocus};
-use dilla_desktop_ui::components::settings::frame::SECTION_GAP;
 use dilla_desktop_ui::components::settings::frame::section_header;
+use dilla_desktop_ui::components::settings::frame::{FIELD_AIR, SECTION_GAP};
 use dilla_desktop_ui::components::settings::row::GroupPosition;
 use dilla_desktop_ui::components::text_field::{Frame, TextField};
 use dilla_desktop_ui::components::toast::show_toast_in;
@@ -849,7 +849,7 @@ impl UserSettings {
             ));
         }
         // 12px of air over the label, and one length helper: the field's own count ("n of 52"), not a second line.
-        fields = fields.child(div().mt(gpui::px(12.0)).child(key_field));
+        fields = fields.child(div().mt(gpui::px(FIELD_AIR)).child(key_field));
         let first = self.key.read(cx).focus_handle(cx);
         let confirm_button = {
             let this = this.clone();

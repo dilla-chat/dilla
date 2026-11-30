@@ -25,6 +25,7 @@ use dilla_desktop_ui::components::action_menu::MenuItem;
 use dilla_desktop_ui::components::confirm_dialog::ConfirmDialog;
 use dilla_desktop_ui::components::dialog::{Dialog, InitialFocus};
 use dilla_desktop_ui::components::select::Select;
+use dilla_desktop_ui::components::server_settings::layout::HEADING_TOP;
 use dilla_desktop_ui::components::settings::frame::{group_heading, section_header_full};
 use dilla_desktop_ui::components::settings::row::{GroupPosition, SettingsRow};
 use dilla_desktop_ui::components::text_field::TextField;
@@ -32,7 +33,7 @@ use dilla_desktop_ui::components::toggle::{Fit, Toggle};
 use dilla_desktop_ui::components::{Button, ButtonSize, ButtonVariant};
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, Global, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px,
+    IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
 };
 use gpui_component::input::InputState;
 use zeroize::Zeroizing;
@@ -954,7 +955,7 @@ impl BotPage {
             .flex()
             .flex_col()
             // 22px under the group above, as a group heading sits under its block.
-            .pt(px(22.0))
+            .pt(HEADING_TOP)
             .child(head.position(GroupPosition::of(0, n)));
         let rows = hooks.unwrap_or_default();
         for (i, hook) in rows.into_iter().enumerate() {

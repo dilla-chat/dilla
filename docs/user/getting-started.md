@@ -710,7 +710,7 @@ them encrypted. This device decrypts them and keeps a copy in that same store, i
 that only this device can unwrap. The next time you open the instance in the app, it signs in with
 its device key, without a password. (Nothing here has had an independent security review yet. Each device of
 a contact is checked against that person's signed device list, but the first key this device sees for a person
-is only "first seen", not verified, until you compare safety numbers; see [section 10](#10-privacy-search-and-settings).)
+is only "Not compared yet" until you compare safety numbers; see [section 10](#10-privacy-search-and-settings).)
 
 What follows from that:
 
@@ -1283,15 +1283,19 @@ Before this device shows a message, it checks that the device which sent it is o
 The first key it sees for a person is kept as that person's key. **Settings → privacy** lists the people you share
 a conversation with:
 
-- "First seen here — not verified": "This is the first key this device saw for {name}. The server could have shown
-  a different one. Compare numbers to verify." First sight is not verification: an instance can show this device a
-  different key, or hold back a newer device list, the first time it meets a person, and nothing here can tell.
-- "verified": you compared numbers with this person.
+- "Not compared yet": you have not compared numbers with this person. This is the first key this device saw for
+  them, and the server could have shown a different one. First sight is not verification: an instance can show this
+  device a different key, or hold back a newer device list, the first time it meets a person, and nothing here can
+  tell.
+- "Verified": you compared numbers with this person.
+- "Identity changed": the person's key is not the one this device had. A shield banner says "This contact’s identity
+  changed. Compare the number before sending." and sending pauses until you compare the new number (see "When a
+  contact's identity changes" below).
 - "This device is not on the contact’s list.": a device of this person is not on their list, or their list could
   not be read yet. Its messages are not shown, and there is no **Compare** until the list is read.
 
 Verification belongs to this device: a second device of your account keeps its own list and starts again at
-"First seen here — not verified".
+"Not compared yet".
 
 To verify someone:
 
@@ -1302,12 +1306,12 @@ To verify someone:
 3. Read the 12 blocks to each other "in person or on a call you started yourself": a voice call that one of you
    started independently, not a link or a message the instance delivered. **Copy number** only copies it; copying
    approves nothing.
-4. Only when all 12 blocks match, tick "Yes, all 12 blocks match" and press **All 12 blocks match**. The dialog
-   closes and the person shows as "verified" with the key you compared. **Close** leaves without approving.
+4. Only when all 12 blocks match, tick "Yes, all 12 blocks match" and press **Mark as verified**. The dialog
+   closes and the person shows as "Verified" with the key you compared. **Close** leaves without approving.
 
 ![The dialog "Compare safety numbers" for Mira: "This contact’s identity changed. Compare the number before
 sending.", public key (closed), the 12 blocks of five digits, Copy number, show qr, the box "Yes, all 12 blocks match",
-Close and All 12 blocks match](screenshots/privacy-compare.png)
+Close and Mark as verified](screenshots/privacy-compare.png)
 
 If the key changes while the dialog is open, it says "The key changed while you compared. Close this and compare
 the new number." and approves nothing.
@@ -1431,7 +1435,7 @@ second copy, so two copies never fight over one conversation.
 - The first key seen for a person is trusted as first seen until you compare numbers, and an instance can hold back
   a newer device list at that moment. Numbers are compared by reading them aloud (the QR code is shown for reading, nothing scans it), and there is no number for
   someone you share no conversation with. Privacy shows no date for a verification. Verifications belong to the
-  app that made them: your other devices start again at "First seen here — not verified".
+  app that made them: your other devices start again at "Not compared yet".
 - If your account's identity key changes on another device, a device still on the old key shows the "different
   identity" warning in your conversations and must sign in again (section 6); it cannot be compared.
 - After a restart, Privacy forgets that a changed contact left a conversation (the contact still shows as changed
