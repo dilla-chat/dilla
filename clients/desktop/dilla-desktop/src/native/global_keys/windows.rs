@@ -6,6 +6,14 @@
 //! nothing; a bound action's edge is posted to the thread's own queue, and the loop sends it to the UI thread. Keys
 //! another program injected (`LLKHF_INJECTED`) are not looked at.
 //!
+//! The hook does not see every key-up (review I2): input on the secure desktop (Win+L, Ctrl+Alt+Del, UAC) and, under
+//! UIPI, input to an elevated window never reaches it. So before a chord's key is fed, the held modifiers are checked
+//! against `GetAsyncKeyState` (a stale Win from Win+L no longer spoils every chord), and every five seconds a timer on
+//! the hook's thread releases an action whose key is up. The same timer sets the hook again (review I1): Windows removes
+//! a low-level hook that once took longer than `LowLevelHooksTimeout`, without notice.
+//!
+//! Mute and deafen have no Win-key twin here (review M1): Win+Shift+M is Windows' own shortcut.
+//!
 //! When the hook ends, every action still pressed is released; when it ends on its own (the hook could not be set) the
 //! actions are reported unsupported, so push to talk is never left held and the rows say so (review I2).
 //!
@@ -16,7 +24,7 @@
 
 use dilla_client::features::voice_prefs::ptt::{Chord, HeldModifiers};
 
-use super::Modifier;
+use super::{Edge, Matcher, Modifier, VoiceAction};
 
 /// GPUI's names of a chord's named keys as Windows' virtual-key codes.
 const NAMED: [(&str, u32); 24] = [
@@ -115,6 +123,29 @@ fn modifier_of_vk(vk: u32) -> Option<Modifier> {
     })
 }
 
+/// The hook thread's timer tick (review I1, I2): Windows removes a low-level hook that once took longer than
+/// `LowLevelHooksTimeout`, without telling anyone, so the hook is set again (the new one first, then the old one let go;
+/// when no new one can be set the old one is kept), and the matcher is brought in line with the keys that are down
+/// (`is_down`), releasing an action whose key-up the hook never saw. Returns the hook now set.
+fn on_timer<H>(
+    old: H,
+    set: impl FnOnce() -> Option<H>,
+    unhook: impl FnOnce(H),
+    matcher: &mut Matcher,
+    is_down: impl Fn(u32) -> bool,
+    out: &mut Vec<(VoiceAction, Edge)>,
+) -> H {
+    let hook = match set() {
+        Some(new) => {
+            unhook(old);
+            new
+        }
+        None => old,
+    };
+    matcher.resync(is_down, out);
+    hook
+}
+
 #[cfg(target_os = "windows")]
 pub use hook::Hook;
 
@@ -127,18 +158,19 @@ mod hook {
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse as vk;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{self as vk, GetAsyncKeyState};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_NOREMOVE,
-        PM_REMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
-        WH_KEYBOARD_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+        CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, KillTimer, LLKHF_INJECTED,
+        MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW,
+        UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
+        WM_SYSKEYUP, WM_TIMER,
     };
 
     use super::super::{
         Backend, Edge, Event, Events, Generation, Matcher, Registration, Unsupported, VoiceAction,
         VoiceKeys,
     };
-    use super::{VK_F1, key_vk, modifier_of_vk};
+    use super::{VK_F1, key_vk, modifier_of_vk, on_timer};
 
     // The table's codes are Windows' own (checked here, where the constants exist).
     const _: () = {
@@ -158,6 +190,35 @@ mod hook {
     /// A bound action's edge, posted from the hook procedure to its own thread's queue: `wParam` the action's index in
     /// `VoiceAction::ALL`, `lParam` 1 pressed, 0 released.
     const WM_EDGE: u32 = WM_APP + 1;
+
+    /// How often the hook's thread sets the hook again and releases actions whose key is up (review I1, I2): a runtime
+    /// safety net, in milliseconds.
+    const TICK_MS: u32 = 5000;
+
+    /// Whether a key is down now, as the system's key state says (not the hook's events). No allocation, no wait.
+    fn key_down(vk_code: u32) -> bool {
+        // SAFETY: a plain query of the key state.
+        i32::try_from(vk_code).is_ok_and(|vk_code| unsafe { GetAsyncKeyState(vk_code) } < 0)
+    }
+
+    /// Sets the low-level keyboard hook; `None` when Windows refuses.
+    fn set_hook() -> Option<HHOOK> {
+        // SAFETY: the procedure is this module's, in this executable (the process's own module handle).
+        let handle = unsafe {
+            SetWindowsHookExW(
+                WH_KEYBOARD_LL,
+                Some(keyboard),
+                GetModuleHandleW(std::ptr::null()),
+                0,
+            )
+        };
+        (!handle.is_null()).then_some(handle)
+    }
+
+    fn unhook(handle: HHOOK) {
+        // SAFETY: a hook this thread set; one Windows already removed is refused harmlessly.
+        unsafe { UnhookWindowsHookEx(handle) };
+    }
 
     /// The hook procedure's state, on the hook's thread (the procedure runs there, inside its `GetMessageW`).
     struct HookState {
@@ -204,6 +265,11 @@ mod hook {
             else {
                 return;
             };
+            // Review I2: a modifier whose key-up the hook never saw is let go before a chord's key is looked at. (The
+            // key being fed is not asked: its own state changes only after the hook.)
+            if down && matcher.is_chord_key(vk_code) {
+                matcher.resync(|code| code == vk_code || key_down(code), out);
+            }
             matcher.feed(vk_code, vk_code, down, false, out);
             for (action, edge) in out.drain(..) {
                 post(*thread, action, edge);
@@ -283,22 +349,15 @@ mod hook {
                 thread,
             });
         });
-        // SAFETY: the procedure is this module's, in this executable (the process's own module handle).
-        let handle = unsafe {
-            SetWindowsHookExW(
-                WH_KEYBOARD_LL,
-                Some(keyboard),
-                GetModuleHandleW(std::ptr::null()),
-                0,
-            )
-        };
-        if handle.is_null() {
+        let Some(mut handle) = set_hook() else {
             HOOK.with(|hook| hook.borrow_mut().take());
             if !lock(&running).stopped {
                 let _ = events.send(failed(&actions, generation));
             }
             return;
-        }
+        };
+        // SAFETY: a thread timer (no window): its WM_TIMER comes to this thread's queue.
+        let timer = unsafe { SetTimer(std::ptr::null_mut(), 0, TICK_MS, None) };
         let stopped = {
             let mut shared = lock(&running);
             shared.thread = Some(thread);
@@ -307,6 +366,34 @@ mod hook {
         let mut gone = false;
         // SAFETY: the loop's message buffer is this thread's own.
         while !stopped && unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+            if msg.message == WM_TIMER {
+                let released = HOOK.with(|hook| {
+                    let mut hook = hook.borrow_mut();
+                    let state = hook.as_mut()?;
+                    handle = on_timer(
+                        handle,
+                        set_hook,
+                        unhook,
+                        &mut state.matcher,
+                        key_down,
+                        &mut state.out,
+                    );
+                    // Copied and cleared, not taken: the procedure's buffer keeps its room (no allocation in the
+                    // hook).
+                    let edges = state.out.clone();
+                    state.out.clear();
+                    Some(edges)
+                });
+                if released
+                    .into_iter()
+                    .flatten()
+                    .any(|(action, edge)| events.send(Event::Key(action, edge)).is_err())
+                {
+                    gone = true;
+                    break;
+                }
+                continue;
+            }
             if let Some(event) = edge_of(&msg)
                 && events.send(event).is_err()
             {
@@ -316,8 +403,9 @@ mod hook {
             }
         }
         lock(&running).thread = None;
-        // SAFETY: the hook set above, removed once.
-        unsafe { UnhookWindowsHookEx(handle) };
+        // SAFETY: the timer set above, on this thread.
+        unsafe { KillTimer(std::ptr::null_mut(), timer) };
+        unhook(handle);
         // The edges still in the queue go out first (a Released among them must not be lost), then nothing stays
         // pressed.
         // SAFETY: as above.
@@ -363,7 +451,7 @@ mod hook {
                 super::super::bound_actions(keys).map(|(a, _)| a).collect();
             let running: Running = Arc::default();
             let (matcher, events, r, a) = (
-                Matcher::with(keys, key_vk, modifier_of_vk),
+                Matcher::with(keys, key_vk, modifier_of_vk, false),
                 self.events.clone(),
                 running.clone(),
                 actions.clone(),
@@ -410,7 +498,7 @@ mod hook {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Edge, Matcher, VoiceAction, VoiceKeys};
+    use super::super::VoiceKeys;
     use super::*;
 
     fn mods(ctrl: bool, alt: bool, shift: bool, meta: bool) -> HeldModifiers {
@@ -503,7 +591,7 @@ mod tests {
             ptt: Some("f13".into()),
             ..VoiceKeys::default()
         };
-        let mut m = Matcher::with(&keys, key_vk, modifier_of_vk);
+        let mut m = Matcher::with(&keys, key_vk, modifier_of_vk, false);
         let mut feed = |vk: u32, down: bool| {
             let mut out = Vec::new();
             m.feed(vk, vk, down, false, &mut out);
@@ -523,5 +611,62 @@ mod tests {
             feed(0x7C, false),
             [(VoiceAction::PushToTalk, Edge::Released)]
         );
+    }
+
+    /// Review M1: Windows has no Cmd twin of mute and deafen (Win+Shift+M is Windows' own shortcut).
+    #[test]
+    fn windows_has_no_win_key_twin() {
+        let mut m = Matcher::with(&VoiceKeys::default(), key_vk, modifier_of_vk, false);
+        let mut out = Vec::new();
+        for (vk, down) in [(0x5B, true), (0xA0, true), (0x4D, true), (0x4D, false)] {
+            m.feed(vk, vk, down, false, &mut out);
+        }
+        assert!(out.is_empty(), "Win+Shift+M is not mute");
+    }
+
+    /// Review I1, I2: the timer sets a fresh hook before it lets the old one go (a hook Windows removed silently works
+    /// again), keeps the old one when no new one can be set, and releases an action whose key went up unseen.
+    #[test]
+    fn the_timer_sets_the_hook_again_and_resyncs() {
+        use std::cell::RefCell;
+        let keys = VoiceKeys {
+            ptt: Some("f13".into()),
+            ..VoiceKeys::default()
+        };
+        let mut m = Matcher::with(&keys, key_vk, modifier_of_vk, false);
+        let mut out = Vec::new();
+        m.feed(0x7C, 0x7C, true, false, &mut out);
+        assert_eq!(out, [(VoiceAction::PushToTalk, Edge::Pressed)]);
+        out.clear();
+        let log = RefCell::new(Vec::new());
+        let hook = on_timer(
+            1,
+            || {
+                log.borrow_mut().push("set 2");
+                Some(2)
+            },
+            |h| {
+                log.borrow_mut()
+                    .push(if h == 1 { "unhook 1" } else { "unhook ?" })
+            },
+            &mut m,
+            |_| true,
+            &mut out,
+        );
+        assert_eq!(hook, 2);
+        assert_eq!(*log.borrow(), ["set 2", "unhook 1"], "the new hook first");
+        assert!(out.is_empty(), "F13 still down: still pressed");
+        log.borrow_mut().clear();
+        let hook = on_timer(
+            hook,
+            || None,
+            |_| log.borrow_mut().push("unhook"),
+            &mut m,
+            |vk| vk != 0x7C,
+            &mut out,
+        );
+        assert_eq!(hook, 2, "no new hook: the old one stays");
+        assert!(log.borrow().is_empty());
+        assert_eq!(out, [(VoiceAction::PushToTalk, Edge::Released)]);
     }
 }

@@ -524,9 +524,14 @@ fn the_system_wide_switch_says_why_and_what(cx: &mut TestAppContext) {
         }),
         "In other apps: Ctrl+Shift+M. Change it in your system settings."
     );
+    // macOS names where to allow Input Monitoring instead (Task 15 review I4).
     assert_eq!(
         registration_note(&Registration::NeedsPermission),
-        "Waiting for your system’s permission"
+        if cfg!(target_os = "macos") {
+            "Allow Dilla in System Settings → Privacy & Security → Input Monitoring"
+        } else {
+            "Waiting for your system’s permission"
+        }
     );
     assert_eq!(
         registration_note(&Registration::Active),

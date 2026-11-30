@@ -87,6 +87,9 @@ export const signalSettings = {
   'signalSettings.keyboard.globalNoBackend': 'System-wide shortcuts aren’t available here',
   'signalSettings.keyboard.globalDenied': 'Dilla isn’t allowed to see keys pressed in other apps',
   'signalSettings.keyboard.globalUnassigned': 'No key assigned in other apps. Set one in your system settings.',
+  // Desktop polish 1 Task 15 (review I4): macOS observes keys only with the Input Monitoring permission.
+  'signalSettings.keyboard.globalInputMonitoring':
+    'Allow Dilla in System Settings → Privacy & Security → Input Monitoring',
   'signalSettings.keyboard.bodyGlobal':
     'Mute, deafen and push to talk work in other apps too; the other shortcuts work while the Dilla window is active.',
 } as const;

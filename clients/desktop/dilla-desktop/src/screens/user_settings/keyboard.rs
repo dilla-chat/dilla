@@ -134,9 +134,21 @@ pub fn refusal_text(refusal: Refusal) -> String {
     }
 }
 
+/// Whether this platform's system-wide shortcuts need the Input Monitoring permission (macOS, Task 15).
+const INPUT_MONITORING: bool = cfg!(target_os = "macos");
+
 /// Why system-wide shortcuts are not available (#161), as the switch's row says it.
 pub fn global_reason(why: Unsupported) -> &'static str {
+    global_reason_on(why, INPUT_MONITORING)
+}
+
+/// [`global_reason`] where `input_monitoring` says whether the platform asks for Input Monitoring (macOS): there a denied
+/// permission says where to allow it (Task 15 review I4; the system prompts only once).
+pub fn global_reason_on(why: Unsupported, input_monitoring: bool) -> &'static str {
     t(match why {
+        Unsupported::PermissionDenied if input_monitoring => {
+            "signalSettings.keyboard.globalInputMonitoring"
+        }
         Unsupported::NoPortal => "signalSettings.keyboard.globalNoPortal",
         Unsupported::PortalRefused => "signalSettings.keyboard.globalRefused",
         Unsupported::NoBackend => "signalSettings.keyboard.globalNoBackend",
@@ -147,8 +159,17 @@ pub fn global_reason(why: Unsupported) -> &'static str {
 /// What a voice row says about its system-wide shortcut while the switch is on: it works, the system's dialog waits, the
 /// trigger the system assigned (changed in the system's settings), or why it does not work.
 pub fn registration_note(registration: &Registration) -> String {
+    registration_note_on(registration, INPUT_MONITORING)
+}
+
+/// [`registration_note`] where `input_monitoring` says whether the platform asks for Input Monitoring (macOS): there a
+/// row waiting for the permission says where to allow it (Task 15 review I4).
+pub fn registration_note_on(registration: &Registration, input_monitoring: bool) -> String {
     match registration {
         Registration::Active => t("signalSettings.keyboard.globalActive").to_owned(),
+        Registration::NeedsPermission if input_monitoring => {
+            t("signalSettings.keyboard.globalInputMonitoring").to_owned()
+        }
         Registration::NeedsPermission => t("signalSettings.keyboard.globalWaiting").to_owned(),
         // The person cleared the trigger in the system's settings (review M6).
         Registration::Assigned { trigger } if trigger.trim().is_empty() => {
@@ -158,7 +179,7 @@ pub fn registration_note(registration: &Registration) -> String {
             "signalSettings.keyboard.globalAssigned",
             &[("trigger", trigger)],
         ),
-        Registration::Unsupported(why) => global_reason(*why).to_owned(),
+        Registration::Unsupported(why) => global_reason_on(*why, input_monitoring).to_owned(),
     }
 }
 
@@ -572,6 +593,36 @@ mod tests {
         assert!(off[3].changed);
         let mac = rows(true, &keys);
         assert_eq!(mac[1].keys, ["⌘", "⌥", "F9"]);
+    }
+
+    /// Task 15 review I4: on macOS a row waiting for, or denied, the Input Monitoring permission says where to allow it;
+    /// elsewhere the rows keep their words.
+    #[test]
+    fn a_mac_row_says_where_to_allow_input_monitoring() {
+        let allow = "Allow Dilla in System Settings → Privacy & Security → Input Monitoring";
+        let denied = Registration::Unsupported(Unsupported::PermissionDenied);
+        assert_eq!(
+            registration_note_on(&Registration::NeedsPermission, true),
+            allow
+        );
+        assert_eq!(registration_note_on(&denied, true), allow);
+        assert_eq!(global_reason_on(Unsupported::PermissionDenied, true), allow);
+        assert_eq!(
+            registration_note_on(&Registration::NeedsPermission, false),
+            "Waiting for your system’s permission"
+        );
+        assert_eq!(
+            registration_note_on(&denied, false),
+            "Dilla isn’t allowed to see keys pressed in other apps"
+        );
+        assert_eq!(
+            registration_note_on(&Registration::Active, true),
+            "Works in other apps"
+        );
+        assert_eq!(
+            global_reason_on(Unsupported::NoBackend, true),
+            "System-wide shortcuts aren’t available here"
+        );
     }
 
     #[test]

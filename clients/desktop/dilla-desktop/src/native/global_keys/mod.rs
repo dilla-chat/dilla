@@ -573,7 +573,12 @@ pub struct Matcher {
 impl Matcher {
     /// The matcher of X11's keysyms.
     pub fn new(keys: &VoiceKeys) -> Self {
-        Self::with(keys, |key| keysym(key).map(|(value, _)| value), modifier_of)
+        Self::with(
+            keys,
+            |key| keysym(key).map(|(value, _)| value),
+            modifier_of,
+            true,
+        )
     }
 
     /// The matcher of another key value: `key_of` reads a chord's key (GPUI's name) as it, `modifier_of` tells a
@@ -583,13 +588,14 @@ impl Matcher {
         keys: &VoiceKeys,
         key_of: impl Fn(&str) -> Option<u32>,
         modifier_of: fn(u32) -> Option<Modifier>,
+        twins: bool,
     ) -> Self {
         let mut chords = Vec::new();
         for (action, keystroke) in bound_actions(keys) {
             let Some(chord) = Chord::parse(keystroke) else {
                 continue;
             };
-            let twin = if action == VoiceAction::PushToTalk {
+            let twin = if action == VoiceAction::PushToTalk || !twins {
                 None
             } else {
                 chord.twin()
@@ -625,6 +631,46 @@ impl Matcher {
             shift: has(Modifier::Shift),
             altgr: has(Modifier::AltGr),
         }
+    }
+
+    /// Whether `keysym` is a bound chord's key (the Windows hook and the macOS tap resync before one is fed).
+    #[cfg_attr(
+        not(any(test, target_os = "windows", target_os = "macos")),
+        allow(dead_code)
+    )]
+    pub(super) fn is_chord_key(&self, keysym: u32) -> bool {
+        self.chords.iter().any(|(_, _, ks)| *ks == keysym)
+    }
+
+    /// Brings the matcher in line with the keys that are down now (`is_down`, by key code; Task 15 review I2): an
+    /// observer misses some key-ups (Windows' secure desktop after Win+L or Ctrl+Alt+Del, an elevated window's keys,
+    /// a macOS tap that was off for a moment). Held modifiers and chord keys that are up are forgotten, and every action
+    /// whose key or a modifier it needs is up is released. Nothing is allocated.
+    pub(super) fn resync(
+        &mut self,
+        is_down: impl Fn(u32) -> bool,
+        out: &mut Vec<(VoiceAction, Edge)>,
+    ) {
+        self.held.retain(|(code, _)| is_down(*code));
+        self.down.retain(|code| is_down(*code));
+        let now = self.modifiers();
+        let modifiers = [
+            Modifier::Ctrl,
+            Modifier::Alt,
+            Modifier::Shift,
+            Modifier::Cmd,
+            Modifier::AltGr,
+        ];
+        self.active.retain(|(action, code, m)| {
+            let release = !is_down(*code)
+                || modifiers
+                    .iter()
+                    .any(|modifier| needs(*m, *modifier) && !needs(now, *modifier));
+            if release {
+                out.push((*action, Edge::Released));
+            }
+            !release
+        });
     }
 
     /// The observer ends: every action still pressed is released (review I2: no push to talk left held).
@@ -1464,6 +1510,41 @@ mod tests {
             set_enabled(false, cx);
             crate::screens::voice::keys::set_key(VoiceAction::Deafen, None, cx).unwrap();
         });
+    }
+
+    /// Task 15 review I2: key-ups the observer never saw (Win+L's Win on the lock screen, a key let go in an elevated
+    /// window) are found by asking which keys are down: a stale modifier no longer spoils every chord, and an action
+    /// whose key or needed modifier is up is released.
+    #[test]
+    fn a_resync_forgets_keys_that_went_up_unseen() {
+        use Edge::{Pressed, Released};
+        use VoiceAction::{Mute, PushToTalk};
+        let mut m = Matcher::new(&keys(Some("f13")));
+        let mut out = Vec::new();
+        // Super went down, its up was never seen: Ctrl+Shift+M would carry Super and match nothing.
+        assert!(feed(&mut m, SUPER_L, true).is_empty());
+        m.resync(|code| code != SUPER_L.0, &mut out);
+        assert!(out.is_empty(), "nothing was pressed");
+        assert!(feed(&mut m, CTRL_L, true).is_empty());
+        assert!(feed(&mut m, SHIFT_L, true).is_empty());
+        assert_eq!(feed(&mut m, M, true), [(Mute, Pressed)]);
+        // Ctrl came up unseen: mute, which needs it, is released; M and Shift still down.
+        m.resync(|code| code != CTRL_L.0, &mut out);
+        assert_eq!(out, [(Mute, Released)]);
+        out.clear();
+        assert!(feed(&mut m, M, false).is_empty(), "released once");
+        assert!(feed(&mut m, SHIFT_L, false).is_empty());
+        // Push to talk's key let go unseen: released, and the next press presses again.
+        assert_eq!(feed(&mut m, F13, true), [(PushToTalk, Pressed)]);
+        m.resync(|_| false, &mut out);
+        assert_eq!(out, [(PushToTalk, Released)]);
+        out.clear();
+        assert_eq!(feed(&mut m, F13, true), [(PushToTalk, Pressed)]);
+        // Keys that are down stay as they are.
+        m.resync(|_| true, &mut out);
+        assert!(out.is_empty());
+        assert!(m.is_chord_key(F13.1));
+        assert!(!m.is_chord_key(A.1));
     }
 
     /// Review I2, the observer's own side: when it ends, every action still pressed is released.

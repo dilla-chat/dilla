@@ -2,9 +2,15 @@
 //! Nothing is grabbed and nothing is held up: a listen-only tap only reads, so every key still reaches the app that has
 //! the focus. The tap's callback feeds the key to the [`Matcher`](super::Matcher) (its virtual key code, `kVK_*`; a
 //! modifier's down or up read from its own device flag, so left and right are apart) and sends only a bound action's
-//! edge; it allocates nothing (the matcher's lists have room to spare), takes no lock and logs nothing. A tap the system
-//! disabled (`kCGEventTapDisabledByTimeout`, or by user input) is enabled again, after letting go of what was pressed:
-//! its key-ups may have been missed.
+//! edge; matching allocates nothing (the matcher's lists have room to spare) and nothing is logged. The edge goes
+//! straight into the UI's channel (review M5): that send never waits, but may allocate now and then (a channel block,
+//! the executor's wake), which a listen-only tap can afford since the system does not hold the event for it. A tap the
+//! system disabled (`kCGEventTapDisabledByTimeout`, or by user input) is enabled again, after letting go of what was
+//! pressed: its key-ups may have been missed. A modifier whose key-up was missed anyway is dropped by the device flags
+//! of the next key down (review I2).
+//!
+//! Input Monitoring withdrawn while the tap runs (review M6) is noticed within a second: the tap ends, what was pressed
+//! is let go and the rows say the permission is denied.
 //!
 //! Observing keys needs the Input Monitoring permission. Turning the switch on asks for it once
 //! (`CGPreflightListenEventAccess`, then `CGRequestListenEventAccess`, which shows the system's prompt the first time);
@@ -22,7 +28,7 @@
 
 use dilla_client::features::voice_prefs::ptt::{Chord, HeldModifiers};
 
-use super::{Modifier, Registration, Unsupported};
+use super::{Edge, Matcher, Modifier, Registration, Unsupported, VoiceAction};
 
 /// The ANSI keys' codes (`kVK_ANSI_*`), by the character the US layout types with them.
 const ANSI: [(char, u32); 47] = [
@@ -170,6 +176,13 @@ fn modifier_down(code: u32, flags: u64) -> Option<bool> {
     })
 }
 
+/// Review I2: a key goes down with these modifier flags, so a held modifier its flags no longer carry went up unseen
+/// (the tap was off for a moment): it is forgotten, and an action that needs it released. Other keys are left as they
+/// are (the flags say nothing about them).
+fn resync_from_flags(matcher: &mut Matcher, flags: u64, out: &mut Vec<(VoiceAction, Edge)>) {
+    matcher.resync(|code| modifier_down(code, flags).unwrap_or(true), out);
+}
+
 /// The Input Monitoring permission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Access {
@@ -202,7 +215,9 @@ mod tap {
         Backend, Edge, Event, Events, Generation, Matcher, Registration, Unsupported, VoiceAction,
         VoiceKeys,
     };
-    use super::{Access, key_kvk, modifier_down, modifier_of_kvk, registration_for};
+    use super::{
+        Access, key_kvk, modifier_down, modifier_of_kvk, registration_for, resync_from_flags,
+    };
 
     type CFRef = *mut c_void;
 
@@ -254,6 +269,7 @@ mod tap {
     const LISTEN_EVENT: u32 = 1; // kIOHIDRequestTypeListenEvent
     const ACCESS_DENIED: u32 = 1; // kIOHIDAccessTypeDenied
     const RUN_FINISHED: i32 = 1; // kCFRunLoopRunFinished
+    const RUN_TIMED_OUT: i32 = 3; // kCFRunLoopRunTimedOut
 
     /// The permission now; never prompts.
     fn access() -> Access {
@@ -323,13 +339,17 @@ mod tap {
             }
             KEY_DOWN | KEY_UP => {
                 // SAFETY: a keyboard event of this call.
-                let (code, repeat) = unsafe {
+                let (code, repeat, flags) = unsafe {
                     (
                         CGEventGetIntegerValueField(event, KEYCODE),
                         CGEventGetIntegerValueField(event, AUTOREPEAT) != 0,
+                        CGEventGetFlags(event),
                     )
                 };
                 let code = u32::try_from(code).unwrap_or(u32::MAX);
+                if kind == KEY_DOWN && cx.matcher.is_chord_key(code) {
+                    resync_from_flags(&mut cx.matcher, flags, &mut cx.out);
+                }
                 cx.matcher
                     .feed(code, code, kind == KEY_DOWN, repeat, &mut cx.out);
             }
@@ -463,6 +483,11 @@ mod tap {
                 if unsafe { (*context).gone } || lock(&running).stopped || result == RUN_FINISHED {
                     break;
                 }
+                // Review M6: Input Monitoring withdrawn while running leaves the tap silent; checked once a slice,
+                // the tap ends and its end reports the permission denied.
+                if result == RUN_TIMED_OUT && access() != Access::Granted {
+                    break;
+                }
             }
         }
         lock(&running).run_loop = None;
@@ -513,7 +538,7 @@ mod tap {
             let registration = registration_for(now);
             let running: Running = Arc::default();
             let (matcher, events, r, a, shown) = (
-                Matcher::with(keys, key_kvk, modifier_of_kvk),
+                Matcher::with(keys, key_kvk, modifier_of_kvk, true),
                 self.events.clone(),
                 running.clone(),
                 actions.clone(),
@@ -553,7 +578,7 @@ mod tap {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Edge, Matcher, VoiceAction, VoiceKeys};
+    use super::super::VoiceKeys;
     use super::*;
 
     fn mods(ctrl: bool, alt: bool, shift: bool, meta: bool) -> HeldModifiers {
@@ -663,7 +688,7 @@ mod tests {
             ptt: Some("f13".into()),
             ..VoiceKeys::default()
         };
-        let mut m = Matcher::with(&keys, key_kvk, modifier_of_kvk);
+        let mut m = Matcher::with(&keys, key_kvk, modifier_of_kvk, true);
         let mut feed = |code: u32, down: bool| {
             let mut out = Vec::new();
             m.feed(code, code, down, false, &mut out);
@@ -684,5 +709,21 @@ mod tests {
             feed(0x69, false),
             [(VoiceAction::PushToTalk, Edge::Released)]
         );
+    }
+
+    /// Review I2: a modifier whose up the tap missed is dropped by the flags of the next key down, so the chord matches.
+    #[test]
+    fn a_key_down_s_flags_drop_a_stale_modifier() {
+        let mut m = Matcher::with(&VoiceKeys::default(), key_kvk, modifier_of_kvk, true);
+        let mut out = Vec::new();
+        // Cmd down, its up missed; then Ctrl and Shift.
+        for code in [0x37, 0x3B, 0x38] {
+            m.feed(code, code, true, false, &mut out);
+        }
+        // M goes down with only Ctrl and Shift in its flags.
+        let flags = 0x0004_0000 | 0x0002_0000 | 0x1 | 0x2;
+        resync_from_flags(&mut m, flags, &mut out);
+        m.feed(0x2E, 0x2E, true, false, &mut out);
+        assert_eq!(out, [(VoiceAction::Mute, Edge::Pressed)]);
     }
 }
