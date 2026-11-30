@@ -305,3 +305,17 @@ Paths below are relative to `clients/desktop/` unless they start with `packages/
 - [ ] **Step 2:** `npm run docs:shots:desktop`, then `git status docs/user/screenshots`. Re-shot screenshots go into the commit. `npm run check:docs-shots` and `npm run check:docs` pass.
 - [ ] **Step 3:** Whole-branch review (opus) against this plan and the spec, with the Review Focus list in hand. One fix wave.
 - [ ] **Step 4:** `npm run ci:local -- --changed` is green. Delete `target/debug/incremental`. Push, open the PR (base `chore/open-source-ready` until it merges), and act on the first failing CI job at once.
+
+### Task 17: GIF label and rounded corners (Jonas 2026-11-30)
+
+Reported by Jonas: posted GIFs miss their "GIF" label top left, and bleed outside their rounded corners. Root cause (read-only diagnosis, both since #203): the badge is hidden while the GIF plays (`screens/attachments/mod.rs:286` `gif && moving.is_none()`); `RoundedPicture::prepaint` (`dilla-desktop-ui/src/picture.rs:170-181`) lays the `img` out taller than its box because GPUI's Img sets the picture's own aspect ratio, which taffy uses as a minimum height, so the rounded bottom corners fall below the card and the card's rectangular overflow cuts them square.
+
+**Files:**
+- Modify: `dilla-desktop/src/screens/attachments/mod.rs` (badge on every GIF card, playing or still, as the Signal prototype: 6/6 px inset, 9px/700, dark scrim), `dilla-desktop-ui/src/picture.rs` (pin `.aspect_ratio(box w / box h)` on the img in `RoundedPicture::prepaint`), `dilla-desktop-ui/src/components/attachments/card.rs` (a `debug_selector` on the badge; tests), `dilla-desktop-ui/src/components/attachments/video.rs:~361` and `lightbox.rs:~47` (the same pin where a bare `img().size_full()` can overflow), `docs/design/flows/04-conversation.md` (the badge rule)
+- Test: `dilla-desktop-ui` unit tests in `card.rs`/`picture.rs`; `dilla-desktop/tests/attachments.rs`; new parity fixture `attachments/gif-tall` with a native golden and README row
+
+- [ ] **Step 1: Failing tests.** `every_sprite_stays_inside_its_rounded_mask`: for a tall (portrait, e.g. 240×320) GIF playing and still, a tall PNG through `exact_cover`, and the fallback path, every painted sprite's bounds lie inside its content mask / the card box. `a_playing_gif_still_shows_its_label`: the badge's debug selector is present while the GIF animates. A parity check `gif_tall_corners_are_round`: pixels just outside the radius at the card's bottom corners are background.
+- [ ] **Step 2:** Run them and see them fail.
+- [ ] **Step 3:** Implement as listed in Files. Keep `Cover` crops centred.
+- [ ] **Step 4:** Bless the new golden and any rounded-picture golden that changes, look at each, update README rows. The tests pass.
+- [ ] **Step 5:** Commit.
