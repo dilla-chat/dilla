@@ -53,8 +53,8 @@ Remove](docs/user/screenshots/user-settings-devices-named.png)
 
 ![The member list with Björn's profile card open](docs/user/screenshots/members-profile-card-native.png)
 
-![The bottom row in a call: Ada's user panel, the channel and its ping, and Mute, Deafen, Camera, Share and
-Leave](docs/user/screenshots/voice-dock.png)
+![The call dock in the sidebar: the card for the channel Lounge with Leave, above Ada's user panel with mute and
+deafen](docs/user/screenshots/voice-dock.png)
 
 ### The native desktop client (GPUI)
 

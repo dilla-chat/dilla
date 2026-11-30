@@ -830,8 +830,8 @@ The bottom left of the app is yours, across the rail and the channel list:
 While you are in a call, [the call panel](voice.md#the-call-panel) sits above the user panel, and the call's own
 controls run along the bottom beside it.
 
-![The bottom row in a call: Ada's user panel ("in Lounge") with mute and deafen, the channel Lounge with "— ms", and
-Mute, Deafen, Camera, Share and Leave](screenshots/voice-dock.png)
+![The call dock in the sidebar while Ada reads #general: the card for the channel Lounge with Leave, above Ada's
+user panel ("in Lounge") with mute and deafen](screenshots/voice-dock.png)
 
 ### Keyboard
 

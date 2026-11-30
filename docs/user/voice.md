@@ -73,8 +73,8 @@ those are in the user panel under it, which is always there ([the user panel](ge
 stays on screen while you read other channels, so you can leave from anywhere. Point at an icon, or reach it with Tab and the arrow keys, and its name shows above it; Escape hides the name
 again.
 
-![The bottom row in a call: Ada's user panel ("in Lounge") with mute and deafen, the channel Lounge,
-and Mute, Deafen, Camera, Share and Leave](screenshots/voice-dock.png)
+![The call dock in the sidebar while Ada reads #general: the card for the channel Lounge with Leave, above Ada's
+user panel ("in Lounge") with mute and deafen](screenshots/voice-dock.png)
 
 The stage has a toolbar of its own, pinned at the bottom centre of the stage: **mute**, **deafen**, **camera**,
 **share screen** and **leave**, with a thin line before **leave**. Its mute and deafen are the same ones as in the user

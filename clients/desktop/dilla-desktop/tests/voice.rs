@@ -3598,6 +3598,28 @@ fn native_voice_stage_paused() {
     );
 }
 
+/// The docs' call dock (desktop polish 1 Task 16): Ada joins the Lounge (`voice/stage`), then opens #general. Off the
+/// call's own stage the sidebar's dock is back: Ada's user panel ("in Lounge"), the channel, and Mute, Deafen, Camera,
+/// Share and Leave.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_voice_dock() {
+    let path = parity_fixture("stage");
+    let steps = dilla_parity::fixture::load_unchecked(&path)
+        .expect("the fixture loads")
+        .steps;
+    dilla_parity::screen::assert_native_screen(&path, "voice-dock", |driver| {
+        for step in &steps {
+            dilla_parity::screen::replay(driver, step);
+        }
+        driver.click("channel-general");
+    })
+    .unwrap_or_else(|e| panic!("native/voice-dock differs from its golden shot: {e}"));
+}
+
 /// The docs' blocked join (`voice/join-blocked`): Mira and Björn talk in Lounge, Mira's identity changed, and Ada's join
 /// was refused before anything was sent. The stage says `voice.blockedChanged` naming Mira, offers the comparison and no
 /// join. The block is the fixture loader's (`fixture/calls.rs`), since the parity world cannot change a key.
