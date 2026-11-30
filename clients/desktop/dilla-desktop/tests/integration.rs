@@ -821,7 +821,9 @@ fn delete_confirm_sends_once_and_toasts_a_refusal(cx: &mut TestAppContext) {
             .map_err(|_| ());
     let code = failure_code(&want).expect("the instance refuses a second delete");
 
-    // Two presses of Delete before the answer: one request, the dialog stays with its confirm busy.
+    // Two presses of Delete before the answer: one request, the dialog stays with its confirm busy. Each request the
+    // instance refuses is one toast, so the toasts counted afterwards are the requests sent.
+    let toasts_before = vcx.update(|_, cx| dilla_desktop_ui::components::toast::shown_count(cx));
     vcx.update(|window, cx| {
         dialogs::confirm_delete(window, cx);
         dialogs::confirm_delete(window, cx);
@@ -834,6 +836,16 @@ fn delete_confirm_sends_once_and_toasts_a_refusal(cx: &mut TestAppContext) {
         message_ui(vcx, |ui| ui.deleting.is_none())
     });
     assert!(!message_ui(vcx, |ui| ui.deleting_busy));
+    // A request sent after both presses and answered: a second delete sent by the second press would have been answered
+    // (and toasted) by now, in order on the same connection.
+    let _ = w.rt.block_on(ada.messages().delete(general, mine));
+    pump(vcx);
+    let toasts_after = vcx.update(|_, cx| dilla_desktop_ui::components::toast::shown_count(cx));
+    assert_eq!(
+        toasts_after - toasts_before,
+        1,
+        "two presses of Delete send one request, so the refusal is toasted once"
+    );
     let id = vcx.update(|window, _| window.window_handle().window_id());
     let toast = vcx.update(|_, cx| dilla_desktop_ui::components::toast::current_in(id, cx));
     assert_eq!(
