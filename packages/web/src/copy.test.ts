@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { en } from './strings/en.ts';
@@ -68,6 +68,8 @@ function sources(): string[] {
       .map(e => join(e.parentPath, e.name))];
 }
 
+const SCREEN_FILES = sources();
+
 describe('copy lives in strings/en.ts', () => {
   it('finds literals of every kind it looks for', () => {
     const planted = '<><p>Hello</p><b>{"Hi there"}</b><Splash status="Starting" action={{ label: \'Go\', onAction }} /></>';
@@ -77,8 +79,13 @@ describe('copy lives in strings/en.ts', () => {
     const fine = '<div className="d-x" data-k="v"><p>{t(\'boot.loading.status\')}</p><Splash status={t(\'a.b\')} /></div>';
     expect(literalCopy('x.tsx', `const a = ${fine};`)).toEqual([]);
   });
-  it('holds for the app and every screen', () => {
-    for (const file of sources()) expect(literalCopy(file, readFileSync(file, 'utf8')), file).toEqual([]);
+  // One test per file: parsing ~1 MB of TSX with the TypeScript compiler is the cost, and it grows with machine load.
+  // A test of its own per file keeps each one a few milliseconds instead of one test of the whole sum.
+  it('covers the app and every screen', () => {
+    expect(SCREEN_FILES.length).toBeGreaterThan(60);
+  });
+  it.each(SCREEN_FILES.map(file => [relative(SRC, file), file]))('holds for %s', (_name, file) => {
+    expect(literalCopy(file, readFileSync(file, 'utf8')), file).toEqual([]);
   });
 });
 
@@ -96,6 +103,7 @@ const DETAIL_SWITCH: readonly RegExp[] = [
 
 /** Lines of a source that compare or search an error's detail text (protocol/02: a client MUST NOT parse it). */
 export function detailSwitches(fileName: string, source: string): string[] {
+  if (!source.includes('detail')) return []; // every pattern above names `detail`
   return source.split('\n').flatMap((line, i) => (DETAIL_SWITCH.some(p => p.test(line)) ? [`${fileName}:${i + 1}: ${line.trim()}`] : []));
 }
 
@@ -103,6 +111,17 @@ function codeFiles(root: string): string[] {
   return readdirSync(root, { withFileTypes: true, recursive: true })
     .filter(e => e.isFile() && /\.tsx?$/.test(e.name) && !/\.test\.tsx?$/.test(e.name))
     .map(e => join(e.parentPath, e.name));
+}
+
+// The two roots, grouped by their top-level entry (a directory, or the files directly in the root), one test per group.
+const DETAIL_ROOTS = [SRC, join(SRC, '..', '..', 'client-core', 'src')];
+const DETAIL_GROUPS = new Map<string, string[]>();
+for (const root of DETAIL_ROOTS) {
+  for (const file of codeFiles(root)) {
+    const [top, ...rest] = relative(root, file).split(sep);
+    const key = `${relative(join(SRC, '..', '..'), root)}/${rest.length > 0 ? top : '(root files)'}`;
+    DETAIL_GROUPS.set(key, [...(DETAIL_GROUPS.get(key) ?? []), file]);
+  }
 }
 
 describe('no code switches on a server detail', () => {
@@ -128,10 +147,11 @@ describe('no code switches on a server detail', () => {
     expect(found).toHaveLength(12);
     expect(found.at(-1)).toBe('x.ts:12: const { detail } = e; if (detail === "taken") y();');
   });
-  it('holds for packages/web/src and packages/client-core/src', () => {
-    const roots = [SRC, join(SRC, '..', '..', 'client-core', 'src')];
-    const found = roots.flatMap(codeFiles).flatMap(file => detailSwitches(file, readFileSync(file, 'utf8')));
-    expect(found).toEqual([]);
+  it('covers packages/web/src and packages/client-core/src', () => {
+    expect([...DETAIL_GROUPS.values()].flat().length).toBeGreaterThan(300);
+  });
+  it.each([...DETAIL_GROUPS])('holds for %s', (_group, files) => {
+    expect(files.flatMap(file => detailSwitches(file, readFileSync(file, 'utf8')))).toEqual([]);
   });
 });
 
