@@ -49,7 +49,7 @@ fn stubs_change_nothing(cx: &mut TestAppContext) {
     window.update(|window, cx| {
         assert!(slots::composer_popup(&ctx, &cx.focus_handle(), window, cx).is_none());
         assert!(slots::aside(&route, window, cx).is_none());
-        assert!(slots::dock(window, cx).is_none());
+        assert!(slots::dock(&route, window, cx).is_none());
         assert!(slots::overlays(&slots::SlotCx::default(), window, cx).is_empty());
         assert!(slots::banners(&ctx, window, cx).is_empty());
         // Stubbed extras take no height, so the timeline's rows keep theirs.

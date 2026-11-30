@@ -459,9 +459,11 @@ fn element(
     Some(player.into_any_element())
 }
 
-/// The compact row in the shell's dock (`slots::dock`, after the voice dock): `None` without a call, without the Bot in it
-/// or while its music state is unavailable.
-pub fn dock(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+/// The compact row inside the voice dock's card (`slots::dock`, prototype line 178: after the call's row, under its own
+/// 1px `--ok-divider` rule with the card's 8px gap above it): `None` without a call, without the Bot in it or while its
+/// music state is unavailable. The dock asks for it only while it is drawn, so on the call's own stage the stage bar
+/// ([`stage_bar`]) is the one player.
+pub fn compact_in_dock(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let feed = feed(window.window_handle().window_id(), cx)?;
     playhead_tick(
         feed.clock_runs && playhead_runs(feed.state.bot_admin.music.get(&feed.channel)),
@@ -1108,7 +1110,7 @@ mod tests {
                         ),
                         _ => None,
                     });
-                div().children(dock(window, cx))
+                div().children(compact_in_dock(window, cx))
             }
         }
 

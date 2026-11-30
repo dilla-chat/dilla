@@ -2395,20 +2395,66 @@ const AUDIO_APP_GAP: f32 = 10.0;
 
 // ---- the dock -----------------------------------------------------------------------------------------------------
 
-/// The link's line (VoiceDock.tsx's line 2, VoiceView.tsx `StatsLine`): the ping, then what this device sends and receives
-/// ("24 ms · ↑ 38 ↓ 71 kb/s") once a rate was read.
+/// The link's line (VoiceDock.tsx's line 2, VoiceView.tsx `StatsLine`): the ping once one is read, then what this device
+/// sends and receives once a rate was read ("24 ms · ↑ 38 ↓ 71 kb/s"). Desktop polish 1: with no ping yet the line is the
+/// rate alone, or empty.
 pub fn link_text(ms: Option<u32>, rate: Option<(u32, u32)>) -> String {
-    let ping = ping_text(ms);
-    match rate {
-        Some((up, down)) => format!(
-            "{ping} · {}",
-            tf(
-                "voice.dock.rate",
-                &[("up", &up.to_string()), ("down", &down.to_string())]
-            )
-        ),
-        None => ping,
+    let rate = rate.map(|(up, down)| {
+        tf(
+            "voice.dock.rate",
+            &[("up", &up.to_string()), ("down", &down.to_string())],
+        )
+    });
+    [ping_text(ms), rate]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// The top bar's voice chip (Signal §5.2): where the call is, its ping once one is read while the call is in, and whether
+/// the call is paused (`OwnCall::paused`: the chip's warn colours, its bars still).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VoiceChip {
+    pub room: String,
+    pub ping: Option<String>,
+    pub paused: bool,
+}
+
+/// The chip of this device's call while it is joining or in one ([`call_room`]); `None` outside a call.
+pub fn call_chip(state: &AppState) -> Option<VoiceChip> {
+    let call = &state.voice.call;
+    Some(VoiceChip {
+        room: call_room(state)?,
+        ping: (call.phase == CallPhase::In)
+            .then(|| ping_text(call.ping_ms))
+            .flatten(),
+        paused: call.paused(),
+    })
+}
+
+/// The chip of `window`'s call, read from the voice area's own state as the dock reads it (the shell's state with the
+/// automation's `voice-sim` steps over it).
+pub fn window_chip(window: WindowId, cx: &App) -> Option<VoiceChip> {
+    call_chip(&ui_of(window, cx)?.state)
+}
+
+/// Signal §5.4, desktop polish 1: the dock is drawn while the call is not idle and the route is not the call's own stage
+/// (its voice channel, or its DM, whose stage carries the call bar instead).
+pub fn dock_shown(state: &AppState, route: &crate::router::Route) -> bool {
+    use crate::router::Route;
+    let call = &state.voice.call;
+    if call.phase == CallPhase::Idle {
+        return false;
     }
+    let shown = match route {
+        Route::Channel {
+            channel: Some(id), ..
+        }
+        | Route::Dm(id) => Some(*id),
+        _ => None,
+    };
+    shown.is_none() || shown != call.channel
 }
 
 /// How good the link is (call/stats.ts `linkQuality`).
@@ -2450,45 +2496,55 @@ pub fn link_spoken(ms: u32, q: LinkQuality, rate: Option<(u32, u32)>) -> String 
     )
 }
 
-/// VoiceView.tsx `Dock`'s ping of the link (`call.ping_ms`, the media's read): "— ms" until one is read (a parity
-/// fixture's call has none), "<1 ms" under a millisecond, else "{ms} ms".
-pub fn ping_text(ms: Option<u32>) -> String {
-    match ms {
-        None => t("voice.dock.pingNone").to_owned(),
-        Some(0) => t("voice.dock.pingSub").to_owned(),
-        Some(ms) => tf("voice.dock.ping", &[("ms", &ms.to_string())]),
+/// VoiceView.tsx `Dock`'s ping of the link (`call.ping_ms`, the media's read): nothing until one is read (desktop polish
+/// 1: "— ms" is never drawn; a parity fixture's call has none), "<1 ms" under a millisecond, else "{ms} ms".
+pub fn ping_text(ms: Option<u32>) -> Option<String> {
+    match ms? {
+        0 => Some(t("voice.dock.pingSub").to_owned()),
+        ms => Some(tf("voice.dock.ping", &[("ms", &ms.to_string())])),
     }
 }
 
-/// The dock's line under the place (VoiceView.tsx `callPhase`): the link once the call is in, else "connecting", a rejoin
-/// that waits for this device's earlier Remove included (useCall.tsx :1101-1102: "the dock says connecting"; its sentence,
-/// `voice.announce.rejoining`, is only spoken: the shell's call announcements).
-pub fn dock_line(call: &dilla_client::state::voice::OwnCall) -> String {
+/// The dock's line under the place (VoiceView.tsx `callPhase`): "paused in {where}" while the call is paused
+/// (`OwnCall::paused`), the link once the call is in, else "connecting", a rejoin that waits for this device's earlier
+/// Remove included (useCall.tsx :1101-1102: "the dock says connecting"; its sentence, `voice.announce.rejoining`, is only
+/// spoken: the shell's call announcements). `place` is the call's [`call_place`].
+pub fn dock_line(call: &dilla_client::state::voice::OwnCall, place: &str) -> String {
     match call.phase {
+        CallPhase::In if call.paused() => tf("voice.dock.paused", &[("where", place)]),
         CallPhase::In => link_text(call.ping_ms, call.rate_kbps),
         _ => t("voice.dock.connecting").to_owned(),
     }
 }
 
-/// The voice dock over the user panel (`slots::dock`, first): the call's channel, its state and leave. Shown from the
-/// join's start to the leave.
-pub fn dock(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+/// The voice dock over the user panel (`slots::dock`): the call's channel, its state and leave, then `music` (the Bot's
+/// now-playing row, prototype line 178) inside the card. Drawn while [`dock_shown`]: from the join's start to the leave,
+/// except on the call's own stage. `music` is asked for only when the dock is drawn.
+pub fn dock(
+    route: &crate::router::Route,
+    music: impl FnOnce(&mut Window, &mut App) -> Option<AnyElement>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
     let w = wid(window);
     let state = ui_of(w, cx)?.state.clone();
-    let call = &state.voice.call;
-    if call.phase == CallPhase::Idle {
+    if !dock_shown(&state, route) {
         return None;
     }
+    let call = &state.voice.call;
     // VoiceView.tsx `Dock`'s `where`: the channel, or "the call with {name}" for a DM.
     let name = call_place(&state).unwrap_or_default();
-    let where_ = dock_line(call);
+    let where_ = dock_line(call, &name);
     // VoiceDock.css:21-24: the line is `--fg-3`, `--warn` when poor and `--danger` when bad, once the call is in and both
-    // the ping and the loss are read; then it also has its spoken text (never announced).
+    // the ping and the loss are read; then it also has its spoken text (never announced). A paused call's line is `--warn`.
     let quality = match (call.phase, call.ping_ms, call.loss_pct) {
-        (CallPhase::In, Some(ms), Some(loss)) => Some((ms, link_quality(ms, loss))),
+        (CallPhase::In, Some(ms), Some(loss)) if !call.paused() => {
+            Some((ms, link_quality(ms, loss)))
+        }
         _ => None,
     };
     let tint = match quality {
+        _ if call.paused() => color::WARN,
         Some((_, LinkQuality::Poor)) => color::WARN,
         Some((_, LinkQuality::Bad)) => color::DANGER,
         _ => color::FG_3,
@@ -2547,7 +2603,10 @@ pub fn dock(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
                 .min_w_0()
                 .child(status)
                 .child(controls),
-        );
+        )
+        // Prototype line 178: now playing sits in the card, `DOCK_GAP` under the call's row, after its own 1px
+        // `--ok-divider` rule (the compact row's top border).
+        .children(music(window, cx));
     // `.d-voice-dock`'s 8px bottom margin collapses through `.dw-voice-dock` (no padding or border below): the band under
     // the card is the shell's `--bg`, not the wrapper's `--bg-2`.
     Some(
@@ -4918,7 +4977,7 @@ fn bar_control(
 
 /// The 64px call bar (CallStage.tsx `bar`, Signal §5.6): the room with its `--ok` dot and the stats line under it on the
 /// left, then mute, deafen, camera, share (with the stream-quality chevron while sharing) and leave, worded. The stats
-/// are the link's ping as the dock reads it ([`ping_text`]: `voice.dock.pingNone` until the media reads one). The share
+/// are the dock's link line ([`link_text`]: the ping and the rate once read, nothing before). The share
 /// control's bounds go to `share_anchor` as it is drawn: the share panel hangs from them ([`share_menu`]).
 fn call_bar(
     state: &AppState,
@@ -5562,11 +5621,11 @@ mod tests {
             ..OwnCall::default()
         };
         assert_eq!(
-            super::dock_line(&at(super::CallPhase::WaitingForRemove)),
+            super::dock_line(&at(super::CallPhase::WaitingForRemove), "Lounge"),
             "connecting"
         );
         assert_eq!(
-            super::dock_line(&at(super::CallPhase::Joining)),
+            super::dock_line(&at(super::CallPhase::Joining), "Lounge"),
             "connecting"
         );
         for phase in [
@@ -5574,7 +5633,10 @@ mod tests {
             super::CallPhase::WaitingForRemove,
             super::CallPhase::In,
         ] {
-            assert!(!super::dock_line(&at(phase)).contains('{'), "{phase:?}");
+            assert!(
+                !super::dock_line(&at(phase), "Lounge").contains('{'),
+                "{phase:?}"
+            );
         }
     }
 
@@ -5729,18 +5791,136 @@ mod tests {
         assert!(link_spoken(24, LinkQuality::Good, None).contains("Sending —, receiving —"));
     }
 
-    /// VoiceView.tsx `Dock`'s ping: "— ms" until a ping is read, "<1 ms" under a millisecond, else "{ms} ms".
+    /// VoiceView.tsx `Dock`'s ping: nothing until a ping is read (desktop polish 1: "— ms" is never drawn), "<1 ms" under
+    /// a millisecond, else "{ms} ms".
     #[test]
     fn the_ping_reads_as_the_web_s_dock_says_it() {
-        assert_eq!(ping_text(None), "— ms");
-        assert_eq!(ping_text(Some(0)), "<1 ms");
-        assert_eq!(ping_text(Some(42)), "42 ms");
+        assert_eq!(ping_text(None), None);
+        assert_eq!(ping_text(Some(0)).as_deref(), Some("<1 ms"));
+        assert_eq!(ping_text(Some(42)).as_deref(), Some("42 ms"));
         // Package 8c: the rate follows the ping once one was read.
         assert_eq!(link_text(Some(24), None), "24 ms");
         assert_eq!(
             link_text(Some(24), Some((38, 71))),
             "24 ms · ↑ 38 ↓ 71 kb/s"
         );
+    }
+
+    /// Desktop polish 1 (design, Voice): with no ping read yet the line shows the rate alone, or nothing; "— ms" is never
+    /// drawn.
+    #[test]
+    fn no_ping_draws_no_ping() {
+        assert_eq!(link_text(None, None), "");
+        assert_eq!(link_text(None, Some((38, 71))), "↑ 38 ↓ 71 kb/s");
+    }
+
+    /// A voice channel's call (`state_with`'s Lounge) and a DM's, in phase `In`.
+    fn own_call_in(channel: ChannelId) -> AppState {
+        let (mut s, _) = state_with(&[]);
+        s.voice.call = dilla_client::state::voice::OwnCall {
+            phase: CallPhase::In,
+            channel: Some(channel),
+            ..Default::default()
+        };
+        s
+    }
+
+    const LOUNGE: ChannelId = ChannelId([9; 16]);
+
+    fn channel_route(id: ChannelId) -> crate::router::Route {
+        crate::router::Route::Channel {
+            community: dilla_client::state::CommunityId([1; 16]),
+            channel: Some(id),
+        }
+    }
+
+    /// Signal §5.4, desktop polish 1: the dock is drawn while a call is not idle and the route is not the call's own stage
+    /// (its voice channel, or its DM), where the stage's own call bar stands in for it.
+    #[test]
+    fn dock_shown_hides_on_its_own_stage() {
+        let s = own_call_in(LOUNGE);
+        assert!(!dock_shown(&s, &channel_route(LOUNGE)), "the call's stage");
+        let dm = ChannelId([0xd4; 16]);
+        assert!(
+            !dock_shown(&own_call_in(dm), &crate::router::Route::Dm(dm)),
+            "the DM call's own conversation"
+        );
+        let (idle, _) = state_with(&[]);
+        assert!(
+            !dock_shown(&idle, &crate::router::Route::Activity),
+            "no call"
+        );
+    }
+
+    /// The dock comes back as soon as the stage is left: a text channel, another voice channel, or another DM while in a
+    /// DM call.
+    #[test]
+    fn the_dock_returns_when_the_stage_is_left() {
+        let s = own_call_in(LOUNGE);
+        assert!(
+            dock_shown(&s, &channel_route(ChannelId([2; 16]))),
+            "a text channel"
+        );
+        assert!(
+            dock_shown(&s, &channel_route(ChannelId([8; 16]))),
+            "another voice channel"
+        );
+        assert!(dock_shown(&s, &crate::router::Route::Dms), "the DM list");
+        let dm = ChannelId([0xd4; 16]);
+        assert!(
+            dock_shown(
+                &own_call_in(dm),
+                &crate::router::Route::Dm(ChannelId([0xd5; 16]))
+            ),
+            "another DM"
+        );
+        assert!(
+            dock_shown(&own_call_in(dm), &channel_route(LOUNGE)),
+            "a voice channel while in a DM call"
+        );
+    }
+
+    /// Design, Voice: while `OwnCall::paused()` the dock's line says "paused in {where}" (drawn in `--warn`), and the top
+    /// bar's chip is the paused one.
+    #[test]
+    fn a_paused_call_says_paused() {
+        let mut s = own_call_in(LOUNGE);
+        s.voice.call.ping_ms = Some(24);
+        s.voice.call.error = Some("E_UMK_CHANGED".into());
+        assert!(s.voice.call.paused());
+        assert_eq!(dock_line(&s.voice.call, "Lounge"), "paused in Lounge");
+        assert_eq!(
+            call_chip(&s),
+            Some(VoiceChip {
+                room: "Lounge".into(),
+                ping: Some("24 ms".into()),
+                paused: true,
+            })
+        );
+        s.voice.call.error = None;
+        assert_eq!(dock_line(&s.voice.call, "Lounge"), "24 ms");
+        assert!(!call_chip(&s).expect("in a call").paused);
+    }
+
+    /// The chip holds the room and the ping once one is read; none outside a call, no ping before one is read or while
+    /// the call is joining.
+    #[test]
+    fn the_chip_names_the_room_and_its_ping() {
+        let (idle, _) = state_with(&[]);
+        assert_eq!(call_chip(&idle), None);
+        let mut s = own_call_in(LOUNGE);
+        assert_eq!(
+            call_chip(&s),
+            Some(VoiceChip {
+                room: "Lounge".into(),
+                ping: None,
+                paused: false,
+            })
+        );
+        s.voice.call.ping_ms = Some(24);
+        assert_eq!(call_chip(&s).and_then(|c| c.ping).as_deref(), Some("24 ms"));
+        s.voice.call.phase = CallPhase::Joining;
+        assert_eq!(call_chip(&s).and_then(|c| c.ping), None, "joining");
     }
 
     fn state_with(people: &[(u8, u8, u8)]) -> (AppState, Channel) {

@@ -1423,7 +1423,6 @@ impl Render for ShellView {
         // UserPanel.tsx: in a call the panel's line says where ("in {channel}"), else the presence.
         let in_room = crate::screens::voice::in_room(&state)
             .map(|room| crate::strings::tf("members.inChannel", &[("channel", &room)]));
-        let call_room = crate::screens::voice::call_room(&state);
         let call_route = crate::screens::voice::call_route(&state);
         // The call's changes are read out as useCall.tsx announces them: joined, left, the microphone and the sound.
         let (muted_now, deaf_now) = self.mic_and_deaf();
@@ -1697,7 +1696,7 @@ impl Render for ShellView {
                 }),
             },
         );
-        let dock = slots::dock(window, cx);
+        let dock = slots::dock(self.route(), window, cx);
         // `.d-app-shell__sidebar` is --bg-2 throughout: the dock's translucent card lies on it too.
         let sidebar = div()
             .relative()
@@ -2123,7 +2122,7 @@ impl Render for ShellView {
                 reminders_due,
                 reminders_open,
                 bell_focus: Some(bell_focus),
-                voice: call_room,
+                voice: crate::screens::voice::window_chip(self.window_id, cx),
                 menu_open: titlebar::window_menu_open(window, cx),
                 instance: self
                     .client

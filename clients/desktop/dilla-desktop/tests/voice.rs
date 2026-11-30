@@ -98,8 +98,80 @@ impl Render for Host {
             .size_full()
             .flex()
             .children(voice::channel_people(&ch, window, cx))
-            .children(voice::dock(window, cx))
+            // Off the stage's route (the dock's own tests and the call bar's controls are both drawn).
+            .children(voice::dock(
+                &dilla_desktop::router::Route::Activity,
+                |_, _| None,
+                window,
+                cx,
+            ))
             .children(voice::stage(&ch, window, cx))
+    }
+}
+
+/// The sidebar's dock on `route`, with a stand-in for the Bot's now-playing row.
+struct DockHost(dilla_desktop::router::Route);
+
+impl Render for DockHost {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().children(voice::dock(
+            &self.0,
+            |_, _| {
+                Some(
+                    div()
+                        .debug_selector(|| "dock-music".to_owned())
+                        .h(gpui::px(20.0))
+                        .into_any_element(),
+                )
+            },
+            window,
+            cx,
+        ))
+    }
+}
+
+/// Desktop polish 1 (Signal §5.4, prototype line 176-178): the dock is gone on the call's own stage and back on any other
+/// route; the now-playing row is drawn inside its card, below the call's row.
+#[gpui::test]
+fn the_dock_leaves_the_call_s_own_stage_and_holds_now_playing(cx: &mut TestAppContext) {
+    use dilla_desktop::router::Route;
+    cx.update(dilla_desktop::install);
+    for (route, shown) in [
+        (
+            Route::Channel {
+                community: COMMUNITY,
+                channel: Some(VOICE),
+            },
+            false,
+        ),
+        (
+            Route::Channel {
+                community: COMMUNITY,
+                channel: Some(ChannelId([2; 16])),
+            },
+            true,
+        ),
+        (Route::Dms, true),
+    ] {
+        let (_, vcx) = cx.add_window_view(|_, _| DockHost(route.clone()));
+        vcx.update(|window, cx| {
+            voice::sync(voice::wid(window), state(3), None, cx);
+            window.refresh();
+        });
+        vcx.run_until_parked();
+        let dock = vcx.debug_bounds("voice-dock");
+        let music = vcx.debug_bounds("dock-music");
+        assert_eq!(dock.is_some(), shown, "the dock on {route:?}");
+        assert_eq!(music.is_some(), shown, "now playing on {route:?}");
+        if let (Some(dock), Some(music), Some(leave)) =
+            (dock, music, vcx.debug_bounds("voice-leave"))
+        {
+            assert!(
+                dock.contains(&music.origin) && music.bottom() <= dock.bottom(),
+                "now playing ({music:?}) is inside the dock's card ({dock:?})"
+            );
+            assert!(music.top() >= leave.bottom(), "below the call's row");
+        }
     }
 }
 
@@ -3164,8 +3236,35 @@ macro_rules! parity {
 }
 
 parity! {
-    parity_voice_stage => "stage",
     parity_voice_stage_b => "stage-b",
+}
+
+/// The voice frames that were compared with the web's until desktop polish 1 and are GPUI references since (D1, Jonas
+/// 2026-11-29): on the call's own stage the dock is gone and the top bar's chip carries its meter, so the web's frames no
+/// longer hold. Each is its fixture's frame with the fixture's own steps replayed, `native/voice-<state>`.
+macro_rules! native_since_polish {
+    ($($test:ident => $name:literal),* $(,)?) => {$(
+        #[test]
+        #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), ignore = "references are Linux and macOS only")]
+        fn $test() {
+            // A GPUI reference since desktop polish 1 (Jonas 2026-11-29): `native/voice-<state>`; the closure is the
+            // fixture's steps.
+            let path = parity_fixture($name);
+            let steps = dilla_parity::fixture::load_unchecked(&path)
+                .expect("the fixture loads")
+                .steps;
+            dilla_parity::screen::assert_native_screen(&path, concat!("voice-", $name), |driver| {
+                for step in &steps {
+                    dilla_parity::screen::replay(driver, step);
+                }
+            })
+            .unwrap_or_else(|e| panic!("voice/{} differs from its golden shot: {e}", $name));
+        }
+    )*};
+}
+
+native_since_polish! {
+    parity_voice_stage => "stage",
     parity_voice_stage_group => "stage-group",
     parity_voice_stage_group_b => "stage-group-b",
     parity_voice_dm_call => "dm-call",

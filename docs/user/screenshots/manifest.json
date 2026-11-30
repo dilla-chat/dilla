@@ -26,7 +26,7 @@
     "gpui-shell-conversation.png": { "test": "shell::parity_shell_conversation", "frame": "shell-conversation-gpui-2x.png" },
     "gpui-thread-open.png": { "test": "threads::parity_threads_pane_open", "frame": "threads-pane-open-gpui-2x.png" },
     "gpui-user-settings.png": { "test": "user_settings::parity_user_settings_profile", "frame": "user-settings-profile-gpui-2x.png" },
-    "gpui-voice-stage.png": { "test": "voice::parity_voice_stage", "frame": "voice-stage-gpui-2x.png" },
+    "gpui-voice-stage.png": { "test": "voice::parity_voice_stage", "frame": "native-voice-stage-gpui-2x.png" },
     "gpui-welcome-settings.png": { "test": "server_settings::parity_server_settings_welcome_loaded", "frame": "native-server-settings-welcome-loaded-gpui-2x.png" },
     "members-profile-card-native.png": { "test": "members::native_members_profile_card", "frame": "native-members-profile-card-native-gpui-2x.png" },
     "messages-conversation-actions.png": { "test": "messages::driven::parity_messages_conversation_actions", "frame": "messages-conversation-actions-gpui-2x.png" },
@@ -60,11 +60,11 @@
     "user-settings-devices-named.png": { "test": "user_settings::native_user_settings_devices_named", "frame": "native-user-settings-devices-named-gpui-2x.png" },
     "user-settings-devices-sign-out-named.png": { "test": "user_settings::native_user_settings_devices_sign_out_named", "frame": "native-user-settings-devices-sign-out-named-gpui-2x.png" },
     "user-settings-sign-in.png": { "test": "user_settings::native_user_settings_sign_in", "frame": "native-user-settings-sign-in-gpui-2x.png" },
-    "voice-dock.png": { "test": "voice::parity_voice_stage", "frame": "voice-stage-gpui-2x.png", "crop": [112, 1474, 2448, 126] },
+    "voice-dock.png": { "test": "voice::parity_voice_stage", "frame": "native-voice-stage-gpui-2x.png", "crop": [112, 1474, 2448, 126] },
     "voice-join-blocked.png": { "test": "voice::native_voice_join_blocked", "frame": "native-voice-join-blocked-gpui-2x.png" },
     "voice-settings-section.png": { "test": "voice_settings::parity::parity_voice_settings_section", "frame": "voice-settings-section-gpui-2x.png" },
-    "voice-stage-focused.png": { "test": "voice::parity_voice_stage_focused", "frame": "voice-stage-focused-gpui-2x.png" },
-    "voice-stage-group.png": { "test": "voice::parity_voice_stage_group", "frame": "voice-stage-group-gpui-2x.png" }
+    "voice-stage-focused.png": { "test": "voice::parity_voice_stage_focused", "frame": "native-voice-stage-focused-gpui-2x.png" },
+    "voice-stage-group.png": { "test": "voice::parity_voice_stage_group", "frame": "native-voice-stage-group-gpui-2x.png" }
   },
   "manual": {}
 }
