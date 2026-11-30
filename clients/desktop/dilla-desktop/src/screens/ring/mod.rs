@@ -554,7 +554,9 @@ mod failure_tests {
     fn go_afk_failure_toasts(cx: &mut gpui::TestAppContext) {
         let (_, vcx) = cx.add_window_view(|_, _| gpui::Empty);
         let id = vcx.update(|window, _| window.window_handle().window_id());
-        let answered = async { Ok::<_, ()>(Err(ClientError::Sync("E_FORBIDDEN".into()))) };
+        let answered = async {
+            Ok::<Result<(), ClientError>, ()>(Err(ClientError::Sync("E_FORBIDDEN".into())))
+        };
         vcx.update(|_, cx| crate::screens::messages::actions::report_when_done(id, answered, cx));
         vcx.run_until_parked();
         let shown = vcx.update(|_, cx| dilla_desktop_ui::components::toast::current_in(id, cx));

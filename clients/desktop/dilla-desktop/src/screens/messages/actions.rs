@@ -22,9 +22,9 @@ use crate::strings::tf;
 /// The code of a failed client command, `None` for success: the client's own refusal code (`Sync`), `E_NETWORK` for any
 /// other failure of the call, `E_STOPPED` when the client went away before it answered (the one mapping of Shell.tsx's
 /// `report`, shared by the load-earlier read and every command that tells its person it failed).
-pub fn failure_code<E>(r: &Result<Result<(), dilla_client::ClientError>, E>) -> Option<String> {
+pub fn failure_code<T, E>(r: &Result<Result<T, dilla_client::ClientError>, E>) -> Option<String> {
     match r {
-        Ok(Ok(())) => None,
+        Ok(Ok(_)) => None,
         Ok(Err(dilla_client::ClientError::Sync(code))) => Some(code.clone()),
         Ok(Err(_)) => Some("E_NETWORK".to_owned()),
         Err(_) => Some("E_STOPPED".to_owned()),
@@ -33,9 +33,9 @@ pub fn failure_code<E>(r: &Result<Result<(), dilla_client::ClientError>, E>) -> 
 
 /// Awaits a command's answer and tells `window` when it failed (`report_failure`): the one wiring of "a user action that
 /// fails says so".
-pub fn report_when_done<E: 'static>(
+pub fn report_when_done<T: 'static, E: 'static>(
     window: gpui::WindowId,
-    answered: impl std::future::Future<Output = Result<Result<(), dilla_client::ClientError>, E>>
+    answered: impl std::future::Future<Output = Result<Result<T, dilla_client::ClientError>, E>>
     + 'static,
     cx: &mut gpui::App,
 ) {
@@ -225,6 +225,35 @@ mod tests {
             shown.as_deref(),
             Some(tf("shell.banner.commandError", &[("code", "E_FORBIDDEN")]).as_str())
         );
+    }
+
+    /// A send (text, reply or files) refused before the outbox took it answers `Err(MessageId)`'s error: the toast, not
+    /// silence (the shell's send hands its answer to `report_when_done`).
+    #[gpui::test]
+    fn a_send_refused_before_the_outbox_toasts(cx: &mut gpui::TestAppContext) {
+        let (_, vcx) = cx.add_window_view(|_, _| gpui::Empty);
+        let id = vcx.update(|window, _| window.window_handle().window_id());
+        let answered = async {
+            Ok::<Result<MessageId, dilla_client::ClientError>, ()>(Err(
+                dilla_client::ClientError::Sync("E_ATTACHMENT_COUNT".into()),
+            ))
+        };
+        vcx.update(|_, cx| report_when_done(id, answered, cx));
+        vcx.run_until_parked();
+        let shown = vcx.update(|_, cx| dilla_desktop_ui::components::toast::current_in(id, cx));
+        assert_eq!(
+            shown.as_deref(),
+            Some(
+                tf(
+                    "shell.banner.commandError",
+                    &[("code", "E_ATTACHMENT_COUNT")]
+                )
+                .as_str()
+            )
+        );
+        let sent: Result<Result<MessageId, dilla_client::ClientError>, ()> =
+            Ok(Ok(MessageId([1; 16])));
+        assert_eq!(failure_code(&sent), None);
     }
 
     fn ids(item: &TimelineItem) -> Vec<String> {

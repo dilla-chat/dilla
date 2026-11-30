@@ -883,10 +883,9 @@ impl ShellView {
             client.send_text(channel, text)
         };
         self.pinned = true;
-        cx.background_spawn(async move {
-            let _ = queued.await;
-        })
-        .detach();
+        // An error before the outbox took the post (too many files, a blob confirm refused, no group) is the command error
+        // toast; once queued, a failure is the row's Failed state with Retry.
+        crate::screens::messages::actions::report_when_done(self.window_id, queued, cx);
     }
 
     // ---- panes ------------------------------------------------------------------------------------------------
