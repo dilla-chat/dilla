@@ -56,6 +56,8 @@ pub fn overlays(window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
             .body(body)
             // Tracked, so a pointer can find it (the tests' and the automation build's bounds).
             .footer(crate::tracked_box("message-delete-confirm", button))
+            // Review I4: no Cancel, Escape or scrim while the delete is in flight (it would still delete after Cancel).
+            .can_close(!busy)
             .on_close(move |_, cx| close.update(cx, |ui, cx| ui.cancel_delete(cx)))
             .into_any_element(),
         );
@@ -152,7 +154,7 @@ fn pins_dialog(
         // Pins.tsx: `canUnpin === false` hides the unpin buttons (the reader may not pin here).
         let unpin = can_unpin.then(|| {
             let msg = pin.msg_id;
-            Button::new(("pins-unpin", n), t("pins.unpin"))
+            Button::new(("pins-unpin", n), t("shell.message.unpin"))
                 .variant(ButtonVariant::Ghost)
                 .on_click(move |_, window, cx| unpin_from_pins(channel, msg, window, cx))
         });
@@ -452,6 +454,71 @@ mod tests {
         );
         ui.update(vcx, |u, cx| u.dismiss_notice(cx));
         assert_eq!(ui.read_with(vcx, |u, _| u.notice_in(channel)), None);
+    }
+
+    /// A window that draws the messages area's dialogs, as the shell's overlays do.
+    struct Overlays;
+
+    impl gpui::Render for Overlays {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            div().size_full().children(overlays(window, cx))
+        }
+    }
+
+    /// Review I4 (T1 x T5): while its delete is in flight the dialog cannot be closed (Escape, Cancel), so the message is
+    /// never deleted after the person pressed Cancel, and asking about another message does not replace it (its answer
+    /// would close the new dialog). Once the answer is in, Escape closes it again.
+    #[gpui::test]
+    fn the_delete_dialog_holds_while_its_request_is_in_flight(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let channel = ChannelId([4; 16]);
+        let (first, second) = (MessageId([1; 16]), MessageId([2; 16]));
+        let (_, vcx) = cx.add_window_view(|_, _| Overlays);
+        let ui = vcx.update(|window, cx| {
+            let ui = super::super::ui::ui_for_test(window.window_handle().window_id(), cx);
+            ui.update(cx, |u, cx| {
+                u.ctx = Some(SlotCx {
+                    channel: Some(channel),
+                    ..SlotCx::default()
+                });
+                u.ask_delete(channel, first, cx);
+                u.deleting_busy = true;
+            });
+            ui
+        });
+        vcx.run_until_parked();
+        let asked = |vcx: &mut gpui::VisualTestContext| {
+            ui.read_with(vcx, |u, _| (u.deleting.map(|d| d.msg), u.deleting_busy))
+        };
+        vcx.simulate_keystrokes("escape");
+        assert_eq!(
+            asked(vcx),
+            (Some(first), true),
+            "Escape waits for the answer"
+        );
+        let cancel = vcx
+            .debug_bounds("dialog-close-button")
+            .expect("the dialog's Cancel is drawn");
+        vcx.simulate_click(cancel.center(), gpui::Modifiers::none());
+        assert_eq!(
+            asked(vcx),
+            (Some(first), true),
+            "Cancel waits for the answer"
+        );
+        ui.update(vcx, |u, cx| u.ask_delete(channel, second, cx));
+        assert_eq!(asked(vcx), (Some(first), true), "another ask waits too");
+        // The answer is in (`confirm_delete` closes this dialog; here only the flag goes): Escape closes it.
+        ui.update(vcx, |u, cx| {
+            u.deleting_busy = false;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("escape");
+        assert_eq!(asked(vcx), (None, false));
     }
 
     /// Review L I2 (Conversation.tsx's PinsPanel props): Unpin is offered with the channel's pin_messages bit or while

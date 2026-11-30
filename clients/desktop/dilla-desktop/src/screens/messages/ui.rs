@@ -759,7 +759,12 @@ impl MessageUi {
         }
     }
 
+    /// The delete dialog asks about `msg`. Ignored while a delete is in flight (review I4): its answer closes the dialog
+    /// it was asked in, so a new question would be closed by it, and a second request could go out.
     pub fn ask_delete(&mut self, channel: ChannelId, msg: MessageId, cx: &mut Context<Self>) {
+        if self.deleting_busy {
+            return;
+        }
         self.menu = None;
         self.deleting = Some(Deleting { channel, msg });
         self.deleting_busy = false;

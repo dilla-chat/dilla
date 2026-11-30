@@ -1721,6 +1721,8 @@ pub fn render(
                 u.editing = None;
                 u.pins = None;
                 u.deleting = None;
+                // Review M10: a delete in flight at release must not block the next dialog (`ask_delete` waits for it).
+                u.deleting_busy = false;
                 u.menu = None;
             },
             cx,
