@@ -181,7 +181,9 @@ The design, subject to D2–D6:
   `(action, Pressed|Released)`; no other key leaves the backend, nothing is logged. There is no "taken by another
   app" state: observing never conflicts. Push-to-talk keys still refuse plain text keys (letters, digits, Space,
   Enter, Tab, Escape), because a system-wide PTT on a typing key would fire while typing elsewhere.
-- D5: mute, deafen, push to talk only.
+- D5: mute, deafen, push to talk only. Scope (Jonas 2026-11-30, after the T13 review): the mute and deafen keys are
+  per device (one set for the whole app, acting on whichever call you are in, as Discord); push to talk stays per
+  instance.
 - D6: a chord another dilla shortcut uses is refused, with "Already used for {action}".
 - D7: **the GlobalShortcuts portal, like Discord**: speak KDE's trigger format where the portal is KDE's, and bind
   again only when a binding changed (keep the bound set per device; no dialog on every launch). Missing portal: the
