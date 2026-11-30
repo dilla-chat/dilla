@@ -164,9 +164,35 @@ pub fn reduces(setting: MotionSetting, os: &impl OsMotion) -> bool {
     }
 }
 
-/// The account's state moved: the app takes the motion it saved.
+/// The account's state moved: the app takes the motion it saved, unless the window is [`HeldStill`].
 pub fn follow(state: &AppState, cx: &mut App) {
+    #[cfg(feature = "automation")]
+    if cx.has_global::<HeldStill>() {
+        return;
+    }
     OsMotionCache::of(cx).follow(state.profile.reduce_motion, cx);
+}
+
+/// The automation build's app is still for its whole session ([`hold_still`]): its driver probes, clicks and shoots with
+/// motion reduced, and the account's saved motion ([`follow`]) never turns it back on.
+///
+/// Bot flakes (2026-11-30): the driver used to set reduced motion only before each of its own frames, and the account's
+/// state moving re-applied the saved motion (animate) in between. GPUI's test mode draws a dirty window at the end of
+/// every effect flush, so a frame was drawn with motion on: a dialog's entrance (`with_animation`) was in the tree, which
+/// puts its id in the path of every element under it. A press made over a still frame and released over a moving one (or
+/// the other way round) was no click: the button keeps its pending press under its element path, and the release found
+/// none. The confirmation's click was lost ("timed out waiting for the delete", "bea's device to lose Midgard").
+#[cfg(feature = "automation")]
+pub struct HeldStill;
+
+#[cfg(feature = "automation")]
+impl gpui::Global for HeldStill {}
+
+/// Reduces motion for the rest of the app's life, whatever the account saved ([`HeldStill`]).
+#[cfg(feature = "automation")]
+pub fn hold_still(cx: &mut App) {
+    cx.set_global(HeldStill);
+    cx.set_reduce_motion(true);
 }
 
 /// The `enable-animations` answer of the portal's `Read` (a bool, wrapped in a variant once or twice by the portal's
@@ -291,6 +317,96 @@ mod tests {
             let tx = self.0.lock().unwrap().pop().expect("a read under way");
             tx.send(value).unwrap();
         }
+    }
+
+    /// A window held still keeps reduced motion whatever the account's state says ([`HeldStill`]).
+    #[cfg(feature = "automation")]
+    #[gpui::test]
+    fn a_window_held_still_ignores_the_saved_motion(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            hold_still(cx);
+            let mut state = AppState::default();
+            state.profile.reduce_motion = MotionSetting::Off;
+            follow(&state, cx);
+            assert!(cx.reduce_motion(), "still");
+        });
+    }
+
+    /// Bot flakes (2026-11-30), the mechanism [`HeldStill`] closes: a dialog's confirm pressed while motion is reduced and
+    /// released after a state move turned motion on (and the window was drawn) is no click, as its entrance put the
+    /// button under another element path. Held still, the same state move changes nothing and the click lands.
+    #[cfg(feature = "automation")]
+    #[gpui::test]
+    fn a_press_released_after_a_state_move_is_a_click_only_when_held_still(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        use dilla_desktop_ui::components::confirm_dialog::ConfirmDialog;
+        use gpui::{
+            InteractiveElement, IntoElement, Modifiers, MouseButton, ParentElement, Render, Styled,
+            div,
+        };
+
+        struct Asking(Rc<Cell<u32>>);
+        impl Render for Asking {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                let clicks = self.0.clone();
+                div().size_full().child(
+                    ConfirmDialog::new(
+                        "held", "Delete?", "It goes.", "Delete", "Working", "Cancel",
+                    )
+                    .on_confirm(move |_, _| clicks.set(clicks.get() + 1))
+                    .confirm_wrap(|b| {
+                        div()
+                            .debug_selector(|| "held-confirm".to_owned())
+                            .child(b)
+                            .into_any_element()
+                    }),
+                )
+            }
+        }
+
+        cx.update(crate::install);
+        let clicks = Rc::new(Cell::new(0));
+        let (_, vcx) = cx.add_window_view({
+            let clicks = clicks.clone();
+            move |_, _| Asking(clicks)
+        });
+        let animate = || {
+            let mut state = AppState::default();
+            state.profile.reduce_motion = MotionSetting::Off;
+            state
+        };
+        let press_then_state_move_then_release = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|_, cx| cx.set_reduce_motion(true));
+            vcx.run_until_parked();
+            let at = vcx
+                .debug_bounds("held-confirm")
+                .expect("the confirm is drawn")
+                .center();
+            vcx.simulate_mouse_move(at, None, Modifiers::none());
+            vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+            // The account's state moves between the press and the release, and the window is drawn.
+            vcx.update(|_, cx| follow(&animate(), cx));
+            vcx.run_until_parked();
+            vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+            vcx.run_until_parked();
+        };
+
+        // Not held still: the state move turns motion on, and the press is lost.
+        press_then_state_move_then_release(vcx);
+        assert_eq!(clicks.get(), 0, "the motion change drops the pending press");
+
+        // Held still: the state move leaves motion reduced, and the press is a click.
+        vcx.update(|_, cx| hold_still(cx));
+        press_then_state_move_then_release(vcx);
+        assert_eq!(clicks.get(), 1, "the click lands");
     }
 
     /// The saved choice reaches the app at once ("On" and "Off", which do not wait for the OS).

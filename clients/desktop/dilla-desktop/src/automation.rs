@@ -451,6 +451,9 @@ impl Session {
         );
         let (window, fixture) = match mode {
             Mode::App(launch) => {
+                // Still for the whole session, before the first frame: the account's saved motion never turns it on
+                // between two of the driver's frames (`motion::HeldStill`).
+                cx.update(crate::motion::hold_still);
                 let launch = *launch;
                 let line = launch.fixture.as_ref().map(crate::fixture::Fixture::line);
                 let window = cx
@@ -491,9 +494,11 @@ impl Session {
     /// Lets pending work run, then repaints so the registries describe the current frame.
     fn frame(&mut self) {
         // Every window the driver draws is still, not only at a shot: a click made while an entrance runs would hit a row that
-        // is still moving (the account's own motion setting, applied when its state moves, would turn motion back on).
+        // is still moving. The app is held still for the whole session (`motion::HeldStill`, set in `open`): GPUI's test
+        // mode also draws a dirty window at the end of every effect flush, outside these frames, so reducing motion here
+        // alone let a state move draw a frame with motion on between a press and its release (bot flakes, 2026-11-30).
         self.cx.run_until_parked();
-        // After the parked work: the account's motion setting is applied when its state moves, which that work may do.
+        // The harness view is not held still: it has no account to follow.
         self.cx.update(|cx| cx.set_reduce_motion(true));
         let window = self.window();
         with_bounds(|map| map.retain(|(w, _), _| *w != window.window_id()));
