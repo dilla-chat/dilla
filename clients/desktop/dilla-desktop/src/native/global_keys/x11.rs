@@ -213,10 +213,6 @@ impl Backend for X11 {
             }
         }
     }
-
-    fn passes_keys_on(&self) -> bool {
-        true
-    }
 }
 
 impl Drop for X11 {

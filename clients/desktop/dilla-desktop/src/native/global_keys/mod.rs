@@ -89,12 +89,6 @@ pub trait Backend {
     fn register(&mut self, keys: &VoiceKeys) -> Vec<(VoiceAction, Registration)>;
     /// Lets go of everything registered: nothing is observed any more.
     fn clear(&mut self);
-    /// Whether the key also reaches the app that has the focus (an observer, X11): a Dilla window that has it then acts
-    /// on mute and deafen through its own key binding, so the observed edge is not acted on a second time (review I1).
-    /// The portal's compositor takes the key from every app, Dilla's windows included.
-    fn passes_keys_on(&self) -> bool {
-        false
-    }
 }
 
 /// No backend in this session: every action is [`Unsupported::NoBackend`].
@@ -161,8 +155,6 @@ struct GlobalKeys {
     /// The tests' backend, instead of the session's.
     factory: Option<(Factory, Result<(), Unsupported>)>,
     backend: Option<Box<dyn Backend>>,
-    /// The backend passes keys on ([`Backend::passes_keys_on`]).
-    observer: bool,
     /// The keys registered now.
     registered: Option<VoiceKeys>,
     registrations: Vec<(VoiceAction, Registration)>,
@@ -204,9 +196,11 @@ pub fn handle(event: Event, cx: &mut App) {
             if !on(cx) {
                 return;
             }
-            // Review I1: an observer sees the key a focused Dilla window also gets, whose own binding already toggled.
-            let in_window = state(cx).is_some_and(|s| s.observer) && cx.active_window().is_some();
-            if in_window && action != VoiceAction::PushToTalk {
+            // Review I1 (and the controller's ruling for the portal, fix round 1b): while a Dilla window is active its own
+            // key binding acts on mute and deafen, so an edge from any backend is not acted on a second time. The X11
+            // observer always sees that key too; a compositor's portal is not relied on to keep it from the window.
+            // Push to talk is acted on: its `is_down` guard keeps it to one press.
+            if cx.active_window().is_some() && action != VoiceAction::PushToTalk {
                 return;
             }
             crate::screens::voice::global_key(action, edge, cx);
@@ -359,7 +353,6 @@ pub fn start(cx: &mut App, keys: &VoiceKeys) -> Vec<(VoiceAction, Registration)>
             None => backend_for_this_session(tx, device, cx),
         };
         let s = cx.default_global::<GlobalKeys>();
-        s.observer = backend.passes_keys_on();
         s.backend = Some(backend);
     }
     let s = cx.default_global::<GlobalKeys>();
@@ -387,7 +380,6 @@ fn stop(cx: &mut App) {
     if let Some(mut backend) = s.backend.take() {
         backend.clear();
     }
-    s.observer = false;
     s.registered = None;
     s.registrations.clear();
     crate::screens::voice::release_all_ptt(cx);
@@ -937,14 +929,9 @@ mod tests {
     struct FakeBackend {
         log: Rc<RefCell<Vec<String>>>,
         outcome: Registration,
-        observer: bool,
     }
 
     impl Backend for FakeBackend {
-        fn passes_keys_on(&self) -> bool {
-            self.observer
-        }
-
         fn register(&mut self, keys: &VoiceKeys) -> Vec<(VoiceAction, Registration)> {
             self.log
                 .borrow_mut()
@@ -964,15 +951,6 @@ mod tests {
         support: Result<(), Unsupported>,
         cx: &mut gpui::TestAppContext,
     ) -> Rc<RefCell<Vec<String>>> {
-        fake_backend(outcome, support, false, cx)
-    }
-
-    fn fake_backend(
-        outcome: Registration,
-        support: Result<(), Unsupported>,
-        observer: bool,
-        cx: &mut gpui::TestAppContext,
-    ) -> Rc<RefCell<Vec<String>>> {
         let log = Rc::new(RefCell::new(Vec::new()));
         let l = log.clone();
         cx.update(|cx| {
@@ -981,7 +959,6 @@ mod tests {
                     Box::new(FakeBackend {
                         log: l.clone(),
                         outcome: outcome.clone(),
-                        observer,
                     })
                 }),
                 support,
@@ -1139,12 +1116,12 @@ mod tests {
 
     /// Review I1: an observer (X11) sees the mute chord a focused Dilla window also gets through its own key binding, so
     /// the observed edge is dropped while a Dilla window is active, and acted on when another app has the focus. The
-    /// portal's edges (the compositor takes the key from Dilla's windows too) are always acted on.
+    /// portal's edges are treated the same way (fix round 1b); push to talk is never dropped.
     #[gpui::test]
     fn an_observed_mute_does_not_toggle_twice_in_a_focused_window(cx: &mut gpui::TestAppContext) {
         use crate::screens::voice::GLOBAL_TOGGLES;
         cx.update(crate::install);
-        fake_backend(Registration::Active, Ok(()), true, cx);
+        fake(Registration::Active, Ok(()), cx);
         let (_, vcx) = cx.add_window_view(|_, _| gpui::EmptyView);
         vcx.update(|window, cx| {
             sync_window(crate::screens::voice::wid(window), true, cx);
@@ -1163,7 +1140,8 @@ mod tests {
         vcx.deactivate_window();
         vcx.update(|_, cx| handle(Event::Key(VoiceAction::Mute, Edge::Pressed), cx));
         assert_eq!(toggles(), before + 1, "another app has the focus: acted on");
-        // The portal: acted on whatever has the focus.
+        // The portal (controller's ruling, fix round 1b): its edges are dropped the same way while a Dilla window is
+        // active (the compositor is not relied on to keep the key from the window), and acted on otherwise.
         vcx.update(|window, cx| {
             set_enabled(false, cx);
             window.activate_window();
@@ -1175,7 +1153,6 @@ mod tests {
                     Box::new(FakeBackend {
                         log: Rc::default(),
                         outcome: Registration::Active,
-                        observer: false,
                     })
                 }),
                 Ok(()),
@@ -1183,9 +1160,26 @@ mod tests {
             );
             set_enabled(true, cx);
             handle(Event::Key(VoiceAction::Mute, Edge::Pressed), cx);
-            set_enabled(false, cx);
         });
-        assert_eq!(toggles(), before + 2);
+        assert_eq!(
+            toggles(),
+            before + 1,
+            "the portal, a Dilla window active: dropped"
+        );
+        vcx.deactivate_window();
+        vcx.update(|_, cx| handle(Event::Key(VoiceAction::Deafen, Edge::Pressed), cx));
+        assert_eq!(
+            toggles(),
+            before + 2,
+            "the portal, another app active: acted on"
+        );
+        // Push to talk is never dropped (its own is_down guard keeps it to one press).
+        vcx.update(|window, _| window.activate_window());
+        vcx.run_until_parked();
+        let w = vcx.update(|window, _| crate::screens::voice::wid(window));
+        vcx.update(|_, cx| handle(Event::Key(VoiceAction::PushToTalk, Edge::Pressed), cx));
+        assert!(vcx.update(|_, cx| crate::screens::voice::ptt_sending(w, cx)));
+        vcx.update(|_, cx| set_enabled(false, cx));
     }
 
     /// Review I2: push to talk never stays held when system-wide shortcuts stop working: the observer ending on its own
