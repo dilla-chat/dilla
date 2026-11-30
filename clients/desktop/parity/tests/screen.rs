@@ -296,7 +296,13 @@ fn capture_leaves_no_hover_and_no_focus() {
     assert!(app.focused().is_some(), "the click focused the composer");
     assert_ne!(app.pointer(), (1278.0, 798.0));
     dilla_parity::screen::rest_before_frame(&mut app, &fixture);
-    assert_eq!(app.focused(), None, "no focus");
+    // No control holds the focus, so no ring is drawn: the app's root takes it back when nothing has it (Tab must still
+    // move from there), and the root draws none.
+    assert_eq!(
+        app.focused().as_deref(),
+        Some("app-root"),
+        "no control holds the focus"
+    );
     assert_eq!(
         app.pointer(),
         (1278.0, 798.0),

@@ -331,18 +331,30 @@ fn ring_call_player_voice_settings_pass_the_tree_lint() {
     }
 }
 
-/// Package 11.4: sign-in, onboarding and the second factor, walked by Tab.
+/// Package 11.4: sign-in, onboarding and the second factor, walked by Tab. Every fixture of those areas, read from the
+/// fixtures directory, so a new one is walked on pull requests too (a hand list missed three, which only the release
+/// tier's full walk caught).
 #[test]
 fn sign_in_onboarding_and_factor_pass_the_tree_lint() {
-    for name in [
+    let names: Vec<String> = every_fixture()
+        .into_iter()
+        .filter(|name| {
+            ["sign-in/", "onboarding/", "factor/"]
+                .iter()
+                .any(|area| name.starts_with(area))
+        })
+        .collect();
+    for known in [
         "sign-in/welcome",
-        "sign-in/form",
-        "sign-in/error",
-        "sign-in/factor",
-        "onboarding/identity",
-        "onboarding/keys",
-        "onboarding/done",
+        "sign-in/done",
+        "onboarding/factor-choose",
     ] {
+        assert!(
+            names.iter().any(|n| n == known),
+            "{known} is among the walked fixtures: {names:?}"
+        );
+    }
+    for name in &names {
         lint_fixture(name);
     }
 }
