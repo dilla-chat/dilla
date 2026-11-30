@@ -73,7 +73,7 @@ export const desktopOverrides = {
   'voice.otherTab': 'Voice is open in another dilla window.',
   'voice.why.noShare': 'not available here',
   // The share panel's quality (Jonas 2026-11-29): the desktop sends a larger screen (Retina, 5K) scaled down to 4K.
-  'callStage.share.source': 'Source (up to 4K)',
+  'callStage.share.source': 'Source ≤4K',
   // Invites: the system clipboard, not the browser's.
   'invite.blocked': 'dilla could not copy the link. Press copy link to try again, or select the link and copy it yourself.',
 };
