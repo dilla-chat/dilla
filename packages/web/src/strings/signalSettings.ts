@@ -96,6 +96,6 @@ export const signalSettings = {
   // longer works, and its row says so; push to talk's hint and prompt with "Shortcuts work in other apps" on.
   'signalSettings.keyboard.dropped': 'Your key {key} types text, so it no longer works. Change it or reset it.',
   'signalSettings.voice.pttHintGlobal':
-    'Works in other apps too. Any key that doesn’t type text, such as F5 or Insert, or a key held with Ctrl or Alt.',
+    'Works in other apps too. Any key that doesn’t type text, such as F5, Insert or Ctrl+Space.',
   'signalSettings.voice.pttPromptGlobal': 'Press the key or keys to use. Escape cancels. It works in other apps too.',
 } as const;

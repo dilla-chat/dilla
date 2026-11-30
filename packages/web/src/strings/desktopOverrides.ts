@@ -69,9 +69,9 @@ export const desktopOverrides = {
   'signalSettings.keyboard.body': 'Shortcuts work while the Dilla window is active.',
   // Push to talk takes any key that does not type text, alone or with modifiers, and a key that types only held with Ctrl
   // or Alt (desktop polish 1, issue #162; Jonas 2026-11-30, "Refuse all printable").
-  'signalSettings.voice.pttHint': 'Works only while the Dilla window is active. Any key that doesn’t type text, such as F5 or Insert, or a key held with Ctrl or Alt.',
+  'signalSettings.voice.pttHint': 'Works only while the Dilla window is active. Any key that doesn’t type text, such as F5, Insert or Ctrl+Space.',
   'settings.voice.pttPrompt': 'Press the key or keys to use. Escape cancels. It works only while the Dilla window is active.',
-  'settings.voice.pttRefused': 'That key types text. Use one that doesn’t, such as F5 or Insert, or hold Ctrl or Alt with it.',
+  'settings.voice.pttRefused': 'That key types text. Use one that doesn’t, such as F5 or Insert, or hold Ctrl with it.',
   'voice.micDenied': 'The microphone is blocked. You can listen; allow Dilla to use the microphone in the system settings to talk.',
   'voice.otherTab': 'Voice is open in another Dilla window.',
   'voice.why.noShare': 'not available here',

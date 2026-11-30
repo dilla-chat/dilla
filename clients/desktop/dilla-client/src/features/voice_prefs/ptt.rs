@@ -135,21 +135,31 @@ impl Chord {
     /// Whether the chord types text or operates the window: any key that types a character (a letter or digit of any
     /// script, punctuation or a symbol: `-`, `` ` ``, `§`, `+`), Space, Enter, Tab or Escape, alone or with Shift only
     /// (Jonas 2026-11-30, "Refuse all printable"). On Windows Ctrl with Alt and one character counts too: AltGr arrives there as
-    /// Ctrl+Alt and types `@`, `{` or `€` on many layouts (Linux reports AltGr apart, [`HeldModifiers::altgr`]; macOS has
-    /// none).
+    /// Ctrl+Alt and types `@`, `{` or `€` on many layouts (Linux reports AltGr apart, [`HeldModifiers::altgr`]). On macOS
+    /// Option (with Shift or not) and one character counts too (Option+A types "å"): a one-character chord there needs
+    /// ⌘ or Ctrl (controller ruling under "Refuse all printable").
     pub fn types_text(&self) -> bool {
-        self.types_text_on(cfg!(target_os = "windows"))
+        self.types_text_for(cfg!(target_os = "windows"), cfg!(target_os = "macos"))
     }
 
-    /// [`Self::types_text`] with Windows' AltGr rule on or off (`windows`).
+    /// [`Self::types_text`] with Windows' AltGr rule on or off (`windows`), off macOS.
     pub fn types_text_on(&self, windows: bool) -> bool {
+        self.types_text_for(windows, false)
+    }
+
+    /// [`Self::types_text`] with Windows' AltGr rule (`windows`) and macOS's Option rule (`mac`) on or off.
+    pub fn types_text_for(&self, windows: bool, mac: bool) -> bool {
         let mut chars = self.key.chars();
         let one = chars.next().filter(|_| chars.next().is_none());
         if !(self.ctrl || self.alt || self.cmd) {
             return one.is_some()
                 || matches!(self.key.as_str(), "space" | "enter" | "tab" | "escape");
         }
-        windows && self.ctrl && self.alt && !self.cmd && one.is_some()
+        // macOS: Option (with Shift or not) and one character types a character (Option+A is "å").
+        let option_types = mac && !self.ctrl && !self.cmd;
+        // Windows: AltGr arrives as Ctrl+Alt.
+        let altgr_types = windows && self.ctrl && self.alt && !self.cmd;
+        one.is_some() && (option_types || altgr_types)
     }
 
     /// The same chord with Ctrl and Cmd swapped, when exactly one of them is held: Settings -> Keyboard prints both as `⌘`,
@@ -338,7 +348,7 @@ mod tests {
         for ok in [
             "f5",
             "ctrl-space",
-            "alt-1",
+            "ctrl-1",
             "insert",
             "f13",
             "pause",
@@ -348,7 +358,7 @@ mod tests {
             "ctrl-f14",
             "home",
             "ctrl--",
-            "alt-`",
+            "ctrl-`",
             "cmd-§",
         ] {
             assert!(!chord(ok).types_text(), "{ok} types no text");
@@ -365,6 +375,25 @@ mod tests {
         assert!(chord("ctrl-alt-2").types_text_on(true));
         assert!(!chord("ctrl-alt-2").types_text_on(false));
         assert!(!chord("ctrl-alt-f9").types_text_on(true));
+        // Controller ruling under "Refuse all printable": on macOS Option (with Shift or not) and one character types a
+        // character (Option+A is "å"), so it is refused like AltGr; ⌘ or Ctrl with it binds. Linux and Windows keep
+        // Alt+character (Linux reports AltGr apart; Windows' AltGr is Ctrl+Alt).
+        for typed in ["alt-a", "alt-shift-2", "alt-§", "alt--"] {
+            assert!(chord(typed).types_text_for(false, true), "{typed} on macOS");
+            assert!(
+                !chord(typed).types_text_for(false, false),
+                "{typed} on Linux"
+            );
+        }
+        for ok in [
+            "cmd-alt-a",
+            "ctrl-alt-a",
+            "alt-f5",
+            "alt-shift-space",
+            "alt-up",
+        ] {
+            assert!(!chord(ok).types_text_for(false, true), "{ok} on macOS");
+        }
         // Whether another shortcut (Ctrl+A in a text field) has a chord is the desktop's check (`check_chord`), not this.
         // The capture applies the same rule to a key event (GPUI names the backquote key by its character).
         let none = HeldModifiers::default();
@@ -375,8 +404,17 @@ mod tests {
             capture("space", ctrl),
             Capture::Accepted("ctrl-space".into())
         );
-        assert_eq!(capture("1", alt), Capture::Accepted("alt-1".into()));
-        assert_eq!(capture("`", alt), Capture::Accepted("alt-`".into()));
+        // Alt with one character binds where Alt types nothing; on macOS Option types (`Option+1` is "¡").
+        for (key, chord) in [("1", "alt-1"), ("`", "alt-`")] {
+            let want = if cfg!(target_os = "macos") {
+                Capture::Refused
+            } else {
+                Capture::Accepted(chord.into())
+            };
+            assert_eq!(capture(key, alt), want, "{chord}");
+        }
+        let cmd = HeldModifiers { meta: true, ..none };
+        assert_eq!(capture("1", cmd), Capture::Accepted("cmd-1".into()));
         for key in ["a", "1", "tab", "`", "-", "§", "+", "/"] {
             assert_eq!(capture(key, none), Capture::Refused, "{key}");
         }

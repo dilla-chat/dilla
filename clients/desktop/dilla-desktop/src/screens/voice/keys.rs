@@ -461,7 +461,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(used("alt-§", VoiceAction::Mute), Ok(()));
+        assert_eq!(used("ctrl-§", VoiceAction::Mute), Ok(()));
         let with_ptt = VoiceKeys {
             ptt: Some("f5".into()),
             ..VoiceKeys::default()

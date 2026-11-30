@@ -143,7 +143,8 @@ In **Settings → Keyboard**, press **Change** beside **Mute**, **Deafen** or **
 key…" (Escape or **Cancel** leaves it as it was), and you press the chord you want. **Reset** goes back to the default.
 Mute, deafen and push to talk take any key that does not type text, alone or with modifiers, such as F5 or Insert. A key
 that types a character, a letter, a digit or punctuation such as - or § included, works only held with Control, Alt or
-⌘ (Shift alone is not enough), so a shortcut never takes a key you type with, in Dilla or in another app. A chord Dilla
+⌘ (Shift alone is not enough; on a Mac only Control or ⌘, since Option with a key types a character, as AltGr does on
+Windows), so a shortcut never takes a key you type with, in Dilla or in another app. A chord Dilla
 already uses, text editing such as Control+C included, is refused with the reason. The mute and deafen keys belong to
 this device; the push-to-talk key is kept for the instance.
 
@@ -176,7 +177,7 @@ When push to talk is on, the mute button in the user panel carries a small "PTT"
    **Cancel** (Escape cancels too).
 3. Press the key. Any key that does not type text works, alone or with modifiers, such as Pause, Scroll Lock, F13 to
    F24, Control+Space or Alt+F5. A key that types a character (a letter, a digit, or punctuation such as - or §) works
-   only held with Control, Alt or ⌘; Shift alone is not enough. A chord Dilla already uses, including text editing such
+   only held with Control, Alt or ⌘ (on a Mac Control or ⌘); Shift alone is not enough. A chord Dilla already uses, including text editing such
    as Control+C, is refused with the reason. Insert works too, but screen readers use it as their own key, so it is not
    suggested.
 
