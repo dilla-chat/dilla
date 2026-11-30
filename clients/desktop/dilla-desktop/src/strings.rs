@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2232] = [
+pub static STRINGS: [(&str, &str); 2237] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1286,7 +1286,9 @@ pub static STRINGS: [(&str, &str); 2232] = [
     ("presence.invisible", "invisible"),
     ("presence.offline", "offline"),
     ("presence.online", "online"),
+    ("privacy.body", "People you share conversations with. Compare safety numbers with someone to verify them."),
     ("privacy.changed", "This contact’s identity changed. Compare the number before sending."),
+    ("privacy.changedAlert", "{name}’s safety number changed. Compare before sending."),
     ("privacy.changedNoKey", "This contact’s identity changed, but no device list shows the new key, so there is nothing to compare yet. Sending is paused where their changed device is a member until it’s removed."),
     ("privacy.compare", "Compare with {name}"),
     ("privacy.confirm", "Yes, all 12 blocks match"),
@@ -1309,11 +1311,14 @@ pub static STRINGS: [(&str, &str); 2232] = [
     ("privacy.revokedMessage", "Sent from a device the sender removed from their account. It will not open."),
     ("privacy.section", "Privacy"),
     ("privacy.showQr", "show qr"),
+    ("privacy.state.changed", "Identity changed"),
+    ("privacy.state.notCompared", "Not compared yet"),
+    ("privacy.state.verified", "Verified"),
     ("privacy.title", "Compare safety numbers"),
     ("privacy.unlisted", "This device is not on the contact’s list."),
     ("privacy.unlistedMessage", "Sent from a device that is not on the sender’s device list. Ask them to add it to their account; the message opens once they do."),
     ("privacy.verifiedLabel", "verified"),
-    ("privacy.verify", "All 12 blocks match"),
+    ("privacy.verify", "Mark as verified"),
     ("privacy.verifyFailed", "This could not be marked as verified. Close this and compare again."),
     ("privateResult.cancelled.ban", "Ban cancelled. Nothing changed."),
     ("privateResult.cancelled.kick", "Kick cancelled. Nothing changed."),

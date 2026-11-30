@@ -78,4 +78,7 @@ export const desktopOverrides = {
   'callStage.share.source': 'Source ≤4K',
   // Invites: the system clipboard, not the browser's.
   'invite.blocked': 'dilla could not copy the link. Press copy link to try again, or select the link and copy it yourself.',
+  // The comparison's button (desktop polish 1, D11): the check box already says the blocks match, so the button says what
+  // it does.
+  'privacy.verify': 'Mark as verified',
 };

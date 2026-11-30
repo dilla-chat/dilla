@@ -1,22 +1,22 @@
-//! Settings → Privacy (settings/Privacy.tsx): the heading, the DM GIF consent (Task 12's `dm_gif_privacy`), then every
-//! contact this device pinned as one settings row, in Flow 05's states: changed (an alert that cannot be dismissed),
-//! unlisted (no comparison), verified (the compared public key) or first seen here. Which state a row is in is
-//! `state::trust::privacy_row` of the client's trust slice, which the client reads from the core only.
+//! Settings → Privacy (settings/Privacy.tsx; desktop polish 1, D10): the heading and its intro, the DM GIF consent
+//! (Task 12's `dm_gif_privacy`), then every contact this device pinned as one row of one bordered group, each with one
+//! quiet state line ([`TrustLine`]) and its Compare on the right. Which state a row is in is `state::trust::privacy_row`
+//! of the client's trust slice, which the client reads from the core only; this file decides only how it reads. No row
+//! shows a public key, and the first-seen paragraph is the comparison dialog's.
 //!
-//! Automation ids: `privacy-heading`, `trust-<i>` (a contact's row), `trust-<i>-alert`, `privacy-compare-<i>` (row `i`'s
-//! Compare, the ghost button's or the alert's; a probe in the automation build).
+//! Automation ids: `privacy-heading`, `trust-<i>` (a contact's row), `privacy-compare-<i>` (row `i`'s Compare; a probe in
+//! the automation build).
 
-use dilla_client::state::trust::privacy_row;
-use gpui::{AnyElement, App, InteractiveElement, IntoElement, ParentElement, Styled, Window, div};
+use dilla_client::state::trust::{PrivacyRow, TrustSummary, privacy_row};
+use gpui::{
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, Styled, Window, div, px,
+};
 
 use dilla_desktop_ui::a11y::{Accessible, Role};
-use dilla_desktop_ui::components::dms::{
-    TrustAlert, TrustTone, privacy::body_text, trust_key, trust_state,
-};
-use dilla_desktop_ui::components::settings::frame::section_header;
-use dilla_desktop_ui::components::settings::row::{GroupPosition, SettingsRow};
+use dilla_desktop_ui::components::dms::{TrustRow, TrustTone, trust_note};
+use dilla_desktop_ui::components::settings::frame::{section_header, section_width};
+use dilla_desktop_ui::components::settings::row::GroupPosition;
 use dilla_desktop_ui::components::{Button, ButtonVariant};
-use dilla_desktop_ui::metrics::Density;
 use gpui::StatefulInteractiveElement as _;
 
 use crate::slots::SlotCx;
@@ -26,12 +26,88 @@ use super::compare;
 
 struct Heading(gpui::FocusHandle);
 
+/// A contact's one state line (D10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrustLine {
+    /// Compared and marked as verified.
+    Verified,
+    /// First seen here, never compared.
+    NotCompared,
+    /// The identity changed since it was pinned (with or without a key to compare).
+    Changed,
+    /// This device is not on the contact's device list.
+    Unlisted,
+}
+
+impl TrustLine {
+    /// The line's `strings.rs` key.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Verified => "privacy.state.verified",
+            Self::NotCompared => "privacy.state.notCompared",
+            Self::Changed => "privacy.state.changed",
+            Self::Unlisted => "privacy.unlisted",
+        }
+    }
+
+    /// The line's tone.
+    pub fn tone(self) -> TrustTone {
+        match self {
+            Self::Verified => TrustTone::Label,
+            Self::NotCompared => TrustTone::Muted,
+            Self::Changed => TrustTone::Danger,
+            Self::Unlisted => TrustTone::Warn,
+        }
+    }
+}
+
+/// The one line `row` reads as. A changed identity wins over every other state (it is the one that must be clear),
+/// then unlisted, then verified; the rest were first seen here.
+pub fn trust_line(row: &PrivacyRow) -> TrustLine {
+    if row.changed.is_some() {
+        TrustLine::Changed
+    } else if row.unlisted {
+        TrustLine::Unlisted
+    } else if row.verified_key.is_some() {
+        TrustLine::Verified
+    } else {
+        TrustLine::NotCompared
+    }
+}
+
+/// What one contact's row says, as text: its name, its state line, and either Compare's label or the note in its place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowText {
+    pub name: String,
+    pub line: TrustLine,
+    pub state: &'static str,
+    /// Compare's label: there is a key to compare in a shared conversation.
+    pub compare: Option<String>,
+    /// `privacy.noShared` in Compare's place.
+    pub note: Option<&'static str>,
+}
+
+/// [`RowText`] of `record`.
+pub fn row_text(record: &TrustSummary) -> RowText {
+    let row = privacy_row(record);
+    let line = trust_line(&row);
+    let compare = (row.compare || row.alert_compare)
+        .then(|| tf("privacy.compare", &[("name", &record.name)]));
+    RowText {
+        name: record.name.clone(),
+        line,
+        state: t(line.key()),
+        compare,
+        note: row.no_shared.then(|| t("privacy.noShared")),
+    }
+}
+
 /// The Compare buttons' focus handles of one window, by row (kept across frames so focus survives a redraw; per window,
 /// final review sweep: a handle is never another window's).
 #[derive(Default)]
 struct CompareFocus(Vec<gpui::FocusHandle>);
 
-/// The focus handle of row `i`'s Compare button in window `wid` (its alert's Compare for a changed contact).
+/// The focus handle of row `i`'s Compare button in window `wid`.
 pub fn compare_handle(wid: gpui::WindowId, i: usize, cx: &mut App) -> gpui::FocusHandle {
     while crate::per_window::get_mut::<CompareFocus>(wid, cx).0.len() <= i {
         let h = cx.focus_handle().tab_stop(true);
@@ -42,8 +118,7 @@ pub fn compare_handle(wid: gpui::WindowId, i: usize, cx: &mut App) -> gpui::Focu
     crate::per_window::get_mut::<CompareFocus>(wid, cx).0[i].clone()
 }
 
-/// The automation probe of row `i`'s Compare (the ghost button, or a changed contact's alert's): `privacy-compare-<i>`,
-/// interned so a row keeps one `&'static str`.
+/// The automation probe of row `i`'s Compare: `privacy-compare-<i>`, interned so a row keeps one `&'static str`.
 #[cfg(feature = "automation")]
 fn compare_probe(i: usize) -> impl IntoElement {
     use std::cell::RefCell;
@@ -76,78 +151,42 @@ pub fn section(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
     if let Some(client) = &ctx.client {
         client.trust().start();
     }
-    let density = Density::of(window, cx);
     let contacts = ctx.state.trust.contacts.clone();
     let n = contacts.len();
     let handles: Vec<gpui::FocusHandle> = (0..n).map(|i| compare_handle(wid, i, cx)).collect();
     let rows = contacts.into_iter().enumerate().map(|(i, record)| {
-        let handle = handles[i].clone();
-        let row = privacy_row(&record);
-        let name = record.name.clone();
-        let mut control = div().flex().flex_col().gap(density.row_gap()).min_w_0();
-        let open_compare = {
+        let text = row_text(&record);
+        let mut row = TrustRow::new(i, text.name, text.state, text.line.tone())
+            .position(GroupPosition::of(i, n));
+        if let Some(label) = text.compare {
             let (record, client) = (record.clone(), ctx.client.clone());
-            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                compare::open(
-                    window.window_handle().window_id(),
-                    &record,
-                    client.clone(),
-                    cx,
+            let button = Button::new(("privacy-compare", i), label)
+                .variant(ButtonVariant::Ghost)
+                .focus_handle(&handles[i])
+                .on_click(
+                    move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                        compare::open(
+                            window.window_handle().window_id(),
+                            &record,
+                            client.clone(),
+                            cx,
+                        );
+                    },
                 );
-            }
-        };
-        if let Some(copy) = row.changed {
-            if row.alert {
-                let mut alert = TrustAlert::new(("trust-alert", i), name.clone(), t(copy));
-                if row.alert_compare {
-                    alert = alert.compare(
-                        tf("privacy.compare", &[("name", &name)]),
-                        open_compare.clone(),
-                    );
-                    #[cfg(feature = "automation")]
-                    {
-                        alert = alert.compare_probe(compare_probe(i));
-                    }
-                }
-                control = control.child(alert);
-            } else {
-                control = control.child(trust_state(t(copy), TrustTone::Danger));
-            }
-        }
-        if row.unlisted {
-            control = control.child(trust_state(t("privacy.unlisted"), TrustTone::Warn));
-        } else if let Some(key) = row.verified_key {
-            control = control
-                .child(trust_state(t("privacy.verifiedLabel"), TrustTone::Label))
-                .child(trust_key(key));
-        } else if row.first_seen {
-            control = control
-                .child(trust_state(t("privacy.firstSeenLabel"), TrustTone::Label))
-                .child(body_text(tf("privacy.firstSeen", &[("name", &name)])));
-        }
-        if row.no_shared {
-            control = control.child(body_text(t("privacy.noShared")));
-        } else if row.compare {
-            let button = Button::new(
-                ("privacy-compare", i),
-                tf("privacy.compare", &[("name", &name)]),
-            )
-            .variant(ButtonVariant::Ghost)
-            .focus_handle(&handle)
-            .on_click(open_compare);
-            // The automation's probe over the button: a column of its own, so the button keeps the row's width.
-            #[cfg(feature = "automation")]
-            let button = div()
+            // The automation's probe over the button: a column of its own, so the button keeps its width.
+            let wrap = div()
                 .relative()
                 .flex()
                 .flex_col()
-                .child(button)
-                .child(compare_probe(i));
-            control = control.child(button);
+                .debug_selector(move || format!("trust-{i}-compare"))
+                .child(button);
+            #[cfg(feature = "automation")]
+            let wrap = wrap.child(compare_probe(i));
+            row = row.child(wrap);
+        } else if let Some(note) = text.note {
+            row = row.child(trust_note(note));
         }
-        SettingsRow::new(("trust", i), name)
-            .position(GroupPosition::of(i, n))
-            .child(control)
+        row
     });
     div()
         .id("privacy")
@@ -159,16 +198,132 @@ pub fn section(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
                 .a11y(Role::Heading, t("privacy.section"))
                 .aria_level(1)
                 .track_focus(&heading)
-                .child(section_header(t("privacy.section"), None)),
+                .child(section_header(
+                    t("privacy.section"),
+                    Some(t("privacy.body")),
+                )),
         )
         .children(crate::screens::attachments::dm_gif_privacy(ctx, window, cx))
-        // `ul.dw-trust-list`: its records `--group-gap` apart, the window's density.
+        // One bordered group: the rows touch, hairlines between them, within the settings column's 720px.
         .child(
             div()
                 .flex()
                 .flex_col()
-                .gap(density.group_gap())
+                .w_full()
+                .max_w(px(section_width(false)))
                 .children(rows),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use dilla_client::state::UserId;
+    use dilla_client::state::trust::TrustBlock;
+
+    use super::*;
+
+    fn record(name: &str) -> TrustSummary {
+        TrustSummary {
+            user_id: UserId([7; 16]),
+            name: name.into(),
+            shared: true,
+            umk: "ab".repeat(32),
+            first_seen: 1,
+            verified: false,
+            changed_umk: None,
+            unlisted: false,
+            removed_in: Vec::new(),
+            blocked: None,
+        }
+    }
+
+    /// Every state `privacy_row` decides, as (record, its line).
+    fn every_state() -> Vec<(TrustSummary, TrustLine)> {
+        let first_seen = record("Lin");
+        let mut verified = record("Björn");
+        verified.verified = true;
+        let mut changed = record("Mira");
+        changed.changed_umk = Some("cd".repeat(32));
+        let mut changed_no_key = record("Mira");
+        changed_no_key.blocked = Some(TrustBlock::UmkChanged);
+        let mut changed_unshared = changed.clone();
+        changed_unshared.shared = false;
+        let mut changed_verified = changed.clone();
+        changed_verified.verified = true;
+        let mut unlisted = record("Ola");
+        unlisted.unlisted = true;
+        let mut unlisted_changed = changed.clone();
+        unlisted_changed.unlisted = true;
+        let mut unshared = record("Ed");
+        unshared.shared = false;
+        vec![
+            (first_seen, TrustLine::NotCompared),
+            (verified, TrustLine::Verified),
+            (changed, TrustLine::Changed),
+            (changed_no_key, TrustLine::Changed),
+            (changed_unshared, TrustLine::Changed),
+            (changed_verified, TrustLine::Changed),
+            (unlisted, TrustLine::Unlisted),
+            (unlisted_changed, TrustLine::Changed),
+            (unshared, TrustLine::NotCompared),
+        ]
+    }
+
+    #[test]
+    fn trust_line_names_each_privacy_row_state() {
+        for (r, line) in every_state() {
+            assert_eq!(trust_line(&privacy_row(&r)), line, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn each_line_has_its_copy_and_tone() {
+        let lines = [
+            (TrustLine::Verified, "Verified", TrustTone::Label),
+            (TrustLine::NotCompared, "Not compared yet", TrustTone::Muted),
+            (TrustLine::Changed, "Identity changed", TrustTone::Danger),
+            (TrustLine::Unlisted, t("privacy.unlisted"), TrustTone::Warn),
+        ];
+        for (line, copy, tone) in lines {
+            assert_eq!(t(line.key()), copy);
+            assert_eq!(line.tone(), tone);
+        }
+    }
+
+    /// No row shows a public key (D10): neither the pinned key nor a changed one is in any of a row's texts.
+    #[test]
+    fn no_row_shows_a_key() {
+        for (r, _) in every_state() {
+            let text = row_text(&r);
+            let shown = [
+                Some(text.name.as_str()),
+                Some(text.state),
+                text.compare.as_deref(),
+                text.note,
+            ];
+            for s in shown.into_iter().flatten() {
+                assert!(!s.contains(&r.umk), "the pinned key in {s:?}");
+                if let Some(k) = &r.changed_umk {
+                    assert!(!s.contains(k.as_str()), "the changed key in {s:?}");
+                }
+            }
+        }
+    }
+
+    /// Compare stands where `privacy_row` offers a comparison (its ghost button, or a changed contact's alert's), and the
+    /// no-conversation note stands in its place where nothing is shared.
+    #[test]
+    fn compare_follows_privacy_row() {
+        for (r, line) in every_state() {
+            let row = privacy_row(&r);
+            let text = row_text(&r);
+            assert_eq!(
+                text.compare.is_some(),
+                row.compare || row.alert_compare,
+                "{line:?}"
+            );
+            assert_eq!(text.note.is_some(), row.no_shared, "{line:?}");
+        }
+    }
 }

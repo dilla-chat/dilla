@@ -478,7 +478,11 @@ fn unmasked_ink(fixture: &str, prepare: impl FnOnce(&mut dilla_parity::Driver)) 
     for y in 150..shot.height() {
         for x in 560..2440.min(shot.width()) {
             let p = shot.get_pixel(x, y).0;
-            if p[..3].iter().any(|&c| c > 96) && !masked(x, y) {
+            // A coloured fill is chrome, not glyph ink: the rows' avatar discs (`hsl(h, 45%, 42%)`, their channels about
+            // 100 apart) are shapes, while the text tokens' ink is near grey (`--fg`, `--fg-2`, `--fg-3`).
+            let (hi, lo) = (p[..3].iter().max().unwrap(), p[..3].iter().min().unwrap());
+            let coloured_fill = hi - lo > 48;
+            if p[..3].iter().any(|&c| c > 96) && !coloured_fill && !masked(x, y) {
                 ink.push((x, y));
             }
         }
@@ -631,4 +635,144 @@ fn native_privacy_compare() {
         "SCREEN native/privacy-compare: {} text lines, chrome {:.4} %",
         report.text_lines, report.chrome_pct
     );
+}
+
+/// The bounds of the element drawn with debug selector `selector`.
+fn bounds(
+    cx: &mut VisualTestContext,
+    selector: &'static str,
+) -> Option<gpui::Bounds<gpui::Pixels>> {
+    cx.debug_bounds(selector)
+}
+
+/// Desktop polish 1 Task 4 (D10): Settings -> Privacy draws each contact as one row of one bordered group: the avatar,
+/// the name over one state line, and Compare as a ghost button in the control slot on the right. The rows touch (no
+/// gap between them) and the list stays within the settings column's 720px. (That no row carries the public key is
+/// `screens::dms::privacy`'s `no_row_shows_a_key`.)
+#[gpui::test]
+fn each_contact_is_one_row_with_one_state(cx: &mut TestAppContext) {
+    let mut verified = contact(1, "Ada");
+    verified.verified = true;
+    let first_seen = contact(2, "Bo");
+    let mut changed = contact(3, "Cy");
+    changed.changed_umk = Some("cc".repeat(32));
+    let mut unlisted = contact(4, "Di");
+    unlisted.unlisted = true;
+    let mut not_shared = contact(5, "Ed");
+    not_shared.shared = false;
+    let (_host, cx) = host(
+        cx,
+        state_with(vec![verified, first_seen, changed, unlisted, not_shared]),
+    );
+    cx.simulate_resize(gpui::size(px(1400.0), px(900.0)));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+
+    const ROWS: [&str; 5] = ["trust-0", "trust-1", "trust-2", "trust-3", "trust-4"];
+    const AVATARS: [&str; 5] = [
+        "trust-0-avatar",
+        "trust-1-avatar",
+        "trust-2-avatar",
+        "trust-3-avatar",
+        "trust-4-avatar",
+    ];
+    const NAMES: [&str; 5] = [
+        "trust-0-name",
+        "trust-1-name",
+        "trust-2-name",
+        "trust-3-name",
+        "trust-4-name",
+    ];
+    const STATES: [&str; 5] = [
+        "trust-0-state",
+        "trust-1-state",
+        "trust-2-state",
+        "trust-3-state",
+        "trust-4-state",
+    ];
+    const COMPARES: [&str; 5] = [
+        "trust-0-compare",
+        "trust-1-compare",
+        "trust-2-compare",
+        "trust-3-compare",
+        "trust-4-compare",
+    ];
+    // Verified, first seen and changed (a key to compare) have Compare; unlisted and not shared have none.
+    let has_compare = [true, true, true, false, false];
+    let mut previous_bottom = None;
+    for i in 0..5 {
+        let row = bounds(cx, ROWS[i]).unwrap_or_else(|| panic!("row {i}"));
+        let avatar = bounds(cx, AVATARS[i]).unwrap_or_else(|| panic!("row {i}'s avatar"));
+        let name = bounds(cx, NAMES[i]).unwrap_or_else(|| panic!("row {i}'s name"));
+        let state = bounds(cx, STATES[i]).unwrap_or_else(|| panic!("row {i}'s state line"));
+        assert!(
+            row.size.width <= px(720.0),
+            "row {i} is within the 720px column"
+        );
+        assert!(
+            avatar.right() <= name.left(),
+            "row {i}: the avatar left of the name"
+        );
+        assert!(
+            state.top() >= name.bottom(),
+            "row {i}: the state under the name"
+        );
+        assert!(
+            state.size.height < px(2.0 * 11.0 * 1.2),
+            "row {i}: one state line, not a paragraph ({:?})",
+            state.size.height
+        );
+        if let Some(bottom) = previous_bottom {
+            assert_eq!(
+                row.top(),
+                bottom,
+                "row {i} touches the row above it (one group)"
+            );
+        }
+        previous_bottom = Some(row.bottom());
+        match bounds(cx, COMPARES[i]) {
+            Some(compare) => {
+                assert!(has_compare[i], "row {i} has no Compare");
+                assert!(compare.left() > state.right() && compare.left() > name.right());
+                assert!(
+                    row.right() - compare.right() <= px(17.0),
+                    "row {i}: Compare in the control slot on the right"
+                );
+            }
+            None => assert!(!has_compare[i], "row {i} has Compare"),
+        }
+    }
+}
+
+/// D10: the changed-identity alert draws the shield glyph (not the danger banner's x), and a separator stands between
+/// the bold name and the copy, so the two never run together.
+#[gpui::test]
+fn the_trust_alert_uses_the_shield(cx: &mut TestAppContext) {
+    struct Alert;
+    impl Render for Alert {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(900.0))
+                .child(dilla_desktop_ui::components::dms::TrustAlert::new(
+                    "alert",
+                    "Mira",
+                    "This contact’s identity changed, but no device list shows the new key.",
+                ))
+        }
+    }
+    install(cx);
+    let (_view, cx) = cx.add_window_view(|_, _| Alert);
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(
+        bounds(cx, "trust-alert-glyph-shield").is_some(),
+        "the alert's glyph is the shield"
+    );
+    assert!(bounds(cx, "trust-alert-glyph-x").is_none(), "not the x");
+    let name = bounds(cx, "trust-alert-name").expect("the bold name");
+    let sep = bounds(cx, "trust-alert-sep").expect("a separator");
+    let copy = bounds(cx, "trust-alert-copy").expect("the copy");
+    assert!(name.right() < sep.left(), "a gap after the name");
+    assert!(sep.right() < copy.left(), "a gap before the copy");
 }

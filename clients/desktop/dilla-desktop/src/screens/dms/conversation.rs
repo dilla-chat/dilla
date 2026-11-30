@@ -74,12 +74,14 @@ pub fn banners(ctx: &SlotCx, _window: &mut Window, _cx: &mut App) -> Vec<AnyElem
         .into_iter()
         .enumerate()
     {
-        let copy = if row.changed_umk.is_some() {
-            "privacy.changed"
+        // D10: with a key to compare, the alert's copy names the contact itself; without one, the name stands in bold
+        // before the longer explanation. The composer's paused line keeps `privacy.changed`.
+        let id = ("trust-conversation", i);
+        let mut alert = if row.changed_umk.is_some() {
+            TrustAlert::sentence(id, tf("privacy.changedAlert", &[("name", &row.name)]))
         } else {
-            "privacy.changedNoKey"
+            TrustAlert::new(id, row.name.clone(), t("privacy.changedNoKey"))
         };
-        let mut alert = TrustAlert::new(("trust-conversation", i), row.name.clone(), t(copy));
         if row.changed_umk.is_some() {
             alert = alert.compare(
                 tf("privacy.compare", &[("name", &row.name)]),

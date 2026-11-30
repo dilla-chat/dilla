@@ -11,6 +11,6 @@ pub mod trust_alert;
 
 pub use dm_list::{DmItem, DmList};
 pub use dm_picker::{DmPickerList, PickerMember};
-pub use privacy::{TrustTone, removed_note, trust_key, trust_state};
+pub use privacy::{TrustRow, TrustTone, removed_note, trust_note, trust_state};
 pub use safety_compare::SafetyCompareBody;
 pub use trust_alert::TrustAlert;
