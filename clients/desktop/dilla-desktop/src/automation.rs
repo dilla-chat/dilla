@@ -674,8 +674,9 @@ impl Session {
     }
 
     /// What a person's hands off the screen look like, and what the web shooter does before its frame: the pointer
-    /// goes to the window's corner (2 px in, off any content) and the focus leaves its control (the app's root takes it
-    /// back on the next frame, as it does whenever nothing holds the focus, so Tab still moves).
+    /// goes to the window's corner (2 px in, off any content) and the focus leaves its control: the app's root takes it
+    /// back on the next frame, as it does whenever nothing holds the focus, so Tab still moves (`focused` answers
+    /// `app-root`, and the root draws no focus ring).
     fn rest(&mut self) {
         let window = self.window();
         let size = self

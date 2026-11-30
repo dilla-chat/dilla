@@ -1858,7 +1858,20 @@ impl Render for AppView {
                 // The toast (Toast.tsx's `ToastHost`): last in the root, 24px over its bottom edge.
                 .child(dilla_desktop_ui::components::toast::ToastHost::new(
                     "toast-host",
-                )),
+                ))
+                .children(root_focus_probe(&self.root_focus)),
         )
     }
+}
+
+/// Automation: the root's own focus answers `focused` as `app-root` (it draws no ring), so a test can tell it from a
+/// control's focus and from an unregistered one (`-`).
+#[cfg(feature = "automation")]
+fn root_focus_probe(root: &gpui::FocusHandle) -> Option<impl IntoElement> {
+    Some(crate::automation::focus_probe("app-root", root))
+}
+
+#[cfg(not(feature = "automation"))]
+fn root_focus_probe(_: &gpui::FocusHandle) -> Option<gpui::Empty> {
+    None
 }
