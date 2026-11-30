@@ -217,9 +217,16 @@ fn parity_onboarding_identity() {
     parity("onboarding/identity");
 }
 
+/// The recovery-key step of a new account. A GPUI reference since desktop polish 1 (Jonas 2026-11-29): its
+/// acknowledgement check box is drawn from the design tokens, not as the web's native box.
 #[test]
 fn parity_onboarding_keys() {
-    parity("onboarding/keys");
+    dilla_parity::screen::assert_native_screen(
+        &fixture("onboarding/keys"),
+        "onboarding-keys",
+        |_| {},
+    )
+    .unwrap_or_else(|e| panic!("onboarding/keys differs from its golden shot: {e}"));
 }
 
 #[test]
@@ -243,9 +250,25 @@ fn parity_create_join() {
 }
 
 /// Package 10b: the create-channel dialog of an owner, private on, one role ticked (Create.tsx).
+/// A GPUI reference since desktop polish 1 (Jonas 2026-11-29): the role check boxes are drawn from the design tokens.
 #[test]
 fn parity_create_channel_private() {
-    parity("create/channel-private");
+    dilla_parity::screen::assert_native_screen(
+        &fixture("create/channel-private"),
+        "create-channel-private",
+        |app| {
+            // The fixture's steps are not replayed: open the dialog, switch private on and tick a role.
+            app.click("channel-list-add-button");
+            app.wait_idle();
+            app.press("tab");
+            app.press("space");
+            app.wait_idle();
+            app.press("tab");
+            app.press("space");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("create/channel-private differs from its golden shot: {e}"));
 }
 
 /// The sign-in's recovery-key step on a new device, "Step 3 of 4" (a GPUI-only reference, plan "Desktop docs

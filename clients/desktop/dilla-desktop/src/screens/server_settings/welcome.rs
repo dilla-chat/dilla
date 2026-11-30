@@ -26,6 +26,9 @@ use super::body::Body;
 use super::body::draw::{act_click, act_value, alert, parse_id};
 use crate::strings::t;
 
+/// The gap above the card and above the Load button, under the help and the reasons.
+const SECTION_GAP: f32 = 12.0;
+
 /// The template a server that never configured one starts from (`'Welcome {member} to {server}!'`, a literal in the panel).
 pub const DEFAULT_TEMPLATE: &str = "Welcome {member} to {server}!";
 /// The longest template the Bot takes, in UTF-8 bytes.
@@ -458,7 +461,7 @@ impl Body {
                 t("admin.bot.welcomeSettings.load")
             };
             panel = panel.child(
-                div().flex().child(probed(
+                div().flex().mt(px(SECTION_GAP)).child(probed(
                     Button::new("welcome-load", label)
                         .disabled(busy)
                         .on_click(act_click(cx, |this, _, cx| {
@@ -491,12 +494,14 @@ impl Body {
                 cx.notify();
             }));
             panel = panel.child(
-                SettingsRow::new(
-                    "welcome-channel-row",
-                    t("admin.bot.welcomeSettings.channel"),
-                )
-                .position(GroupPosition::First)
-                .child(div().w_full().child(select)),
+                div().mt(px(SECTION_GAP)).child(
+                    SettingsRow::new(
+                        "welcome-channel-row",
+                        t("admin.bot.welcomeSettings.channel"),
+                    )
+                    .position(GroupPosition::First)
+                    .child(div().w_full().child(select)),
+                ),
             );
             let frame = div()
                 .id("welcome-template")

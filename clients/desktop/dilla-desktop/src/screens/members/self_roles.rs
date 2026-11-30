@@ -29,7 +29,7 @@ use dilla_desktop_ui::components::button::Button;
 use dilla_desktop_ui::components::check_list::{CheckList, CheckListItem};
 use dilla_desktop_ui::components::select::Select;
 use dilla_desktop_ui::components::settings::frame::section_header;
-use dilla_desktop_ui::components::settings::row::SettingsRow;
+use dilla_desktop_ui::components::settings::row::{GroupPosition, SettingsRow};
 use dilla_desktop_ui::text::{line, line_height, paragraph};
 use dilla_desktop_ui::tokens::{color, font, text};
 
@@ -159,6 +159,9 @@ fn panel_channels(state: &AppState, community: CommunityId) -> Vec<(ChannelId, S
         .map(|c| (c.id, c.name.clone()))
         .collect()
 }
+
+/// The gap between the panel form's help, its card, the Publish button and the note under it.
+const PANEL_GAP: f32 = 12.0;
 
 fn body_line(s: impl Into<SharedString>, c: gpui::Hsla) -> AnyElement {
     line(
@@ -329,7 +332,7 @@ pub fn section(
         first = false;
     }
     // Right under the title, a paragraph is `h2 + p`: 4px.
-    let p_gap = px(if first { 4.0 } else { 0.0 });
+    let p_gap = px(if first { 4.0 } else { PANEL_GAP });
     let error = ui(w, cx).error.clone();
     if error.is_none() && list.is_empty() {
         // `.d-settings-frame__body > section > p`: `--text-ui` in `--fg-2`; app.css's later `.dw-settings-section p {
@@ -371,7 +374,10 @@ fn panel_form(
     );
     form = form.child(body_paragraph(t("admin.bot.rolePanel.help"), width));
     let locked = !enabled || ui(w, cx).pending.is_some();
-    for role in list {
+    // The emoji rows and the channel row are one group of settings rows.
+    let rows_n = list.len() + 1;
+    let mut group = div().flex().flex_col().mt(px(PANEL_GAP));
+    for (i, role) in list.iter().enumerate() {
         let input = ui(w, cx).emojis.get(&role.id).cloned();
         let input = match input {
             Some(i) => i,
@@ -382,11 +388,12 @@ fn panel_form(
             }
         };
         let label = format!("{} {}", t("admin.bot.rolePanel.emoji"), role.name);
-        form = form.child(
+        group = group.child(
             SettingsRow::new(
                 SharedString::from(format!("panel-emoji-{}", hex(&role.id))),
                 label,
             )
+            .position(GroupPosition::of(i, rows_n))
             .child(
                 div().w(px(EMOJI_FIELD_W)).child(
                     Input::new(&input)
@@ -414,21 +421,23 @@ fn panel_form(
         .collect();
     let picked = chosen.map(|c| c.hex()).unwrap_or_default();
     let ids: Vec<ChannelId> = channels.iter().map(|(id, _)| *id).collect();
-    form = form.child(
-        SettingsRow::new("panel-channel", t("admin.bot.rolePanel.channel")).child(
-            Select::new(
-                "panel-channel-select",
-                t("admin.bot.rolePanel.channel"),
-                &pairs,
-                picked,
-            )
-            .bare()
-            .disabled(locked)
-            .on_change(move |v, _w, cx| {
-                ui(w, cx).channel = ids.iter().copied().find(|c| c.hex() == v);
-                cx.refresh_windows();
-            }),
-        ),
+    group = group.child(
+        SettingsRow::new("panel-channel", t("admin.bot.rolePanel.channel"))
+            .position(GroupPosition::of(list.len(), rows_n))
+            .child(
+                Select::new(
+                    "panel-channel-select",
+                    t("admin.bot.rolePanel.channel"),
+                    &pairs,
+                    picked,
+                )
+                .bare()
+                .disabled(locked)
+                .on_change(move |v, _w, cx| {
+                    ui(w, cx).channel = ids.iter().copied().find(|c| c.hex() == v);
+                    cx.refresh_windows();
+                }),
+            ),
     );
     let (busy, pending, notice) = {
         let u = ui(w, cx);
@@ -452,24 +461,30 @@ fn panel_form(
         .disabled(!enabled || pending.is_some() || busy)
         .on_click(move |_, _w, cx| publish(w, community, client.clone(), &roles, false, cx))
     };
-    form = form.child(
+    form = form.child(group).child(
         div()
             .flex()
+            .mt(px(PANEL_GAP))
             .child(crate::tracked_box("panel-publish", button)),
     );
-    // The setup caveats are one note line under the form.
-    let mut caveats: Vec<&str> = Vec::new();
-    if !enabled {
-        caveats.push(t("admin.bot.rolePanel.requiresBot"));
-    }
-    if channels.is_empty() {
-        caveats.push(t("admin.bot.rolePanel.noChannels"));
-    }
-    if !caveats.is_empty() {
-        form = form.child(body_paragraph(&caveats.join(" "), width));
+    // The setup caveat is one note line under the form, the first that applies (a panel needs the Bot before a channel).
+    let caveat = if !enabled {
+        Some(t("admin.bot.rolePanel.requiresBot"))
+    } else if channels.is_empty() {
+        Some(t("admin.bot.rolePanel.noChannels"))
+    } else {
+        None
+    };
+    if let Some(note) = caveat {
+        form = form.child(div().mt(px(PANEL_GAP)).child(line(
+            note.to_owned(),
+            text::UI,
+            line_height(text::UI, NORMAL_LINE),
+            color::FG_2,
+        )));
     }
     if let Some(n) = notice {
-        form = form.child(body_line(n, color::FG_2));
+        form = form.child(div().mt(px(PANEL_GAP)).child(body_line(n, color::FG_2)));
     }
     form.into_any_element()
 }

@@ -32,7 +32,7 @@ use dilla_desktop_ui::components::toggle::{Fit, Toggle};
 use dilla_desktop_ui::components::{Button, ButtonSize, ButtonVariant};
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, Entity, Global, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, Styled, Window, div,
+    IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px,
 };
 use gpui_component::input::InputState;
 use zeroize::Zeroizing;
@@ -953,6 +953,8 @@ impl BotPage {
         let mut group = div()
             .flex()
             .flex_col()
+            // 22px under the group above, as a group heading sits under its block.
+            .pt(px(22.0))
             .child(head.position(GroupPosition::of(0, n)));
         let rows = hooks.unwrap_or_default();
         for (i, hook) in rows.into_iter().enumerate() {
