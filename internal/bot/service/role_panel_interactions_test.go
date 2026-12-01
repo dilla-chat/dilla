@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
-	"github.com/dilla-chat/dilla/internal/bot/helper"
 	"github.com/dilla-chat/dilla/internal/bot/protocol"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/id"
@@ -159,82 +158,6 @@ func TestRolePanelPublishRetryAfterLostSendResponseReusesStableOperationAndAttem
 	if sender.calls != 2 || sender.input.OperationID != first.OperationID || sender.input.AttemptID != first.AttemptID ||
 		sender.input.GroupID != first.GroupID || sender.input.ExpectedGeneration != first.ExpectedGeneration || string(sender.input.RequestBody) != string(first.RequestBody) {
 		t.Fatal("retry did not reuse the exact encrypted message operation and attempt")
-	}
-}
-
-// rolePanelStallFake answers the first sends with a helper refusal, then accepts. The helper refuses a send with status
-// 4 (conflict) while its group still holds a proposal, an unmerged commit or an unsettled earlier message; a commit or
-// a receipt from the group's feed clears each without the publish's help.
-type rolePanelStallFake struct {
-	inputs []SendInput
-	stall  int
-	status uint64
-	accept protocol.SendReceipt
-}
-
-func (f *rolePanelStallFake) Send(_ context.Context, _ *client.Session, input SendInput) (protocol.SendReceipt, error) {
-	f.inputs = append(f.inputs, input)
-	if len(f.inputs) <= f.stall {
-		return protocol.SendReceipt{}, &helper.StatusError{Status: f.status}
-	}
-	return f.accept, nil
-}
-
-// A Bot whose group still has a proposal pending (a member joined just before the panel) is refused by the helper with
-// status 4 on the first send. Under load the group's commit lands later than the publish asks; the publish waits for
-// the Bot to catch up, as it does for a closed attempt, and sends the same attempt again.
-func TestRolePanelPublishWaitsOutAHelperConflictWhileTheBotCatchesUp(t *testing.T) {
-	community, actor, channel, role, group, requestID := id.New(), id.New(), id.New(), id.New(), id.New(), id.New()
-	payload, _ := cborx.Marshal([]any{[]any{"🎮", role, "Gamers"}})
-	sender := &rolePanelStallFake{stall: 2, status: 4, accept: protocol.SendReceipt{OperationID: requestID, AttemptID: rolePanelAttemptID(requestID),
-		CommunityID: community, GroupID: group, ExpectedGeneration: 7, Outcome: protocol.ReceiptAccepted, SendResponse: &protocol.OriginalSendResponse{Sequence: 9}}}
-	handler := RolePanelInteractions{Authority: &rolePanelAuthorityFake{allowed: true}, Destination: &rolePanelDestinationFake{group: group}, Sender: sender,
-		Discovery: &rolePanelDiscoveryFake{generation: 7}, Session: &client.Session{}, CommunityID: community, Now: func() time.Time { return time.Unix(100, 0) },
-		JoinPoll: time.Millisecond, JoinWait: 5 * time.Second}.Handlers()[protocol.OpRolePanelPublish]
-	result, err := handler.Handle(context.Background(), InteractionActor{User: actor, Kind: 0}, protocol.Request{RequestID: requestID, CommunityID: community,
-		Operation: protocol.OpRolePanelPublish, Revision: rolePanelU64Ptr(0), Expires: rolePanelU64Ptr(130), Args: []any{channel, payload}})
-	if err != nil || result.Status != 0 {
-		t.Fatalf("a conflict while the Bot caught up failed the publish: result=%+v err=%v", result, err)
-	}
-	if len(sender.inputs) != 3 {
-		t.Fatalf("sends=%d, want 3", len(sender.inputs))
-	}
-	for i, in := range sender.inputs {
-		if in.AttemptID != rolePanelAttemptID(requestID) || in.PredecessorAttemptID != nil || in.OperationID != requestID {
-			t.Fatalf("send %d was not the same first attempt: %+v", i, in)
-		}
-	}
-}
-
-// The wait is the publish's join wait and no longer: a conflict that never clears answers "unavailable", and any other
-// helper refusal is still final at once.
-func TestRolePanelPublishBoundsTheWaitForAHelperConflictAndKeepsOtherRefusalsFinal(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		status uint64
-	}{
-		{"conflict never clears", 4},
-		{"forbidden is final", 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			community, actor, channel, role, group, requestID := id.New(), id.New(), id.New(), id.New(), id.New(), id.New()
-			payload, _ := cborx.Marshal([]any{[]any{"🎮", role, "Gamers"}})
-			sender := &rolePanelStallFake{stall: 1 << 30, status: tc.status}
-			handler := RolePanelInteractions{Authority: &rolePanelAuthorityFake{allowed: true}, Destination: &rolePanelDestinationFake{group: group}, Sender: sender,
-				Discovery: &rolePanelDiscoveryFake{generation: 7}, Session: &client.Session{}, CommunityID: community, Now: func() time.Time { return time.Unix(100, 0) },
-				JoinPoll: time.Millisecond, JoinWait: 50 * time.Millisecond}.Handlers()[protocol.OpRolePanelPublish]
-			result, err := handler.Handle(context.Background(), InteractionActor{User: actor, Kind: 0}, protocol.Request{RequestID: requestID, CommunityID: community,
-				Operation: protocol.OpRolePanelPublish, Revision: rolePanelU64Ptr(0), Expires: rolePanelU64Ptr(130), Args: []any{channel, payload}})
-			if tc.status == 4 {
-				if err != nil || result.Status != interactionStatusUnavailable || len(sender.inputs) < 2 {
-					t.Fatalf("result=%+v err=%v sends=%d", result, err, len(sender.inputs))
-				}
-				return
-			}
-			if err == nil || len(sender.inputs) != 1 {
-				t.Fatalf("a final helper refusal was retried or swallowed: result=%+v err=%v sends=%d", result, err, len(sender.inputs))
-			}
-		})
 	}
 }
 

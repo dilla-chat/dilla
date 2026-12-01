@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"log/slog"
 	"math"
 	"net/http"
+	"time"
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
 	"github.com/dilla-chat/dilla/internal/bot/helper"
@@ -75,6 +77,57 @@ type SendCoordinator struct {
 	native    sendNative
 	authority sendAuthority
 	binding   native.Binding
+	// settleWait and settlePoll override sendSettleWait and sendSettlePoll (tests).
+	settleWait, settlePoll time.Duration
+}
+
+const (
+	// helperStatusBusy is the frozen protocol 10 helper status 6. For a send it means the Bot's group is only
+	// settling (a proposal, an unmerged commit or an earlier message not yet resolved is pending), never a verdict on
+	// the attempt; a permanent refusal is status 4 (conflict) or 5 and fails at once.
+	helperStatusBusy = 6
+	// sendSettleWait and sendSettlePoll bound how long a send waits for its group to settle, when the context sets no
+	// earlier end. They are the role panel's join wait and poll.
+	sendSettleWait = 45 * time.Second
+	sendSettlePoll = time.Second
+)
+
+// prepareSettled is PrepareSend that waits while the helper answers busy. The refusal happens before anything is
+// sealed or posted and the journal keeps the attempt, so the same call is safe to repeat (it replays the durable
+// attempt); the group's own feed clears the cause. The wait ends with the context, or after settleWait, with the last
+// busy refusal.
+func (s *SendCoordinator) prepareSettled(ctx context.Context, in SendInput) (native.PreparedSend, error) {
+	wait, poll := s.settleWait, s.settlePoll
+	if wait <= 0 {
+		wait = sendSettleWait
+	}
+	if poll <= 0 {
+		poll = sendSettlePoll
+	}
+	var deadline time.Time
+	for sends := 1; ; sends++ {
+		prepared, err := s.native.PrepareSend(ctx, in.OperationID, in.AttemptID, in.GroupID, in.RequestBody, in.OriginalNow, in.ExpectedGeneration)
+		var status *helper.StatusError
+		if err == nil || !errors.As(err, &status) || status.Status != helperStatusBusy {
+			if sends > 1 {
+				slog.InfoContext(ctx, "bot send group settled", "sends", sends, "ok", err == nil)
+			}
+			return prepared, err
+		}
+		if sends == 1 {
+			deadline = time.Now().Add(wait)
+			slog.InfoContext(ctx, "bot send waits for its group to settle")
+		}
+		if !time.Now().Add(poll).Before(deadline) {
+			slog.InfoContext(ctx, "bot send group did not settle", "sends", sends)
+			return native.PreparedSend{}, err
+		}
+		select {
+		case <-time.After(poll):
+		case <-ctx.Done():
+			return native.PreparedSend{}, ctx.Err()
+		}
+	}
 }
 
 type SendInput struct {
@@ -250,7 +303,7 @@ func (s *SendCoordinator) sendAttempt(ctx context.Context, session sendSession, 
 		}
 	}
 
-	prepared, err := s.native.PrepareSend(ctx, in.OperationID, in.AttemptID, in.GroupID, in.RequestBody, in.OriginalNow, in.ExpectedGeneration)
+	prepared, err := s.prepareSettled(ctx, in)
 	if err != nil {
 		return protocol.SendReceipt{}, err
 	}

@@ -1,6 +1,8 @@
 //! Prepared sends, delivery confirmation, outbox and timeline reads.
 
-use super::error::{E_CORE_INPUT, E_CORE_MLS, E_CORE_NOT_FOUND, E_CORE_STATE, E_CORE_STORAGE};
+use super::error::{
+    E_CORE_INPUT, E_CORE_MLS, E_CORE_NOT_FOUND, E_CORE_PENDING, E_CORE_STATE, E_CORE_STORAGE,
+};
 use super::fold::{self, FoldTrigger};
 use super::groups::{STATE_ACTIVE, STATE_GONE, checked, group_row};
 use super::{ClientCore, ClientError, Own, wire};
@@ -1617,20 +1619,28 @@ impl ClientCore {
                 )?,
             ))
         })?;
+        // A Bot send sees these three as transient (the group's own feed clears each), so the native helper can tell
+        // them from a permanent refusal: `E_CORE_PENDING` maps to helper status 6 (busy), not 4 (conflict). Other
+        // callers keep `E_CORE_STATE`, which they match on.
+        let pending = if bot_intent.is_some() {
+            E_CORE_PENDING
+        } else {
+            E_CORE_STATE
+        };
         if in_flight > 0 {
             return Err(ClientError::new(
-                E_CORE_STATE,
+                pending,
                 "a message of this group is in flight",
             ));
         }
         if proposals > 0 {
-            return Err(ClientError::new(E_CORE_STATE, "proposals are pending"));
+            return Err(ClientError::new(pending, "proposals are pending"));
         }
         self.retry_reload(&id, |this| {
             let mut group = this.take_group(&id)?.ok_or_else(not_found)?;
             if group.has_pending_commit() {
                 this.keep_group(id, group);
-                return Err(ClientError::new(E_CORE_STATE, "a commit is pending"));
+                return Err(ClientError::new(pending, "a commit is pending"));
             }
             // The gate holds where confidentiality is decided: at encryption to the current
             // tree, not only when the row was queued before a key change arrived.

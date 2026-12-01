@@ -13,6 +13,9 @@ pub(crate) const E_DEVICE_REVOKED: &str = "E_DEVICE_REVOKED";
 pub(crate) const E_DEVICE_LIST_STALE: &str = "E_DEVICE_LIST_STALE";
 pub(crate) const E_TIER_MISMATCH: &str = "E_TIER_MISMATCH";
 pub(crate) const E_CORE_STATE: &str = "E_CORE_STATE";
+/// A Bot send refused only because its group has a proposal, an unmerged commit or an earlier message not yet
+/// settled; the group's feed clears each, so the caller may send the same attempt again.
+pub(crate) const E_CORE_PENDING: &str = "E_CORE_PENDING";
 pub(crate) const E_CORE_NO_IDENTITY: &str = "E_CORE_NO_IDENTITY";
 pub(crate) const E_CORE_NOT_FOUND: &str = "E_CORE_NOT_FOUND";
 pub(crate) const E_CORE_MLS: &str = "E_CORE_MLS";
