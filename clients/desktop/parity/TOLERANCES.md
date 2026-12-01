@@ -128,11 +128,23 @@ The screens pass the shared gate (chrome 0.1638 / 0.0877).
 The gates above all mask the pixels inside text boxes, so a wrong or missing string passes them. A native golden
 (`references/linux/native/<golden>-2x.png`) therefore has a `<golden>-2x.txt` beside it, the strings the app drew
 (`parity/src/text_check.rs`): one line per box in reading order, a box's wrapped lines joined with a tab. The text check
-has no tolerance. Linux compares every line byte for byte (`TextRule::Exact`). macOS, and the one-system-font control
-run, use `TextRule::WholeLines`: spaces and tabs are removed from both sides of a box, so wrap points are free, and the
-box must then be equal, except that a drawn "…" cut may end a prefix of the golden's box, and a golden "…" cut (made on
-Linux) that macOS draws whole must be a prefix of the drawn box. Spec: desktop polish 2 §5; the second cut case is
-the plan's ruling, since the spec named only the macOS cut. Details and the bless variables:
+has no tolerance on the words. Linux compares every line byte for byte (`TextRule::Exact`), except for a cut. macOS, and the
+one-system-font control run, use `TextRule::WholeLines`: spaces and tabs are removed from both sides of a box, so wrap points
+are free, and the box must then be equal, except for a cut.
+
+**A cut is compared by prefix on every OS** (ruling R15, after CI cut "to your mess…" at "messa…" where the golden had "mess…":
+where the text system cuts a line with "…" follows the fonts on the machine, here the fallback face of ¯\\_(ツ)_/¯): when
+either side ends in "…", the text before it must be a prefix of the other side's (both cut: the shorter of the two a prefix of
+the longer; one cut: its text a prefix of the other, whole, line), and never an empty prefix. Uncut lines stay exact.
+
+**Platform labels** (ruling R16): a golden says "Ctrl K" and "Dilla on Linux" because Linux made it. On macOS the golden's
+labels are put through the pairs the app derives from its own key-label formatter (`dilla-desktop/src/key_labels.rs`, the
+automation command `platform-labels`, `parity::map_platform_labels`): "Ctrl K" reads "⌘ K", "Ctrl⇧M" "⌘⇧M", "Linux" "macOS".
+No table of labels lives in the harness; a new label that differs by platform goes through `key_labels` with the platform as an
+argument and is mapped with no change here.
+
+**Time zone**: a drawn fixture runs in UTC (the web shooter's zone), pinned in the app (`format::pin_utc`, set with the locale
+pin) so `TZ` and the machine's zone decide nothing a frame draws. Spec: desktop polish 2 §5. Details and the bless variables:
 `references/linux/README.md`, "Native goldens carry a text sidecar since desktop polish 2".
 
 ## How screens supply the mask

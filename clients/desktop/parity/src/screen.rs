@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use image::RgbaImage;
 
 use crate::fixture::{self, LoadedFixture, Step};
-use crate::text_check::{TextRule, compare_text, sidecar_of};
+use crate::text_check::{TextRule, compare_text, map_platform_labels, sidecar_of};
 use crate::{
     Driver, ElementInfo, Os, ParityFailure, Rect, TextLine, TextMask, assert_parity_masked_with,
     chrome_difference_pct, colour_difference_pct, tolerance_for, tolerance_for_screen,
@@ -302,6 +302,7 @@ fn check_text(
     golden: &str,
     lines: &[TextLine],
     rule: TextRule,
+    labels: &[(String, String)],
 ) -> Result<(), ParityFailure> {
     let path = sidecar_path(root, golden);
     let expected = std::fs::read_to_string(&path).map_err(|e| {
@@ -312,6 +313,8 @@ fn check_text(
             &path,
         )
     })?;
+    // The golden was made on Linux: its platform labels ("Ctrl K") are put through the app's own formatter for this platform.
+    let expected = map_platform_labels(&expected, labels);
     compare_text(&expected, lines, rule).map_err(|diff| ParityFailure::Text {
         golden: golden.to_owned(),
         diff,
@@ -458,7 +461,8 @@ fn native_screen(
         );
         return Ok(report(chrome_pct));
     }
-    let text = check_text(root, golden, &drawn, rule);
+    let labels = driver.platform_labels();
+    let text = check_text(root, golden, &drawn, rule, &labels);
     let pixels = assert_parity_masked_with(&shot, &path, tolerance, &mask);
     // Wrong strings are the cause the pixels follow from, so they are what a failure says; a missing sidecar is only
     // reported once the pixels pass.

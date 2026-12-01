@@ -56,8 +56,25 @@ pub fn canonical(raw: &str) -> String {
 /// a message sent in summer time and read in winter shows the time it was sent at.
 pub type Zone<'a> = &'a dyn Fn(i64) -> Offset;
 
-/// The OS local zone: the offset the local rules give at that very instant.
+/// Whether the local zone is pinned to UTC ([`pin_utc`]): a drawn fixture's, which must not depend on the machine's zone any
+/// more than on its locale (the web shooter's clock is UTC; CI's runners are, a developer's machine is not).
+static PINNED_UTC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Pins the local zone to UTC, whatever the OS says (`TZ` included): every local time the app draws is then the UTC one.
+pub fn pin_utc() {
+    PINNED_UTC.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The local zone: UTC when pinned ([`pin_utc`]), else the OS zone's offset at that very instant.
 pub fn local_zone(secs: i64) -> Offset {
+    zone_offset(secs, PINNED_UTC.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// [`local_zone`]'s rule: a pin wins over the OS zone.
+fn zone_offset(secs: i64, pinned_utc: bool) -> Offset {
+    if pinned_utc {
+        return Offset::UTC;
+    }
     Timestamp::from_second(secs).map_or(Offset::UTC, |t| TimeZone::system().to_offset(t))
 }
 
@@ -308,6 +325,20 @@ fn fmt_day(when: &DateTime, locale: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pinned zone is UTC at every instant, whatever the OS zone (the sign-in screen's "Changed Sep 28, 2026, 13:08" read
+    /// 20:08 under `TZ=Asia/Tokyo` and 11:08 on a UTC runner before the pin).
+    #[test]
+    fn a_pinned_zone_is_utc_whatever_the_os_says() {
+        let summer = 1_790_000_000;
+        assert_eq!(zone_offset(summer, true), Offset::UTC);
+        assert_eq!(zone_offset(summer, true).seconds(), 0);
+        // Unpinned it is the OS rule: whatever it is, it is what `TimeZone::system` says at that instant.
+        assert_eq!(
+            zone_offset(summer, false),
+            TimeZone::system().to_offset(Timestamp::from_second(summer).unwrap())
+        );
+    }
 
     #[test]
     fn a_pinned_locale_wins_over_whatever_the_os_says() {

@@ -437,6 +437,19 @@ impl Driver {
         self.text_lines().into_iter().map(|l| l.bounds).collect()
     }
 
+    /// The platform labels that read differently here from how they read on Linux, as `(Linux form, this platform's form)`:
+    /// the app's own formatter's pairs (`platform-labels`), empty on Linux.
+    pub fn platform_labels(&mut self) -> Vec<(String, String)> {
+        let reply = self.request("platform-labels");
+        let json = reply
+            .strip_prefix("ok")
+            .unwrap_or_else(|| panic!("`platform-labels` failed: {reply}"))
+            .trim();
+        let pairs: Vec<[String; 2]> = serde_json::from_str(json)
+            .unwrap_or_else(|e| panic!("bad platform-labels reply ({e}): {reply}"));
+        pairs.into_iter().map(|[l, p]| (l, p)).collect()
+    }
+
     /// Every line of text on screen with its box (logical pixels), its group and the string as drawn: the reply of
     /// `text-bounds`, `[[x, y, w, h, group, "text"], ...]`.
     pub fn text_lines(&mut self) -> Vec<TextLine> {

@@ -164,11 +164,14 @@ spans of one row (a styled line's) are laid end to end, a space between two that
 
 `native_screen` compares the frame's strings with the sidecar after it has compared the pixels, and a missing sidecar
 fails (`ParityFailure::Text` for a difference, with a unified diff of golden against drawn). On Linux every line must be
-equal byte for byte. On macOS, and in the one-system-font control run (`assert_native_screen_with`, whose host fonts are
-not the ones that made the golden), spaces and tabs are removed from both sides of a box first, so wrap points do not
-count, and then the box must be equal, except for a cut: a drawn box that ends in "…" must be a prefix of the golden's box
-(with its own trailing "…" removed), and a golden box that Linux cut with "…" but macOS draws in full must be a prefix of
-the drawn box. Web-referenced screens have no sidecar and keep the mask only.
+equal byte for byte, except for a cut. On macOS, and in the one-system-font control run (`assert_native_screen_with`, whose
+host fonts are not the ones that made the golden), spaces and tabs are removed from both sides of a box first, so wrap points
+do not count, and then the box must be equal, except for a cut. **A cut is compared by prefix on every OS** (ruling R15): a
+line either side drew ending in "…" matches when the text before the "…" is a prefix of the other side's (both cut: the
+shorter of the two a prefix of the longer; one cut: its text a prefix of the other, whole, line), never with an empty prefix;
+the fonts of the machine decide where a line is cut. On macOS the golden's platform labels ("Ctrl K", "Linux") first go through
+the app's own key-label pairs (ruling R16, `key_labels.rs`, TOLERANCES.md). A drawn fixture runs in UTC, so a local time in a
+sidecar is the UTC one (`format::pin_utc`). Web-referenced screens have no sidecar and keep the mask only.
 
 `DILLA_PARITY_BLESS=1` writes the picture and its sidecar together; `DILLA_PARITY_BLESS=text` writes only the sidecars (the
 one-time bless of desktop polish 2, which added all of them). Read a changed sidecar next to its picture before committing

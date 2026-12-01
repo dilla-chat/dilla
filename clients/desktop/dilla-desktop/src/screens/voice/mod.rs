@@ -5287,11 +5287,7 @@ fn preview(state: &AppState, channel: &Channel, cx: &App) -> AnyElement {
 
 /// The shortcut keycaps of the call bar's mute and deafen (shortcuts.ts `voiceKeycapText`).
 fn keycaps() -> (&'static str, &'static str) {
-    if cfg!(target_os = "macos") {
-        ("⌘⇧M", "⌘⇧D")
-    } else {
-        ("Ctrl⇧M", "Ctrl⇧D")
-    }
+    crate::key_labels::voice_keycaps(crate::key_labels::IS_APPLE)
 }
 
 /// A keycap split where the web's JetBrains Mono subset lacks a glyph (`mono_covers` is the embedded full face, so the

@@ -20,4 +20,4 @@ pub use driver::{Driver, ElementInfo, NoReply, TextLine, nested_cargo, target_di
 pub use glyphs::{GlyphCoverage, glyph_coverage};
 pub use image::RgbaImage;
 pub use screen::{Bless, ScreenReport, assert_screen, text_mask};
-pub use text_check::{TextRule, compare_text, sidecar_of};
+pub use text_check::{TextRule, compare_text, map_platform_labels, sidecar_of};

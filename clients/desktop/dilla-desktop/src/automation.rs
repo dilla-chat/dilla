@@ -22,6 +22,8 @@
 //! text-bounds             -> ok <json>                          (every painted text line as `[x, y, w, h, group, "text"]`,
 //!                                                                logical pixels, the text as drawn after any ellipsis cut;
 //!                                                                the wrapped lines of one paragraph share a group)
+//! platform-labels         -> ok <json>                          (`[[linux form, this platform's form], ...]` of every label that
+//!                                                                reads differently here, from `crate::key_labels`; `[]` on Linux)
 //! elements                -> ok [<id> <x> <y> <w> <h>[;...]]     (every tracked element of the latest frame, sorted by id)
 //! traffic-lights          -> ok <x> <y> <w> <h>                 (where macOS draws the workspace window's traffic lights,
 //!                                                                logical px: `crate::MAC_TRAFFIC_LIGHTS`)
@@ -1401,6 +1403,16 @@ fn handle(session: &mut Session, line: &str) -> Option<String> {
         (Some("text-bounds"), None, None) => {
             format!("ok {}", text_bounds_json(&session.text_bounds()))
         }
+        (Some("platform-labels"), None, None) => {
+            let pairs: Vec<[String; 2]> = crate::key_labels::platform_label_pairs()
+                .into_iter()
+                .map(|(l, p)| [l, p])
+                .collect();
+            format!(
+                "ok {}",
+                serde_json::to_string(&pairs).expect("string pairs are JSON")
+            )
+        }
         (Some("a11y"), None, None) => match session.a11y() {
             json if json.is_empty() => "none".to_owned(),
             json => format!("ok {json}"),
@@ -1475,6 +1487,8 @@ pub fn run(args: Vec<String>) {
     // environment is bypassed by `LANGUAGE` on Unix and not read at all on macOS.
     if drawn_fixture {
         crate::format::pin_locale("en-US");
+        // And in the web shooter's zone, UTC: the process's `TZ` and the machine's zone decide nothing a frame draws.
+        crate::format::pin_utc();
     }
     let mut session = Session::open(mode);
     // A drawn fixture's clock is frozen (the web shooter's is): a toast stays on screen for the frame.

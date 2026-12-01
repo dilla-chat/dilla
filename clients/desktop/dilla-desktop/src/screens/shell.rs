@@ -1385,11 +1385,7 @@ impl ShellView {
 }
 
 /// The ⌘K / Ctrl K hint of the search field.
-const SEARCH_HINT: &str = if cfg!(target_os = "macos") {
-    "⌘ K"
-} else {
-    "Ctrl K"
-};
+const SEARCH_HINT: &str = crate::key_labels::search_hint(crate::key_labels::IS_APPLE);
 
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

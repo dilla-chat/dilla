@@ -148,19 +148,76 @@ fn squeezed(line: &str) -> String {
     line.chars().filter(|c| *c != ' ' && *c != '\t').collect()
 }
 
-/// `WholeLines` on one box: exact once spaces and tabs are gone, except for a cut. A drawn box that ends in "…" must be
-/// a prefix of the expected one (with its own trailing "…" removed); an expected box that ends in "…" (the Linux cut)
-/// that is drawn in full must be a prefix of the drawn one.
+/// The cut rule (ruling R15, on every OS): where a line is cut with "…" depends on the fonts of the machine that drew it, so a
+/// line either side drew cut is compared by prefix. `None`: neither side is cut (the caller compares them its own way).
+///
+/// - Both cut: the shorter text before the "…" is a prefix of the longer.
+/// - One cut: its text before the "…" is a prefix of the other, whole line (a shorter whole line is a changed text, not a cut).
+/// - The prefix is never empty: a bare "…" says nothing.
+fn cut_matches(expected: &str, drawn: &str) -> Option<bool> {
+    let (e_cut, d_cut) = (expected.ends_with('…'), drawn.ends_with('…'));
+    if !e_cut && !d_cut {
+        return None;
+    }
+    let (e, d) = (
+        expected.strip_suffix('…').unwrap_or(expected),
+        drawn.strip_suffix('…').unwrap_or(drawn),
+    );
+    Some(match (e_cut, d_cut) {
+        (true, true) => {
+            let (short, long) = if e.len() <= d.len() { (e, d) } else { (d, e) };
+            !short.is_empty() && long.starts_with(short)
+        }
+        (true, false) => !e.is_empty() && d.starts_with(e),
+        (false, true) => !d.is_empty() && e.starts_with(d),
+        (false, false) => unreachable!("one side is cut"),
+    })
+}
+
+/// `Exact` on one box: the same bytes, or a cut ([`cut_matches`]).
+fn exact_line_matches(expected: &str, drawn: &str) -> bool {
+    expected == drawn || cut_matches(expected, drawn).unwrap_or(false)
+}
+
+/// `WholeLines` on one box: exact once spaces and tabs are gone, or a cut ([`cut_matches`]).
 fn whole_line_matches(expected: &str, drawn: &str) -> bool {
     let (e, d) = (squeezed(expected), squeezed(drawn));
-    // A cut shows at least one character: a bare "…" says nothing, so it matches nothing.
-    if let Some(shown) = d.strip_suffix('…') {
-        return !shown.is_empty() && e.strip_suffix('…').unwrap_or(&e).starts_with(shown);
+    e == d || cut_matches(&e, &d).unwrap_or(false)
+}
+
+/// The golden's platform labels as this platform's app prints them: each `(linux form, this platform's form)` pair, which the
+/// app derives from its own key-label formatter (`platform-labels` of the automation interface: no table lives here), is
+/// put through `expected`, longest first, wherever the linux form stands as a whole token ("Ctrl" in "Ctrl K" and "Ctrl⇧M",
+/// not in "Control" or "Ctrlx"). On Linux the pairs are empty.
+pub fn map_platform_labels(expected: &str, pairs: &[(String, String)]) -> String {
+    let mut ordered: Vec<&(String, String)> = pairs
+        .iter()
+        .filter(|(l, p)| l != p && !l.is_empty())
+        .collect();
+    ordered.sort_by_key(|(l, _)| std::cmp::Reverse(l.chars().count()));
+    let mut out = expected.to_owned();
+    for (linux, here) in ordered {
+        let mut mapped = String::with_capacity(out.len());
+        let mut rest = out.as_str();
+        let mut before: Option<char> = None;
+        while let Some(at) = rest.find(linux.as_str()) {
+            let (head, tail) = rest.split_at(at);
+            let after = tail[linux.len()..].chars().next();
+            let prev = head.chars().last().or(before);
+            let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+            mapped.push_str(head);
+            if word(prev) || word(after) {
+                mapped.push_str(linux);
+            } else {
+                mapped.push_str(here);
+            }
+            before = linux.chars().last();
+            rest = &tail[linux.len()..];
+        }
+        mapped.push_str(rest);
+        out = mapped;
     }
-    if let Some(shown) = e.strip_suffix('…') {
-        return !shown.is_empty() && d.starts_with(shown);
-    }
-    e == d
+    out
 }
 
 /// Compares the golden's sidecar `expected` with the strings `drawn`. The `Err` holds a unified line diff of the
@@ -170,7 +227,9 @@ pub fn compare_text(expected: &str, drawn: &[TextLine], rule: TextRule) -> Resul
     let want: Vec<&str> = expected.lines().collect();
     let got: Vec<&str> = actual.lines().collect();
     let same = match rule {
-        TextRule::Exact => want == got,
+        TextRule::Exact => {
+            want.len() == got.len() && want.iter().zip(&got).all(|(e, d)| exact_line_matches(e, d))
+        }
         TextRule::WholeLines => {
             want.len() == got.len() && want.iter().zip(&got).all(|(e, d)| whole_line_matches(e, d))
         }
@@ -276,7 +335,72 @@ mod tests {
         let expected = "Pick a conversation or start one\n";
         compare_text(expected, &lines(&["Pick a conv…"]), TextRule::WholeLines).expect("a cut");
         assert!(compare_text(expected, &lines(&["Pick a cam…"]), TextRule::WholeLines).is_err());
-        assert!(compare_text(expected, &lines(&["Pick a conv…"]), TextRule::Exact).is_err());
+        // R15: a cut is compared by prefix on every OS, so Linux accepts it too.
+        compare_text(expected, &lines(&["Pick a conv…"]), TextRule::Exact).expect("a cut, Linux");
+        assert!(compare_text(expected, &lines(&["Pick a cam…"]), TextRule::Exact).is_err());
+    }
+
+    /// R15: where a line is cut moved with the runner's fonts ("mess…" on one machine, "messa…" on another): either cut is a
+    /// prefix of the other, on Linux as on macOS, and an uncut line stays exact on Linux.
+    #[test]
+    fn a_cut_that_moved_still_matches_on_linux() {
+        let golden = "Appends ¯\\\\_(ツ)_/¯ to your mess…\n";
+        let longer = lines(&["Appends ¯\\_(ツ)_/¯ to your messa…"]);
+        compare_text(golden, &longer, TextRule::Exact).expect("a longer cut");
+        let shorter = lines(&["Appends ¯\\_(ツ)_/¯ to your me…"]);
+        compare_text(golden, &shorter, TextRule::Exact).expect("a shorter cut");
+        let whole = lines(&["Appends ¯\\_(ツ)_/¯ to your message"]);
+        compare_text(golden, &whole, TextRule::Exact).expect("drawn whole, golden cut");
+        // A different text is not a cut of it.
+        let other = lines(&["Appends ¯\\_(ツ)_/¯ to our messa…"]);
+        assert!(compare_text(golden, &other, TextRule::Exact).is_err());
+        // The uncut side must reach the cut side's prefix: a shorter whole line is a changed text.
+        let shorter_whole = lines(&["Appends ¯\\_(ツ)_/¯ to your m"]);
+        assert!(compare_text(golden, &shorter_whole, TextRule::Exact).is_err());
+    }
+
+    #[test]
+    fn uncut_lines_stay_exact_on_linux() {
+        assert!(
+            compare_text(
+                "Pick a conversation\n",
+                &lines(&["Pick a conversatio"]),
+                TextRule::Exact
+            )
+            .is_err()
+        );
+        assert!(
+            compare_text(
+                "Pick a conversation\n",
+                &lines(&["Pick a conversationn"]),
+                TextRule::Exact
+            )
+            .is_err()
+        );
+    }
+
+    /// The app's own platform labels ("Ctrl K" on Linux, "⌘ K" on macOS): the golden's labels are put through the pairs the
+    /// app derives from its own formatter, longest first, whole tokens only.
+    #[test]
+    fn platform_labels_map_through_the_apps_pairs() {
+        let pairs = vec![
+            ("Ctrl".to_owned(), "⌘".to_owned()),
+            ("Ctrl K".to_owned(), "⌘ K".to_owned()),
+            ("Ctrl⇧M".to_owned(), "⌘⇧M".to_owned()),
+            ("Linux".to_owned(), "macOS".to_owned()),
+        ];
+        let golden = "Ctrl K\nCtrl\nCtrl⇧M\nDilla on Linux\nControl panel\nCtrlx\n";
+        assert_eq!(
+            map_platform_labels(golden, &pairs),
+            "⌘ K\n⌘\n⌘⇧M\nDilla on macOS\nControl panel\nCtrlx\n"
+        );
+        assert_eq!(map_platform_labels(golden, &[]), golden);
+    }
+
+    #[test]
+    fn a_bare_ellipsis_still_matches_itself_only() {
+        compare_text("…\n", &lines(&["…"]), TextRule::Exact).expect("equal bytes");
+        assert!(compare_text("…\n", &lines(&["x"]), TextRule::Exact).is_err());
     }
 
     #[test]
