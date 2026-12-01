@@ -4097,6 +4097,25 @@ fn an_arrow_selection_reveals_its_strip_tile(cx: &mut TestAppContext) {
         (f32::from(tile.right()) - f32::from(strip.right() - gap)).abs() <= 1.0,
         "scrolled just enough, not centred: {tile:?} in {strip:?}"
     );
+    // Back to the first strip tile: the strip returns to its start, one gap inside its left edge.
+    for _ in 0..8 {
+        press(cx, "left");
+        redraw(cx);
+    }
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.selected), 1);
+    assert_eq!(
+        area(cx, |ui| ui.strip_scroll.offset().x),
+        gpui::px(0.0),
+        "the strip is back at its start"
+    );
+    let tile0 = cx.debug_bounds("voice-strip-tile-0").expect("tile 0");
+    assert!(
+        (f32::from(tile0.left()) - f32::from(strip.left() + gap)).abs() <= 1.0,
+        "tile 0 sits one gap inside the left edge: {tile0:?} in {strip:?}"
+    );
+    press(cx, "right");
+    redraw(cx);
     let before = area(cx, |ui| ui.strip_scroll.offset());
     press(cx, "left");
     redraw(cx);
@@ -4133,11 +4152,27 @@ fn selecting_the_main_tile_scrolls_nothing(cx: &mut TestAppContext) {
     redraw(cx);
     assert_eq!(area(cx, |ui| ui.selected), 0);
     assert_eq!(area(cx, |ui| ui.strip_scroll.offset()), scrolled);
-    // By the pointer: a click on the main tile.
-    let stage = cx.debug_bounds("voice-stage-root").expect("the stage");
+    // By the pointer: a click on a strip tile makes it the main tile, which is not in the strip.
     let strip = cx.debug_bounds("voice-film-strip").expect("the strip");
-    let main = gpui::point(stage.center().x, (stage.top() + strip.top()) / 2.0);
-    cx.simulate_click(main, gpui::Modifiers::none());
+    let clicked = [
+        "voice-strip-tile-0",
+        "voice-strip-tile-1",
+        "voice-strip-tile-2",
+        "voice-strip-tile-3",
+        "voice-strip-tile-4",
+        "voice-strip-tile-5",
+    ]
+    .into_iter()
+    .filter_map(|id| cx.debug_bounds(id))
+    .find(|b| b.left() >= strip.left() + gpui::px(10.0) && b.right() <= strip.right())
+    .expect("a strip tile in view");
+    let before = area(cx, |ui| ui.focused.clone());
+    cx.simulate_click(clicked.center(), gpui::Modifiers::none());
     redraw(cx);
+    assert_ne!(
+        area(cx, |ui| ui.focused.clone()),
+        before,
+        "the click moved the tile to the main view"
+    );
     assert_eq!(area(cx, |ui| ui.strip_scroll.offset()), scrolled);
 }

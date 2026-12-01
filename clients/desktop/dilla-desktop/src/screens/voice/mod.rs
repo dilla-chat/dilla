@@ -3508,8 +3508,8 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
             // never widen the stage past the window.
             .child(div().flex_none().w_0().min_w_full().flex().child({
                 // The tiles' holders are the scroll container's own children, which GPUI measures to scroll one into
-                // view ([`reveal_selected`]). Each holder carries the gap after its tile, so a tile revealed at the end
-                // stops one gap short of it, as the padding does; the first and last holder's auto margins centre them
+                // view ([`reveal_selected`]). Each holder carries the gap after its tile (the first also the gap before it), so a tile revealed at either
+                // end stops one gap short of it; the first and last holder's auto margins centre them
                 // while they fit and leave them scrollable from the start when they do not.
                 let count = views.len();
                 div()
@@ -3520,7 +3520,6 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                     .min_w_0()
                     .mx(px(-m::TILE_GAP))
                     .flex()
-                    .pl(px(m::TILE_GAP))
                     .overflow_x_scroll()
                     .children(
                         views
@@ -3531,7 +3530,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                                 div()
                                     .flex_none()
                                     .pr(px(m::TILE_GAP))
-                                    .when(i == 0, |d| d.ml_auto())
+                                    .when(i == 0, |d| d.pl(px(m::TILE_GAP)).ml_auto())
                                     .when(i + 1 == count, |d| d.mr_auto())
                                     .child(stage_tile_enter(
                                         div()
@@ -3685,7 +3684,12 @@ fn reveal_selected(ui: &VoiceUi) {
         return;
     };
     let keys = tiles(&ui.state, channel);
-    let Some(focused) = ui.focused.as_ref().filter(|_| keys.len() > 1) else {
+    // The same test the stage draws its strip by: a focused, shown tile and another one beside it.
+    let Some(focused) = ui
+        .focused
+        .as_ref()
+        .filter(|k| keys.len() > 1 && !media_hidden(&ui.state, channel) && keys.contains(k))
+    else {
         return;
     };
     let selected = ui.selected.min(keys.len().saturating_sub(1));
