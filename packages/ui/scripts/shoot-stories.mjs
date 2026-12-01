@@ -115,7 +115,7 @@ export async function resolveExistingInRoot(root, urlPath) {
   }
 }
 
-/** Every regular file under root, read into memory once, keyed by request path; a symlink that leaves root is left out. */
+/** Every regular file under root, read into memory once, keyed by its decoded request path; a symlink that leaves root is left out. */
 export async function loadCatalog(root) {
   const files = new Map();
   async function visit(directory) {
@@ -125,11 +125,24 @@ export async function loadCatalog(root) {
       const urlPath = '/' + path.relative(root, file).split(path.sep).map(encodeURIComponent).join('/');
       const real = await resolveExistingInRoot(root, urlPath);
       if (real === null || !(await fsp.stat(real)).isFile()) continue;
-      files.set(urlPath, { type: contentType(file), body: await fsp.readFile(real) });
+      files.set('/' + path.relative(root, file).split(path.sep).join('/'), { type: contentType(file), body: await fsp.readFile(real) });
     }
   }
   await visit(root);
   return files;
+}
+
+/** The catalog file a request path names, or undefined (a 404), also for a malformed escape. */
+export function catalogEntry(files, pathname) {
+  if (pathname === '/') return files.get('/index.html');
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch (e) {
+    if (e instanceof URIError) return undefined;
+    throw e;
+  }
+  return files.get(decoded);
 }
 
 /**
@@ -145,8 +158,7 @@ export async function serveFromDisk(context, port, root) {
     const request = route.request();
     const method = request.method();
     if (method !== 'GET' && method !== 'HEAD') { await route.fulfill({ status: 405, headers: { allow: 'GET, HEAD' } }); return; }
-    const pathname = new URL(request.url()).pathname;
-    const file = files.get(pathname === '/' ? '/index.html' : decodeURI(pathname));
+    const file = catalogEntry(files, new URL(request.url()).pathname);
     if (file === undefined) { await route.fulfill({ status: 404 }); return; }
     await route.fulfill({ status: 200, contentType: file.type, body: method === 'HEAD' ? Buffer.alloc(0) : file.body });
   });

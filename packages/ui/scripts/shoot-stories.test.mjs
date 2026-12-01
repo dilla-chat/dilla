@@ -6,7 +6,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import { THEMES, VIEWPORT, selectStories, storyUrl, outFile, contentType, resolveInRoot, resolveExistingInRoot, parseViewport, splitViewportArg, shoot, PHONE_VIEWPORT, declaredViewport, shootsAt } from './shoot-stories.mjs';
+import { THEMES, VIEWPORT, selectStories, storyUrl, outFile, contentType, resolveInRoot, resolveExistingInRoot, parseViewport, splitViewportArg, shoot, loadCatalog, catalogEntry, PHONE_VIEWPORT, declaredViewport, shootsAt } from './shoot-stories.mjs';
 
 const index = {
   v: 5,
@@ -150,5 +150,23 @@ import('./assets/story.js');
   } finally {
     await new Promise(resolve => listener.close(() => resolve()));
     await fsp.rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('the catalog serves a file whose name has a space or a percent sign, and a malformed escape is a 404', async () => {
+  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'dilla-shoot-catalog-'));
+  try {
+    await fsp.mkdir(path.join(root, 'assets'));
+    await fsp.writeFile(path.join(root, 'assets', 'a b.js'), 'space');
+    await fsp.writeFile(path.join(root, 'assets', '100%.css'), 'percent');
+    await fsp.writeFile(path.join(root, 'index.html'), 'index');
+    const files = await loadCatalog(root);
+    assert.equal(catalogEntry(files, '/assets/a%20b.js')?.body.toString(), 'space');
+    assert.equal(catalogEntry(files, '/assets/100%25.css')?.body.toString(), 'percent');
+    assert.equal(catalogEntry(files, '/')?.body.toString(), 'index');
+    assert.equal(catalogEntry(files, '/assets/%E0%A4%A'), undefined);
+    assert.equal(catalogEntry(files, '/assets/missing.js'), undefined);
+  } finally {
+    await fsp.rm(root, { recursive: true, force: true });
   }
 });
