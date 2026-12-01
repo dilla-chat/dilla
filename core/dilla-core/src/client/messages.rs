@@ -2646,6 +2646,38 @@ mod bot_send_intent_tests {
         }
     }
 
+    /// A pending proposal is transient for a Bot send (`E_CORE_PENDING`, helper status 6, retried by the caller)
+    /// and keeps `E_CORE_STATE` for every other sender, which matches on that code.
+    #[test]
+    fn a_pending_proposal_is_pending_for_a_bot_send_and_a_state_refusal_for_others() {
+        let conn = connection();
+        let mut core = bot(conn.clone());
+        let request = request();
+        conn.lock()
+            .expect("connection")
+            .execute(
+                "INSERT INTO app_proposals(group_id,ref,epoch) VALUES(?1,?2,0)",
+                params![GROUP.as_slice(), [0xee_u8; 32].as_slice()],
+            )
+            .expect("a proposal is pending");
+        let refused = core
+            .bot_send_prepare(&OPERATION, &ATTEMPT, &GROUP, &request, 1_800_000_001, 7)
+            .expect_err("bot send refused");
+        assert_eq!(refused.code, E_CORE_PENDING);
+        assert_eq!(refused.detail, "proposals are pending");
+        let queued = core
+            .send_prepare(&GROUP, &request, 1_800_000_002)
+            .expect("queue an ordinary message");
+        let (message, _) = decode_strict(&queued, |d| {
+            d.array(1)?;
+            Ok((d.bytes_exact::<16>()?, ()))
+        })
+        .expect("message id");
+        let refused = core.send_encrypt(&message).expect_err("send refused");
+        assert_eq!(refused.code, E_CORE_STATE);
+        assert_eq!(refused.detail, "proposals are pending");
+    }
+
     #[test]
     fn inactive_send_group_refuses_preparing_retry_and_closed_successor_without_writes() {
         for deleted in [false, true] {

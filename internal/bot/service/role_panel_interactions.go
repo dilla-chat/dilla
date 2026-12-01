@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
+	"github.com/dilla-chat/dilla/internal/bot/helper"
 	"github.com/dilla-chat/dilla/internal/bot/protocol"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/id"
@@ -156,6 +157,12 @@ func (h RolePanelInteractions) publish(ctx context.Context, actor InteractionAct
 		}
 		receipt, err = h.Sender.Send(ctx, h.Session, SendInput{OperationID: request.RequestID, AttemptID: attempt, PredecessorAttemptID: predecessor,
 			GroupID: group, RequestBody: body, OriginalNow: uint64(created), ExpectedGeneration: discovery.Generation})
+		var busy *helper.StatusError
+		if errors.As(err, &busy) && busy.Status == helperStatusBusy {
+			// The coordinator already waited for the Bot's group to settle; it did not. Nothing was posted.
+			slog.InfoContext(ctx, "bot role panel not posted", "stage", "send", "reason", "helper_busy", "attempts", n+1)
+			return InteractionResult{Status: interactionStatusUnavailable}, nil
+		}
 		if err != nil {
 			return InteractionResult{}, err
 		}

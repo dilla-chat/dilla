@@ -82,9 +82,10 @@ type SendCoordinator struct {
 }
 
 const (
-	// helperStatusBusy is the frozen protocol 10 helper status 6. For a send it means the Bot's group is only
-	// settling (a proposal, an unmerged commit or an earlier message not yet resolved is pending), never a verdict on
-	// the attempt; a permanent refusal is status 4 (conflict) or 5 and fails at once.
+	// helperStatusBusy is the frozen protocol 10 helper status 6: a transient refusal, never a verdict on the attempt.
+	// For a send it comes from the core's pending group (a proposal, an unmerged commit or an earlier message not yet
+	// resolved), a store lock held elsewhere, or a transfer still running; each clears by itself. A permanent refusal
+	// is status 4 (conflict) or 5 and fails at once.
 	helperStatusBusy = 6
 	// sendSettleWait and sendSettlePoll bound how long a send waits for its group to settle, when the context sets no
 	// earlier end. They are the role panel's join wait and poll.
@@ -122,9 +123,11 @@ func (s *SendCoordinator) prepareSettled(ctx context.Context, in SendInput) (nat
 			slog.InfoContext(ctx, "bot send group did not settle", "sends", sends)
 			return native.PreparedSend{}, err
 		}
+		timer := time.NewTimer(poll)
 		select {
-		case <-time.After(poll):
+		case <-timer.C:
 		case <-ctx.Done():
+			timer.Stop()
 			return native.PreparedSend{}, ctx.Err()
 		}
 	}
@@ -187,6 +190,12 @@ func (s *SendCoordinator) SendAuthorized(ctx context.Context, session SendSessio
 // authority. It recovers an existing receipt first, otherwise reconstructs the
 // same durable ciphertext and asks the server to close or resolve that attempt.
 // It never calls PostBotMessage and never creates a replacement send identity.
+//
+// Its PrepareSend replay does not wait (it must not hold a lost-authority notification). The core's "pending group"
+// refusals (proposals, an unmerged commit, a message in flight) come from the encrypt step, which a replay of an
+// already sealed attempt never reaches; if one did arrive it is status 6 (busy), a retryable failure, and no longer
+// the terminal ErrSendNotPrepared that a status-4 conflict maps to. That is correct: a pending group says nothing
+// about whether the ciphertext can be rebuilt, so the caller must keep the attempt and try again.
 func (s *SendCoordinator) ResolvePrepared(ctx context.Context, session SendSession, in SendInput) (protocol.SendReceipt, error) {
 	return s.sendAttempt(ctx, session, in, nil, true)
 }
