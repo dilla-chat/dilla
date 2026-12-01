@@ -104,7 +104,7 @@ sharing it is a grid.
   focused screen its picture as it arrives ("1440p · 30 fps", with "· audio" on your own share when its sound goes too).
   Your ping is visible to the others in the call this way.
 - **Your own share** is named "Your screen". A new share from someone else takes the focus on its own; yours does not
-  take it from what you are watching. The film strip of the other tiles scrolls when they do not fit.
+  take it from what you are watching. The film strip of the other tiles scrolls when they do not fit, and it scrolls to show the tile you select with the arrow keys.
 
 An open voice channel's call setup that nobody has used for 10 minutes is renewed by the instance the next time
 someone joins. You do not have to do anything.
@@ -435,7 +435,7 @@ more than a moment, ask the missing person to leave and join again.
 
 - No voice on a phone: there is no phone app yet.
 - Shortcuts in other apps are unavailable on a Wayland desktop without the GlobalShortcuts portal.
-- Letter chords follow the US layout on macOS and on X11 with a non-Latin layout.
+- Shortcuts in other apps follow your current keyboard layout on X11, Windows and macOS. A key your layout lacks falls back to the US key position, and if neither works the row says "This key isn’t on your current keyboard layout".
 - No ring while dilla is closed, and no answering from the notification itself.
 - No preview frames and no captions for videos; only the listed types play.
 - You cannot block a person so that their calls never ring.
