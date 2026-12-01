@@ -24,7 +24,7 @@ func TestCachesBuiltAtOnceInAFreshProcessDoNotRace(t *testing.T) {
 		wg.Wait()
 		return
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestCachesBuiltAtOnceInAFreshProcessDoNotRace$", "-test.count=1")
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestCachesBuiltAtOnceInAFreshProcessDoNotRace$", "-test.count=1")
 	cmd.Env = append(os.Environ(), "DILLA_MLSWASI_CACHE_CHILD=1")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("the fresh process failed: %v\n%s", err, out)
