@@ -1292,8 +1292,13 @@ pub fn pane(route: &Route, window: &mut Window, cx: &mut App) -> Option<AnyEleme
             .key_context("MembersPane")
             .on_action(move |_: &keys::CloseCard, window, cx| {
                 let card = close_card(w, window, cx);
-                if ui(w, cx).menu.take().is_some() && !card {
+                let menu = ui(w, cx).menu.take().is_some();
+                if menu && !card {
                     cx.refresh_windows();
+                }
+                // Nothing here took the key: it goes on to the dialog drawn inside this pane (its Escape closes it).
+                if !card && !menu {
+                    cx.propagate();
                 }
             })
             .child(list_with_overlays(&ctx, community, true, window, cx))

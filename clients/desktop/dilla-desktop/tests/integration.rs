@@ -1040,17 +1040,14 @@ fn a_confirm_dialog_unlocks_the_same_way(cx: &mut TestAppContext) {
         Some((false, Some(UNREACHABLE.to_owned()))),
         "the dialog shows why, inline"
     );
-    // The dialog's close button, the Cancel path. Escape did not close this dialog in the test window, even tabbing
-    // through the focus order (the removal's Dialog does close on Escape); see the task 2 report.
-    let close = vcx
-        .debug_bounds("dialog-close-button")
-        .expect("the dialog's close button is drawn");
-    vcx.simulate_click(close.center(), gpui::Modifiers::none());
+    // Escape with the focus in the dialog closes it (the members pane let the key through to the dialog).
+    pump(vcx);
+    vcx.simulate_keystrokes("escape");
     pump(vcx);
     assert!(
         vcx.update(|_, cx| members::moderation_dialog(id, cx))
             .is_none(),
-        "the unlocked dialog closes"
+        "Escape closes the unlocked dialog"
     );
 
     m.after_the_link_is_back();

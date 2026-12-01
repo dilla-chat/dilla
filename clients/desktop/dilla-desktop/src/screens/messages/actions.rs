@@ -19,9 +19,11 @@ use super::ui;
 use crate::slots::MessageAction;
 use crate::strings::{t, tf};
 
-/// The code of a failed client command, `None` for success: the client's own refusal code (`Sync`), `E_NETWORK` for any
-/// other failure of the call, `E_STOPPED` when the client went away before it answered (the one mapping of Shell.tsx's
-/// `report`, shared by the load-earlier read and every command that tells its person it failed).
+/// The code of a failed client command, `None` for success: the client's own refusal code (`Sync`), and per variant
+/// `E_NETWORK` (`Network`), `E_STOPPED` (`Stopped`, or the client went away before it answered), `E_REVOKED`,
+/// `E_FACTOR_REQUIRED`, `E_NO_IDENTITY`, `E_UNKNOWN_CHANNEL`, `E_STORE` and `E_RUNTIME`, so a local failure never reads as
+/// an unreachable server (the one mapping of Shell.tsx's `report`, shared by the load-earlier read and every command that
+/// tells its person it failed).
 pub fn failure_code<T, E>(r: &Result<Result<T, dilla_client::ClientError>, E>) -> Option<String> {
     match r {
         Ok(Ok(_)) => None,
