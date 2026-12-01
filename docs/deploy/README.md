@@ -514,8 +514,9 @@ and `dilla_core_wasi.wasm.prev`: one rollback set, which the next upgrade replac
 removes the staging directories an interrupted earlier run left in `$TMPDIR` (or `/tmp`): only its own
 (`dilla-install.<10 letters or digits>`, a directory of the same user, untouched for over an hour), each logged with
 its path and size. It never deletes a backup (nothing under `/var/backups`, no `*.tar.gz`) or any path it did not
-create, and has no option to. The Bot installer is the one exception, for superseded v1 database-key copies: see
-**Old key copies** under [Dilla Bot installation](#dilla-bot-installation). For a first upgrade from `in_process`, it saves `dilla.toml.prev`,
+create, and has no option to. `install-bot.sh` is the exception: after a healthy run it removes the superseded v1
+database-key copies under `/var/backups/dillabot`, and its own rollback material (see **Old key copies** under
+[Dilla Bot installation](#dilla-bot-installation)). For a first upgrade from `in_process`, it saves `dilla.toml.prev`,
 stops the old combined process, changes `livekit.mode` to `sidecar`, and starts the two services.
 That one-time migration briefly interrupts calls. Later API restarts leave the SFU running;
 media restarts end their rooms; updated community voice clients try to rejoin during the upgrade
@@ -741,8 +742,11 @@ with its path and size. That clean-up never touches `/var/backups` or a `*.tar.g
   root restore), then run the script again. The Bot itself accepts only a 0600 regular file that `dillabot` owns.
 - **Old key copies.** The copies an older `install-bot.sh` left under `/var/backups/dillabot` (they hold the
   database key) are removed only after the Bot is healthy, on a no-op run as well, and are named if kept. This is the
-  one exception to the rule that the installers never delete a backup. Only the superseded v1 database-key copies go;
-  the newest pre-upgrade copies are kept, as the signal1.1 notes describe.
+  one thing the installers delete from `/var/backups` that you might think of as a backup. After a healthy run,
+  `install-bot.sh` removes every superseded v1 database-key copy there, not just the oldest ones, and keeps none.
+  `install-bot.sh` no longer prunes to a number of copies, and `--keep-backups` is refused. Its own `bot-v1-*` and
+  `bot-upgrade-*` folder under `/var/backups/dilla` holds only the old unit and `bot.toml` once the run is healthy. A
+  rollback removes that folder after putting everything back, and an incomplete rollback keeps it.
 - **Fresh installs.** If the Bot check fails after `install.sh`, the script sets `[bot] enabled = false`,
   restarts `dilla`, and logs it. It still exits 1 and still prints the invite link.
 
