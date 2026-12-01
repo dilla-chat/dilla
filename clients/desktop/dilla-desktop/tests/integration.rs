@@ -425,24 +425,27 @@ fn thread_opens_from_pin_of_reply(cx: &mut TestAppContext) {
         dilla_desktop::screens::messages::open_pins(general, Some(&client), window, cx);
     });
     let needle = scene.needle.clone();
+    let lists_reply = |s: &AppState| {
+        s.messages.pins.get(&general).is_some_and(|p| {
+            p.iter()
+                .any(|pin| pin.msg_id == scene.reply && pin.excerpt.contains(&needle))
+        })
+    };
     until(vcx, "the pins dialog lists the reply", |vcx| {
-        let open = vcx.update(|window, cx| {
-            dilla_desktop::screens::messages::ui::handle(window, cx)
-                .is_some_and(|ui| ui.read(cx).pins == Some(general))
+        // What the dialog draws, and what its Jump reads: the state the window last drew with. The client's own state
+        // runs ahead of it (it is published from the client's runtime, and the window takes it on its next turn), so a
+        // pin seen there may not be the dialog's yet; jumping then finds no pin and no row, and says "not loaded".
+        let (open, listed) = vcx.update(|window, cx| {
+            dilla_desktop::screens::messages::ui::handle(window, cx).map_or((false, false), |ui| {
+                let ui = ui.read(cx);
+                (
+                    ui.pins == Some(general),
+                    ui.ctx.as_ref().is_some_and(|ctx| lists_reply(&ctx.state)),
+                )
+            })
         });
         // The dialog reloads its list as it opens; a pin made since is read again.
-        let listed = scene
-            .ada
-            .state()
-            .borrow()
-            .messages
-            .pins
-            .get(&general)
-            .is_some_and(|p| {
-                p.iter()
-                    .any(|pin| pin.msg_id == scene.reply && pin.excerpt.contains(&needle))
-            });
-        if open && !listed {
+        if open && !lists_reply(&scene.ada.state().borrow()) {
             let reload = scene.ada.messages().load_pins(general);
             drop(reload);
         }
