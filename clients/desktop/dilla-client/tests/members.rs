@@ -983,7 +983,7 @@ mod live {
     use super::*;
     use dilla_client::Client;
     use dilla_client::features::moderation::BanLength;
-    use dilla_client::state::{AppState, ChannelId, TimelineItemState};
+    use dilla_client::state::{AppState, ChannelId, MessageId, TimelineItemState};
     use dilla_client::testing::host::{
         Host, Person, clear_session, community, sign_up, start, start_host, wait_for,
     };
@@ -1392,18 +1392,23 @@ mod live {
         sees(&owner, ch, ps[1].user_id, "after the timeout").await;
     }
 
-    /// e2e/web/timeout.spec.ts ("A timed out member can still remove their own message"), Task 28 item 13: the timed-out
-    /// path of a delete. Ada's own message from before her timeout is deleted while she is timed out: the delete is not
-    /// refused, and it reaches the owner.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
-    async fn a_timed_out_member_still_deletes_their_own_message() {
-        let (_host, ps, c) = people("t28-timeout-delete", 2).await;
+    /// Ada's own message, sent and seen by the owner, and its id; ada and the owner both hold the channel open.
+    async fn own_message(
+        name: &str,
+    ) -> (
+        Host,
+        Vec<Person>,
+        CommunityId,
+        Client,
+        Client,
+        ChannelId,
+        MessageId,
+    ) {
+        let (host, ps, c) = people(name, 2).await;
         let c = CommunityId(c);
         let (owner, ada) = (start(&ps[0]).await, start(&ps[1]).await);
         listed(&owner, c, 2).await;
         listed(&ada, c, 2).await;
-        let ada_id = UserId(ps[1].user_id);
         let ch = general(&owner, c).await;
         general(&ada, c).await;
         owner.open_channel(ch).await.unwrap().expect("owner opens");
@@ -1418,7 +1423,26 @@ mod live {
             .and_then(|t| t.items.iter().find(|i| i.body == "delete target"))
             .and_then(|i| i.msg_id)
             .expect("her message's id");
+        (host, ps, c, owner, ada, ch, msg)
+    }
 
+    async fn deleted_at(owner: &Client, ch: ChannelId, msg: MessageId) {
+        wait_for(
+            owner,
+            Duration::from_secs(30),
+            "the delete at the owner",
+            |s| {
+                s.timelines.get(&ch).is_some_and(|t| {
+                    t.items
+                        .iter()
+                        .any(|i| i.msg_id == Some(msg) && i.state == TimelineItemState::Deleted)
+                })
+            },
+        )
+        .await;
+    }
+
+    async fn times_out(owner: &Client, c: CommunityId, ada_id: UserId) {
         owner
             .moderation()
             .timeout(c, ada_id, TimeoutLength::TenMinutes)
@@ -1433,25 +1457,112 @@ mod live {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    /// e2e/web/timeout.spec.ts ("A timed out member can still remove their own message"), Task 28 item 13: the timed-out
+    /// path of a delete. Ada's own message from before her timeout is deleted while she is timed out: the delete is not
+    /// refused, and it reaches the owner. Polish 2 task 3, the stale case: Ada's copy does not know of her timeout, so
+    /// the delete goes as a fold, the instance refuses it, and the engine's hook reads her timeout once and deletes the
+    /// message through the instance.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+    async fn a_timed_out_member_still_deletes_their_own_message() {
+        let (_host, ps, c, owner, ada, ch, msg) = own_message("t28-timeout-delete").await;
+        let ada_id = UserId(ps[1].user_id);
+        times_out(&owner, c, ada_id).await;
+        assert!(
+            ada.state()
+                .borrow()
+                .people
+                .timeouts
+                .get(&c)
+                .is_none_or(|t| !t.contains_key(&ada_id)),
+            "ada's copy does not know of her timeout"
+        );
 
         ada.messages()
             .delete(ch, msg)
             .await
             .unwrap()
             .expect("a timed-out member's own delete is not refused");
+        deleted_at(&owner, ch, msg).await;
+        wait_for(&ada, Duration::from_secs(10), "ada's copy repaired", |s| {
+            s.people
+                .timeouts
+                .get(&c)
+                .is_some_and(|t| t.contains_key(&ada_id))
+        })
+        .await;
+        assert_eq!(
+            ada.fold_refusals(),
+            1,
+            "the refused fold reached the hook once"
+        );
+        // The failed fold leaves her outbox: no pending delete is left on any row.
         wait_for(
-            &owner,
-            Duration::from_secs(30),
-            "the delete at the owner",
+            &ada,
+            Duration::from_secs(10),
+            "the failed fold discarded",
             |s| {
-                s.timelines.get(&ch).is_some_and(|t| {
-                    t.items
-                        .iter()
-                        .any(|i| i.msg_id == Some(msg) && i.state == TimelineItemState::Deleted)
-                })
+                s.timelines
+                    .get(&ch)
+                    .is_some_and(|t| t.items.iter().all(|i| i.actions.is_empty()))
             },
         )
         .await;
+    }
+
+    /// Polish 2 task 3: Ada's copy already knows of her timeout, so the delete goes through the instance at once and no
+    /// fold is refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+    async fn a_timed_out_member_whose_copy_knows_deletes_through_the_instance() {
+        let (_host, ps, c, owner, ada, ch, msg) = own_message("t3-timeout-known").await;
+        let ada_id = UserId(ps[1].user_id);
+        times_out(&owner, c, ada_id).await;
+        assert!(
+            ada.moderation()
+                .timeout_of(c, ada_id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        ada.messages()
+            .delete(ch, msg)
+            .await
+            .unwrap()
+            .expect("a timed-out member's own delete is not refused");
+        deleted_at(&owner, ch, msg).await;
+        assert_eq!(ada.fold_refusals(), 0, "no fold was refused");
+    }
+
+    /// Polish 2 task 3: a delete by a member who is not timed out reads no timeout from the instance.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+    async fn a_normal_delete_reads_no_timeout() {
+        let (_host, _ps, _c, owner, ada, ch, msg) = own_message("t3-normal-delete").await;
+        let patterns = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = patterns.clone();
+        ada.set_route_observer(Some(std::sync::Arc::new(move |pattern: &str, _ms: f64| {
+            seen.lock().unwrap().push(pattern.to_owned());
+        })));
+
+        ada.messages()
+            .delete(ch, msg)
+            .await
+            .unwrap()
+            .expect("her own delete");
+        deleted_at(&owner, ch, msg).await;
+        let read: Vec<String> = patterns
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.ends_with("/timeout"))
+            .cloned()
+            .collect();
+        assert!(read.is_empty(), "timeout reads: {read:?}");
+        assert_eq!(ada.fold_refusals(), 0);
     }
 
     /// e2e/web/membership.spec.ts (`a kicked browser is told and loses the server, and after re-admission messages flow

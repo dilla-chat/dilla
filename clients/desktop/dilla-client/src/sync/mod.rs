@@ -263,6 +263,10 @@ pub trait SyncHooks: Send + Sync {
         _seq: u64,
     ) {
     }
+    /// The instance refused the own outbox row `msg` of `group` for good (send.ts `drainOne`'s catch-all: the row is
+    /// failed): its kind, the message it folds onto and the refusal's code. The messages area repairs a delete refused
+    /// because its own copy of the member's timeout was stale ([`crate::features::messages`]).
+    fn fold_refused(&self, _group: Gid, _msg: Gid, _kind: u8, _target: Option<Gid>, _code: &str) {}
 }
 
 /// The gateway's lifecycle as the model sees it.
@@ -328,6 +332,8 @@ pub struct Engine {
     gateway: Mutex<Option<Arc<WsGateway>>>,
     /// How many sends a leaf verdict refused and [`Engine::send_with_trust_retry`] queued again (tests read it).
     trust_retries: std::sync::atomic::AtomicU64,
+    /// How many own rows the instance refused for good and [`SyncHooks::fold_refused`] was told of (tests read it).
+    fold_refusals: std::sync::atomic::AtomicU64,
     /// Held over a send's `send_prepare` and the push of its id onto `queued`, and over a drain's outbox read and the
     /// `queued` it ranks by ([`Engine::queue_prepared`], [`Engine::outbox_in_queue_order`]): local core calls only.
     prepare_gate: tokio::sync::Mutex<()>,
@@ -370,6 +376,7 @@ impl Engine {
             trust: tokio::sync::Mutex::default(),
             trust_pass: trust::TrustPass::default(),
             trust_retries: std::sync::atomic::AtomicU64::new(0),
+            fold_refusals: std::sync::atomic::AtomicU64::new(0),
             prepare_gate: tokio::sync::Mutex::const_new(()),
             gateway: Mutex::new(None),
         })
@@ -2170,6 +2177,13 @@ impl Engine {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// How many own rows the instance refused for good, each told to [`SyncHooks::fold_refused`] (feature `testing`).
+    #[cfg(feature = "testing")]
+    pub fn fold_refusals(&self) -> u64 {
+        self.fold_refusals
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// send.ts `sendRequest`'s queueing: the core's refusal is answered at once and nothing else runs.
     async fn send_prepared(
         self: &Arc<Self>,
@@ -2624,6 +2638,10 @@ impl Engine {
             _ => {
                 fail(&self, e.code.clone()).await;
                 self.hooks.group_changed(g);
+                self.fold_refusals
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.hooks
+                    .fold_refused(g, msg, row.kind, row.reply_to, &e.code);
                 self.request_drain(g);
             }
         }
