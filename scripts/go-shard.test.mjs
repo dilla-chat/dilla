@@ -244,3 +244,9 @@ test('the_go_walk_never_names_target', () => {
   delete tree['main.go'];
   assert.deepEqual(moduleRoots('/r', { readdir }), ['./cmd/...', './internal/...']);
 });
+
+test('the real repo: the Go roots include cmd and internal and never match target or node_modules', () => {
+  const roots = moduleRoots(ROOT);
+  assert.ok(roots.includes('./cmd/...') && roots.includes('./internal/...'), roots.join(' '));
+  assert.ok(!roots.some((r) => /(^|\/)(target|node_modules)(\/|$)/.test(r)), roots.join(" "));
+});

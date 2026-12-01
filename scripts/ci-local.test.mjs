@@ -603,3 +603,9 @@ test('lock directory: a symlink, a group- or world-writable directory, a foreign
   assert.throws(() => lockDir(file), /is not a directory/);
   rmSync(root, { recursive: true, force: true });
 });
+
+test('the go jobs that walk ./... run on a clean tree, so the walk never enters the Rust target/ of the worktree', () => {
+  assert.deepEqual(JOB_MAP.server['go-checks'].cleanTree, ['go vet ./...']);
+  assert.deepEqual(JOB_MAP.server['go-lint'].cleanTree, ['golangci-lint run ./...']);
+  assert.deepEqual(JOB_MAP.server['go-vuln'].cleanTree, ['go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...']);
+});
