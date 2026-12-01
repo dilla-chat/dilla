@@ -36,7 +36,7 @@
 
 use dilla_client::features::voice_prefs::ptt::{Chord, HeldModifiers};
 
-use super::{Edge, Matcher, Modifier, Registration, Unsupported, VoiceAction};
+use super::{Edge, KeyAt, Matcher, Modifier, Registration, Unsupported, VoiceAction};
 
 /// GPUI's names of a chord's named keys that a Mac keyboard has (`kVK_*`); Insert is the Help key's position, where PC
 /// keyboards have it.
@@ -68,13 +68,20 @@ const FUNCTION: [u32; 20] = [
 
 /// The keyboard layout in use as a table (spec §4): the character each key (`kVK_*` 0x00..=0x7E) types without
 /// modifiers and without dead keys, lower-cased. A key that types nothing or a control character (Return, an arrow, a
-/// function key) is left out; a character two keys type is read at the lower code (the main row's digits before the
-/// keypad's). Built on the main thread from the current input source (`UcTable::current`, macOS only).
+/// function key) is left out, and so is the number pad; a character two keys type is read at the lower code. Built on
+/// the main thread from the current input source (`UcTable::current`, macOS only).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct UcTable(Vec<(char, u32)>);
 
 /// The last key code a table reads (`kVK_UpArrow`); the keys above it are not on a Mac keyboard.
 const LAST_KEY: u16 = 0x7E;
+
+/// The number pad's keys (`kVK_ANSI_Keypad*`): left out of a table (fix round 2), since a MacBook has no pad and a
+/// character only the pad types falls back to its US key on the main block instead.
+const KEYPAD: [u32; 18] = [
+    0x41, 0x43, 0x45, 0x47, 0x4B, 0x4C, 0x4E, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59,
+    0x5B, 0x5C,
+];
 
 /// `c` lower-cased when that is one character, as GPUI writes a chord's key.
 fn lower(c: char) -> char {
@@ -86,10 +93,13 @@ fn lower(c: char) -> char {
 }
 
 impl UcTable {
-    /// The table of each key code's character (`None`: it types none), in code order.
+    /// The table of each key code's character (`None`: it types none), in code order; the number pad is left out.
     fn from_keys(keys: impl IntoIterator<Item = (u32, Option<char>)>) -> Self {
         let mut table: Vec<(char, u32)> = Vec::new();
         for (code, c) in keys {
+            if KEYPAD.contains(&code) {
+                continue;
+            }
             let Some(c) = c.filter(|c| !c.is_control()).map(lower) else {
                 continue;
             };
@@ -124,18 +134,27 @@ fn latest(tables: &std::sync::mpsc::Receiver<UcTable>) -> Option<UcTable> {
 /// keys and F1-F20 have fixed codes (key positions); a character is read where the layout types it without modifiers,
 /// or else at its US key ([`super::us_key`], Jonas 2026-12-01). One a US keyboard does not type either is not on the
 /// layout.
-fn key_kvk_on(key: &str, table: &UcTable) -> Option<u32> {
+fn key_kvk_at(key: &str, table: &UcTable) -> Option<KeyAt> {
     if let Some((_, code)) = NAMED.iter().find(|(k, _)| *k == key) {
-        return Some(*code);
+        return Some(KeyAt::Char(*code));
     }
     if let Some(n) = key.strip_prefix('f').and_then(|n| n.parse::<usize>().ok()) {
-        return n.checked_sub(1).and_then(|i| FUNCTION.get(i)).copied();
+        return n
+            .checked_sub(1)
+            .and_then(|i| FUNCTION.get(i))
+            .map(|code| KeyAt::Char(*code));
     }
     let mut chars = key.chars();
     let c = chars.next().filter(|_| chars.next().is_none())?;
     table
         .code(lower(c))
-        .or_else(|| super::us_key(key).map(|us| us.kvk))
+        .map(KeyAt::Char)
+        .or_else(|| super::us_key(key).map(|us| KeyAt::Us(us.kvk)))
+}
+
+/// [`key_kvk_at`]'s key code, wherever it was found.
+fn key_kvk_on(key: &str, table: &UcTable) -> Option<u32> {
+    key_kvk_at(key, table).map(KeyAt::code)
 }
 
 /// The tap thread's look at the tables between run-loop slices (review Minor 1): the newest table the main thread sent
@@ -150,7 +169,7 @@ fn on_tables(
     let Some(table) = latest(tables) else {
         return false;
     };
-    matcher.relayout(keys, |key| key_kvk_on(key, &table), out);
+    matcher.relayout(keys, |key| key_kvk_at(key, &table), out);
     true
 }
 
@@ -250,7 +269,7 @@ mod tap {
         VoiceKeys, answer,
     };
     use super::{
-        Access, LAST_KEY, UcTable, char_of, key_kvk_on, modifier_down, modifier_of_kvk, on_tables,
+        Access, LAST_KEY, UcTable, char_of, key_kvk_at, modifier_down, modifier_of_kvk, on_tables,
         registration_for, resync_from_flags,
     };
 
@@ -789,7 +808,7 @@ mod tap {
             self.observer = Some(observer);
             // The layout in use, read on the main thread (where GPUI registers the backend).
             let table = dispatch2::run_on_main(UcTable::current);
-            let matcher = Matcher::with(keys, |key| key_kvk_on(key, &table), modifier_of_kvk, true);
+            let matcher = Matcher::with(keys, |key| key_kvk_at(key, &table), modifier_of_kvk, true);
             // A chord not on the layout in use is said so once observing works (spec §4).
             let answer = if registration == Registration::Active {
                 matcher.registrations(&actions)
@@ -934,6 +953,14 @@ mod tests {
                 ('e', 0x0E),
                 ('&', 0x12),
                 ('é', 0x13),
+                // The number pad types the digits and some punctuation unshifted (fix round 2).
+                ('.', 0x41),
+                ('/', 0x4B),
+                ('-', 0x4E),
+                ('=', 0x51),
+                ('0', 0x52),
+                ('1', 0x53),
+                ('2', 0x54),
                 ('m', 0x29),
                 (',', 0x2E),
                 ('n', 0x2D),
@@ -1065,8 +1092,8 @@ mod tests {
     }
 
     /// The table: what each key types without modifiers, lower-cased; a key typing nothing or a control character
-    /// (Return, an arrow, a function key) is left out, and a character two keys type is read at the first (the main
-    /// row's 1 before the keypad's).
+    /// (Return, an arrow, a function key) is left out, so is the number pad, and a character two keys type is read at
+    /// the first.
     #[test]
     fn the_table_reads_one_character_per_key() {
         let table = UcTable::from_keys([
@@ -1080,6 +1107,11 @@ mod tests {
         assert_eq!(key_kvk_on("a", &table), Some(0x00));
         assert_eq!(key_kvk_on("1", &table), Some(0x12));
         assert_eq!(key_kvk_on("\r", &table), None);
+        // Fix round 2: the number pad is left out (a MacBook has none), so a character only the pad types falls back
+        // to its US key on the main block.
+        let pad_only = UcTable::from_keys([(0x53, Some('1')), (0x4E, Some('-'))]);
+        assert_eq!(key_kvk_at("1", &pad_only), Some(KeyAt::Us(0x12)));
+        assert_eq!(key_kvk_at("-", &pad_only), Some(KeyAt::Us(0x1B)));
         assert_eq!(key_kvk_on("\u{10}", &table), None);
         // The named and function keys keep their codes whatever the layout.
         assert_eq!(key_kvk_on("f13", &UcTable::default()), Some(0x69));

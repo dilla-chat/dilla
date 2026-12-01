@@ -33,7 +33,7 @@
 
 use dilla_client::features::voice_prefs::ptt::{Chord, HeldModifiers};
 
-use super::{Edge, Matcher, Modifier, VoiceAction};
+use super::{Edge, KeyAt, Matcher, Modifier, VoiceAction};
 
 /// GPUI's names of a chord's named keys as Windows' virtual-key codes.
 const NAMED: [(&str, u32); 24] = [
@@ -78,16 +78,16 @@ type Position<'a> = &'a dyn Fn(u32) -> Option<u32>;
 /// (`VkKeyScanExW` takes one UTF-16 unit, so one outside the BMP is never read so). Otherwise, typed only with Shift or
 /// AltGr or not at all, it is read at its US key ([`super::us_key`]), as `position` names that key on this layout
 /// (Jonas 2026-12-01). A character a US keyboard does not type without modifiers either is not on the layout.
-fn key_vk_on(key: &str, scan: Scan, position: Position) -> Option<u32> {
+fn key_vk_at(key: &str, scan: Scan, position: Position) -> Option<KeyAt> {
     if let Some((_, vk)) = NAMED.iter().find(|(k, _)| *k == key) {
-        return Some(*vk);
+        return Some(KeyAt::Char(*vk));
     }
     if let Some(n) = key
         .strip_prefix('f')
         .and_then(|n| n.parse::<u32>().ok())
         .filter(|n| (1..=24).contains(n))
     {
-        return Some(VK_F1 + n - 1);
+        return Some(KeyAt::Char(VK_F1 + n - 1));
     }
     let mut chars = key.chars();
     let c = chars.next().filter(|_| chars.next().is_none())?;
@@ -95,7 +95,16 @@ fn key_vk_on(key: &str, scan: Scan, position: Position) -> Option<u32> {
         .then(|| scan(c))
         .flatten()
         .and_then(|(vk, shift)| (shift == 0).then_some(vk));
-    by_character.or_else(|| super::us_key(key).and_then(|us| position(us.scan)))
+    by_character.map(KeyAt::Char).or_else(|| {
+        super::us_key(key)
+            .and_then(|us| position(us.scan))
+            .map(KeyAt::Us)
+    })
+}
+
+/// [`key_vk_at`]'s virtual-key code, wherever it was found.
+fn key_vk_on(key: &str, scan: Scan, position: Position) -> Option<u32> {
+    key_vk_at(key, scan, position).map(KeyAt::code)
 }
 
 /// `VkKeyScanExW`'s answer split: the low byte is the virtual-key code, the high byte the shift state; -1 (both bytes
@@ -113,12 +122,12 @@ fn split_scan(answer: i16) -> Option<(u32, u8)> {
 /// that differs from `current` remaps the chords through `key_of` (Review Focus 4: every pressed action is released
 /// into `out`, so a held push to talk is let go by a real change only). Returns whether it remapped. Never called in
 /// the hook procedure: remapping allocates.
-fn on_layout<L: PartialEq>(
+fn on_layout<L: PartialEq, K: Into<KeyAt>>(
     current: &mut L,
     read: Option<L>,
     matcher: &mut Matcher,
     keys: &super::VoiceKeys,
-    key_of: impl Fn(&L, &str) -> Option<u32>,
+    key_of: impl Fn(&L, &str) -> Option<K>,
     out: &mut Vec<(VoiceAction, Edge)>,
 ) -> bool {
     let Some(read) = read.filter(|read| read != current) else {
@@ -240,7 +249,9 @@ mod hook {
         Backend, Edge, Event, Events, Generation, Matcher, Registration, Unsupported, VoiceAction,
         VoiceKeys, answer,
     };
-    use super::{VK_F1, key_edge, key_vk_on, modifier_of_vk, on_layout, on_timer, split_scan};
+    use super::{
+        KeyAt, VK_F1, key_edge, key_vk_at, modifier_of_vk, on_layout, on_timer, split_scan,
+    };
 
     // The table's codes are Windows' own (checked here, where the constants exist).
     const _: () = {
@@ -309,9 +320,9 @@ mod hook {
         (vk != 0).then_some(vk)
     }
 
-    /// A chord's key on `layout`: [`key_vk_on`] with the layout's answers. No allocation, nothing logged.
-    fn vk_on(layout: &HKL, key: &str) -> Option<u32> {
-        key_vk_on(key, &|c| scan(layout, c), &|s| position(layout, s))
+    /// A chord's key on `layout`: [`key_vk_at`] with the layout's answers. No allocation, nothing logged.
+    fn vk_on(layout: &HKL, key: &str) -> Option<KeyAt> {
+        key_vk_at(key, &|c| scan(layout, c), &|s| position(layout, s))
     }
 
     /// The out-of-context WinEvent procedure for `EVENT_SYSTEM_FOREGROUND`: it runs on the thread that set it, inside
@@ -802,6 +813,28 @@ mod tests {
         }
         m.feed(vk, vk, true, false, &mut out);
         out == [(VoiceAction::Mute, Edge::Pressed)]
+    }
+
+    /// Fix round 2: on AZERTY, mute `ctrl-1` (the US 1 key) and deafen `ctrl-&` (typed by that key) would share a key;
+    /// deafen, matched by character, wins.
+    #[test]
+    fn a_fallback_yields_to_a_character_on_windows() {
+        let keys = VoiceKeys {
+            mute: "ctrl-1".into(),
+            deafen: "ctrl-&".into(),
+            ptt: None,
+        };
+        let mut m = Matcher::with(
+            &keys,
+            |k| key_vk_at(k, &azerty, &on_us),
+            modifier_of_vk,
+            false,
+        );
+        assert_eq!(m.unmapped(), [VoiceAction::Mute]);
+        let mut out = Vec::new();
+        m.feed(0xA2, 0xA2, true, false, &mut out);
+        m.feed(0x31, 0x31, true, false, &mut out);
+        assert_eq!(out, [(VoiceAction::Deafen, Edge::Pressed)]);
     }
 
     fn mute_on(chord: &str) -> VoiceKeys {

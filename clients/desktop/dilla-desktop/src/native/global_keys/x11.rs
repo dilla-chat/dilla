@@ -9,9 +9,9 @@
 //! A chord's character that no key of the group in use types unshifted is matched at the key where a US keyboard has it
 //! (Jonas 2026-12-01, "Fall back to key position": Ctrl+Shift+M on Russian, Ctrl+1 on AZERTY): XKB's key code there is
 //! the evdev code plus 8, and the evdev code of an ANSI key is its PC scan code ([`super::us_key`]). The chord takes
-//! whatever keysym the group has on that key, so the key events keep being read one way. Every current X server
-//! (the evdev and libinput drivers, Xwayland) numbers keys so; under the old `xfree86` key codes the fallback lands on
-//! another key, while the match by character is unaffected.
+//! whatever keysym the group has on that key, so the key events keep being read one way. Every current X server (the
+//! evdev and libinput drivers, Xwayland) numbers keys so, and the old `xfree86` key codes agree for these main-block
+//! keys (the scan code plus 8 there too); they differ only on keys the table does not hold.
 //!
 //! The connection is made on the observer's thread (review M2: the UI thread never waits on the X server). When the
 //! observer ends, every action still pressed is released; when it ends on its own (the X connection lost, no XInput2)
@@ -27,11 +27,11 @@ use x11rb::protocol::xkb::{self, ConnectionExt as _};
 use x11rb::rust_connection::RustConnection;
 
 use super::{
-    Backend, Edge, Event, Events, Generation, Matcher, Registration, Unsupported, VoiceAction,
-    VoiceKeys, answer, modifier_of,
+    Backend, Edge, Event, Events, Generation, KeyAt, Matcher, Registration, Unsupported,
+    VoiceAction, VoiceKeys, answer, modifier_of,
 };
 
-/// XKB's key code of an evdev key code (the X server's evdev and libinput drivers add 8).
+/// XKB's key code of an evdev key code, or of a main-block key's PC scan code (evdev, libinput and `xfree86` add 8).
 const EVDEV_OFFSET: u32 = 8;
 
 /// XInput2's `XIAllMasterDevices`: the master keyboard's events, once each (a slave's would come twice).
@@ -154,14 +154,17 @@ impl GroupMap {
 /// The layout seam ([`Matcher::with`]'s `key_of`): a chord's key as its keysym, when a key of `group` types it;
 /// otherwise the keysym `group` has at the character's US key (Jonas 2026-12-01; see the module's comment). `None`
 /// when neither is there: the chord is not on the layout.
-fn key_of(map: &GroupMap, group: u8) -> impl Fn(&str) -> Option<u32> + '_ {
+fn key_of(map: &GroupMap, group: u8) -> impl Fn(&str) -> Option<KeyAt> + '_ {
     move |key| {
         super::keysym(key)
             .map(|(value, _)| value)
             .filter(|value| map.types(*value, group))
+            .map(KeyAt::Char)
             .or_else(|| {
                 let us = super::us_key(key)?;
-                Some(map.keysym(us.scan + EVDEV_OFFSET, group)).filter(|value| *value != 0)
+                Some(map.keysym(us.scan + EVDEV_OFFSET, group))
+                    .filter(|value| *value != 0)
+                    .map(KeyAt::Us)
             })
     }
 }

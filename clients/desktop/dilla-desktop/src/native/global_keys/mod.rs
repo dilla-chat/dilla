@@ -681,25 +681,51 @@ pub(super) fn answer(
     true
 }
 
+/// Where the layout seam found a chord's key: a key that types its character (or a named key's fixed code), or the
+/// character's US key, the fallback (Jonas 2026-12-01). A plain `u32` is the former.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum KeyAt {
+    Char(u32),
+    Us(u32),
+}
+
+impl KeyAt {
+    pub(super) fn code(self) -> u32 {
+        match self {
+            Self::Char(code) | Self::Us(code) => code,
+        }
+    }
+}
+
+impl From<u32> for KeyAt {
+    fn from(code: u32) -> Self {
+        Self::Char(code)
+    }
+}
+
 /// The chords of `keys` as `key_of` reads their keys, and the bound actions none of whose chords' keys it read.
 type Chords = (Vec<(VoiceAction, HeldModifiers, u32)>, Vec<VoiceAction>);
 
-fn map_chords(keys: &VoiceKeys, key_of: impl Fn(&str) -> Option<u32>, twins: bool) -> Chords {
-    let mut chords = Vec::new();
-    let mut unmapped = Vec::new();
+fn map_chords<K: Into<KeyAt>>(
+    keys: &VoiceKeys,
+    key_of: impl Fn(&str) -> Option<K>,
+    twins: bool,
+) -> Chords {
+    let mut found: Vec<(VoiceAction, HeldModifiers, KeyAt)> = Vec::new();
+    let mut bound = Vec::new();
     for (action, keystroke) in bound_actions(keys) {
         // A chord that does not parse is no key at all (never stored by the capture), not a layout's.
         let Some(chord) = Chord::parse(keystroke) else {
             continue;
         };
+        bound.push(action);
         let twin = if action == VoiceAction::PushToTalk || !twins {
             None
         } else {
             chord.twin()
         };
-        let mut mapped = false;
         for c in std::iter::once(chord).chain(twin) {
-            if let Some(keysym) = key_of(&c.key) {
+            if let Some(at) = key_of(&c.key) {
                 let m = HeldModifiers {
                     ctrl: c.ctrl,
                     alt: c.alt,
@@ -707,14 +733,29 @@ fn map_chords(keys: &VoiceKeys, key_of: impl Fn(&str) -> Option<u32>, twins: boo
                     shift: c.shift,
                     altgr: false,
                 };
-                chords.push((action, m, keysym));
-                mapped = true;
+                found.push((action, m, at.into()));
             }
         }
-        if !mapped {
-            unmapped.push(action);
-        }
     }
+    // Fix round 2 of the Task 7 review: a chord at a character's US key (the fallback) on the same key and modifiers as
+    // a chord matched by character is dropped, so the by-character binding wins and one press never fires two actions.
+    let by_character = |m: HeldModifiers, code: u32| {
+        found
+            .iter()
+            .any(|(_, cm, at)| *cm == m && *at == KeyAt::Char(code))
+    };
+    let chords: Vec<(VoiceAction, HeldModifiers, u32)> = found
+        .iter()
+        .filter(|(_, m, at)| match at {
+            KeyAt::Char(_) => true,
+            KeyAt::Us(code) => !by_character(*m, *code),
+        })
+        .map(|(action, m, at)| (*action, *m, at.code()))
+        .collect();
+    let unmapped = bound
+        .into_iter()
+        .filter(|action| !chords.iter().any(|(a, _, _)| a == action))
+        .collect();
     (chords, unmapped)
 }
 
@@ -735,9 +776,9 @@ impl Matcher {
     /// modifier's. `key_of` is the layout seam (spec §4): each backend builds it from the layout in use, and a key it does
     /// not read leaves its action [`Matcher::unmapped`]. Its lists are made with room to spare, so feeding it a key
     /// allocates nothing (the Windows hook and the macOS tap call it in their callbacks).
-    pub(super) fn with(
+    pub(super) fn with<K: Into<KeyAt>>(
         keys: &VoiceKeys,
-        key_of: impl Fn(&str) -> Option<u32>,
+        key_of: impl Fn(&str) -> Option<K>,
         modifier_of: fn(u32) -> Option<Modifier>,
         twins: bool,
     ) -> Self {
@@ -764,10 +805,10 @@ impl Matcher {
     /// is released into `out` (Review Focus 4: a push to talk held across the switch never keeps the microphone open,
     /// whether its key moved, went or stayed); held modifiers stay known, so the next chord still matches. Keys that are
     /// down stay known too, so a held key's auto-repeat presses nothing.
-    pub(super) fn relayout(
+    pub(super) fn relayout<K: Into<KeyAt>>(
         &mut self,
         keys: &VoiceKeys,
-        key_of: impl Fn(&str) -> Option<u32>,
+        key_of: impl Fn(&str) -> Option<K>,
         out: &mut Vec<(VoiceAction, Edge)>,
     ) {
         out.extend(self.active.drain(..).map(|(a, _, _)| (a, Edge::Released)));
@@ -1145,6 +1186,37 @@ mod tests {
             codes.dedup();
             assert_eq!(codes.len(), US_KEYS.len());
         }
+    }
+
+    /// Task 7 review, fix round 2: a fallback chord on the same key and modifiers as a chord matched by character is
+    /// dropped, so the by-character binding wins and one press never fires two actions (AZERTY: mute `ctrl-1` at the
+    /// US 1 key, deafen `ctrl-&` typed by that key). Mute has no chord left, so it is not on the layout.
+    #[test]
+    fn a_fallback_never_shadows_a_chord_matched_by_character() {
+        use VoiceAction::{Deafen, Mute};
+        let keys = VoiceKeys {
+            mute: "ctrl-1".into(),
+            deafen: "ctrl-&".into(),
+            ptt: None,
+        };
+        let azerty = |k: &str| match k {
+            "1" => Some(KeyAt::Us(10)),
+            "&" => Some(KeyAt::Char(10)),
+            _ => None,
+        };
+        let mut m = Matcher::with(&keys, azerty, modifier_of, false);
+        assert_eq!(m.unmapped(), [Mute]);
+        let mut out = Vec::new();
+        m.feed(CTRL_L.0, CTRL_L.1, true, false, &mut out);
+        m.feed(10, 10, true, false, &mut out);
+        assert_eq!(out, [(Deafen, Edge::Pressed)]);
+        // With other modifiers the fallback is no one's: it stays.
+        let keys = VoiceKeys {
+            mute: "ctrl-shift-1".into(),
+            ..keys
+        };
+        let m = Matcher::with(&keys, azerty, modifier_of, false);
+        assert!(m.unmapped().is_empty());
     }
 
     /// Minor 2 of the Task 7 review: one answer for every observer. The registrations are sent only when they changed,
