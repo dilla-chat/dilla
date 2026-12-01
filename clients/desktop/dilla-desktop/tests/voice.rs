@@ -4056,3 +4056,88 @@ fn events_reach_only_windows_in_a_call(cx: &mut TestAppContext) {
         "off: dropped"
     );
 }
+
+/// A call of 10 tiles at 1280x800 with tile 0 focused: the film strip holds the other nine and overflows.
+fn strip_of_nine(cx: &mut TestAppContext) -> &mut VisualTestContext {
+    let cx = host(cx, state(10));
+    cx.simulate_resize(gpui::size(gpui::px(1280.0), gpui::px(800.0)));
+    area(cx, |ui| {
+        ui.focused = Some(voice::tiles(&ui.state, VOICE)[0].clone());
+        ui.selected = 0;
+    });
+    for _ in 0..3 {
+        redraw(cx);
+    }
+    cx
+}
+
+/// Desktop polish 2 (§3): an arrow key that selects a tile the film strip hides scrolls the strip just enough to show it:
+/// the tile's right edge lands at the strip's end (less the strip's own padding), not in the middle.
+#[gpui::test]
+fn an_arrow_selection_reveals_its_strip_tile(cx: &mut TestAppContext) {
+    let cx = strip_of_nine(cx);
+    let stage = stage_focus(cx);
+    cx.update(|window, cx| window.focus(&stage, cx));
+    for _ in 0..9 {
+        press(cx, "right");
+        redraw(cx);
+    }
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.selected), 9);
+    let strip = cx.debug_bounds("voice-film-strip").expect("the strip");
+    let tile = cx
+        .debug_bounds("voice-strip-tile-8")
+        .expect("the last strip tile");
+    assert!(
+        tile.left() >= strip.left() && tile.right() <= strip.right(),
+        "the selected tile is inside the strip: {tile:?} in {strip:?}"
+    );
+    let gap = gpui::px(10.0);
+    assert!(
+        (f32::from(tile.right()) - f32::from(strip.right() - gap)).abs() <= 1.0,
+        "scrolled just enough, not centred: {tile:?} in {strip:?}"
+    );
+    let before = area(cx, |ui| ui.strip_scroll.offset());
+    press(cx, "left");
+    redraw(cx);
+    redraw(cx);
+    assert_eq!(
+        area(cx, |ui| ui.strip_scroll.offset()),
+        before,
+        "stepping back to a tile already in view leaves the strip where it is"
+    );
+}
+
+/// Desktop polish 2 (§3): the main tile is not in the strip, so selecting it (by the arrows or by the pointer) scrolls
+/// nothing.
+#[gpui::test]
+fn selecting_the_main_tile_scrolls_nothing(cx: &mut TestAppContext) {
+    let cx = strip_of_nine(cx);
+    let strip = cx.debug_bounds("voice-film-strip").expect("the strip");
+    cx.simulate_event(gpui::ScrollEvent {
+        position: strip.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(-150.0), gpui::px(0.0))),
+        modifiers: gpui::Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    redraw(cx);
+    redraw(cx);
+    let scrolled = area(cx, |ui| ui.strip_scroll.offset());
+    assert!(scrolled.x < gpui::px(0.0), "the wheel scrolled the strip");
+    // By the arrows: select tile 1, then back to the main tile 0.
+    let stage = stage_focus(cx);
+    cx.update(|window, cx| window.focus(&stage, cx));
+    area(cx, |ui| ui.selected = 1);
+    press(cx, "left");
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.selected), 0);
+    assert_eq!(area(cx, |ui| ui.strip_scroll.offset()), scrolled);
+    // By the pointer: a click on the main tile.
+    let stage = cx.debug_bounds("voice-stage-root").expect("the stage");
+    let strip = cx.debug_bounds("voice-film-strip").expect("the strip");
+    let main = gpui::point(stage.center().x, (stage.top() + strip.top()) / 2.0);
+    cx.simulate_click(main, gpui::Modifiers::none());
+    redraw(cx);
+    assert_eq!(area(cx, |ui| ui.strip_scroll.offset()), scrolled);
+}
