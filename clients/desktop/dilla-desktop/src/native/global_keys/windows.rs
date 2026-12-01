@@ -20,8 +20,11 @@
 //! When the hook ends, every action still pressed is released; when it ends on its own (the hook could not be set) the
 //! actions are reported unsupported, so push to talk is never left held and the rows say so (review I2).
 //!
-//! The chord table ([`vk_of`]) is a plain function, compiled and tested on every platform. Letters, digits, the named
-//! keys and F1-F24 have fixed codes; punctuation is read at the US layout's keys (Windows' `VK_OEM_*`).
+//! The chord table ([`vk_of`], [`key_vk_on`]) is a plain function of the layout, compiled and tested on every platform.
+//! The named keys and F1-F24 have fixed codes; a character is read where the foreground window's layout types it
+//! without modifiers (`VkKeyScanExW`, spec §4), so Swedish `+`, `-`, `§` and `ö` match at their own keys. The hook's
+//! thread reads that layout again when the foreground window changes (`EVENT_SYSTEM_FOREGROUND`) and every 200 ms, and
+//! remaps the chords when it changed; nothing about the layout or the keys is logged.
 
 #![cfg_attr(not(target_os = "windows"), allow(dead_code))]
 
@@ -57,26 +60,18 @@ const NAMED: [(&str, u32); 24] = [
     ("execute", 0x2B),     // VK_EXECUTE
 ];
 
-/// ASCII punctuation at the US layout's keys (`VK_OEM_*`).
-const PUNCTUATION: [(char, u32); 11] = [
-    (';', 0xBA),  // VK_OEM_1
-    ('=', 0xBB),  // VK_OEM_PLUS
-    (',', 0xBC),  // VK_OEM_COMMA
-    ('-', 0xBD),  // VK_OEM_MINUS
-    ('.', 0xBE),  // VK_OEM_PERIOD
-    ('/', 0xBF),  // VK_OEM_2
-    ('`', 0xC0),  // VK_OEM_3
-    ('[', 0xDB),  // VK_OEM_4
-    ('\\', 0xDC), // VK_OEM_5
-    (']', 0xDD),  // VK_OEM_6
-    ('\'', 0xDE), // VK_OEM_7
-];
-
 /// `VK_F1`; F1-F24 follow it.
 const VK_F1: u32 = 0x70;
 
-/// A chord's key (GPUI's lower-case name) as Windows' virtual-key code.
-fn key_vk(key: &str) -> Option<u32> {
+/// A layout's answer for one character, as `VkKeyScanExW` gives it: the virtual-key code and the shift state it needs
+/// (1 Shift, 2 Ctrl, 4 Alt; Ctrl+Alt is AltGr). `None` when the layout has no key for it.
+type Scan<'a> = &'a dyn Fn(char) -> Option<(u32, u8)>;
+
+/// A chord's key (GPUI's lower-case name) as Windows' virtual-key code on the layout `scan` reads (spec §4). The named
+/// keys and F1-F24 have fixed codes. A character is read where the layout types it without any modifier: one it types
+/// only with Shift or AltGr is not on the layout (such captures are refused anyway), and neither is one outside the BMP
+/// (`VkKeyScanExW` takes one UTF-16 unit).
+fn key_vk_on(key: &str, scan: Scan) -> Option<u32> {
     if let Some((_, vk)) = NAMED.iter().find(|(k, _)| *k == key) {
         return Some(*vk);
     }
@@ -89,19 +84,50 @@ fn key_vk(key: &str) -> Option<u32> {
     }
     let mut chars = key.chars();
     let c = chars.next().filter(|_| chars.next().is_none())?;
-    if c.is_ascii_alphanumeric() {
-        // VK_A..VK_Z and VK_0..VK_9 are the upper-case character's code.
-        return Some(u32::from(c.to_ascii_uppercase()));
+    if u32::from(c) > 0xFFFF {
+        return None;
     }
-    PUNCTUATION.iter().find(|(p, _)| *p == c).map(|(_, vk)| *vk)
+    scan(c).and_then(|(vk, shift)| (shift == 0).then_some(vk))
+}
+
+/// `VkKeyScanExW`'s answer split: the low byte is the virtual-key code, the high byte the shift state; -1 (both bytes
+/// 0xFF) means the layout has no key for the character.
+fn split_scan(answer: i16) -> Option<(u32, u8)> {
+    if answer == -1 {
+        return None;
+    }
+    let [vk, shift] = answer.to_le_bytes();
+    Some((u32::from(vk), shift))
+}
+
+/// A layout check of the hook's thread (the foreground window changed, or the layout timer ticked): `read` is the
+/// foreground layout now (`None` when there is no foreground window, which keeps the layout in use). Only a layout
+/// that differs from `current` remaps the chords through `scan` (Review Focus 4: every pressed action is released into
+/// `out`, so a held push to talk is let go by a real change only). Returns whether it remapped. Never called in the
+/// hook procedure: remapping allocates.
+fn on_layout<L: PartialEq>(
+    current: &mut L,
+    read: Option<L>,
+    matcher: &mut Matcher,
+    keys: &super::VoiceKeys,
+    scan: impl Fn(&L, char) -> Option<(u32, u8)>,
+    out: &mut Vec<(VoiceAction, Edge)>,
+) -> bool {
+    let Some(read) = read.filter(|read| read != current) else {
+        return false;
+    };
+    *current = read;
+    let layout = &*current;
+    matcher.relayout(keys, |key| key_vk_on(key, &|c| scan(layout, c)), out);
+    true
 }
 
 /// A GPUI chord (`ctrl-shift-m`) as Windows reads it: the modifiers it needs and its key's virtual-key code. `None` for
-/// a key Windows has no fixed code for (F25 on, a layout's own character).
+/// a key the layout `scan` reads does not type without modifiers (F25 on, a character it lacks or types with Shift).
 #[cfg_attr(not(test), allow(dead_code))]
-pub fn vk_of(chord: &str) -> Option<(HeldModifiers, u32)> {
+pub fn vk_of(chord: &str, scan: Scan) -> Option<(HeldModifiers, u32)> {
     let chord = Chord::parse(chord)?;
-    let vk = key_vk(&chord.key)?;
+    let vk = key_vk_on(&chord.key, scan)?;
     Some((
         HeldModifiers {
             ctrl: chord.ctrl,
@@ -132,17 +158,18 @@ const WM_KEYUP: u32 = 0x0101;
 const WM_SYSKEYDOWN: u32 = 0x0104;
 const WM_SYSKEYUP: u32 = 0x0105;
 
-/// `KBDLLHOOKSTRUCT.flags`: the key was sent by a program (`LLKHF_INJECTED`), and that program runs at a lower integrity
-/// level than Dilla (`LLKHF_LOWER_IL_INJECTED`; checked against Windows' constants in the hook module).
+/// `KBDLLHOOKSTRUCT.flags`: the key was sent by a program (`LLKHF_INJECTED`), and that program runs at a lower
+/// integrity level than Dilla (`LLKHF_LOWER_IL_INJECTED`; checked against Windows' constants in the hook module).
 const LLKHF_INJECTED: u32 = 0x10;
 const LLKHF_LOWER_IL_INJECTED: u32 = 0x02;
 
 /// What the low-level hook feeds the matcher for one event: `Some(true)` a key going down, `Some(false)` one coming up,
-/// `None` anything else. A key another program sent (`LLKHF_INJECTED`) counts like a typed one (Jonas 2026-11-30), so
-/// push to talk works from an AutoHotkey script or a mouse's utility, as in Discord. A key sent by a program at a lower
-/// integrity level than Dilla (`LLKHF_LOWER_IL_INJECTED`, such as a sandboxed browser's content process) is refused, down
-/// and up, so such a program cannot open the microphone (security review). Every other rule is the matcher's and stays (a printable key needs Control or Alt, AltGr is refused, an
-/// action is released when the hook ends); nothing is logged either way.
+/// `None` anything else. A key another program sent (`LLKHF_INJECTED`) counts like a typed one (Jonas 2026-11-30),
+/// so push to talk works from an AutoHotkey script or a mouse's utility, as in Discord. A key sent by a program at a
+/// lower integrity level than Dilla (`LLKHF_LOWER_IL_INJECTED`, such as a sandboxed browser's content process) is
+/// refused, down and up, so such a program cannot open the microphone (security review). Every other rule is the
+/// matcher's and stays (a printable key needs Control or Alt, AltGr is refused, an action is released when the hook
+/// ends); nothing is logged either way.
 fn key_edge(message: u32, flags: u32) -> Option<bool> {
     if flags & LLKHF_LOWER_IL_INJECTED != 0 {
         return None;
@@ -186,21 +213,25 @@ mod hook {
     use std::cell::RefCell;
     use std::sync::{Arc, Mutex};
 
-    use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{self as vk, GetAsyncKeyState};
+    use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        self as vk, GetAsyncKeyState, GetKeyboardLayout, HKL, VkKeyScanExW,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        self as wm, CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, KillTimer, MSG,
-        PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW,
-        UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP, WM_QUIT, WM_TIMER,
+        self as wm, CallNextHookEx, EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, GetMessageW,
+        GetWindowThreadProcessId, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, KillTimer, MSG, PM_NOREMOVE,
+        PM_REMOVE, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW,
+        UnhookWindowsHookEx, WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_QUIT, WM_TIMER,
     };
 
     use super::super::{
         Backend, Edge, Event, Events, Generation, Matcher, Registration, Unsupported, VoiceAction,
         VoiceKeys,
     };
-    use super::{VK_F1, key_edge, key_vk, modifier_of_vk, on_timer};
+    use super::{VK_F1, key_edge, key_vk_on, modifier_of_vk, on_layout, on_timer, split_scan};
 
     // The table's codes are Windows' own (checked here, where the constants exist).
     const _: () = {
@@ -210,8 +241,6 @@ mod hook {
         assert!(0x91 == vk::VK_SCROLL as u32);
         assert!(0x2C == vk::VK_SNAPSHOT as u32);
         assert!(0x5D == vk::VK_APPS as u32);
-        assert!(0xBD == vk::VK_OEM_MINUS as u32);
-        assert!(0xDE == vk::VK_OEM_7 as u32);
         assert!(0xA2 == vk::VK_LCONTROL as u32);
         assert!(0xA5 == vk::VK_RMENU as u32);
         assert!(0x5C == vk::VK_RWIN as u32);
@@ -230,6 +259,77 @@ mod hook {
     /// How often the hook's thread sets the hook again and releases actions whose key is up (review I1, I2): a runtime
     /// safety net, in milliseconds.
     const TICK_MS: u32 = 5000;
+
+    /// A layout check is due (the foreground window changed): posted by [`foreground`] to its own thread's queue.
+    const WM_LAYOUT: u32 = WM_APP + 2;
+
+    /// How often the hook's thread reads the foreground layout (spec §4): a layout switch inside the same foreground
+    /// window sends no event this thread can see (GPUI's `WM_INPUTLANGCHANGE` reaches only Dilla's own windows), so it
+    /// is polled, in milliseconds.
+    const LAYOUT_TICK_MS: u32 = 200;
+
+    /// The keyboard layout of the foreground window's thread: Windows keeps a layout per thread, and the low-level hook
+    /// reports the foreground's virtual-key codes. `None` without a foreground window (the layout in use stays).
+    fn foreground_layout() -> Option<HKL> {
+        // SAFETY: plain queries; a window that is gone by now gives thread 0, refused below.
+        unsafe {
+            let window = GetForegroundWindow();
+            if window.is_null() {
+                return None;
+            }
+            let thread = GetWindowThreadProcessId(window, std::ptr::null_mut());
+            if thread == 0 {
+                return None;
+            }
+            let layout = GetKeyboardLayout(thread);
+            (!layout.is_null()).then_some(layout)
+        }
+    }
+
+    /// Where `layout` types `c`: `VkKeyScanExW`'s virtual-key code and shift state. No allocation, nothing logged.
+    fn scan(layout: &HKL, c: char) -> Option<(u32, u8)> {
+        let unit = u16::try_from(u32::from(c)).ok()?;
+        // SAFETY: a plain query of a layout handle (an identifier, not memory; one the system no longer has gives -1).
+        split_scan(unsafe { VkKeyScanExW(unit, *layout) })
+    }
+
+    /// The out-of-context WinEvent procedure for `EVENT_SYSTEM_FOREGROUND`: it runs on the thread that set it, inside
+    /// its message loop, and only posts that thread a layout check (the remap happens in the loop, never here).
+    unsafe extern "system" fn foreground(
+        _hook: HWINEVENTHOOK,
+        _event: u32,
+        _window: HWND,
+        _object: i32,
+        _child: i32,
+        _thread: u32,
+        _time: u32,
+    ) {
+        // SAFETY: a post to this thread's own queue; it never waits.
+        unsafe {
+            PostThreadMessageW(GetCurrentThreadId(), WM_LAYOUT, 0, 0);
+        }
+    }
+
+    /// Sends `now` as the actions' registrations when it differs from what was answered last; false when the app is
+    /// gone.
+    fn answer(
+        now: Vec<(VoiceAction, Registration)>,
+        answered: &mut Vec<(VoiceAction, Registration)>,
+        generation: Generation,
+        events: &Events,
+    ) -> bool {
+        if now == *answered {
+            return true;
+        }
+        if events
+            .send(Event::Registered(generation, now.clone()))
+            .is_err()
+        {
+            return false;
+        }
+        *answered = now;
+        true
+    }
 
     /// Whether a key is down now, as the system's key state says (not the hook's events). No allocation, no wait.
     fn key_down(vk_code: u32) -> bool {
@@ -357,9 +457,12 @@ mod hook {
         )
     }
 
-    /// The thread: sets the hook, then runs its message loop until `WM_QUIT` ([`Hook::clear`]) or the app is gone.
+    /// The thread: reads the foreground layout, sets the hook, then runs its message loop until `WM_QUIT`
+    /// ([`Hook::clear`]) or the app is gone. The chords follow the foreground layout (spec §4): it is read again when
+    /// the foreground window changes and every [`LAYOUT_TICK_MS`], and a changed one remaps them here, outside the
+    /// hook.
     fn run(
-        matcher: Matcher,
+        keys: VoiceKeys,
         actions: Vec<VoiceAction>,
         generation: Generation,
         events: Events,
@@ -372,6 +475,19 @@ mod hook {
             PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
             GetCurrentThreadId()
         };
+        // Without a foreground window, this thread's own layout (the default input language) until there is one.
+        // SAFETY: a plain query; thread 0 is the calling thread.
+        let mut layout = foreground_layout().unwrap_or_else(|| unsafe { GetKeyboardLayout(0) });
+        let matcher = Matcher::with(
+            &keys,
+            |key| key_vk_on(key, &|c| scan(&layout, c)),
+            modifier_of_vk,
+            false,
+        );
+        // `register` answered every action active; a chord not on the layout in use is said so (spec §4).
+        let mut answered: Vec<(VoiceAction, Registration)> =
+            actions.iter().map(|a| (*a, Registration::Active)).collect();
+        let now = matcher.registrations(&actions);
         HOOK.with(|hook| {
             *hook.borrow_mut() = Some(HookState {
                 matcher,
@@ -386,16 +502,64 @@ mod hook {
             }
             return;
         };
-        // SAFETY: a thread timer (no window): its WM_TIMER comes to this thread's queue.
-        let timer = unsafe { SetTimer(std::ptr::null_mut(), 0, TICK_MS, None) };
+        // SAFETY: thread timers (no window): their WM_TIMER comes to this thread's queue, `wParam` the id returned
+        // here. The WinEvent hook is out of context, so its procedure runs on this thread; without it the layout timer
+        // still notices a switch.
+        let (timer, layout_timer, foreground_hook) = unsafe {
+            (
+                SetTimer(std::ptr::null_mut(), 0, TICK_MS, None),
+                SetTimer(std::ptr::null_mut(), 0, LAYOUT_TICK_MS, None),
+                SetWinEventHook(
+                    EVENT_SYSTEM_FOREGROUND,
+                    EVENT_SYSTEM_FOREGROUND,
+                    std::ptr::null_mut(),
+                    Some(foreground),
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT,
+                ),
+            )
+        };
         let stopped = {
             let mut shared = lock(&running);
             shared.thread = Some(thread);
             shared.stopped
         };
-        let mut gone = false;
+        let mut gone = !stopped && !answer(now, &mut answered, generation, &events);
         // SAFETY: the loop's message buffer is this thread's own.
-        while !stopped && unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+        while !stopped && !gone && unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0
+        {
+            if msg.message == WM_LAYOUT || (msg.message == WM_TIMER && msg.wParam == layout_timer) {
+                let remapped = HOOK.with(|hook| {
+                    let mut hook = hook.borrow_mut();
+                    let state = hook.as_mut()?;
+                    let read = foreground_layout();
+                    on_layout(
+                        &mut layout,
+                        read,
+                        &mut state.matcher,
+                        &keys,
+                        scan,
+                        &mut state.out,
+                    )
+                    .then(|| {
+                        // Copied and cleared, not taken, as below.
+                        let edges = state.out.clone();
+                        state.out.clear();
+                        (edges, state.matcher.registrations(&actions))
+                    })
+                });
+                if let Some((edges, now)) = remapped
+                    && (edges
+                        .into_iter()
+                        .any(|(action, edge)| events.send(Event::Key(action, edge)).is_err())
+                        || !answer(now, &mut answered, generation, &events))
+                {
+                    gone = true;
+                    break;
+                }
+                continue;
+            }
             if msg.message == WM_TIMER {
                 let released = HOOK.with(|hook| {
                     let mut hook = hook.borrow_mut();
@@ -433,8 +597,14 @@ mod hook {
             }
         }
         lock(&running).thread = None;
-        // SAFETY: the timer set above, on this thread.
-        unsafe { KillTimer(std::ptr::null_mut(), timer) };
+        // SAFETY: the timers and the WinEvent hook set above, on this thread (a null one was never set).
+        unsafe {
+            KillTimer(std::ptr::null_mut(), timer);
+            KillTimer(std::ptr::null_mut(), layout_timer);
+            if !foreground_hook.is_null() {
+                UnhookWinEvent(foreground_hook);
+            }
+        }
         unhook(handle);
         // The edges still in the queue go out first (a Released among them must not be lost), then nothing stays
         // pressed.
@@ -480,15 +650,15 @@ mod hook {
             let actions: Vec<VoiceAction> =
                 super::super::bound_actions(keys).map(|(a, _)| a).collect();
             let running: Running = Arc::default();
-            let (matcher, events, r, a) = (
-                Matcher::with(keys, key_vk, modifier_of_vk, false),
+            let (keys, events, r, a) = (
+                keys.clone(),
                 self.events.clone(),
                 running.clone(),
                 actions.clone(),
             );
             let spawned = std::thread::Builder::new()
                 .name("dilla-global-keys".into())
-                .spawn(move || run(matcher, a, generation, events, r));
+                .spawn(move || run(keys, a, generation, events, r));
             if spawned.is_err() {
                 return actions
                     .into_iter()
@@ -541,36 +711,213 @@ mod tests {
         }
     }
 
+    /// What `VkKeyScanExW` answers on the US layout: `(vk, shift state)`.
+    fn us(c: char) -> Option<(u32, u8)> {
+        let unshifted = [
+            (';', 0xBA),
+            ('=', 0xBB),
+            (',', 0xBC),
+            ('-', 0xBD),
+            ('.', 0xBE),
+            ('/', 0xBF),
+            ('`', 0xC0),
+            ('[', 0xDB),
+            ('\\', 0xDC),
+            (']', 0xDD),
+            ('\'', 0xDE),
+        ];
+        match c {
+            'a'..='z' => Some((u32::from(c.to_ascii_uppercase()), 0)),
+            '0'..='9' => Some((u32::from(c), 0)),
+            '+' => Some((0xBB, 1)),
+            _ => unshifted
+                .iter()
+                .find(|(p, _)| *p == c)
+                .map(|(_, vk)| (*vk, 0)),
+        }
+    }
+
+    /// What `VkKeyScanExW` answers on the Swedish layout: `+`, `-` and `§` unshifted at their own keys, `ö` too, `/`
+    /// only with Shift (Shift+7).
+    fn swedish(c: char) -> Option<(u32, u8)> {
+        match c {
+            'a'..='z' => Some((u32::from(c.to_ascii_uppercase()), 0)),
+            '0'..='9' => Some((u32::from(c), 0)),
+            '+' => Some((0xBB, 0)),
+            '-' => Some((0xBD, 0)),
+            '§' => Some((0xDC, 0)),
+            'ö' => Some((0xC0, 0)),
+            'ä' => Some((0xDE, 0)),
+            'å' => Some((0xDD, 0)),
+            ',' => Some((0xBC, 0)),
+            '.' => Some((0xBE, 0)),
+            '/' => Some((0x37, 1)),
+            '@' => Some((0x32, 6)),
+            _ => None,
+        }
+    }
+
+    fn mute_on(chord: &str) -> VoiceKeys {
+        VoiceKeys {
+            mute: chord.into(),
+            ..VoiceKeys::default()
+        }
+    }
+
+    /// Spec §4: Swedish `+`, `-` and `§` match at the keys the Swedish layout types them with.
+    #[test]
+    fn swedish_punctuation_matches_through_the_layout() {
+        for (key, vk) in [("+", 0xBB), ("-", 0xBD), ("§", 0xDC)] {
+            let keys = mute_on(&format!("ctrl-{key}"));
+            let mut m = Matcher::with(&keys, |k| key_vk_on(k, &swedish), modifier_of_vk, false);
+            let mut out = Vec::new();
+            m.feed(0xA2, 0xA2, true, false, &mut out);
+            m.feed(vk, vk, true, false, &mut out);
+            assert_eq!(out, [(VoiceAction::Mute, Edge::Pressed)], "ctrl-{key}");
+            assert!(m.unmapped().is_empty(), "ctrl-{key}");
+        }
+    }
+
+    /// Spec §4: a character outside ASCII maps where the layout types it; one outside the BMP never does
+    /// (`VkKeyScanExW` takes one UTF-16 unit).
+    #[test]
+    fn non_ascii_maps_on_windows() {
+        assert_eq!(key_vk_on("ö", &swedish), Some(0xC0));
+        let keys = mute_on("ctrl-ö");
+        let mut m = Matcher::with(&keys, |k| key_vk_on(k, &swedish), modifier_of_vk, false);
+        let mut out = Vec::new();
+        m.feed(0xA3, 0xA3, true, false, &mut out);
+        m.feed(0xC0, 0xC0, true, false, &mut out);
+        assert_eq!(out, [(VoiceAction::Mute, Edge::Pressed)]);
+        assert_eq!(
+            key_vk_on("😀", &|_| Some((0x41, 0))),
+            None,
+            "outside the BMP"
+        );
+    }
+
+    /// Spec §4: a character the layout types only with Shift or AltGr is not on it, so its action is unmapped.
+    #[test]
+    fn a_character_needing_shift_is_not_on_the_layout() {
+        assert_eq!(key_vk_on("/", &swedish), None, "Shift+7");
+        assert_eq!(key_vk_on("@", &swedish), None, "AltGr+2");
+        let m = Matcher::with(
+            &mute_on("ctrl-/"),
+            |k| key_vk_on(k, &swedish),
+            modifier_of_vk,
+            false,
+        );
+        assert_eq!(m.unmapped(), [VoiceAction::Mute]);
+        assert_eq!(
+            m.registrations(&[VoiceAction::Mute]),
+            [(
+                VoiceAction::Mute,
+                super::super::Registration::Unsupported(super::super::Unsupported::NotOnLayout)
+            )]
+        );
+        // The named keys and F1-F24 keep their codes whatever the layout says.
+        assert_eq!(key_vk_on("f13", &|_| None), Some(0x7C));
+        assert_eq!(key_vk_on("space", &|_| None), Some(0x20));
+    }
+
+    /// Spec §4: "ctrl-ö" is off the US layout and on the Swedish one once the foreground layout changes; the same
+    /// layout read again changes nothing (a held push to talk is let go by a real change only).
+    #[test]
+    fn a_layout_change_remaps_on_windows() {
+        let keys = VoiceKeys {
+            mute: "ctrl-ö".into(),
+            ptt: Some("f13".into()),
+            ..VoiceKeys::default()
+        };
+        let scan = |layout: &&str, c: char| if *layout == "sv" { swedish(c) } else { us(c) };
+        let mut layout = "us";
+        let mut m = Matcher::with(
+            &keys,
+            |k| key_vk_on(k, &|c| scan(&layout, c)),
+            modifier_of_vk,
+            false,
+        );
+        assert_eq!(m.unmapped(), [VoiceAction::Mute]);
+        let mut out = Vec::new();
+        m.feed(0x7C, 0x7C, true, false, &mut out);
+        assert_eq!(out, [(VoiceAction::PushToTalk, Edge::Pressed)]);
+        out.clear();
+        assert!(
+            !on_layout(&mut layout, Some("us"), &mut m, &keys, scan, &mut out),
+            "the same layout"
+        );
+        assert!(
+            !on_layout(&mut layout, None, &mut m, &keys, scan, &mut out),
+            "no foreground window"
+        );
+        assert!(out.is_empty(), "push to talk still held");
+        assert!(on_layout(
+            &mut layout,
+            Some("sv"),
+            &mut m,
+            &keys,
+            scan,
+            &mut out
+        ));
+        assert_eq!(layout, "sv");
+        assert_eq!(
+            out,
+            [(VoiceAction::PushToTalk, Edge::Released)],
+            "let go on a real change"
+        );
+        assert!(m.unmapped().is_empty());
+        out.clear();
+        m.feed(0x7C, 0x7C, false, false, &mut out);
+        m.feed(0xA2, 0xA2, true, false, &mut out);
+        m.feed(0xC0, 0xC0, true, false, &mut out);
+        assert_eq!(out, [(VoiceAction::Mute, Edge::Pressed)]);
+    }
+
+    /// `VkKeyScanExW`'s answer: the low byte the virtual-key code, the high byte the shift state; -1 no key.
+    #[test]
+    fn a_scan_answer_splits_into_code_and_shift_state() {
+        assert_eq!(split_scan(0x00BB), Some((0xBB, 0)));
+        assert_eq!(split_scan(0x0137), Some((0x37, 1)));
+        assert_eq!(split_scan(0x0632), Some((0x32, 6)));
+        assert_eq!(split_scan(-1), None);
+    }
+
     /// Task 15: a GPUI chord reads as Windows' virtual-key code and the modifiers it needs; a key Windows has no code
     /// for is none.
     #[test]
     fn vk_of_maps_chords() {
         assert_eq!(
-            vk_of("ctrl-shift-m"),
+            vk_of("ctrl-shift-m", &us),
             Some((mods(true, false, true, false), 0x4D))
         );
-        assert_eq!(vk_of("f13"), Some((HeldModifiers::default(), 0x7C)));
-        assert_eq!(vk_of("f24"), Some((HeldModifiers::default(), 0x87)));
-        assert_eq!(vk_of("f25"), None, "Windows has no F25");
-        assert_eq!(vk_of("nonsense-key"), None);
-        assert_eq!(vk_of("ctrl-é"), None, "a layout's own character");
+        assert_eq!(vk_of("f13", &us), Some((HeldModifiers::default(), 0x7C)));
+        assert_eq!(vk_of("f24", &us), Some((HeldModifiers::default(), 0x87)));
+        assert_eq!(vk_of("f25", &us), None, "Windows has no F25");
+        assert_eq!(vk_of("nonsense-key", &us), None);
+        assert_eq!(vk_of("ctrl-é", &us), None, "a layout's own character");
         assert_eq!(
-            vk_of("alt-cmd-1"),
+            vk_of("alt-cmd-1", &us),
             Some((mods(false, true, false, true), 0x31))
         );
         assert_eq!(
-            vk_of("ctrl--"),
+            vk_of("ctrl--", &us),
             Some((mods(true, false, false, false), 0xBD))
         );
         assert_eq!(
-            vk_of("ctrl-/"),
+            vk_of("ctrl-/", &us),
             Some((mods(true, false, false, false), 0xBF))
         );
-        assert_eq!(vk_of("space"), Some((HeldModifiers::default(), 0x20)));
-        assert_eq!(vk_of("pageup"), Some((HeldModifiers::default(), 0x21)));
-        assert_eq!(vk_of("printscreen"), Some((HeldModifiers::default(), 0x2C)));
-        assert_eq!(vk_of("scrolllock"), Some((HeldModifiers::default(), 0x91)));
-        assert_eq!(vk_of("insert"), Some((HeldModifiers::default(), 0x2D)));
+        assert_eq!(vk_of("space", &us), Some((HeldModifiers::default(), 0x20)));
+        assert_eq!(vk_of("pageup", &us), Some((HeldModifiers::default(), 0x21)));
+        assert_eq!(
+            vk_of("printscreen", &us),
+            Some((HeldModifiers::default(), 0x2C))
+        );
+        assert_eq!(
+            vk_of("scrolllock", &us),
+            Some((HeldModifiers::default(), 0x91))
+        );
+        assert_eq!(vk_of("insert", &us), Some((HeldModifiers::default(), 0x2D)));
         // Every named key of a chord has a code.
         for key in [
             "space",
@@ -598,7 +945,7 @@ mod tests {
             "select",
             "execute",
         ] {
-            assert!(key_vk(key).is_some(), "{key}");
+            assert!(key_vk_on(key, &us).is_some(), "{key}");
         }
     }
 
@@ -621,7 +968,7 @@ mod tests {
             ptt: Some("f13".into()),
             ..VoiceKeys::default()
         };
-        let mut m = Matcher::with(&keys, key_vk, modifier_of_vk, false);
+        let mut m = Matcher::with(&keys, |k| key_vk_on(k, &us), modifier_of_vk, false);
         let mut feed = |vk: u32, down: bool| {
             let mut out = Vec::new();
             m.feed(vk, vk, down, false, &mut out);
@@ -659,7 +1006,7 @@ mod tests {
             ptt: Some("f13".into()),
             ..VoiceKeys::default()
         };
-        let mut m = Matcher::with(&keys, key_vk, modifier_of_vk, false);
+        let mut m = Matcher::with(&keys, |k| key_vk_on(k, &us), modifier_of_vk, false);
         let mut out = Vec::new();
         for message in [WM_KEYDOWN, WM_KEYUP] {
             let down = key_edge(message, LLKHF_INJECTED).expect("a key edge");
@@ -692,7 +1039,12 @@ mod tests {
     /// Review M1: Windows has no Cmd twin of mute and deafen (Win+Shift+M is Windows' own shortcut).
     #[test]
     fn windows_has_no_win_key_twin() {
-        let mut m = Matcher::with(&VoiceKeys::default(), key_vk, modifier_of_vk, false);
+        let mut m = Matcher::with(
+            &VoiceKeys::default(),
+            |k| key_vk_on(k, &us),
+            modifier_of_vk,
+            false,
+        );
         let mut out = Vec::new();
         for (vk, down) in [(0x5B, true), (0xA0, true), (0x4D, true), (0x4D, false)] {
             m.feed(vk, vk, down, false, &mut out);
@@ -709,7 +1061,7 @@ mod tests {
             ptt: Some("f13".into()),
             ..VoiceKeys::default()
         };
-        let mut m = Matcher::with(&keys, key_vk, modifier_of_vk, false);
+        let mut m = Matcher::with(&keys, |k| key_vk_on(k, &us), modifier_of_vk, false);
         let mut out = Vec::new();
         m.feed(0x7C, 0x7C, true, false, &mut out);
         assert_eq!(out, [(VoiceAction::PushToTalk, Edge::Pressed)]);

@@ -653,7 +653,7 @@ impl Matcher {
     }
 
     /// The bound actions none of whose chords' keys the layout has: their rows say the key is not on the layout.
-    // X11 answers through `registrations`; the Windows and macOS backends read it too (Task 7).
+    // The backends answer through `registrations`; the tests read it.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn unmapped(&self) -> Vec<VoiceAction> {
         self.unmapped.clone()
@@ -663,8 +663,6 @@ impl Matcher {
     /// is released into `out` (Review Focus 4: a push to talk held across the switch never keeps the microphone open,
     /// whether its key moved, went or stayed); held modifiers stay known, so the next chord still matches. Keys that are
     /// down stay known too, so a held key's auto-repeat presses nothing.
-    // X11 now; the Windows and macOS backends too (Task 7).
-    #[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
     pub(super) fn relayout(
         &mut self,
         keys: &VoiceKeys,
@@ -678,8 +676,6 @@ impl Matcher {
     /// Each of the `bound` actions' registration on the layout in use: [`Registration::Active`], or
     /// [`Unsupported::NotOnLayout`] where its key is not on the layout. A backend sends it as [`Event::Registered`] after
     /// a relayout.
-    // X11 now; the Windows and macOS backends too (Task 7).
-    #[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
     pub(super) fn registrations(&self, bound: &[VoiceAction]) -> Vec<(VoiceAction, Registration)> {
         bound
             .iter()

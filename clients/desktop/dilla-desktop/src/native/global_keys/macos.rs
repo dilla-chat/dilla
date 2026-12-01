@@ -21,65 +21,20 @@
 //! system took it away) the actions are reported unsupported, so push to talk is never left held and the rows say so
 //! (review I2).
 //!
-//! The chord table ([`kvk_of`]) is a plain function, compiled and tested on every platform. `kVK_*` codes are key
-//! positions: letters, digits and punctuation are read at the US (ANSI) layout's keys.
+//! The chord table ([`kvk_of`], [`key_kvk_on`]) is a plain function of the layout, compiled and tested on every
+//! platform. `kVK_*` codes are key positions: the named and function keys have fixed ones, and a character is read
+//! where the current input source types it ([`UcTable`]: `TISCopyCurrentKeyboardLayoutInputSource` and
+//! `UCKeyTranslate`, spec §4), so AZERTY's A is the key AZERTY types it with. TIS is called on the main thread only
+//! (macOS 14 asserts the main queue): the table is built there when the switch goes on and again on
+//! `kTISNotifySelectedKeyboardInputSourceChanged` (the distributed notification center, observed on the main run
+//! loop), and sent to the tap's thread, which remaps the chords between run-loop slices, never in the tap's callback.
+//! Nothing about the layout or the keys is logged.
 
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use dilla_client::features::voice_prefs::ptt::{Chord, HeldModifiers};
 
 use super::{Edge, Matcher, Modifier, Registration, Unsupported, VoiceAction};
-
-/// The ANSI keys' codes (`kVK_ANSI_*`), by the character the US layout types with them.
-const ANSI: [(char, u32); 47] = [
-    ('a', 0x00),
-    ('s', 0x01),
-    ('d', 0x02),
-    ('f', 0x03),
-    ('h', 0x04),
-    ('g', 0x05),
-    ('z', 0x06),
-    ('x', 0x07),
-    ('c', 0x08),
-    ('v', 0x09),
-    ('b', 0x0B),
-    ('q', 0x0C),
-    ('w', 0x0D),
-    ('e', 0x0E),
-    ('r', 0x0F),
-    ('y', 0x10),
-    ('t', 0x11),
-    ('1', 0x12),
-    ('2', 0x13),
-    ('3', 0x14),
-    ('4', 0x15),
-    ('6', 0x16),
-    ('5', 0x17),
-    ('=', 0x18),
-    ('9', 0x19),
-    ('7', 0x1A),
-    ('-', 0x1B),
-    ('8', 0x1C),
-    ('0', 0x1D),
-    (']', 0x1E),
-    ('o', 0x1F),
-    ('u', 0x20),
-    ('[', 0x21),
-    ('i', 0x22),
-    ('p', 0x23),
-    ('l', 0x25),
-    ('j', 0x26),
-    ('\'', 0x27),
-    ('k', 0x28),
-    (';', 0x29),
-    ('\\', 0x2A),
-    (',', 0x2B),
-    ('/', 0x2C),
-    ('n', 0x2D),
-    ('m', 0x2E),
-    ('.', 0x2F),
-    ('`', 0x32),
-];
 
 /// GPUI's names of a chord's named keys that a Mac keyboard has (`kVK_*`); Insert is the Help key's position, where PC
 /// keyboards have it.
@@ -109,8 +64,63 @@ const FUNCTION: [u32; 20] = [
     0x40, 0x4F, 0x50, 0x5A,
 ];
 
-/// A chord's key (GPUI's lower-case name) as macOS's virtual key code.
-fn key_kvk(key: &str) -> Option<u32> {
+/// The keyboard layout in use as a table (spec §4): the character each key (`kVK_*` 0x00..=0x7E) types without
+/// modifiers and without dead keys, lower-cased. A key that types nothing or a control character (Return, an arrow, a
+/// function key) is left out; a character two keys type is read at the lower code (the main row's digits before the
+/// keypad's). Built on the main thread from the current input source (`UcTable::current`, macOS only).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct UcTable(Vec<(char, u32)>);
+
+/// The last key code a table reads (`kVK_UpArrow`); the keys above it are not on a Mac keyboard.
+const LAST_KEY: u16 = 0x7E;
+
+/// `c` lower-cased when that is one character, as GPUI writes a chord's key.
+fn lower(c: char) -> char {
+    let mut lower = c.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some(l), None) => l,
+        _ => c,
+    }
+}
+
+impl UcTable {
+    /// The table of each key code's character (`None`: it types none), in code order.
+    fn from_keys(keys: impl IntoIterator<Item = (u32, Option<char>)>) -> Self {
+        let mut table: Vec<(char, u32)> = Vec::new();
+        for (code, c) in keys {
+            let Some(c) = c.filter(|c| !c.is_control()).map(lower) else {
+                continue;
+            };
+            if !table.iter().any(|(t, _)| *t == c) {
+                table.push((c, code));
+            }
+        }
+        Self(table)
+    }
+
+    /// The key code that types `c`.
+    fn code(&self, c: char) -> Option<u32> {
+        self.0.iter().find(|(t, _)| *t == c).map(|(_, code)| *code)
+    }
+}
+
+/// `UCKeyTranslate`'s answer as one character: `None` for nothing, two characters or a lone surrogate.
+fn char_of(units: &[u16]) -> Option<char> {
+    let mut chars = char::decode_utf16(units.iter().copied());
+    match (chars.next(), chars.next()) {
+        (Some(Ok(c)), None) => Some(c),
+        _ => None,
+    }
+}
+
+/// The newest of the tables the main thread sent since the last look (a burst of input source changes remaps once).
+fn latest(tables: &std::sync::mpsc::Receiver<UcTable>) -> Option<UcTable> {
+    tables.try_iter().last()
+}
+
+/// A chord's key (GPUI's lower-case name) as macOS's virtual key code on the layout `table` reads (spec §4). The named
+/// keys and F1-F20 have fixed codes (key positions); a character is read where the layout types it.
+fn key_kvk_on(key: &str, table: &UcTable) -> Option<u32> {
     if let Some((_, code)) = NAMED.iter().find(|(k, _)| *k == key) {
         return Some(*code);
     }
@@ -119,16 +129,15 @@ fn key_kvk(key: &str) -> Option<u32> {
     }
     let mut chars = key.chars();
     let c = chars.next().filter(|_| chars.next().is_none())?;
-    let c = c.to_ascii_lowercase();
-    ANSI.iter().find(|(k, _)| *k == c).map(|(_, code)| *code)
+    table.code(lower(c))
 }
 
-/// A GPUI chord (`cmd-shift-m`) as macOS reads it: the modifiers it needs and its key's virtual key code. `None` for a
-/// key a Mac keyboard does not have (F21 on, Scroll Lock) or a layout's own character.
+/// A GPUI chord (`cmd-shift-m`) as macOS reads it on the layout `table`: the modifiers it needs and its key's virtual
+/// key code. `None` for a key a Mac keyboard does not have (F21 on, Scroll Lock) or a character the layout lacks.
 #[cfg_attr(not(test), allow(dead_code))]
-pub fn kvk_of(chord: &str) -> Option<(HeldModifiers, u32)> {
+pub fn kvk_of(chord: &str, table: &UcTable) -> Option<(HeldModifiers, u32)> {
     let chord = Chord::parse(chord)?;
-    let code = key_kvk(&chord.key)?;
+    let code = key_kvk_on(&chord.key, table)?;
     Some((
         HeldModifiers {
             ctrl: chord.ctrl,
@@ -207,16 +216,20 @@ pub use tap::Tap;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod tap {
-    use std::ffi::c_void;
+    use std::ffi::{c_ulong, c_void};
+    use std::sync::mpsc::{Receiver, Sender};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::Duration;
+
+    use objc2::MainThreadMarker;
 
     use super::super::{
         Backend, Edge, Event, Events, Generation, Matcher, Registration, Unsupported, VoiceAction,
         VoiceKeys,
     };
     use super::{
-        Access, key_kvk, modifier_down, modifier_of_kvk, registration_for, resync_from_flags,
+        Access, LAST_KEY, UcTable, char_of, key_kvk_on, latest, modifier_down, modifier_of_kvk,
+        registration_for, resync_from_flags,
     };
 
     type CFRef = *mut c_void;
@@ -251,6 +264,62 @@ mod tap {
         // Apple's `CFRelease(CFTypeRef)` takes a `const void *`; updater/apply_mac.rs
         // declares it the same way, and two declarations must match.
         fn CFRelease(object: *const c_void);
+        // `const UInt8 *CFDataGetBytePtr(CFDataRef theData)`.
+        fn CFDataGetBytePtr(data: *const c_void) -> *const u8;
+        // `CFNotificationCenterRef CFNotificationCenterGetDistributedCenter(void)`.
+        fn CFNotificationCenterGetDistributedCenter() -> CFRef;
+        // `void CFNotificationCenterAddObserver(CFNotificationCenterRef center, const void *observer,
+        // CFNotificationCallback callBack, CFStringRef name, const void *object,
+        // CFNotificationSuspensionBehavior suspensionBehavior)`; the behaviour is a CFIndex.
+        fn CFNotificationCenterAddObserver(
+            center: CFRef,
+            observer: *const c_void,
+            callback: unsafe extern "C" fn(CFRef, *mut c_void, CFRef, *const c_void, CFRef),
+            name: CFRef,
+            object: *const c_void,
+            suspension_behavior: isize,
+        );
+        // `void CFNotificationCenterRemoveObserver(CFNotificationCenterRef center, const void *observer,
+        // CFNotificationName name, const void *object)`.
+        fn CFNotificationCenterRemoveObserver(
+            center: CFRef,
+            observer: *const c_void,
+            name: CFRef,
+            object: *const c_void,
+        );
+    }
+
+    // HIToolbox (TextInputSources.h) and CarbonCore (UnicodeUtilities.h), through the Carbon umbrella.
+    #[link(name = "Carbon", kind = "framework")]
+    unsafe extern "C" {
+        // `extern const CFStringRef kTISPropertyUnicodeKeyLayoutData`.
+        static kTISPropertyUnicodeKeyLayoutData: CFRef;
+        // `extern const CFStringRef kTISNotifySelectedKeyboardInputSourceChanged`.
+        static kTISNotifySelectedKeyboardInputSourceChanged: CFRef;
+        // `TISInputSourceRef TISCopyCurrentKeyboardLayoutInputSource(void)` (a +1 reference).
+        fn TISCopyCurrentKeyboardLayoutInputSource() -> CFRef;
+        // `TISInputSourceRef TISCopyCurrentASCIICapableKeyboardLayoutInputSource(void)` (a +1 reference).
+        fn TISCopyCurrentASCIICapableKeyboardLayoutInputSource() -> CFRef;
+        // `void *TISGetInputSourceProperty(TISInputSourceRef inputSource, CFStringRef propertyKey)` (not retained).
+        fn TISGetInputSourceProperty(input_source: CFRef, property_key: CFRef) -> *mut c_void;
+        // `UInt8 LMGetKbdType(void)`.
+        fn LMGetKbdType() -> u8;
+        // `OSStatus UCKeyTranslate(const UCKeyboardLayout *keyLayoutPtr, UInt16 virtualKeyCode, UInt16 keyAction,
+        // UInt32 modifierKeyState, UInt32 keyboardType, OptionBits keyTranslateOptions, UInt32 *deadKeyState,
+        // UniCharCount maxStringLength, UniCharCount *actualStringLength, UniChar unicodeString[])`; UniCharCount is
+        // an `unsigned long`, OptionBits a UInt32, UniChar a UInt16.
+        fn UCKeyTranslate(
+            key_layout: *const c_void,
+            virtual_key_code: u16,
+            key_action: u16,
+            modifier_key_state: u32,
+            keyboard_type: u32,
+            key_translate_options: u32,
+            dead_key_state: *mut u32,
+            max_string_length: c_ulong,
+            actual_string_length: *mut c_ulong,
+            unicode_string: *mut u16,
+        ) -> i32;
     }
 
     #[link(name = "IOKit", kind = "framework")]
@@ -272,6 +341,129 @@ mod tap {
     const ACCESS_DENIED: u32 = 1; // kIOHIDAccessTypeDenied
     const RUN_FINISHED: i32 = 1; // kCFRunLoopRunFinished
     const RUN_TIMED_OUT: i32 = 3; // kCFRunLoopRunTimedOut
+    const KEY_ACTION_DOWN: u16 = 0; // kUCKeyActionDown
+    const NO_DEAD_KEYS: u32 = 1; // kUCKeyTranslateNoDeadKeysMask (1 << kUCKeyTranslateNoDeadKeysBit, bit 0)
+    const DELIVER_IMMEDIATELY: isize = 4; // CFNotificationSuspensionBehaviorDeliverImmediately
+
+    /// The `uchr` data of an input source, borrowed from it (null when it has none or there is no source).
+    ///
+    /// # Safety
+    /// `source` is null or a live TISInputSourceRef; main thread only.
+    unsafe fn layout_data(source: CFRef) -> *const c_void {
+        if source.is_null() {
+            return std::ptr::null();
+        }
+        // SAFETY: a live source and a property key the framework exports; the answer is not retained.
+        unsafe { TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) }
+    }
+
+    /// What `code` types on the layout `layout` (a `UCKeyboardLayout`) without modifiers and without dead keys.
+    ///
+    /// # Safety
+    /// `layout` points at a live `uchr` layout.
+    unsafe fn translate(layout: *const u8, code: u16, keyboard: u32) -> Option<char> {
+        let mut dead: u32 = 0;
+        let mut length: c_ulong = 0;
+        let mut units = [0u16; 4];
+        // SAFETY: the buffer holds `units.len()` UniChars and `length` says how many were written.
+        let status = unsafe {
+            UCKeyTranslate(
+                layout.cast(),
+                code,
+                KEY_ACTION_DOWN,
+                0,
+                keyboard,
+                NO_DEAD_KEYS,
+                &mut dead,
+                units.len() as c_ulong,
+                &mut length,
+                units.as_mut_ptr(),
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+        char_of(units.get(..usize::try_from(length).ok()?)?)
+    }
+
+    impl UcTable {
+        /// The current keyboard input source's table (an ASCII-capable one when the current has no `uchr` data, as an
+        /// input method may). TIS runs on the main thread only (macOS 14 asserts the main queue), which the marker
+        /// proves. Nothing is logged.
+        pub(super) fn current(_main: MainThreadMarker) -> Self {
+            // SAFETY: main thread; each source copied here is released once below, after its layout data (borrowed
+            // from it) is last read.
+            unsafe {
+                let mut source = TISCopyCurrentKeyboardLayoutInputSource();
+                let mut data = layout_data(source);
+                if data.is_null() {
+                    if !source.is_null() {
+                        CFRelease(source);
+                    }
+                    source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
+                    data = layout_data(source);
+                }
+                let table = if data.is_null() {
+                    Self::default()
+                } else {
+                    let layout = CFDataGetBytePtr(data);
+                    let keyboard = u32::from(LMGetKbdType());
+                    Self::from_keys(
+                        (0..=LAST_KEY)
+                            .map(|code| (u32::from(code), translate(layout, code, keyboard))),
+                    )
+                };
+                if !source.is_null() {
+                    CFRelease(source);
+                }
+                table
+            }
+        }
+    }
+
+    /// What the input-source observer needs on the main thread: where the new table goes, and the tap's run loop to
+    /// wake so it remaps at once.
+    struct Observer {
+        tables: Sender<UcTable>,
+        running: Running,
+    }
+
+    /// `kTISNotifySelectedKeyboardInputSourceChanged`: the current input source changed. It runs on the main run loop
+    /// (the observer was added there); the table is built there and sent to the tap's thread.
+    unsafe extern "C" fn input_source_changed(
+        _center: CFRef,
+        observer: *mut c_void,
+        _name: CFRef,
+        _object: *const c_void,
+        _info: CFRef,
+    ) {
+        // SAFETY: `observer` is the Tap's boxed Observer, removed from the center (on the main thread, where this runs)
+        // before it is freed.
+        let observer = unsafe { &*observer.cast::<Observer>() };
+        if observer
+            .tables
+            .send(dispatch2::run_on_main(UcTable::current))
+            .is_ok()
+            && let Some(run_loop) = lock(&observer.running).run_loop
+        {
+            // SAFETY: the thread clears its run loop under this lock before it ends, so it is still running; a stop
+            // from another thread is what CFRunLoopStop is for (the loop runs again after a look at the tables).
+            unsafe { CFRunLoopStop(run_loop as CFRef) };
+        }
+    }
+
+    /// Sends `now` as the actions' registrations when it differs from what was answered last.
+    fn answer(
+        now: Vec<(VoiceAction, Registration)>,
+        answered: &mut Vec<(VoiceAction, Registration)>,
+        generation: Generation,
+        events: &Events,
+    ) {
+        if now != *answered {
+            let _ = events.send(Event::Registered(generation, now.clone()));
+            *answered = now;
+        }
+    }
 
     /// The permission now; never prompts.
     fn access() -> Access {
@@ -381,14 +573,18 @@ mod tap {
     }
 
     /// The thread: waits for the permission (the rows follow its answer), then runs the tap until [`Tap::clear`] stops
-    /// it or the app is gone.
+    /// it or the app is gone. A table the main thread sends (the input source changed) remaps the chords between
+    /// run-loop slices.
+    #[allow(clippy::too_many_arguments)]
     fn run(
-        matcher: Matcher,
+        keys: VoiceKeys,
+        mut matcher: Matcher,
+        tables: Receiver<UcTable>,
         actions: Vec<VoiceAction>,
         generation: Generation,
         events: Events,
         running: Running,
-        mut shown: Registration,
+        mut answered: Vec<(VoiceAction, Registration)>,
     ) {
         // The permission: checked once a second while it is not granted, or until the switch goes off.
         loop {
@@ -401,10 +597,12 @@ mod tap {
             if shared.stopped {
                 return;
             }
-            if registration != shown {
-                let _ = events.send(Event::Registered(generation, all(&actions, &registration)));
-                shown = registration;
-            }
+            answer(
+                all(&actions, &registration),
+                &mut answered,
+                generation,
+                &events,
+            );
             let (shared, _) = running
                 .1
                 .wait_timeout(shared, Duration::from_secs(1))
@@ -412,6 +610,10 @@ mod tap {
             if shared.stopped {
                 return;
             }
+        }
+        // An input source change while waiting: nothing is pressed yet, so no edge.
+        if let Some(table) = latest(&tables) {
+            matcher.relayout(&keys, |key| key_kvk_on(key, &table), &mut Vec::new());
         }
         let context = Box::into_raw(Box::new(Context {
             matcher,
@@ -469,11 +671,10 @@ mod tap {
             shared.run_loop = Some(run_loop as usize);
             shared.stopped
         };
-        if !stopped && shown != Registration::Active {
-            let _ = events.send(Event::Registered(
-                generation,
-                all(&actions, &Registration::Active),
-            ));
+        if !stopped {
+            // SAFETY: the callback runs only inside the run loop below; the Context is read on its own thread.
+            let now = unsafe { (*context).matcher.registrations(&actions) };
+            answer(now, &mut answered, generation, &events);
         }
         // A stop that lands just before the run loop starts would be lost (each run starts unstopped), so the loop
         // runs a second at a time and looks at the flag between.
@@ -484,6 +685,28 @@ mod tap {
                 // SAFETY: the callback has returned; the Context is read on its own thread.
                 if unsafe { (*context).gone } || lock(&running).stopped || result == RUN_FINISHED {
                     break;
+                }
+                // Spec §4: a new input source remaps the chords here, outside the callback (remapping allocates).
+                // Every pressed action is let go (Review Focus 4); held modifiers stay known.
+                if let Some(table) = latest(&tables) {
+                    // SAFETY: as above; the callback is not running.
+                    let cx = unsafe { &mut *context };
+                    cx.matcher
+                        .relayout(&keys, |key| key_kvk_on(key, &table), &mut cx.out);
+                    if cx
+                        .out
+                        .drain(..)
+                        .any(|(action, edge)| events.send(Event::Key(action, edge)).is_err())
+                    {
+                        cx.gone = true;
+                        break;
+                    }
+                    answer(
+                        cx.matcher.registrations(&actions),
+                        &mut answered,
+                        generation,
+                        &events,
+                    );
                 }
                 // Review M6: Input Monitoring withdrawn while running leaves the tap silent; checked once a slice,
                 // the tap ends and its end reports the permission denied.
@@ -506,6 +729,9 @@ mod tap {
     pub struct Tap {
         events: Events,
         running: Option<Running>,
+        /// The input-source observer of the running tap, added and removed on the main thread (GPUI's, where the
+        /// backend is registered, cleared and dropped).
+        observer: Option<*mut Observer>,
         /// The permission was asked for (once per switch-on: turning the switch off drops the backend).
         asked: bool,
     }
@@ -515,6 +741,7 @@ mod tap {
             Self {
                 events,
                 running: None,
+                observer: None,
                 asked: false,
             }
         }
@@ -539,24 +766,65 @@ mod tap {
             }
             let registration = registration_for(now);
             let running: Running = Arc::default();
-            let (matcher, events, r, a, shown) = (
-                Matcher::with(keys, key_kvk, modifier_of_kvk, true),
+            // The input source is observed before the first table is read, so a switch in between is not missed.
+            let (tables, received) = std::sync::mpsc::channel();
+            let observer = Box::into_raw(Box::new(Observer {
+                tables,
+                running: running.clone(),
+            }));
+            // SAFETY: the observer stays alive until `clear` removes it from the center; the name is the framework's.
+            unsafe {
+                CFNotificationCenterAddObserver(
+                    CFNotificationCenterGetDistributedCenter(),
+                    observer.cast_const().cast(),
+                    input_source_changed,
+                    kTISNotifySelectedKeyboardInputSourceChanged,
+                    std::ptr::null(),
+                    DELIVER_IMMEDIATELY,
+                );
+            }
+            self.observer = Some(observer);
+            // The layout in use, read on the main thread (where GPUI registers the backend).
+            let table = dispatch2::run_on_main(UcTable::current);
+            let matcher = Matcher::with(keys, |key| key_kvk_on(key, &table), modifier_of_kvk, true);
+            // A chord not on the layout in use is said so once observing works (spec §4).
+            let answer = if registration == Registration::Active {
+                matcher.registrations(&actions)
+            } else {
+                all(&actions, &registration)
+            };
+            let (k, events, r, a, shown) = (
+                keys.clone(),
                 self.events.clone(),
                 running.clone(),
                 actions.clone(),
-                registration.clone(),
+                answer.clone(),
             );
             let spawned = std::thread::Builder::new()
                 .name("dilla-global-keys".into())
-                .spawn(move || run(matcher, a, generation, events, r, shown));
+                .spawn(move || run(k, matcher, received, a, generation, events, r, shown));
             if spawned.is_err() {
+                self.clear();
                 return all(&actions, &Registration::Unsupported(Unsupported::NoBackend));
             }
             self.running = Some(running);
-            all(&actions, &registration)
+            answer
         }
 
         fn clear(&mut self) {
+            if let Some(observer) = self.observer.take() {
+                // SAFETY: added in `register` on this (the main) thread, where its callback runs too, so none is
+                // running now; once removed it is called no more and freed once.
+                unsafe {
+                    CFNotificationCenterRemoveObserver(
+                        CFNotificationCenterGetDistributedCenter(),
+                        observer.cast_const().cast(),
+                        kTISNotifySelectedKeyboardInputSourceChanged,
+                        std::ptr::null(),
+                    );
+                    drop(Box::from_raw(observer));
+                }
+            }
             let Some(running) = self.running.take() else {
                 return;
             };
@@ -593,48 +861,232 @@ mod tests {
         }
     }
 
+    /// The US (ANSI) layout's table: the character each key types without modifiers.
+    fn us() -> UcTable {
+        UcTable::from_keys(
+            [
+                ('a', 0x00),
+                ('s', 0x01),
+                ('d', 0x02),
+                ('f', 0x03),
+                ('h', 0x04),
+                ('g', 0x05),
+                ('z', 0x06),
+                ('x', 0x07),
+                ('c', 0x08),
+                ('v', 0x09),
+                ('b', 0x0B),
+                ('q', 0x0C),
+                ('w', 0x0D),
+                ('e', 0x0E),
+                ('r', 0x0F),
+                ('y', 0x10),
+                ('t', 0x11),
+                ('1', 0x12),
+                ('2', 0x13),
+                ('3', 0x14),
+                ('4', 0x15),
+                ('6', 0x16),
+                ('5', 0x17),
+                ('=', 0x18),
+                ('9', 0x19),
+                ('7', 0x1A),
+                ('-', 0x1B),
+                ('8', 0x1C),
+                ('0', 0x1D),
+                (']', 0x1E),
+                ('o', 0x1F),
+                ('u', 0x20),
+                ('[', 0x21),
+                ('i', 0x22),
+                ('p', 0x23),
+                ('l', 0x25),
+                ('j', 0x26),
+                ('\'', 0x27),
+                ('k', 0x28),
+                (';', 0x29),
+                ('\\', 0x2A),
+                (',', 0x2B),
+                ('/', 0x2C),
+                ('n', 0x2D),
+                ('m', 0x2E),
+                ('.', 0x2F),
+                ('`', 0x32),
+            ]
+            .map(|(c, code)| (code, Some(c))),
+        )
+    }
+
+    /// The French (AZERTY) layout's table, the keys that differ from US: A and Q, Z and W swapped, M where US has `;`,
+    /// `é` on the 2 key, `,` where US has M.
+    fn french() -> UcTable {
+        UcTable::from_keys(
+            [
+                ('q', 0x00),
+                ('s', 0x01),
+                ('d', 0x02),
+                ('w', 0x06),
+                ('a', 0x0C),
+                ('z', 0x0D),
+                ('e', 0x0E),
+                ('&', 0x12),
+                ('é', 0x13),
+                ('m', 0x29),
+                (',', 0x2E),
+                ('n', 0x2D),
+            ]
+            .map(|(c, code)| (code, Some(c))),
+        )
+    }
+
+    /// Spec §4: on AZERTY, A is read where AZERTY types it (the US Q key), not at the US A key.
+    #[test]
+    fn azerty_a_is_read_where_azerty_types_it() {
+        let keys = VoiceKeys {
+            mute: "cmd-shift-a".into(),
+            ..VoiceKeys::default()
+        };
+        let table = french();
+        let mut m = Matcher::with(&keys, |k| key_kvk_on(k, &table), modifier_of_kvk, true);
+        let mut out = Vec::new();
+        m.feed(0x37, 0x37, true, false, &mut out);
+        m.feed(0x38, 0x38, true, false, &mut out);
+        m.feed(0x00, 0x00, true, false, &mut out);
+        m.feed(0x00, 0x00, false, false, &mut out);
+        assert!(out.is_empty(), "the US A key types Q on AZERTY");
+        m.feed(0x0C, 0x0C, true, false, &mut out);
+        assert_eq!(out, [(VoiceAction::Mute, Edge::Pressed)]);
+    }
+
+    /// Spec §4: a new input source's table reaches the tap thread (the latest one wins) and remaps: "ctrl-é" is off the
+    /// US layout and on the French one, and deafen's M moves to where French types it. A held push to talk is let go.
+    #[test]
+    fn a_layout_change_remaps_on_macos() {
+        let keys = VoiceKeys {
+            mute: "ctrl-é".into(),
+            deafen: "ctrl-shift-m".into(),
+            ptt: Some("f13".into()),
+        };
+        let table = us();
+        let mut m = Matcher::with(&keys, |k| key_kvk_on(k, &table), modifier_of_kvk, true);
+        assert_eq!(m.unmapped(), [VoiceAction::Mute]);
+        let mut out = Vec::new();
+        m.feed(0x69, 0x69, true, false, &mut out);
+        assert_eq!(out, [(VoiceAction::PushToTalk, Edge::Pressed)]);
+        out.clear();
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert_eq!(latest(&rx), None, "no change yet");
+        tx.send(us()).expect("send");
+        tx.send(french()).expect("send");
+        let table = latest(&rx).expect("a new table");
+        assert_eq!(table, french(), "the latest table wins");
+        m.relayout(&keys, |k| key_kvk_on(k, &table), &mut out);
+        assert_eq!(out, [(VoiceAction::PushToTalk, Edge::Released)]);
+        assert!(m.unmapped().is_empty());
+        out.clear();
+        m.feed(0x69, 0x69, false, false, &mut out);
+        m.feed(0x3B, 0x3B, true, false, &mut out);
+        m.feed(0x13, 0x13, true, false, &mut out);
+        assert_eq!(out, [(VoiceAction::Mute, Edge::Pressed)], "é on the 2 key");
+        m.feed(0x13, 0x13, false, false, &mut out);
+        out.clear();
+        m.feed(0x38, 0x38, true, false, &mut out);
+        m.feed(0x2E, 0x2E, true, false, &mut out);
+        assert!(out.is_empty(), "the US M key types a comma on AZERTY");
+        m.feed(0x29, 0x29, true, false, &mut out);
+        assert_eq!(out, [(VoiceAction::Deafen, Edge::Pressed)]);
+    }
+
+    /// The table: what each key types without modifiers, lower-cased; a key typing nothing or a control character
+    /// (Return, an arrow, a function key) is left out, and a character two keys type is read at the first (the main
+    /// row's 1 before the keypad's).
+    #[test]
+    fn the_table_reads_one_character_per_key() {
+        let table = UcTable::from_keys([
+            (0x00, Some('A')),
+            (0x24, Some('\r')),
+            (0x7A, Some('\u{10}')),
+            (0x12, Some('1')),
+            (0x53, Some('1')),
+            (0x3B, None),
+        ]);
+        assert_eq!(key_kvk_on("a", &table), Some(0x00));
+        assert_eq!(key_kvk_on("1", &table), Some(0x12));
+        assert_eq!(key_kvk_on("\r", &table), None);
+        assert_eq!(key_kvk_on("\u{10}", &table), None);
+        // The named and function keys keep their codes whatever the layout.
+        assert_eq!(key_kvk_on("f13", &UcTable::default()), Some(0x69));
+        assert_eq!(key_kvk_on("space", &UcTable::default()), Some(0x31));
+        // UCKeyTranslate's answer: one character, or none.
+        assert_eq!(char_of(&[0x61]), Some('a'));
+        assert_eq!(char_of(&[0xE9]), Some('é'));
+        assert_eq!(char_of(&[0xD83D, 0xDE00]), Some('😀'));
+        assert_eq!(char_of(&[]), None);
+        assert_eq!(char_of(&[0x61, 0x62]), None, "two characters");
+        assert_eq!(char_of(&[0xD83D]), None, "a lone surrogate");
+    }
+
     /// Task 15: a GPUI chord reads as macOS's virtual key code (`kVK_*`, the key's ANSI position) and the modifiers it
     /// needs; a key a Mac keyboard does not have is none.
     #[test]
     fn kvk_of_maps_chords() {
         assert_eq!(
-            kvk_of("cmd-shift-m"),
+            kvk_of("cmd-shift-m", &us()),
             Some((mods(false, false, true, true), 0x2E))
         );
         assert_eq!(
-            kvk_of("ctrl-shift-m"),
+            kvk_of("ctrl-shift-m", &us()),
             Some((mods(true, false, true, false), 0x2E))
         );
-        assert_eq!(kvk_of("a"), Some((HeldModifiers::default(), 0x00)));
+        assert_eq!(kvk_of("a", &us()), Some((HeldModifiers::default(), 0x00)));
         assert_eq!(
-            kvk_of("alt-d"),
+            kvk_of("alt-d", &us()),
             Some((mods(false, true, false, false), 0x02))
         );
-        assert_eq!(kvk_of("f13"), Some((HeldModifiers::default(), 0x69)));
-        assert_eq!(kvk_of("f1"), Some((HeldModifiers::default(), 0x7A)));
-        assert_eq!(kvk_of("f20"), Some((HeldModifiers::default(), 0x5A)));
-        assert_eq!(kvk_of("f21"), None, "no F21 on a Mac");
-        assert_eq!(kvk_of("5"), Some((HeldModifiers::default(), 0x17)));
-        assert_eq!(kvk_of("0"), Some((HeldModifiers::default(), 0x1D)));
+        assert_eq!(kvk_of("f13", &us()), Some((HeldModifiers::default(), 0x69)));
+        assert_eq!(kvk_of("f1", &us()), Some((HeldModifiers::default(), 0x7A)));
+        assert_eq!(kvk_of("f20", &us()), Some((HeldModifiers::default(), 0x5A)));
+        assert_eq!(kvk_of("f21", &us()), None, "no F21 on a Mac");
+        assert_eq!(kvk_of("5", &us()), Some((HeldModifiers::default(), 0x17)));
+        assert_eq!(kvk_of("0", &us()), Some((HeldModifiers::default(), 0x1D)));
         assert_eq!(
-            kvk_of("ctrl--"),
+            kvk_of("ctrl--", &us()),
             Some((mods(true, false, false, false), 0x1B))
         );
         assert_eq!(
-            kvk_of("cmd-`"),
+            kvk_of("cmd-`", &us()),
             Some((mods(false, false, false, true), 0x32))
         );
-        assert_eq!(kvk_of("space"), Some((HeldModifiers::default(), 0x31)));
-        assert_eq!(kvk_of("enter"), Some((HeldModifiers::default(), 0x24)));
-        assert_eq!(kvk_of("backspace"), Some((HeldModifiers::default(), 0x33)));
-        assert_eq!(kvk_of("delete"), Some((HeldModifiers::default(), 0x75)));
-        assert_eq!(kvk_of("pageup"), Some((HeldModifiers::default(), 0x74)));
-        assert_eq!(kvk_of("scrolllock"), None, "a Mac has no Scroll Lock");
-        assert_eq!(kvk_of("nonsense-key"), None);
-        assert_eq!(kvk_of("ctrl-é"), None, "a layout's own character");
+        assert_eq!(
+            kvk_of("space", &us()),
+            Some((HeldModifiers::default(), 0x31))
+        );
+        assert_eq!(
+            kvk_of("enter", &us()),
+            Some((HeldModifiers::default(), 0x24))
+        );
+        assert_eq!(
+            kvk_of("backspace", &us()),
+            Some((HeldModifiers::default(), 0x33))
+        );
+        assert_eq!(
+            kvk_of("delete", &us()),
+            Some((HeldModifiers::default(), 0x75))
+        );
+        assert_eq!(
+            kvk_of("pageup", &us()),
+            Some((HeldModifiers::default(), 0x74))
+        );
+        assert_eq!(
+            kvk_of("scrolllock", &us()),
+            None,
+            "a Mac has no Scroll Lock"
+        );
+        assert_eq!(kvk_of("nonsense-key", &us()), None);
+        assert_eq!(kvk_of("ctrl-é", &us()), None, "a layout's own character");
         // Every letter has its own code.
         let mut codes: Vec<u32> = ('a'..='z')
-            .map(|c| key_kvk(&c.to_string()).unwrap_or(u32::MAX))
+            .map(|c| key_kvk_on(&c.to_string(), &us()).unwrap_or(u32::MAX))
             .collect();
         assert!(codes.iter().all(|c| *c != u32::MAX));
         codes.sort_unstable();
@@ -690,7 +1142,7 @@ mod tests {
             ptt: Some("f13".into()),
             ..VoiceKeys::default()
         };
-        let mut m = Matcher::with(&keys, key_kvk, modifier_of_kvk, true);
+        let mut m = Matcher::with(&keys, |k| key_kvk_on(k, &us()), modifier_of_kvk, true);
         let mut feed = |code: u32, down: bool| {
             let mut out = Vec::new();
             m.feed(code, code, down, false, &mut out);
@@ -716,7 +1168,12 @@ mod tests {
     /// Review I2: a modifier whose up the tap missed is dropped by the flags of the next key down, so the chord matches.
     #[test]
     fn a_key_down_s_flags_drop_a_stale_modifier() {
-        let mut m = Matcher::with(&VoiceKeys::default(), key_kvk, modifier_of_kvk, true);
+        let mut m = Matcher::with(
+            &VoiceKeys::default(),
+            |k| key_kvk_on(k, &us()),
+            modifier_of_kvk,
+            true,
+        );
         let mut out = Vec::new();
         // Cmd down, its up missed; then Ctrl and Shift.
         for code in [0x37, 0x3B, 0x38] {
