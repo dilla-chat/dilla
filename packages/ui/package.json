@@ -11,6 +11,7 @@
   },
   "scripts": {
     "test": "vitest run && node --test scripts/shoot-stories.test.mjs",
+    "test:shoot-browser": "node --test scripts/shoot-stories.browser.test.mjs",
     "typecheck": "tsc --noEmit",
     "storybook": "storybook dev -p 6006",
     "build-storybook": "storybook build",
