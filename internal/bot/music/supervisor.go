@@ -507,6 +507,11 @@ func (s *Supervisor) ApplyPersistedSnapshot(ctx context.Context, committed State
 		}
 		return s.revision, nil
 	}
+	if expected < s.revision && (!startPlayback || s.playback != nil) {
+		// An advance adopted this committed revision and saved on top of it while the hand-off waited for the lock
+		// (advanceLocked): every Supervisor save sits on the revision it last saw, so the snapshot is already included.
+		return s.revision, nil
+	}
 	if expected <= s.revision {
 		if expected == s.revision && !startPlayback {
 			return s.revision, nil
@@ -1028,7 +1033,7 @@ const advanceSaveRetries = 2
 // adoptNewerStoredLocked adopts the stored state when the store holds a newer revision than the one this Supervisor
 // runs on, and reports whether it did. A failed read adopts nothing.
 func (s *Supervisor) adoptNewerStoredLocked() bool {
-	loadCtx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+	loadCtx, cancel := context.WithTimeout(client.WithInteractive(s.ctx), 5*time.Second)
 	defer cancel()
 	stored, revision, err := s.store.Load(loadCtx, s.channel)
 	if err != nil || revision <= s.revision {
