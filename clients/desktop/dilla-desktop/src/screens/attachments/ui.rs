@@ -209,6 +209,279 @@ pub fn set_gif_visible(key: CardKey, visible: bool, cx: &mut App) -> bool {
     changed
 }
 
+/// The total decoded size of the GIFs that play in their cards; past it the least recently visible one shows its still.
+pub const GIF_BYTES_PLAYING: u64 = 256 * 1024 * 1024;
+
+/// The total decoded size of the opened thumbnails kept (with [`THUMBS_KEPT`]); the least recently used goes first.
+pub const THUMB_BYTES_KEPT: u64 = 128 * 1024 * 1024;
+
+/// Who draws a whole picture: an inline GIF card that plays it, or the lightbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holder {
+    Card,
+    Lightbox,
+}
+
+/// Which holders draw a whole picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Holders {
+    pub card: bool,
+    pub lightbox: bool,
+}
+
+/// A GIF card that plays ([`AttachmentsUi::gif_cards`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GifCard {
+    /// The window it was last drawn in; that window's [`gifs_frame_done`] lets it go when it was not seen.
+    pub window: WindowId,
+    /// Seen at least half visible since its window's last [`gifs_frame_done`].
+    pub seen: bool,
+    /// The [`AttachmentsUi::gif_ticks`] of its last sighting.
+    pub last_seen: u64,
+    /// Let go by [`GIF_BYTES_PLAYING`] while on screen: it shows its still until it scrolls off.
+    pub evicted: bool,
+}
+
+impl Holders {
+    fn set(&mut self, holder: Holder, on: bool) {
+        match holder {
+            Holder::Card => self.card = on,
+            Holder::Lightbox => self.lightbox = on,
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.card || self.lightbox
+    }
+}
+
+/// `holder` draws the whole picture `key` (a thumbnail is never held: the LRU keeps those). Its decode stays until every
+/// holder has let go.
+pub fn hold_whole(key: ImageKey, holder: Holder, cx: &mut App) {
+    if !key.thumb {
+        ui(cx).holders.entry(key).or_default().set(holder, true);
+    }
+}
+
+/// `holder` no longer draws the whole picture `key`. When it was the last, the slot (loading or landed), its decoded
+/// size and its owner entry go, and GPUI's decode is released ([`release_pictures`]); while another holder draws it,
+/// nothing is freed (review focus 3: the card and the lightbox share one decode).
+pub fn let_go_whole(key: ImageKey, holder: Holder, cx: &mut App) {
+    let u = ui(cx);
+    let Some(h) = u.holders.get_mut(&key) else {
+        return;
+    };
+    h.set(holder, false);
+    if h.any() {
+        return;
+    }
+    u.holders.remove(&key);
+    let gone = u.drop_slot(key);
+    release_unshared(gone.into_iter().collect(), cx);
+}
+
+/// The playing GIF card of the whole picture `key` paints at least half visible in `window` this frame: it holds its
+/// decode (as [`Holder::Card`]) and becomes the most recently visible. One the budget let go while it stayed on screen
+/// is only marked seen: it keeps its still.
+pub fn gif_seen(key: ImageKey, window: WindowId, cx: &mut App) {
+    let u = ui(cx);
+    u.gif_ticks += 1;
+    let tick = u.gif_ticks;
+    let card = u.gif_cards.entry(key).or_insert(GifCard {
+        window,
+        seen: false,
+        last_seen: tick,
+        evicted: false,
+    });
+    card.window = window;
+    card.seen = true;
+    card.last_seen = tick;
+    let evicted = card.evicted;
+    if !evicted {
+        hold_whole(key, Holder::Card, cx);
+    }
+}
+
+/// `window` painted its message log (called once a frame, after the rows): each playing GIF of `window` not seen since
+/// the last call lets go of its decode (as [`Holder::Card`]) and is no longer counted visible, so it opens again only
+/// once it is back at least half in view. Its play record (`gif_plays`) stays: the five minutes keep counting.
+pub fn gifs_frame_done(window: WindowId, cx: &mut App) {
+    let u = ui(cx);
+    let mut gone = Vec::new();
+    u.gif_cards.retain(|key, card| {
+        if card.window != window {
+            return true;
+        }
+        if std::mem::take(&mut card.seen) {
+            return true;
+        }
+        gone.push(*key);
+        false
+    });
+    for key in gone {
+        if let Some(play) = ui(cx).gif_plays.get_mut(&card_of_whole(key)) {
+            play.visible = false;
+        }
+        let_go_whole(key, Holder::Card, cx);
+    }
+}
+
+/// No message log is drawn in `window` (a stage in its place, no channel): its playing GIFs let go of their decodes.
+pub fn gifs_off_screen(window: WindowId, cx: &mut App) {
+    if !cx.has_global::<AttachmentsUi>() || !ui(cx).gif_cards.values().any(|c| c.window == window) {
+        return;
+    }
+    // Two passes: the first clears this frame's sightings, the second lets go of every card left unseen.
+    gifs_frame_done(window, cx);
+    gifs_frame_done(window, cx);
+}
+
+/// The GIF card `card` as it draws in `window` at `now`: whether it may play, and the whole picture it animates (`None`:
+/// its still). A card that may play holds its whole picture and opens it through `open` when it is not there; one the
+/// budget let go while on screen ([`GifCard::evicted`]) keeps its still and opens nothing until it scrolls off. A play
+/// starts the card's five minutes (`gif_played`) only once its frames are there.
+pub fn gif_frames(
+    card: CardKey,
+    window: WindowId,
+    now: Instant,
+    open: impl FnOnce(ImageKey, &mut App),
+    cx: &mut App,
+) -> (bool, Option<Arc<Image>>) {
+    if !ui(cx).gif_plays.get(&card).is_some_and(|p| p.may_play(now)) {
+        return (false, None);
+    }
+    let key = whole_of(card);
+    let u = ui(cx);
+    u.gif_ticks += 1;
+    let tick = u.gif_ticks;
+    // Drawn, not yet seen: this frame's paint marks it seen; a frame end before that lets it go (no open left unheld).
+    let shown = u.gif_cards.entry(key).or_insert(GifCard {
+        window,
+        seen: false,
+        last_seen: tick,
+        evicted: false,
+    });
+    shown.window = window;
+    if shown.evicted {
+        return (true, None);
+    }
+    hold_whole(key, Holder::Card, cx);
+    if !ui(cx).images.contains_key(&key) {
+        open(key, cx);
+    }
+    let moving = match ui(cx).images.get(&key) {
+        Some(Slot::Ready(i)) => Some(i.clone()),
+        _ => None,
+    };
+    if moving.is_some() {
+        gif_played(card, now, cx);
+    }
+    (true, moving)
+}
+
+/// The whole picture of the card `card`.
+pub fn whole_of(card: CardKey) -> ImageKey {
+    ImageKey {
+        client: card.client,
+        channel: card.channel,
+        seq: card.seq,
+        index: card.index,
+        thumb: false,
+    }
+}
+
+/// The card of the whole picture `key`.
+fn card_of_whole(key: ImageKey) -> CardKey {
+    CardKey {
+        client: key.client,
+        channel: key.channel,
+        seq: key.seq,
+        index: key.index,
+    }
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    static RELEASED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many pictures went through [`release_pictures`] on this thread (a GPUI app and its tests run on one).
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn released_count() -> usize {
+    RELEASED.with(|n| n.get())
+}
+
+/// Releases the decodes of `images` that no slot left in `images` (nor the GIF picker) draws: GPUI keys a decode by the
+/// picture's bytes, so the same GIF posted twice, or opened by two accounts, shares one, which goes with its last slot.
+fn release_unshared(images: Vec<Arc<Image>>, cx: &mut App) {
+    if images.is_empty() {
+        return;
+    }
+    let u = ui(cx);
+    let live: HashSet<u64> = u
+        .images
+        .values()
+        .filter_map(|s| match s {
+            Slot::Ready(i) => Some(i.id()),
+            _ => None,
+        })
+        .chain(
+            u.gif
+                .iter()
+                .flat_map(|g| g.previews.values().map(|i| i.id())),
+        )
+        .collect();
+    let gone: Vec<Arc<Image>> = images
+        .into_iter()
+        .filter(|i| !live.contains(&i.id()))
+        .collect();
+    release_pictures(gone, cx);
+}
+
+/// Every whole picture of `images` no holder draws goes (a drawn fixture's lightbox puts in all of its message's whole
+/// pictures at once), with its decode.
+fn sweep_unheld(cx: &mut App) {
+    let u = ui(cx);
+    let unheld: Vec<ImageKey> = u
+        .images
+        .keys()
+        .filter(|k| !k.thumb && !u.holders.contains_key(k))
+        .copied()
+        .collect();
+    let gone: Vec<Arc<Image>> = unheld.into_iter().filter_map(|k| u.drop_slot(k)).collect();
+    release_unshared(gone, cx);
+}
+
+/// Past [`GIF_BYTES_PLAYING`] of decoded playing GIFs, the least recently visible ones let go (as [`Holder::Card`])
+/// and keep their stills until they scroll off ([`GifCard::evicted`]).
+fn fit_playing_budget(cx: &mut App) {
+    loop {
+        let u = ui(cx);
+        let playing = || {
+            u.gif_cards
+                .iter()
+                .filter(|(k, c)| !c.evicted && u.holders.get(k).is_some_and(|h| h.card))
+        };
+        let total: u64 = playing()
+            .map(|(k, _)| u.image_bytes.get(k).copied().unwrap_or(0))
+            .sum();
+        if total <= GIF_BYTES_PLAYING {
+            return;
+        }
+        let Some(victim) = playing()
+            .filter(|(k, _)| u.image_bytes.contains_key(k))
+            .min_by_key(|(_, c)| c.last_seen)
+            .map(|(k, _)| *k)
+        else {
+            return;
+        };
+        if let Some(c) = u.gif_cards.get_mut(&victim) {
+            c.evicted = true;
+        }
+        let_go_whole(victim, Holder::Card, cx);
+    }
+}
+
 /// The GIF card `key` plays now: its first play starts its [`GIF_PLAY`] window.
 pub fn gif_played(key: CardKey, now: Instant, cx: &mut App) {
     ui(cx)
@@ -230,9 +503,18 @@ pub struct AttachmentsUi {
     pub trays: HashMap<(u64, ChannelId), Tray>,
     pub tray_previews: HashMap<(u64, ChannelId, String), TrayPreview>,
     pub images: HashMap<ImageKey, Slot>,
-    /// The landed thumbnails of `images`, least recently used first; at most [`THUMBS_KEPT`]. A whole picture is not
-    /// listed: it goes when the lightbox closes, never by this bound.
+    /// The landed thumbnails of `images`, least recently used first; at most [`THUMBS_KEPT`] and [`THUMB_BYTES_KEPT`]. A
+    /// whole picture is not listed: it goes when its last holder lets go ([`let_go_whole`]), never by this bound.
     pub thumb_lru: VecDeque<ImageKey>,
+    /// Who draws each whole picture of `images` (its playing card, the lightbox): one decode for both, which goes with the
+    /// last of them ([`hold_whole`], [`let_go_whole`]).
+    pub holders: HashMap<ImageKey, Holders>,
+    /// The decoded size (all frames, RGBA) of each landed picture of `images`, as its headers say.
+    pub image_bytes: HashMap<ImageKey, u64>,
+    /// The GIF cards that play, by their whole picture: the window each was last drawn in and when it was last seen.
+    pub gif_cards: HashMap<ImageKey, GifCard>,
+    /// Counts [`gif_seen`] calls: a playing GIF's `last_seen` orders the least recently visible first.
+    pub gif_ticks: u64,
     pub cards: HashMap<CardKey, CardStatus>,
     pub players: HashMap<CardKey, Player>,
     /// Each posted GIF's play (its visibility and its first play), by card.
@@ -473,10 +755,13 @@ pub fn window_closed(window: WindowId, cx: &mut App) {
     u.targets.remove(&window);
     if u.lightbox.as_ref().is_some_and(|l| l.owner == window) {
         u.lightbox = None;
+        let_go_lightbox(cx);
     }
-    if u.gif.as_ref().is_some_and(|g| g.owner == Some(window)) {
+    if ui(cx).gif.as_ref().is_some_and(|g| g.owner == Some(window)) {
         close_gifs(cx);
     }
+    // Its playing GIFs let go of their decodes.
+    gifs_off_screen(window, cx);
 }
 
 /// An open of `key` starts: it gets the next generation, which [`still_waiting`] compares (an older open's completion
@@ -508,24 +793,36 @@ pub fn forget_owner(owner: u64, cx: &mut App) {
         .filter(|k| k.client() == owner)
         .copied()
         .collect();
+    let mut pictures = Vec::new();
     for key in gone {
         u.media_owners.remove(&key);
         match key {
-            MediaKey::Image(k) => {
-                u.images.remove(&k);
-            }
+            MediaKey::Image(k) => pictures.extend(u.drop_slot(k)),
             MediaKey::Player(k) => {
                 u.players.remove(&k);
             }
         }
     }
     // Every entry names its client: a card's save state (kept by `saves`, not `media_owners`) goes too.
-    u.images.retain(|k, _| k.client != owner);
+    let rest: Vec<ImageKey> = u
+        .images
+        .keys()
+        .filter(|k| k.client == owner)
+        .copied()
+        .collect();
+    for k in rest {
+        pictures.extend(u.drop_slot(k));
+    }
+    u.image_bytes.retain(|k, _| k.client != owner);
+    u.holders.retain(|k, _| k.client != owner);
+    u.gif_cards.retain(|k, _| k.client != owner);
     u.thumb_lru.retain(|k| k.client != owner);
     u.cards.retain(|k, _| k.client != owner);
     u.players.retain(|k, _| k.client != owner);
     u.gif_plays.retain(|k, _| k.client != owner);
     u.saves.retain(|_, k| k.client != owner);
+    // Its decodes leave GPUI too (one another account's slot shares stays).
+    release_unshared(pictures, cx);
 }
 
 /// What the keys record for `client`: its serial, never reused within the process.
@@ -547,18 +844,24 @@ fn still_waiting(open: u64, key: MediaKey, cx: &mut App) -> bool {
 
 /// An image's open landed: `slot` is kept only while [`still_waiting`]; otherwise it is dropped. Answers whether it was
 /// kept.
-fn land_image(open: u64, key: ImageKey, slot: Slot, cx: &mut App) -> bool {
+fn land_image(open: u64, key: ImageKey, slot: Slot, bytes: u64, cx: &mut App) -> bool {
     if !still_waiting(open, MediaKey::Image(key), cx) {
         return false;
     }
     let u = ui(cx);
+    if matches!(slot, Slot::Ready(_)) {
+        u.image_bytes.insert(key, bytes);
+    }
     u.images.insert(key, slot);
     if key.thumb {
         if !u.thumb_lru.contains(&key) {
             u.thumb_lru.push_back(key);
         }
         u.touch_thumb(key);
-        u.evict_thumbs();
+        let gone = u.evict_thumbs();
+        release_unshared(gone, cx);
+    } else {
+        fit_playing_budget(cx);
     }
     true
 }
@@ -572,13 +875,36 @@ impl AttachmentsUi {
         }
     }
 
-    /// Drops the least recently used thumbnails (and their owner entries) beyond [`THUMBS_KEPT`].
-    pub fn evict_thumbs(&mut self) {
-        while self.thumb_lru.len() > THUMBS_KEPT {
-            if let Some(old) = self.thumb_lru.pop_front() {
-                self.images.remove(&old);
-                self.media_owners.remove(&MediaKey::Image(old));
-            }
+    /// Drops the least recently used thumbnails (with their decoded sizes and owner entries) beyond [`THUMBS_KEPT`] or
+    /// [`THUMB_BYTES_KEPT`]; the newest always stays. Answers the pictures dropped, whose decodes the caller releases.
+    #[must_use]
+    pub fn evict_thumbs(&mut self) -> Vec<Arc<Image>> {
+        let mut bytes: u64 = self
+            .thumb_lru
+            .iter()
+            .map(|k| self.image_bytes.get(k).copied().unwrap_or(0))
+            .sum();
+        let mut gone = Vec::new();
+        while self.thumb_lru.len() > THUMBS_KEPT
+            || (bytes > THUMB_BYTES_KEPT && self.thumb_lru.len() > 1)
+        {
+            let Some(old) = self.thumb_lru.pop_front() else {
+                break;
+            };
+            bytes -= self.image_bytes.get(&old).copied().unwrap_or(0);
+            gone.extend(self.drop_slot(old));
+        }
+        gone
+    }
+
+    /// Drops the slot `key` with its decoded size and owner entry (an open in flight then lands nothing); answers its
+    /// picture when it had landed, for its decode to be released.
+    fn drop_slot(&mut self, key: ImageKey) -> Option<Arc<Image>> {
+        self.image_bytes.remove(&key);
+        self.media_owners.remove(&MediaKey::Image(key));
+        match self.images.remove(&key) {
+            Some(Slot::Ready(i)) => Some(i),
+            _ => None,
         }
     }
 }
@@ -836,18 +1162,24 @@ pub fn ensure_image_from(key: ImageKey, rx: OpenAnswer, cx: &mut App) {
     cx.spawn(async move |cx| {
         // The decrypted bytes are `Zeroizing`: they are wiped when `opened` drops, here.
         // The decode budget check and the byte copy run off the UI thread; it receives a ready `Arc<Image>`.
-        let slot = match rx.await {
+        // Its decoded size (all frames, as its headers say) counts against the thumbnails' and the playing GIFs' bounds.
+        let (slot, bytes) = match rx.await {
             Ok(Ok(opened)) => {
                 cx.background_spawn(async move {
-                    picture(&opened.bytes).map_or(Slot::Failed, Slot::Ready)
+                    let bytes = dilla_client::features::attachments::decoded_size(&opened.bytes)
+                        .unwrap_or(0);
+                    (
+                        picture(&opened.bytes).map_or(Slot::Failed, Slot::Ready),
+                        bytes,
+                    )
                 })
                 .await
             }
-            _ => Slot::Failed,
+            _ => (Slot::Failed, 0),
         };
         cx.update(|cx| {
             // Released meanwhile: the decoded picture is dropped, never cached without an owner.
-            if land_image(open, key, slot, cx) {
+            if land_image(open, key, slot, bytes, cx) {
                 cx.refresh_windows();
             }
         });
@@ -1366,12 +1698,26 @@ pub fn step_lightbox(delta: isize, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Closes the lightbox; the whole pictures it opened are let go.
+/// Closes the lightbox; the whole pictures it opened are let go (a GIF its card still plays stays for the card).
 pub fn close_lightbox(cx: &mut App) {
-    let u = ui(cx);
-    u.lightbox = None;
-    u.images.retain(|k, _| k.thumb);
+    ui(cx).lightbox = None;
+    let_go_lightbox(cx);
     cx.refresh_windows();
+}
+
+/// The lightbox went (closed, its window closed): it lets go of every whole picture it held, and a drawn fixture's
+/// unheld whole pictures go too.
+fn let_go_lightbox(cx: &mut App) {
+    let held: Vec<ImageKey> = ui(cx)
+        .holders
+        .iter()
+        .filter(|(_, h)| h.lightbox)
+        .map(|(k, _)| *k)
+        .collect();
+    for key in held {
+        let_go_whole(key, Holder::Lightbox, cx);
+    }
+    sweep_unheld(cx);
 }
 
 /// Asks once per server whether its GIFs are on (`gifStatus`): the composer's GIF button shows only then.
@@ -1424,6 +1770,8 @@ pub fn release_pictures(images: Vec<Arc<Image>>, cx: &mut App) {
     if images.is_empty() {
         return;
     }
+    #[cfg(any(test, feature = "test-hooks"))]
+    RELEASED.with(|n| n.set(n.get() + images.len()));
     cx.defer(move |cx| {
         // The decode is app-wide; any window answers it, and `drop_image` clears it from all of them.
         if let Some(window) = cx.windows().into_iter().next() {
@@ -1878,7 +2226,288 @@ mod tests {
     fn land(key: ImageKey, cx: &mut App) {
         let open = owns(MediaKey::Image(key), cx);
         ui(cx).images.insert(key, Slot::Loading);
-        assert!(land_image(open, key, Slot::Failed, cx));
+        assert!(land_image(open, key, Slot::Failed, 0, cx));
+    }
+
+    const MB: u64 = 1024 * 1024;
+
+    /// A picture of its own for `key` (its own bytes, so its own GPUI asset): never decoded here.
+    fn own_picture(key: ImageKey) -> Arc<Image> {
+        let mut bytes = b"GIF89a".to_vec();
+        bytes.extend_from_slice(&key.seq.to_le_bytes());
+        bytes.push(key.thumb as u8);
+        Arc::new(Image::from_bytes(ImageFormat::Gif, bytes))
+    }
+
+    /// An open of `key` landing ready, `bytes` decoded, as `ensure_image_from` does it.
+    fn land_ready(key: ImageKey, bytes: u64, cx: &mut App) {
+        let open = owns(MediaKey::Image(key), cx);
+        ui(cx).images.insert(key, Slot::Loading);
+        assert!(land_image(
+            open,
+            key,
+            Slot::Ready(own_picture(key)),
+            bytes,
+            cx
+        ));
+    }
+
+    fn card_of(key: ImageKey) -> CardKey {
+        CardKey {
+            client: key.client,
+            channel: key.channel,
+            seq: key.seq,
+            index: key.index,
+        }
+    }
+
+    fn ready(key: ImageKey, cx: &mut App) -> bool {
+        matches!(ui(cx).images.get(&key), Some(Slot::Ready(_)))
+    }
+
+    const WINDOW: u64 = 1;
+
+    /// Task 4: a playing GIF that scrolls off lets go of its decoded frames (the slot, its bytes, its owner entry and
+    /// GPUI's decode); its play record stays, so the five minutes keep counting.
+    #[gpui::test]
+    fn a_gif_scrolled_off_lets_go_of_its_frames(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let w = WindowId::from(WINDOW);
+            let k = thumb(1, false);
+            let t0 = Instant::now();
+            // Frame 1: the card plays, at least half visible.
+            gif_seen(k, w, cx);
+            land_ready(k, 4 * MB, cx);
+            set_gif_visible(card_of(k), true, cx);
+            gif_played(card_of(k), t0, cx);
+            gifs_frame_done(w, cx);
+            assert!(ready(k, cx), "a visible GIF keeps its frames");
+            let before = released_count();
+            // Frame 2: it is not seen.
+            gifs_frame_done(w, cx);
+            let u = ui(cx);
+            assert!(!u.images.contains_key(&k), "its frames go");
+            assert!(!u.image_bytes.contains_key(&k));
+            assert!(!u.media_owners.contains_key(&MediaKey::Image(k)));
+            assert!(!u.holders.contains_key(&k));
+            assert_eq!(
+                u.gif_plays[&card_of(k)].since,
+                Some(t0),
+                "its play record stays"
+            );
+            assert_eq!(released_count(), before + 1, "its decode is released");
+        });
+    }
+
+    /// Task 4: scrolled back, the card shows its still (no whole picture to animate) while its whole picture opens again,
+    /// and that open does not restart its five minutes.
+    #[gpui::test]
+    fn scrolling_back_shows_the_still_until_the_decode_lands(cx: &mut gpui::TestAppContext) {
+        let w = WindowId::from(WINDOW);
+        let k = image_key();
+        let card = card_key();
+        let t0 = Instant::now();
+        cx.update(|cx| {
+            gif_seen(k, w, cx);
+            land_ready(k, MB, cx);
+            set_gif_visible(card, true, cx);
+            let (plays, moving) = gif_frames(card, w, t0, |_, _| panic!("it is there"), cx);
+            assert!(plays && moving.is_some(), "it plays");
+            gifs_frame_done(w, cx);
+            gifs_frame_done(w, cx);
+            assert!(!ui(cx).images.contains_key(&k), "scrolled off");
+        });
+        let (tx, rx) = answer();
+        let back = t0 + Duration::from_secs(60);
+        cx.update(|cx| {
+            set_gif_visible(card, true, cx);
+            let (plays, moving) =
+                gif_frames(card, w, back, |k, cx| ensure_image_from(k, rx, cx), cx);
+            assert!(plays, "it may play");
+            assert!(
+                moving.is_none(),
+                "its still shows while the decode is under way"
+            );
+            assert!(matches!(ui(cx).images.get(&k), Some(Slot::Loading)));
+            gif_seen(k, w, cx);
+            gifs_frame_done(w, cx);
+        });
+        tx.send(Ok(opened(TWO_FRAMES.to_vec(), "a.gif", "image/gif")))
+            .ok();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let (_, moving) = gif_frames(card, w, back, |_, _| panic!("it landed"), cx);
+            assert!(moving.is_some(), "it plays once the decode lands");
+            assert_eq!(
+                ui(cx).gif_plays[&card].since,
+                Some(t0),
+                "its five minutes did not restart"
+            );
+            assert!(
+                ui(cx).image_bytes.get(&k).is_some_and(|n| *n > 0),
+                "its decoded size is counted"
+            );
+        });
+    }
+
+    /// Task 4: a GIF that first played at t0, scrolled off at one minute and came back at four still stops at five.
+    #[gpui::test]
+    fn the_play_limit_survives_scroll_off(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let w = WindowId::from(WINDOW);
+            let (k, card) = (image_key(), card_key());
+            let t0 = Instant::now();
+            let min = |n: u64| t0 + Duration::from_secs(60 * n);
+            gif_seen(k, w, cx);
+            land_ready(k, MB, cx);
+            set_gif_visible(card, true, cx);
+            assert!(gif_frames(card, w, t0, |_, _| {}, cx).1.is_some());
+            gifs_frame_done(w, cx);
+            // One minute on, it scrolls off.
+            gifs_frame_done(w, cx);
+            assert!(!ui(cx).images.contains_key(&k), "its frames went");
+            assert!(!ui(cx).gif_plays[&card].visible);
+            // Four minutes on, it is back.
+            set_gif_visible(card, true, cx);
+            let (_, rx) = answer();
+            let (plays, _) = gif_frames(card, w, min(4), |k, cx| ensure_image_from(k, rx, cx), cx);
+            assert!(plays);
+            assert!(
+                !ui(cx).gif_plays[&card].may_play(min(5)),
+                "five minutes from its first play"
+            );
+            assert!(!gif_frames(card, w, min(5), |_, _| {}, cx).0);
+        });
+    }
+
+    /// Task 4, review focus 3: the lightbox and the inline card share one whole picture. Neither lets go of what the other
+    /// still draws: the card scrolls off while the lightbox shows it, or the lightbox closes while the card plays it.
+    #[gpui::test]
+    fn the_lightbox_keeps_a_gif_its_card_let_go(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let w = WindowId::from(WINDOW);
+            let k = thumb(1, false);
+            // The card scrolls off first.
+            hold_whole(k, Holder::Lightbox, cx);
+            gif_seen(k, w, cx);
+            land_ready(k, MB, cx);
+            gifs_frame_done(w, cx);
+            let before = released_count();
+            gifs_frame_done(w, cx);
+            assert!(ready(k, cx), "the lightbox still draws it");
+            assert_eq!(released_count(), before, "nothing released");
+            close_lightbox(cx);
+            assert!(!ui(cx).images.contains_key(&k));
+            assert_eq!(
+                released_count(),
+                before + 1,
+                "released once, with its last holder"
+            );
+
+            // The lightbox closes first.
+            let k = thumb(2, false);
+            hold_whole(k, Holder::Lightbox, cx);
+            gif_seen(k, w, cx);
+            land_ready(k, MB, cx);
+            let before = released_count();
+            close_lightbox(cx);
+            assert!(ready(k, cx), "the card still plays it");
+            assert_eq!(released_count(), before);
+            gifs_frame_done(w, cx);
+            assert!(ready(k, cx), "seen this frame");
+            gifs_frame_done(w, cx);
+            assert!(!ui(cx).images.contains_key(&k));
+            assert_eq!(released_count(), before + 1);
+        });
+    }
+
+    /// Task 4: past 256 MB of decoded playing GIFs, the least recently visible one lets go and shows its still; it is not
+    /// opened again while it stays on screen (no decode loop).
+    #[gpui::test]
+    fn the_playing_budget_evicts_the_least_recently_visible(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let w = WindowId::from(WINDOW);
+            let (a, b, c) = (thumb(1, false), thumb(2, false), thumb(3, false));
+            for k in [a, b, c] {
+                gif_seen(k, w, cx);
+                set_gif_visible(card_of(k), true, cx);
+            }
+            let before = released_count();
+            for k in [a, b, c] {
+                land_ready(k, 100 * MB, cx);
+            }
+            assert!(
+                !ui(cx).images.contains_key(&a),
+                "A was the least recently visible"
+            );
+            assert!(ready(b, cx) && ready(c, cx));
+            assert_eq!(released_count(), before + 1);
+            // A is still on screen: it keeps its still, and opens nothing.
+            let now = Instant::now();
+            let (plays, moving) =
+                gif_frames(card_of(a), w, now, |_, _| panic!("no decode loop"), cx);
+            assert!(plays && moving.is_none());
+            gif_seen(a, w, cx);
+            gifs_frame_done(w, cx);
+            assert!(!ui(cx).images.contains_key(&a));
+            // Scrolled off and back, it opens again.
+            for k in [b, c] {
+                gif_seen(k, w, cx);
+            }
+            gifs_frame_done(w, cx);
+            set_gif_visible(card_of(a), true, cx);
+            let opened = std::cell::Cell::new(false);
+            gif_frames(card_of(a), w, now, |_, _| opened.set(true), cx);
+            assert!(opened.get(), "back on screen, it opens again");
+        });
+    }
+
+    /// Task 4: a thumbnail evicted by the LRU also lets go of GPUI's decode.
+    #[gpui::test]
+    fn thumbnail_eviction_releases_the_decode(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let before = released_count();
+            for seq in 0..=THUMBS_KEPT as u64 {
+                land_ready(thumb(seq, true), 1024, cx);
+            }
+            let u = ui(cx);
+            assert_eq!(u.thumb_lru.len(), THUMBS_KEPT);
+            assert!(!u.images.contains_key(&thumb(0, true)));
+            assert!(!u.image_bytes.contains_key(&thumb(0, true)));
+            assert_eq!(released_count(), before + 1);
+        });
+    }
+
+    /// Task 4: the thumbnails kept are bounded by their decoded bytes too.
+    #[gpui::test]
+    fn thumbnails_are_bounded_by_bytes(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let before = released_count();
+            for seq in 0..3 {
+                land_ready(thumb(seq, true), 50 * MB, cx);
+            }
+            assert!(!ui(cx).images.contains_key(&thumb(0, true)));
+            assert!(ready(thumb(1, true), cx) && ready(thumb(2, true), cx));
+            assert_eq!(released_count(), before + 1);
+        });
+    }
+
+    /// Task 4: a release drops the holds, the decoded sizes and the playing GIFs of its client too.
+    #[gpui::test]
+    fn forget_owner_drops_the_holds_and_sizes(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let w = WindowId::from(WINDOW);
+            let k = thumb(1, false);
+            hold_whole(k, Holder::Lightbox, cx);
+            gif_seen(k, w, cx);
+            land_ready(k, MB, cx);
+            land_ready(thumb(2, true), MB, cx);
+            let before = released_count();
+            forget_owner(5, cx);
+            let u = ui(cx);
+            assert!(u.holders.is_empty() && u.image_bytes.is_empty() && u.gif_cards.is_empty());
+            assert_eq!(released_count(), before + 2, "its decodes are released");
+        });
     }
 
     #[gpui::test]

@@ -1897,6 +1897,11 @@ impl Render for ShellView {
                 window.window_handle().window_id(),
                 cx,
             );
+            // No log, no GIF card plays: their decodes go (Task 4).
+            crate::screens::attachments::ui::gifs_off_screen(
+                window.window_handle().window_id(),
+                cx,
+            );
         }
         let log = match channel {
             Some(_) if takeover.is_some() => {
@@ -2027,7 +2032,16 @@ impl Render for ShellView {
                         let wrapped = wrapped.child(crate::automation::bounds_probe("log-present"));
                         wrapped
                     });
-                    let log = div().flex_1().min_h_0().relative().child(log).children(bar);
+                    // After the log's rows: the GIFs no card saw this frame let go of their decodes (Task 4).
+                    let log = div()
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .child(log)
+                        .children(bar)
+                        .child(crate::screens::attachments::gifs_frame_end(
+                            window.window_handle().window_id(),
+                        ));
                     // The log's viewport, for a fixture's press on the log (`messages/log-earlier`).
                     #[cfg(feature = "automation")]
                     let log = log.child(crate::automation::bounds_probe("message-log"));

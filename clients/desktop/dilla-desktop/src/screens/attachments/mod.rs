@@ -142,8 +142,10 @@ fn with_state(element: AnyElement, width: f32, height: f32, state: Option<(Strin
 
 /// Measures, as the GIF card `key` paints, whether at least half of it is visible in its scroll viewport (the content
 /// mask it paints under: the timeline's list and the window), as the web's IntersectionObserver at 0.5 did; a change
-/// asks for one more frame, which plays or stills the GIF.
-fn gif_visibility(key: CardKey) -> gpui::Canvas<()> {
+/// asks for one more frame, which plays or stills the GIF. A card drawn playing (`plays`) that paints at least half
+/// visible keeps its decode for this frame ([`ui::gif_seen`]); the frame's end ([`gifs_frame_end`]) lets go of the
+/// others of `window`.
+fn gif_visibility(key: CardKey, window_id: gpui::WindowId, plays: bool) -> gpui::Canvas<()> {
     gpui::canvas(
         move |bounds, window, cx| {
             let seen = bounds.intersect(&window.content_mask().bounds);
@@ -153,11 +155,25 @@ fn gif_visibility(key: CardKey) -> gpui::Canvas<()> {
             if ui::set_gif_visible(key, half, cx) {
                 window.request_animation_frame();
             }
+            if half && plays {
+                ui::gif_seen(ui::whole_of(key), window_id, cx);
+            }
         },
         |_, _, _, _| {},
     )
     .absolute()
     .inset_0()
+}
+
+/// Placed after `window`'s message log, so it paints after every row: the playing GIFs of `window` that no card saw
+/// this frame let go of their decodes ([`ui::gifs_frame_done`]). It draws nothing.
+pub fn gifs_frame_end(window_id: gpui::WindowId) -> gpui::Canvas<()> {
+    gpui::canvas(
+        move |_, _, cx| ui::gifs_frame_done(window_id, cx),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_0()
 }
 
 /// A message's attachment cards and image grid (`slots::message_extras`, after the reply chip).
@@ -238,19 +254,9 @@ pub fn attachment_cards(
                 let gif = a.mime == "image/gif";
                 // Attachments.tsx's autoplay rules: a GIF plays in its card (the whole file, GPUI animates it) only up to
                 // 8 MB, never under reduced motion, while at least half of it is visible (measured as it paints, below)
-                // and for five minutes from its first play; else, and until then, the still.
+                // and for five minutes from its first play; else, and until then, the still. Its whole picture is
+                // decoded only while it plays on screen (Task 4): scrolled off, it lets go and the still shows.
                 let playable = gif && a.size <= GIF_AUTOPLAY_MAX && live && !cx.reduce_motion();
-                let now = std::time::Instant::now();
-                let plays = key
-                    .filter(|_| playable)
-                    .filter(|k| ui::ui(cx).gif_plays.get(k).is_some_and(|p| p.may_play(now)));
-                let full = plays.map(|k| ImageKey {
-                    client: owner,
-                    channel,
-                    seq: k.seq,
-                    index: k.index,
-                    thumb: false,
-                });
                 let thumb_key = key.map(|k| ImageKey {
                     client: owner,
                     channel,
@@ -258,21 +264,30 @@ pub fn attachment_cards(
                     index: k.index,
                     thumb: true,
                 });
-                if let Some(c) = &ctx.client {
-                    for k in thumb_key.into_iter().chain(full) {
-                        ui::ensure_image(c, k, cx);
-                    }
+                if let (Some(c), Some(k)) = (&ctx.client, thumb_key) {
+                    ui::ensure_image(c, k, cx);
                 }
+                let here = ui::window_id(window);
+                let (plays, moving) = match key.filter(|_| playable) {
+                    Some(k) => ui::gif_frames(
+                        k,
+                        here,
+                        std::time::Instant::now(),
+                        |whole, cx| {
+                            if let Some(c) = &ctx.client {
+                                ui::ensure_image(c, whole, cx);
+                            }
+                        },
+                        cx,
+                    ),
+                    None => (false, None),
+                };
                 let ready = |k: Option<ImageKey>, cx: &mut App| match k
                     .and_then(|k| ui::ui(cx).images.get(&k).cloned())
                 {
                     Some(Slot::Ready(i)) => Some(i),
                     _ => None,
                 };
-                let moving = ready(full, cx);
-                if let (Some(k), Some(_)) = (plays, &moving) {
-                    ui::gif_played(k, now, cx);
-                }
                 let fixture = (!live)
                     .then(|| {
                         ctx.state
@@ -336,7 +351,10 @@ pub fn attachment_cards(
                         open.map(|o| (tf("shell.attachment.open", &[("name", &name)]).into(), o)),
                     ))
                     .child(probe)
-                    .children(key.filter(|_| playable).map(gif_visibility))
+                    .children(
+                        key.filter(|_| playable)
+                            .map(|k| gif_visibility(k, here, plays)),
+                    )
                     .into_any_element();
                 cards.push(with_state(el, w, tile_height(w), state_text));
             }
@@ -1008,6 +1026,8 @@ fn lightbox_overlay(here: gpui::WindowId, cx: &mut App) -> Option<AnyElement> {
         index,
         thumb: false,
     };
+    // The lightbox holds what it shows until it closes; a GIF whose card plays it shares that one decode.
+    ui::hold_whole(key, ui::Holder::Lightbox, cx);
     if let Some(c) = &client {
         ui::ensure_image(c, key, cx);
     }
