@@ -205,8 +205,15 @@ pub fn map_platform_labels(expected: &str, pairs: &[(String, String)]) -> String
             let after = tail[linux.len()..].chars().next();
             let prev = head.chars().last().or(before);
             let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+            // A sequence of lines (a chord's keycaps, one a line) stands only as whole lines.
+            let lines = |c: Option<char>| c.is_some_and(|c| c != '\n');
+            let misplaced = if linux.contains('\n') {
+                lines(prev) || lines(after)
+            } else {
+                word(prev) || word(after)
+            };
             mapped.push_str(head);
-            if word(prev) || word(after) {
+            if misplaced {
                 mapped.push_str(linux);
             } else {
                 mapped.push_str(here);
@@ -395,6 +402,18 @@ mod tests {
             "⌘ K\n⌘\n⌘⇧M\nDilla on macOS\nControl panel\nCtrlx\n"
         );
         assert_eq!(map_platform_labels(golden, &[]), golden);
+    }
+
+    /// A chord's keycaps are separate lines: the pair for them maps the whole sequence and nothing else, so a Ctrl that is
+    /// Control on macOS too (Ctrl, End) keeps its label while a ⌘ chord's does not.
+    #[test]
+    fn a_keycap_sequence_maps_whole_lines_only() {
+        let pairs = vec![("Ctrl\nK".to_owned(), "⌘\nK".to_owned())];
+        let golden = "Search\nCtrl\nK\nJump\nCtrl\nEnd\nOpen\nCtrl\nKeyboard\nxCtrl\nK\n";
+        assert_eq!(
+            map_platform_labels(golden, &pairs),
+            "Search\n⌘\nK\nJump\nCtrl\nEnd\nOpen\nCtrl\nKeyboard\nxCtrl\nK\n"
+        );
     }
 
     #[test]

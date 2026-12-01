@@ -32,10 +32,14 @@ Profile
 MOVE TO
 Upstairs
 0
+Leave voice
 Ada
 Lounge
-Leave voice
 AD
+Mute
+Ctrl
+⇧
+M
 Deafen
 Ctrl
 ⇧
