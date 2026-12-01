@@ -12,10 +12,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
+	"github.com/dilla-chat/dilla/internal/bot/helper"
 	"github.com/dilla-chat/dilla/internal/bot/protocol"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/id"
 )
+
+// helperStatusConflict is the frozen protocol 10 helper status 4.
+const helperStatusConflict = 4
 
 const (
 	rolePanelManageRolesBit = uint64(1 << 15)
@@ -154,8 +158,28 @@ func (h RolePanelInteractions) publish(ctx context.Context, actor InteractionAct
 		if n > 0 {
 			attempt = rolePanelSuccessorID(request.RequestID, n)
 		}
-		receipt, err = h.Sender.Send(ctx, h.Session, SendInput{OperationID: request.RequestID, AttemptID: attempt, PredecessorAttemptID: predecessor,
-			GroupID: group, RequestBody: body, OriginalNow: uint64(created), ExpectedGeneration: discovery.Generation})
+		for {
+			receipt, err = h.Sender.Send(ctx, h.Session, SendInput{OperationID: request.RequestID, AttemptID: attempt, PredecessorAttemptID: predecessor,
+				GroupID: group, RequestBody: body, OriginalNow: uint64(created), ExpectedGeneration: discovery.Generation})
+			var refusal *helper.StatusError
+			if !errors.As(err, &refusal) || refusal.Status != helperStatusConflict {
+				break
+			}
+			// The helper refuses to seal a message while its group holds a proposal, an unmerged commit or an
+			// earlier message not yet settled. The group's own feed clears each, so under load the publish can ask
+			// first. Nothing was posted and the attempt stays prepared: wait as for a closed attempt, then send the
+			// same attempt again, until the join wait ends.
+			if !time.Now().Add(poll).Before(deadline) {
+				slog.InfoContext(ctx, "bot role panel not posted", "stage", "send", "reason", "helper_conflict", "attempts", n+1)
+				return InteractionResult{Status: interactionStatusUnavailable}, nil
+			}
+			slog.InfoContext(ctx, "bot role panel send waits for the Bot's group", "attempt", n+1)
+			select {
+			case <-time.After(poll):
+			case <-ctx.Done():
+				return InteractionResult{}, ctx.Err()
+			}
+		}
 		if err != nil {
 			return InteractionResult{}, err
 		}
