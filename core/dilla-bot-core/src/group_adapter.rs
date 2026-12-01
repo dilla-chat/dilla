@@ -511,6 +511,7 @@ fn private_core_error_class(code: &str) -> &'static str {
         "E_UMK_CHANGED" => "umk_changed",
         "E_CORE_INPUT" => "core_input",
         "E_CORE_STATE" => "core_state",
+        "E_CORE_PENDING" => "core_pending",
         "E_CORE_STORAGE" => "core_storage",
         _ => "other",
     }
@@ -694,6 +695,7 @@ mod tests {
         );
         assert_eq!(private_core_error_class("E_UMK_CHANGED"), "umk_changed");
         assert_eq!(private_core_error_class("E_CORE_STATE"), "core_state");
+        assert_eq!(private_core_error_class("E_CORE_PENDING"), "core_pending");
         assert_eq!(
             private_core_error_class("arbitrary sensitive text"),
             "other"
