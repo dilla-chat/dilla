@@ -6,6 +6,12 @@
 //! is written again with the same idempotency key, so the instance's replay record answers it instead of applying it
 //! twice. A written mutation is not written again once its first write is [`RESEND_WINDOW`] old, or once the socket
 //! reached another instance incarnation: it fails `E_OUTCOME_UNKNOWN` and the caller's lost-answer handling decides.
+//!
+//! A dialog's request (made inside [`DIALOG_WAIT`]'s scope, which `crate::client::waited` sets around a dialog's
+//! submit) may wait unwritten for [`UNSENT_DEADLINE`] only: the socket reconnecting, the in-flight cap or a full
+//! writer queue held it back that long, so it leaves the queue for good and fails `E_NETWORK`, and the dialog says the
+//! server could not be reached. Once written it is in flight and only the rules above apply. Every other request (the
+//! outbox, resyncs, cursors, Bot traffic, startup reads) waits for the socket however long it takes.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -40,6 +46,19 @@ const UNAVAILABLE_MAX_WAIT_MS: u64 = 60_000;
 const TIMEOUT_ATTEMPTS: u32 = 5;
 /// How soon a request the writer queue refused (`GatewayError::Full`) is tried again.
 const FULL_RETRY: Duration = Duration::from_millis(50);
+/// How long a request made inside [`DIALOG_WAIT`]'s scope may wait in the queue unwritten before it fails `E_NETWORK`.
+pub const UNSENT_DEADLINE: Duration = Duration::from_secs(15);
+
+tokio::task_local! {
+    /// Set around a dialog's submit (`crate::client::waited`): its requests fail after [`UNSENT_DEADLINE`] if the socket
+    /// never took them.
+    pub(crate) static DIALOG_WAIT: ();
+}
+
+/// Whether the running task is inside [`DIALOG_WAIT`]'s scope.
+pub(crate) fn waited_now() -> bool {
+    DIALOG_WAIT.try_with(|()| ()).is_ok()
+}
 
 /// An answer: the status and the body, as an HTTP answer would carry them.
 #[derive(Clone, Debug)]
@@ -69,10 +88,16 @@ struct Pending {
     written_under: Option<String>,
     deadline: Option<AbortHandle>,
     timer: Option<AbortHandle>,
+    /// A dialog's request ([`DIALOG_WAIT`]): fails it at [`UNSENT_DEADLINE`] unless it was written by then. Aborted at
+    /// its first write.
+    unsent: Option<AbortHandle>,
 }
 
 impl Pending {
     fn settle(&mut self, result: Result<Answer, ApiError>) {
+        if let Some(t) = self.unsent.take() {
+            t.abort();
+        }
         if let Some(t) = self.deadline.take() {
             t.abort();
         }
@@ -227,6 +252,14 @@ impl SocketRequests {
             }
             let seq = inner.next_seq;
             inner.next_seq += 1;
+            let unsent = waited_now().then(|| {
+                let this = Arc::clone(self);
+                tokio::spawn(async move {
+                    tokio::time::sleep(UNSENT_DEADLINE).await;
+                    this.on_unsent_deadline(seq);
+                })
+                .abort_handle()
+            });
             inner.queue.push(Pending {
                 seq,
                 method,
@@ -242,6 +275,7 @@ impl SocketRequests {
                 written_under: None,
                 deadline: None,
                 timer: None,
+                unsent,
             });
         }
         self.pump();
@@ -469,6 +503,10 @@ impl SocketRequests {
             if !p.written {
                 p.first_written_at = Instant::now();
                 p.written_under = inner.incarnation.clone();
+                // Sent: from now on only the in-flight rules apply.
+                if let Some(t) = p.unsent.take() {
+                    t.abort();
+                }
             }
             p.written = true;
             let this = Arc::clone(self);
@@ -499,6 +537,31 @@ impl SocketRequests {
                 let e = p.lost("the request timed out");
                 p.settle(Err(e));
             }
+        }
+        self.pump();
+    }
+
+    /// A dialog's request reached [`UNSENT_DEADLINE`]: if it is still unwritten it leaves the queue for good and fails
+    /// `E_NETWORK`. One written by then keeps the in-flight rules.
+    fn on_unsent_deadline(self: &Arc<Self>, seq: u64) {
+        {
+            let mut inner = lock(&self.inner);
+            let p = if let Some(at) = inner.queue.iter().position(|p| p.seq == seq && !p.written) {
+                Some(inner.queue.remove(at))
+            } else if inner.waiting.get(&seq).is_some_and(|p| !p.written) {
+                inner.waiting.remove(&seq)
+            } else {
+                None
+            };
+            let Some(mut p) = p else {
+                return;
+            };
+            p.unsent = None;
+            p.settle(Err(ApiError::local(
+                0,
+                "E_NETWORK",
+                "the request was not sent within 15 s",
+            )));
         }
         self.pump();
     }

@@ -875,3 +875,63 @@ async fn a_stale_read_after_an_own_leave_tells_no_removal() {
     p.on_loaded(loaded(Vec::new())).await;
     assert!(p.state.removal_notices.is_empty());
 }
+
+/// A client on the offline parts, on a runtime of its own (dropped with it).
+fn offline_client() -> Client {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let inner = {
+        let _entered = rt.enter();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (core, api, engine) = offline_parts(tx.clone());
+        let (_state_tx, state_rx) = watch::channel(Arc::new(AppState::default()));
+        Arc::new(Inner {
+            link: offline_link(engine.clone(), tx.clone()),
+            engine,
+            api: api.clone(),
+            updates: tx,
+            state: state_rx,
+            runtime: rt.handle().clone(),
+            prefs: Prefs::instance(&std::env::temp_dir().join("dilla-waited-test")),
+            upkeep: Upkeep::new(core, api, rt.handle().clone(), [1; 16], [2; 16]),
+            self_removed: Arc::default(),
+            taps: Taps::default(),
+        })
+    };
+    Client {
+        runtime: Some(rt),
+        inner,
+        instance: InstanceConfig {
+            id: crate::seams::InstanceId(1),
+            server: url::Url::parse("http://127.0.0.1:9").unwrap(),
+            data_dir: std::env::temp_dir().join("dilla-waited-test"),
+        },
+        serial: 0,
+    }
+}
+
+/// `waited` reaches the task each of the client's spawns starts inside it, and only that task.
+#[test]
+fn waited_reaches_the_spawned_task() {
+    use crate::sync::requests::waited_now;
+    let client = offline_client();
+    let seen =
+        |rx: oneshot::Receiver<Result<bool, ClientError>>| rx.blocking_recv().unwrap().unwrap();
+    let spawn = || client.spawn(async { Ok(waited_now()) });
+    let inner = || client.inner.spawn(async { Ok(waited_now()) });
+    let holding = || client.inner.spawn_holding((), async { Ok(waited_now()) });
+    assert!(seen(waited(spawn)), "Client::spawn inside");
+    assert!(seen(waited(inner)), "Inner::spawn inside");
+    assert!(seen(waited(holding)), "Inner::spawn_holding inside");
+    assert!(!seen(spawn()), "Client::spawn outside");
+    assert!(!seen(inner()), "Inner::spawn outside");
+    assert!(!seen(holding()), "Inner::spawn_holding outside");
+    // The flag ends with `start`, a panic included.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        waited(|| panic!("a submit that unwinds"))
+    }));
+    assert!(!seen(inner()), "cleared after an unwinding start");
+}

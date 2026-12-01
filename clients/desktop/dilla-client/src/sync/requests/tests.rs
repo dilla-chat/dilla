@@ -93,3 +93,182 @@ async fn refusals_and_lost_answers_keep_their_codes() {
         other => panic!("{other:?}"),
     }
 }
+
+/// A request handed to `socket` as a task of its own, inside [`DIALOG_WAIT`]'s scope when `waited`.
+fn submit(
+    socket: &Arc<SocketRequests>,
+    method: &'static str,
+    waited: bool,
+) -> tokio::task::JoinHandle<Result<Answer, ApiError>> {
+    let socket = socket.clone();
+    let idem = (method != "GET").then(|| vec![7u8; 16]);
+    let call = async move {
+        socket
+            .request(
+                method,
+                "/v1/groups".into(),
+                Zeroizing::new(vec![0x80]),
+                idem,
+            )
+            .await
+    };
+    if waited {
+        tokio::spawn(DIALOG_WAIT.scope((), call))
+    } else {
+        tokio::spawn(call)
+    }
+}
+
+/// Lets every task that is ready run, without moving the paused clock.
+async fn run_ready() {
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// A transport over `script` whose socket is attached but not ready.
+fn attached(script: &Arc<Script>) -> Arc<SocketRequests> {
+    let socket = SocketRequests::new();
+    socket.attach_sink(Some(script.clone() as Arc<dyn RequestSink>));
+    socket
+}
+
+/// The call, queued at `queued`, failed as a request that was never sent, exactly [`UNSENT_DEADLINE`] later. Waited for
+/// on the paused clock only until just past the deadline, so a missing deadline fails the test instead of hanging it.
+async fn failed_unsent(call: tokio::task::JoinHandle<Result<Answer, ApiError>>, queued: Instant) {
+    let bound = queued + UNSENT_DEADLINE + Duration::from_millis(1);
+    let r = tokio::time::timeout_at(bound, call)
+        .await
+        .expect("failed by the unsent deadline");
+    assert_eq!(queued.elapsed(), UNSENT_DEADLINE);
+    match r.expect("the call task ends") {
+        Err(e) => {
+            assert_eq!(e.code, "E_NETWORK");
+            assert_eq!(e.detail, "the request was not sent within 15 s");
+        }
+        Ok(a) => panic!("answered {}", a.status),
+    }
+}
+
+/// A dialog's request the socket never took fails `E_NETWORK` once [`UNSENT_DEADLINE`] passed since it was queued.
+#[tokio::test(start_paused = true)]
+async fn a_waited_request_never_written_fails_at_15_s() {
+    let script = Arc::new(Script::default());
+    let socket = attached(&script);
+    let start = Instant::now();
+    let call = submit(&socket, "POST", true);
+    tokio::time::sleep(Duration::from_millis(14_900)).await;
+    run_ready().await;
+    assert!(!call.is_finished(), "still waiting at 14.9 s");
+    failed_unsent(call, start).await;
+    assert_eq!(script.written(), 0);
+}
+
+/// Once the dialog said the request was not sent, the socket coming back never writes it.
+#[tokio::test(start_paused = true)]
+async fn a_failed_unsent_request_is_never_written_later() {
+    let script = Arc::new(Script::default());
+    let socket = attached(&script);
+    let start = Instant::now();
+    let call = submit(&socket, "POST", true);
+    failed_unsent(call, start).await;
+    socket.on_ready("incarnation".into());
+    run_ready().await;
+    assert_eq!(script.written(), 0);
+}
+
+/// Outside the scope a request waits for the socket as before, however long.
+#[tokio::test(start_paused = true)]
+async fn an_unwaited_request_keeps_waiting() {
+    let script = Arc::new(Script::default());
+    let socket = attached(&script);
+    let call = submit(&socket, "POST", false);
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    run_ready().await;
+    assert!(!call.is_finished(), "still waiting at 300 s");
+    socket.on_ready("incarnation".into());
+    let (id, _) = script.request(0).await;
+    socket.on_response(&response(id, 201, b"\x80"));
+    assert_eq!(call.await.unwrap().expect("answered").status, 201);
+}
+
+/// A sink whose writer queue is always full.
+struct Full;
+
+impl RequestSink for Full {
+    fn send_now(&self, _frame: Vec<u8>) -> Result<(), GatewayError> {
+        Err(GatewayError::Full { queued: 1, cap: 1 })
+    }
+}
+
+/// Held back by the in-flight cap or by a full writer queue is not sent: the deadline applies.
+#[tokio::test(start_paused = true)]
+async fn the_in_flight_cap_and_a_full_writer_count_as_unsent() {
+    let script = Arc::new(Script::default());
+    let socket = up(&script);
+    let held: Vec<_> = (0..MAX_IN_FLIGHT)
+        .map(|_| submit(&socket, "GET", false))
+        .collect();
+    run_ready().await;
+    assert_eq!(script.written(), MAX_IN_FLIGHT);
+    let start = Instant::now();
+    let call = submit(&socket, "GET", true);
+    failed_unsent(call, start).await;
+    run_ready().await;
+    assert_eq!(script.written(), MAX_IN_FLIGHT, "the 65th is never written");
+    assert!(
+        held.iter().all(|h| !h.is_finished()),
+        "the 64 are untouched"
+    );
+
+    let socket = SocketRequests::new();
+    socket.attach_sink(Some(Arc::new(Full) as Arc<dyn RequestSink>));
+    socket.on_ready("incarnation".into());
+    let start = Instant::now();
+    let call = submit(&socket, "POST", true);
+    failed_unsent(call, start).await;
+}
+
+/// Written at 14.9 s, the request is in flight: the socket dropping at 15.1 s re-sends it with the same key on the next
+/// ready, and the unsent deadline never fails it.
+#[tokio::test(start_paused = true)]
+async fn a_request_written_just_before_its_deadline_keeps_the_in_flight_rules() {
+    let script = Arc::new(Script::default());
+    let socket = attached(&script);
+    let start = Instant::now();
+    let call = submit(&socket, "POST", true);
+    tokio::time::sleep_until(start + Duration::from_millis(14_900)).await;
+    socket.on_ready("incarnation".into());
+    let (_, idem1) = script.request(0).await;
+    assert!(idem1.is_some(), "a POST carries a key");
+    tokio::time::sleep_until(start + Duration::from_millis(15_100)).await;
+    socket.on_down();
+    tokio::time::sleep_until(start + Duration::from_secs(30)).await;
+    run_ready().await;
+    assert!(!call.is_finished(), "not failed by the deadline");
+    socket.on_ready("incarnation".into());
+    let (id2, idem2) = script.request(1).await;
+    assert_eq!(idem1, idem2, "the same idempotency key");
+    socket.on_response(&response(id2, 201, b"\x80"));
+    assert_eq!(call.await.unwrap().expect("answered").status, 201);
+
+    // Written at 14.9 s and back in the queue when the socket drops at 14.95 s: at 15 s it waits there as a written
+    // request, which the unsent deadline never fails.
+    let script = Arc::new(Script::default());
+    let socket = attached(&script);
+    let start = Instant::now();
+    let call = submit(&socket, "POST", true);
+    tokio::time::sleep_until(start + Duration::from_millis(14_900)).await;
+    socket.on_ready("incarnation".into());
+    let (_, idem1) = script.request(0).await;
+    tokio::time::sleep_until(start + Duration::from_millis(14_950)).await;
+    socket.on_down();
+    tokio::time::sleep_until(start + Duration::from_secs(30)).await;
+    run_ready().await;
+    assert!(!call.is_finished(), "not failed by the deadline");
+    socket.on_ready("incarnation".into());
+    let (id2, idem2) = script.request(1).await;
+    assert_eq!(idem1, idem2, "the same idempotency key");
+    socket.on_response(&response(id2, 201, b"\x80"));
+    assert_eq!(call.await.unwrap().expect("answered").status, 201);
+}
