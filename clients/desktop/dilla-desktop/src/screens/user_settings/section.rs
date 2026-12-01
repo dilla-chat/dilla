@@ -30,8 +30,8 @@ use dilla_desktop_ui::tokens::{color, text};
 
 use super::device_row::DeviceRow;
 use super::devices::{
-    KeyEntry, RowAction, action_of, can_rename, meta_of, ordered, own_tag, rename_label,
-    rename_start, short_id, title_of,
+    KeyEntry, RowAction, action_of, can_rename, meta_of, ordered, own_tag, refusal_line,
+    rename_label, rename_start, short_id, title_of,
 };
 use super::draft::{Fields, ProfileDraft, SAVE_AFTER_MS};
 use crate::router::UserSection;
@@ -486,7 +486,7 @@ impl UserSettings {
         let key = Zeroizing::new(self.key.read(cx).value().to_string());
         let (rx, name) = match &dialog {
             DeviceDialog::Revoke(id) => (
-                client.devices().revoke(*id, Some(key)),
+                dilla_client::waited(|| client.devices().revoke(*id, Some(key))),
                 Some(self.name_of(*id)),
             ),
             _ => {
@@ -496,7 +496,9 @@ impl UserSettings {
                 let (voice, devices) = (client.voice(), client.devices());
                 cx.spawn(async move |_, _| {
                     let _ = voice.leave().await;
-                    if let Ok(r) = devices.sign_out_and_remove(key).await {
+                    // Only the removal is the dialog's request: leaving the call above is not, and stays outside.
+                    let removal = dilla_client::waited(|| devices.sign_out_and_remove(key));
+                    if let Ok(r) = removal.await {
                         let _ = tx.send(r);
                     }
                 })
@@ -535,7 +537,7 @@ impl UserSettings {
         self.plain_busy = true;
         self.plain_error = None;
         let name = self.name_of(id);
-        let rx = client.devices().revoke(id, None);
+        let rx = dilla_client::waited(|| client.devices().revoke(id, None));
         cx.spawn_in(window, async move |this, cx| {
             let r = rx.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -545,14 +547,8 @@ impl UserSettings {
                         this.removed_toast(&name, window, cx);
                         this.close_dialog(window, cx);
                     }
-                    Ok(Err(e)) => {
-                        this.plain_error =
-                            Some(tf("settings.error.other", &[("code", &code_of(&e))]));
-                    }
-                    Err(_) => {
-                        this.plain_error =
-                            Some(tf("settings.error.other", &[("code", "E_NETWORK")]));
-                    }
+                    Ok(Err(e)) => this.plain_error = Some(refusal_line(&code_of(&e))),
+                    Err(_) => this.plain_error = Some(refusal_line("E_NETWORK")),
                 }
                 cx.notify();
             });
@@ -582,21 +578,15 @@ impl UserSettings {
         };
         self.rename_busy = true;
         self.rename_error = None;
-        let rx = client.devices().rename(id, label);
+        let rx = dilla_client::waited(|| client.devices().rename(id, label));
         cx.spawn_in(window, async move |this, cx| {
             let r = rx.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.rename_busy = false;
                 match r {
                     Ok(Ok(())) => this.close_dialog(window, cx),
-                    Ok(Err(e)) => {
-                        this.rename_error =
-                            Some(tf("settings.error.other", &[("code", &code_of(&e))]));
-                    }
-                    Err(_) => {
-                        this.rename_error =
-                            Some(tf("settings.error.other", &[("code", "E_NETWORK")]));
-                    }
+                    Ok(Err(e)) => this.rename_error = Some(refusal_line(&code_of(&e))),
+                    Err(_) => this.rename_error = Some(refusal_line("E_NETWORK")),
                 }
                 cx.notify();
             });

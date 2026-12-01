@@ -243,7 +243,8 @@ pub fn confirm_delete(window: &mut Window, cx: &mut App) {
         ui.update(cx, |ui, cx| ui.cancel_delete(cx));
         return;
     };
-    let done = client.messages().delete(d.channel, d.msg);
+    // The delete opts in to the unsent deadline: a socket that cannot take it fails it `E_NETWORK` after 15 s.
+    let done = dilla_client::waited(|| client.messages().delete(d.channel, d.msg));
     let id = window.window_handle().window_id();
     ui.update(cx, |ui, cx| {
         ui.deleting_busy = true;

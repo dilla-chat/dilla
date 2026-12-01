@@ -168,6 +168,15 @@ pub fn shared_refusal(e: &FactorError) -> Option<String> {
     None
 }
 
+/// What a confirm dialog's refused request says: the unreachable-server copy for `E_NETWORK` (every dialog says it the
+/// same), else [`shared_refusal`].
+pub fn dialog_refusal(e: &FactorError) -> Option<String> {
+    if e.status == 0 && e.code == "E_NETWORK" {
+        return Some(crate::screens::messages::actions::failure_text(&e.code));
+    }
+    shared_refusal(e)
+}
+
 /// doneRefusal.ts `doneProblem`: nothing when the account still owes a factor (the choice says so), else the shared rows,
 /// else the generic line with the code.
 pub fn done_problem(e: &FactorError) -> Option<String> {
@@ -1268,6 +1277,18 @@ mod step_tests {
 
 #[cfg(all(test, feature = "automation"))]
 mod tests {
+    #[test]
+    fn a_dialog_says_the_unreachable_copy_for_a_request_that_could_not_be_sent() {
+        assert_eq!(
+            dialog_refusal(&FactorError::new(0, "E_NETWORK")).as_deref(),
+            Some("Couldn’t reach the server. Try again.")
+        );
+        assert_eq!(
+            dialog_refusal(&FactorError::new(429, "E_RATE")),
+            shared_refusal(&FactorError::new(429, "E_RATE"))
+        );
+    }
+
     use super::*;
 
     fn fixture_view(

@@ -778,6 +778,23 @@ fn retires(e: &ApiError, on: OnRefusal) -> bool {
     on == OnRefusal::Retire && definite_refusal(e)
 }
 
+/// Why a proof's post did not end accepted: the outcome to answer, and, when the post never reached the instance, why.
+struct PostFailure {
+    removal: Removal,
+    /// The post was never written (a socket request fails `E_NETWORK` only then; a written one that lost its answer is
+    /// `E_OUTCOME_UNKNOWN`): a dialog's request that waited out its deadline (`crate::waited`) is one.
+    unsent: Option<ApiError>,
+}
+
+impl From<Removal> for PostFailure {
+    fn from(removal: Removal) -> Self {
+        Self {
+            removal,
+            unsent: None,
+        }
+    }
+}
+
 /// POSTs a signed proof the core holds: marked submitted first (a restart then knows it may have landed), accepted on
 /// the instance's answer, retired on its refusal when `on` says so. `Err` carries the outcome to answer.
 async fn post_proof(
@@ -786,12 +803,12 @@ async fn post_proof(
     proof: [u8; 16],
     signed: Zeroizing<Vec<u8>>,
     on: OnRefusal,
-) -> Result<(), Removal> {
+) -> Result<(), PostFailure> {
     on_core(inner, move |c| {
         c.mark_manual_removal_submitted(&proof).map_err(core_err)
     })
     .await
-    .map_err(|_| Removal::Unknown)?;
+    .map_err(|_| PostFailure::from(Removal::Unknown))?;
     let posted =
         call::<r::PostModerationRemoval>(inner, &[&hex(&group)], Some(signed.to_vec()), None).await;
     match posted {
@@ -800,7 +817,7 @@ async fn post_proof(
                 c.mark_manual_removal_accepted(&proof).map_err(core_err)
             })
             .await
-            .map_err(|_| Removal::Unknown)?;
+            .map_err(|_| PostFailure::from(Removal::Unknown))?;
             // The tombstone: the group's feed is read now (the worker's `refreshTimeline`), not at the next ready.
             inner.engine().request_removal_read(group);
             Ok(())
@@ -810,9 +827,12 @@ async fn post_proof(
                 c.reject_manual_removal(&proof, now_s()).map_err(core_err)
             })
             .await;
-            Err(Removal::Rejected)
+            Err(Removal::Rejected.into())
         }
-        Err(_) => Err(Removal::Unknown),
+        Err(e) => Err(PostFailure {
+            removal: Removal::Unknown,
+            unsent: (e.status == 0 && e.code == "E_NETWORK").then_some(e),
+        }),
     }
 }
 
@@ -937,8 +957,18 @@ impl Moderation {
             })
             .await?
         };
-        if let Err(removal) = post_proof(&self.inner, group, proof, signed, OnRefusal::Retire).await
+        if let Err(failed) = post_proof(&self.inner, group, proof, signed, OnRefusal::Retire).await
         {
+            if let Some(unsent) = failed.unsent {
+                // Never written, so nothing can land: the proof is retired, so no resume posts it when the link is
+                // back, and the person is told the server could not be reached (the removal is theirs to ask again).
+                let _ = on_core(&self.inner, move |c| {
+                    c.reject_manual_removal(&proof, now_s()).map_err(core_err)
+                })
+                .await;
+                return Err(unsent);
+            }
+            let removal = failed.removal;
             let (evidence_request_id, evidence) = match removal {
                 Removal::Rejected => (None, Evidence::Rejected),
                 _ => (Some(evidence_request), Evidence::Unknown),
@@ -1003,7 +1033,8 @@ impl Moderation {
             }
             let signed = Zeroizing::new(std::mem::take(&mut row.signed_body));
             wipe(&mut row);
-            if let Err(removal) =
+            // A retry that was never written says nothing of the attempt before it, which may have landed: the row stays.
+            if let Err(PostFailure { removal, .. }) =
                 post_proof(&self.inner, group, proof, signed, OnRefusal::Retire).await
             {
                 let (evidence_request_id, evidence) = match removal {

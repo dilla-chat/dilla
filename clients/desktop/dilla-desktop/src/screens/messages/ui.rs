@@ -850,9 +850,12 @@ impl MessageUi {
             cx.notify();
             return;
         };
-        let job = client.moderation().run(move |mo| async move {
-            mo.remove_message(channel, msg, seq, &reason, &excerpt)
-                .await
+        // The removal opts in to the unsent deadline: a socket that cannot take it fails it `E_NETWORK` after 15 s.
+        let job = dilla_client::waited(|| {
+            client.moderation().run(move |mo| async move {
+                mo.remove_message(channel, msg, seq, &reason, &excerpt)
+                    .await
+            })
         });
         let shown_in = Some(window.window_handle().window_id());
         cx.spawn(async move |this, cx| {
@@ -871,10 +874,7 @@ impl MessageUi {
                     Ok(outcome) => m.take(outcome),
                     Err(e) => {
                         m.phase = ModPhase::Confirm;
-                        let text = crate::strings::tf(
-                            "shell.banner.commandError",
-                            &[("code", e.code.as_str())],
-                        );
+                        let text = super::actions::failure_text(&e.code);
                         dilla_desktop_ui::components::toast::show_toast_in(shown_in, text, cx);
                     }
                 }

@@ -75,7 +75,9 @@ pub fn instance_of(client: &Rc<Client>) -> dilla_client::seams::InstanceConfig {
 /// local half ([`close_and_wipe`]) follows only after this succeeded.
 pub async fn sign_out(client: &Rc<Client>) -> Result<(), String> {
     client.disconnect();
-    match client.factors().sign_out_device().await {
+    // An HTTP route (own transport timeout): the opt-in changes nothing here, and keeps the forced dialog's submit uniform.
+    let signed_out = dilla_client::waited(|| client.factors().sign_out_device());
+    match signed_out.await {
         Ok(()) => Ok(()),
         Err(e) => {
             client.reconnect();

@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2256] = [
+pub static STRINGS: [(&str, &str); 2257] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1708,6 +1708,7 @@ pub static STRINGS: [(&str, &str); 2256] = [
     ("shell.banner.dismiss", "Dismiss"),
     ("shell.banner.instanceTooOld", "This server needs an update before this app can connect. Ask its admin."),
     ("shell.banner.offline", "Connection lost. Reconnecting…"),
+    ("shell.banner.unreachable", "Couldn’t reach the server. Try again."),
     ("shell.channels.empty", "no channels you can see"),
     ("shell.channels.label", "channels"),
     ("shell.channels.loading", "loading channels…"),

@@ -29,7 +29,7 @@ use dilla_desktop_ui::components::settings::row::{GroupPosition, SettingsRow};
 use dilla_desktop_ui::components::text_field::TextField;
 use dilla_desktop_ui::icon_names::IconName;
 
-use super::setup::{Choice, FactorSetupView, Lost, Origin, SetupEvent, shared_refusal};
+use super::setup::{Choice, FactorSetupView, Lost, Origin, SetupEvent, dialog_refusal};
 use super::step_up::{Notice, Proof, StepUpDialog, StepUpEvent};
 use crate::strings::{t, tf};
 use crate::tracked_box;
@@ -314,7 +314,7 @@ impl SignInSection {
         } else if e.status == 404 || e.is(403, "E_FORBIDDEN") {
             t("factorSettings.error.changed").to_owned()
         } else {
-            shared_refusal(e)
+            dialog_refusal(e)
                 .unwrap_or_else(|| tf("factorSettings.error.other", &[("code", &e.code)]))
         });
         if e.status == 404 || e.status == 409 || e.is(403, "E_FORBIDDEN") {
@@ -335,7 +335,7 @@ impl SignInSection {
         let Some(client) = &self.client else {
             return;
         };
-        let reply = client.factors().remove(token, kind.clone());
+        let reply = dilla_client::waited(|| client.factors().remove(token, kind.clone()));
         self.busy = true;
         cx.spawn_in(window, async move |this, cx| {
             let answer = reply.await;
@@ -364,7 +364,7 @@ impl SignInSection {
         let Some(client) = &self.client else {
             return;
         };
-        let reply = client.factors().regenerate_backup_codes(token);
+        let reply = dilla_client::waited(|| client.factors().regenerate_backup_codes(token));
         self.busy = true;
         self.modal = Modal::None;
         cx.spawn_in(window, async move |this, cx| {
@@ -429,9 +429,12 @@ impl SignInSection {
             field.update(cx, |s, cx| s.set_value("", window, cx));
         }
         self.busy = true;
-        let reply = client
-            .factors()
-            .change_password(has.then_some(old), new, self.token.take());
+        let token = self.token.take();
+        let reply = dilla_client::waited(|| {
+            client
+                .factors()
+                .change_password(has.then_some(old), new, token)
+        });
         cx.spawn_in(window, async move |this, cx| {
             let answer = reply.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -455,7 +458,7 @@ impl SignInSection {
                         this.ask(Purpose::FirstPassword, Some(Notice::Expired), window, cx)
                     }
                     Err(e) => {
-                        this.password_error = Some(shared_refusal(&e).unwrap_or_else(|| {
+                        this.password_error = Some(dialog_refusal(&e).unwrap_or_else(|| {
                             tf("settings.password.error.other", &[("code", &e.code)])
                         }));
                     }

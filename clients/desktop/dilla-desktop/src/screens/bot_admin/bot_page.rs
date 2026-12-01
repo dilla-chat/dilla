@@ -38,6 +38,7 @@ use gpui::{
 use gpui_component::input::InputState;
 use zeroize::Zeroizing;
 
+use crate::screens::messages::actions::failure_text;
 use crate::slots::SlotCx;
 use crate::strings::{t, tf};
 
@@ -119,6 +120,8 @@ pub fn error_line(error: &ClientError) -> String {
         t("admin.bot.error.forbidden").to_owned()
     } else if code == "E_CONFLICT" || status == Some(409) {
         t("admin.bot.error.conflict").to_owned()
+    } else if code == "E_NETWORK" {
+        failure_text(&code)
     } else {
         tf("admin.bot.error.other", &[("code", &code)])
     }
@@ -262,7 +265,11 @@ impl BotPage {
 
     fn fail(&mut self, error: &ClientError) {
         let (code, _) = refusal_of(error);
-        self.error = Some(tf("bot.webhooks.error", &[("code", &code)]));
+        self.error = Some(if code == "E_NETWORK" {
+            failure_text(&code)
+        } else {
+            tf("bot.webhooks.error", &[("code", &code)])
+        });
     }
 
     fn create_webhook(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -278,7 +285,9 @@ impl BotPage {
         }
         self.busy = true;
         self.error = None;
-        let rx = admin.create_webhook(community, channel, name.clone(), self.allow_everyone);
+        let rx = dilla_client::waited(|| {
+            admin.create_webhook(community, channel, name.clone(), self.allow_everyone)
+        });
         self.run(rx, window, cx, move |this, answer, window, cx| {
             this.busy = false;
             match answer {
@@ -306,7 +315,7 @@ impl BotPage {
         self.busy = true;
         self.error = None;
         let (id, name) = (hook.webhook_id, hook.name.clone());
-        let rx = admin.rotate_webhook(community, id);
+        let rx = dilla_client::waited(|| admin.rotate_webhook(community, id));
         self.run(rx, window, cx, move |this, answer, _, _| {
             this.busy = false;
             match answer {
@@ -330,7 +339,7 @@ impl BotPage {
         }
         self.busy = true;
         self.error = None;
-        let rx = admin.delete_webhook(community, hook.webhook_id);
+        let rx = dilla_client::waited(|| admin.delete_webhook(community, hook.webhook_id));
         self.run(rx, window, cx, |this, answer, _, _| {
             this.busy = false;
             match answer {
@@ -441,7 +450,7 @@ impl BotPage {
         self.busy = true;
         self.name_error = None;
         let user = self.bot_member().map(|m| m.user_id);
-        let rx = admin.rename_bot(community, &display);
+        let rx = dilla_client::waited(|| admin.rename_bot(community, &display));
         self.run(rx, window, cx, move |this, answer, window, cx| {
             this.busy = false;
             match answer {
@@ -1353,6 +1362,11 @@ mod tests {
         );
         let long = "E".repeat(33);
         assert_eq!(refusal_of(&ClientError::Sync(long)).0, "E_UNKNOWN");
+        // A request that could not be sent reads as every dialog's unreachable-server copy.
+        assert_eq!(
+            error_line(&ClientError::Network("down".into())),
+            "Couldn’t reach the server. Try again."
+        );
     }
 
     #[test]

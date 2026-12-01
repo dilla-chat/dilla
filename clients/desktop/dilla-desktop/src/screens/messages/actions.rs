@@ -17,7 +17,7 @@ use dilla_desktop_ui::IconName;
 use super::mentions::plain_body;
 use super::ui;
 use crate::slots::MessageAction;
-use crate::strings::tf;
+use crate::strings::{t, tf};
 
 /// The code of a failed client command, `None` for success: the client's own refusal code (`Sync`), `E_NETWORK` for any
 /// other failure of the call, `E_STOPPED` when the client went away before it answered (the one mapping of Shell.tsx's
@@ -46,14 +46,21 @@ pub fn report_when_done<T: 'static, E: 'static>(
     .detach();
 }
 
-/// A failed command (`failure_code` said `Some`) is the command error toast in `window`; `None` shows nothing.
+/// What a failed command says: the unreachable-server copy for `E_NETWORK` (the request could not be sent, or the
+/// network failed), else the command error with the refusal's `code`. One text for the toast and for a dialog's inline
+/// refusal.
+pub fn failure_text(code: &str) -> String {
+    if code == "E_NETWORK" {
+        t("shell.banner.unreachable").to_owned()
+    } else {
+        tf("shell.banner.commandError", &[("code", code)])
+    }
+}
+
+/// A failed command (`failure_code` said `Some`) is its `failure_text` toast in `window`; `None` shows nothing.
 pub fn report_failure(window: gpui::WindowId, code: Option<String>, cx: &mut gpui::App) {
     if let Some(code) = code {
-        dilla_desktop_ui::components::toast::show_toast_in(
-            Some(window),
-            tf("shell.banner.commandError", &[("code", &code)]),
-            cx,
-        );
+        dilla_desktop_ui::components::toast::show_toast_in(Some(window), failure_text(&code), cx);
     }
 }
 
@@ -208,6 +215,18 @@ mod tests {
         assert_eq!(failure_code(&other), Some("E_NETWORK".to_owned()));
         let gone: Result<Result<(), ClientError>, Canceled> = Err(());
         assert_eq!(failure_code(&gone), Some("E_STOPPED".to_owned()));
+    }
+
+    #[test]
+    fn failure_text_names_an_unreachable_server() {
+        assert_eq!(
+            failure_text("E_NETWORK"),
+            "Couldn’t reach the server. Try again."
+        );
+        assert_eq!(
+            failure_text("E_FORBIDDEN"),
+            tf("shell.banner.commandError", &[("code", "E_FORBIDDEN")])
+        );
     }
 
     #[gpui::test]

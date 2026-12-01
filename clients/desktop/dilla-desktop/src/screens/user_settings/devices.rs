@@ -204,7 +204,7 @@ impl KeyEntry {
         if code == "E_RECOVERY_KEY" {
             self.field_error = Some("devices.error.wrongKey");
         } else {
-            self.banner = Some(tf("settings.error.other", &[("code", code)]));
+            self.banner = Some(refusal_line(code));
         }
     }
 
@@ -213,10 +213,31 @@ impl KeyEntry {
     }
 }
 
+/// A refusal's line: the unreachable-server copy for `E_NETWORK`, else `settings.error.other` with the code.
+pub fn refusal_line(code: &str) -> String {
+    if code == "E_NETWORK" {
+        crate::screens::messages::actions::failure_text(code)
+    } else {
+        tf("settings.error.other", &[("code", code)])
+    }
+}
+
 pub const NAME_MAX: usize = DEVICE_NAME_MAX;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_request_that_could_not_be_sent_reads_as_the_unreachable_copy() {
+        assert_eq!(
+            refusal_line("E_NETWORK"),
+            "Couldn’t reach the server. Try again."
+        );
+        assert_eq!(
+            refusal_line("E_FORBIDDEN"),
+            tf("settings.error.other", &[("code", "E_FORBIDDEN")])
+        );
+    }
+
     use super::*;
     use dilla_client::state::DeviceId;
 
