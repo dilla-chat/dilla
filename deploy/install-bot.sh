@@ -320,7 +320,7 @@ prune_staging() {
 	for ps_dir in "$ps_parent/$STAGING_PREFIX".??????????; do
 		ps_rand="${ps_dir##*/"$STAGING_PREFIX".}"
 		case "$ps_rand" in *[!0-9A-Za-z]*) continue ;; esac
-		[ "$ps_dir" != "$WORK" ] || continue
+		[ "$ps_dir" -ef "$WORK" ] && continue
 		if [ -L "$ps_dir" ] || [ ! -d "$ps_dir" ]; then continue; fi
 		[ "$(stat -c %u "$ps_dir")" = "$ps_uid" ] || continue
 		[ -n "$(find "$ps_dir" -maxdepth 0 -mmin +60 2>/dev/null)" ] || continue

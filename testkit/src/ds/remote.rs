@@ -793,9 +793,25 @@ static SOCKET_REQUEST_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::Atom
 
 fn read_timeout(ws: &mut WebSocket<Restarting>, wait: Duration) -> Result<(), DsError> {
     ws.get_mut()
-        .0
+        .inner
         .set_read_timeout(Some(wait))
         .map_err(transport)
+}
+
+/// A stream whose read timeout can be read and changed, so [`Restarting`] can keep one deadline across retries.
+trait ReadTimeout {
+    fn read_timeout(&self) -> std::io::Result<Option<Duration>>;
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()>;
+}
+
+impl ReadTimeout for TcpStream {
+    fn read_timeout(&self) -> std::io::Result<Option<Duration>> {
+        TcpStream::read_timeout(self)
+    }
+
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+        TcpStream::set_read_timeout(self, timeout)
+    }
 }
 
 /// A blocking socket whose reads and writes a signal interrupts are made again, as a blocking call would be.
@@ -807,24 +823,69 @@ fn read_timeout(ws: &mut WebSocket<Restarting>, wait: Duration) -> Result<(), Ds
 /// A debugger attached makes it common. Nothing was read or written when it happens, so the call is simply made again
 /// (bot flakes, 2026-11-30: `Transport("IO error: Interrupted system call (os error 4)")` from a join and a gateway
 /// open).
+///
+/// A read keeps the deadline it started under: each retry sets only the time left of the read timeout as the socket's
+/// read timeout, and a spent deadline answers `TimedOut`. Starting the full timeout again on every signal would let a
+/// stream of them keep a read from ever timing out. The read timeout the caller set is put back afterwards.
 #[derive(Debug)]
-struct Restarting<S = TcpStream>(S);
+struct Restarting<S = TcpStream> {
+    inner: S,
+    /// The clock; `Instant::now`, a fake one in a test.
+    now: fn() -> Instant,
+}
 
-impl<S: std::io::Read> std::io::Read for Restarting<S> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        loop {
-            match self.0.read(buf) {
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                other => return other,
-            }
+impl<S> Restarting<S> {
+    fn new(inner: S) -> Self {
+        Self {
+            inner,
+            now: Instant::now,
         }
+    }
+}
+
+impl<S: std::io::Read + ReadTimeout> std::io::Read for Restarting<S> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let started = (self.now)();
+        // The timeout the caller set, known once a read is interrupted, and put back before the read returns.
+        let mut original: Option<Duration> = None;
+        let result = loop {
+            match self.inner.read(buf) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                    let total = match original {
+                        Some(total) => total,
+                        None => match self.inner.read_timeout() {
+                            Ok(Some(total)) => {
+                                original = Some(total);
+                                total
+                            }
+                            // No timeout: a blocking read, made again as it is.
+                            Ok(None) => continue,
+                            Err(e) => break Err(e),
+                        },
+                    };
+                    let left =
+                        total.saturating_sub((self.now)().saturating_duration_since(started));
+                    if left.is_zero() {
+                        break Err(std::io::ErrorKind::TimedOut.into());
+                    }
+                    if let Err(e) = self.inner.set_read_timeout(Some(left)) {
+                        break Err(e);
+                    }
+                }
+                other => break other,
+            }
+        };
+        if let Some(total) = original {
+            let _ = self.inner.set_read_timeout(Some(total));
+        }
+        result
     }
 }
 
 impl<S: std::io::Write> std::io::Write for Restarting<S> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         loop {
-            match self.0.write(buf) {
+            match self.inner.write(buf) {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 other => return other,
             }
@@ -832,18 +893,32 @@ impl<S: std::io::Write> std::io::Write for Restarting<S> {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.0.flush()
+        self.inner.flush()
     }
 }
 
 /// [`Restarting`] for the HTTP agent: ureq's TCP transport answers an interrupted read as an error, with nothing
-/// consumed from its buffers, so the wait is made again. Its writes are `write_all`s, which restart on their own.
+/// consumed from its buffers, so the wait is made again, with the time left of the `NextTimeout` it started under (a
+/// spent one answers `Timeout`). Its writes are `write_all`s, which restart on their own.
 #[derive(Debug)]
-struct RestartingTransport(Box<dyn ureq::unversioned::transport::Transport>);
+struct RestartingTransport {
+    inner: Box<dyn ureq::unversioned::transport::Transport>,
+    /// The clock; `Instant::now`, a fake one in a test.
+    now: fn() -> Instant,
+}
+
+impl RestartingTransport {
+    fn new(inner: Box<dyn ureq::unversioned::transport::Transport>) -> Self {
+        Self {
+            inner,
+            now: Instant::now,
+        }
+    }
+}
 
 impl ureq::unversioned::transport::Transport for RestartingTransport {
     fn buffers(&mut self) -> &mut dyn ureq::unversioned::transport::Buffers {
-        self.0.buffers()
+        self.inner.buffers()
     }
 
     fn transmit_output(
@@ -851,27 +926,42 @@ impl ureq::unversioned::transport::Transport for RestartingTransport {
         amount: usize,
         timeout: ureq::unversioned::transport::NextTimeout,
     ) -> Result<(), ureq::Error> {
-        self.0.transmit_output(amount, timeout)
+        self.inner.transmit_output(amount, timeout)
     }
 
     fn await_input(
         &mut self,
         timeout: ureq::unversioned::transport::NextTimeout,
     ) -> Result<bool, ureq::Error> {
+        use ureq::unversioned::transport::{NextTimeout, time::Duration as Wait};
+        let started = (self.now)();
+        let mut next = timeout;
         loop {
-            match self.0.await_input(timeout) {
-                Err(ureq::Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            match self.inner.await_input(next) {
+                Err(ureq::Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => {
+                    if let Wait::Exact(total) = timeout.after {
+                        let left =
+                            total.saturating_sub((self.now)().saturating_duration_since(started));
+                        if left.is_zero() {
+                            return Err(ureq::Error::Timeout(timeout.reason));
+                        }
+                        next = NextTimeout {
+                            after: Wait::Exact(left),
+                            reason: timeout.reason,
+                        };
+                    }
+                }
                 other => return other,
             }
         }
     }
 
     fn is_open(&mut self) -> bool {
-        self.0.is_open()
+        self.inner.is_open()
     }
 
     fn is_tls(&self) -> bool {
-        self.0.is_tls()
+        self.inner.is_tls()
     }
 }
 
@@ -887,7 +977,10 @@ impl ureq::unversioned::transport::Connector for RestartingConnector {
         details: &ureq::unversioned::transport::ConnectionDetails,
         chained: Option<()>,
     ) -> Result<Option<Self::Out>, ureq::Error> {
-        Ok(self.0.connect(details, chained)?.map(RestartingTransport))
+        Ok(self
+            .0
+            .connect(details, chained)?
+            .map(RestartingTransport::new))
     }
 }
 
@@ -2257,7 +2350,7 @@ impl HttpDs {
             .set_read_timeout(Some(HANDSHAKE_WAIT))
             .map_err(transport)?;
         let (mut socket, _response) =
-            tungstenite::client(request, Restarting(stream)).map_err(transport)?;
+            tungstenite::client(request, Restarting::new(stream)).map_err(transport)?;
 
         let (wire, e2ee, media, heartbeat_ms) = match Self::read_one(&mut socket)? {
             (
@@ -3342,6 +3435,15 @@ mod tests {
         written: Vec<u8>,
     }
 
+    impl ReadTimeout for Interrupted {
+        fn read_timeout(&self) -> std::io::Result<Option<Duration>> {
+            Ok(None)
+        }
+        fn set_read_timeout(&self, _: Option<Duration>) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
     impl std::io::Read for Interrupted {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
             if std::mem::take(&mut self.read_once) {
@@ -3371,7 +3473,7 @@ mod tests {
     #[test]
     fn an_interrupted_socket_call_is_made_again() {
         use std::io::{Read, Write};
-        let mut s = Restarting(Interrupted {
+        let mut s = Restarting::new(Interrupted {
             read_once: true,
             write_once: true,
             written: Vec::new(),
@@ -3380,7 +3482,7 @@ mod tests {
         assert_eq!(s.read(&mut buf).unwrap(), 3);
         assert_eq!(&buf[..3], b"abc");
         assert_eq!(s.write(b"xyz").unwrap(), 3);
-        assert_eq!(s.0.written, b"xyz");
+        assert_eq!(s.inner.written, b"xyz");
 
         struct TimedOut;
         impl std::io::Read for TimedOut {
@@ -3388,8 +3490,132 @@ mod tests {
                 Err(std::io::ErrorKind::WouldBlock.into())
             }
         }
-        let err = Restarting(TimedOut).read(&mut buf).unwrap_err();
+        impl ReadTimeout for TimedOut {
+            fn read_timeout(&self) -> std::io::Result<Option<Duration>> {
+                Ok(None)
+            }
+            fn set_read_timeout(&self, _: Option<Duration>) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let err = Restarting::new(TimedOut).read(&mut buf).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    thread_local! {
+        /// The fake clock of the deadline tests: its start, and how far it has been moved.
+        static CLOCK: (Instant, std::cell::Cell<Duration>) = (Instant::now(), std::cell::Cell::new(Duration::ZERO));
+    }
+
+    fn fake_now() -> Instant {
+        CLOCK.with(|(start, moved)| *start + moved.get())
+    }
+
+    fn fake_advance(by: Duration) {
+        CLOCK.with(|(_, moved)| moved.set(moved.get() + by));
+    }
+
+    /// A retry after `EINTR` used to start the full timeout again, so a stream of signals kept a read from ever timing
+    /// out. The read keeps the deadline it started under: the timeouts it sets shrink, the read ends `TimedOut` once
+    /// the whole 60 s have passed, and the timeout the caller set is put back.
+    #[test]
+    fn an_interrupted_read_keeps_its_deadline() {
+        /// Answers `Interrupted` every time, and each one costs the time of its read timeout, at most 25 s.
+        struct Signalled {
+            timeout: std::cell::Cell<Option<Duration>>,
+            seen: std::cell::RefCell<Vec<Duration>>,
+        }
+        impl ReadTimeout for Signalled {
+            fn read_timeout(&self) -> std::io::Result<Option<Duration>> {
+                Ok(self.timeout.get())
+            }
+            fn set_read_timeout(&self, timeout: Option<Duration>) -> std::io::Result<()> {
+                self.timeout.set(timeout);
+                Ok(())
+            }
+        }
+        impl std::io::Read for Signalled {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                let timeout = self.timeout.get().expect("a read timeout is set");
+                self.seen.borrow_mut().push(timeout);
+                assert!(self.seen.borrow().len() < 10, "the read never ends");
+                fake_advance(timeout.min(Duration::from_secs(25)));
+                Err(std::io::ErrorKind::Interrupted.into())
+            }
+        }
+        let mut s = Restarting {
+            inner: Signalled {
+                timeout: std::cell::Cell::new(Some(Duration::from_secs(60))),
+                seen: Default::default(),
+            },
+            now: fake_now,
+        };
+        use std::io::Read;
+        let err = s.read(&mut [0; 8]).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(
+            s.inner
+                .seen
+                .borrow()
+                .iter()
+                .map(Duration::as_secs)
+                .collect::<Vec<_>>(),
+            [60, 35, 10]
+        );
+        assert_eq!(
+            s.inner.timeout.get(),
+            Some(Duration::from_secs(60)),
+            "the caller's read timeout is put back"
+        );
+    }
+
+    /// The same for the HTTP agent's wait: each retry is given the time left of the `NextTimeout` it started under,
+    /// and a spent one answers `Timeout`.
+    #[test]
+    fn an_interrupted_http_wait_keeps_its_deadline() {
+        use ureq::unversioned::transport::{
+            Buffers, LazyBuffers, NextTimeout, Transport, time::Duration as Wait,
+        };
+
+        #[derive(Debug)]
+        struct Signalled {
+            buffers: LazyBuffers,
+        }
+        thread_local! {
+            static SEEN: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        impl Transport for Signalled {
+            fn buffers(&mut self) -> &mut dyn Buffers {
+                &mut self.buffers
+            }
+            fn transmit_output(&mut self, _: usize, _: NextTimeout) -> Result<(), ureq::Error> {
+                Ok(())
+            }
+            fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+                let Wait::Exact(after) = timeout.after else {
+                    panic!("an exact timeout is given");
+                };
+                SEEN.with(|s| s.borrow_mut().push(after.as_secs()));
+                assert!(SEEN.with(|s| s.borrow().len()) < 10, "the wait never ends");
+                fake_advance(after.min(Duration::from_secs(25)));
+                Err(ureq::Error::Io(std::io::ErrorKind::Interrupted.into()))
+            }
+            fn is_open(&mut self) -> bool {
+                true
+            }
+        }
+        let mut t = RestartingTransport::new(Box::new(Signalled {
+            buffers: LazyBuffers::new(64, 64),
+        }));
+        t.now = fake_now;
+        let err = t
+            .await_input(NextTimeout {
+                after: Duration::from_secs(60).into(),
+                reason: ureq::Timeout::Global,
+            })
+            .unwrap_err();
+        assert!(matches!(err, ureq::Error::Timeout(ureq::Timeout::Global)));
+        assert_eq!(SEEN.with(|s| s.borrow().clone()), [60, 35, 10]);
     }
 
     /// [`RestartingTransport`]: the HTTP agent's interrupted wait for an answer is made again; other errors pass.
@@ -3422,7 +3648,7 @@ mod tests {
             after: Duration::from_secs(1).into(),
             reason: ureq::Timeout::Global,
         };
-        let mut t = RestartingTransport(Box::new(Fake {
+        let mut t = RestartingTransport::new(Box::new(Fake {
             buffers: LazyBuffers::new(64, 64),
             answers: vec![
                 Err(std::io::ErrorKind::Interrupted),
@@ -3915,7 +4141,7 @@ mod tests {
 
         let stream = TcpStream::connect(addr).unwrap();
         let (mut socket, _) =
-            tungstenite::client(format!("ws://{addr}/gateway"), Restarting(stream)).unwrap();
+            tungstenite::client(format!("ws://{addr}/gateway"), Restarting::new(stream)).unwrap();
         read_timeout(&mut socket, PUMP_WAIT).unwrap();
         written.recv().unwrap();
         let mut ds = connected(&format!("http://{addr}"), Some(socket));
@@ -4170,7 +4396,7 @@ mod tests {
         });
         let stream = TcpStream::connect(addr).unwrap();
         let (mut socket, _) =
-            tungstenite::client(format!("ws://{addr}/gateway"), Restarting(stream)).unwrap();
+            tungstenite::client(format!("ws://{addr}/gateway"), Restarting::new(stream)).unwrap();
         read_timeout(&mut socket, PUMP_WAIT).unwrap();
         socket
     }
@@ -4394,7 +4620,7 @@ mod tests {
         });
         let stream = TcpStream::connect(addr).unwrap();
         let (mut socket, _) =
-            tungstenite::client(format!("ws://{addr}/gateway"), Restarting(stream)).unwrap();
+            tungstenite::client(format!("ws://{addr}/gateway"), Restarting::new(stream)).unwrap();
         read_timeout(&mut socket, PUMP_WAIT).unwrap();
         let mut ds = connected(&format!("http://{addr}"), Some(socket));
 
@@ -4515,7 +4741,7 @@ mod tests {
 
         let stream = TcpStream::connect(addr).unwrap();
         let (mut socket, _) =
-            tungstenite::client(format!("ws://{addr}/gateway"), Restarting(stream)).unwrap();
+            tungstenite::client(format!("ws://{addr}/gateway"), Restarting::new(stream)).unwrap();
         read_timeout(&mut socket, PUMP_WAIT).unwrap();
         let mut ds = connected(&format!("http://{addr}"), Some(socket));
         ds.delivered.insert(STALLED.to_vec(), 4);
@@ -4575,7 +4801,7 @@ mod tests {
         });
         let stream = TcpStream::connect(addr).unwrap();
         let (mut socket, _) =
-            tungstenite::client(format!("ws://{addr}/gateway"), Restarting(stream)).unwrap();
+            tungstenite::client(format!("ws://{addr}/gateway"), Restarting::new(stream)).unwrap();
         read_timeout(&mut socket, PUMP_WAIT).unwrap();
         let mut ds = connected(&format!("http://{addr}"), Some(socket));
 
@@ -5021,7 +5247,7 @@ mod tests {
         });
         let stream = TcpStream::connect(addr).unwrap();
         let (mut socket, _) =
-            tungstenite::client(format!("ws://{addr}/gateway"), Restarting(stream)).unwrap();
+            tungstenite::client(format!("ws://{addr}/gateway"), Restarting::new(stream)).unwrap();
         read_timeout(&mut socket, PUMP_WAIT).unwrap();
         written.recv().unwrap();
         let mut ds = connected(&format!("http://{addr}"), Some(socket));

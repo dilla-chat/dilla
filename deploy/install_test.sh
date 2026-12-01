@@ -669,6 +669,26 @@ if [ -z "$problems" ]; then pass "an upgrade removes only its own old staging di
 	IFS='
 '
 fi
+
+# A trailing slash on TMPDIR must not make this run's own staging directory look like another run's: it is told apart
+# by identity, not by the spelling of its path. The find stub says every directory is old, so only the self-skip
+# (not the age check) protects it.
+printf '#!/bin/sh\ncase "$*" in *"-mmin +60"*) printf "%%s\\n" "$1" ;; *) PATH=/usr/bin:/bin exec find "$@" ;; esac\n' >"$STUBS/find"
+chmod 0755 "$STUBS/find"
+rm -rf "$STAGE"
+mkdir -p "$STAGE"
+TMPDIR="$STAGE/" KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
+rm -f "$STUBS/find"
+problems=""
+[ "$RC" -eq 0 ] || problems="$problems|upgrade exited $RC: $ERR"
+has "$ERR" "removed the staging directory" && problems="$problems|this run's own staging directory was removed: $ERR"
+if [ -z "$problems" ]; then pass "an interrupted run's own staging directory survives a trailing-slash TMPDIR"; else
+	IFS='|'
+	# shellcheck disable=SC2086
+	fail "an interrupted run's own staging directory survives a trailing-slash TMPDIR" $problems
+	IFS='
+'
+fi
 rm -rf "$STAGE" "$TMP/link-target" "$B" "$ROOT/usr/local/bin/dillad.prev.keep"
 
 # The live-call preflight: --upgrade asks `dillad media --rooms` as the service user, just before

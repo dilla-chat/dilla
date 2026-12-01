@@ -84,7 +84,9 @@ func (l *Lease) Release() error {
 
 // free reports whether port can be bound right now for TCP and for UDP on the unspecified address,
 // which conflicts with a bind on any single address: LiveKit's UDP mux binds the port on every
-// interface address it uses, and its signalling listener on its bind address.
+// interface address it uses, and its signalling listener on its bind address. TCP is also tried on
+// 127.0.0.1, because on macOS SO_REUSEADDR lets a wildcard bind succeed beside another program's
+// loopback listener, so the wildcard probe alone can miss a holder of 127.0.0.1:port.
 func free(ctx context.Context, port int) bool {
 	var lc net.ListenConfig
 	addr := net.JoinHostPort("", strconv.Itoa(port))
@@ -93,6 +95,11 @@ func free(ctx context.Context, port int) bool {
 		return false
 	}
 	_ = ln.Close()
+	lo, err := lc.Listen(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		return false
+	}
+	_ = lo.Close()
 	pc, err := lc.ListenPacket(ctx, "udp", addr)
 	if err != nil {
 		return false

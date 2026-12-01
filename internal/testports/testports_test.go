@@ -191,3 +191,21 @@ func TestAnOverlappingEphemeralRangeIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// A TCP listener on 127.0.0.1:p alone makes p not free. Linux refuses the wildcard bind beside it,
+// macOS (SO_REUSEADDR) does not, which is why free also tries 127.0.0.1 itself.
+func TestFreeSeesALoopbackHolder(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	port := ln.Addr().(*net.TCPAddr).Port
+	if free(t.Context(), port) {
+		t.Fatalf("free(%d) is true while 127.0.0.1:%d is held", port, port)
+	}
+	_ = ln.Close()
+	if !free(t.Context(), port) {
+		t.Fatalf("free(%d) is false after the holder closed", port)
+	}
+}

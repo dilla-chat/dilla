@@ -736,6 +736,20 @@ PREVS="$(find "$RP/usr/local" -name '*.prev' -printf '%f\n' | LC_ALL=C sort | tr
 [ "$(kept_files)" = "$KEPT_BEFORE" ] || fail "upgrade leftovers: the second upgrade changed a backup, a tarball or the operator's copy"
 [ -f "$BS/dilla-install-bot.Fresh00002/file" ] || fail "upgrade leftovers: the second upgrade removed a fresh staging directory"
 pass "an upgrade removes only its own old staging directories and keeps one rollback set and every backup"
+# A trailing slash on TMPDIR must not make the run's own staging directory look like another run's: it is told apart by
+# identity, not by the spelling of its path. The find stub says every directory is old, so only the self-skip (not the age
+# check) protects it.
+rm -rf "$BS"
+mkdir -p "$BS"
+printf '#!/bin/sh\ncase "$*" in *"-mmin +60"*) printf "%%s\\n" "$1" ;; *) PATH=/usr/bin:/bin exec find "$@" ;; esac\n' >"$STUBS/find"
+chmod 0755 "$STUBS/find"
+RS="$TMP/leftovers-slash"
+v1_root "$RS"
+TMPDIR="$BS/" inst "$RS" --upgrade --release-url="file://$REL"
+rm -f "$STUBS/find"
+[ "$RC" = 0 ] || fail "an interrupted run's own staging directory: the upgrade exited $RC: $(cat "$TMP/err")"
+if grep -qF 'removed the staging directory' "$TMP/err"; then fail "an interrupted run's own staging directory was removed under a trailing-slash TMPDIR: $(cat "$TMP/err")"; fi
+pass "an interrupted run's own staging directory survives a trailing-slash TMPDIR"
 rm -rf "$BS" "$TMP/bot-link-target"
 
 # ------------------------------------------------------------ the scripts ----
