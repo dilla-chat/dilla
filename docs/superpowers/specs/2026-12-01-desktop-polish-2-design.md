@@ -27,17 +27,21 @@ the gateway is down, socket requests wait in the requests queue with no timer. O
 out (`GetMemberTimeout`) before it queues.
 
 **Decision.**
-- A socket request that is still *waiting to be written* (queued while the connection is not ready) fails
-  after a fixed deadline of **15 s** with a network error.
+- Scope (Jonas, builder-check round: "Only requests a dialog waits on"): the delete, moderation, bot page,
+  user settings and `ConfirmDialog` submits opt in on their call. The outbox (messages typed offline),
+  resyncs, cursors, Bot traffic and startup reads do not opt in and keep waiting quietly, as today.
+- An opted-in request still *waiting to be written* fails 15 s after it was queued, with a network error,
+  whatever held it (socket down, the in-flight cap, the busy pause, a full writer queue).
   - It was never sent, so failing it cannot leave an outcome unknown.
   - A request already written keeps today's in-flight rules (`ATTEMPT_TIMEOUT`, the resend window).
 - The dialog unlocks and shows the error in the existing failure toast.
   - Copy: **"Couldn't reach the server. Try again."**, through the strings catalogue.
 - The delete's timeout check uses what the client already holds about that member, so a normal delete
   never waits on the network.
-  - The builder confirms where the client holds member timeouts.
-  - If it holds nothing, the check moves after queueing, or the server's refusal covers it. The builder
-    picks whichever keeps a timed-out member's delete correct; that choice is a ruling.
+  - The client holds only its own timeout (`people.timeouts`, one advisory read on entering a community;
+    no gateway event updates it), so it can be stale.
+  - The builder keeps a timed-out member's delete correct when the local copy is wrong (a server refusal
+    shown as the failure toast is acceptable); that choice is a ruling.
 
 ### 2. GIF memory (Jonas: "Play only while visible")
 
@@ -52,8 +56,12 @@ decoded asset, so even thumbnails are not truly freed.
   its still thumbnail.
 - A total byte budget of **256 MB** across decoded playing GIFs evicts the least recently visible one first.
 - Thumbnail LRU eviction also releases the decoded asset. Its bound counts bytes as well as entries.
-- `gif_plays` entries are evicted with their card.
 - Scrolling back shows the still thumbnail until the re-decode lands, then plays.
+- The 5-minute play limit (`GIF_PLAY`, motion accessibility) survives scroll-off: a card's `gif_plays`
+  record outlives its decoded frames and is dropped only when its timeline is released, so scrolling back
+  never restarts the limit (my call).
+- The inline GIF and the lightbox share one whole-picture key; its decode is reference-counted, so
+  releasing one never frees the picture from under the other (my call).
 
 ### 3. Film strip selection (my call)
 
@@ -105,6 +113,13 @@ manual check for Jonas (my call: CI has no layout control and the Mac is headles
 - Scope: native goldens. Web-referenced screens keep the mask only, since the web client is being retired.
   This is my call.
 - Strings from user content in fixtures (names, messages) are compared too: fixtures are deterministic.
+- macOS (Jonas: "Compare whole lines only on macOS"): the Linux sidecars are the only expected strings.
+  - Linux compares every line exactly.
+  - macOS compares every uncut, unwrapped line exactly. For a line drawn cut (ending in "…") it checks that
+    the drawn text before the ellipsis is a prefix of the expected line. A box's wrapped lines are joined
+    before comparing.
+  - The one-system-font control run (`assert_native_screen_with`) applies the macOS rule.
+  - No Mac-blessed files.
 
 ### 6. Test flakes seen only under load
 
