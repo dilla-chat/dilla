@@ -750,6 +750,27 @@ rm -f "$STUBS/find"
 [ "$RC" = 0 ] || fail "an interrupted run's own staging directory: the upgrade exited $RC: $(cat "$TMP/err")"
 if grep -qF 'removed the staging directory' "$TMP/err"; then fail "an interrupted run's own staging directory was removed under a trailing-slash TMPDIR: $(cat "$TMP/err")"; fi
 pass "an interrupted run's own staging directory survives a trailing-slash TMPDIR"
+# prune_staging fails closed: when `[ a -ef b ]` cannot answer (status 2, as in a shell without -ef), every entry is
+# skipped, this run's own directory and the old leftovers alike. `[` is overridden in bash (not in posix mode).
+FC="$TMP/failclosed"
+mkdir -p "$FC/p"
+mkdir "$FC/p/PFX.Old0000001" "$FC/p/PFX.Own0000002"
+touch -d "3 hours ago" "$FC/p/PFX.Old0000001" "$FC/p/PFX.Own0000002"
+sed -n '/^prune_staging() {/,/^}/p' "$INSTALL" | sed 's/\$STAGING_PREFIX/PFX/g' >"$FC/prune.sh"
+fc_run() {
+	TMPDIR="$FC/p" WORK="$FC/p/PFX.Own0000002" FC_BREAK="$1" bash -c '
+		log() { :; }
+		[ "$FC_BREAK" = 1 ] && { function [ { for a in "$@"; do if command test "$a" = -ef; then return 2; fi; done; command "[" "$@"; }; }
+		. "$1"
+		prune_staging' sh "$FC/prune.sh"
+}
+fc_run 1 || fail "prune_staging failed closed with an error: it returned $?"
+[ -d "$FC/p/PFX.Old0000001" ] || fail "prune_staging removed a staging directory when -ef could not answer"
+[ -d "$FC/p/PFX.Own0000002" ] || fail "prune_staging removed the run's own directory when -ef could not answer"
+fc_run 0
+[ ! -d "$FC/p/PFX.Old0000001" ] || fail "prune_staging's fail-closed check never lets an old leftover go even when -ef answers"
+rm -rf "$FC"
+pass "prune_staging skips every entry when -ef cannot answer"
 rm -rf "$BS" "$TMP/bot-link-target"
 
 # ------------------------------------------------------------ the scripts ----
