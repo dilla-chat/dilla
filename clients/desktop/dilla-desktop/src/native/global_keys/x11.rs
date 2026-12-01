@@ -6,6 +6,13 @@
 //! is released, and a chord whose key the layout in use does not have is reported [`Unsupported::NotOnLayout`]. Nothing
 //! is logged: no key, keysym, chord or layout.
 //!
+//! A chord's character that no key of the group in use types unshifted is matched at the key where a US keyboard has it
+//! (Jonas 2026-12-01, "Fall back to key position": Ctrl+Shift+M on Russian, Ctrl+1 on AZERTY): XKB's key code there is
+//! the evdev code plus 8, and the evdev code of an ANSI key is its PC scan code ([`super::us_key`]). The chord takes
+//! whatever keysym the group has on that key, so the key events keep being read one way. Every current X server
+//! (the evdev and libinput drivers, Xwayland) numbers keys so; under the old `xfree86` key codes the fallback lands on
+//! another key, while the match by character is unaffected.
+//!
 //! The connection is made on the observer's thread (review M2: the UI thread never waits on the X server). When the
 //! observer ends, every action still pressed is released; when it ends on its own (the X connection lost, no XInput2)
 //! the actions are reported unsupported, so push to talk is never left held and the rows say so (review I2).
@@ -21,8 +28,11 @@ use x11rb::rust_connection::RustConnection;
 
 use super::{
     Backend, Edge, Event, Events, Generation, Matcher, Registration, Unsupported, VoiceAction,
-    VoiceKeys, modifier_of,
+    VoiceKeys, answer, modifier_of,
 };
+
+/// XKB's key code of an evdev key code (the X server's evdev and libinput drivers add 8).
+const EVDEV_OFFSET: u32 = 8;
 
 /// XInput2's `XIAllMasterDevices`: the master keyboard's events, once each (a slave's would come twice).
 const ALL_MASTER_DEVICES: u16 = 1;
@@ -141,12 +151,18 @@ impl GroupMap {
     }
 }
 
-/// The layout seam ([`Matcher::with`]'s `key_of`): a chord's key as its keysym, when a key of `group` types it.
+/// The layout seam ([`Matcher::with`]'s `key_of`): a chord's key as its keysym, when a key of `group` types it;
+/// otherwise the keysym `group` has at the character's US key (Jonas 2026-12-01; see the module's comment). `None`
+/// when neither is there: the chord is not on the layout.
 fn key_of(map: &GroupMap, group: u8) -> impl Fn(&str) -> Option<u32> + '_ {
     move |key| {
         super::keysym(key)
             .map(|(value, _)| value)
             .filter(|value| map.types(*value, group))
+            .or_else(|| {
+                let us = super::us_key(key)?;
+                Some(map.keysym(us.scan + EVDEV_OFFSET, group)).filter(|value| *value != 0)
+            })
     }
 }
 
@@ -267,15 +283,13 @@ fn run(
     loop {
         if changed {
             changed = false;
-            let now = matcher.registrations(&actions);
-            if now != answered {
-                if events
-                    .send(Event::Registered(generation, now.clone()))
-                    .is_err()
-                {
-                    break;
-                }
-                answered = now;
+            if !answer(
+                matcher.registrations(&actions),
+                &mut answered,
+                generation,
+                &events,
+            ) {
+                break;
             }
         }
         let Ok(event) = conn.wait_for_event() else {
@@ -485,10 +499,74 @@ mod tests {
         );
         let mut out = Vec::new();
         m.relayout(&keys, key_of(&map, 1), &mut out);
-        assert_eq!(m.unmapped(), [VoiceAction::Mute]);
+        // No key of the second group types ';': it keeps its US key (Jonas 2026-12-01), which types 'ö' there.
+        assert!(m.unmapped().is_empty());
+        assert!(feed(&mut m, &map, 1, SEMICOLON_KEY, false).is_empty());
+        assert_eq!(
+            feed(&mut m, &map, 1, SEMICOLON_KEY, true),
+            [(VoiceAction::Mute, Edge::Pressed)]
+        );
+    }
+
+    /// A key map of `per` groups from `(key code, the groups' level-0 keysyms)`.
+    fn map_of(per: usize, keys: &[(u32, &[u32])]) -> GroupMap {
+        let min = 8;
+        let mut keysyms = vec![0; (64 - min) * per];
+        for (code, groups) in keys {
+            let base = (*code as usize - min) * per;
+            keysyms[base..base + groups.len()].copy_from_slice(groups);
+        }
+        GroupMap {
+            min: min as u32,
+            per,
+            keysyms,
+        }
+    }
+
+    /// Jonas 2026-12-01 ("Fall back to key position"): Ctrl+Shift+M works on a Cyrillic group at the US M key, Ctrl+1
+    /// on an AZERTY group at the US 1 key; a Swedish group's 'å' is read by its character; 'å' on the US group is not
+    /// on the layout.
+    #[test]
+    fn a_character_off_the_layout_keeps_its_us_key_on_x11() {
+        const SHIFT_L: u32 = 50;
+        const ONE: u32 = 10;
+        const BRACKET_LEFT: u32 = 34;
+        // Groups: US, Cyrillic (ь on the M key), AZERTY (& on the 1 key), Swedish (å on the [ key).
+        let map = map_of(
+            4,
+            &[
+                (CTRL_L, &[0xffe3]),
+                (SHIFT_L, &[0xffe1]),
+                // Deafen's default key, so only mute's chord is in question.
+                (D, &[0x64]),
+                (M, &[0x6d, 0x6f8, 0x2c, 0x6d]),
+                (ONE, &[0x31, 0x31, 0x26, 0x31]),
+                (BRACKET_LEFT, &[0x5b, 0x6c8, 0x2c6, 0xe5]),
+            ],
+        );
+        let pressed = |chord: &str, group: u8, held: &[u32], code: u32| {
+            let mut m = matcher(&keys(chord), &map, group);
+            let mut out = Vec::new();
+            for h in held {
+                out.extend(feed(&mut m, &map, group, *h, true));
+            }
+            out.extend(feed(&mut m, &map, group, code, true));
+            out == [(VoiceAction::Mute, Edge::Pressed)]
+        };
         assert!(
-            feed(&mut m, &map, 1, SEMICOLON_KEY, true).is_empty(),
-            "the key types 'ö' now"
+            pressed("ctrl-shift-m", 1, &[CTRL_L, SHIFT_L], M),
+            "Cyrillic"
+        );
+        assert!(pressed("ctrl-1", 2, &[CTRL_L], ONE), "AZERTY");
+        assert!(pressed("ctrl-å", 3, &[CTRL_L], BRACKET_LEFT), "Swedish");
+        let m = matcher(&keys("ctrl-å"), &map, 0);
+        assert_eq!(m.unmapped(), [VoiceAction::Mute]);
+        assert_eq!(
+            m.registrations(&[VoiceAction::Mute]),
+            [(
+                VoiceAction::Mute,
+                Registration::Unsupported(Unsupported::NotOnLayout)
+            )]
         );
     }
 }

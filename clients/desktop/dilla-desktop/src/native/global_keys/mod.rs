@@ -580,6 +580,107 @@ pub struct Matcher {
     twins: bool,
 }
 
+/// Where a US (ANSI) keyboard has a character (spec §4, Jonas 2026-12-01 "Fall back to key position"): a chord whose
+/// character the layout in use does not type without modifiers is matched at this key, so Ctrl+Shift+M works on a
+/// Russian or Greek layout and Ctrl+1 on AZERTY. `scan` is the PC set-1 scan code: Windows maps it to the layout's
+/// virtual-key code, and X11's XKB key code is the evdev code plus 8, which equals the scan code for these keys. `kvk`
+/// is macOS's `kVK_ANSI_*` code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct UsKey {
+    pub scan: u32,
+    pub kvk: u32,
+}
+
+/// The 47 characters a US keyboard types without modifiers: `(character, scan code, kVK)`.
+pub(super) const US_KEYS: [(char, u32, u32); 47] = [
+    ('1', 0x02, 0x12),
+    ('2', 0x03, 0x13),
+    ('3', 0x04, 0x14),
+    ('4', 0x05, 0x15),
+    ('5', 0x06, 0x17),
+    ('6', 0x07, 0x16),
+    ('7', 0x08, 0x1A),
+    ('8', 0x09, 0x1C),
+    ('9', 0x0A, 0x19),
+    ('0', 0x0B, 0x1D),
+    ('-', 0x0C, 0x1B),
+    ('=', 0x0D, 0x18),
+    ('q', 0x10, 0x0C),
+    ('w', 0x11, 0x0D),
+    ('e', 0x12, 0x0E),
+    ('r', 0x13, 0x0F),
+    ('t', 0x14, 0x11),
+    ('y', 0x15, 0x10),
+    ('u', 0x16, 0x20),
+    ('i', 0x17, 0x22),
+    ('o', 0x18, 0x1F),
+    ('p', 0x19, 0x23),
+    ('[', 0x1A, 0x21),
+    (']', 0x1B, 0x1E),
+    ('a', 0x1E, 0x00),
+    ('s', 0x1F, 0x01),
+    ('d', 0x20, 0x02),
+    ('f', 0x21, 0x03),
+    ('g', 0x22, 0x05),
+    ('h', 0x23, 0x04),
+    ('j', 0x24, 0x26),
+    ('k', 0x25, 0x28),
+    ('l', 0x26, 0x25),
+    (';', 0x27, 0x29),
+    ('\'', 0x28, 0x27),
+    ('`', 0x29, 0x32),
+    ('\\', 0x2B, 0x2A),
+    ('z', 0x2C, 0x06),
+    ('x', 0x2D, 0x07),
+    ('c', 0x2E, 0x08),
+    ('v', 0x2F, 0x09),
+    ('b', 0x30, 0x0B),
+    ('n', 0x31, 0x2D),
+    ('m', 0x32, 0x2E),
+    (',', 0x33, 0x2B),
+    ('.', 0x34, 0x2F),
+    ('/', 0x35, 0x2C),
+];
+
+/// The US key of a chord's key (GPUI's lower-case name): `None` for a named key or a character a US keyboard does not
+/// type without modifiers.
+pub(super) fn us_key(key: &str) -> Option<UsKey> {
+    let mut chars = key.chars();
+    let c = chars.next().filter(|_| chars.next().is_none())?;
+    US_KEYS
+        .iter()
+        .find(|(k, _, _)| *k == c)
+        .map(|(_, scan, kvk)| UsKey {
+            scan: *scan,
+            kvk: *kvk,
+        })
+}
+
+/// Sends `now` as the bound actions' registrations when it differs from what was answered last (`answered`), as every
+/// observer does after starting and after a relayout; false when the app is gone (its end of the channel is).
+#[cfg_attr(
+    not(any(test, target_os = "linux", target_os = "windows", target_os = "macos")),
+    allow(dead_code)
+)]
+pub(super) fn answer(
+    now: Vec<(VoiceAction, Registration)>,
+    answered: &mut Vec<(VoiceAction, Registration)>,
+    generation: Generation,
+    events: &Events,
+) -> bool {
+    if now == *answered {
+        return true;
+    }
+    if events
+        .send(Event::Registered(generation, now.clone()))
+        .is_err()
+    {
+        return false;
+    }
+    *answered = now;
+    true
+}
+
 /// The chords of `keys` as `key_of` reads their keys, and the bound actions none of whose chords' keys it read.
 type Chords = (Vec<(VoiceAction, HeldModifiers, u32)>, Vec<VoiceAction>);
 
@@ -1004,6 +1105,77 @@ mod tests {
         let mut out = Vec::new();
         m.feed(key.0, key.1, down, false, &mut out);
         out
+    }
+
+    /// Jonas 2026-12-01: the US keys every backend falls back to. Each character has its own key, in every column, and
+    /// a named key or a character a US keyboard lacks has none.
+    #[test]
+    fn every_us_character_has_its_own_key() {
+        assert_eq!(
+            us_key("m"),
+            Some(UsKey {
+                scan: 0x32,
+                kvk: 0x2E
+            })
+        );
+        assert_eq!(
+            us_key("1"),
+            Some(UsKey {
+                scan: 0x02,
+                kvk: 0x12
+            })
+        );
+        assert_eq!(
+            us_key("/"),
+            Some(UsKey {
+                scan: 0x35,
+                kvk: 0x2C
+            })
+        );
+        assert_eq!(us_key("å"), None);
+        assert_eq!(us_key("space"), None);
+        assert_eq!(us_key("f13"), None);
+        for column in [|k: UsKey| k.scan, |k: UsKey| k.kvk] {
+            let mut codes: Vec<u32> = US_KEYS
+                .iter()
+                .map(|(c, _, _)| us_key(&c.to_string()).map_or(u32::MAX, column))
+                .collect();
+            assert!(codes.iter().all(|c| *c != u32::MAX));
+            codes.sort_unstable();
+            codes.dedup();
+            assert_eq!(codes.len(), US_KEYS.len());
+        }
+    }
+
+    /// Minor 2 of the Task 7 review: one answer for every observer. The registrations are sent only when they changed,
+    /// and a closed channel says the app is gone.
+    #[test]
+    fn registrations_are_answered_only_when_they_change() {
+        use VoiceAction::{Mute, PushToTalk};
+        let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let mut answered = vec![
+            (Mute, Registration::Active),
+            (PushToTalk, Registration::Active),
+        ];
+        let same = answered.clone();
+        assert!(answer(same, &mut answered, 7, &events));
+        assert!(received.try_recv().is_err(), "nothing changed");
+        let off = vec![
+            (Mute, Registration::Unsupported(Unsupported::NotOnLayout)),
+            (PushToTalk, Registration::Active),
+        ];
+        assert!(answer(off.clone(), &mut answered, 7, &events));
+        assert_eq!(
+            received.try_recv().ok(),
+            Some(Event::Registered(7, off.clone()))
+        );
+        assert_eq!(answered, off);
+        drop(received);
+        let back = vec![
+            (Mute, Registration::Active),
+            (PushToTalk, Registration::Active),
+        ];
+        assert!(!answer(back, &mut answered, 7, &events), "the app is gone");
     }
 
     /// D4: the pure matcher yields `(action, Edge)` for the three bound chords only, ignores every other key and

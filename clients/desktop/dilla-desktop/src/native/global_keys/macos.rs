@@ -24,7 +24,9 @@
 //! The chord table ([`kvk_of`], [`key_kvk_on`]) is a plain function of the layout, compiled and tested on every
 //! platform. `kVK_*` codes are key positions: the named and function keys have fixed ones, and a character is read
 //! where the current input source types it ([`UcTable`]: `TISCopyCurrentKeyboardLayoutInputSource` and
-//! `UCKeyTranslate`, spec §4), so AZERTY's A is the key AZERTY types it with. TIS is called on the main thread only
+//! `UCKeyTranslate`, spec §4), so AZERTY's A is the key AZERTY types it with. A character the layout does not type
+//! without modifiers is read at its US (`kVK_ANSI_*`) key instead (Jonas 2026-12-01, "Fall back to key position":
+//! Cmd+Shift+M on Russian, Ctrl+1 on AZERTY). TIS is called on the main thread only
 //! (macOS 14 asserts the main queue): the table is built there when the switch goes on and again on
 //! `kTISNotifySelectedKeyboardInputSourceChanged` (the distributed notification center, observed on the main run
 //! loop), and sent to the tap's thread, which remaps the chords between run-loop slices, never in the tap's callback.
@@ -119,7 +121,9 @@ fn latest(tables: &std::sync::mpsc::Receiver<UcTable>) -> Option<UcTable> {
 }
 
 /// A chord's key (GPUI's lower-case name) as macOS's virtual key code on the layout `table` reads (spec §4). The named
-/// keys and F1-F20 have fixed codes (key positions); a character is read where the layout types it.
+/// keys and F1-F20 have fixed codes (key positions); a character is read where the layout types it without modifiers,
+/// or else at its US key ([`super::us_key`], Jonas 2026-12-01). One a US keyboard does not type either is not on the
+/// layout.
 fn key_kvk_on(key: &str, table: &UcTable) -> Option<u32> {
     if let Some((_, code)) = NAMED.iter().find(|(k, _)| *k == key) {
         return Some(*code);
@@ -129,7 +133,25 @@ fn key_kvk_on(key: &str, table: &UcTable) -> Option<u32> {
     }
     let mut chars = key.chars();
     let c = chars.next().filter(|_| chars.next().is_none())?;
-    table.code(lower(c))
+    table
+        .code(lower(c))
+        .or_else(|| super::us_key(key).map(|us| us.kvk))
+}
+
+/// The tap thread's look at the tables between run-loop slices (review Minor 1): the newest table the main thread sent
+/// remaps the chords, outside the tap's callback (remapping allocates). Every pressed action is released into `out`
+/// (Review Focus 4); held modifiers stay known. Returns whether it remapped.
+fn on_tables(
+    tables: &std::sync::mpsc::Receiver<UcTable>,
+    matcher: &mut Matcher,
+    keys: &super::VoiceKeys,
+    out: &mut Vec<(VoiceAction, Edge)>,
+) -> bool {
+    let Some(table) = latest(tables) else {
+        return false;
+    };
+    matcher.relayout(keys, |key| key_kvk_on(key, &table), out);
+    true
 }
 
 /// A GPUI chord (`cmd-shift-m`) as macOS reads it on the layout `table`: the modifiers it needs and its key's virtual
@@ -225,10 +247,10 @@ mod tap {
 
     use super::super::{
         Backend, Edge, Event, Events, Generation, Matcher, Registration, Unsupported, VoiceAction,
-        VoiceKeys,
+        VoiceKeys, answer,
     };
     use super::{
-        Access, LAST_KEY, UcTable, char_of, key_kvk_on, latest, modifier_down, modifier_of_kvk,
+        Access, LAST_KEY, UcTable, char_of, key_kvk_on, modifier_down, modifier_of_kvk, on_tables,
         registration_for, resync_from_flags,
     };
 
@@ -452,19 +474,6 @@ mod tap {
         }
     }
 
-    /// Sends `now` as the actions' registrations when it differs from what was answered last.
-    fn answer(
-        now: Vec<(VoiceAction, Registration)>,
-        answered: &mut Vec<(VoiceAction, Registration)>,
-        generation: Generation,
-        events: &Events,
-    ) {
-        if now != *answered {
-            let _ = events.send(Event::Registered(generation, now.clone()));
-            *answered = now;
-        }
-    }
-
     /// The permission now; never prompts.
     fn access() -> Access {
         // SAFETY: plain queries (macOS 10.15+) that never prompt.
@@ -597,7 +606,7 @@ mod tap {
             if shared.stopped {
                 return;
             }
-            answer(
+            let _ = answer(
                 all(&actions, &registration),
                 &mut answered,
                 generation,
@@ -612,9 +621,7 @@ mod tap {
             }
         }
         // An input source change while waiting: nothing is pressed yet, so no edge.
-        if let Some(table) = latest(&tables) {
-            matcher.relayout(&keys, |key| key_kvk_on(key, &table), &mut Vec::new());
-        }
+        on_tables(&tables, &mut matcher, &keys, &mut Vec::new());
         let context = Box::into_raw(Box::new(Context {
             matcher,
             out: Vec::with_capacity(8),
@@ -674,7 +681,7 @@ mod tap {
         if !stopped {
             // SAFETY: the callback runs only inside the run loop below; the Context is read on its own thread.
             let now = unsafe { (*context).matcher.registrations(&actions) };
-            answer(now, &mut answered, generation, &events);
+            let _ = answer(now, &mut answered, generation, &events);
         }
         // A stop that lands just before the run loop starts would be lost (each run starts unstopped), so the loop
         // runs a second at a time and looks at the flag between.
@@ -686,27 +693,23 @@ mod tap {
                 if unsafe { (*context).gone } || lock(&running).stopped || result == RUN_FINISHED {
                     break;
                 }
-                // Spec §4: a new input source remaps the chords here, outside the callback (remapping allocates).
-                // Every pressed action is let go (Review Focus 4); held modifiers stay known.
-                if let Some(table) = latest(&tables) {
-                    // SAFETY: as above; the callback is not running.
-                    let cx = unsafe { &mut *context };
-                    cx.matcher
-                        .relayout(&keys, |key| key_kvk_on(key, &table), &mut cx.out);
-                    if cx
+                // Spec §4: a new input source remaps the chords here, outside the callback.
+                // SAFETY: as above; the callback is not running.
+                let cx = unsafe { &mut *context };
+                if on_tables(&tables, &mut cx.matcher, &keys, &mut cx.out)
+                    && (cx
                         .out
                         .drain(..)
                         .any(|(action, edge)| events.send(Event::Key(action, edge)).is_err())
-                    {
-                        cx.gone = true;
-                        break;
-                    }
-                    answer(
-                        cx.matcher.registrations(&actions),
-                        &mut answered,
-                        generation,
-                        &events,
-                    );
+                        || !answer(
+                            cx.matcher.registrations(&actions),
+                            &mut answered,
+                            generation,
+                            &events,
+                        ))
+                {
+                    cx.gone = true;
+                    break;
                 }
                 // Review M6: Input Monitoring withdrawn while running leaves the tap silent; checked once a slice,
                 // the tap ends and its end reports the permission denied.
@@ -939,6 +942,67 @@ mod tests {
         )
     }
 
+    /// A Russian layout's table: Cyrillic letters at the letter keys (`ь` where US has M, `в` where US has D).
+    fn russian() -> UcTable {
+        UcTable::from_keys(
+            [
+                ('ф', 0x00),
+                ('в', 0x02),
+                ('ь', 0x2E),
+                ('1', 0x12),
+                ('2', 0x13),
+            ]
+            .map(|(c, code)| (code, Some(c))),
+        )
+    }
+
+    /// A Swedish layout's table: `å` where US has `[`, `ö` where US has `;`.
+    fn swedish() -> UcTable {
+        UcTable::from_keys(
+            [('m', 0x2E), ('å', 0x21), ('ö', 0x29), ('-', 0x2C)].map(|(c, code)| (code, Some(c))),
+        )
+    }
+
+    /// Jonas 2026-12-01 ("Fall back to key position"): Cmd+Shift+M works on Russian at the US M key and Ctrl+1 on
+    /// AZERTY at the US 1 key; Swedish `å` is read by its character; `å` on the US layout is not on it.
+    #[test]
+    fn a_character_off_the_layout_keeps_its_us_key_on_macos() {
+        let pressed = |chord: &str, table: &UcTable, held: &[u32], code: u32| {
+            let keys = VoiceKeys {
+                mute: chord.into(),
+                ..VoiceKeys::default()
+            };
+            let mut m = Matcher::with(&keys, |k| key_kvk_on(k, table), modifier_of_kvk, true);
+            let mut out = Vec::new();
+            for h in held {
+                m.feed(*h, *h, true, false, &mut out);
+            }
+            m.feed(code, code, true, false, &mut out);
+            out == [(VoiceAction::Mute, Edge::Pressed)]
+        };
+        assert!(pressed("cmd-shift-m", &russian(), &[0x37, 0x38], 0x2E));
+        assert!(pressed("ctrl-1", &french(), &[0x3B], 0x12));
+        // AZERTY's own `a` stays where AZERTY types it, not at the US A key.
+        assert_eq!(key_kvk_on("a", &french()), Some(0x0C));
+        assert!(pressed("ctrl-å", &swedish(), &[0x3B], 0x21));
+        // Swedish `/` (Shift+7) falls back to the US / key, which types `-` there.
+        assert_eq!(key_kvk_on("/", &swedish()), Some(0x2C));
+        let keys = VoiceKeys {
+            mute: "ctrl-å".into(),
+            ..VoiceKeys::default()
+        };
+        let table = us();
+        let m = Matcher::with(&keys, |k| key_kvk_on(k, &table), modifier_of_kvk, true);
+        assert_eq!(m.unmapped(), [VoiceAction::Mute]);
+        assert_eq!(
+            m.registrations(&[VoiceAction::Mute]),
+            [(
+                VoiceAction::Mute,
+                Registration::Unsupported(Unsupported::NotOnLayout)
+            )]
+        );
+    }
+
     /// Spec §4: on AZERTY, A is read where AZERTY types it (the US Q key), not at the US A key.
     #[test]
     fn azerty_a_is_read_where_azerty_types_it() {
@@ -975,12 +1039,15 @@ mod tests {
         assert_eq!(out, [(VoiceAction::PushToTalk, Edge::Pressed)]);
         out.clear();
         let (tx, rx) = std::sync::mpsc::channel();
-        assert_eq!(latest(&rx), None, "no change yet");
+        assert!(!on_tables(&rx, &mut m, &keys, &mut out), "no change yet");
+        assert!(out.is_empty(), "push to talk still held");
         tx.send(us()).expect("send");
         tx.send(french()).expect("send");
-        let table = latest(&rx).expect("a new table");
-        assert_eq!(table, french(), "the latest table wins");
-        m.relayout(&keys, |k| key_kvk_on(k, &table), &mut out);
+        assert!(on_tables(&rx, &mut m, &keys, &mut out));
+        assert!(
+            !on_tables(&rx, &mut m, &keys, &mut Vec::new()),
+            "both tables read at once, the latest applied"
+        );
         assert_eq!(out, [(VoiceAction::PushToTalk, Edge::Released)]);
         assert!(m.unmapped().is_empty());
         out.clear();
