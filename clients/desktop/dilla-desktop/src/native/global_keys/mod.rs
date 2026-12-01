@@ -79,6 +79,10 @@ pub enum Unsupported {
     PermissionDenied,
     /// The chord's key is on no key of the keyboard layout in use now (spec §4): it shows, not silently dropped.
     NotOnLayout,
+    /// The chord's key is on the layout only at its US position, and a chord bound by character on the same key and
+    /// modifiers takes it (final review M4, Jonas 2026-12-01 "New line for collisions"): AZERTY's mute `ctrl-1` when deafen
+    /// is `ctrl-&`.
+    TakenOnLayout,
 }
 
 /// What a backend sends to the UI thread. A key is never in it, only the bound action.
@@ -568,8 +572,9 @@ fn needs(m: HeldModifiers, modifier: Modifier) -> bool {
 /// are the window manager's and Windows' own chords).
 pub struct Matcher {
     chords: Vec<(VoiceAction, HeldModifiers, u32)>,
-    /// The bound actions none of whose chords' keys the layout has (spec §4, [`Unsupported::NotOnLayout`]).
-    unmapped: Vec<VoiceAction>,
+    /// The bound actions without a chord on the layout, and why: none of their chords' keys is on it (spec §4,
+    /// [`Unsupported::NotOnLayout`]), or a chord bound by character takes the key ([`Unsupported::TakenOnLayout`]).
+    unmapped: Vec<(VoiceAction, Unsupported)>,
     held: Vec<(u32, Modifier)>,
     /// The codes of chord keys that are down (whatever the modifiers).
     down: Vec<u32>,
@@ -703,8 +708,11 @@ impl From<u32> for KeyAt {
     }
 }
 
-/// The chords of `keys` as `key_of` reads their keys, and the bound actions none of whose chords' keys it read.
-type Chords = (Vec<(VoiceAction, HeldModifiers, u32)>, Vec<VoiceAction>);
+/// The chords of `keys` as `key_of` reads their keys, and the bound actions left without a chord, with why.
+type Chords = (
+    Vec<(VoiceAction, HeldModifiers, u32)>,
+    Vec<(VoiceAction, Unsupported)>,
+);
 
 fn map_chords<K: Into<KeyAt>>(
     keys: &VoiceKeys,
@@ -752,9 +760,22 @@ fn map_chords<K: Into<KeyAt>>(
         })
         .map(|(action, m, at)| (*action, *m, at.code()))
         .collect();
+    // Final review M4 (Jonas 2026-12-01 "New line for collisions"): an action left without a chord because a fallback
+    // of its was dropped that way says another shortcut takes the key, not that the key is missing.
     let unmapped = bound
         .into_iter()
         .filter(|action| !chords.iter().any(|(a, _, _)| a == action))
+        .map(|action| {
+            let taken = found.iter().any(|(a, m, at)| {
+                *a == action && matches!(at, KeyAt::Us(code) if by_character(*m, *code))
+            });
+            let why = if taken {
+                Unsupported::TakenOnLayout
+            } else {
+                Unsupported::NotOnLayout
+            };
+            (action, why)
+        })
         .collect();
     (chords, unmapped)
 }
@@ -798,7 +819,7 @@ impl Matcher {
     // The backends answer through `registrations`; the tests read it.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn unmapped(&self) -> Vec<VoiceAction> {
-        self.unmapped.clone()
+        self.unmapped.iter().map(|(a, _)| *a).collect()
     }
 
     /// The layout changed: the chords of `keys` are read again through `key_of` (the new layout's). Every action pressed
@@ -815,17 +836,16 @@ impl Matcher {
         (self.chords, self.unmapped) = map_chords(keys, key_of, self.twins);
     }
 
-    /// Each of the `bound` actions' registration on the layout in use: [`Registration::Active`], or
-    /// [`Unsupported::NotOnLayout`] where its key is not on the layout. A backend sends it as [`Event::Registered`] after
-    /// a relayout.
+    /// Each of the `bound` actions' registration on the layout in use: [`Registration::Active`],
+    /// [`Unsupported::NotOnLayout`] where its key is not on the layout, or [`Unsupported::TakenOnLayout`] where a chord
+    /// bound by character takes it. A backend sends it as [`Event::Registered`] after a relayout.
     pub(super) fn registrations(&self, bound: &[VoiceAction]) -> Vec<(VoiceAction, Registration)> {
         bound
             .iter()
             .map(|a| {
-                let r = if self.unmapped.contains(a) {
-                    Registration::Unsupported(Unsupported::NotOnLayout)
-                } else {
-                    Registration::Active
+                let r = match self.unmapped.iter().find(|(u, _)| u == a) {
+                    Some((_, why)) => Registration::Unsupported(*why),
+                    None => Registration::Active,
                 };
                 (*a, r)
             })
@@ -1206,6 +1226,14 @@ mod tests {
         };
         let mut m = Matcher::with(&keys, azerty, modifier_of, false);
         assert_eq!(m.unmapped(), [Mute]);
+        // Final review M4: the key is on the layout, another shortcut takes it.
+        assert_eq!(
+            m.registrations(&[Mute, Deafen]),
+            [
+                (Mute, Registration::Unsupported(Unsupported::TakenOnLayout)),
+                (Deafen, Registration::Active),
+            ]
+        );
         let mut out = Vec::new();
         m.feed(CTRL_L.0, CTRL_L.1, true, false, &mut out);
         m.feed(10, 10, true, false, &mut out);
@@ -1217,6 +1245,52 @@ mod tests {
         };
         let m = Matcher::with(&keys, azerty, modifier_of, false);
         assert!(m.unmapped().is_empty());
+    }
+
+    /// Final review M4 (Jonas 2026-12-01 "New line for collisions"): a fallback dropped for a by-character chord is
+    /// taken on the layout, a character the layout lacks is not on it, and both clear when the layout comes back to one
+    /// that has every key free; going back to the colliding layout says so again.
+    #[test]
+    fn a_collision_is_taken_a_missing_key_is_not_on_the_layout_and_both_clear_on_relayout() {
+        use VoiceAction::{Deafen, Mute, PushToTalk};
+        let keys = VoiceKeys {
+            mute: "ctrl-1".into(),
+            deafen: "ctrl-&".into(),
+            ptt: Some("ctrl-ö".into()),
+        };
+        let all = [Mute, Deafen, PushToTalk];
+        let azerty = |k: &str| match k {
+            "1" => Some(KeyAt::Us(10)),
+            "&" => Some(KeyAt::Char(10)),
+            _ => None,
+        };
+        let swedish = |k: &str| match k {
+            "1" => Some(KeyAt::Char(10)),
+            "&" => Some(KeyAt::Char(11)),
+            "ö" => Some(KeyAt::Char(12)),
+            _ => None,
+        };
+        let colliding = [
+            (Mute, Registration::Unsupported(Unsupported::TakenOnLayout)),
+            (Deafen, Registration::Active),
+            (
+                PushToTalk,
+                Registration::Unsupported(Unsupported::NotOnLayout),
+            ),
+        ];
+        let mut m = Matcher::with(&keys, azerty, modifier_of, false);
+        assert_eq!(m.registrations(&all), colliding);
+        let mut out = Vec::new();
+        m.relayout(&keys, swedish, &mut out);
+        assert!(m.unmapped().is_empty());
+        assert!(
+            m.registrations(&all)
+                .iter()
+                .all(|(_, r)| *r == Registration::Active)
+        );
+        m.relayout(&keys, azerty, &mut out);
+        assert_eq!(m.registrations(&all), colliding);
+        assert!(out.is_empty(), "nothing was pressed");
     }
 
     /// Minor 2 of the Task 7 review: one answer for every observer. The registrations are sent only when they changed,

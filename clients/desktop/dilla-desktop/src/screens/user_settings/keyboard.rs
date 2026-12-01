@@ -154,6 +154,7 @@ pub fn global_reason_on(why: Unsupported, input_monitoring: bool) -> &'static st
         Unsupported::PortalRefused => "signalSettings.keyboard.globalRefused",
         Unsupported::NoBackend => "signalSettings.keyboard.globalNoBackend",
         Unsupported::NotOnLayout => "signalSettings.keyboard.globalNotOnLayout",
+        Unsupported::TakenOnLayout => "signalSettings.keyboard.globalTakenOnLayout",
         Unsupported::PermissionDenied => "signalSettings.keyboard.globalDenied",
     })
 }
@@ -677,6 +678,19 @@ mod tests {
             assert_eq!(
                 registration_note_on(&not_on_layout, input_monitoring),
                 "This key isn’t on your current keyboard layout"
+            );
+        }
+    }
+
+    /// Final review M4 (Jonas 2026-12-01 "New line for collisions"): a key another shortcut takes on the layout says so,
+    /// not that the key is missing.
+    #[test]
+    fn taken_on_layout_has_its_own_reason() {
+        let taken = Registration::Unsupported(Unsupported::TakenOnLayout);
+        for input_monitoring in [false, true] {
+            assert_eq!(
+                registration_note_on(&taken, input_monitoring),
+                "Another shortcut uses this key on your current keyboard layout"
             );
         }
     }

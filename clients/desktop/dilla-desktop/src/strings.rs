@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2258] = [
+pub static STRINGS: [(&str, &str); 2259] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1936,6 +1936,7 @@ pub static STRINGS: [(&str, &str); 2258] = [
     ("signalSettings.keyboard.globalNoPortal", "This desktop doesn’t offer system-wide shortcuts"),
     ("signalSettings.keyboard.globalNotOnLayout", "This key isn’t on your current keyboard layout"),
     ("signalSettings.keyboard.globalRefused", "Your system didn’t allow system-wide shortcuts"),
+    ("signalSettings.keyboard.globalTakenOnLayout", "Another shortcut uses this key on your current keyboard layout"),
     ("signalSettings.keyboard.globalUnassigned", "No key assigned in other apps. Set one in your system settings."),
     ("signalSettings.keyboard.globalWaiting", "Waiting for your system’s permission"),
     ("signalSettings.keyboard.jump", "Jump to present"),
