@@ -30,8 +30,8 @@ use dilla_desktop_ui::tokens::{color, text};
 
 use super::device_row::DeviceRow;
 use super::devices::{
-    KeyEntry, RowAction, action_of, can_rename, meta_of, ordered, own_tag, refusal_line,
-    rename_label, rename_start, short_id, title_of,
+    KeyEntry, RowAction, action_of, can_rename, client_gone_line, meta_of, ordered, own_tag,
+    refusal_line, rename_label, rename_start, short_id, title_of,
 };
 use super::draft::{Fields, ProfileDraft, SAVE_AFTER_MS};
 use crate::router::UserSection;
@@ -548,7 +548,7 @@ impl UserSettings {
                         this.close_dialog(window, cx);
                     }
                     Ok(Err(e)) => this.plain_error = Some(refusal_line(&code_of(&e))),
-                    Err(_) => this.plain_error = Some(refusal_line("E_NETWORK")),
+                    Err(_) => this.plain_error = Some(client_gone_line()),
                 }
                 cx.notify();
             });
@@ -586,7 +586,7 @@ impl UserSettings {
                 match r {
                     Ok(Ok(())) => this.close_dialog(window, cx),
                     Ok(Err(e)) => this.rename_error = Some(refusal_line(&code_of(&e))),
-                    Err(_) => this.rename_error = Some(refusal_line("E_NETWORK")),
+                    Err(_) => this.rename_error = Some(client_gone_line()),
                 }
                 cx.notify();
             });

@@ -222,6 +222,12 @@ pub fn refusal_line(code: &str) -> String {
     }
 }
 
+/// The line of a device dialog whose request got no answer because the client went away (its reply was dropped): the
+/// `E_STOPPED` that `failure_code` gives the same case, never the unreachable-server copy.
+pub fn client_gone_line() -> String {
+    refusal_line("E_STOPPED")
+}
+
 pub const NAME_MAX: usize = DEVICE_NAME_MAX;
 
 #[cfg(test)]
@@ -238,6 +244,14 @@ mod tests {
             refusal_line("E_FORBIDDEN"),
             tf("settings.error.other", &[("code", "E_FORBIDDEN")])
         );
+    }
+
+    #[test]
+    fn a_client_gone_mid_request_reads_as_stopped_not_unreachable() {
+        let gone: Result<Result<(), dilla_client::ClientError>, ()> = Err(());
+        let code = crate::screens::messages::actions::failure_code(&gone).unwrap();
+        assert_eq!(client_gone_line(), refusal_line(&code));
+        assert_ne!(client_gone_line(), refusal_line("E_NETWORK"));
     }
     use dilla_client::state::DeviceId;
 
