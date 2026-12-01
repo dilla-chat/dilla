@@ -113,7 +113,14 @@ thread_local! {
     static BOUNDS: RefCell<BoundsMap> = RefCell::new(HashMap::new());
     /// The visible line boxes of every text line painted in the latest frame, by window: kept per thread and window
     /// for the same reason as [`BOUNDS`].
-    static TEXT: RefCell<Vec<(WindowId, TextLine)>> = const { RefCell::new(Vec::new()) };
+    static TEXT: RefCell<Vec<(WindowId, Recorded)>> = const { RefCell::new(Vec::new()) };
+    /// The boxes of the opaque quads painted in the latest frame, by window, each with the paint-order number it was
+    /// painted at ([`SEQ`]): a text line painted earlier that they cover does not show.
+    static OCCLUDERS: RefCell<Vec<(WindowId, Bounds<Pixels>, u64)>> = const { RefCell::new(Vec::new()) };
+    /// The paint-order counter of text lines and opaque quads in the latest frame.
+    static SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The group of the GPUI text line being painted (its rows share it).
+    static PROBE_GROUP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The focus handles of the elements that registered one through [`focus_probe`], by element id, in the latest
     /// frame. GPUI draws on the thread that drives the session, so the registry is that thread's.
     static FOCUS: RefCell<Vec<(&'static str, FocusHandle)>> = const { RefCell::new(Vec::new()) };
@@ -194,59 +201,178 @@ pub struct TextLine {
     pub group: u64,
 }
 
-fn record_text(window: &Window, visible: Bounds<Pixels>, text: &str, group: u64) {
-    let id = window.window_handle().window_id();
-    let group = if group == 0 {
-        dilla_desktop_ui::text::next_group()
-    } else {
-        group
-    };
-    let line = TextLine {
-        bounds: visible,
-        text: text.to_owned(),
-        group,
-    };
-    TEXT.with(|t| t.borrow_mut().push((id, line)));
+/// A recorded line with what telling whether it shows takes.
+#[derive(Clone)]
+struct Recorded {
+    line: TextLine,
+    /// The line's whole box, before the clip.
+    full: Bounds<Pixels>,
+    /// Where in the frame's paint order the line was painted.
+    seq: u64,
+    /// The line had no group of its own choosing: it may join the line painted just before it ([`record_text`]).
+    own: bool,
 }
 
-/// The text lines `window` painted in its latest frame, as [`text_probe`] and the typed-text probes recorded them.
+fn next_seq() -> u64 {
+    SEQ.with(|s| {
+        s.set(s.get() + 1);
+        s.get()
+    })
+}
+
+/// How close two edges are to be the same one (logical px).
+const FLUSH: f32 = 0.05;
+
+/// Records a text line: `full` is its box, `visible` the part inside the clip. A line with no group of its own choosing
+/// that sits flush under the line painted just before it (same left edge, same height, no gap), itself group-less, is the
+/// next row of the same wrapped text, whatever painted it, and joins its group.
+fn record_text(
+    window: &Window,
+    full: Bounds<Pixels>,
+    visible: Bounds<Pixels>,
+    text: &str,
+    group: u64,
+) {
+    let id = window.window_handle().window_id();
+    // A box recorded for the mask alone (no string) joins nothing and nothing joins it.
+    let own = group == 0 && !text.is_empty();
+    let mut group = group;
+    if group == 0 {
+        group = dilla_desktop_ui::text::next_group();
+    }
+    if own {
+        TEXT.with(|t| {
+            let t = t.borrow();
+            if let Some((w, last)) = t.last()
+                && *w == id
+                && last.own
+                && (f32::from(last.full.origin.x) - f32::from(full.origin.x)).abs() < FLUSH
+                && (f32::from(last.full.size.height) - f32::from(full.size.height)).abs() < FLUSH
+                && (f32::from(last.full.bottom()) - f32::from(full.origin.y)).abs() < FLUSH
+            {
+                group = last.line.group;
+            }
+        });
+    }
+    let seq = next_seq();
+    let recorded = Recorded {
+        line: TextLine {
+            bounds: visible,
+            text: text.to_owned(),
+            group,
+        },
+        full,
+        seq,
+        own,
+    };
+    TEXT.with(|t| t.borrow_mut().push((id, recorded)));
+}
+
+/// The share of `b` that `covers` hide, sampled on a grid of at most 24 by 4 points.
+fn covered_share(b: Bounds<Pixels>, covers: &[Bounds<Pixels>]) -> f32 {
+    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+    let nx = ((w / 2.0).ceil() as usize).clamp(1, 24);
+    let ny = ((h / 3.0).ceil() as usize).clamp(1, 4);
+    let mut hidden = 0;
+    for iy in 0..ny {
+        for ix in 0..nx {
+            let p = gpui::point(
+                b.origin.x + px(w * (ix as f32 + 0.5) / nx as f32),
+                b.origin.y + px(h * (iy as f32 + 0.5) / ny as f32),
+            );
+            if covers.iter().any(|c| c.contains(&p)) {
+                hidden += 1;
+            }
+        }
+    }
+    hidden as f32 / (nx * ny) as f32
+}
+
+/// The text lines `window` painted in its latest frame that show: reported by [`text_probe`], [`gpui_text_probe`] and the
+/// typed-text probes. A line is left out when more than half of its box is under opaque quads painted after it (a dialog,
+/// a menu, a card over it); one less covered, or cut by a clip, is kept with what it shows of its string.
 pub fn text_lines(window: WindowId) -> Vec<TextLine> {
+    let covers: Vec<(Bounds<Pixels>, u64)> = OCCLUDERS.with(|o| {
+        o.borrow()
+            .iter()
+            .filter(|(w, _, _)| *w == window)
+            .map(|(_, b, seq)| (*b, *seq))
+            .collect()
+    });
     TEXT.with(|t| {
         t.borrow()
             .iter()
             .filter(|(w, _)| *w == window)
-            .map(|(_, l)| l.clone())
+            .filter(|(_, r)| {
+                let later: Vec<Bounds<Pixels>> = covers
+                    .iter()
+                    .filter(|(b, seq)| *seq > r.seq && b.intersects(&r.line.bounds))
+                    .map(|(b, _)| *b)
+                    .collect();
+                later.is_empty() || covered_share(r.line.bounds, &later) <= 0.5
+            })
+            .map(|(_, r)| r.line.clone())
             .collect()
     })
 }
 
 /// The report every [`dilla_desktop_ui::text::Line`] makes as it paints (`Hooks::report`): its box, the string as drawn
-/// (after the ellipsis cut) and its group are recorded as a text line. Only the part of the box inside the current clip
-/// is kept: a line scrolled out or clipped away reports nothing.
+/// (after the ellipsis cut and the clip) and its group are recorded as a text line. Only the part of the box inside the
+/// current clip is kept: a line scrolled out or clipped away reports nothing.
 pub fn text_probe(window: &mut Window, bounds: Bounds<Pixels>, text: &str, group: u64) {
     let visible = window.content_mask().bounds.intersect(&bounds);
     if visible.size.width > px(0.) && visible.size.height > px(0.) {
-        record_text(window, visible, text, group);
+        record_text(window, bounds, visible, text, group);
+    }
+}
+
+/// GPUI's own text painting (`gpui::PaintProbe::text`): every row of text a [`dilla_desktop_ui::text::Line`] did not
+/// paint (plain styled text, the editors of gpui-component) is recorded with what it shows of its string. The rows of one
+/// wrapped line share a group. Text no glyph of which shows (an element at opacity 0, a transparent colour) is none.
+pub fn gpui_text_probe(window: &mut Window, paint: &gpui::TextPaint<'_>) {
+    if paint.hidden || dilla_desktop_ui::text::painting_a_line() {
+        return;
+    }
+    let group = if paint.row == 0 {
+        let g = dilla_desktop_ui::text::next_group();
+        PROBE_GROUP.with(|p| p.set(g));
+        g
+    } else {
+        PROBE_GROUP.with(|p| p.get())
+    };
+    let visible = window.content_mask().bounds.intersect(&paint.bounds);
+    if visible.size.width > px(0.) && visible.size.height > px(0.) {
+        record_text(window, paint.bounds, visible, paint.text, group);
+    }
+}
+
+/// GPUI's opaque quads (`gpui::PaintProbe::opaque_quad`): what they cover, inside the clip, hides the text painted
+/// before them.
+pub fn gpui_quad_probe(window: &mut Window, bounds: Bounds<Pixels>) {
+    let visible = window.content_mask().bounds.intersect(&bounds);
+    if visible.size.width > px(0.) && visible.size.height > px(0.) {
+        let id = window.window_handle().window_id();
+        let seq = next_seq();
+        OCCLUDERS.with(|o| o.borrow_mut().push((id, visible, seq)));
     }
 }
 
 /// An invisible overlay over the box a textarea or input draws its typed `text` in (`size` px mono on `line` px lines,
 /// wrapped at the box's width as the mono pre-wrap breaks it): each line's own box (its advance wide, a line tall) is
-/// recorded as a text line with its string, as [`text_probe`] records a [`dilla_desktop_ui::text::Line`]'s, and the
-/// wrapped lines of one field share a group. The component draws that text itself, so no `Line` reports it; without this
-/// the R13 mask counted typed text as chrome. Nothing wider than the glyphs' line boxes is recorded, and only the part
-/// inside the current clip.
+/// recorded as a text line with no string, as [`text_probe`] records a [`dilla_desktop_ui::text::Line`]'s. The component
+/// draws that text itself and [`gpui_text_probe`] reports its string; these boxes are the text mask's model of where the
+/// glyphs go (the R13 mask counted typed text as chrome without them). Nothing wider than the glyphs' line boxes is
+/// recorded, and only the part inside the current clip.
 pub fn typed_text_probe(text: String, size: Pixels, line: f32) -> impl gpui::IntoElement {
     canvas(
         move |bounds, window, _cx| {
-            let group = dilla_desktop_ui::text::next_group();
-            for (rect, shown) in
+            for (rect, _) in
                 typed_line_boxes(&text, size, line, f32::from(bounds.size.width)).into_iter()
             {
                 let b = Bounds::new(bounds.origin + rect.origin, rect.size);
                 let visible = window.content_mask().bounds.intersect(&b);
                 if visible.size.width > px(0.) && visible.size.height > px(0.) {
-                    record_text(window, visible, &shown, group);
+                    record_text(window, b, visible, "", 0);
                 }
             }
         },
@@ -259,12 +385,11 @@ pub fn typed_text_probe(text: String, size: Pixels, line: f32) -> impl gpui::Int
 }
 
 /// [`typed_text_probe`] for a one-line input: its `text` is one line box whatever its length (the editor scrolls it, it
-/// never wraps), its advance wide and clipped to the box.
+/// never wraps), its advance wide and clipped to the box. It too records a box and no string.
 pub fn typed_line_probe(text: String, size: Pixels, line: f32) -> impl gpui::IntoElement {
     canvas(
         move |bounds, window, _cx| {
-            let shown = text.trim_end();
-            let chars = shown.chars().count();
+            let chars = text.trim_end().chars().count();
             if chars == 0 {
                 return;
             }
@@ -276,7 +401,7 @@ pub fn typed_line_probe(text: String, size: Pixels, line: f32) -> impl gpui::Int
             );
             let visible = window.content_mask().bounds.intersect(&b);
             if visible.size.width > px(0.) && visible.size.height > px(0.) {
-                record_text(window, visible, shown, 0);
+                record_text(window, b, visible, "", 0);
             }
         },
         |_, (), _, _| {},
@@ -529,6 +654,7 @@ impl Session {
         let window = self.window();
         with_bounds(|map| map.retain(|(w, _), _| *w != window.window_id()));
         TEXT.with(|t| t.borrow_mut().retain(|(w, _)| *w != window.window_id()));
+        OCCLUDERS.with(|o| o.borrow_mut().retain(|(w, _, _)| *w != window.window_id()));
         FOCUS.with(|f| f.borrow_mut().clear());
         let _ = self
             .cx
@@ -1162,6 +1288,10 @@ pub fn run(args: Vec<String>) {
         Mode::App(Box::new(launch))
     };
     // Every line of text reports its box; the parity test's negative control asks every line for a missing family.
+    gpui::set_paint_probe(gpui::PaintProbe {
+        text: Some(gpui_text_probe),
+        opaque_quad: Some(gpui_quad_probe),
+    });
     dilla_desktop_ui::text::set_hooks(dilla_desktop_ui::text::Hooks {
         report: Some(text_probe),
         family: std::env::var_os(FALLBACK_FONT_VAR).map(|_| "Dilla Parity Missing Font"),
@@ -1320,6 +1450,211 @@ mod tests {
             assert!(!got.is_empty(), "the window painted a line");
             assert!(got.iter().all(|w| *w == want), "{got:?} is not all {want}");
         }
+    }
+
+    /// What a test window paints, as the driver's frame reads it: the lines `text_lines` reports after one paint.
+    fn painted<V: Render + 'static>(
+        cx: &mut gpui::TestAppContext,
+        view: impl FnOnce() -> V,
+    ) -> Vec<TextLine> {
+        dilla_desktop_ui::text::set_hooks(dilla_desktop_ui::text::Hooks {
+            report: Some(text_probe),
+            ..Default::default()
+        });
+        gpui::set_paint_probe(gpui::PaintProbe {
+            text: Some(gpui_text_probe),
+            opaque_quad: Some(gpui_quad_probe),
+        });
+        let window: AnyWindowHandle = cx.add_window(|_, _| view()).into();
+        // Opening the window painted it once: judge one paint.
+        TEXT.with(|t| t.borrow_mut().clear());
+        OCCLUDERS.with(|o| o.borrow_mut().clear());
+        cx.update_window(window, |_, w: &mut Window, cx: &mut App| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+        })
+        .expect("draw");
+        text_lines(window.window_id())
+    }
+
+    struct Scene(Box<dyn Fn() -> gpui::AnyElement>);
+    impl Render for Scene {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            (self.0)()
+        }
+    }
+
+    fn texts(lines: &[TextLine]) -> Vec<&str> {
+        lines.iter().map(|l| l.text.as_str()).collect()
+    }
+
+    /// Text GPUI paints itself (a plain `.child("..")`, an editor's value) reports its string: no `Line` paints it.
+    #[gpui::test]
+    fn plain_styled_text_is_reported(cx: &mut gpui::TestAppContext) {
+        let lines = painted(cx, || {
+            Scene(Box::new(|| {
+                div()
+                    .w(px(300.))
+                    .text_size(px(13.))
+                    .child("Password and second factors")
+                    .into_any_element()
+            }))
+        });
+        assert_eq!(texts(&lines), ["Password and second factors"], "{lines:?}");
+    }
+
+    /// A wrapped plain text is one group, its rows in order.
+    #[gpui::test]
+    fn a_wrapped_plain_text_is_one_group(cx: &mut gpui::TestAppContext) {
+        let lines = painted(cx, || {
+            Scene(Box::new(|| {
+                div()
+                    .w(px(60.))
+                    .text_size(px(13.))
+                    .child("aaaa bbbb cccc dddd eeee ffff")
+                    .into_any_element()
+            }))
+        });
+        assert!(lines.len() >= 3, "{lines:?}");
+        assert!(lines.iter().all(|l| l.group == lines[0].group), "{lines:?}");
+        assert_eq!(
+            texts(&lines).concat().replace(' ', ""),
+            "aaaabbbbccccddddeeeeffff"
+        );
+    }
+
+    /// Text at opacity 0 (the "Read aloud" button until it has the focus) is not drawn, so it is not reported.
+    #[gpui::test]
+    fn invisible_text_is_not_reported(cx: &mut gpui::TestAppContext) {
+        let lines = painted(cx, || {
+            Scene(Box::new(|| {
+                div()
+                    .child(div().opacity(0.0).child("Read aloud"))
+                    .child(div().child("shown"))
+                    .into_any_element()
+            }))
+        });
+        assert_eq!(texts(&lines), ["shown"], "{lines:?}");
+    }
+
+    /// A line under an opaque quad painted after it (a dialog) is left out when more than half is covered, kept when less.
+    #[gpui::test]
+    fn text_under_a_later_opaque_layer_is_left_out(cx: &mut gpui::TestAppContext) {
+        let lines = painted(cx, || {
+            Scene(Box::new(|| {
+                let line =
+                    |top: f32, name: &'static str| {
+                        div().absolute().left(px(0.)).top(px(top)).child(
+                            dilla_desktop_ui::text::line(name, px(12.), 16., gpui::white()),
+                        )
+                    };
+                div()
+                    .relative()
+                    .size_full()
+                    .child(line(0., "covered"))
+                    .child(line(30., "partly"))
+                    .child(line(60., "clear"))
+                    // Opaque, painted after the lines: over the first fully, over the second for its left quarter.
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(0.))
+                            .top(px(0.))
+                            .w(px(100.))
+                            .h(px(20.))
+                            .bg(gpui::black()),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(0.))
+                            .top(px(30.))
+                            .w(px(15.))
+                            .h(px(16.))
+                            .bg(gpui::black()),
+                    )
+                    // Translucent: hides nothing.
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(0.))
+                            .top(px(60.))
+                            .w(px(100.))
+                            .h(px(16.))
+                            .bg(gpui::black().opacity(0.5)),
+                    )
+                    .into_any_element()
+            }))
+        });
+        assert_eq!(texts(&lines), ["partly", "clear"], "{lines:?}");
+    }
+
+    /// Lines of one wrapped text that no `paragraph` laid out (flush under each other, same left edge and height) are
+    /// one group, whatever painted them.
+    #[gpui::test]
+    fn lines_flush_under_each_other_share_a_group(cx: &mut gpui::TestAppContext) {
+        let lines = painted(cx, || {
+            Scene(Box::new(|| {
+                let l =
+                    |t: &'static str| dilla_desktop_ui::text::line(t, px(12.), 16., gpui::white());
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(l("MIDGARD CREW OF THE"))
+                    .child(l("NORTHERN LIGHTS"))
+                    // A gap: another text.
+                    .child(div().h(px(8.)))
+                    .child(l("SOCIETY"))
+                    .into_any_element()
+            }))
+        });
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(lines[0].group, lines[1].group, "flush: {lines:?}");
+        assert_ne!(
+            lines[1].group, lines[2].group,
+            "a gap parts them: {lines:?}"
+        );
+    }
+
+    /// The wrapped lines of an onboarding body paragraph (which lays its lines out one `Line` each) are one group.
+    #[gpui::test]
+    fn an_onboarding_paragraph_is_one_group(cx: &mut gpui::TestAppContext) {
+        let lines = painted(cx, || {
+            Scene(Box::new(|| {
+                dilla_desktop_ui::components::onboarding::frame::body_paragraph(
+                    "In the app, add an account and scan this code. If you cannot scan it, type the setup key instead.",
+                    gpui::white(),
+                )
+                .into_any_element()
+            }))
+        });
+        assert!(lines.len() >= 3, "{lines:?}");
+        assert!(lines.iter().all(|l| l.group == lines[0].group), "{lines:?}");
+    }
+
+    /// A text the clip cuts reports what it shows.
+    #[gpui::test]
+    fn clipped_text_reports_what_it_shows(cx: &mut gpui::TestAppContext) {
+        let lines = painted(cx, || {
+            Scene(Box::new(|| {
+                div()
+                    .w(px(36.))
+                    .overflow_hidden()
+                    .child(dilla_desktop_ui::text::line(
+                        "abcdefghijklmnop",
+                        px(12.),
+                        16.,
+                        gpui::white(),
+                    ))
+                    .into_any_element()
+            }))
+        });
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let shown = &lines[0].text;
+        assert!(
+            !shown.is_empty() && shown.len() < 16 && "abcdefghijklmnop".starts_with(shown.as_str()),
+            "{shown:?}"
+        );
     }
 
     /// The `text-bounds` reply carries each line's drawn string: an ellipsised line reports the text after the cut, with

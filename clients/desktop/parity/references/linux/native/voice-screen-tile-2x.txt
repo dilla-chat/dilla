@@ -28,7 +28,7 @@ AD
 Ada
 general
 AFK
-opus 48k
+opus 48
 MI
 SA
 BJ

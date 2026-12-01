@@ -18,16 +18,19 @@ MC
 MI
 general
 11:08
-the core of the change is the outbox, which keeps the order of every send across a reconnect and a
+the core of the change is the outbox, which keeps the order of every send across a reconnect and a	restart, so a message typed while offline is sent once, in place, when the gateway is back
 Ada
 AD
 idle
-restart, so a message typed while offline is sent once, in place, when the gateway is back
 AFK
 OFFLINE — 11
+🎉
 11
+👍
 10
+🔥
 3
+🦀
 1
 Björn
 Björn
@@ -39,6 +42,7 @@ reads fine to me
 Glenn
 GL
 offline
+✅
 2
 Ines
 Kari
@@ -103,6 +107,7 @@ Saga
 SA
 11:08
 done
+🙏
 5
 ›
 Message #general

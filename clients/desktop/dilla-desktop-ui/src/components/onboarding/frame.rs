@@ -138,13 +138,14 @@ impl RenderOnce for BodyParagraph {
                 .into_any_element();
         }
         let lines = self.lines();
+        let group = crate::text::next_group();
         div()
             .flex()
             .flex_col()
             .children(
                 lines
                     .into_iter()
-                    .map(|l| line(l, text::SM, body_line(), self.color)),
+                    .map(|l| line(l, text::SM, body_line(), self.color).group(group)),
             )
             .into_any_element()
     }

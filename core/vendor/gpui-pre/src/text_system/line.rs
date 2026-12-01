@@ -142,6 +142,7 @@ impl ShapedLine {
             &mut Window,
         ),
     ) -> Result<()> {
+        probe_shaped(origin, &self.text, &self.layout, line_height, &self.decoration_runs, window);
         paint_line(
             origin,
             &self.layout,
@@ -471,6 +472,7 @@ impl WrappedLine {
             None => self.layout.wrap_width,
         };
 
+        probe_wrapped(origin, &self.text, &self.layout, line_height, &self.decoration_runs, window);
         paint_line(
             origin,
             &self.layout.unwrapped_layout,
@@ -515,6 +517,134 @@ impl WrappedLine {
         )?;
 
         Ok(())
+    }
+}
+
+/// DILLA PATCH: whether no glyph of a line painted with `runs` shows (`paint_probe.rs`).
+fn probe_hidden(runs: &[DecorationRun], window: &Window) -> bool {
+    window.painting_opacity() <= 0.0 || (!runs.is_empty() && runs.iter().all(|r| r.color.a == 0.0))
+}
+
+/// Every glyph of `layout` in order: its byte index in the text and the x its advance spans in the unwrapped line.
+fn probe_glyph_spans(layout: &LineLayout) -> Vec<(usize, Pixels, Pixels)> {
+    let mut spans: Vec<(usize, Pixels, Pixels)> = layout
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter().map(|g| (g.index, g.position.x, px(0.))))
+        .collect();
+    for i in 0..spans.len() {
+        spans[i].2 = spans.get(i + 1).map_or(layout.width, |next| next.1);
+    }
+    spans
+}
+
+/// Reports one row of text: the glyphs `spans[first..end]` of `text` (the row), drawn at (`x`, `y`) with their first
+/// glyph at `spans[first].1`. Only what the current clip leaves is reported (the glyphs whose advance meets it), and a row
+/// the clip leaves nothing of reports nothing.
+fn probe_row(
+    text: &str,
+    spans: &[(usize, Pixels, Pixels)],
+    first: usize,
+    end: usize,
+    x: Pixels,
+    y: Pixels,
+    line_height: Pixels,
+    hidden: bool,
+    row: usize,
+    window: &mut Window,
+) {
+    let Some(report) = crate::paint_probe::paint_probe().and_then(|p| p.text) else {
+        return;
+    };
+    let row_spans = &spans[first..end];
+    let (Some(head), Some(_)) = (row_spans.first(), row_spans.last()) else {
+        return;
+    };
+    let clip = window.content_mask().bounds;
+    if y + line_height <= clip.top() || y >= clip.bottom() {
+        return;
+    }
+    let on_screen = |gx: Pixels| x + (gx - head.1);
+    let shown: Vec<usize> = (0..row_spans.len())
+        .filter(|i| on_screen(row_spans[*i].2) > clip.left() && on_screen(row_spans[*i].1) < clip.right())
+        .collect();
+    let (Some(lo), Some(hi)) = (shown.first().copied(), shown.last().copied()) else {
+        return;
+    };
+    let start_byte = row_spans[lo].0.min(text.len());
+    let end_byte = spans.get(first + hi + 1).map_or(text.len(), |n| n.0).min(text.len());
+    let Some(shown_text) = text.get(start_byte..end_byte) else {
+        return;
+    };
+    let left = on_screen(row_spans[lo].1);
+    let right = on_screen(row_spans[hi].2);
+    report(
+        window,
+        &crate::TextPaint {
+            text: shown_text,
+            bounds: Bounds::new(point(left, y), size(right - left, line_height)),
+            hidden,
+            row,
+        },
+    );
+}
+
+/// DILLA PATCH: reports a shaped line's text to a test build's probe (`paint_probe.rs`).
+fn probe_shaped(
+    origin: Point<Pixels>,
+    text: &str,
+    layout: &LineLayout,
+    line_height: Pixels,
+    runs: &[DecorationRun],
+    window: &mut Window,
+) {
+    if crate::paint_probe::paint_probe().and_then(|p| p.text).is_none() {
+        return;
+    }
+    let hidden = probe_hidden(runs, window);
+    let spans = probe_glyph_spans(layout);
+    probe_row(text, &spans, 0, spans.len(), origin.x, origin.y, line_height, hidden, 0, window);
+}
+
+/// DILLA PATCH: reports each wrapped row of a line to a test build's probe (`paint_probe.rs`).
+fn probe_wrapped(
+    origin: Point<Pixels>,
+    text: &str,
+    layout: &WrappedLineLayout,
+    line_height: Pixels,
+    runs: &[DecorationRun],
+    window: &mut Window,
+) {
+    if crate::paint_probe::paint_probe().and_then(|p| p.text).is_none() {
+        return;
+    }
+    let hidden = probe_hidden(runs, window);
+    let unwrapped = &layout.unwrapped_layout;
+    let spans = probe_glyph_spans(unwrapped);
+    // A row starts at the glyph its wrap boundary names.
+    let flat = |run_ix: usize, glyph_ix: usize| {
+        unwrapped.runs[..run_ix].iter().map(|r| r.glyphs.len()).sum::<usize>() + glyph_ix
+    };
+    let mut starts = vec![0usize];
+    for b in &layout.wrap_boundaries {
+        if b.run_ix < unwrapped.runs.len() {
+            starts.push(flat(b.run_ix, b.glyph_ix).min(spans.len()));
+        }
+    }
+    starts.push(spans.len());
+    for row in 0..starts.len() - 1 {
+        probe_row(
+            text,
+            &spans,
+            starts[row],
+            starts[row + 1],
+            origin.x,
+            origin.y + line_height * row as f32,
+            line_height,
+            hidden,
+            row,
+            window,
+        );
     }
 }
 

@@ -20,9 +20,8 @@ Privacy
 role number 06
 Diagnostics
 role number 05
-THE LONG FELLOWSHIP OF THE
+THE LONG FELLOWSHIP OF THE	NORTHERN HARBOUR
 role number 04
-NORTHERN HARBOUR
 role number 03
 Roles
 role number 02

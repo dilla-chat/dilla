@@ -37,10 +37,8 @@ offline
 Mira
 MI
 offline
-Welcome to #general
 Cancel
 Publish panel
-This is the start of #general.
 TODAY
 Ada
 AD

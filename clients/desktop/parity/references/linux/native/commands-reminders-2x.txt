@@ -3,7 +3,6 @@ Search or jump to…
 Ctrl K
 D
 general
-Threads
 3
 Midgard Crew
 Reminders
@@ -30,8 +29,7 @@ Private to you, across your devices. Add one with	/remind.
 Mira
 MI
 11:08
-I pushed the fix for the sealed-command retry
-it needs a second pair of eyes before merge
+I pushed the fix for the sealed-command retry	it needs a second pair of eyes before merge
 Björn
 BJ
 11:08

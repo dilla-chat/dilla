@@ -34,43 +34,24 @@ This is the start of #general.
 TODAY
 COMMANDS
 ↑↓ move · tab complete · esc close
-Ada
-AD
-11:08
-raid tonight at 20:00? bring the good shields
 /announcement list
 Dilla Bot
 announcement list command
-Björn
-BJ
-11:08
-in. last time the bridge troll took everything we had
 /announcement create
  [text]
 Dilla Bot
 Mark a channel as a Bot channel first
-Mira
-MI
-11:08
 /announcement edit
-I'm in too. Packing list:
  <announcement> <text>
 Dilla Bot
 announcement edit command
-rope
-torches
 /announcement delete
  <announcement>
 Dilla Bot
-snacks for Björn
 announcement delete command
 /announcement rows
-Ada
-AD
 Dilla Bot
 announcement rows command
-11:08
-perfect, see you at the gate
 ›
 /announcement
 send ↵

@@ -3,7 +3,6 @@ Search or jump to…
 Ctrl K
 D
 general
-Threads
 3
 Midgard Crew
 Reminders

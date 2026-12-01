@@ -6,20 +6,16 @@ New category
 Sign-in
 Edit #dev
 Devices
-No category
 Channel name
 Notifications
-Lounge
+dev
 Voice
 Up to 100 characters (fewer for some letters).
-#general
 Keyboard
 Topic
 Appearance
-#dev
 Privacy
 Shown under the channel name. Up to 1024 characters (fewer for	some letters). The host can read it.
-AFK
 Diagnostics
 Category
 MIDGARD CREW

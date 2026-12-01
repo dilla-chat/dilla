@@ -495,3 +495,14 @@ A seventh change (Task 11 of the desktop test-flakes plan, 2026-11-26), marked `
 picture's bounds or corner radii. `#[cfg(any(test, feature = "test-support"))]`, so a release build has none. Tests: the
 `dilla-desktop-ui` attachment and picture tests (a GIF tile paints one picture; a picture's corners follow its box).
 Keep it until upstream exposes the painted sprites.
+
+An eighth change (desktop polish 2, task 8 fix round 1, 2026-12-01), marked `DILLA PATCH` (`src/paint_probe.rs`, `src/text_system/line.rs`,
+`src/window.rs`): probes a test build installs with `gpui::set_paint_probe`. `ShapedLine::paint` and `WrappedLine::paint` report each
+row of text they paint (its string, the glyphs the current clip leaves of it, its box, whether any glyph shows, and its index in a
+wrapped line), and `Window::paint_quad` reports the box of every opaque quad; `Window::painting_opacity` reads the element opacity
+while painting. The desktop client's automation interface builds `text-bounds` from them (the strings of the native goldens'
+text sidecars, minus what a later opaque layer covers): the client's own text painter reports its lines itself, but plain styled
+text and gpui-component's editors paint through GPUI. A shipping build installs no probe and pays one atomic load per painted
+line and quad. Tests: `plain_styled_text_is_reported`, `a_wrapped_plain_text_is_one_group`, `invisible_text_is_not_reported` and
+`text_under_a_later_opaque_layer_is_left_out` in `clients/desktop/dilla-desktop/src/automation.rs`. Keep it while the native goldens
+carry text sidecars.

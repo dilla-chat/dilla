@@ -23,8 +23,7 @@ linux and windows yes, macos is still running
 Mira
 MI
 11:08
-I pushed the fix for the sealed-command retry
-it needs a second pair of eyes before merge
+I pushed the fix for the sealed-command retry	it needs a second pair of eyes before merge
 Björn
 BJ
 11:08

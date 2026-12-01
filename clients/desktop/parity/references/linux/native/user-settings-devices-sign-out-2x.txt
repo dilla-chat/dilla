@@ -5,14 +5,10 @@ Every device that holds your keys.
 Profile
 Sign-in
 Sign out and remove this device?
-Chrome on Linux
-THIS DEVICE
 Sign out
-active now · a6f2d8
 Devices
 This device is removed from your account and its data here is	cleared. You can sign in again later with your password and	recovery key. Enter the key to confirm.
 Notifications
-Unnamed device
 Remove
 5048c3
 Voice

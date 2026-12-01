@@ -36,10 +36,6 @@ Ada
 Lounge
 Leave voice
 AD
-Mute
-Ctrl
-⇧
-M
 Deafen
 Ctrl
 ⇧

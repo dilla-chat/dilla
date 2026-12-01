@@ -9,7 +9,6 @@ Midgard Crew
 11:08
 AD
 Ada
-linux and windows yes, macos is still running
 1 online
 ·
 0 in voice
@@ -20,15 +19,12 @@ general
 MI
 11:08
 This permanently deletes your message.
-I pushed the fix for the sealed-command retry
 AFK
-it needs a second pair of eyes before merge
 Björn
 Cancel
 Delete
 BJ
 11:08
-on it, give me ten minutes
 Mira
 MI
 11:08

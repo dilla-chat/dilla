@@ -43,6 +43,7 @@ mod inspector;
 mod interactive;
 mod key_dispatch;
 mod keymap;
+mod paint_probe;
 mod path_builder;
 mod platform;
 mod platform_scheduler;
@@ -150,6 +151,7 @@ pub use text_system::*;
 pub use util::{
     FutureExt, Timeout, layout_length, measured_length, snap_layout_edge, whole_layout_units,
 };
+pub use paint_probe::{PaintProbe, TextPaint, set_paint_probe};
 pub use view::*;
 pub use window::*;
 

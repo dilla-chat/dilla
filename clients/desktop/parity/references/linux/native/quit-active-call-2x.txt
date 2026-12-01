@@ -14,7 +14,6 @@ Björn
 BJ
 ONLINE — 1
 11:08
-nice. did the voice e2e pass on all three platforms?
 Quit Dilla?
 MC
 general
@@ -26,7 +25,6 @@ idle
 AD
 AFK
 11:08
-linux and windows yes, macos is still running
 OFFLINE — 2
 Cancel
 Quit
@@ -35,7 +33,6 @@ Björn
 MI
 BJ
 11:08
-I pushed the fix for the sealed-command retry
 offline
 it needs a second pair of eyes before merge
 Mira

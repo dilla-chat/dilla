@@ -2,9 +2,7 @@ D
 DILLA
 NEW ACCOUNT · STEP 3 OF 6
 Save your recovery key
-Shown once. You need it to add
-another device.
-Read aloud
+Shown once. You need it to add	another device.
 0123
 4567
 89AB

@@ -2,6 +2,7 @@ Sign-in
 YOU
 ESC
 Profile
+Password and second factors for new devices.
 Sign-in
 Devices
 Password

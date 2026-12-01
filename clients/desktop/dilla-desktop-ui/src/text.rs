@@ -97,6 +97,51 @@ fn hooks() -> Option<&'static Hooks> {
     HOOKS.get()
 }
 
+thread_local! {
+    static PAINTING_A_LINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Held while a [`Line`] paints its glyphs: a test build's probe of GPUI's own text painting
+/// ([`painting_a_line`]) skips them, since the line reports itself.
+struct GlyphsPainting;
+
+impl GlyphsPainting {
+    fn enter() -> Self {
+        PAINTING_A_LINE.with(|p| p.set(true));
+        Self
+    }
+}
+
+impl Drop for GlyphsPainting {
+    fn drop(&mut self) {
+        PAINTING_A_LINE.with(|p| p.set(false));
+    }
+}
+
+/// Whether a [`Line`] is painting its glyphs just now (see [`GlyphsPainting`]).
+pub fn painting_a_line() -> bool {
+    PAINTING_A_LINE.with(|p| p.get())
+}
+
+/// The characters of mono `text` laid from `x` with `advance` each that the clip `mask` leaves (their advance meets it):
+/// `None` when the clip leaves all of them (nothing to cut).
+fn visible_chars(text: &str, x: f32, advance: f32, mask: Bounds<Pixels>) -> Option<String> {
+    let (left, right) = (f32::from(mask.left()), f32::from(mask.right()));
+    let chars: Vec<char> = text.chars().collect();
+    let shown = |i: usize| x + (i + 1) as f32 * advance > left && x + i as f32 * advance < right;
+    if (0..chars.len()).all(shown) {
+        return None;
+    }
+    Some(
+        chars
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| shown(*i))
+            .map(|(_, c)| *c)
+            .collect(),
+    )
+}
+
 /// A group id no other group has (never 0, which a line with no group reports): the lines of one wrapped paragraph share
 /// one, so a test build's report can tell them from lines of boxes of their own.
 pub fn next_group() -> u64 {
@@ -475,41 +520,57 @@ impl Line {
         let this = self.clone();
         let group = self.group;
         LinePaint::new(
-            move |laid_out: f32, window: &mut gpui::Window| {
-                let text = match (this.ellipsis, this.natural_width()) {
-                    // A text the mono face does not cover (a fallback face's glyphs) is measured as shaped.
-                    (true, None) => cut_measured(&this, laid_out, window),
-                    _ => fitted(&this, laid_out, window.scale_factor()),
-                };
-                #[cfg(test)]
-                if let Some(id) = &this.probe_id {
-                    SHOWN.with(|s| s.borrow_mut().insert(id.to_string(), text.to_string()));
+            {
+                let this = this.clone();
+                move |laid_out: f32, window: &mut gpui::Window| {
+                    let text = match (this.ellipsis, this.natural_width()) {
+                        // A text the mono face does not cover (a fallback face's glyphs) is measured as shaped.
+                        (true, None) => cut_measured(&this, laid_out, window),
+                        _ => fitted(&this, laid_out, window.scale_factor()),
+                    };
+                    #[cfg(test)]
+                    if let Some(id) = &this.probe_id {
+                        SHOWN.with(|s| s.borrow_mut().insert(id.to_string(), text.to_string()));
+                    }
+                    // Letter-spaced text is shaped one character at a time; anything else in one run.
+                    let pieces: Vec<(SharedString, TextRun)> = if this.spacing == 0.0 {
+                        vec![(text.clone(), this.run(text.len()))]
+                    } else {
+                        text.chars()
+                            .map(|c| (SharedString::from(c.to_string()), this.run(c.len_utf8())))
+                            .collect()
+                    };
+                    let shaped = pieces
+                        .iter()
+                        .map(|(t, run)| {
+                            window.text_system().shape_line(
+                                t.clone(),
+                                px(size),
+                                std::slice::from_ref(run),
+                                None,
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    (shaped, text)
                 }
-                // Letter-spaced text is shaped one character at a time; anything else in one run.
-                let pieces: Vec<(SharedString, TextRun)> = if this.spacing == 0.0 {
-                    vec![(text.clone(), this.run(text.len()))]
-                } else {
-                    text.chars()
-                        .map(|c| (SharedString::from(c.to_string()), this.run(c.len_utf8())))
-                        .collect()
-                };
-                let shaped = pieces
-                    .iter()
-                    .map(|(t, run)| {
-                        window.text_system().shape_line(
-                            t.clone(),
-                            px(size),
-                            std::slice::from_ref(run),
-                            None,
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                (shaped, text)
             },
             move |bounds, (shaped, text), window, cx| {
-                if let Some(report) = hooks().and_then(|h| h.report) {
-                    report(window, bounds, &text, group);
+                // A line that draws nothing (an element at opacity 0) reports nothing; one the clip cuts reports the
+                // characters it leaves.
+                if let Some(report) = hooks().and_then(|h| h.report)
+                    && window.painting_opacity() > 0.0
+                {
+                    let shown = this.natural_width().and_then(|_| {
+                        visible_chars(
+                            &text,
+                            f32::from(bounds.origin.x) + delta.0 + SKIA_PEN_DX,
+                            advance,
+                            window.content_mask().bounds,
+                        )
+                    });
+                    report(window, bounds, shown.as_deref().unwrap_or(&text), group);
                 }
+                let _painting = GlyphsPainting::enter();
                 let x = f32::from(bounds.origin.x) + delta.0;
                 let top = f32::from(bounds.origin.y) + delta.1;
                 // Chromium paints a line from its box's top rounded to a whole logical pixel.

@@ -47,10 +47,9 @@ Mira
 Post an action in italics
 MI
 11:08
-release plan for the preview build: the sealed-command retry fix goes first, then the
+release plan for the preview build: the sealed-command retry fix goes first, then the	voice e2e on all three platforms, and only then the tag and the notes for the operator
 /shrug
  [text]
-voice e2e on all three platforms, and only then the tag and the notes for the operator
 built-in
 Appends ¯\\_(ツ)_/¯ to your mess…
 3 replies

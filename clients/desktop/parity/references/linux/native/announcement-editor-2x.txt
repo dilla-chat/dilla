@@ -37,35 +37,24 @@ MI
 offline
 Repeat
 Once
-Welcome to #general
-This is the start of #general.
 Date
 TODAY
-Ada
+2026-11-12
 AD
 Hour
 11:05
-raid tonight at 20:00? bring the good shields
-Björn
+11
 BJ
 11:06
-in. last time the bridge troll took everything we had
 Minute
-Mira
 MI
+09
 11:08
-I will post the stand-up time as an announcement
 Time zone
-Dilla Bot
-BOT
 DB
 11:08
-/announcement create…
-Working
-Only you can see this
-Dismiss
+UTC
 ›
-Message #general
 send ↵
 Cancel
 Save

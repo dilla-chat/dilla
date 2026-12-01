@@ -9,7 +9,6 @@ Pick a conversation or start one
 3 conversations
 MC
 Message someone
-Direct messages stay between you and the	people in them.
 Mira Lindqvist-Sandber…
 ML
 @mira
@@ -17,11 +16,12 @@ NL
 Sol
 Pick a member of this server.
 SO
-Message someone
 @sol
+Björn
 Message
 Björn, Sol
 BS
+Mira Lindqvist-Sandberg, release coordination
 Message
 Björn, Sol, you
 Close

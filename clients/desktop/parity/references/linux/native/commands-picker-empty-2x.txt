@@ -31,9 +31,8 @@ Björn
 MI
 BJ
 11:08
-I pushed the fix for the sealed-command retry
+I pushed the fix for the sealed-command retry	it needs a second pair of eyes before merge
 offline
-it needs a second pair of eyes before merge
 Mira
 MI
 offline
@@ -61,18 +60,10 @@ Ada
 AD
 11:08
 ci is green, the tag goes out this afternoon
-Björn
-BJ
 COMMANDS
 ↑↓ move · tab complete · esc close
-11:08
-I'll upgrade the server tonight
-Mira
 No command matches /zzz
 Send as text
-MI
-11:08
-perfect, nothing else from me
 ›
 /zzz
 send ↵

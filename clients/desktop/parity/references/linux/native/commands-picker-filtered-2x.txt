@@ -31,9 +31,8 @@ Björn
 MI
 BJ
 11:08
-I pushed the fix for the sealed-command retry
+I pushed the fix for the sealed-command retry	it needs a second pair of eyes before merge
 offline
-it needs a second pair of eyes before merge
 Mira
 MI
 offline
@@ -59,26 +58,16 @@ MI
 thanks both
 Ada
 AD
-11:08
-ci is green, the tag goes out this afternoon
 COMMANDS
 ↑↓ move · tab complete · esc close
-Björn
 /role remove
-BJ
  <user> <role>
 built-in
-11:08
-I'll upgrade the server tonight
 Remove a role from a member
 /selfrole remove
-Mira
  <role>
-MI
 built-in
-11:08
 Remove one of your self-assignable roles
-perfect, nothing else from me
 ›
 /rem
 send ↵

@@ -37,8 +37,7 @@ TODAY
 Mira
 MI
 11:08
-release plan for the preview build: the sealed-command retry fix goes first, then the
-voice e2e on all three platforms, and only then the tag and the notes for the operator
+release plan for the preview build: the sealed-command retry fix goes first, then the	voice e2e on all three platforms, and only then the tag and the notes for the operator
 3 replies
 · last 11:08
 Björn

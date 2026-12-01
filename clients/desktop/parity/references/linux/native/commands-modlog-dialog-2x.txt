@@ -9,27 +9,20 @@ Midgard Crew
 11:08
 AD
 Ada
-linux and windows yes, macos is still running
 1 online
 ·
 0 in voice
 Moderation log
 MC
-Mira
 general
 MI
 11:08
-I pushed the fix for the sealed-command retry
 AFK
-it needs a second pair of eyes before merge
 Load automatic cases
 Load manual evidence
-Björn
 BJ
 11:08
-on it, give me ten minutes
 Close
-Mira
 MI
 11:08
 the core of the change is the outbox

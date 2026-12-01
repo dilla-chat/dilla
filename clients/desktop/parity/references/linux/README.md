@@ -141,6 +141,17 @@ tab, backslash or line break inside a string is escaped (`\t`, `\\`, `\n`). A li
 a line hangs at its end are dropped. Pixels inside the text boxes stay masked in the picture gates, so the sidecar is what
 catches a wrong word, a missing label or a string cut at the wrong place.
 
+What counts as drawn (fix round 1 of desktop polish 2). Every row of text the frame paints is reported, whichever path
+paints it: the client's own `Line`, GPUI's styled text and gpui-component's editors (a field's value, clipped to the
+glyphs the field shows; `core/vendor/README.md`, "gpui-pre 0.3.12", eighth change). A row is left out when no glyph of it
+shows: an element at opacity 0 (the "Read aloud" button until it has the focus), a transparent colour, a clip that leaves
+none of it, or **more than half of its box under opaque quads painted after it** (a dialog, a menu, a card over it). A row
+covered by half or less, or cut by a clip, is kept (a clip keeps the characters it leaves). Translucent layers (a scrim)
+hide nothing. The wrapped rows of one text share a group and so one sidecar line, whichever code wraps them: GPUI's own
+wrapping, `paragraph`, a message body's inline run, an onboarding paragraph, and any `Line`s stacked flush under each
+other with the same left edge and height. The spans of one row (a styled line's) are laid end to end, a space between two
+that have a gap and none of their own.
+
 `native_screen` compares the frame's strings with the sidecar after it has compared the pixels, and a missing sidecar
 fails (`ParityFailure::Text` for a difference, with a unified diff of golden against drawn). On Linux every line must be
 equal byte for byte. On macOS, and in the one-system-font control run (`assert_native_screen_with`, whose host fonts are

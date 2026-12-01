@@ -10,6 +10,7 @@ Devices
 Notifications
 Welcome message
 Voice
+Welcome {member} to {server}!
 Keyboard
 Appearance
 Privacy

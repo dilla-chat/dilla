@@ -276,7 +276,15 @@ fn break_lines(flow: &Flow, avail: f32) -> Vec<Vec<Cell>> {
 }
 
 /// One line of cells as elements at (`x0`, `top`): glyph runs, code frames, pill fills, underlines and strikes.
-fn draw_line(out: &mut Vec<AnyElement>, flow: &Flow, cells: &[Cell], x0: f32, top: f32, lh: f32) {
+fn draw_line(
+    out: &mut Vec<AnyElement>,
+    flow: &Flow,
+    cells: &[Cell],
+    x0: f32,
+    top: f32,
+    lh: f32,
+    group: u64,
+) {
     // Trailing spaces hang: nothing is drawn for them.
     let mut end = cells.len();
     while end > 0 && matches!(cells[end - 1], Cell::Ch(' ', _)) {
@@ -336,6 +344,7 @@ fn draw_line(out: &mut Vec<AnyElement>, flow: &Flow, cells: &[Cell], x0: f32, to
             out.push(
                 line(text, px(sz), own_lh, st.color)
                     .weight(st.weight)
+                    .group(group)
                     .exact(x + pad_left, own_top),
             );
         }
@@ -416,8 +425,10 @@ fn pill_box(kind: PillStyle, x: f32, top: f32, width: f32, height: f32) -> AnyEl
 fn layout_inline(out: &mut Vec<AnyElement>, flow: &Flow, x: f32, top: f32, avail: f32) -> f32 {
     let lh = body_line();
     let lines = break_lines(flow, avail);
+    // The inline run's lines are one wrapped text: its spans share a group in the automation build's text report.
+    let group = dilla_desktop_ui::text::next_group();
     for (n, l) in lines.iter().enumerate() {
-        draw_line(out, flow, l, x, top + n as f32 * lh, lh);
+        draw_line(out, flow, l, x, top + n as f32 * lh, lh, group);
     }
     lines.len() as f32 * lh
 }

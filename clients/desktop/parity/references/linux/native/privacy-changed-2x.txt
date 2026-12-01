@@ -10,16 +10,14 @@ BJ
 Compare safety numbers with Björn
 Verified
 Notifications
-Lin
+Lin	Not compared yet
 LI
 Compare safety numbers with Lin
-Not compared yet
 Voice
 Keyboard
-Mira
+Mira	Safety number changed
 MI
 Compare safety numbers with Mira
-Safety number changed
 Appearance
 Privacy
 Diagnostics
