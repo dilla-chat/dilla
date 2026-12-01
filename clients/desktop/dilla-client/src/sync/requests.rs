@@ -546,16 +546,10 @@ impl SocketRequests {
     fn on_unsent_deadline(self: &Arc<Self>, seq: u64) {
         {
             let mut inner = lock(&self.inner);
-            let p = if let Some(at) = inner.queue.iter().position(|p| p.seq == seq && !p.written) {
-                Some(inner.queue.remove(at))
-            } else if inner.waiting.get(&seq).is_some_and(|p| !p.written) {
-                inner.waiting.remove(&seq)
-            } else {
-                None
-            };
-            let Some(mut p) = p else {
+            let Some(at) = inner.queue.iter().position(|p| p.seq == seq && !p.written) else {
                 return;
             };
+            let mut p = inner.queue.remove(at);
             p.unsent = None;
             p.settle(Err(ApiError::local(
                 0,

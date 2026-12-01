@@ -876,8 +876,10 @@ async fn a_stale_read_after_an_own_leave_tells_no_removal() {
     assert!(p.state.removal_notices.is_empty());
 }
 
-/// A client on the offline parts, on a runtime of its own (dropped with it).
-fn offline_client() -> Client {
+/// A client on the offline parts, on a runtime of its own (dropped with it), and its data directory: one of its own per
+/// test, removed when the returned guard drops.
+fn offline_client() -> (Client, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -895,29 +897,30 @@ fn offline_client() -> Client {
             updates: tx,
             state: state_rx,
             runtime: rt.handle().clone(),
-            prefs: Prefs::instance(&std::env::temp_dir().join("dilla-waited-test")),
+            prefs: Prefs::instance(dir.path()),
             upkeep: Upkeep::new(core, api, rt.handle().clone(), [1; 16], [2; 16]),
             self_removed: Arc::default(),
             taps: Taps::default(),
         })
     };
-    Client {
+    let client = Client {
         runtime: Some(rt),
         inner,
         instance: InstanceConfig {
             id: crate::seams::InstanceId(1),
             server: url::Url::parse("http://127.0.0.1:9").unwrap(),
-            data_dir: std::env::temp_dir().join("dilla-waited-test"),
+            data_dir: dir.path().to_path_buf(),
         },
         serial: 0,
-    }
+    };
+    (client, dir)
 }
 
 /// `waited` reaches the task each of the client's spawns starts inside it, and only that task.
 #[test]
 fn waited_reaches_the_spawned_task() {
     use crate::sync::requests::waited_now;
-    let client = offline_client();
+    let (client, _dir) = offline_client();
     let seen =
         |rx: oneshot::Receiver<Result<bool, ClientError>>| rx.blocking_recv().unwrap().unwrap();
     let spawn = || client.spawn(async { Ok(waited_now()) });
