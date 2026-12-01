@@ -86,3 +86,60 @@ func TestSendFailsAtOncePermanentRefusalAndBoundsTheTransientWait(t *testing.T) 
 		})
 	}
 }
+
+// epochAdvancingNative answers busy until the group's pending commit lands, which moves the group to the next epoch;
+// the send that follows seals at that new epoch.
+type epochAdvancingNative struct {
+	refusingNative
+}
+
+func (n epochAdvancingNative) PrepareSend(ctx context.Context, operation, attempt, group id.ID, body []byte, now, generation uint64) (native.PreparedSend, error) {
+	if len(*n.calls) == n.refusals {
+		n.group.Epoch++
+		n.prepared.Epoch = n.group.Epoch
+	}
+	return n.refusingNative.PrepareSend(ctx, operation, attempt, group, body, now, generation)
+}
+
+// A pending proposal or commit clears by moving the group to a new epoch. A send that waited it out posts the attempt
+// at that epoch once; it is not mistaken for a crash recovery, which would close an attempt the server never saw.
+func TestSendThatWaitedOutAnEpochChangePostsOnceAndResolvesNothing(t *testing.T) {
+	c, n, s, in := sendFixture()
+	var calls []id.ID
+	c.native = epochAdvancingNative{refusingNative{sendNativeFake: n, refusals: 2, status: helperStatusBusy, calls: &calls}}
+	c.settlePoll, c.settleWait = time.Millisecond, 5*time.Second
+	ps := postingSession{sendSessionFake: s, accepted: sendReceipt(in.OperationID, in.AttemptID, in.GroupID, in.ExpectedGeneration, 10, protocol.ReceiptAccepted)}
+	got, err := c.send(context.Background(), ps, in)
+	if err != nil || got.Outcome != protocol.ReceiptAccepted {
+		t.Fatalf("send=%+v err=%v", got, err)
+	}
+	if s.posts != 1 || s.resolves != 0 || len(s.uploads) != 1 || s.uploads[0].Epoch != 10 {
+		t.Fatalf("posts=%d resolves=%d uploads=%d, want one post at epoch 10 and no resolve", s.posts, s.resolves, len(s.uploads))
+	}
+}
+
+// A group that changed into something the Bot may not post to while the send waited is refused, not posted.
+func TestSendThatWaitedRechecksTheGroupBeforePosting(t *testing.T) {
+	c, n, s, in := sendFixture()
+	var calls []id.ID
+	c.native = groupLeavingNative{refusingNative{sendNativeFake: n, refusals: 1, status: helperStatusBusy, calls: &calls}}
+	c.settlePoll, c.settleWait = time.Millisecond, 5*time.Second
+	if _, err := c.send(context.Background(), s, in); err == nil {
+		t.Fatal("send into a group that left the active state succeeded")
+	}
+	if s.posts != 0 || s.resolves != 0 {
+		t.Fatalf("posts=%d resolves=%d, want none", s.posts, s.resolves)
+	}
+}
+
+// groupLeavingNative leaves the active state while the send waits.
+type groupLeavingNative struct {
+	refusingNative
+}
+
+func (n groupLeavingNative) PrepareSend(ctx context.Context, operation, attempt, group id.ID, body []byte, now, generation uint64) (native.PreparedSend, error) {
+	if len(*n.calls) == n.refusals {
+		n.group.State = 3
+	}
+	return n.refusingNative.PrepareSend(ctx, operation, attempt, group, body, now, generation)
+}

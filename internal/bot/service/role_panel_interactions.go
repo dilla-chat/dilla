@@ -159,7 +159,8 @@ func (h RolePanelInteractions) publish(ctx context.Context, actor InteractionAct
 			GroupID: group, RequestBody: body, OriginalNow: uint64(created), ExpectedGeneration: discovery.Generation})
 		var busy *helper.StatusError
 		if errors.As(err, &busy) && busy.Status == helperStatusBusy {
-			// The coordinator already waited for the Bot's group to settle; it did not. Nothing was posted.
+			// The coordinator already waited for the Bot's group to settle; it did not. Not confirmed posted; a retry reuses
+			// the same operation and attempt.
 			slog.InfoContext(ctx, "bot role panel not posted", "stage", "send", "reason", "helper_busy", "attempts", n+1)
 			return InteractionResult{Status: interactionStatusUnavailable}, nil
 		}
