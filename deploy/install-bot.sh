@@ -321,6 +321,8 @@ prune_staging() {
 		ps_rand="${ps_dir##*/"$STAGING_PREFIX".}"
 		case "$ps_rand" in *[!0-9A-Za-z]*) continue ;; esac
 		# Fail closed: only a clear "different" (status 1) goes on; an error from -ef (status 2) skips the entry.
+		# The -ef test's own status is the point: 1 = different, 2 = test error (fail closed).
+		# shellcheck disable=SC2319
 		if [ "$ps_dir" -ef "$WORK" ]; then ps_same=0; else ps_same=$?; fi
 		[ "$ps_same" -eq 1 ] || continue
 		if [ -L "$ps_dir" ] || [ ! -d "$ps_dir" ]; then continue; fi
