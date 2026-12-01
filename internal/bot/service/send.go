@@ -93,10 +93,6 @@ const (
 	sendSettlePoll = time.Second
 )
 
-// prepareSettled is PrepareSend that waits while the helper answers busy. The refusal happens before anything is
-// sealed or posted and the journal keeps the attempt, so the same call is safe to repeat (it replays the durable
-// attempt); the group's own feed clears the cause. The wait ends with the context, or after settleWait, with the last
-// busy refusal.
 // sendGroup inspects the send's group and checks that the Bot may post into it.
 func (s *SendCoordinator) sendGroup(ctx context.Context, in SendInput) (native.GroupInfo, error) {
 	group, err := s.native.InspectGroup(ctx, in.GroupID)
@@ -115,8 +111,11 @@ func (s *SendCoordinator) sendGroup(ctx context.Context, in SendInput) (native.G
 	return group, nil
 }
 
-// prepareSettled prepares the attempt, waiting out a briefly busy group. waited reports that the group was busy at
-// least once, so its epoch may have moved since it was inspected.
+// prepareSettled is PrepareSend that waits while the helper answers busy. The refusal happens before anything is
+// sealed or posted and the journal keeps the attempt, so the same call is safe to repeat (it replays the durable
+// attempt); the group's own feed clears the cause. The wait ends with the context, or after settleWait, with the last
+// busy refusal. waited reports that the group was busy at least once, so its epoch may have moved since it was
+// inspected.
 func (s *SendCoordinator) prepareSettled(ctx context.Context, in SendInput) (prepared native.PreparedSend, waited bool, err error) {
 	wait, poll := s.settleWait, s.settlePoll
 	if wait <= 0 {

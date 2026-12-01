@@ -220,10 +220,10 @@ before it joined are not shown on it. Keep another signed-in device and the reco
 ### When the server cannot be reached
 
 A dialog that waits on the server (a delete, a removal, kick or ban, the Bot page, renaming a device, a server's settings
-or a second-factor confirmation) unlocks after about 15 seconds if its request could not reach the server. Removing a
-device or signing it out also takes steps that go over HTTP; those fail on their own, longer timeout. It says
-"Couldn’t reach the server. Try again." and nothing is sent later. A message you type while offline still waits and
-sends when the connection returns. Escape closes the confirmation in the members pane (kick, ban, timeout).
+or a second-factor confirmation) unlocks after about 15 seconds if its request could not reach the server. It says
+"Couldn’t reach the server. Try again." and nothing is sent later. Removing a device or signing it out also takes steps
+that go over HTTP; those fail on their own, longer timeout. A message you type while offline still waits and sends
+when the connection returns. Escape closes the confirmation in the members pane (kick, ban, timeout).
 
 ### Logs
 
