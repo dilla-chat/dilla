@@ -1,0 +1,71 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+4
+Members
+Midgard Crew
+1 online
+·
+0 in voice
+ONLINE — 1
+Create a role panel
+MC
+general
+BOT
+Ada
+AD
+idle
+news
+Destination channel
+BOTS — 1
+AFK
+general
+Dilla Bot
+BOT
+DB
+idle
+Approved self-service roles
+OFFLINE — 2
+Crew
+Björn
+BJ
+Reaction for Crew
+offline
+Mira
+MI
+offline
+Welcome to #general
+Cancel
+Publish panel
+This is the start of #general.
+TODAY
+Ada
+AD
+11:05
+raid tonight at 20:00? bring the good shields
+Björn
+BJ
+11:06
+in. last time the bridge troll took everything we had
+Mira
+MI
+11:08
+pick a role below and the panel hands it out
+Dilla Bot
+BOT
+DB
+11:08
+/rolepanel create…
+Working
+Only you can see this
+Dismiss
+›
+Message #general
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

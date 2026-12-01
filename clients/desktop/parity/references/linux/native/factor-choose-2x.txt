@@ -1,0 +1,11 @@
+D
+DILLA
+NEW ACCOUNT · STEP 4 OF 6
+Add a second factor
+Required for signing in on a new device.
+Authenticator app
+A six-digit code that changes every…
+Passkey
+Touch ID, Windows Hello or a securi…
+Continue
+Forget this device

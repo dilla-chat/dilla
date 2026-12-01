@@ -1,0 +1,29 @@
+Welcome messages
+YOU
+ESC
+Profile
+Open Bot settings
+Sign-in
+Choose a text channel and the message the bot posts when a member joins.
+Devices
+Enable the welcome messages capability on a ready bot installation first.
+Create a text channel before configuring welcome messages.
+Notifications
+Load welcome settings
+Voice
+Keyboard
+Appearance
+Privacy
+Diagnostics
+MIDGARD CREW
+Overview
+Roles
+Invites
+Bot
+Music
+Channels
+GIFs
+Members
+Self-service roles
+Welcome messages
+Join roles

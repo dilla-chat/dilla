@@ -123,6 +123,18 @@ when it captures and shows the resting -48. It is the fixture's noise floor at c
 `left: ${threshold - MIN}%` of the meter's width on both sides (`SensitivityMeter::line_fraction`, `threshold_x_is_proportional`).
 The screens pass the shared gate (chrome 0.1638 / 0.0877).
 
+## Text sidecars (desktop polish 2)
+
+The gates above all mask the pixels inside text boxes, so a wrong or missing string passes them. A native golden
+(`references/linux/native/<golden>-2x.png`) therefore has a `<golden>-2x.txt` beside it, the strings the app drew
+(`parity/src/text_check.rs`): one line per box in reading order, a box's wrapped lines joined with a tab. The text check
+has no tolerance. Linux compares every line byte for byte (`TextRule::Exact`). macOS, and the one-system-font control
+run, use `TextRule::WholeLines`: spaces and tabs are removed from both sides of a box, so wrap points are free, and the
+box must then be equal, except that a drawn "…" cut may end a prefix of the golden's box, and a golden "…" cut (made on
+Linux) that macOS draws whole must be a prefix of the drawn box. Spec: desktop polish 2 §5; the second cut case is
+the plan's ruling, since the spec named only the macOS cut. Details and the bless variables:
+`references/linux/README.md`, "Native goldens carry a text sidecar since desktop polish 2".
+
 ## How screens supply the mask
 
 The automation interface reports text element bounds (`ElementInfo`); a screen test converts them to device pixels (logical x scale) and builds `TextMask::from_rects`. `TextMask::from_bright_pixels_fixture_only` must not be used by screen tests.

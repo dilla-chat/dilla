@@ -153,16 +153,8 @@ mod tests {
             const { std::cell::RefCell::new(Vec::new()) };
     }
 
-    fn probe() -> gpui::AnyElement {
-        gpui::canvas(
-            |bounds, _, _| LINES.with(|l| l.borrow_mut().push(bounds)),
-            |_, (), _, _| {},
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .into_any_element()
+    fn report(_: &mut gpui::Window, bounds: gpui::Bounds<gpui::Pixels>, _: &str, _: u64) {
+        LINES.with(|l| l.borrow_mut().push(bounds));
     }
 
     /// threads/reply-chip-b: a 400-character excerpt in a 600px row is cut at the row's edge (the line shrinks below its
@@ -170,7 +162,7 @@ mod tests {
     #[gpui::test]
     fn a_long_excerpt_ends_in_an_ellipsis(cx: &mut gpui::TestAppContext) {
         crate::text::set_hooks(crate::text::Hooks {
-            probe: Some(probe),
+            report: Some(report),
             ..Default::default()
         });
         let window = cx.add_empty_window();

@@ -1,0 +1,33 @@
+Appearance
+YOU
+ESC
+Profile
+Sign-in
+Theme
+Signal
+Devices
+Density
+Regular
+Compact
+Notifications
+Voice
+Reduced motion
+Use system setting
+On
+Off
+Keyboard
+Appearance
+Privacy
+Diagnostics
+MIDGARD CREW
+Overview
+Roles
+Invites
+Bot
+Music
+Channels
+GIFs
+Members
+Self-service roles
+Welcome messages
+Join roles

@@ -17,6 +17,15 @@ pub struct ElementInfo {
     pub height: f32,
 }
 
+/// One line of text the app drew: its box (logical px), the group its box shares with the other wrapped lines of one
+/// paragraph, and the string as drawn (after any ellipsis cut).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextLine {
+    pub bounds: ElementInfo,
+    pub group: u64,
+    pub text: String,
+}
+
 /// A running automation build of `dilla-desktop` (see `dilla-desktop/src/automation.rs`).
 pub struct Driver {
     child: Child,
@@ -425,25 +434,30 @@ impl Driver {
     /// The line boxes of every text line on screen, in logical pixels: the input of the chrome gate's text mask
     /// ([`crate::TextMask::from_rects`] after scaling to device pixels).
     pub fn text_bounds(&mut self) -> Vec<ElementInfo> {
+        self.text_lines().into_iter().map(|l| l.bounds).collect()
+    }
+
+    /// Every line of text on screen with its box (logical pixels), its group and the string as drawn: the reply of
+    /// `text-bounds`, `[[x, y, w, h, group, "text"], ...]`.
+    pub fn text_lines(&mut self) -> Vec<TextLine> {
         let reply = self.request("text-bounds");
-        let rest = reply
+        let json = reply
             .strip_prefix("ok")
             .unwrap_or_else(|| panic!("`text-bounds` failed: {reply}"))
             .trim();
-        rest.split(';')
-            .filter(|r| !r.is_empty())
-            .map(|r| {
-                let n: Vec<f32> = r.split(' ').map(|n| n.parse().expect("a number")).collect();
-                let [x, y, width, height] = n[..] else {
-                    panic!("bad text-bounds reply: {reply}");
-                };
-                ElementInfo {
+        let rows: Vec<(f32, f32, f32, f32, u64, String)> = serde_json::from_str(json)
+            .unwrap_or_else(|e| panic!("bad text-bounds reply ({e}): {reply}"));
+        rows.into_iter()
+            .map(|(x, y, width, height, group, text)| TextLine {
+                bounds: ElementInfo {
                     id: String::from("text"),
                     x,
                     y,
                     width,
                     height,
-                }
+                },
+                group,
+                text,
             })
             .collect()
     }

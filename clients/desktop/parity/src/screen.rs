@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 use image::RgbaImage;
 
 use crate::fixture::{self, LoadedFixture, Step};
+use crate::text_check::{TextRule, compare_text, sidecar_of};
 use crate::{
-    Driver, ElementInfo, Os, ParityFailure, Rect, TextMask, assert_parity_masked_with,
+    Driver, ElementInfo, Os, ParityFailure, Rect, TextLine, TextMask, assert_parity_masked_with,
     chrome_difference_pct, colour_difference_pct, tolerance_for, tolerance_for_screen,
     whole_difference_pct,
 };
@@ -221,7 +222,11 @@ pub fn assert_native_screen(
     let root = std::env::var_os(NATIVE_ROOT_VAR)
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("references/linux/native"));
-    let bless = std::env::var_os("DILLA_PARITY_BLESS").is_some();
+    let bless = match std::env::var("DILLA_PARITY_BLESS") {
+        Err(_) => Bless::Off,
+        Ok(v) if v == "text" => Bless::TextOnly,
+        Ok(_) => Bless::All,
+    };
     assert_native_screen_at(&root, bless, fixture, golden, prepare)
 }
 
@@ -229,12 +234,24 @@ pub fn assert_native_screen(
 /// test's entry, which cannot set variables (the workspace forbids `unsafe`).
 pub fn assert_native_screen_at(
     root: &Path,
-    bless: bool,
+    bless: Bless,
     fixture: &Path,
     golden: &str,
     prepare: impl FnOnce(&mut Driver),
 ) -> Result<ScreenReport, ParityFailure> {
-    native_screen(root, bless, fixture, golden, &[], "", prepare)
+    let rule = text_rule_of(Os::current());
+    native_screen(
+        root,
+        bless,
+        fixture,
+        golden,
+        Run {
+            env: &[],
+            tag: "",
+            rule,
+        },
+        prepare,
+    )
 }
 
 /// [`assert_native_screen`] with environment variables for the app, against the same golden and never blessing it: the
@@ -250,7 +267,55 @@ pub fn assert_native_screen_with(
     let root = std::env::var_os(NATIVE_ROOT_VAR)
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("references/linux/native"));
-    native_screen(&root, false, fixture, golden, env, tag, prepare)
+    // The host's fonts are another set than the ones that made the golden: wrap points and cuts may differ.
+    native_screen(
+        &root,
+        Bless::Off,
+        fixture,
+        golden,
+        Run {
+            env,
+            tag,
+            rule: TextRule::WholeLines,
+        },
+        prepare,
+    )
+}
+
+/// How strictly a native frame's strings must equal the golden's sidecar on `os`: byte for byte on Linux, where the
+/// goldens are made; wrap points and cuts free elsewhere (the fonts differ).
+fn text_rule_of(os: Os) -> TextRule {
+    match os {
+        Os::Linux => TextRule::Exact,
+        _ => TextRule::WholeLines,
+    }
+}
+
+/// The sidecar of the golden `golden` under `root`.
+fn sidecar_path(root: &Path, golden: &str) -> PathBuf {
+    root.join(format!("{golden}-2x.txt"))
+}
+
+/// Compares the drawn strings with the golden's sidecar. A golden with no sidecar fails.
+fn check_text(
+    root: &Path,
+    golden: &str,
+    lines: &[TextLine],
+    rule: TextRule,
+) -> Result<(), ParityFailure> {
+    let path = sidecar_path(root, golden);
+    let expected = std::fs::read_to_string(&path).map_err(|e| {
+        fixture_failure(
+            format!(
+                "no text sidecar ({e}): bless it with DILLA_PARITY_BLESS=text, and look at it before committing it"
+            ),
+            &path,
+        )
+    })?;
+    compare_text(&expected, lines, rule).map_err(|diff| ParityFailure::Text {
+        golden: golden.to_owned(),
+        diff,
+    })
 }
 
 /// A fontconfig file (for the app's `FONTCONFIG_FILE`) whose only font directory holds DejaVu Sans and nothing else
@@ -318,13 +383,20 @@ pub fn one_system_font() -> String {
     conf.to_string_lossy().into_owned()
 }
 
+/// How one native run differs from the plain one: the app's environment, the tag its frame is saved under and how
+/// strictly its strings must equal the sidecar's.
+struct Run<'a> {
+    env: &'a [(&'a str, &'a str)],
+    tag: &'a str,
+    rule: TextRule,
+}
+
 fn native_screen(
     root: &Path,
-    bless: bool,
+    bless: Bless,
     fixture: &Path,
     golden: &str,
-    env: &[(&str, &str)],
-    tag: &str,
+    Run { env, tag, rule }: Run<'_>,
     prepare: impl FnOnce(&mut Driver),
 ) -> Result<ScreenReport, ParityFailure> {
     let os = Os::current();
@@ -340,8 +412,9 @@ fn native_screen(
     driver.rest();
     driver.wait_idle();
     let shot = driver.screenshot();
-    let text_lines = driver.text_bounds().len();
-    let mask = text_mask(&mut driver, TEXT_FRINGE_PX);
+    let drawn = driver.text_lines();
+    let text_lines = drawn.len();
+    let mask = TextMask::from_rects(drawn.iter().map(|l| device_rect(&l.bounds, TEXT_FRINGE_PX)));
     let out = crate::target_dir().join("screen-parity");
     let tag = if tag.is_empty() {
         String::new()
@@ -363,10 +436,15 @@ fn native_screen(
         chrome_pct,
         shot: shot_path.clone(),
     };
-    if bless {
+    if bless != Bless::Off {
         std::fs::create_dir_all(root).map_err(|e| fixture_failure(e.to_string(), root))?;
-        shot.save(&path)
-            .map_err(|e| fixture_failure(e.to_string(), &path))?;
+        if bless == Bless::All {
+            shot.save(&path)
+                .map_err(|e| fixture_failure(e.to_string(), &path))?;
+        }
+        let sidecar = sidecar_path(root, golden);
+        std::fs::write(&sidecar, sidecar_of(&drawn))
+            .map_err(|e| fixture_failure(e.to_string(), &sidecar))?;
         return Ok(report(0.0));
     }
     let reference = image::open(&path)
@@ -380,8 +458,27 @@ fn native_screen(
         );
         return Ok(report(chrome_pct));
     }
-    assert_parity_masked_with(&shot, &path, tolerance, &mask)?;
-    Ok(report(chrome_pct))
+    let text = check_text(root, golden, &drawn, rule);
+    let pixels = assert_parity_masked_with(&shot, &path, tolerance, &mask);
+    // Wrong strings are the cause the pixels follow from, so they are what a failure says; a missing sidecar is only
+    // reported once the pixels pass.
+    match (pixels, text) {
+        (Err(_), Err(text @ ParityFailure::Text { .. })) => Err(text),
+        (Err(pixels), _) => Err(pixels),
+        (Ok(()), Err(text)) => Err(text),
+        (Ok(()), Ok(())) => Ok(report(chrome_pct)),
+    }
+}
+
+/// What a native screen does with its golden.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bless {
+    /// Compare.
+    Off,
+    /// Write the PNG and its text sidecar from this frame (`DILLA_PARITY_BLESS=1`).
+    All,
+    /// Write only the text sidecar (`DILLA_PARITY_BLESS=text`).
+    TextOnly,
 }
 
 /// What the web shooter does before its frame: with no hover step the pointer goes off the content and the focus is

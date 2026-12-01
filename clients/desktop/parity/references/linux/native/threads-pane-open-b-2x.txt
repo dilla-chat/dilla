@@ -1,0 +1,56 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+3
+Thread
+Midgard Crew
+#general
+1 online
+·
+0 in voice
+Mira
+11:08
+MI
+MC
+release plan for the preview build:	the sealed-command retry fix goes	first, then the voice e2e on all	three platforms, and only then the	tag and the notes for the operator
+general
+AFK
+3 REPLIES
+Björn
+11:08
+BJ
+friday works for me, I will watch	the macos run and report back here
+Björn
+11:08
+BJ
+the linux and windows runs are	already green
+Ada
+11:08
+AD
+great, ping me when macos is green	and I will cut the tag
+Welcome to #general
+This is the start of #general.
+TODAY
+Mira
+MI
+11:08
+release plan for the preview build: the sealed-command retry fix goes first, then the
+voice e2e on all three platforms, and only then the tag and the notes for the operator
+3 replies
+· last 11:08
+Björn
+BJ
+11:08
+on it, give me ten minutes
+›
+Message #general
+send ↵
+Ada
+⇧↵ new line
+›
+Reply in thread
+AD
+idle

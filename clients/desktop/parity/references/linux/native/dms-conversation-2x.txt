@@ -1,0 +1,37 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+Mira
+@mira · shipping the outbox fix
+Direct messages
+0 online
+·
+1 conversation
+MC
+Mira
+MI
+shipping the outbox fix
+Mira
+This is the start of your conversation.
+TODAY
+Mira
+MI
+11:06
+can you look at the sealed-command retry?
+Ada
+AD
+11:07
+on it after standup
+Mira
+MI
+11:08
+thanks, the outbox keeps the order now
+›
+Message Mira
+send ↵
+Ada
+GIF
+⇧↵ new line
+AD
+idle

@@ -19,7 +19,9 @@
 //! scroll <id> <dy>        -> ok | err <why>                     (a wheel step of `dy` logical px over the element's centre)
 //! wait-idle               -> ok <frames> | err not idle         (frames drawn until nothing on screen changed twice running;
 //!                                                                60 frames without that is an error)
-//! text-bounds             -> ok [<x> <y> <w> <h>[;<x> <y> <w> <h>]...]   (every painted text line, logical pixels)
+//! text-bounds             -> ok <json>                          (every painted text line as `[x, y, w, h, group, "text"]`,
+//!                                                                logical pixels, the text as drawn after any ellipsis cut;
+//!                                                                the wrapped lines of one paragraph share a group)
 //! elements                -> ok [<id> <x> <y> <w> <h>[;...]]     (every tracked element of the latest frame, sorted by id)
 //! traffic-lights          -> ok <x> <y> <w> <h>                 (where macOS draws the workspace window's traffic lights,
 //!                                                                logical px: `crate::MAC_TRAFFIC_LIGHTS`)
@@ -111,7 +113,7 @@ thread_local! {
     static BOUNDS: RefCell<BoundsMap> = RefCell::new(HashMap::new());
     /// The visible line boxes of every text line painted in the latest frame, by window: kept per thread and window
     /// for the same reason as [`BOUNDS`].
-    static TEXT: RefCell<Vec<(WindowId, Bounds<Pixels>)>> = const { RefCell::new(Vec::new()) };
+    static TEXT: RefCell<Vec<(WindowId, TextLine)>> = const { RefCell::new(Vec::new()) };
     /// The focus handles of the elements that registered one through [`focus_probe`], by element id, in the latest
     /// frame. GPUI draws on the thread that drives the session, so the registry is that thread's.
     static FOCUS: RefCell<Vec<(&'static str, FocusHandle)>> = const { RefCell::new(Vec::new()) };
@@ -183,55 +185,68 @@ pub fn focus_probe(id: &'static str, handle: &FocusHandle) -> impl gpui::IntoEle
     .size_full()
 }
 
-fn record_text(window: &Window, visible: Bounds<Pixels>) {
-    let id = window.window_handle().window_id();
-    TEXT.with(|t| t.borrow_mut().push((id, visible)));
+/// One line of text a frame painted: the part of its box inside the clip, the string as drawn and its group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextLine {
+    pub bounds: Bounds<Pixels>,
+    pub text: String,
+    /// The lines of one wrapped paragraph share a group; a line of its own has one no other line has.
+    pub group: u64,
 }
 
-/// The text line boxes `window` painted in its latest frame, as [`text_probe`] and the typed-text probes recorded them.
-pub fn text_lines(window: WindowId) -> Vec<Bounds<Pixels>> {
+fn record_text(window: &Window, visible: Bounds<Pixels>, text: &str, group: u64) {
+    let id = window.window_handle().window_id();
+    let group = if group == 0 {
+        dilla_desktop_ui::text::next_group()
+    } else {
+        group
+    };
+    let line = TextLine {
+        bounds: visible,
+        text: text.to_owned(),
+        group,
+    };
+    TEXT.with(|t| t.borrow_mut().push((id, line)));
+}
+
+/// The text lines `window` painted in its latest frame, as [`text_probe`] and the typed-text probes recorded them.
+pub fn text_lines(window: WindowId) -> Vec<TextLine> {
     TEXT.with(|t| {
         t.borrow()
             .iter()
             .filter(|(w, _)| *w == window)
-            .map(|(_, b)| *b)
+            .map(|(_, l)| l.clone())
             .collect()
     })
 }
 
-/// An invisible overlay that records its parent's box as a text line each time it paints. Only the part inside the
-/// current clip is kept: a line scrolled out or clipped away reports nothing.
-pub fn text_probe() -> impl gpui::IntoElement {
-    canvas(
-        move |bounds, window, _cx| {
-            let visible = window.content_mask().bounds.intersect(&bounds);
-            if visible.size.width > px(0.) && visible.size.height > px(0.) {
-                record_text(window, visible);
-            }
-        },
-        |_, (), _, _| {},
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full()
+/// The report every [`dilla_desktop_ui::text::Line`] makes as it paints (`Hooks::report`): its box, the string as drawn
+/// (after the ellipsis cut) and its group are recorded as a text line. Only the part of the box inside the current clip
+/// is kept: a line scrolled out or clipped away reports nothing.
+pub fn text_probe(window: &mut Window, bounds: Bounds<Pixels>, text: &str, group: u64) {
+    let visible = window.content_mask().bounds.intersect(&bounds);
+    if visible.size.width > px(0.) && visible.size.height > px(0.) {
+        record_text(window, visible, text, group);
+    }
 }
 
 /// An invisible overlay over the box a textarea or input draws its typed `text` in (`size` px mono on `line` px lines,
 /// wrapped at the box's width as the mono pre-wrap breaks it): each line's own box (its advance wide, a line tall) is
-/// recorded as a text line, as [`text_probe`] records a [`dilla_desktop_ui::text::Line`]'s. The component draws that
-/// text itself, so no `Line` reports it; without this the R13 mask counted typed text as chrome. Nothing wider than the
-/// glyphs' line boxes is recorded, and only the part inside the current clip.
+/// recorded as a text line with its string, as [`text_probe`] records a [`dilla_desktop_ui::text::Line`]'s, and the
+/// wrapped lines of one field share a group. The component draws that text itself, so no `Line` reports it; without this
+/// the R13 mask counted typed text as chrome. Nothing wider than the glyphs' line boxes is recorded, and only the part
+/// inside the current clip.
 pub fn typed_text_probe(text: String, size: Pixels, line: f32) -> impl gpui::IntoElement {
     canvas(
         move |bounds, window, _cx| {
-            for rect in
+            let group = dilla_desktop_ui::text::next_group();
+            for (rect, shown) in
                 typed_line_boxes(&text, size, line, f32::from(bounds.size.width)).into_iter()
             {
                 let b = Bounds::new(bounds.origin + rect.origin, rect.size);
                 let visible = window.content_mask().bounds.intersect(&b);
                 if visible.size.width > px(0.) && visible.size.height > px(0.) {
-                    record_text(window, visible);
+                    record_text(window, visible, &shown, group);
                 }
             }
         },
@@ -248,7 +263,8 @@ pub fn typed_text_probe(text: String, size: Pixels, line: f32) -> impl gpui::Int
 pub fn typed_line_probe(text: String, size: Pixels, line: f32) -> impl gpui::IntoElement {
     canvas(
         move |bounds, window, _cx| {
-            let chars = text.trim_end().chars().count();
+            let shown = text.trim_end();
+            let chars = shown.chars().count();
             if chars == 0 {
                 return;
             }
@@ -260,7 +276,7 @@ pub fn typed_line_probe(text: String, size: Pixels, line: f32) -> impl gpui::Int
             );
             let visible = window.content_mask().bounds.intersect(&b);
             if visible.size.width > px(0.) && visible.size.height > px(0.) {
-                record_text(window, visible);
+                record_text(window, visible, shown, 0);
             }
         },
         |_, (), _, _| {},
@@ -271,21 +287,31 @@ pub fn typed_line_probe(text: String, size: Pixels, line: f32) -> impl gpui::Int
     .size_full()
 }
 
-/// The line boxes of typed `text` in a box `width` wide (relative to the box): one per wrapped line that has glyphs, its
-/// mono advance wide (ceiled onto Chromium's layout unit, as a `Line`'s natural width is) and `line` tall.
-pub fn typed_line_boxes(text: &str, size: Pixels, line: f32, width: f32) -> Vec<Bounds<Pixels>> {
+/// The line boxes of typed `text` in a box `width` wide (relative to the box), each with its string: one per wrapped line
+/// that has glyphs, its mono advance wide (ceiled onto Chromium's layout unit, as a `Line`'s natural width is) and `line`
+/// tall.
+pub fn typed_line_boxes(
+    text: &str,
+    size: Pixels,
+    line: f32,
+    width: f32,
+) -> Vec<(Bounds<Pixels>, String)> {
     let advance = f32::from(size) * dilla_desktop_ui::text::MONO_ADVANCE;
     let columns = dilla_desktop_ui::text::columns(size, width);
     dilla_desktop_ui::text::wrap_mono(text, columns)
         .iter()
         .enumerate()
         .filter_map(|(i, l)| {
-            let chars = l.trim_end().chars().count();
+            let shown = l.trim_end();
+            let chars = shown.chars().count();
             (chars > 0).then(|| {
                 let w = ((chars as f32 * advance) * 64.0 - 1e-3).ceil() / 64.0;
-                Bounds::new(
-                    gpui::point(px(0.), px(i as f32 * line)),
-                    gpui::size(px(w.min(width)), px(line)),
+                (
+                    Bounds::new(
+                        gpui::point(px(0.), px(i as f32 * line)),
+                        gpui::size(px(w.min(width)), px(line)),
+                    ),
+                    shown.to_owned(),
                 )
             })
         })
@@ -535,7 +561,7 @@ impl Session {
                     .collect()
             });
             bounds.sort_by(|a, b| a.0.cmp(&b.0));
-            let text: Vec<String> = text_lines(window).iter().map(rect).collect();
+            let text: Vec<String> = text_lines(window).iter().map(|l| rect(&l.bounds)).collect();
             (bounds, text)
         };
         let mut previous = None;
@@ -728,7 +754,7 @@ impl Session {
             .unwrap_or_default()
     }
 
-    fn text_bounds(&mut self) -> Vec<Bounds<Pixels>> {
+    fn text_bounds(&mut self) -> Vec<TextLine> {
         self.frame();
         text_lines(self.window().window_id())
     }
@@ -880,6 +906,24 @@ fn a11y_json(update: &gpui::accesskit::TreeUpdate, scale: f32) -> String {
         "nodes": nodes,
     })
     .to_string()
+}
+
+/// The `text-bounds` reply's JSON: `[[x, y, w, h, group, "drawn text"], ...]`, logical pixels.
+fn text_bounds_json(lines: &[TextLine]) -> String {
+    let rows: Vec<serde_json::Value> = lines
+        .iter()
+        .map(|l| {
+            serde_json::json!([
+                f32::from(l.bounds.origin.x),
+                f32::from(l.bounds.origin.y),
+                f32::from(l.bounds.size.width),
+                f32::from(l.bounds.size.height),
+                l.group,
+                l.text,
+            ])
+        })
+        .collect();
+    serde_json::Value::Array(rows).to_string()
 }
 
 fn rect(b: &Bounds<Pixels>) -> String {
@@ -1056,8 +1100,7 @@ fn handle(session: &mut Session, line: &str) -> Option<String> {
             format!("ok {x} {y} {w} {h}")
         }
         (Some("text-bounds"), None, None) => {
-            let rects: Vec<String> = session.text_bounds().iter().map(rect).collect();
-            format!("ok {}", rects.join(";")).trim_end().to_owned()
+            format!("ok {}", text_bounds_json(&session.text_bounds()))
         }
         (Some("a11y"), None, None) => match session.a11y() {
             json if json.is_empty() => "none".to_owned(),
@@ -1120,7 +1163,7 @@ pub fn run(args: Vec<String>) {
     };
     // Every line of text reports its box; the parity test's negative control asks every line for a missing family.
     dilla_desktop_ui::text::set_hooks(dilla_desktop_ui::text::Hooks {
-        probe: Some(|| gpui::IntoElement::into_any_element(text_probe())),
+        report: Some(text_probe),
         family: std::env::var_os(FALLBACK_FONT_VAR).map(|_| "Dilla Parity Missing Font"),
         hidden: std::env::var_os(HIDE_TEXT_VAR).is_some(),
     });
@@ -1242,7 +1285,16 @@ mod tests {
         struct Lined(f32);
         impl Render for Lined {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().w(px(self.0)).h(px(10.)).child(text_probe())
+                div().w(px(self.0)).h(px(10.)).child(
+                    canvas(
+                        |bounds, window, _| text_probe(window, bounds, "x", 0),
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
             }
         }
         let a: AnyWindowHandle = cx.add_window(|_, _| Lined(100.)).into();
@@ -1258,7 +1310,7 @@ mod tests {
         let widths = |w| -> Vec<f32> {
             text_lines(w)
                 .iter()
-                .map(|r| f32::from(r.size.width))
+                .map(|r| f32::from(r.bounds.size.width))
                 .collect()
         };
         // A window's frames each add their line (the driver clears them per frame), so judge by what is there: only
@@ -1268,6 +1320,80 @@ mod tests {
             assert!(!got.is_empty(), "the window painted a line");
             assert!(got.iter().all(|w| *w == want), "{got:?} is not all {want}");
         }
+    }
+
+    /// The `text-bounds` reply carries each line's drawn string: an ellipsised line reports the text after the cut, with
+    /// its "…", and the lines of a 3-line paragraph share one group (a line of its own has one of its own).
+    #[gpui::test]
+    fn text_bounds_reply_carries_the_drawn_string(cx: &mut gpui::TestAppContext) {
+        use dilla_desktop_ui::text::{self, Hooks};
+        struct Texts;
+        impl Render for Texts {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let size = px(12.);
+                let paragraph = text::paragraph("aaaa bbbb cccc", size, 18., gpui::black(), 40.);
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(120.))
+                    .child(
+                        div().w(px(60.)).child(
+                            text::line("a long name that does not fit", size, 18., gpui::black())
+                                .ellipsis(),
+                        ),
+                    )
+                    .child(text::line("short", size, 18., gpui::black()))
+                    .children(paragraph)
+            }
+        }
+        text::set_hooks(Hooks {
+            report: Some(text_probe),
+            ..Default::default()
+        });
+        let window: AnyWindowHandle = cx.add_window(|_, _| Texts).into();
+        // Opening the window painted it once: judge one paint, the one the driver's frame clears the rest for.
+        TEXT.with(|t| t.borrow_mut().clear());
+        cx.update_window(window, |_, w: &mut Window, cx: &mut App| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+        })
+        .expect("draw");
+        let lines = text_lines(window.window_id());
+        let reply: serde_json::Value =
+            serde_json::from_str(&text_bounds_json(&lines)).expect("the reply is JSON");
+        let rows = reply.as_array().expect("an array");
+        assert!(
+            rows.iter()
+                .all(|r| r.as_array().is_some_and(|r| r.len() == 6))
+        );
+        let text_of = |r: &serde_json::Value| r[5].as_str().unwrap().to_owned();
+        let cut = rows
+            .iter()
+            .find(|r| text_of(r).starts_with("a long"))
+            .expect("the ellipsised line");
+        assert!(text_of(cut).ends_with('…'), "{}", text_of(cut));
+        assert!(text_of(cut).chars().count() < "a long name that does not fit".chars().count());
+        let group_of = |t: &str| {
+            rows.iter()
+                .filter(|r| text_of(r) == t)
+                .map(|r| r[4].as_u64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let wrapped: Vec<u64> = ["aaaa", "bbbb", "cccc"]
+            .iter()
+            .flat_map(|t| group_of(t))
+            .collect();
+        assert_eq!(wrapped.len(), 3, "the paragraph's three lines: {rows:?}");
+        assert!(
+            wrapped.iter().all(|g| *g == wrapped[0] && *g != 0),
+            "one group: {wrapped:?}"
+        );
+        let own = group_of("short");
+        assert_eq!(own.len(), 1);
+        assert_ne!(
+            own[0], wrapped[0],
+            "a line of its own is no part of the paragraph"
+        );
     }
 
     #[test]

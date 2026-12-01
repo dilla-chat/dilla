@@ -1,0 +1,113 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+12
+Members
+Midgard Crew
+11:08
+release day: the tag goes out this afternoon, thank you all
+1 online
+·
+0 in voice
+ONLINE — 1
+Mira
+MC
+MI
+general
+11:08
+the core of the change is the outbox, which keeps the order of every send across a reconnect and a
+Ada
+AD
+idle
+restart, so a message typed while offline is sent once, in place, when the gateway is back
+AFK
+OFFLINE — 11
+11
+10
+3
+1
+Björn
+Björn
+BJ
+BJ
+offline
+11:08
+reads fine to me
+Glenn
+GL
+offline
+2
+Ines
+Kari
+IN
+KA
+offline
+11:08
+approved, merging after ci
+Kari
+KA
+Liv
+offline
+LI
+11:08
+thanks both
+Liv
+LI
+offline
+Sven
+SV
+11:08
+perfect
+Mira
+MI
+offline
+Glenn
+GL
+Ole
+11:08
+OL
+nothing else from me
+offline
+Saga
+Ines
+IN
+SA
+offline
+11:08
+ci is green
+Sven
+SV
+Ole
+offline
+OL
+11:08
+tag it
+Tove
+TO
+offline
+Tove
+TO
+11:08
+I'll upgrade the server tonight
+Ulf
+UL
+offline
+Ulf
+UL
+11:08
+on it
+Saga
+SA
+11:08
+done
+5
+›
+Message #general
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

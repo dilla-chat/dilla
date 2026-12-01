@@ -1,0 +1,82 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+3
+Members
+Midgard Crew
+1 online
+·
+0 in voice
+Björn
+BJ
+ONLINE — 1
+11:08
+nice. did the voice e2e pass on all three platforms?
+Quit Dilla?
+MC
+general
+Ada
+Quitting leaves your call.
+AD
+Ada
+idle
+AD
+AFK
+11:08
+linux and windows yes, macos is still running
+OFFLINE — 2
+Cancel
+Quit
+Mira
+Björn
+MI
+BJ
+11:08
+I pushed the fix for the sealed-command retry
+offline
+it needs a second pair of eyes before merge
+Mira
+MI
+offline
+Björn
+BJ
+11:08
+on it, give me ten minutes
+Mira
+MI
+11:08
+the core of the change is the outbox
+Ada
+AD
+11:08
+reads fine to me, the outbox keeps the order
+Björn
+BJ
+11:08
+approved, merging after ci
+Mira
+MI
+11:08
+thanks both
+Ada
+AD
+11:08
+ci is green, the tag goes out this afternoon
+Björn
+BJ
+11:08
+I'll upgrade the server tonight
+Mira
+MI
+11:08
+perfect, nothing else from me
+›
+Message #general
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

@@ -131,6 +131,29 @@ quit, notify, shell, threads, members, bot, bot_admin, server_settings, voice an
 `native/` goldens, the web-reference tests in the same run compare as usual), or with the one test a row names, and
 look at each changed golden again before committing.
 
+### Native goldens carry a text sidecar since desktop polish 2
+
+Every `native/<golden>-2x.png` has a `native/<golden>-2x.txt` beside it: the strings the app drew in that frame, taken
+from the automation interface's `text-bounds` reply (each text line reports the string it paints, after any ellipsis cut,
+and the lines of one wrapped paragraph share a group). One sidecar line is one box, in reading order (rows are tops
+within 2 logical px of each other, top to bottom, then left to right); a box's wrapped lines are joined with a tab, and a
+tab, backslash or line break inside a string is escaped (`\t`, `\\`, `\n`). A line with no glyphs is no box, and the spaces
+a line hangs at its end are dropped. Pixels inside the text boxes stay masked in the picture gates, so the sidecar is what
+catches a wrong word, a missing label or a string cut at the wrong place.
+
+`native_screen` compares the frame's strings with the sidecar after it has compared the pixels, and a missing sidecar
+fails (`ParityFailure::Text` for a difference, with a unified diff of golden against drawn). On Linux every line must be
+equal byte for byte. On macOS, and in the one-system-font control run (`assert_native_screen_with`, whose host fonts are
+not the ones that made the golden), spaces and tabs are removed from both sides of a box first, so wrap points do not
+count, and then the box must be equal, except for a cut: a drawn box that ends in "…" must be a prefix of the golden's box
+(with its own trailing "…" removed), and a golden box that Linux cut with "…" but macOS draws in full must be a prefix of
+the drawn box. Web-referenced screens have no sidecar and keep the mask only.
+
+`DILLA_PARITY_BLESS=1` writes the picture and its sidecar together; `DILLA_PARITY_BLESS=text` writes only the sidecars (the
+one-time bless of desktop polish 2, which added all of them). Read a changed sidecar next to its picture before committing
+it: it is hand-reviewed like the picture, and never edited by hand. A string that moves with the clock or a caret in a
+fixture would make the gate flaky, so a fixture's clock is frozen and a caret is not text.
+
 ## How they are made
 
 `node clients/desktop/parity/shoot.mjs clients/desktop/parity/fixtures/<area>/<state>.json` (from the repository root,

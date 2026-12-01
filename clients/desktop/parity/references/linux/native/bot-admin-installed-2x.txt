@@ -1,0 +1,62 @@
+Bot
+YOU
+ESC
+Glenn runs commands for Midgard Crew. Switch off what you don’t use and its commands leave the	picker.
+Profile
+Sign-in
+Glenn
+BOT
+Devices
+⋯
+Restart
+Managed bot · online
+Notifications
+Music
+Voice
+Play, queue, skip and volume in voice channels
+Keyboard
+Polls
+Appearance
+Poll cards with named voters, 2–10 answers
+Privacy
+Reminders
+Private one-time reminders for each member
+Diagnostics
+Welcome messages
+Greet new members in a channel you pick
+MIDGARD CREW
+Overview
+Roles
+Join roles and self-service role panels
+Roles
+Announcements
+Invites
+Scheduled posts in announcement channels
+Bot
+Warnings and timeouts
+Warn and timeout, logged in modlog
+Music
+Message removal
+Channels
+Remove messages, logged in modlog
+GIFs
+Kick
+Kick members, logged in modlog
+Members
+Ban
+Self-service roles
+Ban members, logged in modlog
+Welcome messages
+Voice access
+Roles
+Glenn can connect and speak. It can’t hear microphones or see screens.
+Join roles
+Moderation log
+Commands are working
+Bans
+BOT CHANNELS
+Ownership / Leave
+#bot-log
+BOT
+Webhooks
+Create webhook

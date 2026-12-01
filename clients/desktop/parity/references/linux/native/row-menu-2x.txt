@@ -1,0 +1,69 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+3
+Members
+Midgard Crew
+1 online
+·
+0 in voice
+ONLINE — 1
+MC
+general
+Ada
+AD
+idle
+random
+Mark as read
+OFFLINE — 2
+AFK
+Mute
+Björn
+BJ
+offline
+Notify: default
+Mira
+MI
+offline
+Notify: all messages
+Welcome to #general
+Notify: mentions only
+This is the start of #general.
+Notify: nothing
+TODAY
+Pinned messages
+Ada
+AD
+11:08
+raid tonight at 20:00? bring the good shields
+Edit channel
+Copy link
+Björn
+BJ
+11:08
+in. last time the bridge troll took everything we had
+Mira
+MI
+11:08
+I'm in too. Packing list:
+rope
+torches
+snacks for Björn
+Ada
+AD
+11:08
+the map from saturday is in #loot, the one with the coffee stain
+Björn
+BJ
+11:08
+see you at the bridge
+›
+Message #general
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

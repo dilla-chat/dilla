@@ -1,0 +1,51 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+release
+Threads
+3
+Members
+Northern Lights…
+1 online
+·
+0 in voice
+ONLINE — 1
+MC
+release
+Ada
+AD
+idle
+weekly-triage-no…
+1 new
+NL
+OFFLINE — 2
+general
+1 new
+Björn
+BJ
+design
+1 new
+offline
+AFK
+Mira
+MI
+offline
+Welcome to #release
+This is the start of #release.
+TODAY
+Ada
+AD
+11:09
+the release branch is green again
+Mira
+MI
+11:09
+tagging it this afternoon
+›
+Message #release
+send ↵
+Ada
+AD
+⇧↵ new line
+idle
