@@ -6,8 +6,9 @@
 //! Released)` ([`Event::Key`]); no other key leaves it. The backend is the one of the session GPUI itself runs on
 //! ([`backend_for_this_session`], from `App::compositor_name`, gpui-pre-linux's own choice):
 //!
-//! - **X11** ([`x11`]): XInput2 raw key events on the root window, keycodes read through the server's keyboard mapping
-//!   into keysyms and fed to the [`Matcher`]. No `XGrabKey`.
+//! - **X11** ([`x11`]): XInput2 raw key events on the root window, keycodes read through XKB's key map as the keysyms of
+//!   the layout group in use and fed to the [`Matcher`], mapped again when the group or the map changes (polish 2 §4: a
+//!   chord whose key is on no key of the layout is [`Unsupported::NotOnLayout`]). No `XGrabKey`.
 //! - **Wayland** ([`portal`], D7): the xdg-desktop-portal GlobalShortcuts portal, as Discord does. The compositor owns the
 //!   keys: the person confirms (or assigns) the trigger in the system's dialog, `Activated`/`Deactivated` give press and
 //!   release. The bound set is kept per device ([`GlobalKeysPrefs::BOUND`]): a start with an unchanged set binds nothing
@@ -76,6 +77,8 @@ pub enum Unsupported {
     NoBackend,
     /// The system's permission to observe keys was denied (macOS Input Monitoring, Task 15).
     PermissionDenied,
+    /// The chord's key is on no key of the keyboard layout in use now (spec §4): it shows, not silently dropped.
+    NotOnLayout,
 }
 
 /// What a backend sends to the UI thread. A key is never in it, only the bound action.
@@ -532,6 +535,8 @@ pub(super) enum Modifier {
 }
 
 /// The modifier a keysym is, if any (`Shift_L` .. `Hyper_R`, `ISO_Level3_Shift`, `Mode_switch`).
+// X11's (the observer and the tests); Windows and macOS tell their own codes' modifiers.
+#[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
 fn modifier_of(keysym: u32) -> Option<Modifier> {
     Some(match keysym {
         0xffe1 | 0xffe2 => Modifier::Shift,
@@ -563,16 +568,59 @@ fn needs(m: HeldModifiers, modifier: Modifier) -> bool {
 /// are the window manager's and Windows' own chords).
 pub struct Matcher {
     chords: Vec<(VoiceAction, HeldModifiers, u32)>,
+    /// The bound actions none of whose chords' keys the layout has (spec §4, [`Unsupported::NotOnLayout`]).
+    unmapped: Vec<VoiceAction>,
     held: Vec<(u32, Modifier)>,
     /// The codes of chord keys that are down (whatever the modifiers).
     down: Vec<u32>,
     active: Vec<(VoiceAction, u32, HeldModifiers)>,
     /// The modifier a key value is ([`modifier_of`] for X11's keysyms).
     modifier_of: fn(u32) -> Option<Modifier>,
+    /// Whether mute and deafen match their Ctrl/Cmd twin too (macOS).
+    twins: bool,
+}
+
+/// The chords of `keys` as `key_of` reads their keys, and the bound actions none of whose chords' keys it read.
+type Chords = (Vec<(VoiceAction, HeldModifiers, u32)>, Vec<VoiceAction>);
+
+fn map_chords(keys: &VoiceKeys, key_of: impl Fn(&str) -> Option<u32>, twins: bool) -> Chords {
+    let mut chords = Vec::new();
+    let mut unmapped = Vec::new();
+    for (action, keystroke) in bound_actions(keys) {
+        // A chord that does not parse is no key at all (never stored by the capture), not a layout's.
+        let Some(chord) = Chord::parse(keystroke) else {
+            continue;
+        };
+        let twin = if action == VoiceAction::PushToTalk || !twins {
+            None
+        } else {
+            chord.twin()
+        };
+        let mut mapped = false;
+        for c in std::iter::once(chord).chain(twin) {
+            if let Some(keysym) = key_of(&c.key) {
+                let m = HeldModifiers {
+                    ctrl: c.ctrl,
+                    alt: c.alt,
+                    meta: c.cmd,
+                    shift: c.shift,
+                    altgr: false,
+                };
+                chords.push((action, m, keysym));
+                mapped = true;
+            }
+        }
+        if !mapped {
+            unmapped.push(action);
+        }
+    }
+    (chords, unmapped)
 }
 
 impl Matcher {
-    /// The matcher of X11's keysyms, without the Super twin of mute and deafen (review M2).
+    /// The matcher of X11's keysyms on any layout (every character a keysym), without the Super twin of mute and deafen
+    /// (review M2). The X11 observer reads the layout in use instead (`x11::key_of`).
+    #[cfg(test)]
     pub fn new(keys: &VoiceKeys) -> Self {
         Self::with(
             keys,
@@ -583,44 +631,67 @@ impl Matcher {
     }
 
     /// The matcher of another key value: `key_of` reads a chord's key (GPUI's name) as it, `modifier_of` tells a
-    /// modifier's. Its lists are made with room to spare, so feeding it a key allocates nothing (the Windows hook and the
-    /// macOS tap call it in their callbacks).
+    /// modifier's. `key_of` is the layout seam (spec §4): each backend builds it from the layout in use, and a key it does
+    /// not read leaves its action [`Matcher::unmapped`]. Its lists are made with room to spare, so feeding it a key
+    /// allocates nothing (the Windows hook and the macOS tap call it in their callbacks).
     pub(super) fn with(
         keys: &VoiceKeys,
         key_of: impl Fn(&str) -> Option<u32>,
         modifier_of: fn(u32) -> Option<Modifier>,
         twins: bool,
     ) -> Self {
-        let mut chords = Vec::new();
-        for (action, keystroke) in bound_actions(keys) {
-            let Some(chord) = Chord::parse(keystroke) else {
-                continue;
-            };
-            let twin = if action == VoiceAction::PushToTalk || !twins {
-                None
-            } else {
-                chord.twin()
-            };
-            for c in std::iter::once(chord).chain(twin) {
-                if let Some(keysym) = key_of(&c.key) {
-                    let m = HeldModifiers {
-                        ctrl: c.ctrl,
-                        alt: c.alt,
-                        meta: c.cmd,
-                        shift: c.shift,
-                        altgr: false,
-                    };
-                    chords.push((action, m, keysym));
-                }
-            }
-        }
+        let (chords, unmapped) = map_chords(keys, key_of, twins);
         Self {
             chords,
+            unmapped,
             held: Vec::with_capacity(16),
             down: Vec::with_capacity(8),
             active: Vec::with_capacity(VoiceAction::ALL.len()),
             modifier_of,
+            twins,
         }
+    }
+
+    /// The bound actions none of whose chords' keys the layout has: their rows say the key is not on the layout.
+    // X11 answers through `registrations`; the Windows and macOS backends read it too (Task 7).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn unmapped(&self) -> Vec<VoiceAction> {
+        self.unmapped.clone()
+    }
+
+    /// The layout changed: the chords of `keys` are read again through `key_of` (the new layout's). Every action pressed
+    /// is released into `out` (Review Focus 4: a push to talk held across the switch never keeps the microphone open,
+    /// whether its key moved, went or stayed); held modifiers stay known, so the next chord still matches. Keys that are
+    /// down stay known too, so a held key's auto-repeat presses nothing.
+    // X11 now; the Windows and macOS backends too (Task 7).
+    #[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
+    pub(super) fn relayout(
+        &mut self,
+        keys: &VoiceKeys,
+        key_of: impl Fn(&str) -> Option<u32>,
+        out: &mut Vec<(VoiceAction, Edge)>,
+    ) {
+        out.extend(self.active.drain(..).map(|(a, _, _)| (a, Edge::Released)));
+        (self.chords, self.unmapped) = map_chords(keys, key_of, self.twins);
+    }
+
+    /// Each of the `bound` actions' registration on the layout in use: [`Registration::Active`], or
+    /// [`Unsupported::NotOnLayout`] where its key is not on the layout. A backend sends it as [`Event::Registered`] after
+    /// a relayout.
+    // X11 now; the Windows and macOS backends too (Task 7).
+    #[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
+    pub(super) fn registrations(&self, bound: &[VoiceAction]) -> Vec<(VoiceAction, Registration)> {
+        bound
+            .iter()
+            .map(|a| {
+                let r = if self.unmapped.contains(a) {
+                    Registration::Unsupported(Unsupported::NotOnLayout)
+                } else {
+                    Registration::Active
+                };
+                (*a, r)
+            })
+            .collect()
     }
 
     fn modifiers(&self) -> HeldModifiers {
@@ -711,12 +782,15 @@ impl Matcher {
             });
             return;
         }
+        if !down {
+            // Forgotten whatever it reads as now: a relayout may have made a key that was down no chord's key.
+            self.down.retain(|c| *c != code);
+        }
         // Only a chord's key is remembered as down, and only by its code: every other key is dropped here.
         if !self.chords.iter().any(|(_, _, ks)| *ks == keysym) {
             return;
         }
         if !down {
-            self.down.retain(|c| *c != code);
             self.active.retain(|(action, c, _)| {
                 let release = *c == code;
                 if release {
@@ -1004,6 +1078,64 @@ mod tests {
         // Without push to talk's key, nothing binds it.
         let none = Matcher::new(&keys(None));
         assert!(none.chords.iter().all(|(a, _, _)| *a != PushToTalk));
+    }
+
+    /// Spec §4: a chord whose character the layout does not have is reported as not on the layout, not dropped.
+    #[test]
+    fn an_unmapped_chord_is_reported_not_dropped() {
+        use VoiceAction::{Deafen, Mute, PushToTalk};
+        let keys = VoiceKeys {
+            mute: "ctrl-shift-ö".into(),
+            deafen: VoiceKeys::DEFAULT_DEAFEN.into(),
+            ptt: Some("ctrl-f13".into()),
+        };
+        // A layout table without 'ö' (Latin-1 0xf6).
+        let no_o = |k: &str| keysym(k).map(|(v, _)| v).filter(|v| *v != 0xf6);
+        let m = Matcher::with(&keys, no_o, modifier_of, false);
+        assert_eq!(m.unmapped(), [Mute]);
+        assert_eq!(
+            m.registrations(&[Mute, Deafen, PushToTalk]),
+            [
+                (Mute, Registration::Unsupported(Unsupported::NotOnLayout)),
+                (Deafen, Registration::Active),
+                (PushToTalk, Registration::Active),
+            ]
+        );
+        // On a layout that has it, nothing is unmapped.
+        let all = Matcher::with(&keys, |k| keysym(k).map(|(v, _)| v), modifier_of, false);
+        assert!(all.unmapped().is_empty());
+    }
+
+    /// Review Focus 4: a layout change while push to talk is held releases it (the microphone never stays open), and a
+    /// held modifier stays known, so the next chord still matches. A key held across the change is not stuck as down.
+    #[test]
+    fn a_layout_change_releases_what_is_held() {
+        use Edge::{Pressed, Released};
+        use VoiceAction::{Mute, PushToTalk};
+        let keys = keys(Some("ctrl-f13"));
+        let full = |k: &str| keysym(k).map(|(v, _)| v);
+        let no_f13 = |k: &str| keysym(k).map(|(v, _)| v).filter(|v| *v != F13.1);
+        let mut m = Matcher::with(&keys, full, modifier_of, false);
+        assert!(feed(&mut m, CTRL_L, true).is_empty());
+        assert_eq!(feed(&mut m, F13, true), [(PushToTalk, Pressed)]);
+        let mut out = Vec::new();
+        m.relayout(&keys, no_f13, &mut out);
+        assert_eq!(out, [(PushToTalk, Released)]);
+        assert_eq!(m.unmapped(), [PushToTalk]);
+        // F13 comes up on the new layout (no chord key there): nothing, and it is not left down.
+        assert!(feed(&mut m, F13, false).is_empty());
+        // Ctrl is still held: Ctrl+Shift+M is mute.
+        assert!(feed(&mut m, SHIFT_L, true).is_empty());
+        assert_eq!(feed(&mut m, M, true), [(Mute, Pressed)]);
+        assert_eq!(feed(&mut m, M, false), [(Mute, Released)]);
+        assert!(feed(&mut m, SHIFT_L, false).is_empty());
+        // Back on a layout with F13: a new press of it is push to talk again.
+        let mut out = Vec::new();
+        m.relayout(&keys, full, &mut out);
+        assert!(out.is_empty(), "nothing was pressed");
+        assert!(m.unmapped().is_empty());
+        assert_eq!(feed(&mut m, F13, true), [(PushToTalk, Pressed)]);
+        assert_eq!(feed(&mut m, CTRL_L, false), [(PushToTalk, Released)]);
     }
 
     /// D7: "ctrl-shift-m" is the spec's `CTRL+SHIFT+m`, which is also what KDE's portal reads (see [`portal_trigger`]): the

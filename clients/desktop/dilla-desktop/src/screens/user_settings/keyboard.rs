@@ -153,6 +153,7 @@ pub fn global_reason_on(why: Unsupported, input_monitoring: bool) -> &'static st
         Unsupported::NoPortal => "signalSettings.keyboard.globalNoPortal",
         Unsupported::PortalRefused => "signalSettings.keyboard.globalRefused",
         Unsupported::NoBackend => "signalSettings.keyboard.globalNoBackend",
+        Unsupported::NotOnLayout => "signalSettings.keyboard.globalNotOnLayout",
         Unsupported::PermissionDenied => "signalSettings.keyboard.globalDenied",
     })
 }
@@ -666,6 +667,18 @@ mod tests {
             global_reason_on(Unsupported::NoBackend, true),
             "System-wide shortcuts aren’t available here"
         );
+    }
+
+    /// Spec §4: a row whose chord's key is not on the keyboard layout in use says so.
+    #[test]
+    fn not_on_layout_has_its_reason() {
+        let not_on_layout = Registration::Unsupported(Unsupported::NotOnLayout);
+        for input_monitoring in [false, true] {
+            assert_eq!(
+                registration_note_on(&not_on_layout, input_monitoring),
+                "This key isn’t on your current keyboard layout"
+            );
+        }
     }
 
     #[test]

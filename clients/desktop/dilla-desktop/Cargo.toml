@@ -81,9 +81,9 @@ gpui-linux = { package = "gpui-pre-linux", version = "=0.3.12", default-features
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "print", "global_shortcuts"] }
 rustix = { version = "1", features = ["fs"] }
 # System-wide shortcuts (src/native/global_keys, #161, D4, D8): X11's observer reads XInput2 raw key events on its own
-# connection; the Wayland portal's session runs on its own thread with futures-lite's block_on (ashpd's async-io). Both in
+# connection, through the XKB layout group in use (polish 2 §4; gpui-pre-linux enables x11rb's xkb already); the Wayland portal's session runs on its own thread with futures-lite's block_on (ashpd's async-io). Both in
 # the lock already (x11rb through gpui-pre-linux, futures-lite through zbus).
-x11rb = { version = "0.13", features = ["xinput"] }
+x11rb = { version = "0.13", features = ["xinput", "xkb"] }
 futures-lite = "2"
 # GPUI parity Package 5: the tray as a StatusNotifierItem (pure D-Bus on zbus, which ashpd already brings, on async-io
 # as ashpd does; no GTK, no libappindicator), and the launcher badge's Unity LauncherEntry signal on the same zbus.

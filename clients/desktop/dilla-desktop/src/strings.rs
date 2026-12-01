@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2257] = [
+pub static STRINGS: [(&str, &str); 2258] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1934,6 +1934,7 @@ pub static STRINGS: [(&str, &str); 2257] = [
     ("signalSettings.keyboard.globalInputMonitoring", "Allow Dilla in System Settings → Privacy & Security → Input Monitoring"),
     ("signalSettings.keyboard.globalNoBackend", "System-wide shortcuts aren’t available here"),
     ("signalSettings.keyboard.globalNoPortal", "This desktop doesn’t offer system-wide shortcuts"),
+    ("signalSettings.keyboard.globalNotOnLayout", "This key isn’t on your current keyboard layout"),
     ("signalSettings.keyboard.globalRefused", "Your system didn’t allow system-wide shortcuts"),
     ("signalSettings.keyboard.globalUnassigned", "No key assigned in other apps. Set one in your system settings."),
     ("signalSettings.keyboard.globalWaiting", "Waiting for your system’s permission"),
