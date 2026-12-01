@@ -1277,6 +1277,8 @@ mod step_tests {
 
 #[cfg(all(test, feature = "automation"))]
 mod tests {
+    use super::*;
+
     #[test]
     fn a_dialog_says_the_unreachable_copy_for_a_request_that_could_not_be_sent() {
         assert_eq!(
@@ -1288,8 +1290,6 @@ mod tests {
             shared_refusal(&FactorError::new(429, "E_RATE"))
         );
     }
-
-    use super::*;
 
     fn fixture_view(
         key: Option<TotpKey>,

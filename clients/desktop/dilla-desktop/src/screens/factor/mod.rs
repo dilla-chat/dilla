@@ -75,20 +75,18 @@ pub fn instance_of(client: &Rc<Client>) -> dilla_client::seams::InstanceConfig {
 /// local half ([`close_and_wipe`]) follows only after this succeeded.
 pub async fn sign_out(client: &Rc<Client>) -> Result<(), String> {
     client.disconnect();
-    // An HTTP route (own transport timeout): the opt-in changes nothing here, and keeps the forced dialog's submit uniform.
-    let signed_out = dilla_client::waited(|| client.factors().sign_out_device());
-    match signed_out.await {
+    match client.factors().sign_out_device().await {
         Ok(()) => Ok(()),
         Err(e) => {
             client.reconnect();
-            // Offline: the web's own words for a dropped connection (`factor.error.network`).
-            Err(
-                if e.status == 0 && (e.code == "E_NETWORK" || e.code == "E_UNAVAILABLE") {
-                    crate::strings::t("factor.error.network").to_owned()
-                } else {
-                    crate::strings::tf("factor.error.other", &[("code", &e.code)])
-                },
-            )
+            // One copy for E_NETWORK (every dialog's); the web's own words for an unavailable instance.
+            Err(if e.status == 0 && e.code == "E_NETWORK" {
+                crate::screens::messages::actions::failure_text(&e.code)
+            } else if e.status == 0 && e.code == "E_UNAVAILABLE" {
+                crate::strings::t("factor.error.network").to_owned()
+            } else {
+                crate::strings::tf("factor.error.other", &[("code", &e.code)])
+            })
         }
     }
 }

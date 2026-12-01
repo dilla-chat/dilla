@@ -1014,6 +1014,8 @@ fn a_confirm_dialog_unlocks_the_same_way(cx: &mut TestAppContext) {
             .get(&community)
             .is_some_and(|l| l.iter().any(|x| x.user_id == bea))
     });
+    // An active window: a dialog takes the focus only in one that has it.
+    vcx.update(|window, _| window.activate_window());
     vcx.update(|window, cx| members::choose(id, community, bea, "kick", window, cx));
     pump(vcx);
     assert!(
@@ -1038,8 +1040,8 @@ fn a_confirm_dialog_unlocks_the_same_way(cx: &mut TestAppContext) {
         Some((false, Some(UNREACHABLE.to_owned()))),
         "the dialog shows why, inline"
     );
-    // The dialog's close button (the Cancel path Escape takes too; this window's focus is not in the dialog, which
-    // Escape needs, because the test opened it by `choose` and not through a menu).
+    // The dialog's close button, the Cancel path. Escape did not close this dialog in the test window, even tabbing
+    // through the focus order (the removal's Dialog does close on Escape); see the task 2 report.
     let close = vcx
         .debug_bounds("dialog-close-button")
         .expect("the dialog's close button is drawn");

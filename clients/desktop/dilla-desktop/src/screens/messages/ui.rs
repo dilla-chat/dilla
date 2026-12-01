@@ -902,26 +902,29 @@ impl MessageUi {
         let msg = m.msg;
         let unknown = m.removal == Some(Removal::Unknown);
         let (community, reason, excerpt) = (m.community, m.sent_reason.clone(), m.excerpt.clone());
-        let job = client.moderation().run(move |mo| async move {
-            if unknown {
-                // manual-removal.ts `resolveManualRemoval`: any failure is an unknown outcome.
-                Ok(mo.resolve_removal(proof).await.unwrap_or(RemovalOutcome {
-                    removal: Removal::Unknown,
-                    proof_request_id: proof,
-                    evidence_request_id: None,
-                    evidence: Evidence::Unknown,
-                }))
-            } else {
-                let (request, evidence) = mo
-                    .send_removal_evidence(community, proof, &reason, &excerpt)
-                    .await;
-                Ok(RemovalOutcome {
-                    removal: Removal::Accepted,
-                    proof_request_id: proof,
-                    evidence_request_id: Some(request),
-                    evidence,
-                })
-            }
+        // The retry (and its evidence, the dialog's own sealed request) opts in to the unsent deadline too.
+        let job = dilla_client::waited(|| {
+            client.moderation().run(move |mo| async move {
+                if unknown {
+                    // manual-removal.ts `resolveManualRemoval`: any failure is an unknown outcome.
+                    Ok(mo.resolve_removal(proof).await.unwrap_or(RemovalOutcome {
+                        removal: Removal::Unknown,
+                        proof_request_id: proof,
+                        evidence_request_id: None,
+                        evidence: Evidence::Unknown,
+                    }))
+                } else {
+                    let (request, evidence) = mo
+                        .send_removal_evidence(community, proof, &reason, &excerpt)
+                        .await;
+                    Ok(RemovalOutcome {
+                        removal: Removal::Accepted,
+                        proof_request_id: proof,
+                        evidence_request_id: Some(request),
+                        evidence,
+                    })
+                }
+            })
         });
         cx.spawn(async move |this, cx| {
             let answer = job.await;

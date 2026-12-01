@@ -766,8 +766,11 @@ async fn upload_evidence(
 /// What a definite refusal of a proof's post does to the core's row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OnRefusal {
-    /// The removal's own post (and the page's retry): the refusal is the instance's verdict, and the row is retired.
+    /// The page's retry: the refusal is the instance's verdict, and the row is retired. A post that was never written
+    /// leaves the row as it is (the attempt before it may have landed).
     Retire,
+    /// The removal's own first post: as [`OnRefusal::Retire`], and a post that was never written retires the row too.
+    RetireUnsent,
     /// The resume after a ready (controller.ts `resumeManualRemovalEvidence`, `catch { continue; }`): the row stays as
     /// it is, an explicit unknown, retried at the next ready (review A I1).
     Keep,
@@ -775,7 +778,7 @@ enum OnRefusal {
 
 /// Whether the refusal `e` of a proof's post retires its row.
 fn retires(e: &ApiError, on: OnRefusal) -> bool {
-    on == OnRefusal::Retire && definite_refusal(e)
+    matches!(on, OnRefusal::Retire | OnRefusal::RetireUnsent) && definite_refusal(e)
 }
 
 /// Why a proof's post did not end accepted: the outcome to answer, and, when the post never reached the instance, why.
@@ -829,10 +832,23 @@ async fn post_proof(
             .await;
             Err(Removal::Rejected.into())
         }
-        Err(e) => Err(PostFailure {
-            removal: Removal::Unknown,
-            unsent: (e.status == 0 && e.code == "E_NETWORK").then_some(e),
-        }),
+        Err(e) if on == OnRefusal::RetireUnsent && e.status == 0 && e.code == "E_NETWORK" => {
+            // Never written (a socket request fails `E_NETWORK` only then). The row is retired HERE, before the failure
+            // leaves, so no resume can post a row the person is about to be told was not sent. A row that cannot be
+            // retired stays as it is: the removal is unknown, with its check-or-retry.
+            let retired = on_core(inner, move |c| {
+                c.reject_manual_removal(&proof, now_s()).map_err(core_err)
+            })
+            .await;
+            Err(match retired {
+                Ok(_) => PostFailure {
+                    removal: Removal::Unknown,
+                    unsent: Some(e),
+                },
+                Err(_) => Removal::Unknown.into(),
+            })
+        }
+        Err(_) => Err(Removal::Unknown.into()),
     }
 }
 
@@ -957,15 +973,11 @@ impl Moderation {
             })
             .await?
         };
-        if let Err(failed) = post_proof(&self.inner, group, proof, signed, OnRefusal::Retire).await
+        if let Err(failed) =
+            post_proof(&self.inner, group, proof, signed, OnRefusal::RetireUnsent).await
         {
             if let Some(unsent) = failed.unsent {
-                // Never written, so nothing can land: the proof is retired, so no resume posts it when the link is
-                // back, and the person is told the server could not be reached (the removal is theirs to ask again).
-                let _ = on_core(&self.inner, move |c| {
-                    c.reject_manual_removal(&proof, now_s()).map_err(core_err)
-                })
-                .await;
+                // Never written and already retired by `post_proof`: the person is told the server could not be reached.
                 return Err(unsent);
             }
             let removal = failed.removal;

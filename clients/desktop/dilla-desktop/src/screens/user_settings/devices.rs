@@ -226,6 +226,8 @@ pub const NAME_MAX: usize = DEVICE_NAME_MAX;
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn a_request_that_could_not_be_sent_reads_as_the_unreachable_copy() {
         assert_eq!(
@@ -237,8 +239,6 @@ mod tests {
             tf("settings.error.other", &[("code", "E_FORBIDDEN")])
         );
     }
-
-    use super::*;
     use dilla_client::state::DeviceId;
 
     fn device(

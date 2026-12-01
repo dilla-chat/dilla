@@ -26,7 +26,14 @@ pub fn failure_code<T, E>(r: &Result<Result<T, dilla_client::ClientError>, E>) -
     match r {
         Ok(Ok(_)) => None,
         Ok(Err(dilla_client::ClientError::Sync(code))) => Some(code.clone()),
-        Ok(Err(_)) => Some("E_NETWORK".to_owned()),
+        Ok(Err(dilla_client::ClientError::Network(_))) => Some("E_NETWORK".to_owned()),
+        Ok(Err(dilla_client::ClientError::Stopped)) => Some("E_STOPPED".to_owned()),
+        Ok(Err(dilla_client::ClientError::Revoked)) => Some("E_REVOKED".to_owned()),
+        Ok(Err(dilla_client::ClientError::FactorRequired)) => Some("E_FACTOR_REQUIRED".to_owned()),
+        Ok(Err(dilla_client::ClientError::NoIdentity)) => Some("E_NO_IDENTITY".to_owned()),
+        Ok(Err(dilla_client::ClientError::UnknownChannel)) => Some("E_UNKNOWN_CHANNEL".to_owned()),
+        Ok(Err(dilla_client::ClientError::Store(_))) => Some("E_STORE".to_owned()),
+        Ok(Err(dilla_client::ClientError::Runtime(_))) => Some("E_RUNTIME".to_owned()),
         Err(_) => Some("E_STOPPED".to_owned()),
     }
 }
@@ -212,7 +219,17 @@ mod tests {
             Ok(Err(ClientError::Sync("E_FORBIDDEN".into())));
         assert_eq!(failure_code(&sync), Some("E_FORBIDDEN".to_owned()));
         let other: Result<Result<(), ClientError>, Canceled> = Ok(Err(ClientError::Revoked));
-        assert_eq!(failure_code(&other), Some("E_NETWORK".to_owned()));
+        assert_eq!(failure_code(&other), Some("E_REVOKED".to_owned()));
+        let net: Result<Result<(), ClientError>, Canceled> =
+            Ok(Err(ClientError::Network("down".into())));
+        assert_eq!(failure_code(&net), Some("E_NETWORK".to_owned()));
+        let store: Result<Result<(), ClientError>, Canceled> =
+            Ok(Err(ClientError::Store("disk".into())));
+        assert_ne!(
+            failure_text(&failure_code(&store).unwrap()),
+            failure_text("E_NETWORK"),
+            "a local failure never reads as an unreachable server"
+        );
         let gone: Result<Result<(), ClientError>, Canceled> = Err(());
         assert_eq!(failure_code(&gone), Some("E_STOPPED".to_owned()));
     }
