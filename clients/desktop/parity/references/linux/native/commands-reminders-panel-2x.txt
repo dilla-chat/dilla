@@ -1,0 +1,72 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+3
+Midgard Crew
+Reminders
+Due
+0
+Upcoming
+0
+morning, crew
+1 online
+·
+0 in voice
+Björn
+MC
+BJ
+No upcoming reminders.
+general
+11:08
+who is on watch tonight?
+AFK
+Ada
+AD
+Private to you, across your devices. Add one with	/remind.
+11:08
+Björn and me, until the bells
+Mira
+MI
+11:08
+I mended the north gate, it holds again
+Björn
+BJ
+11:08
+good, the wind was rough last night
+Mira
+MI
+11:08
+the boat needs new rope before saturday
+Ada
+AD
+11:08
+I can get rope from the market
+Björn
+BJ
+11:08
+bring some tar too
+Mira
+MI
+11:08
+will do
+Ada
+AD
+11:08
+the map is in the chest by the door
+Björn
+BJ
+11:08
+thanks, I will look before we sail
+Mira
+MI
+11:08
+see you at the harbour
+›
+Message #general
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

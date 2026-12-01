@@ -299,6 +299,8 @@ pub struct VoiceUi {
     focus_in: dilla_desktop_ui::motion::Entrances<TileKey>,
     /// The tile the arrows move to.
     pub selected: usize,
+    /// The focus layout's film strip scroll, so an arrow selection can bring its tile into view ([`reveal_selected`]).
+    pub strip_scroll: gpui::ScrollHandle,
     /// The selection came from a pointer press, not the keyboard: no selection edge is drawn (the web's tile button shows
     /// its ring only on `:focus-visible`).
     pub pointer: bool,
@@ -3382,6 +3384,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
     let hidden = media_hidden(&state, channel.id);
     let focused = ui.focused.clone().filter(|k| !hidden && keys.contains(k));
     let selected = ui.selected.min(keys.len().saturating_sub(1));
+    let strip_scroll = ui.strip_scroll.clone();
     let pointer = ui.pointer;
     let joined = joined(&state, channel.id);
     // VoiceView.tsx `Stage`: a channel this device's call is not in (nor joining) shows the preview, no tiles and no bar.
@@ -3503,42 +3506,44 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
             // overflow; it bleeds one gap past each side of the stage body, and its row starts a gap in. The holder is the
             // body's width and adds nothing to the stage's own width (a 0 width with a 100 % minimum), so the strip's tiles
             // never widen the stage past the window.
-            .child(
-                div().flex_none().w_0().min_w_full().flex().child(
-                    div()
-                        .id("voice-film-strip")
-                        .debug_selector(|| "voice-film-strip".into())
-                        .flex_1()
-                        .min_w_0()
-                        .mx(px(-m::TILE_GAP))
-                        .flex()
-                        .overflow_x_scroll()
-                        .child(
-                            div()
-                                .flex_none()
-                                .min_w_full()
-                                .flex()
-                                .justify_center()
-                                .gap(px(m::TILE_GAP))
-                                .px(px(m::TILE_GAP))
-                                .children(views.into_iter().zip(ages).enumerate().map(
-                                    |(i, (v, age))| {
-                                        stage_tile_enter(
-                                            div()
-                                                .debug_selector(move || {
-                                                    format!("voice-strip-tile-{i}")
-                                                })
-                                                .flex_none()
-                                                .w(px(m::FILM_TILE_W))
-                                                .aspect_ratio(16.0 / 9.0)
-                                                .child(v),
-                                            age,
-                                        )
-                                    },
-                                )),
-                        ),
-                ),
-            )
+            .child(div().flex_none().w_0().min_w_full().flex().child({
+                // The tiles' holders are the scroll container's own children, which GPUI measures to scroll one into
+                // view ([`reveal_selected`]). Each holder carries the gap after its tile (the first also the gap before it), so a tile revealed at either
+                // end stops one gap short of it; the first and last holder's auto margins centre them
+                // while they fit and leave them scrollable from the start when they do not.
+                let count = views.len();
+                div()
+                    .id("voice-film-strip")
+                    .debug_selector(|| "voice-film-strip".into())
+                    .track_scroll(&strip_scroll)
+                    .flex_1()
+                    .min_w_0()
+                    .mx(px(-m::TILE_GAP))
+                    .flex()
+                    .overflow_x_scroll()
+                    .children(
+                        views
+                            .into_iter()
+                            .zip(ages)
+                            .enumerate()
+                            .map(|(i, (v, age))| {
+                                div()
+                                    .flex_none()
+                                    .pr(px(m::TILE_GAP))
+                                    .when(i == 0, |d| d.pl(px(m::TILE_GAP)).ml_auto())
+                                    .when(i + 1 == count, |d| d.mr_auto())
+                                    .child(stage_tile_enter(
+                                        div()
+                                            .debug_selector(move || format!("voice-strip-tile-{i}"))
+                                            .flex_none()
+                                            .w(px(m::FILM_TILE_W))
+                                            .aspect_ratio(16.0 / 9.0)
+                                            .child(v),
+                                        age,
+                                    ))
+                            }),
+                    )
+            }))
             .into_any_element()
     } else {
         let (share, max) = band(keys.len());
@@ -3662,6 +3667,38 @@ fn stage_tile_enter(tile: Div, age: Option<(std::time::Duration, std::time::Dura
     }
 }
 
+/// The film strip's index of the tile at `selected` among the stage's keys. The strip holds every tile but the focused
+/// (main) one, so the main tile has none and the tiles after it sit one place earlier.
+fn strip_index(selected: usize, focused_at: Option<usize>) -> Option<usize> {
+    match focused_at {
+        Some(at) if selected == at => None,
+        Some(at) if selected > at => Some(selected - 1),
+        _ => Some(selected),
+    }
+}
+
+/// Scrolls the film strip just enough to show the selected tile (GPUI's first-visible strategy: no centring). Selecting
+/// the main tile, which is not in the strip, scrolls nothing; so does a stage without a strip.
+fn reveal_selected(ui: &VoiceUi) {
+    let Some(channel) = ui.state.voice.call.channel else {
+        return;
+    };
+    let keys = tiles(&ui.state, channel);
+    // The same test the stage draws its strip by: a focused, shown tile and another one beside it.
+    let Some(focused) = ui
+        .focused
+        .as_ref()
+        .filter(|k| keys.len() > 1 && !media_hidden(&ui.state, channel) && keys.contains(k))
+    else {
+        return;
+    };
+    let selected = ui.selected.min(keys.len().saturating_sub(1));
+    let focused_at = keys.iter().position(|k| k == focused);
+    if let Some(i) = strip_index(selected, focused_at) {
+        ui.strip_scroll.scroll_to_item(i);
+    }
+}
+
 /// The stage's keys: the arrows move between tiles, Enter focuses the selected one, Escape leaves focus mode.
 fn stage_key(key: &str, n: usize, window: WindowId, cx: &mut App) {
     let Some(ui) = ui_of(window, cx) else { return };
@@ -3672,8 +3709,14 @@ fn stage_key(key: &str, n: usize, window: WindowId, cx: &mut App) {
     let ui = ui_mut(window, cx);
     ui.pointer = false;
     match key {
-        "right" | "down" => ui.selected = (ui.selected + 1).min(n - 1),
-        "left" | "up" => ui.selected = ui.selected.saturating_sub(1),
+        "right" | "down" => {
+            ui.selected = (ui.selected + 1).min(n - 1);
+            reveal_selected(ui);
+        }
+        "left" | "up" => {
+            ui.selected = ui.selected.saturating_sub(1);
+            reveal_selected(ui);
+        }
         "enter" | "space" => {
             if let Some(ch) = channel {
                 ui.focused = tiles(&ui.state, ch).get(ui.selected).cloned();
@@ -4233,6 +4276,8 @@ fn tile(
                 } else {
                     Some(key.clone())
                 };
+                // The clicked tile is the main tile now, which is not in the strip: this scrolls nothing.
+                reveal_selected(ui);
                 if let Some(stage) = stage {
                     window.focus(&stage, cx);
                 }
@@ -5242,11 +5287,7 @@ fn preview(state: &AppState, channel: &Channel, cx: &App) -> AnyElement {
 
 /// The shortcut keycaps of the call bar's mute and deafen (shortcuts.ts `voiceKeycapText`).
 fn keycaps() -> (&'static str, &'static str) {
-    if cfg!(target_os = "macos") {
-        ("⌘⇧M", "⌘⇧D")
-    } else {
-        ("Ctrl⇧M", "Ctrl⇧D")
-    }
+    crate::key_labels::voice_keycaps(crate::key_labels::IS_APPLE)
 }
 
 /// A keycap split where the web's JetBrains Mono subset lacks a glyph (`mono_covers` is the embedded full face, so the
@@ -7016,6 +7057,20 @@ mod tests {
         ui.focused = Some(person.clone());
         ui.take_state(Arc::new(share_call(&[], false)));
         assert_eq!(ui.focused, Some(person), "a tile still there keeps it");
+    }
+}
+
+#[cfg(test)]
+mod strip_tests {
+    use super::strip_index;
+
+    /// Desktop polish 2 (§3): the film strip holds every tile but the main one.
+    #[test]
+    fn strip_index_skips_the_main_tile() {
+        assert_eq!(strip_index(0, Some(0)), None);
+        assert_eq!(strip_index(3, Some(1)), Some(2));
+        assert_eq!(strip_index(0, Some(2)), Some(0));
+        assert_eq!(strip_index(4, None), Some(4));
     }
 }
 

@@ -736,6 +736,41 @@ PREVS="$(find "$RP/usr/local" -name '*.prev' -printf '%f\n' | LC_ALL=C sort | tr
 [ "$(kept_files)" = "$KEPT_BEFORE" ] || fail "upgrade leftovers: the second upgrade changed a backup, a tarball or the operator's copy"
 [ -f "$BS/dilla-install-bot.Fresh00002/file" ] || fail "upgrade leftovers: the second upgrade removed a fresh staging directory"
 pass "an upgrade removes only its own old staging directories and keeps one rollback set and every backup"
+# A trailing slash on TMPDIR must not make the run's own staging directory look like another run's: it is told apart by
+# identity, not by the spelling of its path. The find stub says every directory is old, so only the self-skip (not the age
+# check) protects it.
+rm -rf "$BS"
+mkdir -p "$BS"
+printf '#!/bin/sh\ncase "$*" in *"-mmin +60"*) printf "%%s\\n" "$1" ;; *) PATH=/usr/bin:/bin exec find "$@" ;; esac\n' >"$STUBS/find"
+chmod 0755 "$STUBS/find"
+RS="$TMP/leftovers-slash"
+v1_root "$RS"
+TMPDIR="$BS/" inst "$RS" --upgrade --release-url="file://$REL"
+rm -f "$STUBS/find"
+[ "$RC" = 0 ] || fail "an interrupted run's own staging directory: the upgrade exited $RC: $(cat "$TMP/err")"
+if grep -qF 'removed the staging directory' "$TMP/err"; then fail "an interrupted run's own staging directory was removed under a trailing-slash TMPDIR: $(cat "$TMP/err")"; fi
+pass "an interrupted run's own staging directory survives a trailing-slash TMPDIR"
+# prune_staging fails closed: when `[ a -ef b ]` cannot answer (status 2, as in a shell without -ef), every entry is
+# skipped, this run's own directory and the old leftovers alike. `[` is overridden in bash (not in posix mode).
+FC="$TMP/failclosed"
+mkdir -p "$FC/p"
+mkdir "$FC/p/PFX.Old0000001" "$FC/p/PFX.Own0000002"
+touch -d "3 hours ago" "$FC/p/PFX.Old0000001" "$FC/p/PFX.Own0000002"
+sed -n '/^prune_staging() {/,/^}/p' "$INSTALL" | sed 's/\$STAGING_PREFIX/PFX/g' >"$FC/prune.sh"
+fc_run() {
+	TMPDIR="$FC/p" WORK="$FC/p/PFX.Own0000002" FC_BREAK="$1" bash -c '
+		log() { :; }
+		[ "$FC_BREAK" = 1 ] && { function [ { for a in "$@"; do if command test "$a" = -ef; then return 2; fi; done; command "[" "$@"; }; }
+		. "$1"
+		prune_staging' sh "$FC/prune.sh"
+}
+fc_run 1 || fail "prune_staging failed closed with an error: it returned $?"
+[ -d "$FC/p/PFX.Old0000001" ] || fail "prune_staging removed a staging directory when -ef could not answer"
+[ -d "$FC/p/PFX.Own0000002" ] || fail "prune_staging removed the run's own directory when -ef could not answer"
+fc_run 0
+[ ! -d "$FC/p/PFX.Old0000001" ] || fail "prune_staging's fail-closed check never lets an old leftover go even when -ef answers"
+rm -rf "$FC"
+pass "prune_staging skips every entry when -ef cannot answer"
 rm -rf "$BS" "$TMP/bot-link-target"
 
 # ------------------------------------------------------------ the scripts ----

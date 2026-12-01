@@ -4633,6 +4633,13 @@ impl Window {
             .unwrap_or_default()
     }
 
+    /// DILLA PATCH: the opacity the element being painted draws with (0 hides it), for a test build's text probe.
+    /// Call it while painting.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn painting_opacity(&self) -> f32 {
+        self.element_opacity()
+    }
+
     /// Obtain the current element opacity. This method should only be called during the
     /// prepaint phase of element drawing.
     #[inline]
@@ -5020,6 +5027,14 @@ impl Window {
         self.invalidator.debug_assert_paint();
 
         let opacity = self.element_opacity();
+        // DILLA PATCH: an opaque quad reports its box to a test build's probe (`paint_probe.rs`).
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(report) = crate::paint_probe::paint_probe().and_then(|p| p.opaque_quad) {
+            let background = quad.background.opacity(opacity);
+            if background.tag == crate::color::BackgroundTag::Solid && background.solid.a >= 0.99 {
+                report(self, quad.bounds, quad.corner_radii);
+            }
+        }
         let snapped_bounds = self.snap_bounds(quad.bounds);
         let snapped_border_widths = self.snap_border_widths(quad.border_widths);
         let quad = Quad {

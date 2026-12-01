@@ -1,0 +1,79 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+3
+Members
+Midgard Crew
+1 online
+·
+0 in voice
+Björn
+BJ
+ONLINE — 1
+11:08
+nice. did the voice e2e pass on all three platforms?
+MC
+general
+Ada
+AD
+Ada
+idle
+AD
+AFK
+11:08
+linux and windows yes, macos is still running
+OFFLINE — 2
+Mira
+Björn
+MI
+BJ
+11:08
+I pushed the fix for the sealed-command retry	it needs a second pair of eyes before merge
+offline
+Mira
+MI
+offline
+Björn
+BJ
+11:08
+on it, give me ten minutes
+Mira
+MI
+11:08
+the core of the change is the outbox
+Ada
+AD
+11:08
+reads fine to me, the outbox keeps the order
+COMMANDS
+↑↓ move · tab complete · esc close
+/help
+ [command]
+built-in
+List commands, or explain one
+/me
+ <text>
+built-in
+Post an action in italics
+/shrug
+ [text]
+built-in
+Appends ¯\\_(ツ)_/¯ to your message
+/tableflip
+ [text]
+built-in
+Flip a table
+/unflip
+ [text]
+built-in
+Put a table back
+›
+/
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

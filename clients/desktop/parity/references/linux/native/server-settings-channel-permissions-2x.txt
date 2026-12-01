@@ -1,0 +1,51 @@
+Channels
+YOU
+ESC
+Profile
+New category
+Sign-in
+Edit #dev
+Devices
+No category
+Channel name
+Notifications
+dev
+#ship-talk
+Voice
+Up to 100 characters (fewer for some letters).
+#general
+Keyboard
+Topic
+Appearance
+AFK
+Privacy
+Shown under the channel name. Up to 1024 characters (fewer for	some letters). The host can read it.
+Diagnostics
+Text
+Category
+MIDGARD CREW
+Text
+#dev
+Overview
+Slow mode
+#design
+Roles
+Off
+Invites
+How long each person waits between messages. People who may	bypass slow mode do not wait.
+Voice
+Bot
+Lounge
+Music
+Bot channel
+The Bot joins this channel and can post here.
+Channels
+Permissions
+GIFs
+private channel
+Members
+Only the roles and people you add can see it, with the owner
+Self-service roles
+Cancel
+Save
+Welcome messages

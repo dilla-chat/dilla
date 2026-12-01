@@ -1188,8 +1188,8 @@ video files of the common types play in the conversation with **play {name}** ([
 files](voice.md#audio-and-video-files)). Every other file, SVG included, shows as a card with its name, its size and
 **save**.
 
-A GIF plays in the conversation; with reduced motion it stays still until you open it, and a GIF that is standing still
-carries a small "GIF" mark.
+A GIF plays in the conversation, only while it is at least half on screen; with reduced motion it stays still until
+you open it, and a GIF that is standing still carries a small "GIF" mark.
 
 ![map.png open full size, with its name and size, Save and Close](screenshots/attachments-lightbox.png)
 
@@ -1214,7 +1214,8 @@ the one above or below.
 Picking a GIF sends it at once, alone, as its own message with no text. The picker closes, focus goes back to the
 message field and "gif sent." is read out. Your draft and any files already in "files to send" stay as they were. A GIF
 that could not be sent goes back into "files to send" and the card says "not sent", so nothing is lost. GIFs animate in
-the picker, in messages and in the preview; with reduced motion they stay still.
+the picker, in messages and in the preview; with reduced motion they stay still. In the desktop app a GIF in a message
+plays only while it is on screen and shows its still after you scroll it away.
 
 In direct messages, GIFs are opt-in for each account on each device. Opening a DM makes no GIF requests.
 Pressing **gif** checks only which shared server has a Giphy key, starting with the one where you were most recently

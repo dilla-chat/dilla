@@ -1,0 +1,40 @@
+Self-service roles
+YOU
+ESC
+Profile
+ALLOW MEMBERS TO ASSIGN THESE ROLES
+Sign-in
+role number 13
+Devices
+role number 12
+Notifications
+role number 11
+role number 10
+Voice
+role number 09
+Keyboard
+role number 08
+Appearance
+role number 07
+Privacy
+role number 06
+Diagnostics
+role number 05
+THE LONG FELLOWSHIP OF THE	NORTHERN HARBOUR
+role number 04
+role number 03
+Roles
+role number 02
+Invites
+role number 01
+Members
+Publish a role panel
+Self-service roles
+Enter a reaction emoji beside each approved role to include. Leave a role blank to skip	it. The ready bot posts a message in the selected channel.
+Bans
+Ownership / Leave
+Text channel
+Choose a channel
+Publish role panel
+A ready bot installation with the Roles capability is required to publish a panel.
+No roles are self-service yet. Choose them below.

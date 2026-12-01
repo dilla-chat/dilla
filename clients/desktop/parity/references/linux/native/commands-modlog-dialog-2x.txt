@@ -1,0 +1,65 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+3
+Midgard Crew
+11:08
+1 online
+·
+0 in voice
+Moderation log
+MC
+general
+MI
+11:08
+AFK
+Load automatic cases
+Load manual evidence
+BJ
+11:08
+Close
+MI
+11:08
+the core of the change is the outbox
+Ada
+AD
+11:08
+reads fine to me, the outbox keeps the order
+Björn
+BJ
+11:08
+approved, merging after ci
+Mira
+MI
+11:08
+thanks both
+Ada
+AD
+11:08
+ci is green, the tag goes out this afternoon
+Björn
+BJ
+11:08
+I'll upgrade the server tonight
+Mira
+MI
+11:08
+perfect, nothing else from me
+dilla
+BOT
+D
+11:08
+Moderation history opened.
+Done
+Only you can see this
+Dismiss
+›
+Message #general
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

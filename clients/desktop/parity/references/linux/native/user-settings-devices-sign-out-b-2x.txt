@@ -1,0 +1,39 @@
+Devices
+YOU
+ESC
+Every device that holds your keys.
+Profile
+Sign-in
+Chrom
+Sign out and remove this device?
+Sign out
+active
+Devices
+This device is removed from your account and its data here is	cleared. You can sign in again later with your password and	recovery key. Enter the key to confirm.
+Notifications
+Unnam
+Remove
+5048c3
+Voice
+Recovery key
+Keyboard
+Appearance
+0 of 52 characters
+Privacy
+Diagnostics
+Close
+Sign out
+MIDGARD CREW
+Overview
+Roles
+Invites
+Bot
+Music
+Channels
+GIFs
+Members
+Self-service roles
+Welcome messages
+Join roles
+Moderation log
+Bans

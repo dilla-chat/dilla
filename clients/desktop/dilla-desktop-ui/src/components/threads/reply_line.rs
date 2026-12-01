@@ -148,33 +148,27 @@ mod tests {
     }
 
     thread_local! {
-        /// The boxes of every text line the test window painted, in paint order.
-        static LINES: std::cell::RefCell<Vec<gpui::Bounds<gpui::Pixels>>> =
+        /// The right edge of the last glyph of every row of text the test window painted, in paint order.
+        static EDGES: std::cell::RefCell<Vec<gpui::Pixels>> =
             const { std::cell::RefCell::new(Vec::new()) };
     }
 
-    fn probe() -> gpui::AnyElement {
-        gpui::canvas(
-            |bounds, _, _| LINES.with(|l| l.borrow_mut().push(bounds)),
-            |_, (), _, _| {},
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .into_any_element()
+    fn row(_: &mut gpui::Window, paint: &gpui::TextPaint<'_>) {
+        if let Some(last) = paint.glyphs.last() {
+            EDGES.with(|e| e.borrow_mut().push(last.x1));
+        }
     }
 
     /// threads/reply-chip-b: a 400-character excerpt in a 600px row is cut at the row's edge (the line shrinks below its
     /// text, which `text-overflow: ellipsis` then ends with "…"): the excerpt's line box ends inside the row.
     #[gpui::test]
     fn a_long_excerpt_ends_in_an_ellipsis(cx: &mut gpui::TestAppContext) {
-        crate::text::set_hooks(crate::text::Hooks {
-            probe: Some(probe),
-            ..Default::default()
+        gpui::set_paint_probe(gpui::PaintProbe {
+            text: Some(row),
+            opaque_quad: None,
         });
         let window = cx.add_empty_window();
-        LINES.with(|l| l.borrow_mut().clear());
+        EDGES.with(|e| e.borrow_mut().clear());
         window.draw(
             gpui::point(px(0.0), px(0.0)),
             gpui::size(
@@ -190,15 +184,14 @@ mod tests {
                 ))
             },
         );
-        let lines = LINES.with(|l| l.borrow().clone());
+        let edges = EDGES.with(|e| e.borrow().clone());
         // The author, then the excerpt.
-        let excerpt = lines.last().expect("the excerpt was painted");
+        let excerpt = *edges.last().expect("the excerpt was painted");
         assert!(
-            excerpt.right() <= px(600.0) + px(0.01),
-            "the excerpt's box ends at {:?}, past the 600px row",
-            excerpt.right()
+            excerpt <= px(600.0) + px(0.01),
+            "the excerpt's glyphs end at {excerpt:?}, past the 600px row",
         );
         // Its natural width is 400 characters of 11.5px mono; it was cut well short of that.
-        assert!(excerpt.size.width < px(400.0 * 11.5 * 0.6));
+        assert!(excerpt < px(400.0 * 11.5 * 0.6));
     }
 }

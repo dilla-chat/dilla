@@ -14,7 +14,7 @@
 //
 //   node scripts/go-shard.mjs plan [SET...]                        the shards of each set with their expected seconds
 //   node scripts/go-shard.mjs run SET SHARD [--dry-run] -- FLAGS   run shard SHARD (1-based) of SET with go test FLAGS
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { availableParallelism } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -82,17 +82,43 @@ function goList(pattern, race) {
   });
 }
 
+const readDirents = (dir) => readdirSync(dir, { withFileTypes: true });
+const skippedDir = (name) => name === 'target' || name === 'node_modules' || name === 'testdata' || name.startsWith('.') || name.startsWith('_');
+
+/** Whether `dir` holds a `.go` file of this module: no go.mod of its own, and Go files here or in a plain subdirectory. */
+function holdsModuleGo(dir, readdir) {
+  const entries = readdir(dir);
+  if (entries.some((e) => e.name === 'go.mod')) return false;
+  if (entries.some((e) => !e.isDirectory() && e.name.endsWith('.go'))) return true;
+  return entries.some((e) => e.isDirectory() && !skippedDir(e.name) && holdsModuleGo(join(dir, e.name), readdir));
+}
+
+/**
+ * The patterns that cover this module without `./...`: `go list ./...` walks every directory below the root before it
+ * filters, so it enters Rust's target/ and fails when a build's temp dir vanishes mid-walk. Naming each top-level
+ * directory with Go files (`./cmd/...`) means the walk never starts in target/, node_modules, a dot or underscore
+ * directory, or a nested module. `.` stands for the root's own package when it has `.go` files.
+ */
+export function moduleRoots(root, { readdir = readDirents } = {}) {
+  const entries = readdir(root);
+  const roots = entries.some((e) => !e.isDirectory() && e.name.endsWith('.go')) ? ['.'] : [];
+  const dirs = entries.filter((e) => e.isDirectory() && !skippedDir(e.name)).map((e) => e.name).sort();
+  for (const name of dirs) if (holdsModuleGo(join(root, name), readdir)) roots.push(`./${name}/...`);
+  return roots;
+}
+
 /**
  * The packages of a set with their tests: [{ pkg: './x/y', importPath, run, tests: [names] }], sorted by pkg. Only
  * packages with test files are kept, and for an entry with `run` only those with a matching test.
  */
-export function discover(setName, { race = true, list = goList, read = (file) => readFileSync(file, 'utf8') } = {}) {
+export function discover(setName, { race = true, list = goList, read = (file) => readFileSync(file, 'utf8'), readdir = readDirents, root = ROOT } = {}) {
   const set = SETS[setName];
   if (set === undefined) throw new Error(`unknown set "${setName}"; known: ${Object.keys(SETS).join(', ')}`);
   const found = new Map();
   for (const entry of set.packages) {
     const filter = entry.run === undefined ? null : new RegExp(entry.run);
-    for (const row of list(entry.pattern, race)) {
+    const patterns = entry.pattern === './...' ? moduleRoots(root, { readdir }) : [entry.pattern];
+    for (const row of patterns.flatMap((pattern) => list(pattern, race))) {
       const rel = relative(ROOT, row.dir).split(sep).join('/');
       const pkg = rel === '' ? '.' : `./${rel}`;
       if ((entry.exclude ?? []).includes(pkg) || row.files.length === 0) continue;

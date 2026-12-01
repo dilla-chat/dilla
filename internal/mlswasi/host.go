@@ -173,6 +173,19 @@ type Runtime struct {
 // of GOMAXPROCS alone left a 1-vCPU host with a pool the cache could drain.
 const MinDefaultPoolSize = 2
 
+// cacheMu serialises wazero.NewCompilationCacheWithDir. wazero v1.12.0's
+// version.GetWazeroVersion fills a package variable on first use without a
+// lock, and the cache constructor is the first thing to call it, so two
+// runtimes built at once (parallel hosts in one test binary) raced on it.
+// Every later read happens after this lock, so it orders them too.
+var cacheMu sync.Mutex
+
+func newCompilationCache(dir string) (wazero.CompilationCache, error) {
+	cacheMu.Lock()
+	defer cacheMu.Unlock()
+	return wazero.NewCompilationCacheWithDir(dir)
+}
+
 // New compiles wasmBinary once (ahead of time, at startup, as wazero's own
 // guidance requires) and fills the instance pool.
 func New(ctx context.Context, wasmBinary []byte, opts Options) (*Runtime, error) {
@@ -183,7 +196,7 @@ func New(ctx context.Context, wasmBinary []byte, opts Options) (*Runtime, error)
 		rc = wazero.NewRuntimeConfigCompiler()
 	}
 	if opts.CacheDir != "" {
-		cache, err := wazero.NewCompilationCacheWithDir(opts.CacheDir)
+		cache, err := newCompilationCache(opts.CacheDir)
 		if err != nil {
 			return nil, fmt.Errorf("mlswasi: compilation cache %q: %w", opts.CacheDir, err)
 		}

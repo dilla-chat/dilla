@@ -861,6 +861,209 @@ fn delete_confirm_sends_once_and_toasts_a_refusal(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+// ---- a busy dialog whose request cannot be sent ----
+
+/// The copy of a request that could not be sent (`shell.banner.unreachable`).
+const UNREACHABLE: &str = "Couldn\u{2019}t reach the server. Try again.";
+
+/// Pumps the window until `pred` holds, failing when it takes longer than the 15 s deadline and its margin.
+fn until_within_30s(
+    vcx: &mut VisualTestContext,
+    what: &str,
+    mut pred: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    let started = Instant::now();
+    until(vcx, what, |vcx| {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "{what} took more than 30 s"
+        );
+        pred(vcx)
+    });
+}
+
+/// Ada, who owns the server, a window on her client, Bea's (Bj\u{f6}rn's) client in the same #general, and a message of
+/// Bea's that Ada's log holds stored.
+struct Moderation {
+    w: World,
+    ada: Rc<Client>,
+    bea: Client,
+    general: ChannelId,
+    theirs: MessageId,
+}
+
+fn moderation_world(tag: &str) -> Moderation {
+    let w = world(tag, 0);
+    let ada = Rc::new(w.start(&w.ada));
+    let bea = w.start(&w.bjorn);
+    let general = w.general(&ada);
+    w.general(&bea);
+    w.open(&ada, general);
+    w.open(&bea, general);
+    let theirs = w.send(&bea, general, "Bea's message");
+    Moderation {
+        w,
+        ada,
+        bea,
+        general,
+        theirs,
+    }
+}
+
+impl Moderation {
+    /// Ada's gateway comes back and she sends a message that Bea reads: everything queued on the dropped link has been
+    /// written by then if it was ever going to be. Answers what each of them holds of Bea's message.
+    fn after_the_link_is_back(&self) -> (TimelineItem, TimelineItem) {
+        self.ada.reconnect();
+        self.w.send(&self.ada, self.general, "Ada is back");
+        self.w.stored(&self.bea, self.general, "Ada is back");
+        (
+            by_id(&self.ada, self.general, self.theirs).expect("Ada still holds it"),
+            by_id(&self.bea, self.general, self.theirs).expect("Bea still holds it"),
+        )
+    }
+}
+
+/// Ada asks to remove Bea's message for everyone while her gateway is down and confirms. The request is never written,
+/// so after 15 s the dialog is not busy any more, Escape closes it, and the window's toast says the server could not
+/// be reached. After the link is back the message is still there on both sides: the removal never landed.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_busy_dialog_unlocks_when_its_request_cannot_be_sent(cx: &mut TestAppContext) {
+    use dilla_desktop::screens::messages::{actions::MODERATE_REMOVE, ui::ModPhase};
+    let m = moderation_world("polish2-busy");
+    let (app, vcx) = window_on(cx, &m.w.ada, &m.ada);
+    until(vcx, "the shell", |vcx| {
+        app.read_with(vcx, |a, _| a.shell().is_some())
+    });
+    go_to(&app, vcx, m.w.community, m.general);
+    let item = until_item(vcx, &m.ada, m.general, m.theirs, "Ada holds it", |i| {
+        i.seq.is_some()
+    });
+    run_action(&app, vcx, &item, MODERATE_REMOVE);
+    assert!(message_ui(vcx, |ui| ui.moderating.is_some()), "asks first");
+    vcx.update(|window, cx| {
+        let ui = dilla_desktop::screens::messages::ui::handle(window, cx).expect("the log drew");
+        let reason = ui.read(cx).moderating.as_ref().unwrap().reason.clone();
+        reason.update(cx, |s, cx| s.set_value("spam", window, cx));
+    });
+
+    m.ada.disconnect();
+    pump(vcx);
+    let confirm = vcx
+        .debug_bounds("message-moderate-confirm")
+        .expect("the dialog's Remove is drawn");
+    vcx.simulate_click(confirm.center(), gpui::Modifiers::none());
+    assert!(
+        message_ui(vcx, |ui| ui
+            .moderating
+            .as_ref()
+            .is_some_and(|m| m.phase == ModPhase::Sending)),
+        "the dialog is busy while its request waits"
+    );
+    until_within_30s(vcx, "the dialog unlocked", |vcx| {
+        message_ui(vcx, |ui| {
+            ui.moderating
+                .as_ref()
+                .is_some_and(|m| m.phase == ModPhase::Confirm)
+        })
+    });
+    let id = vcx.update(|window, _| window.window_handle().window_id());
+    let toast = vcx.update(|_, cx| dilla_desktop_ui::components::toast::current_in(id, cx));
+    assert_eq!(toast.as_deref(), Some(UNREACHABLE), "the toast says why");
+    vcx.simulate_keystrokes("escape");
+    pump(vcx);
+    assert!(
+        message_ui(vcx, |ui| ui.moderating.is_none()),
+        "Escape closes the dialog"
+    );
+
+    let (hers, theirs) = m.after_the_link_is_back();
+    assert_eq!(
+        hers.state,
+        TimelineItemState::Ok,
+        "the removal never landed"
+    );
+    assert_eq!(theirs.state, TimelineItemState::Ok, "nor for Bea");
+    drop(app);
+    m.bea.stop();
+}
+
+/// The same for a `ConfirmDialog`: Ada kicks Bea while her gateway is down. The dialog unlocks after 15 s with the
+/// copy inline, Escape closes it, and Bea is still a member once the link is back.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_confirm_dialog_unlocks_the_same_way(cx: &mut TestAppContext) {
+    use dilla_desktop::screens::members;
+    let m = moderation_world("polish2-kick");
+    let (app, vcx) = window_on(cx, &m.w.ada, &m.ada);
+    until(vcx, "the shell", |vcx| {
+        app.read_with(vcx, |a, _| a.shell().is_some())
+    });
+    go_to(&app, vcx, m.w.community, m.general);
+    let (community, bea) = (
+        CommunityId(m.w.community),
+        dilla_client::state::UserId(m.w.bjorn.user_id),
+    );
+    let id = vcx.update(|window, _| window.window_handle().window_id());
+    until(vcx, "Ada holds the member list", |_| {
+        m.ada
+            .state()
+            .borrow()
+            .members
+            .get(&community)
+            .is_some_and(|l| l.iter().any(|x| x.user_id == bea))
+    });
+    // An active window: a dialog takes the focus only in one that has it.
+    vcx.update(|window, _| window.activate_window());
+    vcx.update(|window, cx| members::choose(id, community, bea, "kick", window, cx));
+    pump(vcx);
+    assert!(
+        vcx.update(|_, cx| members::moderation_dialog(id, cx))
+            .is_some(),
+        "the kick asks first"
+    );
+
+    m.ada.disconnect();
+    vcx.update(|_, cx| members::confirm(id, cx));
+    assert_eq!(
+        vcx.update(|_, cx| members::moderation_dialog(id, cx)),
+        Some((true, None)),
+        "the dialog is busy while its request waits"
+    );
+    until_within_30s(vcx, "the dialog unlocked", |vcx| {
+        vcx.update(|_, cx| members::moderation_dialog(id, cx))
+            .is_some_and(|(busy, _)| !busy)
+    });
+    assert_eq!(
+        vcx.update(|_, cx| members::moderation_dialog(id, cx)),
+        Some((false, Some(UNREACHABLE.to_owned()))),
+        "the dialog shows why, inline"
+    );
+    // Escape with the focus in the dialog closes it (the members pane let the key through to the dialog).
+    pump(vcx);
+    vcx.simulate_keystrokes("escape");
+    pump(vcx);
+    assert!(
+        vcx.update(|_, cx| members::moderation_dialog(id, cx))
+            .is_none(),
+        "Escape closes the unlocked dialog"
+    );
+
+    m.after_the_link_is_back();
+    assert!(
+        m.ada
+            .state()
+            .borrow()
+            .members
+            .get(&community)
+            .is_some_and(|l| l.iter().any(|x| x.user_id == bea)),
+        "the kick never landed"
+    );
+    drop(app);
+    m.bea.stop();
+}
+
 // ---- two devices of one account, and restarts ----
 
 /// A new device of Ada's on the data root `root`: the sign-in's login, authenticator code and recovery key (the app's

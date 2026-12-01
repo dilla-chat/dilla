@@ -29,6 +29,7 @@ use super::model;
 use super::welcome::WelcomeDraft;
 pub(super) mod draw;
 use crate::router::ServerSection;
+use crate::screens::messages::actions::failure_text;
 use crate::screens::shell::Clock;
 use crate::strings::{t, tf};
 
@@ -858,7 +859,7 @@ impl Body {
         self.dialogue_busy = true;
         self.dialogue_error = None;
         let name = self.server_name();
-        let reply = client.server_admin().leave(self.community);
+        let reply = dilla_client::waited(|| client.server_admin().leave(self.community));
         self.run(reply, window, cx, move |this, result, _, cx| {
             this.dialogue_busy = false;
             match result {
@@ -868,8 +869,12 @@ impl Body {
                     cx.emit(BodyEvent::Gone);
                 }
                 Err(e) => {
-                    this.dialogue_error =
-                        Some(tf("admin.leave.error.other", &[("code", &e.code)]).into());
+                    this.dialogue_error = Some(
+                        dialogue_failure(&e, || {
+                            tf("admin.leave.error.other", &[("code", &e.code)])
+                        })
+                        .into(),
+                    );
                 }
             }
             cx.notify();
@@ -888,7 +893,7 @@ impl Body {
         self.dialogue_busy = true;
         self.dialogue_error = None;
         let name = self.server_name();
-        let reply = client.server_admin().delete_community(self.community);
+        let reply = dilla_client::waited(|| client.server_admin().delete_community(self.community));
         self.run(reply, window, cx, move |this, result, _, cx| {
             this.dialogue_busy = false;
             match result {
@@ -899,11 +904,13 @@ impl Body {
                 }
                 Err(e) => {
                     this.dialogue_error = Some(
-                        if e.forbidden() {
-                            t("admin.delete.error.forbidden").to_owned()
-                        } else {
-                            tf("admin.delete.error.other", &[("code", &e.code)])
-                        }
+                        dialogue_failure(&e, || {
+                            if e.forbidden() {
+                                t("admin.delete.error.forbidden").to_owned()
+                            } else {
+                                tf("admin.delete.error.other", &[("code", &e.code)])
+                            }
+                        })
                         .into(),
                     );
                 }
@@ -930,7 +937,8 @@ impl Body {
         self.dialogue_busy = true;
         self.dialogue_error = None;
         let name = self.server_name();
-        let reply = client.server_admin().transfer_ownership(self.community, to);
+        let reply =
+            dilla_client::waited(|| client.server_admin().transfer_ownership(self.community, to));
         self.run(reply, window, cx, move |this, result, _, cx| {
             this.dialogue_busy = false;
             match result {
@@ -946,13 +954,15 @@ impl Body {
                 }
                 Err(e) => {
                     this.dialogue_error = Some(
-                        if e.status_is(404) {
-                            tf("admin.transfer.error.gone", &[("server", &name)])
-                        } else if e.forbidden() {
-                            t("admin.transfer.error.forbidden").to_owned()
-                        } else {
-                            tf("admin.transfer.error.other", &[("code", &e.code)])
-                        }
+                        dialogue_failure(&e, || {
+                            if e.status_is(404) {
+                                tf("admin.transfer.error.gone", &[("server", &name)])
+                            } else if e.forbidden() {
+                                t("admin.transfer.error.forbidden").to_owned()
+                            } else {
+                                tf("admin.transfer.error.other", &[("code", &e.code)])
+                            }
+                        })
                         .into(),
                     );
                 }
@@ -1185,14 +1195,18 @@ impl Body {
         };
         self.dialogue_busy = true;
         self.dialogue_error = None;
-        let reply = client.server_admin().delete_channel(channel);
+        let reply = dilla_client::waited(|| client.server_admin().delete_channel(channel));
         self.run(reply, window, cx, |this, result, _, cx| {
             this.dialogue_busy = false;
             match result {
                 Ok(()) => this.dialogue = Dialogue::None,
                 Err(e) => {
-                    this.dialogue_error =
-                        Some(tf("admin.channelDelete.error.other", &[("code", &e.code)]).into());
+                    this.dialogue_error = Some(
+                        dialogue_failure(&e, || {
+                            tf("admin.channelDelete.error.other", &[("code", &e.code)])
+                        })
+                        .into(),
+                    );
                 }
             }
             cx.notify();
@@ -1265,9 +1279,11 @@ impl Body {
             .state
             .channel(channel)
             .map_or_else(String::new, |c| c.name.clone());
-        let reply = client
-            .server_admin()
-            .set_channel_private(channel, make_private);
+        let reply = dilla_client::waited(|| {
+            client
+                .server_admin()
+                .set_channel_private(channel, make_private)
+        });
         self.run(reply, window, cx, move |this, result, _, cx| {
             this.dialogue_busy = false;
             match result {
@@ -1277,7 +1293,8 @@ impl Body {
                 }
                 Err(e) => {
                     this.dialogue = Dialogue::Edit(channel);
-                    this.dialogue_error = Some(permission_error(&e).into());
+                    this.dialogue_error =
+                        Some(dialogue_failure(&e, || permission_error(&e)).into());
                 }
             }
             cx.notify();
@@ -1578,6 +1595,16 @@ fn gif_error(e: &AdminError) -> String {
         t("gif.settings.forbidden").to_owned()
     } else {
         tf("gif.settings.error", &[("code", &e.code)])
+    }
+}
+
+/// What a refused dialogue request says: the unreachable-server copy for `E_NETWORK` (the request could not be sent in
+/// time), else `otherwise` (the dialogue's own line by the refusal).
+fn dialogue_failure(e: &AdminError, otherwise: impl FnOnce() -> String) -> String {
+    if e.code == "E_NETWORK" {
+        failure_text(&e.code)
+    } else {
+        otherwise()
     }
 }
 

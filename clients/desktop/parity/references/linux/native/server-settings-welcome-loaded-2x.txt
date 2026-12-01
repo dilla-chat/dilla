@@ -1,0 +1,33 @@
+Welcome messages
+YOU
+ESC
+Profile
+Choose a text channel and the message the bot posts when a member joins.
+Sign-in
+Welcome channel
+general
+Devices
+Notifications
+Welcome message
+Voice
+Welcome {member} to {server}!
+Keyboard
+Appearance
+Privacy
+Diagnostics
+Available placeholders: {member}, {server}, {channel}.
+MIDGARD CREW
+Reload settings
+Overview
+Roles
+Invites
+Bot
+Music
+Channels
+GIFs
+Members
+Self-service roles
+Welcome messages
+Not saved yet
+Reset
+Save

@@ -1,8 +1,8 @@
 {
   "name": "voice/person-menu",
   "window": [
-    1280,
-    800
+    1440,
+    900
   ],
   "viewer": "ada",
   "route": "/c/{midgard}/{midgard/lounge}",

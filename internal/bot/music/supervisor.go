@@ -507,6 +507,12 @@ func (s *Supervisor) ApplyPersistedSnapshot(ctx context.Context, committed State
 		}
 		return s.revision, nil
 	}
+	if expected < s.revision && (!startPlayback || s.playback != nil) {
+		// The Supervisor saved on top of this committed revision while the hand-off waited for the lock (an advance that
+		// adopted it, advanceLocked): every Supervisor save sits on the revision it last saw, so the snapshot is already
+		// included. A /play that found nothing playing answers unavailable either way (it needs the start below).
+		return s.revision, nil
+	}
 	if expected <= s.revision {
 		if expected == s.revision && !startPlayback {
 			return s.revision, nil
@@ -959,33 +965,45 @@ func (s *Supervisor) monitor(p Playback, budget *startBudget) {
 // advanceLocked completes the current track after its clean end and starts the next one. Complete runs against a
 // playing base; wasPaused (an EOF that won the race with Pause) keeps the successor paused.
 func (s *Supervisor) advanceLocked(budget *startBudget, wasPaused bool) []SkippedTrack {
-	base := cloneState(s.state)
-	if wasPaused {
-		base.Paused = false
-	}
-	next, applyErr := Apply(base, s.state.Revision, Operation{Kind: OpComplete, NowMS: time.Now().UnixMilli()})
-	if applyErr != nil {
-		_ = s.pauseLocked(s.ctx)
-		s.signalLocked()
-		return nil
-	}
-	if wasPaused {
-		next.Paused = true
-		next.PositionAtMS = 0
-	}
 	// The save's notice (DeferNotice) goes out once the next track's start returns, or after advanceNoticeLimit if that
 	// is sooner: the listeners' reads it sets off would otherwise run on the Bot's helper between the start's own calls
 	// (advance_notice.go). The save is on the audible path (the next track waits for it), so it is interactive on the
 	// helper's gate, not background work.
 	saveCtx, flushNotices := withDeferredNotices(client.WithInteractive(s.ctx))
 	defer flushNotices()
-	saveBegan := time.Now()
-	revision, saveErr := s.store.Save(saveCtx, s.channel, s.revision, next)
-	s.logAdvanceSave(saveErr, time.Since(saveBegan))
-	if saveErr != nil {
-		_ = s.pauseLocked(s.ctx)
-		s.signalLocked()
-		return nil
+	var next State
+	var revision uint64
+	for attempt := 0; ; attempt++ {
+		base := cloneState(s.state)
+		if wasPaused {
+			base.Paused = false
+		}
+		var applyErr error
+		next, applyErr = Apply(base, s.state.Revision, Operation{Kind: OpComplete, NowMS: time.Now().UnixMilli()})
+		if applyErr != nil {
+			_ = s.pauseLocked(s.ctx)
+			s.signalLocked()
+			return nil
+		}
+		if wasPaused {
+			next.Paused = true
+			next.PositionAtMS = 0
+		}
+		saveBegan := time.Now()
+		var saveErr error
+		revision, saveErr = s.store.Save(saveCtx, s.channel, s.revision, next)
+		s.logAdvanceSave(saveErr, time.Since(saveBegan))
+		if saveErr == nil {
+			break
+		}
+		// A command's enqueue commits to the store before its hand-off reaches this Supervisor, so a track that ends in
+		// that window finds the store ahead of s.revision. The queue it holds is the user's: adopt it and complete
+		// again, rather than pausing the player and leaving the track that was just queued unplayed.
+		if attempt >= advanceSaveRetries || !s.adoptNewerStoredLocked() {
+			_ = s.pauseLocked(s.ctx)
+			s.signalLocked()
+			return nil
+		}
 	}
 	s.state, s.revision = next, revision
 	var skipped []SkippedTrack
@@ -1008,6 +1026,22 @@ func (s *Supervisor) advanceLocked(budget *startBudget, wasPaused bool) []Skippe
 	}
 	s.signalLocked()
 	return skipped
+}
+
+// advanceSaveRetries bounds how many newer stored revisions one advance adopts before it gives up and pauses.
+const advanceSaveRetries = 2
+
+// adoptNewerStoredLocked adopts the stored state when the store holds a newer revision than the one this Supervisor
+// runs on, and reports whether it did. A failed read adopts nothing.
+func (s *Supervisor) adoptNewerStoredLocked() bool {
+	loadCtx, cancel := context.WithTimeout(client.WithInteractive(s.ctx), 5*time.Second)
+	defer cancel()
+	stored, revision, err := s.store.Load(loadCtx, s.channel)
+	if err != nil || revision <= s.revision {
+		return false
+	}
+	s.adoptLocked(stored, revision)
+	return true
 }
 
 // logAdvanceSave logs the advance's durable save: its stage, class and duration only.

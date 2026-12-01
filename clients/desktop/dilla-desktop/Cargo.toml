@@ -13,7 +13,7 @@ workspace = true
 [features]
 # Test-only automation interface (src/automation.rs): a headless window driven over stdin/stdout, with
 # screenshots. It needs GPUI's test-support renderer, so release builds never enable it.
-automation = ["test-hooks", "dilla-client/testing", "gpui/test-support", "gpui-platform/test-support"]
+automation = ["test-hooks", "dilla-client/testing", "gpui/test-support", "gpui-platform/test-support", "dilla-desktop-ui/probe"]
 # The AppView hooks the tests drive (review M6: `forget_from_forced` signs out and wipes, so release builds do not have
 # it). The crate's own tests turn it on through the dev-dependency on itself below.
 test-hooks = []
@@ -81,9 +81,10 @@ gpui-linux = { package = "gpui-pre-linux", version = "=0.3.12", default-features
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "print", "global_shortcuts"] }
 rustix = { version = "1", features = ["fs"] }
 # System-wide shortcuts (src/native/global_keys, #161, D4, D8): X11's observer reads XInput2 raw key events on its own
-# connection; the Wayland portal's session runs on its own thread with futures-lite's block_on (ashpd's async-io). Both in
-# the lock already (x11rb through gpui-pre-linux, futures-lite through zbus).
-x11rb = { version = "0.13", features = ["xinput"] }
+# connection, through the XKB layout group in use (polish 2 §4; gpui-pre-linux enables x11rb's xkb already); the Wayland
+# portal's session runs on its own thread with futures-lite's block_on (ashpd's async-io). Both in the lock already
+# (x11rb through gpui-pre-linux, futures-lite through zbus).
+x11rb = { version = "0.13", features = ["xinput", "xkb"] }
 futures-lite = "2"
 # GPUI parity Package 5: the tray as a StatusNotifierItem (pure D-Bus on zbus, which ashpd already brings, on async-io
 # as ashpd does; no GTK, no libappindicator), and the launcher badge's Unity LauncherEntry signal on the same zbus.
@@ -115,9 +116,11 @@ raw-window-handle = "0.6"
 # Printing on Windows (src/print.rs): the system's print dialog and GDI. Already in the lock. The parity plan's
 # Package 6 (native/single_instance.rs: the handover's named pipe) adds Security, Storage_FileSystem, System_IO and
 # System_Pipes; Package 7 (native/permissions.rs: the privacy settings) adds System_Registry. Desktop polish 1 Task 15
-# (native/global_keys/windows.rs: the WH_KEYBOARD_LL hook) adds System_LibraryLoader and UI_Input_KeyboardAndMouse.
+# (native/global_keys/windows.rs: the WH_KEYBOARD_LL hook) adds System_LibraryLoader and UI_Input_KeyboardAndMouse;
+# polish 2 §4 (the same file: the foreground window's layout, re-read on EVENT_SYSTEM_FOREGROUND) adds UI_Accessibility
+# for SetWinEventHook.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 # The video player's parity shots run in their own `main` on the main thread (GPUI's macOS platform requires it).
 [[test]]

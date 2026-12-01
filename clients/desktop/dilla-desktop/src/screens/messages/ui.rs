@@ -850,9 +850,12 @@ impl MessageUi {
             cx.notify();
             return;
         };
-        let job = client.moderation().run(move |mo| async move {
-            mo.remove_message(channel, msg, seq, &reason, &excerpt)
-                .await
+        // The removal opts in to the unsent deadline: a socket that cannot take it fails it `E_NETWORK` after 15 s.
+        let job = dilla_client::waited(|| {
+            client.moderation().run(move |mo| async move {
+                mo.remove_message(channel, msg, seq, &reason, &excerpt)
+                    .await
+            })
         });
         let shown_in = Some(window.window_handle().window_id());
         cx.spawn(async move |this, cx| {
@@ -871,10 +874,7 @@ impl MessageUi {
                     Ok(outcome) => m.take(outcome),
                     Err(e) => {
                         m.phase = ModPhase::Confirm;
-                        let text = crate::strings::tf(
-                            "shell.banner.commandError",
-                            &[("code", e.code.as_str())],
-                        );
+                        let text = super::actions::failure_text(&e.code);
                         dilla_desktop_ui::components::toast::show_toast_in(shown_in, text, cx);
                     }
                 }
@@ -902,26 +902,29 @@ impl MessageUi {
         let msg = m.msg;
         let unknown = m.removal == Some(Removal::Unknown);
         let (community, reason, excerpt) = (m.community, m.sent_reason.clone(), m.excerpt.clone());
-        let job = client.moderation().run(move |mo| async move {
-            if unknown {
-                // manual-removal.ts `resolveManualRemoval`: any failure is an unknown outcome.
-                Ok(mo.resolve_removal(proof).await.unwrap_or(RemovalOutcome {
-                    removal: Removal::Unknown,
-                    proof_request_id: proof,
-                    evidence_request_id: None,
-                    evidence: Evidence::Unknown,
-                }))
-            } else {
-                let (request, evidence) = mo
-                    .send_removal_evidence(community, proof, &reason, &excerpt)
-                    .await;
-                Ok(RemovalOutcome {
-                    removal: Removal::Accepted,
-                    proof_request_id: proof,
-                    evidence_request_id: Some(request),
-                    evidence,
-                })
-            }
+        // The retry (and its evidence, the dialog's own sealed request) opts in to the unsent deadline too.
+        let job = dilla_client::waited(|| {
+            client.moderation().run(move |mo| async move {
+                if unknown {
+                    // manual-removal.ts `resolveManualRemoval`: any failure is an unknown outcome.
+                    Ok(mo.resolve_removal(proof).await.unwrap_or(RemovalOutcome {
+                        removal: Removal::Unknown,
+                        proof_request_id: proof,
+                        evidence_request_id: None,
+                        evidence: Evidence::Unknown,
+                    }))
+                } else {
+                    let (request, evidence) = mo
+                        .send_removal_evidence(community, proof, &reason, &excerpt)
+                        .await;
+                    Ok(RemovalOutcome {
+                        removal: Removal::Accepted,
+                        proof_request_id: proof,
+                        evidence_request_id: Some(request),
+                        evidence,
+                    })
+                }
+            })
         });
         cx.spawn(async move |this, cx| {
             let answer = job.await;

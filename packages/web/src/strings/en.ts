@@ -329,6 +329,7 @@ export const en = {
   // Final review M5 (new copy, for Jonas's approval): the server speaks only an older protocol than this app.
   'shell.banner.instanceTooOld': 'This server needs an update before this app can connect. Ask its admin.',
   'shell.banner.commandError': 'That did not work ({code}). Try again, or reload the page.',
+  'shell.banner.unreachable': 'Couldn’t reach the server. Try again.',
   'update.failed': 'The update is ready, but this tab could not save your work. Try again.',
   'update.restoreFailed': 'The update is ready, but this tab could not restore your work. Try again.',
   'update.retry': 'Try update again',

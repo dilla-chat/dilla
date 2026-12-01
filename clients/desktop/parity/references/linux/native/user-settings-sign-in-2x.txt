@@ -1,0 +1,38 @@
+Sign-in
+YOU
+ESC
+Profile
+Password and second factors for new devices.
+Sign-in
+Devices
+Password
+Change
+Changed Sep 28, 2026, 11:08
+Notifications
+Authenticator app
+Remove
+Voice
+Added Oct 13, 2026
+Keyboard
+Passkeys
+Add passkey
+Appearance
+Work laptop
+Remove
+Privacy
+Oct 31, 2026
+Diagnostics
+Backup codes
+New codes
+8 of 10 left
+MIDGARD CREW
+Overview
+Roles
+Invites
+Bot
+Music
+Channels
+GIFs
+Members
+Self-service roles
+Welcome messages

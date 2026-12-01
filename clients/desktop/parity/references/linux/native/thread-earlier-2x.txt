@@ -1,0 +1,88 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+3
+Thread
+Midgard Crew
+#general
+1 online
+·
+0 in voice
+Ada
+11:08
+AD
+MC
+release plan: cut on friday, voice	e2e on all three platforms first
+general
+AFK
+201 REPLIES
+Load earlier
+Ada
+11:08
+AD
+reply 1
+Mira
+11:08
+MI
+reply 2
+Björn
+11:08
+BJ
+reply 3
+Ada
+11:08
+AD
+reply 4
+Welcome to #general
+Mira
+11:08
+MI
+This is the start of #general.
+reply 5
+Björn
+11:08
+TODAY
+BJ
+reply 6
+Ada
+AD
+11:08
+release plan: cut on friday, voice e2e on all three platforms first
+Ada
+11:08
+AD
+reply 7
+201 replies
+· last 11:11
+Mira
+11:08
+MI
+Mira
+reply 8
+MI
+11:08
+I pushed the fix for the sealed-command retry
+Björn
+11:08
+BJ
+Björn
+reply 9
+BJ
+11:11
+on it, give me ten minutes
+Ada
+11:08
+AD
+reply 10
+›
+Message #general
+send ↵
+Ada
+⇧↵ new line
+›
+Reply in thread
+AD
+idle

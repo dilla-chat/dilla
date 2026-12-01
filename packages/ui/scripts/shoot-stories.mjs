@@ -2,7 +2,7 @@
 //
 //   node packages/ui/scripts/shoot-stories.mjs <port> <out-dir> <story-id-prefix>…
 //
-// Serves packages/ui/storybook-static on 127.0.0.1:<port>, opens every story of
+// Serves packages/ui/storybook-static as 127.0.0.1:<port> from inside the browser (no socket), opens every story of
 // index.json whose id starts with one of the prefixes in each theme with
 // Playwright Chromium at 1280×800, and writes <out-dir>/<story id>.<theme>.png.
 // Exits 1 when a prefix matched no story or a story page logged an error.
@@ -11,7 +11,6 @@
 // browser checker (scripts/check-stories.mjs), and its play asserts that: such a story
 // is shot only in a pass at that viewport and skipped, by name, in any other.
 import { themes } from '../../design-tokens/src/tokens.ts';
-import http from 'node:http';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -116,38 +115,52 @@ export async function resolveExistingInRoot(root, urlPath) {
   }
 }
 
-function notFound(res) {
-  res.writeHead(404, { 'content-length': '0' });
-  res.end();
+/** Every regular file under root, read into memory once, keyed by its decoded request path; a symlink that leaves root is left out. */
+export async function loadCatalog(root) {
+  const files = new Map();
+  async function visit(directory) {
+    for (const entry of await fsp.readdir(directory, { withFileTypes: true })) {
+      const file = path.join(directory, entry.name);
+      if (entry.isDirectory()) { await visit(file); continue; }
+      const urlPath = '/' + path.relative(root, file).split(path.sep).map(encodeURIComponent).join('/');
+      const real = await resolveExistingInRoot(root, urlPath);
+      if (real === null || !(await fsp.stat(real)).isFile()) continue;
+      files.set('/' + path.relative(root, file).split(path.sep).join('/'), { type: contentType(file), body: await fsp.readFile(real) });
+    }
+  }
+  await visit(root);
+  return files;
 }
 
-function startServer(root, port) {
-  const server = http.createServer(async (req, res) => {
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      res.writeHead(405, { 'content-length': '0', allow: 'GET, HEAD' });
-      res.end();
-      return;
-    }
-    const file = await resolveExistingInRoot(root, req.url ?? '/');
-    if (file === null) { notFound(res); return; }
-    let body;
-    try {
-      const st = await fsp.stat(file);
-      if (!st.isFile()) { notFound(res); return; }
-      body = await fsp.readFile(file);
-    } catch {
-      notFound(res);
-      return;
-    }
-    res.writeHead(200, { 'content-type': contentType(file), 'content-length': String(body.length) });
-    res.end(req.method === 'HEAD' ? undefined : body);
-  });
-  return new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, '127.0.0.1', () => {
-      server.off('error', reject);
-      resolve(server);
-    });
+/** The catalog file a request path names, or undefined (a 404), also for a malformed escape. */
+export function catalogEntry(files, pathname) {
+  if (pathname === '/') return files.get('/index.html');
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch (e) {
+    if (e instanceof URIError) return undefined;
+    throw e;
+  }
+  return files.get(decoded);
+}
+
+/**
+ * Answers every request the context makes to http://127.0.0.1:<port>/ from the catalog, inside the browser
+ * process. Nothing listens on the port: Chromium aborts each in-flight socket request, loopback included, with
+ * ERR_NETWORK_CHANGED when the host's network changes and does not retry a story's chunk or CSS, which left
+ * #storybook-root empty until the 60 s timeout. A request fulfilled here has no connection to abort, and the
+ * catalog is already in memory, so a starved host has no file I/O to wait on either.
+ */
+export async function serveFromDisk(context, port, root) {
+  const files = await loadCatalog(root);
+  await context.route(`http://127.0.0.1:${port}/**`, async route => {
+    const request = route.request();
+    const method = request.method();
+    if (method !== 'GET' && method !== 'HEAD') { await route.fulfill({ status: 405, headers: { allow: 'GET, HEAD' } }); return; }
+    const file = catalogEntry(files, new URL(request.url()).pathname);
+    if (file === undefined) { await route.fulfill({ status: 404 }); return; }
+    await route.fulfill({ status: 200, contentType: file.type, body: method === 'HEAD' ? Buffer.alloc(0) : file.body });
   });
 }
 
@@ -161,12 +174,12 @@ export async function shoot({ port, outDir, prefixes, root, viewport = VIEWPORT 
   const consoleErrors = [];
   const skipped = [];
   let written = 0;
-  const server = await startServer(root, port);
   let browser;
   try {
     const { chromium } = await import('playwright');
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({ viewport, deviceScaleFactor: 1 });
+    await serveFromDisk(context, port, root);
     try {
       const parameters = await storyParameters(context, port, ids);
       fs.mkdirSync(outDir, { recursive: true });
@@ -192,7 +205,6 @@ export async function shoot({ port, outDir, prefixes, root, viewport = VIEWPORT 
     }
   } finally {
     if (browser) await browser.close();
-    await new Promise(resolve => server.close(() => resolve()));
   }
   return { written, consoleErrors, unmatched, skipped };
 }

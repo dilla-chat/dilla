@@ -10,6 +10,7 @@ pub mod edit_state;
 pub mod fixture;
 pub mod format;
 pub mod fullscreen;
+pub mod key_labels;
 pub mod keys;
 pub mod layout;
 pub mod logging;

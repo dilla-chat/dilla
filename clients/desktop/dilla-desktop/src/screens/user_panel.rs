@@ -186,11 +186,7 @@ pub fn trigger_name(model: &PanelModel<'_>) -> String {
 /// The tooltip chord of a shortcut: Ctrl+Shift+M on Windows and Linux, the Command key on macOS.
 fn chord(letter: &'static str) -> [&'static str; 3] {
     [
-        if cfg!(target_os = "macos") {
-            "⌘"
-        } else {
-            "Ctrl"
-        },
+        crate::key_labels::primary(crate::key_labels::IS_APPLE),
         "Shift",
         letter,
     ]

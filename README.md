@@ -145,7 +145,7 @@ For the native desktop preview:
   only through an integration tool such as AppImageLauncher; the tar.gz does not).
 - Shortcuts in other apps on a Wayland desktop without the GlobalShortcuts portal: the switch is unavailable there and says why.
 - Sound with a whole-screen share, except from an application you choose. Sound from outside a shared window's process tree is not found automatically.
-- Letter chords follow the US layout on macOS and on X11 with a non-Latin layout.
+- Shortcuts in other apps follow your current keyboard layout on X11, Windows and macOS. A key your layout lacks falls back to the US key position, and if neither works the row says "This key isn’t on your current keyboard layout". If that US key is taken by a shortcut bound by character, the row says "Another shortcut uses this key on your current keyboard layout".
 
 The native [desktop client](docs/user/desktop.md) has Linux alpha releases and is built from
 source on macOS and Windows; the Electron app is discontinued at `desktop-v0.1.0-beta.5`. Native iPhone and Android apps are planned, with no date yet. There is no

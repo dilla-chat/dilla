@@ -93,7 +93,8 @@ describe('the copy rules', () => {
     // Task 11 (Jonas, Q2): the DM list's head: shell.dms.title, section, online and count.
     // Bot v2 final review M5: shell.banner.instanceTooOld, the banner for a server older than this client.
     // GUI-gaps Task 13 (Jonas 2026-11-19): shell.channels.markRead, the desktop row menu's "Mark as read" (the web has no such item).
-    expect(Object.keys(en).filter(k => k.startsWith('shell.'))).toHaveLength(222);
+    // Desktop polish 2 (Jonas-approved copy): shell.banner.unreachable, the banner for a server that cannot be reached.
+    expect(Object.keys(en).filter(k => k.startsWith('shell.'))).toHaveLength(223);
   });
   it('holds the conversation copy of L-COPY-03: chrome lower case, dialogs and refusals sentence case', () => {
     expect(Object.keys(en).filter(k => k.startsWith('shell.emoji.'))).toHaveLength(33);

@@ -1,0 +1,57 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+3
+Members
+Midgard Crew
+1 online
+·
+0 in voice
+ONLINE — 1
+New channel in Midgard Crew
+MC
+general
+Ada
+AD
+idle
+AFK
+text
+voice
+announcement
+OFFLINE — 2
+Björn
+Channel name
+BJ
+offline
+Mira
+MI
+offline
+Up to 100 characters (fewer for some letters).
+Private	channel
+Only you, the owner, administrators and the	roles you tick can see it.
+ROLES THAT CAN SEE IT
+night watch
+crew
+Close
+Create
+Welcome to #general
+This is the start of #general.
+TODAY
+Mira
+MI
+11:07
+morning, crew
+Björn
+BJ
+11:08
+morning! who is on watch today?
+›
+Message #general
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

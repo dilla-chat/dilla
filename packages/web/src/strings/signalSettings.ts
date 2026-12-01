@@ -86,6 +86,10 @@ export const signalSettings = {
   'signalSettings.keyboard.globalRefused': 'Your system didn’t allow system-wide shortcuts',
   'signalSettings.keyboard.globalNoBackend': 'System-wide shortcuts aren’t available here',
   'signalSettings.keyboard.globalDenied': 'Dilla isn’t allowed to see keys pressed in other apps',
+  'signalSettings.keyboard.globalNotOnLayout': 'This key isn’t on your current keyboard layout',
+  // Desktop polish 2 final review M4 (Jonas 2026-12-01 "New line for collisions"): the key is on the layout, but a
+  // shortcut bound by its character there takes it.
+  'signalSettings.keyboard.globalTakenOnLayout': 'Another shortcut uses this key on your current keyboard layout',
   'signalSettings.keyboard.globalUnassigned': 'No key assigned in other apps. Set one in your system settings.',
   // Desktop polish 1 Task 15 (review I4): macOS observes keys only with the Input Monitoring permission.
   'signalSettings.keyboard.globalInputMonitoring':

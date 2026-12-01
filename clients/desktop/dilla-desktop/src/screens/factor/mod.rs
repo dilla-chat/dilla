@@ -79,14 +79,14 @@ pub async fn sign_out(client: &Rc<Client>) -> Result<(), String> {
         Ok(()) => Ok(()),
         Err(e) => {
             client.reconnect();
-            // Offline: the web's own words for a dropped connection (`factor.error.network`).
-            Err(
-                if e.status == 0 && (e.code == "E_NETWORK" || e.code == "E_UNAVAILABLE") {
-                    crate::strings::t("factor.error.network").to_owned()
-                } else {
-                    crate::strings::tf("factor.error.other", &[("code", &e.code)])
-                },
-            )
+            // One copy for E_NETWORK (every dialog's); the web's own words for an unavailable instance.
+            Err(if e.status == 0 && e.code == "E_NETWORK" {
+                crate::screens::messages::actions::failure_text(&e.code)
+            } else if e.status == 0 && e.code == "E_UNAVAILABLE" {
+                crate::strings::t("factor.error.network").to_owned()
+            } else {
+                crate::strings::tf("factor.error.other", &[("code", &e.code)])
+            })
         }
     }
 }

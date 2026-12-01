@@ -22,7 +22,7 @@ use dilla_desktop_ui::components::banner::{Banner, BannerTone};
 use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::text_field::TextField;
 
-use super::setup::shared_refusal;
+use super::setup::dialog_refusal;
 use crate::strings::t;
 
 /// Why the person is asked again (shown above the field until the next attempt).
@@ -77,7 +77,7 @@ fn say(e: &FactorError, proof: Proof) -> String {
         })
         .to_owned();
     }
-    shared_refusal(e)
+    dialog_refusal(e)
         .unwrap_or_else(|| crate::strings::tf("factorSettings.error.other", &[("code", &e.code)]))
 }
 
@@ -135,14 +135,16 @@ impl StepUpDialog {
             Proof::Password | Proof::Code if typed.is_empty() => {
                 return self.refused(t("factor.error.required").to_owned(), window, cx);
             }
-            Proof::Password => self.factors.step_up(StepUpMethod::Password, typed),
+            Proof::Password => {
+                dilla_client::waited(|| self.factors.step_up(StepUpMethod::Password, typed))
+            }
             Proof::Code => {
                 let digits: String = typed.chars().filter(|c| !c.is_whitespace()).collect();
                 let digits = Zeroizing::new(digits);
                 if is_six_digits(&digits) {
-                    self.factors.step_up(StepUpMethod::Totp, digits)
+                    dilla_client::waited(|| self.factors.step_up(StepUpMethod::Totp, digits))
                 } else if is_backup_code(&normalise_backup_code(&typed)) {
-                    self.factors.step_up(StepUpMethod::Backup, typed)
+                    dilla_client::waited(|| self.factors.step_up(StepUpMethod::Backup, typed))
                 } else {
                     return self.refused(
                         t("factorSettings.stepUp.codeFailed").to_owned(),

@@ -9,13 +9,15 @@ mod driver;
 pub mod fixture;
 pub mod glyphs;
 pub mod screen;
+pub mod text_check;
 
 pub use diff::{
     Os, ParityFailure, Rect, TextMask, Tolerance, assert_parity, assert_parity_masked,
     assert_parity_masked_with, assert_parity_with, chrome_difference_pct, colour_difference_pct,
     tolerance_for, tolerance_for_screen, whole_difference_pct,
 };
-pub use driver::{Driver, ElementInfo, NoReply, nested_cargo, target_dir};
+pub use driver::{Driver, ElementInfo, NoReply, TextLine, nested_cargo, target_dir};
 pub use glyphs::{GlyphCoverage, glyph_coverage};
 pub use image::RgbaImage;
-pub use screen::{ScreenReport, assert_screen, text_mask};
+pub use screen::{Bless, ScreenReport, assert_screen, text_mask};
+pub use text_check::{TextRule, compare_text, map_platform_labels, sidecar_of};

@@ -168,6 +168,100 @@ fn channel_view_two_fixtures() {
     );
 }
 
+/// Negative control of the text gate: a native golden whose sidecar has one character changed fails with the text
+/// diff, though its picture is the frame's own.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn a_wrong_string_fails_the_native_gate() {
+    let golden = "shell-channel-view";
+    let native = parity().join("references/linux/native");
+    let root = tempfile::tempdir().unwrap();
+    let png = format!("{golden}-2x.png");
+    std::fs::copy(native.join(&png), root.path().join(&png)).unwrap();
+    let sidecar = std::fs::read_to_string(native.join(format!("{golden}-2x.txt")))
+        .expect("the golden has a text sidecar (DILLA_PARITY_BLESS=text writes it)");
+    let at = sidecar
+        .find(|c: char| c.is_alphabetic())
+        .expect("a letter to change");
+    let was = sidecar[at..].chars().next().unwrap();
+    let now = if was == 'Q' { 'Z' } else { 'Q' };
+    let wrong = format!("{}{now}{}", &sidecar[..at], &sidecar[at + was.len_utf8()..]);
+    std::fs::write(root.path().join(format!("{golden}-2x.txt")), wrong).unwrap();
+
+    let path = fixture_path("shell/channel-view");
+    let loaded = fixture::load(&path, Os::Linux).unwrap();
+    let outcome = dilla_parity::screen::assert_native_screen_at(
+        root.path(),
+        dilla_parity::Bless::Off,
+        &path,
+        golden,
+        |d| {
+            for step in &loaded.fixture.steps {
+                dilla_parity::screen::replay(d, step);
+            }
+        },
+    );
+    match outcome {
+        Err(ParityFailure::Text { golden: g, diff }) => {
+            assert_eq!(g, golden);
+            let has = |sign: &str, header: &str| {
+                diff.lines()
+                    .any(|l| l.starts_with(sign) && !l.starts_with(header))
+            };
+            assert!(has("-", "---") && has("+", "+++"), "{diff}");
+        }
+        other => panic!("a wrong string must fail the text gate: {other:?}"),
+    }
+}
+
+/// File-only: every native PNG has a sidecar, and no line of one is empty, holds U+FFFD or is only "…".
+#[test]
+fn every_native_golden_has_a_sane_sidecar() {
+    let native = parity().join("references/linux/native");
+    let mut pngs: Vec<_> = std::fs::read_dir(&native)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "png"))
+        .collect();
+    pngs.sort();
+    assert!(
+        !pngs.is_empty(),
+        "no native goldens under {}",
+        native.display()
+    );
+    let mut problems = Vec::new();
+    for png in &pngs {
+        let name = png.file_name().unwrap().to_string_lossy().into_owned();
+        let txt = png.with_extension("txt");
+        let Ok(text) = std::fs::read_to_string(&txt) else {
+            problems.push(format!(
+                "{name}: no sidecar (DILLA_PARITY_BLESS=text writes it)"
+            ));
+            continue;
+        };
+        if text.is_empty() {
+            problems.push(format!("{name}: the sidecar is empty"));
+        }
+        for (i, line) in text.lines().enumerate() {
+            let n = i + 1;
+            if line.trim().is_empty() {
+                problems.push(format!("{name}: line {n}: empty"));
+            }
+            if line.contains('\u{FFFD}') {
+                problems.push(format!("{name}: line {n}: U+FFFD"));
+            }
+            if line.trim() == "…" {
+                problems.push(format!("{name}: line {n}: only an ellipsis"));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),

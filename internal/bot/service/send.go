@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"log/slog"
 	"math"
 	"net/http"
+	"time"
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
 	"github.com/dilla-chat/dilla/internal/bot/helper"
@@ -75,6 +77,79 @@ type SendCoordinator struct {
 	native    sendNative
 	authority sendAuthority
 	binding   native.Binding
+	// settleWait and settlePoll override sendSettleWait and sendSettlePoll (tests).
+	settleWait, settlePoll time.Duration
+}
+
+const (
+	// helperStatusBusy is the frozen protocol 10 helper status 6: a transient refusal, never a verdict on the attempt.
+	// For a send it comes from the core's pending group (a proposal, an unmerged commit or an earlier message not yet
+	// resolved), a store lock held elsewhere, or a transfer still running; each clears by itself. A permanent refusal
+	// is status 4 (conflict) or 5 and fails at once.
+	helperStatusBusy = 6
+	// sendSettleWait and sendSettlePoll bound how long a send waits for its group to settle, when the context sets no
+	// earlier end. They are the role panel's join wait and poll.
+	sendSettleWait = 45 * time.Second
+	sendSettlePoll = time.Second
+)
+
+// sendGroup inspects the send's group and checks that the Bot may post into it.
+func (s *SendCoordinator) sendGroup(ctx context.Context, in SendInput) (native.GroupInfo, error) {
+	group, err := s.native.InspectGroup(ctx, in.GroupID)
+	if err != nil {
+		return native.GroupInfo{}, err
+	}
+	if group.ID != in.GroupID || group.State != 2 || group.Community == nil || *group.Community != s.binding.Community || group.Epoch > math.MaxInt64 {
+		return native.GroupInfo{}, errors.New("native send group does not match identity binding")
+	}
+	// Bot v2 Task 17: the Bot posts only into a marked Bot channel's group. The gate sits here, below every feature and
+	// the webhook post, so no caller can bypass it.
+	if err := s.requireBotChannelGroup(group); err != nil {
+		logRefusal(ctx, "send", group.Target, err)
+		return native.GroupInfo{}, err
+	}
+	return group, nil
+}
+
+// prepareSettled is PrepareSend that waits while the helper answers busy. The refusal happens before anything is
+// sealed or posted and the journal keeps the attempt, so the same call is safe to repeat (it replays the durable
+// attempt); the group's own feed clears the cause. The wait ends with the context, or after settleWait, with the last
+// busy refusal. waited reports that the group was busy at least once, so its epoch may have moved since it was
+// inspected.
+func (s *SendCoordinator) prepareSettled(ctx context.Context, in SendInput) (prepared native.PreparedSend, waited bool, err error) {
+	wait, poll := s.settleWait, s.settlePoll
+	if wait <= 0 {
+		wait = sendSettleWait
+	}
+	if poll <= 0 {
+		poll = sendSettlePoll
+	}
+	var deadline time.Time
+	for sends := 1; ; sends++ {
+		prepared, err = s.native.PrepareSend(ctx, in.OperationID, in.AttemptID, in.GroupID, in.RequestBody, in.OriginalNow, in.ExpectedGeneration)
+		var status *helper.StatusError
+		if err == nil || !errors.As(err, &status) || status.Status != helperStatusBusy {
+			if sends > 1 {
+				slog.InfoContext(ctx, "bot send group settled", "sends", sends, "ok", err == nil)
+			}
+			return prepared, sends > 1, err
+		}
+		if sends == 1 {
+			deadline = time.Now().Add(wait)
+			slog.InfoContext(ctx, "bot send waits for its group to settle")
+		}
+		if !time.Now().Add(poll).Before(deadline) {
+			slog.InfoContext(ctx, "bot send group did not settle", "sends", sends)
+			return native.PreparedSend{}, true, err
+		}
+		timer := time.NewTimer(poll)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return native.PreparedSend{}, true, ctx.Err()
+		}
+	}
 }
 
 type SendInput struct {
@@ -134,6 +209,12 @@ func (s *SendCoordinator) SendAuthorized(ctx context.Context, session SendSessio
 // authority. It recovers an existing receipt first, otherwise reconstructs the
 // same durable ciphertext and asks the server to close or resolve that attempt.
 // It never calls PostBotMessage and never creates a replacement send identity.
+//
+// Its PrepareSend replay does not wait (it must not hold a lost-authority notification). The core's "pending group"
+// refusals (proposals, an unmerged commit, a message in flight) come from the encrypt step, which a replay of an
+// already sealed attempt never reaches; if one did arrive it is status 6 (busy), a retryable failure, and no longer
+// the terminal ErrSendNotPrepared that a status-4 conflict maps to. That is correct: a pending group says nothing
+// about whether the ciphertext can be rebuilt, so the caller must keep the attempt and try again.
 func (s *SendCoordinator) ResolvePrepared(ctx context.Context, session SendSession, in SendInput) (protocol.SendReceipt, error) {
 	return s.sendAttempt(ctx, session, in, nil, true)
 }
@@ -220,17 +301,8 @@ func (s *SendCoordinator) sendAttempt(ctx context.Context, session sendSession, 
 			return protocol.SendReceipt{}, err
 		}
 	}
-	group, err := s.native.InspectGroup(ctx, in.GroupID)
+	group, err := s.sendGroup(ctx, in)
 	if err != nil {
-		return protocol.SendReceipt{}, err
-	}
-	if group.ID != in.GroupID || group.State != 2 || group.Community == nil || *group.Community != s.binding.Community || group.Epoch > math.MaxInt64 {
-		return protocol.SendReceipt{}, errors.New("native send group does not match identity binding")
-	}
-	// Bot v2 Task 17: the Bot posts only into a marked Bot channel's group. The gate sits here, below every feature and
-	// the webhook post, so no caller can bypass it.
-	if err := s.requireBotChannelGroup(group); err != nil {
-		logRefusal(ctx, "send", group.Target, err)
 		return protocol.SendReceipt{}, err
 	}
 	if in.PredecessorAttemptID != nil {
@@ -250,9 +322,18 @@ func (s *SendCoordinator) sendAttempt(ctx context.Context, session sendSession, 
 		}
 	}
 
-	prepared, err := s.native.PrepareSend(ctx, in.OperationID, in.AttemptID, in.GroupID, in.RequestBody, in.OriginalNow, in.ExpectedGeneration)
+	prepared, waited, err := s.prepareSettled(ctx, in)
 	if err != nil {
 		return protocol.SendReceipt{}, err
+	}
+	if waited {
+		// A pending proposal or commit clears by moving the group to a new epoch, so the attempt just sealed at the
+		// group's current epoch. Inspect the group again: compared with the epoch read before the wait, this fresh
+		// attempt would look like a crash recovery and be closed unsent. A replay of older ciphertext still differs
+		// from the current epoch and still resolves.
+		if group, err = s.sendGroup(ctx, in); err != nil {
+			return protocol.SendReceipt{}, err
+		}
 	}
 	upload, resolution, err := preparedSendArtifacts(in, prepared)
 	if err != nil {

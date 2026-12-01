@@ -17,16 +17,25 @@ use dilla_desktop_ui::IconName;
 use super::mentions::plain_body;
 use super::ui;
 use crate::slots::MessageAction;
-use crate::strings::tf;
+use crate::strings::{t, tf};
 
-/// The code of a failed client command, `None` for success: the client's own refusal code (`Sync`), `E_NETWORK` for any
-/// other failure of the call, `E_STOPPED` when the client went away before it answered (the one mapping of Shell.tsx's
-/// `report`, shared by the load-earlier read and every command that tells its person it failed).
+/// The code of a failed client command, `None` for success: the client's own refusal code (`Sync`), and per variant
+/// `E_NETWORK` (`Network`), `E_STOPPED` (`Stopped`, or the client went away before it answered), `E_REVOKED`,
+/// `E_FACTOR_REQUIRED`, `E_NO_IDENTITY`, `E_UNKNOWN_CHANNEL`, `E_STORE` and `E_RUNTIME`, so a local failure never reads as
+/// an unreachable server (the one mapping of Shell.tsx's `report`, shared by the load-earlier read and every command that
+/// tells its person it failed).
 pub fn failure_code<T, E>(r: &Result<Result<T, dilla_client::ClientError>, E>) -> Option<String> {
     match r {
         Ok(Ok(_)) => None,
         Ok(Err(dilla_client::ClientError::Sync(code))) => Some(code.clone()),
-        Ok(Err(_)) => Some("E_NETWORK".to_owned()),
+        Ok(Err(dilla_client::ClientError::Network(_))) => Some("E_NETWORK".to_owned()),
+        Ok(Err(dilla_client::ClientError::Stopped)) => Some("E_STOPPED".to_owned()),
+        Ok(Err(dilla_client::ClientError::Revoked)) => Some("E_REVOKED".to_owned()),
+        Ok(Err(dilla_client::ClientError::FactorRequired)) => Some("E_FACTOR_REQUIRED".to_owned()),
+        Ok(Err(dilla_client::ClientError::NoIdentity)) => Some("E_NO_IDENTITY".to_owned()),
+        Ok(Err(dilla_client::ClientError::UnknownChannel)) => Some("E_UNKNOWN_CHANNEL".to_owned()),
+        Ok(Err(dilla_client::ClientError::Store(_))) => Some("E_STORE".to_owned()),
+        Ok(Err(dilla_client::ClientError::Runtime(_))) => Some("E_RUNTIME".to_owned()),
         Err(_) => Some("E_STOPPED".to_owned()),
     }
 }
@@ -46,14 +55,21 @@ pub fn report_when_done<T: 'static, E: 'static>(
     .detach();
 }
 
-/// A failed command (`failure_code` said `Some`) is the command error toast in `window`; `None` shows nothing.
+/// What a failed command says: the unreachable-server copy for `E_NETWORK` (the request could not be sent, or the
+/// network failed), else the command error with the refusal's `code`. One text for the toast and for a dialog's inline
+/// refusal.
+pub fn failure_text(code: &str) -> String {
+    if code == "E_NETWORK" {
+        t("shell.banner.unreachable").to_owned()
+    } else {
+        tf("shell.banner.commandError", &[("code", code)])
+    }
+}
+
+/// A failed command (`failure_code` said `Some`) is its `failure_text` toast in `window`; `None` shows nothing.
 pub fn report_failure(window: gpui::WindowId, code: Option<String>, cx: &mut gpui::App) {
     if let Some(code) = code {
-        dilla_desktop_ui::components::toast::show_toast_in(
-            Some(window),
-            tf("shell.banner.commandError", &[("code", &code)]),
-            cx,
-        );
+        dilla_desktop_ui::components::toast::show_toast_in(Some(window), failure_text(&code), cx);
     }
 }
 
@@ -205,9 +221,31 @@ mod tests {
             Ok(Err(ClientError::Sync("E_FORBIDDEN".into())));
         assert_eq!(failure_code(&sync), Some("E_FORBIDDEN".to_owned()));
         let other: Result<Result<(), ClientError>, Canceled> = Ok(Err(ClientError::Revoked));
-        assert_eq!(failure_code(&other), Some("E_NETWORK".to_owned()));
+        assert_eq!(failure_code(&other), Some("E_REVOKED".to_owned()));
+        let net: Result<Result<(), ClientError>, Canceled> =
+            Ok(Err(ClientError::Network("down".into())));
+        assert_eq!(failure_code(&net), Some("E_NETWORK".to_owned()));
+        let store: Result<Result<(), ClientError>, Canceled> =
+            Ok(Err(ClientError::Store("disk".into())));
+        assert_ne!(
+            failure_text(&failure_code(&store).unwrap()),
+            failure_text("E_NETWORK"),
+            "a local failure never reads as an unreachable server"
+        );
         let gone: Result<Result<(), ClientError>, Canceled> = Err(());
         assert_eq!(failure_code(&gone), Some("E_STOPPED".to_owned()));
+    }
+
+    #[test]
+    fn failure_text_names_an_unreachable_server() {
+        assert_eq!(
+            failure_text("E_NETWORK"),
+            "Couldn’t reach the server. Try again."
+        );
+        assert_eq!(
+            failure_text("E_FORBIDDEN"),
+            tf("shell.banner.commandError", &[("code", "E_FORBIDDEN")])
+        );
     }
 
     #[gpui::test]

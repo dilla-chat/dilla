@@ -1,0 +1,32 @@
+Self-service roles
+YOU
+ESC
+Profile
+ALLOW MEMBERS TO ASSIGN THESE ROLES
+Sign-in
+crew
+Devices
+Publish a role panel
+Notifications
+Enter a reaction emoji beside each approved role to include. Leave a role blank to skip	it. The ready bot posts a message in the selected channel.
+Voice
+Keyboard
+Text channel
+Choose a channel
+Appearance
+Publish role panel
+Privacy
+A ready bot installation with the Roles capability is required to publish a panel.
+Diagnostics
+No roles are self-service yet. Choose them below.
+MIDGARD CREW
+Overview
+Roles
+Invites
+Bot
+Music
+Channels
+GIFs
+Members
+Self-service roles
+Welcome messages

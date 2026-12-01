@@ -389,21 +389,25 @@ fn a_bar_without_the_inset_is_under_the_traffic_lights() {
 fn native_screen_blesses_then_compares() {
     let root = tempfile::tempdir().unwrap();
     let fixture = shell_fixture("shell/channel-view");
-    let check = |bless: bool, golden: &str| {
+    let check = |bless: dilla_parity::Bless, golden: &str| {
         dilla_parity::screen::assert_native_screen_at(root.path(), bless, &fixture, golden, |_| {})
     };
 
-    check(true, "channel").expect("blessing passes");
+    check(dilla_parity::Bless::All, "channel").expect("blessing passes");
     let golden = root.path().join("channel-2x.png");
     assert!(golden.exists(), "the bless wrote {}", golden.display());
+    assert!(
+        root.path().join("channel-2x.txt").exists(),
+        "the bless wrote the text sidecar beside the picture"
+    );
 
-    check(false, "channel").expect("the frame passes against its own golden");
+    check(dilla_parity::Bless::Off, "channel").expect("the frame passes against its own golden");
 
     let original = image::open(&golden).unwrap().to_rgba8();
     let mut shifted = RgbaImage::new(original.width(), original.height());
     image::imageops::replace(&mut shifted, &original, 0, 1);
     shifted.save(root.path().join("shifted-2x.png")).unwrap();
-    let outcome = check(false, "shifted");
+    let outcome = check(dilla_parity::Bless::Off, "shifted");
     assert!(
         matches!(
             outcome,

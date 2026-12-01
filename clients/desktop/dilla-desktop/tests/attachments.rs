@@ -1170,3 +1170,177 @@ fn a_playing_gif_still_shows_its_label(cx: &mut gpui::TestAppContext) {
         "a playing GIF keeps its mark"
     );
 }
+
+/// Task 4 (spec §2, "Play only while visible"), drawn: a playing GIF card holds its decoded frames while it is drawn; once
+/// its row is no longer drawn, the frame end after the log (`gifs_frame_end`) lets them go (the slot, and GPUI's decode
+/// through `release_pictures`) while its still and its five minutes stay.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_gif_card_off_screen_lets_go_of_its_frames(cx: &mut gpui::TestAppContext) {
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use dilla_client::Client;
+    use dilla_client::state::messages::Attachment;
+    use dilla_client::state::{ChannelId, TimelineItem, TimelineItemState};
+    use dilla_client::testing::host as world;
+    use dilla_desktop::screens::attachments::ui::{self, CardKey, GifPlay, ImageKey, Slot};
+    use dilla_desktop::screens::attachments::{attachment_cards, gifs_frame_end};
+    use dilla_desktop::slots::SlotCx;
+    use gpui::{Context, Image, ImageFormat, IntoElement, ParentElement, Render, Styled, Window};
+
+    /// A 1x1 GIF89a of two frames, 100ms each.
+    const TWO_FRAMES: &[u8] = &[
+        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0xff, 0xff, 0xff, 0x21, 0xf9, 0x04, 0x00, 0x0a, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x21, 0xf9, 0x04,
+        0x00, 0x0a, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+        0x02, 0x02, 0x4c, 0x01, 0x00, 0x3b,
+    ];
+    /// Its still: one frame.
+    const STILL: &[u8] = b"GIF89a\x01\x00\x01\x00\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x4c\x01\x00\x3b";
+
+    /// The card's row, drawn while `shown`, then the frame end, as the shell places it after the log.
+    struct Log {
+        client: Rc<Client>,
+        channel: ChannelId,
+        item: TimelineItem,
+        shown: bool,
+    }
+
+    impl Render for Log {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let ctx = SlotCx {
+                client: Some(self.client.clone()),
+                channel: Some(self.channel),
+                ..SlotCx::default()
+            };
+            let extra = self
+                .shown
+                .then(|| attachment_cards(&self.item, &ctx, window, cx))
+                .flatten();
+            gpui::div()
+                .relative()
+                .size_full()
+                .children(extra.map(|e| e.element))
+                .child(gifs_frame_end(window.window_handle().window_id()))
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let host = world::start_host("t4-gif-memory", "127.0.0.1:0", None);
+    let invite = host.invites.last().unwrap().clone();
+    let alice = rt.block_on(world::sign_up(&host, &invite, "alice", "Alice", "t4"));
+    let client = Rc::new(rt.block_on(world::start(&alice)));
+    cx.update(dilla_desktop::install);
+
+    let channel = ChannelId([3; 16]);
+    let seq = 5;
+    let owner = ui::owner_of(&client);
+    let key = |thumb| ImageKey {
+        client: owner,
+        channel,
+        seq,
+        index: 0,
+        thumb,
+    };
+    let card = CardKey {
+        client: owner,
+        channel,
+        seq,
+        index: 0,
+    };
+    // The still and the whole GIF have landed, and the card may play: it is visible and has not played yet.
+    cx.update(|cx| {
+        let u = ui::ui(cx);
+        let still = Arc::new(Image::from_bytes(ImageFormat::Gif, STILL.to_vec()));
+        let gif = Arc::new(Image::from_bytes(ImageFormat::Gif, TWO_FRAMES.to_vec()));
+        u.images.insert(key(true), Slot::Ready(still));
+        u.images.insert(key(false), Slot::Ready(gif));
+        u.gif_plays.insert(
+            card,
+            GifPlay {
+                visible: true,
+                since: None,
+            },
+        );
+    });
+    let item = TimelineItem {
+        key: "m1".into(),
+        state: TimelineItemState::Ok,
+        reason: String::new(),
+        sender_user: None,
+        sender_device: None,
+        own: false,
+        bot: false,
+        ts: 0,
+        body: String::new(),
+        msg_id: None,
+        seq: Some(seq),
+        edited: false,
+        reply: None,
+        reactions: Vec::new(),
+        pinned: false,
+        attachments: vec![Attachment {
+            index: 0,
+            size: 1024,
+            mime: "image/gif".into(),
+            name: "tall.gif".into(),
+        }],
+        mention: false,
+        actions: Vec::new(),
+    };
+    let log_client = client.clone();
+    let (log, vcx) = cx.add_window_view(move |_, _| Log {
+        client: log_client,
+        channel,
+        item,
+        shown: true,
+    });
+    vcx.run_until_parked();
+    let since = vcx.update(|_, cx| ui::ui(cx).gif_plays[&card].since);
+    assert!(since.is_some(), "the GIF plays");
+    vcx.update(|_, cx| {
+        let u = ui::ui(cx);
+        assert!(
+            matches!(u.images.get(&key(false)), Some(Slot::Ready(_))),
+            "drawn, it keeps its frames"
+        );
+        assert!(
+            u.holders.get(&key(false)).is_some_and(|h| h.card),
+            "its card holds them"
+        );
+    });
+    let before = ui::released_count();
+    // Its row is no longer drawn (scrolled out of the log).
+    vcx.update(|_, cx| {
+        log.update(cx, |l, cx| {
+            l.shown = false;
+            cx.notify();
+        })
+    });
+    vcx.run_until_parked();
+    vcx.update(|_, cx| {
+        let u = ui::ui(cx);
+        assert!(!u.images.contains_key(&key(false)), "its frames went");
+        assert!(!u.holders.contains_key(&key(false)));
+        assert!(!u.image_bytes.contains_key(&key(false)));
+        assert!(
+            matches!(u.images.get(&key(true)), Some(Slot::Ready(_))),
+            "its still stays"
+        );
+        assert_eq!(
+            u.gif_plays[&card].since, since,
+            "its five minutes keep counting"
+        );
+    });
+    assert_eq!(
+        ui::released_count(),
+        before + 1,
+        "GPUI's decode was released"
+    );
+}

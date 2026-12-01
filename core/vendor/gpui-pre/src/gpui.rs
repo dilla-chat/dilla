@@ -43,6 +43,8 @@ mod inspector;
 mod interactive;
 mod key_dispatch;
 mod keymap;
+#[cfg(any(test, feature = "test-support"))]
+mod paint_probe;
 mod path_builder;
 mod platform;
 mod platform_scheduler;
@@ -150,6 +152,8 @@ pub use text_system::*;
 pub use util::{
     FutureExt, Timeout, layout_length, measured_length, snap_layout_edge, whole_layout_units,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use paint_probe::{PaintProbe, PaintedGlyph, TextPaint, set_paint_probe};
 pub use view::*;
 pub use window::*;
 

@@ -1,6 +1,8 @@
 //! Prepared sends, delivery confirmation, outbox and timeline reads.
 
-use super::error::{E_CORE_INPUT, E_CORE_MLS, E_CORE_NOT_FOUND, E_CORE_STATE, E_CORE_STORAGE};
+use super::error::{
+    E_CORE_INPUT, E_CORE_MLS, E_CORE_NOT_FOUND, E_CORE_PENDING, E_CORE_STATE, E_CORE_STORAGE,
+};
 use super::fold::{self, FoldTrigger};
 use super::groups::{STATE_ACTIVE, STATE_GONE, checked, group_row};
 use super::{ClientCore, ClientError, Own, wire};
@@ -1617,20 +1619,28 @@ impl ClientCore {
                 )?,
             ))
         })?;
+        // A Bot send sees these three as transient (the group's own feed clears each), so the native helper can tell
+        // them from a permanent refusal: `E_CORE_PENDING` maps to helper status 6 (busy), not 4 (conflict). Other
+        // callers keep `E_CORE_STATE`, which they match on.
+        let pending = if bot_intent.is_some() {
+            E_CORE_PENDING
+        } else {
+            E_CORE_STATE
+        };
         if in_flight > 0 {
             return Err(ClientError::new(
-                E_CORE_STATE,
+                pending,
                 "a message of this group is in flight",
             ));
         }
         if proposals > 0 {
-            return Err(ClientError::new(E_CORE_STATE, "proposals are pending"));
+            return Err(ClientError::new(pending, "proposals are pending"));
         }
         self.retry_reload(&id, |this| {
             let mut group = this.take_group(&id)?.ok_or_else(not_found)?;
             if group.has_pending_commit() {
                 this.keep_group(id, group);
-                return Err(ClientError::new(E_CORE_STATE, "a commit is pending"));
+                return Err(ClientError::new(pending, "a commit is pending"));
             }
             // The gate holds where confidentiality is decided: at encryption to the current
             // tree, not only when the row was queued before a key change arrived.
@@ -2634,6 +2644,38 @@ mod bot_send_intent_tests {
                 }
             }
         }
+    }
+
+    /// A pending proposal is transient for a Bot send (`E_CORE_PENDING`, helper status 6, retried by the caller)
+    /// and keeps `E_CORE_STATE` for every other sender, which matches on that code.
+    #[test]
+    fn a_pending_proposal_is_pending_for_a_bot_send_and_a_state_refusal_for_others() {
+        let conn = connection();
+        let mut core = bot(conn.clone());
+        let request = request();
+        conn.lock()
+            .expect("connection")
+            .execute(
+                "INSERT INTO app_proposals(group_id,ref,epoch) VALUES(?1,?2,0)",
+                params![GROUP.as_slice(), [0xee_u8; 32].as_slice()],
+            )
+            .expect("a proposal is pending");
+        let refused = core
+            .bot_send_prepare(&OPERATION, &ATTEMPT, &GROUP, &request, 1_800_000_001, 7)
+            .expect_err("bot send refused");
+        assert_eq!(refused.code, E_CORE_PENDING);
+        assert_eq!(refused.detail, "proposals are pending");
+        let queued = core
+            .send_prepare(&GROUP, &request, 1_800_000_002)
+            .expect("queue an ordinary message");
+        let (message, _) = decode_strict(&queued, |d| {
+            d.array(1)?;
+            Ok((d.bytes_exact::<16>()?, ()))
+        })
+        .expect("message id");
+        let refused = core.send_encrypt(&message).expect_err("send refused");
+        assert_eq!(refused.code, E_CORE_STATE);
+        assert_eq!(refused.detail, "proposals are pending");
     }
 
     #[test]

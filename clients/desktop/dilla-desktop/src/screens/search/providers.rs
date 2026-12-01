@@ -301,11 +301,7 @@ fn messages(inputs: &Inputs<'_>, q: &str) -> Option<Group> {
 
 /// Actions: things the app really does from here (open settings, mute in a call, message someone), found by their words.
 fn actions(inputs: &Inputs<'_>, q: &str) -> Option<Group> {
-    let shortcut = if cfg!(target_os = "macos") {
-        "⌘⇧M"
-    } else {
-        "Ctrl+Shift+M"
-    };
+    let shortcut = crate::key_labels::mute_shortcut(crate::key_labels::IS_APPLE);
     let all = [
         (
             "settings",

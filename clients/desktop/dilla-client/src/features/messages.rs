@@ -17,7 +17,7 @@ use tokio::sync::oneshot;
 use crate::client::{Client, ClientError, Inner};
 use crate::gateway::frames::{Frame, Op, Value};
 use crate::state::messages::{Typer, decode_pins};
-use crate::state::{ChannelId, ConnectionStatus, MessageId, UserId};
+use crate::state::{ChannelId, CommunityId, ConnectionStatus, MessageId, UserId};
 use crate::sync::api::try_core;
 use crate::sync::route::AreaFrames;
 
@@ -42,6 +42,103 @@ fn stored_seq(s: &crate::state::AppState, channel: ChannelId, msg: MessageId) ->
             .find(|i| i.msg_id == Some(msg))
     };
     in_log.or_else(in_thread).and_then(|i| i.seq)
+}
+
+/// Where a delete goes ([`delete_path`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DeletePath {
+    /// A type-2 fold, like any other.
+    Fold,
+    /// Through the instance (`DeleteGroupMessage`): the member is timed out, and the instance refuses their folds.
+    Instance,
+}
+
+/// The delete path by this device's copy of the timeouts (`people.timeouts`), at `now_s` by the instance's clock: the
+/// instance path only while `me`'s timeout in `community` has not lapsed.
+pub(crate) fn delete_path(
+    state: &crate::state::AppState,
+    community: CommunityId,
+    me: UserId,
+    now_s: u64,
+) -> DeletePath {
+    match state
+        .people
+        .timeouts
+        .get(&community)
+        .and_then(|t| t.get(&me))
+    {
+        Some(&expires) if expires > now_s => DeletePath::Instance,
+        _ => DeletePath::Fold,
+    }
+}
+
+/// Deletes `msg` of `channel` (text group `g`) through the instance, by its stored seq.
+async fn delete_through_instance(
+    inner: &Arc<Inner>,
+    s: &crate::state::AppState,
+    channel: ChannelId,
+    g: [u8; 16],
+    msg: MessageId,
+) -> Result<(), ClientError> {
+    let seq = stored_seq(s, channel, msg).ok_or_else(|| ClientError::Sync("E_BAD_INPUT".into()))?;
+    inner
+        .api()
+        .socket_route::<crate::http::routes::DeleteGroupMessage>(
+            &[&crate::state::hex(&g), &seq.to_string()],
+            None,
+        )
+        .await
+        .map_err(crate::features::profile::refusal)?;
+    Ok(())
+}
+
+/// The engine's `fold_refused` hook for the messages area (polish 2 task 3): a delete fold `msg` aimed at `target` in
+/// `group` that the instance refused with `E_FORBIDDEN` may come from a timed-out member whose copy of the timeout was
+/// stale. The member's own timeout is read once (which refreshes the copy); while it lasts the message is deleted
+/// through the instance and the failed fold leaves the outbox. Otherwise the row stays failed. It runs on the client
+/// runtime, outside any dialog's wait.
+pub(crate) fn on_delete_refused(
+    inner: &Arc<Inner>,
+    group: [u8; 16],
+    msg: [u8; 16],
+    kind: u8,
+    target: Option<[u8; 16]>,
+    code: &str,
+) {
+    let Some(target) = target else { return };
+    if kind != DELETE || code != "E_FORBIDDEN" {
+        return;
+    }
+    let weak = Arc::downgrade(inner);
+    drop(inner.spawn(async move {
+        let Some(inner) = weak.upgrade() else {
+            return Ok(());
+        };
+        let rows = inner.engine().groups().await;
+        let Some(row) = rows.iter().find(|r| r.group_id == group && r.kind == 0) else {
+            return Ok(());
+        };
+        let channel = ChannelId(row.target_id);
+        let s = inner.snapshot();
+        let (Some(community), Some(me)) = (
+            s.channel(channel).map(|c| c.community_id),
+            s.account.user_id,
+        ) else {
+            return Ok(());
+        };
+        let timed_out = crate::features::moderation::Moderation::of(&inner)
+            .timeout_of(community, me)
+            .await
+            .map_err(crate::features::profile::refusal)?
+            .is_some();
+        if !timed_out {
+            return Ok(());
+        }
+        // A repair the instance refuses leaves the row failed, as before: the person can retry or discard it.
+        delete_through_instance(&inner, &s, channel, group, MessageId(target)).await?;
+        inner.engine().discard_send(msg).await?;
+        Ok(())
+    }));
 }
 
 /// The messages area's handle for messages: cheap to clone, no I/O on construction.
@@ -125,7 +222,9 @@ impl Messages {
         self.fold(channel, msg, EDIT, text)
     }
 
-    /// Deletes the own message `msg` (a type-2 fold).
+    /// Deletes the own message `msg` (a type-2 fold), or through the instance while this device's copy says the member
+    /// is timed out in the channel's community ([`delete_path`]). No timeout is read on the way: a stale copy is repaired
+    /// when the instance refuses the fold ([`on_delete_refused`]).
     pub fn delete(
         &self,
         channel: ChannelId,
@@ -141,23 +240,10 @@ impl Messages {
             if let (Some(community), Some(me)) = (
                 s.channel(channel).map(|c| c.community_id),
                 s.account.user_id,
-            ) && crate::features::moderation::Moderation::of(&inner)
-                .timeout_of(community, me)
-                .await
-                .map_err(crate::features::profile::refusal)?
-                .is_some()
+            ) && delete_path(&s, community, me, inner.api().server_now_s())
+                == DeletePath::Instance
             {
-                let seq = stored_seq(&s, channel, msg)
-                    .ok_or_else(|| ClientError::Sync("E_BAD_INPUT".into()))?;
-                inner
-                    .api()
-                    .socket_route::<crate::http::routes::DeleteGroupMessage>(
-                        &[&crate::state::hex(&g), &seq.to_string()],
-                        None,
-                    )
-                    .await
-                    .map_err(crate::features::profile::refusal)?;
-                return Ok(());
+                return delete_through_instance(&inner, &s, channel, g, msg).await;
             }
             inner
                 .engine()
@@ -383,6 +469,33 @@ mod tests {
     #[test]
     fn a_fold_type_is_the_envelope_s() {
         assert_eq!([EDIT, DELETE, PIN, UNPIN], [1, 2, 5, 6]);
+    }
+
+    /// Polish 2 task 3: the delete path comes from this device's copy of the member's timeout, read at the instance's
+    /// now: only a timeout that has not lapsed sends the delete through the instance.
+    #[test]
+    fn the_local_copy_decides_the_delete_path() {
+        let (c, me) = (crate::state::CommunityId([1; 16]), UserId([2; 16]));
+        let mut s = crate::state::AppState::default();
+        assert_eq!(delete_path(&s, c, me, 1_000), DeletePath::Fold, "no entry");
+        s.people.timeouts.entry(c).or_default().insert(me, 1_001);
+        assert_eq!(delete_path(&s, c, me, 1_000), DeletePath::Instance);
+        assert_eq!(
+            delete_path(&s, c, me, 1_001),
+            DeletePath::Fold,
+            "at its expiry"
+        );
+        assert_eq!(delete_path(&s, c, me, 2_000), DeletePath::Fold, "lapsed");
+        assert_eq!(
+            delete_path(&s, crate::state::CommunityId([9; 16]), me, 1_000),
+            DeletePath::Fold,
+            "another community"
+        );
+        assert_eq!(
+            delete_path(&s, c, UserId([3; 16]), 1_000),
+            DeletePath::Fold,
+            "another member"
+        );
     }
 
     fn item(msg: u8, seq: u64) -> crate::state::TimelineItem {

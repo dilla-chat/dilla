@@ -1,0 +1,6 @@
+D
+DILLA
+›
+This device can no longer open its saved data
+The key that opens Dilla’s storage on this	device is gone, so the account on this device	cannot be used here. Resetting clears this	device so you can sign up again.
+Reset this device

@@ -139,6 +139,7 @@ jobs:
         with:
           path: ~/.cache/apt-debs
           key: ${{ steps.apt-ui.outputs.cache-primary-key }}
+      - run: npm run test:shoot-browser -w packages/ui
       - run: npm run build-storybook -w packages/ui
       - name: axe on every story
         run: |

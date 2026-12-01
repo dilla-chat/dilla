@@ -669,6 +669,47 @@ if [ -z "$problems" ]; then pass "an upgrade removes only its own old staging di
 	IFS='
 '
 fi
+
+# A trailing slash on TMPDIR must not make this run's own staging directory look like another run's: it is told apart
+# by identity, not by the spelling of its path. The find stub says every directory is old, so only the self-skip
+# (not the age check) protects it.
+printf '#!/bin/sh\ncase "$*" in *"-mmin +60"*) printf "%%s\\n" "$1" ;; *) PATH=/usr/bin:/bin exec find "$@" ;; esac\n' >"$STUBS/find"
+chmod 0755 "$STUBS/find"
+rm -rf "$STAGE"
+mkdir -p "$STAGE"
+TMPDIR="$STAGE/" KEEP_ROOT=1 run --upgrade --release-url "file://$NEW"
+rm -f "$STUBS/find"
+problems=""
+[ "$RC" -eq 0 ] || problems="$problems|upgrade exited $RC: $ERR"
+has "$ERR" "removed the staging directory" && problems="$problems|this run's own staging directory was removed: $ERR"
+if [ -z "$problems" ]; then pass "an interrupted run's own staging directory survives a trailing-slash TMPDIR"; else
+	IFS='|'
+	# shellcheck disable=SC2086
+	fail "an interrupted run's own staging directory survives a trailing-slash TMPDIR" $problems
+	IFS='
+'
+fi
+# prune_staging fails closed: when `[ a -ef b ]` cannot answer (status 2, as in a shell without -ef), every entry is
+# skipped, this run's own directory and the old leftovers alike. `[` is overridden in bash (not in posix mode).
+FC="$TMP/failclosed"
+mkdir -p "$FC/p"
+mkdir "$FC/p/PFX.Old0000001" "$FC/p/PFX.Own0000002"
+touch -d "3 hours ago" "$FC/p/PFX.Old0000001" "$FC/p/PFX.Own0000002"
+sed -n '/^prune_staging() {/,/^}/p' "$INSTALL" | sed 's/\$STAGING_PREFIX/PFX/g' >"$FC/prune.sh"
+fc_run() {
+	TMPDIR="$FC/p" WORK="$FC/p/PFX.Own0000002" FC_BREAK="$1" bash -c '
+		log() { :; }
+		[ "$FC_BREAK" = 1 ] && { function [ { for a in "$@"; do if command test "$a" = -ef; then return 2; fi; done; command "[" "$@"; }; }
+		. "$1"
+		prune_staging' sh "$FC/prune.sh"
+}
+fc_run 1 || fail "prune_staging failed closed with an error: it returned $?"
+[ -d "$FC/p/PFX.Old0000001" ] || fail "prune_staging removed a staging directory when -ef could not answer"
+[ -d "$FC/p/PFX.Own0000002" ] || fail "prune_staging removed the run's own directory when -ef could not answer"
+fc_run 0
+[ ! -d "$FC/p/PFX.Old0000001" ] || fail "prune_staging's fail-closed check never lets an old leftover go even when -ef answers"
+rm -rf "$FC"
+pass "prune_staging skips every entry when -ef cannot answer"
 rm -rf "$STAGE" "$TMP/link-target" "$B" "$ROOT/usr/local/bin/dillad.prev.keep"
 
 # The live-call preflight: --upgrade asks `dillad media --rooms` as the service user, just before

@@ -86,6 +86,40 @@ impl From<crate::sync::SyncError> for ClientError {
     }
 }
 
+thread_local! {
+    /// Set while [`waited`] runs its `start`.
+    static WAITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `start` (a dialog's submit) so that every client action it spawns runs inside
+/// [`crate::sync::requests::DIALOG_WAIT`]'s scope: a socket request of that action fails `E_NETWORK` if the socket did
+/// not take it within [`crate::sync::requests::UNSENT_DEADLINE`] (a dialog then says the server could not be reached
+/// instead of spinning on a reconnecting socket).
+pub fn waited<T>(start: impl FnOnce() -> T) -> T {
+    /// Puts the flag back as it was when `start` ends, an unwinding one included.
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WAITING.with(|w| w.set(self.0));
+        }
+    }
+    let _restore = Restore(WAITING.with(|w| w.replace(true)));
+    start()
+}
+
+/// `f`, inside [`crate::sync::requests::DIALOG_WAIT`]'s scope when it is spawned inside [`waited`]. Read on the spawning
+/// thread, so it is called where the spawn is made.
+fn dialog_scoped<F: std::future::Future>(f: F) -> impl std::future::Future<Output = F::Output> {
+    let waited = WAITING.with(std::cell::Cell::get);
+    async move {
+        if waited {
+            crate::sync::requests::DIALOG_WAIT.scope((), f).await
+        } else {
+            f.await
+        }
+    }
+}
+
 fn now_s() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -259,6 +293,19 @@ impl SyncHooks for Hooks {
                 body.to_owned(),
                 seq,
             );
+        }
+    }
+    /// Polish 2 task 3: a delete refused because this device's copy of the member's timeout was stale is repaired.
+    fn fold_refused(
+        &self,
+        group: [u8; 16],
+        msg: [u8; 16],
+        kind: u8,
+        target: Option<[u8; 16]>,
+        code: &str,
+    ) {
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            crate::features::messages::on_delete_refused(&inner, group, msg, kind, target, code);
         }
     }
 }
@@ -624,6 +671,7 @@ impl Client {
     ) -> oneshot::Receiver<Result<T, ClientError>> {
         let (tx, rx) = oneshot::channel();
         let updates = self.inner.updates.clone();
+        let f = dialog_scoped(f);
         match &self.runtime {
             Some(rt) => {
                 rt.spawn(async move {
@@ -641,6 +689,19 @@ impl Client {
     #[cfg(feature = "testing")]
     pub fn trust_retries(&self) -> u64 {
         self.inner.engine.trust_retries()
+    }
+
+    /// Feature `testing`: how many own rows the instance refused for good (the engine's `fold_refused` hook ran).
+    #[cfg(feature = "testing")]
+    pub fn fold_refusals(&self) -> u64 {
+        self.inner.engine.fold_refusals()
+    }
+
+    /// Feature `testing`: replaces who is told each answered socket request's route pattern (the diagnostics' recorder
+    /// by default).
+    #[cfg(feature = "testing")]
+    pub fn set_route_observer(&self, observer: Option<crate::sync::requests::RouteObserver>) {
+        self.inner.link.socket.set_observer(observer);
     }
 
     /// Queues `text` as a post in `channel` (opening the channel's text group first: a Welcome, a join, or a new group).
@@ -957,6 +1018,7 @@ impl Inner {
     ) -> oneshot::Receiver<Result<T, ClientError>> {
         let (tx, rx) = oneshot::channel();
         let updates = self.updates.clone();
+        let f = dialog_scoped(f);
         self.runtime.spawn(async move {
             let _ = tx.send(guarded(f, &updates).await);
         });
@@ -972,6 +1034,7 @@ impl Inner {
     ) -> oneshot::Receiver<Result<T, ClientError>> {
         let (tx, rx) = oneshot::channel();
         let updates = self.updates.clone();
+        let f = dialog_scoped(f);
         self.runtime.spawn(async move {
             let _ = tx.send(guarded(f, &updates).await);
             drop(hold);

@@ -59,6 +59,7 @@ use dilla_desktop_ui::text::{flow_paragraph, line, line_height};
 use dilla_desktop_ui::tokens::{color, font, radius, text};
 
 use crate::router::{Route, ServerSection};
+use crate::screens::messages::actions::failure_text;
 use crate::slots::{SectionId, SlotCx};
 use crate::strings::{t, tf};
 
@@ -705,7 +706,7 @@ fn compare(
 
 /// Runs a chosen action on `user` (the card's buttons and the person menu's items). Every action closes the card
 /// (MemberCardHost.tsx `onAction`).
-pub(crate) fn choose(
+pub fn choose(
     w: WindowId,
     community: CommunityId,
     user: UserId,
@@ -1027,12 +1028,21 @@ fn refusal_text(kind: ModKind, e: &ApiError, name: &str, server: &str) -> String
         (ModKind::Timeout, "E_FORBIDDEN", _) => tf("mod.timeout.error.forbidden", &vars),
         (ModKind::Timeout, "E_INVALID_REQUEST", 400) => t("mod.timeout.error.clock").to_owned(),
         (ModKind::Warn, "E_FORBIDDEN", _) => tf("mod.warn.error.forbidden", &vars),
+        (_, "E_NETWORK", _) => failure_text("E_NETWORK"),
         (_, code, _) => tf("mod.error.other", &[("code", code)]),
     }
 }
 
-/// Sends the open dialog's command; the error and the end of busy land together (ConfirmDialog's contract).
-fn confirm(w: WindowId, cx: &mut App) {
+/// The open moderation dialog of `w`, for the integration tests: whether its confirm is busy, and the refusal it shows.
+pub fn moderation_dialog(w: WindowId, cx: &mut App) -> Option<(bool, Option<String>)> {
+    let u = ui(w, cx);
+    u.dialog.as_ref()?;
+    Some((u.busy, u.error.clone()))
+}
+
+/// Sends the open dialog's command; the error and the end of busy land together (ConfirmDialog's contract). The
+/// dialog's confirm button calls it.
+pub fn confirm(w: WindowId, cx: &mut App) {
     let u = ui(w, cx);
     let Some(d) = u.dialog.clone() else { return };
     if u.busy {
@@ -1072,17 +1082,20 @@ fn confirm(w: WindowId, cx: &mut App) {
     u.error = None;
     cx.refresh_windows();
     let (c, user, request) = (d.community, d.target, d.request);
-    let job = client.moderation().run(move |m| async move {
-        match d.kind {
-            ModKind::Kick => m.kick(c, user).await.map(|()| false),
-            ModKind::Ban => m.ban(c, user, &reason, ban.seconds()).await.map(|()| false),
-            ModKind::Unban => m.unban(c, user).await.map(|()| false),
-            ModKind::Timeout => m.timeout(c, user, timeout).await.map(|()| false),
-            ModKind::Warn => m
-                .warn(c, user, request, &reason)
-                .await
-                .map(|r| r.evidence != dilla_client::features::moderation::Evidence::Accepted),
-        }
+    // The dialog's request opts in to the unsent deadline: a socket that cannot take it fails it `E_NETWORK` after 15 s.
+    let job = dilla_client::waited(|| {
+        client.moderation().run(move |m| async move {
+            match d.kind {
+                ModKind::Kick => m.kick(c, user).await.map(|()| false),
+                ModKind::Ban => m.ban(c, user, &reason, ban.seconds()).await.map(|()| false),
+                ModKind::Unban => m.unban(c, user).await.map(|()| false),
+                ModKind::Timeout => m.timeout(c, user, timeout).await.map(|()| false),
+                ModKind::Warn => m
+                    .warn(c, user, request, &reason)
+                    .await
+                    .map(|r| r.evidence != dilla_client::features::moderation::Evidence::Accepted),
+            }
+        })
     });
     cx.spawn(async move |cx| {
         let answer = job.await;
@@ -1279,8 +1292,13 @@ pub fn pane(route: &Route, window: &mut Window, cx: &mut App) -> Option<AnyEleme
             .key_context("MembersPane")
             .on_action(move |_: &keys::CloseCard, window, cx| {
                 let card = close_card(w, window, cx);
-                if ui(w, cx).menu.take().is_some() && !card {
+                let menu = ui(w, cx).menu.take().is_some();
+                if menu && !card {
                     cx.refresh_windows();
+                }
+                // Nothing here took the key: it goes on to the dialog drawn inside this pane (its Escape closes it).
+                if !card && !menu {
+                    cx.propagate();
                 }
             })
             .child(list_with_overlays(&ctx, community, true, window, cx))
@@ -1889,9 +1907,11 @@ fn confirm_role_delete(w: WindowId, cx: &mut App) {
     u.role_delete_busy = true;
     u.role_delete_error = None;
     cx.refresh_windows();
-    let job = client
-        .roles()
-        .run(move |r| async move { r.delete_role(community, role).await });
+    let job = dilla_client::waited(|| {
+        client
+            .roles()
+            .run(move |r| async move { r.delete_role(community, role).await })
+    });
     cx.spawn(async move |cx| {
         let answer = job.await;
         cx.update(|cx| {
@@ -1909,10 +1929,11 @@ fn confirm_role_delete(w: WindowId, cx: &mut App) {
                     show_toast_in(Some(w), tf("roles.deleted", &[("name", &name)]), cx);
                 }
                 Err(e) => {
-                    u.role_delete_error = Some(tf(
-                        "roles.error.delete",
-                        &[("name", &name), ("code", &e.code)],
-                    ));
+                    u.role_delete_error = Some(if e.code == "E_NETWORK" {
+                        failure_text(&e.code)
+                    } else {
+                        tf("roles.error.delete", &[("name", &name), ("code", &e.code)])
+                    });
                 }
             }
             cx.refresh_windows();

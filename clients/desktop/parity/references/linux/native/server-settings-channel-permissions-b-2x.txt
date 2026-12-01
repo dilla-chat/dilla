@@ -1,0 +1,55 @@
+Channels
+YOU
+ESC
+Profile
+New category
+Sign-in
+Edit Lounge
+Devices
+No category
+Channel name
+Notifications
+#announcem
+Lounge
+Voice
+Up to 100 characters (fewer for some letters).
+#general
+Keyboard
+Category
+Appearance
+AFK
+Voice
+Privacy
+Permissions
+Diagnostics
+Text channel
+private channel
+MIDGARD CREW
+Only the roles and people you add can see it, with the owner	and administrators. The host still knows who is in it.
+#dev
+Overview
+#design
+Roles
+Who has settings here
+Invites
+#qa
+No role or person has settings of their own here yet.
+Bot
+Role or person
+Voice
+Music
+@everyone
+add a role or person
+Channels
+Lounge
+GIFs
+Cancel
+Save
+Daily stan
+Members
+Self-service roles
+Archive
+Welcome messages
+Join roles
+Moderation log
+Bans

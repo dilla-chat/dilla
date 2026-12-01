@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
+	"github.com/dilla-chat/dilla/internal/bot/helper"
 	"github.com/dilla-chat/dilla/internal/bot/protocol"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/id"
@@ -158,6 +160,21 @@ func TestRolePanelPublishRetryAfterLostSendResponseReusesStableOperationAndAttem
 	if sender.calls != 2 || sender.input.OperationID != first.OperationID || sender.input.AttemptID != first.AttemptID ||
 		sender.input.GroupID != first.GroupID || sender.input.ExpectedGeneration != first.ExpectedGeneration || string(sender.input.RequestBody) != string(first.RequestBody) {
 		t.Fatal("retry did not reuse the exact encrypted message operation and attempt")
+	}
+}
+
+// A send the helper still answers busy after the coordinator's wait (its group never settled) is "not posted", like a
+// closed attempt that runs out of join wait: unavailable, not an internal error.
+func TestRolePanelPublishAnswersUnavailableWhenTheBotsGroupNeverSettles(t *testing.T) {
+	community, actor, channel, role, group, requestID := id.New(), id.New(), id.New(), id.New(), id.New(), id.New()
+	payload, _ := cborx.Marshal([]any{[]any{"✅", role, "Readers"}})
+	sender := &rolePanelSendFake{err: fmt.Errorf("send: %w", &helper.StatusError{Status: helperStatusBusy})}
+	handler := RolePanelInteractions{Authority: &rolePanelAuthorityFake{allowed: true}, Destination: &rolePanelDestinationFake{group: group}, Sender: sender,
+		Discovery: &rolePanelDiscoveryFake{generation: 2}, Session: &client.Session{}, CommunityID: community, Now: func() time.Time { return time.Unix(100, 0) }}.Handlers()[protocol.OpRolePanelPublish]
+	result, err := handler.Handle(context.Background(), InteractionActor{User: actor, Kind: 0}, protocol.Request{RequestID: requestID, CommunityID: community,
+		Operation: protocol.OpRolePanelPublish, Revision: rolePanelU64Ptr(0), Expires: rolePanelU64Ptr(130), Args: []any{channel, payload}})
+	if err != nil || result.Status != interactionStatusUnavailable || sender.calls != 1 {
+		t.Fatalf("result=%+v err=%v sends=%d", result, err, sender.calls)
 	}
 }
 

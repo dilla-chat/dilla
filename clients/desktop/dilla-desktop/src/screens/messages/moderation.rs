@@ -152,6 +152,8 @@ fn excerpt_line(excerpt: &str, width: f32, lh: f32) -> AnyElement {
     let mut taken = 0usize;
     let label_chars = label.chars().count();
     let mut col = div().flex().flex_col();
+    // The excerpt's lines are one wrapped paragraph.
+    let group = dilla_desktop_ui::text::next_group();
     for l in wrap_mono(&whole, columns(text::UI, width)) {
         let n = l.chars().count();
         let bold = label_chars.saturating_sub(taken).min(n);
@@ -162,10 +164,14 @@ fn excerpt_line(excerpt: &str, width: f32, lh: f32) -> AnyElement {
         );
         let mut row = div().flex();
         if !head.is_empty() {
-            row = row.child(line(head, text::UI, lh, color::FG_2).weight(gpui::FontWeight::BOLD));
+            row = row.child(
+                line(head, text::UI, lh, color::FG_2)
+                    .weight(gpui::FontWeight::BOLD)
+                    .group(group),
+            );
         }
         if !tail.is_empty() {
-            row = row.child(line(tail, text::UI, lh, color::FG_2));
+            row = row.child(line(tail, text::UI, lh, color::FG_2).group(group));
         }
         col = col.child(row);
     }

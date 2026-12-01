@@ -180,6 +180,9 @@ pub enum ParityFailure {
         max_pct: f64,
         max_delta: u8,
     },
+    /// The strings a native screen drew differ from its golden's text sidecar (`<golden>-2x.txt`).
+    #[error("text of native golden {golden} differs (- golden, + drawn):\n{diff}")]
+    Text { golden: String, diff: String },
     /// Non-text pixels whose colour no reference pixel nearby has: a fill or border of the wrong colour.
     #[error(
         "colour (non-text) pixels: {pct:.4} % have no reference pixel within {radius} px and delta {max_delta}; allowed {max_pct} %"

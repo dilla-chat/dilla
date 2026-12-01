@@ -1,0 +1,61 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+4
+Members
+Midgard Crew
+1 online
+·
+0 in voice
+ONLINE — 1
+MC
+general
+Ada
+AD
+idle
+AFK
+BOTS — 1
+Dilla Bot
+BOT
+DB
+idle
+OFFLINE — 2
+Björn
+BJ
+offline
+Mira
+MI
+offline
+Welcome to #general
+This is the start of #general.
+TODAY
+COMMANDS
+↑↓ move · tab complete · esc close
+/announcement list
+Dilla Bot
+announcement list command
+/announcement create
+ [text]
+Dilla Bot
+Mark a channel as a Bot channel first
+/announcement edit
+ <announcement> <text>
+Dilla Bot
+announcement edit command
+/announcement delete
+ <announcement>
+Dilla Bot
+announcement delete command
+/announcement rows
+Dilla Bot
+announcement rows command
+›
+/announcement
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

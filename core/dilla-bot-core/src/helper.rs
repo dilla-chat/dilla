@@ -753,6 +753,7 @@ pub(crate) fn map_client(e: dilla_core::client::ClientError) -> DispatchError {
     match e.code {
         "E_STORE_NEWER" => DispatchError::Upgrade,
         "E_CORE_STATE" => DispatchError::Conflict,
+        "E_CORE_PENDING" => DispatchError::Busy,
         "E_CORE_INPUT" => DispatchError::Invalid,
         "E_CORE_NO_IDENTITY" => DispatchError::Unavailable,
         "E_CORE_NOT_FOUND" => DispatchError::NotFound,
@@ -769,6 +770,18 @@ pub(crate) fn map_client(e: dilla_core::client::ClientError) -> DispatchError {
 #[cfg(test)]
 mod send_abi_tests {
     use super::*;
+
+    /// A send refused only while its group settles is busy (status 6, retry the same attempt); a durable-intent or
+    /// scope refusal stays a conflict (status 4, final).
+    #[test]
+    fn a_pending_group_is_busy_and_a_state_refusal_is_a_conflict() {
+        let error = |code| dilla_core::client::ClientError {
+            code,
+            detail: String::new(),
+        };
+        assert_eq!(map_client(error("E_CORE_PENDING")), DispatchError::Busy);
+        assert_eq!(map_client(error("E_CORE_STATE")), DispatchError::Conflict);
+    }
 
     #[test]
     fn send_operations_require_exact_shapes_nonzero_ids_and_bounded_receipts() {

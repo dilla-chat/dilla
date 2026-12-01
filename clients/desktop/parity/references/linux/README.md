@@ -122,7 +122,7 @@ by eye, never by the tolerance. There is no fixture of its own for the helper: t
 | `native/voice-stage` | `voice/stage`: Ada joined Lounge alone, her own tile on the stage; on the call's own stage the sidebar has no voice dock (the call bar stands in for it) and the top bar's voice chip draws its three meter bars, still under reduced motion, before the room; no ping is read in a fixture, so the call bar's line under the room is empty. A GPUI reference since desktop polish 1 (Jonas 2026-11-29) | `dilla-desktop::tests/voice::parity_voice_stage` |
 | `native/voice-stage-group`, `native/voice-stage-group-b` | `voice/stage-group{,-b}`: Task 23's group call in midgard/lounge the viewer joined: Mira, Björn (muted), Lin (deafened), Sam (sharing); `-b` is 1440x900 with eight people. The seeded people are `voice_state` frames with no media peer, so the stage holds the own tile alone and the sidebar lists everybody with the muted, deafened and LIVE marks, its people starting `--list-gap` under the row; on the call's own stage the sidebar has no voice dock (the call bar stands in for it) and the top bar's voice chip draws its three meter bars, still under reduced motion, before the room. A GPUI reference since desktop polish 1 (Jonas 2026-11-29) | `dilla-desktop::tests/voice::parity_voice_stage_group{,_b}`, `the_people_list_starts_a_list_gap_under_the_row` |
 | `native/voice-stage-focused` | `voice/stage-focused`: the own tile focused (`voice-tile-own`), with Grid and full screen; on the call's own stage the sidebar has no voice dock (the call bar stands in for it) and the top bar's voice chip draws its three meter bars, still under reduced motion, before the room. A GPUI reference since desktop polish 1 (Jonas 2026-11-29) | `dilla-desktop::tests/voice::parity_voice_stage_focused` |
-| `native/voice-person-menu` | `voice/person-menu`: the focused own tile's person menu (Shift+F10): mute, deafen, profile, Move to Upstairs and leave voice; on the call's own stage the sidebar has no voice dock (the call bar stands in for it) and the top bar's voice chip draws its three meter bars, still under reduced motion, before the room. A GPUI reference since desktop polish 1 (Jonas 2026-11-29) | `dilla-desktop::tests/voice::parity_voice_person_menu` |
+| `native/voice-person-menu` | `voice/person-menu`: the focused own tile's person menu (Shift+F10): mute, deafen, profile, Move to Upstairs and leave voice; on the call's own stage the sidebar has no voice dock (the call bar stands in for it) and the top bar's voice chip draws its three meter bars, still under reduced motion, before the room. A GPUI reference since desktop polish 1 (Jonas 2026-11-29). CI round 2 of desktop polish 2: 1440x900 (was 1280x800), because at 1280x800 the call bar's Mute keycaps sat on the menu's edge (2 of 6 px covered on Linux, clear of it on macOS, where "⌘" is narrower than "Ctrl"), so the text sidecar listed them on one OS and not the other; at 1440x900 the menu is clear of the call bar's keys on both | `dilla-desktop::tests/voice::parity_voice_person_menu` |
 | `native/voice-dm-call` | `voice/dm-call`: Ctrl+Shift+Enter in Mira's DM starts a call: the DM call box ringing Mira over the conversation; on the call's own DM the sidebar has no voice dock, and the top bar's chip names Mira with its meter. A GPUI reference since desktop polish 1 (Jonas 2026-11-29) | `dilla-desktop::tests/voice::parity_voice_dm_call` |
 
 Remake them after a deliberate change, on Linux, with
@@ -130,6 +130,53 @@ Remake them after a deliberate change, on Linux, with
 quit, notify, shell, threads, members, bot, bot_admin, server_settings, voice and dms; the bless writes only the
 `native/` goldens, the web-reference tests in the same run compare as usual), or with the one test a row names, and
 look at each changed golden again before committing.
+
+### Native goldens carry a text sidecar since desktop polish 2
+
+Every `native/<golden>-2x.png` has a `native/<golden>-2x.txt` beside it: the strings the app drew in that frame, taken
+from the automation interface's `text-bounds` reply (each text line reports the string it paints, after any ellipsis cut,
+and the lines of one wrapped paragraph share a group). One sidecar line is one box, in reading order (rows are tops
+within 2 logical px of each other, top to bottom, then left to right); a box's wrapped lines are joined with a tab, and a
+tab, backslash or line break inside a string is escaped (`\t`, `\\`, `\n`). A line with no glyphs is no box, and the spaces
+a line hangs at its end are dropped. Pixels inside the text boxes stay masked in the picture gates, so the sidecar is what
+catches a wrong word, a missing label or a string cut at the wrong place.
+
+What counts as drawn (fix rounds 1 and 2 of desktop polish 2). Every row of text the frame paints is reported, whichever path
+paints it: the client's own `Line`, GPUI's styled text and gpui-component's editors (a field's value;
+`core/vendor/README.md`, "gpui-pre 0.3.12", eighth change). **One visibility rule, for clips and for later opaque layers**
+(a dialog, a menu, a card, a header bar; translucent layers such as a scrim hide nothing):
+
+- a glyph counts as shown when at least half its advance is visible horizontally (along the row's middle line) and at least
+  half the row's height is visible vertically (down the glyph's middle), the visible part being inside every clip the row
+  was painted under and outside every opaque quad painted after the row (a quad's rounded corners are not part of what it
+  covers: the text beside a corner shows, `automation::Cover`);
+- the listed text is the run of shown glyphs, in order, with a space at a cut edge dropped (it has no ink);
+- when a cover splits a row so that it shows on both sides, the visible pieces are separate sidecar lines (each in a group of
+  its own), left to right;
+- a row with no shown glyph is not listed, and neither is text at opacity 0 (the "Read aloud" button until it has the focus)
+  or in a transparent colour.
+
+Exactly half counts as shown, so a sliver at the 50 % line is checkable in code (`automation::glyph_shown`). The rows of one
+wrapped text share a group, and so one sidecar line, only when the code that wraps them says so: GPUI's own wrapping (one
+group per paint call), `paragraph`, a message body's inline run, an onboarding paragraph, a settings heading, a moderation
+excerpt and the pins' excerpt. Stacked lines with no group (a name over its status) stay separate lines however they sit. The
+spans of one row (a styled line's) are laid end to end, a space between two that have a gap and none of their own.
+
+`native_screen` compares the frame's strings with the sidecar after it has compared the pixels, and a missing sidecar
+fails (`ParityFailure::Text` for a difference, with a unified diff of golden against drawn). On Linux every line must be
+equal byte for byte, except for a cut. On macOS, and in the one-system-font control run (`assert_native_screen_with`, whose
+host fonts are not the ones that made the golden), spaces and tabs are removed from both sides of a box first, so wrap points
+do not count, and then the box must be equal, except for a cut. **A cut is compared by prefix on every OS** (ruling R15): a
+line either side drew ending in "…" matches when the text before the "…" is a prefix of the other side's (both cut: the
+shorter of the two a prefix of the longer; one cut: its text a prefix of the other, whole, line), never with an empty prefix;
+the fonts of the machine decide where a line is cut. On macOS the golden's platform labels ("Ctrl K", "Linux") first go through
+the app's own key-label pairs (ruling R16, `key_labels.rs`, TOLERANCES.md). A drawn fixture runs in UTC, so a local time in a
+sidecar is the UTC one (`format::pin_utc`). Web-referenced screens have no sidecar and keep the mask only.
+
+`DILLA_PARITY_BLESS=1` writes the picture and its sidecar together; `DILLA_PARITY_BLESS=text` writes only the sidecars (the
+one-time bless of desktop polish 2, which added all of them). Read a changed sidecar next to its picture before committing
+it: it is hand-reviewed like the picture, and never edited by hand. A string that moves with the clock or a caret in a
+fixture would make the gate flaky, so a fixture's clock is frozen and a caret is not text.
 
 ## How they are made
 
