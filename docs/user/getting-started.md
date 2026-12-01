@@ -1188,8 +1188,8 @@ video files of the common types play in the conversation with **play {name}** ([
 files](voice.md#audio-and-video-files)). Every other file, SVG included, shows as a card with its name, its size and
 **save**.
 
-A GIF plays in the conversation; with reduced motion it stays still until you open it, and a GIF that is standing still
-carries a small "GIF" mark.
+A GIF plays in the conversation, only while it is at least half on screen; with reduced motion it stays still until
+you open it, and a GIF that is standing still carries a small "GIF" mark.
 
 ![map.png open full size, with its name and size, Save and Close](screenshots/attachments-lightbox.png)
 

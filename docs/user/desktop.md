@@ -79,7 +79,7 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
 - Check boxes keep the Electron app's size, and the bio field in your profile can be dragged taller by its corner grip.
 - Compact message density applies to the whole app.
 - GIFs animate in the picker, in messages and in the preview, and stay still under reduced motion. A GIF in a message
-  plays only while it is on screen; scroll it away and it shows its still until it plays again. The five-minute play limit
+  plays only while it is at least half on screen; scroll it away and it shows its still until it plays again. The five-minute play limit
   still holds. A GIF picked in the
   picker is sent at once. Pictures and videos follow their rounded corners, and a click outside the picture closes the
   image preview.
@@ -219,8 +219,9 @@ before it joined are not shown on it. Keep another signed-in device and the reco
 
 ### When the server cannot be reached
 
-A dialog that waits on the server (a delete, a removal, kick or ban, the Bot page, your settings, a server's settings or a
-second-factor confirmation) unlocks after about 15 seconds if its request could not reach the server. It says
+A dialog that waits on the server (a delete, a removal, kick or ban, the Bot page, renaming a device, a server's settings
+or a second-factor confirmation) unlocks after about 15 seconds if its request could not reach the server. Removing a
+device or signing it out also takes steps that go over HTTP; those fail on their own, longer timeout. It says
 "Couldn’t reach the server. Try again." and nothing is sent later. A message you type while offline still waits and
 sends when the connection returns. Escape closes the confirmation in the members pane (kick, ban, timeout).
 
@@ -338,7 +339,7 @@ what the client still does not do.
   If that layout has no such character, the key where a US keyboard has it is used, so Ctrl+Shift+M still mutes on a
   Russian layout and Ctrl+1 works on AZERTY. If neither works, the row says "This key isn’t on your current keyboard
   layout". If a fallback key would collide with a key bound by character, the one bound by character wins and the other
-  row shows that line. Wayland is unchanged: the portal decides.
+  row says "Another shortcut uses this key on your current keyboard layout". Wayland is unchanged: the portal decides.
 - **Video playback speed:** a speed other than Normal changes the pitch of the sound.
 - **Picture in picture on Wayland:** the window opens, but the compositor decides whether it stays above the others
   (as for any window); on X11 it stays on top but cannot be dragged.
