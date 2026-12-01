@@ -508,8 +508,9 @@ func (s *Supervisor) ApplyPersistedSnapshot(ctx context.Context, committed State
 		return s.revision, nil
 	}
 	if expected < s.revision && (!startPlayback || s.playback != nil) {
-		// An advance adopted this committed revision and saved on top of it while the hand-off waited for the lock
-		// (advanceLocked): every Supervisor save sits on the revision it last saw, so the snapshot is already included.
+		// The Supervisor saved on top of this committed revision while the hand-off waited for the lock (an advance that
+		// adopted it, advanceLocked): every Supervisor save sits on the revision it last saw, so the snapshot is already
+		// included. A /play that found nothing playing answers unavailable either way (it needs the start below).
 		return s.revision, nil
 	}
 	if expected <= s.revision {

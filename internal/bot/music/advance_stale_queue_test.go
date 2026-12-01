@@ -2,6 +2,7 @@ package music_test
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -58,19 +59,24 @@ func (r *staleRig) starts() int {
 // commit is a command's own save: read the store, apply op, commit. Its hand-off has not run.
 func (r *staleRig) commit(t *testing.T, op music.Operation) persistence.Snapshot {
 	t.Helper()
-	stored, err := r.store.Load(t.Context(), tid(4))
-	if err != nil {
-		t.Fatal(err)
-	}
-	next, err := music.Apply(stored.State, stored.Revision, op)
-	if err != nil {
-		t.Fatal(err)
-	}
-	saved, err := r.store.Save(t.Context(), tid(4), stored.Revision, next)
+	saved, err := r.tryCommit(t.Context(), op)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return saved
+}
+
+// tryCommit is commit without t, for a store hook running on the Supervisor's goroutine.
+func (r *staleRig) tryCommit(ctx context.Context, op music.Operation) (persistence.Snapshot, error) {
+	stored, err := r.store.Load(ctx, tid(4))
+	if err != nil {
+		return persistence.Snapshot{}, err
+	}
+	next, err := music.Apply(stored.State, stored.Revision, op)
+	if err != nil {
+		return persistence.Snapshot{}, err
+	}
+	return r.store.Save(ctx, tid(4), stored.Revision, next)
 }
 
 // newStaleRig starts a Supervisor playing track a (a 2 s fixture whose input ends at 1 s). hook, if set, runs ahead of
@@ -127,6 +133,14 @@ func TestAdvanceFollowsAQueueCommittedBeforeItsHandOff(t *testing.T) {
 		if got := r.starts(); got != 2 {
 			t.Fatalf("starts = %d, want 2 (the queued track plays after the one that ended)", got)
 		}
+		// The Supervisor's own saves kept it level with the store, with no refresh to repair it.
+		stored, err := r.store.Load(t.Context(), tid(4))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := r.s.State().Revision; got != stored.Revision {
+			t.Fatalf("supervisor revision %d, stored %d", got, stored.Revision)
+		}
 		// The late hand-off finds the advance already ahead of it and changes nothing.
 		if _, err := r.s.ApplyPersistedSnapshot(t.Context(), saved.State, saved.Revision, false); err != nil {
 			t.Fatalf("late hand-off: %v", err)
@@ -134,13 +148,6 @@ func TestAdvanceFollowsAQueueCommittedBeforeItsHandOff(t *testing.T) {
 		st := r.s.State()
 		if st.Current != nil || len(st.Queue) != 0 {
 			t.Fatalf("after both tracks ended: current %v, queue %d, want none (a duplicated track would remain)", st.Current != nil, len(st.Queue))
-		}
-		stored, err := r.store.Load(t.Context(), tid(4))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, rev, err := r.s.RefreshState(t.Context()); err != nil || rev != stored.Revision {
-			t.Fatalf("supervisor revision %d (%v), stored %d", rev, err, stored.Revision)
 		}
 	})
 }
@@ -206,7 +213,7 @@ func TestHandOffThatLoadedBeforeTheAdvanceSavedIsNotAConflict(t *testing.T) {
 	})
 }
 
-// The adopted state has a different current track (a command skipped a while it played): the advance does not replay a
+// The adopted state has a different current track (a command stopped the player while a played): the advance does not replay a
 // or start anything, it pauses.
 func TestAdvanceAdoptingADifferentCurrentTrackPauses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -214,7 +221,7 @@ func TestAdvanceAdoptingADifferentCurrentTrackPauses(t *testing.T) {
 		time.Sleep(500 * time.Millisecond)
 		synctest.Wait()
 		r.commit(t, music.Operation{Kind: music.OpEnqueue, Tracks: []music.Track{trackB()}})
-		r.commit(t, music.Operation{Kind: music.OpSkip})
+		r.commit(t, music.Operation{Kind: music.OpStop})
 		time.Sleep(10 * time.Second)
 		synctest.Wait()
 		if got := r.starts(); got != 1 {
@@ -224,8 +231,8 @@ func TestAdvanceAdoptingADifferentCurrentTrackPauses(t *testing.T) {
 		if !st.Paused {
 			t.Fatal("the player should be paused")
 		}
-		if st.Current == nil || st.Current.ID != "b" || len(st.Queue) != 0 {
-			t.Fatalf("state after adopting: current %v queue %d, want b and an empty queue", st.Current, len(st.Queue))
+		if st.Current != nil || len(st.Queue) != 1 || st.Queue[0].ID != "b" {
+			t.Fatalf("state after adopting: current %v queue %d, want the stopped state (no current, b still queued once)", st.Current, len(st.Queue))
 		}
 	})
 }
@@ -235,12 +242,16 @@ func TestAdvanceGivesUpAfterTheRetries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var mu sync.Mutex
 		armed := false
+		var hookErr error
 		r := newStaleRig(t, func(r *staleRig, _ uint64) {
 			mu.Lock()
 			a := armed
 			mu.Unlock()
 			if a {
-				r.commit(t, music.Operation{Kind: music.OpSetVolume, Volume: 50})
+				_, err := r.tryCommit(context.Background(), music.Operation{Kind: music.OpSetVolume, Volume: 50})
+				mu.Lock()
+				hookErr = errors.Join(hookErr, err)
+				mu.Unlock()
 			}
 		})
 		time.Sleep(500 * time.Millisecond)
@@ -250,6 +261,12 @@ func TestAdvanceGivesUpAfterTheRetries(t *testing.T) {
 		mu.Unlock()
 		time.Sleep(10 * time.Second)
 		synctest.Wait()
+		mu.Lock()
+		err := hookErr
+		mu.Unlock()
+		if err != nil {
+			t.Fatalf("the competing writer failed: %v", err)
+		}
 		if got := r.starts(); got != 1 {
 			t.Fatalf("starts = %d, want 1", got)
 		}
