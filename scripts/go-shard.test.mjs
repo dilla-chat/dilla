@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
-  discover, expectedSeconds, invocations, isTestName, listProblems, loadTimings, parseListJSON, partition, partitionProblems,
+  discover, expectedSeconds, moduleRoots, invocations, isTestName, listProblems, loadTimings, parseListJSON, partition, partitionProblems,
   POSTGRES_API_RUN, ROOT, runAll, scanTests, SETS,
 } from './go-shard.mjs';
 
@@ -164,9 +164,10 @@ test('discovery keeps test packages, applies the exclusions and the -run filter,
     './internal/ops/...': [{ importPath: 'm/internal/ops', dir: `${ROOT}/internal/ops`, files: ['a_test.go'] }],
   };
   const read = (file) => (file.endsWith('b_test.go') ? 'func TestAFKBackfill(t *testing.T) {}\nfunc TestMarkerX(t *testing.T) {}\n' : 'func TestA(t *testing.T) {}\nfunc TestUnrelated(t *testing.T) {}\n');
-  const list = (pattern) => rows[pattern];
-  assert.deepEqual(discover('go', { list, read }).map((p) => p.pkg), ['./internal/x']);
-  const pg = discover('go-postgres', { list, read });
+  const list = (pattern) => rows[pattern === './internal/...' ? './...' : pattern];
+  const readdir = fakeReaddir({ internal: { 'x.go': 1 } });
+  assert.deepEqual(discover('go', { list, read, readdir, root: '/r' }).map((p) => p.pkg), ['./internal/x']);
+  const pg = discover('go-postgres', { list, read, readdir, root: '/r' });
   assert.deepEqual(pg.map((p) => [p.pkg, p.run, p.tests]), [
     ['./internal/api', POSTGRES_API_RUN, ['TestAFKBackfill', 'TestMarkerX']],
     ['./internal/ops', null, ['TestA', 'TestUnrelated']],
@@ -210,4 +211,36 @@ test('a shard runs its commands side by side and fails when any one fails', asyn
   assert.ok(Date.now() - started < 1100, 'three 400 ms commands at once take well under 1.2 s');
   assert.equal(await runAll([sleep(10, 0), sleep(10, 3), sleep(10, 0)], 2, process.execPath), 1);
   assert.equal(await runAll([], 4, process.execPath), 0);
+});
+
+/** A readdir over a nested object: an object value is a directory, anything else a file. */
+function fakeReaddir(tree) {
+  const at = (dir) => dir.split('/').filter((s) => s !== '' && s !== '.').reduce((node, part) => node?.[part], tree);
+  return (dir) => {
+    const node = at(dir.replace(/^\/r\/?/, ''));
+    if (node === undefined || typeof node !== 'object') throw new Error(`ENOENT ${dir}`);
+    return Object.entries(node).map(([name, v]) => ({ name, isDirectory: () => typeof v === 'object', isFile: () => typeof v !== 'object' }));
+  };
+}
+
+test('the_go_walk_never_names_target', () => {
+  const tree = {
+    'main.go': 1,
+    cmd: { dilla: { 'main.go': 1 } },
+    internal: { x: { 'x.go': 1 } },
+    target: { debug: { deps: { 'x.go': 1 } } },
+    node_modules: { pkg: { 'x.go': 1 } },
+    '.claude': { 'x.go': 1 },
+    _scratch: { 'x.go': 1 },
+    docs: { 'readme.md': 1 },
+    third_party: { 'pion-turn': { 'go.mod': 1, 'x.go': 1 } },
+  };
+  const readdir = fakeReaddir(tree);
+  assert.deepEqual(moduleRoots('/r', { readdir }), ['.', './cmd/...', './internal/...']);
+  const asked = [];
+  const list = (pattern) => { asked.push(pattern); return []; };
+  discover('go', { list, readdir, root: '/r' });
+  assert.deepEqual(asked, ['.', './cmd/...', './internal/...']);
+  delete tree['main.go'];
+  assert.deepEqual(moduleRoots('/r', { readdir }), ['./cmd/...', './internal/...']);
 });
