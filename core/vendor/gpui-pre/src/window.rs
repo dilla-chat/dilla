@@ -4635,6 +4635,7 @@ impl Window {
 
     /// DILLA PATCH: the opacity the element being painted draws with (0 hides it), for a test build's text probe.
     /// Call it while painting.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn painting_opacity(&self) -> f32 {
         self.element_opacity()
     }
@@ -5027,6 +5028,7 @@ impl Window {
 
         let opacity = self.element_opacity();
         // DILLA PATCH: an opaque quad reports its box to a test build's probe (`paint_probe.rs`).
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(report) = crate::paint_probe::paint_probe().and_then(|p| p.opaque_quad) {
             let background = quad.background.opacity(opacity);
             if background.tag == crate::color::BackgroundTag::Solid && background.solid.a >= 0.99 {

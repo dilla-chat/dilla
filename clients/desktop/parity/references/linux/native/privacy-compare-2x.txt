@@ -1,20 +1,29 @@
 Privacy
 YOU
 ESC
-People you share conversations with. Compare safety numbers	with someone to verify them.
+People you share conversations with. Compare safety numbers	with someone t
 Profile
 Sign-in
 Compare safety numbers
+Björn
 Devices
 BJ
+with Björn
+Verifi
 Mira · Safety number changed
 Notifications
 Open Privacy on both devices. Read the 12 blocks of five digits	to each other in person or on a call you started yourself.
+Lin
 LI
+s with Lin
+Not co
 Voice
 Public key
 Keyboard
+Mira
 MI
+with Mira
+Safety
 72416
 54674
 28463
@@ -46,4 +55,3 @@ GIFs
 Members
 Self-service roles
 Welcome messages
-Join roles

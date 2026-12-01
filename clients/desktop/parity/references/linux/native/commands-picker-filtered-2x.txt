@@ -57,7 +57,6 @@ MI
 11:08
 thanks both
 Ada
-AD
 COMMANDS
 ↑↓ move · tab complete · esc close
 /role remove

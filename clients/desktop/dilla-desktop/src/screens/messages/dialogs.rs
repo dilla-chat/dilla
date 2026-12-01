@@ -144,12 +144,13 @@ fn pins_dialog(
         );
         let when = pin_time(pin.ts, ctx.clock);
         let lh = dilla_desktop_ui::text::root_line_height(text::SM);
+        let excerpt_group = dilla_desktop_ui::text::next_group();
         let text_lines: Vec<_> = pin_preview(
             &pin.excerpt,
             dilla_desktop_ui::text::columns(text::SM, 480.0 - 32.0),
         )
         .into_iter()
-        .map(|l| line(l, text::SM, lh, color::FG_BODY))
+        .map(|l| line(l, text::SM, lh, color::FG_BODY).group(excerpt_group))
         .collect();
         // Pins.tsx: `canUnpin === false` hides the unpin buttons (the reader may not pin here).
         let unpin = can_unpin.then(|| {

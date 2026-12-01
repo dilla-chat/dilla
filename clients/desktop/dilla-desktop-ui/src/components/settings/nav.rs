@@ -224,6 +224,7 @@ impl RenderOnce for SettingsNav {
                 let advance =
                     f32::from(text::MICRO) * (crate::text::MONO_ADVANCE + LABEL_TRACKING_WIDE);
                 let columns = ((heading_width() / advance).floor() as usize).max(1);
+                let group = crate::text::next_group();
                 list = list.child(
                     div()
                         .flex()
@@ -236,6 +237,7 @@ impl RenderOnce for SettingsNav {
                                 line(l, text::MICRO, line_height(text::MICRO, 1.5), color::FG_3)
                                     .weight(font::WEIGHT_LABEL)
                                     .tracking(LABEL_TRACKING_WIDE)
+                                    .group(group)
                             },
                         )),
                 );

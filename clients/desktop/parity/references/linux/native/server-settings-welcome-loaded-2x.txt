@@ -31,4 +31,3 @@ Welcome messages
 Not saved yet
 Reset
 Save
-Join roles

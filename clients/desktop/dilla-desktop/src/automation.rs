@@ -119,8 +119,6 @@ thread_local! {
     static OCCLUDERS: RefCell<Vec<(WindowId, Bounds<Pixels>, u64)>> = const { RefCell::new(Vec::new()) };
     /// The paint-order counter of text lines and opaque quads in the latest frame.
     static SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// The group of the GPUI text line being painted (its rows share it).
-    static PROBE_GROUP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The focus handles of the elements that registered one through [`focus_probe`], by element id, in the latest
     /// frame. GPUI draws on the thread that drives the session, so the registry is that thread's.
     static FOCUS: RefCell<Vec<(&'static str, FocusHandle)>> = const { RefCell::new(Vec::new()) };
@@ -197,20 +195,31 @@ pub fn focus_probe(id: &'static str, handle: &FocusHandle) -> impl gpui::IntoEle
 pub struct TextLine {
     pub bounds: Bounds<Pixels>,
     pub text: String,
-    /// The lines of one wrapped paragraph share a group; a line of its own has one no other line has.
+    /// The lines one wrapped text drew share a group; a line of its own has one no other line has.
     pub group: u64,
 }
 
-/// A recorded line with what telling whether it shows takes.
+/// One glyph of a recorded row: its bytes in the row's text and the x its advance spans in the window.
+#[derive(Clone, Copy, Debug)]
+struct GlyphBox {
+    start: usize,
+    end: usize,
+    x0: f32,
+    x1: f32,
+}
+
+/// A row of text (or, with no glyphs, a box only the text mask wants) as a frame painted it.
 #[derive(Clone)]
 struct Recorded {
-    line: TextLine,
-    /// The line's whole box, before the clip.
-    full: Bounds<Pixels>,
-    /// Where in the frame's paint order the line was painted.
+    text: String,
+    glyphs: Vec<GlyphBox>,
+    /// The row's whole box, before any clip.
+    bounds: Bounds<Pixels>,
+    /// The clip the row was painted under.
+    clip: Bounds<Pixels>,
+    group: u64,
+    /// Where in the frame's paint order the row was painted.
     seq: u64,
-    /// The line had no group of its own choosing: it may join the line painted just before it ([`record_text`]).
-    own: bool,
 }
 
 fn next_seq() -> u64 {
@@ -220,77 +229,114 @@ fn next_seq() -> u64 {
     })
 }
 
-/// How close two edges are to be the same one (logical px).
-const FLUSH: f32 = 0.05;
-
-/// Records a text line: `full` is its box, `visible` the part inside the clip. A line with no group of its own choosing
-/// that sits flush under the line painted just before it (same left edge, same height, no gap), itself group-less, is the
-/// next row of the same wrapped text, whatever painted it, and joins its group.
-fn record_text(
+/// Records a row of `text` painted in the box (`x`..`x_end`, `y`, `height`) with `glyphs`, under the current clip.
+fn record_row(
     window: &Window,
-    full: Bounds<Pixels>,
-    visible: Bounds<Pixels>,
     text: &str,
+    glyphs: Vec<GlyphBox>,
+    bounds: Bounds<Pixels>,
     group: u64,
 ) {
     let id = window.window_handle().window_id();
-    // A box recorded for the mask alone (no string) joins nothing and nothing joins it.
-    let own = group == 0 && !text.is_empty();
-    let mut group = group;
-    if group == 0 {
-        group = dilla_desktop_ui::text::next_group();
-    }
-    if own {
-        TEXT.with(|t| {
-            let t = t.borrow();
-            if let Some((w, last)) = t.last()
-                && *w == id
-                && last.own
-                && (f32::from(last.full.origin.x) - f32::from(full.origin.x)).abs() < FLUSH
-                && (f32::from(last.full.size.height) - f32::from(full.size.height)).abs() < FLUSH
-                && (f32::from(last.full.bottom()) - f32::from(full.origin.y)).abs() < FLUSH
-            {
-                group = last.line.group;
-            }
-        });
-    }
-    let seq = next_seq();
-    let recorded = Recorded {
-        line: TextLine {
-            bounds: visible,
-            text: text.to_owned(),
-            group,
-        },
-        full,
-        seq,
-        own,
+    let group = if group == 0 {
+        dilla_desktop_ui::text::next_group()
+    } else {
+        group
     };
-    TEXT.with(|t| t.borrow_mut().push((id, recorded)));
+    let row = Recorded {
+        text: text.to_owned(),
+        glyphs,
+        bounds,
+        clip: window.content_mask().bounds,
+        group,
+        seq: next_seq(),
+    };
+    TEXT.with(|t| t.borrow_mut().push((id, row)));
 }
 
-/// The share of `b` that `covers` hide, sampled on a grid of at most 24 by 4 points.
-fn covered_share(b: Bounds<Pixels>, covers: &[Bounds<Pixels>]) -> f32 {
-    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-    let nx = ((w / 2.0).ceil() as usize).clamp(1, 24);
-    let ny = ((h / 3.0).ceil() as usize).clamp(1, 4);
-    let mut hidden = 0;
-    for iy in 0..ny {
-        for ix in 0..nx {
-            let p = gpui::point(
-                b.origin.x + px(w * (ix as f32 + 0.5) / nx as f32),
-                b.origin.y + px(h * (iy as f32 + 0.5) / ny as f32),
-            );
-            if covers.iter().any(|c| c.contains(&p)) {
-                hidden += 1;
-            }
-        }
+/// Records a box with no string: the text mask's model of where typed glyphs go (the field's string is the editor's, which
+/// GPUI's text probe reports).
+fn record_box(window: &Window, bounds: Bounds<Pixels>) {
+    record_row(window, "", Vec::new(), bounds, 0);
+}
+
+/// The length of `[lo, hi]` that no interval of `cuts` covers.
+fn uncut(lo: f32, hi: f32, mut cuts: Vec<(f32, f32)>) -> f32 {
+    if hi <= lo {
+        return 0.0;
     }
-    hidden as f32 / (nx * ny) as f32
+    cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut left, mut at) = (0.0, lo);
+    for (c0, c1) in cuts {
+        let (c0, c1) = (c0.max(lo), c1.min(hi));
+        if c1 <= at {
+            continue;
+        }
+        if c0 > at {
+            left += c0 - at;
+        }
+        at = c1;
+    }
+    left + (hi - at).max(0.0)
+}
+
+/// Whether a glyph shows (the visibility rule, controller ruling R6): at least half its advance is visible horizontally
+/// (along the row's middle line) and at least half the row's height is visible vertically (down the glyph's middle), the
+/// visible part being inside `clip` and outside every cover (the opaque quads painted after the row).
+fn glyph_shown(
+    x0: f32,
+    x1: f32,
+    y0: f32,
+    y1: f32,
+    clip: Bounds<Pixels>,
+    covers: &[Bounds<Pixels>],
+) -> bool {
+    let (w, h) = (x1 - x0, y1 - y0);
+    if w <= 0.0 || h <= 0.0 {
+        return false;
+    }
+    let (cl, cr, ct, cb) = (
+        f32::from(clip.left()),
+        f32::from(clip.right()),
+        f32::from(clip.top()),
+        f32::from(clip.bottom()),
+    );
+    let (xc, ym) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    if xc < cl || xc > cr || ym < ct || ym > cb {
+        return false;
+    }
+    let vertical = uncut(
+        y0.max(ct),
+        y1.min(cb),
+        covers
+            .iter()
+            .filter(|c| f32::from(c.left()) <= xc && xc < f32::from(c.right()))
+            .map(|c| (f32::from(c.top()), f32::from(c.bottom())))
+            .collect(),
+    );
+    let horizontal = uncut(
+        x0.max(cl),
+        x1.min(cr),
+        covers
+            .iter()
+            .filter(|c| f32::from(c.top()) <= ym && ym < f32::from(c.bottom()))
+            .map(|c| (f32::from(c.left()), f32::from(c.right())))
+            .collect(),
+    );
+    const HALF: f32 = 0.5 - 1e-4;
+    vertical / h >= HALF && horizontal / w >= HALF
 }
 
 /// The text lines `window` painted in its latest frame that show: reported by [`text_probe`], [`gpui_text_probe`] and the
-/// typed-text probes. A line is left out when more than half of its box is under opaque quads painted after it (a dialog,
-/// a menu, a card over it); one less covered, or cut by a clip, is kept with what it shows of its string.
+/// typed-text probes.
+///
+/// **What shows** (controller ruling R6, one rule for clips and for later opaque layers): a glyph counts as shown when at
+/// least half its advance is visible horizontally and at least half its row's height is visible vertically, the visible
+/// part being inside every clip the row was painted under and not covered by an opaque quad painted after the row (a dialog,
+/// a menu, a card, a header bar; translucent layers hide nothing). The listed text is the run of shown glyphs in order. A
+/// cover that splits a row so that it shows on both sides lists the visible pieces as separate entries, left to right,
+/// each in a group of its own. A row with no shown glyph is not listed. Each row's clip-visible box also goes out with no
+/// string, for the text mask.
 pub fn text_lines(window: WindowId) -> Vec<TextLine> {
     let covers: Vec<(Bounds<Pixels>, u64)> = OCCLUDERS.with(|o| {
         o.borrow()
@@ -299,51 +345,126 @@ pub fn text_lines(window: WindowId) -> Vec<TextLine> {
             .map(|(_, b, seq)| (*b, *seq))
             .collect()
     });
-    TEXT.with(|t| {
+    let rows: Vec<Recorded> = TEXT.with(|t| {
         t.borrow()
             .iter()
             .filter(|(w, _)| *w == window)
-            .filter(|(_, r)| {
-                let later: Vec<Bounds<Pixels>> = covers
-                    .iter()
-                    .filter(|(b, seq)| *seq > r.seq && b.intersects(&r.line.bounds))
-                    .map(|(b, _)| *b)
-                    .collect();
-                later.is_empty() || covered_share(r.line.bounds, &later) <= 0.5
-            })
-            .map(|(_, r)| r.line.clone())
+            .map(|(_, r)| r.clone())
             .collect()
-    })
+    });
+    let mut out = Vec::new();
+    for r in rows {
+        let mask = r.clip.intersect(&r.bounds);
+        if mask.size.width > px(0.) && mask.size.height > px(0.) {
+            out.push(TextLine {
+                bounds: mask,
+                text: String::new(),
+                group: dilla_desktop_ui::text::next_group(),
+            });
+        }
+        let later: Vec<Bounds<Pixels>> = covers
+            .iter()
+            .filter(|(b, seq)| *seq > r.seq && b.intersects(&r.bounds))
+            .map(|(b, _)| *b)
+            .collect();
+        let (y0, y1) = (f32::from(r.bounds.top()), f32::from(r.bounds.bottom()));
+        let shown: Vec<bool> = r
+            .glyphs
+            .iter()
+            .map(|g| glyph_shown(g.x0, g.x1, y0, y1, r.clip, &later))
+            .collect();
+        // The runs of shown glyphs.
+        let mut pieces: Vec<(usize, usize)> = Vec::new();
+        for (i, on) in shown.iter().enumerate() {
+            match pieces.last_mut() {
+                Some(last) if *on && last.1 == i => last.1 = i + 1,
+                _ if *on => pieces.push((i, i + 1)),
+                _ => {}
+            }
+        }
+        let split = pieces.len() > 1;
+        for (from, to) in pieces {
+            let (first, last) = (&r.glyphs[from], &r.glyphs[to - 1]);
+            let Some(text) = r.text.get(first.start..last.end) else {
+                continue;
+            };
+            // A cut edge that falls on a space leaves no ink: the piece starts and ends at its first and last letter.
+            let text = match (from > 0, to < r.glyphs.len()) {
+                (true, true) => text.trim(),
+                (true, false) => text.trim_start(),
+                (false, true) => text.trim_end(),
+                (false, false) => text,
+            };
+            if text.is_empty() {
+                continue;
+            }
+            out.push(TextLine {
+                bounds: Bounds::from_corners(
+                    gpui::point(px(first.x0), r.bounds.top()),
+                    gpui::point(px(last.x1), r.bounds.bottom()),
+                ),
+                text: text.to_owned(),
+                group: if split {
+                    dilla_desktop_ui::text::next_group()
+                } else {
+                    r.group
+                },
+            });
+        }
+    }
+    out
 }
 
 /// The report every [`dilla_desktop_ui::text::Line`] makes as it paints (`Hooks::report`): its box, the string as drawn
-/// (after the ellipsis cut and the clip) and its group are recorded as a text line. Only the part of the box inside the
-/// current clip is kept: a line scrolled out or clipped away reports nothing.
-pub fn text_probe(window: &mut Window, bounds: Bounds<Pixels>, text: &str, group: u64) {
-    let visible = window.content_mask().bounds.intersect(&bounds);
-    if visible.size.width > px(0.) && visible.size.height > px(0.) {
-        record_text(window, bounds, visible, text, group);
+/// (after the ellipsis cut), its group and where each character goes (`edges`).
+pub fn text_probe(window: &mut Window, line: &dilla_desktop_ui::text::LineReport<'_>) {
+    let mut glyphs = Vec::new();
+    for (i, (at, c)) in line.text.char_indices().enumerate() {
+        glyphs.push(GlyphBox {
+            start: at,
+            end: at + c.len_utf8(),
+            x0: line.edges[i],
+            x1: line.edges[i + 1],
+        });
     }
+    record_row(window, line.text, glyphs, line.bounds, line.group);
 }
 
+/// The wrapped lines GPUI paints get a group of their own, above the client's ([`dilla_desktop_ui::text::next_group`]).
+const GPUI_GROUP: u64 = 1 << 62;
+
 /// GPUI's own text painting (`gpui::PaintProbe::text`): every row of text a [`dilla_desktop_ui::text::Line`] did not
-/// paint (plain styled text, the editors of gpui-component) is recorded with what it shows of its string. The rows of one
-/// wrapped line share a group. Text no glyph of which shows (an element at opacity 0, a transparent colour) is none.
+/// paint (plain styled text, the editors of gpui-component) is recorded. The rows of one wrapped line share the group of
+/// its paint call. Text no glyph of which shows (an element at opacity 0, a transparent colour) is none.
 pub fn gpui_text_probe(window: &mut Window, paint: &gpui::TextPaint<'_>) {
-    if paint.hidden || dilla_desktop_ui::text::painting_a_line() {
+    if paint.hidden || dilla_desktop_ui::text::painting_a_line() || paint.glyphs.is_empty() {
         return;
     }
-    let group = if paint.row == 0 {
-        let g = dilla_desktop_ui::text::next_group();
-        PROBE_GROUP.with(|p| p.set(g));
-        g
-    } else {
-        PROBE_GROUP.with(|p| p.get())
-    };
-    let visible = window.content_mask().bounds.intersect(&paint.bounds);
-    if visible.size.width > px(0.) && visible.size.height > px(0.) {
-        record_text(window, paint.bounds, visible, paint.text, group);
-    }
+    let glyphs: Vec<GlyphBox> = paint
+        .glyphs
+        .iter()
+        .map(|g| GlyphBox {
+            start: g.start,
+            end: g.end,
+            x0: f32::from(g.x0),
+            x1: f32::from(g.x1),
+        })
+        .collect();
+    let (left, right) = (
+        glyphs.first().map_or(0.0, |g| g.x0),
+        glyphs.last().map_or(0.0, |g| g.x1),
+    );
+    let bounds = Bounds::from_corners(
+        gpui::point(px(left), paint.y),
+        gpui::point(px(right), paint.y + paint.line_height),
+    );
+    record_row(
+        window,
+        paint.text,
+        glyphs,
+        bounds,
+        GPUI_GROUP | paint.element,
+    );
 }
 
 /// GPUI's opaque quads (`gpui::PaintProbe::opaque_quad`): what they cover, inside the clip, hides the text painted
@@ -369,11 +490,7 @@ pub fn typed_text_probe(text: String, size: Pixels, line: f32) -> impl gpui::Int
             for (rect, _) in
                 typed_line_boxes(&text, size, line, f32::from(bounds.size.width)).into_iter()
             {
-                let b = Bounds::new(bounds.origin + rect.origin, rect.size);
-                let visible = window.content_mask().bounds.intersect(&b);
-                if visible.size.width > px(0.) && visible.size.height > px(0.) {
-                    record_text(window, b, visible, "", 0);
-                }
+                record_box(window, Bounds::new(bounds.origin + rect.origin, rect.size));
             }
         },
         |_, (), _, _| {},
@@ -399,10 +516,7 @@ pub fn typed_line_probe(text: String, size: Pixels, line: f32) -> impl gpui::Int
                 bounds.origin,
                 gpui::size(px(w.min(f32::from(bounds.size.width))), px(line)),
             );
-            let visible = window.content_mask().bounds.intersect(&b);
-            if visible.size.width > px(0.) && visible.size.height > px(0.) {
-                record_text(window, b, visible, "", 0);
-            }
+            record_box(window, b);
         },
         |_, (), _, _| {},
     )
@@ -1417,7 +1531,7 @@ mod tests {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 div().w(px(self.0)).h(px(10.)).child(
                     canvas(
-                        |bounds, window, _| text_probe(window, bounds, "x", 0),
+                        |bounds, window, _| record_box(window, bounds),
                         |_, (), _, _| {},
                     )
                     .absolute()
@@ -1484,8 +1598,50 @@ mod tests {
         }
     }
 
+    /// The strings of `lines` (the text mask's boxes with no string left out).
     fn texts(lines: &[TextLine]) -> Vec<&str> {
-        lines.iter().map(|l| l.text.as_str()).collect()
+        lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .filter(|t| !t.is_empty())
+            .collect()
+    }
+
+    /// The listed lines with a string.
+    fn listed(lines: Vec<TextLine>) -> Vec<TextLine> {
+        lines.into_iter().filter(|l| !l.text.is_empty()).collect()
+    }
+
+    /// Mono 10px lines are 6px per character (`MONO_ADVANCE` 0.6), the glyphs 0.125px right of the box (`SKIA_PEN_DX`):
+    /// glyph i spans [0.125 + 6i, 0.125 + 6(i + 1)]. This is a 16px line of `name` at the origin with opaque black quads at
+    /// `covers` (x, y, w, h) painted after it.
+    fn covered_line(name: &'static str, covers: Vec<(f32, f32, f32, f32)>) -> Scene {
+        Scene(Box::new(move || {
+            let mut root = div().relative().size_full().child(
+                div()
+                    .absolute()
+                    .left(px(0.))
+                    .top(px(0.))
+                    .child(dilla_desktop_ui::text::line(
+                        name,
+                        px(10.),
+                        16.,
+                        gpui::white(),
+                    )),
+            );
+            for (x, y, w, h) in covers.clone() {
+                root = root.child(
+                    div()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y))
+                        .w(px(w))
+                        .h(px(h))
+                        .bg(gpui::black()),
+                );
+            }
+            root.into_any_element()
+        }))
     }
 
     /// Text GPUI paints itself (a plain `.child("..")`, an editor's value) reports its string: no `Line` paints it.
@@ -1515,6 +1671,7 @@ mod tests {
                     .into_any_element()
             }))
         });
+        let lines = listed(lines);
         assert!(lines.len() >= 3, "{lines:?}");
         assert!(lines.iter().all(|l| l.group == lines[0].group), "{lines:?}");
         assert_eq!(
@@ -1537,48 +1694,95 @@ mod tests {
         assert_eq!(texts(&lines), ["shown"], "{lines:?}");
     }
 
-    /// A line under an opaque quad painted after it (a dialog) is left out when more than half is covered, kept when less.
+    /// The glyph rule (R6), horizontally: a glyph is shown when at least half its advance is visible. Glyph 1 of "abcdef"
+    /// spans [6.125, 12.125]; a cover to x 9 leaves 52 % of it, a cover to x 10 leaves 35 %.
     #[gpui::test]
-    fn text_under_a_later_opaque_layer_is_left_out(cx: &mut gpui::TestAppContext) {
+    fn a_glyph_shows_when_half_its_advance_does(cx: &mut gpui::TestAppContext) {
+        let lines = painted(cx, || covered_line("abcdef", vec![(0., 0., 9., 16.)]));
+        assert_eq!(
+            texts(&lines),
+            ["bcdef"],
+            "over half visible is shown: {lines:?}"
+        );
+        let lines = painted(cx, || covered_line("abcdef", vec![(0., 0., 10., 16.)]));
+        assert_eq!(texts(&lines), ["cdef"], "under half is not: {lines:?}");
+    }
+
+    /// The rule at exactly half, on bare numbers (layout snaps boxes, so a painted test cannot sit on the line).
+    #[test]
+    fn a_glyph_at_exactly_half_shows() {
+        let clip = Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(100.), px(100.)));
+        let cover =
+            |x: f32, w: f32| Bounds::new(gpui::point(px(x), px(0.)), gpui::size(px(w), px(100.)));
+        // A glyph 10..20, 10px tall at 0..10: covered 10..15 leaves exactly half, 10..15.5 less.
+        assert!(glyph_shown(10., 20., 0., 10., clip, &[cover(10., 5.)]));
+        assert!(!glyph_shown(10., 20., 0., 10., clip, &[cover(10., 5.5)]));
+        // The same for a clip that leaves half (clip 15..), and for the vertical half.
+        let right = Bounds::new(gpui::point(px(15.), px(0.)), gpui::size(px(85.), px(100.)));
+        assert!(glyph_shown(10., 20., 0., 10., right, &[]));
+        let low = Bounds::new(gpui::point(px(0.), px(5.)), gpui::size(px(100.), px(95.)));
+        assert!(glyph_shown(10., 20., 0., 10., low, &[]), "half the height");
+        let lower = Bounds::new(gpui::point(px(0.), px(5.5)), gpui::size(px(100.), px(95.)));
+        assert!(
+            !glyph_shown(10., 20., 0., 10., lower, &[]),
+            "under half the height"
+        );
+    }
+
+    /// The row rule (R6), vertically: a row is listed when at least half its height is visible. The line is 16px tall.
+    #[gpui::test]
+    fn a_row_is_listed_when_half_its_height_is(cx: &mut gpui::TestAppContext) {
+        let lines = painted(cx, || covered_line("abcdef", vec![(0., 0., 100., 8.)]));
+        assert_eq!(
+            texts(&lines),
+            ["abcdef"],
+            "half visible is listed: {lines:?}"
+        );
+        let lines = painted(cx, || covered_line("abcdef", vec![(0., 0., 100., 9.)]));
+        assert!(texts(&lines).is_empty(), "less is not: {lines:?}");
+    }
+
+    /// A cover in the middle of a row that leaves it showing on both sides lists the two pieces separately, left to right.
+    #[gpui::test]
+    fn a_cover_in_the_middle_splits_a_row_into_pieces(cx: &mut gpui::TestAppContext) {
+        let lines = painted(cx, || covered_line("abcdef", vec![(12., 0., 12., 16.)]));
+        let pieces = listed(lines);
+        assert_eq!(texts(&pieces), ["ab", "ef"], "{pieces:?}");
+        assert_ne!(pieces[0].group, pieces[1].group, "separate entries");
+        assert!(pieces[0].bounds.origin.x < pieces[1].bounds.origin.x);
+    }
+
+    /// A piece cut at a space does not begin with it: "abc def" with "abc" covered lists "def".
+    #[gpui::test]
+    fn a_piece_does_not_begin_at_the_space_it_was_cut_at(cx: &mut gpui::TestAppContext) {
+        let lines = painted(cx, || covered_line("abc def", vec![(0., 0., 18., 16.)]));
+        assert_eq!(texts(&lines), ["def"], "{lines:?}");
+    }
+
+    /// A translucent layer hides nothing.
+    #[gpui::test]
+    fn a_translucent_layer_hides_nothing(cx: &mut gpui::TestAppContext) {
         let lines = painted(cx, || {
             Scene(Box::new(|| {
-                let line =
-                    |top: f32, name: &'static str| {
-                        div().absolute().left(px(0.)).top(px(top)).child(
-                            dilla_desktop_ui::text::line(name, px(12.), 16., gpui::white()),
-                        )
-                    };
                 div()
                     .relative()
                     .size_full()
-                    .child(line(0., "covered"))
-                    .child(line(30., "partly"))
-                    .child(line(60., "clear"))
-                    // Opaque, painted after the lines: over the first fully, over the second for its left quarter.
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(0.))
+                            .child(dilla_desktop_ui::text::line(
+                                "abcdef",
+                                px(12.),
+                                16.,
+                                gpui::white(),
+                            )),
+                    )
                     .child(
                         div()
                             .absolute()
                             .left(px(0.))
                             .top(px(0.))
-                            .w(px(100.))
-                            .h(px(20.))
-                            .bg(gpui::black()),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(0.))
-                            .top(px(30.))
-                            .w(px(15.))
-                            .h(px(16.))
-                            .bg(gpui::black()),
-                    )
-                    // Translucent: hides nothing.
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(0.))
-                            .top(px(60.))
                             .w(px(100.))
                             .h(px(16.))
                             .bg(gpui::black().opacity(0.5)),
@@ -1586,13 +1790,12 @@ mod tests {
                     .into_any_element()
             }))
         });
-        assert_eq!(texts(&lines), ["partly", "clear"], "{lines:?}");
+        assert_eq!(texts(&lines), ["abcdef"], "{lines:?}");
     }
 
-    /// Lines of one wrapped text that no `paragraph` laid out (flush under each other, same left edge and height) are
-    /// one group, whatever painted them.
+    /// Two lines flush under each other with no group (a name over its status) stay two lines, however they sit.
     #[gpui::test]
-    fn lines_flush_under_each_other_share_a_group(cx: &mut gpui::TestAppContext) {
+    fn a_name_over_its_status_stays_two_lines(cx: &mut gpui::TestAppContext) {
         let lines = painted(cx, || {
             Scene(Box::new(|| {
                 let l =
@@ -1600,20 +1803,84 @@ mod tests {
                 div()
                     .flex()
                     .flex_col()
-                    .child(l("MIDGARD CREW OF THE"))
-                    .child(l("NORTHERN LIGHTS"))
-                    // A gap: another text.
-                    .child(div().h(px(8.)))
-                    .child(l("SOCIETY"))
+                    .child(l("Lin"))
+                    .child(l("Not compared yet"))
                     .into_any_element()
             }))
         });
-        assert_eq!(lines.len(), 3, "{lines:?}");
-        assert_eq!(lines[0].group, lines[1].group, "flush: {lines:?}");
-        assert_ne!(
-            lines[1].group, lines[2].group,
-            "a gap parts them: {lines:?}"
+        let lines = listed(lines);
+        assert_eq!(texts(&lines), ["Lin", "Not compared yet"], "{lines:?}");
+        assert_ne!(lines[0].group, lines[1].group, "no flush join: {lines:?}");
+    }
+
+    /// Rows of GPUI's wrapped text share the group of their own paint call, even when the first row is clipped away: the
+    /// later rows never take the group of another paragraph.
+    #[gpui::test]
+    fn a_clipped_first_row_does_not_lend_its_group(cx: &mut gpui::TestAppContext) {
+        let lines = painted(cx, || {
+            Scene(Box::new(|| {
+                let wrapped = |text: &'static str| {
+                    div()
+                        .w(px(60.))
+                        .text_size(px(13.))
+                        .line_height(px(16.))
+                        .child(text)
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(wrapped("aaaa bbbb cccc dddd"))
+                    // A second paragraph whose first row lies above the clip.
+                    .child(
+                        div().h(px(20.)).overflow_hidden().child(
+                            div()
+                                .relative()
+                                .top(px(-17.))
+                                .child(wrapped("eeee ffff gggg hhhh")),
+                        ),
+                    )
+                    .into_any_element()
+            }))
+        });
+        let lines = listed(lines);
+        let group_of = |t: &str| lines.iter().find(|l| l.text.contains(t)).map(|l| l.group);
+        assert!(
+            group_of("aaaa").is_some() && group_of("ffff").is_some(),
+            "{lines:?}"
         );
+        assert_ne!(group_of("aaaa"), group_of("ffff"), "{lines:?}");
+        assert!(
+            group_of("eeee").is_none(),
+            "the first row is clipped away: {lines:?}"
+        );
+    }
+
+    /// A message body's inline run is one wrapped text (`layout_inline`): its lines share one group.
+    #[gpui::test]
+    fn a_message_bodys_inline_run_is_one_group(cx: &mut gpui::TestAppContext) {
+        let lines = painted(cx, || {
+            Scene(Box::new(|| {
+                let parts = crate::screens::messages::markdown::parse_markdown(
+                    "aaaa bbbb cccc dddd eeee ffff gggg hhhh",
+                    &|t| crate::screens::messages::markdown::Pill {
+                        label: t.to_owned(),
+                        me: false,
+                        broadcast: false,
+                        user: None,
+                    },
+                );
+                let laid = crate::screens::messages::body::layout(&parts, 80., gpui::white());
+                div()
+                    .relative()
+                    .w(px(80.))
+                    .h(px(laid.height))
+                    .children(laid.elements)
+                    .into_any_element()
+            }))
+        });
+        let lines = listed(lines);
+        assert!(lines.len() >= 3, "{lines:?}");
+        assert!(lines.iter().all(|l| l.group == lines[0].group), "{lines:?}");
     }
 
     /// The wrapped lines of an onboarding body paragraph (which lays its lines out one `Line` each) are one group.
@@ -1628,33 +1895,33 @@ mod tests {
                 .into_any_element()
             }))
         });
+        let lines = listed(lines);
         assert!(lines.len() >= 3, "{lines:?}");
         assert!(lines.iter().all(|l| l.group == lines[0].group), "{lines:?}");
     }
 
-    /// A text the clip cuts reports what it shows.
+    /// A text a clip cuts lists the glyphs that show (the same rule as for a cover): in a 39px box the 7th glyph of 6px
+    /// ([36.125, 42.125]) has 48 % of its advance inside and is not listed, in a 40px box 65 % and it is.
     #[gpui::test]
     fn clipped_text_reports_what_it_shows(cx: &mut gpui::TestAppContext) {
-        let lines = painted(cx, || {
-            Scene(Box::new(|| {
+        let clipped = |width: f32| {
+            Scene(Box::new(move || {
                 div()
-                    .w(px(36.))
+                    .w(px(width))
                     .overflow_hidden()
                     .child(dilla_desktop_ui::text::line(
                         "abcdefghijklmnop",
-                        px(12.),
+                        px(10.),
                         16.,
                         gpui::white(),
                     ))
                     .into_any_element()
             }))
-        });
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        let shown = &lines[0].text;
-        assert!(
-            !shown.is_empty() && shown.len() < 16 && "abcdefghijklmnop".starts_with(shown.as_str()),
-            "{shown:?}"
-        );
+        };
+        let lines = painted(cx, || clipped(39.));
+        assert_eq!(texts(&lines), ["abcdef"], "{lines:?}");
+        let lines = painted(cx, || clipped(40.));
+        assert_eq!(texts(&lines), ["abcdefg"], "{lines:?}");
     }
 
     /// The `text-bounds` reply carries each line's drawn string: an ellipsised line reports the text after the cut, with

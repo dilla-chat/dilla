@@ -13,7 +13,7 @@ workspace = true
 [features]
 # Test-only automation interface (src/automation.rs): a headless window driven over stdin/stdout, with
 # screenshots. It needs GPUI's test-support renderer, so release builds never enable it.
-automation = ["test-hooks", "dilla-client/testing", "gpui/test-support", "gpui-platform/test-support"]
+automation = ["test-hooks", "dilla-client/testing", "gpui/test-support", "gpui-platform/test-support", "dilla-desktop-ui/probe"]
 # The AppView hooks the tests drive (review M6: `forget_from_forced` signs out and wipes, so release builds do not have
 # it). The crate's own tests turn it on through the dev-dependency on itself below.
 test-hooks = []

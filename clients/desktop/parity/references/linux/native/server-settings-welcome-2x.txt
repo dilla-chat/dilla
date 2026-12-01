@@ -26,4 +26,3 @@ GIFs
 Members
 Self-service roles
 Welcome messages
-Join roles

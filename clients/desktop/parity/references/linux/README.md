@@ -141,16 +141,25 @@ tab, backslash or line break inside a string is escaped (`\t`, `\\`, `\n`). A li
 a line hangs at its end are dropped. Pixels inside the text boxes stay masked in the picture gates, so the sidecar is what
 catches a wrong word, a missing label or a string cut at the wrong place.
 
-What counts as drawn (fix round 1 of desktop polish 2). Every row of text the frame paints is reported, whichever path
-paints it: the client's own `Line`, GPUI's styled text and gpui-component's editors (a field's value, clipped to the
-glyphs the field shows; `core/vendor/README.md`, "gpui-pre 0.3.12", eighth change). A row is left out when no glyph of it
-shows: an element at opacity 0 (the "Read aloud" button until it has the focus), a transparent colour, a clip that leaves
-none of it, or **more than half of its box under opaque quads painted after it** (a dialog, a menu, a card over it). A row
-covered by half or less, or cut by a clip, is kept (a clip keeps the characters it leaves). Translucent layers (a scrim)
-hide nothing. The wrapped rows of one text share a group and so one sidecar line, whichever code wraps them: GPUI's own
-wrapping, `paragraph`, a message body's inline run, an onboarding paragraph, and any `Line`s stacked flush under each
-other with the same left edge and height. The spans of one row (a styled line's) are laid end to end, a space between two
-that have a gap and none of their own.
+What counts as drawn (fix rounds 1 and 2 of desktop polish 2). Every row of text the frame paints is reported, whichever path
+paints it: the client's own `Line`, GPUI's styled text and gpui-component's editors (a field's value;
+`core/vendor/README.md`, "gpui-pre 0.3.12", eighth change). **One visibility rule, for clips and for later opaque layers**
+(a dialog, a menu, a card, a header bar; translucent layers such as a scrim hide nothing):
+
+- a glyph counts as shown when at least half its advance is visible horizontally (along the row's middle line) and at least
+  half the row's height is visible vertically (down the glyph's middle), the visible part being inside every clip the row
+  was painted under and outside every opaque quad painted after the row;
+- the listed text is the run of shown glyphs, in order, with a space at a cut edge dropped (it has no ink);
+- when a cover splits a row so that it shows on both sides, the visible pieces are separate sidecar lines (each in a group of
+  its own), left to right;
+- a row with no shown glyph is not listed, and neither is text at opacity 0 (the "Read aloud" button until it has the focus)
+  or in a transparent colour.
+
+Exactly half counts as shown, so a sliver at the 50 % line is checkable in code (`automation::glyph_shown`). The rows of one
+wrapped text share a group, and so one sidecar line, only when the code that wraps them says so: GPUI's own wrapping (one
+group per paint call), `paragraph`, a message body's inline run, an onboarding paragraph, a settings heading, a moderation
+excerpt and the pins' excerpt. Stacked lines with no group (a name over its status) stay separate lines however they sit. The
+spans of one row (a styled line's) are laid end to end, a space between two that have a gap and none of their own.
 
 `native_screen` compares the frame's strings with the sidecar after it has compared the pixels, and a missing sidecar
 fails (`ParityFailure::Text` for a difference, with a unified diff of golden against drawn). On Linux every line must be

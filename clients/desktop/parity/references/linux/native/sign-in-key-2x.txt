@@ -4,7 +4,7 @@ SIGN IN · STEP 3 OF 4
 Add this device
 This device is new. Paste your recovery key	to read your conversations here.
 Recovery key
-CDEFGHJKMNPQRSTVWXYZ0123456789ABCDEFGHJK
+DEFGHJKMNPQRSTVWXYZ0123456789ABCDEFGHJK
 52 of 52 characters
 0123
 4567

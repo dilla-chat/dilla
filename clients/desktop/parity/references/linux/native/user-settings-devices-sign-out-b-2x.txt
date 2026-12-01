@@ -4,11 +4,14 @@ ESC
 Every device that holds your keys.
 Profile
 Sign-in
+Chrom
 Sign out and remove this device?
 Sign out
+active
 Devices
 This device is removed from your account and its data here is	cleared. You can sign in again later with your password and	recovery key. Enter the key to confirm.
 Notifications
+Unnam
 Remove
 5048c3
 Voice

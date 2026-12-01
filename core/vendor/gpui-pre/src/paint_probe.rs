@@ -4,22 +4,43 @@
 //! painted by many paths (the client's own text painter, GPUI's styled text, gpui-component's editors), all of which end
 //! in [`ShapedLine::paint`](crate::ShapedLine::paint) or [`WrappedLine::paint`](crate::WrappedLine::paint), so those call
 //! the text probe once per row of text they paint; every opaque quad reports its box too, so a line a later quad covers
-//! (a dialog, a menu, a card) can be told from one that shows. Shipping builds install nothing and pay one atomic load.
+//! (a dialog, a menu, a card) can be told from one that shows.
+//!
+//! This module and every call into it exist only under `cfg(any(test, feature = "test-support"))`: a shipping build
+//! compiles none of it, so it pays nothing.
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{Bounds, Pixels, Window};
+
+/// One glyph of a row: the bytes of the row's text it draws and the x its advance spans in the window.
+#[derive(Clone, Copy, Debug)]
+pub struct PaintedGlyph {
+    /// The first byte of the glyph in the row's text.
+    pub start: usize,
+    /// One past its last byte.
+    pub end: usize,
+    /// Where its advance starts, in the window.
+    pub x0: Pixels,
+    /// Where its advance ends, in the window.
+    pub x1: Pixels,
+}
 
 /// One row of text a line paints (a [`WrappedLine`](crate::WrappedLine) calls the probe once per wrapped row).
 pub struct TextPaint<'a> {
     /// The row's text.
     pub text: &'a str,
-    /// The row's box in the window, before any clip: its glyphs' advance wide and a line tall.
-    pub bounds: Bounds<Pixels>,
+    /// The row's glyphs, left to right.
+    pub glyphs: &'a [PaintedGlyph],
+    /// The row's top in the window.
+    pub y: Pixels,
+    /// The row's height.
+    pub line_height: Pixels,
     /// True when no glyph of the row shows: the element's opacity or every run's colour is transparent.
     pub hidden: bool,
-    /// The row's index in the line it belongs to (0 for a line that is not wrapped).
-    pub row: usize,
+    /// Which paint call the row belongs to: every row of one (wrapped) line shares it, and no other call has it.
+    pub element: u64,
 }
 
 /// A test build's probes, see the module documentation.
@@ -32,6 +53,7 @@ pub struct PaintProbe {
 }
 
 static PROBE: OnceLock<PaintProbe> = OnceLock::new();
+static ELEMENTS: AtomicU64 = AtomicU64::new(1);
 
 /// Installs the probes, once per process (later calls are ignored).
 pub fn set_paint_probe(probe: PaintProbe) {
@@ -40,4 +62,9 @@ pub fn set_paint_probe(probe: PaintProbe) {
 
 pub(crate) fn paint_probe() -> Option<&'static PaintProbe> {
     PROBE.get()
+}
+
+/// A number no other paint call has had.
+pub(crate) fn next_element() -> u64 {
+    ELEMENTS.fetch_add(1, Ordering::Relaxed)
 }

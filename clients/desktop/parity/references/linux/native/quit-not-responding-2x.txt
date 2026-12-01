@@ -10,10 +10,11 @@ Midgard Crew
 1 online
 ·
 0 in voice
-Björn
+Bjö
 BJ
 ONLINE — 1
 11:08
+nic
 Dilla is not responding
 MC
 general
@@ -25,12 +26,14 @@ idle
 AD
 AFK
 11:08
+lin
 OFFLINE — 2
-Mira
+Mir
 Björn
 MI
 BJ
 11:08
+I p	it
 offline
 Keep Dilla open
 Quit anyway

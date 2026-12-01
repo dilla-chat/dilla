@@ -72,15 +72,30 @@ impl Face {
     }
 }
 
-/// A line's report as it paints: the window, the box, the string drawn and its group.
-pub type Report = fn(&mut gpui::Window, Bounds<Pixels>, &str, u64);
+/// What a [`Line`] reports as it paints (feature `probe`, the automation build): the box it lays out, the string it draws
+/// after any ellipsis cut, the group of lines one wrapped text shares (0: a line of its own) and where its characters go
+/// (the text may reach past the box, which a clip then cuts).
+#[cfg(feature = "probe")]
+pub struct LineReport<'a> {
+    pub bounds: Bounds<Pixels>,
+    pub text: &'a str,
+    pub group: u64,
+    /// Where each character's advance starts, in the window, and where the last one ends: one more than the characters.
+    /// A mono text is evenly spaced; any other face's text is as shaped.
+    pub edges: &'a [f32],
+}
 
-/// What a test build hooks into every line: a report of the line as it paints (its box, the string as drawn after any
-/// ellipsis cut, and the group of lines that share one box, 0 for a line of its own; the automation interface's
-/// `text-bounds`), a family that replaces every face (the parity test's fallback-font control) and `hidden`, which paints
-/// every glyph transparent so a frame shows exactly the pixels the glyphs would cover (the text mask's control).
+/// A line's report as it paints (feature `probe`).
+#[cfg(feature = "probe")]
+pub type Report = fn(&mut gpui::Window, &LineReport<'_>);
+
+/// What a test build hooks into every line: a report of the line as it paints (the automation interface's
+/// `text-bounds`; only with the `probe` feature, which the shipping build never enables), a family that replaces every face
+/// (the parity test's fallback-font control) and `hidden`, which paints every glyph transparent so a frame shows exactly
+/// the pixels the glyphs would cover (the text mask's control).
 #[derive(Clone, Copy, Default)]
 pub struct Hooks {
+    #[cfg(feature = "probe")]
     pub report: Option<Report>,
     pub family: Option<&'static str>,
     pub hidden: bool,
@@ -97,49 +112,68 @@ fn hooks() -> Option<&'static Hooks> {
     HOOKS.get()
 }
 
+#[cfg(feature = "probe")]
 thread_local! {
     static PAINTING_A_LINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Held while a [`Line`] paints its glyphs: a test build's probe of GPUI's own text painting
-/// ([`painting_a_line`]) skips them, since the line reports itself.
-struct GlyphsPainting;
+/// Held while a [`Line`] paints its glyphs, so a probe of GPUI's own text painting ([`painting_a_line`]) skips them: the
+/// line reports itself. Without the `probe` feature it is nothing at all.
+#[cfg(feature = "probe")]
+pub struct ProbeScope;
 
-impl GlyphsPainting {
+#[cfg(feature = "probe")]
+impl ProbeScope {
     fn enter() -> Self {
         PAINTING_A_LINE.with(|p| p.set(true));
         Self
     }
 }
 
-impl Drop for GlyphsPainting {
+#[cfg(feature = "probe")]
+impl Drop for ProbeScope {
     fn drop(&mut self) {
         PAINTING_A_LINE.with(|p| p.set(false));
     }
 }
 
-/// Whether a [`Line`] is painting its glyphs just now (see [`GlyphsPainting`]).
+/// The scope of the shipping build: no state, no work.
+#[cfg(not(feature = "probe"))]
+pub struct ProbeScope;
+
+/// Whether a [`Line`] is painting its glyphs just now (see [`ProbeScope`]). Never, without the `probe` feature.
+#[cfg(feature = "probe")]
 pub fn painting_a_line() -> bool {
     PAINTING_A_LINE.with(|p| p.get())
 }
 
-/// The characters of mono `text` laid from `x` with `advance` each that the clip `mask` leaves (their advance meets it):
-/// `None` when the clip leaves all of them (nothing to cut).
-fn visible_chars(text: &str, x: f32, advance: f32, mask: Bounds<Pixels>) -> Option<String> {
-    let (left, right) = (f32::from(mask.left()), f32::from(mask.right()));
-    let chars: Vec<char> = text.chars().collect();
-    let shown = |i: usize| x + (i + 1) as f32 * advance > left && x + i as f32 * advance < right;
-    if (0..chars.len()).all(shown) {
-        return None;
-    }
-    Some(
-        chars
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| shown(*i))
-            .map(|(_, c)| *c)
+/// Never, without the `probe` feature.
+#[cfg(not(feature = "probe"))]
+pub fn painting_a_line() -> bool {
+    false
+}
+
+/// Where each character of `text` starts in the window, and where the last ends (`pen_x` is where the line's pen starts):
+/// a text shaped as one run (a face of any widths) as the text system placed it, a letter-spaced text (shaped one character
+/// at a time, `advance` each) evenly.
+#[cfg(feature = "probe")]
+fn char_edges(
+    shaped: &[gpui::ShapedLine],
+    text: &str,
+    pen_x: f32,
+    advance: f32,
+    spacing: f32,
+) -> Vec<f32> {
+    let starts = text.char_indices().map(|(at, _)| at).chain([text.len()]);
+    match shaped {
+        [one] if spacing == 0.0 => starts
+            .map(|at| pen_x + f32::from(one.x_for_index(at)))
             .collect(),
-    )
+        _ => starts
+            .enumerate()
+            .map(|(i, _)| pen_x + i as f32 * advance)
+            .collect(),
+    }
 }
 
 /// A group id no other group has (never 0, which a line with no group reports): the lines of one wrapped paragraph share
@@ -217,6 +251,7 @@ pub struct Line {
     /// A test's handle on the box (`debug_bounds`).
     probe_id: Option<SharedString>,
     /// The group a test build's report files the line under (0: none).
+    #[cfg_attr(not(feature = "probe"), allow(dead_code))]
     group: u64,
 }
 
@@ -518,10 +553,10 @@ impl Line {
         let ascent = a * size;
         let advance = size * MONO_ADVANCE + spacing;
         let this = self.clone();
+        #[cfg(feature = "probe")]
         let group = self.group;
         LinePaint::new(
             {
-                let this = this.clone();
                 move |laid_out: f32, window: &mut gpui::Window| {
                     let text = match (this.ellipsis, this.natural_width()) {
                         // A text the mono face does not cover (a fallback face's glyphs) is measured as shaped.
@@ -555,22 +590,29 @@ impl Line {
                 }
             },
             move |bounds, (shaped, text), window, cx| {
-                // A line that draws nothing (an element at opacity 0) reports nothing; one the clip cuts reports the
-                // characters it leaves.
-                if let Some(report) = hooks().and_then(|h| h.report)
+                // Only the probe reads the text; the shipping build paints the shaped glyphs.
+                let _ = &text;
+                // A line that draws nothing (an element at opacity 0) reports nothing.
+                #[cfg(feature = "probe")]
+                let probing = hooks().and_then(|h| h.report);
+                #[cfg(feature = "probe")]
+                if let Some(report) = probing
                     && window.painting_opacity() > 0.0
                 {
-                    let shown = this.natural_width().and_then(|_| {
-                        visible_chars(
-                            &text,
-                            f32::from(bounds.origin.x) + delta.0 + SKIA_PEN_DX,
-                            advance,
-                            window.content_mask().bounds,
-                        )
-                    });
-                    report(window, bounds, shown.as_deref().unwrap_or(&text), group);
+                    let pen_x = f32::from(bounds.origin.x) + delta.0 + SKIA_PEN_DX;
+                    let edges = char_edges(&shaped, &text, pen_x, advance, spacing);
+                    report(
+                        window,
+                        &LineReport {
+                            bounds,
+                            text: &text,
+                            group,
+                            edges: &edges,
+                        },
+                    );
                 }
-                let _painting = GlyphsPainting::enter();
+                #[cfg(feature = "probe")]
+                let _scope = probing.map(|_| ProbeScope::enter());
                 let x = f32::from(bounds.origin.x) + delta.0;
                 let top = f32::from(bounds.origin.y) + delta.1;
                 // Chromium paints a line from its box's top rounded to a whole logical pixel.
@@ -903,6 +945,19 @@ impl gpui::Element for FlowParagraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shipping build (no `probe` feature) does no probe work in a line's painter: its scope is no state at all, no line
+    /// ever paints "under" one, and the hooks have no room for a report (a function pointer would make them bigger).
+    #[cfg(not(feature = "probe"))]
+    #[test]
+    fn the_shipping_painter_does_no_probe_work() {
+        assert_eq!(std::mem::size_of::<ProbeScope>(), 0);
+        assert!(!painting_a_line());
+        assert_eq!(
+            std::mem::size_of::<Hooks>(),
+            std::mem::size_of::<(Option<&'static str>, bool)>()
+        );
+    }
 
     /// A hint of 45 columns at 12.5px is 337.5px wide: laid out at that width it is one line, and the box the layout snap paints
     /// (337px) must not break it, whichever order the measure calls came in.
