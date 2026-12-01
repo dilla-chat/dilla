@@ -12,7 +12,7 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::{Bounds, Pixels, Window};
+use crate::{Bounds, Corners, Pixels, Window};
 
 /// One glyph of a row: the bytes of the row's text it draws and the x its advance spans in the window.
 #[derive(Clone, Copy, Debug)]
@@ -48,8 +48,9 @@ pub struct TextPaint<'a> {
 pub struct PaintProbe {
     /// Called as each row of text is painted, before its glyphs.
     pub text: Option<fn(&mut Window, &TextPaint<'_>)>,
-    /// Called as each opaque quad is painted, with the quad's box in the window (before any clip).
-    pub opaque_quad: Option<fn(&mut Window, Bounds<Pixels>)>,
+    /// Called as each opaque quad is painted, with the quad's box in the window (before any clip) and its corner radii: a
+    /// rounded corner leaves the text beside it showing.
+    pub opaque_quad: Option<fn(&mut Window, Bounds<Pixels>, Corners<Pixels>)>,
 }
 
 static PROBE: OnceLock<PaintProbe> = OnceLock::new();

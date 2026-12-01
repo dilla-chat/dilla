@@ -5032,7 +5032,7 @@ impl Window {
         if let Some(report) = crate::paint_probe::paint_probe().and_then(|p| p.opaque_quad) {
             let background = quad.background.opacity(opacity);
             if background.tag == crate::color::BackgroundTag::Solid && background.solid.a >= 0.99 {
-                report(self, quad.bounds);
+                report(self, quad.bounds, quad.corner_radii);
             }
         }
         let snapped_bounds = self.snap_bounds(quad.bounds);

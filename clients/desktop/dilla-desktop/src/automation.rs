@@ -116,7 +116,7 @@ thread_local! {
     static TEXT: RefCell<Vec<(WindowId, Recorded)>> = const { RefCell::new(Vec::new()) };
     /// The boxes of the opaque quads painted in the latest frame, by window, each with the paint-order number it was
     /// painted at ([`SEQ`]): a text line painted earlier that they cover does not show.
-    static OCCLUDERS: RefCell<Vec<(WindowId, Bounds<Pixels>, u64)>> = const { RefCell::new(Vec::new()) };
+    static OCCLUDERS: RefCell<Vec<(WindowId, Cover, u64)>> = const { RefCell::new(Vec::new()) };
     /// The paint-order counter of text lines and opaque quads in the latest frame.
     static SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The focus handles of the elements that registered one through [`focus_probe`], by element id, in the latest
@@ -260,6 +260,62 @@ fn record_box(window: &Window, bounds: Bounds<Pixels>) {
     record_row(window, "", Vec::new(), bounds, 0);
 }
 
+/// An opaque quad that hides text painted before it: its box inside the clip, and its corner radii (top left, top right,
+/// bottom right, bottom left), which leave the text beside a rounded corner showing.
+#[derive(Clone, Copy, Debug)]
+struct Cover {
+    bounds: Bounds<Pixels>,
+    radii: [f32; 4],
+}
+
+impl Cover {
+    /// How far the corner arc of radius `r` (its centre `r` in from the box's edges) has moved the edge in at `d` from the
+    /// box's corner along the other axis: 0 beyond the radius.
+    fn inset(r: f32, d: f32) -> f32 {
+        if r <= 0.0 || d >= r {
+            0.0
+        } else {
+            r - (r * r - (r - d) * (r - d)).max(0.0).sqrt()
+        }
+    }
+
+    /// The x span the quad covers along the horizontal line at `y` (`None`: the line misses it).
+    fn x_span_at(&self, y: f32) -> Option<(f32, f32)> {
+        let b = self.bounds;
+        let (l, t, r, bt) = (
+            f32::from(b.left()),
+            f32::from(b.top()),
+            f32::from(b.right()),
+            f32::from(b.bottom()),
+        );
+        if y < t || y >= bt {
+            return None;
+        }
+        let [tl, tr, br, bl] = self.radii;
+        let left = l + Self::inset(tl, y - t).max(Self::inset(bl, bt - y));
+        let right = r - Self::inset(tr, y - t).max(Self::inset(br, bt - y));
+        (left < right).then_some((left, right))
+    }
+
+    /// The y span the quad covers down the vertical line at `x` (`None`: the line misses it).
+    fn y_span_at(&self, x: f32) -> Option<(f32, f32)> {
+        let b = self.bounds;
+        let (l, t, r, bt) = (
+            f32::from(b.left()),
+            f32::from(b.top()),
+            f32::from(b.right()),
+            f32::from(b.bottom()),
+        );
+        if x < l || x >= r {
+            return None;
+        }
+        let [tl, tr, br, bl] = self.radii;
+        let top = t + Self::inset(tl, x - l).max(Self::inset(tr, r - x));
+        let bottom = bt - Self::inset(bl, x - l).max(Self::inset(br, r - x));
+        (top < bottom).then_some((top, bottom))
+    }
+}
+
 /// The length of `[lo, hi]` that no interval of `cuts` covers.
 fn uncut(lo: f32, hi: f32, mut cuts: Vec<(f32, f32)>) -> f32 {
     if hi <= lo {
@@ -283,14 +339,7 @@ fn uncut(lo: f32, hi: f32, mut cuts: Vec<(f32, f32)>) -> f32 {
 /// Whether a glyph shows (the visibility rule, controller ruling R6): at least half its advance is visible horizontally
 /// (along the row's middle line) and at least half the row's height is visible vertically (down the glyph's middle), the
 /// visible part being inside `clip` and outside every cover (the opaque quads painted after the row).
-fn glyph_shown(
-    x0: f32,
-    x1: f32,
-    y0: f32,
-    y1: f32,
-    clip: Bounds<Pixels>,
-    covers: &[Bounds<Pixels>],
-) -> bool {
+fn glyph_shown(x0: f32, x1: f32, y0: f32, y1: f32, clip: Bounds<Pixels>, covers: &[Cover]) -> bool {
     let (w, h) = (x1 - x0, y1 - y0);
     if w <= 0.0 || h <= 0.0 {
         return false;
@@ -308,20 +357,12 @@ fn glyph_shown(
     let vertical = uncut(
         y0.max(ct),
         y1.min(cb),
-        covers
-            .iter()
-            .filter(|c| f32::from(c.left()) <= xc && xc < f32::from(c.right()))
-            .map(|c| (f32::from(c.top()), f32::from(c.bottom())))
-            .collect(),
+        covers.iter().filter_map(|c| c.y_span_at(xc)).collect(),
     );
     let horizontal = uncut(
         x0.max(cl),
         x1.min(cr),
-        covers
-            .iter()
-            .filter(|c| f32::from(c.top()) <= ym && ym < f32::from(c.bottom()))
-            .map(|c| (f32::from(c.left()), f32::from(c.right())))
-            .collect(),
+        covers.iter().filter_map(|c| c.x_span_at(ym)).collect(),
     );
     const HALF: f32 = 0.5 - 1e-4;
     vertical / h >= HALF && horizontal / w >= HALF
@@ -338,7 +379,7 @@ fn glyph_shown(
 /// each in a group of its own. A row with no shown glyph is not listed. Each row's clip-visible box also goes out with no
 /// string, for the text mask.
 pub fn text_lines(window: WindowId) -> Vec<TextLine> {
-    let covers: Vec<(Bounds<Pixels>, u64)> = OCCLUDERS.with(|o| {
+    let covers: Vec<(Cover, u64)> = OCCLUDERS.with(|o| {
         o.borrow()
             .iter()
             .filter(|(w, _, _)| *w == window)
@@ -362,10 +403,10 @@ pub fn text_lines(window: WindowId) -> Vec<TextLine> {
                 group: dilla_desktop_ui::text::next_group(),
             });
         }
-        let later: Vec<Bounds<Pixels>> = covers
+        let later: Vec<Cover> = covers
             .iter()
-            .filter(|(b, seq)| *seq > r.seq && b.intersects(&r.bounds))
-            .map(|(b, _)| *b)
+            .filter(|(c, seq)| *seq > r.seq && c.bounds.intersects(&r.bounds))
+            .map(|(c, _)| *c)
             .collect();
         let (y0, y1) = (f32::from(r.bounds.top()), f32::from(r.bounds.bottom()));
         let shown: Vec<bool> = r
@@ -469,12 +510,30 @@ pub fn gpui_text_probe(window: &mut Window, paint: &gpui::TextPaint<'_>) {
 
 /// GPUI's opaque quads (`gpui::PaintProbe::opaque_quad`): what they cover, inside the clip, hides the text painted
 /// before them.
-pub fn gpui_quad_probe(window: &mut Window, bounds: Bounds<Pixels>) {
+pub fn gpui_quad_probe(window: &mut Window, bounds: Bounds<Pixels>, radii: gpui::Corners<Pixels>) {
     let visible = window.content_mask().bounds.intersect(&bounds);
     if visible.size.width > px(0.) && visible.size.height > px(0.) {
         let id = window.window_handle().window_id();
         let seq = next_seq();
-        OCCLUDERS.with(|o| o.borrow_mut().push((id, visible, seq)));
+        // A radius larger than half a side is drawn as half the side.
+        let cap = f32::from(bounds.size.width.min(bounds.size.height)) / 2.0;
+        let r = |v: Pixels| f32::from(v).min(cap);
+        let radii = [
+            r(radii.top_left),
+            r(radii.top_right),
+            r(radii.bottom_right),
+            r(radii.bottom_left),
+        ];
+        OCCLUDERS.with(|o| {
+            o.borrow_mut().push((
+                id,
+                Cover {
+                    bounds: visible,
+                    radii,
+                },
+                seq,
+            ))
+        });
     }
 }
 
@@ -1708,12 +1767,71 @@ mod tests {
         assert_eq!(texts(&lines), ["cdef"], "under half is not: {lines:?}");
     }
 
+    /// The first glyph right of a cover that hides the left part of a row is listed: a cover ending at the glyph's left
+    /// edge (x 6, the glyph spans [6.125, 12.125]) and one overlapping it by a third (x 8).
+    #[gpui::test]
+    fn the_first_glyph_right_of_a_cover_is_listed(cx: &mut gpui::TestAppContext) {
+        let lines = painted(cx, || covered_line("abcdef", vec![(0., 0., 6., 16.)]));
+        assert_eq!(
+            texts(&lines),
+            ["bcdef"],
+            "cover ends at the glyph: {lines:?}"
+        );
+        let lines = painted(cx, || covered_line("abcdef", vec![(0., 0., 8., 16.)]));
+        assert_eq!(
+            texts(&lines),
+            ["bcdef"],
+            "cover overlaps a third: {lines:?}"
+        );
+        // The same with the cover on a row of a text box in a list of rows (an earlier row hidden by it, not this one).
+        let lines = painted(cx, || covered_line("abcdef", vec![(0., 20., 8., 16.)]));
+        assert_eq!(
+            texts(&lines),
+            ["abcdef"],
+            "a cover below the row hides nothing: {lines:?}"
+        );
+    }
+
+    /// A rounded corner leaves the text beside it showing: the popup's corner (radius 8) starts 4px below the line's top, so
+    /// at the line's middle its edge is 1.07px in from the box edge and glyph 2 of "abcdef" ([12.125, 18.125]) keeps over
+    /// half of its advance beside a cover whose box ends at x 16 (35 % with a square corner).
+    #[gpui::test]
+    fn a_rounded_corner_leaves_the_text_beside_it_showing(cx: &mut gpui::TestAppContext) {
+        let popup = |radius: f32| {
+            Scene(Box::new(move || {
+                div()
+                    .relative()
+                    .size_full()
+                    .child(div().absolute().left(px(0.)).top(px(0.)).child(
+                        dilla_desktop_ui::text::line("abcdef", px(10.), 16., gpui::white()),
+                    ))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(0.))
+                            .top(px(4.))
+                            .w(px(16.))
+                            .h(px(60.))
+                            .rounded(px(radius))
+                            .bg(gpui::black()),
+                    )
+                    .into_any_element()
+            }))
+        };
+        let lines = painted(cx, || popup(8.));
+        assert_eq!(texts(&lines), ["cdef"], "rounded: {lines:?}");
+        let lines = painted(cx, || popup(0.));
+        assert_eq!(texts(&lines), ["def"], "square: {lines:?}");
+    }
+
     /// The rule at exactly half, on bare numbers (layout snaps boxes, so a painted test cannot sit on the line).
     #[test]
     fn a_glyph_at_exactly_half_shows() {
         let clip = Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(100.), px(100.)));
-        let cover =
-            |x: f32, w: f32| Bounds::new(gpui::point(px(x), px(0.)), gpui::size(px(w), px(100.)));
+        let cover = |x: f32, w: f32| Cover {
+            bounds: Bounds::new(gpui::point(px(x), px(0.)), gpui::size(px(w), px(100.))),
+            radii: [0.0; 4],
+        };
         // A glyph 10..20, 10px tall at 0..10: covered 10..15 leaves exactly half, 10..15.5 less.
         assert!(glyph_shown(10., 20., 0., 10., clip, &[cover(10., 5.)]));
         assert!(!glyph_shown(10., 20., 0., 10., clip, &[cover(10., 5.5)]));

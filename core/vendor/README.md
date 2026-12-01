@@ -500,7 +500,7 @@ An eighth change (desktop polish 2, task 8 fix rounds 1 and 2, 2026-12-01), mark
 `src/text_system/line.rs`, `src/window.rs`), compiled only under `cfg(any(test, feature = "test-support"))`: probes a test
 build installs with `gpui::set_paint_probe`. `ShapedLine::paint` and `WrappedLine::paint` report each row of text they paint
 (its string, every glyph's bytes and advance in the window, the row's top and height, whether any glyph shows, and a number
-that every row of one paint call shares), and `Window::paint_quad` reports the box of every opaque quad;
+that every row of one paint call shares), and `Window::paint_quad` reports the box and corner radii of every opaque quad;
 `Window::painting_opacity` reads the element opacity while painting. The desktop client's automation interface builds
 `text-bounds` from them (the strings of the native goldens' text sidecars, minus or cut by what a later opaque layer or a clip
 hides): the client's own text painter reports its lines itself, but plain styled text and gpui-component's editors paint

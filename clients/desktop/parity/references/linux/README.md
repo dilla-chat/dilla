@@ -148,7 +148,8 @@ paints it: the client's own `Line`, GPUI's styled text and gpui-component's edit
 
 - a glyph counts as shown when at least half its advance is visible horizontally (along the row's middle line) and at least
   half the row's height is visible vertically (down the glyph's middle), the visible part being inside every clip the row
-  was painted under and outside every opaque quad painted after the row;
+  was painted under and outside every opaque quad painted after the row (a quad's rounded corners are not part of what it
+  covers: the text beside a corner shows, `automation::Cover`);
 - the listed text is the run of shown glyphs, in order, with a space at a cut edge dropped (it has no ink);
 - when a cover splits a row so that it shows on both sides, the visible pieces are separate sidecar lines (each in a group of
   its own), left to right;
