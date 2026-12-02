@@ -478,3 +478,133 @@ async fn a_restart_with_unread_in_the_focused_channel_keeps_its_divider() {
         "the divider is the marker from before the backlog"
     );
 }
+
+/// A blocked sender's mention rows leave an opened inbox at once and return on unblock; an inbox nobody opened is not read
+/// by the change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_block_change_rereads_an_opened_mentions_inbox() {
+    let (_host, pa, pb, c) = two_people("unread-block-mentions").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let ch = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, ch).await;
+    let (me, bjorn) = (hex(&pa.user_id), dilla_client::state::UserId(pb.user_id));
+    for n in 0..2 {
+        b.send_text(ch, format!("<@{me}> m{n}"))
+            .await
+            .unwrap()
+            .expect("queued");
+    }
+    wait_for(&a, WAIT, "two mentions", |s| {
+        s.unread.get(&ch).is_some_and(|b| b.mentions == 2)
+    })
+    .await;
+
+    // Never opened: the change reads nothing into it.
+    a.blocks().block(bjorn).await.unwrap().expect("blocks");
+    assert!(a.state().borrow().mentions.rows.is_empty());
+    a.blocks().unblock(bjorn).await.unwrap().expect("unblocks");
+    assert!(
+        a.state().borrow().mentions.rows.is_empty(),
+        "an inbox nobody opened stays unread"
+    );
+
+    a.mentions().load().await.unwrap().expect("loads");
+    assert_eq!(a.state().borrow().mentions.rows.len(), 2);
+    a.blocks().block(bjorn).await.unwrap().expect("blocks");
+    assert!(
+        a.state().borrow().mentions.rows.is_empty(),
+        "the blocked sender's rows are gone as the block answers"
+    );
+    a.blocks().unblock(bjorn).await.unwrap().expect("unblocks");
+    assert_eq!(
+        a.state().borrow().mentions.rows.len(),
+        2,
+        "and back on unblock"
+    );
+}
+
+/// A read already out when the block changes does not leave its rows in: it is followed by one more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_block_during_a_mentions_read_leaves_no_stale_rows() {
+    let (_host, pa, pb, c) = two_people("unread-block-inflight").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let ch = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, ch).await;
+    let (me, bjorn) = (hex(&pa.user_id), dilla_client::state::UserId(pb.user_id));
+    b.send_text(ch, format!("<@{me}> m"))
+        .await
+        .unwrap()
+        .expect("queued");
+    wait_for(&a, WAIT, "a mention", |s| {
+        s.unread.get(&ch).is_some_and(|b| b.mentions == 1)
+    })
+    .await;
+    a.mentions().load().await.unwrap().expect("loads");
+    for _ in 0..5 {
+        // A read out (taken the moment it is asked for), then the change.
+        let reading = a.mentions().load();
+        a.blocks().block(bjorn).await.unwrap().expect("blocks");
+        let _ = reading.await;
+        let s = wait_for(&a, WAIT, "the inbox settled", |s| !s.mentions.loading).await;
+        assert!(
+            s.mentions.rows.is_empty(),
+            "no stale row of a blocked sender"
+        );
+        let reading = a.mentions().load();
+        a.blocks().unblock(bjorn).await.unwrap().expect("unblocks");
+        let _ = reading.await;
+        let s = wait_for(&a, WAIT, "the inbox settled", |s| !s.mentions.loading).await;
+        assert_eq!(s.mentions.rows.len(), 1, "the row is back after unblock");
+    }
+}
+
+/// A thread's unread count leaves a blocked replier out as the block answers, and counts them again on unblock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_block_change_refreshes_the_thread_counts() {
+    let (_host, pa, pb, c) = two_people("unread-block-threads").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let ch = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, ch).await;
+    let bjorn = dilla_client::state::UserId(pb.user_id);
+    b_posts(&a, &b, ch, &["root"]).await;
+    let s = wait_for(&a, WAIT, "the root listed", |s| {
+        msg_of(s, ch, "root").is_some()
+    })
+    .await;
+    let root = msg_of(&s, ch, "root").unwrap();
+    a.focus(Some(ch));
+    wait_for(&a, WAIT, "the root read", |s| s.unread_of(ch) == 0).await;
+    a.threads().track(ch);
+    for reply in ["r1", "r2"] {
+        b.threads()
+            .send_in_thread(ch, root, reply.into())
+            .await
+            .unwrap()
+            .expect("queued");
+    }
+    wait_for(&a, WAIT, "two unread replies", |s| {
+        s.threads.summary(ch, root).is_some_and(|x| x.unread == 2)
+    })
+    .await;
+    a.blocks().block(bjorn).await.unwrap().expect("blocks");
+    let s = a.state().borrow().clone();
+    assert!(
+        s.threads.summary(ch, root).is_none_or(|x| x.unread == 0),
+        "the blocked replier's unread replies are gone as the block answers"
+    );
+    a.blocks().unblock(bjorn).await.unwrap().expect("unblocks");
+    let s = a.state().borrow().clone();
+    assert!(
+        s.threads.summary(ch, root).is_some_and(|x| x.unread == 2),
+        "and counted again on unblock"
+    );
+}

@@ -1035,6 +1035,18 @@ pub(crate) fn from_blocked(state: &AppState, item: &TimelineItem) -> bool {
             .is_some_and(|u| dilla_client::features::blocks::is_blocked(state, u))
 }
 
+/// Whether `item` is drawn as a follow-up of `prev` ([`grouped_with_above`]), except under a collapsed row: that line has
+/// no head to group under, so the row starts a run and shows its own (T15).
+fn grouped_in_log(
+    state: &AppState,
+    prev: Option<&TimelineItem>,
+    item: &TimelineItem,
+    clock: Clock,
+    revealed: &std::collections::HashSet<String>,
+) -> bool {
+    grouped_with_above(prev, item, clock) && !prev.is_some_and(|p| is_collapsed(state, p, revealed))
+}
+
 /// Whether the log draws `item` as the one collapsed line: it is from a blocked person and was not shown in this view
 /// (`revealed`, by row key).
 pub(crate) fn is_collapsed(
@@ -1998,7 +2010,7 @@ pub fn render(
                 height,
             }
         };
-        let grouped = grouped_with_above(prev, item, clock);
+        let grouped = grouped_in_log(state, prev, item, clock, &revealed_blocked);
         shown.push(Shown {
             item,
             grouped,
@@ -2562,6 +2574,31 @@ mod tests {
         assert_eq!(t("block.collapsed"), "Blocked message — show");
     }
 
+    /// T15 fix round 1: with two blocked messages in a row, showing the second one gives it its own head (name, time), as the
+    /// collapsed line above it has none to group under; revealed, both group as before.
+    #[test]
+    fn a_row_under_a_collapsed_one_keeps_its_head() {
+        let mut state = AppState::default();
+        state.blocked.insert(UserId([7; 16]));
+        let (first, second) = (item(7, 10), item(7, 20));
+        let clock = Clock::Fixed { now: 30, utc: true };
+        assert!(
+            grouped_with_above(Some(&first), &second, clock),
+            "same sender, close in time"
+        );
+        let mut shown = std::collections::HashSet::new();
+        shown.insert(second.key.clone());
+        let groups = |shown: &std::collections::HashSet<String>| {
+            grouped_in_log(&state, Some(&first), &second, clock, shown)
+        };
+        assert!(
+            !groups(&shown),
+            "the first is collapsed: the second shows a head"
+        );
+        shown.insert(first.key.clone());
+        assert!(groups(&shown), "both shown: grouped as any run");
+    }
+
     /// T15: showing one blocked message shows that row only (by its key), and the person's other messages stay collapsed;
     /// unblocking draws them all.
     #[test]
@@ -2575,7 +2612,11 @@ mod tests {
         assert!(!is_collapsed(&state, &first, &shown), "shown");
         assert!(is_collapsed(&state, &second, &shown), "the next one is not");
         state.blocked.clear();
-        assert!(!is_collapsed(&state, &second, &std::collections::HashSet::new()));
+        assert!(!is_collapsed(
+            &state,
+            &second,
+            &std::collections::HashSet::new()
+        ));
     }
 
     /// Shell.tsx:1788-1793: a search hit's row goes to the middle of the viewport, within the log's ends.
@@ -3245,7 +3286,8 @@ mod tests {
             body: lh,
             extras,
             divider: false,
-            new_divider: false, collapsed: false,
+            new_divider: false,
+            collapsed: false,
         };
         let follow = RowShape {
             grouped: true,
@@ -3255,7 +3297,8 @@ mod tests {
             body: 2.0 * lh,
             extras: 0.0,
             divider: true,
-            new_divider: false, collapsed: false,
+            new_divider: false,
+            collapsed: false,
         };
         let (plain, plain_end) = row_tops(
             12.0,
@@ -3288,7 +3331,8 @@ mod tests {
             body: lh,
             extras: 0.0,
             divider: false,
-            new_divider: false, collapsed: false,
+            new_divider: false,
+            collapsed: false,
         };
         let tall = RowShape {
             body: lh + 70.0,
@@ -3747,7 +3791,8 @@ mod tests {
             body: lh,
             extras: 0.0,
             divider: false,
-            new_divider: false, collapsed: false,
+            new_divider: false,
+            collapsed: false,
         };
         let marked = RowShape {
             new_divider: true,

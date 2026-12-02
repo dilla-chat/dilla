@@ -69,8 +69,27 @@ fn decode_mentions(raw: &[u8]) -> Result<Vec<RawMention>, DecodeError> {
         .collect()
 }
 
-/// Reads the inbox's newest page again, in place of what it holds (a block changed whose rows the core lists).
+/// Reads the inbox's newest page again, in place of what it holds (a block changed whose rows the core lists). Only an
+/// inbox that was opened is read; one with a read out is marked, and the read that finishes is followed by one more, so
+/// a read begun before the change never leaves its rows in.
 pub(crate) async fn reload(inner: &Arc<Inner>) -> Result<(), ClientError> {
+    let now: Arc<Mutex<bool>> = Arc::default();
+    let set = now.clone();
+    inner
+        .publish_settled(move |s| {
+            let inbox = &mut s.mentions;
+            if inbox.loading {
+                inbox.reread = true;
+            } else if inbox.loaded
+                && let Ok(mut n) = set.lock()
+            {
+                *n = true;
+            }
+        })
+        .await?;
+    if !now.lock().is_ok_and(|n| *n) {
+        return Ok(());
+    }
     let mentions = Mentions {
         inner: inner.clone(),
     };
@@ -117,15 +136,22 @@ impl Mentions {
             };
             let read = fetch(&inner, cursor).await;
             let failed = read.as_ref().err().cloned();
+            let again: Arc<Mutex<bool>> = Arc::default();
+            let again_in = again.clone();
             inner
                 .publish_settled(move |s| {
                     let inbox = &mut s.mentions;
                     inbox.loading = false;
+                    let reread = std::mem::take(&mut inbox.reread);
+                    if let Ok(mut a) = again_in.lock() {
+                        *a = reread;
+                    }
                     match read {
                         Ok(page) => {
                             if fresh {
                                 *inbox = MentionsInbox::default();
                             }
+                            inbox.loaded = true;
                             inbox.rows.extend(page.rows);
                             inbox.more = page.more;
                             inbox.cursor = page.cursor.or(inbox.cursor);
@@ -134,6 +160,10 @@ impl Mentions {
                     }
                 })
                 .await?;
+            // A block changed while this read was out: it may hold the blocked sender's rows. One more, from the top.
+            if again.lock().is_ok_and(|a| *a) {
+                let _ = Mentions { inner }.read(true).await;
+            }
             failed.map_or(Ok(()), Err)
         })
     }

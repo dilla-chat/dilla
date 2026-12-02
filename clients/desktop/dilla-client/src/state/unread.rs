@@ -62,6 +62,10 @@ pub struct MentionsInbox {
     pub more: bool,
     pub loading: bool,
     pub error: Option<String>,
+    /// A read finished and shows what the core held then: the inbox was opened (a block change re-reads only then).
+    pub(crate) loaded: bool,
+    /// The core's list changed (a block) while a read was out: the read that finishes is followed by one more.
+    pub(crate) reread: bool,
     /// The core's cursor of the last row read, skipped rows included: `(recv_ts, group, seq)`.
     pub(crate) cursor: Option<(u64, [u8; 16], u64)>,
 }
