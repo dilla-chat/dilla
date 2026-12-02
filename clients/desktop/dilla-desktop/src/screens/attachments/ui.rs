@@ -528,11 +528,11 @@ fn sweep_unheld(cx: &mut App) {
 
 /// Past [`DISPLAY_BYTES_HELD`] of decoded pictures held for display, victims are let go in this order (polish 3 Task 5):
 /// the lightbox's neighbours (as [`Holder::Lightbox`], in key order; one opens again while it stays a neighbour only
-/// once its size fits, [`AttachmentsUi::lightbox_unfit`]), then the playing cards by the lowest [`eviction_rank`] (as [`Holder::Card`]; they
-/// keep their stills until they scroll off, [`GifCard::evicted`]), then nothing. The picture the lightbox shows
-/// ([`AttachmentsUi::lightbox_current`]) is never picked: alone over the budget it still shows, and everything else
-/// goes. Each candidate is tried once per fit (letting go clears the hold that made it one): a neighbour its card also
-/// plays keeps its bytes, and the cards come next.
+/// once its size fits, [`AttachmentsUi::lightbox_unfit`]), then the playing cards by the lowest [`eviction_rank`] (as
+/// [`Holder::Card`]; they keep their stills until they scroll off, [`GifCard::evicted`]), then nothing. The picture the
+/// lightbox shows ([`AttachmentsUi::lightbox_current`]) is never picked: alone over the budget it still shows, and
+/// everything else goes. Each candidate is tried once per fit (letting go clears the hold that made it one): a
+/// neighbour its card also plays keeps its bytes, and the cards come next.
 ///
 /// The card that just `landed` is never picked in its own fit (polish 3 Task 4): the oldest other card goes instead,
 /// and when only it is left over the budget it still plays (ruling R9); a later fit may evict it as the oldest. Only

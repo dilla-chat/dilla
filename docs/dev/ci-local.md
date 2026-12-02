@@ -116,9 +116,9 @@ and locally alike. Tests never key on `CI`, which ci-local sets.
 - `target/ci-local/<job>.log`: one log per job, with each step's command, its mapping and its output.
 - `target/ci-local/summary.txt` and `summary.json`: pass, FAIL or skipped with the reason, plus durations. The same
   table is printed at the end.
-- The summary also ends with an `inconclusive (passed locally, fails on GitHub):` section when a job's tests wrote
-  markers: one `<job>  <test>: <evidence>` line each. `summary.json` carries them per job as `inconclusive`. A job's
-  result is unchanged; the section is what to fix or re-run before relying on GitHub.
+- The summary can end with an `inconclusive (passed locally, fails on GitHub):` section: one `<job>  <test>: <evidence>`
+  line per marker a job's tests wrote, and `summary.json` carries them per job as `inconclusive`. This is plumbing for a
+  future calibrated stall rule: no test writes markers yet, so the section stays empty. A job's result never changes.
 - The exit status is non-zero when any job failed or was cancelled.
 
 The jobs run on the working tree as it is. go-sqlc and the vectors checks require a clean tree, as CI sees the pushed

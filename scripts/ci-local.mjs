@@ -279,7 +279,7 @@ export class Runner {
     return file;
   }
 
-  /** An extra job's environment: the caller's, as it is, minus GITHUB_ACTIONS (a test must not take ci-local for GitHub), plus the marker file. */
+  /** An extra job's environment: the caller's, as it is, minus GITHUB_ACTIONS, plus the marker file (plumbing for a future calibrated stall rule; no test reads or writes either yet). */
   extraEnv(id) {
     const env = { ...process.env, DILLA_INCONCLUSIVE_FILE: this.inconclusiveFile(id) };
     delete env.GITHUB_ACTIONS;
