@@ -134,7 +134,7 @@ func (c *Counters) Snapshot() (decrypted uint64, dropped map[string]uint64) {
 
 // DropIncomplete is the drop code of a video frame that lost part of itself in transport: an H.264 key
 // frame whose parameter sets (SPS/PPS) never arrived, an H.264 frame whose FU-A run was cut, or a VP8
-// frame cut before its marker packet (#220). It is counted before decryption and is never an
+// frame or an H.264 access unit cut before its marker packet (#220). It is counted before decryption and is never an
 // E_SFRAME_* code.
 const DropIncomplete = "incomplete"
 

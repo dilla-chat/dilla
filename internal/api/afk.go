@@ -42,6 +42,11 @@ func isBuiltinAFK(ch store.ChannelRow) bool { return string(ch.SettingsJSON) == 
 // every call anyway.
 const afkPendingTTL = 24 * time.Hour
 
+// afkMovedToTTL is how long a moderator's move names its destination (final review M2, R30): a
+// client that reads the snapshot later (a laptop that slept) still learns it was moved, as plain
+// reason 4, but is not sent into a call long after the moderator chose it.
+const afkMovedToTTL = 2 * time.Minute
+
 // The snapshot's pending reason codes (uint; 0 is none; a client that knows only 0|1 reads any
 // non-zero as pending).
 const (
@@ -100,7 +105,7 @@ func (h *Calls) setAFKPendingToLocked(dev id.ID, reason uint64, to *id.ID) {
 // occupant list, always empty, so a web3.8 parser still reads it; the dilla CBOR subset has no
 // booleans (W-1). The fifth is the stored away roster (AW2), ordered by user id, at most
 // afkAwaySnapshotMax entries. The sixth is the destination of a moderator's move, set only while
-// pending is afkPendingModMoved. A client that reads four or five elements is unaffected.
+// pending is afkPendingModMoved and the move is younger than afkMovedToTTL. A client that reads four or five elements is unaffected.
 type afkSnapshot struct {
 	_              struct{} `cbor:",toarray"`
 	ChannelID      *id.ID
@@ -604,7 +609,7 @@ func (h *Calls) afkSnapshot(w http.ResponseWriter, r *http.Request) {
 	// same reason until an admission of the device clears it.
 	if p, ok := h.afkPending[dev]; ok && h.clk.Since(p.at) < afkPendingTTL {
 		out.Pending = p.reason
-		if p.reason == afkPendingModMoved {
+		if p.reason == afkPendingModMoved && h.clk.Since(p.at) < afkMovedToTTL {
 			out.MovedTo = p.to
 		}
 	}

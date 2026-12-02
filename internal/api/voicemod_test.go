@@ -230,6 +230,30 @@ func TestAReconcileThatCannotReadVoiceModerationPushesNothing(t *testing.T) {
 	}
 }
 
+// groupFailRepo fails every read of the call group, so reconcile cannot tell a leaf.
+type groupFailRepo struct{ store.Repository }
+
+func (groupFailRepo) GetGroup(context.Context, id.ID) (store.GroupRow, error) {
+	return store.GroupRow{}, errors.New("group read unavailable")
+}
+
+// Final review I5: every reconcile fallback of a store error fails fully closed, as R19's does: a
+// deafened member whose call leaf cannot be read must not keep subscribing through the failure.
+func TestAReconcileThatCannotReadTheLeafPushesNothing(t *testing.T) {
+	m := newMembershipCallEnvWithoutLoop(t)
+	m.mustVoiceMod(t, m.member, 0, 1)
+	repo := groupFailRepo{m.e.Repo}
+	if err := api.SyncCallGrants(t.Context(), repo, api.NewResolver(repo), m.stub, m.calls, m.cid, &m.member, &m.ch); err == nil {
+		t.Fatal("SyncCallGrants with a failing group read answered no error")
+	}
+	if p := m.memberPerm(t); p.GetCanPublish() || p.GetCanSubscribe() || len(p.GetCanPublishSources()) != 0 {
+		t.Fatalf("the fallback push = %v, want nothing at all", p)
+	}
+	if m.calls.PendingRepairs() == 0 {
+		t.Fatal("the failed push left no pending repair")
+	}
+}
+
 // Undeafening restores subscribing and lifts the mute deafen implied, unless a server mute stands.
 func TestUndeafenLiftsTheMuteUnlessAServerMuteStands(t *testing.T) {
 	m := newMembershipCallEnvWithoutLoop(t)

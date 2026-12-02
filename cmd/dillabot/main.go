@@ -899,7 +899,8 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 							}
 							if caseErr == nil {
 								// Batch 4: the voice cases are purged at the same 90 days.
-								caseErr = maintainModerationEvidence(ctx, logger, installation.ID, moderationPurgers{caseSink, voiceSink})
+								caseErr = maintainModerationEvidence(ctx, logger, installation.ID, moderationPurgers{caseSink,
+									voiceCasePurger{sink: voiceSink, logger: logger, installation: installation.ID}})
 							}
 							ensureErr = errors.Join(ensureErr, scheduleErr, caseErr)
 						}

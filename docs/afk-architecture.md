@@ -99,7 +99,8 @@ sequenceDiagram
 third element is always empty (it held the occupants in web-3.8). `pending` is the calling device's
 reason code (above). `away` is `[[user_id, since_ts]]`, ordered by user id, at most 1024 rows, and
 `[]` when the community has no AFK channel. `moved_to` is the destination channel id of a moderator's
-move, set only while `pending` is 4, else null; a client that reads four or five elements is unaffected.
+move, set only while `pending` is 4 and the move is under two minutes old, else null (a device that reads
+later still learns it was moved, but joins nothing); a client that reads four or five elements is unaffected.
 
 Op 55 `afk_away` is `[community_id, user_id, since_ts]`, with `since_ts` 0 for "cleared". It goes
 to every live connection of every user who may view the AFK channel, only when a row was actually

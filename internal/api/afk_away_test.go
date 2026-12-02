@@ -104,7 +104,13 @@ type awayEnv struct {
 
 func newAwayEnv(t *testing.T) *awayEnv {
 	t.Helper()
-	p := newPendingEnv(t)
+	return newAwayEnvRepo(t, nil)
+}
+
+// newAwayEnvRepo is newAwayEnv over newMembershipCallEnvRepo's wrap.
+func newAwayEnvRepo(t *testing.T, wrap func(store.Repository) store.Repository) *awayEnv {
+	t.Helper()
+	p := newPendingEnvRepo(t, wrap)
 	a := &awayEnv{pendingEnv: p, away: &awayGW{}, owner: p.e.sess[p.ownerTok].UserID, offline: map[id.ID]bool{}}
 	p.calls.WithAFKAway(a.away, a.connected)
 	t.Cleanup(p.calls.StopAFK)

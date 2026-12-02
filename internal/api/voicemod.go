@@ -403,8 +403,16 @@ func (h *Calls) voiceCut(w http.ResponseWriter, r *http.Request, move bool) {
 	if move {
 		detail += " " + to.ID.String()
 	}
-	// The cut has happened: the records are written even when the caller has gone.
+	// The cut has happened: the away mark, the feed nudge and the records follow even when the
+	// caller has gone. The mark and the nudge come first, so a cut into AFK whose records fail
+	// still marks the member away (final wave, task 6 minor).
 	rctx := afterCommit(r)
+	if intoAFK {
+		h.sweepMarkAway(rctx, afkTracked{community: cid, channel: from.ID, user: target, room: row.LivekitRoom}, devs[0], decided)
+	}
+	if h.voiceFeed != nil {
+		h.voiceFeed.VoiceModerationChanged(cid)
+	}
 	if err := h.repo.Tx(rctx, func(tx store.Repository) error {
 		if err := tx.LockCommunity(rctx, cid); err != nil {
 			return err
@@ -423,12 +431,6 @@ func (h *Calls) voiceCut(w http.ResponseWriter, r *http.Request, move bool) {
 			"community", cid, "actor", s.UserID, "target", target, "devices", devs, "action", action, "err", err)
 		server.WriteError(w, err)
 		return
-	}
-	if intoAFK {
-		h.sweepMarkAway(rctx, afkTracked{community: cid, channel: from.ID, user: target, room: row.LivekitRoom}, devs[0], decided)
-	}
-	if h.voiceFeed != nil {
-		h.voiceFeed.VoiceModerationChanged(cid)
 	}
 	if cutErr != nil {
 		server.WriteError(w, server.Errorf(server.CodeInternal, "the SFU did not remove every device of the member"))

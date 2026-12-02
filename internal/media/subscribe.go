@@ -35,38 +35,51 @@ func depacketizer(mime string) (rtp.Depacketizer, error) {
 // frameJoiner keeps all samples with one RTP timestamp together. The last frame is flushed at EOF.
 // started, not a nil frame, marks an open frame, so an empty sample is still finished as a frame. A
 // frame with a truncated sample is incomplete: it is counted as such, never decrypted.
+//
+// With markerEnds (H.264), a frame is also incomplete when its last sample that carried media did not
+// end at the marker bit (RFC 6184 §5.1: the marker is set on the access unit's last packet). An
+// access unit is several samples (the sample builder starts one at every partition head: a STAP-A of
+// SPS and PPS, then the IDR), so only the frame's last sample is held to the marker. Samples without
+// media — padding, an emptied SIF frame, LiveKit's blank frame that closes a cut frame with its own
+// timestamp — do not count.
 type frameJoiner struct {
 	decryptor  *FrameDecryptor
+	markerEnds bool
 	frame      []byte
 	timestamp  uint32
 	started    bool
 	incomplete bool
+	media      bool // a sample with media went into the frame
+	ended      bool // the last such sample ended at the marker bit
 }
 
-func (j *frameJoiner) add(data []byte, timestamp uint32) {
+func (j *frameJoiner) add(data []byte, timestamp uint32, marker bool) {
 	if j.started && timestamp != j.timestamp {
 		j.finish()
 	}
 	j.frame = append(j.frame, data...)
 	j.timestamp = timestamp
 	j.started = true
+	if len(data) > 0 {
+		j.media, j.ended = true, marker
+	}
 }
 
 // addTruncated adds a sample that lost part of its frame (a cut FU-A run, a VP8 frame without its
 // marker packet), which makes its whole frame incomplete.
-func (j *frameJoiner) addTruncated(data []byte, timestamp uint32) {
-	j.add(data, timestamp)
+func (j *frameJoiner) addTruncated(data []byte, timestamp uint32, marker bool) {
+	j.add(data, timestamp, marker)
 	j.incomplete = true
 }
 
 func (j *frameJoiner) finish() {
 	if j.started {
-		if j.incomplete {
+		if j.incomplete || j.markerEnds && j.media && !j.ended {
 			j.decryptor.dropIncomplete(j.frame)
 		} else {
 			_, _ = j.decryptor.DecryptFrame(j.frame) // a drop is counted inside; keep reading
 		}
-		j.frame, j.started, j.incomplete = nil, false, false
+		j.frame, j.started, j.incomplete, j.media, j.ended = nil, false, false, false, false
 	}
 }
 
@@ -145,7 +158,8 @@ const fuaNALUType = 28
 //     its sequence number.
 //   - Its depacketiser carries a half FU-A run into the next sample, and it cannot parse LiveKit's
 //     H.264 blank frame (#220): samples are depacketised fresh by depacketize, a frame with a cut
-//     FU-A run or a VP8 frame without its marker is counted incomplete, and a packet ending in the
+//     FU-A run, a VP8 frame without its marker or an H.264 access unit whose last packet lacks it
+//     is counted incomplete, and a packet ending in the
 //     SIF trailer is counted as sif and goes in empty.
 //
 // And one thing it cannot do: an Opus packet with an empty payload (the zero-byte audio DTX frame
@@ -169,19 +183,20 @@ func decryptPackets(ctx context.Context, read func() (*rtp.Packet, error), c web
 		return err
 	}
 	opus := strings.EqualFold(c.MimeType, webrtc.MimeTypeOpus)
-	joiner := frameJoiner{decryptor: d}
+	joiner := frameJoiner{decryptor: d, markerEnds: strings.EqualFold(c.MimeType, webrtc.MimeTypeH264)}
 	drain := func(pop func() []*rtp.Packet) {
 		for {
 			packets := pop()
 			if packets == nil {
 				return
 			}
+			marker := packets[len(packets)-1].Marker
 			switch data, truncated, ok := depacketize(c.MimeType, packets); {
 			case !ok:
 			case truncated:
-				joiner.addTruncated(data, packets[0].Timestamp)
+				joiner.addTruncated(data, packets[0].Timestamp, marker)
 			default:
-				joiner.add(data, packets[0].Timestamp)
+				joiner.add(data, packets[0].Timestamp, marker)
 			}
 		}
 	}

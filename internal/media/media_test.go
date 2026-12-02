@@ -213,7 +213,7 @@ func TestLastSampleIsDecryptedWhenTheTrackEnds(t *testing.T) {
 	ring.InstallEpoch(1, base, roster, 1)
 	var counters Counters
 	joiner := frameJoiner{decryptor: NewFrameDecryptor(ring, sframe.Opus, alice, sframe.Mic, nil, &counters)}
-	joiner.add(sealed, 123)
+	joiner.add(sealed, 123, true)
 	if n, _ := counters.Snapshot(); n != 0 {
 		t.Fatalf("decrypted before timestamp transition: %d, want 0", n)
 	}
@@ -906,6 +906,111 @@ func TestAVP8FrameCutByADepartingPublisherIsIncomplete(t *testing.T) {
 	if want := map[string]uint64{"sif": 3, DropIncomplete: 1}; !maps.Equal(dropped, want) || decrypted != n-1 {
 		t.Fatalf("decrypted %d, dropped %v, samples %+v; want %d and %v", decrypted, dropped, c.DropSamples(), n-1, want)
 	}
+}
+
+// sealH264 seals one H.264 access unit (Annex B) for alice's screen slot and packetises it as the publisher
+// does, from sequence number seq, with the marker on its last packet only (RFC 6184 §5.1).
+func sealH264(t *testing.T, au []byte, ts uint32, seq uint16) []*rtp.Packet {
+	t.Helper()
+	sender, err := sframe.NewSender(base, 0, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, err := sender.Encrypt(sframe.H264, sframe.ScreenVideo, 0, au)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payloads := (&codecs.H264Payloader{}).Payload(1188, enc)
+	var pk []*rtp.Packet
+	for j, pl := range payloads {
+		pk = append(pk, &rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: seq + uint16(j), Timestamp: ts,
+			Marker: j == len(payloads)-1, PayloadType: 96}, Payload: pl})
+	}
+	return pk
+}
+
+// lastNAL is the last NAL unit of an Annex B access unit, with its start code.
+func lastNAL(t *testing.T, au []byte) []byte {
+	t.Helper()
+	i := bytes.LastIndex(au, []byte{0, 0, 1})
+	if i < 0 {
+		t.Fatal("the access unit has no start code")
+	}
+	if i > 0 && au[i-1] == 0 {
+		i--
+	}
+	return au[i:]
+}
+
+// #220, final wave (T2): an H.264 access unit ends at the packet with the marker bit (RFC 6184 §5.1), as a
+// VP8 frame does. A publisher that leaves between two NAL units of one access unit leaves every FU-A run
+// whole, so only the missing marker shows the cut: an IDR cut after its SPS/PPS STAP-A, and a multi-slice
+// access unit cut before its slices (the only NAL boundary a sealed one shows), are each a transport loss
+// (incomplete), never an E_SFRAME_* failure; LiveKit's blank frames that follow are sif, and a whole
+// multi-slice access unit still decrypts.
+func TestAnH264AccessUnitCutBetweenItsNALUnitsIsIncomplete(t *testing.T) {
+	t.Run("an IDR cut after its SPS/PPS STAP-A", func(t *testing.T) {
+		frames := h264Packets(t, 6)
+		if frames[0][0].Payload[0]&0x1f != 24 || len(frames[0]) < 2 {
+			t.Fatal("frame 0 of the fixture is not a STAP-A followed by the IDR")
+		}
+		q := []*rtp.Packet{frames[0][0], livekitBlankH264(t, frames[0][0].Timestamp)}
+		for _, pk := range frames[1:] {
+			q = append(q, pk...)
+		}
+		c := receivePackets(t, renumber(q))
+		n, dropped := c.Snapshot()
+		if want := map[string]uint64{"sif": 1, DropIncomplete: 1}; !maps.Equal(dropped, want) || n != 5 {
+			t.Fatalf("decrypted %d, dropped %v, samples %+v; want 5 and %v", n, dropped, c.DropSamples(), want)
+		}
+	})
+	t.Run("a multi-slice access unit cut before its slices", func(t *testing.T) {
+		p, err := newH264AUProvider("testdata/bars.h264")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		var aus [][]byte
+		for range 3 {
+			s, err := p.NextSample(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			aus = append(aus, s.Data)
+		}
+		nalStarts := func(pk []*rtp.Packet) int {
+			n := 0
+			for _, p := range pk {
+				if p.Payload[0]&0x1f != 28 || p.Payload[1]&0x80 != 0 {
+					n++
+				}
+			}
+			return n
+		}
+		// A sealed access unit keeps only its NAL headers up to the first slice header in the clear (protocol/05
+		// H.264): every later slice travels inside the first slice's escaped ciphertext, so the slices of a
+		// multi-slice unit show on the wire as one NAL unit, cut only inside its FU-A run. Its NAL boundaries on
+		// the wire are the ones before its first slice: here an SEI ahead of it, the cut a departure can leave.
+		twoSlices := append(append([]byte(nil), aus[1]...), lastNAL(t, aus[1])...)
+		if got := nalStarts(sealH264(t, twoSlices, 3000, 100)); got != 1 {
+			t.Fatalf("a sealed two-slice access unit starts %d NAL units on the wire, want 1", got)
+		}
+		sei := unhex(t, "0000000106060180"+"80")
+		whole := sealH264(t, append(append([]byte(nil), sei...), twoSlices...), 3000, 100)
+		cut := sealH264(t, append(append([]byte(nil), sei...), append(append([]byte(nil), aus[2]...), lastNAL(t, aus[2])...)...), 6000, 200)
+		if got := nalStarts(cut); got != 2 || cut[0].Payload[0]&0x1f != 6 {
+			t.Fatalf("the cut access unit starts %d NAL units on the wire (first type %d), want the SEI and the slices",
+				got, cut[0].Payload[0]&0x1f)
+		}
+		// The publisher left after the SEI, before the slices.
+		q := append(append([]*rtp.Packet(nil), whole...), cut[:1]...)
+		q = append(q, livekitBlankH264(t, 6000), livekitBlankH264(t, 9000))
+		c := receivePackets(t, renumber(q))
+		n, dropped := c.Snapshot()
+		if want := map[string]uint64{"sif": 2, DropIncomplete: 1}; !maps.Equal(dropped, want) || n != 1 {
+			t.Fatalf("decrypted %d, dropped %v, samples %+v; want 1 and %v", n, dropped, c.DropSamples(), want)
+		}
+	})
 }
 
 // depacketize marks a sample truncated unless each FU-A run in it goes from its start packet to its end

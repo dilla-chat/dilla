@@ -261,7 +261,8 @@ func (h *Calls) strikeListed(ctx context.Context, d grantDeps, row store.VoiceSe
 //
 //   - an identity that is no device of this instance (a "#" shadow, a foreign name, an id naming no
 //     device) is removed by its exact identity, whatever userID scopes;
-//   - a device whose lookup or resolution fails is pushed the no-publish grant;
+//   - a device whose lookup or resolution fails is pushed the empty permission (no publish, no
+//     subscribe: it may be deafened);
 //   - a barred device (revoked, quarantined, or of a disabled or deleted user), a device whose
 //     user lost view_channel or connect, and a device that is no current leaf of the call group
 //     (a Remove of its leaf has been committed: the delivery service's evictor, G29) are cut from
@@ -299,7 +300,7 @@ func (h *Calls) reconcileOutcome(ctx context.Context, d grantDeps, ch store.Chan
 		return true, h.cutIdentity(ctx, d, row, identity, pending)
 	}
 	if err != nil {
-		return false, pending(errors.Join(fmt.Errorf("device %s: %w", dev, err), h.pushNone(ctx, d, row, dev)), dropSlot)
+		return false, pending(errors.Join(fmt.Errorf("device %s: %w", dev, err), h.pushClosed(ctx, d, row, dev)), dropSlot)
 	}
 	_, wasPending := h.leases.pendingOf(row.CallID)[identity]
 	if userID != nil && dv.UserID != *userID && !wasPending {
@@ -307,16 +308,16 @@ func (h *Calls) reconcileOutcome(ctx context.Context, d grantDeps, ch store.Chan
 	}
 	bar, err := barred(ctx, d.repo, dv)
 	if err != nil {
-		return false, pending(errors.Join(fmt.Errorf("device %s: %w", dev, err), h.pushNone(ctx, d, row, dev)), dropSlot)
+		return false, pending(errors.Join(fmt.Errorf("device %s: %w", dev, err), h.pushClosed(ctx, d, row, dev)), dropSlot)
 	}
 	var bits Bits
 	leaf := false
 	if !bar {
 		if bits, err = d.res.Resolve(ctx, dv.UserID, ch); err != nil {
-			return false, pending(errors.Join(fmt.Errorf("device %s: %w", dev, err), h.pushNone(ctx, d, row, dev)), dropSlot)
+			return false, pending(errors.Join(fmt.Errorf("device %s: %w", dev, err), h.pushClosed(ctx, d, row, dev)), dropSlot)
 		}
 		if leaf, err = leafOfCall(ctx, d.repo, row, dev); err != nil {
-			return false, pending(errors.Join(fmt.Errorf("device %s: %w", dev, err), h.pushNone(ctx, d, row, dev)), dropSlot)
+			return false, pending(errors.Join(fmt.Errorf("device %s: %w", dev, err), h.pushClosed(ctx, d, row, dev)), dropSlot)
 		}
 	}
 	if bar || !leaf || !bits.Has(PermViewChannel) || !bits.Has(PermConnect) {
@@ -337,7 +338,7 @@ func (h *Calls) reconcileOutcome(ctx context.Context, d grantDeps, ch store.Chan
 		muted, deafened)
 	perm, err = restrictBotCallGrant(ctx, d.repo, dev, perm)
 	if err != nil {
-		return false, pending(errors.Join(fmt.Errorf("device %s: %w", dev, err), h.pushNone(ctx, d, row, dev)), dropSlot)
+		return false, pending(errors.Join(fmt.Errorf("device %s: %w", dev, err), h.pushClosed(ctx, d, row, dev)), dropSlot)
 	}
 	keepsSlot = keepsSlot && (slices.Contains(perm.CanPublishSources, livekit.TrackSource_CAMERA) ||
 		slices.Contains(perm.CanPublishSources, livekit.TrackSource_SCREEN_SHARE))
@@ -417,7 +418,8 @@ func (h *Calls) cutIdentity(ctx context.Context, d grantDeps, row store.VoiceSes
 }
 
 // pushClosed pushes dev the empty permission: neither publish nor subscribe. It is the fallback when
-// dev's server deafen cannot be read (R19), where pushNone's listen-only grant could let a deafened
+// dev's state cannot be read (a device, bar, permission, leaf, Bot or server-deafen lookup that
+// failed: R19, final review I5), where pushNone's listen-only grant could let a deafened
 // member hear. Its own failure is reported; the caller records the repair either way.
 func (h *Calls) pushClosed(ctx context.Context, d grantDeps, row store.VoiceSessionRow, dev id.ID) error {
 	pctx, cancel := sfuCtx(ctx)
@@ -429,7 +431,7 @@ func (h *Calls) pushClosed(ctx context.Context, d grantDeps, row store.VoiceSess
 	return nil
 }
 
-// pushNone pushes dev the no-publish grant: the fallback of a cut or a lookup that failed. Its own
+// pushNone pushes dev the no-publish grant: the fallback of a cut that failed. Its own
 // failure is reported; the caller records the repair either way.
 func (h *Calls) pushNone(ctx context.Context, d grantDeps, row store.VoiceSessionRow, dev id.ID) error {
 	perm, lookupErr := restrictBotCallGrant(ctx, d.repo, dev, sfu.PublishGrant(false, false, false))

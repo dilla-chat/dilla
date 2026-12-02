@@ -4,8 +4,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"sync"
 
+	"github.com/dilla-chat/dilla/internal/bot/helper"
 	"github.com/dilla-chat/dilla/internal/id"
 )
 
@@ -27,7 +30,7 @@ func maintainModerationEvidence(ctx context.Context, logger *slog.Logger, instal
 }
 
 // moderationPurgers runs each purger's one bounded page in turn (the automatic cases with their evidence, then the voice
-// cases) and reports the records removed in all; a failure stops the run, the counts so far kept.
+// cases, through voiceCasePurger) and reports the records removed in all; a failure stops the run, the counts so far kept.
 type moderationPurgers []expiredEvidencePurger
 
 func (p moderationPurgers) PurgeExpiredResumable(ctx context.Context) (int, error) {
@@ -40,4 +43,30 @@ func (p moderationPurgers) PurgeExpiredResumable(ctx context.Context) (int, erro
 		}
 	}
 	return total, nil
+}
+
+// voiceCasePurger is a VoiceCaseSink's purge as moderationPurgers runs it. A helper that refuses the voice state area
+// for good (an older dilla-bot-core answers invalid for area 10: permanentVoiceRefusal) keeps no voice cases, so there
+// is nothing to purge: the purge warns once per installation and removes nothing, and the reconcile pass does not fail
+// on it every time (final review I4). Every other failure is the purge's as before.
+type voiceCasePurger struct {
+	sink         expiredEvidencePurger
+	logger       *slog.Logger
+	installation id.ID
+}
+
+// voicePurgeUnsupported holds the installations whose helper was found to refuse the voice area (one warning each).
+var voicePurgeUnsupported sync.Map
+
+func (p voiceCasePurger) PurgeExpiredResumable(ctx context.Context) (int, error) {
+	removed, err := p.sink.PurgeExpiredResumable(ctx)
+	var refused *helper.StatusError
+	if errors.As(err, &refused) && permanentVoiceRefusal(refused.Status) {
+		if _, warned := voicePurgeUnsupported.LoadOrStore(p.installation, struct{}{}); !warned {
+			p.logger.Warn("bot voice cases unsupported by the helper; their purge is skipped",
+				"installation_id", p.installation.String(), "status", refused.Status)
+		}
+		return 0, nil
+	}
+	return removed, err
 }

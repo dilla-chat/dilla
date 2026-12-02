@@ -242,10 +242,21 @@ func newMembershipCallEnvWithoutLoop(t *testing.T) *membershipCallEnv {
 
 func newMembershipCallEnvLoop(t *testing.T, loop bool) *membershipCallEnv {
 	t.Helper()
+	return newMembershipCallEnvRepo(t, loop, nil)
+}
+
+// newMembershipCallEnvRepo is newMembershipCallEnvLoop whose Calls reads and writes through
+// wrap(repository) when wrap is set, so a test can fail one store operation of the call routes.
+func newMembershipCallEnvRepo(t *testing.T, loop bool, wrap func(store.Repository) store.Repository) *membershipCallEnv {
+	t.Helper()
 	e := newEnv(t)
 	log := slog.New(slog.DiscardHandler)
 	stub := &stubSFU{}
-	calls := api.NewCalls(e.Repo, api.NewResolver(e.Repo), stub, api.CallsConfig{LiveKitURL: testLiveKitURL}, e.Clk, log)
+	callsRepo := e.Repo
+	if wrap != nil {
+		callsRepo = wrap(e.Repo)
+	}
+	calls := api.NewCalls(callsRepo, api.NewResolver(callsRepo), stub, api.CallsConfig{LiveKitURL: testLiveKitURL}, e.Clk, log)
 	calls.Register(e.Mux)
 	// The membership routes queue their call cuts to the retry loop (parked item): run it, on an
 	// hour tick so only the wake drives it.

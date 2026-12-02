@@ -1,11 +1,14 @@
 package api_test
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/livekit/protocol/livekit"
@@ -254,6 +257,24 @@ func TestAMoveCutsTheDeviceAndItsSnapshotNamesTheDestination(t *testing.T) {
 	}
 }
 
+// Final review M2 (ruling R30): a move's destination is a fresh instruction, not a standing one. A
+// device that reads its snapshot long after the move (a laptop that slept) learns it was moved but
+// is not sent into a call it never asked for: past two minutes the snapshot reads plain reason 4.
+func TestAStaleMoveNamesNoDestination(t *testing.T) {
+	m := newMoveEnv(t, 0)
+	if status, body := m.move(m.member, m.to, m.modTok); status != http.StatusNoContent {
+		t.Fatalf("move = %d %s", status, m.e.ErrCode(body))
+	}
+	m.e.Clk.Advance(2*time.Minute - time.Second)
+	if pending, to := afkMovedTo(t, m.e, m.cid, m.memberTok); pending != 4 || to == nil || *to != m.to {
+		t.Fatalf("a fresh move's snapshot = pending %d moved_to %v, want 4 and %s", pending, to, m.to)
+	}
+	m.e.Clk.Advance(2 * time.Second)
+	if pending, to := afkMovedTo(t, m.e, m.cid, m.memberTok); pending != 4 || to != nil {
+		t.Fatalf("a stale move's snapshot = pending %d moved_to %v, want 4 and null", pending, to)
+	}
+}
+
 // A removal the SFU refuses puts back what was pending, records nothing and is no success.
 func TestAFailedMoveRestoresThePendingReasonAndRecordsNothing(t *testing.T) {
 	m := newMoveEnv(t, 0)
@@ -447,6 +468,34 @@ func TestAMoveIntoTheAFKChannelMarksTheMemberAway(t *testing.T) {
 	}
 	if status, body := a.e.Do(http.MethodPost, "/v1/channels/"+a.afk.String()+"/calls", a.memberTok, []any{}); status != http.StatusForbidden {
 		t.Fatalf("start in AFK after the move = %d %s, want 403", status, a.e.ErrCode(body))
+	}
+}
+
+// recordFailRepo fails every write of a voice moderation event, in or out of a transaction.
+type recordFailRepo struct{ store.Repository }
+
+func (r recordFailRepo) Tx(ctx context.Context, fn func(store.Repository) error) error {
+	return r.Repository.Tx(ctx, func(tx store.Repository) error { return fn(recordFailRepo{tx}) })
+}
+
+func (recordFailRepo) PutVoiceModerationEvent(context.Context, store.VoiceModerationEventRow) (int64, error) {
+	return 0, errors.New("voice moderation record unavailable")
+}
+
+// Task 6 deferred minor (final wave): the cut into AFK has landed even when its records cannot be
+// written, so the member is marked away regardless; only the answer reports the lost records.
+func TestAMoveIntoTheAFKChannelMarksAwayEvenWhenItsRecordsFail(t *testing.T) {
+	a := newAwayEnvRepo(t, func(r store.Repository) store.Repository { return recordFailRepo{r} })
+	status, body := a.e.Do(http.MethodPost, "/v1/channels/"+a.ch.String()+"/voice/"+a.member.String()+"/move", a.ownerTok,
+		[]any{a.afk[:]})
+	if status != http.StatusInternalServerError {
+		t.Fatalf("move into AFK with lost records = %d %s, want 500", status, a.e.ErrCode(body))
+	}
+	if !removedDevice(a.stub, a.room, a.memberDev) {
+		t.Fatal("the move did not cut the member's device")
+	}
+	if !a.isAway(t, a.cid, a.member) {
+		t.Fatalf("roster after the move = %v, want the member away", a.roster(t, a.cid))
 	}
 }
 
