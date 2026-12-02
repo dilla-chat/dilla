@@ -201,12 +201,43 @@ impl GifPlay {
     }
 }
 
-/// Records whether at least half of the GIF card `key` is visible; answers whether that changed.
-pub fn set_gif_visible(key: CardKey, visible: bool, cx: &mut App) -> bool {
-    let play = ui(cx).gif_plays.entry(key).or_default();
-    let changed = play.visible != visible;
-    play.visible = visible;
+/// Records whether at least half of the GIF card `key` is visible in `window`; answers whether the card's visibility
+/// changed. Per window (polish 3 Task 4): the card is visible while any window shows it at least half
+/// ([`AttachmentsUi::gif_visible_in`]), so two windows on one channel, one showing it and one not, never flip it.
+pub fn set_gif_visible(key: CardKey, window: WindowId, visible: bool, cx: &mut App) -> bool {
+    let u = ui(cx);
+    let shown = u.gif_visible_in.entry(key).or_default();
+    shown.retain(|w| *w != window);
+    if visible {
+        shown.push(window);
+    }
+    let any = !shown.is_empty();
+    if !any {
+        u.gif_visible_in.remove(&key);
+    }
+    let play = u.gif_plays.entry(key).or_default();
+    let changed = play.visible != any;
+    play.visible = any;
     changed
+}
+
+/// `window` no longer shows any GIF card (closed, or no message log drawn): its visibility flags go, and a card no
+/// other window shows is no longer visible.
+fn forget_gif_visibility(window: WindowId, cx: &mut App) {
+    let u = ui(cx);
+    let mut hidden = Vec::new();
+    u.gif_visible_in.retain(|card, shown| {
+        shown.retain(|w| *w != window);
+        if shown.is_empty() {
+            hidden.push(*card);
+        }
+        !shown.is_empty()
+    });
+    for card in hidden {
+        if let Some(play) = u.gif_plays.get_mut(&card) {
+            play.visible = false;
+        }
+    }
 }
 
 /// The total decoded size of the GIFs that play in their cards; past it the least recently visible one shows its still.
@@ -229,14 +260,24 @@ pub struct Holders {
     pub lightbox: bool,
 }
 
-/// A GIF card that plays ([`AttachmentsUi::gif_cards`]).
+/// One window's sighting of a playing GIF card ([`GifCard::windows`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GifCard {
-    /// The window it was last drawn in; that window's [`gifs_frame_done`] lets it go when it was not seen.
+pub struct GifSighting {
     pub window: WindowId,
-    /// Seen at least half visible since its window's last [`gifs_frame_done`].
+    /// Seen at least half visible in `window` since that window's last [`gifs_frame_done`].
     pub seen: bool,
-    /// The [`AttachmentsUi::gif_ticks`] of its last sighting.
+    /// The [`AttachmentsUi::gif_ticks`] of `window`'s last sighting (or of its first draw, when not yet seen).
+    pub tick: u64,
+}
+
+/// A GIF card that plays ([`AttachmentsUi::gif_cards`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GifCard {
+    /// The windows that drew it, and whether each saw it this frame (polish 3 Task 4: sightings are per (card,
+    /// window)). A window's [`gifs_frame_done`] drops its own entry when it did not see the card; the card lets go of
+    /// its decode only when no entry is left, so two windows on one channel never flap it.
+    pub windows: Vec<GifSighting>,
+    /// The [`AttachmentsUi::gif_ticks`] of its last sighting in any window, or of its landing ([`land_image`]).
     pub last_seen: u64,
     /// Let go by [`GIF_BYTES_PLAYING`] while on screen: it shows its still until it scrolls off.
     pub evicted: bool,
@@ -288,13 +329,19 @@ pub fn gif_seen(key: ImageKey, window: WindowId, cx: &mut App) {
     u.gif_ticks += 1;
     let tick = u.gif_ticks;
     let card = u.gif_cards.entry(key).or_insert(GifCard {
-        window,
-        seen: false,
+        windows: Vec::new(),
         last_seen: tick,
         evicted: false,
     });
-    card.window = window;
-    card.seen = true;
+    let sighting = GifSighting {
+        window,
+        seen: true,
+        tick,
+    };
+    match card.windows.iter_mut().find(|s| s.window == window) {
+        Some(s) => *s = sighting,
+        None => card.windows.push(sighting),
+    }
     card.last_seen = tick;
     let evicted = card.evicted;
     if !evicted {
@@ -302,33 +349,51 @@ pub fn gif_seen(key: ImageKey, window: WindowId, cx: &mut App) {
     }
 }
 
-/// `window` painted its message log (called once a frame, after the rows): each playing GIF of `window` not seen since
-/// the last call lets go of its decode (as [`Holder::Card`]) and is no longer counted visible, so it opens again only
-/// once it is back at least half in view. Its play record (`gif_plays`) stays: the five minutes keep counting.
+/// `window` painted its message log (called once a frame, after the rows): each playing GIF `window` drew but did not
+/// see since the last call loses `window`'s entry. Per window (polish 3 Task 4): only a card no window's entry is left
+/// for lets go of its decode (as [`Holder::Card`]) and is no longer counted visible, so it opens again only once it is
+/// back at least half in view; a card another window still shows stays. Its play record (`gif_plays`) stays: the five
+/// minutes keep counting.
 pub fn gifs_frame_done(window: WindowId, cx: &mut App) {
     let u = ui(cx);
     let mut gone = Vec::new();
     u.gif_cards.retain(|key, card| {
-        if card.window != window {
+        let Some(at) = card.windows.iter().position(|s| s.window == window) else {
+            return true;
+        };
+        if std::mem::take(&mut card.windows[at].seen) {
             return true;
         }
-        if std::mem::take(&mut card.seen) {
+        card.windows.remove(at);
+        if !card.windows.is_empty() {
             return true;
         }
         gone.push(*key);
         false
     });
     for key in gone {
-        if let Some(play) = ui(cx).gif_plays.get_mut(&card_of_whole(key)) {
+        let card = card_of_whole(key);
+        let u = ui(cx);
+        u.gif_visible_in.remove(&card);
+        if let Some(play) = u.gif_plays.get_mut(&card) {
             play.visible = false;
         }
         let_go_whole(key, Holder::Card, cx);
     }
 }
 
-/// No message log is drawn in `window` (a stage in its place, no channel): its playing GIFs let go of their decodes.
+/// No message log is drawn in `window` (a stage in its place, no channel, or the window closed): its sightings and
+/// visibility flags go, and the playing GIFs no other window shows let go of their decodes.
 pub fn gifs_off_screen(window: WindowId, cx: &mut App) {
-    if !cx.has_global::<AttachmentsUi>() || !ui(cx).gif_cards.values().any(|c| c.window == window) {
+    if !cx.has_global::<AttachmentsUi>() {
+        return;
+    }
+    forget_gif_visibility(window, cx);
+    if !ui(cx)
+        .gif_cards
+        .values()
+        .any(|c| c.windows.iter().any(|s| s.window == window))
+    {
         return;
     }
     // Two passes: the first clears this frame's sightings, the second lets go of every card left unseen.
@@ -354,14 +419,20 @@ pub fn gif_frames(
     let u = ui(cx);
     u.gif_ticks += 1;
     let tick = u.gif_ticks;
-    // Drawn, not yet seen: this frame's paint marks it seen; a frame end before that lets it go (no open left unheld).
+    // Drawn in `window`, not yet seen there: this frame's paint marks it seen; `window`'s frame end before that drops
+    // its entry, and the last entry's drop lets it go (no open left unheld).
     let shown = u.gif_cards.entry(key).or_insert(GifCard {
-        window,
-        seen: false,
+        windows: Vec::new(),
         last_seen: tick,
         evicted: false,
     });
-    shown.window = window;
+    if !shown.windows.iter().any(|s| s.window == window) {
+        shown.windows.push(GifSighting {
+            window,
+            seen: false,
+            tick,
+        });
+    }
     if shown.evicted {
         return (true, None);
     }
@@ -453,8 +524,11 @@ fn sweep_unheld(cx: &mut App) {
 }
 
 /// Past [`GIF_BYTES_PLAYING`] of decoded playing GIFs, the least recently visible ones let go (as [`Holder::Card`])
-/// and keep their stills until they scroll off ([`GifCard::evicted`]).
-fn fit_playing_budget(cx: &mut App) {
+/// and keep their stills until they scroll off ([`GifCard::evicted`]). The picture that just `landed` is never picked
+/// in its own fit (polish 3 Task 4): the oldest other card goes instead, and when only it is left over the budget it
+/// still plays (ruling R9); a later fit may evict it as the oldest. A tie on `last_seen` (ruling R4) breaks by the
+/// older window sighting, then by the stable key order, never by `HashMap` order.
+fn fit_playing_budget(landed: Option<ImageKey>, cx: &mut App) {
     loop {
         let u = ui(cx);
         let playing = || {
@@ -469,8 +543,11 @@ fn fit_playing_budget(cx: &mut App) {
             return;
         }
         let Some(victim) = playing()
-            .filter(|(k, _)| u.image_bytes.contains_key(k))
-            .min_by_key(|(_, c)| c.last_seen)
+            .filter(|(k, _)| Some(**k) != landed && u.image_bytes.contains_key(k))
+            .min_by_key(|(k, c)| {
+                let sighted = c.windows.iter().map(|s| s.tick).max().unwrap_or(0);
+                (c.last_seen, sighted, k.client, k.channel.0, k.seq, k.index)
+            })
             .map(|(k, _)| *k)
         else {
             return;
@@ -511,10 +588,14 @@ pub struct AttachmentsUi {
     pub holders: HashMap<ImageKey, Holders>,
     /// The decoded size (all frames, RGBA) of each landed picture of `images`, as its headers say.
     pub image_bytes: HashMap<ImageKey, u64>,
-    /// The GIF cards that play, by their whole picture: the window each was last drawn in and when it was last seen.
+    /// The GIF cards that play, by their whole picture: the windows that drew each and when it was last seen.
     pub gif_cards: HashMap<ImageKey, GifCard>,
-    /// Counts [`gif_seen`] calls: a playing GIF's `last_seen` orders the least recently visible first.
+    /// Counts sightings, draws and landings of playing GIFs: a playing GIF's `last_seen` orders the least recently
+    /// visible first.
     pub gif_ticks: u64,
+    /// The windows that show each posted GIF card at least half ([`set_gif_visible`]); its `GifPlay::visible` is whether
+    /// any does. Kept beside `gif_plays`, whose shape the integration tests seed.
+    pub gif_visible_in: HashMap<CardKey, Vec<WindowId>>,
     pub cards: HashMap<CardKey, CardStatus>,
     pub players: HashMap<CardKey, Player>,
     /// Each posted GIF's play (its visibility and its first play), by card.
@@ -760,7 +841,7 @@ pub fn window_closed(window: WindowId, cx: &mut App) {
     if ui(cx).gif.as_ref().is_some_and(|g| g.owner == Some(window)) {
         close_gifs(cx);
     }
-    // Its playing GIFs let go of their decodes.
+    // Its sightings and visibility flags go; the playing GIFs no other window shows let go of their decodes.
     gifs_off_screen(window, cx);
 }
 
@@ -820,6 +901,7 @@ pub fn forget_owner(owner: u64, cx: &mut App) {
     u.cards.retain(|k, _| k.client != owner);
     u.players.retain(|k, _| k.client != owner);
     u.gif_plays.retain(|k, _| k.client != owner);
+    u.gif_visible_in.retain(|k, _| k.client != owner);
     u.saves.retain(|_, k| k.client != owner);
     // Its decodes leave GPUI too (one another account's slot shares stays).
     release_unshared(pictures, cx);
@@ -861,7 +943,14 @@ fn land_image(open: u64, key: ImageKey, slot: Slot, bytes: u64, cx: &mut App) ->
         let gone = u.evict_thumbs();
         release_unshared(gone, cx);
     } else {
-        fit_playing_budget(cx);
+        // Seen at landing (polish 3 Task 4): a playing card's last sighting may date from the frame that opened it, so
+        // it would be the oldest and evict itself. It is the most recently visible now, and its own fit skips it.
+        u.gif_ticks += 1;
+        let tick = u.gif_ticks;
+        if let Some(card) = u.gif_cards.get_mut(&key) {
+            card.last_seen = tick;
+        }
+        fit_playing_budget(Some(key), cx);
     }
     true
 }
@@ -2278,7 +2367,7 @@ mod tests {
             // Frame 1: the card plays, at least half visible.
             gif_seen(k, w, cx);
             land_ready(k, 4 * MB, cx);
-            set_gif_visible(card_of(k), true, cx);
+            set_gif_visible(card_of(k), w, true, cx);
             gif_played(card_of(k), t0, cx);
             gifs_frame_done(w, cx);
             assert!(ready(k, cx), "a visible GIF keeps its frames");
@@ -2310,7 +2399,7 @@ mod tests {
         cx.update(|cx| {
             gif_seen(k, w, cx);
             land_ready(k, MB, cx);
-            set_gif_visible(card, true, cx);
+            set_gif_visible(card, w, true, cx);
             let (plays, moving) = gif_frames(card, w, t0, |_, _| panic!("it is there"), cx);
             assert!(plays && moving.is_some(), "it plays");
             gifs_frame_done(w, cx);
@@ -2320,7 +2409,7 @@ mod tests {
         let (tx, rx) = answer();
         let back = t0 + Duration::from_secs(60);
         cx.update(|cx| {
-            set_gif_visible(card, true, cx);
+            set_gif_visible(card, w, true, cx);
             let (plays, moving) =
                 gif_frames(card, w, back, |k, cx| ensure_image_from(k, rx, cx), cx);
             assert!(plays, "it may play");
@@ -2360,7 +2449,7 @@ mod tests {
             let min = |n: u64| t0 + Duration::from_secs(60 * n);
             gif_seen(k, w, cx);
             land_ready(k, MB, cx);
-            set_gif_visible(card, true, cx);
+            set_gif_visible(card, w, true, cx);
             assert!(gif_frames(card, w, t0, |_, _| {}, cx).1.is_some());
             gifs_frame_done(w, cx);
             // One minute on, it scrolls off.
@@ -2368,7 +2457,7 @@ mod tests {
             assert!(!ui(cx).images.contains_key(&k), "its frames went");
             assert!(!ui(cx).gif_plays[&card].visible);
             // Four minutes on, it is back.
-            set_gif_visible(card, true, cx);
+            set_gif_visible(card, w, true, cx);
             let (_, rx) = answer();
             let (plays, _) = gif_frames(card, w, min(4), |k, cx| ensure_image_from(k, rx, cx), cx);
             assert!(plays);
@@ -2430,7 +2519,7 @@ mod tests {
             let (a, b, c) = (thumb(1, false), thumb(2, false), thumb(3, false));
             for k in [a, b, c] {
                 gif_seen(k, w, cx);
-                set_gif_visible(card_of(k), true, cx);
+                set_gif_visible(card_of(k), w, true, cx);
             }
             let before = released_count();
             for k in [a, b, c] {
@@ -2455,10 +2544,201 @@ mod tests {
                 gif_seen(k, w, cx);
             }
             gifs_frame_done(w, cx);
-            set_gif_visible(card_of(a), true, cx);
+            set_gif_visible(card_of(a), w, true, cx);
             let opened = std::cell::Cell::new(false);
             gif_frames(card_of(a), w, now, |_, _| opened.set(true), cx);
             assert!(opened.get(), "back on screen, it opens again");
+        });
+    }
+
+    /// One frame of `window` as `gif_visibility` and `gifs_frame_end` paint it: the card is drawn (`gif_frames`), its
+    /// visibility measured, and, at least half visible, seen.
+    fn paint(card: CardKey, window: WindowId, sees: bool, now: Instant, cx: &mut App) {
+        gif_frames(card, window, now, |_, _| {}, cx);
+        set_gif_visible(card, window, sees, cx);
+        if sees {
+            gif_seen(whole_of(card), window, cx);
+        }
+    }
+
+    /// Polish 3 Task 4: sightings are per (card, window). Two windows draw A; in frame 2 only window 2 sees it (window 1
+    /// draws it under half), and window 1's frame end keeps it. In frame 3 neither sees it: window 1's frame end keeps
+    /// it, and window 2's, the last window that drew it, lets it go once.
+    #[gpui::test]
+    fn a_gif_two_windows_show_stays_while_either_sees_it(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let (w1, w2) = (WindowId::from(1), WindowId::from(2));
+            let a = thumb(1, false);
+            let card = card_of(a);
+            let now = Instant::now();
+            // Frame 1: both windows see A; it lands at 4 MB.
+            set_gif_visible(card, w1, true, cx);
+            paint(card, w1, true, now, cx);
+            land_ready(a, 4 * MB, cx);
+            gifs_frame_done(w1, cx);
+            paint(card, w2, true, now, cx);
+            gifs_frame_done(w2, cx);
+            assert!(ready(a, cx));
+            let before = released_count();
+            // Frame 2: only window 2 sees it.
+            paint(card, w1, false, now, cx);
+            gifs_frame_done(w1, cx);
+            assert!(ready(a, cx), "window 2 still shows it");
+            assert_eq!(released_count(), before, "nothing released");
+            paint(card, w2, true, now, cx);
+            gifs_frame_done(w2, cx);
+            assert!(ready(a, cx));
+            // Frame 3: neither sees it.
+            paint(card, w1, false, now, cx);
+            gifs_frame_done(w1, cx);
+            assert!(ready(a, cx), "window 2 has not ended its frame");
+            assert_eq!(released_count(), before);
+            paint(card, w2, false, now, cx);
+            gifs_frame_done(w2, cx);
+            assert!(!ui(cx).images.contains_key(&a), "no window saw it");
+            assert_eq!(released_count(), before + 1, "released once");
+        });
+    }
+
+    /// Polish 3 Task 4: a card is visible while any window shows it at least half; one window showing it and another
+    /// not does not flip it.
+    #[gpui::test]
+    fn a_gif_two_windows_show_does_not_flip_visible(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let (w1, w2) = (WindowId::from(1), WindowId::from(2));
+            let card = card_of(thumb(1, false));
+            let now = Instant::now();
+            assert!(set_gif_visible(card, w1, true, cx));
+            assert!(
+                !set_gif_visible(card, w2, false, cx),
+                "window 1 still shows it: no change"
+            );
+            assert!(ui(cx).gif_plays[&card].may_play(now));
+            assert!(!set_gif_visible(card, w1, true, cx), "no change");
+            assert!(
+                set_gif_visible(card, w1, false, cx),
+                "no window shows it now"
+            );
+            assert!(!ui(cx).gif_plays[&card].may_play(now));
+        });
+    }
+
+    /// Polish 3 Task 4: closing one window lets go of its sightings only: the GIF the other window shows stays, and it
+    /// still may play.
+    #[gpui::test]
+    fn closing_one_window_keeps_the_gif_the_other_shows(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let (w1, w2) = (WindowId::from(1), WindowId::from(2));
+            let a = thumb(1, false);
+            let card = card_of(a);
+            let now = Instant::now();
+            paint(card, w2, true, now, cx);
+            land_ready(a, 4 * MB, cx);
+            gifs_frame_done(w2, cx);
+            paint(card, w1, true, now, cx);
+            gifs_frame_done(w1, cx);
+            let before = released_count();
+            window_closed(w1, cx);
+            assert!(ready(a, cx), "window 2 still shows it");
+            assert_eq!(released_count(), before);
+            assert!(ui(cx).gif_plays[&card].may_play(now));
+        });
+    }
+
+    /// Polish 3 Task 4: C was opened in frame 1 and not seen again before it lands, so its last sighting is older than
+    /// A's and B's. It counts as seen at landing and its own fit never picks it: the oldest other card (A) goes.
+    #[gpui::test]
+    fn a_gif_that_lands_into_a_full_budget_plays_and_the_oldest_other_goes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let w = WindowId::from(WINDOW);
+            let (a, b, c) = (thumb(1, false), thumb(2, false), thumb(3, false));
+            let now = Instant::now();
+            for k in [a, b, c] {
+                set_gif_visible(card_of(k), w, true, cx);
+            }
+            // Frame 1: C is drawn (its open starts); A and B are seen and land.
+            gif_frames(card_of(c), w, now, |_, _| {}, cx);
+            gif_seen(a, w, cx);
+            gif_seen(b, w, cx);
+            land_ready(a, 120 * MB, cx);
+            land_ready(b, 120 * MB, cx);
+            // Frames 2 and 3: A and B are seen; C is not (it lands before its window's frame ends).
+            for _ in 0..2 {
+                gif_seen(a, w, cx);
+                gif_seen(b, w, cx);
+            }
+            let before = released_count();
+            land_ready(c, 100 * MB, cx);
+            assert!(ready(c, cx), "C just landed: it plays");
+            assert!(!ui(cx).images.contains_key(&a), "A, the oldest other, goes");
+            assert!(ready(b, cx));
+            assert_eq!(released_count(), before + 1);
+        });
+    }
+
+    /// Polish 3 Task 4 (ruling R9): a GIF that alone is over the budget still plays after its own landing; the next fit
+    /// may evict it as the oldest.
+    #[gpui::test]
+    fn a_single_gif_over_the_budget_is_not_evicted_by_its_own_landing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let w = WindowId::from(WINDOW);
+            let c = thumb(3, false);
+            set_gif_visible(card_of(c), w, true, cx);
+            gif_frames(card_of(c), w, Instant::now(), |_, _| {}, cx);
+            land_ready(c, 300 * MB, cx);
+            assert!(ready(c, cx), "it plays");
+        });
+    }
+
+    /// Polish 3 Task 4 (ruling R4): two playing cards with the same `last_seen` break the tie by the older window
+    /// sighting tick, then by the stable key order (client, channel, seq, index), never by `HashMap` order. (Ticks are
+    /// unique, so a tie is forced here.)
+    #[gpui::test]
+    fn a_tie_on_last_seen_breaks_by_the_older_sighting_then_the_key(cx: &mut gpui::TestAppContext) {
+        let w = WindowId::from(WINDOW);
+        cx.update(|cx| {
+            let (a, b) = (thumb(1, false), thumb(2, false));
+            // B is sighted before A: B's sighting tick is the older, though A's key is the lower.
+            for k in [b, a] {
+                gif_seen(k, w, cx);
+                land_ready(k, 10 * MB, cx);
+            }
+            let tie = ui(cx).gif_ticks + 1;
+            for k in [a, b] {
+                ui(cx).gif_cards.get_mut(&k).expect("playing").last_seen = tie;
+            }
+            ui(cx).image_bytes.insert(a, 250 * MB);
+            fit_playing_budget(None, cx);
+            assert!(ready(a, cx), "A was sighted later");
+            assert!(
+                !ui(cx).images.contains_key(&b),
+                "B, the older sighting, goes"
+            );
+            forget_owner(5, cx);
+        });
+        cx.update(|cx| {
+            // The same last_seen and the same sighting tick: the lower key goes.
+            let (c, d) = (thumb(4, false), thumb(3, false));
+            for k in [c, d] {
+                gif_seen(k, w, cx);
+                land_ready(k, 10 * MB, cx);
+            }
+            let tie = ui(cx).gif_ticks + 1;
+            for k in [c, d] {
+                let card = ui(cx).gif_cards.get_mut(&k).expect("playing");
+                card.last_seen = tie;
+                for s in card.windows.iter_mut() {
+                    s.tick = tie;
+                }
+            }
+            ui(cx).image_bytes.insert(c, 250 * MB);
+            fit_playing_budget(None, cx);
+            assert!(!ui(cx).images.contains_key(&d), "D, the lower key, goes");
+            assert!(ready(c, cx));
         });
     }
 

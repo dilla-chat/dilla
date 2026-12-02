@@ -143,8 +143,8 @@ fn with_state(element: AnyElement, width: f32, height: f32, state: Option<(Strin
 /// Measures, as the GIF card `key` paints, whether at least half of it is visible in its scroll viewport (the content
 /// mask it paints under: the timeline's list and the window), as the web's IntersectionObserver at 0.5 did; a change
 /// asks for one more frame, which plays or stills the GIF. A card drawn playing (`plays`) that paints at least half
-/// visible keeps its decode for this frame ([`ui::gif_seen`]); the frame's end ([`gifs_frame_end`]) lets go of the
-/// others of `window`.
+/// visible keeps its decode for this frame ([`ui::gif_seen`]); the frame's end ([`gifs_frame_end`]) drops `window`'s
+/// sighting of the others. Both are per window: a card stays visible and keeps its decode while any window shows it.
 fn gif_visibility(key: CardKey, window_id: gpui::WindowId, plays: bool) -> gpui::Canvas<()> {
     gpui::canvas(
         move |bounds, window, cx| {
@@ -152,7 +152,7 @@ fn gif_visibility(key: CardKey, window_id: gpui::WindowId, plays: bool) -> gpui:
             let area =
                 |b: gpui::Bounds<gpui::Pixels>| f32::from(b.size.width) * f32::from(b.size.height);
             let half = area(bounds) > 0.0 && 2.0 * area(seen) >= area(bounds);
-            if ui::set_gif_visible(key, half, cx) {
+            if ui::set_gif_visible(key, window_id, half, cx) {
                 window.request_animation_frame();
             }
             if half && plays {
