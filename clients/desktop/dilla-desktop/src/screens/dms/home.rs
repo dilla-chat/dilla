@@ -426,8 +426,7 @@ mod tests {
             .insert(C, std::iter::once((MIRA, Presence::Online)).collect());
     }
 
-    /// Shell.tsx `dmTopic` (Ruling Z): the handle and the presence, the status message when there is one, and a group's
-    /// members with "you".
+    /// A group DM's list name: three names, then the rest counted.
     #[test]
     fn group_name_lists_three_then_counts() {
         let n = |k: usize| -> Vec<String> {
@@ -443,6 +442,8 @@ mod tests {
         assert_eq!(group_name(&[]), "");
     }
 
+    /// Shell.tsx `dmTopic` (Ruling Z): the handle and the presence, the status message when there is one, and a group's
+    /// members with "you".
     #[test]
     fn the_dm_topic_is_the_handle_and_the_status() {
         let s = world("");

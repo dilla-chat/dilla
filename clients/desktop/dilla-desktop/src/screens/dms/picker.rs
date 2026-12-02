@@ -7,8 +7,8 @@
 //! Enter opens the DM with the member the keyboard is on. Tab stays inside and Escape closes (the shared `Dialog`).
 //!
 //! Group DMs (Task 16): Space (while no type-ahead is under way) or a click on a row's check chooses the member. With
-//! one chosen, Enter opens their DM; with two or more, Enter or "Start group" opens the group of them and you. A row's
-//! own "message" button always opens that one person's DM. At most `GROUP_DM_MAX - 1` can be chosen. The group's
+//! two or more chosen, Enter or "Start group" opens the group of them and you; otherwise Enter opens the DM of the row
+//! the keyboard is on, as that row's "message" button does. At most `GROUP_DM_MAX - 1` can be chosen. The group's
 //! membership is fixed from then on; a stricter instance's refusal shows in the dialog like any other.
 
 use std::collections::BTreeSet;
@@ -132,13 +132,13 @@ pub fn toggle(m: &mut PickerModel, user: UserId) -> bool {
     true
 }
 
-/// What Enter on the keyboard's member `row` opens: with nothing chosen their DM, with one chosen that person's, with
-/// two or more the group.
+/// What Enter on the keyboard's member `row` opens: their DM (as the row's button does), unless two or more are chosen,
+/// which start the group.
 pub fn enter_plan(chosen: &BTreeSet<UserId>, row: UserId) -> Plan {
-    match chosen.len() {
-        0 => Plan::Pair(row),
-        1 => Plan::Pair(*chosen.iter().next().expect("one chosen")),
-        _ => Plan::Group(chosen.iter().copied().collect()),
+    if chosen.len() >= 2 {
+        Plan::Group(chosen.iter().copied().collect())
+    } else {
+        Plan::Pair(row)
     }
 }
 
@@ -150,7 +150,11 @@ pub fn space_chooses(typed: &str, typed_at: Option<Instant>, now: Instant) -> bo
 /// Chooses `member`, or lets go of them (at the cap nothing changes; the footer says why).
 fn choose(member: &Member, window: &mut Window, cx: &mut App) {
     let wid = window.window_handle().window_id();
-    toggle(model(wid, cx), member.user_id);
+    let m = model(wid, cx);
+    if m.busy {
+        return;
+    }
+    toggle(m, member.user_id);
     cx.refresh_windows();
 }
 
@@ -450,8 +454,8 @@ mod tests {
         chosen.insert(user(2));
         assert_eq!(
             enter_plan(&chosen, row),
-            Plan::Pair(user(2)),
-            "one: that person's DM"
+            Plan::Pair(row),
+            "one chosen: Enter acts on the cursor row, never on someone it is not on"
         );
         chosen.insert(user(3));
         assert_eq!(

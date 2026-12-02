@@ -1,8 +1,8 @@
 //! The DM picker's list (Shell.tsx `DmPicker`, app.css `dw-dm-picker`): one row per member, the name (wrapping inside its
 //! row) and its small "message" button; rows `--row-gap` apart, the name and button `--group-gap` apart. The row the
 //! keyboard is on (type-ahead and arrows) carries the hover fill. Each row also has a check box (Task 16, a group DM's
-//! members) between the name and the button: shown while the row is hovered or any row is chosen, always in the layout,
-//! so the rows read as before while nothing is chosen. Automation ids: `dm-pick-<i>` (the row), `dm-pick-message-<i>`
+//! members) between the name and the button: faint (`OPACITY_DISABLED`) while unchosen so the choice is discoverable, full while
+//! the row is hovered or any row is chosen. The rows that are chosen are the list's `aria-selected` ones. Automation ids: `dm-pick-<i>` (the row), `dm-pick-message-<i>`
 //! (its button) and `dm-pick-check-<i>` (its check).
 
 use std::rc::Rc;
@@ -18,6 +18,7 @@ use crate::a11y::{Accessible, Role};
 use crate::components::button::{Button, ButtonSize};
 use crate::components::check_list::check_box;
 use crate::metrics::Density;
+use crate::metrics::OPACITY_DISABLED;
 use crate::tokens::{color, radius, text};
 
 /// One member the picker offers.
@@ -118,7 +119,7 @@ impl RenderOnce for DmPickerList {
                     .id(("dm-pick", i))
                     .group(group.clone())
                     .a11y(Role::ListBoxOption, m.name.clone())
-                    .aria_selected(picked)
+                    .aria_selected(is_chosen)
                     .when(picked, |r| r.aria_active_descendant())
                     .flex()
                     .justify_between()
@@ -143,7 +144,7 @@ impl RenderOnce for DmPickerList {
                             check
                         } else {
                             check
-                                .opacity(0.0)
+                                .opacity(OPACITY_DISABLED)
                                 .group_hover(group.clone(), |s| s.opacity(1.0))
                         }
                     }))
