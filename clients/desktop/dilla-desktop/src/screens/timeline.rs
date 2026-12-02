@@ -2258,7 +2258,10 @@ pub fn render(
                 "jump-unread",
                 Button::new("jump-unread", t("messages.jumpUnread"))
                     .variant(ButtonVariant::Accent)
-                    .on_click(move |_, _, cx| ui.update(cx, |u, cx| u.jump_to_first_unread(cx))),
+                    .on_click(move |_, window, cx| {
+                        let id = window.window_handle().window_id();
+                        ui.update(cx, |u, cx| u.jump_to_first_unread(id, cx))
+                    }),
             ))
     });
     let jump_unread = (focus.clone(), ui.clone());
@@ -2316,7 +2319,8 @@ pub fn render(
                 cx.propagate();
                 return;
             }
-            ui.update(cx, |u, cx| u.jump_to_first_unread(cx));
+            let id = window.window_handle().window_id();
+            ui.update(cx, |u, cx| u.jump_to_first_unread(id, cx));
         })
         .on_action({
             let pager = scroll.clone();

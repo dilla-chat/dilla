@@ -887,32 +887,50 @@ impl Render for PaneView {
                         // The divider is in replies not read yet: older pages are read until it is, or nothing is left.
                         let this = this.clone();
                         cx.spawn(async move |cx| {
-                            let failed = loop {
-                                let failed = match client.threads().load_earlier().await {
-                                    Ok(Ok(())) => None,
-                                    Ok(Err(dilla_client::ClientError::Sync(code))) => Some(code),
-                                    Ok(Err(_)) => Some("E_NETWORK".to_owned()),
-                                    Err(_) => Some("E_STOPPED".to_owned()),
-                                };
-                                let still = failed.is_none()
-                                    && unread_of(&client.state().borrow(), open)
-                                        == UnreadAt::Earlier;
-                                if !still {
-                                    break failed;
-                                }
+                            let held = |client: &dilla_client::Client| {
+                                client
+                                    .state()
+                                    .borrow()
+                                    .threads
+                                    .threads
+                                    .get(&open.root)
+                                    .map(|d| d.replies.len())
                             };
+                            let found = crate::screens::messages::ui::reach_first_unread(
+                                || match unread_of(&client.state().borrow(), open) {
+                                    UnreadAt::Row(_) => {
+                                        crate::screens::messages::ui::Look::Found(String::new())
+                                    }
+                                    UnreadAt::Earlier => {
+                                        crate::screens::messages::ui::Look::Earlier
+                                    }
+                                    UnreadAt::None => crate::screens::messages::ui::Look::Nothing,
+                                },
+                                || {
+                                    let before = held(&client);
+                                    let answer = client.threads().load_earlier();
+                                    let client = &client;
+                                    async move {
+                                        // A failed load says why; one that adds no replies ends the search.
+                                        match crate::screens::messages::actions::failure_code(
+                                            &answer.await,
+                                        ) {
+                                            Some(code) => Err(code),
+                                            None => Ok(held(client) > before),
+                                        }
+                                    }
+                                },
+                            )
+                            .await;
+                            let failed = found.err();
                             cx.update(|cx| {
                                 this.update(cx, |this, cx| {
                                     this.jump_unread = true;
                                     cx.notify();
                                 });
-                                if let Some(code) = failed {
-                                    dilla_desktop_ui::components::toast::show_toast_in(
-                                        Some(window_id),
-                                        tf("shell.banner.commandError", &[("code", &code)]),
-                                        cx,
-                                    );
-                                }
+                                crate::screens::messages::actions::report_failure(
+                                    window_id, failed, cx,
+                                );
                             });
                         })
                         .detach();

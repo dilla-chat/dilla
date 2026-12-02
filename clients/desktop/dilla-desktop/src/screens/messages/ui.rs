@@ -998,7 +998,7 @@ impl MessageUi {
     /// "Jump to first unread" (the pill, Shift+PageUp): the log scrolls to the row the "new messages" divider sits above and
     /// the row flashes ([`MessageUi::jump_to`]). While that row is not loaded the log's page grows ("load earlier") until it
     /// is, or nothing is left. A log that holds no unread row does nothing.
-    pub fn jump_to_first_unread(&mut self, cx: &mut Context<Self>) {
+    pub fn jump_to_first_unread(&mut self, window: gpui::WindowId, cx: &mut Context<Self>) {
         let Some((state, client, channel)) = self
             .ctx
             .as_ref()
@@ -1029,16 +1029,24 @@ impl MessageUi {
                     let answer = client.load_earlier(channel);
                     let client = &client;
                     async move {
-                        // A load that fails, or publishes nothing longer, ends the search.
-                        matches!(answer.await, Ok(Ok(()))) && held(client) > before
+                        // A failed load says why; one that publishes nothing longer ends the search quietly.
+                        match super::actions::failure_code(&answer.await) {
+                            Some(code) => Err(code),
+                            None => Ok(held(client) > before),
+                        }
                     }
                 },
             )
             .await;
-            let _ = this.update(cx, |this, cx| match found {
-                Some(key) => this.jump_to(key, cx),
-                None => {}
-            });
+            match found {
+                Ok(Some(key)) => {
+                    let _ = this.update(cx, |this, cx| this.jump_to(key, cx));
+                }
+                Ok(None) => {}
+                Err(code) => {
+                    cx.update(|cx| super::actions::report_failure(window, Some(code), cx));
+                }
+            }
         })
         .detach();
     }
@@ -1084,21 +1092,22 @@ pub fn look_for_unread(state: &dilla_client::state::AppState, channel: ChannelId
 }
 
 /// Looks until the first unread row is found: each time the row is further back than the log holds, `load` reads an earlier
-/// page (it answers whether one came in), until the row is found or nothing is left to read.
+/// page (it answers whether one came in, or the failure's code), until the row is found, nothing is left to read, or a load
+/// brings nothing in (no progress ends the search, so it never spins). A failed load is the search's `Err`.
 pub async fn reach_first_unread<Fut>(
     mut look: impl FnMut() -> Look,
     mut load: impl FnMut() -> Fut,
-) -> Option<String>
+) -> Result<Option<String>, String>
 where
-    Fut: std::future::Future<Output = bool>,
+    Fut: std::future::Future<Output = Result<bool, String>>,
 {
     loop {
         match look() {
-            Look::Found(key) => return Some(key),
-            Look::Nothing => return None,
+            Look::Found(key) => return Ok(Some(key)),
+            Look::Nothing => return Ok(None),
             Look::Earlier => {
-                if !load().await {
-                    return None;
+                if !load().await? {
+                    return Ok(None);
                 }
             }
         }
@@ -1416,10 +1425,10 @@ mod unread_tests {
             || {
                 *loads.borrow_mut() += 1;
                 *state.borrow_mut() = state_of(1..=6, false, 2);
-                async { true }
+                async { Ok(true) }
             },
         ));
-        assert_eq!(found.as_deref(), Some("m3"));
+        assert_eq!(found, Ok(Some("m3".to_owned())));
         assert_eq!(
             *loads.borrow(),
             1,
@@ -1433,14 +1442,24 @@ mod unread_tests {
         let state = state_of(4..=6, true, 2);
         let found = ready(reach_first_unread(
             || look_for_unread(&state, CH),
-            || async { false },
+            || async { Ok(false) },
         ));
-        assert_eq!(found, None);
+        assert_eq!(
+            found,
+            Ok(None),
+            "a load that brings nothing in ends it quietly"
+        );
+        // A load that errors surfaces its code.
+        let failed = ready(reach_first_unread(
+            || look_for_unread(&state, CH),
+            || async { Err("E_NETWORK".to_owned()) },
+        ));
+        assert_eq!(failed, Err("E_NETWORK".to_owned()));
         let read = state_of(1..=3, false, 3);
         let found = ready(reach_first_unread(
             || look_for_unread(&read, CH),
             || async { panic!("nothing to load") },
         ));
-        assert_eq!(found, None);
+        assert_eq!(found, Ok(None));
     }
 }
