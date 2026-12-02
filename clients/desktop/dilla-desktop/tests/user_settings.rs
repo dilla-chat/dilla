@@ -186,6 +186,25 @@ native_keyboard! {
     native_user_settings_keyboard_b => "keyboard-b";
 }
 
+/// Settings -> Privacy with two people blocked (a GPUI-only reference, batch 4): "Blocked people" with its note, and a row
+/// each for Lin and Mira with Unblock.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_user_settings_privacy_blocked() {
+    let report = dilla_parity::screen::assert_native_screen(
+        &fixture_path("privacy-blocked"),
+        "user-settings-privacy-blocked",
+        |app| {
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("user-settings/privacy-blocked differs from its golden shot: {e}"));
+    assert!(report.text_lines > 0);
+}
+
 /// A window with the Profile section in it and Tab bound to the next focus, as the app's root does.
 struct Host {
     view: gpui::Entity<UserSettings>,

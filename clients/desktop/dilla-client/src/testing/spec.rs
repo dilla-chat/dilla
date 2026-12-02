@@ -147,6 +147,9 @@ pub struct WorldSpec {
     /// unread count). The GPUI side only; the web shooter has no counterpart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read: Vec<ReadSpec>,
+    /// The people the viewer blocked on this device (batch 4). The GPUI side only; the web shooter has no counterpart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<String>,
 }
 
 /// A read marker: everything after the message `after` is unread.
@@ -1099,6 +1102,9 @@ impl WorldSpec {
             for p in &call.participants {
                 self.person(&p.person, "call participant")?;
             }
+        }
+        for p in &self.blocked {
+            self.person(p, "blocked person")?;
         }
         // A read marker names a message of its channel (a thread's, a reply of it).
         for r in &self.read {

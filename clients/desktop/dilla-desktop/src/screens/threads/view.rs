@@ -9,6 +9,7 @@ use dilla_client::state::bot::Conversation;
 use dilla_client::state::threads::{OpenThread, ThreadData};
 use dilla_client::state::{AppState, DividerKey, MessageId, TimelineItem, TimelineItemState};
 use dilla_desktop_ui::IconName;
+use dilla_desktop_ui::a11y::{Accessible, Role};
 use dilla_desktop_ui::components::button::{Button, ButtonVariant};
 use dilla_desktop_ui::components::icon_button::{IconButton, IconButtonSize};
 use dilla_desktop_ui::components::threads::{
@@ -16,6 +17,7 @@ use dilla_desktop_ui::components::threads::{
 };
 use dilla_desktop_ui::text::{line, line_height};
 use dilla_desktop_ui::tokens::{color, font, radius, text};
+use gpui::StatefulInteractiveElement as _;
 use gpui::{
     AppContext as _, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString, Styled,
@@ -451,6 +453,14 @@ impl PaneView {
         window: &mut Window,
         cx: &mut gpui::App,
     ) -> gpui::AnyElement {
+        // T15: a blocked person's reply is one line, "Blocked message — show", until it is shown in this pane.
+        let reveal_key = format!("{THREAD_REVEAL}{}", item.key);
+        if crate::screens::timeline::from_blocked(&ctx.state, item)
+            && let Some(ui) = crate::screens::messages::ui::handle(window, cx)
+            && !ui.read(cx).revealed.contains(&reveal_key)
+        {
+            return collapsed_row(item, spaced, ui, reveal_key, window, cx);
+        }
         let author = name_of(&ctx.state, ctx.community, item.sender_user);
         let bot = is_bot_row(ctx, item);
         let live = ctx.client.is_some();
@@ -606,6 +616,83 @@ impl PaneView {
     }
 }
 
+/// The pane's shown blocked messages go with its view (a thread closing or another opening).
+pub(super) fn forget_revealed(window: &Window, cx: &mut gpui::App) {
+    if let Some(ui) = crate::screens::messages::ui::handle(window, cx) {
+        ui.update(cx, |u, _| {
+            u.revealed.retain(|k| !k.starts_with(THREAD_REVEAL));
+        });
+    }
+}
+
+/// The prefix of a thread row's key in `MessageUi::revealed`, so showing a blocked message in the pane does not show it in
+/// the channel's log, and the pane forgets them when its thread closes.
+pub(super) const THREAD_REVEAL: &str = "thread:";
+
+/// A blocked person's thread row (T15): the one line `block.collapsed`, under the avatar's column; a press or Enter shows it.
+fn collapsed_row(
+    item: &TimelineItem,
+    spaced: bool,
+    ui: Entity<crate::screens::messages::ui::MessageUi>,
+    reveal_key: String,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> gpui::AnyElement {
+    use dilla_desktop_ui::components::threads::thread_row::{AVATAR, COLUMN_GAP, ROW_GAP};
+    let handle = window
+        .use_keyed_state(
+            format!("thread-collapsed-focus-{}", item.key),
+            cx,
+            |_, cx| cx.focus_handle().tab_stop(true),
+        )
+        .read(cx)
+        .clone();
+    let show = {
+        let (ui, key) = (ui, reveal_key);
+        move |window: &mut Window, cx: &mut gpui::App| {
+            ui.update(cx, |u, cx| {
+                u.revealed.insert(key.clone());
+                cx.notify();
+            });
+            window.refresh();
+        }
+    };
+    let on_key = show.clone();
+    let mut row = div()
+        .id(SharedString::from(format!("thread-row-{}", item.key)))
+        .debug_selector({
+            let selector = format!("thread-row-{}", item.key);
+            move || selector.clone()
+        })
+        .a11y(Role::Button, t("block.collapsed"))
+        .track_focus(&handle)
+        .cursor_pointer()
+        .flex()
+        .gap(px(COLUMN_GAP))
+        .min_w_0()
+        .focus_visible(|s| s.bg(color::BG_3))
+        .on_click(move |_, window, cx| show(window, cx))
+        .on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
+            if matches!(e.keystroke.key.as_str(), "enter" | "space")
+                && !e.keystroke.modifiers.modified()
+            {
+                cx.stop_propagation();
+                on_key(window, cx);
+            }
+        })
+        .child(div().w(px(AVATAR)).flex_none())
+        .child(line(
+            t("block.collapsed"),
+            text::SM,
+            line_height(text::SM, 1.5),
+            color::FG_3,
+        ));
+    if spaced {
+        row = row.mt(px(ROW_GAP));
+    }
+    row.into_any_element()
+}
+
 /// Whether a thread row is the community Bot's: the tag and the Bot's tone need the credential's claim and a Bot member row both
 /// (MessageItem `item.bot && isCommunityBot`).
 pub(super) fn is_bot_row(ctx: &crate::slots::SlotCx, item: &TimelineItem) -> bool {
@@ -706,6 +793,7 @@ impl Render for PaneView {
         dilla_desktop_ui::motion::set_scope(cx, window_id, THREAD_SCOPE);
         if self.log.remounts(open.root) {
             dilla_desktop_ui::motion::remount_log(cx, window_id, THREAD_SCOPE);
+            forget_revealed(window, cx);
         }
         let root = data.map(|d| match &d.root {
             // The web passes the root's id for the root row too (ThreadView `rootMsgId`): a channel poll that is a thread's root

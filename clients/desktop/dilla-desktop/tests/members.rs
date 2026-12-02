@@ -1099,6 +1099,13 @@ mod card {
     type Went = Rc<RefCell<Vec<Nav>>>;
 
     fn host(cx: &mut TestAppContext) -> (&mut VisualTestContext, WindowId, Went, FocusHandle) {
+        host_with(cx, state())
+    }
+
+    fn host_with(
+        cx: &mut TestAppContext,
+        world: Arc<AppState>,
+    ) -> (&mut VisualTestContext, WindowId, Went, FocusHandle) {
         cx.update(dilla_desktop::install);
         cx.update(|cx| cx.set_reduce_motion(true));
         let elsewhere = cx.update(|cx| cx.focus_handle());
@@ -1111,7 +1118,7 @@ mod card {
             members::sync(
                 w,
                 &SlotCx {
-                    state: state(),
+                    state: world,
                     community: Some(C),
                     ..SlotCx::default()
                 },
@@ -1194,6 +1201,40 @@ mod card {
         click(cx, at);
         assert!(!open(cx), "Message closes the card");
         assert_eq!(*went.borrow(), vec![Nav::Dm(DM)]);
+    }
+
+    /// Batch 4 (T15): a card offers Block on another person (Unblock once they are blocked), and none on one's own.
+    #[gpui::test]
+    fn block_is_offered_on_others_never_on_yourself(cx: &mut TestAppContext) {
+        let (cx, _, _, _) = host(cx);
+        open_ada(cx);
+        assert!(
+            cx.debug_bounds("profile-action-block").is_some(),
+            "Block on Ada"
+        );
+        assert!(cx.debug_bounds("profile-action-unblock").is_none());
+        let at = row(cx, ME);
+        click(cx, at);
+        assert!(open(cx), "a click on the own row opens the own card");
+        assert!(
+            cx.debug_bounds("profile-action-block").is_none()
+                && cx.debug_bounds("profile-action-unblock").is_none(),
+            "never on oneself"
+        );
+    }
+
+    /// A blocked person's card offers Unblock in place of Block.
+    #[gpui::test]
+    fn a_blocked_persons_card_offers_unblock(cx: &mut TestAppContext) {
+        let mut blocked = (*state()).clone();
+        blocked.blocked.insert(ADA);
+        let (cx, _, _, _) = host_with(cx, Arc::new(blocked));
+        open_ada(cx);
+        assert!(
+            cx.debug_bounds("profile-action-unblock").is_some(),
+            "Unblock on a blocked Ada"
+        );
+        assert!(cx.debug_bounds("profile-action-block").is_none());
     }
 
     #[gpui::test]

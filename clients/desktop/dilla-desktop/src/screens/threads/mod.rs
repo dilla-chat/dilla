@@ -533,6 +533,7 @@ pub fn pane(_route: &Route, window: &mut Window, cx: &mut App) -> Option<AnyElem
         // A closed pane is unmounted in the web: its composer's picker starts empty the next time.
         if let Some(view) = existing {
             view.update(cx, |view, cx| view.closed(cx));
+            view::forget_revealed(window, cx);
         }
         return None;
     }

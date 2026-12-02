@@ -446,6 +446,24 @@ pub enum MenuAction {
     Timeout,
     Kick,
     Ban,
+    /// Block this person on this device ([`crate::features::blocks`]): never on oneself, never on a blocked person.
+    Block,
+    /// Lift the block: offered only on a blocked person.
+    Unblock,
+}
+
+/// The block action offered on `target` (the profile card, the member menu and the voice person menu share it): Block on
+/// anyone this account has not blocked, Unblock on anyone it has, nothing on oneself. It does not depend on any
+/// permission, and it acts at once (reversible).
+pub fn block_action(state: &crate::state::AppState, target: UserId) -> Option<MenuAction> {
+    if state.account.user_id == Some(target) {
+        return None;
+    }
+    Some(if crate::features::blocks::is_blocked(state, target) {
+        MenuAction::Unblock
+    } else {
+        MenuAction::Block
+    })
 }
 
 /// members-model.ts `menuFor`: message and compare (never on oneself), roles with manage_roles, and warn, timeout, kick
@@ -548,4 +566,23 @@ pub fn signal_palette(current: u32) -> Vec<(u32, &'static str)> {
         out.push((current, "custom"));
     }
     out
+}
+
+#[cfg(test)]
+mod block_tests {
+    use super::{MenuAction, block_action};
+    use crate::state::{AppState, UserId};
+
+    /// Block is offered on anyone but oneself, Unblock replaces it on a blocked person, and nothing depends on a permission.
+    #[test]
+    fn block_follows_the_list_and_never_offers_oneself() {
+        let (me, them) = (UserId([1; 16]), UserId([2; 16]));
+        let mut s = AppState::default();
+        s.account.user_id = Some(me);
+        assert_eq!(block_action(&s, me), None);
+        assert_eq!(block_action(&s, them), Some(MenuAction::Block));
+        s.blocked.insert(them);
+        assert_eq!(block_action(&s, them), Some(MenuAction::Unblock));
+        assert_eq!(block_action(&s, me), None);
+    }
 }

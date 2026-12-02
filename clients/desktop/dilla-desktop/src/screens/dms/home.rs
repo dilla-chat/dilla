@@ -6,7 +6,7 @@
 use dilla_client::Client;
 use dilla_client::features::dms::home_counts;
 use dilla_client::state::dms::DM_KIND_GROUP;
-use dilla_client::state::dms::DmSummary;
+use dilla_client::state::dms::{DmSummary, listed_dms};
 use dilla_client::state::members::{Member, Presence};
 use dilla_client::state::unread::BadgeState;
 use dilla_client::state::{AppState, ChannelId, CommunityId, UserId};
@@ -115,10 +115,7 @@ fn list_and(items: &[String]) -> String {
 /// Shell.tsx `dmOnline`: the two-person DMs whose other person is online.
 pub fn online_count(state: &AppState) -> usize {
     let own = state.account.user_id;
-    state
-        .dms
-        .all()
-        .iter()
+    listed_dms(state)
         .filter(|d| {
             d.members.len() == 2
                 && d.members
@@ -133,10 +130,7 @@ pub fn online_count(state: &AppState) -> usize {
 /// this account shares no server with has neither a dot nor a sub line.
 pub fn items(state: &AppState, selected: Option<ChannelId>) -> Vec<DmItem> {
     let own = state.account.user_id;
-    state
-        .dms
-        .all()
-        .iter()
+    listed_dms(state)
         .map(|dm| {
             let badge = state.unread.get(&dm.id).copied().unwrap_or_default();
             let group = dm.kind == DM_KIND_GROUP;
@@ -299,13 +293,13 @@ pub fn sidebar(
         // The DM view is showing: the list is read at its shortest interval.
         client.dms().viewing();
     }
-    let n = state.dms.all().len();
+    let n = listed_dms(&state).count();
     let count = if n == 1 {
         t("shell.dms.countOne").to_owned()
     } else {
         tf("shell.dms.count", &[("n", &n.to_string())])
     };
-    let ids: Vec<ChannelId> = state.dms.all().iter().map(|d| d.id).collect();
+    let ids: Vec<ChannelId> = listed_dms(&state).map(|d| d.id).collect();
     let (client, community) = (ctx.client.clone(), ctx.community);
     DmList::new(
         t("shell.dms.title"),
@@ -477,6 +471,28 @@ mod tests {
             items(&online, None)[0].person.presence,
             Some(dilla_desktop_ui::components::avatar::Presence::Online)
         );
+    }
+
+    /// A person blocked on this device: their two-person DM leaves the list, the count and the online tally; a group DM
+    /// with them stays; unblocking lists it again.
+    #[test]
+    fn a_blocked_pair_dm_leaves_the_list() {
+        let mut s = world("");
+        mira_online(&mut s);
+        assert_eq!(items(&s, None).len(), 2);
+        assert_eq!(online_count(&s), 1);
+        s.blocked.insert(MIRA);
+        let rows = items(&s, None);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].person.sub.as_deref(),
+            Some("Mira, Björn, you"),
+            "the group stays"
+        );
+        assert_eq!(listed_dms(&s).count(), 1);
+        assert_eq!(online_count(&s), 0);
+        s.blocked.remove(&MIRA);
+        assert_eq!(items(&s, None).len(), 2);
     }
 
     /// Shell.tsx `dmsMenu`: the device-wide default, checked as stored (nothing stored: direct messages and mentions).

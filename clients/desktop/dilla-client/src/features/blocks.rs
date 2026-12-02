@@ -111,6 +111,10 @@ impl Blocks {
                 }
                 // Every badge: the core's counts leave a blocked sender's messages out.
                 inner.reread([0; 16]);
+                // The inbox and the open thread counts leave a blocked sender's rows out (or take them back): read them
+                // again so a change shows at once. A failed read leaves what showed; the next read replaces it.
+                let _ = crate::features::mentions::reload(&inner).await;
+                crate::features::threads::refresh_tracked(&inner).await;
             }
             Ok(())
         })

@@ -4023,6 +4023,8 @@ fn tile(
         .filter(|_| !own && !k.screen)
         .map(|v| menu::volume_of(v, k.user, false))
         .filter(|v| *v != 100);
+    // T15: a blocked person's tile says so, with a chip that mutes them for you (they are still heard until it is pressed).
+    let blocked = !own && !k.screen && dilla_client::features::blocks::is_blocked(state, k.user);
     let is_focused = focused == Some(k);
     let face = if focused.is_some() && !is_focused {
         AvatarSize::Confirm
@@ -4188,7 +4190,19 @@ fn tile(
             caption_text,
             dilla_desktop_ui::text::root_line_height(caption_text),
         ))
-        .children(volume.map(menu::volume_chip));
+        .children(volume.map(menu::volume_chip))
+        .children(
+            blocked
+                .then(|| {
+                    blocked_tags(
+                        k,
+                        values.is_some_and(|v| menu::volume_of(v, k.user, false) == 0),
+                        caption_text,
+                    )
+                })
+                .into_iter()
+                .flatten(),
+        );
     // #37 fix round 1: a caption with the hint is bounded by the tile (one inset from each side): the hint's words give
     // way with an ellipsis, so "LIVE Your screen", the glyph and Add sound stay whole on a narrow tile. Any other caption
     // keeps its own width, as before.
@@ -5852,6 +5866,53 @@ fn caption_hint(hint: SoundHint, focus: &FocusHandle, size: gpui::Pixels) -> Vec
         parts.push(add_sound_button("voice-tile-add-sound", focus, size, lh).into_any_element());
     }
     parts
+}
+
+/// T15: the caption's blocked marker (`block.tile`) and its one-click chip (`callStage.menu.muteForMe`, the person menu's
+/// Mute for me: the volume to 0, and back). A person you blocked is still heard in a shared voice channel until it is
+/// pressed. The chip's press stops there, so it does not focus the tile.
+fn blocked_tags(k: &TileKey, muted: bool, size: gpui::Pixels) -> Vec<AnyElement> {
+    let lh = dilla_desktop_ui::text::root_line_height(size);
+    let (user, device) = (k.user, k.device.hex());
+    let chip_id = format!("voice-tile-blocked-mute-{device}");
+    let selector = chip_id.clone();
+    vec![
+        div()
+            .flex_none()
+            .debug_selector({
+                let id = format!("voice-tile-blocked-{device}");
+                move || id.clone()
+            })
+            .child(line(t("block.tile"), size, lh, color::DANGER).weight(font::WEIGHT_LABEL))
+            .into_any_element(),
+        div()
+            .id(ElementId::Name(chip_id.into()))
+            .debug_selector(move || selector.clone())
+            .a11y(Role::Button, t("callStage.menu.muteForMe"))
+            .tab_stop(true)
+            .flex_none()
+            .px(px(m::CAPTION_CHIP_PAD_X))
+            .rounded(radius::MD)
+            .bg(if muted {
+                color::ACCENT
+            } else {
+                color::SURFACE_HI
+            })
+            .cursor_pointer()
+            .focus_visible(|s| s.shadow(focus_ring()))
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                menu::toggle_mute_for_me(wid(window), user, false, cx);
+                window.refresh();
+            })
+            .child(line(
+                t("callStage.menu.muteForMe"),
+                size,
+                lh,
+                if muted { color::BG } else { color::FG_2 },
+            ))
+            .into_any_element(),
+    ]
 }
 
 /// #37 fix round 1: how much faster the hint's words shrink than the tile's title on a narrow tile, so the words go

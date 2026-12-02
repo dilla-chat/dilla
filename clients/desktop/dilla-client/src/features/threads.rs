@@ -783,6 +783,11 @@ async fn read_thread(
     })
 }
 
+/// Reads the tracked channels' summaries and the open thread again (a block changed what the core counts).
+pub(crate) async fn refresh_tracked(inner: &Arc<Inner>) {
+    refresh(inner, &per_client(inner), None).await;
+}
+
 /// Reads the summaries of the tracked channels (and `extra`) and the open thread, and publishes what changed.
 async fn refresh(inner: &Arc<Inner>, me: &PerClient, extra: Option<ChannelId>) {
     let snap = inner.snapshot();

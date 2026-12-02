@@ -4176,3 +4176,95 @@ fn selecting_the_main_tile_scrolls_nothing(cx: &mut TestAppContext) {
     );
     assert_eq!(area(cx, |ui| ui.strip_scroll.offset()), scrolled);
 }
+
+/// Batch 4 (T15): a person this device blocked still shares the voice channel and is still heard, so their tile says
+/// "Blocked" with a chip, "Mute for me", that mutes them for you in one click. Another person's tile and the own tile have
+/// neither, and pressing the chip does not also select the tile.
+#[gpui::test]
+fn a_blocked_persons_voice_tile_is_marked_and_mutes_for_me_in_one_click(cx: &mut TestAppContext) {
+    let device = |i: u8| DeviceId([100 + i; 16]).hex();
+    let marker = |i: u8| selector(format!("voice-tile-blocked-{}", device(i)));
+    let chip = |i: u8| selector(format!("voice-tile-blocked-mute-{}", device(i)));
+    let cx = host(cx, state(3));
+    for i in 0..3 {
+        assert!(
+            cx.debug_bounds(marker(i)).is_none(),
+            "nobody is blocked yet"
+        );
+    }
+    let mut blocked = (*state(3)).clone();
+    blocked.blocked.insert(UserId([2; 16]));
+    cx.update(|window, cx| {
+        voice::sync(voice::wid(window), Arc::new(blocked), None, cx);
+        window.refresh();
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds(marker(2)).is_some(),
+        "the blocked tile says so"
+    );
+    assert!(
+        cx.debug_bounds(chip(2)).is_some(),
+        "with its Mute for me chip"
+    );
+    for i in 0..2 {
+        assert!(
+            cx.debug_bounds(marker(i)).is_none(),
+            "tile {i} is not blocked"
+        );
+        assert!(cx.debug_bounds(chip(i)).is_none(), "tile {i} has no chip");
+    }
+    let before = area(cx, |ui| ui.focused.clone());
+    let at = cx.debug_bounds(chip(2)).expect("the chip").center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        area(cx, |ui| ui.focused.clone()),
+        before,
+        "the chip's press is its own: the tile is not selected"
+    );
+}
+
+/// The same chip in a live call: one press sets the person's volume to 0 in this device's voice settings (which the call
+/// plays at), a second puts it back.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_blocked_persons_chip_mutes_them_for_me_in_a_live_call(cx: &mut TestAppContext) {
+    let w = call_world("t15-chip");
+    cx.update(dilla_desktop::install);
+    let mut vcx = live_stage(cx, &w.alice, w.voice);
+    let wa = vcx.update(|window, _| voice::wid(window));
+    vcx.update(|_, cx| voice::join(w.voice, wa, cx));
+    vcx.run_until_parked();
+    w.rt.block_on(until(&w.alice, "alice is in the call", |s| {
+        s.voice.call.phase == CallPhase::In
+    }));
+    let bob_media = bob_with_media(&w);
+    let bob = w.bob.state().borrow().account.user_id.unwrap();
+    w.rt.block_on(until(&w.alice, "alice has bob's tile", |s| {
+        voice::tiles(s, w.voice)
+            .iter()
+            .any(|k| k.user == bob && !k.screen)
+    }));
+    w.rt.block_on(async { w.alice.blocks().block(bob).await.unwrap().unwrap() });
+    resync(&mut vcx, &w.alice);
+    let device = vcx.update(|window, cx| {
+        voice::tiles(
+            &voice::ui_of(voice::wid(window), cx).unwrap().state,
+            w.voice,
+        )
+        .into_iter()
+        .find(|k| k.user == bob && !k.screen)
+        .expect("bob's tile")
+        .device
+    });
+    let volume =
+        |c: &dilla_client::Client| c.voice_prefs().values().volumes.get(&bob.hex()).copied();
+    let chip = selector(format!("voice-tile-blocked-mute-{}", device.hex()));
+    assert_eq!(volume(&w.alice), None, "still heard at 100 %");
+    click(&mut vcx, chip);
+    assert_eq!(volume(&w.alice), Some(0), "muted for alice");
+    click(&mut vcx, chip);
+    assert_eq!(volume(&w.alice), None, "back to 100 %");
+    bob_media.quit();
+}

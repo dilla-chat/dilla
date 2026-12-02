@@ -259,6 +259,25 @@ pub fn person_menu(w: WindowId, channel: &Channel, cx: &mut App) -> Option<AnyEl
             );
         }
         items.push(MenuItem::new("copy", t("callStage.menu.copy")).icon(IconName::Copy));
+        // T15: Block or Unblock on a person's tile, never on one's own or a screen's.
+        if person && let Some(a) = dilla_client::features::members::block_action(&state, user) {
+            let unblock = a == dilla_client::features::members::MenuAction::Unblock;
+            items.push(
+                MenuItem::new(
+                    if unblock { "unblock" } else { "block" },
+                    t(if unblock {
+                        "block.unblock"
+                    } else {
+                        "block.block"
+                    }),
+                )
+                .icon(if unblock {
+                    IconName::Eye
+                } else {
+                    IconName::Ban
+                }),
+            );
+        }
     }
 
     let where_ = tf("callStage.menu.where", &[("room", &channel.name)]);
@@ -402,6 +421,21 @@ fn choose(
             super::leave(w, cx);
         }
         "mute-for-me" => toggle_mute_for_me(w, user, stream, cx),
+        "block" | "unblock" => {
+            close(cx);
+            if let Some(ui) = ui_of(w, cx) {
+                let state = ui.state.clone();
+                let client = ui.client.clone();
+                crate::screens::members::set_blocked(
+                    client.as_deref(),
+                    &state,
+                    user,
+                    id == "block",
+                    window,
+                    cx,
+                );
+            }
+        }
         "copy" => {
             close(cx);
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("@{username}")));

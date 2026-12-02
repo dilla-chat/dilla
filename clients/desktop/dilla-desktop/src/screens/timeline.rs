@@ -249,6 +249,8 @@ struct Shown<'a> {
     group: String,
     /// The row's place in the log: its automation ids are numbered by it.
     index: usize,
+    /// A blocked person's message, not shown (T15): it draws the one line `block.collapsed` and nothing of the message.
+    collapsed: bool,
 }
 
 impl Shown<'_> {
@@ -262,6 +264,7 @@ impl Shown<'_> {
             extras: self.extras_height,
             divider: self.divider.is_some(),
             new_divider: self.new_divider,
+            collapsed: self.collapsed,
         }
     }
 }
@@ -318,6 +321,8 @@ struct RowShape {
     divider: bool,
     /// The "new messages" divider above the row (the day divider, when both, sits above it).
     new_divider: bool,
+    /// A blocked person's message shown as one line ([`collapsed_height`]).
+    collapsed: bool,
 }
 
 /// Each row's top, from `start`, and the end of the last row: a divider, then the row, one after another.
@@ -340,6 +345,9 @@ fn row_tops(start: f32, rows: &[RowShape], d: Density) -> (Vec<f32>, f32) {
 impl RowShape {
     /// The row's height at the density `d` ([`row_height`]).
     fn height(&self, d: Density) -> f32 {
+        if self.collapsed {
+            return collapsed_height();
+        }
         row_height(
             self.grouped,
             self.marks,
@@ -967,6 +975,14 @@ pub fn arrival(
         Some((c, _)) if *c != channel.id => Some((key, None)),
         None => Some((key, None)),
         Some(_) if last.own || !readable(last) => Some((key, None)),
+        // A blocked person's message is not read out (T15).
+        Some(_)
+            if last
+                .sender_user
+                .is_some_and(|u| dilla_client::features::blocks::is_blocked(state, u)) =>
+        {
+            Some((key, None))
+        }
         Some(_) => {
             // Built once per new arrival, not per draw.
             let members = build_book(state, channel);
@@ -1008,6 +1024,38 @@ pub(crate) fn attachments_slot(last: bool) -> f32 {
 /// the row's grid): its height and the grid's 1px gap; nothing without one.
 fn before_shift(height: f32) -> f32 {
     if height > 0.0 { height + MAIN_GAP } else { 0.0 }
+}
+
+/// Whether `item` is a stored message of a person this device blocked (T15): never the own, a pending one or a removed one.
+pub(crate) fn from_blocked(state: &AppState, item: &TimelineItem) -> bool {
+    item.state == TimelineItemState::Ok
+        && !item.own
+        && item
+            .sender_user
+            .is_some_and(|u| dilla_client::features::blocks::is_blocked(state, u))
+}
+
+/// Whether the log draws `item` as the one collapsed line: it is from a blocked person and was not shown in this view
+/// (`revealed`, by row key).
+pub(crate) fn is_collapsed(
+    state: &AppState,
+    item: &TimelineItem,
+    revealed: &std::collections::HashSet<String>,
+) -> bool {
+    from_blocked(state, item) && !revealed.contains(&item.key)
+}
+
+/// "Blocked message — show": the row `key` is drawn in full from now on, until this view closes.
+fn show_blocked(ui: &gpui::Entity<MessageUi>, key: &str, cx: &mut App) {
+    ui.update(cx, |u, cx| {
+        u.revealed.insert(key.to_owned());
+        cx.notify();
+    });
+}
+
+/// A blocked person's collapsed row: one body line in a row's own padding, whatever the density.
+pub(crate) fn collapsed_height() -> f32 {
+    ROW_TOP + body_line() + ROW_BOTTOM
 }
 
 /// The height Chromium gives a row with a body `body` px high, `extras` px of other areas' parts under the body and
@@ -1376,15 +1424,20 @@ fn draw_row(
     let laid = shown
         .body
         .laid(cx_row.width - CONTENT_X - ROW_RIGHT, frac, code_age);
-    let height = row_height(
-        shown.grouped,
-        shown.marks,
-        shown.last,
-        shift,
-        laid.height,
-        shown.extras_height,
-        d,
-    );
+    let collapsed = shown.collapsed;
+    let height = if collapsed {
+        collapsed_height()
+    } else {
+        row_height(
+            shown.grouped,
+            shown.marks,
+            shown.last,
+            shift,
+            laid.height,
+            shown.extras_height,
+            d,
+        )
+    };
     let mut placer = Placer {
         out: Vec::new(),
         density: d,
@@ -1404,7 +1457,14 @@ fn draw_row(
     } else {
         color::FG_3
     };
-    if !shown.grouped {
+    if collapsed {
+        // T15: one line, "Blocked message — show", where the body would start; a press (or Enter) shows this row only.
+        placer.line(
+            line(t("block.collapsed"), text::SM, body_line(), color::FG_3),
+            CONTENT_X,
+            local + ROW_TOP,
+        );
+    } else if !shown.grouped {
         let head = local + ROW_TOP + shift;
         let row_top = local + ROW_TOP + avatar_shift;
         let name = author(cx_row.state, cx_row.members, item);
@@ -1512,16 +1572,18 @@ fn draw_row(
     let body_top = local + shift + body_offset(shown.grouped, shown.marks, d);
     let content_w = cx_row.width - CONTENT_X - ROW_RIGHT;
     let body_end = body_top + laid.height;
-    placer.out.push(
-        div()
-            .absolute()
-            .left(px(CONTENT_X))
-            .top(px(snap_px(body_top)))
-            .w(px(content_w))
-            .h(px(snap_px(body_top + laid.height) - snap_px(body_top)))
-            .child(div().relative().size_full().children(laid.elements))
-            .into_any_element(),
-    );
+    if !collapsed {
+        placer.out.push(
+            div()
+                .absolute()
+                .left(px(CONTENT_X))
+                .top(px(snap_px(body_top)))
+                .w(px(content_w))
+                .h(px(snap_px(body_top + laid.height) - snap_px(body_top)))
+                .child(div().relative().size_full().children(laid.elements))
+                .into_any_element(),
+        );
+    }
     // The other areas' parts sit under the attachments slot (the web's grid: body, attachments, reactions, thread), so
     // no guest needs to know whether its row is the log's last (Task 10's coupling).
     if let Some(extras) = shown.extras {
@@ -1532,15 +1594,19 @@ fn draw_row(
     let flash = ui.update(cx, |u, cx| u.flash_of(&item.key, cx));
     // MessageRow.tsx's `<article>`: one node per message, named by its author, time and text. Its id is the message's
     // key, so a row keeps its node while earlier messages load above it.
-    let spoken = spoken_item_of(
-        cx_row.state,
-        cx_row.members,
-        cx_row.community,
-        item,
-        cx_row.clock,
-        cx_row.live,
-        parts.as_deref().map(Vec::as_slice),
-    );
+    let spoken = if collapsed {
+        t("block.collapsed").to_owned()
+    } else {
+        spoken_item_of(
+            cx_row.state,
+            cx_row.members,
+            cx_row.community,
+            item,
+            cx_row.clock,
+            cx_row.live,
+            parts.as_deref().map(Vec::as_slice),
+        )
+    };
     // The keyboard (Conversation.tsx `rowKey`, MessageRow.css): the active row is the log's one tab stop; Up and Down
     // step to the row above and below, Home and End to the first and the newest, Escape goes to the composer. A row
     // that holds the focus, or a control in it, shows its toolbar and the inset focus outline.
@@ -1578,6 +1644,11 @@ fn draw_row(
             if !own.is_focused(window) {
                 return;
             }
+            if collapsed && matches!(k.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                show_blocked(&ui, &key, cx);
+                return;
+            }
             let Some(from) = order.iter().position(|o| *o == key) else {
                 return;
             };
@@ -1600,7 +1671,14 @@ fn draw_row(
     };
     let mut row = div()
         .id(gpui::SharedString::from(format!("message-{}", item.key)))
-        .a11y(Role::Article, spoken)
+        .a11y(
+            if collapsed {
+                Role::Button
+            } else {
+                Role::Article
+            },
+            spoken,
+        )
         .track_focus(&handle.tab_stop(stop))
         .on_key_down(keys)
         .absolute()
@@ -1620,6 +1698,12 @@ fn draw_row(
     }
     if focused_in {
         row = row.shadow(inset_ring());
+    }
+    if collapsed {
+        let (ui, key) = (ui.clone(), item.key.clone());
+        row = row
+            .cursor_pointer()
+            .on_click(move |_, _, cx| show_blocked(&ui, &key, cx));
     }
     // MessageRow.css `data-replying` (after `data-mention` in the cascade): the row the composer's reply bar aims at.
     let replying = is_replying(
@@ -1677,7 +1761,9 @@ fn draw_row(
     ));
     // MessageRow.tsx's keyboard map: the toolbar comes right after the row itself (before the body, the attachments and
     // the reactions), so Tab from a focused row reaches its actions first.
-    if let Some(bar) = toolbar::toolbar(item, shown.index, &group, focused_in, ctx, ui, window, cx)
+    if !collapsed
+        && let Some(bar) =
+            toolbar::toolbar(item, shown.index, &group, focused_in, ctx, ui, window, cx)
     {
         row = row.child(bar);
     }
@@ -1825,13 +1911,41 @@ pub fn render(
     motion::set_scope(cx, window_id, LOG_SCOPE);
     if ui.read(cx).log.remounts((channel.id, ready)) {
         motion::remount_log(cx, window_id, LOG_SCOPE);
+        // A shown blocked message stays shown until its view closes (T15).
+        ui.update(cx, |u, _| u.revealed.clear());
     }
     let privates = crate::screens::commands::private_results(ctx, width, window, cx);
     // The marker the view opened with (captured before the channel was read): where the "new messages" divider sits.
     let unread = unread_in(state, channel.id);
     let mut shown = Vec::with_capacity(items.len());
+    let revealed_blocked = ui.read(cx).revealed.clone();
     for (n, item) in items.iter().enumerate() {
         let prev = n.checked_sub(1).map(|p| items[p]);
+        // A blocked person's message draws one line until it is shown (T15): none of its text is parsed, laid out or
+        // given extras, and nothing of it reaches a screen reader.
+        if is_collapsed(state, item, &revealed_blocked) {
+            shown.push(Shown {
+                item,
+                grouped: false,
+                marks: false,
+                divider: starts_day(prev, item, clock).then(|| day_label(item.ts, clock)),
+                new_divider: unread == UnreadAt::Row(n),
+                last: false,
+                body: Plan::Text {
+                    parts: Arc::new(Vec::new()),
+                    color: color::FG_3,
+                    height: 0.0,
+                },
+                extras: None,
+                extras_height: 0.0,
+                before: None,
+                before_height: 0.0,
+                group: format!("message-row-{}", item.key),
+                index: n,
+                collapsed: true,
+            });
+            continue;
+        }
         let body_color = match item.state {
             TimelineItemState::Ok => color::FG_BODY,
             TimelineItemState::Pending => color::FG_2,
@@ -1900,6 +2014,7 @@ pub fn render(
             group: format!("message-row-{}", item.key),
 
             index: n,
+            collapsed: false,
         });
     }
     memo.end(items.len());
@@ -2409,6 +2524,58 @@ mod tests {
             mention: false,
             actions: Vec::new(),
         }
+    }
+
+    /// T15: a blocked person's stored message is one collapsed line, whatever it says; the own, an unblocked person's, a
+    /// pending and a removed one are drawn as before; and a collapsed row is one body line tall, however long its text.
+    #[test]
+    fn a_blocked_persons_message_is_collapsed_until_shown() {
+        let mut state = AppState::default();
+        let none = std::collections::HashSet::new();
+        let theirs = item(7, 10);
+        assert!(!is_collapsed(&state, &theirs, &none), "not blocked yet");
+        state.blocked.insert(UserId([7; 16]));
+        assert!(is_collapsed(&state, &theirs, &none));
+        assert!(!is_collapsed(&state, &item(8, 11), &none), "another person");
+        let mut own = item(7, 12);
+        own.own = true;
+        assert!(!is_collapsed(&state, &own, &none), "never the own");
+        let mut pending = item(7, 13);
+        pending.state = TimelineItemState::Pending;
+        assert!(!is_collapsed(&state, &pending, &none));
+        let mut gone = item(7, 14);
+        gone.state = TimelineItemState::Deleted;
+        assert!(!is_collapsed(&state, &gone, &none), "a removal note stays");
+        let shape = |collapsed| RowShape {
+            grouped: false,
+            marks: false,
+            last: false,
+            before: 0.0,
+            body: 400.0,
+            extras: 60.0,
+            divider: false,
+            new_divider: false,
+            collapsed,
+        };
+        assert_eq!(shape(true).height(Density::Regular), collapsed_height());
+        assert!(shape(false).height(Density::Regular) > 3.0 * collapsed_height());
+        assert_eq!(t("block.collapsed"), "Blocked message — show");
+    }
+
+    /// T15: showing one blocked message shows that row only (by its key), and the person's other messages stay collapsed;
+    /// unblocking draws them all.
+    #[test]
+    fn show_reveals_only_that_message() {
+        let mut state = AppState::default();
+        state.blocked.insert(UserId([7; 16]));
+        let (first, second) = (item(7, 10), item(7, 20));
+        let mut shown = std::collections::HashSet::new();
+        assert!(is_collapsed(&state, &first, &shown) && is_collapsed(&state, &second, &shown));
+        shown.insert(first.key.clone());
+        assert!(!is_collapsed(&state, &first, &shown), "shown");
+        assert!(is_collapsed(&state, &second, &shown), "the next one is not");
+        state.blocked.clear();
+        assert!(!is_collapsed(&state, &second, &std::collections::HashSet::new()));
     }
 
     /// Shell.tsx:1788-1793: a search hit's row goes to the middle of the viewport, within the log's ends.
@@ -3078,7 +3245,7 @@ mod tests {
             body: lh,
             extras,
             divider: false,
-            new_divider: false,
+            new_divider: false, collapsed: false,
         };
         let follow = RowShape {
             grouped: true,
@@ -3088,7 +3255,7 @@ mod tests {
             body: 2.0 * lh,
             extras: 0.0,
             divider: true,
-            new_divider: false,
+            new_divider: false, collapsed: false,
         };
         let (plain, plain_end) = row_tops(
             12.0,
@@ -3121,7 +3288,7 @@ mod tests {
             body: lh,
             extras: 0.0,
             divider: false,
-            new_divider: false,
+            new_divider: false, collapsed: false,
         };
         let tall = RowShape {
             body: lh + 70.0,
@@ -3580,7 +3747,7 @@ mod tests {
             body: lh,
             extras: 0.0,
             divider: false,
-            new_divider: false,
+            new_divider: false, collapsed: false,
         };
         let marked = RowShape {
             new_divider: true,

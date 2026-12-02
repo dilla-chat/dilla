@@ -949,3 +949,55 @@ fn a_changed_contact_without_a_key_says_why(cx: &mut TestAppContext) {
         "a row with Compare needs no reason"
     );
 }
+
+/// Batch 4 (T15): Settings -> Privacy lists the people this device blocked, by name, each with Unblock, under the title
+/// and the note that the list stays here; with nobody blocked it says so.
+#[gpui::test]
+fn the_privacy_section_lists_blocked_people_and_unblocks(cx: &mut TestAppContext) {
+    use dilla_client::state::{Community, CommunityId};
+    let c = CommunityId([7; 16]);
+    let member = |n: u8, name: &str| Member {
+        user_id: UserId([n; 16]),
+        username: name.to_lowercase(),
+        display: name.into(),
+        kind: 0,
+        role_ids: Vec::new(),
+        status_msg: String::new(),
+        bio: String::new(),
+    };
+    let mut state = state_with(Vec::new());
+    state.communities.push(Community {
+        id: c,
+        name: "crew".into(),
+        owner: UserId([1; 16]),
+        policy_version: 0,
+    });
+    state
+        .members
+        .insert(c, vec![member(2, "Mira"), member(3, "Ada")]);
+    // Nobody blocked: the empty line, no rows.
+    let (_, vcx) = host(cx, state.clone());
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("blocked-empty").is_some());
+    assert!(vcx.debug_bounds("blocked-0-unblock").is_none());
+    // Two blocked: a row each, by name (Ada before Mira), each with Unblock, and no empty line.
+    state.blocked.insert(UserId([2; 16]));
+    state.blocked.insert(UserId([3; 16]));
+    assert_eq!(
+        privacy::blocked_people(&state)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>(),
+        ["Ada", "Mira"]
+    );
+    let (_, vcx) = host(cx, state);
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("blocked-empty").is_none());
+    let first = vcx
+        .debug_bounds("blocked-0-unblock")
+        .expect("Unblock on Ada");
+    let second = vcx
+        .debug_bounds("blocked-1-unblock")
+        .expect("Unblock on Mira");
+    assert!(first.top() < second.top(), "the rows are in name order");
+}

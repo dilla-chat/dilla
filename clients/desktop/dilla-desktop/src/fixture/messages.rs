@@ -41,6 +41,10 @@ pub(super) fn apply(world: &WorldSpec, viewer: &str, ids: Ids<'_>, now: u64, sta
         pins.push((*channel, list));
     }
     state.messages.pins.extend(pins);
+    // The people the viewer blocked on this device.
+    state
+        .blocked
+        .extend(world.blocked.iter().map(|p| ids.user(p)));
     // The channel's read marker as the view opened with it: the "new messages" divider sits after the message `after`. A
     // thread's marker is the threads facet's.
     for r in world.read.iter().filter(|r| r.thread.is_none()) {

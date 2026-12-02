@@ -20,6 +20,7 @@ use std::rc::Rc;
 
 use dilla_client::Client;
 use dilla_client::ClientError;
+use dilla_client::features::members::block_action;
 use dilla_client::features::members::{
     GroupKind as Kind, MenuAction, member_card, member_groups, member_name, shown_presence,
 };
@@ -514,6 +515,8 @@ fn card_icon(a: MenuAction) -> Option<IconName> {
         MenuAction::Message => Some(IconName::MessageSquare),
         MenuAction::Compare => Some(IconName::Shield),
         MenuAction::Roles => Some(IconName::SquarePen),
+        MenuAction::Block => Some(IconName::Ban),
+        MenuAction::Unblock => Some(IconName::Eye),
         _ => None,
     }
 }
@@ -538,6 +541,8 @@ fn action_id(a: MenuAction) -> &'static str {
         MenuAction::Timeout => "timeout",
         MenuAction::Kick => "kick",
         MenuAction::Ban => "ban",
+        MenuAction::Block => "block",
+        MenuAction::Unblock => "unblock",
     }
 }
 
@@ -550,6 +555,8 @@ fn action_label(a: MenuAction, name: &str) -> String {
         MenuAction::Timeout => t("mod.timeout.menu").to_owned(),
         MenuAction::Kick => tf("members.menu.kickName", &[("name", name)]),
         MenuAction::Ban => tf("members.menu.banName", &[("name", name)]),
+        MenuAction::Block => t("block.block").to_owned(),
+        MenuAction::Unblock => t("block.unblock").to_owned(),
     }
 }
 
@@ -704,6 +711,60 @@ fn compare(
     }
 }
 
+/// A person's name for a toast or a list row: the display name of a server member, else a contact's, else a short stand-in
+/// (the first bytes of the id), so a blocked person this device no longer shares a server with still reads as someone.
+pub fn person_name(state: &AppState, user: UserId) -> String {
+    crate::screens::dms::home::member_anywhere(state, user)
+        .map(|m| member_name(m).to_owned())
+        .or_else(|| state.trust.contact(user).map(|c| c.name.clone()))
+        .unwrap_or_else(|| user.hex().chars().take(8).collect())
+}
+
+/// Blocks (`block`) or unblocks `user` on this device and says so once the core has it (T15): at once, reversible, nothing
+/// sent. A refusal is a toast with its code.
+pub fn set_blocked(
+    client: Option<&Client>,
+    state: &AppState,
+    user: UserId,
+    block: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(client) = client else {
+        return;
+    };
+    let name = person_name(state, user);
+    let answer = if block {
+        client.blocks().block(user)
+    } else {
+        client.blocks().unblock(user)
+    };
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        let answer = answer.await;
+        let _ = cx.update_window(handle, |_, _, cx| {
+            let text = match answer {
+                Ok(Ok(())) => tf(
+                    if block {
+                        "block.blocked"
+                    } else {
+                        "block.unblocked"
+                    },
+                    &[("name", &name)],
+                ),
+                Ok(Err(ClientError::Sync(code))) => {
+                    tf("shell.banner.commandError", &[("code", &code)])
+                }
+                Ok(Err(_)) => tf("shell.banner.commandError", &[("code", "E_NETWORK")]),
+                Err(_) => tf("shell.banner.commandError", &[("code", "E_STOPPED")]),
+            };
+            show_toast_in(Some(handle.window_id()), text, cx);
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
 /// Runs a chosen action on `user` (the card's buttons and the person menu's items). Every action closes the card
 /// (MemberCardHost.tsx `onAction`).
 pub fn choose(
@@ -718,6 +779,19 @@ pub fn choose(
         return;
     };
     let state = ctx.state.clone();
+    if matches!(id, "block" | "unblock") {
+        close_card(w, window, cx);
+        ui(w, cx).menu = None;
+        set_blocked(
+            ctx.client.as_deref(),
+            &state,
+            user,
+            id == "block",
+            window,
+            cx,
+        );
+        return;
+    }
     let Some(member) = state
         .members
         .get(&community)
@@ -856,12 +930,14 @@ pub fn profile_card(
     let actions: Vec<CardAction> = card
         .actions
         .iter()
-        .filter(|a| **a != MenuAction::Message)
+        .copied()
+        .chain(block_action(state, user))
+        .filter(|a| *a != MenuAction::Message)
         .filter_map(|a| {
             Some(CardAction {
-                id: action_id(*a).into(),
-                label: action_label(*a, &card.name).into(),
-                icon: card_icon(*a)?,
+                id: action_id(a).into(),
+                label: action_label(a, &card.name).into(),
+                icon: card_icon(a)?,
                 danger: false,
             })
         })
@@ -925,6 +1001,12 @@ fn menu_overlay(
     items.push(MenuItem::new("copy", t("members.menu.copy")).icon(IconName::Copy));
     if card.actions.contains(&MenuAction::Roles) {
         items.push(MenuItem::new("roles", t("members.menu.roles")).icon(IconName::Shield));
+    }
+    if let Some(a) = block_action(state, user) {
+        items.push(
+            MenuItem::new(action_id(a), action_label(a, &card.name))
+                .icon(card_icon(a).unwrap_or(IconName::Ban)),
+        );
     }
     for (i, a) in card
         .actions

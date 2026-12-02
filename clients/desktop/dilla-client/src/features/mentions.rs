@@ -69,6 +69,17 @@ fn decode_mentions(raw: &[u8]) -> Result<Vec<RawMention>, DecodeError> {
         .collect()
 }
 
+/// Reads the inbox's newest page again, in place of what it holds (a block changed whose rows the core lists).
+pub(crate) async fn reload(inner: &Arc<Inner>) -> Result<(), ClientError> {
+    let mentions = Mentions {
+        inner: inner.clone(),
+    };
+    match mentions.load().await {
+        Ok(done) => done,
+        Err(_) => Ok(()),
+    }
+}
+
 impl Mentions {
     /// Reads the newest [`PAGE`] mentions and shows them in place of what the inbox held.
     pub fn load(&self) -> Done<()> {

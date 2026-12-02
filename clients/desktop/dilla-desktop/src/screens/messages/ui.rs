@@ -226,6 +226,9 @@ pub struct MessageUi {
     pub row_focus: std::collections::HashMap<String, gpui::FocusHandle>,
     /// A row the arrow keys moved to that the log still has to bring into view (no flash, the least scroll).
     pub reveal: Option<String>,
+    /// The blocked people's messages shown by a press on "Blocked message — show", by row key: only those rows, only
+    /// while this view is open (the log mounting anew forgets them).
+    pub revealed: std::collections::HashSet<String>,
     /// The conversation's notice and the channel it is about (Conversation.tsx `notice`): a jump to a message the log
     /// has not loaded says so.
     notice: Option<(ChannelId, &'static str)>,
