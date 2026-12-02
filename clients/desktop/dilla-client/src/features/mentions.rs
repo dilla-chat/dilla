@@ -69,6 +69,24 @@ fn decode_mentions(raw: &[u8]) -> Result<Vec<RawMention>, DecodeError> {
         .collect()
 }
 
+impl MentionsInbox {
+    /// A block changed what the core lists: whether the inbox is to be read again now. An inbox nobody opened is not read;
+    /// one with a read out is marked, and that read's finish asks for one more ([`Self::finish_read`]).
+    pub(crate) fn begin_reload(&mut self) -> bool {
+        if self.loading {
+            self.reread = true;
+            false
+        } else {
+            self.loaded
+        }
+    }
+
+    /// A read finished: whether a change came in while it was out, so one more read follows. Asked once per mark.
+    pub(crate) fn finish_read(&mut self) -> bool {
+        std::mem::take(&mut self.reread)
+    }
+}
+
 /// Reads the inbox's newest page again, in place of what it holds (a block changed whose rows the core lists). Only an
 /// inbox that was opened is read; one with a read out is marked, and the read that finishes is followed by one more, so
 /// a read begun before the change never leaves its rows in.
@@ -77,10 +95,7 @@ pub(crate) async fn reload(inner: &Arc<Inner>) -> Result<(), ClientError> {
     let set = now.clone();
     inner
         .publish_settled(move |s| {
-            let inbox = &mut s.mentions;
-            if inbox.loading {
-                inbox.reread = true;
-            } else if inbox.loaded
+            if s.mentions.begin_reload()
                 && let Ok(mut n) = set.lock()
             {
                 *n = true;
@@ -142,7 +157,7 @@ impl Mentions {
                 .publish_settled(move |s| {
                     let inbox = &mut s.mentions;
                     inbox.loading = false;
-                    let reread = std::mem::take(&mut inbox.reread);
+                    let reread = inbox.finish_read();
                     if let Ok(mut a) = again_in.lock() {
                         *a = reread;
                     }
@@ -233,6 +248,28 @@ async fn fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A block change while nothing is open reads nothing; with the inbox loaded and idle it reads now; with a read out it
+    /// reads nothing now and marks the inbox, and that read's finish (once) asks for one more.
+    #[test]
+    fn a_reload_waits_for_the_read_out_and_follows_it_once() {
+        let mut inbox = MentionsInbox::default();
+        assert!(!inbox.begin_reload(), "never opened: nothing to read");
+        assert!(!inbox.reread, "and no mark");
+        inbox.loaded = true;
+        assert!(inbox.begin_reload(), "loaded and idle: read now");
+        assert!(!inbox.reread);
+        inbox.loading = true;
+        assert!(!inbox.begin_reload(), "a read is out: not now");
+        assert!(inbox.reread, "marked");
+        assert!(!inbox.begin_reload() && inbox.reread, "twice is one mark");
+        assert!(
+            inbox.finish_read(),
+            "the finishing read is followed by one more"
+        );
+        assert!(!inbox.finish_read(), "once");
+    }
+
     use crate::gateway::frames::Value;
 
     fn row(group: u8, seq: u64, root: Option<u8>, unread: u64) -> Value {

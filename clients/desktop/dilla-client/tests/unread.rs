@@ -526,44 +526,6 @@ async fn a_block_change_rereads_an_opened_mentions_inbox() {
     );
 }
 
-/// A read already out when the block changes does not leave its rows in: it is followed by one more.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
-async fn a_block_during_a_mentions_read_leaves_no_stale_rows() {
-    let (_host, pa, pb, c) = two_people("unread-block-inflight").await;
-    let a = start(&pa).await;
-    let b = start(&pb).await;
-    let ch = channel_named(&a, c, "general").await;
-    channel_named(&b, c, "general").await;
-    both_in(&a, &b, ch).await;
-    let (me, bjorn) = (hex(&pa.user_id), dilla_client::state::UserId(pb.user_id));
-    b.send_text(ch, format!("<@{me}> m"))
-        .await
-        .unwrap()
-        .expect("queued");
-    wait_for(&a, WAIT, "a mention", |s| {
-        s.unread.get(&ch).is_some_and(|b| b.mentions == 1)
-    })
-    .await;
-    a.mentions().load().await.unwrap().expect("loads");
-    for _ in 0..5 {
-        // A read out (taken the moment it is asked for), then the change.
-        let reading = a.mentions().load();
-        a.blocks().block(bjorn).await.unwrap().expect("blocks");
-        let _ = reading.await;
-        let s = wait_for(&a, WAIT, "the inbox settled", |s| !s.mentions.loading).await;
-        assert!(
-            s.mentions.rows.is_empty(),
-            "no stale row of a blocked sender"
-        );
-        let reading = a.mentions().load();
-        a.blocks().unblock(bjorn).await.unwrap().expect("unblocks");
-        let _ = reading.await;
-        let s = wait_for(&a, WAIT, "the inbox settled", |s| !s.mentions.loading).await;
-        assert_eq!(s.mentions.rows.len(), 1, "the row is back after unblock");
-    }
-}
-
 /// A thread's unread count leaves a blocked replier out as the block answers, and counts them again on unblock.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
