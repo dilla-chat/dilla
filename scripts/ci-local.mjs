@@ -22,7 +22,7 @@ import {
 import { randomBytes } from 'node:crypto';
 import {
   CI_ONLY_ENV, DEFAULT_BASE, E2E_PORT_SPAN, EXTRA_JOBS, LOCAL_JOB_MAP, MAX_BLOCK, UI_PORT_SPAN, blockPorts, classifyStep, e2eBlockEnv, evalIf, inconclusiveMarkers, inconclusiveSection, listJobs,
-  loadWorkflows, localMirrorProblems, mapService, moveUiPorts, selectJobs, skipReason, substitute,
+  loadWorkflows, localMirrorProblems, loopbackNamespaceProblem, mapService, moveUiPorts, netnsStepIndexes, nsHolderArgs, nsWrap, selectJobs, skipReason, substitute,
 } from './ci-local-plan.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -128,6 +128,9 @@ const TOOL_HINTS = {
   prlimit: 'util-linux prlimit',
   taskset: 'util-linux taskset (for --stress)',
   pactl: 'pactl (libpulse) and a running PipeWire-Pulse or PulseAudio server: the browser-media suites need one',
+  unshare: 'util-linux unshare (browser-media runs in a loopback-only user + network namespace)',
+  nsenter: 'util-linux nsenter (browser-media runs in a loopback-only user + network namespace)',
+  ip: 'iproute2 ip (browser-media brings the namespace loopback up)',
   container: 'podman or docker, for go-postgres (a throwaway postgres container)',
 };
 
@@ -139,6 +142,7 @@ function requiredTools(jobs, args) {
   const words = { npm: /\bnpm\b/, npx: /\bnpx\b/, go: /(^|[\s(;&|])go\s/, cargo: /\bcargo\b/, rustup: /\brustup\b/, jq: /\bjq\b/, prlimit: /\bprlimit\b/ };
   for (const job of jobs) {
     if (Object.keys(job.services ?? {}).length > 0) need.add('container');
+    if (LOCAL_JOB_MAP[job.name]?.netnsFrom !== undefined) for (const t of ['unshare', 'nsenter', 'ip']) need.add(t);
     for (const step of job.steps ?? []) {
       let m;
       try { m = classifyStep(step, job); } catch { continue; }
@@ -163,7 +167,7 @@ function toolVersion(bin, flag = '--version') {
 }
 
 /** setup-node / setup-go / the clang step / the audio server: checked here, never installed. Returns { ok, text, env? }. */
-function checkPrereq(m, job) {
+function checkPrereq(m, job, ns = null) {
   if (m.tool === 'node') {
     const want = readFileSync(join(ROOT, m.versionFile ?? '.nvmrc'), 'utf8').trim().replace(/^v/, '');
     const have = process.versions.node;
@@ -205,7 +209,8 @@ function checkPrereq(m, job) {
   }
   if (m.tool === 'audio') {
     if (!has('pactl')) return { ok: false, text: `no pactl: install ${TOOL_HINTS.pactl}` };
-    const r = spawnSync('pactl', ['info'], { encoding: 'utf8' });
+    const [cmd, cmdArgs] = ns === null ? ['pactl', ['info']] : nsWrap('pactl', ['info'], ns);
+    const r = spawnSync(cmd, cmdArgs, { encoding: 'utf8' });
     return r.status === 0
       ? { ok: true, text: `local audio server: ${(/Server Name: (.*)/.exec(r.stdout)?.[1] ?? 'running').trim()}` }
       : { ok: false, text: `pactl info failed: start an audio server (systemctl --user start pipewire-pulse, or pulseaudio --start)\n${r.stderr}` };
@@ -465,6 +470,8 @@ export class Runner {
       }
       const stress = this.stressCpus !== null && ['go', 'e2e'].includes(info.group);
       if (stress) write(`stress: pinned to CPUs ${this.stressCpus} beside the load generators`);
+      const netns = netnsStepIndexes(job, info);
+      let nsPid = null;
       const deadline = Date.now() + job.timeout * 60_000;
       const stepsOut = {};
       let failed = false;
@@ -485,9 +492,19 @@ export class Runner {
         const t = Date.now();
         let ok = true;
         let why = '';
+        if (netns.has(n) && nsPid === null) {
+          const started = await this.startNamespace(write, cleanups);
+          if (typeof started === 'string') {
+            failed = true;
+            failure ||= `step ${n + 1} (${label}): ${started}`;
+            write(`<== step ${n + 1}: FAILED (${fmt(Date.now() - t)}) ${started}`);
+            break;
+          }
+          nsPid = started.pid;
+        }
         if (m.kind === 'noop') write(`    mapped: ${m.reason}`);
         else if (m.kind === 'prereq') {
-          const r = checkPrereq(m, job);
+          const r = checkPrereq(m, job, netns.has(n) ? nsPid : null);
           write(`    prerequisite (${m.tool})${m.reason ? `: ${m.reason}` : ''}\n${r.text.split('\n').map((l) => `    ${l}`).join('\n')}`);
           Object.assign(env, r.env ?? {});
           ok = r.ok;
@@ -514,7 +531,7 @@ export class Runner {
             stepEnv.GITHUB_WORKSPACE = cwd;
             write(`    mapped: runs in a clean copy of the tree (${relative(ROOT, cwd)}), as on a fresh checkout without build output`);
           }
-          const r = await this.runStep({ id, n, script, env: stepEnv, fd, write, memo: m.memo, timeoutMs: stepMs, stress, stepDir, stepsOut, stepId: step.id, jobEnv: env, cwd });
+          const r = await this.runStep({ id, n, script, env: stepEnv, fd, write, memo: m.memo, timeoutMs: stepMs, stress, stepDir, stepsOut, stepId: step.id, jobEnv: env, cwd, ns: netns.has(n) ? nsPid : null });
           ok = r.ok;
           why = r.why;
         }
@@ -535,7 +552,7 @@ export class Runner {
     }
   }
 
-  async runStep({ id, n, script, env, fd, write, memo, timeoutMs, stress, stepDir, stepsOut, stepId, jobEnv, cwd = ROOT }) {
+  async runStep({ id, n, script, env, fd, write, memo, timeoutMs, stress, stepDir, stepsOut, stepId, jobEnv, cwd = ROOT, ns = null }) {
     if (memo !== null && this.memo.has(memo)) {
       const prior = this.memo.get(memo);
       write(`    shared step: \`${memo}\` runs once per ci-local run; waiting for ${prior.by}`);
@@ -549,7 +566,12 @@ export class Runner {
       const files = { GITHUB_ENV: join(stepDir, `${n + 1}.env`), GITHUB_PATH: join(stepDir, `${n + 1}.path`), GITHUB_OUTPUT: join(stepDir, `${n + 1}.out`) };
       for (const f of Object.values(files)) writeFileSync(f, '');
       write(script.split('\n').map((l) => `    $ ${l}`).join('\n'));
-      const cmd = stress ? ['taskset', ['-c', this.stressCpus, 'bash', '--noprofile', '--norc', '-eo', 'pipefail', file]] : ['bash', ['--noprofile', '--norc', '-eo', 'pipefail', file]];
+      let cmd = ['bash', ['--noprofile', '--norc', '-eo', 'pipefail', file]];
+      if (ns !== null) {
+        cmd = nsWrap(cmd[0], cmd[1], ns);
+        write(`    in the loopback-and-dummy namespace of pid ${ns}`);
+      }
+      if (stress) cmd = ['taskset', ['-c', this.stressCpus, cmd[0], ...cmd[1]]];
       const r = await this.spawnLogged(cmd[0], cmd[1], { ...env, ...files }, fd, timeoutMs, cwd);
       // GITHUB_PATH and GITHUB_ENV carry into the later steps, GITHUB_PATH into every job (a shared tool install).
       for (const p of readFileSync(files.GITHUB_PATH, 'utf8').split('\n').map((s) => s.trim()).filter(Boolean)) {
@@ -570,6 +592,33 @@ export class Runner {
   cleanTree(id) {
     const files = git(['ls-files', '-z', '--cached', '--others', '--exclude-standard']).stdout.split('\0').filter(Boolean);
     return buildCleanTree(ROOT, join(OUT, 'clean-tree', id), files);
+  }
+
+  /**
+   * Starts the holder of the job's loopback-only user + network namespace and waits for it to say `ready`. Returns { pid },
+   * or a string: why it could not (the job then fails: it never runs unshielded). The holder dies with the job's cleanups.
+   */
+  async startNamespace(write, cleanups) {
+    const problem = loopbackNamespaceProblem(spawnSync('unshare', nsHolderArgs(true), { encoding: 'utf8' }));
+    if (problem !== null) return problem;
+    const child = spawn('unshare', nsHolderArgs(), { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    this.children.add(child);
+    this.groups.add(child.pid);
+    cleanups.push(() => {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ }
+      this.children.delete(child);
+    });
+    let stderr = '';
+    child.stderr.on('data', (d) => { stderr += d; });
+    const ready = await new Promise((done) => {
+      let out = '';
+      child.stdout.on('data', (d) => { out += d; if (out.includes('ready')) done(true); });
+      child.on('exit', () => done(false));
+      child.on('error', () => done(false));
+    });
+    if (!ready) return `the loopback-only namespace holder did not start\n${stderr}`.trimEnd();
+    write(`    namespace: user + network namespace held by pid ${child.pid}, loopback and a dummy interface (no route to the host) up; the steps below run inside it`);
+    return { pid: child.pid };
   }
 
   spawnLogged(cmd, cmdArgs, env, fd, timeoutMs, cwd = ROOT) {

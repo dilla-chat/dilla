@@ -71,7 +71,9 @@ export const JOB_MAP = {
     'rust-native': SHARED_JOBS['rust-native'],
     'rust-wasi': SHARED_JOBS['rust-wasi'],
     'browser-spike': { weight: 3, group: 'e2e', ports: 'fixed' },
-    'browser-media': { weight: 3, group: 'e2e', ports: 'fixed' },
+    // netnsFrom: from this step to the job's end, ci-local runs the steps in a user + network namespace with loopback and a dummy interface up, so
+    // this host's network flaps cannot reach Chromium (the earlier setup steps need the network and run outside).
+    'browser-media': { weight: 3, group: 'e2e', ports: 'fixed', netnsFrom: 'sh scripts/ci-audio-server.sh' },
     'core-harness': { weight: 4 },
     'desktop-ok': { kind: 'aggregate', weight: 0 },
   },
@@ -586,6 +588,10 @@ function workflowMirrorProblems(workflowKey, workflow) {
       problems.push(`${where}: ${e.message}`);
     }
     if (map[job.name]?.skip) continue;
+    const netnsFrom = map[job.name]?.netnsFrom;
+    if (netnsFrom !== undefined && !job.steps.some((s) => typeof s.run === 'string' && s.run.trim() === netnsFrom)) {
+      problems.push(`${where}: netnsFrom names "${netnsFrom}", which is not a run step of the job`);
+    }
     for (const command of map[job.name]?.cleanTree ?? []) {
       if (!job.steps.some((s) => typeof s.run === 'string' && s.run.trim() === command)) problems.push(`${where}: cleanTree names "${command}", which is not a run step of the job`);
     }
@@ -601,6 +607,35 @@ function workflowMirrorProblems(workflowKey, workflow) {
     });
   }
   return problems;
+}
+
+/** The indexes of the steps ci-local runs in the loopback-only namespace: from the one whose `run` is `info.netnsFrom` to the end. */
+export function netnsStepIndexes(job, info) {
+  const from = info.netnsFrom === undefined ? -1 : job.steps.findIndex((s) => typeof s.run === 'string' && s.run.trim() === info.netnsFrom);
+  return new Set(from < 0 ? [] : job.steps.map((_, n) => n).filter((n) => n >= from));
+}
+
+/**
+ * What the namespace holder runs inside: loopback up, plus a dummy interface with a private address and a default route.
+ * Chromium and LiveKit need a non-loopback host candidate for WebRTC; the dummy has no physical link, so nothing in the
+ * namespace routes to the host and no host interface change reaches it.
+ */
+export const NS_SETUP = 'ip link set lo up && ip link add d0 type dummy && ip addr add 10.77.0.2/24 dev d0 && ip link set d0 up && ip route add default via 10.77.0.1 dev d0 onlink';
+
+/** The argv of the holder (and, with `probe`, of the probe that checks the namespace can be set up) for `unshare`. */
+export function nsHolderArgs(probe = false) {
+  return ['--user', '--map-root-user', '--net', '--', 'sh', '-c', probe ? NS_SETUP : `${NS_SETUP} && echo ready && exec sleep infinity`];
+}
+
+/** A command, entered into the namespaces of the holder process `holderPid`. --preserve-credentials: an unprivileged nsenter cannot setgroups in the user namespace (the holder already maps us to root). */
+export function nsWrap(cmd, args, holderPid) {
+  return ['nsenter', ['--target', String(holderPid), '--user', '--net', '--preserve-credentials', '--', cmd, ...args]];
+}
+
+/** The message for a failed probe (`unshare` with NS_SETUP), or null when it passed. */
+export function loopbackNamespaceProblem(result) {
+  if (result.status === 0) return null;
+  return `unprivileged user namespaces are unavailable, so the browser-media job cannot run in its loopback-only network namespace (it never runs unshielded): enable them with sysctl kernel.unprivileged_userns_clone=1, raise user.max_user_namespaces above 0, and on Ubuntu 24.04 set kernel.apparmor_restrict_unprivileged_userns=0\n${result.stderr ?? ''}`.trimEnd();
 }
 
 /** The `INCONCLUSIVE <test>: <evidence>` lines a job's tests appended to its DILLA_INCONCLUSIVE_FILE, in order, without duplicates. */

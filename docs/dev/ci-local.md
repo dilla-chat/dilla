@@ -34,7 +34,8 @@ Steps that only make sense on GitHub are mapped to local equivalents:
 | `actions/upload-artifact` / `download-artifact` | a copy through `target/ci-local/artifacts/<name>/` into the path the later job reads (`internal/mlswasi/testdata`, `artifacts/`, …) |
 | the clang 23 apt step | a check that `/usr/bin/clang-23`, or a `clang`/`llvm-ar` on PATH from the same LLVM line, exists; the local one stands in |
 | `ci-apt-cache.sh`, `playwright install --with-deps` | the browsers are installed with `npx playwright install` (once per run); the system libraries are a prerequisite |
-| `ci-audio-server.sh` | a check that `pactl info` reaches a running PipeWire-Pulse or PulseAudio server |
+| `ci-audio-server.sh` | a check that `pactl info` reaches a running PipeWire-Pulse or PulseAudio server, run inside the loopback-only namespace below |
+| the browser-media steps from the audio server on (audio check, media suite, AV1 codec spec) | run inside an unprivileged user + network namespace (`unshare --user --map-root-user --net`, entered with `nsenter --user --net --preserve-credentials`, which an unprivileged nsenter needs to skip `setgroups`). Only loopback and a dummy interface `d0` (10.77.0.2/24, default route via 10.77.0.1 onlink) are up: WebRTC needs a non-loopback host candidate, and the dummy has no physical link, so nothing in the namespace routes to the host, so this host's network flaps (Chromium `ERR_NETWORK_CHANGED`) cannot reach the suite. The setup steps before it need the network and run outside. Without unprivileged user namespaces the job fails and names the sysctls; it never runs unshielded. GitHub CI is unchanged |
 | `sudo prlimit` (rust-native) | the same `prlimit` without sudo, within the hard limit |
 | the `postgres` service (go-postgres) | a throwaway `podman` (or `docker`) container with the same image, env and initdb args, published on a free local port. `DILLA_TEST_PG` points at that port. The container is removed after the job, on failure, and on Ctrl-C |
 | `changes` | computed in process by `scripts/ci-areas.mjs`: every area for a full run, the diff's areas for `--changed` |
@@ -136,6 +137,7 @@ browser client, so it needs no `internal/web/dist` and has no snapshot step.
 - the system libraries Playwright's Chromium needs (`npx playwright install-deps chromium` on Debian/Ubuntu, or your
   distribution's packages)
 - a running PipeWire-Pulse or PulseAudio server and `pactl`, for the browser-media audio suites
+- util-linux `unshare` and `nsenter`, iproute2 `ip`, and unprivileged user namespaces (`kernel.unprivileged_userns_clone=1`, `user.max_user_namespaces` above 0, `kernel.apparmor_restrict_unprivileged_userns=0` on Ubuntu 24.04), for browser-media
 - podman or docker, for go-postgres
 - network access to the release hosts that `install-ci-tool.sh` downloads from, to proxy.golang.org (govulncheck), and
   to unicode.org for the profile-text tables

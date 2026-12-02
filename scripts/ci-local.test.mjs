@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { parseYaml } from './ci-local-yaml.mjs';
 import {
   BLOCK_SIZE, E2E_PORT_SPAN, EXTRA_JOBS, JOB_MAP, LOCAL_JOB_MAP, MAX_BLOCK, UI_PORT_SPAN, blockPorts, classifyStep, dependencyClosure, e2eBlockEnv, evalIf,
-  expandJobs, inconclusiveMarkers, inconclusiveSection, listJobs, loadWorkflows, localMirrorProblems, mergeWorkflows, mapService, moveUiPorts, selectJobs, skipReason, substitute,
+  expandJobs, inconclusiveMarkers, inconclusiveSection, listJobs, loadWorkflows, localMirrorProblems, loopbackNamespaceProblem, mergeWorkflows, mapService, moveUiPorts, netnsStepIndexes, nsHolderArgs, nsWrap, selectJobs, skipReason, substitute,
 } from './ci-local-plan.mjs';
 import { Runner, changedOutputs, parseArgs, parseEnvFile, sarifBlocking } from './ci-local.mjs';
 import { checkLocalMirror } from './check-ci-workflow.mjs';
@@ -665,4 +665,39 @@ test('ci_local_never_tells_a_test_it_runs_on_github', () => {
   } finally {
     if (saved === undefined) delete process.env.GITHUB_ACTIONS; else process.env.GITHUB_ACTIONS = saved;
   }
+});
+
+// ---------------------------------------------------------------- the loopback-only namespace
+
+test('browser_media_runs_its_suites_in_one_loopback_namespace', () => {
+  const j = job('browser-media');
+  const inside = [...netnsStepIndexes(j, JOB_MAP.desktop['browser-media'])].map((n) => j.steps[n].run?.trim());
+  assert.ok(inside.includes('sh scripts/ci-audio-server.sh'));
+  assert.ok(inside.includes('npm run test:e2e:media -w @dilla/e2e'));
+  assert.ok(inside.some((r) => r?.includes('unsupported-sfu-codec.spec.ts')));
+  for (const outside of ['go mod download', 'wasm-pack build', 'npx playwright install']) {
+    assert.ok(!inside.some((r) => r?.includes(outside)), `${outside} needs the network and runs outside`);
+  }
+  assert.equal(netnsStepIndexes(j, {}).size, 0);
+});
+
+test('ns_wrap_enters_the_holder_s_namespaces', () => {
+  assert.deepEqual(nsWrap('bash', ['-eo', 'pipefail', 'f.sh'], 42), ['nsenter', ['--target', '42', '--user', '--net', '--preserve-credentials', '--', 'bash', '-eo', 'pipefail', 'f.sh']]);
+});
+
+test('a_missing_user_namespace_names_the_sysctls', () => {
+  const m = loopbackNamespaceProblem({ status: 1, stderr: 'unshare: Operation not permitted' });
+  for (const s of ['kernel.unprivileged_userns_clone', 'user.max_user_namespaces', 'kernel.apparmor_restrict_unprivileged_userns', 'unshare: Operation not permitted']) assert.ok(m.includes(s), s);
+  assert.equal(loopbackNamespaceProblem({ status: 0, stderr: '' }), null);
+});
+
+test('the_namespace_start_step_must_exist', () => {
+  const problems = localMirrorProblems(edit('desktop', '      - run: sh scripts/ci-audio-server.sh\n', ''));
+  assert.ok(problems.some((p) => p.includes('browser-media') && p.includes('netnsFrom')));
+});
+
+test('the_namespace_holder_brings_up_loopback_and_a_dummy_without_a_host_route', () => {
+  assert.deepEqual(nsHolderArgs(), ['--user', '--map-root-user', '--net', '--', 'sh', '-c',
+    'ip link set lo up && ip link add d0 type dummy && ip addr add 10.77.0.2/24 dev d0 && ip link set d0 up && ip route add default via 10.77.0.1 dev d0 onlink && echo ready && exec sleep infinity']);
+  assert.ok(!nsHolderArgs(true)[6].includes('ready'));
 });
