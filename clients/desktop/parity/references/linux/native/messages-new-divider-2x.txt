@@ -1,0 +1,65 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+3
+Members
+Midgard Crew
+1 online
+·
+0 in voice
+ONLINE — 1
+MC
+general
+Ada
+AD
+idle
+AFK
+OFFLINE — 2
+Björn
+BJ
+Welcome to #general
+offline
+This is the start of #general.
+Mira
+MI
+offline
+TODAY
+Mira
+MI
+11:08
+the staging deploy is done
+Ada
+AD
+11:08
+thanks, checking the dashboards
+Mira
+MI
+11:08
+all green on my side
+Ada
+AD
+11:08
+merging the voice fix now
+NEW MESSAGES
+Björn
+BJ
+11:09
+I pushed the retry change for the sealed commands
+Mira
+MI
+11:09
+can you take a look at the failing e2e?
+Björn
+BJ
+11:09
+looking, it is the AFK test again
+›
+Message #general
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use dilla_client::state::bot::Conversation;
 use dilla_client::state::threads::{OpenThread, ThreadData};
-use dilla_client::state::{MessageId, TimelineItem, TimelineItemState};
+use dilla_client::state::{AppState, DividerKey, MessageId, TimelineItem, TimelineItemState};
 use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::components::button::{Button, ButtonVariant};
 use dilla_desktop_ui::components::icon_button::{IconButton, IconButtonSize};
@@ -18,13 +18,14 @@ use dilla_desktop_ui::text::{line, line_height};
 use dilla_desktop_ui::tokens::{color, font, radius, text};
 use gpui::{
     AppContext as _, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
-    Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString, Styled,
+    Subscription, Window, div, px,
 };
 use gpui_component::input::{Enter, InputEvent, Textarea, TextareaState};
 
 use super::{close_thread, current, name_of, open_of, time_of};
 use crate::screens::messages::composing::{self, Blocked};
+use crate::screens::timeline::{UnreadAt, unread_among};
 use crate::strings::{t, tf};
 use crate::{tracked_box, tracked_focus};
 
@@ -70,6 +71,9 @@ const ROW_PAD: f32 = 4.0;
 /// composer 8px and CommandPicker.css:71 lifts the list 6px (`bottom: calc(100% + 6px)`), which the list's own gap and the
 /// padding above already draw; the web frame still has the list 4px higher (the reference of `threads/command-list`).
 const POPUP_GAP: f32 = 4.0;
+/// The "new messages" divider's padding and gap (the channel log's: 4px, 10px).
+const NEW_PAD: f32 = 4.0;
+const NEW_GAP: f32 = 10.0;
 /// The hover toolbar's gap between its buttons (MessageRow.css `__toolbar` gap 2px).
 const TOOL_GAP: f32 = 2.0;
 
@@ -91,13 +95,59 @@ pub fn row_actions(item: &TimelineItem, bits: Option<u64>) -> Vec<&'static str> 
     if !stored {
         return Vec::new();
     }
-    if item.own {
+    let mut out = if item.own {
         vec!["edit", "delete"]
     } else if dilla_client::features::moderation::may_remove_for_everyone(false, true, bits) {
         vec![crate::screens::messages::actions::MODERATE_REMOVE]
     } else {
         Vec::new()
+    };
+    // Mark unread is on every stored message (the pane leaves it off the root, which is no reply of the thread).
+    out.push(crate::screens::messages::actions::MARK_UNREAD);
+    out
+}
+
+/// Where the first unread reply of the open thread `open` is, from the marker its pane opened with
+/// ([`DividerKey`]): the divider sits above that reply.
+pub fn unread_of(state: &AppState, open: OpenThread) -> UnreadAt {
+    let key = DividerKey {
+        channel: open.channel,
+        thread: Some(open.root),
+    };
+    match (
+        state.dividers.get(&key),
+        state.threads.threads.get(&open.root),
+    ) {
+        (Some(marker), Some(d)) if d.channel == open.channel => {
+            unread_among(&d.replies, d.has_earlier, *marker)
+        }
+        _ => UnreadAt::None,
     }
+}
+
+/// The pane's "new messages" divider over the reply it sits above (the channel log's, in the pane's width).
+fn new_divider(reply: gpui::AnyElement) -> gpui::AnyElement {
+    let size = text::MICRO;
+    let rule = div()
+        .flex()
+        .items_center()
+        .gap(px(NEW_GAP))
+        .py(px(NEW_PAD))
+        .child(
+            line(
+                t("messages.newDivider").to_uppercase(),
+                size,
+                dilla_desktop_ui::text::root_line_height(size),
+                color::ACCENT,
+            )
+            .weight(font::WEIGHT_LABEL)
+            .tracking(crate::screens::LABEL_TRACKING_WIDE),
+        )
+        .child(div().flex_1().h(px(1.0)).bg(color::ACCENT));
+    div()
+        .child(tracked_box("thread-new-divider", rule))
+        .child(reply)
+        .into_any_element()
 }
 
 /// One button of a row's hover toolbar, findable by `selector` (a test drives it as a person does: hover, then click).
@@ -162,6 +212,10 @@ pub struct PaneView {
     shown: Option<MessageId>,
     /// The "load earlier" press is in flight (ThreadView's pages read apart from the open thread's own read).
     loading_earlier: bool,
+    /// The replies' scroll, to bring the first unread reply into view and to know whether it is out of view.
+    scroll: ScrollHandle,
+    /// "Jump to first unread" was pressed: the next draw scrolls the divider's reply to the top.
+    jump_unread: bool,
     /// The pane's log mount and the entrances of its rows (Task 36c), per thread.
     log: crate::screens::messages::ui::LogEntrances<MessageId>,
     _subscriptions: Vec<Subscription>,
@@ -186,6 +240,8 @@ impl PaneView {
             in_flight: false,
             shown: None,
             loading_earlier: false,
+            scroll: ScrollHandle::new(),
+            jump_unread: false,
             log: Default::default(),
             _subscriptions: vec![sub],
         }
@@ -447,7 +503,10 @@ impl PaneView {
         let bits = ctx
             .channel
             .and_then(|c| dilla_client::features::roles::viewer_channel_bits(&ctx.state, c));
-        let actions = row_actions(item, bits);
+        let mut actions = row_actions(item, bits);
+        if thread.is_some() && item.msg_id == thread {
+            actions.retain(|a| *a != crate::screens::messages::actions::MARK_UNREAD);
+        }
         let open_channel = ctx.channel;
         let (Some(channel), false) = (open_channel, actions.is_empty()) else {
             return row.into_any_element();
@@ -463,6 +522,31 @@ impl PaneView {
             .gap(px(TOOL_GAP))
             .invisible()
             .group_hover(group.clone(), |s| s.visible());
+        // First, so the other buttons keep their places.
+        if let (Some(root), Some(seq), true) = (
+            thread,
+            item.seq,
+            actions.contains(&crate::screens::messages::actions::MARK_UNREAD),
+        ) {
+            let mark = format!("thread-mark-unread-{}", item.key);
+            let client = ctx.client.clone();
+            toolbar = toolbar.child(tool(
+                mark.clone(),
+                IconButton::new(
+                    SharedString::from(mark),
+                    IconName::Eye,
+                    t("shell.message.markUnread"),
+                )
+                .size(IconButtonSize::S28)
+                .on_click(move |_, window, cx| {
+                    if let Some(client) = &client {
+                        let done = client.threads().mark_unread(channel, root, seq);
+                        let id = window.window_handle().window_id();
+                        crate::screens::messages::actions::report_when_done(id, done, cx);
+                    }
+                }),
+            ));
+        }
         if actions.contains(&"edit") {
             let (edit_item, delete_item, edit_ctx) = (item.clone(), item.clone(), ctx.clone());
             let edit = format!("thread-edit-{}", item.key);
@@ -599,10 +683,22 @@ impl Render for PaneView {
             .threads
             .get(&open.root)
             .filter(|d| d.channel == open.channel);
-        let sub = ctx
+        let unread_at = unread_of(&ctx.state, open);
+        let unread = ctx
             .state
-            .channel(open.channel)
-            .map(|c| format!("#{}", c.name));
+            .threads
+            .summary(open.channel, open.root)
+            .map_or(0, |s| s.unread);
+        // The header's count: the replies of others after the thread's own marker (held while the pane is open after a
+        // "mark unread").
+        let sub = ctx.state.channel(open.channel).map(|c| {
+            let mut sub = format!("#{}", c.name);
+            if unread > 0 {
+                sub.push_str(" · ");
+                sub.push_str(&tf("activity.newCount", &[("n", &unread.to_string())]));
+            }
+            sub
+        });
         // Task 36c: the pane's log mounts per thread (Shell.tsx:2257 `key={rootMsgId}`) and fades in with a 6px rise
         // (MessageLog.css:3-4); its replies rise in (`d-up`), the first paint's last 20 staggered. What lives in the rows
         // (cards, chips, voters), the root's included, enters again with a new mount, in this window only.
@@ -628,7 +724,14 @@ impl Render for PaneView {
                 d.replies
                     .iter()
                     .enumerate()
-                    .map(|(n, item)| self.row(item, n > 0, Some(open.root), &ctx, window, cx))
+                    .map(|(n, item)| {
+                        let row = self.row(item, n > 0, Some(open.root), &ctx, window, cx);
+                        if unread_at == UnreadAt::Row(n) {
+                            new_divider(row)
+                        } else {
+                            row
+                        }
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -743,6 +846,80 @@ impl Render for PaneView {
         let empty = data
             .is_some_and(|d| d.replies.is_empty())
             .then(|| t("thread.noReplies"));
+        // The replies' children are the "load earlier" button, the note, then the replies: the divider's reply is this far in.
+        let lead = usize::from(earlier.is_some()) + usize::from(empty.is_some());
+        if std::mem::take(&mut self.jump_unread)
+            && let UnreadAt::Row(n) = unread_at
+        {
+            self.scroll.scroll_to_top_of_item(lead + n);
+        }
+        // "Jump to first unread" shows while the divider's reply is above the replies' top edge.
+        let out_of_view = match unread_at {
+            UnreadAt::Row(n) => match self.scroll.bounds_for_item(lead + n) {
+                Some(at) => at.top() < self.scroll.bounds().top(),
+                // Not laid out yet: asked again next frame.
+                None => {
+                    window.request_animation_frame();
+                    false
+                }
+            },
+            // Every loaded reply is after the marker: the divider is further back, above everything the pane holds.
+            UnreadAt::Earlier => self.scroll.offset().y < px(0.0),
+            UnreadAt::None => false,
+        };
+        let pill = out_of_view.then(|| {
+            let this = cx.entity();
+            let window_id = self.window;
+            let client = ctx.client.clone();
+            let further = unread_at == UnreadAt::Earlier;
+            tracked_box(
+                "thread-jump-unread",
+                Button::new("thread-jump-unread", t("messages.jumpUnread"))
+                    .variant(ButtonVariant::Accent)
+                    .on_click(move |_, _, cx| {
+                        let Some(client) = client.clone().filter(|_| further) else {
+                            this.update(cx, |this, cx| {
+                                this.jump_unread = true;
+                                cx.notify();
+                            });
+                            return;
+                        };
+                        // The divider is in replies not read yet: older pages are read until it is, or nothing is left.
+                        let this = this.clone();
+                        cx.spawn(async move |cx| {
+                            let failed = loop {
+                                let failed = match client.threads().load_earlier().await {
+                                    Ok(Ok(())) => None,
+                                    Ok(Err(dilla_client::ClientError::Sync(code))) => Some(code),
+                                    Ok(Err(_)) => Some("E_NETWORK".to_owned()),
+                                    Err(_) => Some("E_STOPPED".to_owned()),
+                                };
+                                let still = failed.is_none()
+                                    && unread_of(&client.state().borrow(), open)
+                                        == UnreadAt::Earlier;
+                                if !still {
+                                    break failed;
+                                }
+                            };
+                            cx.update(|cx| {
+                                this.update(cx, |this, cx| {
+                                    this.jump_unread = true;
+                                    cx.notify();
+                                });
+                                if let Some(code) = failed {
+                                    dilla_desktop_ui::components::toast::show_toast_in(
+                                        Some(window_id),
+                                        tf("shell.banner.commandError", &[("code", &code)]),
+                                        cx,
+                                    );
+                                }
+                            });
+                        })
+                        .detach();
+                    }),
+            )
+            .into_any_element()
+        });
         let rows = self
             .input
             .read(cx)
@@ -911,6 +1088,8 @@ impl Render for PaneView {
             root,
             rule: rule.map(Into::into),
             replies,
+            scroll: Some(self.scroll.clone()),
+            pill,
             log_enter: entering.log,
             earlier,
             busy: self.loading_earlier,

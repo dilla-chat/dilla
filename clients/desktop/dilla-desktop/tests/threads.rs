@@ -77,6 +77,51 @@ fn parity_threads_pane_open_b() {
     });
 }
 
+/// A GPUI-only reference (`native/threads-unread-count`): the thread under Mira's message is read up to Ada's own reply, so
+/// Bjorn's and Mira's replies are unread: the chip reads "3 replies, 2 new", the open pane header "#general, 2 new", and its accent "NEW
+/// MESSAGES" rule sits above his reply.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_threads_unread_count() {
+    native_thread("unread-count", |app| {
+        app.click("thread-chip");
+        app.wait_for("thread-close", SOON);
+    });
+}
+
+/// The unread count is on the chip before the thread is opened; the pane then has the count in its header and the divider
+/// above the first unread reply, and no pill while that reply is in view.
+#[test]
+fn the_chip_header_and_divider_carry_the_unread_thread() {
+    let mut d = launch("unread-count");
+    let text =
+        |d: &mut Driver| -> Vec<String> { d.text_lines().into_iter().map(|l| l.text).collect() };
+    assert!(
+        text(&mut d).iter().any(|l| l.contains("2 new")),
+        "the chip counts the unread reply: {:?}",
+        text(&mut d)
+    );
+    assert!(d.element("thread-new-divider").is_none(), "no pane yet");
+    d.click("thread-chip");
+    d.wait_for("thread-close", SOON);
+    d.wait_idle();
+    assert!(
+        d.element("thread-new-divider").is_some(),
+        "the pane's divider sits above the unread reply"
+    );
+    assert!(
+        text(&mut d)
+            .iter()
+            .any(|l| l.contains("#general") && l.contains("2 new")),
+        "the header counts it: {:?}",
+        text(&mut d)
+    );
+    assert!(d.element("thread-jump-unread").is_none());
+}
+
 /// Task 31: `/` typed in the thread's composer opens the command list over it. A GPUI reference since desktop polish 1
 /// (Jonas 2026-11-29): the list now starts at the pane's edge and shows whole rows, which the web's frame does not.
 #[test]

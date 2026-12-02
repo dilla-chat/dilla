@@ -995,6 +995,54 @@ impl MessageUi {
         cx.notify();
     }
 
+    /// "Jump to first unread" (the pill, Shift+PageUp): the log scrolls to the row the "new messages" divider sits above and
+    /// the row flashes ([`MessageUi::jump_to`]). While that row is not loaded the log's page grows ("load earlier") until it
+    /// is, or nothing is left. A log that holds no unread row does nothing.
+    pub fn jump_to_first_unread(&mut self, cx: &mut Context<Self>) {
+        let Some((state, client, channel)) = self
+            .ctx
+            .as_ref()
+            .and_then(|c| Some((c.state.clone(), c.client.clone(), c.channel?)))
+        else {
+            return;
+        };
+        let Some(client) = client else {
+            // A fixture has no client to read more from: the rows it holds are all there is.
+            if let Look::Found(key) = look_for_unread(&state, channel) {
+                self.jump_to(key, cx);
+            }
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let held = |client: &Client| {
+                client
+                    .state()
+                    .borrow()
+                    .timelines
+                    .get(&channel)
+                    .map(|t| t.items.len())
+            };
+            let found = reach_first_unread(
+                || look_for_unread(&client.state().borrow(), channel),
+                || {
+                    let before = held(&client);
+                    let answer = client.load_earlier(channel);
+                    let client = &client;
+                    async move {
+                        // A load that fails, or publishes nothing longer, ends the search.
+                        matches!(answer.await, Ok(Ok(()))) && held(client) > before
+                    }
+                },
+            )
+            .await;
+            let _ = this.update(cx, |this, cx| match found {
+                Some(key) => this.jump_to(key, cx),
+                None => {}
+            });
+        })
+        .detach();
+    }
+
     /// A search hit's row (Shell.tsx:1788-1793): it becomes the log's active row, and the log scrolls it to the middle of
     /// the viewport and gives it the focus on its next frame. The row does not flash.
     pub fn focus_row(&mut self, key: String, cx: &mut Context<Self>) {
@@ -1002,6 +1050,58 @@ impl MessageUi {
         self.jump = Some(key);
         self.centre = true;
         cx.notify();
+    }
+}
+
+/// What a look at `channel`'s loaded rows finds for "jump to first unread".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// The key of the first unread row.
+    Found(String),
+    /// Every loaded row is after the read marker and there are earlier ones: the first unread is further back.
+    Earlier,
+    /// Nothing is unread (or the log holds no marker).
+    Nothing,
+}
+
+/// The first unread row of `channel`'s loaded timeline (the divider's row, [`crate::screens::timeline::unread_at`]).
+pub fn look_for_unread(state: &dilla_client::state::AppState, channel: ChannelId) -> Look {
+    use crate::screens::timeline::{UnreadAt, unread_at};
+    let marker = dilla_client::state::DividerKey {
+        channel,
+        thread: None,
+    };
+    let (Some(marker), Some(timeline)) =
+        (state.dividers.get(&marker), state.timelines.get(&channel))
+    else {
+        return Look::Nothing;
+    };
+    match unread_at(timeline, *marker) {
+        UnreadAt::Row(i) => Look::Found(timeline.items[i].key.clone()),
+        UnreadAt::Earlier => Look::Earlier,
+        UnreadAt::None => Look::Nothing,
+    }
+}
+
+/// Looks until the first unread row is found: each time the row is further back than the log holds, `load` reads an earlier
+/// page (it answers whether one came in), until the row is found or nothing is left to read.
+pub async fn reach_first_unread<Fut>(
+    mut look: impl FnMut() -> Look,
+    mut load: impl FnMut() -> Fut,
+) -> Option<String>
+where
+    Fut: std::future::Future<Output = bool>,
+{
+    loop {
+        match look() {
+            Look::Found(key) => return Some(key),
+            Look::Nothing => return None,
+            Look::Earlier => {
+                if !load().await {
+                    return None;
+                }
+            }
+        }
     }
 }
 
@@ -1235,5 +1335,112 @@ mod trust_tests {
                 &[("code", "E_STOPPED")]
             ))
         );
+    }
+}
+
+#[cfg(test)]
+mod unread_tests {
+    use super::*;
+    use dilla_client::state::{DeviceId, DividerKey, TimelineItemState};
+    use std::cell::RefCell;
+
+    const CH: ChannelId = ChannelId([1; 16]);
+
+    /// Runs a future that never waits (the closures here answer at once).
+    fn ready<F: std::future::Future>(f: F) -> F::Output {
+        let mut f = std::pin::pin!(f);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        match f.as_mut().poll(&mut cx) {
+            std::task::Poll::Ready(v) => v,
+            std::task::Poll::Pending => panic!("the future waited"),
+        }
+    }
+
+    fn row(seq: u64, own: bool) -> TimelineItem {
+        TimelineItem {
+            key: format!("m{seq}"),
+            state: TimelineItemState::Ok,
+            reason: String::new(),
+            sender_user: Some(UserId([if own { 1 } else { 2 }; 16])),
+            sender_device: Some(DeviceId([1; 16])),
+            own,
+            bot: false,
+            ts: seq,
+            body: "hi".into(),
+            msg_id: Some(MessageId([seq as u8; 16])),
+            seq: Some(seq),
+            edited: false,
+            reply: None,
+            reactions: Vec::new(),
+            pinned: false,
+            attachments: Vec::new(),
+            mention: false,
+            actions: Vec::new(),
+        }
+    }
+
+    fn state_of(
+        rows: std::ops::RangeInclusive<u64>,
+        has_earlier: bool,
+        marker: u64,
+    ) -> dilla_client::state::AppState {
+        let mut state = dilla_client::state::AppState::default();
+        state.timelines.insert(
+            CH,
+            dilla_client::state::Timeline {
+                channel_id: CH,
+                group: Default::default(),
+                items: rows.map(|n| row(n, false)).collect(),
+                has_earlier,
+            },
+        );
+        state.dividers.insert(
+            DividerKey {
+                channel: CH,
+                thread: None,
+            },
+            marker,
+        );
+        state
+    }
+
+    /// The fixture timeline holds rows after the divider only (4..=6, the marker at 2, more before them): the first look says
+    /// the first unread is further back, a page load brings 1..=3 in, and the jump target is the divider's row, seq 3.
+    #[test]
+    fn jump_to_first_unread_loads_earlier_until_it_reaches_the_divider() {
+        let state = RefCell::new(state_of(4..=6, true, 2));
+        assert_eq!(look_for_unread(&state.borrow(), CH), Look::Earlier);
+        let loads = RefCell::new(0);
+        let found = ready(reach_first_unread(
+            || look_for_unread(&state.borrow(), CH),
+            || {
+                *loads.borrow_mut() += 1;
+                *state.borrow_mut() = state_of(1..=6, false, 2);
+                async { true }
+            },
+        ));
+        assert_eq!(found.as_deref(), Some("m3"));
+        assert_eq!(
+            *loads.borrow(),
+            1,
+            "one page was read, then the row was there"
+        );
+    }
+
+    /// A load that brings nothing in ends the search with no jump; a log with nothing unread never loads.
+    #[test]
+    fn the_search_ends_when_nothing_is_left_or_nothing_is_unread() {
+        let state = state_of(4..=6, true, 2);
+        let found = ready(reach_first_unread(
+            || look_for_unread(&state, CH),
+            || async { false },
+        ));
+        assert_eq!(found, None);
+        let read = state_of(1..=3, false, 3);
+        let found = ready(reach_first_unread(
+            || look_for_unread(&read, CH),
+            || async { panic!("nothing to load") },
+        ));
+        assert_eq!(found, None);
     }
 }

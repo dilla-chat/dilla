@@ -73,12 +73,15 @@ pub fn report_failure(window: gpui::WindowId, code: Option<String>, cx: &mut gpu
     }
 }
 
+/// The id of the "mark unread" action (`message-action-mark-unread-<n>`).
+pub const MARK_UNREAD: &str = "mark-unread";
+
 /// The `pin_messages` bit of a channel's permission bits (internal/server/permissions.go, `roles::perm::PIN_MESSAGES`).
 const PIN_MESSAGES: u64 = dilla_client::features::roles::perm::PIN_MESSAGES as u64;
 
 /// The actions of `item` for a reader with the channel's permission `bits` (`None`: not resolved yet).
 pub fn message_actions(item: &TimelineItem, bits: Option<u64>) -> Vec<MessageAction> {
-    let (Some(msg), Some(_seq)) = (item.msg_id, item.seq) else {
+    let (Some(msg), Some(seq)) = (item.msg_id, item.seq) else {
         return Vec::new();
     };
     if item.state != TimelineItemState::Ok {
@@ -146,6 +149,21 @@ pub fn message_actions(item: &TimelineItem, bits: Option<u64>) -> Vec<MessageAct
             run: Rc::new(move |ctx, window, cx| ask_moderate_remove(ctx, &item, window, cx)),
         });
     }
+    // Mark unread, last in the menu: the channel's read marker goes to just before this message (own messages included), and the channel is
+    // not read again until focus moves away. Offered on every readable stored message.
+    out.push(MessageAction {
+        id: SharedString::from(MARK_UNREAD),
+        label: "shell.message.markUnread",
+        icon: IconName::Eye,
+        area: Area::Messages,
+        run: Rc::new(move |ctx, window, cx| {
+            if let (Some(client), Some(channel)) = (&ctx.client, ctx.channel) {
+                let done = client.mark_unread(channel, seq);
+                let id = window.window_handle().window_id();
+                report_when_done(id, done, cx);
+            }
+        }),
+    });
     out
 }
 
@@ -305,13 +323,36 @@ mod tests {
     fn an_own_message_can_be_edited_pinned_and_deleted() {
         assert_eq!(
             ids(&item(true, false, TimelineItemState::Ok)),
-            ["edit", "pin", "delete"]
+            ["edit", "pin", "delete", MARK_UNREAD]
         );
     }
 
     #[test]
     fn someone_elses_message_can_only_be_pinned() {
-        assert_eq!(ids(&item(false, false, TimelineItemState::Ok)), ["pin"]);
+        assert_eq!(
+            ids(&item(false, false, TimelineItemState::Ok)),
+            ["pin", MARK_UNREAD]
+        );
+    }
+
+    /// "Mark unread" is on every readable stored message, own included, whatever the reader's bits; one that is pending,
+    /// deleted or not stored yet has none.
+    #[test]
+    fn mark_unread_is_offered_on_every_readable_message() {
+        for own in [true, false] {
+            for bits in [None, Some(1 | (1 << 1))] {
+                let a = message_actions(&item(own, false, TimelineItemState::Ok), bits);
+                let mark = a.iter().find(|a| a.id == MARK_UNREAD).expect("offered");
+                assert_eq!(mark.label, "shell.message.markUnread");
+            }
+        }
+        for state in [
+            TimelineItemState::Pending,
+            TimelineItemState::Failed,
+            TimelineItemState::Deleted,
+        ] {
+            assert!(ids(&item(true, false, state)).is_empty());
+        }
     }
 
     #[test]
@@ -340,10 +381,13 @@ mod tests {
                 .collect()
         };
         let read_send = 1 | (1 << 1);
-        assert_eq!(pick(false, Some(read_send)), Vec::<String>::new());
-        assert_eq!(pick(true, Some(read_send)), ["edit", "delete"]);
-        assert_eq!(pick(false, Some(read_send | PIN_MESSAGES)), ["pin"]);
-        assert_eq!(pick(false, None), ["pin"]);
+        assert_eq!(pick(false, Some(read_send)), [MARK_UNREAD]);
+        assert_eq!(pick(true, Some(read_send)), ["edit", "delete", MARK_UNREAD]);
+        assert_eq!(
+            pick(false, Some(read_send | PIN_MESSAGES)),
+            ["pin", MARK_UNREAD]
+        );
+        assert_eq!(pick(false, None), ["pin", MARK_UNREAD]);
     }
 
     /// Task 28 wave 2 (lane A), MessageItem.tsx: "remove for everyone" is another person's stored message, offered to a
@@ -359,14 +403,20 @@ mod tests {
                 .collect()
         };
         let read_send = 1 | (1 << 1);
-        assert_eq!(pick(false, Some(read_send | MANAGE)), [MODERATE_REMOVE]);
+        assert_eq!(
+            pick(false, Some(read_send | MANAGE)),
+            [MODERATE_REMOVE, MARK_UNREAD]
+        );
         assert_eq!(
             pick(false, Some(read_send | PIN_MESSAGES | MANAGE)),
-            ["pin", MODERATE_REMOVE]
+            ["pin", MODERATE_REMOVE, MARK_UNREAD]
         );
-        assert_eq!(pick(false, Some(read_send)), Vec::<String>::new());
-        assert_eq!(pick(false, None), ["pin"]);
-        assert_eq!(pick(true, Some(read_send | MANAGE)), ["edit", "delete"]);
+        assert_eq!(pick(false, Some(read_send)), [MARK_UNREAD]);
+        assert_eq!(pick(false, None), ["pin", MARK_UNREAD]);
+        assert_eq!(
+            pick(true, Some(read_send | MANAGE)),
+            ["edit", "delete", MARK_UNREAD]
+        );
         let a = message_actions(&item(false, false, TimelineItemState::Ok), Some(MANAGE));
         assert_eq!(a[0].label, "shell.message.moderateRemove");
         // A message not stored (no seq) or not readable offers nothing.

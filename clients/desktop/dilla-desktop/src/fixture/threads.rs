@@ -9,8 +9,8 @@
 use std::collections::{HashMap, HashSet};
 
 use dilla_client::features::threads::THREAD_PAGE;
-use dilla_client::state::AppState;
 use dilla_client::state::threads::{ThreadData, ThreadSummary};
+use dilla_client::state::{AppState, DividerKey, TimelineItemState};
 use dilla_client::testing::spec::WorldSpec;
 
 /// Maps the facet into `state`: every channel timeline loses its thread replies, and `threads` gains one thread per root
@@ -27,6 +27,7 @@ pub(super) fn apply(world: &WorldSpec, _viewer: &str, state: &mut AppState) {
     }
     let mut summaries = HashMap::new();
     let mut threads = HashMap::new();
+    let mut dividers = Vec::new();
     for (channel, timeline) in &mut state.timelines {
         let (held, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut timeline.items)
             .into_iter()
@@ -49,6 +50,32 @@ pub(super) fn apply(world: &WorldSpec, _viewer: &str, state: &mut AppState) {
             items.sort_by_key(|i| i.ts);
             let count = u32::try_from(items.len()).unwrap_or(u32::MAX);
             let last_ts = items.last().map_or(0, |i| i.ts);
+            // The thread's read marker as its pane would open with it: the replies of others after it are the unread count
+            // the thread's chip and header show, and the divider sits before the first.
+            let marker = world
+                .read
+                .iter()
+                .find(|r| r.thread.as_deref() == Some(root_key))
+                .and_then(|r| items.iter().find(|i| i.key == r.after))
+                .and_then(|i| i.seq);
+            let unread = marker.map_or(0, |m| {
+                let n = items
+                    .iter()
+                    .filter(|i| {
+                        i.state == TimelineItemState::Ok && !i.own && i.seq.is_some_and(|s| s > m)
+                    })
+                    .count();
+                u32::try_from(n).unwrap_or(u32::MAX)
+            });
+            if let Some(m) = marker {
+                dividers.push((
+                    DividerKey {
+                        channel: *channel,
+                        thread: Some(root_id),
+                    },
+                    m,
+                ));
+            }
             // The open thread's first read is the newest page, with more before it once the read filled the page
             // (threads.ts `THREAD_PAGE`), as the channel's own page above.
             let page = THREAD_PAGE as usize;
@@ -62,7 +89,7 @@ pub(super) fn apply(world: &WorldSpec, _viewer: &str, state: &mut AppState) {
                     ThreadSummary {
                         count,
                         last_ts,
-                        unread: 0,
+                        unread,
                         mentions: 0,
                     },
                 );
@@ -78,6 +105,7 @@ pub(super) fn apply(world: &WorldSpec, _viewer: &str, state: &mut AppState) {
             );
         }
     }
+    state.dividers.extend(dividers);
     state.threads.summaries = summaries;
     state.threads.threads = threads;
 }

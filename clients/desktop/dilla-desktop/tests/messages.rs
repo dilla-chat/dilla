@@ -272,12 +272,72 @@ mod driven {
         .unwrap_or_else(|e| panic!("messages/webhook-post differs from its golden shot: {e}"));
     }
 
+    /// A GPUI-only reference (`native/messages-new-divider`): the channel opened with its read marker after Mira's third
+    /// message, so the accent "NEW MESSAGES" rule sits above Björn's, the first of someone else's after it (Ada's own message
+    /// at 4 does not open it).
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_new_divider() {
+        dilla_parity::screen::assert_native_screen(
+            &fixture("new-divider"),
+            "messages-new-divider",
+            |_| {},
+        )
+        .unwrap_or_else(|e| panic!("messages/new-divider differs from its golden shot: {e}"));
+    }
+
     fn launch(name: &str) -> Driver {
         let path = fixture(name);
         let loaded = dilla_parity::fixture::load(&path, dilla_parity::Os::Linux).unwrap();
         let mut d = Driver::launch_fixture(&path, loaded.shot_path.as_deref(), &[]);
         d.wait_idle();
         d
+    }
+
+    /// The divider is in view in a short log: no pill. In a long log opened at its end, with the divider far above the
+    /// viewport, the pill shows in the log's top edge, and pressing it brings the divider into view (and the pill goes).
+    #[test]
+    fn the_pill_shows_while_the_divider_is_out_of_view_and_jumps_to_it() {
+        let mut d = launch("new-divider");
+        assert!(d.element("jump-unread").is_none(), "the divider is in view");
+        let mut d = launch("new-divider-long");
+        let pill = d
+            .element("jump-unread")
+            .expect("the divider is above the viewport");
+        assert!(
+            pill.y < 40.0 + 45.0 + 16.0,
+            "in the log's top edge: {pill:?}"
+        );
+        d.click("jump-unread");
+        d.wait_idle();
+        assert!(
+            d.element("jump-unread").is_none(),
+            "the divider is in view after the jump"
+        );
+    }
+
+    /// Shift+PageUp does the pill's jump from the log's keyboard focus; plain PageUp only scrolls (the pill stays).
+    #[test]
+    fn shift_page_up_jumps_to_the_first_unread() {
+        let mut d = launch("new-divider-long");
+        assert!(d.element("jump-unread").is_some());
+        d.click("message-row-39");
+        d.wait_idle();
+        d.press("pageup");
+        d.wait_idle();
+        assert!(
+            d.element("jump-unread").is_some(),
+            "PageUp scrolled a page, the divider is still far above"
+        );
+        d.press("shift-pageup");
+        d.wait_idle();
+        assert!(
+            d.element("jump-unread").is_none(),
+            "Shift+PageUp brought the divider into view"
+        );
     }
 
     /// Saves the frame when `DILLA_SHOT_DIR` names a directory (for a person reading a failure).

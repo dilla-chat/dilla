@@ -230,7 +230,7 @@ fn keyboard_user_settings_focus_order(cx: &mut TestAppContext) {
 /// list in `keyboard_table_matches_bindings`).
 #[test]
 fn keyboard_user_settings_every_shortcut_is_a_keystroke() {
-    assert_eq!(SHORTCUTS.len(), 7);
+    assert_eq!(SHORTCUTS.len(), 8);
     for s in SHORTCUTS {
         let k = gpui::Keystroke::parse(s.keystroke).expect(s.keystroke);
         assert!(!k.key.is_empty(), "{}", s.keystroke);
@@ -257,6 +257,7 @@ fn keyboard_table_follows_the_registered_bindings(cx: &mut TestAppContext) {
             "signalSettings.keyboard.close" => None,
             "signalSettings.keyboard.jump" => Some("dilla_shell::JumpToPresent"),
             "keyboard.dmCallAction" => Some("dilla_shell::CallOpenDm"),
+            "keyboard.jumpUnreadAction" => Some("message_log::JumpUnread"),
             other => panic!("{other}: a Settings -> Keyboard row this test does not know"),
         }
     };
@@ -312,6 +313,7 @@ fn every_printed_chord_is_bound_on_every_platform(cx: &mut TestAppContext) {
             "Ctrl" => "ctrl".to_owned(),
             "Alt" => "alt".to_owned(),
             "Esc" => "escape".to_owned(),
+            "Page Up" => "pageup".to_owned(),
             other => other.to_ascii_lowercase(),
         }
     };

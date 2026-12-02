@@ -4,8 +4,8 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
-    relative,
+    ParentElement, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, relative,
 };
 use std::rc::Rc;
 
@@ -24,6 +24,9 @@ const HEAD_GAP: f32 = 8.0;
 const GLYPH: f32 = 14.0;
 const CLOSE_BOX: f32 = 32.0;
 const CLOSE_GLYPH: f32 = 15.0;
+/// The "jump to first unread" pill's distance from the replies' top edge.
+const PILL_TOP: f32 = 6.0;
+
 /// The root: `padding: 14px 14px 0`, at most 40% of the scroll area.
 const ROOT_TOP: f32 = 14.0;
 const ROOT_MAX: f32 = 0.4;
@@ -63,6 +66,10 @@ pub struct PaneParts {
     /// "3 replies", drawn uppercase; `None` draws no rule.
     pub rule: Option<SharedString>,
     pub replies: Vec<AnyElement>,
+    /// The replies' scroll handle, when the screen needs the scroll (to jump to a row, to know what is out of view).
+    pub scroll: Option<ScrollHandle>,
+    /// A button over the replies' top edge ("Jump to first unread"), drawn while the screen wants it.
+    pub pill: Option<AnyElement>,
     /// The log's own entrance (`d-log-fade`, `d-log-rise`, MessageLog.css:3-4) as it stands: its opacity and its offset down
     /// in px; `None` once over, or with reduced motion.
     pub log_enter: Option<(f32, f32)>,
@@ -200,6 +207,10 @@ pub fn pane(parts: PaneParts) -> impl IntoElement {
         Some((opacity, offset)) => replies.relative().top(px(offset)).opacity(opacity),
         None => replies,
     };
+    let replies = match &parts.scroll {
+        Some(handle) => replies.track_scroll(handle),
+        None => replies,
+    };
     let replies = replies
         .children(parts.earlier)
         .children(parts.empty.map(|note| {
@@ -230,7 +241,26 @@ pub fn pane(parts: PaneParts) -> impl IntoElement {
                 .min_w_0()
                 .children(root)
                 .children(rule)
-                .child(replies),
+                .child(
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .child(replies)
+                        .children(parts.pill.map(|pill| {
+                            div()
+                                .absolute()
+                                .top(px(PILL_TOP))
+                                .left_0()
+                                .right_0()
+                                .flex()
+                                .justify_center()
+                                .child(pill)
+                        })),
+                ),
         )
         .child(div().flex_none().min_w_0().child(parts.composer))
 }

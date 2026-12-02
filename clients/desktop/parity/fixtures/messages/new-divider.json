@@ -1,0 +1,110 @@
+{
+  "name": "messages/new-divider",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "ada",
+  "route": "/c/{midgard}/{midgard/general}",
+  "clock": 1794481800,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          },
+          {
+            "id": "afk",
+            "kind": "voice",
+            "name": "AFK",
+            "system": true,
+            "position": 1073741824
+          }
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "key": "m1",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481700,
+        "body": "the staging deploy is done"
+      },
+      {
+        "key": "m2",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794481708,
+        "body": "thanks, checking the dashboards"
+      },
+      {
+        "key": "m3",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481716,
+        "body": "all green on my side"
+      },
+      {
+        "key": "m4",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794481730,
+        "body": "merging the voice fix now"
+      },
+      {
+        "key": "m5",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481744,
+        "body": "I pushed the retry change for the sealed commands"
+      },
+      {
+        "key": "m6",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481752,
+        "body": "can you take a look at the failing e2e?"
+      },
+      {
+        "key": "m7",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481761,
+        "body": "looking, it is the AFK test again"
+      }
+    ],
+    "read": [
+      {
+        "channel": "midgard/general",
+        "after": "m3"
+      }
+    ]
+  },
+  "steps": []
+}

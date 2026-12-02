@@ -93,6 +93,8 @@ const WELCOME_TILE: f32 = 42.0;
 const WELCOME_TITLE_GAP: f32 = 10.0;
 const DIVIDER_PAD: f32 = 4.0;
 const DIVIDER_GAP: f32 = 10.0;
+/// The "jump to first unread" pill's distance from the log's top edge.
+const PILL_TOP: f32 = 8.0;
 /// MessageLog.css `.d-message-log__earlier`: the 32px button (Button.css `.d-btn`); its `margin-bottom:
 /// var(--group-gap)` steps with the density ([`Density::group_gap`]).
 const EARLIER_HEIGHT: f32 = 32.0;
@@ -174,6 +176,57 @@ pub fn centred_offset(top: f32, height: f32, viewport: f32, inner: f32) -> f32 {
     (top + height / 2.0 - viewport / 2.0).clamp(0.0, (inner - viewport).max(0.0))
 }
 
+/// The first item of the log the reader has not read: `state Ok`, not their own, and stored after `last_read` (the read
+/// marker the view opened with). The "new messages" divider sits above it.
+pub fn divider_before(items: &[TimelineItem], last_read: u64) -> Option<usize> {
+    items.iter().position(|i| {
+        i.state == TimelineItemState::Ok && !i.own && i.seq.is_some_and(|s| s > last_read)
+    })
+}
+
+/// Where the first unread message is, in the rows the log holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnreadAt {
+    /// Nothing the log holds is unread.
+    None,
+    /// The row at this index is the first unread: the divider is above it.
+    Row(usize),
+    /// Every row the log holds is after the marker and the history has more: the first unread is further back.
+    Earlier,
+}
+
+/// [`divider_before`] for loaded rows (`has_earlier`: the history holds more before them). The divider is only certain once
+/// the rows hold the read boundary: one at or before the marker, or the history's true start; until then the first unread
+/// may be in the rows not loaded.
+pub fn unread_among(items: &[TimelineItem], has_earlier: bool, last_read: u64) -> UnreadAt {
+    let Some(i) = divider_before(items, last_read) else {
+        return UnreadAt::None;
+    };
+    let boundary = !has_earlier || items.iter().any(|i| i.seq.is_some_and(|s| s <= last_read));
+    if boundary {
+        UnreadAt::Row(i)
+    } else {
+        UnreadAt::Earlier
+    }
+}
+
+/// [`unread_among`] for a loaded timeline.
+pub fn unread_at(timeline: &Timeline, last_read: u64) -> UnreadAt {
+    unread_among(&timeline.items, timeline.has_earlier, last_read)
+}
+
+/// The log's "new messages" divider for `channel`: the marker its view opened with ([`dilla_client::state::DividerKey`]).
+fn unread_in(state: &AppState, channel: ChannelId) -> UnreadAt {
+    let key = dilla_client::state::DividerKey {
+        channel,
+        thread: None,
+    };
+    match (state.dividers.get(&key), state.timelines.get(&channel)) {
+        (Some(marker), Some(t)) => unread_at(t, *marker),
+        _ => UnreadAt::None,
+    }
+}
+
 /// What the log draws for one item.
 struct Shown<'a> {
     item: &'a TimelineItem,
@@ -181,6 +234,8 @@ struct Shown<'a> {
     /// A follow-up that keeps a head line of its marks ([`marks_head`]).
     marks: bool,
     divider: Option<String>,
+    /// The "new messages" divider is above this row.
+    new_divider: bool,
     last: bool,
     /// The body: its height now (from the memo), its elements only when the row is drawn.
     body: Plan,
@@ -206,6 +261,7 @@ impl Shown<'_> {
             body: self.body.height(),
             extras: self.extras_height,
             divider: self.divider.is_some(),
+            new_divider: self.new_divider,
         }
     }
 }
@@ -260,6 +316,8 @@ struct RowShape {
     extras: f32,
     /// A day divider above the row.
     divider: bool,
+    /// The "new messages" divider above the row (the day divider, when both, sits above it).
+    new_divider: bool,
 }
 
 /// Each row's top, from `start`, and the end of the last row: a divider, then the row, one after another.
@@ -268,6 +326,9 @@ fn row_tops(start: f32, rows: &[RowShape], d: Density) -> (Vec<f32>, f32) {
     let mut tops = Vec::with_capacity(rows.len());
     for r in rows {
         if r.divider {
+            y += divider_height(d);
+        }
+        if r.new_divider {
             y += divider_height(d);
         }
         tops.push(y);
@@ -1142,13 +1203,22 @@ impl Placer {
 
     /// A day divider at `top`, `width` wide: the tracked label, then a rule to the right padding.
     fn divider(&mut self, top: f32, width: f32, label: String) {
+        self.rule(top, width, label, color::FG_3, color::HAIRLINE);
+    }
+
+    /// The "new messages" divider: the day divider's label and rule, in the accent.
+    fn new_divider(&mut self, top: f32, width: f32, label: String) {
+        self.rule(top, width, label, color::ACCENT, color::ACCENT);
+    }
+
+    fn rule(&mut self, top: f32, width: f32, label: String, ink: gpui::Hsla, rule: gpui::Hsla) {
         let label = label.to_uppercase();
         let size = text::MICRO;
         let label_width =
             label.chars().count() as f32 * f32::from(size) * (MONO_ADVANCE + LABEL_TRACKING_WIDE);
         let lh = line_height(size, self.density.line_height());
         self.line(
-            line(label, size, lh, color::FG_3)
+            line(label, size, lh, ink)
                 .weight(font::WEIGHT_LABEL)
                 .tracking(LABEL_TRACKING_WIDE),
             WELCOME_X,
@@ -1161,7 +1231,7 @@ impl Placer {
             div()
                 .w(px((width - WELCOME_X - rule_x).max(0.0)))
                 .h(len(1.))
-                .bg(color::HAIRLINE),
+                .bg(rule),
         );
     }
 }
@@ -1757,6 +1827,8 @@ pub fn render(
         motion::remount_log(cx, window_id, LOG_SCOPE);
     }
     let privates = crate::screens::commands::private_results(ctx, width, window, cx);
+    // The marker the view opened with (captured before the channel was read): where the "new messages" divider sits.
+    let unread = unread_in(state, channel.id);
     let mut shown = Vec::with_capacity(items.len());
     for (n, item) in items.iter().enumerate() {
         let prev = n.checked_sub(1).map(|p| items[p]);
@@ -1818,6 +1890,7 @@ pub fn render(
             grouped,
             marks: grouped && marks_head(state, channel.community_id, item),
             divider: starts_day(prev, item, clock).then(|| day_label(item.ts, clock)),
+            new_divider: unread == UnreadAt::Row(n),
             last,
             body: laid,
             extras: Some(extras),
@@ -1918,6 +1991,13 @@ pub fn render(
         }
     }
     let (tops, rows_bottom) = row_tops(y, &shapes, density);
+    // The "new messages" divider's top: above its row, under the row's day divider.
+    let unread_top = match unread {
+        UnreadAt::Row(i) => tops.get(i).map(|top| top - divider_height(density)),
+        // Above the first row: the first unread message is in rows the log does not hold yet.
+        UnreadAt::Earlier => Some(0.0),
+        UnreadAt::None => None,
+    };
     // What the log was last drawn with, to keep the reader's place when earlier rows come in front.
     let first_key = items.first().map(|i| i.key.clone());
     let (prev_first, prev_height) = {
@@ -2070,8 +2150,20 @@ pub fn render(
     // which is only drawn): the player is read for these while the Bot is in the room (Decision D10).
     let mut cards_on_screen = std::collections::BTreeSet::new();
     for (s, top) in shown.into_iter().zip(tops) {
+        let below_new = if s.new_divider {
+            divider_height(density)
+        } else {
+            0.0
+        };
         if let Some(label) = s.divider.clone() {
-            placer.divider(top - divider_height(density), width, label);
+            placer.divider(top - below_new - divider_height(density), width, label);
+        }
+        if s.new_divider {
+            placer.new_divider(
+                top - divider_height(density),
+                width,
+                t("messages.newDivider").to_owned(),
+            );
         }
         let bottom = top + s.shape().height(density);
         let editing = matches!(s.body, Plan::Editor(_));
@@ -2152,7 +2244,26 @@ pub fn render(
         log
     };
     let to_top = (scroll.clone(), on_wheel.clone(), focus.clone(), ui.clone());
-    log.key_context("MessageLog")
+    // "Jump to first unread" shows while the divider is above the viewport, in the log's top edge.
+    let pill = (viewport > 0.0 && unread_top.is_some_and(|top| top < at)).then(|| {
+        let ui = ui.clone();
+        div()
+            .absolute()
+            .top(px(PILL_TOP))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(crate::tracked_box(
+                "jump-unread",
+                Button::new("jump-unread", t("messages.jumpUnread"))
+                    .variant(ButtonVariant::Accent)
+                    .on_click(move |_, _, cx| ui.update(cx, |u, cx| u.jump_to_first_unread(cx))),
+            ))
+    });
+    let jump_unread = (focus.clone(), ui.clone());
+    let log = log
+        .key_context("MessageLog")
         .track_focus(&focus)
         .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
             // A focusable control inside (a reaction chip, a button) took the focus on this press already (GPUI marks
@@ -2196,6 +2307,17 @@ pub fn render(
             }
         })
         .on_action(move |_: &PageUp, _, _| page(&pager, -1.0))
+        // Shift+PageUp: the first unread message, from the log or a row of it (not from a field inside the log).
+        .on_action(move |_: &JumpUnread, window, cx| {
+            let (log, ui) = &jump_unread;
+            let ours = log.is_focused(window)
+                || ui.read(cx).row_focus.values().any(|h| h.is_focused(window));
+            if !ours {
+                cx.propagate();
+                return;
+            }
+            ui.update(cx, |u, cx| u.jump_to_first_unread(cx));
+        })
         .on_action({
             let pager = scroll.clone();
             move |_: &PageDown, _, _| page(&pager, 1.0)
@@ -2221,10 +2343,14 @@ pub fn render(
                 Some((opacity, offset)) => content.top(px(offset)).opacity(opacity),
                 None => content,
             }
-        })
+        });
+    div().relative().size_full().child(log).children(pill)
 }
 
-gpui::actions!(message_log, [PageUp, PageDown, LogTop, FocusComposer]);
+gpui::actions!(
+    message_log,
+    [PageUp, PageDown, LogTop, JumpUnread, FocusComposer]
+);
 
 /// PageUp and PageDown scroll the log by a viewport less a few lines.
 fn page(scroll: &ScrollHandle, direction: f32) {
@@ -2948,6 +3074,7 @@ mod tests {
             body: lh,
             extras,
             divider: false,
+            new_divider: false,
         };
         let follow = RowShape {
             grouped: true,
@@ -2957,6 +3084,7 @@ mod tests {
             body: 2.0 * lh,
             extras: 0.0,
             divider: true,
+            new_divider: false,
         };
         let (plain, plain_end) = row_tops(
             12.0,
@@ -2989,6 +3117,7 @@ mod tests {
             body: lh,
             extras: 0.0,
             divider: false,
+            new_divider: false,
         };
         let tall = RowShape {
             body: lh + 70.0,
@@ -3373,5 +3502,89 @@ mod tests {
         let p = markdown::parse_count();
         prep(&memo, &state, 400.0);
         assert_eq!(markdown::parse_count(), p + 6, "the rows parse again");
+    }
+
+    /// Items 1 to 6, the 4th the reader's own.
+    fn six() -> Vec<TimelineItem> {
+        (1..=6)
+            .map(|n| {
+                let mut i = item(2, n);
+                i.own = n == 4;
+                i
+            })
+            .collect()
+    }
+
+    /// The divider sits above the first message from someone else the reader has not read: the own message at 4 is
+    /// skipped, 5 is the first.
+    #[test]
+    fn divider_sits_above_the_first_unread_from_someone_else() {
+        let items = six();
+        assert_eq!(divider_before(&items, 3), Some(4));
+        assert_eq!(items[4].seq, Some(5));
+        // A message that does not read (a removed one) does not open it either.
+        let mut odd = six();
+        odd[4].state = TimelineItemState::Deleted;
+        assert_eq!(divider_before(&odd, 3), Some(5));
+    }
+
+    #[test]
+    fn no_divider_when_nothing_is_unread() {
+        let items = six();
+        assert_eq!(
+            divider_before(&items, 3),
+            Some(4),
+            "with the marker before it, there is one"
+        );
+        assert_eq!(divider_before(&items, 6), None);
+        // Only the reader's own message is after the marker.
+        assert_eq!(divider_before(&items[..4], 3), None);
+        assert_eq!(divider_before(&[], 0), None);
+    }
+
+    /// The marker the view opened with does not move as messages arrive, so neither does the divider's place.
+    #[test]
+    fn the_divider_stays_put_as_messages_arrive() {
+        let mut items = six();
+        let before = divider_before(&items, 3);
+        assert_eq!(before, Some(4));
+        items.push(item(2, 7));
+        items.push(item(3, 8));
+        assert_eq!(divider_before(&items, 3), before);
+    }
+
+    /// Until the rows hold the read boundary the first unread may be further back: the divider is not drawn at the first
+    /// loaded row then, and "jump to first unread" loads earlier.
+    #[test]
+    fn the_divider_waits_for_the_read_boundary() {
+        let held: Vec<TimelineItem> = (4..=6).map(|n| item(2, n)).collect();
+        assert_eq!(unread_among(&held, true, 2), UnreadAt::Earlier);
+        assert_eq!(unread_among(&held, false, 2), UnreadAt::Row(0));
+        assert_eq!(unread_among(&six(), true, 3), UnreadAt::Row(4));
+        assert_eq!(unread_among(&six(), true, 6), UnreadAt::None);
+    }
+
+    /// The divider takes a line of its own above its row, under the row's day divider.
+    #[test]
+    fn the_new_divider_moves_its_row_down_by_one_divider() {
+        let lh = body_line();
+        let one = RowShape {
+            grouped: false,
+            marks: false,
+            last: false,
+            before: 0.0,
+            body: lh,
+            extras: 0.0,
+            divider: false,
+            new_divider: false,
+        };
+        let marked = RowShape {
+            new_divider: true,
+            ..one
+        };
+        let (plain, _) = row_tops(0.0, &[one, one], Density::Regular);
+        let (with, _) = row_tops(0.0, &[one, marked], Density::Regular);
+        assert_eq!(with[0], plain[0]);
+        assert!((with[1] - plain[1] - divider_height(Density::Regular)).abs() < 1e-4);
     }
 }
