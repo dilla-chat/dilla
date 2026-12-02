@@ -3679,3 +3679,115 @@ func (r *Repo) DeleteMemberTimeout(ctx context.Context, cid, uid id.ID) error {
 	}
 	return nil
 }
+
+// voiceModerationReader is the read pool, or the transaction inside Tx.
+func (r *Repo) voiceModerationReader() interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+} {
+	if r.tx != nil {
+		return r.tx
+	}
+	return r.read
+}
+
+// GetVoiceModeration answers ErrNotFound when the member is neither muted nor deafened.
+func (r *Repo) GetVoiceModeration(ctx context.Context, community, user id.ID) (store.VoiceModerationRow, error) {
+	var v store.VoiceModerationRow
+	var muted, deafened int64
+	err := r.voiceModerationReader().QueryRowContext(ctx, `SELECT community_id,user_id,by_user,muted,deafened,updated FROM voice_moderation WHERE community_id=? AND user_id=?`, community, user).
+		Scan(&v.CommunityID, &v.UserID, &v.ByUser, &muted, &deafened, &v.Updated)
+	if err != nil {
+		return store.VoiceModerationRow{}, wrap(err)
+	}
+	v.Muted, v.Deafened = muted == 1, deafened == 1
+	return v, nil
+}
+
+// PutVoiceModeration upserts v; both flags false deletes the row.
+func (r *Repo) PutVoiceModeration(ctx context.Context, v store.VoiceModerationRow) error {
+	if !v.Muted && !v.Deafened {
+		_, err := r.writeQuery().ExecContext(ctx, `DELETE FROM voice_moderation WHERE community_id=? AND user_id=?`, v.CommunityID, v.UserID)
+		return wrap(err)
+	}
+	_, err := r.writeQuery().ExecContext(ctx, `INSERT INTO voice_moderation(community_id,user_id,muted,deafened,by_user,updated) VALUES(?,?,?,?,?,?) ON CONFLICT(community_id,user_id) DO UPDATE SET muted=excluded.muted,deafened=excluded.deafened,by_user=excluded.by_user,updated=excluded.updated`,
+		v.CommunityID, v.UserID, boolInt(v.Muted), boolInt(v.Deafened), v.ByUser, v.Updated)
+	return wrap(err)
+}
+
+// ListVoiceModeration answers the community's rows by user id.
+func (r *Repo) ListVoiceModeration(ctx context.Context, community id.ID) ([]store.VoiceModerationRow, error) {
+	rows, err := r.voiceModerationReader().QueryContext(ctx, `SELECT community_id,user_id,by_user,muted,deafened,updated FROM voice_moderation WHERE community_id=? ORDER BY user_id`, community)
+	if err != nil {
+		return nil, wrap(err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []store.VoiceModerationRow{}
+	for rows.Next() {
+		var v store.VoiceModerationRow
+		var muted, deafened int64
+		if err := rows.Scan(&v.CommunityID, &v.UserID, &v.ByUser, &muted, &deafened, &v.Updated); err != nil {
+			return nil, err
+		}
+		v.Muted, v.Deafened = muted == 1, deafened == 1
+		out = append(out, v)
+	}
+	return out, wrap(rows.Err())
+}
+
+// PutVoiceModerationEvent appends v and, in the same transaction, deletes the community's events
+// older than store.VoiceModerationEventRetention before v.At.
+func (r *Repo) PutVoiceModerationEvent(ctx context.Context, v store.VoiceModerationEventRow) (int64, error) {
+	if !r.inTx {
+		var seq int64
+		err := r.Tx(ctx, func(tx store.Repository) error {
+			var err error
+			seq, err = tx.PutVoiceModerationEvent(ctx, v)
+			return err
+		})
+		return seq, err
+	}
+	if _, err := r.tx.ExecContext(ctx, `DELETE FROM voice_moderation_events WHERE community_id=? AND at<?`, v.CommunityID, v.At-store.VoiceModerationEventRetention); err != nil {
+		return 0, wrap(err)
+	}
+	var to any
+	if v.ToChannelID != nil {
+		to = *v.ToChannelID
+	}
+	var seq int64
+	err := r.tx.QueryRowContext(ctx, `INSERT INTO voice_moderation_events(event_id,community_id,actor,target,action,channel_id,to_channel_id,at) VALUES(?,?,?,?,?,?,?,?) RETURNING seq`,
+		v.EventID, v.CommunityID, v.Actor, v.Target, int64(v.Action), v.ChannelID, to, v.At).Scan(&seq)
+	if err != nil {
+		return 0, wrap(err)
+	}
+	return seq, nil
+}
+
+// ListVoiceModerationEvents answers at most limit of the community's events with Seq > afterSeq and
+// At >= since, by Seq.
+func (r *Repo) ListVoiceModerationEvents(ctx context.Context, community id.ID, afterSeq, since int64, limit int32) ([]store.VoiceModerationEventRow, error) {
+	rows, err := r.voiceModerationReader().QueryContext(ctx, `SELECT seq,event_id,community_id,actor,target,action,channel_id,to_channel_id,at FROM voice_moderation_events WHERE community_id=? AND seq>? AND at>=? ORDER BY seq LIMIT ?`, community, afterSeq, since, limit)
+	if err != nil {
+		return nil, wrap(err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []store.VoiceModerationEventRow{}
+	for rows.Next() {
+		var v store.VoiceModerationEventRow
+		var action int64
+		var to []byte
+		if err := rows.Scan(&v.Seq, &v.EventID, &v.CommunityID, &v.Actor, &v.Target, &action, &v.ChannelID, &to, &v.At); err != nil {
+			return nil, err
+		}
+		if to != nil {
+			var t id.ID
+			if err := t.Scan(to); err != nil {
+				return nil, err
+			}
+			v.ToChannelID = &t
+		}
+		v.Action = uint8(action) // the column CHECK holds it to 1..6
+		out = append(out, v)
+	}
+	return out, wrap(rows.Err())
+}

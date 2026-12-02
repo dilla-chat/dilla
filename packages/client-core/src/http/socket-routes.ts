@@ -137,6 +137,8 @@ export const SOCKET_ROUTES: readonly SocketRoute[] = [
   { method: 'GET', pattern: '/v1/communities/{id}/self-roles' },
   { method: 'PUT', pattern: '/v1/communities/{id}/self-roles/policy' },
   { method: 'PUT', pattern: '/v1/communities/{id}/self-roles/{role_id}' },
+  { method: 'GET', pattern: '/v1/communities/{id}/voice-moderation' },
+  { method: 'PUT', pattern: '/v1/communities/{id}/voice-moderation/{user_id}' },
   { method: 'GET', pattern: '/v1/devices' },
   { method: 'POST', pattern: '/v1/devices' },
   { method: 'DELETE', pattern: '/v1/devices/{device_id}' },

@@ -67,6 +67,10 @@ var DumpTables = []string{
 	"communities", "members", "community_member_episodes", "community_member_timeouts", "manual_warning_actions", "roles", "member_roles", "member_role_grant_sources", "self_role_policy",
 	// 031_moderation_removals.sql: permanent per-group markers reference both communities and groups.
 	"moderation_removal_heads", "moderation_removals",
+	// 052_voice_moderation.sql (batch 4): a member's server mute and deafen and the voice moderation
+	// feed. Their parents are communities and users; a restore that dropped voice_moderation would
+	// lift every server mute.
+	"voice_moderation", "voice_moderation_events",
 	// 006a_channels.sql, appended by Plan 2 task 2. Its parent is communities; its
 	// self-reference (parent_id) is checked at the end of the one COPY statement
 	// that replays the table, so the rows' order within it does not matter.

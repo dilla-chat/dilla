@@ -61,8 +61,8 @@ per-process `boot_id`, the last in `ready`; a restart changes it), the client do
 it fails with `E_OUTCOME_UNKNOWN`, and the caller's own lost-answer handling (for a message, the catch-up that
 proves whether the upload exists) decides. A graceful shutdown lets running requests finish and answer first.
 The community area is socket-only too: communities (`/v1/communities`, `/v1/communities/{id}` and its
-members, permissions, join, leave, owner, presence, AFK and `afk/settings`, channels, invites, bans, member
-timeouts and warnings, roles, self-roles, role panels and the Bot join role), channels
+members, permissions, join, leave, owner, presence, AFK and `afk/settings`, channels, invites, bans, voice
+moderation, member timeouts and warnings, roles, self-roles, role panels and the Bot join role), channels
 (`/v1/channels/{id}`, its permissions, members and overwrites), `/v1/roles/{id}`, `DELETE /v1/invites/{id}`,
 `/v1/admin/…` (audit, diagnostics, a blob purge and a user disable), the GIF picker (`GET /v1/communities/{id}/gifs`,
 `…/gifs/key`, `…/gifs/rating`, `…/gifs/search`) and the human-facing Bot admin routes
@@ -626,6 +626,7 @@ full contract.
 | channels | `POST/GET /v1/communities/{id}/channels`, `GET/PATCH/DELETE /v1/channels/{id}`, `PUT /v1/channels/{id}/overwrites/{kind}/{target_id}`, `DELETE` the same, `GET /v1/channels/{id}/members`, `PUT/DELETE /v1/channels/{id}/members/{user_id}` |
 | roles | `POST /v1/communities/{id}/roles`, `PATCH/DELETE /v1/roles/{id}`, `PUT/DELETE /v1/communities/{id}/members/{user_id}/roles/{role_id}` |
 | bans | `PUT /v1/communities/{id}/bans/{user_id}`, `DELETE` the same, `GET /v1/communities/{id}/bans` |
+| voice moderation | `PUT /v1/communities/{id}/voice-moderation/{user_id}` `[muted, deafened]`, `GET /v1/communities/{id}/voice-moderation`; see § Voice moderation |
 | invites | `POST /v1/communities/{id}/invites`, `GET /v1/communities/{id}/invites`, `DELETE /v1/invites/{id}` |
 | DMs | `POST /v1/dms` `[recipients([bstr16])]` → `[channel_id]`; `GET /v1/dms` |
 | readable | `POST /v1/channels/{id}/messages` `[envelope(bstr)]` → `[seq, franking_tag, recv_ts]`; `GET /v1/channels/{id}/messages?from=`; `PATCH`/`DELETE /v1/channels/{id}/messages/{seq}`; `GET /v1/channels/{id}/search?q=&limit=&before=`; `PUT /v1/channels/{id}/read-state` |
@@ -901,6 +902,53 @@ the kick needs `kick_members` (§ Permissions); `403 E_FORBIDDEN` otherwise.
   user the channel ACL no longer admits and that no outstanding instance `Remove` targets.
 - Every ban, lift and kick writes an audit row naming the moderator (`ban.create`, `ban.delete`,
   `member.kick`).
+
+### Voice moderation
+
+A moderator can server mute and server deafen a member of a community. Both are stored per member
+and community, apply in every voice channel of the community, and are enforced by the SFU through the
+member's call grant, so a modified client cannot get around them. DM and group-DM calls have no roles
+and are out of scope. Every route below is `E`; a caller who is not a member of the community answers
+`404 E_NOT_FOUND` exactly as an unknown community does.
+
+| Method and path | Request | Response | Permission |
+|---|---|---|---|
+| `PUT /v1/communities/{id}/voice-moderation/{user_id}` | `[muted(uint), deafened(uint)]`, each `0` or `1` | `204`; sets both flags (`[0, 0]` lifts both); `400 E_INVALID_REQUEST` for any other body; `404 E_NOT_FOUND` when the target is not a member; `403 E_FORBIDDEN` without the permission or the rank | `mute_members` community-wide, and the rank rule of § Bans |
+| `GET /v1/communities/{id}/voice-moderation` | — | `200 [[user_id(bstr16), flags(uint)]]`: every member who is server muted or deafened, sorted by `user_id`; `flags` is `1` muted, `2` deafened, `3` both | community membership |
+
+- **Who may.** Mute and deafen apply community-wide, so setting or lifting either needs
+  `mute_members` at community level: the roles' permission as § Permissions resolves it without
+  any channel overwrite (an overwrite that grants `mute_members` in one channel does not count).
+  The rank rule is the one bans and kicks follow: nobody acts on the owner, anyone but the owner
+  acts only on a member whose highest role is strictly below their own, and nobody acts on themself.
+  Both checks are repeated under the community lock in the transaction that writes the row.
+- **Persistence.** The flags belong to the member's place in the community, not to a call or a
+  membership: they survive leaving and rejoining any voice channel, and leaving and rejoining the
+  community, until a moderator lifts them. A deleted community takes them with it.
+- **The grant.** A member's call grant (the token a start mints, the `/rtc` admission, and every grant
+  push) is computed from `speak`, `video` and `screen_share` as before and then: a server-muted
+  member has no microphone source; a server-deafened member has no microphone source and
+  `canSubscribe` false. A server mute removes the microphone only: a screen share keeps its audio.
+  Deafen implies mute, so lifting a deafen restores subscribing and also the microphone, unless a
+  server mute is still set. The Bot is in scope: a muted Bot publishes nothing. A `PUT` that changes
+  a flag recomputes and pushes the grant of every device of the target in every live call of the
+  community after the commit; the SFU drops the microphone track, or every subscription, at once,
+  without a reconnect, and resubscribes the device by itself when subscribing is restored. Because
+  the `/rtc` admission answers the moderated grant, a token minted before a mute cannot bring the
+  microphone back on a rejoin: the client starts the call again for a new token. A read failure of
+  the flags fails closed: no token is minted, the admission is refused, and a push falls back to the
+  no-publish grant as a pending repair.
+- **Telling clients.** Moderator state never rides op 50 `voice_state`: its flags stay within
+  `0..31`, which the alpha.8 desktop requires (it drops a frame with a higher bit). After a change the
+  instance sends op 54 `community_changed` (`02`) to the community's members, and clients read the
+  list again with `GET …/voice-moderation`.
+- **Records.** Each flag that changes writes, in the same transaction, one audit row naming the
+  moderator (`voice.mute`, `voice.unmute`, `voice.deafen`, `voice.undeafen`; the target user, the
+  community id as the detail) and one event of the community's voice moderation feed, which the
+  managed Bot seals into a moderation case. A feed event carries the actor, the target, the action
+  (`1` mute, `2` unmute, `3` deafen, `4` undeafen, `5` move, `6` disconnect), the channel (all zero
+  for the community-wide mute and deafen), the destination channel of a move, and the time; never
+  content. Events are kept 30 days. A `PUT` that changes nothing writes nothing and answers `204`.
 
 ### DMs
 
@@ -1870,7 +1918,7 @@ are stored in a signed 64-bit integer on Postgres. A stored bit outside this tab
 | 18 | `mention_everyone` | channel |
 | 19 | `bypass_slowmode` | channel |
 | 20 | `administrator` | community |
-| 21 | `mute_members` | channel |
+| 21 | `mute_members` | channel (server mute and deafen read it community-wide: § Voice moderation) |
 | 22 | `move_members` | channel |
 | 23 | `manage_nicknames` | community |
 | 24 | `moderate_members` | community |

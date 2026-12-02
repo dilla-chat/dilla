@@ -74,7 +74,29 @@ type Repository interface {
 	ModerationRemovals
 	// Bot v2 Task 9 — 00057_bot_v2.sql
 	BotV2
+	// Batch 4 voice moderation — 00059_voice_moderation.sql
+	VoiceModeration
 }
+
+// VoiceModeration is a member's server mute and deafen per community and the voice moderation feed
+// (00059_voice_moderation.sql).
+type VoiceModeration interface {
+	// GetVoiceModeration answers ErrNotFound when the member is neither muted nor deafened.
+	GetVoiceModeration(ctx context.Context, community, user id.ID) (VoiceModerationRow, error)
+	// PutVoiceModeration upserts r; both flags false deletes the row.
+	PutVoiceModeration(ctx context.Context, r VoiceModerationRow) error
+	// ListVoiceModeration answers the community's rows by user id.
+	ListVoiceModeration(ctx context.Context, community id.ID) ([]VoiceModerationRow, error)
+	// PutVoiceModerationEvent appends r (its Seq is ignored) and answers the Seq it got. In the same
+	// transaction it deletes the community's events older than 30 days before r.At.
+	PutVoiceModerationEvent(ctx context.Context, r VoiceModerationEventRow) (int64, error)
+	// ListVoiceModerationEvents answers at most limit of the community's events with Seq > afterSeq
+	// and At >= since, by Seq.
+	ListVoiceModerationEvents(ctx context.Context, community id.ID, afterSeq, since int64, limit int32) ([]VoiceModerationEventRow, error)
+}
+
+// VoiceModerationEventRetention is how long a voice moderation event is kept, in seconds.
+const VoiceModerationEventRetention = 30 * 86400
 
 // BotJoinRolePolicy stores the single human-approved role a ready bot may
 // assign when a member joins. It only configures policy; assignment is a

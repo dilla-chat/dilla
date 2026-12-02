@@ -442,6 +442,114 @@ func TestAGrantChangeTakesEffectWithoutAReconnect(t *testing.T) {
 	}
 }
 
+// subscriptions is an observer's view of its subscriptions, by track name: each subscription that
+// started, each one whose media ended (its remote track read EOF: the SFU removed the subscriber's
+// down track) and the RTP packets each subscription delivered. lksdk fires OnTrackUnsubscribed only
+// for an unpublish or a leave, never for a subscription the SFU revoked, so the end of the media is
+// what this test can see.
+type subscriptions struct {
+	mu      sync.Mutex
+	started map[string]int
+	ended   map[string]int
+	packets map[string][]int
+}
+
+func (s *subscriptions) callback() *lksdk.RoomCallback {
+	s.started, s.ended, s.packets = map[string]int{}, map[string]int{}, map[string][]int{}
+	return &lksdk.RoomCallback{ParticipantCallback: lksdk.ParticipantCallback{
+		OnTrackSubscribed: func(track *webrtc.TrackRemote, p *lksdk.RemoteTrackPublication, _ *lksdk.RemoteParticipant) {
+			name := p.Name()
+			s.mu.Lock()
+			s.started[name]++
+			n := len(s.packets[name])
+			s.packets[name] = append(s.packets[name], 0)
+			s.mu.Unlock()
+			go func() {
+				for {
+					if _, _, err := track.ReadRTP(); err != nil {
+						s.mu.Lock()
+						s.ended[name]++
+						s.mu.Unlock()
+						return
+					}
+					s.mu.Lock()
+					s.packets[name][n]++
+					s.mu.Unlock()
+				}
+			}()
+		},
+	}}
+}
+
+// counts is how many subscriptions of name started and ended, and the packets the latest one
+// delivered.
+func (s *subscriptions) counts(name string) (started, ended, latestPackets int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p := s.packets[name]; len(p) > 0 {
+		latestPackets = p[len(p)-1]
+	}
+	return s.started[name], s.ended[name], latestPackets
+}
+
+// Batch 4 server deafen: a pushed grant with CanSubscribe false ends the participant's subscriptions
+// within 2 s, with no reconnect, and a grant that restores it subscribes the participant to the
+// room's tracks again within 5 s, media flowing: LiveKit's SetPermission reconciles every desired
+// subscription itself, so undeafening needs nothing from the client.
+func TestARevokedSubscribeDropsTracksAndARestoredOneResubscribes(t *testing.T) {
+	srv := bootGrantSFU(t, 7994, nil)
+	const room = "deafen-room"
+	if err := srv.CreateRoom(t.Context(), room); err != nil {
+		t.Fatalf("CreateRoom: %v", err)
+	}
+	var subs subscriptions
+	bobTok, _ := srv.Token(room, "bob", PublishGrant(false, false, false), nil)
+	bob, err := lksdk.ConnectToRoomWithToken(srv.URL(), bobTok, subs.callback())
+	if err != nil {
+		t.Fatalf("bob join: %v", err)
+	}
+	defer bob.Disconnect()
+	aliceTok, _ := srv.Token(room, "alice", PublishGrant(true, false, false), nil)
+	alice, err := lksdk.ConnectToRoomWithToken(srv.URL(), aliceTok, &lksdk.RoomCallback{})
+	if err != nil {
+		t.Fatalf("alice join: %v", err)
+	}
+	defer alice.Disconnect()
+	publishMic(t, alice, "mic-1")
+	sfuEventually(t, "bob receiving alice's mic", 10*time.Second, func() bool {
+		started, _, packets := subs.counts("mic-1")
+		return started == 1 && packets > 0
+	})
+
+	deafened := PublishGrant(false, false, false)
+	deafened.CanSubscribe = false
+	began := time.Now()
+	if err := srv.UpdatePermission(t.Context(), room, "bob", deafened); err != nil {
+		t.Fatalf("UpdatePermission(deafen): %v", err)
+	}
+	sfuEventually(t, "alice's mic unsubscribing at bob after subscribe was revoked", 2*time.Second, func() bool {
+		_, ended, _ := subs.counts("mic-1")
+		return ended == 1
+	})
+	t.Logf("revoke-to-unsubscribe=%s", time.Since(began))
+	sfuEventually(t, "bob's own permission showing canSubscribe false", 2*time.Second, func() bool {
+		return !bob.LocalParticipant.Permissions().GetCanSubscribe()
+	})
+	if started, _, _ := subs.counts("mic-1"); started != 1 {
+		t.Fatalf("bob subscribed %d times while deafened", started)
+	}
+
+	began = time.Now()
+	if err := srv.UpdatePermission(t.Context(), room, "bob", PublishGrant(false, false, false)); err != nil {
+		t.Fatalf("UpdatePermission(undeafen): %v", err)
+	}
+	sfuEventually(t, "bob subscribed to alice's mic again, receiving it", 5*time.Second, func() bool {
+		started, ended, packets := subs.counts("mic-1")
+		return started == 2 && ended == 1 && packets > 0
+	})
+	t.Logf("restore-to-resubscribe=%s", time.Since(began))
+}
+
 // SP-18: promotion is a complete permission that adds the video sources, and the camera then
 // publishes; demotion takes them away and the camera is unpublished. An identity the room does not
 // hold is ErrNoParticipant, which the lease rolls back on.

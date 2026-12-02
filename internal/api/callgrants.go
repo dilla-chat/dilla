@@ -326,7 +326,14 @@ func (h *Calls) reconcileOutcome(ctx context.Context, d grantDeps, ch store.Chan
 	penalised := h.leases.penalised(row.CallID, row.LivekitRoom, dev) || h.inAFK(ctx, row)
 	leased := h.leases.held(row.CallID, row.LivekitRoom, dev) && !dropSlot && !penalised
 	keepsSlot := (bits.Has(PermVideo) || bits.Has(PermScreenShare)) && !dropSlot && !penalised
-	perm := sfu.PublishGrant(bits.Has(PermSpeak) && !penalised, bits.Has(PermVideo) && leased, bits.Has(PermScreenShare) && leased)
+	// A server mute or deafen (voice moderation) is applied before the Bot restriction, so a muted
+	// Bot cannot publish either; a failed read of it is the no-publish push and a pending repair.
+	muted, deafened, err := voiceModerationIn(ctx, d.repo, ch, dv.UserID)
+	if err != nil {
+		return false, pending(errors.Join(fmt.Errorf("device %s: %w", dev, err), h.pushNone(ctx, d, row, dev)), dropSlot)
+	}
+	perm := moderatedGrant(bits.Has(PermSpeak) && !penalised, bits.Has(PermVideo) && leased, bits.Has(PermScreenShare) && leased,
+		muted, deafened)
 	perm, err = restrictBotCallGrant(ctx, d.repo, dev, perm)
 	if err != nil {
 		return false, pending(errors.Join(fmt.Errorf("device %s: %w", dev, err), h.pushNone(ctx, d, row, dev)), dropSlot)

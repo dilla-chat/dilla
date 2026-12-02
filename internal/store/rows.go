@@ -563,6 +563,23 @@ type BackupRow struct {
 	Created     int64
 }
 
+// VoiceModerationRow mirrors voice_moderation: a member's server mute and deafen in a community.
+type VoiceModerationRow struct {
+	CommunityID, UserID, ByUser id.ID
+	Muted, Deafened             bool
+	Updated                     int64
+}
+
+// VoiceModerationEventRow mirrors voice_moderation_events: one voice moderation action. ChannelID is
+// all zero for the community-wide mute and deafen; ToChannelID is set for a move only.
+type VoiceModerationEventRow struct {
+	Seq                                            int64
+	EventID, CommunityID, Actor, Target, ChannelID id.ID
+	ToChannelID                                    *id.ID
+	Action                                         uint8
+	At                                             int64
+}
+
 // MemberTimeoutRow mirrors community_member_timeouts.
 type MemberTimeoutRow struct {
 	CommunityID id.ID

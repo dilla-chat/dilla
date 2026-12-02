@@ -745,6 +745,27 @@ type Users struct {
 	Bio        string
 }
 
+type VoiceModeration struct {
+	CommunityID id.ID
+	UserID      id.ID
+	Muted       int16
+	Deafened    int16
+	ByUser      id.ID
+	Updated     int64
+}
+
+type VoiceModerationEvents struct {
+	Seq         int64
+	EventID     id.ID
+	CommunityID id.ID
+	Actor       []byte
+	Target      []byte
+	Action      int16
+	ChannelID   id.ID
+	ToChannelID id.ID
+	At          int64
+}
+
 type VoiceSessions struct {
 	CallID      id.ID
 	ChannelID   id.ID

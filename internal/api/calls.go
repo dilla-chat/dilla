@@ -261,6 +261,9 @@ type Calls struct {
 	// the user is still away, at most afkCutRetryMax times. Under afkMu.
 	afkCutRetries map[id.ID]int
 	afkNotify     *StructureNotifier
+	// voiceFeed is told when a community's voice moderation feed gained events (the Bot's feed,
+	// WithVoiceModerationFeed); nil tells nobody.
+	voiceFeed VoiceModerationFeed
 	// afkAdmitSeq numbers every admission (afkaway.go); afkAdmits is each device's latest one per
 	// user, which the away mark checks under afkMu so that an admission newer than the decision
 	// wins (R-AW7) and a device still joining keeps its user busy (R-AW2).
@@ -408,6 +411,7 @@ func (h *Calls) WithCounters(c CallCounters) *Calls {
 
 func (h *Calls) Register(mux *server.Mux) {
 	h.registerAFK(mux)
+	h.registerVoiceModeration(mux)
 	mux.Socket("POST /v1/channels/{id}/calls", http.HandlerFunc(h.start))
 	mux.Socket("DELETE /v1/calls/{call_id}", http.HandlerFunc(h.end))
 	mux.Socket("POST /v1/calls/{call_id}/share", http.HandlerFunc(h.share))
@@ -1203,23 +1207,34 @@ func (h *Calls) caps() callCaps {
 // grantFor is dev's permission in the call: its speak/video/screen_share bits, the video sources
 // only while it holds a sharing slot of the call (ruling F1), and nothing while it is penalised in
 // the call's room for publishing media that is not dilla-sframe/1 (ruling F11) or the call is the
-// built-in AFK channel's (R3, R34).
+// built-in AFK channel's (R3, R34). A server mute takes the microphone away and a server deafen also
+// the right to subscribe (moderatedGrant); a failed read of them is returned.
 func (h *Calls) grantFor(ctx context.Context, bits Bits, row store.VoiceSessionRow, dev id.ID) (*livekit.ParticipantPermission, error) {
 	if h.leases.penalised(row.CallID, row.LivekitRoom, dev) || h.inAFK(ctx, row) {
 		return restrictBotCallGrant(ctx, h.repo, dev, sfu.PublishGrant(false, false, false))
 	}
+	muted, deafened, err := h.voiceModerationOf(ctx, row, dev)
+	if err != nil {
+		return nil, err
+	}
 	leased := h.leases.held(row.CallID, row.LivekitRoom, dev)
-	return restrictBotCallGrant(ctx, h.repo, dev, sfu.PublishGrant(bits.Has(PermSpeak), bits.Has(PermVideo) && leased, bits.Has(PermScreenShare) && leased))
+	return restrictBotCallGrant(ctx, h.repo, dev, moderatedGrant(bits.Has(PermSpeak), bits.Has(PermVideo) && leased,
+		bits.Has(PermScreenShare) && leased, muted, deafened))
 }
 
 // admitGrant is what dev's token for row's room is minted with and what the /rtc gate admits: the
 // base grant, or listen-only while dev is penalised in that room (ruling F11) and in every call of
-// the built-in AFK channel (R3, R34).
+// the built-in AFK channel (R3, R34). A server mute or deafen applies here too, so a token minted
+// before it cannot bring the microphone (or subscribing) back on a rejoin.
 func (h *Calls) admitGrant(ctx context.Context, bits Bits, row store.VoiceSessionRow, dev id.ID) (*livekit.ParticipantPermission, error) {
 	if h.leases.penalised(row.CallID, row.LivekitRoom, dev) || h.inAFK(ctx, row) {
 		return restrictBotCallGrant(ctx, h.repo, dev, sfu.PublishGrant(false, false, false))
 	}
-	return restrictBotCallGrant(ctx, h.repo, dev, baseGrant(bits))
+	muted, deafened, err := h.voiceModerationOf(ctx, row, dev)
+	if err != nil {
+		return nil, err
+	}
+	return restrictBotCallGrant(ctx, h.repo, dev, baseGrant(bits, muted, deafened))
 }
 
 // callFull is the advisory E_CALL_FULL count (DEV-01, gap G27): the room's participants other than
@@ -1429,9 +1444,10 @@ func (h *Calls) refuseBarred(ctx context.Context, repo store.Repository, device 
 }
 
 // baseGrant is the human baseline for call tokens and /rtc admission: the microphone when
-// the device holds speak, subscribe always, never a camera or screen source. Bots are further
-// restricted by restrictBotCallGrant at every grant seam. Promotion exists only
-// as the push a share makes (DEV-02, ruling F1), so a token can never be replayed for video.
-func baseGrant(bits Bits) *livekit.ParticipantPermission {
-	return sfu.PublishGrant(bits.Has(PermSpeak), false, false)
+// the device holds speak and is neither server muted nor deafened, subscribe unless server
+// deafened, never a camera or screen source. Bots are further restricted by restrictBotCallGrant
+// at every grant seam. Promotion exists only as the push a share makes (DEV-02, ruling F1), so a
+// token can never be replayed for video.
+func baseGrant(bits Bits, muted, deafened bool) *livekit.ParticipantPermission {
+	return moderatedGrant(bits.Has(PermSpeak), false, false, muted, deafened)
 }
