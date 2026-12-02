@@ -526,9 +526,9 @@ fn sweep_unheld(cx: &mut App) {
 /// Past [`GIF_BYTES_PLAYING`] of decoded playing GIFs, the least recently visible ones let go (as [`Holder::Card`])
 /// and keep their stills until they scroll off ([`GifCard::evicted`]). The picture that just `landed` is never picked
 /// in its own fit (polish 3 Task 4): the oldest other card goes instead, and when only it is left over the budget it
-/// still plays (ruling R9); a later fit may evict it as the oldest. A tie on `last_seen` (ruling R4) breaks by the
-/// older window sighting, then by the stable key order, never by `HashMap` order.
+/// still plays (ruling R9); a later fit may evict it as the oldest. The victim is the lowest [`eviction_rank`].
 fn fit_playing_budget(landed: Option<ImageKey>, cx: &mut App) {
+    // A landing GIF alone over the budget evicts every other card: nothing else can fit beside it (ruling R11).
     loop {
         let u = ui(cx);
         let playing = || {
@@ -544,10 +544,7 @@ fn fit_playing_budget(landed: Option<ImageKey>, cx: &mut App) {
         }
         let Some(victim) = playing()
             .filter(|(k, _)| Some(**k) != landed && u.image_bytes.contains_key(k))
-            .min_by_key(|(k, c)| {
-                let sighted = c.windows.iter().map(|s| s.tick).max().unwrap_or(0);
-                (c.last_seen, sighted, k.client, k.channel.0, k.seq, k.index)
-            })
+            .min_by_key(|(k, c)| eviction_rank(k, c))
             .map(|(k, _)| *k)
         else {
             return;
@@ -557,6 +554,23 @@ fn fit_playing_budget(landed: Option<ImageKey>, cx: &mut App) {
         }
         let_go_whole(victim, Holder::Card, cx);
     }
+}
+
+/// The order [`fit_playing_budget`] evicts playing cards in, lowest first: the least recently visible (`last_seen`).
+/// A tie on `last_seen` (ruling R4) breaks by the older sighting tick, which is the card's newest sighting in any
+/// window, then by the stable key order (client, channel, seq, index), never by `HashMap` order.
+type EvictionRank = (u64, u64, u64, [u8; 16], u64, u32);
+
+fn eviction_rank(key: &ImageKey, card: &GifCard) -> EvictionRank {
+    let sighted = card.windows.iter().map(|s| s.tick).max().unwrap_or(0);
+    (
+        card.last_seen,
+        sighted,
+        key.client,
+        key.channel.0,
+        key.seq,
+        key.index,
+    )
 }
 
 /// The GIF card `key` plays now: its first play starts its [`GIF_PLAY`] window.
@@ -2739,6 +2753,80 @@ mod tests {
             fit_playing_budget(None, cx);
             assert!(!ui(cx).images.contains_key(&d), "D, the lower key, goes");
             assert!(ready(c, cx));
+        });
+    }
+
+    /// Polish 3 Task 4 (ruling R4), deterministically: the eviction rank, not `HashMap` order, decides. With the same
+    /// `last_seen`, the older sighting tick (the card's newest sighting in any window) ranks first; with that the same
+    /// too, the key alone decides, in the order client, channel, seq, index. Each comparison is strict, so a rank without
+    /// the tie-breaks fails here every time.
+    #[test]
+    fn the_eviction_rank_breaks_a_tie_by_the_sighting_then_the_key() {
+        let card = |ticks: &[u64]| GifCard {
+            windows: ticks
+                .iter()
+                .enumerate()
+                .map(|(i, tick)| GifSighting {
+                    window: WindowId::from(i as u64 + 1),
+                    seen: false,
+                    tick: *tick,
+                })
+                .collect(),
+            last_seen: 50,
+            evicted: false,
+        };
+        let key = |client, channel: u8, seq, index| ImageKey {
+            client,
+            channel: ChannelId([channel; 16]),
+            seq,
+            index,
+            thumb: false,
+        };
+        let k = key(5, 4, 3, 0);
+        // The older sighting: the newest tick over its windows (10 against 20), not its oldest (1 against 15).
+        assert!(eviction_rank(&k, &card(&[1, 10])) < eviction_rank(&k, &card(&[15, 20])));
+        // The same last_seen and sighting: client, then channel, then seq, then index.
+        let same = card(&[10]);
+        let ordered = [
+            key(1, 9, 9, 9),
+            key(2, 1, 9, 9),
+            key(2, 2, 1, 9),
+            key(2, 2, 2, 1),
+            key(2, 2, 2, 2),
+        ];
+        for pair in ordered.windows(2) {
+            assert!(
+                eviction_rank(&pair[0], &same) < eviction_rank(&pair[1], &same),
+                "{:?} goes before {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+
+    /// Polish 3 Task 4: a landing marks its card seen. C was drawn first (its draw tick is the oldest) and landed after
+    /// A was seen; when D lands over the budget, A, the oldest other, goes, and C stays. Without the landing tick C would
+    /// still date from its draw and go.
+    #[gpui::test]
+    fn a_landing_counts_as_a_sighting_for_later_fits(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let w = WindowId::from(WINDOW);
+            let (a, c, d) = (thumb(1, false), thumb(3, false), thumb(4, false));
+            let now = Instant::now();
+            for k in [a, c, d] {
+                set_gif_visible(card_of(k), w, true, cx);
+            }
+            gif_frames(card_of(c), w, now, |_, _| {}, cx);
+            gif_seen(a, w, cx);
+            land_ready(a, 100 * MB, cx);
+            land_ready(c, 100 * MB, cx);
+            gif_frames(card_of(d), w, now, |_, _| {}, cx);
+            let before = released_count();
+            land_ready(d, 100 * MB, cx);
+            assert!(ready(c, cx), "C was seen at its landing, after A");
+            assert!(!ui(cx).images.contains_key(&a), "A, the oldest other, goes");
+            assert!(ready(d, cx));
+            assert_eq!(released_count(), before + 1);
         });
     }
 
