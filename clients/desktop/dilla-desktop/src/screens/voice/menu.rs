@@ -140,6 +140,16 @@ pub fn toggle_mute_for_me(w: WindowId, user: UserId, stream: bool, cx: &mut App)
 /// The server's other voice channels a move can go to (Shell.tsx `rooms`): not `exclude`, not the AFK channel, each with
 /// how many people are in it.
 pub fn rooms(state: &AppState, channel: &Channel) -> Vec<(ChannelId, String, usize)> {
+    rooms_where(state, channel, false)
+}
+
+/// [`rooms`], with the community's AFK channel too when `with_afk`: a moderator may move someone there (R26; the instance
+/// marks them away).
+pub fn rooms_where(
+    state: &AppState,
+    channel: &Channel,
+    with_afk: bool,
+) -> Vec<(ChannelId, String, usize)> {
     let afk = state
         .ring
         .afk
@@ -152,7 +162,7 @@ pub fn rooms(state: &AppState, channel: &Channel) -> Vec<(ChannelId, String, usi
             c.community_id == channel.community_id
                 && c.kind == 1
                 && c.id != channel.id
-                && Some(c.id) != afk
+                && (with_afk || Some(c.id) != afk)
         })
         .map(|c| (c.id, c.name.clone(), super::count(state, c.id)))
         .collect()
@@ -216,7 +226,7 @@ pub fn moderation_items(
     let mut move_rooms = Vec::new();
     if may_move(member, access, me, owner, roles) {
         if !bot {
-            move_rooms = rooms(state, channel);
+            move_rooms = rooms_where(state, channel, true);
             for (i, (id, room, n)) in move_rooms.iter().enumerate() {
                 let mut item = MenuItem::new(
                     format!("{MOD_MOVE}{}", id.hex()),

@@ -206,7 +206,7 @@ fn toggle(
     handler: super::shell::Action,
 ) -> impl IntoElement {
     // A moderator's lock names itself (`voiceMod.*Marker`) in the tooltip and to a reader, in the place of the verb.
-    let label = locked.unwrap_or(label);
+    let label = toggle_label(label, locked);
     let (fg, bg) = if pressed {
         (color::DANGER, color::DANGER_SOFT)
     } else {
@@ -234,6 +234,11 @@ fn toggle(
                 .size(Pixels::from(css::GLYPH))
                 .color(fg),
         )
+}
+
+/// A toggle's words (its tooltip and its name to a reader): `locked`'s, a moderator's mute or deafen, in place of `label`.
+pub fn toggle_label(label: &'static str, locked: Option<&'static str>) -> &'static str {
+    locked.unwrap_or(label)
 }
 
 /// The avatar's speaking ring is lit: push to talk is held, or this device is speaking (Task 5).

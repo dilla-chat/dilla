@@ -1213,20 +1213,95 @@ fn a_moderator_muted_members_mic_is_locked_and_says_why(cx: &mut TestAppContext)
     let vcx = host(cx, locked(1));
     let w = vcx.update(|window, _| voice::wid(window));
     assert_eq!(vcx.update(|_, cx| voice::own_locked(w, cx)), (true, false));
-    vcx.update(|_, cx| voice::say_locked(w, false, cx));
+    // The shell's buttons: a locked microphone is refused and says why; the speaker, not locked, is left to the shell.
+    let state = vcx.update(|_, cx| voice::ui_mut(w, cx).state.clone());
+    assert!(vcx.update(|_, cx| voice::say_if_locked(&state, false, w, cx)));
     assert_eq!(
         toast_in_vcx(vcx, w).as_deref(),
         Some("Muted by a moderator"),
         "a press on the locked microphone says why"
     );
+    assert!(!vcx.update(|_, cx| voice::say_if_locked(&state, true, w, cx)));
+    // The key and the call bar: the toggle never runs while locked; an `E_MODERATOR_MUTED` answer is refused too.
+    use std::cell::Cell;
+    let ran = Cell::new(0);
+    let ok = || {
+        ran.set(ran.get() + 1);
+        Ok(())
+    };
+    assert!(voice::mic_press(true, ok), "locked: refused");
+    assert_eq!(ran.get(), 0, "the toggle did not run while locked");
+    assert!(!voice::mic_press(false, ok), "not locked: it ran");
+    assert_eq!(ran.get(), 1);
+    assert!(voice::mic_press(false, || Err(
+        dilla_client::ClientError::Sync("E_MODERATOR_MUTED".into())
+    )));
+    assert!(!voice::mic_press(false, || Err(
+        dilla_client::ClientError::Sync("E_OTHER".into())
+    )));
+    // The labels of the bar's and the panel's buttons.
+    assert_eq!(
+        dilla_desktop::strings::t(voice::mic_word(false, true)),
+        "Muted by a moderator"
+    );
+    assert_eq!(
+        dilla_desktop::strings::t(voice::mic_word(true, false)),
+        "Unmute"
+    );
+    assert_eq!(
+        dilla_desktop::strings::t(voice::speaker_word(false, true)),
+        "Deafened by a moderator"
+    );
+    let panel = |locked| dilla_desktop::screens::user_panel::toggle_label("voice.mute", locked);
+    assert_eq!(panel(Some("voiceMod.mutedMarker")), "voiceMod.mutedMarker");
+    assert_eq!(panel(None), "voice.mute");
+
     let vcx = host(cx, locked(2));
     let w = vcx.update(|window, _| voice::wid(window));
     assert_eq!(vcx.update(|_, cx| voice::own_locked(w, cx)), (true, true));
+    let ran = Cell::new(0);
+    assert!(voice::speaker_press(true, || ran.set(1)));
+    assert_eq!(
+        ran.get(),
+        0,
+        "the speaker's toggle did not run while locked"
+    );
+    assert!(!voice::speaker_press(false, || ran.set(1)));
+    assert_eq!(ran.get(), 1);
     vcx.update(|_, cx| voice::toggle_deafen_in(w, cx));
     assert_eq!(
         toast_in_vcx(vcx, w).as_deref(),
         Some("Deafened by a moderator")
     );
+}
+
+/// R26: Move to… lists the community's AFK channel (the instance marks the member away), not the channel they are in; a
+/// person's own move list still leaves the AFK channel out.
+#[gpui::test]
+fn move_to_lists_the_afk_channel(cx: &mut TestAppContext) {
+    let mut s = (*moderating(false, true, false)).clone();
+    let mut afk = channel();
+    afk.id = ChannelId([12; 16]);
+    afk.name = "AFK".into();
+    s.channels.push(afk);
+    s.ring.afk.insert(
+        COMMUNITY,
+        dilla_client::state::ring::AfkSnapshot {
+            channel: Some(ChannelId([12; 16])),
+            ..Default::default()
+        },
+    );
+    let vcx = host(cx, Arc::new(s.clone()));
+    open_person_menu(vcx);
+    let afk_item: &'static str = format!("menu-item-mod-move:{}", ChannelId([12; 16]).hex()).leak();
+    assert!(vcx.debug_bounds(afk_item).is_some(), "AFK is a destination");
+    let here: &'static str = format!("menu-item-mod-move:{}", VOICE.hex()).leak();
+    assert!(
+        vcx.debug_bounds(here).is_none(),
+        "not the channel they are in"
+    );
+    let own = voice::menu::rooms(&s, &channel());
+    assert!(own.iter().all(|(id, _, _)| *id != ChannelId([12; 16])));
 }
 
 /// Task 14: after a moderator moved this device the stage says where (reason 4, `voiceMod.moved` with the room), and after

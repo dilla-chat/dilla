@@ -1734,9 +1734,8 @@ impl Render for ShellView {
                     // Task 14: a moderator's server mute leaves the microphone as it is and says why.
                     let w = window.window_handle().window_id();
                     let _ = w_mic.update(cx, |shell, cx| {
-                        if dilla_client::features::voice_moderation::own_locked(&shell.state).0 {
-                            crate::screens::voice::say_locked(w, false, cx);
-                        } else {
+                        let state = shell.state.clone();
+                        if !crate::screens::voice::say_if_locked(&state, false, w, cx) {
                             shell.set_mic(cx);
                         }
                     });
@@ -1744,9 +1743,8 @@ impl Render for ShellView {
                 on_deafen: Rc::new(move |window, cx| {
                     let w = window.window_handle().window_id();
                     let _ = w_deaf.update(cx, |shell, cx| {
-                        if dilla_client::features::voice_moderation::own_locked(&shell.state).1 {
-                            crate::screens::voice::say_locked(w, true, cx);
-                        } else {
+                        let state = shell.state.clone();
+                        if !crate::screens::voice::say_if_locked(&state, true, w, cx) {
                             shell.set_deaf(cx);
                         }
                     });

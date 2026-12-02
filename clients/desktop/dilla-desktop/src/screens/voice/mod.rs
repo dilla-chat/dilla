@@ -1671,6 +1671,15 @@ fn moderator_marker_element(id: String, bits: u8) -> Option<AnyElement> {
             .a11y(Role::Image, words)
             .flex_none()
             .tooltip(dilla_desktop_ui::components::tooltip::tooltip(words, &[]))
+            .flex()
+            .items_center()
+            .gap(px(1.0))
+            // A server's hand on it, not the person's own: the design system's lock glyph before the mute or deafen one.
+            .child(
+                Icon::new(IconName::Lock)
+                    .size(px(m::GLYPH - 3.0))
+                    .color(color::DANGER),
+            )
             .child(Icon::new(icon).size(px(m::GLYPH)).color(color::DANGER))
             .into_any_element(),
     )
@@ -2262,19 +2271,65 @@ pub fn toggle_mute(cx: &mut App) {
 /// Mutes or unmutes `window`'s call. While a moderator muted this user the microphone stays as it is (the client
 /// answers `E_MODERATOR_MUTED`) and the press says why ([`say_locked`]).
 pub fn toggle_mute_in(window: WindowId, cx: &mut App) {
-    if own_locked(window, cx).0 {
+    let locked = own_locked(window, cx).0;
+    let v = voice(window, cx);
+    if mic_press(locked, || v.map_or(Ok(()), |v| v.toggle_mute())) {
         say_locked(window, false, cx);
-        return;
     }
-    if let Some(v) = voice(window, cx) {
-        match v.toggle_mute() {
-            Err(dilla_client::ClientError::Sync(code))
-                if code == dilla_client::features::voice_moderation::E_MODERATOR_MUTED =>
-            {
-                say_locked(window, false, cx);
-            }
-            _ => {}
-        }
+}
+
+/// A press on the microphone: `toggle` runs unless a moderator's mute holds this user (`locked`); `true` when the press was
+/// refused, by that lock or by the client's `E_MODERATOR_MUTED` answer (the lock arrived between the state and the
+/// toggle), and so is to be said.
+pub fn mic_press(
+    locked: bool,
+    toggle: impl FnOnce() -> Result<(), dilla_client::ClientError>,
+) -> bool {
+    if locked {
+        return true;
+    }
+    matches!(toggle(), Err(dilla_client::ClientError::Sync(code))
+        if code == dilla_client::features::voice_moderation::E_MODERATOR_MUTED)
+}
+
+/// A press on the speaker: `toggle` runs unless a moderator's deafen holds this user; `true` when it was refused.
+pub fn speaker_press(locked: bool, toggle: impl FnOnce()) -> bool {
+    if !locked {
+        toggle();
+    }
+    locked
+}
+
+/// Whether `state`'s own user is locked on the microphone (`speaker` false) or the speaker, and if so says why in `window`
+/// (the shell's buttons use it): `true` when the press is to change nothing.
+pub fn say_if_locked(state: &AppState, speaker: bool, window: WindowId, cx: &mut App) -> bool {
+    let (mic, deaf) = dilla_client::features::voice_moderation::own_locked(state);
+    let locked = if speaker { deaf } else { mic };
+    if locked {
+        say_locked(window, speaker, cx);
+    }
+    locked
+}
+
+/// The words of the call bar's microphone button: a moderator's mute names itself in place of the verb.
+pub fn mic_word(muted: bool, moderator_muted: bool) -> &'static str {
+    if moderator_muted {
+        "voiceMod.mutedMarker"
+    } else if muted {
+        "callStage.bar.unmute"
+    } else {
+        "callStage.bar.mute"
+    }
+}
+
+/// The words of the call bar's speaker button, as [`mic_word`].
+pub fn speaker_word(deafened: bool, moderator_deafened: bool) -> &'static str {
+    if moderator_deafened {
+        "voiceMod.deafenedMarker"
+    } else if deafened {
+        "callStage.bar.undeafen"
+    } else {
+        "callStage.bar.deafen"
     }
 }
 
@@ -2311,12 +2366,14 @@ pub fn toggle_deafen(cx: &mut App) {
 /// Deafens or undeafens `window`'s call.
 pub fn toggle_deafen_in(window: WindowId, cx: &mut App) {
     // A server deafen holds the speaker closed: the press changes nothing and says why.
-    if own_locked(window, cx).1 {
+    let locked = own_locked(window, cx).1;
+    let target = voice(window, cx).zip(ui_of(window, cx).map(|ui| !ui.state.voice.self_deaf));
+    if speaker_press(locked, || {
+        if let Some((v, deaf)) = target {
+            v.set_deafened(deaf);
+        }
+    }) {
         say_locked(window, true, cx);
-        return;
-    }
-    if let (Some(v), Some(ui)) = (voice(window, cx), ui_of(window, cx)) {
-        v.set_deafened(!ui.state.voice.self_deaf);
     }
 }
 
@@ -5681,13 +5738,7 @@ fn call_bar(
             } else {
                 IconName::Mic
             },
-            t(if mod_muted {
-                "voiceMod.mutedMarker"
-            } else if muted {
-                "callStage.bar.unmute"
-            } else {
-                "callStage.bar.mute"
-            }),
+            t(mic_word(muted, mod_muted)),
             Some(mute_key),
             if muted || mod_muted {
                 Tint::Danger
@@ -5704,13 +5755,7 @@ fn call_bar(
             } else {
                 IconName::Headphones
             },
-            t(if mod_deaf {
-                "voiceMod.deafenedMarker"
-            } else if v.self_deaf {
-                "callStage.bar.undeafen"
-            } else {
-                "callStage.bar.deafen"
-            }),
+            t(speaker_word(v.self_deaf, mod_deaf)),
             Some(deafen_key),
             if v.self_deaf || mod_deaf {
                 Tint::Danger

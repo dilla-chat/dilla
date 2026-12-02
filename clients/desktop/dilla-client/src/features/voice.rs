@@ -348,6 +348,22 @@ fn participant_rows(
         .collect()
 }
 
+/// The microphone state a toggle asks for (`true`: muted), from the device's own switches: a deafened device counts as
+/// muted (the toggle then unmutes, which undeafens it too). While a moderator muted this user it is `E_MODERATOR_MUTED`
+/// and nothing changes.
+pub fn mute_after_toggle(
+    self_mute: bool,
+    self_deaf: bool,
+    moderator_muted: bool,
+) -> Result<bool, ClientError> {
+    if moderator_muted {
+        return Err(ClientError::Sync(
+            crate::features::voice_moderation::E_MODERATOR_MUTED.to_owned(),
+        ));
+    }
+    Ok(!(self_mute || self_deaf))
+}
+
 impl Voice {
     fn rt(&self) -> Arc<Mutex<Runtime>> {
         runtime(&self.inner)
@@ -1212,13 +1228,9 @@ impl Voice {
     /// `E_MODERATOR_MUTED` and `self_mute` stays as it is.
     pub fn toggle_mute(&self) -> Result<(), ClientError> {
         let s = self.inner.snapshot();
-        let muted = s.voice.self_mute || s.voice.self_deaf;
-        if self.moderator_muted() {
-            return Err(ClientError::Sync(
-                crate::features::voice_moderation::E_MODERATOR_MUTED.to_owned(),
-            ));
-        }
-        self.set_muted(!muted);
+        let target =
+            mute_after_toggle(s.voice.self_mute, s.voice.self_deaf, self.moderator_muted())?;
+        self.set_muted(target);
         Ok(())
     }
 
@@ -1550,6 +1562,21 @@ fn ended_removed(s: &mut AppState, channel: ChannelId, own: Option<DeviceId>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_mute_toggle_is_the_old_flip_and_a_moderator_mute_refuses_it() {
+        assert!(mute_after_toggle(false, false, false).unwrap());
+        assert!(!mute_after_toggle(true, false, false).unwrap());
+        // A deafened device counts as muted: the toggle unmutes it (and so undeafens it).
+        assert!(!mute_after_toggle(false, true, false).unwrap());
+        assert!(!mute_after_toggle(true, true, false).unwrap());
+        for (m, d) in [(false, false), (true, false), (false, true)] {
+            match mute_after_toggle(m, d, true) {
+                Err(ClientError::Sync(c)) => assert_eq!(c, "E_MODERATOR_MUTED"),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::gateway::frames::Value as V;
 
