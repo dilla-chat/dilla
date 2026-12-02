@@ -2,9 +2,11 @@ package music_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"testing"
 
@@ -103,10 +105,103 @@ func TestPlaybackEndVerdicts(t *testing.T) {
 					t.Fatalf("the end line carries %s=%v", key, value)
 				}
 			}
-			for _, secret := range []string{"98000", "97000", "49000"} {
-				if strings.Contains(r.log.String(), secret) {
-					t.Fatalf("a log line carries the duration %s: %s", secret, r.log.String())
-				}
+			if key, found := secretIn(logRows(t, r.log), []string{"98000", "97000", "49000"}); found {
+				t.Fatalf("a log line carries a duration in attribute %q", key)
+			}
+		})
+	}
+}
+
+// logRows decodes every JSON line the log holds, whatever its msg.
+func logRows(t *testing.T, l *lockedLog) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(l.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var row map[string]any
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// secretIn reports the first attribute key whose value contains a secret. It skips the top-level time (a timestamp's
+// nanoseconds can spell a duration by chance) and walks nested objects and arrays, keys in sorted order.
+func secretIn(rows []map[string]any, secrets []string) (key string, found bool) {
+	for _, row := range rows {
+		if k, ok := secretInValue("", row, secrets, true); ok {
+			return k, true
+		}
+	}
+	return "", false
+}
+
+func secretInValue(key string, v any, secrets []string, top bool) (string, bool) {
+	switch x := v.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if top && k == "time" {
+				continue
+			}
+			if hit, ok := secretInValue(k, x[k], secrets, false); ok {
+				return hit, true
+			}
+		}
+	case []any:
+		for _, e := range x {
+			if hit, ok := secretInValue(key, e, secrets, false); ok {
+				return hit, true
+			}
+		}
+	default:
+		if containsAny(fmt.Sprint(v), secrets) {
+			return key, true
+		}
+	}
+	return "", false
+}
+
+func containsAny(s string, secrets []string) bool {
+	for _, secret := range secrets {
+		if strings.Contains(s, secret) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestSecretInSkipsTheTimestamp(t *testing.T) {
+	rows := []map[string]any{{"time": "2026-12-02T10:49:00.098000123+01:00", "msg": "bot music playback ended"}}
+	if key, found := secretIn(rows, []string{"98000"}); found {
+		t.Fatalf("the timestamp matched through %q", key)
+	}
+}
+
+func TestSecretInFindsADurationAttribute(t *testing.T) {
+	cases := []struct {
+		name string
+		row  map[string]any
+		key  string
+	}{
+		{"number", map[string]any{"time": "2026-12-02T10:49:00+01:00", "duration_ms": 98000.0}, "duration_ms"},
+		{"nested", map[string]any{"track": map[string]any{"len": "97000"}}, "len"},
+		{"message", map[string]any{"msg": "took 49000"}, "msg"},
+		{"array", map[string]any{"parts": []any{"1", "98000"}}, "parts"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			key, found := secretIn([]map[string]any{c.row}, []string{"98000", "97000", "49000"})
+			if !found || key != c.key {
+				t.Fatalf("secretIn = %q, %v; want %q, true", key, found, c.key)
 			}
 		})
 	}
