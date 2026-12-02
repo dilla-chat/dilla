@@ -745,6 +745,7 @@ fn open_creates_app_schema_v13_and_reopens_idempotently() {
             "app_authority",
             "app_authority_known",
             "app_authority_mentionable",
+            "app_blocked_users",
             "app_bot_event_state",
             "app_bot_events",
             "app_bot_events_page",
@@ -796,6 +797,7 @@ fn open_creates_app_schema_v13_and_reopens_idempotently() {
             "app_search_rows",
             "app_search_rows_recent",
             "app_settings",
+            "app_thread_read_state",
             "app_trust_audit",
             "app_trust_pins",
         ]

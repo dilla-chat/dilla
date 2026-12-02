@@ -140,6 +140,8 @@ pub(crate) const STATE_PRIOR: &str = "state_prior";
 /// - `app_thread_read_state` (`THREAD_READ_SCHEMA`): the device-local read marker of one thread,
 ///   keyed by (group, root msg id). Seeded once (meta `thread_read_v1`) for every held root with
 ///   a reply from its group's `app_read_state`, so an upgrade marks nothing unread.
+/// - `app_blocked_users` (`BLOCKED_USERS_SCHEMA`): the device-local block list, per account; a
+///   blocked sender's rows count in no unread, mention or thread badge and are not in the inbox.
 /// - `app_settings`: device-local settings.
 ///
 /// `APP_SCHEMA` runs on v1 and v2 stores before their migrations, so indexes naming migrated
@@ -539,6 +541,14 @@ CREATE TABLE IF NOT EXISTS app_thread_read_state (
 ) WITHOUT ROWID;
 ";
 
+/// The device-local block list (see the doc block above `APP_SCHEMA`).
+pub(super) const BLOCKED_USERS_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS app_blocked_users (
+  user_id BLOB    PRIMARY KEY CHECK (length(user_id) = 16),
+  since   INTEGER NOT NULL
+) WITHOUT ROWID;
+";
+
 /// Seeds `app_thread_read_state` from each group's marker, for every held root with a reply.
 fn seed_thread_read(c: &rusqlite::Connection) -> Result<(), StorageError> {
     if meta_get(c, "thread_read_v1")?.is_some() {
@@ -609,6 +619,7 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     }
     c.execute_batch(THREAD_READ_SCHEMA)?;
     seed_thread_read(c)?;
+    c.execute_batch(BLOCKED_USERS_SCHEMA)?;
     c.execute_batch(BOT_INTENTS_SCHEMA)?;
     if found <= 7 {
         meta_put(c, SCHEMA, &[7])?;

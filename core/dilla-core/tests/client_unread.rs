@@ -276,3 +276,219 @@ fn an_upgraded_store_keeps_old_thread_replies_read() {
     me.sync(&relay);
     assert_eq!(thread_activity(&me), vec![(ROOT, 1, 0, head)]);
 }
+
+type Mention = (
+    [u8; 16],
+    u64,
+    [u8; 16],
+    Option<[u8; 16]>,
+    [u8; 16],
+    u64,
+    u64,
+    String,
+);
+
+fn mentions(me: &Core, cursor: Option<&Mention>, limit: u32) -> Vec<Mention> {
+    let (ts, group, seq) = cursor.map_or((0, [0; 16], 0), |m| (m.5, m.0, m.1));
+    let bytes = me.core.mentions(ts, &group, seq, limit).expect("mentions");
+    decode_strict(&bytes, |d| {
+        let n = d.array_len()?;
+        let mut rows = Vec::with_capacity(n);
+        for _ in 0..n {
+            d.array(8)?;
+            rows.push((
+                d.bytes_exact::<16>()?,
+                d.uint()?,
+                d.bytes_exact::<16>()?,
+                d.opt_bytes_exact::<16>()?,
+                d.bytes_exact::<16>()?,
+                d.uint()?,
+                d.uint()?,
+                d.text()?.to_owned(),
+            ));
+        }
+        Ok(rows)
+    })
+    .expect("mentions shape")
+}
+
+fn me_token() -> String {
+    format!("hi <@{}>", "a1".repeat(16))
+}
+
+#[test]
+fn a_blocked_senders_messages_count_nowhere() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    me.core
+        .authority_set(&GROUP, &[], &peer.user, &[])
+        .expect("the peer may broadcast");
+    let (_msg, mseq) = me.send(&mut relay, &GROUP, "mine", NOW);
+    let mine_id = me.row_at(&GROUP, mseq).msg_id.expect("a msg id");
+    me.sync(&relay);
+    post_in(&mut peer, &mut relay, 0x71, Message, None, None, "root");
+    post_in(&mut peer, &mut relay, 0x72, Message, None, None, "two");
+    post_in(
+        &mut peer,
+        &mut relay,
+        0x73,
+        Message,
+        None,
+        None,
+        "<@everyone>",
+    );
+    post_in(
+        &mut peer,
+        &mut relay,
+        0x74,
+        Message,
+        Some(mine_id),
+        None,
+        "re",
+    );
+    post_in(
+        &mut peer,
+        &mut relay,
+        0x75,
+        Message,
+        None,
+        Some(ROOT),
+        &me_token(),
+    );
+    me.sync(&relay);
+    let before = mine(&me);
+    assert_eq!((before.unread, before.mentions), (4, 3));
+    assert_eq!(thread_activity(&me), vec![(ROOT, 1, 1, 0)]);
+    assert_eq!(mentions(&me, None, 50).len(), 3);
+
+    me.core.block_user(&peer.user, NOW).expect("block");
+    let a = mine(&me);
+    assert_eq!((a.unread, a.mentions), (0, 0));
+    assert_eq!(thread_activity(&me), vec![]);
+    assert_eq!(mentions(&me, None, 50), vec![]);
+
+    me.core.unblock_user(&peer.user).expect("unblock");
+    assert_eq!(mine(&me), before);
+    assert_eq!(thread_activity(&me), vec![(ROOT, 1, 1, 0)]);
+    assert_eq!(mentions(&me, None, 50).len(), 3);
+}
+
+#[test]
+fn blocking_yourself_is_refused() {
+    let (_i, _relay, mut me, _peer) = start();
+    assert_eq!(code(me.core.block_user(&[0xa1; 16], NOW)), "E_CORE_INPUT");
+}
+
+#[test]
+fn the_block_list_round_trips() {
+    let (_i, _relay, mut me, _peer) = start();
+    me.core.block_user(&[0x30; 16], NOW + 5).expect("block");
+    me.core.block_user(&[0x10; 16], NOW).expect("block");
+    me.core.block_user(&[0x10; 16], NOW + 99).expect("repeat");
+    let bytes = me.core.blocked_users().expect("list");
+    let rows = decode_strict(&bytes, |d| {
+        let n = d.array_len()?;
+        let mut v = Vec::new();
+        for _ in 0..n {
+            d.array(2)?;
+            v.push((d.bytes_exact::<16>()?, d.uint()?));
+        }
+        Ok(v)
+    })
+    .expect("shape");
+    assert_eq!(rows, vec![([0x10; 16], NOW), ([0x30; 16], NOW + 5)]);
+}
+
+#[test]
+fn mentions_are_newest_first_and_page() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    for n in 0..5u8 {
+        post_in(
+            &mut peer,
+            &mut relay,
+            0x60 + n,
+            Message,
+            None,
+            None,
+            &me_token(),
+        );
+    }
+    me.sync(&relay);
+    let seqs = |v: &[Mention]| v.iter().map(|m| m.1).collect::<Vec<_>>();
+    let p1 = mentions(&me, None, 2);
+    assert_eq!(seqs(&p1), vec![6, 5]);
+    let p2 = mentions(&me, p1.last(), 2);
+    assert_eq!(seqs(&p2), vec![4, 3]);
+    let p3 = mentions(&me, p2.last(), 2);
+    assert_eq!(seqs(&p3), vec![2]);
+    assert_eq!(code(me.core.mentions(0, &GROUP, 0, 0)), "E_CORE_INPUT");
+    assert_eq!(code(me.core.mentions(0, &GROUP, 0, 51)), "E_CORE_INPUT");
+}
+
+#[test]
+fn a_read_mention_is_listed_as_read() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    post_in(
+        &mut peer,
+        &mut relay,
+        0x61,
+        Message,
+        None,
+        None,
+        &me_token(),
+    );
+    me.sync(&relay);
+    assert_eq!(mentions(&me, None, 50)[0].6, 1);
+    me.core.mark_read(&GROUP, 2, NOW).expect("mark_read");
+    let m = mentions(&me, None, 50);
+    assert_eq!((m.len(), m[0].6), (1, 0));
+}
+
+#[test]
+fn a_thread_mention_names_its_root() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    post_in(&mut peer, &mut relay, 0x71, Message, None, None, "root");
+    post_in(
+        &mut peer,
+        &mut relay,
+        0x72,
+        Message,
+        None,
+        Some(ROOT),
+        &me_token(),
+    );
+    me.sync(&relay);
+    me.core.mark_read(&GROUP, 3, NOW).expect("mark_read");
+    let m = mentions(&me, None, 50);
+    assert_eq!(m.len(), 1);
+    assert_eq!(m[0].3, Some(ROOT));
+    assert_eq!(m[0].6, 1, "against the thread's own marker");
+    assert_eq!(m[0].7, me_token());
+    me.core
+        .mark_thread_read(&GROUP, &ROOT, 3, NOW)
+        .expect("open");
+    assert_eq!(mentions(&me, None, 50)[0].6, 0);
+}
+
+#[test]
+fn a_reply_to_me_is_in_the_inbox() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    let (_msg, mseq) = me.send(&mut relay, &GROUP, "mine", NOW);
+    let mine_id = me.row_at(&GROUP, mseq).msg_id.expect("a msg id");
+    me.sync(&relay);
+    post_in(
+        &mut peer,
+        &mut relay,
+        0x81,
+        Message,
+        Some(mine_id),
+        None,
+        "no token",
+    );
+    me.sync(&relay);
+    let m = mentions(&me, None, 50);
+    assert_eq!(m.len(), 1);
+    assert_eq!(
+        (m[0].1, m[0].4, m[0].7.as_str()),
+        (mseq + 1, peer.user, "no token")
+    );
+}
