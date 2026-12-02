@@ -1271,7 +1271,8 @@ impl Call {
         if self.muted.load(Ordering::SeqCst) {
             track.mute();
         }
-        self.room()
+        if let Err(e) = self
+            .room()
             .local_participant()
             .publish_track(
                 LocalTrack::Audio(track.clone()),
@@ -1286,7 +1287,11 @@ impl Call {
                 },
             )
             .await
-            .map_err(|e| MediaError::Room(e.to_string()))?;
+        {
+            // A refused publish (a republish tried before the grant is back) leaves no expectation behind (T12).
+            self.media.forget_local(&track_id);
+            return Err(MediaError::Room(e.to_string()));
+        }
         // The sender transformer was bound as it attached (expect_local); one that attached
         // otherwise is bound here, and a sender without one is a failure: its frames are dropped.
         match ffi::sender_handle_audio(&track.rtc_track()) {

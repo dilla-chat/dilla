@@ -760,28 +760,17 @@ impl ClientCore {
     pub fn activity(&self) -> Result<Vec<u8>, ClientError> {
         let own = self.own()?;
         type ActivityRow = ([u8; 16], i64, i64, i64, i64, i64);
-        let top = format!("(m.thread_id IS NULL OR NOT {HELD_ROOT})");
-        let thread = format!("(m.thread_id IS NOT NULL AND {HELD_ROOT})");
         let rows: Vec<ActivityRow> = self.read(|c| {
-            let mut stmt = c.prepare(&format!(
-                "SELECT g.group_id, \
-                 (SELECT COUNT(*) FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
-                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.seq > COALESCE(r.last_read_seq, 0)), \
-                 (SELECT COUNT(*) FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
-                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.seq > COALESCE(r.last_read_seq, 0) AND m.mention = 1) \
-                 + (SELECT COUNT(*) FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {thread} \
-                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.mention = 1 AND m.seq > COALESCE((SELECT t.last_read_seq \
-                    FROM app_thread_read_state t WHERE t.group_id = m.group_id AND t.root = m.thread_id), 0)), \
-                 COALESCE((SELECT m.seq FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
-                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.seq > COALESCE(r.last_read_seq, 0) ORDER BY m.seq DESC LIMIT 1), 0), \
-                 COALESCE((SELECT m.recv_ts FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
-                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.seq > COALESCE(r.last_read_seq, 0) ORDER BY m.seq DESC LIMIT 1), 0), \
-                 COALESCE(r.last_read_seq, 0) \
-                 FROM app_groups g LEFT JOIN app_read_state r ON r.group_id = g.group_id \
-                 WHERE g.state IN (2, 3) ORDER BY g.group_id"
-            ))?;
+            let mut stmt = c.prepare(&activity_sql())?;
             stmt.query_map([own.user_id.as_slice()], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
             })?
             .collect::<Result<Vec<_>, _>>()
             .map_err(Into::into)
@@ -881,20 +870,7 @@ impl ClientCore {
             String,
         );
         let rows: Vec<MentionRow> = self.read(|c| {
-            let mut stmt = c.prepare(&format!(
-                "SELECT x.group_id, x.seq, x.msg_id, x.root, x.sender_user, x.recv_ts, \
-                 x.seq > COALESCE(CASE WHEN x.root IS NOT NULL THEN (SELECT t.last_read_seq \
-                    FROM app_thread_read_state t WHERE t.group_id = x.group_id AND t.root = x.root) \
-                    ELSE (SELECT r.last_read_seq FROM app_read_state r WHERE r.group_id = x.group_id) END, 0), \
-                 COALESCE(x.edit_body, x.body) \
-                 FROM (SELECT m.group_id, m.seq, m.msg_id, m.sender_user, m.recv_ts, m.edit_body, m.body, \
-                    CASE WHEN m.thread_id IS NOT NULL AND {HELD_ROOT} THEN m.thread_id END AS root \
-                    FROM app_messages m JOIN app_groups g ON g.group_id = m.group_id \
-                    WHERE g.state IN (2, 3) AND m.status = 0 AND m.type = 0 AND m.mention = 1 \
-                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) \
-                    AND (?2 = 0 OR (m.recv_ts, m.group_id, m.seq) < (?2, ?3, ?4))) x \
-                 ORDER BY x.recv_ts DESC, x.group_id DESC, x.seq DESC LIMIT ?5"
-            ))?;
+            let mut stmt = c.prepare(&mentions_sql())?;
             stmt.query_map(
                 params![
                     own.user_id.as_slice(),
@@ -2677,6 +2653,48 @@ impl ClientCore {
     }
 }
 
+/// [`ClientCore::activity`]'s statement: per joined or resyncing group, the unread top-level rows, the unread mentions
+/// (top level against the group marker, plus each thread's against its own marker), and the newest unread row.
+pub(super) fn activity_sql() -> String {
+    let top = format!("(m.thread_id IS NULL OR NOT {HELD_ROOT})");
+    let thread = format!("(m.thread_id IS NOT NULL AND {HELD_ROOT})");
+    format!(
+        "SELECT g.group_id, \
+                 (SELECT COUNT(*) FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.seq > COALESCE(r.last_read_seq, 0)), \
+                 (SELECT COUNT(*) FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.seq > COALESCE(r.last_read_seq, 0) AND m.mention = 1) \
+                 + (SELECT COUNT(*) FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {thread} \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.mention = 1 AND m.seq > COALESCE((SELECT t.last_read_seq \
+                    FROM app_thread_read_state t WHERE t.group_id = m.group_id AND t.root = m.thread_id), 0)), \
+                 COALESCE((SELECT m.seq FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.seq > COALESCE(r.last_read_seq, 0) ORDER BY m.seq DESC LIMIT 1), 0), \
+                 COALESCE((SELECT m.recv_ts FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.seq > COALESCE(r.last_read_seq, 0) ORDER BY m.seq DESC LIMIT 1), 0), \
+                 COALESCE(r.last_read_seq, 0) \
+                 FROM app_groups g LEFT JOIN app_read_state r ON r.group_id = g.group_id \
+                 WHERE g.state IN (2, 3) ORDER BY g.group_id"
+    )
+}
+
+/// [`ClientCore::mentions`]'s statement: the mentions inbox page before `(?2, ?3, ?4)`, newest first.
+pub(super) fn mentions_sql() -> String {
+    format!(
+        "SELECT x.group_id, x.seq, x.msg_id, x.root, x.sender_user, x.recv_ts, \
+                 x.seq > COALESCE(CASE WHEN x.root IS NOT NULL THEN (SELECT t.last_read_seq \
+                    FROM app_thread_read_state t WHERE t.group_id = x.group_id AND t.root = x.root) \
+                    ELSE (SELECT r.last_read_seq FROM app_read_state r WHERE r.group_id = x.group_id) END, 0), \
+                 COALESCE(x.edit_body, x.body) \
+                 FROM (SELECT m.group_id, m.seq, m.msg_id, m.sender_user, m.recv_ts, m.edit_body, m.body, \
+                    CASE WHEN m.thread_id IS NOT NULL AND {HELD_ROOT} THEN m.thread_id END AS root \
+                    FROM app_messages m JOIN app_groups g ON g.group_id = m.group_id \
+                    WHERE g.state IN (2, 3) AND m.status = 0 AND m.type = 0 AND m.mention = 1 \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) \
+                    AND (?2 = 0 OR (m.recv_ts, m.group_id, m.seq) < (?2, ?3, ?4))) x \
+                 ORDER BY x.recv_ts DESC, x.group_id DESC, x.seq DESC LIMIT ?5"
+    )
+}
+
 #[cfg(test)]
 mod mention_tests {
     use super::mentions_me;
@@ -3199,5 +3217,43 @@ mod bot_send_intent_tests {
         let accepted = receipt(ATTEMPT, &upload, 1, Some(&response));
         assert!(core.bot_send_receipt(&OPERATION, &accepted).is_err());
         assert!(core.send_confirm(&message, &response).is_err());
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod query_plan_tests {
+    use super::*;
+
+    fn plan(c: &rusqlite::Connection, sql: &str) -> String {
+        let mut st = c
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("prepare");
+        let n = st.parameter_count();
+        let nulls = std::iter::repeat_n(rusqlite::types::Null, n);
+        let rows = st
+            .query_map(rusqlite::params_from_iter(nulls), |r| r.get::<_, String>(3))
+            .expect("plan");
+        rows.map(|r| r.expect("detail"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Final wave (I7, T3): the mention badges and the mentions inbox read only the rows that mention this account, by
+    /// an index of their own, instead of scanning every message of a group (activity's thread mentions) or of the store
+    /// (the inbox page). The indexes are additive: a migrated store has them, and an older client ignores them.
+    #[test]
+    fn the_mention_reads_use_their_indexes() {
+        let c = rusqlite::Connection::open_in_memory().expect("open");
+        super::super::schema::migrate_conn(&c).expect("migrate");
+        let activity = plan(&c, &activity_sql());
+        assert!(
+            activity.contains("USING INDEX app_messages_mentions "),
+            "activity's mention counts:\n{activity}"
+        );
+        let inbox = plan(&c, &mentions_sql());
+        assert!(
+            inbox.contains("USING INDEX app_messages_mentions_by_ts"),
+            "the mentions inbox:\n{inbox}"
+        );
     }
 }

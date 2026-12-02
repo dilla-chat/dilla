@@ -232,6 +232,9 @@ pub struct AppState {
     /// The people this account blocked on this device ([`crate::features::blocks`]): read from the core's local store at
     /// sign-in and after each change. Never sent to the instance.
     pub blocked: BTreeSet<UserId>,
+    /// The block list could not be read at start ([`crate::features::blocks::initial_blocked`]): `blocked` is empty
+    /// because nothing is known, not because nobody is blocked. Cleared by the next read that succeeds.
+    pub blocked_unreadable: bool,
 }
 
 impl AppState {

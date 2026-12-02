@@ -492,3 +492,46 @@ fn a_reply_to_me_is_in_the_inbox() {
         (mseq + 1, peer.user, "no token")
     );
 }
+
+/// Final wave (T3): a reply to me that arrives before its sender's device list is loaded is parked as pending
+/// history, uncounted; once the list is in and the row is released (`revalidate_pending`), it counts as a mention,
+/// as it would have had it arrived later.
+#[test]
+fn a_reply_to_me_released_from_pending_history_is_a_mention() {
+    let instance = Instance::generate();
+    let mut relay = Relay::new(GROUP);
+    let mut me = ready_core(0xa1, "alice");
+    me.create_and_register(&mut relay, &instance);
+    let (_msg, mseq) = me.send(&mut relay, &GROUP, "mine", NOW);
+    let mine_id = me.row_at(&GROUP, mseq).msg_id.expect("a msg id");
+    let mut peer = RawPeer::new(0xe5, 0xe6);
+    peer.join_external(&mut relay);
+    me.sync(&relay);
+    let rseq = post_in(
+        &mut peer,
+        &mut relay,
+        0x81,
+        Message,
+        Some(mine_id),
+        None,
+        "no token",
+    );
+    me.sync(&relay);
+    assert_eq!(mine(&me).mentions, 0, "parked: not counted yet");
+    ingest_list_body(
+        &mut me,
+        &relay,
+        peer.user,
+        peer.device,
+        &peer.device_list_body(),
+    );
+    assert_eq!(
+        me.core
+            .revalidate_pending(&GROUP, relay.leaf_of(peer.device), 256)
+            .expect("revalidate_pending"),
+        1,
+        "the reply is released"
+    );
+    assert_eq!(me.row_at(&GROUP, rseq).status, 0);
+    assert_eq!(mine(&me).mentions, 1, "a released reply to me is a mention");
+}

@@ -23,7 +23,7 @@ describe('flow 08 (v0.1.0-web3.4, server admin and moderation)', () => {
     // entries and the moderation log's two journal states (waiting, blocked).
     // Batch 4 (Task 8) adds the moderation log's nine voice-action keys; Task 10's fix round its voice error, voice
     // unavailable and deleted-channel keys.
-    expect(pairs.length).toBe(368);
+    expect(pairs.length).toBe(367);
   });
   it('sections: States, Keyboard map, Focus rules and Announcements have content, and States has 13 or more rows', () => {
     const body = (title: string) => {

@@ -156,6 +156,9 @@ pub fn blocked_people(
     people
 }
 
+/// The space under "Blocked people"'s explanation, before its rows (a settings group's body gap, 12px).
+const BLOCKED_BODY_GAP: f32 = 12.0;
+
 /// "Blocked people" (T15): what a block does and that this list stays on this device, then one row per person with
 /// Unblock, or the empty line. Unblocking acts at once and says so.
 fn blocked_list(ctx: &SlotCx) -> AnyElement {
@@ -198,7 +201,7 @@ fn blocked_list(ctx: &SlotCx) -> AnyElement {
         .child(group_heading(t("block.listTitle")))
         .child(
             div()
-                .pb(px(12.0))
+                .pb(px(BLOCKED_BODY_GAP))
                 .child(dilla_desktop_ui::text::flow_paragraph(
                     t("block.listBody"),
                     text::UI,
@@ -207,10 +210,16 @@ fn blocked_list(ctx: &SlotCx) -> AnyElement {
                 )),
         )
         .child(if n == 0 {
+            // A list that could not be read is not an empty one (final wave, T9): say so instead.
+            let (selector, key) = if ctx.state.blocked_unreadable {
+                ("blocked-unreadable", "block.listUnreadable")
+            } else {
+                ("blocked-empty", "block.listEmpty")
+            };
             div()
-                .debug_selector(|| "blocked-empty".to_owned())
+                .debug_selector(move || selector.to_owned())
                 .child(dilla_desktop_ui::text::flow_paragraph(
-                    t("block.listEmpty"),
+                    t(key),
                     text::SM,
                     dilla_desktop_ui::text::root_line_height(text::SM),
                     color::FG_3,

@@ -549,6 +549,18 @@ CREATE TABLE IF NOT EXISTS app_blocked_users (
 ) WITHOUT ROWID;
 ";
 
+/// The rows that mention this account, by group and by arrival (batch 4 final wave, I7/T3): `activity()`'s thread
+/// mention count seeks a group's mentions instead of reading every row of the group, and the mentions inbox pages by
+/// `(recv_ts, group_id, seq)` instead of reading every row of the store. Partial, so they hold only mention rows; the
+/// first also names the filter's columns, so the planner (with no statistics) prefers it to the primary key.
+/// Additive, with no schema bump: an older client ignores them, and a downgrade keeps working.
+pub(super) const MENTION_INDEXES: &str = "
+CREATE INDEX IF NOT EXISTS app_messages_mentions ON app_messages (group_id, mention, type, status, seq)
+  WHERE mention = 1 AND type = 0 AND status = 0;
+CREATE INDEX IF NOT EXISTS app_messages_mentions_by_ts ON app_messages (recv_ts, group_id, seq)
+  WHERE mention = 1 AND type = 0 AND status = 0;
+";
+
 /// Seeds `app_thread_read_state` from each group's marker, for every held root with a reply.
 fn seed_thread_read(c: &rusqlite::Connection) -> Result<(), StorageError> {
     if meta_get(c, "thread_read_v1")?.is_some() {
@@ -620,6 +632,7 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     c.execute_batch(THREAD_READ_SCHEMA)?;
     seed_thread_read(c)?;
     c.execute_batch(BLOCKED_USERS_SCHEMA)?;
+    c.execute_batch(MENTION_INDEXES)?;
     c.execute_batch(BOT_INTENTS_SCHEMA)?;
     if found <= 7 {
         meta_put(c, SCHEMA, &[7])?;

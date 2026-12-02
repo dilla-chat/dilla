@@ -373,6 +373,32 @@ impl Voice {
         crate::features::voice_moderation::VoiceModeration::new(self.inner.clone())
     }
 
+    /// Whether the own user is server-muted (or deafened, which mutes) in `community` as the instance has it now: the
+    /// moderation list is read again first. A mute that landed while a join was under way refuses the join's
+    /// microphone publish, and the media session joins again with the microphone withheld (final review M3). A failed
+    /// read answers the error.
+    pub fn server_muted_now(
+        &self,
+        community: CommunityId,
+    ) -> oneshot::Receiver<Result<bool, ClientError>> {
+        let this = self.clone();
+        self.inner.spawn(async move {
+            this.inner_moderation()
+                .load(community)
+                .await
+                .map_err(|_| ClientError::Stopped)??;
+            // The list is placed by the publisher after the read answered: asked there.
+            let (tx, rx) = oneshot::channel();
+            this.inner.publish(move |s| {
+                let locked = s.account.user_id.is_some_and(|own| {
+                    crate::features::voice_moderation::moderated(s, community, own) != 0
+                });
+                let _ = tx.send(locked);
+            });
+            rx.await.map_err(|_| ClientError::Stopped)
+        })
+    }
+
     /// Starts following the instance: every community's calls are read on each ready (voice.ts `loadCommunity`, the
     /// worker's `loadCommunity` on ready), and again when a community is added. Idempotent.
     pub fn start(&self) {
@@ -1071,17 +1097,15 @@ impl Voice {
             if code == "E_DISCONNECTED"
                 && let (Some(community), Some(channel)) = (community, channel)
             {
+                // The AFK snapshot too: a pending cut of this device (a moderator's disconnect or move, a takeover, an AFK
+                // cut) is why the room gave up, and the call is not started again (M1, R30).
                 let _ = this.inner_moderation().load(community).await;
-                // The list is placed by the publisher after the read answered: asked there.
+                let _ = this.ring().load_afk(community).await;
+                // The list and the snapshot are placed by the publisher after the reads answered: asked there.
                 let (tx, rx) = oneshot::channel();
                 this.inner.publish(move |s| {
                     // The call's community is read before the leave cleared it.
-                    let deaf = s.account.user_id.is_some_and(|own| {
-                        crate::features::voice_moderation::moderated(s, community, own)
-                            & crate::state::voice::moderation::DEAFENED
-                            != 0
-                    });
-                    let _ = tx.send(deaf);
+                    let _ = tx.send(rejoin_after_give_up(s, community));
                 });
                 if rx.await.unwrap_or(false) {
                     let _ = this.join(channel).await;
@@ -1432,6 +1456,23 @@ pub fn stats_frame(
 /// says reason 4 with `moved_to`, the destination is a voice channel of that community (the device sees the same pending
 /// entry in every community's snapshot, so a snapshot of another community never counts), the read is newer than the
 /// last one acted on (`seen`), and this device is not already in another call. With the read's seq.
+/// Whether a call the room gave up on (`E_DISCONNECTED`) is started again: only for a member a moderator deafened (the
+/// /rtc gate refused its old token, even on a signalling resume), and never while the community's AFK snapshot holds a
+/// pending cut of this device (final review M1, ruling R30): a moderator's disconnect or move, a takeover or an AFK cut
+/// is why it left, and joining again would undo it. A move is followed by [`Voice::after_end`] instead.
+fn rejoin_after_give_up(s: &AppState, community: CommunityId) -> bool {
+    let cut = s
+        .ring
+        .afk
+        .get(&community)
+        .is_some_and(|a| a.pending || a.pending_reason != 0);
+    !cut && s.account.user_id.is_some_and(|own| {
+        crate::features::voice_moderation::moderated(s, community, own)
+            & crate::state::voice::moderation::DEAFENED
+            != 0
+    })
+}
+
 fn move_to_follow(
     s: &AppState,
     community: CommunityId,
@@ -1692,6 +1733,46 @@ mod tests {
             None,
             "a disconnect joins nothing"
         );
+    }
+
+    /// Final review M1 (ruling R30): a deafened member's call the room gave up on is started again only when nothing
+    /// cut it on purpose. A pending AFK entry of this device (a moderator's disconnect or move, a takeover, an AFK cut)
+    /// says why it left: joining again would undo the cut.
+    #[test]
+    fn a_given_up_call_restarts_only_for_a_deafened_member_nothing_cut() {
+        use crate::state::ring::AfkSnapshot;
+        let community = CommunityId([1; 16]);
+        let own = UserId([9; 16]);
+        let mut s = AppState::default();
+        s.account.user_id = Some(own);
+        assert!(!rejoin_after_give_up(&s, community), "not deafened");
+        s.voice.moderation.entry(community).or_default().insert(
+            own,
+            crate::state::voice::moderation::DEAFENED | crate::state::voice::moderation::MUTED,
+        );
+        assert!(
+            rejoin_after_give_up(&s, community),
+            "deafened, no snapshot read"
+        );
+        s.ring.afk.insert(community, AfkSnapshot::default());
+        assert!(
+            rejoin_after_give_up(&s, community),
+            "deafened, nothing pending"
+        );
+        for reason in [1, 2, 3, 4, 5] {
+            s.ring.afk.insert(
+                community,
+                AfkSnapshot {
+                    pending: true,
+                    pending_reason: reason,
+                    ..AfkSnapshot::default()
+                },
+            );
+            assert!(
+                !rejoin_after_give_up(&s, community),
+                "pending reason {reason} cut the call on purpose"
+            );
+        }
     }
 
     #[test]

@@ -195,6 +195,7 @@ fn chord(letter: &'static str) -> [&'static str; 3] {
     ]
 }
 
+#[allow(clippy::too_many_arguments)]
 fn toggle(
     id: &'static str,
     off: IconName,

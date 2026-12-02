@@ -69,6 +69,8 @@ mod m {
     pub const RING: f32 = 1.5;
     /// The camera, muted and deafened glyphs of a row and a tile caption.
     pub const GLYPH: f32 = 12.0;
+    /// A moderator marker's gap between its lock and its mute or deafen glyph.
+    pub const MARKER_GAP: f32 = 1.0;
     /// The LIVE tag's side padding.
     pub const LIVE_PAD_X: f32 = 4.0;
     /// VoiceDock.css: 8px from the sidebar's sides and the user panel, 10px in, 8px between its rows and parts, 2px
@@ -1673,7 +1675,7 @@ fn moderator_marker_element(id: String, bits: u8) -> Option<AnyElement> {
             .tooltip(dilla_desktop_ui::components::tooltip::tooltip(words, &[]))
             .flex()
             .items_center()
-            .gap(px(1.0))
+            .gap(px(m::MARKER_GAP))
             // A server's hand on it, not the person's own: the design system's lock glyph before the mute or deafen one.
             .child(
                 Icon::new(IconName::Lock)
@@ -5302,7 +5304,11 @@ fn notice(state: &AppState) -> AnyElement {
         Some(VoiceNotice::MicDenied) => "voice.micDenied",
         Some(VoiceNotice::SpeakerLost) => "voice.outputFailed",
         Some(VoiceNotice::DevicesChanged) => "voice.outputFailed",
-        Some(VoiceNotice::EnhancedUnavailable | VoiceNotice::EnhancedFailed) => "voice.micFailed",
+        Some(
+            VoiceNotice::EnhancedUnavailable
+            | VoiceNotice::EnhancedFailed
+            | VoiceNotice::MicNotRepublished,
+        ) => "voice.micFailed",
         Some(VoiceNotice::ShareCancelled) => "voice.why.noShare",
         Some(VoiceNotice::ShareWithoutSound) => "voice.shareAudio.none.application",
         Some(VoiceNotice::MediaFailed) => "voice.failed",

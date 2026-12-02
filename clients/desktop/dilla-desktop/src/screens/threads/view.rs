@@ -76,6 +76,8 @@ const POPUP_GAP: f32 = 4.0;
 /// The "new messages" divider's padding and gap (the channel log's: 4px, 10px).
 const NEW_PAD: f32 = 4.0;
 const NEW_GAP: f32 = 10.0;
+/// The "new messages" divider's rule (the channel log's: 1px of the accent).
+const NEW_RULE: f32 = 1.0;
 /// The hover toolbar's gap between its buttons (MessageRow.css `__toolbar` gap 2px).
 const TOOL_GAP: f32 = 2.0;
 
@@ -145,7 +147,7 @@ fn new_divider(reply: gpui::AnyElement) -> gpui::AnyElement {
             .weight(font::WEIGHT_LABEL)
             .tracking(crate::screens::LABEL_TRACKING_WIDE),
         )
-        .child(div().flex_1().h(px(1.0)).bg(color::ACCENT));
+        .child(div().flex_1().h(px(NEW_RULE)).bg(color::ACCENT));
     div()
         .child(tracked_box("thread-new-divider", rule))
         .child(reply)
@@ -952,7 +954,7 @@ impl Render for PaneView {
                 }
             },
             // Every loaded reply is after the marker: the divider is further back, above everything the pane holds.
-            UnreadAt::Earlier => self.scroll.offset().y < px(0.0),
+            UnreadAt::Earlier => self.scroll.offset().y < gpui::Pixels::ZERO,
             UnreadAt::None => false,
         };
         let pill = out_of_view.then(|| {

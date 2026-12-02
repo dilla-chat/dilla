@@ -73,6 +73,9 @@ pub enum VoiceNotice {
     ShareWithoutSound,
     /// The call's media did not start: the call was left.
     MediaFailed,
+    /// A moderator lifted this member's server mute, and the microphone could not be published again: the call goes
+    /// on listen-only (`voice.micFailed`).
+    MicNotRepublished,
 }
 
 /// This device's own call (types.ts `CallState`, the parts the desktop draws).

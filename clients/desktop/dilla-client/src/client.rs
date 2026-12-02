@@ -451,16 +451,13 @@ impl Client {
         let core: CoreHandle = Arc::new(Mutex::new(open_store(&cfg, kc.as_ref())?));
         // The block list (device-local) is read with the identity, so the first snapshot already holds it: no ring or
         // notification of a blocked person can come before it.
-        let (identity, blocked) = {
+        // A list that cannot be read is flagged, never taken for an empty one (final wave, T9).
+        let (identity, (blocked, blocked_unreadable)) = {
             let guard = core
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let identity = guard.identity().ok().and_then(|raw| Identity::decode(&raw));
-            let blocked = guard
-                .blocked_users()
-                .ok()
-                .and_then(|raw| crate::features::blocks::decode_blocked(&raw).ok())
-                .unwrap_or_default();
+            let blocked = crate::features::blocks::initial_blocked(guard.blocked_users());
             (identity, blocked)
         };
         let Some(identity) = identity.filter(|i| i.phase == 2) else {
@@ -554,6 +551,7 @@ impl Client {
                 username: identity.username.clone(),
             },
             blocked,
+            blocked_unreadable,
             ..AppState::default()
         };
         let (state_tx, state_rx) = watch::channel(Arc::new(initial.clone()));

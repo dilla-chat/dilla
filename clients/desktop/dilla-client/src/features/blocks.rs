@@ -54,6 +54,22 @@ pub(crate) fn decode_blocked(raw: &[u8]) -> Result<BTreeSet<UserId>, DecodeError
         .collect()
 }
 
+/// The block list as the client starts with it, from the core's `blocked_users` read, and whether it could not be read
+/// (final wave, T9). An unreadable list is not an empty one: the client starts with no blocks it cannot know, logs an
+/// id-free warning and flags it ([`AppState::blocked_unreadable`]), which Settings → Privacy shows instead of the empty
+/// line. The next read that succeeds (a block, an unblock, [`Blocks::load`]) clears the flag.
+pub(crate) fn initial_blocked<E>(raw: Result<Vec<u8>, E>) -> (BTreeSet<UserId>, bool) {
+    match raw.ok().map(|raw| decode_blocked(&raw)) {
+        Some(Ok(blocked)) => (blocked, false),
+        _ => {
+            log::warn!(
+                "blocks: the block list could not be read at start; no blocks apply until it is read"
+            );
+            (BTreeSet::new(), true)
+        }
+    }
+}
+
 fn now_s() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -104,7 +120,12 @@ impl Blocks {
             let blocked = decode_blocked(&raw)
                 .map_err(|e| ClientError::Sync(format!("E_CORE_DECODE: {e}")))?;
             let changed = inner.snapshot().blocked != blocked;
-            inner.publish_settled(move |s| s.blocked = blocked).await?;
+            inner
+                .publish_settled(move |s| {
+                    s.blocked = blocked;
+                    s.blocked_unreadable = false;
+                })
+                .await?;
             if changed {
                 if let Change::Block(user) = change {
                     crate::features::ring::drop_rings_of(&inner, user);
@@ -137,6 +158,31 @@ mod tests {
             vec![UserId([0x10; 16]), UserId([0x30; 16])]
         );
         assert!(decode_blocked(&Value::Array(vec![Value::Uint(1)]).encode()).is_err());
+    }
+
+    /// Final wave (T9): a block list that cannot be read at start is not an empty one. The client starts with no blocks
+    /// it cannot know, but says the list is unreadable, so Settings → Privacy shows it instead of "You haven’t blocked
+    /// anyone."; a readable list (even an empty one) is not flagged.
+    #[test]
+    fn an_unreadable_block_list_at_start_is_flagged_not_empty() {
+        let one = Value::Array(vec![Value::Array(vec![
+            Value::Bytes(vec![7; 16]),
+            Value::Uint(1),
+        ])])
+        .encode();
+        let (got, unreadable) = initial_blocked::<()>(Ok(one));
+        assert_eq!(got.into_iter().collect::<Vec<_>>(), vec![UserId([7; 16])]);
+        assert!(!unreadable);
+        let (got, unreadable) = initial_blocked::<()>(Ok(Value::Array(vec![]).encode()));
+        assert!(got.is_empty() && !unreadable, "an empty list is readable");
+        let (got, unreadable) = initial_blocked(Err("store unavailable"));
+        assert!(got.is_empty() && unreadable, "a failed read is flagged");
+        let (got, unreadable) =
+            initial_blocked::<()>(Ok(Value::Array(vec![Value::Uint(1)]).encode()));
+        assert!(
+            got.is_empty() && unreadable,
+            "an undecodable list is flagged"
+        );
     }
 
     #[test]
