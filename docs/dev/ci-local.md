@@ -35,7 +35,7 @@ Steps that only make sense on GitHub are mapped to local equivalents:
 | the clang 23 apt step | a check that `/usr/bin/clang-23`, or a `clang`/`llvm-ar` on PATH from the same LLVM line, exists; the local one stands in |
 | `ci-apt-cache.sh`, `playwright install --with-deps` | the browsers are installed with `npx playwright install` (once per run); the system libraries are a prerequisite |
 | `ci-audio-server.sh` | a check that `pactl info` reaches a running PipeWire-Pulse or PulseAudio server, run inside the loopback-only namespace below |
-| the browser-media steps from the audio server on (audio check, media suite, AV1 codec spec) | run inside an unprivileged user + network namespace (`unshare --user --map-root-user --net`, entered with `nsenter --user --net --preserve-credentials`, which an unprivileged nsenter needs to skip `setgroups`). Only loopback and a dummy interface `d0` (10.77.0.2/24, default route via 10.77.0.1 onlink) are up: WebRTC needs a non-loopback host candidate, and the dummy has no physical link, so nothing in the namespace routes to the host, so this host's network flaps (Chromium `ERR_NETWORK_CHANGED`) cannot reach the suite. The setup steps before it need the network and run outside. Without unprivileged user namespaces the job fails and names the sysctls; it never runs unshielded. GitHub CI is unchanged |
+| the browser-media steps from the audio server on (audio check, media suite, AV1 codec spec) | run inside an unprivileged user + network namespace (`unshare --user --map-root-user --net`, entered with `nsenter --user --net --preserve-credentials`, which an unprivileged nsenter needs to skip `setgroups`). Only loopback and a dummy interface `d0` (10.77.0.2/24, default route via 10.77.0.1 onlink) are up: WebRTC needs a non-loopback host candidate, and the dummy has no physical link and no route to the host: this host's network flaps (Chromium `ERR_NETWORK_CHANGED`) cannot reach the suite. The setup steps before it need the network and run outside. Without unprivileged user namespaces the job fails and names the sysctls; where the namespace cannot be set up (the `dummy` module is not loaded, which a user namespace cannot autoload, or `ip` is missing) it fails and names `modprobe dummy` and iproute2. It never runs unshielded. GitHub CI is unchanged |
 | `sudo prlimit` (rust-native) | the same `prlimit` without sudo, within the hard limit |
 | the `postgres` service (go-postgres) | a throwaway `podman` (or `docker`) container with the same image, env and initdb args, published on a free local port. `DILLA_TEST_PG` points at that port. The container is removed after the job, on failure, and on Ctrl-C |
 | `changes` | computed in process by `scripts/ci-areas.mjs`: every area for a full run, the diff's areas for `--changed` |
@@ -91,11 +91,11 @@ databases on, and the e2e port pins), `PG*`, `DATABASE_URL`, and the tool overri
 and `CARGO_TARGET_DIR`. A job then gets only what its workflow sets, so go-postgres's `DILLA_TEST_PG` points only at its own
 throwaway container. `CI=true` and the `GITHUB_*`/`RUNNER_*` variables are set as on a runner.
 
-`GITHUB_ACTIONS` is removed from every job (workflow and extra), even when your shell has it: tests treat
-`GITHUB_ACTIONS=true` as "this is GitHub" and fail where a stalled host only makes them inconclusive. Locally such a test
-passes and says so instead. Each job gets `DILLA_INCONCLUSIVE_FILE=target/ci-local/inconclusive/<job>.txt` (emptied
-before the job starts); a test appends one `INCONCLUSIVE <test name>: <evidence>` line to it, and the summary lists
-those lines (see Output). Tests never key on `CI`, which ci-local sets.
+`GITHUB_ACTIONS` is removed from every job (workflow and extra), even when your shell has it, and each job gets
+`DILLA_INCONCLUSIVE_FILE=target/ci-local/inconclusive/<job>.txt` (emptied before the job starts); the summary lists any
+`INCONCLUSIVE <test name>: <evidence>` lines found there (see Output). This is plumbing for a future calibrated stall
+rule: no test writes markers yet. Today the timing tests only print their window's evidence when they fail, on GitHub
+and locally alike. Tests never key on `CI`, which ci-local sets.
 
 ## Modes
 

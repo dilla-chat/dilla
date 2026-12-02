@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { parseYaml } from './ci-local-yaml.mjs';
 import {
   BLOCK_SIZE, E2E_PORT_SPAN, EXTRA_JOBS, JOB_MAP, LOCAL_JOB_MAP, MAX_BLOCK, UI_PORT_SPAN, blockPorts, classifyStep, dependencyClosure, e2eBlockEnv, evalIf,
-  expandJobs, inconclusiveMarkers, inconclusiveSection, listJobs, loadWorkflows, localMirrorProblems, loopbackNamespaceProblem, mergeWorkflows, mapService, moveUiPorts, netnsStepIndexes, nsHolderArgs, nsWrap, selectJobs, skipReason, substitute,
+  expandJobs, inconclusiveMarkers, inconclusiveSection, listJobs, loadWorkflows, localMirrorProblems, loopbackNamespaceProblem, mergeWorkflows, mapService, moveUiPorts, netnsStepIndexes, nsHolderArgs, nsWrap, selectJobs, skipReason, substitute, USERNS_PROBE_ARGS,
 } from './ci-local-plan.mjs';
 import { Runner, changedOutputs, parseArgs, parseEnvFile, sarifBlocking } from './ci-local.mjs';
 import { checkLocalMirror } from './check-ci-workflow.mjs';
@@ -686,9 +686,17 @@ test('ns_wrap_enters_the_holder_s_namespaces', () => {
 });
 
 test('a_missing_user_namespace_names_the_sysctls', () => {
+  assert.deepEqual(USERNS_PROBE_ARGS, ['--user', '--map-root-user', '--net', '--', 'true']);
   const m = loopbackNamespaceProblem({ status: 1, stderr: 'unshare: Operation not permitted' });
   for (const s of ['kernel.unprivileged_userns_clone', 'user.max_user_namespaces', 'kernel.apparmor_restrict_unprivileged_userns', 'unshare: Operation not permitted']) assert.ok(m.includes(s), s);
-  assert.equal(loopbackNamespaceProblem({ status: 0, stderr: '' }), null);
+  assert.ok(!m.includes('modprobe'));
+  // The user namespace works but the setup inside it fails (no dummy module, which a non-init user namespace cannot
+  // autoload, or no iproute2): the message names those, not the sysctls.
+  const ok = { status: 0, stderr: '' };
+  const d = loopbackNamespaceProblem(ok, { status: 2, stderr: 'RTNETLINK answers: Operation not supported' });
+  for (const s of ['modprobe dummy', 'iproute2', 'RTNETLINK answers: Operation not supported']) assert.ok(d.includes(s), s);
+  assert.ok(!d.includes('sysctl'));
+  assert.equal(loopbackNamespaceProblem(ok, ok), null);
 });
 
 test('the_namespace_start_step_must_exist', () => {

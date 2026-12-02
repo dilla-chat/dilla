@@ -22,7 +22,7 @@ import {
 import { randomBytes } from 'node:crypto';
 import {
   CI_ONLY_ENV, DEFAULT_BASE, E2E_PORT_SPAN, EXTRA_JOBS, LOCAL_JOB_MAP, MAX_BLOCK, UI_PORT_SPAN, blockPorts, classifyStep, e2eBlockEnv, evalIf, inconclusiveMarkers, inconclusiveSection, listJobs,
-  loadWorkflows, localMirrorProblems, loopbackNamespaceProblem, mapService, moveUiPorts, netnsStepIndexes, nsHolderArgs, nsWrap, selectJobs, skipReason, substitute,
+  loadWorkflows, localMirrorProblems, loopbackNamespaceProblem, mapService, moveUiPorts, netnsStepIndexes, nsHolderArgs, nsWrap, selectJobs, skipReason, substitute, USERNS_PROBE_ARGS,
 } from './ci-local-plan.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -271,7 +271,7 @@ export class Runner {
     return id in EXTRA_JOBS ? { kind: 'extra', ...EXTRA_JOBS[id] } : { kind: 'steps', ...(LOCAL_JOB_MAP[this.jobs.get(id).name] ?? {}) };
   }
 
-  /** The file a job's tests append `INCONCLUSIVE <test>: <evidence>` lines to; emptied before the job starts. */
+  /** The file a job's tests would append `INCONCLUSIVE <test>: <evidence>` lines to (none does yet); emptied before the job starts. */
   inconclusiveFile(id) {
     mkdirSync(INCONCLUSIVE_DIR, { recursive: true });
     const file = join(INCONCLUSIVE_DIR, `${id}.txt`);
@@ -599,7 +599,9 @@ export class Runner {
    * or a string: why it could not (the job then fails: it never runs unshielded). The holder dies with the job's cleanups.
    */
   async startNamespace(write, cleanups) {
-    const problem = loopbackNamespaceProblem(spawnSync('unshare', nsHolderArgs(true), { encoding: 'utf8' }));
+    const userns = spawnSync('unshare', USERNS_PROBE_ARGS, { encoding: 'utf8' });
+    const setup = userns.status === 0 ? spawnSync('unshare', nsHolderArgs(true), { encoding: 'utf8' }) : undefined;
+    const problem = loopbackNamespaceProblem(userns, setup);
     if (problem !== null) return problem;
     const child = spawn('unshare', nsHolderArgs(), { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     this.children.add(child);

@@ -632,10 +632,20 @@ export function nsWrap(cmd, args, holderPid) {
   return ['nsenter', ['--target', String(holderPid), '--user', '--net', '--preserve-credentials', '--', cmd, ...args]];
 }
 
-/** The message for a failed probe (`unshare` with NS_SETUP), or null when it passed. */
-export function loopbackNamespaceProblem(result) {
-  if (result.status === 0) return null;
-  return `unprivileged user namespaces are unavailable, so the browser-media job cannot run in its loopback-only network namespace (it never runs unshielded): enable them with sysctl kernel.unprivileged_userns_clone=1, raise user.max_user_namespaces above 0, and on Ubuntu 24.04 set kernel.apparmor_restrict_unprivileged_userns=0\n${result.stderr ?? ''}`.trimEnd();
+/** The argv of the first probe for `unshare`: an unprivileged user + network namespace that runs nothing. */
+export const USERNS_PROBE_ARGS = ['--user', '--map-root-user', '--net', '--', 'true'];
+
+/**
+ * The message for a failed probe, or null when both passed: `userns` is `unshare` with USERNS_PROBE_ARGS, `setup` (run
+ * only after it passed) is `unshare` with nsHolderArgs(true), NS_SETUP inside the namespace. The setup fails where the
+ * dummy module is not loaded (a non-init user namespace cannot autoload it) or `ip` is missing.
+ */
+export function loopbackNamespaceProblem(userns, setup) {
+  if (userns.status !== 0) {
+    return `unprivileged user namespaces are unavailable, so the browser-media job cannot run in its loopback-only network namespace (it never runs unshielded): enable them with sysctl kernel.unprivileged_userns_clone=1, raise user.max_user_namespaces above 0, and on Ubuntu 24.04 set kernel.apparmor_restrict_unprivileged_userns=0\n${userns.stderr ?? ''}`.trimEnd();
+  }
+  if (setup === undefined || setup.status === 0) return null;
+  return `the browser-media job's loopback-only network namespace could not be set up (it never runs unshielded): it needs iproute2's ip on PATH and the dummy network module, which an unprivileged user namespace cannot load itself: load it with modprobe dummy as root (or list dummy in /etc/modules-load.d/)\n${setup.stderr ?? ''}`.trimEnd();
 }
 
 /** The `INCONCLUSIVE <test>: <evidence>` lines a job's tests appended to its DILLA_INCONCLUSIVE_FILE, in order, without duplicates. */

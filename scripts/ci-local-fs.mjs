@@ -24,7 +24,8 @@ import { basename, dirname, join } from 'node:path';
  *   DILLA_TESTKIT, DILLA_METRICS_TOKEN, the e2e port pins, …);
  * - PG* and DATABASE_URL: libpq and driver defaults;
  * - GO, NPM, CARGO, WASM_PACK, CARGO_TARGET_DIR: the e2e helpers' tool overrides and cargo's output directory;
- * - GITHUB_ACTIONS: tests treat it as "this is GitHub" and fail where ci-local only lists them as inconclusive.
+ * - GITHUB_ACTIONS: plumbing for a future calibrated stall rule, under which a test would fail on GitHub where ci-local
+ *   lists it as inconclusive; no test writes markers or reads it yet.
  */
 export const SCRUBBED_ENV = /^(DILLA_[A-Z0-9_]*|PG[A-Z0-9_]*|DATABASE_URL|GO|NPM|CARGO|WASM_PACK|CARGO_TARGET_DIR|GITHUB_ACTIONS)$/;
 
