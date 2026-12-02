@@ -6,14 +6,33 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = process.env.DOCS_SHOTS_ROOT ?? path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const shotsDir = path.join(root, 'docs/user/screenshots');
 const framesDir = path.join(root, 'target/screen-parity');
+const goldensDir = path.join(root, 'clients/desktop/parity/references/linux/native');
 
 function fail(message) {
   throw new Error(message);
+}
+
+/**
+ * Where a passing test's frame is, or null. The frame the manifest names, when the test wrote it. A fixture whose web
+ * frame was retired (clients/desktop/parity/retired-web-frames.txt) is shot by its native golden's run, which writes
+ * `native-<name>-gpui-2x.png` instead. And a test that passed without writing a frame drew its golden
+ * (`<goldens>/<name>-2x.png`), so that is the frame (batch 4 final wave, T17).
+ */
+export function frameSource(frames, goldens, frame) {
+  const name = frame.replace(/^native-/, '').replace(/-gpui-2x\.png$/, '');
+  for (const candidate of [
+    path.join(frames, frame),
+    path.join(frames, `native-${name}-gpui-2x.png`),
+    path.join(goldens, `${name}-2x.png`),
+  ]) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
 }
 
 function main() {
@@ -40,7 +59,9 @@ function main() {
     const fn = shots[name].test.slice(sep + 2);
     if (!byFile.has(file)) byFile.set(file, []);
     byFile.get(file).push({ name, fn });
-    rmSync(path.join(framesDir, shots[name].frame), { force: true });
+    const frame = shots[name].frame;
+    rmSync(path.join(framesDir, frame), { force: true });
+    rmSync(path.join(framesDir, `native-${frame.replace(/^native-/, '')}`), { force: true });
   }
 
   const env = {
@@ -61,9 +82,9 @@ function main() {
 
     for (const name of names) {
       const { frame, crop } = shots[name];
-      const src = path.join(framesDir, frame);
       if (!frame.endsWith('.png')) fail(`${name}: frame ${frame} is not a .png`);
-      if (!existsSync(src)) fail(`${name}: the test passed but wrote no frame ${frame}`);
+      const src = frameSource(framesDir, goldensDir, frame);
+      if (!src) fail(`${name}: the test passed but wrote no frame ${frame}, and there is no golden of it`);
       const dest = path.join(shotsDir, name);
       if (!crop) {
         copyFileSync(src, dest);
@@ -82,9 +103,11 @@ function main() {
   console.log(`shot ${names.length} screenshot(s)`);
 }
 
-try {
-  main();
-} catch (e) {
-  console.error(e.message);
-  process.exitCode = 1;
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    main();
+  } catch (e) {
+    console.error(e.message);
+    process.exitCode = 1;
+  }
 }

@@ -353,6 +353,7 @@ not to calls in direct messages.
   also mutes. Both also stop the person's screen-share audio; their picture and camera stay. The server enforces it:
   changing the app does not get around it. It lasts until someone undoes it with **Undo server mute** or **Undo server
   deafen**, also from the person's profile card, and it survives leaving and rejoining the channel (and the server).
+  Someone who has left voice can be unmuted only once they rejoin a voice channel, where their menu offers the undo.
 - **move members** (in both channels) gives **Move to** a channel in the person's menu, the AFK channel included (they
   are then shown as away), and **Disconnect**.
 - **The person's side.** A server-muted person's microphone button says "Muted by a moderator" and cannot be toggled.
@@ -361,9 +362,10 @@ not to calls in direct messages.
 - **Markers.** The voice list shows a lock badge on a person a moderator muted or deafened ("Muted by a moderator",
   "Deafened by a moderator").
 - **Limits.** You can act only on someone whose highest role ranks below yours, and never on the server's owner. The
-  Bot can be muted, deafened and disconnected, but not moved.
-- **The log.** Every action appears in **Moderation log** in the server settings (the **Voice** tab, for anyone who may
-  **view audit log**) and in the instance's audit log.
+  Bot can be muted, deafened and disconnected, but not moved. When a server mute of the Bot is undone while it plays,
+  it stays silent for the rest of that track and plays again from the next one.
+- **The log.** **Load voice actions** in **Moderation log**, in the server settings, lists every action (it needs the
+  Bot installed; anyone who may **view audit log** sees it). Every action is also in the instance's audit log.
 
 ![The voice channel list with a lock badge on a person a moderator muted](screenshots/voice-moderated-markers.png)
 
