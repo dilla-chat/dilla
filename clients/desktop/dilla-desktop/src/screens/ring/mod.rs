@@ -535,6 +535,22 @@ pub fn afk_moved(state: &AppState, channel_name: impl Fn(ChannelId) -> String) -
     Some(match notice.reason {
         2 => t("afk.elsewhere").to_owned(),
         3 => t("afk.takenOver").to_owned(),
+        // Batch 4, Task 14: a moderator moved this device (the room it was moved to, which may be the AFK channel: the
+        // AFK page shows the away state) or cut it from the call.
+        4 => tf(
+            "voiceMod.moved",
+            &[(
+                "room",
+                &state
+                    .ring
+                    .afk
+                    .get(&notice.community)
+                    .and_then(|s| s.moved_to)
+                    .map(&channel_name)
+                    .unwrap_or_default(),
+            )],
+        ),
+        5 => t("voiceMod.disconnected").to_owned(),
         _ => tf(
             "afk.moved",
             &[(

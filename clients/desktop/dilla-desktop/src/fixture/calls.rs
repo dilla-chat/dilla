@@ -102,6 +102,23 @@ pub(super) fn apply(world: &WorldSpec, viewer: &str, ids: super::Ids<'_>, state:
                 own,
             });
         }
+        // A moderator's server mute or deafen on a person (`ParticipantSpec::moderated`).
+        if let Some(community) = state
+            .channel(channel)
+            .map(|c| c.community_id)
+            .filter(|_| dm.is_none())
+        {
+            for p in &call.participants {
+                if let (true, Some(user)) = (p.moderated != 0, user_of(world, state, &p.person)) {
+                    state
+                        .voice
+                        .moderation
+                        .entry(community)
+                        .or_default()
+                        .insert(user, p.moderated);
+                }
+            }
+        }
         if dm.is_some() {
             ring_of(world, call, channel, &rows, state);
         }

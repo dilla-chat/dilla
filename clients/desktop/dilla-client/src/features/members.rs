@@ -450,6 +450,70 @@ pub enum MenuAction {
     Block,
     /// Lift the block: offered only on a blocked person.
     Unblock,
+    /// Server mute, server unmute, server deafen and server undeafen (batch 4, Task 14): [`voice_actions`].
+    ServerMute,
+    ServerUnmute,
+    ServerDeafen,
+    ServerUndeafen,
+}
+
+/// The voice moderation actions a caller may take on `member`, given the target's current `moderated` bits
+/// ([`crate::state::voice::moderation`]): Server mute or its undo, Server deafen or its undo, each only with
+/// `mute_members` and a target ranking below the caller (never the owner or oneself). Advisory: the instance decides.
+pub fn voice_actions(
+    member: &Member,
+    access: Option<&CommunityAccess>,
+    me: UserId,
+    owner: UserId,
+    roles: &[RoleSummary],
+    moderated: u8,
+) -> Vec<MenuAction> {
+    use crate::state::voice::moderation::{DEAFENED, MUTED};
+    let Some(access) = access.filter(|a| a.loaded && a.mute_members) else {
+        return Vec::new();
+    };
+    if !rank::can_moderate(
+        me.0,
+        member.user_id.0,
+        owner.0,
+        access.top,
+        rank::top_of(&member.role_ids, roles),
+    ) {
+        return Vec::new();
+    }
+    vec![
+        if moderated & MUTED != 0 {
+            MenuAction::ServerUnmute
+        } else {
+            MenuAction::ServerMute
+        },
+        if moderated & DEAFENED != 0 {
+            MenuAction::ServerUndeafen
+        } else {
+            MenuAction::ServerDeafen
+        },
+    ]
+}
+
+/// Whether a caller may move or disconnect `member` from voice (`move_members` and rank). A managed Bot is not movable
+/// (R21: the instance answers 409 `E_BOT_NOT_MOVABLE`); the caller offers Disconnect for it all the same.
+pub fn may_move(
+    member: &Member,
+    access: Option<&CommunityAccess>,
+    me: UserId,
+    owner: UserId,
+    roles: &[RoleSummary],
+) -> bool {
+    let Some(a) = access.filter(|a| a.loaded && a.move_members) else {
+        return false;
+    };
+    rank::can_moderate(
+        me.0,
+        member.user_id.0,
+        owner.0,
+        a.top,
+        rank::top_of(&member.role_ids, roles),
+    )
 }
 
 /// The block action offered on `target` (the profile card, the member menu and the voice person menu share it): Block on
@@ -475,6 +539,7 @@ pub fn menu_for(
     me: UserId,
     owner: UserId,
     roles: &[RoleSummary],
+    moderated: u8,
 ) -> Vec<MenuAction> {
     let mut out = Vec::new();
     if member.user_id != me {
@@ -502,6 +567,13 @@ pub fn menu_for(
     if may && access.ban_members {
         out.push(MenuAction::Ban);
     }
+    // The undo of a server mute or deafen: offered from the card even once the target left voice (the offer to start
+    // one is the voice person menu's, [`voice_actions`]).
+    out.extend(
+        voice_actions(member, Some(access), me, owner, roles, moderated)
+            .into_iter()
+            .filter(|a| matches!(a, MenuAction::ServerUnmute | MenuAction::ServerUndeafen)),
+    );
     out
 }
 
@@ -528,6 +600,7 @@ pub fn member_card(
     me: UserId,
     owner: UserId,
     roles: &[RoleSummary],
+    moderated: u8,
 ) -> MemberCard {
     let mut held: Vec<&RoleSummary> = roles
         .iter()
@@ -544,7 +617,7 @@ pub fn member_card(
         is_you: member.user_id == me,
         is_bot: member.kind == 1,
         roles: held.iter().map(|r| (r.name.clone(), r.color)).collect(),
-        actions: menu_for(member, access, me, owner, roles),
+        actions: menu_for(member, access, me, owner, roles, moderated),
     }
 }
 

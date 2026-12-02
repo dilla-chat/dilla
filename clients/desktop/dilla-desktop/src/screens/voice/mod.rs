@@ -1642,6 +1642,38 @@ pub struct Person {
     pub video: bool,
     pub screen: bool,
     pub speaking: bool,
+    /// A moderator's server mute or deafen on this person in the channel's community
+    /// ([`dilla_client::state::voice::moderation`] bits; 0 none), distinct from `muted` and `deafened` (their own).
+    pub moderated: u8,
+}
+
+/// The marker a moderator's server mute or deafen draws, for the `bits` of [`Person::moderated`]: the glyph (the
+/// danger-coloured mic-off or headphone-off) and its words (`voiceMod.deafenedMarker`, `voiceMod.mutedMarker`), a
+/// deafen first (it also mutes). `None` when no moderator acted.
+pub fn moderator_marker(bits: u8) -> Option<(IconName, &'static str)> {
+    use dilla_client::state::voice::moderation::{DEAFENED, MUTED};
+    if bits & DEAFENED != 0 {
+        Some((IconName::HeadphoneOff, t("voiceMod.deafenedMarker")))
+    } else if bits & MUTED != 0 {
+        Some((IconName::MicOff, t("voiceMod.mutedMarker")))
+    } else {
+        None
+    }
+}
+
+/// The marker drawn: the glyph in the danger colour, named and tipped with its words so it reads apart from a person's
+/// own mute.
+fn moderator_marker_element(id: String, bits: u8) -> Option<AnyElement> {
+    let (icon, words) = moderator_marker(bits)?;
+    Some(
+        div()
+            .id(ElementId::Name(id.into()))
+            .a11y(Role::Image, words)
+            .flex_none()
+            .tooltip(dilla_desktop_ui::components::tooltip::tooltip(words, &[]))
+            .child(Icon::new(icon).size(px(m::GLYPH)).color(color::DANGER))
+            .into_any_element(),
+    )
 }
 
 /// The people of `channel`'s call, in the roster's order, each user once.
@@ -1665,6 +1697,11 @@ pub fn people(state: &AppState, channel: &Channel) -> Vec<Person> {
             speaking: devices
                 .iter()
                 .any(|d| state.voice.speaking.contains(&d.device_id)),
+            moderated: dilla_client::features::voice_moderation::moderated(
+                state,
+                channel.community_id,
+                user,
+            ),
         })
         .collect()
 }
@@ -2222,12 +2259,46 @@ pub fn toggle_mute(cx: &mut App) {
     }
 }
 
-/// Mutes or unmutes `window`'s call.
+/// Mutes or unmutes `window`'s call. While a moderator muted this user the microphone stays as it is (the client
+/// answers `E_MODERATOR_MUTED`) and the press says why ([`say_locked`]).
 pub fn toggle_mute_in(window: WindowId, cx: &mut App) {
-    if let (Some(v), Some(ui)) = (voice(window, cx), ui_of(window, cx)) {
-        let s = &ui.state.voice;
-        v.set_muted(!(s.self_mute || s.self_deaf));
+    if own_locked(window, cx).0 {
+        say_locked(window, false, cx);
+        return;
     }
+    if let Some(v) = voice(window, cx) {
+        match v.toggle_mute() {
+            Err(dilla_client::ClientError::Sync(code))
+                if code == dilla_client::features::voice_moderation::E_MODERATOR_MUTED =>
+            {
+                say_locked(window, false, cx);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Says why a locked control did nothing: a toast of `voiceMod.mutedMarker` (the microphone) or `voiceMod.deafenedMarker`
+/// (the speaker).
+pub fn say_locked(window: WindowId, speaker: bool, cx: &mut App) {
+    dilla_desktop_ui::components::toast::show_toast_in(
+        Some(window),
+        t(if speaker {
+            "voiceMod.deafenedMarker"
+        } else {
+            "voiceMod.mutedMarker"
+        })
+        .to_owned(),
+        cx,
+    );
+}
+
+/// Whether a moderator's server mute (`.0`) or deafen (`.1`) holds this user in `window`'s call: the call's microphone
+/// and speaker buttons are then locked and say so.
+pub fn own_locked(window: WindowId, cx: &App) -> (bool, bool) {
+    ui_of(window, cx).map_or((false, false), |ui| {
+        dilla_client::features::voice_moderation::own_locked(&ui.state)
+    })
 }
 
 /// Deafens or undeafens this device's call (the window it is in, else the active one): the app-wide key.
@@ -2239,6 +2310,11 @@ pub fn toggle_deafen(cx: &mut App) {
 
 /// Deafens or undeafens `window`'s call.
 pub fn toggle_deafen_in(window: WindowId, cx: &mut App) {
+    // A server deafen holds the speaker closed: the press changes nothing and says why.
+    if own_locked(window, cx).1 {
+        say_locked(window, true, cx);
+        return;
+    }
     if let (Some(v), Some(ui)) = (voice(window, cx), ui_of(window, cx)) {
         v.set_deafened(!ui.state.voice.self_deaf);
     }
@@ -2470,7 +2546,14 @@ fn person_row(p: &Person) -> Div {
         })
         .m(px(-m::RING))
         .child(ring);
-    let glyph = if p.deafened {
+    // A moderator's server mute or deafen: the marker says so (and what), in the place of the person's own glyph.
+    let marker = moderator_marker_element(
+        format!("voice-person-moderated-{}", p.user.hex()),
+        p.moderated,
+    );
+    let glyph = if marker.is_some() {
+        None
+    } else if p.deafened {
         Some(IconName::HeadphoneOff)
     } else if p.muted {
         Some(IconName::MicOff)
@@ -2514,6 +2597,7 @@ fn person_row(p: &Person) -> Div {
         .when_some(glyph, |d, g| {
             d.child(Icon::new(g).size(px(m::GLYPH)).color(color::DANGER))
         })
+        .children(marker)
 }
 
 fn live_tag() -> Div {
@@ -4018,6 +4102,18 @@ fn tile(
     let silent = silent && !own_share;
     let muted = p.is_some_and(|p| p.muted() || p.deafened());
     let deafened = p.is_some_and(VoiceParticipant::deafened);
+    // Task 14: a moderator's server mute or deafen has its own marker on the person's tile, which takes the place of the
+    // person's own glyph it covers (a deafen covers both).
+    let mod_bits = if k.screen {
+        0
+    } else {
+        dilla_client::features::voice_moderation::moderated(state, channel.community_id, k.user)
+    };
+    let mod_marker =
+        moderator_marker_element(format!("voice-tile-moderated-{}", k.device.hex()), mod_bits);
+    let glyph_muted = muted && mod_bits == 0;
+    let glyph_deafened =
+        deafened && mod_bits & dilla_client::state::voice::moderation::DEAFENED == 0;
     // CallTile.tsx: another person's tile says their volume while it is not 100 (the own tile and a screen have none).
     let volume = values
         .filter(|_| !own && !k.screen)
@@ -4110,14 +4206,15 @@ fn tile(
         // CallTile.tsx's stage caption: a share's LIVE tag (the prototype's, §5.6), the mute glyph, the name, then the
         // three-bar live meter (drawn while speaking; it holds its room otherwise).
         .when(live, |d| d.child(live_tag()))
-        .when(deafened, |d| {
+        .children(mod_marker)
+        .when(glyph_deafened, |d| {
             d.child(
                 Icon::new(IconName::HeadphoneOff)
                     .size(px(m::GLYPH))
                     .color(color::DANGER),
             )
         })
-        .when(muted && !deafened, |d| {
+        .when(glyph_muted && !glyph_deafened, |d| {
             d.child(
                 Icon::new(IconName::MicOff)
                     .size(px(m::GLYPH))
@@ -5428,6 +5525,9 @@ fn call_bar(
 ) -> AnyElement {
     let v = &state.voice;
     let muted = v.self_mute || v.self_deaf;
+    // Task 14: a moderator's server mute or deafen locks the microphone or the speaker: the button says so, in place of
+    // its word, and a press changes nothing.
+    let (mod_muted, mod_deaf) = dilla_client::features::voice_moderation::own_locked(state);
     let (mute_key, deafen_key) = keycaps();
     let where_ = div()
         .flex_1()
@@ -5576,35 +5676,43 @@ fn call_bar(
         .child(where_)
         .child(bar_control(
             "voice-mute",
-            if muted {
+            if muted || mod_muted {
                 IconName::MicOff
             } else {
                 IconName::Mic
             },
-            t(if muted {
+            t(if mod_muted {
+                "voiceMod.mutedMarker"
+            } else if muted {
                 "callStage.bar.unmute"
             } else {
                 "callStage.bar.mute"
             }),
             Some(mute_key),
-            if muted { Tint::Danger } else { Tint::Idle },
+            if muted || mod_muted {
+                Tint::Danger
+            } else {
+                Tint::Idle
+            },
             wide,
             |_, window, cx| toggle_mute_in(wid(window), cx),
         ))
         .child(bar_control(
             "voice-deafen",
-            if v.self_deaf {
+            if v.self_deaf || mod_deaf {
                 IconName::HeadphoneOff
             } else {
                 IconName::Headphones
             },
-            t(if v.self_deaf {
+            t(if mod_deaf {
+                "voiceMod.deafenedMarker"
+            } else if v.self_deaf {
                 "callStage.bar.undeafen"
             } else {
                 "callStage.bar.deafen"
             }),
             Some(deafen_key),
-            if v.self_deaf {
+            if v.self_deaf || mod_deaf {
                 Tint::Danger
             } else {
                 Tint::Idle

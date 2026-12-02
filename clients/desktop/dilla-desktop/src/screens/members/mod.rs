@@ -517,6 +517,9 @@ fn card_icon(a: MenuAction) -> Option<IconName> {
         MenuAction::Roles => Some(IconName::SquarePen),
         MenuAction::Block => Some(IconName::Ban),
         MenuAction::Unblock => Some(IconName::Eye),
+        // Task 14: the undo of a server mute or deafen shows on the card, so it works after the person left voice.
+        MenuAction::ServerUnmute => Some(IconName::Mic),
+        MenuAction::ServerUndeafen => Some(IconName::Headphones),
         _ => None,
     }
 }
@@ -543,6 +546,10 @@ fn action_id(a: MenuAction) -> &'static str {
         MenuAction::Ban => "ban",
         MenuAction::Block => "block",
         MenuAction::Unblock => "unblock",
+        MenuAction::ServerMute => "server-mute",
+        MenuAction::ServerUnmute => "server-unmute",
+        MenuAction::ServerDeafen => "server-deafen",
+        MenuAction::ServerUndeafen => "server-undeafen",
     }
 }
 
@@ -557,6 +564,10 @@ fn action_label(a: MenuAction, name: &str) -> String {
         MenuAction::Ban => tf("members.menu.banName", &[("name", name)]),
         MenuAction::Block => t("block.block").to_owned(),
         MenuAction::Unblock => t("block.unblock").to_owned(),
+        MenuAction::ServerMute => t("voiceMod.mute").to_owned(),
+        MenuAction::ServerUnmute => t("voiceMod.unmute").to_owned(),
+        MenuAction::ServerDeafen => t("voiceMod.deafen").to_owned(),
+        MenuAction::ServerUndeafen => t("voiceMod.undeafen").to_owned(),
     }
 }
 
@@ -765,6 +776,40 @@ pub fn set_blocked(
     .detach();
 }
 
+/// A server mute, unmute, deafen or undeafen of `user` (`id` is the action's id) in `community`, from the profile card and
+/// the voice person menu (Task 14): the flags it sends are the current ones with this action's bit changed. A refusal is
+/// a toast, as every failed command ([`report_when_done`](crate::screens::messages::actions::report_when_done)).
+pub fn set_server_moderation(
+    w: WindowId,
+    client: Option<&Client>,
+    state: &AppState,
+    community: CommunityId,
+    user: UserId,
+    id: &str,
+    cx: &mut App,
+) {
+    use dilla_client::state::voice::moderation::{DEAFENED, MUTED};
+    let Some(client) = client else {
+        return;
+    };
+    let bits = dilla_client::features::voice_moderation::moderated(state, community, user);
+    let (mut muted, mut deafened) = (bits & MUTED != 0, bits & DEAFENED != 0);
+    match id {
+        "server-mute" => muted = true,
+        "server-unmute" => muted = false,
+        "server-deafen" => deafened = true,
+        "server-undeafen" => deafened = false,
+        _ => return,
+    }
+    crate::screens::messages::actions::report_when_done(
+        w,
+        client
+            .voice_moderation()
+            .set(community, user, muted, deafened),
+        cx,
+    );
+}
+
 /// Runs a chosen action on `user` (the card's buttons and the person menu's items). Every action closes the card
 /// (MemberCardHost.tsx `onAction`).
 pub fn choose(
@@ -790,6 +835,15 @@ pub fn choose(
             window,
             cx,
         );
+        return;
+    }
+    if matches!(
+        id,
+        "server-mute" | "server-unmute" | "server-deafen" | "server-undeafen"
+    ) {
+        close_card(w, window, cx);
+        ui(w, cx).menu = None;
+        set_server_moderation(w, ctx.client.as_deref(), &state, community, user, id, cx);
         return;
     }
     let Some(member) = state
@@ -920,7 +974,15 @@ pub fn profile_card(
     let me = state.account.user_id?;
     let owner = state.communities.iter().find(|c| c.id == community)?.owner;
     let access = state.roles.access.get(&community);
-    let card = member_card(member, access, me, owner, state.roles.roles_of(community));
+    let moderated = dilla_client::features::voice_moderation::moderated(state, community, user);
+    let card = member_card(
+        member,
+        access,
+        me,
+        owner,
+        state.roles.roles_of(community),
+        moderated,
+    );
     let presence = shown_presence(state, community, user);
     let sub = if card.status.is_empty() {
         format!("@{} · {}", card.username, presence_word(presence))
@@ -986,7 +1048,15 @@ fn menu_overlay(
     let me = state.account.user_id?;
     let owner = state.communities.iter().find(|c| c.id == community)?.owner;
     let access = state.roles.access.get(&community);
-    let card = member_card(member, access, me, owner, state.roles.roles_of(community));
+    let moderated = dilla_client::features::voice_moderation::moderated(state, community, user);
+    let card = member_card(
+        member,
+        access,
+        me,
+        owner,
+        state.roles.roles_of(community),
+        moderated,
+    );
     // MemberCardHost.tsx: Profile, Message, Mention (where a composer is open), Copy username, Edit roles, then the
     // moderation the viewer may use, after a rule.
     let mut items = vec![MenuItem::new("profile", t("members.menu.profile")).icon(IconName::User)];

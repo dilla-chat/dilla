@@ -675,7 +675,7 @@ fn menu_for_follows_rank_and_each_loaded_permission() {
     use MenuAction::*;
     let w = world();
     let (me, owner) = (UserId(hid(ME)), UserId(hid(OWNER)));
-    let menu = |m: &Member, a: Option<&CommunityAccess>| menu_for(m, a, me, owner, &w.roles);
+    let menu = |m: &Member, a: Option<&CommunityAccess>| menu_for(m, a, me, owner, &w.roles, 0);
     let crew = w.roles[0].id;
     let lower = member(CAL, "carol", &[crew], 0, "");
     let plain = member(CAL, "carol", &[], 0, "");
@@ -737,6 +737,100 @@ fn menu_for_follows_rank_and_each_loaded_permission() {
 }
 
 #[test]
+fn menu_offers_moderation_only_with_the_permission_and_rank() {
+    use MenuAction::*;
+    use dilla_client::features::members::{may_move, voice_actions};
+    let w = world();
+    let (me, owner) = (UserId(hid(ME)), UserId(hid(OWNER)));
+    let roles = &w.roles;
+    let lower = member(CAL, "carol", &[w.roles[0].id], 0, "");
+    let plain = member(CAL, "carol", &[], 0, "");
+    let bob = &w.members[2];
+    let mute = access(|a| a.mute_members = true);
+    let mv = access(|a| a.move_members = true);
+    // The permission and the rank gate it; neither mute nor deafen without `mute_members`.
+    assert_eq!(
+        voice_actions(&plain, Some(&mute), me, owner, roles, 0),
+        [ServerMute, ServerDeafen]
+    );
+    assert_eq!(
+        voice_actions(&lower, Some(&mute), me, owner, roles, 0),
+        [ServerMute, ServerDeafen]
+    );
+    assert_eq!(
+        voice_actions(&plain, Some(&access(|_| {})), me, owner, roles, 0),
+        []
+    );
+    assert_eq!(voice_actions(&plain, Some(&mv), me, owner, roles, 0), []);
+    assert_eq!(voice_actions(&plain, None, me, owner, roles, 0), []);
+    let unloaded = access(|a| {
+        a.mute_members = true;
+        a.loaded = false;
+    });
+    assert_eq!(
+        voice_actions(&plain, Some(&unloaded), me, owner, roles, 0),
+        []
+    );
+    // Rank: never the owner, oneself, or one at or above the caller.
+    assert_eq!(
+        voice_actions(&w.members[0], Some(&mute), me, owner, roles, 0),
+        []
+    );
+    assert_eq!(
+        voice_actions(&w.members[1], Some(&mute), me, owner, roles, 0),
+        []
+    );
+    assert_eq!(
+        voice_actions(
+            bob,
+            Some(&access(|a| {
+                a.mute_members = true;
+                a.top = 2
+            })),
+            me,
+            owner,
+            roles,
+            0
+        ),
+        []
+    );
+    // The current flags pick the undo.
+    assert_eq!(
+        voice_actions(&plain, Some(&mute), me, owner, roles, 1),
+        [ServerUnmute, ServerDeafen]
+    );
+    assert_eq!(
+        voice_actions(&plain, Some(&mute), me, owner, roles, 3),
+        [ServerUnmute, ServerUndeafen]
+    );
+    assert!(may_move(&plain, Some(&mv), me, owner, roles));
+    assert!(!may_move(&plain, Some(&mute), me, owner, roles));
+    assert!(!may_move(&w.members[0], Some(&mv), me, owner, roles));
+}
+
+#[test]
+fn the_undo_shows_on_the_profile_card_after_they_leave_voice() {
+    use MenuAction::*;
+    let w = world();
+    let (me, owner) = (UserId(hid(ME)), UserId(hid(OWNER)));
+    let plain = member(CAL, "carol", &[], 0, "");
+    let a = access(|a| a.mute_members = true);
+    let card = |bits| member_card(&plain, Some(&a), me, owner, &w.roles, bits).actions;
+    // Not flagged: the card offers no start (that is the voice menu's); flagged: the undo, in voice or not.
+    assert_eq!(card(0), [Message, Compare, Kick, Ban]);
+    assert_eq!(card(1), [Message, Compare, Kick, Ban, ServerUnmute]);
+    assert_eq!(
+        card(3),
+        [Message, Compare, Kick, Ban, ServerUnmute, ServerUndeafen]
+    );
+    let none = access(|_| {});
+    assert_eq!(
+        member_card(&plain, Some(&none), me, owner, &w.roles, 3).actions,
+        [Message, Compare, Kick, Ban]
+    );
+}
+
+#[test]
 fn members_take_the_colour_of_their_highest_coloured_role() {
     let mut red = role(hid(20), 3);
     red.color = 0xE5_484D;
@@ -781,12 +875,13 @@ fn the_card_leaves_everyone_out_and_carries_status_and_bio() {
         UserId(hid(0x77)),
         UserId(hid(0x78)),
         &[everyone.clone(), modr.clone()],
+        0,
     );
     assert_eq!(card.roles, [("mods".to_owned(), 0x34_98db)]);
     assert_eq!((card.status.as_str(), card.bio.as_str()), ("", ""));
     m.status_msg = "on a call".into();
     m.bio = "one\ntwo".into();
-    let card = member_card(&m, None, UserId(hid(1)), UserId(hid(0x78)), &[everyone]);
+    let card = member_card(&m, None, UserId(hid(1)), UserId(hid(0x78)), &[everyone], 0);
     assert_eq!(
         (card.status.as_str(), card.bio.as_str()),
         ("on a call", "one\ntwo")

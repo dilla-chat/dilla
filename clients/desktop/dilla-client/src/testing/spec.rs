@@ -457,6 +457,10 @@ pub struct ParticipantSpec {
     pub deafened: bool,
     #[serde(default)]
     pub sharing: bool,
+    /// A moderator's server mute (1), deafen (2) or both (3) on this person in the call's community
+    /// (`voice.moderation`, batch 4 Task 14); not their own mute.
+    #[serde(default)]
+    pub moderated: u8,
 }
 
 /// One person typing in a text channel (`<server>/<channel>`) or a DM (`dm/<id>`). Never the viewer: the indicator names

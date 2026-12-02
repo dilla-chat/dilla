@@ -879,6 +879,7 @@ fn the_user_panel_tags_push_to_talk(cx: &mut TestAppContext) {
                     in_room: None,
                     muted: false,
                     deafened: false,
+                    locked: (false, false),
                     ptt: self.0,
                     speaking: false,
                 },
@@ -940,6 +941,7 @@ fn the_user_panel_opens_the_status_menu_and_picks_a_status(cx: &mut TestAppConte
                         in_room: None,
                         muted: false,
                         deafened: false,
+                        locked: (false, false),
                         ptt: None,
                         speaking: false,
                     },
@@ -1058,6 +1060,213 @@ fn the_menu_reads_volumes_and_rooms_as_the_web() {
     s.channels.push(text);
     let rooms = voice::menu::rooms(&s, &channel());
     assert_eq!(rooms, vec![(ChannelId([10; 16]), "Upstairs".to_owned(), 0)]);
+}
+
+/// Batch 4, Task 14: the viewer (user 0) holds `mute` and `move` in the community and outranks everyone listed; the owner
+/// is someone else. `bot` makes user 1 a managed Bot.
+fn moderating(mute: bool, mv: bool, bot: bool) -> Arc<AppState> {
+    let mut s = (*state(3)).clone();
+    s.communities.push(dilla_client::state::Community {
+        id: COMMUNITY,
+        name: "Home".into(),
+        owner: UserId([9; 16]),
+        policy_version: 0,
+    });
+    s.roles.access.insert(
+        COMMUNITY,
+        dilla_client::state::roles::CommunityAccess {
+            top: 5,
+            loaded: true,
+            mute_members: mute,
+            move_members: mv,
+            ..Default::default()
+        },
+    );
+    if bot {
+        s.members.get_mut(&COMMUNITY).unwrap()[1].kind = 1;
+    }
+    let mut other = channel();
+    other.id = ChannelId([10; 16]);
+    other.name = "Upstairs".into();
+    s.channels.push(other);
+    Arc::new(s)
+}
+
+/// Opens person 1's menu by a right-click on their tile.
+fn open_person_menu(cx: &mut VisualTestContext) {
+    let tiles = area(cx, |ui| voice::tiles(&ui.state, VOICE));
+    let person1 = tiles
+        .iter()
+        .find(|k| !k.screen && k.device == DeviceId([101; 16]))
+        .expect("person 1's tile");
+    let bounds = area(cx, |ui| ui.menu.bounds.borrow().get(person1).copied())
+        .expect("person 1's tile was laid out");
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Right,
+        position: bounds.center(),
+        modifiers: gpui::Modifiers::none(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|window, cx| voice::menu::is_open(voice::wid(window), cx)));
+}
+
+/// Task 14: another person's tile offers server mute and deafen with `mute_members`, and Move to and Disconnect with
+/// `move_members`, each with the rank; with neither permission nothing of it shows. A managed Bot is offered everything but
+/// Move (R21); a server mute that holds is offered as its undo.
+#[gpui::test]
+fn menu_offers_moderation_only_with_the_permission_and_rank(cx: &mut TestAppContext) {
+    let upstairs: &'static str = format!("menu-item-mod-move:{}", ChannelId([10; 16]).hex()).leak();
+    // No permission: nothing.
+    let vcx = host(cx, moderating(false, false, false));
+    open_person_menu(vcx);
+    for item in [
+        "menu-item-server-mute",
+        "menu-item-server-deafen",
+        "menu-item-disconnect",
+        upstairs,
+    ] {
+        assert!(
+            vcx.debug_bounds(item).is_none(),
+            "{item} needs a permission"
+        );
+    }
+    assert!(
+        vcx.debug_bounds("menu-item-block").is_some(),
+        "T15's item stays"
+    );
+    press(vcx, "escape");
+    // Mute members only.
+    let vcx = host(cx, moderating(true, false, false));
+    open_person_menu(vcx);
+    assert!(vcx.debug_bounds("menu-item-server-mute").is_some());
+    assert!(vcx.debug_bounds("menu-item-server-deafen").is_some());
+    assert!(vcx.debug_bounds("menu-item-disconnect").is_none());
+    assert!(vcx.debug_bounds(upstairs).is_none());
+    press(vcx, "escape");
+    // Move members only.
+    let vcx = host(cx, moderating(false, true, false));
+    open_person_menu(vcx);
+    assert!(vcx.debug_bounds("menu-item-server-mute").is_none());
+    assert!(vcx.debug_bounds("menu-item-disconnect").is_some());
+    assert!(vcx.debug_bounds(upstairs).is_some());
+    press(vcx, "escape");
+    // The Bot: no Move, the rest stays.
+    let vcx = host(cx, moderating(true, true, true));
+    open_person_menu(vcx);
+    assert!(vcx.debug_bounds("menu-item-server-mute").is_some());
+    assert!(vcx.debug_bounds("menu-item-disconnect").is_some());
+    assert!(
+        vcx.debug_bounds(upstairs).is_none(),
+        "the Bot is not movable"
+    );
+    press(vcx, "escape");
+    // A held server mute is offered as its undo.
+    let mut s = (*moderating(true, true, false)).clone();
+    s.voice
+        .moderation
+        .insert(COMMUNITY, [(UserId([1; 16]), 1)].into());
+    let vcx = host(cx, Arc::new(s));
+    open_person_menu(vcx);
+    assert!(vcx.debug_bounds("menu-item-server-unmute").is_some());
+    assert!(vcx.debug_bounds("menu-item-server-mute").is_none());
+    assert!(vcx.debug_bounds("menu-item-server-deafen").is_some());
+}
+
+/// Task 14: the people list and the tile caption mark a moderator's mute or deafen in the danger colour with its own words.
+#[test]
+fn the_markers_name_a_moderator_s_mute_and_deafen() {
+    use dilla_client::state::voice::moderation::{DEAFENED, MUTED};
+    assert_eq!(voice::moderator_marker(0), None);
+    assert_eq!(
+        voice::moderator_marker(MUTED),
+        Some((dilla_desktop_ui::IconName::MicOff, "Muted by a moderator"))
+    );
+    assert_eq!(
+        voice::moderator_marker(MUTED | DEAFENED),
+        Some((
+            dilla_desktop_ui::IconName::HeadphoneOff,
+            "Deafened by a moderator"
+        ))
+    );
+}
+
+fn toast_in_vcx(cx: &mut VisualTestContext, id: WindowId) -> Option<String> {
+    cx.update(|_, cx| dilla_desktop_ui::components::toast::current_in(id, cx))
+        .map(|t| t.to_string())
+}
+
+/// Task 14: while a moderator muted this user the microphone key and button change nothing and say why; so does the
+/// speaker while a moderator deafened them.
+#[gpui::test]
+fn a_moderator_muted_members_mic_is_locked_and_says_why(cx: &mut TestAppContext) {
+    let locked = |bits: u8| {
+        let mut s = (*state(3)).clone();
+        s.voice.call.community = Some(COMMUNITY);
+        s.voice.call.channel = Some(VOICE);
+        s.voice
+            .moderation
+            .insert(COMMUNITY, [(UserId([0; 16]), bits)].into());
+        Arc::new(s)
+    };
+    let vcx = host(cx, locked(1));
+    let w = vcx.update(|window, _| voice::wid(window));
+    assert_eq!(vcx.update(|_, cx| voice::own_locked(w, cx)), (true, false));
+    vcx.update(|_, cx| voice::say_locked(w, false, cx));
+    assert_eq!(
+        toast_in_vcx(vcx, w).as_deref(),
+        Some("Muted by a moderator"),
+        "a press on the locked microphone says why"
+    );
+    let vcx = host(cx, locked(2));
+    let w = vcx.update(|window, _| voice::wid(window));
+    assert_eq!(vcx.update(|_, cx| voice::own_locked(w, cx)), (true, true));
+    vcx.update(|_, cx| voice::toggle_deafen_in(w, cx));
+    assert_eq!(
+        toast_in_vcx(vcx, w).as_deref(),
+        Some("Deafened by a moderator")
+    );
+}
+
+/// Task 14: after a moderator moved this device the stage says where (reason 4, `voiceMod.moved` with the room), and after
+/// a moderator cut it from the call (reason 5) `voiceMod.disconnected`.
+#[test]
+fn the_stage_says_a_moderator_moved_you() {
+    use dilla_client::state::ring::{AfkNotice, AfkSnapshot};
+    let mut s = (*state(3)).clone();
+    let mut up = channel();
+    up.id = ChannelId([10; 16]);
+    up.name = "Upstairs".into();
+    s.channels.push(up);
+    s.ring.afk.insert(
+        COMMUNITY,
+        AfkSnapshot {
+            channel: None,
+            pending: true,
+            pending_reason: 4,
+            moved_to: Some(ChannelId([10; 16])),
+            seq: 1,
+            ..Default::default()
+        },
+    );
+    s.ring.afk_notice = Some(AfkNotice {
+        community: COMMUNITY,
+        channel: None,
+        reason: 4,
+        seq: 1,
+    });
+    let moved = voice::stage_notice(&s, &channel()).expect("the move");
+    assert_eq!(moved.text, "A moderator moved you to Upstairs.");
+    assert_eq!(moved.id, "voice-afk-moved");
+    s.ring.afk_notice = Some(AfkNotice {
+        community: COMMUNITY,
+        channel: None,
+        reason: 5,
+        seq: 2,
+    });
+    let cut = voice::stage_notice(&s, &channel()).expect("the cut");
+    assert_eq!(cut.text, "A moderator disconnected you.");
 }
 
 const DM: ChannelId = ChannelId([7; 16]);
@@ -3475,6 +3684,7 @@ native_since_polish! {
     parity_voice_dm_call => "dm-call",
     parity_voice_stage_focused => "stage-focused",
     parity_voice_person_menu => "person-menu",
+    parity_voice_moderated_markers => "moderated-markers",
 }
 
 /// VoiceChannelRow.css: a voice row's `margin: var(--list-gap) 0` stays inside its `flow-root` item, so the people list

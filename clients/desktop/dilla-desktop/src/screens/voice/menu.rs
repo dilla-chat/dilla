@@ -50,6 +50,9 @@ const KEY_MENU_IN: f32 = 8.0;
 /// The id prefix of a Move to room.
 const MOVE: &str = "move:";
 
+/// The id prefix of a moderator's move of another person to a room (Task 14).
+const MOD_MOVE: &str = "mod-move:";
+
 /// The menu's state in a window: whose tile, where it opened, and what Mute for me goes back to.
 #[derive(Default)]
 pub struct MenuState {
@@ -153,6 +156,86 @@ pub fn rooms(state: &AppState, channel: &Channel) -> Vec<(ChannelId, String, usi
         })
         .map(|c| (c.id, c.name.clone(), super::count(state, c.id)))
         .collect()
+}
+
+/// The moderator's items on `user`'s person tile, appended to `items`: Server mute or its undo and Server deafen or its undo
+/// (`mute_members` and rank), then Move to each of the community's other voice channels and Disconnect (`move_members` and
+/// rank). Returns the rooms a Move can go to, for [`choose`]: none for a managed Bot (R21), whom the instance refuses to
+/// move (409 `E_BOT_NOT_MOVABLE`). Nothing in a call that has no community (a DM call has no roles).
+pub fn moderation_items(
+    state: &AppState,
+    channel: &Channel,
+    user: UserId,
+    bot: bool,
+    items: &mut Vec<MenuItem>,
+) -> Vec<(ChannelId, String, usize)> {
+    use dilla_client::features::members::{MenuAction, may_move, voice_actions};
+    let community = channel.community_id;
+    let (Some(me), Some(owner)) = (
+        state.account.user_id,
+        state
+            .communities
+            .iter()
+            .find(|c| c.id == community)
+            .map(|c| c.owner),
+    ) else {
+        return Vec::new();
+    };
+    let Some(member) = state
+        .members
+        .get(&community)
+        .and_then(|m| m.iter().find(|m| m.user_id == user))
+    else {
+        return Vec::new();
+    };
+    let access = state.roles.access.get(&community);
+    let roles = state.roles.roles_of(community);
+    let bits = dilla_client::features::voice_moderation::moderated(state, community, user);
+    let mut first = true;
+    let mut sep = |item: MenuItem| {
+        if std::mem::take(&mut first) {
+            item.sep()
+        } else {
+            item
+        }
+    };
+    for a in voice_actions(member, access, me, owner, roles, bits) {
+        let (id, label, icon) = match a {
+            MenuAction::ServerMute => ("server-mute", "voiceMod.mute", IconName::MicOff),
+            MenuAction::ServerUnmute => ("server-unmute", "voiceMod.unmute", IconName::Mic),
+            MenuAction::ServerDeafen => {
+                ("server-deafen", "voiceMod.deafen", IconName::HeadphoneOff)
+            }
+            MenuAction::ServerUndeafen => {
+                ("server-undeafen", "voiceMod.undeafen", IconName::Headphones)
+            }
+            _ => continue,
+        };
+        items.push(sep(MenuItem::new(id, t(label)).icon(icon)));
+    }
+    let mut move_rooms = Vec::new();
+    if may_move(member, access, me, owner, roles) {
+        if !bot {
+            move_rooms = rooms(state, channel);
+            for (i, (id, room, n)) in move_rooms.iter().enumerate() {
+                let mut item = MenuItem::new(
+                    format!("{MOD_MOVE}{}", id.hex()),
+                    tf("voiceMod.move", &[("room", room)]),
+                )
+                .icon(IconName::Volume2)
+                .room()
+                .hint(n.to_string());
+                if i == 0 {
+                    item = sep(item).heading(t("callStage.menu.moveTo"));
+                }
+                items.push(item);
+            }
+        }
+        items.push(sep(MenuItem::new("disconnect", t("voiceMod.disconnect"))
+            .icon(IconName::PhoneOff)
+            .danger()));
+    }
+    move_rooms
 }
 
 /// The person menu, while one is open on `channel`'s stage.
@@ -278,6 +361,11 @@ pub fn person_menu(w: WindowId, channel: &Channel, cx: &mut App) -> Option<AnyEl
                 }),
             );
         }
+        // Task 14: the moderator's actions on another person's tile, with the permission and rank (advisory: the instance
+        // decides again). A managed Bot is never movable (R21), but its mute, deafen and disconnect stay offered.
+        if person {
+            move_rooms = moderation_items(&state, channel, user, bot, &mut items);
+        }
     }
 
     let where_ = tf("callStage.menu.where", &[("room", &channel.name)]);
@@ -360,10 +448,12 @@ pub fn person_menu(w: WindowId, channel: &Channel, cx: &mut App) -> Option<AnyEl
                 ),
         );
     }
+    let prefix = if own { MOVE } else { MOD_MOVE };
     let room_names: HashMap<String, (ChannelId, String)> = move_rooms
         .into_iter()
-        .map(|(id, room, _)| (format!("{MOVE}{}", id.hex()), (id, room)))
+        .map(|(id, room, _)| (format!("{prefix}{}", id.hex()), (id, room)))
         .collect();
+    let (source, community) = (channel.id, channel.community_id);
     Some(
         ActionMenu::new(
             "voice-person-menu",
@@ -384,7 +474,16 @@ pub fn person_menu(w: WindowId, channel: &Channel, cx: &mut App) -> Option<AnyEl
             }
         })
         .on_select(move |id, window, cx| {
-            choose(w, id, &key, stream, &username, &room_names, window, cx);
+            choose(
+                w,
+                id,
+                (&key, source, community),
+                stream,
+                &username,
+                &room_names,
+                window,
+                cx,
+            );
         })
         .into_any_element(),
     )
@@ -394,7 +493,7 @@ pub fn person_menu(w: WindowId, channel: &Channel, cx: &mut App) -> Option<AnyEl
 fn choose(
     w: WindowId,
     id: &str,
-    key: &TileKey,
+    (key, source, community): (&TileKey, ChannelId, dilla_client::state::CommunityId),
     stream: bool,
     username: &str,
     rooms: &HashMap<String, (ChannelId, String)>,
@@ -436,6 +535,32 @@ fn choose(
                 );
             }
         }
+        "server-mute" | "server-unmute" | "server-deafen" | "server-undeafen" => {
+            close(cx);
+            if let Some(ui) = ui_of(w, cx) {
+                let state = ui.state.clone();
+                let client = ui.client.clone();
+                crate::screens::members::set_server_moderation(
+                    w,
+                    client.as_deref(),
+                    &state,
+                    community,
+                    user,
+                    id,
+                    cx,
+                );
+            }
+        }
+        "disconnect" => {
+            close(cx);
+            if let Some(client) = client_of(w, cx) {
+                crate::screens::messages::actions::report_when_done(
+                    w,
+                    client.voice_moderation().disconnect(source, user),
+                    cx,
+                );
+            }
+        }
         "copy" => {
             close(cx);
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("@{username}")));
@@ -458,7 +583,19 @@ fn choose(
         other => {
             close(cx);
             if let Some((channel, room)) = rooms.get(other) {
-                move_to(w, *channel, room, cx);
+                if other.starts_with(MOD_MOVE) {
+                    if let Some(client) = client_of(w, cx) {
+                        crate::screens::messages::actions::report_when_done(
+                            w,
+                            client
+                                .voice_moderation()
+                                .move_member(source, user, *channel),
+                            cx,
+                        );
+                    }
+                } else {
+                    move_to(w, *channel, room, cx);
+                }
             }
         }
     }
