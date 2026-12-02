@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"maps"
+	"slices"
 	"sync"
 
 	"github.com/dilla-chat/dilla/internal/sframe"
@@ -17,6 +18,21 @@ type Counters struct {
 	decrypted   uint64
 	emptyFrames uint64
 	dropped     map[string]uint64
+	samples     []DropSample // the last maxDropSamples non-SIF drops, oldest first
+}
+
+// maxDropSamples is how many recent drops a Counters keeps for diagnosis.
+const maxDropSamples = 8
+
+// DropSample describes one dropped frame for diagnosis (#220): its codec, its drop code, its length and
+// at most its first 16 bytes, cut to what the codec leaves clear (clearBound). Samples are never
+// logged; the mediabot puts them in its report.
+type DropSample struct {
+	Codec     string
+	Code      string
+	Len       int
+	Prefix    [16]byte
+	PrefixLen int
 }
 
 func (c *Counters) addDecrypted() {
@@ -47,6 +63,61 @@ func (c *Counters) addDropped(reason string) {
 	c.mu.Unlock()
 }
 
+// addDrop counts a drop of frame and keeps a sample of it.
+func (c *Counters) addDrop(reason string, codec sframe.Codec, frame []byte) {
+	s := DropSample{Codec: codecName(codec), Code: reason, Len: len(frame)}
+	s.PrefixLen = copy(s.Prefix[:min(clearBound(codec, frame), len(s.Prefix))], frame)
+	c.mu.Lock()
+	if c.dropped == nil {
+		c.dropped = map[string]uint64{}
+	}
+	c.dropped[reason]++
+	if len(c.samples) == maxDropSamples {
+		c.samples = append(c.samples[:0], c.samples[1:]...)
+	}
+	c.samples = append(c.samples, s)
+	c.mu.Unlock()
+}
+
+// DropSamples copies the last eight non-SIF drops, oldest first.
+func (c *Counters) DropSamples() []DropSample {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.samples)
+}
+
+// clearBound is how many leading bytes of a received frame a sample may keep. VP8 keeps its clear
+// prefix where it parses, otherwise a key frame's (the larger); Opus and VP9 keep none. A received
+// H.264 frame is clear NAL and slice headers followed by the SFrame header and ciphertext — nothing
+// in it is plaintext media — so its sample keeps the first bytes as they arrived: the NAL headers a
+// malformed prefix is about.
+func clearBound(codec sframe.Codec, frame []byte) int {
+	switch codec {
+	case sframe.VP8:
+		if p, err := sframe.PrefixLen(codec, frame); err == nil {
+			return p
+		}
+		return 10
+	case sframe.H264:
+		return len(frame)
+	}
+	return 0
+}
+
+func codecName(c sframe.Codec) string {
+	switch c {
+	case sframe.Opus:
+		return "opus"
+	case sframe.VP8:
+		return "vp8"
+	case sframe.VP9:
+		return "vp9"
+	case sframe.H264:
+		return "h264"
+	}
+	return "unknown"
+}
+
 // Snapshot copies the counters; dropped is never nil.
 func (c *Counters) Snapshot() (decrypted uint64, dropped map[string]uint64) {
 	c.mu.Lock()
@@ -58,9 +129,27 @@ func (c *Counters) Snapshot() (decrypted uint64, dropped map[string]uint64) {
 	return c.decrypted, dropped
 }
 
-// DropIncomplete is the drop code of an H.264 key frame whose parameter sets (SPS/PPS) never
-// arrived: a transport loss, counted before decryption and never an E_SFRAME_* code.
+// DropIncomplete is the drop code of an H.264 frame that lost part of itself in transport: a key frame
+// whose parameter sets (SPS/PPS) never arrived, or a frame whose FU-A run was cut (#220). It is counted
+// before decryption and is never an E_SFRAME_* code.
 const DropIncomplete = "incomplete"
+
+// isSIF reports whether payload — an RTP payload or a depacketised frame — ends in the room's SIF
+// trailer, which LiveKit appends to every frame it injects (one packet each, whatever the codec; the
+// H.264 one is a STAP-A with the trailer after its last NAL). An empty trailer matches nothing.
+func isSIF(payload, sif []byte) bool {
+	return len(sif) > 0 && bytes.HasSuffix(payload, sif)
+}
+
+// dropSIF counts one of LiveKit's injected frames. It keeps no sample: the frame is the SFU's own.
+func (d *FrameDecryptor) dropSIF() {
+	d.counters.addDropped("sif")
+}
+
+// dropIncomplete counts frame, which lost part of itself in transport, without decrypting it.
+func (d *FrameDecryptor) dropIncomplete(frame []byte) {
+	d.counters.addDrop(DropIncomplete, d.codec, frame)
+}
 
 // startsWithIDR reports whether the Annex-B frame's first NAL is an IDR slice (type 5), that is,
 // the key frame has no SPS before it.
@@ -101,8 +190,8 @@ func (d *FrameDecryptor) DecryptFrame(payload []byte) ([]byte, error) {
 		d.counters.addEmptyFrame()
 		return []byte{}, nil
 	}
-	if len(d.sif) > 0 && bytes.HasSuffix(payload, d.sif) {
-		d.counters.addDropped("sif")
+	if isSIF(payload, d.sif) {
+		d.dropSIF()
 		return nil, nil
 	}
 	if d.codec == sframe.H264 && startsWithIDR(payload) {
@@ -110,16 +199,16 @@ func (d *FrameDecryptor) DecryptFrame(payload []byte) ([]byte, error) {
 		// authenticated prefix, so an IDR with none lost its STAP-A packet in transport. Decrypting
 		// it would fail closed as E_SFRAME_AUTH, indistinguishable from a forgery. Only clear NAL
 		// header bytes are read; no SFrame check is relaxed.
-		d.counters.addDropped(DropIncomplete)
+		d.counters.addDrop(DropIncomplete, d.codec, payload)
 		return nil, nil
 	}
 	dec, err := d.ring.Decrypt(d.codec, payload, &d.device, d.slot)
 	if err != nil {
 		var code sframe.Error
 		if errors.As(err, &code) {
-			d.counters.addDropped(string(code))
+			d.counters.addDrop(string(code), d.codec, payload)
 		} else {
-			d.counters.addDropped("other")
+			d.counters.addDrop("other", d.codec, payload)
 		}
 		return nil, nil
 	}

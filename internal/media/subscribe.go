@@ -33,12 +33,14 @@ func depacketizer(mime string) (rtp.Depacketizer, error) {
 }
 
 // frameJoiner keeps all samples with one RTP timestamp together. The last frame is flushed at EOF.
-// started, not a nil frame, marks an open frame, so an empty sample is still finished as a frame.
+// started, not a nil frame, marks an open frame, so an empty sample is still finished as a frame. A
+// frame with a truncated sample is incomplete: it is counted as such, never decrypted.
 type frameJoiner struct {
-	decryptor *FrameDecryptor
-	frame     []byte
-	timestamp uint32
-	started   bool
+	decryptor  *FrameDecryptor
+	frame      []byte
+	timestamp  uint32
+	started    bool
+	incomplete bool
 }
 
 func (j *frameJoiner) add(data []byte, timestamp uint32) {
@@ -50,12 +52,72 @@ func (j *frameJoiner) add(data []byte, timestamp uint32) {
 	j.started = true
 }
 
+// addTruncated adds a sample that lost part of an FU-A run, which makes its whole frame incomplete.
+func (j *frameJoiner) addTruncated(data []byte, timestamp uint32) {
+	j.add(data, timestamp)
+	j.incomplete = true
+}
+
 func (j *frameJoiner) finish() {
 	if j.started {
-		_, _ = j.decryptor.DecryptFrame(j.frame) // a drop is counted inside; keep reading
-		j.frame, j.started = nil, false
+		if j.incomplete {
+			j.decryptor.dropIncomplete(j.frame)
+		} else {
+			_, _ = j.decryptor.DecryptFrame(j.frame) // a drop is counted inside; keep reading
+		}
+		j.frame, j.started, j.incomplete = nil, false, false
 	}
 }
+
+// newSampleBuilder is the track's sample builder. Its depacketiser only finds partition heads and
+// tails: decryptPackets pops packets, not samples, and depacketizes each sample with a fresh one.
+func newSampleBuilder(c webrtc.RTPCodecParameters) (*samplebuilder.SampleBuilder, error) {
+	dep, err := depacketizer(c.MimeType)
+	if err != nil {
+		return nil, err
+	}
+	return samplebuilder.New(maxLate, dep, c.ClockRate), nil
+}
+
+// depacketize joins one sample's payloads with a fresh depacketiser (#220). The sample builder's own
+// pion H264Packet keeps a half-filled FU-A buffer across samples: when an SFU forwards around the tail of
+// a run (it renumbers what it sends, so the cut shows only as the next timestamp), the builder hands the
+// half run on as a sample, the buffer keeps its bytes, and they prefix the next frame's first FU-A NAL —
+// and the half frame itself comes out empty, E_SFRAME_MALFORMED_PREFIX of length 0
+// (TestAnFUAWithALostTailNeverLeaksIntoTheNextFrame, and LiveKit's blank frames after a publisher left
+// mid-frame in TestAnSFUInjectedBlankFrameInAStapAIsRecognisedAsSIF). truncated reports an H.264 sample
+// whose FU-A runs do not each run from a start to an end packet; ok is false for a sample a payload of
+// which does not parse, which is discarded as the sample builder discards it.
+func depacketize(mime string, packets []*rtp.Packet) (data []byte, truncated, ok bool) {
+	dep, err := depacketizer(mime)
+	if err != nil {
+		return nil, false, false
+	}
+	h264 := strings.EqualFold(mime, webrtc.MimeTypeH264)
+	open := false
+	for _, p := range packets {
+		if h264 && len(p.Payload) >= 2 {
+			if p.Payload[0]&0x1f == fuaNALUType {
+				start, end := p.Payload[1]&0x80 != 0, p.Payload[1]&0x40 != 0
+				if start == open { // a new run inside one, or a run's middle without its start
+					truncated = true
+				}
+				open = !end
+			} else if open {
+				truncated, open = true, false
+			}
+		}
+		buf, err := dep.Unmarshal(p.Payload)
+		if err != nil {
+			return nil, false, false
+		}
+		data = append(data, buf...)
+	}
+	return data, truncated || open, true
+}
+
+// fuaNALUType is the RTP payload type of an H.264 fragmentation unit A (RFC 6184 §5.8).
+const fuaNALUType = 28
 
 // DecryptLoop reassembles track's frames and hands each to d, which counts every drop; a drop never
 // stops it (SP-15: the SDK's TrackDecryptor returns on the first decrypt error). It returns
@@ -72,6 +134,10 @@ func (j *frameJoiner) finish() {
 //     padding a 255-byte zero "payload" is left that parses as a VP8 frame (E_SFRAME_UNKNOWN_KID).
 //     A padded packet carries no media; it still goes in, empty, because the sample builder needs
 //     its sequence number.
+//   - Its depacketiser carries a half FU-A run into the next sample, and it cannot parse LiveKit's
+//     H.264 blank frame (#220): samples are depacketised fresh by depacketize, a frame with a cut
+//     FU-A run is counted incomplete, and a packet ending in the SIF trailer is counted as sif and
+//     goes in empty.
 //
 // And one thing it cannot do: an Opus packet with an empty payload (the zero-byte audio DTX frame
 // of protocol/05) fails pion's OpusPacket.Unmarshal, so the builder never emits it. Such a packet is
@@ -89,13 +155,27 @@ func DecryptLoop(ctx context.Context, track *webrtc.TrackRemote, d *FrameDecrypt
 
 // decryptPackets is DecryptLoop over any packet source: read returns io.EOF when the track ends.
 func decryptPackets(ctx context.Context, read func() (*rtp.Packet, error), c webrtc.RTPCodecParameters, d *FrameDecryptor) error {
-	dep, err := depacketizer(c.MimeType)
+	sb, err := newSampleBuilder(c)
 	if err != nil {
 		return err
 	}
 	opus := strings.EqualFold(c.MimeType, webrtc.MimeTypeOpus)
-	sb := samplebuilder.New(maxLate, dep, c.ClockRate)
 	joiner := frameJoiner{decryptor: d}
+	drain := func(pop func() []*rtp.Packet) {
+		for {
+			packets := pop()
+			if packets == nil {
+				return
+			}
+			switch data, truncated, ok := depacketize(c.MimeType, packets); {
+			case !ok:
+			case truncated:
+				joiner.addTruncated(data, packets[0].Timestamp)
+			default:
+				joiner.add(data, packets[0].Timestamp)
+			}
+		}
+	}
 	for {
 		pkt, err := read()
 		if err != nil {
@@ -103,30 +183,25 @@ func decryptPackets(ctx context.Context, read func() (*rtp.Packet, error), c web
 				return ctx.Err()
 			}
 			if errors.Is(err, io.EOF) {
-				for {
-					s, ts := sb.ForcePopWithTimestamp()
-					if s == nil {
-						break
-					}
-					joiner.add(s.Data, ts)
-				}
+				drain(sb.ForcePopPackets)
 				joiner.finish()
 				return nil
 			}
 			return err
 		}
-		if pkt.Padding {
+		switch {
+		case pkt.Padding:
 			pkt.Payload = nil
-		} else if opus && len(pkt.Payload) == 0 {
+		case isSIF(pkt.Payload, d.sif):
+			// LiveKit's injected frames are one packet each with the SIF trailer at the end of the
+			// payload; its H.264 one is a STAP-A with the trailer after the last NAL, which no
+			// depacketiser parses (#220). It is counted here and goes in empty, like padding.
+			d.dropSIF()
+			pkt.Payload = nil
+		case opus && len(pkt.Payload) == 0:
 			_, _ = d.DecryptFrame([]byte{}) // counted inside: an empty frame, or a drop off an audio slot
 		}
 		sb.Push(pkt)
-		for {
-			s, ts := sb.PopWithTimestamp()
-			if s == nil {
-				break
-			}
-			joiner.add(s.Data, ts)
-		}
+		drain(sb.PopPackets)
 	}
 }

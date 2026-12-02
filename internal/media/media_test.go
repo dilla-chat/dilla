@@ -656,3 +656,214 @@ func TestAKeyFrameMissingItsParameterSetsIsDroppedAsIncompleteNotAsAnAuthFailure
 		}
 	})
 }
+
+// A drop keeps what a diagnosis needs and nothing sealed: the codec, the code, the frame's length and
+// its first clear bytes (#220). A 9-byte VP8 key frame is shorter than its 10-byte clear prefix.
+func TestADropKeepsItsCodecLengthAndPrefix(t *testing.T) {
+	var c Counters
+	frame := unhex(t, "5002009d012a8002e0")
+	d := NewFrameDecryptor(sframe.NewKeyRing(nil), sframe.VP8, alice, sframe.Camera, nil, &c)
+	if out, err := d.DecryptFrame(frame); out != nil || err != nil {
+		t.Fatalf("DecryptFrame = %x, %v, want a drop", out, err)
+	}
+	got := c.DropSamples()
+	if len(got) != 1 {
+		t.Fatalf("%d samples, want 1: %+v", len(got), got)
+	}
+	s := got[0]
+	if s.Codec != "vp8" || s.Code != "E_SFRAME_MALFORMED_PREFIX" || s.Len != 9 || s.PrefixLen != 9 || !bytes.Equal(s.Prefix[:s.PrefixLen], frame) {
+		t.Fatalf("sample %+v, want vp8 E_SFRAME_MALFORMED_PREFIX len 9 prefix %x", s, frame)
+	}
+}
+
+// testSIF stands in for a room's SIF trailer: LiveKit's is a random base62 secret (utils.RandomSecret).
+var testSIF = []byte("Q2hlY2tUcmFpbGVyMDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1u")
+
+// receivePackets feeds q, in order, to decryptPackets as an H.264 screen track of alice with the SIF
+// trailer testSIF, and answers the decryptor's counters.
+func receivePackets(t *testing.T, q []*rtp.Packet) *Counters {
+	t.Helper()
+	ring := sframe.NewKeyRing(nil)
+	ring.InstallEpoch(1, base, roster, 1)
+	var c Counters
+	d := NewFrameDecryptor(ring, sframe.H264, alice, sframe.ScreenVideo, testSIF, &c)
+	read := func() (*rtp.Packet, error) {
+		if len(q) == 0 {
+			return nil, io.EOF
+		}
+		p := q[0]
+		q = q[1:]
+		return p, nil
+	}
+	codec := webrtc.RTPCodecParameters{RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000}}
+	if err := decryptPackets(t.Context(), read, codec, d); err != nil {
+		t.Fatal(err)
+	}
+	return &c
+}
+
+// renumber gives q consecutive sequence numbers from q[0]'s, as an SFU's sequence-number munger does
+// over packets it did not forward.
+func renumber(q []*rtp.Packet) []*rtp.Packet {
+	out := make([]*rtp.Packet, len(q))
+	for i, p := range q {
+		c := *p
+		c.SequenceNumber = q[0].SequenceNumber + uint16(i)
+		out[i] = &c
+	}
+	return out
+}
+
+// livekitBlankH264 is LiveKit's injected H.264 frame (livekit-server v1.13.7 pkg/sfu/downtrack.go
+// getH264BlankFrame): one STAP-A of its 2x2 SPS, PPS and IDR, with the room's SIF trailer appended raw
+// after the last aggregated NAL, not as a NAL of its own.
+func livekitBlankH264(t *testing.T, ts uint32) *rtp.Packet {
+	t.Helper()
+	payload := []byte{0x18}
+	for _, nal := range []string{"6742c01f0fd91f888884000003000400000300c83c60c920", "6887cb83cb20", "6588840af2628000a7be"} {
+		b := unhex(t, nal)
+		payload = append(payload, byte(len(b)>>8), byte(len(b)))
+		payload = append(payload, b...)
+	}
+	payload = append(payload, testSIF...)
+	return &rtp.Packet{Header: rtp.Header{Version: 2, Timestamp: ts, Marker: true, PayloadType: 96}, Payload: payload}
+}
+
+// fuaRun reports whether a frame is two or more packets that end an FU-A run.
+func fuaRun(pk []*rtp.Packet) bool {
+	return len(pk) >= 2 && pk[len(pk)-1].Payload[0]&0x1f == 28
+}
+
+// #220: when a frame loses the tail of its FU-A run, the depacketiser must not keep the bytes it already
+// buffered for the next frame, and the cut frame is a transport loss, never E_SFRAME_MALFORMED_PREFIX.
+// An SFU forwards around a packet it did not send with consecutive sequence numbers, so that cut shows
+// only as the next frame's timestamp, and the sample builder hands the half run on as a sample: the
+// frame is counted incomplete. A plain loss leaves a sequence gap, and the sample builder discards the
+// half run before it is depacketised, uncounted, as it always has. A run that lost its head is never a
+// partition head, so the sample builder discards it too (depacketize guards it should one be popped).
+func TestAnFUAWithALostTailNeverLeaksIntoTheNextFrame(t *testing.T) {
+	frames := h264Packets(t, 90)
+	f := -1
+	for i := 1; i < len(frames)-1; i++ {
+		if fuaRun(frames[i]) && fuaRun(frames[i+1]) && frames[i][0].Payload[0]&0x1f != 24 {
+			f = i
+			break
+		}
+	}
+	if f < 0 {
+		t.Fatal("the fixture has no delta frame in an FU-A run followed by another")
+	}
+	tail := func(pk []*rtp.Packet) []*rtp.Packet { return pk[:len(pk)-1] }
+	head := func(pk []*rtp.Packet) []*rtp.Packet { return pk[1:] }
+	for _, tc := range []struct {
+		name       string
+		cut        func([]*rtp.Packet) []*rtp.Packet
+		renumbered bool
+		want       map[string]uint64
+	}{
+		{"the SFU forwarded around the cut", tail, true, map[string]uint64{DropIncomplete: 1}},
+		{"a sequence gap", tail, false, map[string]uint64{}},
+		{"the SFU forwarded around a lost head", head, true, map[string]uint64{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var q []*rtp.Packet
+			for i, pk := range frames {
+				if i == f {
+					pk = tc.cut(pk)
+				}
+				q = append(q, pk...)
+			}
+			if tc.renumbered {
+				q = renumber(q)
+			}
+			c := receivePackets(t, q)
+			n, dropped := c.Snapshot()
+			if !maps.Equal(dropped, tc.want) || n != 89 {
+				t.Fatalf("decrypted %d, dropped %v, samples %+v; want 89 and %v", n, dropped, c.DropSamples(), tc.want)
+			}
+		})
+	}
+}
+
+// #220: LiveKit packs its injected H.264 frame in one STAP-A and appends the SIF trailer after the last
+// NAL. It is the SFU's frame, counted as sif, between real frames that all decrypt; sent to close a frame
+// the publisher left half sent, it leaves that frame a transport loss.
+func TestAnSFUInjectedBlankFrameInAStapAIsRecognisedAsSIF(t *testing.T) {
+	frames := h264Packets(t, 30)
+	t.Run("between real frames", func(t *testing.T) {
+		var q []*rtp.Packet
+		for i, pk := range frames {
+			q = append(q, pk...)
+			if i == 10 {
+				q = append(q, livekitBlankH264(t, pk[0].Timestamp+1500))
+			}
+		}
+		c := receivePackets(t, renumber(q))
+		n, dropped := c.Snapshot()
+		if want := map[string]uint64{"sif": 1}; !maps.Equal(dropped, want) || n != 30 {
+			t.Fatalf("decrypted %d, dropped %v, samples %+v; want 30 and %v", n, dropped, c.DropSamples(), want)
+		}
+	})
+	t.Run("after a publisher left mid-frame", func(t *testing.T) {
+		f := len(frames) - 1
+		for !fuaRun(frames[f]) {
+			f--
+		}
+		var q []*rtp.Packet
+		for _, pk := range frames[:f] {
+			q = append(q, pk...)
+		}
+		q = append(q, frames[f][:len(frames[f])-1]...)
+		for i := range 3 {
+			q = append(q, livekitBlankH264(t, frames[f][0].Timestamp+uint32(3000*(i+1))))
+		}
+		c := receivePackets(t, renumber(q))
+		n, dropped := c.Snapshot()
+		if want := map[string]uint64{"sif": 3, DropIncomplete: 1}; !maps.Equal(dropped, want) || n != uint64(f) {
+			t.Fatalf("decrypted %d, dropped %v, samples %+v; want %d and %v", n, dropped, c.DropSamples(), f, want)
+		}
+	})
+}
+
+// depacketize marks a sample truncated unless each FU-A run in it goes from its start packet to its end
+// packet (#220), whatever the sample builder made of the packets around a loss.
+func TestASampleWithABrokenFUARunIsTruncated(t *testing.T) {
+	frames := h264Packets(t, 90)
+	var a, b []*rtp.Packet
+	for _, pk := range frames[1:] {
+		if fuaRun(pk) && len(pk) == 2 {
+			if a == nil {
+				a = pk
+			} else {
+				b = pk
+				break
+			}
+		}
+	}
+	if b == nil {
+		t.Fatal("the fixture has no two delta frames in FU-A runs")
+	}
+	single := frames[1]
+	if len(single) != 1 || single[0].Payload[0]&0x1f == 28 {
+		t.Fatal("frame 1 of the fixture is not a single-NAL packet")
+	}
+	for _, tc := range []struct {
+		name    string
+		packets []*rtp.Packet
+		want    bool
+	}{
+		{"a whole run", a, false},
+		{"a key unit (STAP-A, then the IDR's run)", frames[0], false},
+		{"a run without its end", a[:1], true},
+		{"a run without its start", a[1:], true},
+		{"a run cut by a new run", []*rtp.Packet{a[0], b[0], b[1]}, true},
+		{"a run cut by a single NAL", []*rtp.Packet{a[0], single[0]}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, truncated, ok := depacketize(webrtc.MimeTypeH264, tc.packets)
+			if !ok || truncated != tc.want {
+				t.Fatalf("truncated %v, ok %v; want %v, true", truncated, ok, tc.want)
+			}
+		})
+	}
+}

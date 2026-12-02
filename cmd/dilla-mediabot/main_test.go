@@ -309,4 +309,7 @@ func TestTwoBotsDecryptEachOtherThroughTheSFU(t *testing.T) {
 			t.Errorf("dropped[%s] = %d; only SFU-injected SIF frames and up to 2 incomplete key frames may be dropped", code, n)
 		}
 	}
+	if t.Failed() {
+		t.Logf("drop samples (clear prefix bytes only): %+v", subRep.DropSamples)
+	}
 }
