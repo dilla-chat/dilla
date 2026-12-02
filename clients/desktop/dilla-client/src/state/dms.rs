@@ -7,7 +7,7 @@
 use crate::gateway::frames::Value;
 use crate::sync::value::{DecodeError, Rows, at_least, bin16, u53};
 
-use super::{ChannelGroupState, ChannelId, UserId};
+use super::{AppState, ChannelGroupState, ChannelId, UserId};
 
 /// 3: a DM of two people; 4: a group DM.
 pub const DM_KIND_PAIR: u8 = 3;
@@ -55,6 +55,18 @@ impl DmState {
     pub fn with(&self, user: UserId, own: Option<UserId>) -> Option<&DmSummary> {
         self.all().iter().find(|d| d.peer(own) == Some(user))
     }
+}
+
+/// The DMs the list shows: every DM except a two-person DM whose peer this account blocked
+/// ([`AppState::blocked`]); group DMs always stay. The DM itself is untouched (its group, its timeline, what arrives in it
+/// meanwhile), so an unblock lists it again with everything sent since.
+pub fn listed_dms(state: &AppState) -> impl Iterator<Item = &DmSummary> {
+    let own = state.account.user_id;
+    state.dms.all().iter().filter(move |d| {
+        d.kind != DM_KIND_PAIR
+            || d.peer(own)
+                .is_none_or(|peer| !state.blocked.contains(&peer))
+    })
 }
 
 /// routes.ts `DmRow`.
@@ -138,6 +150,41 @@ mod tests {
         assert!(rows[1].members.is_empty());
         let bad = Value::Array(vec![row(1, 0, None)]).encode();
         assert!(decode_dms(&bad).is_err());
+    }
+
+    #[test]
+    fn blocking_hides_the_pair_dm_and_unblocking_brings_it_back() {
+        let me = UserId([1; 16]);
+        let x = UserId([2; 16]);
+        let y = UserId([3; 16]);
+        let dm = |id: u8, kind: u8, members: Vec<UserId>| DmSummary {
+            id: ChannelId([id; 16]),
+            kind,
+            members,
+            name: String::new(),
+            group: ChannelGroupState::Active,
+        };
+        let mut s = AppState::default();
+        s.account.user_id = Some(me);
+        s.dms.list = Some(vec![
+            dm(0xa0, DM_KIND_PAIR, vec![me, x]),
+            dm(0xb0, DM_KIND_GROUP, vec![me, x, y]),
+            dm(0xc0, DM_KIND_PAIR, vec![me, y]),
+        ]);
+        let listed = |s: &AppState| listed_dms(s).map(|d| d.id.0[0]).collect::<Vec<_>>();
+        assert_eq!(listed(&s), vec![0xa0, 0xb0, 0xc0]);
+        s.blocked.insert(x);
+        assert_eq!(
+            listed(&s),
+            vec![0xb0, 0xc0],
+            "the pair DM with X leaves; the group DM stays"
+        );
+        s.blocked.remove(&x);
+        assert_eq!(
+            listed(&s),
+            vec![0xa0, 0xb0, 0xc0],
+            "unblocked: the pair DM is back"
+        );
     }
 
     #[test]

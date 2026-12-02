@@ -748,6 +748,12 @@ async fn on_ring(inner: &Arc<Inner>, pc: &Arc<PerClient>, f: &CallRingFrame) {
         }
         return;
     }
+    // A person this account blocked never rings it, in a DM or a group DM: their ring is dropped here, before the DM
+    // list's re-read and the book, and nothing is answered (no decline: the caller is never told). Its later state 0
+    // finds nothing (the book matches an end by its call).
+    if f.state == 1 && caller_blocked(inner, f) {
+        return;
+    }
     guard(&pc.deferred).frame(channel);
     if f.state == 1 && !guard(&pc.dms).contains_key(&channel) {
         // A DM this device does not list yet (opened a moment ago): its list is read once more before the check, in a
@@ -780,6 +786,10 @@ async fn check_ring(
     deferred: Option<u64>,
 ) {
     let channel = ChannelId(f.channel_id);
+    // A block made while a deferred ring was checked: the ring still never enters the book.
+    if f.state == 1 && caller_blocked(inner, f) {
+        return;
+    }
     let step = if f.state == 1 {
         let members = guard(&pc.dms).get(&channel).map(|d| d.members.clone());
         let blocked = members.is_some() && channel_blocked(inner, channel).await;
@@ -812,6 +822,26 @@ async fn check_ring(
     }
     if step.changed {
         publish_rings(inner, pc);
+    }
+}
+
+/// The ring's caller is a person this account blocked ([`crate::features::blocks`]). Not the DM's send block (`blocked`
+/// in [`RingDeps`], trust): the two are never conflated.
+fn caller_blocked(inner: &Arc<Inner>, f: &CallRingFrame) -> bool {
+    crate::features::blocks::is_blocked(&inner.snapshot(), UserId(f.user_id))
+}
+
+/// A person was just blocked: a ring of theirs showing now ends (its timer finds nothing).
+pub(crate) fn drop_rings_of(inner: &Arc<Inner>, user: UserId) {
+    let pc = per_client(inner);
+    let changed = {
+        let mut book = guard(&pc.book);
+        let before = book.rings.len();
+        book.rings.retain(|r| r.caller != user);
+        book.rings.len() != before
+    };
+    if changed {
+        publish_rings(inner, &pc);
     }
 }
 

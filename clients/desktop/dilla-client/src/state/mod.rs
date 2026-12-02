@@ -229,6 +229,9 @@ pub struct AppState {
     /// Task 32 (Create.tsx `rememberMade`): the channels this client made in this session, a new server's starters
     /// among them. An empty one says "nothing here yet" instead of "older messages are not shown".
     pub made_channels: BTreeSet<ChannelId>,
+    /// The people this account blocked on this device ([`crate::features::blocks`]): read from the core's local store at
+    /// sign-in and after each change. Never sent to the instance.
+    pub blocked: BTreeSet<UserId>,
 }
 
 impl AppState {
