@@ -207,7 +207,8 @@ The server's Bot answers commands and posts for features such as music, polls, r
 joins only the text channels you mark as **Bot channels**, and it posts only there. In **Server settings → Channels**,
 **edit** a text channel and turn on **Bot channel**. The channel then shows a **Bot** tag. Nothing is marked for you:
 the features that post (welcome messages, announcements, role panels, polls, the music card) wait until you pick a
-Bot channel for them.
+Bot channel for them. A welcome for a new member that arrives while its channel is busy is posted once the channel
+settles, and never twice.
 
 **Server settings → Bot** is the Bot's section. It has a switch for each part of the Bot, a health line ("Commands
 are working", "Commands failing since 06:24" or "The Bot is offline since 06:24") with the Bot's command key, the list

@@ -80,9 +80,11 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
 - Compact message density applies to the whole app.
 - GIFs animate in the picker, in messages and in the preview, and stay still under reduced motion. A GIF in a message
   plays only while it is at least half on screen; scroll it away and it shows its still until it plays again. The five-minute play limit
-  still holds. A GIF picked in the
+  still holds. A GIF open in two windows plays in both. A GIF picked in the
   picker is sent at once. Pictures and videos follow their rounded corners, and a click outside the picture closes the
-  image preview.
+  image preview. In the image preview, the picture you are on and the one before and after it load ahead, so arrowing
+  to a neighbour is instant; stepping back two or more pictures may show a brief loading state. GIF cards and the image
+  preview share one memory budget.
 - The member profile card closes on a click outside it or on Escape; **Message** and the compare (shield) button work.
 - Your own tile, sidebar entry and avatar ring light while you speak, only while your microphone is really sending (not
   muted, deafened or paused, and not with push to talk up).
