@@ -89,13 +89,14 @@ pub fn format_evidence(
     longest_stall: Option<Duration>,
 ) -> String {
     let pressure = match (before.pressure, after.pressure) {
-        (Some(a), Some(b)) if a.host == b.host => format!(
-            "{} memory PSI total +{} µs, {} io PSI total +{} µs",
-            if a.host { "host" } else { "cgroup" },
-            b.memory_us.saturating_sub(a.memory_us),
-            if a.host { "host" } else { "cgroup" },
-            b.io_us.saturating_sub(a.io_us),
-        ),
+        (Some(a), Some(b)) if a.host == b.host => {
+            let source = if a.host { "host" } else { "cgroup" };
+            format!(
+                "{source} memory PSI total +{} µs, {source} io PSI total +{} µs",
+                b.memory_us.saturating_sub(a.memory_us),
+                b.io_us.saturating_sub(a.io_us),
+            )
+        }
         _ => "pressure unavailable".to_string(),
     };
     let faults = match (before.major_faults, after.major_faults) {
@@ -154,6 +155,16 @@ impl Window {
             Some(Duration::from_micros(self.worst_us.load(Ordering::Relaxed)))
         });
         format_evidence(&self.before, &after, stall)
+    }
+}
+
+/// A window dropped without `finish` (a panic inside it) still stops and joins its sampler.
+impl Drop for Window {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.sampler.take() {
+            let _ = h.join();
+        }
     }
 }
 
@@ -233,6 +244,21 @@ mod tests {
             "{m}"
         );
         assert!(m.ends_with("window evidence: x"), "{m}");
+    }
+
+    #[test]
+    fn a_dropped_window_stops_its_sampler() {
+        let window = Window::begin();
+        let stop = window.stop.clone();
+        assert_eq!(
+            Arc::strong_count(&stop),
+            3,
+            "the window, the sampler and this test"
+        );
+        drop(window);
+        // The sampler thread was joined, so its clone is gone; the flag is set.
+        assert_eq!(Arc::strong_count(&stop), 1);
+        assert!(stop.load(Ordering::Relaxed));
     }
 
     #[test]
