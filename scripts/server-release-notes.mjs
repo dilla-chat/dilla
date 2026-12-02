@@ -161,7 +161,13 @@ function main(argv) {
   const f = flags(rest);
   if (cmd === 'previous') {
     if (!f.tag) throw new Error('previous needs --tag');
-    process.stdout.write(`${previousServerRelease(JSON.parse(readFileSync(0, 'utf8')), f.tag) ?? 'none'}\n`);
+    const limit = Number(f.limit);
+    if (!Number.isInteger(limit) || limit < 1) throw new Error('previous needs --limit, the --limit the release list was fetched with');
+    const releases = JSON.parse(readFileSync(0, 'utf8'));
+    const prev = previousServerRelease(releases, f.tag);
+    // A full list that holds no server release may have cut the previous one off: "none" would be a false first release.
+    if (prev === null && releases.length >= limit) throw new Error(`the release list reached its limit of ${limit} without a server release; raise the limit`);
+    process.stdout.write(`${prev ?? 'none'}\n`);
     return;
   }
   if (cmd === 'section') {

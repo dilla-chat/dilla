@@ -122,7 +122,20 @@ test('a previous release without SHA256SUMS fails closed', () => {
 
 test('the previous subcommand reads gh release list JSON', () => {
   const input = JSON.stringify([{ tagName: 'v0.1.0-gpui7', isDraft: false, publishedAt: '2026-12-01T00:00:00Z' }]);
-  const run = (tag) => spawnSync(process.execPath, [SCRIPT, 'previous', '--tag', tag], { input, encoding: 'utf8' });
+  const run = (tag) => spawnSync(process.execPath, [SCRIPT, 'previous', '--tag', tag, '--limit', '100'], { input, encoding: 'utf8' });
   assert.equal(run('v0.1.0-gpui8').stdout, 'v0.1.0-gpui7\n');
   assert.equal(run('v0.1.0-gpui7').stdout, 'none\n');
+});
+
+test('previous fails closed when the list hit its limit without finding a server release', () => {
+  const desktop = (i) => ({ tagName: `desktop-gpui-v0.2.0-alpha.${i}`, isDraft: false, publishedAt: '2026-12-01T00:00:00Z' });
+  const full = JSON.stringify([0, 1, 2].map(desktop));
+  const run = (input, limit) => spawnSync(process.execPath, [SCRIPT, 'previous', '--tag', 'v0.1.0-gpui8', '--limit', limit], { input, encoding: 'utf8' });
+  const hit = run(full, '3');
+  assert.notEqual(hit.status, 0);
+  assert.match(hit.stderr, /limit/);
+  assert.equal(hit.stdout, '');
+  assert.equal(run(full, '4').stdout, 'none\n', 'a list under its limit is a real first release');
+  const found = JSON.stringify([...JSON.parse(full), { tagName: 'v0.1.0-gpui7', isDraft: false, publishedAt: '2026-12-01T00:00:00Z' }]);
+  assert.equal(run(found, '4').stdout, 'v0.1.0-gpui7\n', 'a candidate found at the limit is fine');
 });

@@ -1135,8 +1135,8 @@ const RELEASE_STEPS = {
     // Task 8 (polish 3): the byte-identity section is generated from the previous release's SHA256SUMS, fail closed.
     'node-version-file: .nvmrc',
     'node scripts/server-release-notes.mjs check',
-    'gh release list --exclude-drafts --limit 100 --json tagName,isDraft,publishedAt',
-    'node scripts/server-release-notes.mjs previous --tag "$TAG"',
+    'gh release list --exclude-drafts --limit "$LIMIT" --json tagName,isDraft,publishedAt',
+    'node scripts/server-release-notes.mjs previous --tag "$TAG" --limit "$LIMIT"',
     'gh release download "$PREV" --pattern SHA256SUMS --dir "$RUNNER_TEMP/prev"',
     'node scripts/server-release-notes.mjs section "${args[@]}"',
     'notes=(--generate-notes --notes-file "$RUNNER_TEMP/notes.md")',

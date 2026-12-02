@@ -245,7 +245,8 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/server-release-notes.mjs check
-          PREV=$(gh release list --exclude-drafts --limit 100 --json tagName,isDraft,publishedAt | node scripts/server-release-notes.mjs previous --tag "$TAG")
+          LIMIT=100
+          PREV=$(gh release list --exclude-drafts --limit "$LIMIT" --json tagName,isDraft,publishedAt | node scripts/server-release-notes.mjs previous --tag "$TAG" --limit "$LIMIT")
           args=(--tag "$TAG" --previous "$PREV" --sums release/SHA256SUMS --out "$RUNNER_TEMP/notes.md")
           if [ "$PREV" != none ]; then
             gh release download "$PREV" --pattern SHA256SUMS --dir "$RUNNER_TEMP/prev"
