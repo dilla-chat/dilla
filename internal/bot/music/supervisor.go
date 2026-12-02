@@ -91,6 +91,15 @@ type Supervisor struct {
 	// the helper, so a helper that died under the track cannot save its removal, and the owner removes it on the
 	// replacement (RemoveFailedItem).
 	onRemoveFailed func(ctx context.Context, item string, err error)
+	// resumeOwed is the revision R a durable read adopted (adoptLocked) before R's own hand-off arrived; 0 when none.
+	// Polish 3 item 4: a /play commits a resume at R, a state read adopts R first and keeps the local pause (Load
+	// reports every stored queue as paused, so the read cannot see the resume), then the Supervisor saves on its own on
+	// top of R (an advance, a failed start's pause, an empty room); the hand-off for R found a newer revision and the
+	// player stayed paused (TestACommittedPlayResumeSurvivesAnAdoptAndASupervisorSave). The mark survives only the
+	// Supervisor's own saves: every committed change after R (an adopt, a revision-checked Apply, an applied hand-off)
+	// replaces or clears it, so a committed pause, stop or skip after R wins. It never starts audio by itself: only R's
+	// hand-off with startPlayback consults it.
+	resumeOwed uint64
 }
 
 // TrackRemovedError is an explicit start whose track failed and was removed from the queue and from persistence
@@ -447,6 +456,7 @@ func (s *Supervisor) applyLocked(ctx context.Context, expected uint64, op Operat
 		return cloneState(s.state), errors.Join(err, rollbackErr)
 	}
 	s.state, s.revision = next, revision
+	s.resumeOwed = 0
 	if op.Kind == OpResume {
 		s.startRequest++
 	}
@@ -501,29 +511,59 @@ func (s *Supervisor) ApplyPersistedSnapshot(ctx context.Context, committed State
 	if committed.Revision != expected {
 		return s.revision, ErrRevisionConflict
 	}
-	if revision != expected {
-		if revision > s.revision {
-			s.adoptLocked(stored, revision)
-		}
-		return s.revision, nil
-	}
-	if expected < s.revision && (!startPlayback || s.playback != nil) {
-		// The Supervisor saved on top of this committed revision while the hand-off waited for the lock (an advance that
-		// adopted it, advanceLocked): every Supervisor save sits on the revision it last saw, so the snapshot is already
-		// included. A /play that found nothing playing answers unavailable either way (it needs the start below).
-		return s.revision, nil
-	}
-	if expected <= s.revision {
-		if expected == s.revision && !startPlayback {
-			return s.revision, nil
-		}
-		return s.revision, ErrRevisionConflict
+	// R's hand-off spends R's mark whichever way it goes (resumeOwed). It is owed only while the store still holds the
+	// revision this Supervisor runs on: then every revision after R is one of its own revision-checked saves.
+	owed := s.resumeOwed == expected && revision == s.revision && expected <= s.revision
+	if s.resumeOwed == expected {
+		s.resumeOwed = 0
 	}
 	state := cloneState(committed)
+	if owed && startPlayback && !committed.Paused && committed.Current != nil {
+		// A read adopted this committed resume before its hand-off and kept the local pause: the resume still owns its
+		// start. A track that plays or starts already needs nothing.
+		if !s.state.Paused && ((s.playback != nil && !s.pausedPlayback) || s.starting != nil) {
+			return s.revision, nil
+		}
+		if expected < s.revision {
+			// The Supervisor's own saves wrote the stale pause over R: resume the state they left, durably first.
+			next, err := Apply(cloneState(s.state), s.state.Revision, Operation{Kind: OpResume, NowMS: time.Now().UnixMilli()})
+			if err != nil {
+				return s.revision, err
+			}
+			saveCtx, cancel := context.WithTimeout(client.WithInteractive(s.ctx), 5*time.Second)
+			saved, err := s.store.Save(saveCtx, s.channel, s.revision, next)
+			cancel()
+			if err != nil {
+				return s.revision, err
+			}
+			state, revision = next, saved
+		}
+	} else {
+		if revision != expected {
+			if revision > s.revision {
+				s.adoptLocked(stored, revision)
+			}
+			return s.revision, nil
+		}
+		if expected < s.revision && (!startPlayback || s.playback != nil) {
+			// The Supervisor saved on top of this committed revision while the hand-off waited for the lock (an advance
+			// that adopted it, advanceLocked): every Supervisor save sits on the revision it last saw, so the snapshot is
+			// already included. A /play that found nothing playing answers unavailable either way (it needs the start
+			// below).
+			return s.revision, nil
+		}
+		if expected <= s.revision {
+			if expected == s.revision && !startPlayback {
+				return s.revision, nil
+			}
+			return s.revision, ErrRevisionConflict
+		}
+	}
 	if state.Current == nil || s.state.Current == nil || state.Current.ID != s.state.Current.ID {
 		s.closePlaybackLocked()
 	}
 	s.state, s.revision = cloneState(state), revision
+	s.resumeOwed = 0
 	if state.Paused {
 		s.pausePlaybackLocked()
 	}
@@ -606,6 +646,7 @@ func (s *Supervisor) adoptLocked(state State, revision uint64) {
 		state.Paused = true
 	}
 	s.state, s.revision = state, revision
+	s.resumeOwed = revision
 	s.idleCheckLocked()
 	s.signalLocked()
 }
