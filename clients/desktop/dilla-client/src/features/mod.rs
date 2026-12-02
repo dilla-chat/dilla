@@ -15,6 +15,7 @@ pub mod enrol;
 pub mod factors;
 pub mod gifs;
 pub mod members;
+pub mod mentions;
 pub mod messages;
 pub mod moderation;
 pub mod music;

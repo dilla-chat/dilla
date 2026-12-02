@@ -33,7 +33,7 @@ pub mod voice_prefs;
 pub use channels::{Channel, ChannelGroupState, Community};
 pub use members::Member;
 pub use messages::{PendingAction, TIMELINE_PAGE, Timeline, TimelineItem, TimelineItemState};
-pub use unread::BadgeState;
+pub use unread::{BadgeState, DividerKey, MentionRow, MentionsInbox, mention_total};
 
 macro_rules! id16 {
     ($($(#[$doc:meta])* $name:ident),* $(,)?) => {$(
@@ -210,6 +210,11 @@ pub struct AppState {
     pub bot_admin: bot_admin::BotAdminState,
     /// Task 22: mutes and notification defaults (the counts stay in `unread`).
     pub notify: unread::NotifyState,
+    /// The read marker of each open view as it stood when the view opened (the "new messages" divider's place): a channel's
+    /// top level or one thread.
+    pub dividers: HashMap<DividerKey, u64>,
+    /// The mentions inbox ([`crate::features::mentions::Mentions`]).
+    pub mentions: MentionsInbox,
     /// Task 23.
     pub search: search::SearchState,
     /// Task 24.

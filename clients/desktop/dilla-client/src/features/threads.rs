@@ -11,9 +11,11 @@
 //!   [`Threads::load_earlier`]) and re-read whenever the client publishes a new state, so a peer's reply shows at once.
 //! * **Summaries** (the count and last time under a root in the channel) are read from the channel timeline's 19th
 //!   column for every channel the UI [tracks](Threads::track).
-//! * **Mention badges** are the core's own: a thread reply that mentions this account counts in the channel's `unread`
-//!   map like any other row (the core's `activity` counts a group's rows, thread replies included); the main timeline
-//!   never lists the reply.
+//! * **Mention badges** are the core's own: a thread reply that mentions this account counts in the channel's `mentions`
+//!   badge against its thread's marker; the channel's `unread` count and the main timeline never include a thread reply.
+//! * **Unread** per thread: each thread has its own read marker. Opening a thread reads it (its divider is the marker as it
+//!   stood before), [`Threads::mark_unread`] moves it back and holds it until the pane closes, and every summary carries
+//!   the core's `thread_activity` counts.
 //! * **Drafts** are kept per thread in the instance's prefs (`threads.draft.<root>`), apart from the channel's draft.
 
 use std::collections::{HashMap, HashSet};
@@ -28,7 +30,7 @@ use crate::gateway::frames::Value;
 use crate::state::messages::{TimelineRow, build_timeline, decode_outbox, decode_timeline};
 use crate::state::threads::{OpenThread, ReplyTarget, ThreadData, ThreadSummary};
 use crate::state::{
-    AppState, ChannelGroupState, ChannelId, MessageId, TIMELINE_PAGE, TimelineItem,
+    AppState, ChannelGroupState, ChannelId, DividerKey, MessageId, TIMELINE_PAGE, TimelineItem,
 };
 use crate::sync::api::try_core;
 use crate::sync::value::{self, DecodeError, Rows, arr, at_least, bin16, opt, u53};
@@ -51,6 +53,8 @@ pub(crate) struct PerClient {
     last: Mutex<Option<Signature>>,
     /// Heavy reads (a channel timeline, a thread page): the cost the loop is held to.
     reads: AtomicUsize,
+    /// The open thread that "Mark unread" holds: while it is the open one, nothing reads it until the pane closes.
+    held: Mutex<Option<OpenThread>>,
 }
 
 /// What a refresh depends on: the tracked channels' groups (their next seq moves with every row, a thread reply
@@ -66,6 +70,31 @@ struct Signature {
 type ChannelLook = (ChannelId, Option<(u64, u8)>, usize);
 
 impl PerClient {
+    fn hold(&self, open: OpenThread) {
+        if let Ok(mut h) = self.held.lock() {
+            *h = Some(open);
+        }
+    }
+
+    fn release(&self) {
+        if let Ok(mut h) = self.held.lock() {
+            *h = None;
+        }
+    }
+
+    /// The hold is for the thread it names only: another thread opening ends it.
+    fn release_unless(&self, open: OpenThread) {
+        if let Ok(mut h) = self.held.lock()
+            && *h != Some(open)
+        {
+            *h = None;
+        }
+    }
+
+    fn holds(&self, open: OpenThread) -> bool {
+        self.held.lock().is_ok_and(|h| *h == Some(open))
+    }
+
     fn has_send(&self, msg: &Id) -> bool {
         self.sends.lock().is_ok_and(|s| s.contains_key(msg))
     }
@@ -171,10 +200,13 @@ impl Threads {
     /// fills when the read answers. A second thread in the same client closes the first (the worker keeps one open).
     pub fn open(&self, channel: ChannelId, root: MessageId) -> Done<()> {
         let open = OpenThread { channel, root };
+        self.me.release_unless(open);
         self.inner.publish(move |s| show(s, open));
         self.start_loop();
         let (inner, me) = (self.inner.clone(), self.me.clone());
         self.inner.spawn(async move {
+            // The marker as it stood before this open, kept for the divider; then the thread is read.
+            let marked = mark_open_read(&inner, &me, open, true).await;
             // A group this device does not hold (or cannot read) shows an empty thread, whose pane says the root cannot be
             // shown (`thread.rootMissing`), as the worker's `refreshThread` does for a null group.
             let read = read_thread(&inner, &me, open, None).await;
@@ -191,7 +223,45 @@ impl Threads {
                     s.threads.threads.insert(open.root, data);
                 }
             });
+            if marked {
+                // The summaries and the channel's mention badge carry the read thread.
+                refresh(&inner, &me, Some(channel)).await;
+            }
             failed.map_or(Ok(()), Err)
+        })
+    }
+
+    /// "Mark unread" from `seq` of the open thread `root` of `channel`: the thread's marker goes to `seq - 1`, the divider
+    /// to the same place, and the pane stops reading the thread until it closes. A thread that is not the open one only
+    /// has its marker moved.
+    pub fn mark_unread(&self, channel: ChannelId, root: MessageId, seq: u64) -> Done<()> {
+        let (inner, me) = (self.inner.clone(), self.me.clone());
+        self.inner.spawn(async move {
+            let group = group_of(&inner, channel).await?;
+            let marker = seq.saturating_sub(1);
+            let now = crate::client::now_s();
+            try_core(inner.engine().core(), move |c| {
+                c.set_thread_read_marker(&group, &root.0, marker, now)
+            })
+            .await
+            .map_err(|e| ClientError::Sync(e.to_string()))?
+            .map_err(|e| sync_err(e.code))?;
+            let open = OpenThread { channel, root };
+            if inner.snapshot().threads.open == Some(open) {
+                me.hold(open);
+                let key = DividerKey {
+                    channel,
+                    thread: Some(root),
+                };
+                inner.publish(move |s| {
+                    if s.threads.open == Some(open) {
+                        s.dividers.insert(key, marker);
+                    }
+                });
+            }
+            inner.reread(group);
+            refresh(&inner, &me, Some(channel)).await;
+            Ok(())
         })
     }
 
@@ -199,6 +269,7 @@ impl Threads {
     ///
     /// [`ThreadState::last_open`]: crate::state::threads::ThreadState::last_open
     pub fn close(&self) {
+        self.me.release();
         self.inner.publish(hide);
     }
 
@@ -538,6 +609,8 @@ fn thread_summary(row: &Value) -> Result<Option<ThreadSummary>, DecodeError> {
             Ok(ThreadSummary {
                 count: u32::try_from(u53(&s[0])?).unwrap_or(u32::MAX),
                 last_ts: u53(&s[1])?,
+                unread: 0,
+                mentions: 0,
             })
         }),
     }
@@ -554,6 +627,78 @@ fn decode_summaries(raw: &[u8]) -> Result<HashMap<MessageId, ThreadSummary>, Dec
         out.insert(MessageId(id), summary);
     }
     Ok(out)
+}
+
+/// core-port `threadActivity`: `[[root, unread, mentions, last_read_seq]...]`, the threads with an unread reply.
+fn decode_thread_activity(raw: &[u8]) -> Result<Vec<(MessageId, u32, u32, u64)>, DecodeError> {
+    Rows::of(raw)?
+        .iter()
+        .map(|row| {
+            let a = arr(row, 4)?;
+            Ok((
+                MessageId(bin16(&a[0])?),
+                u32::try_from(u53(&a[1])?).unwrap_or(u32::MAX),
+                u32::try_from(u53(&a[2])?).unwrap_or(u32::MAX),
+                u53(&a[3])?,
+            ))
+        })
+        .collect()
+}
+
+/// Reads the open thread's replies as read, unless "Mark unread" holds it: with `divider`, the marker as it stood before is
+/// kept as the thread's divider (only when the thread had unread replies). Answers whether a marker moved.
+async fn mark_open_read(
+    inner: &Arc<Inner>,
+    me: &PerClient,
+    open: OpenThread,
+    divider: bool,
+) -> bool {
+    if me.holds(open) {
+        return false;
+    }
+    let groups = inner.engine().groups().await;
+    let Some((group, head)) = groups
+        .iter()
+        .find(|g| g.kind == 0 && g.target_id == open.channel.0 && g.state != 4)
+        .map(|g| (g.group_id, g.next_seq.saturating_sub(1)))
+    else {
+        return false;
+    };
+    let Ok(Ok(Ok(activity))) = try_core(inner.engine().core(), move |c| {
+        c.thread_activity(&group)
+            .map(|raw| decode_thread_activity(&raw))
+    })
+    .await
+    else {
+        return false;
+    };
+    let Some(&(_, unread, _, marker)) = activity.iter().find(|(r, ..)| *r == open.root) else {
+        return false;
+    };
+    if unread == 0 {
+        return false;
+    }
+    if divider {
+        let key = DividerKey {
+            channel: open.channel,
+            thread: Some(open.root),
+        };
+        inner.publish(move |s| {
+            if s.threads.open == Some(open) {
+                s.dividers.insert(key, marker);
+            }
+        });
+    }
+    let (root, now) = (open.root.0, crate::client::now_s());
+    let marked = try_core(inner.engine().core(), move |c| {
+        c.mark_thread_read(&group, &root, head, now)
+    })
+    .await
+    .is_ok_and(|r| r.is_ok());
+    if marked {
+        inner.reread(group);
+    }
+    marked
 }
 
 /// Reads `open`'s thread: the newest [`THREAD_PAGE`] replies, or the page below `before`.
@@ -634,6 +779,10 @@ async fn refresh(inner: &Arc<Inner>, me: &PerClient, extra: Option<ChannelId>) {
     if snap.account.phase != crate::state::AccountPhase::Ready {
         return;
     }
+    // A reply that arrived in the open thread is read as it arrives, before the summaries are.
+    if let Some(open) = snap.threads.open {
+        mark_open_read(inner, me, open, false).await;
+    }
     let mut channels: Vec<ChannelId> = snap.threads.tracked.iter().copied().collect();
     channels.extend(extra);
     channels.extend(snap.threads.open.map(|o| o.channel));
@@ -645,16 +794,33 @@ async fn refresh(inner: &Arc<Inner>, me: &PerClient, extra: Option<ChannelId>) {
         };
         me.reads.fetch_add(1, Ordering::AcqRel);
         let read = try_core(inner.engine().core(), move |c| {
-            (c.timeline(&group, 0, TIMELINE_PAGE), c.outbox(&group))
+            (
+                c.timeline(&group, 0, TIMELINE_PAGE),
+                c.outbox(&group),
+                c.thread_activity(&group),
+            )
         })
         .await;
-        let Ok((raw, outbox)) = read else { continue };
+        let Ok((raw, outbox, activity)) = read else {
+            continue;
+        };
         if let Some(outbox) = outbox.ok().and_then(|raw| decode_outbox(&raw).ok()) {
             me.settle(group, &outbox.iter().map(|r| r.msg_id).collect());
         }
-        let Some(fresh) = raw.ok().and_then(|raw| decode_summaries(&raw).ok()) else {
+        let Some(mut fresh) = raw.ok().and_then(|raw| decode_summaries(&raw).ok()) else {
             continue;
         };
+        // A root the core does not list as unread has nothing unread.
+        let activity = activity
+            .ok()
+            .and_then(|raw| decode_thread_activity(&raw).ok())
+            .unwrap_or_default();
+        for (root, unread, mentions, _) in activity {
+            if let Some(summary) = fresh.get_mut(&root) {
+                summary.unread = unread;
+                summary.mentions = mentions;
+            }
+        }
         // A pending thread reply is not a row of the channel: the client's timeline build does not know the outbox row
         // names a thread, so it is taken out here, on the next state after the build put it in.
         if snap.timelines.get(&channel).is_some_and(|t| {
@@ -698,6 +864,10 @@ fn show(s: &mut AppState, open: OpenThread) {
     {
         s.threads.threads.remove(&old.root);
         s.bot.forget_root_checks(old.root);
+        s.dividers.remove(&DividerKey {
+            channel: old.channel,
+            thread: Some(old.root),
+        });
     }
     s.threads.open = Some(open);
     s.threads.last_open = Some(open);
@@ -709,6 +879,10 @@ fn hide(s: &mut AppState) {
     if let Some(open) = s.threads.open.take() {
         s.threads.threads.remove(&open.root);
         s.bot.forget_root_checks(open.root);
+        s.dividers.remove(&DividerKey {
+            channel: open.channel,
+            thread: Some(open.root),
+        });
     }
 }
 
@@ -799,7 +973,9 @@ mod tests {
             got[&MessageId([1; 16])],
             ThreadSummary {
                 count: 3,
-                last_ts: 900
+                last_ts: 900,
+                unread: 0,
+                mentions: 0
             }
         );
     }

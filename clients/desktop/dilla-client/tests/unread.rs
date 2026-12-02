@@ -1,0 +1,269 @@
+//! Batch 4's client tests for unread catch-up and the mentions inbox, against a real dillad (dilla-testhost).
+//!
+//! B posts and A reads. Needs `target/dilla-testhost` and the WASI core, like `tests/threads.rs`; the tests are `#[ignore]`d.
+
+use std::time::Duration;
+
+use dilla_client::Client;
+use dilla_client::state::{AppState, ChannelId, CommunityId, DividerKey, MessageId};
+use dilla_client::testing::host::{
+    Host, Person, clear_session, community_with, hex, sign_up, start, start_host, wait_for,
+};
+
+const WAIT: Duration = Duration::from_secs(30);
+const IGNORE: &str = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)";
+
+/// Ada (A, the reader) and Björn (B, the poster) in one community with #general and #general-2.
+async fn two_people(tag: &str) -> (Host, Person, Person, [u8; 16]) {
+    let host = tokio::task::spawn_blocking({
+        let tag = tag.to_owned();
+        move || start_host(&tag, "127.0.0.1:0", None)
+    })
+    .await
+    .unwrap();
+    let invite = host.invites.last().unwrap().clone();
+    let a = sign_up(&host, &invite, "ada", "ada", tag).await;
+    let b = sign_up(&host, &invite, "bjorn", "bjorn", tag).await;
+    tokio::task::spawn_blocking(move || {
+        let c = community_with(&host, &a, "gpui", &[&b], &[(0, "general-2", None)]);
+        clear_session(&a);
+        clear_session(&b);
+        (host, a, b, c)
+    })
+    .await
+    .unwrap()
+}
+
+async fn channel_named(client: &Client, community: [u8; 16], name: &'static str) -> ChannelId {
+    let s = wait_for(client, WAIT, "the channel list", |s| {
+        s.channel_named(CommunityId(community), name).is_some()
+    })
+    .await;
+    s.channel_named(CommunityId(community), name).unwrap().id
+}
+
+async fn both_in(a: &Client, b: &Client, channel: ChannelId) {
+    a.open_channel(channel).await.unwrap().expect("a opens it");
+    b.open_channel(channel).await.unwrap().expect("b joins it");
+}
+
+fn seq_of(s: &AppState, channel: ChannelId, body: &str) -> Option<u64> {
+    s.timelines
+        .get(&channel)?
+        .items
+        .iter()
+        .find(|i| i.body == body)?
+        .seq
+}
+
+fn top(channel: ChannelId) -> DividerKey {
+    DividerKey {
+        channel,
+        thread: None,
+    }
+}
+
+/// B posts `bodies` in `channel`; A holds all of them (stored, so with a sequence number) before this answers.
+async fn b_posts(a: &Client, b: &Client, channel: ChannelId, bodies: &[&str]) {
+    for body in bodies {
+        b.send_text(channel, (*body).into())
+            .await
+            .unwrap()
+            .expect("queued");
+    }
+    let last = bodies.last().copied().unwrap();
+    wait_for(a, WAIT, "a to hold b's posts", |s| {
+        seq_of(s, channel, last).is_some()
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn focusing_a_channel_captures_the_divider_before_it_marks_read() {
+    let _ = IGNORE;
+    let (_host, pa, pb, c) = two_people("unread-divider").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let ch = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, ch).await;
+
+    b_posts(&a, &b, ch, &["one", "two", "three"]).await;
+    wait_for(&a, WAIT, "three unread", |s| s.unread_of(ch) == 3).await;
+    assert!(
+        a.state().borrow().dividers.is_empty(),
+        "nothing is focused, so no divider yet"
+    );
+
+    a.focus(Some(ch));
+    let s = wait_for(&a, WAIT, "the channel read with its divider", |s| {
+        s.unread_of(ch) == 0 && s.dividers.contains_key(&top(ch))
+    })
+    .await;
+    assert_eq!(s.dividers[&top(ch)], 0, "the marker as it stood on opening");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn mark_unread_holds_until_the_channel_is_left() {
+    let (_host, pa, pb, c) = two_people("unread-hold").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let ch = channel_named(&a, c, "general").await;
+    let other = channel_named(&a, c, "general-2").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, ch).await;
+
+    b_posts(&a, &b, ch, &["m1", "m2", "m3"]).await;
+    a.focus(Some(ch));
+    let s = wait_for(&a, WAIT, "the channel read", |s| s.unread_of(ch) == 0).await;
+    let second = seq_of(&s, ch, "m2").unwrap();
+
+    a.mark_unread(ch, second)
+        .await
+        .unwrap()
+        .expect("marks unread");
+    let s = wait_for(&a, WAIT, "two unread and the divider", |s| {
+        s.unread_of(ch) == 2 && s.dividers.get(&top(ch)) == Some(&(second - 1))
+    })
+    .await;
+    assert_eq!(s.unread_of(ch), 2);
+
+    // A stays on the channel: the held auto-read lets the count grow.
+    b_posts(&a, &b, ch, &["m4"]).await;
+    wait_for(&a, WAIT, "three unread while held", |s| {
+        s.unread_of(ch) == 3
+    })
+    .await;
+
+    // Focus moves away (the divider goes), and back: the divider is the marker at the reopen, the channel is read.
+    a.focus(Some(other));
+    wait_for(&a, WAIT, "the divider gone", |s| {
+        !s.dividers.contains_key(&top(ch))
+    })
+    .await;
+    a.focus(Some(ch));
+    let s = wait_for(&a, WAIT, "the channel read again with its divider", |s| {
+        s.unread_of(ch) == 0 && s.dividers.contains_key(&top(ch))
+    })
+    .await;
+    assert_eq!(s.dividers[&top(ch)], second - 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn opening_a_thread_reads_it_and_the_channel_count_skips_replies() {
+    let (_host, pa, pb, c) = two_people("unread-thread").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let ch = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, ch).await;
+
+    b_posts(&a, &b, ch, &["root"]).await;
+    let s = wait_for(&a, WAIT, "the root listed", |s| {
+        seq_of(s, ch, "root").is_some()
+    })
+    .await;
+    let root: MessageId = s.timelines[&ch]
+        .items
+        .iter()
+        .find(|i| i.body == "root")
+        .and_then(|i| i.msg_id)
+        .unwrap();
+    a.focus(Some(ch));
+    wait_for(&a, WAIT, "the root read", |s| s.unread_of(ch) == 0).await;
+    a.threads().track(ch);
+
+    for reply in ["r1", "r2"] {
+        b.threads()
+            .send_in_thread(ch, root, reply.into())
+            .await
+            .unwrap()
+            .expect("queued");
+    }
+    let s = wait_for(&a, WAIT, "two unread replies on the summary", |s| {
+        s.threads.summary(ch, root).is_some_and(|x| x.unread == 2)
+    })
+    .await;
+    assert_eq!(s.unread_of(ch), 0, "a reply is not a top-level unread row");
+
+    a.threads().open(ch, root).await.unwrap().expect("opens");
+    let s = wait_for(&a, WAIT, "the thread read", |s| {
+        s.threads.summary(ch, root).is_some_and(|x| x.unread == 0)
+            && s.dividers.contains_key(&DividerKey {
+                channel: ch,
+                thread: Some(root),
+            })
+    })
+    .await;
+    assert_eq!(
+        s.dividers[&DividerKey {
+            channel: ch,
+            thread: Some(root)
+        }],
+        0,
+        "the thread's marker as it stood on opening"
+    );
+
+    a.threads().close();
+    let s = wait_for(&a, WAIT, "the thread divider gone", |s| {
+        !s.dividers.contains_key(&DividerKey {
+            channel: ch,
+            thread: Some(root),
+        })
+    })
+    .await;
+    assert_eq!(s.threads.open, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn the_mentions_inbox_pages_newest_first() {
+    let (_host, pa, pb, c) = two_people("unread-mentions").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let ch = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, ch).await;
+
+    let me = hex(&pa.user_id);
+    for n in 0..30 {
+        b.send_text(ch, format!("<@{me}> n{n}"))
+            .await
+            .unwrap()
+            .expect("queued");
+    }
+    wait_for(&a, WAIT, "thirty mentions", |s| {
+        s.unread.get(&ch).is_some_and(|b| b.mentions == 30)
+    })
+    .await;
+    assert_eq!(
+        dilla_client::state::mention_total(&a.state().borrow()),
+        30,
+        "the badge total"
+    );
+
+    a.mentions().load().await.unwrap().expect("loads");
+    let s = a.state().borrow().clone();
+    assert_eq!(s.mentions.rows.len(), 25);
+    assert!(s.mentions.more);
+    assert!(!s.mentions.loading);
+    assert!(s.mentions.rows.iter().all(|r| r.channel == ch && r.unread));
+    assert!(
+        s.mentions.rows.windows(2).all(|w| w[0].seq > w[1].seq),
+        "newest first"
+    );
+    let newest_of_first_page = s.mentions.rows[24].seq;
+
+    a.mentions().more().await.unwrap().expect("more");
+    let s = a.state().borrow().clone();
+    assert_eq!(s.mentions.rows.len(), 30);
+    assert!(!s.mentions.more);
+    assert!(s.mentions.rows[25].seq < newest_of_first_page);
+    assert!(
+        s.mentions.rows.windows(2).all(|w| w[0].seq > w[1].seq),
+        "still newest first"
+    );
+}

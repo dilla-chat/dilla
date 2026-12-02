@@ -18,6 +18,10 @@ pub struct ThreadSummary {
     pub count: u32,
     /// Unix seconds of the latest reply.
     pub last_ts: u64,
+    /// Replies from others after this thread's own read marker; 0 for a thread the core does not list as unread.
+    pub unread: u32,
+    /// Of those, the ones that mention this account.
+    pub mentions: u32,
 }
 
 /// A thread as the core reads it: its root (when this device holds it) and a page of its replies.

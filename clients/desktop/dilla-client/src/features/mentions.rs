@@ -1,0 +1,230 @@
+//! Area **mentions**: the inbox of everything that mentions this account (a token, `@everyone`, a reply to it), newest
+//! first, across servers and DMs. The core reads its own store ([`dilla_core::client::ClientCore::mentions`], blocked and own
+//! senders left out); this pages it into [`crate::state::MentionsInbox`]: [`PAGE`] rows to start with and [`PAGE`] more
+//! from the last row's cursor. A row of a group bound to no known channel is skipped.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use tokio::sync::oneshot;
+
+use crate::client::{Client, ClientError, Inner};
+use crate::state::unread::{MentionRow, MentionsInbox};
+use crate::state::{ChannelId, CommunityId, MessageId, UserId};
+use crate::sync::api::try_core;
+use crate::sync::value::{DecodeError, Rows, arr, bin16, opt, text, u53, uint};
+
+/// The rows one read adds to the inbox.
+pub const PAGE: usize = 25;
+
+type Done<T> = oneshot::Receiver<Result<T, ClientError>>;
+
+/// The mentions area's handle: cheap to clone, no I/O on construction.
+#[derive(Clone)]
+pub struct Mentions {
+    inner: Arc<Inner>,
+}
+
+impl Client {
+    /// The [`Mentions`] handle.
+    pub fn mentions(&self) -> Mentions {
+        Mentions {
+            inner: self.inner().clone(),
+        }
+    }
+}
+
+/// One row as the core answers it, before it is bound to a channel.
+#[derive(Debug, PartialEq, Eq)]
+struct RawMention {
+    group: [u8; 16],
+    seq: u64,
+    msg_id: [u8; 16],
+    thread_root: Option<[u8; 16]>,
+    sender: [u8; 16],
+    ts: u64,
+    unread: bool,
+    excerpt: String,
+}
+
+/// `[[group_id, seq, msg_id, thread_root|null, sender_user, recv_ts, unread, excerpt]...]`.
+fn decode_mentions(raw: &[u8]) -> Result<Vec<RawMention>, DecodeError> {
+    Rows::of(raw)?
+        .iter()
+        .map(|row| {
+            let a = arr(row, 8)?;
+            Ok(RawMention {
+                group: bin16(&a[0])?,
+                seq: u53(&a[1])?,
+                msg_id: bin16(&a[2])?,
+                thread_root: opt(&a[3], bin16)?,
+                sender: bin16(&a[4])?,
+                ts: u53(&a[5])?,
+                unread: uint(&a[6])? > 0,
+                excerpt: text(&a[7])?,
+            })
+        })
+        .collect()
+}
+
+impl Mentions {
+    /// Reads the newest [`PAGE`] mentions and shows them in place of what the inbox held.
+    pub fn load(&self) -> Done<()> {
+        self.read(true)
+    }
+
+    /// Reads the [`PAGE`] mentions after the last one shown and appends them. Nothing is read while a read is out or when
+    /// the inbox holds no more.
+    pub fn more(&self) -> Done<()> {
+        self.read(false)
+    }
+
+    fn read(&self, fresh: bool) -> Done<()> {
+        let inner = self.inner.clone();
+        self.inner.spawn(async move {
+            let before = inner.snapshot();
+            if before.mentions.loading || (!fresh && !before.mentions.more) {
+                return Ok(());
+            }
+            let cursor = if fresh { None } else { before.mentions.cursor };
+            inner
+                .publish_settled(|s| {
+                    s.mentions.loading = true;
+                    s.mentions.error = None;
+                })
+                .await?;
+            let read = fetch(&inner, cursor).await;
+            let failed = read.as_ref().err().cloned();
+            inner
+                .publish_settled(move |s| {
+                    let inbox = &mut s.mentions;
+                    inbox.loading = false;
+                    match read {
+                        Ok(page) => {
+                            if fresh {
+                                *inbox = MentionsInbox::default();
+                            }
+                            inbox.rows.extend(page.rows);
+                            inbox.more = page.more;
+                            inbox.cursor = page.cursor.or(inbox.cursor);
+                        }
+                        Err(e) => inbox.error = Some(e.to_string()),
+                    }
+                })
+                .await?;
+            failed.map_or(Ok(()), Err)
+        })
+    }
+}
+
+struct Page {
+    rows: Vec<MentionRow>,
+    more: bool,
+    cursor: Option<(u64, [u8; 16], u64)>,
+}
+
+/// One page after `cursor`: [`PAGE`] + 1 rows are asked for, the extra one says whether more follow.
+async fn fetch(
+    inner: &Arc<Inner>,
+    cursor: Option<(u64, [u8; 16], u64)>,
+) -> Result<Page, ClientError> {
+    let (ts, group, seq) = cursor.unwrap_or((0, [0; 16], 0));
+    let want = u32::try_from(PAGE + 1).unwrap_or(u32::MAX);
+    let raw = try_core(inner.engine().core(), move |c| {
+        c.mentions(ts, &group, seq, want)
+    })
+    .await
+    .map_err(|e| ClientError::Sync(e.to_string()))?
+    .map_err(|e| ClientError::Sync(e.code.to_owned()))?;
+    let mut read =
+        decode_mentions(&raw).map_err(|e| ClientError::Sync(format!("E_CORE_DECODE: {e}")))?;
+    let more = read.len() > PAGE;
+    read.truncate(PAGE);
+    let next = read.last().map(|r| (r.ts, r.group, r.seq));
+    let channel_of: HashMap<[u8; 16], (ChannelId, Option<CommunityId>)> = inner
+        .engine()
+        .groups()
+        .await
+        .into_iter()
+        .filter(|g| g.kind == 0)
+        .map(|g| {
+            (
+                g.group_id,
+                (ChannelId(g.target_id), g.community_id.map(CommunityId)),
+            )
+        })
+        .collect();
+    let rows = read
+        .into_iter()
+        .filter_map(|r| {
+            let (channel, community) = *channel_of.get(&r.group)?;
+            Some(MentionRow {
+                channel,
+                community,
+                seq: r.seq,
+                msg_id: MessageId(r.msg_id),
+                thread_root: r.thread_root.map(MessageId),
+                sender: UserId(r.sender),
+                ts: r.ts,
+                unread: r.unread,
+                excerpt: r.excerpt,
+            })
+        })
+        .collect();
+    Ok(Page {
+        rows,
+        more,
+        cursor: next,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::frames::Value;
+
+    fn row(group: u8, seq: u64, root: Option<u8>, unread: u64) -> Value {
+        Value::Array(vec![
+            Value::Bytes(vec![group; 16]),
+            Value::Uint(seq),
+            Value::Bytes(vec![9; 16]),
+            root.map_or(Value::Null, |r| Value::Bytes(vec![r; 16])),
+            Value::Bytes(vec![4; 16]),
+            Value::Uint(1000 + seq),
+            Value::Uint(unread),
+            Value::Text("hi".into()),
+        ])
+    }
+
+    #[test]
+    fn a_mention_row_decodes_with_its_thread_root_and_unread_flag() {
+        let raw = Value::Array(vec![row(1, 5, None, 1), row(2, 3, Some(7), 0)]).encode();
+        let got = decode_mentions(&raw).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(
+            (got[0].group, got[0].seq, got[0].unread),
+            ([1; 16], 5, true)
+        );
+        assert_eq!(got[0].thread_root, None);
+        assert_eq!(got[1].thread_root, Some([7; 16]));
+        assert!(!got[1].unread);
+    }
+
+    #[test]
+    fn a_mention_rows_debug_hides_its_excerpt() {
+        let row = MentionRow {
+            channel: ChannelId([1; 16]),
+            community: None,
+            seq: 1,
+            msg_id: MessageId([2; 16]),
+            thread_root: None,
+            sender: UserId([3; 16]),
+            ts: 4,
+            unread: true,
+            excerpt: "secret words".into(),
+        };
+        let shown = format!("{row:?}");
+        assert!(!shown.contains("secret"), "{shown}");
+        assert!(shown.contains("<12 bytes>"));
+    }
+}
