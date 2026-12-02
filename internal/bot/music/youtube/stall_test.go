@@ -62,9 +62,16 @@ func TestStallUnreadableSourcesSayUnavailable(t *testing.T) {
 }
 
 func TestStallWindowReportsItsLongestSchedulingStall(t *testing.T) {
-	w := beginStallWindow()
-	time.Sleep(20 * time.Millisecond)
-	if got := w.finish(); !strings.HasPrefix(got, "window evidence: ") || strings.Contains(got, "scheduling stall unavailable") {
+	if got := beginStallWindow().finish(); !strings.HasPrefix(got, "window evidence: ") || strings.Contains(got, "scheduling stall unavailable") {
 		t.Fatalf("evidence = %q", got)
+	}
+}
+
+// A test that skips or fails inside its window leaves finish to its Cleanup, after finish may already have run.
+func TestStallWindowFinishesTwiceWithoutPanicking(t *testing.T) {
+	w := beginStallWindow()
+	first := w.finish()
+	if second := w.finish(); !strings.HasPrefix(first, "window evidence: ") || !strings.HasPrefix(second, "window evidence: ") {
+		t.Fatalf("evidence = %q, then %q", first, second)
 	}
 }

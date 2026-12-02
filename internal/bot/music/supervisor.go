@@ -488,15 +488,13 @@ func (s *Supervisor) applyLocked(ctx context.Context, expected uint64, op Operat
 // component. It never writes that mutation again. It writes one resume of its own only when R's mark is owed
 // (resumeOwed: a read adopted R first, then one or more of this Supervisor's own revision-checked saves and nothing
 // else moved past R, the store still holding the revision it last saved), startPlayback is set (or
-// SchedulePersistedSnapshot's start), the committed state plays a track, and nothing plays or starts yet: that save
-// puts Paused = false over the Supervisor's stale pause before the start, so the stored Paused matches the playback.
-// startPlayback must be true
-// only for a live, explicit Resume or a Skip from an already-playing queue;
-// restored or metadata-only snapshots cannot start audio. A failed start is
+// SchedulePersistedSnapshot's start), the committed state plays a track, the Supervisor's own saves left a track to
+// resume, and nothing plays or starts yet: that save puts Paused = false over the Supervisor's stale pause before the
+// start, so the stored Paused matches the playback. startPlayback must be true only for a live, explicit Resume or a
+// Skip from an already-playing queue; restored or metadata-only snapshots cannot start audio. A failed start is
 // skipped for a provider failure, or durably paused at a new CAS revision so the persisted queue cannot claim
-// playback is active. Because the external mutation is already committed, the
-// request context does not own runtime adoption; bounded reads and playback
-// use the supervisor's lifetime context instead.
+// playback is active. Because the external mutation is already committed, the request context does not own runtime
+// adoption; bounded reads and playback use the supervisor's lifetime context instead.
 func (s *Supervisor) ApplyPersistedSnapshot(ctx context.Context, committed State, expected uint64, startPlayback bool) (uint64, error) {
 	applied, _, err := s.applyPersistedSnapshot(ctx, committed, expected, startPlayback, false)
 	return applied, err
@@ -531,7 +529,10 @@ func (s *Supervisor) applyPersistedSnapshot(ctx context.Context, committed State
 		s.resumeOwed = 0
 	}
 	state := cloneState(committed)
-	if owed && (startPlayback || deferStart) && !committed.Paused && committed.Current != nil {
+	// The owed save resumes the state the Supervisor's own saves left (expected < s.revision): when they ended the queue
+	// there is no track to resume, and the hand-off is answered as a stale one, saving nothing.
+	resumable := expected == s.revision || s.state.Current != nil
+	if owed && resumable && (startPlayback || deferStart) && !committed.Paused && committed.Current != nil {
 		// A read adopted this committed resume before its hand-off and kept the local pause: the resume still owns its
 		// start. A track that plays or starts already needs nothing.
 		if !s.state.Paused && ((s.playback != nil && !s.pausedPlayback) || s.starting != nil) {

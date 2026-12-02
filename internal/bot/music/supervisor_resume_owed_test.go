@@ -44,6 +44,23 @@ func (s *resumeOwedStore) latest(t *testing.T) music.State {
 	return s.saves[len(s.saves)-1]
 }
 
+// awaitSave waits for the next save, failing (not hanging) when none comes.
+func (s *resumeOwedStore) awaitSave(t *testing.T) {
+	t.Helper()
+	select {
+	case <-s.saved:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the Supervisor never saved")
+	}
+}
+
+// count is how many saves the store took.
+func (s *resumeOwedStore) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.saves)
+}
+
 func (s *resumeOwedStore) drain() {
 	for {
 		select {
@@ -119,7 +136,7 @@ func TestACommittedPlayResumeSurvivesAnAdoptAndASupervisorSave(t *testing.T) {
 		store.drain()
 		// The held track ends cleanly while paused: the Supervisor completes it and saves the successor, paused, at R+1.
 		_ = held.Close()
-		<-store.saved
+		store.awaitSave(t)
 		if got := s.State(); got.Revision != r+1 || !got.Paused || got.Current == nil || got.Current.ID != "b" {
 			t.Fatalf("the Supervisor's own save: state=%+v R=%d", got, r)
 		}
@@ -182,6 +199,38 @@ func TestACommittedPlayResumeSurvivesAnAdoptAndASupervisorSave(t *testing.T) {
 			t.Fatalf("stored=%+v", stored)
 		}
 	})
+}
+
+// An owed resume needs a track: when the paused last track's end emptied the queue, the hand-off saves no revision
+// of its own and starts nothing.
+func TestAnOwedResumeOnAnEmptiedQueueSavesNothing(t *testing.T) {
+	st := &warmStarter{}
+	s, store := resumeOwedFixture(t, st, music.WithPauseClock((&pauseClock{}).after))
+	if _, err := s.Apply(t.Context(), s.State().Revision, music.Operation{Kind: music.OpRemove, ItemID: "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(t.Context(), s.State().Revision, music.Operation{Kind: music.OpResume}); err != nil {
+		t.Fatal(err)
+	}
+	held := st.current
+	if _, err := s.ApplyImmediate(t.Context(), music.Operation{Kind: music.OpPause}); err != nil {
+		t.Fatal(err)
+	}
+	committed, r := store.commit(t, music.OpResume)
+	if _, _, err := s.RefreshState(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	store.drain()
+	_ = held.Close()
+	store.awaitSave(t)
+	if got := s.State(); got.Revision != r+1 || got.Current != nil {
+		t.Fatalf("the Supervisor's own save: state=%+v R=%d", got, r)
+	}
+	saves := store.count()
+	_, _ = s.ApplyPersistedSnapshot(t.Context(), committed, r, true)
+	if got := s.State(); got.Current != nil || s.Playing() || st.starts != 1 || store.count() != saves || got.Revision != r+1 {
+		t.Fatalf("hand-off state=%+v playing=%v starts=%d saves=%d, want %d", got, s.Playing(), st.starts, store.count(), saves)
+	}
 }
 
 // pausedThenCommittedResume runs steps 1–3 of the race on a non-held playback: a played, paused locally (P), a /play
@@ -367,7 +416,7 @@ func TestAScheduledResumeSurvivesAnAdoptAndASupervisorSave(t *testing.T) {
 		}
 		store.drain()
 		_ = held.Close()
-		<-store.saved
+		store.awaitSave(t)
 		if got := s.State(); got.Revision != r+1 || !got.Paused || got.Current == nil || got.Current.ID != "b" {
 			t.Fatalf("the Supervisor's own save: state=%+v R=%d", got, r)
 		}

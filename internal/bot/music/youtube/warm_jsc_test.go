@@ -194,6 +194,7 @@ func TestAKilledSolverFallsBackAndIsStartedAgain(t *testing.T) {
 	// back to yt-dlp's own node, which looks like the lookup it should not be. The three lookups run first, in one
 	// window, so a failure prints the window's evidence with its message.
 	window := beginStallWindow()
+	t.Cleanup(func() { _ = window.finish() })
 	first, firstErr := resolveTitle(t, r, "first song")
 	killed, killedErr := resolveTitle(t, r, "killsolver song")
 	after, afterErr := resolveTitle(t, r, "after song")

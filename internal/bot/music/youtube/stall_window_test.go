@@ -155,6 +155,7 @@ func formatEvidence(before, after stallSnapshot, longest time.Duration, haveStal
 type stallWindow struct {
 	before  stallSnapshot
 	stop    chan struct{}
+	stopped sync.Once
 	done    sync.WaitGroup
 	worstNS atomic.Int64
 }
@@ -183,10 +184,11 @@ func beginStallWindow() *stallWindow {
 	return w
 }
 
-// finish closes the window and returns its evidence line.
+// finish closes the window and returns its evidence line. It may run more than once: a test registers it with
+// t.Cleanup so a skip or failure inside the window still stops the sampler.
 func (w *stallWindow) finish() string {
 	after := takeStallSnapshot()
-	close(w.stop)
+	w.stopped.Do(func() { close(w.stop) })
 	w.done.Wait()
 	return formatEvidence(w.before, after, time.Duration(w.worstNS.Load()), true)
 }
