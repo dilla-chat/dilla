@@ -23,9 +23,10 @@ import { basename, dirname, join } from 'node:path';
  * - DILLA_*: the test switches (DILLA_TEST_PG points the store and API tests at a server they CREATE/DROP databases on,
  *   DILLA_TESTKIT, DILLA_METRICS_TOKEN, the e2e port pins, …);
  * - PG* and DATABASE_URL: libpq and driver defaults;
- * - GO, NPM, CARGO, WASM_PACK, CARGO_TARGET_DIR: the e2e helpers' tool overrides and cargo's output directory.
+ * - GO, NPM, CARGO, WASM_PACK, CARGO_TARGET_DIR: the e2e helpers' tool overrides and cargo's output directory;
+ * - GITHUB_ACTIONS: tests treat it as "this is GitHub" and fail where ci-local only lists them as inconclusive.
  */
-export const SCRUBBED_ENV = /^(DILLA_[A-Z0-9_]*|PG[A-Z0-9_]*|DATABASE_URL|GO|NPM|CARGO|WASM_PACK|CARGO_TARGET_DIR)$/;
+export const SCRUBBED_ENV = /^(DILLA_[A-Z0-9_]*|PG[A-Z0-9_]*|DATABASE_URL|GO|NPM|CARGO|WASM_PACK|CARGO_TARGET_DIR|GITHUB_ACTIONS)$/;
 
 /** The caller's environment without SCRUBBED_ENV. */
 export function scrubEnv(env) {

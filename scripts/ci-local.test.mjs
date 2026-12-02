@@ -9,9 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { parseYaml } from './ci-local-yaml.mjs';
 import {
   BLOCK_SIZE, E2E_PORT_SPAN, EXTRA_JOBS, JOB_MAP, LOCAL_JOB_MAP, MAX_BLOCK, UI_PORT_SPAN, blockPorts, classifyStep, dependencyClosure, e2eBlockEnv, evalIf,
-  expandJobs, listJobs, loadWorkflows, localMirrorProblems, mergeWorkflows, mapService, moveUiPorts, selectJobs, skipReason, substitute,
+  expandJobs, inconclusiveMarkers, inconclusiveSection, listJobs, loadWorkflows, localMirrorProblems, mergeWorkflows, mapService, moveUiPorts, selectJobs, skipReason, substitute,
 } from './ci-local-plan.mjs';
-import { changedOutputs, parseArgs, parseEnvFile, sarifBlocking } from './ci-local.mjs';
+import { Runner, changedOutputs, parseArgs, parseEnvFile, sarifBlocking } from './ci-local.mjs';
 import { checkLocalMirror } from './check-ci-workflow.mjs';
 import {
   SCRUBBED_ENV, buildCleanTree, busyPorts, lockDir, lockDirPath, ownerAlive, processStart, recoverSnapshots, releaseLock, restoreSnapshot, scrubEnv, takeSnapshot, tryLock,
@@ -608,4 +608,33 @@ test('the go jobs that walk ./... run on a clean tree, so the walk never enters 
   assert.deepEqual(JOB_MAP.server['go-checks'].cleanTree, ['go vet ./...']);
   assert.deepEqual(JOB_MAP.server['go-lint'].cleanTree, ['golangci-lint run ./...']);
   assert.deepEqual(JOB_MAP.server['go-vuln'].cleanTree, ['go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...']);
+});
+
+test('inconclusive_markers_are_read_one_per_line', () => {
+  const text = 'INCONCLUSIVE a: host stalled: x\nnoise\nINCONCLUSIVE a: host stalled: x\nINCONCLUSIVE TestB: host stalled: y\n';
+  assert.deepEqual(inconclusiveMarkers(text), [{ test: 'a', evidence: 'host stalled: x' }, { test: 'TestB', evidence: 'host stalled: y' }]);
+  assert.deepEqual(inconclusiveMarkers('xINCONCLUSIVE a: b'), []);
+});
+
+test('the_summary_lists_inconclusive_tests', () => {
+  assert.deepEqual(
+    inconclusiveSection([['desktop-gpui', [{ test: 'a', evidence: 'host stalled: x' }]], ['go-1', []]]),
+    ['inconclusive (passed locally, fails on GitHub):', '  desktop-gpui  a: host stalled: x'],
+  );
+  assert.deepEqual(inconclusiveSection([['desktop-gpui', []], ['go-1', []]]), []);
+});
+
+test('ci_local_never_tells_a_test_it_runs_on_github', () => {
+  const env = scrubEnv({ GITHUB_ACTIONS: 'true', HOME: '/h' });
+  assert.deepEqual(Object.keys(env), ['HOME']);
+  // A workflow job's environment: CI=true is set, GITHUB_ACTIONS is not.
+  const saved = process.env.GITHUB_ACTIONS;
+  process.env.GITHUB_ACTIONS = 'true';
+  try {
+    const jobEnv = new Runner({}, [], [], {}, {}).baseEnv({ name: 'go', env: {}, matrix: {} });
+    assert.ok(!('GITHUB_ACTIONS' in jobEnv), 'GITHUB_ACTIONS reached a workflow job');
+    assert.equal(jobEnv.CI, 'true');
+  } finally {
+    if (saved === undefined) delete process.env.GITHUB_ACTIONS; else process.env.GITHUB_ACTIONS = saved;
+  }
 });

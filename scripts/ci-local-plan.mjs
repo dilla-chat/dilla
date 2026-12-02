@@ -602,3 +602,22 @@ function workflowMirrorProblems(workflowKey, workflow) {
   }
   return problems;
 }
+
+/** The `INCONCLUSIVE <test>: <evidence>` lines a job's tests appended to its DILLA_INCONCLUSIVE_FILE, in order, without duplicates. */
+export function inconclusiveMarkers(text) {
+  const seen = new Set();
+  const out = [];
+  for (const line of text.split('\n')) {
+    const m = /^INCONCLUSIVE (\S+): (.+)$/.exec(line);
+    if (!m || seen.has(line)) continue;
+    seen.add(line);
+    out.push({ test: m[1], evidence: m[2] });
+  }
+  return out;
+}
+
+/** The summary's lines for tests that passed here but fail on GitHub; `rows` is [jobId, markers][]. Empty when there are none. */
+export function inconclusiveSection(rows) {
+  const lines = rows.flatMap(([job, markers]) => markers.map((m) => `  ${job}  ${m.test}: ${m.evidence}`));
+  return lines.length === 0 ? [] : ['inconclusive (passed locally, fails on GitHub):', ...lines];
+}

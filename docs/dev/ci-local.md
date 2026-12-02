@@ -90,6 +90,12 @@ databases on, and the e2e port pins), `PG*`, `DATABASE_URL`, and the tool overri
 and `CARGO_TARGET_DIR`. A job then gets only what its workflow sets, so go-postgres's `DILLA_TEST_PG` points only at its own
 throwaway container. `CI=true` and the `GITHUB_*`/`RUNNER_*` variables are set as on a runner.
 
+`GITHUB_ACTIONS` is removed from every job (workflow and extra), even when your shell has it: tests treat
+`GITHUB_ACTIONS=true` as "this is GitHub" and fail where a stalled host only makes them inconclusive. Locally such a test
+passes and says so instead. Each job gets `DILLA_INCONCLUSIVE_FILE=target/ci-local/inconclusive/<job>.txt` (emptied
+before the job starts); a test appends one `INCONCLUSIVE <test name>: <evidence>` line to it, and the summary lists
+those lines (see Output). Tests never key on `CI`, which ci-local sets.
+
 ## Modes
 
 - **fail fast** (the default): the first failing job stops the run. The running jobs are cancelled, its log path and
@@ -109,6 +115,9 @@ throwaway container. `CI=true` and the `GITHUB_*`/`RUNNER_*` variables are set a
 - `target/ci-local/<job>.log`: one log per job, with each step's command, its mapping and its output.
 - `target/ci-local/summary.txt` and `summary.json`: pass, FAIL or skipped with the reason, plus durations. The same
   table is printed at the end.
+- The summary also ends with an `inconclusive (passed locally, fails on GitHub):` section when a job's tests wrote
+  markers: one `<job>  <test>: <evidence>` line each. `summary.json` carries them per job as `inconclusive`. A job's
+  result is unchanged; the section is what to fix or re-run before relying on GitHub.
 - The exit status is non-zero when any job failed or was cancelled.
 
 The jobs run on the working tree as it is. go-sqlc and the vectors checks require a clean tree, as CI sees the pushed

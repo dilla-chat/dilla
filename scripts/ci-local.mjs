@@ -21,12 +21,13 @@ import {
 } from './ci-local-fs.mjs';
 import { randomBytes } from 'node:crypto';
 import {
-  CI_ONLY_ENV, DEFAULT_BASE, E2E_PORT_SPAN, EXTRA_JOBS, LOCAL_JOB_MAP, MAX_BLOCK, UI_PORT_SPAN, blockPorts, classifyStep, e2eBlockEnv, evalIf, listJobs,
+  CI_ONLY_ENV, DEFAULT_BASE, E2E_PORT_SPAN, EXTRA_JOBS, LOCAL_JOB_MAP, MAX_BLOCK, UI_PORT_SPAN, blockPorts, classifyStep, e2eBlockEnv, evalIf, inconclusiveMarkers, inconclusiveSection, listJobs,
   loadWorkflows, localMirrorProblems, mapService, moveUiPorts, selectJobs, skipReason, substitute,
 } from './ci-local-plan.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = join(ROOT, 'target', 'ci-local');
+const INCONCLUSIVE_DIR = join(OUT, 'inconclusive');
 const RUNNER_TEMP = join(OUT, 'runner-temp');
 const ARTIFACTS = join(OUT, 'artifacts');
 const LOCK_DIR = lockDirPath();
@@ -232,7 +233,7 @@ const fmt = (ms) => {
   return s >= 3600 ? `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`;
 };
 
-class Runner {
+export class Runner {
   constructor(args, jobs, selection, outputs, workflowEnv) {
     this.args = args;
     this.jobs = new Map(jobs.map((j) => [j.id, j]));
@@ -263,6 +264,21 @@ class Runner {
 
   info(id) {
     return id in EXTRA_JOBS ? { kind: 'extra', ...EXTRA_JOBS[id] } : { kind: 'steps', ...(LOCAL_JOB_MAP[this.jobs.get(id).name] ?? {}) };
+  }
+
+  /** The file a job's tests append `INCONCLUSIVE <test>: <evidence>` lines to; emptied before the job starts. */
+  inconclusiveFile(id) {
+    mkdirSync(INCONCLUSIVE_DIR, { recursive: true });
+    const file = join(INCONCLUSIVE_DIR, `${id}.txt`);
+    rmSync(file, { force: true });
+    return file;
+  }
+
+  /** An extra job's environment: the caller's, as it is, minus GITHUB_ACTIONS (a test must not take ci-local for GitHub), plus the marker file. */
+  extraEnv(id) {
+    const env = { ...process.env, DILLA_INCONCLUSIVE_FILE: this.inconclusiveFile(id) };
+    delete env.GITHUB_ACTIONS;
+    return env;
   }
 
   baseEnv(job) {
@@ -347,6 +363,8 @@ class Runner {
     st.status = status;
     st.reason = reason;
     st.ms = st.started ? Date.now() - st.started : 0;
+    const marked = join(INCONCLUSIVE_DIR, `${id}.txt`);
+    st.inconclusive = st.started && existsSync(marked) ? inconclusiveMarkers(readFileSync(marked, 'utf8')) : [];
     const logPath = relative(ROOT, join(OUT, `${id}.log`));
     const label = { pass: 'PASS', fail: 'FAIL', skipped: 'SKIP', cancelled: 'CANCEL' }[status];
     this.log(`${label.padEnd(6)} ${id}${st.started ? ` ${fmt(st.ms)}` : ''}${reason ? `  (${reason.split('\n')[0]})` : ''}${status === 'fail' ? `  log: ${logPath}` : ''}`);
@@ -417,6 +435,7 @@ class Runner {
         return { status: 'pass', reason: '' };
       }
       const env = this.baseEnv(job);
+      env.DILLA_INCONCLUSIVE_FILE = this.inconclusiveFile(id);
       const rewrites = [];
       // Ports: a block of its own for the browser suites and the ui job, one lock (across this user's lanes) for the fixed-port suites.
       if (info.ports === 'block' || info.ports === 'ui') {
@@ -749,7 +768,7 @@ class Runner {
     write(`\n==> ${id}\n${script.split('\n').map((l) => `    $ ${l}`).join('\n')}`);
     const file = join(OUT, `${id}.sh`);
     writeFileSync(file, `${script}\n`);
-    const r = await this.spawnLogged('bash', ['-eo', 'pipefail', file], { ...process.env }, fd, 60 * 60_000);
+    const r = await this.spawnLogged('bash', ['-eo', 'pipefail', file], this.extraEnv(id), fd, 60 * 60_000);
     return r.ok ? { status: 'pass', reason: '' } : { status: 'fail', reason: `${id}: ${r.why}` };
   }
 
@@ -776,7 +795,7 @@ class Runner {
       write(`\n==> codeql ${lang}\n${script.split('\n').map((l) => `    $ ${l}`).join('\n')}`);
       const file = join(dir, `${lang}.sh`);
       writeFileSync(file, `${script}\n`);
-      const r = await this.spawnLogged('bash', ['-eo', 'pipefail', file], { ...process.env }, fd, 60 * 60_000);
+      const r = await this.spawnLogged('bash', ['-eo', 'pipefail', file], this.extraEnv(id), fd, 60 * 60_000);
       if (!r.ok) return { status: 'fail', reason: `codeql ${lang}: ${r.why}` };
       const blocking = sarifBlocking(JSON.parse(readFileSync(sarif, 'utf8')));
       write(`    ${lang}: ${blocking.total} results, ${blocking.blocking.length} at error level or security-severity >= 7`);
@@ -805,9 +824,11 @@ class Runner {
       const st = this.state.get(id);
       return [id, { pass: 'pass', fail: 'FAIL', skipped: 'skipped', cancelled: 'cancelled', pending: 'not run', running: 'interrupted' }[st.status], st.started ? fmt(st.ms) : '-', st.status === 'fail' ? `${st.reason.split('\n')[0]}  [${relative(ROOT, join(OUT, `${id}.log`))}]` : st.reason.split('\n')[0]];
     });
+    const inconclusive = inconclusiveSection(this.selection.map((id) => [id, this.state.get(id).inconclusive ?? []]));
     const w = [0, 1, 2].map((c) => Math.max(...rows.map((r) => r[c].length), ['job', 'result', 'time'][c].length));
     const line = (r) => `${r[0].padEnd(w[0])}  ${r[1].padEnd(w[1])}  ${r[2].padStart(w[2])}  ${r[3]}`.trimEnd();
     const out = [line(['job', 'result', 'time', 'note']), line(['-'.repeat(w[0]), '-'.repeat(w[1]), '-'.repeat(w[2]), '----']), ...rows.map(line)];
+    out.push(...(inconclusive.length ? ['', ...inconclusive] : []));
     out.push('', `total ${fmt(Date.now() - this.t0)}; logs in ${relative(ROOT, OUT)}/<job>.log`);
     writeFileSync(join(OUT, 'summary.txt'), `${out.join('\n')}\n`);
     writeFileSync(join(OUT, 'summary.json'), `${JSON.stringify(this.selection.map((id) => ({ job: id, ...this.state.get(id) })), null, 2)}\n`);
