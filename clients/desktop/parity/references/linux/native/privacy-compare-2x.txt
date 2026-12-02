@@ -37,11 +37,16 @@ Appearance
 38832
 99634
 93441
+BLOCKED PEOPLE
 Privacy
+Blocked people
 Copy number
 Show QR code
 Yes, all 12 blocks match
+They are not told. This list is kept on this
 Diagnostics
+device only.
+You haven’t b
 MIDGARD CREW
 Close
 Mark as verified
