@@ -21,8 +21,9 @@ describe('flow 08 (v0.1.0-web3.4, server admin and moderation)', () => {
     expect(added.filter(k => !listed.has(k))).toEqual([]);
     // Provider removal retired 20 setup and callback copy entries; Bot v2 Task 23 retired the 32 AutoModeration
     // entries and the moderation log's two journal states (waiting, blocked).
-    // Batch 4 (Task 8) adds the moderation log's nine voice-action keys.
-    expect(pairs.length).toBe(365);
+    // Batch 4 (Task 8) adds the moderation log's nine voice-action keys; Task 10's fix round its voice error, voice
+    // unavailable and deleted-channel keys.
+    expect(pairs.length).toBe(368);
   });
   it('sections: States, Keyboard map, Focus rules and Announcements have content, and States has 13 or more rows', () => {
     const body = (title: string) => {

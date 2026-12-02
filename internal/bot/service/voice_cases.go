@@ -38,6 +38,10 @@ const (
 	VoiceActionDisconnect uint8 = 6
 )
 
+// voicePurgeCursorKey is where the voice purge keeps its place, in the purge cursors' area: a run resumes after the last
+// case the previous one reached, so its tombstones never fill the page.
+var voicePurgeCursorKey = []byte("dilla.bot.moderation.voice-purge-cursor.v1")
+
 var (
 	// ErrVoiceCaseState is a voice case, a request for one or a stored one that is not well formed.
 	ErrVoiceCaseState = errors.New("invalid voice moderation case")
@@ -207,16 +211,21 @@ func (s *VoiceCaseSink) list(ctx context.Context, after []byte, limit uint64) ([
 	return rows, append([]byte(nil), page.Next...), nil
 }
 
-// PurgeExpired removes at most one state page of the cases older than moderationCaseRetention (90 days). Keys sort
-// newest first, so the expired cases are the ones from the retention boundary on, and each run starts there: no cursor
-// is kept.
-func (s *VoiceCaseSink) PurgeExpired(ctx context.Context) (int, error) {
-	if s == nil || ctx == nil {
-		return 0, ErrVoiceCaseState
+// PurgeExpired removes the expired cases of at most one state page, scanning after `after` (nil: from the start of the
+// expired region) and answers the cursor of the next page (nil once the region is done). Keys sort newest first, so the
+// cases older than moderationCaseRetention (90 days) are the ones from the retention boundary on; a cursor before that
+// boundary (left by a run when fewer cases had expired) starts at the boundary instead.
+func (s *VoiceCaseSink) PurgeExpired(ctx context.Context, after []byte) (int, []byte, error) {
+	if s == nil || ctx == nil || after != nil && (len(after) == 0 || len(after) > moderationCaseMaxCursor) {
+		return 0, nil, ErrVoiceCaseState
 	}
-	page, err := s.native.StateScan(ctx, voiceCaseStateArea, voiceCaseBoundary(s.now().Add(-moderationCaseRetention)), moderationCaseScanLimit)
+	boundary := voiceCaseBoundary(s.now().Add(-moderationCaseRetention))
+	if after == nil || bytes.Compare(after, boundary) < 0 {
+		after = boundary
+	}
+	page, err := s.native.StateScan(ctx, voiceCaseStateArea, after, moderationCaseScanLimit)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	removed := 0
 	for _, entry := range page.Entries {
@@ -233,14 +242,54 @@ func (s *VoiceCaseSink) PurgeExpired(ctx context.Context) (int, error) {
 			removed++
 			continue
 		}
-		return removed, fmt.Errorf("purge voice case: %w", txErr)
+		return removed, page.Next, fmt.Errorf("purge voice case: %w", txErr)
 	}
-	return removed, nil
+	return removed, append([]byte(nil), page.Next...), nil
 }
 
-// PurgeExpiredResumable is PurgeExpired, for the maintenance pass that purges the other moderation state.
+// PurgeExpiredResumable removes one bounded page and keeps its cursor in encrypted state (as ModerationCaseSink does),
+// so the next maintenance run goes on after it, also after a restart; once the expired cases run out the cursor is
+// cleared and the next run starts at the boundary again. Repeating a page is safe: deletes check revisions.
 func (s *VoiceCaseSink) PurgeExpiredResumable(ctx context.Context) (int, error) {
-	return s.PurgeExpired(ctx)
+	if s == nil || ctx == nil {
+		return 0, ErrVoiceCaseState
+	}
+	cursor, err := s.native.StateGet(ctx, moderationPurgeCursorArea, voicePurgeCursorKey)
+	if err != nil {
+		return 0, err
+	}
+	var after []byte
+	if cursor.Revision > 0 && !cursor.Tombstone {
+		if after, err = decodeModerationPurgeCursor(cursor.Value); err != nil {
+			return 0, ErrVoiceCaseState
+		}
+	}
+	removed, next, err := s.PurgeExpired(ctx, after)
+	if err != nil {
+		return removed, err
+	}
+	if len(next) == 0 {
+		next = nil
+	}
+	if next == nil && (cursor.Revision == 0 || cursor.Tombstone) || next != nil && bytes.Equal(next, after) {
+		return removed, nil
+	}
+	var value []byte
+	if next != nil {
+		if value, err = encodeModerationPurgeCursor(next); err != nil {
+			return removed, ErrVoiceCaseState
+		}
+	}
+	_, txErr := s.native.StateTransaction(ctx, id.New(), []native.StateChange{{Area: moderationPurgeCursorArea, Key: voicePurgeCursorKey,
+		ExpectedRevision: cursor.Revision, Value: value}})
+	if txErr == nil {
+		return removed, nil
+	}
+	actual, readErr := s.native.StateGet(ctx, moderationPurgeCursorArea, voicePurgeCursorKey)
+	if readErr == nil && actual.Revision == cursor.Revision+1 && actual.Tombstone == (next == nil) && bytes.Equal(actual.Value, value) {
+		return removed, nil
+	}
+	return removed, fmt.Errorf("persist voice purge cursor: %w", txErr)
 }
 
 // VoiceCaseReader is the authorized read boundary for voice cases: it resolves the actor's current view_audit_log on
@@ -276,12 +325,10 @@ type voiceCaseListReader interface {
 
 // listVoiceCases answers operation 65 (app operation 165): `[cursor|null]` -> `[1, rows, cursor|null]`, at most 8 rows
 // `[event_id, actor, target, action, channel, to|null, at(unix s)]`, newest first. A reader without view_audit_log is
-// refused forbidden.
+// refused forbidden; with no reader bound, or for a request of another community, it answers unavailable.
 func (h ModerationInteractions) listVoiceCases(ctx context.Context, actor InteractionActor, request protocol.Request) (InteractionResult, error) {
-	if h.VoiceReader == nil || h.CommunityID.IsZero() || request.CommunityID != h.CommunityID || actor.User.IsZero() {
-		return InteractionResult{}, errors.New("missing voice moderation interaction authority or context")
-	}
-	if len(request.Args) != 1 {
+	if ctx == nil || h.VoiceReader == nil || h.CommunityID.IsZero() || request.CommunityID != h.CommunityID || actor.User.IsZero() ||
+		len(request.Args) != 1 {
 		return InteractionResult{Status: interactionStatusUnavailable}, nil
 	}
 	after, ok := decodeModerationInteractionCursor(request.Args[0], h.CommunityID)

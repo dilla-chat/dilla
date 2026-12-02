@@ -13,11 +13,16 @@ import (
 	"github.com/dilla-chat/dilla/internal/id"
 )
 
-// voiceStateFake is helper state for the voice cases: area 10 only, keys in byte order.
+// voiceStateFake is helper state for the voice cases: area 10, keys in byte order, and the voice purge cursor in area 8.
 type voiceStateFake struct {
 	binding native.Binding
 	rows    map[string]native.StateValue
+	cursor  native.StateValue
 	scans   int
+}
+
+func isVoiceCursor(area uint64, key []byte) bool {
+	return area == moderationPurgeCursorArea && string(key) == string(voicePurgeCursorKey)
 }
 
 func newVoiceStateFake() *voiceStateFake {
@@ -27,6 +32,9 @@ func newVoiceStateFake() *voiceStateFake {
 func (n *voiceStateFake) Binding() native.Binding { return n.binding }
 
 func (n *voiceStateFake) StateGet(_ context.Context, area uint64, key []byte) (native.StateValue, error) {
+	if isVoiceCursor(area, key) {
+		return n.cursor, nil
+	}
 	if area != voiceCaseStateArea {
 		return native.StateValue{}, errors.New("wrong area")
 	}
@@ -34,10 +42,20 @@ func (n *voiceStateFake) StateGet(_ context.Context, area uint64, key []byte) (n
 }
 
 func (n *voiceStateFake) StateTransaction(_ context.Context, _ id.ID, changes []native.StateChange) ([]uint64, error) {
-	if len(changes) != 1 || changes[0].Area != voiceCaseStateArea {
+	if len(changes) != 1 {
 		return nil, errors.New("bad transaction")
 	}
 	c := changes[0]
+	if isVoiceCursor(c.Area, c.Key) {
+		if n.cursor.Revision != c.ExpectedRevision {
+			return nil, errors.New("cursor revision conflict")
+		}
+		n.cursor = native.StateValue{Revision: n.cursor.Revision + 1, Value: append([]byte(nil), c.Value...), Tombstone: c.Value == nil}
+		return []uint64{n.cursor.Revision}, nil
+	}
+	if c.Area != voiceCaseStateArea {
+		return nil, errors.New("bad transaction")
+	}
 	old := n.rows[string(c.Key)]
 	if old.Revision != c.ExpectedRevision {
 		return nil, errors.New("revision conflict")
@@ -237,11 +255,58 @@ func TestAVoiceCaseIsRecordedOnceAndExpires(t *testing.T) {
 		t.Fatalf("a move with no destination: %v", err)
 	}
 	clock = now.Add(moderationCaseRetention - time.Second)
-	if removed, err := sink.PurgeExpired(context.Background()); err != nil || removed != 0 {
+	if removed, err := sink.PurgeExpiredResumable(context.Background()); err != nil || removed != 0 {
 		t.Fatalf("before 90 days the purge removed %d (%v)", removed, err)
 	}
 	clock = now.Add(moderationCaseRetention)
-	if removed, err := sink.PurgeExpired(context.Background()); err != nil || removed != 1 || state.live() != 0 {
+	if removed, err := sink.PurgeExpiredResumable(context.Background()); err != nil || removed != 1 || state.live() != 0 {
 		t.Fatalf("at 90 days the purge removed %d (%v), %d left", removed, err, state.live())
+	}
+}
+
+// Fix round 1 (I1): more expired cases than one page are all purged, run after run. The purge keeps its cursor in
+// encrypted state, so the tombstones a run leaves never fill the next run's page and hide older cases behind them.
+func TestEveryExpiredVoiceCaseIsPurgedAcrossRuns(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	clock := now
+	state := newVoiceStateFake()
+	sink, err := NewVoiceCaseSink(state, func() time.Time { return clock })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 150 {
+		c := VoiceCase{EventID: id.New(), Actor: id.New(), Target: id.New(), Action: VoiceActionMute, At: now.Add(-time.Duration(i) * time.Minute)}
+		if err := sink.Record(context.Background(), c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keep := VoiceCase{EventID: id.New(), Actor: id.New(), Target: id.New(), Action: VoiceActionUnmute, At: now.Add(moderationCaseRetention)}
+	clock = now.Add(moderationCaseRetention)
+	if err := sink.Record(context.Background(), keep); err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for run := range 2 {
+		removed, err := sink.PurgeExpiredResumable(context.Background())
+		if err != nil {
+			t.Fatalf("purge run %d: %v", run, err)
+		}
+		total += removed
+	}
+	if total != 150 || state.live() != 1 {
+		t.Fatalf("two purge runs removed %d of 150 expired cases, %d cases left; want all expired gone and the new one kept", total, state.live())
+	}
+	if !state.cursor.Tombstone {
+		t.Fatal("the purge cursor is left set after the expired cases ran out")
+	}
+}
+
+// Fix round 1 (M3): a voice page with no reader bound answers unavailable, as the evidence page does.
+func TestAVoicePageWithNoReaderIsUnavailable(t *testing.T) {
+	h := ModerationInteractions{CommunityID: id.New(), InstallationID: id.New()}
+	result, err := h.listVoiceCases(context.Background(), InteractionActor{User: id.New(), Device: id.New()},
+		protocol.Request{RequestID: id.New(), CommunityID: h.CommunityID, Operation: protocol.OpModerationVoice, Args: []any{nil}})
+	if err != nil || result.Status != interactionStatusUnavailable {
+		t.Fatalf("no reader: status %d, err %v; want unavailable", result.Status, err)
 	}
 }

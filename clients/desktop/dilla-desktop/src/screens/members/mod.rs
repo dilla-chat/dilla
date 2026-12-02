@@ -1676,7 +1676,7 @@ pub(crate) fn moderation_log_section(
                     row.child(
                         Button::new(
                             "modlog-voice",
-                            label(modlog::Source::Voice, "admin.bot.moderationLog.voice"),
+                            label(modlog::Source::Voice, "admin.bot.moderationLog.loadVoice"),
                         )
                         .disabled(sending)
                         .on_click({
@@ -1689,13 +1689,8 @@ pub(crate) fn moderation_log_section(
     if access.loaded && !access.view_audit_log && log.phase == modlog::Phase::Idle {
         root = root.child(note(t("admin.bot.moderationLog.denied")));
     }
-    match log.phase {
-        modlog::Phase::Denied => root = root.child(note(t("admin.bot.moderationLog.denied"))),
-        modlog::Phase::Error => root = root.child(note(t("admin.bot.moderationLog.error"))),
-        modlog::Phase::Unavailable => {
-            root = root.child(note(t("admin.bot.moderationLog.responseUnavailable")));
-        }
-        _ => {}
+    if let Some(key) = log.notice() {
+        root = root.child(note(t(key)));
     }
     if log.empty() {
         root = root.child(note(t(if log.source == modlog::Source::Voice {
@@ -1708,11 +1703,7 @@ pub(crate) fn moderation_log_section(
         let line = modlog::voice_line(
             row,
             |user| crate::screens::threads::name_of(&ctx.state, Some(community), Some(user)),
-            |channel| {
-                ctx.state
-                    .channel(channel)
-                    .map_or_else(|| "unknown".to_owned(), |c| c.name.clone())
-            },
+            |channel| modlog::channel_label(ctx.state.channel(channel).map(|c| c.name.as_str())),
         );
         root = root.child(
             div()

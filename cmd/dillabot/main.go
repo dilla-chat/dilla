@@ -776,11 +776,14 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 											caseReader, interactionErr = service.NewModerationCaseReader(caseSink, result.Session)
 											// Batch 4: the voice page (operation 65) reads the voice cases the feed sealed.
 											var voiceReader *service.VoiceCaseReader
-											if voiceSink, voiceErr := service.NewVoiceCaseSink(nativeClient, time.Now); voiceErr == nil {
+											voiceSink, voiceErr := service.NewVoiceCaseSink(nativeClient, time.Now)
+											if voiceErr == nil {
 												voiceReader, voiceErr = service.NewVoiceCaseReader(voiceSink, result.Session)
-												if voiceErr != nil {
-													voiceReader = nil
-												}
+											}
+											if voiceErr != nil {
+												// The page answers unavailable; the rest of the log is served.
+												voiceReader = nil
+												logger.Warn("bot voice moderation page unavailable", "installation_id", installation.ID.String(), "stage", "voice_reader")
 											}
 											if interactionErr == nil {
 												var announcementAuthority *service.CommunityActorAuthority

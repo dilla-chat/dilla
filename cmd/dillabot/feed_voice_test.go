@@ -7,13 +7,16 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 
+	"github.com/dilla-chat/dilla/internal/bot/helper"
 	"github.com/dilla-chat/dilla/internal/bot/native"
 	"github.com/dilla-chat/dilla/internal/bot/service"
 	"github.com/dilla-chat/dilla/internal/gateway"
@@ -137,5 +140,41 @@ func TestAVoiceFeedEventBecomesOneSealedCase(t *testing.T) {
 	}
 	if others := len(state.rows) - 1; others != 0 {
 		t.Fatalf("the voice case touched %d other state areas", others)
+	}
+}
+
+// refusingRecorder is a voice case store whose helper refuses every write with status.
+type refusingRecorder struct {
+	status uint64
+	calls  atomic.Int64
+}
+
+func (r *refusingRecorder) Record(context.Context, service.VoiceCase) error {
+	r.calls.Add(1)
+	return fmt.Errorf("record voice case: %w", &helper.StatusError{Status: r.status})
+}
+
+// Fix round 1 (I2): a helper that refuses the voice area outright (an older dilla-bot-core answers invalid) is not a
+// transient failure. Each voice event is tried once and given up (the next snapshot replays it), so the feed behind it
+// is not held for a minute of retries per event.
+func TestARefusedVoiceCaseIsNotRetried(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	community, installation := feedID(1), feedID(9)
+	rec := &refusingRecorder{status: 1}
+	h := newInstallationFeed(installation, community, feedID(8), quietLogger(), func() {})
+	h.setDeps(feedDeps{voice: rec})
+	var d *fakeDillad
+	d = newFakeDillad(t, func(ctx context.Context, ws *websocket.Conn, _ uint64, _ bool) {
+		_ = d.sendRaw(ctx, ws, 2, botEventRaw(t, gateway.BotEventVoiceModeration,
+			voiceBody(community, feedID(2), feedID(4), feedID(5), 1, id.ID{}, nil, 1_800_000_000)))
+		_ = d.sendRaw(ctx, ws, 3, botEventRaw(t, gateway.BotEventVoiceModeration,
+			voiceBody(community, feedID(3), feedID(4), feedID(5), 3, id.ID{}, nil, 1_800_000_001)))
+		<-ctx.Done()
+	})
+	runFeed(ctx, botGatewayClient(t, d), community, h)
+	waitFor(t, "both refused voice events acknowledged without retries", 5*time.Second, func() bool { return d.ackedThrough() >= 3 })
+	if got := rec.calls.Load(); got != 2 {
+		t.Fatalf("the refused helper was asked %d times for 2 events, want once each", got)
 	}
 }

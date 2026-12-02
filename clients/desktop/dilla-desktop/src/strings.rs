@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2300] = [
+pub static STRINGS: [(&str, &str); 2303] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -98,13 +98,16 @@ pub static STRINGS: [(&str, &str); 2300] = [
     ("admin.bot.moderationLog.more", "Load more"),
     ("admin.bot.moderationLog.responseUnavailable", "The bot could not load manual moderation evidence. Try again."),
     ("admin.bot.moderationLog.title", "Moderation log"),
+    ("admin.bot.moderationLog.unknownChannel", "a deleted channel"),
     ("admin.bot.moderationLog.unknownDate", "Date unavailable"),
     ("admin.bot.moderationLog.voice", "Voice"),
     ("admin.bot.moderationLog.voiceDeafen", "{actor} server-deafened {target}"),
-    ("admin.bot.moderationLog.voiceDisconnect", "{actor} disconnected {target} from #{channel}"),
+    ("admin.bot.moderationLog.voiceDisconnect", "{actor} disconnected {target} from {channel}"),
     ("admin.bot.moderationLog.voiceEmpty", "No voice actions were returned."),
-    ("admin.bot.moderationLog.voiceMove", "{actor} moved {target} from #{from} to #{to}"),
+    ("admin.bot.moderationLog.voiceError", "Could not load voice actions. Try again."),
+    ("admin.bot.moderationLog.voiceMove", "{actor} moved {target} from {from} to {to}"),
     ("admin.bot.moderationLog.voiceMute", "{actor} server-muted {target}"),
+    ("admin.bot.moderationLog.voiceUnavailable", "The bot could not load voice actions. Try again."),
     ("admin.bot.moderationLog.voiceUndeafen", "{actor} undid the server deafen of {target}"),
     ("admin.bot.moderationLog.voiceUnmute", "{actor} undid the server mute of {target}"),
     ("admin.bot.music.commands", "Music commands"),

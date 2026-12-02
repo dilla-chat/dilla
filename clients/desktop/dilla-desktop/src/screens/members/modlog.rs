@@ -180,8 +180,31 @@ impl Log {
     }
 }
 
-/// One voice case as the log reads it (`admin.bot.moderationLog.voice*`): `name` names a member and `channel` a channel,
-/// each falling back as the log does for one state does not hold.
+/// How a voice line names a channel: `#name`, or "a deleted channel" for one state does not hold.
+pub fn channel_label(name: Option<&str>) -> String {
+    match name {
+        Some(name) => format!("#{name}"),
+        None => crate::strings::t("admin.bot.moderationLog.unknownChannel").to_owned(),
+    }
+}
+
+impl Log {
+    /// The note the log's phase shows, if any: the refusal, or the error in the terms of the source that was loading.
+    pub fn notice(&self) -> Option<&'static str> {
+        let voice = self.source == Source::Voice;
+        match self.phase {
+            Phase::Denied => Some("admin.bot.moderationLog.denied"),
+            Phase::Error if voice => Some("admin.bot.moderationLog.voiceError"),
+            Phase::Error => Some("admin.bot.moderationLog.error"),
+            Phase::Unavailable if voice => Some("admin.bot.moderationLog.voiceUnavailable"),
+            Phase::Unavailable => Some("admin.bot.moderationLog.responseUnavailable"),
+            _ => None,
+        }
+    }
+}
+
+/// One voice case as the log reads it (`admin.bot.moderationLog.voice*`): `name` names a member (falling back as the log
+/// does) and `channel` a channel as [`channel_label`] does.
 pub fn voice_line(
     case: &VoiceCase,
     name: impl Fn(UserId) -> String,
@@ -330,7 +353,8 @@ mod tests {
         assert!(!other.voice_hidden && other.phase == Phase::Error);
     }
 
-    /// A move reads as one line naming the actor, the target and both channels; an unknown name falls back.
+    /// A move reads as one line naming the actor, the target and both channels; an unknown member falls back as the
+    /// log does, and a channel that is gone reads as "a deleted channel", with no '#'.
     #[test]
     fn a_voice_move_reads_as_one_line() {
         let moved = voice_case("v", VoiceAction::Move, Some(ChannelId([4; 16])));
@@ -338,24 +362,57 @@ mod tests {
             1 => "Ada".to_owned(),
             _ => "unknown".to_owned(),
         };
-        let channel = |c: ChannelId| match c.0[0] {
-            3 => "lobby".to_owned(),
-            _ => "stage".to_owned(),
+        let lobby = |c: ChannelId| {
+            channel_label(if c.0[0] == 3 {
+                Some("lobby")
+            } else {
+                Some("stage")
+            })
         };
         assert_eq!(
-            voice_line(&moved, name, channel),
+            voice_line(&moved, name, lobby),
             "Ada moved unknown from #lobby to #stage"
         );
         let muted = voice_case("m", VoiceAction::Mute, None);
-        assert_eq!(
-            voice_line(&muted, name, channel),
-            "Ada server-muted unknown"
-        );
+        assert_eq!(voice_line(&muted, name, lobby), "Ada server-muted unknown");
         let gone = voice_case("d", VoiceAction::Disconnect, None);
         assert_eq!(
-            voice_line(&gone, name, channel),
-            "Ada disconnected unknown from #lobby"
+            voice_line(&gone, name, |_| channel_label(None)),
+            "Ada disconnected unknown from a deleted channel"
         );
+    }
+
+    /// A failed voice load says so in voice terms, never as manual moderation evidence.
+    #[test]
+    fn a_failed_voice_load_names_voice_actions() {
+        let mut log = Log::default();
+        let (g, _) = log.begin(Source::Voice, None).unwrap();
+        log.land(g, Err(ClientError::Sync("E_NETWORK".into())));
+        assert_eq!(log.notice(), Some("admin.bot.moderationLog.voiceError"));
+        let (g, _) = log.begin(Source::Voice, None).unwrap();
+        log.land(
+            g,
+            Ok(ModerationPage {
+                status: 5,
+                ..voice_page(&[], None)
+            }),
+        );
+        assert_eq!(
+            log.notice(),
+            Some("admin.bot.moderationLog.voiceUnavailable")
+        );
+        let (g, _) = log.begin(Source::Manual, None).unwrap();
+        log.land(g, Err(ClientError::Sync("E_NETWORK".into())));
+        assert_eq!(log.notice(), Some("admin.bot.moderationLog.error"));
+        let (g, _) = log.begin(Source::Manual, None).unwrap();
+        log.land(g, Ok(page(5, &[], None)));
+        assert_eq!(
+            log.notice(),
+            Some("admin.bot.moderationLog.responseUnavailable")
+        );
+        let (g, _) = log.begin(Source::Manual, None).unwrap();
+        log.land(g, Ok(page(2, &[], None)));
+        assert_eq!(log.notice(), Some("admin.bot.moderationLog.denied"));
     }
 
     /// Integration 3, final review I4: each window keeps its own log, and a release of the client that read it empties

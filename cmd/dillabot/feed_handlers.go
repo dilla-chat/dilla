@@ -568,7 +568,24 @@ func (f *installationFeed) VoiceModeration(ctx context.Context, ev VoiceModerati
 		f.log.Warn("bot voice case refused", "event_id", ev.Event.String(), "action", ev.Action)
 		return nil
 	}
+	// A definitive helper refusal (an older helper refuses state area 10 as invalid) never succeeds on a retry: the
+	// event is given up at once, so the feed behind it is not held, and the next snapshot replays it (fix round 1, I2).
+	var refused *helper.StatusError
+	if errors.As(err, &refused) && permanentVoiceRefusal(refused.Status) {
+		f.log.Warn("bot voice case refused by the helper", "event_id", ev.Event.String(), "action", ev.Action, "status", refused.Status)
+		return nil
+	}
 	return err
+}
+
+// permanentVoiceRefusal reports whether a helper status (protocol/10: 1 invalid, 2 forbidden, 7 not_found, 8
+// upgrade_required) is one a retry of the same write cannot change. Unavailable, busy, conflict and internal are retried.
+func permanentVoiceRefusal(status uint64) bool {
+	switch status {
+	case 1, 2, 7, 8:
+		return true
+	}
+	return false
 }
 
 // SnapshotBegin starts staging: whatever an earlier, cut-off snapshot staged is dropped.
