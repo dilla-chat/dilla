@@ -1038,14 +1038,15 @@ impl MessageUi {
                 },
             )
             .await;
+            // Nothing unread, or nothing more to read, is no failure: only a found row or an error does anything.
             match found {
                 Ok(Some(key)) => {
                     let _ = this.update(cx, |this, cx| this.jump_to(key, cx));
                 }
-                Ok(None) => {}
                 Err(code) => {
                     cx.update(|cx| super::actions::report_failure(window, Some(code), cx));
                 }
+                Ok(None) => (),
             }
         })
         .detach();
