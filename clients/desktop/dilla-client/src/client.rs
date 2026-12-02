@@ -613,6 +613,7 @@ impl Client {
             structure: StructureOrder::default(),
             removals: RemovalGate::default(),
             taps,
+            settling: None,
         };
         runtime.spawn(watch_poison(
             publisher.core.clone(),
@@ -1572,6 +1573,9 @@ struct Publisher {
     self_removed: Arc<Mutex<SelfRemoved>>,
     /// The last removal notice's id.
     removal_seq: u64,
+    /// A channel focused before the first ready (the launch's restored focus) whose backlog has not arrived: the first rows that do are what the divider marks, so
+    /// the divider is taken when they come, before the auto-read. Ends with the capture or when focus moves.
+    settling: Option<ChannelId>,
     /// The renewals of refused sessions (one per ready, one at a time).
     renew: RenewGate,
     /// The account's upkeep, started on every ready.
@@ -1807,8 +1811,8 @@ impl Publisher {
                                 if moved {
                                     self.capture_divider(c).await;
                                 }
-                                let _ = self.mark_read(c).await;
                             }
+                            self.settling = None;
                             groups.insert([0; 16]);
                         }
                     }
@@ -1819,6 +1823,19 @@ impl Publisher {
                     Update::MarkRead(channel, done) => {
                         let _ = done.send(self.mark_read(channel).await);
                         groups.insert([0; 16]);
+                                    // Focus at launch comes before the backlog: wait for it to take the divider.
+                                    let key = DividerKey {
+                                        channel: c,
+                                        thread: None,
+                                    };
+                                    if self.state.connection.readies == 0
+                                        && !self.state.dividers.contains_key(&key)
+                                    {
+                                        self.settling = Some(c);
+                                    }
+                                }
+                                if self.settling != Some(c) {
+                                    let _ = self.mark_read(c).await;
                     }
                     Update::PageOpened(channel) => {
                         // controller.ts `openOnce` (4395): every open starts the conversation at one page.
@@ -2354,7 +2371,24 @@ impl Publisher {
                     thread: None,
                 })
         {
-            let _ = self.mark_read(focus).await;
+            // A channel focused at launch holds its read marker until its backlog is visible: the group's head can run
+            // ahead of the rows a read shows, and marking it would read them before the divider took the marker.
+            let settled = if self.settling == Some(focus) {
+                self.capture_divider(focus).await;
+                let taken = self.state.dividers.contains_key(&DividerKey {
+                    channel: focus,
+                    thread: None,
+                });
+                if taken {
+                    self.settling = None;
+                }
+                taken
+            } else {
+                true
+            };
+            if settled {
+                let _ = self.mark_read(focus).await;
+            }
         }
         channels.extend(pages);
         self.refresh_channels(&channels).await;

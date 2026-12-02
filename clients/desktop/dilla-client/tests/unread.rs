@@ -267,3 +267,214 @@ async fn the_mentions_inbox_pages_newest_first() {
         "still newest first"
     );
 }
+
+/// The id of the top-level message `body` of `channel`, as the state lists it.
+fn msg_of(s: &AppState, channel: ChannelId, body: &str) -> Option<MessageId> {
+    s.timelines
+        .get(&channel)?
+        .items
+        .iter()
+        .find(|i| i.body == body)?
+        .msg_id
+}
+
+fn thread_key(channel: ChannelId, root: MessageId) -> DividerKey {
+    DividerKey {
+        channel,
+        thread: Some(root),
+    }
+}
+
+fn reply_seq(s: &AppState, root: MessageId, body: &str) -> Option<u64> {
+    s.threads
+        .threads
+        .get(&root)?
+        .replies
+        .iter()
+        .find(|r| r.body == body)?
+        .seq
+}
+
+/// B posts and waits until its own posts are stored.
+async fn b_posts_alone(b: &Client, channel: ChannelId, bodies: &[&str]) {
+    for body in bodies {
+        b.send_text(channel, (*body).into())
+            .await
+            .unwrap()
+            .expect("queued");
+    }
+    let last = bodies.last().copied().unwrap();
+    wait_for(b, WAIT, "b to store its posts", |s| {
+        seq_of(s, channel, last).is_some()
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn two_quick_more_calls_append_each_row_once() {
+    let (_host, pa, pb, c) = two_people("unread-mentions-twice").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let ch = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, ch).await;
+    let me = hex(&pa.user_id);
+    for n in 0..30 {
+        b.send_text(ch, format!("<@{me}> n{n}"))
+            .await
+            .unwrap()
+            .expect("queued");
+    }
+    wait_for(&a, WAIT, "thirty mentions", |s| {
+        s.unread.get(&ch).is_some_and(|b| b.mentions == 30)
+    })
+    .await;
+    a.mentions().load().await.unwrap().expect("loads");
+    // A scroll sentinel that fires twice.
+    let (m1, m2) = (a.mentions(), a.mentions());
+    let (x, y) = tokio::join!(m1.more(), m2.more());
+    x.unwrap().expect("first more");
+    y.unwrap().expect("second more");
+    let s = a.state().borrow().clone();
+    let ids: std::collections::HashSet<_> = s.mentions.rows.iter().map(|r| r.msg_id).collect();
+    assert_eq!(s.mentions.rows.len(), 30);
+    assert_eq!(ids.len(), 30, "no row twice");
+    assert!(!s.mentions.more);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn thread_mark_unread_holds_until_the_pane_closes_or_another_thread_opens() {
+    let (_host, pa, pb, c) = two_people("unread-thread-hold").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let ch = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, ch).await;
+
+    b_posts(&a, &b, ch, &["root", "other"]).await;
+    let s = wait_for(&a, WAIT, "both roots listed", |s| {
+        msg_of(s, ch, "other").is_some()
+    })
+    .await;
+    let (root, other) = (
+        msg_of(&s, ch, "root").unwrap(),
+        msg_of(&s, ch, "other").unwrap(),
+    );
+    a.focus(Some(ch));
+    wait_for(&a, WAIT, "the roots read", |s| s.unread_of(ch) == 0).await;
+    a.threads().track(ch);
+    for reply in ["r1", "r2"] {
+        b.threads()
+            .send_in_thread(ch, root, reply.into())
+            .await
+            .unwrap()
+            .expect("queued");
+    }
+    wait_for(&a, WAIT, "two unread replies", |s| {
+        s.threads.summary(ch, root).is_some_and(|x| x.unread == 2)
+    })
+    .await;
+    a.threads().open(ch, root).await.unwrap().expect("opens");
+    let s = wait_for(&a, WAIT, "the thread read", |s| {
+        s.threads.summary(ch, root).is_some_and(|x| x.unread == 0)
+            && reply_seq(s, root, "r2").is_some()
+    })
+    .await;
+    let second = reply_seq(&s, root, "r2").unwrap();
+
+    a.threads()
+        .mark_unread(ch, root, second)
+        .await
+        .unwrap()
+        .expect("marks unread");
+    let s = wait_for(&a, WAIT, "one unread reply and the divider", |s| {
+        s.threads.summary(ch, root).is_some_and(|x| x.unread == 1)
+            && s.dividers.get(&thread_key(ch, root)) == Some(&(second - 1))
+    })
+    .await;
+    assert_eq!(s.threads.open.map(|o| o.root), Some(root));
+
+    // A reply arrives while the pane is open and held: the count grows, nothing reads it.
+    b.threads()
+        .send_in_thread(ch, root, "r3".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    wait_for(&a, WAIT, "two unread while held", |s| {
+        s.threads.summary(ch, root).is_some_and(|x| x.unread == 2)
+    })
+    .await;
+
+    // Closing the pane releases the hold, and the reopen reads the thread with a divider from the held marker.
+    a.threads().close();
+    wait_for(&a, WAIT, "the pane closed", |s| s.threads.open.is_none()).await;
+    a.threads().open(ch, root).await.unwrap().expect("reopens");
+    let s = wait_for(&a, WAIT, "the thread read again", |s| {
+        s.threads.summary(ch, root).is_some_and(|x| x.unread == 0)
+            && s.dividers.contains_key(&thread_key(ch, root))
+    })
+    .await;
+    assert_eq!(s.dividers[&thread_key(ch, root)], second - 1);
+
+    // Another thread opening releases a hold as well.
+    a.threads()
+        .mark_unread(ch, root, second)
+        .await
+        .unwrap()
+        .expect("marks unread again");
+    wait_for(&a, WAIT, "unread again", |s| {
+        s.threads.summary(ch, root).is_some_and(|x| x.unread == 2)
+    })
+    .await;
+    a.threads()
+        .open(ch, other)
+        .await
+        .unwrap()
+        .expect("opens other");
+    a.threads()
+        .open(ch, root)
+        .await
+        .unwrap()
+        .expect("opens root");
+    wait_for(
+        &a,
+        WAIT,
+        "the first thread read after the other was open",
+        |s| s.threads.summary(ch, root).is_some_and(|x| x.unread == 0),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_restart_with_unread_in_the_focused_channel_keeps_its_divider() {
+    let (_host, pa, pb, c) = two_people("unread-cold-start").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let ch = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, ch).await;
+
+    b_posts(&a, &b, ch, &["seen"]).await;
+    a.focus(Some(ch));
+    let s = wait_for(&a, WAIT, "the first message read", |s| s.unread_of(ch) == 0).await;
+    let marker = seq_of(&s, ch, "seen").unwrap();
+
+    // Ada quits; three messages come in meanwhile; she starts again with the channel focused at launch.
+    a.stop();
+    clear_session(&pa);
+    b_posts_alone(&b, ch, &["x1", "x2", "x3"]).await;
+    let a = start(&pa).await;
+    a.focus(Some(ch));
+    let s = wait_for(&a, WAIT, "the backlog read with its divider", |s| {
+        seq_of(s, ch, "x3").is_some() && s.unread_of(ch) == 0
+    })
+    .await;
+    assert_eq!(
+        s.dividers.get(&top(ch)),
+        Some(&marker),
+        "the divider is the marker from before the backlog"
+    );
+}

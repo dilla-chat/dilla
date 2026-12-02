@@ -290,6 +290,7 @@ fn offline_publisher() -> (
         own_device: [2; 16],
         focus: None,
         held: None,
+        settling: None,
         pages: HashMap::new(),
         not_member: HashSet::new(),
         resyncing: HashSet::new(),

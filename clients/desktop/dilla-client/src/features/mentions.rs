@@ -4,7 +4,7 @@
 //! from the last row's cursor. A row of a group bound to no known channel is skipped.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use tokio::sync::oneshot;
 
@@ -16,6 +16,8 @@ use crate::sync::value::{DecodeError, Rows, arr, bin16, opt, text, u53, uint};
 
 /// The rows one read adds to the inbox.
 pub const PAGE: usize = 25;
+
+type Cursor = (u64, [u8; 16], u64);
 
 type Done<T> = oneshot::Receiver<Result<T, ClientError>>;
 
@@ -82,17 +84,26 @@ impl Mentions {
     fn read(&self, fresh: bool) -> Done<()> {
         let inner = self.inner.clone();
         self.inner.spawn(async move {
-            let before = inner.snapshot();
-            if before.mentions.loading || (!fresh && !before.mentions.more) {
-                return Ok(());
-            }
-            let cursor = if fresh { None } else { before.mentions.cursor };
+            // The claim is one step on the publisher's loop, so two calls in a row cannot both take it: the one that
+            // finds the inbox loading (or, for `more`, without more) reads nothing.
+            let claim: Arc<Mutex<Option<Option<Cursor>>>> = Arc::default();
+            let taken = claim.clone();
             inner
-                .publish_settled(|s| {
-                    s.mentions.loading = true;
-                    s.mentions.error = None;
+                .publish_settled(move |s| {
+                    let inbox = &mut s.mentions;
+                    if inbox.loading || (!fresh && !inbox.more) {
+                        return;
+                    }
+                    inbox.loading = true;
+                    inbox.error = None;
+                    if let Ok(mut t) = taken.lock() {
+                        *t = Some(if fresh { None } else { inbox.cursor });
+                    }
                 })
                 .await?;
+            let Some(cursor) = claim.lock().ok().and_then(|mut t| t.take()) else {
+                return Ok(());
+            };
             let read = fetch(&inner, cursor).await;
             let failed = read.as_ref().err().cloned();
             inner

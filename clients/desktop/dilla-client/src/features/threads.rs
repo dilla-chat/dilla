@@ -240,15 +240,25 @@ impl Threads {
             let group = group_of(&inner, channel).await?;
             let marker = seq.saturating_sub(1);
             let now = crate::client::now_s();
-            try_core(inner.engine().core(), move |c| {
+            // Hold first: a refresh between the write and the hold would read the thread again.
+            let open = OpenThread { channel, root };
+            let held = inner.snapshot().threads.open == Some(open);
+            if held {
+                me.hold(open);
+            }
+            let wrote = try_core(inner.engine().core(), move |c| {
                 c.set_thread_read_marker(&group, &root.0, marker, now)
             })
             .await
-            .map_err(|e| ClientError::Sync(e.to_string()))?
-            .map_err(|e| sync_err(e.code))?;
-            let open = OpenThread { channel, root };
-            if inner.snapshot().threads.open == Some(open) {
-                me.hold(open);
+            .map_err(|e| ClientError::Sync(e.to_string()))
+            .and_then(|r| r.map_err(|e| sync_err(e.code)));
+            if let Err(e) = wrote {
+                if held {
+                    me.release();
+                }
+                return Err(e);
+            }
+            if held {
                 let key = DividerKey {
                     channel,
                     thread: Some(root),
