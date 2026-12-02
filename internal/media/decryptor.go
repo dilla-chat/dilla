@@ -86,11 +86,11 @@ func (c *Counters) DropSamples() []DropSample {
 	return slices.Clone(c.samples)
 }
 
-// clearBound is how many leading bytes of a received frame a sample may keep. VP8 keeps its clear
-// prefix where it parses, otherwise a key frame's (the larger); Opus and VP9 keep none. A received
-// H.264 frame is clear NAL and slice headers followed by the SFrame header and ciphertext — nothing
-// in it is plaintext media — so its sample keeps the first bytes as they arrived: the NAL headers a
-// malformed prefix is about.
+// clearBound is how many leading bytes of a received frame a sample may keep: only clear codec header
+// bytes. VP8 and H.264 keep their clear prefix where it parses. Where it does not, VP8 keeps a key
+// frame's (the larger), and H.264 keeps its bytes as they arrived (the caller caps them at 16): the
+// NAL headers a malformed prefix is about. A received H.264 frame holds nothing in plaintext — clear
+// headers, then the SFrame header and ciphertext. Opus and VP9 keep none.
 func clearBound(codec sframe.Codec, frame []byte) int {
 	switch codec {
 	case sframe.VP8:
@@ -99,6 +99,9 @@ func clearBound(codec sframe.Codec, frame []byte) int {
 		}
 		return 10
 	case sframe.H264:
+		if p, err := sframe.PrefixLen(codec, frame); err == nil {
+			return p
+		}
 		return len(frame)
 	}
 	return 0
@@ -129,9 +132,10 @@ func (c *Counters) Snapshot() (decrypted uint64, dropped map[string]uint64) {
 	return c.decrypted, dropped
 }
 
-// DropIncomplete is the drop code of an H.264 frame that lost part of itself in transport: a key frame
-// whose parameter sets (SPS/PPS) never arrived, or a frame whose FU-A run was cut (#220). It is counted
-// before decryption and is never an E_SFRAME_* code.
+// DropIncomplete is the drop code of a video frame that lost part of itself in transport: an H.264 key
+// frame whose parameter sets (SPS/PPS) never arrived, an H.264 frame whose FU-A run was cut, or a VP8
+// frame cut before its marker packet (#220). It is counted before decryption and is never an
+// E_SFRAME_* code.
 const DropIncomplete = "incomplete"
 
 // isSIF reports whether payload — an RTP payload or a depacketised frame — ends in the room's SIF

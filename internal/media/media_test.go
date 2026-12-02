@@ -676,6 +676,32 @@ func TestADropKeepsItsCodecLengthAndPrefix(t *testing.T) {
 	}
 }
 
+// An H.264 drop sample keeps only the frame's parsed clear prefix (start code, NAL header, slice header
+// bytes), not the SFrame header or ciphertext after it; only a frame whose prefix does not parse keeps
+// its first 16 bytes as they arrived.
+func TestAnH264DropSampleStopsAtTheClearPrefix(t *testing.T) {
+	frames := h264Packets(t, 2)
+	if len(frames[1]) != 1 || frames[1][0].Payload[0]&0x1f != 1 {
+		t.Fatal("frame 1 of the fixture is not one single-NAL packet")
+	}
+	frame := append([]byte{0, 0, 0, 1}, frames[1][0].Payload...)
+	frame[len(frame)-1] ^= 0x01 // the tag no longer verifies
+	p, err := sframe.PrefixLen(sframe.H264, frame)
+	if err != nil || p >= 16 {
+		t.Fatalf("clear prefix %d, %v; want one shorter than 16 bytes", p, err)
+	}
+	ring := sframe.NewKeyRing(nil)
+	ring.InstallEpoch(1, base, roster, 1)
+	var c Counters
+	if out, _ := NewFrameDecryptor(ring, sframe.H264, alice, sframe.ScreenVideo, nil, &c).DecryptFrame(frame); out != nil {
+		t.Fatal("a frame with a flipped tag decrypted")
+	}
+	got := c.DropSamples()
+	if len(got) != 1 || got[0].Code != "E_SFRAME_AUTH" || got[0].PrefixLen != p || !bytes.Equal(got[0].Prefix[:p], frame[:p]) {
+		t.Fatalf("samples %+v; want one E_SFRAME_AUTH sample of the %d-byte clear prefix", got, p)
+	}
+}
+
 // testSIF stands in for a room's SIF trailer: LiveKit's is a random base62 secret (utils.RandomSecret).
 var testSIF = []byte("Q2hlY2tUcmFpbGVyMDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1u")
 
@@ -683,10 +709,16 @@ var testSIF = []byte("Q2hlY2tUcmFpbGVyMDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1u")
 // trailer testSIF, and answers the decryptor's counters.
 func receivePackets(t *testing.T, q []*rtp.Packet) *Counters {
 	t.Helper()
+	return receiveTrack(t, webrtc.MimeTypeH264, sframe.H264, sframe.ScreenVideo, q)
+}
+
+// receiveTrack is receivePackets for any video codec and slot.
+func receiveTrack(t *testing.T, mime string, cd sframe.Codec, slot sframe.Slot, q []*rtp.Packet) *Counters {
+	t.Helper()
 	ring := sframe.NewKeyRing(nil)
 	ring.InstallEpoch(1, base, roster, 1)
 	var c Counters
-	d := NewFrameDecryptor(ring, sframe.H264, alice, sframe.ScreenVideo, testSIF, &c)
+	d := NewFrameDecryptor(ring, cd, alice, slot, testSIF, &c)
 	read := func() (*rtp.Packet, error) {
 		if len(q) == 0 {
 			return nil, io.EOF
@@ -695,7 +727,7 @@ func receivePackets(t *testing.T, q []*rtp.Packet) *Counters {
 		q = q[1:]
 		return p, nil
 	}
-	codec := webrtc.RTPCodecParameters{RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264, ClockRate: 90000}}
+	codec := webrtc.RTPCodecParameters{RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: mime, ClockRate: 90000}}
 	if err := decryptPackets(t.Context(), read, codec, d); err != nil {
 		t.Fatal(err)
 	}
@@ -815,7 +847,9 @@ func TestAnSFUInjectedBlankFrameInAStapAIsRecognisedAsSIF(t *testing.T) {
 		}
 		q = append(q, frames[f][:len(frames[f])-1]...)
 		for i := range 3 {
-			q = append(q, livekitBlankH264(t, frames[f][0].Timestamp+uint32(3000*(i+1))))
+			// The first closes the open frame with its own timestamp (livekit-server v1.13.7
+			// rtpmunger.go UpdateAndGetPaddingSnTs, useLastTSForFirst).
+			q = append(q, livekitBlankH264(t, frames[f][0].Timestamp+uint32(3000*i)))
 		}
 		c := receivePackets(t, renumber(q))
 		n, dropped := c.Snapshot()
@@ -823,6 +857,55 @@ func TestAnSFUInjectedBlankFrameInAStapAIsRecognisedAsSIF(t *testing.T) {
 			t.Fatalf("decrypted %d, dropped %v, samples %+v; want %d and %v", n, dropped, c.DropSamples(), f, want)
 		}
 	})
+}
+
+// #220, VP8: a publisher that leaves mid-frame has LiveKit close the open frame with a blank frame of
+// that frame's own timestamp (livekit-server v1.13.7 rtpmunger.go, useLastTSForFirst), then more blank
+// frames. Each blank frame is one packet: descriptor 0x10 (codecmunger/vp8.go), the 8x8 key frame
+// (downtrack.go VP8KeyFrame8x8) and the SIF trailer. The cut frame is a transport loss: incomplete,
+// never E_SFRAME_AUTH; the blank frames are sif; every whole frame decrypts.
+func TestAVP8FrameCutByADepartingPublisherIsIncomplete(t *testing.T) {
+	sender, err := sframe.NewSender(base, 0, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pay := &codecs.VP8Payloader{}
+	var q []*rtp.Packet
+	var seq uint16 = 100
+	const n = 5
+	for i := range n {
+		frame := make([]byte, 2000)
+		frame[0] = 0x01 // an inter frame
+		for j := 1; j < len(frame); j++ {
+			frame[j] = byte(i + j)
+		}
+		sealed, err := sender.Encrypt(sframe.VP8, sframe.Camera, 0, frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pls := pay.Payload(1188, sealed)
+		if len(pls) < 2 {
+			t.Fatalf("frame %d is %d packet(s), want two or more", i, len(pls))
+		}
+		if i == n-1 {
+			pls = pls[:len(pls)-1] // the publisher left before the frame's last packet
+		}
+		for j, pl := range pls {
+			q = append(q, &rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: seq, Timestamp: uint32(3000 * (i + 1)), Marker: i < n-1 && j == len(pls)-1, PayloadType: 96}, Payload: pl})
+			seq++
+		}
+	}
+	blank := unhex(t, "10"+"1002009d012a080008000047088585888584880202000c0d6000feffab5080")
+	blank = append(blank, testSIF...)
+	for k := range 3 {
+		q = append(q, &rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: seq, Timestamp: uint32(3000 * (n + k)), Marker: true, PayloadType: 96}, Payload: blank})
+		seq++
+	}
+	c := receiveTrack(t, webrtc.MimeTypeVP8, sframe.VP8, sframe.Camera, q)
+	decrypted, dropped := c.Snapshot()
+	if want := map[string]uint64{"sif": 3, DropIncomplete: 1}; !maps.Equal(dropped, want) || decrypted != n-1 {
+		t.Fatalf("decrypted %d, dropped %v, samples %+v; want %d and %v", decrypted, dropped, c.DropSamples(), n-1, want)
+	}
 }
 
 // depacketize marks a sample truncated unless each FU-A run in it goes from its start packet to its end

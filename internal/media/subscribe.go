@@ -52,7 +52,8 @@ func (j *frameJoiner) add(data []byte, timestamp uint32) {
 	j.started = true
 }
 
-// addTruncated adds a sample that lost part of an FU-A run, which makes its whole frame incomplete.
+// addTruncated adds a sample that lost part of its frame (a cut FU-A run, a VP8 frame without its
+// marker packet), which makes its whole frame incomplete.
 func (j *frameJoiner) addTruncated(data []byte, timestamp uint32) {
 	j.add(data, timestamp)
 	j.incomplete = true
@@ -86,12 +87,20 @@ func newSampleBuilder(c webrtc.RTPCodecParameters) (*samplebuilder.SampleBuilder
 // and the half frame itself comes out empty, E_SFRAME_MALFORMED_PREFIX of length 0
 // (TestAnFUAWithALostTailNeverLeaksIntoTheNextFrame, and LiveKit's blank frames after a publisher left
 // mid-frame in TestAnSFUInjectedBlankFrameInAStapAIsRecognisedAsSIF). truncated reports an H.264 sample
-// whose FU-A runs do not each run from a start to an end packet; ok is false for a sample a payload of
-// which does not parse, which is discarded as the sample builder discards it.
+// whose FU-A runs do not each run from a start to an end packet, and a VP8 sample whose last packet
+// lacks the marker bit; ok is false for a sample a payload of which does not parse, which is discarded
+// as the sample builder discards it.
+//
+// A VP8 frame is one sample (its descriptor's S bit is set on the first packet only) ending at the
+// marker, so a sample ending without it was cut: LiveKit closes a frame a departing publisher left half
+// sent with a blank frame of the open frame's own timestamp (TestAVP8FrameCutByADepartingPublisherIsIncomplete).
 func depacketize(mime string, packets []*rtp.Packet) (data []byte, truncated, ok bool) {
 	dep, err := depacketizer(mime)
 	if err != nil {
 		return nil, false, false
+	}
+	if strings.EqualFold(mime, webrtc.MimeTypeVP8) && !packets[len(packets)-1].Marker {
+		truncated = true
 	}
 	h264 := strings.EqualFold(mime, webrtc.MimeTypeH264)
 	open := false
@@ -136,8 +145,8 @@ const fuaNALUType = 28
 //     its sequence number.
 //   - Its depacketiser carries a half FU-A run into the next sample, and it cannot parse LiveKit's
 //     H.264 blank frame (#220): samples are depacketised fresh by depacketize, a frame with a cut
-//     FU-A run is counted incomplete, and a packet ending in the SIF trailer is counted as sif and
-//     goes in empty.
+//     FU-A run or a VP8 frame without its marker is counted incomplete, and a packet ending in the
+//     SIF trailer is counted as sif and goes in empty.
 //
 // And one thing it cannot do: an Opus packet with an empty payload (the zero-byte audio DTX frame
 // of protocol/05) fails pion's OpusPacket.Unmarshal, so the builder never emits it. Such a packet is
