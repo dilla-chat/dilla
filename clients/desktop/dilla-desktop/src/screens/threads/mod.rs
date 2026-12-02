@@ -973,6 +973,8 @@ mod tests {
                 ThreadSummary {
                     count: 2,
                     last_ts: 1,
+                    unread: 0,
+                    mentions: 0,
                 },
             ))
             .collect(),

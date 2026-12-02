@@ -57,7 +57,15 @@ pub(super) fn apply(world: &WorldSpec, _viewer: &str, state: &mut AppState) {
             summaries
                 .entry(*channel)
                 .or_insert_with(HashMap::new)
-                .insert(root_id, ThreadSummary { count, last_ts });
+                .insert(
+                    root_id,
+                    ThreadSummary {
+                        count,
+                        last_ts,
+                        unread: 0,
+                        mentions: 0,
+                    },
+                );
             threads.insert(
                 root_id,
                 ThreadData {
