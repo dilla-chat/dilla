@@ -166,6 +166,23 @@ pub fn token(control: &str, room: &str, identity: &str) -> (String, String) {
     )
 }
 
+/// `POST /debug/sfu/permission`: the participant's microphone grant is revoked (`speak` false) or granted, as a server
+/// mute does it (the grant keeps subscribe).
+pub fn set_permission(control: &str, room: &str, identity: &str, speak: bool) {
+    let addr = control.trim_start_matches("http://");
+    let body = json!({"room": room, "identity": identity, "speak": speak}).to_string();
+    let mut s = TcpStream::connect(addr).unwrap();
+    write!(
+        s,
+        "POST /debug/sfu/permission HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+}
+
 pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }

@@ -12,11 +12,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dilla_client::Client;
+use dilla_client::ClientError;
 use dilla_client::calls::CallPhase;
 use dilla_client::calls::CallRoutes as _;
 use dilla_client::features::voice::MediaLink;
-use dilla_client::state::voice::flags;
-use dilla_client::state::{AppState, ChannelId, DeviceId};
+use dilla_client::features::voice_moderation::moderated;
+use dilla_client::state::voice::{flags, moderation};
+use dilla_client::state::{AppState, ChannelId, CommunityId, DeviceId, UserId};
 use world::{Host, MediaPeer, Person, hex};
 
 const WAIT: Duration = Duration::from_secs(45);
@@ -1027,4 +1029,171 @@ async fn a_rejoin_after_a_second_leave_waits_for_the_first() {
     assert_eq!(a.state().borrow().voice.call.phase, CallPhase::In);
     drop(a);
     drop(host);
+}
+
+// ---- Batch 4, Task 12: voice moderation ----
+
+/// [`world`] with a second voice channel "target" in the community, and the community's id.
+async fn moderated_world(tag: &'static str) -> (World, CommunityId, ChannelId) {
+    let host = tokio::task::spawn_blocking(move || world::start_host(tag))
+        .await
+        .unwrap();
+    let invite = host.invites.last().unwrap().clone();
+    let alice = world::sign_up(&host, &invite, "alice", tag).await;
+    let bob = world::sign_up(&host, &invite, "bob", tag).await;
+    tokio::task::spawn_blocking(move || {
+        let (community, voice) = world::voice_community(&host, &alice, &[&bob]);
+        let (target, _, _) = world::ds_of(&host, &alice)
+            .create_channel(&community, 1, "target")
+            .unwrap();
+        world::clear_session(&alice);
+        world::clear_session(&bob);
+        (
+            World {
+                host,
+                alice,
+                bob,
+                voice: ChannelId(voice),
+            },
+            CommunityId(community),
+            ChannelId(target),
+        )
+    })
+    .await
+    .unwrap()
+}
+
+/// A mutes B: B's moderation list shows `MUTED` once the op 54 nudge made it read the route again (R9: never op 50).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn the_moderation_list_reloads_on_community_changed() {
+    let (w, community, _) = moderated_world("voice-mod-list").await;
+    let (a, b) = (client(&w.alice).await, client(&w.bob).await);
+    listed(&b, w.voice).await;
+    let bob = UserId(w.bob.user_id);
+    a.voice_moderation()
+        .set(community, bob, true, false)
+        .await
+        .unwrap()
+        .expect("alice mutes bob");
+    until(&b, "bob's list shows him muted", |s| {
+        moderated(s, community, bob) == moderation::MUTED
+    })
+    .await;
+    a.voice_moderation()
+        .set(community, bob, true, true)
+        .await
+        .unwrap()
+        .expect("alice deafens bob");
+    until(&b, "bob's list shows him muted and deafened", |s| {
+        moderated(s, community, bob) == moderation::MUTED | moderation::DEAFENED
+    })
+    .await;
+    a.voice_moderation()
+        .set(community, bob, false, false)
+        .await
+        .unwrap()
+        .expect("alice clears bob");
+    until(&b, "bob's list is empty", |s| {
+        moderated(s, community, bob) == 0
+    })
+    .await;
+}
+
+/// A server-muted member cannot unmute: the toggle answers `E_MODERATOR_MUTED` and `self_mute` stays as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_moderator_muted_member_cannot_unmute() {
+    let (w, community, _) = moderated_world("voice-mod-unmute").await;
+    let (a, b) = (client(&w.alice).await, client(&w.bob).await);
+    let b_media = join_with_media(&w.host, &b, w.voice, 440).await;
+    b.voice().set_muted(false);
+    until(&b, "bob is unmuted", |s| !s.voice.self_mute).await;
+    let bob = UserId(w.bob.user_id);
+    a.voice_moderation()
+        .set(community, bob, true, false)
+        .await
+        .unwrap()
+        .expect("alice mutes bob");
+    until(&b, "bob's list shows him muted", |s| {
+        moderated(s, community, bob) == moderation::MUTED
+    })
+    .await;
+    match b.voice().toggle_mute() {
+        Err(ClientError::Sync(code)) => assert_eq!(code, "E_MODERATOR_MUTED"),
+        other => panic!("the toggle answered {other:?}, want E_MODERATOR_MUTED"),
+    }
+    assert!(
+        !b.state().borrow().voice.self_mute,
+        "self_mute is unchanged"
+    );
+    // Muting himself is still his; unmuting again is refused.
+    b.voice().set_muted(true);
+    until(&b, "bob muted himself", |s| s.voice.self_mute).await;
+    b.voice().set_muted(false);
+    assert!(
+        b.state().borrow().voice.self_mute,
+        "the unmute changed nothing"
+    );
+    tokio::task::spawn_blocking(move || b_media.quit())
+        .await
+        .unwrap();
+}
+
+/// A moves B to another voice channel: B's call ends the way a media room end ends it (the desktop's session reports it
+/// as `lost`), and B joins the target's call (AFK reason 4 with `moved_to`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_moderator_move_rejoins_the_new_channel() {
+    let (w, _, target) = moderated_world("voice-mod-move").await;
+    let (a, b) = (client(&w.alice).await, client(&w.bob).await);
+    listed(&b, target).await;
+    let b_media = join_with_media(&w.host, &b, w.voice, 440).await;
+    let call = b.state().borrow().voice.call.call_id.expect("bob's call");
+    a.voice_moderation()
+        .move_member(w.voice, UserId(w.bob.user_id), target)
+        .await
+        .unwrap()
+        .expect("alice moves bob");
+    drop(b.voice().lost(call, "E_REMOVED"));
+    let s = until(&b, "bob is in the target's call", |s| {
+        s.voice.call.channel == Some(target) && s.voice.call.phase == CallPhase::In
+    })
+    .await;
+    assert_eq!(s.voice.call.channel, Some(target));
+    tokio::task::spawn_blocking(move || b_media.quit())
+        .await
+        .unwrap();
+}
+
+/// The /rtc gate refuses a deafened member's old token even on a signalling resume: the room gives up for good
+/// (`E_DISCONNECTED`, which the media session reports as `lost`), and the call is started again at once with a token
+/// of the grant as it is now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_deafened_members_call_restarts_when_its_room_gives_up() {
+    let (w, community, _) = moderated_world("voice-mod-restart").await;
+    let (a, b) = (client(&w.alice).await, client(&w.bob).await);
+    let b_media = join_with_media(&w.host, &b, w.voice, 440).await;
+    let first = b.state().borrow().voice.call.call_id.expect("bob's call");
+    a.voice_moderation()
+        .set(community, UserId(w.bob.user_id), false, true)
+        .await
+        .unwrap()
+        .expect("alice deafens bob");
+    // `lost` answers once the call is started again (the join runs inside it).
+    b.voice()
+        .lost(first, "E_DISCONNECTED")
+        .await
+        .unwrap()
+        .expect("lost answers");
+    let s = until(&b, "bob is in the call again", |s| {
+        s.voice.call.phase == CallPhase::In
+    })
+    .await;
+    assert_eq!(s.voice.call.channel, Some(w.voice));
+    assert_eq!(s.voice.call.error, None, "no error: the call restarted");
+    tokio::task::spawn_blocking(move || b_media.quit())
+        .await
+        .unwrap();
 }

@@ -106,6 +106,9 @@ pub struct CallOptions {
     /// Join muted: the microphone track is muted before it is published, so no frame of the person's voice is ever
     /// encoded before the mute (a muted or push-to-talk join).
     pub muted: bool,
+    /// Join with the microphone prepared but not published: a server-muted member's token carries no microphone grant, so
+    /// a publish would be refused and fail the join. [`Call::republish_microphone`] publishes it once the mute is lifted.
+    pub mic_withheld: bool,
     /// Where the call's room close goes when the call is dropped without `leave` (see [`RoomCloses`]). The runtime the
     /// call joins on awaits it before it shuts down; the default is a registry of this call's own.
     pub room_closes: RoomCloses,
@@ -155,6 +158,7 @@ impl Default for CallOptions {
             key_timeout: Duration::from_secs(10),
             apm_flags: ApmFlags::default(),
             muted: false,
+            mic_withheld: false,
             room_closes: RoomCloses::default(),
         }
     }
@@ -384,6 +388,11 @@ pub type RemoteVideos = BTreeMap<StreamKey, RemoteFrame>;
 /// The devices (hex) whose screen share carries sound now: a verified screen-audio stream of theirs is subscribed. A
 /// remote screen without one shows the "no sound" mark (CallTile.tsx `silent`).
 type ScreenSound = Arc<Mutex<BTreeSet<String>>>;
+
+/// How long a republish of the microphone keeps trying while the SFU has not yet applied the regrant, and the pause
+/// between tries.
+const REPUBLISH_WAIT: Duration = Duration::from_secs(5);
+const REPUBLISH_STEP: Duration = Duration::from_millis(100);
 
 /// Why a call's room ended on its own (session.ts `endCodeOf`): the caller ends the call ("lost", session.ts
 /// `onRoomEnd` → `leave('lost')`), so the signalling never stays in a room this device is no longer in.
@@ -962,7 +971,9 @@ pub struct Call {
     room_closes: RoomCloses,
     router: Arc<Router>,
     media: Arc<CallMedia>,
-    local: Option<LocalAudioTrack>,
+    /// The published microphone track and the source its feeder writes to: a revoked and regranted microphone is
+    /// published again as a new track on the same source ([`Call::republish_microphone`]).
+    local: Mutex<Option<(LocalAudioTrack, NativeAudioSource)>>,
     capture: Option<Arc<capture::Mic>>,
     speaker: Option<Arc<Speaker>>,
     events_tx: mpsc::UnboundedSender<MediaEvent>,
@@ -1212,7 +1223,7 @@ impl Call {
             room_closes: options.room_closes,
             router,
             media,
-            local: None,
+            local: Mutex::new(None),
             capture: None,
             speaker,
             events_tx,
@@ -1234,7 +1245,10 @@ impl Call {
             ended,
             tasks: Vec::new(),
         };
-        match call.publish_mic(mic, &mut tasks).await {
+        match call
+            .publish_mic(mic, &mut tasks, options.mic_withheld)
+            .await
+        {
             Ok(()) => {
                 call.tasks = tasks;
                 Ok(call)
@@ -1248,10 +1262,52 @@ impl Call {
         }
     }
 
+    /// Publishes `track` as the microphone: its sender transformer is bound to the slot, and a muted call starts the
+    /// track muted (silence, still sealed).
+    async fn publish_mic_track(&self, track: &LocalAudioTrack) -> Result<(), MediaError> {
+        let track_id = track.rtc_track().id();
+        self.media.expect_local(&track_id, Slot::Microphone);
+        // A muted call: the track is muted (silence, still sealed) before it is published.
+        if self.muted.load(Ordering::SeqCst) {
+            track.mute();
+        }
+        self.room()
+            .local_participant()
+            .publish_track(
+                LocalTrack::Audio(track.clone()),
+                TrackPublishOptions {
+                    source: TrackSource::Microphone,
+                    // protocol/05 "No plaintext path": no RED, no pre-connect buffer, no frame
+                    // metadata; DTX's zero-byte frames carry no content.
+                    dtx: false,
+                    red: false,
+                    preconnect_buffer: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|e| MediaError::Room(e.to_string()))?;
+        // The sender transformer was bound as it attached (expect_local); one that attached
+        // otherwise is bound here, and a sender without one is a failure: its frames are dropped.
+        match ffi::sender_handle_audio(&track.rtc_track()) {
+            Some(handle) => match self.media.bind_local(handle, Slot::Microphone) {
+                Ok(()) | Err(MediaError::AlreadyBound(_)) => {}
+                Err(e) => return Err(e),
+            },
+            None => {
+                return Err(MediaError::Room(
+                    "the microphone has no sender transformer".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     async fn publish_mic(
         &mut self,
         mic: PreparedMic,
         tasks: &mut Vec<JoinHandle<()>>,
+        withheld: bool,
     ) -> Result<(), MediaError> {
         let (track, feeder) = match mic {
             PreparedMic::None => return Ok(()),
@@ -1290,40 +1346,9 @@ impl Call {
                 (track, Some((frames, processor, source)))
             }
         };
-        let track_id = track.rtc_track().id();
-        self.media.expect_local(&track_id, Slot::Microphone);
-        // A muted join: the track is muted (silence, still sealed) before it is published.
-        if self.muted.load(Ordering::SeqCst) {
-            track.mute();
-        }
-        self.room()
-            .local_participant()
-            .publish_track(
-                LocalTrack::Audio(track.clone()),
-                TrackPublishOptions {
-                    source: TrackSource::Microphone,
-                    // protocol/05 "No plaintext path": no RED, no pre-connect buffer, no frame
-                    // metadata; DTX's zero-byte frames carry no content.
-                    dtx: false,
-                    red: false,
-                    preconnect_buffer: false,
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(|e| MediaError::Room(e.to_string()))?;
-        // The sender transformer was bound as it attached (expect_local); one that attached
-        // otherwise is bound here, and a sender without one is a failure: its frames are dropped.
-        match ffi::sender_handle_audio(&track.rtc_track()) {
-            Some(handle) => match self.media.bind_local(handle, Slot::Microphone) {
-                Ok(()) | Err(MediaError::AlreadyBound(_)) => {}
-                Err(e) => return Err(e),
-            },
-            None => {
-                return Err(MediaError::Room(
-                    "the microphone has no sender transformer".into(),
-                ));
-            }
+        let source = feeder.as_ref().map(|(_, _, s)| s.clone());
+        if !withheld {
+            self.publish_mic_track(&track).await?;
         }
         if let Some((mut frames, processor, source)) = feeder {
             // Frames captured while the join was under way are stale: the feeder starts empty.
@@ -1335,8 +1360,55 @@ impl Call {
                 (self.muted.clone(), self.local_level.clone()),
             )));
         }
-        self.local = Some(track);
+        if let Some(source) = source {
+            *self.local.lock().unwrap_or_else(|p| p.into_inner()) = Some((track, source));
+        }
         Ok(())
+    }
+
+    /// Publishes the microphone again after the SFU unpublished it (a moderator's server mute removes the publish
+    /// grant, and a regrant needs a new publish: LiveKit does not bring the old track back). A new track on the same
+    /// source, so the feeder, the noise chain and the mute state carry on. Nothing to do for a call without a
+    /// microphone; call it when the grant is back, so any publication left is the stale one. The grant may reach the SFU a moment after the caller learns
+    /// of it, so a refused publish is tried again for up to [`REPUBLISH_WAIT`].
+    pub async fn republish_microphone(&self) -> Result<(), MediaError> {
+        let Some(source) = self
+            .local
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|(_, source)| source.clone())
+        else {
+            return Ok(());
+        };
+        let deadline = tokio::time::Instant::now() + REPUBLISH_WAIT;
+        loop {
+            // The SDK keeps the publication of a track the SFU unpublished (a server-initiated unpublish is not an
+            // event it handles): the stale one goes before the new one is published, and a failed try leaves none.
+            let stale: Vec<TrackSid> = self
+                .room()
+                .local_participant()
+                .track_publications()
+                .into_iter()
+                .filter(|(_, p)| p.source() == TrackSource::Microphone)
+                .map(|(sid, _)| sid)
+                .collect();
+            for sid in stale {
+                let _ = self.room().local_participant().unpublish_track(&sid).await;
+            }
+            let track = LocalAudioTrack::create_audio_track(
+                "microphone",
+                RtcAudioSource::Native(source.clone()),
+            );
+            match self.publish_mic_track(&track).await {
+                Ok(()) => {
+                    *self.local.lock().unwrap_or_else(|p| p.into_inner()) = Some((track, source));
+                    return Ok(());
+                }
+                Err(e) if tokio::time::Instant::now() >= deadline => return Err(e),
+                Err(_) => tokio::time::sleep(REPUBLISH_STEP).await,
+            }
+        }
     }
 
     /// Switches the device microphone (`id` from [`crate::devices::inputs`], `None`: the system
@@ -1394,7 +1466,7 @@ impl Call {
     /// sealed) and the SFU is told; a PCM microphone also stops forwarding its samples.
     pub fn set_muted(&self, muted: bool) {
         self.muted.store(muted, Ordering::SeqCst);
-        if let Some(track) = &self.local {
+        if let Some((track, _)) = &*self.local.lock().unwrap_or_else(|p| p.into_inner()) {
             if muted {
                 track.mute();
             } else {

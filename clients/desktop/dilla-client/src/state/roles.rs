@@ -55,6 +55,10 @@ pub struct CommunityAccess {
     pub manage_messages: bool,
     pub create_invite: bool,
     pub manage_roles: bool,
+    /// Server mutes and deafens members in voice (community-wide; the instance decides per channel).
+    pub mute_members: bool,
+    /// Moves and disconnects members in voice (community-wide; the instance decides per channel).
+    pub move_members: bool,
     /// A read has landed. With `false` the view offers no gated action at all.
     pub loaded: bool,
     /// The @everyone role's id; `None` until the roles are read.

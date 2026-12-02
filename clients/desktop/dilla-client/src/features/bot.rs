@@ -3512,6 +3512,8 @@ mod tests {
                 manage_messages: true,
                 create_invite: true,
                 manage_roles: true,
+                mute_members: true,
+                move_members: true,
                 loaded: true,
                 everyone_id: Some([3; 16]),
             },

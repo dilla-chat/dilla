@@ -488,6 +488,7 @@ fn frames_received_while_an_afk_read_is_in_flight_are_replayed_onto_it_and_each_
         timeout_seconds: 60,
         reason: 1,
         away: vec![away(PEER, 10)],
+        moved_to: None,
     };
     let s = book.land(c, token, read.clone()).unwrap();
     assert_eq!(s.away, vec![away(ME, 50), away(PEER, 10)]);
@@ -584,6 +585,7 @@ fn op_55_never_grows_the_away_roster_or_the_read_buffer_past_the_reads_bound() {
         timeout_seconds: 60,
         reason: 0,
         away: vec![],
+        moved_to: None,
     };
     assert_eq!(book.land(c, token, read).unwrap().away.len(), AFK_AWAY_MAX);
 }

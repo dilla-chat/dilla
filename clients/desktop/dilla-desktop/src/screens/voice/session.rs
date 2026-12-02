@@ -138,11 +138,15 @@ pub fn call_options(v: VoiceValues) -> CallOptions {
 /// is read on every pass, so a switch to push to talk mid-call applies at once, as session.ts `setMode` does).
 pub fn mic_want(prefs: &dilla_client::prefs::Prefs, s: &AppState) -> (bool, bool) {
     let ptt = VoiceValues::read(prefs).mode == InputMode::Ptt;
-    (!mic_open(s, ptt), s.voice.self_deaf)
+    let (_, server_deaf) = dilla_client::features::voice_moderation::own_locked(s);
+    (!mic_open(s, ptt), s.voice.self_deaf || server_deaf)
 }
 
+/// The microphone is open: not muted or deafened by this person or by a moderator (the call's community), and in
+/// push-to-talk mode only while the key is held.
 pub fn mic_open(s: &AppState, ptt_mode: bool) -> bool {
-    !(s.voice.self_mute || s.voice.self_deaf) && (!ptt_mode || s.voice.ptt_held)
+    let (server_mute, _) = dilla_client::features::voice_moderation::own_locked(s);
+    !(s.voice.self_mute || s.voice.self_deaf || server_mute) && (!ptt_mode || s.voice.ptt_held)
 }
 
 /// stats.ts `LINK_EVERY_MS`: how often the link's ping is read.
@@ -1093,6 +1097,8 @@ async fn in_call(
     // A muted or push-to-talk join: the microphone is muted before it is published. A microphone the OS denies the app
     // would only send silence (macOS, Windows): the call joins listen-only and says so (Package 7, beta.5's
     // `voice.micDenied` after a native Deny).
+    // A server-muted member joins with the microphone withheld: the instance's token has no microphone grant.
+    let withheld = dilla_client::features::voice_moderation::own_locked(&ctx.states.borrow()).0;
     let options = if crate::native::permissions::microphone_denied() {
         ctx.voice.set_notice(Some(VoiceNotice::MicDenied));
         CallOptions {
@@ -1103,6 +1109,7 @@ async fn in_call(
     } else {
         CallOptions {
             muted: !mic_open(&ctx.states.borrow(), ctx.ptt_mode()),
+            mic_withheld: withheld,
             ..ctx.options()
         }
     };
@@ -1190,6 +1197,7 @@ async fn in_call(
     let rtt = Arc::new(Mutex::new(RttReport::default()));
     let own = ctx.states.borrow().account.device_id;
     let mut applied: Option<(bool, bool)> = None;
+    let mut moderated_mute = withheld;
     let mut opens = Opens::default();
     // The application sound asked for before the screen share is up: it starts with the share.
     let mut sound = AppSoundSlot::default();
@@ -1211,6 +1219,16 @@ async fn in_call(
                 call.set_deafened(want.1);
                 applied = Some(want);
             }
+            // A moderator's mute was lifted: the SFU unpublished the microphone with the grant, so it is published
+            // again (the mute above is applied first: the new track starts as the person left it).
+            let server_muted = dilla_client::features::voice_moderation::own_locked(&s).0;
+            if moderated_mute
+                && !server_muted
+                && let Err(e) = call.republish_microphone().await
+            {
+                log::warn!("voice: the microphone could not be published again: {e}");
+            }
+            moderated_mute = server_muted;
             // Task 5: this device speaks only while its microphone sends; a mute, deafen, pause or released key takes
             // its speaking away at once, not at the next level.
             own_sending = own_gate(&s, ctx.ptt_mode());

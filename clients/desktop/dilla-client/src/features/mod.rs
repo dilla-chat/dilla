@@ -33,6 +33,7 @@ pub mod threads;
 pub mod trust;
 pub mod utilities;
 pub mod voice;
+pub mod voice_moderation;
 pub mod voice_prefs;
 
 /// The Wave 1 areas of the ownership map (clients/desktop/OWNERSHIP.md), one per owning task. The gateway's frames that

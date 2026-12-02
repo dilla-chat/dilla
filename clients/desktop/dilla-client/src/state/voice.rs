@@ -5,7 +5,7 @@
 //! Nothing here holds key material: a call's media keys reach the media layer only through
 //! [`crate::features::voice::MediaLink`], never through a slice (protocol/08, L-TS-52).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::{ChannelId, CommunityId, DeviceId, UserId};
 use crate::calls::CallPhase;
@@ -182,6 +182,18 @@ pub struct VoiceState {
     pub share: LocalShare,
     /// The last media notice, until the person dismisses it.
     pub notice: Option<VoiceNotice>,
+    /// `voice-moderation`: each community's server-muted and server-deafened members (a [`moderation`] bit set), read from
+    /// `GET /v1/communities/{id}/voice-moderation` on load and on every op 54 nudge, never from op 50's bits (R9).
+    /// A member with no flag has no entry.
+    pub moderation: HashMap<CommunityId, BTreeMap<UserId, u8>>,
+}
+
+/// The bits of a member's server moderation ([`VoiceState::moderation`]; the route's flags).
+pub mod moderation {
+    /// A moderator muted the member: no microphone (or screen share sound) is sent.
+    pub const MUTED: u8 = 1;
+    /// A moderator deafened the member: nothing is heard (a deafened member is muted as well).
+    pub const DEAFENED: u8 = 2;
 }
 
 impl VoiceState {

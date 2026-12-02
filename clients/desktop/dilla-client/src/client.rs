@@ -254,8 +254,17 @@ impl SyncHooks for Hooks {
         }
         let _ = self.tx.send(Update::Connection(event));
     }
-    fn community_changed(&self, _community: [u8; 16]) {
+    fn community_changed(&self, community: [u8; 16]) {
         let _ = self.tx.send(Update::Structure);
+        // Batch 4: a moderator's mute or deafen nudges the community (op 54); the moderation list is read again
+        // (R9: never from op 50's bits).
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            let moderation = crate::features::voice_moderation::VoiceModeration::new(inner.clone());
+            drop(inner.spawn(async move {
+                let _ = moderation.load(crate::state::CommunityId(community)).await;
+                Ok::<(), ClientError>(())
+            }));
+        }
     }
     fn area_frame(&self, area: Area, frame: Frame) {
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
