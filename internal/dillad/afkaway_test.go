@@ -63,8 +63,8 @@ func TestTheAwayRosterIsWiredThroughTheCompositionRoot(t *testing.T) {
 		t.Fatalf("GET afk = %d %q", rec.Code, errorCode(rec))
 	}
 	snap := decodeArray(t, rec)
-	if len(snap) != 5 {
-		t.Fatalf("AFK snapshot has %d elements, want 5", len(snap))
+	if len(snap) != 6 {
+		t.Fatalf("AFK snapshot has %d elements, want 6", len(snap))
 	}
 	afk := idOf(t, snap[0])
 	if rec := call(t, h, http.MethodPost, "/v1/channels/"+afk.String()+"/calls", member, []any{}); rec.Code != http.StatusForbidden {
@@ -143,8 +143,8 @@ func TestTheOfflineGraceIsWiredThroughTheCompositionRoot(t *testing.T) {
 			t.Fatalf("GET afk = %d %q", rec.Code, errorCode(rec))
 		}
 		snap := decodeArray(t, rec)
-		if len(snap) != 5 {
-			t.Fatalf("AFK snapshot has %d elements, want 5", len(snap))
+		if len(snap) != 6 {
+			t.Fatalf("AFK snapshot has %d elements, want 6", len(snap))
 		}
 		list, _ := snap[4].([]any)
 		return len(list)

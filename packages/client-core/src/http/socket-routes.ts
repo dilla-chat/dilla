@@ -65,6 +65,8 @@ export const SOCKET_ROUTES: readonly SocketRoute[] = [
   { method: 'GET', pattern: '/v1/channels/{id}/permissions' },
   { method: 'PUT', pattern: '/v1/channels/{id}/read-state' },
   { method: 'GET', pattern: '/v1/channels/{id}/search' },
+  { method: 'POST', pattern: '/v1/channels/{id}/voice/{user_id}/disconnect' },
+  { method: 'POST', pattern: '/v1/channels/{id}/voice/{user_id}/move' },
   { method: 'GET', pattern: '/v1/communities' },
   { method: 'POST', pattern: '/v1/communities' },
   { method: 'GET', pattern: '/v1/communities/{community_id}/presence' },

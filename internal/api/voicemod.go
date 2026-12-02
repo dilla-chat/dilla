@@ -5,9 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 
+	"github.com/fxamacker/cbor/v2"
 	"github.com/livekit/protocol/livekit"
 
+	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/sfu"
@@ -46,6 +49,8 @@ func (h *Calls) WithVoiceModerationFeed(f VoiceModerationFeed) *Calls {
 func (h *Calls) registerVoiceModeration(mux *server.Mux) {
 	mux.Socket("GET /v1/communities/{id}/voice-moderation", http.HandlerFunc(h.voiceModerationList))
 	mux.Socket("PUT /v1/communities/{id}/voice-moderation/{user_id}", http.HandlerFunc(h.voiceModerationPut))
+	mux.Socket("POST /v1/channels/{id}/voice/{user_id}/move", http.HandlerFunc(h.voiceMove))
+	mux.Socket("POST /v1/channels/{id}/voice/{user_id}/disconnect", http.HandlerFunc(h.voiceDisconnect))
 }
 
 // voiceModerationReq is PUT …/voice-moderation/{user_id}'s body: [muted, deafened], each 0 or 1.
@@ -197,7 +202,7 @@ func voiceModPick(b bool, yes, no uint8) uint8 {
 	return no
 }
 
-// voiceModAuditAction is the audit_log action of a mute or deafen change.
+// voiceModAuditAction is the audit_log action of a voice moderation action.
 func voiceModAuditAction(action uint8) string {
 	switch action {
 	case VoiceModMute:
@@ -206,6 +211,10 @@ func voiceModAuditAction(action uint8) string {
 		return "voice.unmute"
 	case VoiceModDeafen:
 		return "voice.deafen"
+	case VoiceModMove:
+		return "voice.move"
+	case VoiceModDisconnect:
+		return "voice.disconnect"
 	default:
 		return "voice.undeafen"
 	}
@@ -259,4 +268,328 @@ func moderatedGrant(speak, video, screen, muted, deafened bool) *livekit.Partici
 	}
 	p.CanSubscribe = !deafened
 	return p
+}
+
+// voiceMove is POST /v1/channels/{id}/voice/{user_id}/move [to_channel_id]: a moderator moves a
+// member's devices from {id}'s live call to another voice channel of the community. The server
+// cannot add a device to an encrypted call, so, as for the AFK sweep's move, it cuts each device
+// with pending afkPendingModMoved naming the destination, and the client joins it.
+func (h *Calls) voiceMove(w http.ResponseWriter, r *http.Request) { h.voiceCut(w, r, true) }
+
+// voiceDisconnect is POST /v1/channels/{id}/voice/{user_id}/disconnect []: a moderator cuts a
+// member's devices from {id}'s live call with pending afkPendingModDisconnected. Nothing stops a
+// rejoin, and a stored server mute or deafen applies to it as before.
+func (h *Calls) voiceDisconnect(w http.ResponseWriter, r *http.Request) { h.voiceCut(w, r, false) }
+
+// voiceCut is the move and the disconnect. Who may: move_members in {id} (and, for a move, in the
+// destination) as ResolveChannel resolves it, with overwrites, and the rank rule of outranks; both
+// are checked again under the community lock before anything is cut. The member's devices are the
+// ones {id}'s live room lists (404 when none). A move is refused 409 E_CALL_FULL when the
+// destination's live call is full, and 403 when the member could not view or connect there. Each
+// device is cut as moveAFK cuts one; when at least one cut lands, one feed event and one audit row
+// are written and the Bot's feed is told. A refused removal is answered as an error.
+func (h *Calls) voiceCut(w http.ResponseWriter, r *http.Request, move bool) {
+	ctx := r.Context()
+	s, err := enrolledSession(r)
+	if err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	fromID, err := server.PathID(r, "id")
+	if err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	target, err := server.PathID(r, "user_id")
+	if err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	toID, err := decodeVoiceCut(w, r, move)
+	if err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	from, err := h.voiceModChannel(ctx, s.UserID, fromID)
+	if err != nil {
+		h.voiceModerationFail(w, r, err)
+		return
+	}
+	cid := *from.CommunityID
+	var to store.ChannelRow
+	if move {
+		if to, err = h.voiceModChannel(ctx, s.UserID, toID); err != nil {
+			h.voiceModerationFail(w, r, err)
+			return
+		}
+		if *to.CommunityID != cid || to.ID == from.ID {
+			server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "the destination is another voice channel of the same community"))
+			return
+		}
+	}
+	m := moderation{session: s, community: cid, target: target}
+	if m.snap, err = LoadSnapshot(ctx, h.repo, cid, s.UserID, nil); err != nil {
+		h.voiceModerationFail(w, r, notFound(err))
+		return
+	}
+	if _, err := h.repo.GetMember(ctx, cid, target); err != nil {
+		h.voiceModerationFail(w, r, notFound(err))
+		return
+	}
+	if err := outranks(ctx, h.repo, m.snap, s.UserID, target, cid); err != nil {
+		h.voiceModerationFail(w, r, err)
+		return
+	}
+	row, live, err := h.liveCallOf(ctx, from, nil)
+	if err != nil {
+		h.voiceModerationFail(w, r, err)
+		return
+	}
+	if !live || row.Ended != nil || h.sfu == nil {
+		server.WriteError(w, server.Errorf(server.CodeNotFound, "the member is not in this channel's call"))
+		return
+	}
+	devs, err := h.voiceDevicesOf(ctx, row.LivekitRoom, target)
+	if err != nil {
+		h.voiceModerationFail(w, r, err)
+		return
+	}
+	if len(devs) == 0 {
+		server.WriteError(w, server.Errorf(server.CodeNotFound, "the member is not in this channel's call"))
+		return
+	}
+	checks := []id.ID{from.ID}
+	if move {
+		if err := h.voiceMoveAllowed(ctx, target, to, devs[0]); err != nil {
+			h.voiceModerationFail(w, r, err)
+			return
+		}
+		checks = append(checks, to.ID)
+	}
+	if err := h.repo.Tx(ctx, func(tx store.Repository) error {
+		if err := tx.LockCommunity(ctx, cid); err != nil {
+			return notFound(err)
+		}
+		return stillMoves(ctx, tx, m, checks)
+	}); err != nil {
+		h.voiceModerationFail(w, r, err)
+		return
+	}
+	reason, dest, action := uint64(afkPendingModDisconnected), (*id.ID)(nil), VoiceModDisconnect
+	if move {
+		reason, dest, action = afkPendingModMoved, &to.ID, VoiceModMove
+	}
+	cut, cutErr := 0, error(nil)
+	for _, dev := range devs {
+		if err := h.cutForModerator(ctx, cid, target, row.LivekitRoom, dev, reason, dest); err != nil {
+			h.log.ErrorContext(ctx, "a moderator's cut of a device failed", "device", dev, "room", row.LivekitRoom, "err", err)
+			cutErr = err
+			continue
+		}
+		cut++
+	}
+	if cut == 0 {
+		server.WriteError(w, server.Errorf(server.CodeInternal, "the SFU did not remove the member"))
+		return
+	}
+	now := h.clk.Now().Unix()
+	detail := cid.String() + " " + from.ID.String()
+	if move {
+		detail += " " + to.ID.String()
+	}
+	// The cut has happened: the records are written even when the caller has gone.
+	rctx := afterCommit(r)
+	if err := h.repo.Tx(rctx, func(tx store.Repository) error {
+		if err := tx.LockCommunity(rctx, cid); err != nil {
+			return err
+		}
+		if _, err := tx.PutVoiceModerationEvent(rctx, store.VoiceModerationEventRow{
+			EventID: id.New(), CommunityID: cid, Actor: s.UserID, Target: target, ChannelID: from.ID,
+			ToChannelID: dest, Action: action, At: now,
+		}); err != nil {
+			return err
+		}
+		return tx.Audit(rctx, store.AuditRow{
+			Actor: &s.UserID, Action: voiceModAuditAction(action), Target: target.String(), Detail: detail, At: now,
+		})
+	}); err != nil {
+		h.voiceModerationFail(w, r, err)
+		return
+	}
+	if h.voiceFeed != nil {
+		h.voiceFeed.VoiceModerationChanged(cid)
+	}
+	if cutErr != nil {
+		server.WriteError(w, server.Errorf(server.CodeInternal, "the SFU did not remove every device of the member"))
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// decodeVoiceCut reads a move's [to_channel_id] or a disconnect's [].
+func decodeVoiceCut(w http.ResponseWriter, r *http.Request, move bool) (id.ID, error) {
+	var body []cbor.RawMessage
+	if err := server.DecodeBody(w, r, maxCBORBody, &body); err != nil {
+		return id.ID{}, err
+	}
+	if !move {
+		if len(body) != 0 {
+			return id.ID{}, server.Errorf(server.CodeInvalidRequest, "the body is []")
+		}
+		return id.ID{}, nil
+	}
+	var to id.ID
+	if len(body) != 1 || cborx.Unmarshal(body[0], &to) != nil {
+		return id.ID{}, server.Errorf(server.CodeInvalidRequest, "the body is [to_channel_id]")
+	}
+	return to, nil
+}
+
+// voiceModChannel is a channel the actor moves members in: one they can see (404 otherwise, as for
+// an unknown one), a community voice channel (400 otherwise), where they hold move_members by
+// ResolveChannel (403 otherwise).
+func (h *Calls) voiceModChannel(ctx context.Context, actor, chID id.ID) (store.ChannelRow, error) {
+	ch, err := h.repo.GetChannel(ctx, chID)
+	if err != nil {
+		return ch, notFound(err)
+	}
+	bits, err := h.res.Resolve(ctx, actor, ch)
+	if err != nil {
+		return ch, err
+	}
+	if !bits.Has(PermViewChannel) {
+		return ch, server.Errorf(server.CodeNotFound, "no such object")
+	}
+	if ch.CommunityID == nil || ch.Kind != ChannelVoice {
+		return ch, server.Errorf(server.CodeInvalidRequest, "this is not a community voice channel")
+	}
+	if !bits.Has(PermMoveMembers) {
+		return ch, server.Errorf(server.CodeForbidden, "missing permission")
+	}
+	return ch, nil
+}
+
+// voiceDevicesOf is user's devices among room's participants (the base identity before "#"), each
+// once, in the room's order. A device read that fails is returned, so nobody is cut on a guess.
+func (h *Calls) voiceDevicesOf(ctx context.Context, room string, user id.ID) ([]id.ID, error) {
+	listCtx, cancel := sfuCtx(ctx)
+	parts, err := h.sfu.Participants(listCtx, room)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	var out []id.ID
+	for _, p := range parts {
+		base, _, _ := strings.Cut(p.GetIdentity(), "#")
+		dev, err := id.Parse(base)
+		if err != nil || slices.Contains(out, dev) {
+			continue
+		}
+		dv, err := h.repo.GetDevice(ctx, dev)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if dv.UserID == user {
+			out = append(out, dev)
+		}
+	}
+	return out, nil
+}
+
+// voiceMoveAllowed refuses a move the member could not follow: 403 when they could not view or
+// connect in to (the built-in AFK channel's grant counts) or a Bot could not use it, and 409
+// E_CALL_FULL when to's live call is full for dev.
+func (h *Calls) voiceMoveAllowed(ctx context.Context, user id.ID, to store.ChannelRow, dev id.ID) error {
+	bits, err := h.res.Resolve(ctx, user, to)
+	if err != nil {
+		return err
+	}
+	if !bits.Has(PermViewChannel) || !bits.Has(PermConnect) {
+		return server.Errorf(server.CodeForbidden, "the member cannot connect to the destination")
+	}
+	if err := h.botCanUseChannel(ctx, user, to); err != nil {
+		return err
+	}
+	row, live, err := h.liveCallOf(ctx, to, nil)
+	if err != nil {
+		return err
+	}
+	if live && row.Ended == nil {
+		fullCtx, cancel := sfuCtx(ctx)
+		full := h.callFull(fullCtx, row.LivekitRoom, dev)
+		cancel()
+		if full {
+			return server.Errorf(server.CodeCallFull, "the call is full")
+		}
+	}
+	return nil
+}
+
+// stillMoves repeats voiceCut's checks inside tx, which holds the community row lock: the actor is
+// still a member who holds move_members in each of channels, each still a voice channel of the
+// community, and still outranks a target who is still a member.
+func stillMoves(ctx context.Context, tx store.Repository, m moderation, channels []id.ID) error {
+	if _, err := tx.GetMember(ctx, m.community, m.session.UserID); err != nil {
+		return notFound(err)
+	}
+	if _, err := tx.GetMember(ctx, m.community, m.target); err != nil {
+		return notFound(err)
+	}
+	for _, chID := range channels {
+		ch, err := tx.GetChannel(ctx, chID)
+		if err != nil {
+			return notFound(err)
+		}
+		if ch.CommunityID == nil || *ch.CommunityID != m.community || ch.Kind != ChannelVoice {
+			return server.Errorf(server.CodeNotFound, "no such object")
+		}
+		snap, err := LoadSnapshot(ctx, tx, m.community, m.session.UserID, &chID)
+		if err != nil {
+			return notFound(err)
+		}
+		if !snap.ResolveChannel(m.session.UserID).Has(PermMoveMembers) {
+			return server.Errorf(server.CodeForbidden, "missing permission")
+		}
+	}
+	snap, err := LoadSnapshot(ctx, tx, m.community, m.session.UserID, nil)
+	if err != nil {
+		return notFound(err)
+	}
+	return outranks(ctx, tx, snap, m.session.UserID, m.target, m.community)
+}
+
+// cutForModerator cuts dev from room as moveAFK does: the pending reason (with dest for a move)
+// goes in before the removal, so the cut client's first read already says why, and a removal that
+// fails puts back what was there. Then the relay is revoked, the AFK timer stopped, and the user's
+// live connections are told (op 54).
+func (h *Calls) cutForModerator(ctx context.Context, cid, user id.ID, room string, dev id.ID, reason uint64, dest *id.ID) error {
+	h.afkMu.Lock()
+	prev, hadPrev := h.afkPending[dev]
+	h.setAFKPendingToLocked(dev, reason, dest)
+	mine := h.afkPending[dev]
+	h.afkMu.Unlock()
+	removeCtx, cancel := sfuCtx(context.WithoutCancel(ctx))
+	err := h.sfu.RemoveParticipants(removeCtx, room, dev)
+	cancel()
+	if err != nil {
+		h.afkMu.Lock()
+		if cur, ok := h.afkPending[dev]; ok && cur.reason == mine.reason && cur.at.Equal(mine.at) {
+			if hadPrev {
+				h.afkPending[dev] = prev
+			} else {
+				delete(h.afkPending, dev)
+			}
+		}
+		h.afkMu.Unlock()
+		return err
+	}
+	h.revokeRelay(dev)
+	h.afkMu.Lock()
+	delete(h.afkTracked, dev)
+	h.afkMu.Unlock()
+	h.afkNotify.ChangedTo(context.WithoutCancel(ctx), cid, []id.ID{user})
+	return nil
 }

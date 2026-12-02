@@ -170,8 +170,8 @@ func afkAwayOf(t *testing.T, e *env, cid id.ID, tok string) []awayEntry {
 	}
 	var raw []cbor.RawMessage
 	mustUnmarshal(t, body, &raw)
-	if len(raw) != 5 {
-		t.Fatalf("AFK snapshot has %d elements, want 5 (%x)", len(raw), body)
+	if len(raw) != 6 {
+		t.Fatalf("AFK snapshot has %d elements, want 6 (%x)", len(raw), body)
 	}
 	var out []awayEntry
 	mustUnmarshal(t, raw[4], &out)

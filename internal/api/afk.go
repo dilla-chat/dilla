@@ -49,6 +49,11 @@ const (
 	afkPendingChose = 2 // the user chose AFK: PUT …/afk/away cut the device
 	// afkPendingTakenOver: another device of the user joined voice and took it over (voicetakeover.go).
 	afkPendingTakenOver = 3
+	// afkPendingModMoved: a moderator moved the device (POST …/voice/{user_id}/move); the entry names
+	// the destination, which the snapshot reports as moved_to.
+	afkPendingModMoved = 4
+	// afkPendingModDisconnected: a moderator disconnected the device (POST …/voice/{user_id}/disconnect).
+	afkPendingModDisconnected = 5
 )
 
 // afkDefaultTimeout is the timeout a community starts with, in seconds (5 minutes).
@@ -64,28 +69,38 @@ type afkTracked struct {
 }
 
 // afkPendingEntry is a cut of one device (R33, R-AW6): the sweep's move (afkPendingSwept), a
-// chosen AFK (afkPendingChose) or a voice takeover by another device of the user
-// (afkPendingTakenOver). It is device-scoped: every community's snapshot reports it to that
-// device, whose client only tells the user why it left, and never joins anything on it.
+// chosen AFK (afkPendingChose), a voice takeover by another device of the user
+// (afkPendingTakenOver), or a moderator's move (afkPendingModMoved, with to the destination) or
+// disconnect (afkPendingModDisconnected). It is device-scoped: every community's snapshot reports
+// it to that device. Its client tells the user why it left; only a moderator's move names a channel
+// for it to join, the one the moderator chose.
 type afkPendingEntry struct {
 	reason uint64
+	to     *id.ID
 	at     time.Time
 }
 
 // setAFKPendingLocked records a pending cut of dev; a later one replaces an earlier. The caller
 // holds afkMu.
 func (h *Calls) setAFKPendingLocked(dev id.ID, reason uint64) {
+	h.setAFKPendingToLocked(dev, reason, nil)
+}
+
+// setAFKPendingToLocked is setAFKPendingLocked with a destination channel, which the snapshot
+// reports as moved_to while reason is afkPendingModMoved. The caller holds afkMu.
+func (h *Calls) setAFKPendingToLocked(dev id.ID, reason uint64, to *id.ID) {
 	if h.afkPending == nil {
 		h.afkPending = make(map[id.ID]afkPendingEntry)
 	}
-	h.afkPending[dev] = afkPendingEntry{reason: reason, at: h.clk.Now()}
+	h.afkPending[dev] = afkPendingEntry{reason: reason, to: to, at: h.clk.Now()}
 }
 
-// afkSnapshot is GET /v1/communities/{id}/afk: [channel_id|null, timeout_seconds, [], pending(uint
-// 0|1), away([[user_id, since_ts]])]. The third element is the retired web3.8 occupant list, always
-// empty, so a web3.8 parser still reads it; the dilla CBOR subset has no booleans (W-1). The fifth is
-// the stored away roster (AW2), ordered by user id, at most afkAwaySnapshotMax entries; a client
-// that reads four elements is unaffected.
+// afkSnapshot is GET /v1/communities/{id}/afk: [channel_id|null, timeout_seconds, [], pending(uint),
+// away([[user_id, since_ts]]), moved_to(bstr16|null)]. The third element is the retired web3.8
+// occupant list, always empty, so a web3.8 parser still reads it; the dilla CBOR subset has no
+// booleans (W-1). The fifth is the stored away roster (AW2), ordered by user id, at most
+// afkAwaySnapshotMax entries. The sixth is the destination of a moderator's move, set only while
+// pending is afkPendingModMoved. A client that reads four or five elements is unaffected.
 type afkSnapshot struct {
 	_              struct{} `cbor:",toarray"`
 	ChannelID      *id.ID
@@ -93,6 +108,7 @@ type afkSnapshot struct {
 	Retired        []struct{}
 	Pending        uint64
 	Away           []afkAwayEntry
+	MovedTo        *id.ID
 }
 
 // isAFKTimeout is the timeouts an administrator may pick: 1, 5, 15, 30 or 60 minutes.
@@ -588,6 +604,9 @@ func (h *Calls) afkSnapshot(w http.ResponseWriter, r *http.Request) {
 	// same reason until an admission of the device clears it.
 	if p, ok := h.afkPending[dev]; ok && h.clk.Since(p.at) < afkPendingTTL {
 		out.Pending = p.reason
+		if p.reason == afkPendingModMoved {
+			out.MovedTo = p.to
+		}
 	}
 	h.afkMu.Unlock()
 	h.writeAFKSnapshot(w, r, out)

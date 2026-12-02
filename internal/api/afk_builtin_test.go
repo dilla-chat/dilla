@@ -42,8 +42,8 @@ func afkSnapshotOf(t *testing.T, e *env, cid id.ID, tok string) (*id.ID, uint64,
 	}
 	var raw []cbor.RawMessage
 	mustUnmarshal(t, body, &raw)
-	if len(raw) != 5 {
-		t.Fatalf("AFK snapshot has %d elements, want 5 (%x)", len(raw), body)
+	if len(raw) != 6 {
+		t.Fatalf("AFK snapshot has %d elements, want 6 (%x)", len(raw), body)
 	}
 	var ch *id.ID
 	var timeout, pending uint64
@@ -52,8 +52,8 @@ func afkSnapshotOf(t *testing.T, e *env, cid id.ID, tok string) (*id.ID, uint64,
 	mustUnmarshal(t, raw[1], &timeout)
 	mustUnmarshal(t, raw[2], &retired)
 	mustUnmarshal(t, raw[3], &pending)
-	if pending > 3 {
-		t.Fatalf("pending = %d, want a reason 0, 1, 2 or 3", pending)
+	if pending > 5 {
+		t.Fatalf("pending = %d, want a reason 0 to 5", pending)
 	}
 	return ch, timeout, len(retired), pending
 }
