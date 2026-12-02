@@ -2,6 +2,7 @@
 //! (clients/desktop/OWNERSHIP.md); the list is Task 1's, and no Wave 1 task adds a line here.
 
 // Task 8 (shell).
+pub mod activity;
 pub mod channel_list;
 pub mod header;
 pub mod rail;

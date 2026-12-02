@@ -1,0 +1,35 @@
+{
+  "name": "activity/empty",
+  "window": [1280, 800],
+  "viewer": "ada",
+  "route": "/activity",
+  "clock": 1794481738,
+  "world": {
+    "people": [
+      { "id": "ada", "display": "Ada" },
+      { "id": "mira", "display": "Mira" }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": ["ada", "mira"],
+        "channels": [
+          { "id": "general", "kind": "text", "name": "general" },
+          { "id": "afk", "kind": "voice", "name": "AFK", "system": true, "position": 1073741824 }
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "key": "read-1",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481700,
+        "body": "morning all, nothing to report"
+      }
+    ]
+  },
+  "steps": [{ "do": "settle" }]
+}

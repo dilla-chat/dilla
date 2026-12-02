@@ -12,7 +12,6 @@ Midgard Crew
 ·
 1 in voice
 ONLINE — 1
-MC
 Lounge
 1
 Ada
@@ -20,6 +19,7 @@ AD
 idle
 AD
 Ada
+MC
 OFFLINE — 2
 general
 Björn

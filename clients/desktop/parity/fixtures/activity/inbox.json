@@ -1,0 +1,101 @@
+{
+  "name": "activity/inbox",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "ada",
+  "route": "/activity",
+  "clock": 1794481738,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          },
+          {
+            "id": "random",
+            "kind": "text",
+            "name": "random"
+          },
+          {
+            "id": "afk",
+            "kind": "voice",
+            "name": "AFK",
+            "system": true,
+            "position": 1073741824
+          }
+        ]
+      }
+    ],
+    "dms": [
+      {
+        "id": "bjorn",
+        "members": [
+          "ada",
+          "bjorn"
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "key": "read-2",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481700,
+        "body": "morning all, nothing to report"
+      },
+      {
+        "key": "read-1",
+        "channel": "midgard/random",
+        "sender": "bjorn",
+        "ts": 1794481710,
+        "body": "@Ada saw your note about the rota, it looks right to me"
+      },
+      {
+        "key": "unread-2",
+        "channel": "dm/bjorn",
+        "sender": "bjorn",
+        "ts": 1794481720,
+        "body": "@Ada lunch at noon?"
+      },
+      {
+        "key": "unread-1",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481730,
+        "body": "@Ada the build is green, can you tag the release?"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "do": "settle"
+    }
+  ]
+}

@@ -14,10 +14,10 @@ Midgard Crew
 Mira
 11:08
 MI
-MC
 I pushed the fix for the	sealed-command retry
 general
 AFK
+MC
 3 REPLIES
 Ada
 11:08

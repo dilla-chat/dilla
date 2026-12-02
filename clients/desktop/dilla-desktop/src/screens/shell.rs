@@ -229,6 +229,8 @@ pub struct ShellView {
     overlay_open: bool,
     /// The Home/DMs view is shown (`/dm`, `/dm/<id>`): the sidebar is the DM list (13) and `channel` is the open DM.
     dm_view: bool,
+    /// The mentions inbox is shown (`/activity`): the main column is the inbox and no conversation is open.
+    activity_view: bool,
     /// Ctrl+Shift+Enter held down starts the DM call once (review L m3).
     call_key: keys::RepeatLatch,
     /// This device's microphone and speakers, as the panel's buttons last set them (the voice area owns the call).
@@ -386,6 +388,7 @@ impl ShellView {
             status_error: false,
             overlay_open: false,
             dm_view: false,
+            activity_view: false,
             call_key: keys::RepeatLatch::default(),
             heard: None,
             heard_call: None,
@@ -497,6 +500,10 @@ impl ShellView {
     /// Keeps the selection valid: the first community, and its first text channel when none is chosen (the web opens a
     /// server on its first channel).
     fn settle_selection(&mut self, cx: &mut Context<Self>) {
+        // The inbox opens no conversation under it.
+        if self.activity_view {
+            return;
+        }
         // The DM view keeps its own selection (a DM is no channel of a server); the composer reads "Message {name}".
         if self.dm_view {
             let target: SharedString = self
@@ -603,7 +610,21 @@ impl ShellView {
 
     fn apply(&mut self, route: &Route, cx: &mut Context<Self>) {
         self.dm_view = matches!(route, Route::Dms | Route::Dm(_));
+        self.activity_view = matches!(route, Route::Activity);
         match route {
+            // The inbox is no conversation: the one open is closed, and the inbox is read afresh.
+            Route::Activity => {
+                self.show(None);
+                if let Some(client) = &self.client {
+                    // Nothing is shown, so nothing reads itself: the channel left stays unread as messages come in.
+                    client.focus(None);
+                    let loaded = client.mentions().load();
+                    cx.background_spawn(async move {
+                        let _ = loaded.await;
+                    })
+                    .detach();
+                }
+            }
             Route::Dm(dm) => self.focus_dm(*dm, cx),
             Route::Dms => {
                 self.show(None);
@@ -713,6 +734,7 @@ impl ShellView {
             return;
         }
         self.dm_view = false;
+        self.activity_view = false;
         let community = self
             .state
             .channel(channel)
@@ -726,6 +748,18 @@ impl ShellView {
                 channel: Some(channel),
             });
         }
+    }
+
+    /// Opens a mention of the inbox: its channel (or DM) scrolled to the message, or its thread when it is a reply. It
+    /// goes the way a search hit does, so the channel is opened as the person opening it opens it: the divider is
+    /// captured and the channel marked read (Ruling R16).
+    pub fn open_mention(
+        &mut self,
+        row: &dilla_client::state::MentionRow,
+        ui: Option<gpui::Entity<crate::screens::messages::ui::MessageUi>>,
+        cx: &mut Context<Self>,
+    ) -> NavOutcome {
+        self.open_search_result(Navigate::Message(mention_hit(row)), ui, cx)
     }
 
     /// Opens what a search result names (Task 23). [`NavOutcome::Gone`] when it is gone, or is a screen the shell does not
@@ -834,10 +868,11 @@ impl ShellView {
 
     /// Shows server `community` on its first text channel.
     pub fn pick_community(&mut self, community: CommunityId, cx: &mut Context<Self>) {
-        if self.community == Some(community) && !self.dm_view {
+        if self.community == Some(community) && !self.dm_view && !self.activity_view {
             return;
         }
         self.dm_view = false;
+        self.activity_view = false;
         self.community = Some(community);
         self.show(None);
         self.settle_selection(cx);
@@ -1487,6 +1522,10 @@ impl Render for ShellView {
         let on_home = Rc::new(move |_: &mut Window, cx: &mut gpui::App| {
             let _ = weak.update(cx, |shell, cx| shell.navigate(Route::Dms, cx));
         });
+        let weak = shell.clone();
+        let on_mentions = Rc::new(move |_: &mut Window, cx: &mut gpui::App| {
+            let _ = weak.update(cx, |shell, cx| shell.navigate(Route::Activity, cx));
+        });
         let no_settings = std::collections::HashMap::<String, String>::new();
         let settings: &dyn notify::SettingsSource = match &self.prefs {
             Some(p) => p,
@@ -1503,13 +1542,15 @@ impl Render for ShellView {
             &rail::RailModel {
                 state: &state,
                 // On Home no server is selected (Shell.tsx: the rail's current is the `@` tile).
-                selected: self.community(),
-                home_selected: self.home_shown(),
+                selected: self.community().filter(|_| !self.activity_view),
+                home_selected: self.home_shown() && !self.activity_view,
+                activity_selected: self.activity_view,
                 muted: &muted,
             },
             &rail::RailHandlers {
                 on_pick,
                 on_home,
+                on_mentions,
                 // The add-a-server dialog is the onboarding area's (Task 25).
                 on_add: Rc::new(|window, cx| {
                     crate::screens::onboarding::open_add_server_in(window, cx)
@@ -1676,6 +1717,7 @@ impl Render for ShellView {
                 in_room: in_room.as_deref(),
                 muted,
                 deafened,
+                locked: dilla_client::features::voice_moderation::own_locked(&state),
                 ptt: self.client.as_ref().and_then(|c| {
                     use dilla_client::features::voice_prefs::values::{InputMode, VoiceValues};
                     (VoiceValues::read(&c.prefs()).mode == InputMode::Ptt)
@@ -1688,11 +1730,26 @@ impl Render for ShellView {
                     .is_some_and(|d| state.voice.speaking.contains(&d)),
             },
             &user_panel::PanelHandlers {
-                on_mute: Rc::new(move |_, cx| {
-                    let _ = w_mic.update(cx, |shell, cx| shell.set_mic(cx));
+                on_mute: Rc::new(move |window, cx| {
+                    // Task 14: a moderator's server mute leaves the microphone as it is and says why.
+                    let w = window.window_handle().window_id();
+                    let _ = w_mic.update(cx, |shell, cx| {
+                        if dilla_client::features::voice_moderation::own_locked(&shell.state).0 {
+                            crate::screens::voice::say_locked(w, false, cx);
+                        } else {
+                            shell.set_mic(cx);
+                        }
+                    });
                 }),
-                on_deafen: Rc::new(move |_, cx| {
-                    let _ = w_deaf.update(cx, |shell, cx| shell.set_deaf(cx));
+                on_deafen: Rc::new(move |window, cx| {
+                    let w = window.window_handle().window_id();
+                    let _ = w_deaf.update(cx, |shell, cx| {
+                        if dilla_client::features::voice_moderation::own_locked(&shell.state).1 {
+                            crate::screens::voice::say_locked(w, true, cx);
+                        } else {
+                            shell.set_deaf(cx);
+                        }
+                    });
                 }),
                 on_status_open: Rc::new(move |open, _, cx| {
                     let _ =
@@ -1969,9 +2026,37 @@ impl Render for ShellView {
         // An account in no server with no conversation open: the main column is the empty view alone (Shell.tsx `main =
         // noServerState`: no channel header, no composer).
         let no_server = takeover.is_none() && channel.is_none() && no_server(&state);
+        let weak = shell.clone();
+        let weak_more = shell.clone();
+        let inbox = self.activity_view.then(|| {
+            super::activity::view(
+                &state,
+                &super::activity::Handlers {
+                    on_open: Rc::new(move |row, window, cx| {
+                        let ui = crate::screens::messages::ui::handle(window, cx);
+                        let _ = weak.update(cx, |shell, cx| shell.open_mention(row, ui, cx));
+                    }),
+                    on_more: Rc::new(move |_, cx| {
+                        let _ = weak_more.update(cx, |shell, cx| {
+                            if let Some(client) = &shell.client {
+                                let more = client.mentions().more();
+                                cx.background_spawn(async move {
+                                    let _ = more.await;
+                                })
+                                .detach();
+                            }
+                        });
+                    }),
+                },
+                window,
+                cx,
+            )
+        });
         let main = match takeover {
             Some(stage) => main.child(div().flex_1().min_h_0().flex().flex_col().child(stage)),
             // Shell.tsx checks `noServerState` before it leaves `main` null, so the no-server view wins on `/dm` too.
+            // The mentions inbox: the whole column, no header and no composer.
+            None if self.activity_view => main.child(div().flex_1().min_h_0().children(inbox)),
             None if no_server => main.child(div().flex_1().min_h_0().relative().child(log)),
             // `/dm` with no conversation open: no header and no composer, and the column says what to do (Task 9; Shell.tsx
             // left it null).
@@ -2332,6 +2417,19 @@ fn start_dm_call(id: ChannelId, window: &mut Window, cx: &mut gpui::App) {
 
 /// `/dm` with no conversation open draws no header and no composer, only the "Pick a conversation or start one" state.
 /// The caller has already answered the no-server state, which Shell.tsx checks first.
+/// A mention as the palette's message hit: opening it is opening a search result at that message.
+fn mention_hit(row: &dilla_client::state::MentionRow) -> dilla_client::state::search::SearchHit {
+    dilla_client::state::search::SearchHit {
+        channel: row.channel,
+        community: row.community,
+        seq: row.seq,
+        snippet: String::new(),
+        author: None,
+        ts: Some(row.ts),
+        thread_root: row.thread_root,
+    }
+}
+
 fn dm_home_is_empty(dm_view: bool, has_channel: bool) -> bool {
     dm_view && !has_channel
 }
@@ -2787,6 +2885,80 @@ mod tests {
                     channel: Some(ChannelId([2; 16])),
                 })
             );
+        });
+    }
+
+    fn mention(
+        channel: u8,
+        community: Option<u8>,
+        root: Option<u8>,
+    ) -> dilla_client::state::MentionRow {
+        dilla_client::state::MentionRow {
+            channel: ChannelId([channel; 16]),
+            community: community.map(|c| CommunityId([c; 16])),
+            seq: 3,
+            msg_id: dilla_client::state::MessageId([9; 16]),
+            thread_root: root.map(|r| dilla_client::state::MessageId([r; 16])),
+            sender: dilla_client::state::UserId([7; 16]),
+            ts: 3,
+            unread: true,
+            excerpt: "hi".into(),
+        }
+    }
+
+    /// The `@` tile opens the inbox: no conversation is open under it, and no server is the selected one.
+    #[gpui::test]
+    fn the_inbox_is_a_route_with_no_conversation_under_it(cx: &mut gpui::TestAppContext) {
+        let (shell, vcx) = two_server_shell(cx);
+        shell.update(vcx, |s, cx| {
+            s.select(ChannelId([3; 16]), cx);
+            s.navigate(Route::Activity, cx);
+            assert!(s.activity_view && s.channel.is_none() && !s.dm_view);
+        });
+        vcx.run_until_parked();
+        shell.update(vcx, |s, cx| {
+            assert!(
+                s.channel.is_none(),
+                "the state settle opens no channel under it"
+            );
+            assert_eq!(
+                s.back(cx).map(|r| matches!(r, Route::Channel { .. })),
+                Some(true)
+            );
+            assert!(!s.activity_view && s.channel == Some(ChannelId([3; 16])));
+        });
+    }
+
+    #[gpui::test]
+    fn opening_a_channel_mention_routes_and_jumps(cx: &mut gpui::TestAppContext) {
+        let (shell, vcx) = two_server_shell(cx);
+        shell.update(vcx, |s, cx| {
+            s.navigate(Route::Activity, cx);
+            // A mention in the other server's #4: its channel opens through the search path (which scrolls to the message
+            // once the log holds it; a fixture has no client to load it).
+            let outcome = s.open_mention(&mention(4, Some(5), None), None, cx);
+            assert!(matches!(outcome, NavOutcome::Done));
+            assert!(!s.activity_view);
+            assert_eq!(s.channel, Some(ChannelId([4; 16])));
+            assert_eq!(
+                s.route(),
+                &Route::Channel {
+                    community: CommunityId([5; 16]),
+                    channel: Some(ChannelId([4; 16])),
+                }
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn opening_a_thread_mention_opens_its_thread(cx: &mut gpui::TestAppContext) {
+        let (shell, vcx) = two_server_shell(cx);
+        shell.update(vcx, |s, cx| {
+            s.navigate(Route::Activity, cx);
+            let outcome = s.open_mention(&mention(4, Some(5), Some(8)), None, cx);
+            assert!(matches!(outcome, NavOutcome::Done));
+            assert_eq!(s.channel, Some(ChannelId([4; 16])));
+            assert!(crate::screens::threads::is_open(&s.slot_cx(), cx));
         });
     }
 
