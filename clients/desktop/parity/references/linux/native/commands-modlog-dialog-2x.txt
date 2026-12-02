@@ -11,13 +11,14 @@ Midgard Crew
 ·
 0 in voice
 Moderation log
-MC
 general
 MI
 11:08
 AFK
+MC
 Load automatic cases
 Load manual evidence
+Load voice actions
 BJ
 11:08
 Close

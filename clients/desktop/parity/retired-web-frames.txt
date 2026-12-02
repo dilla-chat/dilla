@@ -67,3 +67,8 @@ threads/reply-chip-b
 threads/reply-compact
 voice/stage-b
 shell/channel-view-b
+members/context-menu
+members/context-menu-b
+members/moderation-dialog
+members/moderation-dialog-b
+members/profile-card

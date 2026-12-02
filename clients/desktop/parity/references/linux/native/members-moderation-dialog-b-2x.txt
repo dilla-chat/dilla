@@ -1,0 +1,72 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+12
+Members
+The Long Fellowship…
+1 online
+·
+0 in voice
+ONLINE — 1
+Kick Gunnar from The Long Fellowship	of the Northern Harbour?
+general
+Ada Lovelace-Byron o…
+GU
+AL
+idle
+AFK
+TL
+Gunnar leaves every channel and call of The Long	Fellowship of the Northern Harbour at once. They	can join again with an invite. Messages they	already received stay on their devices.
+OFFLINE — 11
+Astrid
+AS
+offline
+Björn
+BJ
+offline
+Cancel
+Kick
+Freya
+FR
+offline
+Gunnar
+GU
+offline
+Ingrid
+IN
+offline
+Leif
+LE
+offline
+Mira
+MI
+offline
+Ragnar
+RA
+offline
+Sigrid
+SI
+offline
+Tove
+TO
+offline
+Ulf
+UL
+offline
+Welcome to #general
+This is the start of #general.
+TODAY
+Mira
+MI
+11:07
+the tide turns at noon
+›
+Message #general
+send ↵
+Ada Lovelace-B…
+AL
+⇧↵ new line
+idle

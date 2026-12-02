@@ -141,14 +141,30 @@ under the `native/<name>` limits of this file (the Linux ones, none set per scre
 deleted (`polls/card-b`'s sidecar stays: `fixture/polls.rs` reads its time shift). A golden is blessed with
 `DILLA_PARITY_BLESS=1` and looked at by eye.
 
-Not retired, though they fail with the rail: `members/moderation-dialog` and `members/moderation-dialog-b`. Their whole-frame
-score less the rail is 0.84 and 0.90 % against 0.5 %, so something other than the rail moved; they wait for their owner.
-`members/context-menu`, `members/context-menu-b` and `members/profile-card` were retired first and then un-retired: with the
-rail column of the new frame put into a copy of the old web frame (a scratch run of every retired screen, under its own gates:
-65 of 68 pass), they still fail (chrome 0.2065 % and 0.2652 %, colour 0.92 %), so the members area moved too (the moderator
-controls). Their web frames are back and they fail until their owner re-shoots or retires them.
+Retired later (ruling R28, extending "Retire web frames", batch 4 final wave): `members/context-menu`,
+`members/context-menu-b`, `members/profile-card`, `members/moderation-dialog` and `members/moderation-dialog-b`. Their web
+frames missed by more than the rail, and every difference beyond it was looked at (web frame against native render) and is an
+approved batch-4 feature, which the scrapped web client can never show:
 
-Retired (65): `app/toast`, `attachments/cards`, `attachments/media-player`, `attachments/media-player-b`, `commands/private-result`, `commands/reminders-b`, `members/pane`, `members/pane-b`, `members/profile-card-b`, `messages/code-block`, `messages/code-block-b`, `messages/compact`, `messages/conversation-actions`, `messages/conversation-actions-b`, `messages/edit`, `messages/edit-b`, `messages/log-earlier`, `messages/log-earlier-b`, `messages/mention`, `messages/mention-b`, `messages/moderate-remove`, `messages/moderate-remove-b`, `messages/reply-compose`, `messages/reply-compose-b`, `messages/slow-mode`, `messages/slow-mode-b`, `messages/typing`, `messages/typing-several`, `notify/dm-badge`, `notify/dm-badge-b`, `notify/unread-badge`, `polls/card`, `polls/card-b`, `polls/dialog`, `polls/fallback`, `polls/fallback-b`, `reactions/bar`, `reactions/emoji-grid-b`, `ring/afk`, `ring/banner`, `search/palette`, `search/palette-b`, `search/results`, `search/results-b`, `search/scope-settings`, `search/scope-settings-b`, `shell/categories`, `shell/categories-b`, `shell/conversation`, `shell/conversation-b`, `shell/header-tooltip`, `shell/header-tooltip-b`, `shell/panes-resized`, `shell/panes-resized-b`, `shell/reconnecting`, `threads/count`, `threads/count-b`, `threads/pane-compact`, `threads/pane-open`, `threads/poll-card`, `threads/reply-chip`, `threads/reply-chip-b`, `threads/reply-compact`, `voice/stage-b`, `shell/channel-view-b`.
+- `members/context-menu`, `members/context-menu-b`: the person menu's **Block** item (batch 4 Task 15) under Edit roles,
+  which lengthens the menu by one row.
+- `members/profile-card`: the profile card's **Block** button (Task 15) beside Message, Roles and Edit, which narrows the
+  Message button.
+- `members/moderation-dialog`, `members/moderation-dialog-b`: the same Block item moved the fixture's keyboard path (seven
+  Downs from Profile) from **Kick** to **Text timeout**, so the new frame showed the timeout dialog. Each fixture takes one more
+  Down, so the native golden shows the Kick dialog its web frame showed; the dialog itself is unchanged.
+- Present before batch 4 and within the gates then, so not new: the own user panel reads "idle" where the web frame reads
+  "online" (the native golden of `members/profile-card-native` at the batch's base has it too), and the long server name is
+  cut with "…" where the web frame clipped it.
+
+Their web frames and sidecars are deleted and each is held to `native/members-<name>` (blessed, looked at). No limit was
+raised.
+
+Re-blessed in the same wave (no web frame involved): `native/commands-modlog-dialog` (the rail, and the **Load voice
+actions** button of Task 10) and `native/user-settings-sign-in` (its PNG had been blessed outside the fixture's UTC pin in
+polish batch 2: it read 13:08 where its sidecar and every run read 11:08).
+
+Retired (70): `app/toast`, `attachments/cards`, `attachments/media-player`, `attachments/media-player-b`, `commands/private-result`, `commands/reminders-b`, `members/pane`, `members/pane-b`, `members/profile-card-b`, `messages/code-block`, `messages/code-block-b`, `messages/compact`, `messages/conversation-actions`, `messages/conversation-actions-b`, `messages/edit`, `messages/edit-b`, `messages/log-earlier`, `messages/log-earlier-b`, `messages/mention`, `messages/mention-b`, `messages/moderate-remove`, `messages/moderate-remove-b`, `messages/reply-compose`, `messages/reply-compose-b`, `messages/slow-mode`, `messages/slow-mode-b`, `messages/typing`, `messages/typing-several`, `notify/dm-badge`, `notify/dm-badge-b`, `notify/unread-badge`, `polls/card`, `polls/card-b`, `polls/dialog`, `polls/fallback`, `polls/fallback-b`, `reactions/bar`, `reactions/emoji-grid-b`, `ring/afk`, `ring/banner`, `search/palette`, `search/palette-b`, `search/results`, `search/results-b`, `search/scope-settings`, `search/scope-settings-b`, `shell/categories`, `shell/categories-b`, `shell/conversation`, `shell/conversation-b`, `shell/header-tooltip`, `shell/header-tooltip-b`, `shell/panes-resized`, `shell/panes-resized-b`, `shell/reconnecting`, `threads/count`, `threads/count-b`, `threads/pane-compact`, `threads/pane-open`, `threads/poll-card`, `threads/reply-chip`, `threads/reply-chip-b`, `threads/reply-compact`, `voice/stage-b`, `shell/channel-view-b`, `members/context-menu`, `members/context-menu-b`, `members/moderation-dialog`, `members/moderation-dialog-b`, `members/profile-card`.
 
 ## Text sidecars (desktop polish 2)
 

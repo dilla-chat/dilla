@@ -352,6 +352,10 @@
     },
     {
       "do": "key",
+      "chord": "down"
+    },
+    {
+      "do": "key",
       "chord": "enter"
     },
     {
