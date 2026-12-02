@@ -144,6 +144,13 @@ pub fn assert_screen_with(
 ) -> Result<ScreenReport, ParityFailure> {
     let os = Os::current();
     let loaded = fixture::load(fixture, os).map_err(|e| fixture_failure(e.to_string(), fixture))?;
+    // A retired web frame: the screen is held to its GPUI golden instead (retired-web-frames.txt).
+    if RETIRED_WEB_FRAMES
+        .lines()
+        .any(|l| l.trim() == loaded.fixture.name)
+    {
+        return assert_native_screen_of_fixture(fixture, &loaded.fixture.name.replace('/', "-"));
+    }
     // The sidecar is what ties a reference to the fixture it was shot from; a reference without one is unchecked.
     let Some(shot) = &loaded.shot else {
         return Err(fixture_failure(
@@ -249,8 +256,54 @@ pub fn assert_native_screen_at(
             env: &[],
             tag: "",
             rule,
+            rest: true,
         },
         prepare,
+    )
+}
+
+/// The fixtures whose web frame was retired (Jonas, 2026-12-02): one fixture name a line. [`assert_screen`] holds each to
+/// the GPUI golden `native/<name with / as ->` instead ([`assert_native_screen_of_fixture`]).
+const RETIRED_WEB_FRAMES: &str = include_str!("../retired-web-frames.txt");
+
+/// [`assert_native_screen`] for a screen whose web frame was retired: the golden is the GPUI frame of the fixture's own
+/// steps, replayed as [`assert_screen`] replays them, with the pointer resting before the frame under the same rule.
+/// `DILLA_PARITY_BLESS` writes the golden: look at it before committing it.
+pub fn assert_native_screen_of_fixture(
+    fixture: &Path,
+    golden: &str,
+) -> Result<ScreenReport, ParityFailure> {
+    let loaded = fixture::load(fixture, Os::current())
+        .map_err(|e| fixture_failure(e.to_string(), fixture))?;
+    let root = std::env::var_os(NATIVE_ROOT_VAR)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("references/linux/native"));
+    let bless = match std::env::var("DILLA_PARITY_BLESS") {
+        Err(_) => Bless::Off,
+        Ok(v) if v == "text" => Bless::TextOnly,
+        Ok(_) => Bless::All,
+    };
+    let rest = !loaded
+        .fixture
+        .steps
+        .iter()
+        .any(|s| matches!(s, Step::Hover { .. }));
+    native_screen(
+        &root,
+        bless,
+        fixture,
+        golden,
+        Run {
+            env: &[],
+            tag: "",
+            rule: text_rule_of(Os::current()),
+            rest,
+        },
+        |driver| {
+            for step in &loaded.fixture.steps {
+                replay(driver, step);
+            }
+        },
     )
 }
 
@@ -277,6 +330,7 @@ pub fn assert_native_screen_with(
             env,
             tag,
             rule: TextRule::WholeLines,
+            rest: true,
         },
         prepare,
     )
@@ -392,6 +446,8 @@ struct Run<'a> {
     env: &'a [(&'a str, &'a str)],
     tag: &'a str,
     rule: TextRule,
+    /// The pointer goes off the content before the frame (not after a hover step, which keeps it where it put it).
+    rest: bool,
 }
 
 fn native_screen(
@@ -399,7 +455,12 @@ fn native_screen(
     bless: Bless,
     fixture: &Path,
     golden: &str,
-    Run { env, tag, rule }: Run<'_>,
+    Run {
+        env,
+        tag,
+        rule,
+        rest,
+    }: Run<'_>,
     prepare: impl FnOnce(&mut Driver),
 ) -> Result<ScreenReport, ParityFailure> {
     let os = Os::current();
@@ -412,7 +473,9 @@ fn native_screen(
         .expect("a fixture launch answers `fixture`");
     driver.wait_idle();
     prepare(&mut driver);
-    driver.rest();
+    if rest {
+        driver.rest();
+    }
     driver.wait_idle();
     let shot = driver.screenshot();
     let drawn = driver.text_lines();

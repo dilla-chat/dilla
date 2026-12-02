@@ -123,6 +123,29 @@ when it captures and shows the resting -48. It is the fixture's noise floor at c
 `left: ${threshold - MIN}%` of the meter's width on both sides (`SensitivityMeter::line_fraction`, `threshold_x_is_proportional`).
 The screens pass the shared gate (chrome 0.1638 / 0.0877).
 
+## Retired web frames (the rail change, Jonas 2026-12-02)
+
+The desktop rail gained the `@` tile (the unread mention count, opening the mentions inbox) under the DMs tile, and the DMs
+tile's glyph became messages-square (Jonas approved both). The web client's frames have one tile and the old glyph, so every
+screen whose rail is in the shot now misses its web reference by the rail's pixels. Jonas, 2026-12-02 ("Retire web frames"):
+those screens drop the web comparison and are held to their own GPUI golden, as `commands/reminders` and `shell/channel-view`
+were in the open-source pass. **No limit was raised.**
+
+Each name below fails its Linux gate only because of the rail. The check: the rail column (x < 112 px, below the top bar) holds
+12 000 to 14 000 pixels over the gate's delta against the web frame, 0.22 to 0.34 % of the frame; the screen's measured
+score less that (an estimate: the gates mask text, the rail count does not) is 0.03 to 0.19 % for the chrome gate (limit 0.2 %), 0.21 to 0.31 % for the whole-frame gate (limit 0.5 %) and
+0.14 % for `polls/card`'s colour gate (limit 0.3 %), which is what each passed with before. The list is
+`parity/retired-web-frames.txt` (one fixture name a line); `assert_screen` sends each name to
+`assert_native_screen_of_fixture`, which replays the fixture's own steps and compares with `native/<name, / as ->-2x.png`
+under the `native/<name>` limits of this file (the Linux ones, none set per screen). The web frames and their sidecars are
+deleted (`polls/card-b`'s sidecar stays: `fixture/polls.rs` reads its time shift). A golden is blessed with
+`DILLA_PARITY_BLESS=1` and looked at by eye.
+
+Not retired, though they fail with the rail: `members/moderation-dialog` and `members/moderation-dialog-b`. Their whole-frame
+score less the rail is 0.84 and 0.90 % against 0.5 %, so something other than the rail moved; they wait for their owner.
+
+Retired (68): `app/toast`, `attachments/cards`, `attachments/media-player`, `attachments/media-player-b`, `commands/private-result`, `commands/reminders-b`, `members/context-menu`, `members/context-menu-b`, `members/pane`, `members/pane-b`, `members/profile-card`, `members/profile-card-b`, `messages/code-block`, `messages/code-block-b`, `messages/compact`, `messages/conversation-actions`, `messages/conversation-actions-b`, `messages/edit`, `messages/edit-b`, `messages/log-earlier`, `messages/log-earlier-b`, `messages/mention`, `messages/mention-b`, `messages/moderate-remove`, `messages/moderate-remove-b`, `messages/reply-compose`, `messages/reply-compose-b`, `messages/slow-mode`, `messages/slow-mode-b`, `messages/typing`, `messages/typing-several`, `notify/dm-badge`, `notify/dm-badge-b`, `notify/unread-badge`, `polls/card`, `polls/card-b`, `polls/dialog`, `polls/fallback`, `polls/fallback-b`, `reactions/bar`, `reactions/emoji-grid-b`, `ring/afk`, `ring/banner`, `search/palette`, `search/palette-b`, `search/results`, `search/results-b`, `search/scope-settings`, `search/scope-settings-b`, `shell/categories`, `shell/categories-b`, `shell/conversation`, `shell/conversation-b`, `shell/header-tooltip`, `shell/header-tooltip-b`, `shell/panes-resized`, `shell/panes-resized-b`, `shell/reconnecting`, `threads/count`, `threads/count-b`, `threads/pane-compact`, `threads/pane-open`, `threads/poll-card`, `threads/reply-chip`, `threads/reply-chip-b`, `threads/reply-compact`, `voice/stage-b`, `shell/channel-view-b`.
+
 ## Text sidecars (desktop polish 2)
 
 The gates above all mask the pixels inside text boxes, so a wrong or missing string passes them. A native golden

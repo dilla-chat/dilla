@@ -1,0 +1,55 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+Midgard Crew
+general
+Threads
+3
+Thread
+#general
+1 online
+·
+0 in voice
+Ada
+11:08
+AD
+release plan: cut on friday, voice	e2e on all three platforms first
+general
+AFK
+MC
+2 REPLIES
+Björn
+11:08
+BJ
+friday works for me, I will watch	the macos run
+Ada
+11:08
+AD
+great, ping me when it is green
+Welcome to #general
+This is the start of #general.
+TODAY
+Ada
+AD
+11:08
+release plan: cut on friday, voice e2e on all three platforms first
+2 replies
+· last 11:08
+Mira
+MI
+11:08
+I pushed the fix for the sealed-command retry
+Björn
+BJ
+11:08
+on it, give me ten minutes
+›
+Message #general
+send ↵
+Ada
+⇧↵ new line
+›
+Reply in thread
+AD
+idle

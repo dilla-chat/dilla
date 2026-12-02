@@ -12,7 +12,6 @@ linu
 ·
 0 in voice
 Delete this message?
-MC
 Mir
 general
 MI
@@ -20,6 +19,7 @@ MI
 This permanently deletes your message.
 I p	it
 AFK
+MC
 Bjö
 Cancel
 Delete

@@ -12,7 +12,6 @@ Midgard Crew
 0 in voice
 ONLINE — 1
 Create a role panel
-MC
 general
 BOT
 Ada
@@ -20,6 +19,7 @@ AD
 idle
 news
 Destination channel
+MC
 BOTS — 1
 AFK
 general

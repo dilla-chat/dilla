@@ -1,0 +1,62 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+3
+Members
+Midgard Crew
+1 online
+·
+0 in voice
+ONLINE — 1
+general
+Ada
+AD
+idle
+AFK
+MC
+OFFLINE — 2
+Björn
+BJ
+offline
+Mira
+MI
+offline
+Welcome to #general
+This is the start of #general.
+TODAY
+Mira
+MI
+11:08
+the sealed-command retry fix is in review: it changes how the bot re-sends a command whose first	attempt timed out on a flaky link, and it needs a second pair of eyes before merge
+Björn
+BJ
+11:08
+on it, give me ten minutes
+Mira
+the sealed-command retry fix is in review: it changes how the bot re-sends a command whose first attempt timed
+MI
+Ada
+AD
+11:08
+thanks both. I will cut the release once it is merged and the e2e run on all three platforms is green	again, so nobody needs to wait around for me
+Ada
+thanks both. I will cut the release once it is merged and the e2e run on all three platforms is green again, so
+AD
+Björn
+BJ
+11:08
+ship it
+Mira
+MI
+11:08
+done
+›
+Message #general
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

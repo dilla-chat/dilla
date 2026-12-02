@@ -1,0 +1,68 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+4
+Thread
+Midgard Crew
+#general
+1 online
+·
+0 in voice
+Ada
+11:08
+AD
+release plan: cut on friday, voice	e2e on all three platforms first
+general
+BOT
+AFK
+MC
+3 REPLIES
+Björn
+11:08
+BJ
+friday works for me, I will watch	the macos run
+Ada
+11:08
+AD
+great, ping me when it is green
+Dilla Bot
+11:08
+BOT
+DB
+Mira asked:
+What should we raid on	Friday?
+Welcome to #general
+the bridge
+0%
+This is the start of #general.
+the harbour
+0%
+TODAY
+Open for 24 hours · pick	one · 0 voters
+Ada
+Close poll
+AD
+11:08
+release plan: cut on friday, voice e2e on all three platforms first
+3 replies
+· last 11:08
+Mira
+MI
+11:08
+I pushed the fix for the sealed-command retry
+Björn
+BJ
+11:08
+on it, give me ten minutes
+›
+Message #general
+send ↵
+Mira
+⇧↵ new line
+›
+Reply in thread
+MI
+idle

@@ -1,0 +1,55 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+4
+Members
+Midgard Crew
+1 online
+·
+0 in voice
+ONLINE — 1
+general
+BOT
+Mira
+MI
+idle
+AFK
+MC
+BOTS — 1
+Dilla Bot
+BOT
+DB
+idle
+OFFLINE — 2
+Ada
+AD
+offline
+Welcome to #general
+Björn
+BJ
+This is the start of #general.
+offline
+TODAY
+Ada
+AD
+11:05
+raid tonight at 20:00? bring the good shields
+Björn
+BJ
+11:06
+in. last time the bridge troll took everything we had
+Dilla Bot
+BOT
+DB
+11:08
+What should we raid on Friday?	the bridge	the harbour	Vote with /poll vote.	Closes: Fri 15 Jan, 09:00 UTC
+›
+Message #general
+send ↵
+Mira
+MI
+⇧↵ new line
+idle
