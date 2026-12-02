@@ -600,6 +600,7 @@ impl Client {
             own_device: device_id,
             focus: None,
             held: None,
+            settling: None,
             pages: HashMap::new(),
             not_member: HashSet::new(),
             resyncing: HashSet::new(),
@@ -613,7 +614,6 @@ impl Client {
             structure: StructureOrder::default(),
             removals: RemovalGate::default(),
             taps,
-            settling: None,
         };
         runtime.spawn(watch_poison(
             publisher.core.clone(),
@@ -1560,6 +1560,10 @@ struct Publisher {
     focus: Option<ChannelId>,
     /// The channel "Mark unread" holds (top level): nothing marks it read until focus moves.
     held: Option<DividerKey>,
+    /// A channel focused before the first ready (the launch's restored focus) whose backlog has not arrived: the first
+    /// rows that do are what the divider marks, so the divider is taken when they come, before the auto-read. Ends with
+    /// the capture or when focus moves.
+    settling: Option<ChannelId>,
     /// The open conversations and their pages (controller.ts `open`, `OpenChannel.limit`): a channel not listed reads one
     /// page.
     pages: HashMap<ChannelId, OpenPage>,
@@ -1573,9 +1577,6 @@ struct Publisher {
     self_removed: Arc<Mutex<SelfRemoved>>,
     /// The last removal notice's id.
     removal_seq: u64,
-    /// A channel focused before the first ready (the launch's restored focus) whose backlog has not arrived: the first rows that do are what the divider marks, so
-    /// the divider is taken when they come, before the auto-read. Ends with the capture or when focus moves.
-    settling: Option<ChannelId>,
     /// The renewals of refused sessions (one per ready, one at a time).
     renew: RenewGate,
     /// The account's upkeep, started on every ready.
@@ -1800,6 +1801,7 @@ impl Publisher {
                             if self.held.is_some_and(|h| Some(h.channel) != channel) {
                                 self.held = None;
                             }
+                            self.settling = None;
                         }
                         if let Some(c) = channel {
                             if self.held
@@ -1810,19 +1812,6 @@ impl Publisher {
                             {
                                 if moved {
                                     self.capture_divider(c).await;
-                                }
-                            }
-                            self.settling = None;
-                            groups.insert([0; 16]);
-                        }
-                    }
-                    Update::MarkUnread(channel, seq, done) => {
-                        let _ = done.send(self.mark_unread(channel, seq).await);
-                        groups.insert([0; 16]);
-                    }
-                    Update::MarkRead(channel, done) => {
-                        let _ = done.send(self.mark_read(channel).await);
-                        groups.insert([0; 16]);
                                     // Focus at launch comes before the backlog: wait for it to take the divider.
                                     let key = DividerKey {
                                         channel: c,
@@ -1836,6 +1825,18 @@ impl Publisher {
                                 }
                                 if self.settling != Some(c) {
                                     let _ = self.mark_read(c).await;
+                                }
+                            }
+                            groups.insert([0; 16]);
+                        }
+                    }
+                    Update::MarkUnread(channel, seq, done) => {
+                        let _ = done.send(self.mark_unread(channel, seq).await);
+                        groups.insert([0; 16]);
+                    }
+                    Update::MarkRead(channel, done) => {
+                        let _ = done.send(self.mark_read(channel).await);
+                        groups.insert([0; 16]);
                     }
                     Update::PageOpened(channel) => {
                         // controller.ts `openOnce` (4395): every open starts the conversation at one page.
