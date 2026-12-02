@@ -26,9 +26,10 @@ use crate::http::routes::{self as r, lookup};
 use crate::seams::Route;
 use crate::state::bot_admin::{
     BOT_STATUS_READ, BotCatalog, BotPageStatus, BotWebhook, Installation, MODERATION_CASES,
-    MODERATION_EVIDENCE, MUSIC_IDLE_MINUTES, MUSIC_VOLUMES, MUTATIONS, ModerationPage,
-    PROVIDER_STALE_S, PROVIDER_STATUS, ProviderStatusState, decode_bot_status, decode_bot_webhooks,
-    decode_installation, decode_moderation_page, decode_music_provider_status, sealed_operation,
+    MODERATION_EVIDENCE, MODERATION_VOICE, MUSIC_IDLE_MINUTES, MUSIC_VOLUMES, MUTATIONS,
+    ModerationPage, PROVIDER_STALE_S, PROVIDER_STATUS, ProviderStatusState, decode_bot_status,
+    decode_bot_webhooks, decode_installation, decode_moderation_page, decode_music_provider_status,
+    decode_voice_page, sealed_operation,
 };
 use crate::state::server_admin::WelcomeSettings;
 use crate::state::{ChannelId, CommunityId, hex};
@@ -1142,10 +1143,11 @@ impl BotAdmin {
         })
     }
 
-    // ---- the moderation log (operations 60 and 64) ----
+    // ---- the moderation log (operations 60, 64 and 65) ----
 
-    /// Reads one page of the moderation log: automatic cases (`MODERATION_CASES`) or manual evidence
-    /// (`MODERATION_EVIDENCE`). A refusal comes back as its v1 status with no rows.
+    /// Reads one page of the moderation log: automatic cases (`MODERATION_CASES`), manual evidence
+    /// (`MODERATION_EVIDENCE`) or voice actions (`MODERATION_VOICE`, into the page's `voice`). A refusal comes back as
+    /// its v1 status with no rows.
     pub fn moderation_page(
         &self,
         community: CommunityId,
@@ -1154,7 +1156,7 @@ impl BotAdmin {
     ) -> oneshot::Receiver<Result<ModerationPage, ClientError>> {
         let this = self.clone();
         self.spawn(async move {
-            if operation != MODERATION_CASES && operation != MODERATION_EVIDENCE {
+            if ![MODERATION_CASES, MODERATION_EVIDENCE, MODERATION_VOICE].contains(&operation) {
                 return Err(ClientError::Sync(
                     "E_ROUTE_INPUT: moderation operation".to_owned(),
                 ));
@@ -1178,7 +1180,17 @@ impl BotAdmin {
                 return Ok(ModerationPage {
                     status: result.status,
                     cases: Vec::new(),
+                    voice: Vec::new(),
                     next_cursor: None,
+                });
+            }
+            if operation == MODERATION_VOICE {
+                let (voice, next_cursor) = decode_voice_page(&result.data).map_err(decode_err)?;
+                return Ok(ModerationPage {
+                    status: 0,
+                    cases: Vec::new(),
+                    voice,
+                    next_cursor,
                 });
             }
             let (cases, next_cursor) =
@@ -1186,6 +1198,7 @@ impl BotAdmin {
             Ok(ModerationPage {
                 status: 0,
                 cases,
+                voice: Vec::new(),
                 next_cursor,
             })
         })

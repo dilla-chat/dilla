@@ -284,7 +284,7 @@ func TestStateScanRejectsOrderingAndLocalInvalidInputDoesNotDispatch(t *testing.
 	if _, err := c.StateScan(context.Background(), 1, nil, 10); err == nil {
 		t.Fatal("unordered scan accepted")
 	}
-	if _, err := c.StateGet(context.Background(), 10, []byte("k")); err == nil {
+	if _, err := c.StateGet(context.Background(), 11, []byte("k")); err == nil {
 		t.Fatal("invalid local area accepted")
 	}
 	if len(f.calls) != 1 {

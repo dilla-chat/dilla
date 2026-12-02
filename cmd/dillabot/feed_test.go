@@ -330,6 +330,10 @@ func (f *recordingFeed) ChannelGroup(context.Context, ChannelGroupEvent) {}
 func (f *recordingFeed) BotChannel(_ context.Context, _, channel id.ID, _, _ bool) {
 	f.note(channel.String())
 }
+func (f *recordingFeed) VoiceModeration(_ context.Context, ev VoiceModerationEvent) error {
+	f.note("voice:" + ev.Event.String())
+	return nil
+}
 func (f *recordingFeed) SnapshotDone(context.Context) {
 	f.mu.Lock()
 	f.done++

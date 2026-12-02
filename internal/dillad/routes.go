@@ -122,6 +122,11 @@ func mountPlanTwo(mux *server.Mux, p planTwo) (*api.Calls, *api.Roles) {
 	// tells the user it removed once.
 	notify := api.NewStructureNotifier(p.gw, repo, log).WithBotFeed(p.botFeed)
 	calls.WithAFKNotify(notify)
+	// Batch 4: each voice moderation action reaches the community's Bot (feed kind 11), which seals it into a
+	// moderation case.
+	if vf, ok := p.botFeed.(api.VoiceModerationFeed); ok {
+		calls.WithVoiceModerationFeed(vf)
+	}
 	// AW2: the away roster's changes go out as op 55 to the AFK channel's audience, and a mark needs
 	// the user to hold a gateway connection (Q2). The calls left live in AFK channels end in
 	// New, after the delivery service starts (EndAFKCalls).

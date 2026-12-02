@@ -19,6 +19,7 @@ fn a_moderation_case_keeps_its_reason_excerpt_and_actor_out_of_debug() {
     let page = ModerationPage {
         status: 1,
         cases: vec![case.clone()],
+        voice: Vec::new(),
         next_cursor: None,
     };
     for shown in [format!("{case:?}"), format!("{page:#?}")] {
@@ -310,6 +311,81 @@ fn a_case_from_another_community_and_a_malformed_page_are_refused() {
     let nine: Vec<Value> = (0..9).map(|_| case_row(&hex_of(0x11))).collect();
     let too_many = arr_of(vec![u(1), arr_of(nine), Value::Null]).encode();
     assert!(decode_moderation_page(MODERATION_CASES, &too_many, &community()).is_err());
+}
+
+fn voice_row(event: u8, action: u64, to: Value) -> Value {
+    arr_of(vec![
+        b(event),
+        b(0xa1),
+        b(0xa2),
+        u(action),
+        b(0xc1),
+        to,
+        u(1_800_000_000 + u64::from(event)),
+    ])
+}
+
+/// Batch 4: the voice page (operation 65) decodes every action, a move with its destination, the cursor as hex.
+#[test]
+fn voice_page_decodes_every_action() {
+    assert_eq!(MODERATION_VOICE, 65);
+    assert_eq!(sealed_operation(MODERATION_VOICE), 165);
+    let rows: Vec<Value> = (1..=6u8)
+        .map(|n| {
+            let to = if n == 5 { b(0xc2) } else { Value::Null };
+            voice_row(n, u64::from(n), to)
+        })
+        .collect();
+    let data = arr_of(vec![u(1), arr_of(rows), Value::Bytes(vec![0x0f])]).encode();
+    let (cases, cursor) = decode_voice_page(&data).unwrap();
+    assert_eq!(cursor.as_deref(), Some("0f"));
+    let actions: Vec<VoiceAction> = cases.iter().map(|c| c.action).collect();
+    assert_eq!(
+        actions,
+        [
+            VoiceAction::Mute,
+            VoiceAction::Unmute,
+            VoiceAction::Deafen,
+            VoiceAction::Undeafen,
+            VoiceAction::Move,
+            VoiceAction::Disconnect,
+        ]
+    );
+    let moved = &cases[4];
+    assert_eq!(
+        moved,
+        &VoiceCase {
+            key: format!("voice:{}", hex_of(5)),
+            actor: UserId([0xa1; 16]),
+            target: UserId([0xa2; 16]),
+            action: VoiceAction::Move,
+            channel: ChannelId([0xc1; 16]),
+            to_channel: Some(ChannelId([0xc2; 16])),
+            at: 1_800_000_005,
+        }
+    );
+    assert!(cases.iter().filter(|c| c.to_channel.is_some()).count() == 1);
+    let shown = format!("{moved:?}");
+    assert!(
+        !shown.contains(&"a1".repeat(16)) && !shown.contains(&"a2".repeat(16)),
+        "a voice case's Debug names neither the actor nor the target"
+    );
+}
+
+/// An unknown action, a move without its destination, a destination on anything else and a wrong row are refused: the
+/// page is strict.
+#[test]
+fn an_unknown_voice_action_is_refused() {
+    let page = |row: Value| arr_of(vec![u(1), arr_of(vec![row]), Value::Null]).encode();
+    assert!(decode_voice_page(&page(voice_row(1, 1, Value::Null))).is_ok());
+    assert!(decode_voice_page(&page(voice_row(1, 7, Value::Null))).is_err());
+    assert!(decode_voice_page(&page(voice_row(1, 0, Value::Null))).is_err());
+    assert!(decode_voice_page(&page(voice_row(1, 5, Value::Null))).is_err());
+    assert!(decode_voice_page(&page(voice_row(1, 6, b(2)))).is_err());
+    assert!(decode_voice_page(&page(arr_of(vec![b(1), b(2)]))).is_err());
+    let nine: Vec<Value> = (0..9).map(|n| voice_row(n, 1, Value::Null)).collect();
+    assert!(decode_voice_page(&arr_of(vec![u(1), arr_of(nine), Value::Null]).encode()).is_err());
+    assert!(decode_voice_page(&arr_of(vec![u(2), arr_of(vec![]), Value::Null]).encode()).is_err());
 }
 
 fn track_row(item: &str, video: &str, requester: Value) -> Value {

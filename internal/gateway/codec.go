@@ -177,6 +177,11 @@ const (
 	BotEventChannelOverwrites uint64 = 9
 	// BotEventMemberTimeout is `[community_id, user_id, until_unix | 0]` (Bot v2 task 15).
 	BotEventMemberTimeout uint64 = 10
+	// BotEventVoiceModeration is `[community_id, event_id, actor, target, action(uint 1..6), channel_id,
+	// to_channel_id(bstr16|null), at(uint unix s)]` (batch 4): one voice moderation action, which the Bot seals into a
+	// moderation case. Live ones are ringed; a snapshot replays the community's last 30 days (at most the newest 200).
+	// channel_id is all zero for the community-wide mute and deafen; to_channel_id is set for a move only.
+	BotEventVoiceModeration uint64 = 11
 )
 
 // BotEventPayload is op 65 bot_event's `[kind, payload]` (Bot v2 task 12).

@@ -1670,7 +1670,21 @@ pub(crate) fn moderation_log_section(
                         let ctx = ctx.clone();
                         move |_, _w, cx| load_log(wid, &ctx, modlog::Source::Manual, None, cx)
                     }),
-                ),
+                )
+                // Batch 4: the server's voice moderation actions, unless the Bot does not offer them.
+                .when(!log.voice_hidden, |row| {
+                    row.child(
+                        Button::new(
+                            "modlog-voice",
+                            label(modlog::Source::Voice, "admin.bot.moderationLog.voice"),
+                        )
+                        .disabled(sending)
+                        .on_click({
+                            let ctx = ctx.clone();
+                            move |_, _w, cx| load_log(wid, &ctx, modlog::Source::Voice, None, cx)
+                        }),
+                    )
+                }),
         );
     if access.loaded && !access.view_audit_log && log.phase == modlog::Phase::Idle {
         root = root.child(note(t("admin.bot.moderationLog.denied")));
@@ -1684,7 +1698,29 @@ pub(crate) fn moderation_log_section(
         _ => {}
     }
     if log.empty() {
-        root = root.child(note(t("admin.bot.moderationLog.empty")));
+        root = root.child(note(t(if log.source == modlog::Source::Voice {
+            "admin.bot.moderationLog.voiceEmpty"
+        } else {
+            "admin.bot.moderationLog.empty"
+        })));
+    }
+    for row in &log.voice {
+        let line = modlog::voice_line(
+            row,
+            |user| crate::screens::threads::name_of(&ctx.state, Some(community), Some(user)),
+            |channel| {
+                ctx.state
+                    .channel(channel)
+                    .map_or_else(|| "unknown".to_owned(), |c| c.name.clone())
+            },
+        );
+        root = root.child(
+            div()
+                .flex()
+                .flex_col()
+                .child(note(line))
+                .child(note(log_date(&row.at.to_string()))),
+        );
     }
     for row in &log.cases {
         let meta = crate::strings::tf(
@@ -1704,13 +1740,11 @@ pub(crate) fn moderation_log_section(
         );
     }
     if let Some(cursor) = log.more() {
-        let cursor = cursor.to_owned();
+        let (cursor, source) = (cursor.to_owned(), log.source);
         root = root.child(
             Button::new("modlog-more", t("admin.bot.moderationLog.more")).on_click({
                 let ctx = ctx.clone();
-                move |_, _w, cx| {
-                    load_log(wid, &ctx, modlog::Source::Manual, Some(cursor.clone()), cx)
-                }
+                move |_, _w, cx| load_log(wid, &ctx, source, Some(cursor.clone()), cx)
             }),
         );
     }

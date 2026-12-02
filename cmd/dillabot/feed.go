@@ -12,6 +12,10 @@ package main
 //	5 bot_channel   [community_id, channel_id, marked(uint 0|1)]
 //	6 snapshot_begin, 7 snapshot_end  [community_id]
 //	8 community     [community_id, owner_user_id]
+//	11 voice_moderation [community_id, event_id, actor, target, action(uint 1..6), channel_id, to_channel_id|null, at]
+//
+// Kinds 9 and 10 are feed_authz.go's. A kind this Bot does not know is refused by decodeFeedEvent, then acknowledged and
+// skipped (deliver), so a newer dillad's kinds never stall an older Bot.
 //
 // Acknowledgement. The gateway client acknowledges ringed frames strictly in n order (Delivery.Ack), and a resume
 // replays from the last acknowledged n. A ringed op 65 is acknowledged only once its handler has run (orderedAcks):
@@ -24,6 +28,7 @@ package main
 // (dillad refuses a resume below snapshot_end), so a half-streamed snapshot is never applied.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -48,7 +53,20 @@ const (
 	feedSnapshotBegin uint64 = 6
 	feedSnapshotEnd   uint64 = 7
 	feedCommunity     uint64 = 8
+	// feedVoiceModeration (batch 4) is one voice moderation action; the Bot seals it into a voice case.
+	feedVoiceModeration uint64 = 11
 )
+
+// VoiceModerationEvent is a voice_moderation kind: Channel is all zero for the community-wide mute and deafen, To is set
+// for a move only, At is unix seconds. A snapshot replays the community's last 30 days, so one action can arrive again;
+// the handler de-duplicates by Event.
+type VoiceModerationEvent struct {
+	Community, Event, Actor, Target, Channel id.ID
+	To                                       *id.ID
+	Action                                   uint8
+	At                                       uint64
+	Snapshot                                 bool
+}
 
 // MemberEvent is a member kind: Joined false is a leave, kick or ban. Snapshot marks an event of a cold-start snapshot,
 // which states the current membership rather than a join.
@@ -94,6 +112,9 @@ type Feed interface {
 	Community(ctx context.Context, community, owner id.ID, snapshot bool)
 	ChannelGroup(ctx context.Context, ev ChannelGroupEvent)
 	BotChannel(ctx context.Context, community, channel id.ID, marked, snapshot bool)
+	// VoiceModeration returns an error only for a transient failure (the helper's state unavailable): the feed then
+	// applies it again on a backoff.
+	VoiceModeration(ctx context.Context, ev VoiceModerationEvent) error
 	SnapshotDone(ctx context.Context)
 }
 
@@ -111,6 +132,7 @@ type feedEvent struct {
 	owner        id.ID
 	fromSnapshot bool
 	authz        authzFeedEvent // kinds 9 and 10 (Task 15, feed_authz.go)
+	voice        VoiceModerationEvent
 }
 
 var errFeedShape = errors.New("bot feed: malformed bot_event")
@@ -148,6 +170,9 @@ func decodeFeedEvent(payload []cbor.RawMessage) (feedEvent, error) {
 	}
 	if kind == feedChannelOverwrites || kind == feedMemberTimeout {
 		return decodeAuthzFeedEvent(kind, body) // Task 15, feed_authz.go
+	}
+	if kind == feedVoiceModeration {
+		return decodeVoiceFeedEvent(body)
 	}
 	want := map[uint64]int{feedDeviceList: 2, feedMember: 4, feedRole: 4, feedChannelGroup: 4, feedBotChannel: 3,
 		feedSnapshotBegin: 1, feedSnapshotEnd: 1, feedCommunity: 2}[kind]
@@ -268,8 +293,56 @@ func (ev feedEvent) apply(ctx context.Context, h Feed) error {
 		h.Community(ctx, ev.community, ev.owner, ev.fromSnapshot)
 	case feedChannelOverwrites, feedMemberTimeout:
 		ev.applyAuthz(ctx, h) // Task 15, feed_authz.go
+	case feedVoiceModeration:
+		v := ev.voice
+		v.Snapshot = ev.fromSnapshot
+		return h.VoiceModeration(ctx, v)
 	}
 	return nil
+}
+
+// decodeVoiceFeedEvent reads a kind 11 body strictly: 16-byte ids (only the channel may be all zero), an action 1..6, a
+// destination exactly for a move, and a time.
+func decodeVoiceFeedEvent(body []cbor.RawMessage) (feedEvent, error) {
+	ev := feedEvent{kind: feedVoiceModeration}
+	if len(body) != 8 {
+		return ev, fmt.Errorf("%w: kind %d with %d elements", errFeedShape, feedVoiceModeration, len(body))
+	}
+	var named [4]id.ID
+	for i, raw := range []cbor.RawMessage{body[0], body[1], body[2], body[3]} {
+		v, err := feedField[id.ID](raw)
+		if err != nil || v.IsZero() {
+			return ev, errFeedShape
+		}
+		named[i] = v
+	}
+	action, err := feedField[uint64](body[4])
+	if err != nil || action < 1 || action > 6 {
+		return ev, errFeedShape
+	}
+	channel, err := feedField[id.ID](body[5])
+	if err != nil {
+		return ev, errFeedShape
+	}
+	var to *id.ID
+	if !bytes.Equal(body[6], []byte{0xf6}) {
+		v, err := feedField[id.ID](body[6])
+		if err != nil || v.IsZero() {
+			return ev, errFeedShape
+		}
+		to = &v
+	}
+	if (action == 5) != (to != nil) {
+		return ev, errFeedShape
+	}
+	at, err := feedField[uint64](body[7])
+	if err != nil || at == 0 {
+		return ev, errFeedShape
+	}
+	ev.community = named[0]
+	ev.voice = VoiceModerationEvent{Community: named[0], Event: named[1], Actor: named[2], Target: named[3], Channel: channel, To: to,
+		Action: uint8(action), At: at}
+	return ev, nil
 }
 
 // ackSlot is one ringed delivery waiting for its turn to be acknowledged.

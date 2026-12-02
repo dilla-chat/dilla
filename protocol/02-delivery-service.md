@@ -640,12 +640,17 @@ it is emitted only after the change committed. The kinds:
 | 8 | `community` | `[community_id, owner_user_id]`: the owner, who holds every permission |
 | 9 | `channel_overwrites` | `[community_id, channel_id, [[target_kind(uint 0 @everyone, 1 role, 2 member), target_id, allow(uint), deny(uint)]…], deleted(uint 0\|1)]`: the permission overwrites of a Bot channel or a voice channel, and of no other channel, so the Bot authorises a sealed command in its channel as the instance resolves it. Sent when the overwrites change and when a channel becomes a Bot or voice channel; `deleted = 1` (no entries) when it is deleted or stops being one. |
 | 10 | `member_timeout` | `[community_id, user_id, until_unix(uint) \| 0]`: a member's timeout end, `0` once cleared. The Bot refuses a timed-out member's commands (not its sealed reads) until then. |
+| 11 | `voice_moderation` | `[community_id, event_id(bstr 16), actor, target, action(uint 1..6), channel_id, to_channel_id(bstr 16)\|null, at(uint unix s)]`: one voice moderation action (`09` § Voice moderation), from the instance's event table: action 1 mute, 2 unmute, 3 deafen, 4 undeafen, 5 move, 6 disconnect; `channel_id` is all zero for the community-wide mute and deafen; `to_channel_id` is set for a move only. Ids and the action only, never a name or content. Sent live after each action, the events after the last one the Bot was told of, and replayed in the snapshot, so an action taken while the Bot was offline still reaches it. The Bot seals each into a voice moderation case (`10` § App surfaces on sealed commands) and de-duplicates by `event_id`. |
+
+A Bot that does not know a kind (one that predates it) refuses the event, acknowledges it and skips it, and goes on
+with the frames behind it: a new kind never stalls an older Bot.
 
 On a Bot identify (not a resume) the instance streams a cold-start snapshot: `snapshot_begin`, then
 the device list of every member, every member, every role, the owner, every Bot channel and the
 `channel_group` of each Bot channel's open text group and of each open call group the Bot's device is
-in, the `channel_overwrites` of every Bot and voice channel and the `member_timeout` of every timed-out
-member, then `snapshot_end`. It is one pass per Bot start, never per command or on a timer. The body frames are
+in, the `channel_overwrites` of every Bot and voice channel, the `member_timeout` of every timed-out
+member and the community's `voice_moderation` events of the last 30 days (at most the newest 200, oldest first), then
+`snapshot_end`. It is one pass per Bot start, never per command or on a timer. The body frames are
 sent with `n = 0` and are not ringed; `snapshot_end` is ringed. A Bot connection may resume only from
 an `n` at or above its `snapshot_end`: a drop before it is answered `invalid_session` on resume, and
 the Bot's next identify streams a fresh snapshot. Live commands and events that arrive while the

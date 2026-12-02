@@ -583,6 +583,8 @@ func init() {
 		{protocol.OpSettingsGet, false}, {protocol.OpSettingsPut, false}, {protocol.OpModerationEvidence, false},
 		// Task 23: the moderation log's pages.
 		{protocol.OpModerationCases, false}, {protocol.OpModerationEvidenceList, false},
+		// Batch 4: the moderation log's voice page.
+		{protocol.OpModerationVoice, false},
 	} {
 		sealedAdapters[a.v1+catalog.AppOperationBase] = appOperation(a.v1, a.channelled)
 	}

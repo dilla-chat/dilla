@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"math"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -40,6 +41,14 @@ type feedDeps struct {
 	episodes memberEpisodeResolver
 	// welcome runs a member-join episode through the welcome and join-role handler; nil when neither is enabled.
 	welcome func(context.Context, protocol.Event) error
+	// voice seals a voice moderation action into a voice case (batch 4): the installation's helper state, bound with
+	// the helper.
+	voice voiceCaseRecorder
+}
+
+// voiceCaseRecorder is service.VoiceCaseSink as the feed uses it.
+type voiceCaseRecorder interface {
+	Record(context.Context, service.VoiceCase) error
 }
 
 // feedState is what the Bot was told: the membership, the roles, the owner, the Bot channels and the channel groups
@@ -177,6 +186,9 @@ func (f *installationFeed) setDeps(d feedDeps) {
 	}
 	if d.welcome != nil {
 		f.deps.welcome = d.welcome
+	}
+	if d.voice != nil {
+		f.deps.voice = d.voice
 	}
 	f.mu.Unlock()
 	if rebound {
@@ -532,6 +544,31 @@ func (f *installationFeed) BotChannel(_ context.Context, _, channel id.ID, marke
 		f.log.Info("bot left non-Bot channel group", "channel_id", channel.String(), "reason", "unmarked")
 	}
 	f.changed()
+}
+
+// VoiceModeration seals one voice moderation action as a voice case (batch 4). The sink leaves an event it already
+// recorded as it is, so a snapshot's replay of a live event adds nothing. A failure to write is returned, and the feed
+// applies the event again; with no sink bound yet the event is skipped (the next snapshot replays it). Only ids and the
+// action code are logged.
+func (f *installationFeed) VoiceModeration(ctx context.Context, ev VoiceModerationEvent) error {
+	f.mu.Lock()
+	sink := f.deps.voice
+	f.mu.Unlock()
+	if sink == nil {
+		f.log.Warn("bot voice case skipped; no case store bound", "event_id", ev.Event.String(), "action", ev.Action)
+		return nil
+	}
+	if ev.At > math.MaxInt64/1000 {
+		f.log.Warn("bot voice case refused", "event_id", ev.Event.String(), "action", ev.Action)
+		return nil
+	}
+	err := sink.Record(ctx, service.VoiceCase{EventID: ev.Event, Actor: ev.Actor, Target: ev.Target, Channel: ev.Channel, ToChannel: ev.To,
+		Action: ev.Action, At: time.Unix(int64(ev.At), 0)})
+	if errors.Is(err, service.ErrVoiceCaseState) {
+		f.log.Warn("bot voice case refused", "event_id", ev.Event.String(), "action", ev.Action)
+		return nil
+	}
+	return err
 }
 
 // SnapshotBegin starts staging: whatever an earlier, cut-off snapshot staged is dropped.

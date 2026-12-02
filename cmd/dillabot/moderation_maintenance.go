@@ -25,3 +25,19 @@ func maintainModerationEvidence(ctx context.Context, logger *slog.Logger, instal
 	logger.Info("bot moderation evidence retention maintenance complete", "installation_id", installation.String(), "removed_records", removed)
 	return nil
 }
+
+// moderationPurgers runs each purger's one bounded page in turn (the automatic cases with their evidence, then the voice
+// cases) and reports the records removed in all; a failure stops the run, the counts so far kept.
+type moderationPurgers []expiredEvidencePurger
+
+func (p moderationPurgers) PurgeExpiredResumable(ctx context.Context) (int, error) {
+	total := 0
+	for _, purger := range p {
+		removed, err := purger.PurgeExpiredResumable(ctx)
+		total += removed
+		if err != nil {
+			return total, err
+		}
+	}
+	return total, nil
+}

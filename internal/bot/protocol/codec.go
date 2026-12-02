@@ -65,6 +65,7 @@ const (
 	OpModerationCases        Operation = 60
 	OpModerationEvidence     Operation = 61
 	OpModerationEvidenceList Operation = 64
+	OpModerationVoice        Operation = 65 // batch 4: the moderation log's voice page, view_audit_log (protocol/10)
 	OpPollCreate             Operation = 70
 	OpPollGet                Operation = 71
 	OpPollList               Operation = 72
@@ -107,6 +108,7 @@ const (
 	// Task 23: the moderation log's two pages (automatic cases and manual evidence), off the v1 interaction groups.
 	OpAppModerationCases        Operation = 160
 	OpAppModerationEvidenceList Operation = 164
+	OpAppModerationVoice        Operation = 165 // batch 4: the moderation log's voice page
 	OpAppMusicSearch            Operation = 111
 	OpAppMusicEnqueue           Operation = 112
 	OpAppMusicPause             Operation = 113
@@ -319,7 +321,7 @@ func requestShape(op Operation) (mutation, channel bool, count int) {
 		return true, false, 2
 	case OpMusicMove, OpAnnouncementsPut:
 		return true, op == OpMusicMove, 2
-	case OpRolesList, OpAnnouncementsList, OpModerationCases, OpModerationEvidenceList:
+	case OpRolesList, OpAnnouncementsList, OpModerationCases, OpModerationEvidenceList, OpModerationVoice:
 		return false, false, 1
 	case OpModerationEvidence:
 		return true, false, 3
@@ -393,7 +395,7 @@ func validateArgs(op Operation, a []any) error {
 		}
 		cursor, ok := a[0].([]byte)
 		return boolErr(ok && len(cursor) > 0 && len(cursor) <= MaxModerationCursorBytes)
-	case OpModerationCases:
+	case OpModerationCases, OpModerationVoice:
 		if a[0] == nil {
 			return nil
 		}
