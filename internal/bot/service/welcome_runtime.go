@@ -112,6 +112,9 @@ type WelcomeSender struct {
 		ConfirmSendReceipt(context.Context, id.ID, []byte) error
 	}
 	CommunityID, InstallationID, ExpectedGroupID id.ID
+	// transport replaces Session as the send transport when set (tests: a *client.Session looks up the receipt before
+	// PrepareSend and cannot be faked).
+	transport SendSession
 }
 
 func (s WelcomeSender) SendWelcome(ctx context.Context, req welcome.SendRequest) (protocol.SendReceipt, error) {
@@ -127,7 +130,18 @@ func (s WelcomeSender) SendWelcome(ctx context.Context, req welcome.SendRequest)
 	if err != nil {
 		return protocol.SendReceipt{}, err
 	}
-	return s.Coordinator.Send(ctx, s.Session, SendInput{OperationID: req.OperationID, AttemptID: req.AttemptID, PredecessorAttemptID: req.PredecessorAttemptID, GroupID: req.GroupID, RequestBody: body, OriginalNow: req.OriginalNow, ExpectedGeneration: discovery.Generation})
+	var transport SendSession = s.Session
+	if s.transport != nil {
+		transport = s.transport
+	}
+	// A live join's welcome runs on the Bot's feed worker, so it never waits for a busy group (the newcomer's Add not yet
+	// committed): the busy refusal comes before anything is sealed or posted, the episode stays pending in the retry
+	// set, and that channel group's commit runs it again with the same attempt.
+	receipt, err := s.Coordinator.WithoutSettleWait().send(ctx, transport, SendInput{OperationID: req.OperationID, AttemptID: req.AttemptID, PredecessorAttemptID: req.PredecessorAttemptID, GroupID: req.GroupID, RequestBody: body, OriginalNow: req.OriginalNow, ExpectedGeneration: discovery.Generation})
+	if errors.Is(err, ErrGroupBusy) {
+		return receipt, fmt.Errorf("%w: %w", err, welcome.ErrRetryLater)
+	}
+	return receipt, err
 }
 
 func (s WelcomeSender) ResolveWelcome(ctx context.Context, operation, attempt id.ID) (protocol.SendReceipt, bool, error) {

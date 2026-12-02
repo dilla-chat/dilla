@@ -143,3 +143,25 @@ func (n groupLeavingNative) PrepareSend(ctx context.Context, operation, attempt,
 	}
 	return n.refusingNative.PrepareSend(ctx, operation, attempt, group, body, now, generation)
 }
+
+// A send that must not hold its caller (the Bot's welcome on a live join) stops at the first busy refusal: nothing is
+// sealed or posted, the error is ErrGroupBusy, and the coordinator it was copied from still waits.
+func TestANoSettleSendReturnsBusyAtOnce(t *testing.T) {
+	c, n, s, in := sendFixture()
+	var calls []id.ID
+	c.native = refusingNative{sendNativeFake: n, refusals: 1 << 30, status: helperStatusBusy, calls: &calls}
+	c.settlePoll, c.settleWait = time.Millisecond, time.Hour
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := c.WithoutSettleWait().send(ctx, s, in)
+	var status *helper.StatusError
+	if !errors.Is(err, ErrGroupBusy) || !errors.As(err, &status) || status.Status != helperStatusBusy || ctx.Err() != nil {
+		t.Fatalf("err=%v ctx=%v, want ErrGroupBusy before the deadline", err, ctx.Err())
+	}
+	if len(calls) != 1 || s.posts != 0 || s.resolves != 0 {
+		t.Fatalf("prepares=%d posts=%d resolves=%d, want 1, 0 and 0", len(calls), s.posts, s.resolves)
+	}
+	if c.noSettle || c.settleWait != time.Hour {
+		t.Fatalf("the original coordinator changed: noSettle=%v settleWait=%v", c.noSettle, c.settleWait)
+	}
+}

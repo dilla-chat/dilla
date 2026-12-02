@@ -1820,6 +1820,13 @@ test('an environment, a secret, a status if: or a checkout ref in release.yml is
   assertReported(releaseProblems((t) => t.replace('  rust-wasi:\n    runs-on: ubuntu-latest\n    needs: [tag]\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n', '  rust-wasi:\n    runs-on: ubuntu-latest\n    needs: [tag]\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          ref: main\n')), 'checks out ref main');
 });
 
+test('release.yml generates the byte-identity section and fails closed without it', () => {
+  assert.deepEqual(checkReleaseWorkflow(REPO_ROOT), []);
+  assertReported(releaseProblems((t) => t.replace('node scripts/server-release-notes.mjs section "${args[@]}"', 'true')), 'is missing: node scripts/server-release-notes.mjs section');
+  assertReported(releaseProblems((t) => t.replace('gh release download "$PREV" --pattern SHA256SUMS', 'gh release download "$PREV" --pattern SHA256SUM')), 'is missing: gh release download "$PREV" --pattern SHA256SUMS');
+  assertReported(releaseProblems((t) => t.replace('notes=(--notes-file "$RUNNER_TEMP/notes.md")', 'notes=(--notes-file "docs/x.md")')), 'is missing: notes=(--notes-file "$RUNNER_TEMP/notes.md")');
+});
+
 test('a release workflow without the release job is reported', () => {
   assertReported(releaseProblems((t) => t.replace(/\n {2}release:\n[\s\S]*$/, '\n')), 'missing job "release"');
 });

@@ -143,8 +143,8 @@ fn with_state(element: AnyElement, width: f32, height: f32, state: Option<(Strin
 /// Measures, as the GIF card `key` paints, whether at least half of it is visible in its scroll viewport (the content
 /// mask it paints under: the timeline's list and the window), as the web's IntersectionObserver at 0.5 did; a change
 /// asks for one more frame, which plays or stills the GIF. A card drawn playing (`plays`) that paints at least half
-/// visible keeps its decode for this frame ([`ui::gif_seen`]); the frame's end ([`gifs_frame_end`]) lets go of the
-/// others of `window`.
+/// visible keeps its decode for this frame ([`ui::gif_seen`]); the frame's end ([`gifs_frame_end`]) drops `window`'s
+/// sighting of the others. Both are per window: a card stays visible and keeps its decode while any window shows it.
 fn gif_visibility(key: CardKey, window_id: gpui::WindowId, plays: bool) -> gpui::Canvas<()> {
     gpui::canvas(
         move |bounds, window, cx| {
@@ -152,7 +152,7 @@ fn gif_visibility(key: CardKey, window_id: gpui::WindowId, plays: bool) -> gpui:
             let area =
                 |b: gpui::Bounds<gpui::Pixels>| f32::from(b.size.width) * f32::from(b.size.height);
             let half = area(bounds) > 0.0 && 2.0 * area(seen) >= area(bounds);
-            if ui::set_gif_visible(key, half, cx) {
+            if ui::set_gif_visible(key, window_id, half, cx) {
                 window.request_animation_frame();
             }
             if half && plays {
@@ -1019,18 +1019,18 @@ fn lightbox_overlay(here: gpui::WindowId, cx: &mut App) -> Option<AnyElement> {
     let focus = l.close_focus.clone();
     // A drawn fixture (no client) has its whole pictures in `images` already, under owner 0.
     let owner = client.as_deref().map_or(0, ui::owner_of);
-    let key = ImageKey {
+    let whole = |index| ImageKey {
         client: owner,
         channel,
         seq,
         index,
         thumb: false,
     };
-    // The lightbox holds what it shows until it closes; a GIF whose card plays it shares that one decode.
-    ui::hold_whole(key, ui::Holder::Lightbox, cx);
-    if let Some(c) = &client {
-        ui::ensure_image(c, key, cx);
-    }
+    let keys: Vec<ImageKey> = l.images.iter().map(|(i, _, _)| whole(*i)).collect();
+    let key = whole(index);
+    // The lightbox holds what it shows and its neighbours (opened ahead, so a step is instant), inside the display
+    // budget; a GIF whose card plays one shares that one decode.
+    ui::lightbox_showing(&keys, at, cx);
     let image = match ui::ui(cx).images.get(&key) {
         Some(Slot::Ready(i)) => Some(i.clone()),
         _ => None,

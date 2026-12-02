@@ -91,6 +91,15 @@ type Supervisor struct {
 	// the helper, so a helper that died under the track cannot save its removal, and the owner removes it on the
 	// replacement (RemoveFailedItem).
 	onRemoveFailed func(ctx context.Context, item string, err error)
+	// resumeOwed is the revision R a durable read adopted (adoptLocked) before R's own hand-off arrived; 0 when none.
+	// Polish 3 item 4: a /play commits a resume at R, a state read adopts R first and keeps the local pause (Load
+	// reports every stored queue as paused, so the read cannot see the resume), then the Supervisor saves on its own on
+	// top of R (an advance, a failed start's pause, an empty room); the hand-off for R found a newer revision and the
+	// player stayed paused (TestACommittedPlayResumeSurvivesAnAdoptAndASupervisorSave). The mark survives only the
+	// Supervisor's own saves: every committed change after R (an adopt, a revision-checked Apply, an applied hand-off)
+	// replaces or clears it, so a committed pause, stop or skip after R wins. It never starts audio by itself: only R's
+	// hand-off with startPlayback consults it.
+	resumeOwed uint64
 }
 
 // TrackRemovedError is an explicit start whose track failed and was removed from the queue and from persistence
@@ -447,6 +456,7 @@ func (s *Supervisor) applyLocked(ctx context.Context, expected uint64, op Operat
 		return cloneState(s.state), errors.Join(err, rollbackErr)
 	}
 	s.state, s.revision = next, revision
+	s.resumeOwed = 0
 	if op.Kind == OpResume {
 		s.startRequest++
 	}
@@ -475,16 +485,27 @@ func (s *Supervisor) applyLocked(ctx context.Context, expected uint64, op Operat
 }
 
 // ApplyPersistedSnapshot adopts a revision committed by another authorized
-// component. It never writes that mutation again. startPlayback must be true
-// only for a live, explicit Resume or a Skip from an already-playing queue;
-// restored or metadata-only snapshots cannot start audio. A failed start is
+// component. It never writes that mutation again. It writes one resume of its own only when R's mark is owed
+// (resumeOwed: a read adopted R first, then one or more of this Supervisor's own revision-checked saves and nothing
+// else moved past R, the store still holding the revision it last saved), startPlayback is set (or
+// SchedulePersistedSnapshot's start), the committed state plays a track, the Supervisor's own saves left a track to
+// resume, and nothing plays or starts yet: that save puts Paused = false over the Supervisor's stale pause before the
+// start, so the stored Paused matches the playback. startPlayback must be true only for a live, explicit Resume or a
+// Skip from an already-playing queue; restored or metadata-only snapshots cannot start audio. A failed start is
 // skipped for a provider failure, or durably paused at a new CAS revision so the persisted queue cannot claim
-// playback is active. Because the external mutation is already committed, the
-// request context does not own runtime adoption; bounded reads and playback
-// use the supervisor's lifetime context instead.
+// playback is active. Because the external mutation is already committed, the request context does not own runtime
+// adoption; bounded reads and playback use the supervisor's lifetime context instead.
 func (s *Supervisor) ApplyPersistedSnapshot(ctx context.Context, committed State, expected uint64, startPlayback bool) (uint64, error) {
+	applied, _, err := s.applyPersistedSnapshot(ctx, committed, expected, startPlayback, false)
+	return applied, err
+}
+
+// applyPersistedSnapshot is ApplyPersistedSnapshot. deferStart is SchedulePersistedSnapshot's start: an owed resume
+// (resumeOwed) is taken as for startPlayback, durably resumed but not started; owedTaken reports it, and the caller
+// schedules the start off the interaction drain.
+func (s *Supervisor) applyPersistedSnapshot(ctx context.Context, committed State, expected uint64, startPlayback, deferStart bool) (applied uint64, owedTaken bool, err error) {
 	if ctx == nil {
-		return 0, errors.New("nil persisted music snapshot context")
+		return 0, false, errors.New("nil persisted music snapshot context")
 	}
 	loadCtx, cancelLoad := context.WithTimeout(s.ctx, 5*time.Second)
 	stored, revision, err := s.store.Load(loadCtx, s.channel)
@@ -493,37 +514,74 @@ func (s *Supervisor) ApplyPersistedSnapshot(ctx context.Context, committed State
 	var skipped []SkippedTrack
 	defer func() { s.mu.Unlock(); s.reportSkipped(skipped) }()
 	if s.closed {
-		return s.revision, ErrSupervisorClosed
+		return s.revision, false, ErrSupervisorClosed
 	}
 	if err != nil {
-		return s.revision, err
+		return s.revision, false, err
 	}
 	if committed.Revision != expected {
-		return s.revision, ErrRevisionConflict
+		return s.revision, false, ErrRevisionConflict
 	}
-	if revision != expected {
-		if revision > s.revision {
-			s.adoptLocked(stored, revision)
-		}
-		return s.revision, nil
-	}
-	if expected < s.revision && (!startPlayback || s.playback != nil) {
-		// The Supervisor saved on top of this committed revision while the hand-off waited for the lock (an advance that
-		// adopted it, advanceLocked): every Supervisor save sits on the revision it last saw, so the snapshot is already
-		// included. A /play that found nothing playing answers unavailable either way (it needs the start below).
-		return s.revision, nil
-	}
-	if expected <= s.revision {
-		if expected == s.revision && !startPlayback {
-			return s.revision, nil
-		}
-		return s.revision, ErrRevisionConflict
+	// R's hand-off spends R's mark whichever way it goes (resumeOwed). It is owed only while the store still holds the
+	// revision this Supervisor runs on: then every revision after R is one of its own revision-checked saves.
+	owed := s.resumeOwed == expected && revision == s.revision && expected <= s.revision
+	if s.resumeOwed == expected {
+		s.resumeOwed = 0
 	}
 	state := cloneState(committed)
+	// The owed save resumes the state the Supervisor's own saves left (expected < s.revision): when they ended the queue
+	// there is no track to resume, and the hand-off is answered as a stale one, saving nothing.
+	resumable := expected == s.revision || s.state.Current != nil
+	if owed && resumable && (startPlayback || deferStart) && !committed.Paused && committed.Current != nil {
+		// A read adopted this committed resume before its hand-off and kept the local pause: the resume still owns its
+		// start. A track that plays or starts already needs nothing.
+		if !s.state.Paused && ((s.playback != nil && !s.pausedPlayback) || s.starting != nil) {
+			return s.revision, false, nil
+		}
+		if expected < s.revision {
+			// The Supervisor's own saves wrote the stale pause over R: resume the state they left, durably first. That
+			// state is what plays: after a paused track's end advanced (advanceLocked) it is the next track, after a
+			// failed item's removal the one after it, and after EmptyRoom (no production caller today) the same track,
+			// even in the empty room. A committed /pause, /stop or /skip after R never gets here (owed is false).
+			next, err := Apply(cloneState(s.state), s.state.Revision, Operation{Kind: OpResume, NowMS: time.Now().UnixMilli()})
+			if err != nil {
+				return s.revision, false, err
+			}
+			saveCtx, cancel := context.WithTimeout(client.WithInteractive(s.ctx), 5*time.Second)
+			saved, err := s.store.Save(saveCtx, s.channel, s.revision, next)
+			cancel()
+			if err != nil {
+				return s.revision, false, err
+			}
+			state, revision = next, saved
+		}
+		owedTaken = true
+	} else {
+		if revision != expected {
+			if revision > s.revision {
+				s.adoptLocked(stored, revision)
+			}
+			return s.revision, false, nil
+		}
+		if expected < s.revision && (!startPlayback || s.playback != nil) {
+			// The Supervisor saved on top of this committed revision while the hand-off waited for the lock (an advance
+			// that adopted it, advanceLocked): every Supervisor save sits on the revision it last saw, so the snapshot is
+			// already included. A /play that found nothing playing answers unavailable either way (it needs the start
+			// below).
+			return s.revision, owedTaken, nil
+		}
+		if expected <= s.revision {
+			if expected == s.revision && !startPlayback {
+				return s.revision, owedTaken, nil
+			}
+			return s.revision, false, ErrRevisionConflict
+		}
+	}
 	if state.Current == nil || s.state.Current == nil || state.Current.ID != s.state.Current.ID {
 		s.closePlaybackLocked()
 	}
 	s.state, s.revision = cloneState(state), revision
+	s.resumeOwed = 0
 	if state.Paused {
 		s.pausePlaybackLocked()
 	}
@@ -544,9 +602,9 @@ func (s *Supervisor) ApplyPersistedSnapshot(ctx context.Context, committed State
 			cancel()
 			s.signalLocked()
 			if removed != nil {
-				return s.revision, &TrackRemovedError{ItemID: requested, Cause: removed.Failure}
+				return s.revision, owedTaken, &TrackRemovedError{ItemID: requested, Cause: removed.Failure}
 			}
-			return s.revision, err
+			return s.revision, owedTaken, err
 		}
 		if removed != nil {
 			var playing *Track
@@ -556,12 +614,12 @@ func (s *Supervisor) ApplyPersistedSnapshot(ctx context.Context, committed State
 			}
 			s.idleCheckLocked()
 			s.signalLocked()
-			return s.revision, &TrackRemovedError{ItemID: requested, Playing: playing, Cause: removed.Failure}
+			return s.revision, owedTaken, &TrackRemovedError{ItemID: requested, Playing: playing, Cause: removed.Failure}
 		}
 	}
 	s.idleCheckLocked()
 	s.signalLocked()
-	return s.revision, nil
+	return s.revision, owedTaken, nil
 }
 
 // RefreshState repairs a missed hand-off from durable state without starting audio.
@@ -606,6 +664,7 @@ func (s *Supervisor) adoptLocked(state State, revision uint64) {
 		state.Paused = true
 	}
 	s.state, s.revision = state, revision
+	s.resumeOwed = revision
 	s.idleCheckLocked()
 	s.signalLocked()
 }
@@ -613,7 +672,7 @@ func (s *Supervisor) adoptLocked(state State, revision uint64) {
 // SchedulePersistedSnapshot adopts first, then schedules provider work off the
 // interaction drain. A later pause/skip invalidates the scheduled start.
 func (s *Supervisor) SchedulePersistedSnapshot(ctx context.Context, state State, revision uint64, start bool) (uint64, error) {
-	adopted, err := s.ApplyPersistedSnapshot(ctx, state, revision, false)
+	adopted, owed, err := s.applyPersistedSnapshot(ctx, state, revision, false, start)
 	if err != nil || !start {
 		return adopted, err
 	}
@@ -621,6 +680,15 @@ func (s *Supervisor) SchedulePersistedSnapshot(ctx context.Context, state State,
 	defer s.mu.Unlock()
 	if s.closed {
 		return s.revision, ErrSupervisorClosed
+	}
+	if owed && s.revision == adopted {
+		// The committed resume was owed (resumeOwed) and is now durable on the state the Supervisor's own saves left;
+		// nothing changed while the lock was free. Its start runs off the drain, as below.
+		s.resumePlaybackLocked()
+		if !s.state.Paused && s.state.Current != nil && s.playback == nil {
+			s.scheduleStartLocked()
+		}
+		return s.revision, nil
 	}
 	if s.revision == revision && !state.Paused && state.Current != nil {
 		// A concurrent read may already have adopted this revision from the

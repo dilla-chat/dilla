@@ -9,9 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { parseYaml } from './ci-local-yaml.mjs';
 import {
   BLOCK_SIZE, E2E_PORT_SPAN, EXTRA_JOBS, JOB_MAP, LOCAL_JOB_MAP, MAX_BLOCK, UI_PORT_SPAN, blockPorts, classifyStep, dependencyClosure, e2eBlockEnv, evalIf,
-  expandJobs, listJobs, loadWorkflows, localMirrorProblems, mergeWorkflows, mapService, moveUiPorts, selectJobs, skipReason, substitute,
+  expandJobs, inconclusiveMarkers, inconclusiveSection, listJobs, loadWorkflows, localMirrorProblems, loopbackNamespaceProblem, mergeWorkflows, mapService, moveUiPorts, netnsStepIndexes, nsHolderArgs, nsWrap, selectJobs, skipReason, substitute, USERNS_PROBE_ARGS,
 } from './ci-local-plan.mjs';
-import { changedOutputs, parseArgs, parseEnvFile, sarifBlocking } from './ci-local.mjs';
+import { Runner, changedOutputs, parseArgs, parseEnvFile, sarifBlocking } from './ci-local.mjs';
 import { checkLocalMirror } from './check-ci-workflow.mjs';
 import {
   SCRUBBED_ENV, buildCleanTree, busyPorts, lockDir, lockDirPath, ownerAlive, processStart, recoverSnapshots, releaseLock, restoreSnapshot, scrubEnv, takeSnapshot, tryLock,
@@ -608,4 +608,104 @@ test('the go jobs that walk ./... run on a clean tree, so the walk never enters 
   assert.deepEqual(JOB_MAP.server['go-checks'].cleanTree, ['go vet ./...']);
   assert.deepEqual(JOB_MAP.server['go-lint'].cleanTree, ['golangci-lint run ./...']);
   assert.deepEqual(JOB_MAP.server['go-vuln'].cleanTree, ['go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...']);
+});
+
+test('inconclusive_markers_are_read_one_per_line', () => {
+  const text = 'INCONCLUSIVE a: host stalled: x\nnoise\nINCONCLUSIVE a: host stalled: x\nINCONCLUSIVE TestB: host stalled: y\n';
+  assert.deepEqual(inconclusiveMarkers(text), [{ test: 'a', evidence: 'host stalled: x' }, { test: 'TestB', evidence: 'host stalled: y' }]);
+  assert.deepEqual(inconclusiveMarkers('xINCONCLUSIVE a: b'), []);
+});
+
+test('the_summary_lists_inconclusive_tests', () => {
+  assert.deepEqual(
+    inconclusiveSection([['desktop-gpui', [{ test: 'a', evidence: 'host stalled: x' }]], ['go-1', []]]),
+    ['inconclusive (passed locally, fails on GitHub):', '  desktop-gpui  a: host stalled: x'],
+  );
+  assert.deepEqual(inconclusiveSection([['desktop-gpui', []], ['go-1', []]]), []);
+});
+
+test('inconclusive_markers_ignore_a_trailing_carriage_return', () => {
+  assert.deepEqual(inconclusiveMarkers('INCONCLUSIVE a: b\r\nINCONCLUSIVE a: b\n'), [{ test: 'a', evidence: 'b' }]);
+});
+
+test('an_extra_job_gets_the_marker_file_and_never_github_actions', () => {
+  const saved = process.env.GITHUB_ACTIONS;
+  process.env.GITHUB_ACTIONS = 'true';
+  try {
+    const env = new Runner({}, [], [], {}, {}).extraEnv('x');
+    assert.ok(!('GITHUB_ACTIONS' in env), 'GITHUB_ACTIONS reached an extra job');
+    assert.equal(env.DILLA_INCONCLUSIVE_FILE, join(ROOT, 'target', 'ci-local', 'inconclusive', 'x.txt'));
+  } finally {
+    if (saved === undefined) delete process.env.GITHUB_ACTIONS; else process.env.GITHUB_ACTIONS = saved;
+  }
+});
+
+test('a_job_that_returns_early_never_reports_an_earlier_runs_markers', async () => {
+  const dir = join(ROOT, 'target', 'ci-local', 'inconclusive');
+  mkdirSync(dir, { recursive: true });
+  const stale = join(dir, 'changes.txt');
+  writeFileSync(stale, 'INCONCLUSIVE old: from an earlier run\n');
+  const runner = new Runner({}, [{ id: 'changes', name: 'changes', workflows: ['server'], matrix: {} }], ['changes'], {}, {});
+  runner.state.get('changes').started = Date.now();
+  await runner.runJob('changes'); // the `areas` job returns before it starts anything
+  runner.finish('changes', 'pass');
+  assert.deepEqual(runner.state.get('changes').inconclusive, []);
+});
+
+test('ci_local_never_tells_a_test_it_runs_on_github', () => {
+  const env = scrubEnv({ GITHUB_ACTIONS: 'true', HOME: '/h' });
+  assert.deepEqual(Object.keys(env), ['HOME']);
+  // A workflow job's environment: CI=true is set, GITHUB_ACTIONS is not.
+  const saved = process.env.GITHUB_ACTIONS;
+  process.env.GITHUB_ACTIONS = 'true';
+  try {
+    const jobEnv = new Runner({}, [], [], {}, {}).baseEnv({ name: 'go', env: {}, matrix: {} });
+    assert.ok(!('GITHUB_ACTIONS' in jobEnv), 'GITHUB_ACTIONS reached a workflow job');
+    assert.equal(jobEnv.CI, 'true');
+  } finally {
+    if (saved === undefined) delete process.env.GITHUB_ACTIONS; else process.env.GITHUB_ACTIONS = saved;
+  }
+});
+
+// ---------------------------------------------------------------- the loopback-only namespace
+
+test('browser_media_runs_its_suites_in_one_loopback_namespace', () => {
+  const j = job('browser-media');
+  const inside = [...netnsStepIndexes(j, JOB_MAP.desktop['browser-media'])].map((n) => j.steps[n].run?.trim());
+  assert.ok(inside.includes('sh scripts/ci-audio-server.sh'));
+  assert.ok(inside.includes('npm run test:e2e:media -w @dilla/e2e'));
+  assert.ok(inside.some((r) => r?.includes('unsupported-sfu-codec.spec.ts')));
+  for (const outside of ['go mod download', 'wasm-pack build', 'npx playwright install']) {
+    assert.ok(!inside.some((r) => r?.includes(outside)), `${outside} needs the network and runs outside`);
+  }
+  assert.equal(netnsStepIndexes(j, {}).size, 0);
+});
+
+test('ns_wrap_enters_the_holder_s_namespaces', () => {
+  assert.deepEqual(nsWrap('bash', ['-eo', 'pipefail', 'f.sh'], 42), ['nsenter', ['--target', '42', '--user', '--net', '--preserve-credentials', '--', 'bash', '-eo', 'pipefail', 'f.sh']]);
+});
+
+test('a_missing_user_namespace_names_the_sysctls', () => {
+  assert.deepEqual(USERNS_PROBE_ARGS, ['--user', '--map-root-user', '--net', '--', 'true']);
+  const m = loopbackNamespaceProblem({ status: 1, stderr: 'unshare: Operation not permitted' });
+  for (const s of ['kernel.unprivileged_userns_clone', 'user.max_user_namespaces', 'kernel.apparmor_restrict_unprivileged_userns', 'unshare: Operation not permitted']) assert.ok(m.includes(s), s);
+  assert.ok(!m.includes('modprobe'));
+  // The user namespace works but the setup inside it fails (no dummy module, which a non-init user namespace cannot
+  // autoload, or no iproute2): the message names those, not the sysctls.
+  const ok = { status: 0, stderr: '' };
+  const d = loopbackNamespaceProblem(ok, { status: 2, stderr: 'RTNETLINK answers: Operation not supported' });
+  for (const s of ['modprobe dummy', 'iproute2', 'RTNETLINK answers: Operation not supported']) assert.ok(d.includes(s), s);
+  assert.ok(!d.includes('sysctl'));
+  assert.equal(loopbackNamespaceProblem(ok, ok), null);
+});
+
+test('the_namespace_start_step_must_exist', () => {
+  const problems = localMirrorProblems(edit('desktop', '      - run: sh scripts/ci-audio-server.sh\n', ''));
+  assert.ok(problems.some((p) => p.includes('browser-media') && p.includes('netnsFrom')));
+});
+
+test('the_namespace_holder_brings_up_loopback_and_a_dummy_without_a_host_route', () => {
+  assert.deepEqual(nsHolderArgs(), ['--user', '--map-root-user', '--net', '--', 'sh', '-c',
+    'ip link set lo up && ip link add d0 type dummy && ip addr add 10.77.0.2/24 dev d0 && ip link set d0 up && ip route add default via 10.77.0.1 dev d0 onlink && echo ready && exec sleep infinity']);
+  assert.ok(!nsHolderArgs(true)[6].includes('ready'));
 });

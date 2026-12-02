@@ -50,7 +50,8 @@ Commands work in any channel or direct message. What needs a Bot channel is anyt
 messages, scheduled announcements, role panels, polls, the "Music started" card and webhook posts. Pick the Bot
 channel for each of these in its settings. Nothing is marked for you, so after the update those features keep their
 settings and post nothing until you pick one. The Bot section marks them "Needs a Bot channel". Posts the Bot made
-earlier stay where they are. A poll in a channel that is not a Bot channel stays readable but takes no more votes.
+earlier stay where they are. A poll in a channel that is not a Bot channel stays readable but takes no more votes. A welcome for a new member that
+arrives while its Bot channel is busy is posted once the channel settles, and never twice.
 
 ![Server settings → Channels, the dialog "Edit #dev": Channel name, Topic, Category, Slow mode and the Bot channel
 switch on, "The Bot joins this channel and can post here."](screenshots/server-settings-bot-channel.png)

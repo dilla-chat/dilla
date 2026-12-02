@@ -1132,6 +1132,15 @@ const RELEASE_STEPS = {
     `sed -i "s/^DILLA_BOT_RELEASE_TAG=\\"\\"$/DILLA_BOT_RELEASE_TAG=\\"$TAG\\"/" release/install-bot.sh`,
     'test "$(grep -c "^DILLA_BOT_RELEASE_TAG=\\"$TAG\\"$" release/install-bot.sh)" -eq 1',
     'gh release view "$TAG"',
+    // Task 8 (polish 3): the byte-identity section is generated from the previous release's SHA256SUMS, fail closed.
+    'node-version-file: .nvmrc',
+    'node scripts/server-release-notes.mjs check',
+    'gh release list --exclude-drafts --limit "$LIMIT" --json tagName,isDraft,publishedAt',
+    'node scripts/server-release-notes.mjs previous --tag "$TAG" --limit "$LIMIT"',
+    'gh release download "$PREV" --pattern SHA256SUMS --dir "$RUNNER_TEMP/prev"',
+    'node scripts/server-release-notes.mjs section "${args[@]}"',
+    'notes=(--generate-notes --notes-file "$RUNNER_TEMP/notes.md")',
+    'notes=(--notes-file "$RUNNER_TEMP/notes.md")',
     `sha256sum ${RELEASE_ASSETS.join(' ')} > SHA256SUMS`,
     'sha256sum -c --strict SHA256SUMS',
     // Published in one step, after every asset and SHA256SUMS exist (releases are immutable); checkReleaseWorkflow refuses a draft.

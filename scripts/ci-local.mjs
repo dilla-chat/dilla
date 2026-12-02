@@ -21,12 +21,13 @@ import {
 } from './ci-local-fs.mjs';
 import { randomBytes } from 'node:crypto';
 import {
-  CI_ONLY_ENV, DEFAULT_BASE, E2E_PORT_SPAN, EXTRA_JOBS, LOCAL_JOB_MAP, MAX_BLOCK, UI_PORT_SPAN, blockPorts, classifyStep, e2eBlockEnv, evalIf, listJobs,
-  loadWorkflows, localMirrorProblems, mapService, moveUiPorts, selectJobs, skipReason, substitute,
+  CI_ONLY_ENV, DEFAULT_BASE, E2E_PORT_SPAN, EXTRA_JOBS, LOCAL_JOB_MAP, MAX_BLOCK, UI_PORT_SPAN, blockPorts, classifyStep, e2eBlockEnv, evalIf, inconclusiveMarkers, inconclusiveSection, listJobs,
+  loadWorkflows, localMirrorProblems, loopbackNamespaceProblem, mapService, moveUiPorts, netnsStepIndexes, nsHolderArgs, nsWrap, selectJobs, skipReason, substitute, USERNS_PROBE_ARGS,
 } from './ci-local-plan.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = join(ROOT, 'target', 'ci-local');
+const INCONCLUSIVE_DIR = join(OUT, 'inconclusive');
 const RUNNER_TEMP = join(OUT, 'runner-temp');
 const ARTIFACTS = join(OUT, 'artifacts');
 const LOCK_DIR = lockDirPath();
@@ -127,6 +128,9 @@ const TOOL_HINTS = {
   prlimit: 'util-linux prlimit',
   taskset: 'util-linux taskset (for --stress)',
   pactl: 'pactl (libpulse) and a running PipeWire-Pulse or PulseAudio server: the browser-media suites need one',
+  unshare: 'util-linux unshare (browser-media runs in a loopback-only user + network namespace)',
+  nsenter: 'util-linux nsenter (browser-media runs in a loopback-only user + network namespace)',
+  ip: 'iproute2 ip (browser-media brings the namespace loopback up)',
   container: 'podman or docker, for go-postgres (a throwaway postgres container)',
 };
 
@@ -138,6 +142,7 @@ function requiredTools(jobs, args) {
   const words = { npm: /\bnpm\b/, npx: /\bnpx\b/, go: /(^|[\s(;&|])go\s/, cargo: /\bcargo\b/, rustup: /\brustup\b/, jq: /\bjq\b/, prlimit: /\bprlimit\b/ };
   for (const job of jobs) {
     if (Object.keys(job.services ?? {}).length > 0) need.add('container');
+    if (LOCAL_JOB_MAP[job.name]?.netnsFrom !== undefined) for (const t of ['unshare', 'nsenter', 'ip']) need.add(t);
     for (const step of job.steps ?? []) {
       let m;
       try { m = classifyStep(step, job); } catch { continue; }
@@ -162,7 +167,7 @@ function toolVersion(bin, flag = '--version') {
 }
 
 /** setup-node / setup-go / the clang step / the audio server: checked here, never installed. Returns { ok, text, env? }. */
-function checkPrereq(m, job) {
+function checkPrereq(m, job, ns = null) {
   if (m.tool === 'node') {
     const want = readFileSync(join(ROOT, m.versionFile ?? '.nvmrc'), 'utf8').trim().replace(/^v/, '');
     const have = process.versions.node;
@@ -204,7 +209,8 @@ function checkPrereq(m, job) {
   }
   if (m.tool === 'audio') {
     if (!has('pactl')) return { ok: false, text: `no pactl: install ${TOOL_HINTS.pactl}` };
-    const r = spawnSync('pactl', ['info'], { encoding: 'utf8' });
+    const [cmd, cmdArgs] = ns === null ? ['pactl', ['info']] : nsWrap('pactl', ['info'], ns);
+    const r = spawnSync(cmd, cmdArgs, { encoding: 'utf8' });
     return r.status === 0
       ? { ok: true, text: `local audio server: ${(/Server Name: (.*)/.exec(r.stdout)?.[1] ?? 'running').trim()}` }
       : { ok: false, text: `pactl info failed: start an audio server (systemctl --user start pipewire-pulse, or pulseaudio --start)\n${r.stderr}` };
@@ -232,7 +238,7 @@ const fmt = (ms) => {
   return s >= 3600 ? `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`;
 };
 
-class Runner {
+export class Runner {
   constructor(args, jobs, selection, outputs, workflowEnv) {
     this.args = args;
     this.jobs = new Map(jobs.map((j) => [j.id, j]));
@@ -263,6 +269,21 @@ class Runner {
 
   info(id) {
     return id in EXTRA_JOBS ? { kind: 'extra', ...EXTRA_JOBS[id] } : { kind: 'steps', ...(LOCAL_JOB_MAP[this.jobs.get(id).name] ?? {}) };
+  }
+
+  /** The file a job's tests would append `INCONCLUSIVE <test>: <evidence>` lines to (none does yet); emptied before the job starts. */
+  inconclusiveFile(id) {
+    mkdirSync(INCONCLUSIVE_DIR, { recursive: true });
+    const file = join(INCONCLUSIVE_DIR, `${id}.txt`);
+    rmSync(file, { force: true });
+    return file;
+  }
+
+  /** An extra job's environment: the caller's, as it is, minus GITHUB_ACTIONS, plus the marker file (plumbing for a future calibrated stall rule; no test reads or writes either yet). */
+  extraEnv(id) {
+    const env = { ...process.env, DILLA_INCONCLUSIVE_FILE: this.inconclusiveFile(id) };
+    delete env.GITHUB_ACTIONS;
+    return env;
   }
 
   baseEnv(job) {
@@ -347,6 +368,8 @@ class Runner {
     st.status = status;
     st.reason = reason;
     st.ms = st.started ? Date.now() - st.started : 0;
+    const marked = join(INCONCLUSIVE_DIR, `${id}.txt`);
+    st.inconclusive = st.started && existsSync(marked) ? inconclusiveMarkers(readFileSync(marked, 'utf8')) : [];
     const logPath = relative(ROOT, join(OUT, `${id}.log`));
     const label = { pass: 'PASS', fail: 'FAIL', skipped: 'SKIP', cancelled: 'CANCEL' }[status];
     this.log(`${label.padEnd(6)} ${id}${st.started ? ` ${fmt(st.ms)}` : ''}${reason ? `  (${reason.split('\n')[0]})` : ''}${status === 'fail' ? `  log: ${logPath}` : ''}`);
@@ -406,6 +429,7 @@ class Runner {
     const fd = openSync(logPath, 'w');
     const write = (s) => writeSync(fd, `${s}\n`);
     const cleanups = [];
+    const marker = this.inconclusiveFile(id); // first, so no path out of this job leaves an earlier run's markers for finish to read
     try {
       if (id in EXTRA_JOBS) return EXTRA_JOBS[id].script ? await this.runExtraScript(id, write, fd) : await this.runCodeql(id, write, fd);
       const job = this.jobs.get(id);
@@ -417,6 +441,7 @@ class Runner {
         return { status: 'pass', reason: '' };
       }
       const env = this.baseEnv(job);
+      env.DILLA_INCONCLUSIVE_FILE = marker;
       const rewrites = [];
       // Ports: a block of its own for the browser suites and the ui job, one lock (across this user's lanes) for the fixed-port suites.
       if (info.ports === 'block' || info.ports === 'ui') {
@@ -445,6 +470,8 @@ class Runner {
       }
       const stress = this.stressCpus !== null && ['go', 'e2e'].includes(info.group);
       if (stress) write(`stress: pinned to CPUs ${this.stressCpus} beside the load generators`);
+      const netns = netnsStepIndexes(job, info);
+      let nsPid = null;
       const deadline = Date.now() + job.timeout * 60_000;
       const stepsOut = {};
       let failed = false;
@@ -465,9 +492,19 @@ class Runner {
         const t = Date.now();
         let ok = true;
         let why = '';
+        if (netns.has(n) && nsPid === null) {
+          const started = await this.startNamespace(write, cleanups);
+          if (typeof started === 'string') {
+            failed = true;
+            failure ||= `step ${n + 1} (${label}): ${started}`;
+            write(`<== step ${n + 1}: FAILED (${fmt(Date.now() - t)}) ${started}`);
+            break;
+          }
+          nsPid = started.pid;
+        }
         if (m.kind === 'noop') write(`    mapped: ${m.reason}`);
         else if (m.kind === 'prereq') {
-          const r = checkPrereq(m, job);
+          const r = checkPrereq(m, job, netns.has(n) ? nsPid : null);
           write(`    prerequisite (${m.tool})${m.reason ? `: ${m.reason}` : ''}\n${r.text.split('\n').map((l) => `    ${l}`).join('\n')}`);
           Object.assign(env, r.env ?? {});
           ok = r.ok;
@@ -494,7 +531,7 @@ class Runner {
             stepEnv.GITHUB_WORKSPACE = cwd;
             write(`    mapped: runs in a clean copy of the tree (${relative(ROOT, cwd)}), as on a fresh checkout without build output`);
           }
-          const r = await this.runStep({ id, n, script, env: stepEnv, fd, write, memo: m.memo, timeoutMs: stepMs, stress, stepDir, stepsOut, stepId: step.id, jobEnv: env, cwd });
+          const r = await this.runStep({ id, n, script, env: stepEnv, fd, write, memo: m.memo, timeoutMs: stepMs, stress, stepDir, stepsOut, stepId: step.id, jobEnv: env, cwd, ns: netns.has(n) ? nsPid : null });
           ok = r.ok;
           why = r.why;
         }
@@ -515,7 +552,7 @@ class Runner {
     }
   }
 
-  async runStep({ id, n, script, env, fd, write, memo, timeoutMs, stress, stepDir, stepsOut, stepId, jobEnv, cwd = ROOT }) {
+  async runStep({ id, n, script, env, fd, write, memo, timeoutMs, stress, stepDir, stepsOut, stepId, jobEnv, cwd = ROOT, ns = null }) {
     if (memo !== null && this.memo.has(memo)) {
       const prior = this.memo.get(memo);
       write(`    shared step: \`${memo}\` runs once per ci-local run; waiting for ${prior.by}`);
@@ -529,7 +566,12 @@ class Runner {
       const files = { GITHUB_ENV: join(stepDir, `${n + 1}.env`), GITHUB_PATH: join(stepDir, `${n + 1}.path`), GITHUB_OUTPUT: join(stepDir, `${n + 1}.out`) };
       for (const f of Object.values(files)) writeFileSync(f, '');
       write(script.split('\n').map((l) => `    $ ${l}`).join('\n'));
-      const cmd = stress ? ['taskset', ['-c', this.stressCpus, 'bash', '--noprofile', '--norc', '-eo', 'pipefail', file]] : ['bash', ['--noprofile', '--norc', '-eo', 'pipefail', file]];
+      let cmd = ['bash', ['--noprofile', '--norc', '-eo', 'pipefail', file]];
+      if (ns !== null) {
+        cmd = nsWrap(cmd[0], cmd[1], ns);
+        write(`    in the loopback-and-dummy namespace of pid ${ns}`);
+      }
+      if (stress) cmd = ['taskset', ['-c', this.stressCpus, cmd[0], ...cmd[1]]];
       const r = await this.spawnLogged(cmd[0], cmd[1], { ...env, ...files }, fd, timeoutMs, cwd);
       // GITHUB_PATH and GITHUB_ENV carry into the later steps, GITHUB_PATH into every job (a shared tool install).
       for (const p of readFileSync(files.GITHUB_PATH, 'utf8').split('\n').map((s) => s.trim()).filter(Boolean)) {
@@ -550,6 +592,35 @@ class Runner {
   cleanTree(id) {
     const files = git(['ls-files', '-z', '--cached', '--others', '--exclude-standard']).stdout.split('\0').filter(Boolean);
     return buildCleanTree(ROOT, join(OUT, 'clean-tree', id), files);
+  }
+
+  /**
+   * Starts the holder of the job's loopback-only user + network namespace and waits for it to say `ready`. Returns { pid },
+   * or a string: why it could not (the job then fails: it never runs unshielded). The holder dies with the job's cleanups.
+   */
+  async startNamespace(write, cleanups) {
+    const userns = spawnSync('unshare', USERNS_PROBE_ARGS, { encoding: 'utf8' });
+    const setup = userns.status === 0 ? spawnSync('unshare', nsHolderArgs(true), { encoding: 'utf8' }) : undefined;
+    const problem = loopbackNamespaceProblem(userns, setup);
+    if (problem !== null) return problem;
+    const child = spawn('unshare', nsHolderArgs(), { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    this.children.add(child);
+    this.groups.add(child.pid);
+    cleanups.push(() => {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ }
+      this.children.delete(child);
+    });
+    let stderr = '';
+    child.stderr.on('data', (d) => { stderr += d; });
+    const ready = await new Promise((done) => {
+      let out = '';
+      child.stdout.on('data', (d) => { out += d; if (out.includes('ready')) done(true); });
+      child.on('exit', () => done(false));
+      child.on('error', () => done(false));
+    });
+    if (!ready) return `the loopback-only namespace holder did not start\n${stderr}`.trimEnd();
+    write(`    namespace: user + network namespace held by pid ${child.pid}, loopback and a dummy interface (no route to the host) up; the steps below run inside it`);
+    return { pid: child.pid };
   }
 
   spawnLogged(cmd, cmdArgs, env, fd, timeoutMs, cwd = ROOT) {
@@ -749,7 +820,7 @@ class Runner {
     write(`\n==> ${id}\n${script.split('\n').map((l) => `    $ ${l}`).join('\n')}`);
     const file = join(OUT, `${id}.sh`);
     writeFileSync(file, `${script}\n`);
-    const r = await this.spawnLogged('bash', ['-eo', 'pipefail', file], { ...process.env }, fd, 60 * 60_000);
+    const r = await this.spawnLogged('bash', ['-eo', 'pipefail', file], this.extraEnv(id), fd, 60 * 60_000);
     return r.ok ? { status: 'pass', reason: '' } : { status: 'fail', reason: `${id}: ${r.why}` };
   }
 
@@ -776,7 +847,7 @@ class Runner {
       write(`\n==> codeql ${lang}\n${script.split('\n').map((l) => `    $ ${l}`).join('\n')}`);
       const file = join(dir, `${lang}.sh`);
       writeFileSync(file, `${script}\n`);
-      const r = await this.spawnLogged('bash', ['-eo', 'pipefail', file], { ...process.env }, fd, 60 * 60_000);
+      const r = await this.spawnLogged('bash', ['-eo', 'pipefail', file], this.extraEnv(id), fd, 60 * 60_000);
       if (!r.ok) return { status: 'fail', reason: `codeql ${lang}: ${r.why}` };
       const blocking = sarifBlocking(JSON.parse(readFileSync(sarif, 'utf8')));
       write(`    ${lang}: ${blocking.total} results, ${blocking.blocking.length} at error level or security-severity >= 7`);
@@ -805,9 +876,11 @@ class Runner {
       const st = this.state.get(id);
       return [id, { pass: 'pass', fail: 'FAIL', skipped: 'skipped', cancelled: 'cancelled', pending: 'not run', running: 'interrupted' }[st.status], st.started ? fmt(st.ms) : '-', st.status === 'fail' ? `${st.reason.split('\n')[0]}  [${relative(ROOT, join(OUT, `${id}.log`))}]` : st.reason.split('\n')[0]];
     });
+    const inconclusive = inconclusiveSection(this.selection.map((id) => [id, this.state.get(id).inconclusive ?? []]));
     const w = [0, 1, 2].map((c) => Math.max(...rows.map((r) => r[c].length), ['job', 'result', 'time'][c].length));
     const line = (r) => `${r[0].padEnd(w[0])}  ${r[1].padEnd(w[1])}  ${r[2].padStart(w[2])}  ${r[3]}`.trimEnd();
     const out = [line(['job', 'result', 'time', 'note']), line(['-'.repeat(w[0]), '-'.repeat(w[1]), '-'.repeat(w[2]), '----']), ...rows.map(line)];
+    out.push(...(inconclusive.length ? ['', ...inconclusive] : []));
     out.push('', `total ${fmt(Date.now() - this.t0)}; logs in ${relative(ROOT, OUT)}/<job>.log`);
     writeFileSync(join(OUT, 'summary.txt'), `${out.join('\n')}\n`);
     writeFileSync(join(OUT, 'summary.json'), `${JSON.stringify(this.selection.map((id) => ({ job: id, ...this.state.get(id) })), null, 2)}\n`);

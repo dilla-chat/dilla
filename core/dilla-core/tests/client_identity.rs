@@ -2769,11 +2769,16 @@ fn recovery_key_check_is_the_form_check_of_enrol_complete() {
         code: "E_RECOVERY_KEY",
         detail: String::new(),
     };
+    // The first character becomes U, outside the Crockford alphabet, so it can never equal the key.
+    let first = format!("U{}", &rk_text[1..]);
+    assert_ne!(first, rk_text, "the mutation changes the key");
+    // The last character becomes H, the Crockford character of G's value (16) XOR 1.
     let mut last = rk_text.clone();
-    last.replace_range(51.., "Z");
+    last.replace_range(51.., "H");
+    assert_ne!(last, rk_text, "the mutation changes the key");
     for key in [
         &rk_text[..51],
-        &format!("U{}", &rk_text[1..]),
+        first.as_str(),
         last.as_str(),
         "not a recovery key",
         "",

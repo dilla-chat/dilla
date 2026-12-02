@@ -189,14 +189,24 @@ func TestTheWorkersSolverIsKeptAcrossLookupsWithAFreshContextEach(t *testing.T) 
 // starts a new solver.
 func TestAKilledSolverFallsBackAndIsStartedAgain(t *testing.T) {
 	r := jscResolver(t)
-	if title, err := resolveTitle(t, r, "first song"); err != nil || !strings.HasPrefix(title, "seen=player ") {
-		t.Fatalf("first lookup = %q, %v", title, err)
+	// A solver that is slow to start (node's init is bounded by JSC_START_TIMEOUT, and node's own startup is starved
+	// by a CPU-contended host: standalone it took 1-8 s in 11% of runs under 2x oversubscription) makes a lookup fall
+	// back to yt-dlp's own node, which looks like the lookup it should not be. The three lookups run first, in one
+	// window, so a failure prints the window's evidence with its message.
+	window := beginStallWindow()
+	t.Cleanup(func() { _ = window.finish() })
+	first, firstErr := resolveTitle(t, r, "first song")
+	killed, killedErr := resolveTitle(t, r, "killsolver song")
+	after, afterErr := resolveTitle(t, r, "after song")
+	evidence := window.finish()
+	if firstErr != nil || !strings.HasPrefix(first, "seen=player ") {
+		t.Fatalf("first lookup = %q, %v; %s", first, firstErr, evidence)
 	}
-	if title, err := resolveTitle(t, r, "killsolver song"); err != nil || !strings.HasPrefix(title, "seen=own-node ") {
-		t.Fatalf("the lookup that killed the solver = %q, %v, want yt-dlp's own node", title, err)
+	if killedErr != nil || !strings.HasPrefix(killed, "seen=own-node ") {
+		t.Fatalf("the lookup that killed the solver = %q, %v, want yt-dlp's own node; %s", killed, killedErr, evidence)
 	}
-	if title, err := resolveTitle(t, r, "after song"); err != nil || title != "seen=player count=1 process=undefined" {
-		t.Fatalf("the lookup after = %q, %v, want a new solver (its cache empty)", title, err)
+	if afterErr != nil || after != "seen=player count=1 process=undefined" {
+		t.Fatalf("the lookup after = %q, %v, want a new solver (its cache empty); %s", after, afterErr, evidence)
 	}
 }
 
