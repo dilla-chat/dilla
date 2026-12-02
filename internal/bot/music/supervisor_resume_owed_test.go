@@ -2,6 +2,7 @@ package music_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -256,4 +257,254 @@ func TestAnOwedResumeNeverStartsAudioWithoutItsHandOff(t *testing.T) {
 	if stored := store.latest(t); !stored.Paused {
 		t.Fatalf("stored=%+v", stored)
 	}
+}
+
+// commitOn is another component's commit of op on base (the interaction service's view of the queue).
+func (s *resumeOwedStore) commitOn(t *testing.T, base music.State, op music.OperationKind) (music.State, uint64) {
+	t.Helper()
+	next, err := music.Apply(base, base.Revision, music.Operation{Kind: op, NowMS: time.Now().UnixMilli()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.Save(t.Context(), tid(4), base.Revision, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return next, saved
+}
+
+// scheduledPlayback is a held (Pausable) playback that tells the test, by its start number, when its monitor runs:
+// the Supervisor starts the monitor only after it published the playback, under the lock a later State or Playing
+// call waits for. An earlier playback's monitor may report late, hence the number.
+type scheduledPlayback struct {
+	warmPlayback
+	number    int
+	monitored chan int
+}
+
+func (p *scheduledPlayback) InputDone() <-chan struct{} { p.monitored <- p.number; return nil }
+func (p *scheduledPlayback) InputErr() error            { return nil }
+
+// scheduledStarter starts held playbacks from any goroutine (SchedulePersistedSnapshot starts off the caller's).
+type scheduledStarter struct {
+	mu        sync.Mutex
+	fail      bool
+	starts    []music.Track
+	offsets   []int64
+	current   *scheduledPlayback
+	monitored chan int
+}
+
+func newScheduledStarter() *scheduledStarter {
+	return &scheduledStarter{monitored: make(chan int, 16)}
+}
+
+func (s *scheduledStarter) Start(ctx context.Context, track music.Track) (music.Playback, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.fail {
+		return nil, errors.New("start failed")
+	}
+	s.starts = append(s.starts, track)
+	s.offsets = append(s.offsets, music.StartAtMS(ctx))
+	s.current = &scheduledPlayback{warmPlayback: warmPlayback{supervisorPlayback: supervisorPlayback{done: make(chan struct{})}}, number: len(s.starts), monitored: s.monitored}
+	return s.current, nil
+}
+
+func (s *scheduledStarter) setFail(fail bool) { s.mu.Lock(); s.fail = fail; s.mu.Unlock() }
+func (s *scheduledStarter) held() *scheduledPlayback {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.current
+}
+func (s *scheduledStarter) snapshot() ([]music.Track, []int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]music.Track(nil), s.starts...), append([]int64(nil), s.offsets...)
+}
+
+// awaitScheduledStart fails at once when the scheduled hand-off left the player paused (nothing was scheduled);
+// otherwise it waits for start number to publish its playback.
+func awaitScheduledStart(t *testing.T, s *music.Supervisor, starter *scheduledStarter, number int) {
+	t.Helper()
+	if got := s.State(); got.Paused {
+		t.Fatalf("the scheduled hand-off left the player paused: %+v", got)
+	}
+	for published := false; !published; {
+		select {
+		case n := <-starter.monitored:
+			published = n == number
+		case <-time.After(5 * time.Second):
+			t.Fatal("the scheduled start never published its playback")
+		}
+	}
+	if !s.Playing() {
+		t.Fatalf("not playing after the scheduled start: %+v", s.State())
+	}
+}
+
+// R12: /resume and a playing /skip hand their committed revision to SchedulePersistedSnapshot, which starts off the
+// interaction drain. The same race loses them: a read adopts R first, then the Supervisor saves on its own on top.
+func TestAScheduledResumeSurvivesAnAdoptAndASupervisorSave(t *testing.T) {
+	playThenPause := func(t *testing.T) (*music.Supervisor, *resumeOwedStore, *scheduledStarter, *pauseClock) {
+		starter := newScheduledStarter()
+		clock := &pauseClock{}
+		s, store := resumeOwedFixture(t, starter, music.WithPauseClock(clock.after))
+		if _, err := s.Apply(t.Context(), s.State().Revision, music.Operation{Kind: music.OpResume}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ApplyImmediate(t.Context(), music.Operation{Kind: music.OpPause}); err != nil {
+			t.Fatal(err)
+		}
+		return s, store, starter, clock
+	}
+	t.Run("/resume after a user pause; the paused track's end advances", func(t *testing.T) {
+		s, store, starter, _ := playThenPause(t)
+		held := starter.held()
+		committed, r := store.commit(t, music.OpResume)
+		if _, _, err := s.RefreshState(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		store.drain()
+		_ = held.Close()
+		<-store.saved
+		if got := s.State(); got.Revision != r+1 || !got.Paused || got.Current == nil || got.Current.ID != "b" {
+			t.Fatalf("the Supervisor's own save: state=%+v R=%d", got, r)
+		}
+		if _, err := s.SchedulePersistedSnapshot(t.Context(), committed, r, true); err != nil {
+			t.Fatal(err)
+		}
+		awaitScheduledStart(t, s, starter, 2)
+		if starts, _ := starter.snapshot(); len(starts) != 2 || starts[1].ID != "b" {
+			t.Fatalf("starts=%v", starts)
+		}
+		if stored := store.latest(t); stored.Paused || stored.Current == nil || stored.Current.ID != "b" {
+			t.Fatalf("stored=%+v", stored)
+		}
+	})
+	t.Run("/resume after a user pause; the pause bound closes the held track", func(t *testing.T) {
+		s, store, starter, clock := playThenPause(t)
+		committed, r := store.commit(t, music.OpResume)
+		if _, _, err := s.RefreshState(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		clock.advance(11 * time.Minute)
+		if _, err := s.SchedulePersistedSnapshot(t.Context(), committed, r, true); err != nil {
+			t.Fatal(err)
+		}
+		awaitScheduledStart(t, s, starter, 2)
+		if starts, offsets := starter.snapshot(); len(starts) != 2 || offsets[1] != 42000 {
+			t.Fatalf("starts=%v offsets=%v", starts, offsets)
+		}
+		if stored := store.latest(t); stored.Paused {
+			t.Fatalf("stored=%+v", stored)
+		}
+	})
+	t.Run("/resume after a failed start's pause; the room empties", func(t *testing.T) {
+		starter := newScheduledStarter()
+		starter.setFail(true)
+		s, store := resumeOwedFixture(t, starter)
+		if _, err := s.Apply(t.Context(), s.State().Revision, music.Operation{Kind: music.OpResume}); err == nil {
+			t.Fatal("the failing start succeeded")
+		}
+		starter.setFail(false)
+		committed, r := store.commit(t, music.OpResume)
+		if _, _, err := s.RefreshState(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.EmptyRoom(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.State(); got.Revision != r+1 || !got.Paused {
+			t.Fatalf("the Supervisor's own save: state=%+v R=%d", got, r)
+		}
+		if _, err := s.SchedulePersistedSnapshot(t.Context(), committed, r, true); err != nil {
+			t.Fatal(err)
+		}
+		awaitScheduledStart(t, s, starter, 1)
+		if starts, _ := starter.snapshot(); len(starts) != 1 || starts[0].ID != "a" {
+			t.Fatalf("starts=%v", starts)
+		}
+		if stored := store.latest(t); stored.Paused || stored.Current == nil || stored.Current.ID != "a" {
+			t.Fatalf("stored=%+v", stored)
+		}
+	})
+	playingSkip := func(t *testing.T) (*music.Supervisor, *resumeOwedStore, *scheduledStarter, music.State, uint64) {
+		starter := newScheduledStarter()
+		s, store := resumeOwedFixture(t, starter)
+		if _, err := s.Apply(t.Context(), s.State().Revision, music.Operation{Kind: music.OpResume}); err != nil {
+			t.Fatal(err)
+		}
+		committed, r := store.commitOn(t, s.State(), music.OpSkip)
+		if got, _, err := s.RefreshState(t.Context()); err != nil || !got.Paused || got.Current == nil || got.Current.ID != "b" {
+			t.Fatalf("adopt state=%+v err=%v", got, err)
+		}
+		return s, store, starter, committed, r
+	}
+	t.Run("a playing /skip; adopted only", func(t *testing.T) {
+		s, store, starter, committed, r := playingSkip(t)
+		if _, err := s.SchedulePersistedSnapshot(t.Context(), committed, r, true); err != nil {
+			t.Fatal(err)
+		}
+		awaitScheduledStart(t, s, starter, 2)
+		if starts, _ := starter.snapshot(); len(starts) != 2 || starts[1].ID != "b" {
+			t.Fatalf("starts=%v", starts)
+		}
+		if stored := store.latest(t); stored.Paused {
+			t.Fatalf("stored=%+v", stored)
+		}
+	})
+	t.Run("a playing /skip; the room empties", func(t *testing.T) {
+		s, store, starter, committed, r := playingSkip(t)
+		if err := s.EmptyRoom(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.SchedulePersistedSnapshot(t.Context(), committed, r, true); err != nil {
+			t.Fatal(err)
+		}
+		awaitScheduledStart(t, s, starter, 2)
+		if starts, _ := starter.snapshot(); len(starts) != 2 || starts[1].ID != "b" {
+			t.Fatalf("starts=%v", starts)
+		}
+		if stored := store.latest(t); stored.Paused || stored.Current == nil || stored.Current.ID != "b" {
+			t.Fatalf("stored=%+v", stored)
+		}
+	})
+}
+
+// R12 guards: on the scheduled path too, a committed pause after R wins, and the mark never starts audio by itself.
+func TestAScheduledOwedResumeYieldsToALaterPauseAndNeverStartsAlone(t *testing.T) {
+	t.Run("a committed pause on top of a Supervisor save", func(t *testing.T) {
+		s, store, starter, committed, r := pausedThenCommittedResume(t)
+		if err := s.EmptyRoom(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		store.commit(t, music.OpPause)
+		_, err := s.SchedulePersistedSnapshot(t.Context(), committed, r, true)
+		if got := s.State(); err != nil || !got.Paused || s.Playing() || len(starter.startsSnapshot()) != 1 {
+			t.Fatalf("err=%v state=%+v playing=%v starts=%d", err, got, s.Playing(), len(starter.startsSnapshot()))
+		}
+		if stored := store.latest(t); !stored.Paused {
+			t.Fatalf("stored=%+v", stored)
+		}
+	})
+	t.Run("a metadata-only hand-off of R", func(t *testing.T) {
+		s, store, starter, committed, r := pausedThenCommittedResume(t)
+		if err := s.EmptyRoom(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.SchedulePersistedSnapshot(t.Context(), committed, r, false); err != nil {
+			t.Fatal(err)
+		}
+		// The mark is spent: a later start hand-off of R is stale and starts nothing.
+		if _, err := s.SchedulePersistedSnapshot(t.Context(), committed, r, true); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.State(); !got.Paused || s.Playing() || len(starter.startsSnapshot()) != 1 {
+			t.Fatalf("state=%+v playing=%v starts=%d", got, s.Playing(), len(starter.startsSnapshot()))
+		}
+		if stored := store.latest(t); !stored.Paused {
+			t.Fatalf("stored=%+v", stored)
+		}
+	})
 }
