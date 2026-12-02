@@ -475,6 +475,7 @@ async fn bot_next_queued_track_gap_is_under_150_ms() {
     };
     let mut gaps = Vec::new();
     let mut spans = Vec::new();
+    let mut evidence = Vec::new();
     for i in 0..GAP_RUNS {
         run(
             &ada.client,
@@ -492,6 +493,7 @@ async fn bot_next_queued_track_gap_is_under_150_ms() {
             .iter()
             .rfind(|e| e.audible)
             .map_or(0.0, |e| e.t);
+        let window = support::stall::Window::begin();
         for track in [SHORT, LONG] {
             let queued = run(
                 &ada.client,
@@ -506,6 +508,7 @@ async fn bot_next_queued_track_gap_is_under_150_ms() {
         while music::wall_ms() - started <= 11_000.0 {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
+        evidence.push(window.finish());
         let after: Vec<_> = bea
             .edges()
             .await
@@ -552,10 +555,11 @@ async fn bot_next_queued_track_gap_is_under_150_ms() {
     }
     record("next-track-gap", &gaps);
     record("queued-track-span", &spans);
-    for gap in &gaps {
+    for (run, gap) in gaps.iter().enumerate() {
         assert!(
             *gap < 150.0,
-            "gap between queued tracks {gap:.0} ms: {gaps:?}"
+            "{}",
+            support::stall::gap_failure_message(run, *gap, &gaps, &evidence[run])
         );
     }
 }
@@ -938,6 +942,7 @@ fn a_join_without_an_output_device_gets_past_the_speaker() {
 
 mod support {
     pub mod live;
+    pub mod stall;
 }
 
 use std::time::Duration;
