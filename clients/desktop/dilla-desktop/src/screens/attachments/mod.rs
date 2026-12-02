@@ -1019,18 +1019,18 @@ fn lightbox_overlay(here: gpui::WindowId, cx: &mut App) -> Option<AnyElement> {
     let focus = l.close_focus.clone();
     // A drawn fixture (no client) has its whole pictures in `images` already, under owner 0.
     let owner = client.as_deref().map_or(0, ui::owner_of);
-    let key = ImageKey {
+    let whole = |index| ImageKey {
         client: owner,
         channel,
         seq,
         index,
         thumb: false,
     };
-    // The lightbox holds what it shows until it closes; a GIF whose card plays it shares that one decode.
-    ui::hold_whole(key, ui::Holder::Lightbox, cx);
-    if let Some(c) = &client {
-        ui::ensure_image(c, key, cx);
-    }
+    let keys: Vec<ImageKey> = l.images.iter().map(|(i, _, _)| whole(*i)).collect();
+    let key = whole(index);
+    // The lightbox holds what it shows and its neighbours (opened ahead, so a step is instant), inside the display
+    // budget; a GIF whose card plays one shares that one decode.
+    ui::lightbox_showing(&keys, at, cx);
     let image = match ui::ui(cx).images.get(&key) {
         Some(Slot::Ready(i)) => Some(i.clone()),
         _ => None,

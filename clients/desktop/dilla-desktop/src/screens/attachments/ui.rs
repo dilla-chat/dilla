@@ -240,8 +240,11 @@ fn forget_gif_visibility(window: WindowId, cx: &mut App) {
     }
 }
 
-/// The total decoded size of the GIFs that play in their cards; past it the least recently visible one shows its still.
-pub const GIF_BYTES_PLAYING: u64 = 256 * 1024 * 1024;
+/// The total decoded size of the whole pictures held for display (polish 3 Task 5): every picture with a holder, the
+/// GIFs that play in their cards and the lightbox's pictures, stills and GIFs alike. Past it [`fit_display_budget`]
+/// lets go of the lightbox's neighbours, then of the least recently visible cards (which show their stills); the
+/// picture the lightbox shows always stays. Thumbnails have their own bound ([`THUMB_BYTES_KEPT`]).
+pub const DISPLAY_BYTES_HELD: u64 = 256 * 1024 * 1024;
 
 /// The total decoded size of the opened thumbnails kept (with [`THUMBS_KEPT`]); the least recently used goes first.
 pub const THUMB_BYTES_KEPT: u64 = 128 * 1024 * 1024;
@@ -279,7 +282,7 @@ pub struct GifCard {
     pub windows: Vec<GifSighting>,
     /// The [`AttachmentsUi::gif_ticks`] of its last sighting in any window, or of its landing ([`land_image`]).
     pub last_seen: u64,
-    /// Let go by [`GIF_BYTES_PLAYING`] while on screen: it shows its still until it scrolls off.
+    /// Let go by [`DISPLAY_BYTES_HELD`] while on screen: it shows its still until it scrolls off.
     pub evicted: bool,
 }
 
@@ -523,28 +526,49 @@ fn sweep_unheld(cx: &mut App) {
     release_unshared(gone, cx);
 }
 
-/// Past [`GIF_BYTES_PLAYING`] of decoded playing GIFs, the least recently visible ones let go (as [`Holder::Card`])
-/// and keep their stills until they scroll off ([`GifCard::evicted`]). The picture that just `landed` is never picked
-/// in its own fit (polish 3 Task 4): the oldest other card goes instead, and when only it is left over the budget it
-/// still plays (ruling R9); a later fit may evict it as the oldest. The victim is the lowest [`eviction_rank`].
-fn fit_playing_budget(landed: Option<ImageKey>, cx: &mut App) {
-    // A landing GIF alone over the budget evicts every other card: nothing else can fit beside it (ruling R11).
+/// Past [`DISPLAY_BYTES_HELD`] of decoded pictures held for display, victims are let go in this order (polish 3 Task 5):
+/// the lightbox's neighbours (as [`Holder::Lightbox`], in key order; one is not opened again while it stays a neighbour,
+/// [`AttachmentsUi::lightbox_unfit`]), then the playing cards by the lowest [`eviction_rank`] (as [`Holder::Card`]; they
+/// keep their stills until they scroll off, [`GifCard::evicted`]), then nothing. The picture the lightbox shows
+/// ([`AttachmentsUi::lightbox_current`]) is never picked: alone over the budget it still shows, and everything else
+/// goes. Each candidate is tried once per fit (letting go clears the hold that made it one): a neighbour its card also
+/// plays keeps its bytes, and the cards come next.
+///
+/// The card that just `landed` is never picked in its own fit (polish 3 Task 4): the oldest other card goes instead,
+/// and when only it is left over the budget it still plays (ruling R9); a later fit may evict it as the oldest. Only
+/// while the lightbox shows a decoded picture does it go last, as nothing else may be held beside a picture shown over
+/// the budget.
+fn fit_display_budget(landed: Option<ImageKey>, cx: &mut App) {
     loop {
         let u = ui(cx);
-        let playing = || {
-            u.gif_cards
-                .iter()
-                .filter(|(k, c)| !c.evicted && u.holders.get(k).is_some_and(|h| h.card))
-        };
-        let total: u64 = playing()
-            .map(|(k, _)| u.image_bytes.get(k).copied().unwrap_or(0))
-            .sum();
-        if total <= GIF_BYTES_PLAYING {
+        if u.display_bytes_held() <= DISPLAY_BYTES_HELD {
             return;
         }
+        let current = u.lightbox_current;
+        let neighbour = u
+            .holders
+            .iter()
+            .filter(|(k, h)| h.lightbox && Some(**k) != current)
+            .map(|(k, _)| *k)
+            .min_by_key(|k| (k.client, k.channel.0, k.seq, k.index));
+        if let Some(key) = neighbour {
+            u.lightbox_unfit.insert(key);
+            let_go_whole(key, Holder::Lightbox, cx);
+            continue;
+        }
+        let playing = || {
+            u.gif_cards.iter().filter(|(k, c)| {
+                !c.evicted
+                    && Some(**k) != current
+                    && u.image_bytes.contains_key(k)
+                    && u.holders.get(k).is_some_and(|h| h.card)
+            })
+        };
+        let shown = current.is_some_and(|k| u.image_bytes.contains_key(&k));
         let Some(victim) = playing()
-            .filter(|(k, _)| Some(**k) != landed && u.image_bytes.contains_key(k))
+            .filter(|(k, _)| Some(**k) != landed)
             .min_by_key(|(k, c)| eviction_rank(k, c))
+            .or_else(|| playing().find(|_| shown))
             .map(|(k, _)| *k)
         else {
             return;
@@ -556,7 +580,7 @@ fn fit_playing_budget(landed: Option<ImageKey>, cx: &mut App) {
     }
 }
 
-/// The order [`fit_playing_budget`] evicts playing cards in, lowest first: the least recently visible (`last_seen`).
+/// The order [`fit_display_budget`] evicts playing cards in, lowest first: the least recently visible (`last_seen`).
 /// A tie on `last_seen` (ruling R4) breaks by the older sighting tick, which is the card's newest sighting in any
 /// window, then by the stable key order (client, channel, seq, index), never by `HashMap` order.
 type EvictionRank = (u64, u64, u64, [u8; 16], u64, u32);
@@ -622,6 +646,11 @@ pub struct AttachmentsUi {
     /// The last open's generation (images, players, saves).
     pub opens: u64,
     pub lightbox: Option<LightboxState>,
+    /// The whole picture the lightbox shows ([`lightbox_showing`]): [`fit_display_budget`] never lets go of it.
+    pub lightbox_current: Option<ImageKey>,
+    /// The lightbox's neighbours [`fit_display_budget`] let go of: not opened again while they stay neighbours (no
+    /// decode loop); one opens once it is the picture shown.
+    pub lightbox_unfit: HashSet<ImageKey>,
     pub gif: Option<GifState>,
     /// The clients released so far (by `Client::serial`, never reused): a DM GIF notice whose read answers after its
     /// client was released is not shown (final review I5). Never pruned: one serial per released client for the
@@ -910,6 +939,8 @@ pub fn forget_owner(owner: u64, cx: &mut App) {
     }
     u.image_bytes.retain(|k, _| k.client != owner);
     u.holders.retain(|k, _| k.client != owner);
+    u.lightbox_current = u.lightbox_current.filter(|k| k.client != owner);
+    u.lightbox_unfit.retain(|k| k.client != owner);
     u.gif_cards.retain(|k, _| k.client != owner);
     u.thumb_lru.retain(|k| k.client != owner);
     u.cards.retain(|k, _| k.client != owner);
@@ -964,12 +995,21 @@ fn land_image(open: u64, key: ImageKey, slot: Slot, bytes: u64, cx: &mut App) ->
         if let Some(card) = u.gif_cards.get_mut(&key) {
             card.last_seen = tick;
         }
-        fit_playing_budget(Some(key), cx);
+        fit_display_budget(Some(key), cx);
     }
     true
 }
 
 impl AttachmentsUi {
+    /// The decoded size of the whole pictures a holder draws (playing cards and the lightbox), for
+    /// [`DISPLAY_BYTES_HELD`]; one still opening counts nothing yet.
+    fn display_bytes_held(&self) -> u64 {
+        self.holders
+            .keys()
+            .map(|k| self.image_bytes.get(k).copied().unwrap_or(0))
+            .sum()
+    }
+
     /// Marks the landed thumbnail `key` the most recently used; a no-op when it is not listed.
     pub fn touch_thumb(&mut self, key: ImageKey) {
         if let Some(at) = self.thumb_lru.iter().position(|k| *k == key) {
@@ -1801,6 +1841,75 @@ pub fn step_lightbox(delta: isize, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// The lightbox draws `keys[at]` (polish 3 Task 5): it holds that picture (as [`Holder::Lightbox`]) and records it as
+/// [`AttachmentsUi::lightbox_current`], and lets go of every lightbox hold outside `keys[at-1..=at+1]`. It opens the
+/// picture shown first, then its neighbours, so a step lands on a picture already there; a neighbour opens only while
+/// the pictures held for display come to less than [`DISPLAY_BYTES_HELD`] (ruling R4: its size is unknown until it
+/// lands, and [`fit_display_budget`] lets go of it first if it does not fit). A drawn fixture (no client) only holds the
+/// picture shown: its whole pictures are in `images` already, nothing opens them again, and they go at close.
+pub fn lightbox_showing(keys: &[ImageKey], at: usize, cx: &mut App) {
+    let Some(&current) = keys.get(at) else {
+        return;
+    };
+    match ui(cx).lightbox.as_ref().and_then(|l| l.client.clone()) {
+        Some(client) => lightbox_showing_with(keys, at, |k, cx| ensure_image(&client, k, cx), cx),
+        None => {
+            ui(cx).lightbox_current = Some(current);
+            hold_whole(current, Holder::Lightbox, cx);
+        }
+    }
+}
+
+/// [`lightbox_showing`] with its client's open (`open`, called only for a picture not in `images`); the tests record
+/// the opens.
+fn lightbox_showing_with(
+    keys: &[ImageKey],
+    at: usize,
+    mut open: impl FnMut(ImageKey, &mut App),
+    cx: &mut App,
+) {
+    let Some(&current) = keys.get(at) else {
+        return;
+    };
+    let neighbours: Vec<ImageKey> = [at.checked_sub(1), at.checked_add(1)]
+        .into_iter()
+        .flatten()
+        .filter_map(|i| keys.get(i).copied())
+        .collect();
+    let u = ui(cx);
+    u.lightbox_current = Some(current);
+    u.lightbox_unfit.retain(|k| neighbours.contains(k));
+    let far: Vec<ImageKey> = u
+        .holders
+        .iter()
+        .filter(|(k, h)| h.lightbox && **k != current && !neighbours.contains(k))
+        .map(|(k, _)| *k)
+        .collect();
+    for key in far {
+        let_go_whole(key, Holder::Lightbox, cx);
+    }
+    hold_whole(current, Holder::Lightbox, cx);
+    if !ui(cx).images.contains_key(&current) {
+        open(current, cx);
+    }
+    for key in neighbours {
+        let u = ui(cx);
+        if u.holders.get(&key).is_some_and(|h| h.lightbox) || u.lightbox_unfit.contains(&key) {
+            continue;
+        }
+        // One a card already decodes is held at no cost: the two share it.
+        if u.images.contains_key(&key) {
+            hold_whole(key, Holder::Lightbox, cx);
+            continue;
+        }
+        if u.display_bytes_held() >= DISPLAY_BYTES_HELD {
+            continue;
+        }
+        hold_whole(key, Holder::Lightbox, cx);
+        open(key, cx);
+    }
+}
+
 /// Closes the lightbox; the whole pictures it opened are let go (a GIF its card still plays stays for the card).
 pub fn close_lightbox(cx: &mut App) {
     ui(cx).lightbox = None;
@@ -1811,7 +1920,10 @@ pub fn close_lightbox(cx: &mut App) {
 /// The lightbox went (closed, its window closed): it lets go of every whole picture it held, and a drawn fixture's
 /// unheld whole pictures go too.
 fn let_go_lightbox(cx: &mut App) {
-    let held: Vec<ImageKey> = ui(cx)
+    let u = ui(cx);
+    u.lightbox_current = None;
+    u.lightbox_unfit.clear();
+    let held: Vec<ImageKey> = u
         .holders
         .iter()
         .filter(|(_, h)| h.lightbox)
@@ -2726,7 +2838,7 @@ mod tests {
                 ui(cx).gif_cards.get_mut(&k).expect("playing").last_seen = tie;
             }
             ui(cx).image_bytes.insert(a, 250 * MB);
-            fit_playing_budget(None, cx);
+            fit_display_budget(None, cx);
             assert!(ready(a, cx), "A was sighted later");
             assert!(
                 !ui(cx).images.contains_key(&b),
@@ -2750,7 +2862,7 @@ mod tests {
                 }
             }
             ui(cx).image_bytes.insert(c, 250 * MB);
-            fit_playing_budget(None, cx);
+            fit_display_budget(None, cx);
             assert!(!ui(cx).images.contains_key(&d), "D, the lower key, goes");
             assert!(ready(c, cx));
         });
@@ -2827,6 +2939,239 @@ mod tests {
             assert!(!ui(cx).images.contains_key(&a), "A, the oldest other, goes");
             assert!(ready(d, cx));
             assert_eq!(released_count(), before + 1);
+        });
+    }
+
+    /// The five whole pictures of one message, from seq `first`, for the lightbox.
+    fn lightbox_keys(first: u64) -> Vec<ImageKey> {
+        (0..5).map(|i| thumb(first + i, false)).collect()
+    }
+
+    /// The lightbox draws `keys[at]`, as `lightbox_overlay` does with a client: answers the keys it opened, in order.
+    fn show(keys: &[ImageKey], at: usize, cx: &mut App) -> Vec<ImageKey> {
+        let mut opened = Vec::new();
+        lightbox_showing_with(
+            keys,
+            at,
+            |k, cx| {
+                opened.push(k);
+                ui(cx).images.insert(k, Slot::Loading);
+            },
+            cx,
+        );
+        opened
+    }
+
+    /// A playing GIF card of `key`, seen in `WINDOW` and landed at `bytes`.
+    fn playing(key: ImageKey, bytes: u64, cx: &mut App) {
+        let w = WindowId::from(WINDOW);
+        set_gif_visible(card_of(key), w, true, cx);
+        gif_seen(key, w, cx);
+        land_ready(key, bytes, cx);
+    }
+
+    /// Polish 3 Task 5: stepping through five pictures keeps only the one shown and its neighbours; the ones left
+    /// behind are released.
+    #[gpui::test]
+    fn the_lightbox_keeps_only_the_current_picture_and_its_neighbours(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let keys = lightbox_keys(10);
+            let before = released_count();
+            for at in 0..4 {
+                for k in show(&keys, at, cx) {
+                    land_ready(k, 10 * MB, cx);
+                }
+            }
+            for k in &keys[..2] {
+                assert!(!ui(cx).images.contains_key(k), "{k:?} is released");
+                assert!(!ui(cx).holders.contains_key(k));
+            }
+            for k in &keys[2..] {
+                assert!(ready(*k, cx), "{k:?} stays");
+            }
+            assert_eq!(released_count(), before + 2);
+            assert_eq!(ui(cx).lightbox_current, Some(keys[3]));
+        });
+    }
+
+    /// Polish 3 Task 5 (ruling: prefetch neighbours): the picture shown opens first, then the one before and the one
+    /// after, and nothing else.
+    #[gpui::test]
+    fn showing_a_picture_opens_its_neighbours(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let keys = lightbox_keys(10);
+            assert_eq!(show(&keys, 2, cx), vec![keys[2], keys[1], keys[3]]);
+            close_lightbox(cx);
+            let keys = lightbox_keys(20);
+            assert_eq!(show(&keys, 0, cx), vec![keys[0], keys[1]]);
+        });
+    }
+
+    /// Polish 3 Task 5: a step lands on a neighbour already there: it is not opened again; the next one opens, and the
+    /// one now two away goes.
+    #[gpui::test]
+    fn stepping_to_a_ready_neighbour_opens_nothing_new_for_it(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let keys = lightbox_keys(10);
+            for k in show(&keys, 2, cx) {
+                land_ready(k, 10 * MB, cx);
+            }
+            let before = released_count();
+            assert_eq!(show(&keys, 3, cx), vec![keys[4]], "only the new neighbour");
+            assert!(ready(keys[3], cx), "the shown picture was ready");
+            assert!(!ui(cx).images.contains_key(&keys[1]), "two away goes");
+            assert_eq!(released_count(), before + 1);
+        });
+    }
+
+    /// Polish 3 Task 5 (ruling R4): with 260 MB held, a neighbour does not fit and is not opened.
+    #[gpui::test]
+    fn a_neighbour_the_budget_cannot_fit_is_not_opened(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            playing(thumb(1, false), 125 * MB, cx);
+            playing(thumb(2, false), 125 * MB, cx);
+            let keys = lightbox_keys(10);
+            // The picture shown is already decoded (10 MB).
+            land_ready(keys[2], 10 * MB, cx);
+            assert_eq!(show(&keys, 2, cx), Vec::<ImageKey>::new());
+            for k in [keys[1], keys[3]] {
+                assert!(!ui(cx).images.contains_key(&k) && !ui(cx).holders.contains_key(&k));
+            }
+            assert!(ready(keys[2], cx));
+            // The cards scroll off: the neighbours fit now and open on the next draw.
+            let w = WindowId::from(WINDOW);
+            gifs_frame_done(w, cx);
+            gifs_frame_done(w, cx);
+            assert_eq!(show(&keys, 2, cx), vec![keys[1], keys[3]]);
+        });
+    }
+
+    /// Polish 3 Task 5: a neighbour opened while it fitted (ruling R4) and let go by the budget when it landed is not
+    /// opened again on the next draw (no decode loop); it opens once it is the picture shown.
+    #[gpui::test]
+    fn a_neighbour_the_budget_let_go_is_not_opened_again(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let (a, b) = (thumb(1, false), thumb(2, false));
+            playing(a, 125 * MB, cx);
+            playing(b, 125 * MB, cx);
+            let keys = lightbox_keys(10);
+            assert_eq!(show(&keys, 2, cx), vec![keys[2], keys[1], keys[3]]);
+            land_ready(keys[1], 10 * MB, cx);
+            assert!(
+                !ui(cx).images.contains_key(&keys[1]),
+                "the neighbour that does not fit goes first"
+            );
+            assert!(ready(a, cx) && ready(b, cx));
+            assert_eq!(show(&keys, 2, cx), Vec::<ImageKey>::new(), "no decode loop");
+            assert_eq!(
+                show(&keys, 1, cx),
+                vec![keys[1], keys[0]],
+                "shown, it opens"
+            );
+        });
+    }
+
+    /// Polish 3 Task 5: the viewer's pictures share the budget with the playing cards. The neighbour goes first, then
+    /// the least recently visible card; the other card and the picture shown stay.
+    #[gpui::test]
+    fn viewer_pictures_count_toward_the_budget(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let (a, b) = (thumb(1, false), thumb(2, false));
+            playing(a, 100 * MB, cx);
+            playing(b, 100 * MB, cx);
+            let keys = lightbox_keys(10);
+            let (l, n) = (keys[0], keys[1]);
+            assert_eq!(show(&keys, 0, cx), vec![l, n]);
+            land_ready(n, 50 * MB, cx);
+            assert!(ready(n, cx), "250 MB fits");
+            let before = released_count();
+            land_ready(l, 100 * MB, cx);
+            assert!(!ui(cx).images.contains_key(&n), "the neighbour goes first");
+            assert!(!ui(cx).images.contains_key(&a), "then the oldest card");
+            assert!(ready(b, cx) && ready(l, cx));
+            assert_eq!(released_count(), before + 2);
+        });
+    }
+
+    /// Polish 3 Task 5: the picture shown alone over the budget still shows, and nothing else is held.
+    #[gpui::test]
+    fn the_current_picture_always_shows_even_over_the_budget(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let c = thumb(1, false);
+            playing(c, 50 * MB, cx);
+            let keys = lightbox_keys(10);
+            let (l, n) = (keys[0], keys[1]);
+            assert_eq!(show(&keys, 0, cx), vec![l, n]);
+            land_ready(n, 10 * MB, cx);
+            land_ready(l, 300 * MB, cx);
+            assert!(ready(l, cx), "it shows");
+            assert!(!ui(cx).images.contains_key(&n) && !ui(cx).images.contains_key(&c));
+            assert_eq!(ui(cx).holders.keys().copied().collect::<Vec<_>>(), vec![l]);
+        });
+    }
+
+    /// Polish 3 Task 5: with the picture shown over the budget, a card that lands after it is let go too (its own
+    /// landing does not keep it, as it does with no picture shown, ruling R9): nothing else is held.
+    #[gpui::test]
+    fn a_card_landing_beside_an_oversized_picture_shown_is_let_go(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let keys = lightbox_keys(10);
+            show(&keys, 0, cx);
+            land_ready(keys[0], 300 * MB, cx);
+            let c = thumb(1, false);
+            playing(c, 10 * MB, cx);
+            assert!(ready(keys[0], cx));
+            assert!(!ui(cx).images.contains_key(&c), "the card shows its still");
+            assert!(ui(cx).gif_cards[&c].evicted);
+        });
+    }
+
+    /// Polish 3 Task 5 (review focus 3): a neighbour the channel still plays shares its decode with the viewer. When
+    /// the viewer steps two away, it lets go of its hold only: the picture stays ready and nothing is released.
+    #[gpui::test]
+    fn a_neighbour_the_channel_still_plays_keeps_its_decode(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let keys = lightbox_keys(10);
+            let n = keys[1];
+            playing(n, 10 * MB, cx);
+            for k in show(&keys, 2, cx) {
+                land_ready(k, 10 * MB, cx);
+            }
+            assert_eq!(
+                ui(cx).holders[&n],
+                Holders {
+                    card: true,
+                    lightbox: true
+                }
+            );
+            let before = released_count();
+            for k in show(&keys, 3, cx) {
+                land_ready(k, 10 * MB, cx);
+            }
+            assert!(ready(n, cx), "the card still plays it");
+            assert_eq!(
+                ui(cx).holders[&n],
+                Holders {
+                    card: true,
+                    lightbox: false
+                }
+            );
+            assert_eq!(released_count(), before);
+        });
+    }
+
+    /// Polish 3 Task 5: closing the viewer forgets the picture it showed.
+    #[gpui::test]
+    fn closing_the_lightbox_forgets_the_picture_shown(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let keys = lightbox_keys(10);
+            show(&keys, 1, cx);
+            assert_eq!(ui(cx).lightbox_current, Some(keys[1]));
+            close_lightbox(cx);
+            assert_eq!(ui(cx).lightbox_current, None);
+            assert!(ui(cx).holders.is_empty() && ui(cx).images.is_empty());
         });
     }
 
