@@ -511,6 +511,9 @@ fn decode_bot_send_row(bytes: &[u8]) -> Result<BotSendRow, ClientError> {
     Ok(row)
 }
 
+/// One row of the mention rescan: seq, sender, body, stored flag, reply target.
+type RescanRow = (i64, [u8; 16], String, i64, Option<[u8; 16]>);
+
 type BotSendOperationTuple = (
     [u8; 16],
     [u8; 16],
@@ -2642,7 +2645,7 @@ impl ClientCore {
             let roles = own_roles_of(c, group_id)?;
             // Every gated token (@everyone, @here, a role) starts "<@"; a direct mention of me
             // reads the same under any view, so recomputing it changes nothing.
-            let rows: Vec<(i64, [u8; 16], String, i64, Option<[u8; 16]>)> = {
+            let rows: Vec<RescanRow> = {
                 let mut q = c.prepare(
                     "SELECT seq, sender_user, body, mention, reply_to FROM app_messages WHERE group_id = ?1 \
                      AND status = 0 AND type = 0 AND sender_user IS NOT NULL AND sender_user <> ?2 \
