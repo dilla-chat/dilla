@@ -38,6 +38,7 @@ import { settingsWorkspace } from './settingsWorkspace.ts';
 import { botCommand } from './botCommand.ts';
 import { utility } from './utility.ts';
 import { desktopUpdate } from './desktopUpdate.ts';
+import { batch4 } from './batch4.ts';
 export const en = {
   'privateResult.dismiss': 'Dismiss: {text}',
   'privateResult.failed': 'That didn’t work. Try again.',
@@ -97,6 +98,7 @@ export const en = {
   ...layout,
   ...home,
   ...profile,
+  ...batch4,
   'settings.nav.privacy': 'Privacy',
   'settings.nav.keyboard': 'Keyboard',
   'settings.nav.diagnostics': 'Diagnostics',

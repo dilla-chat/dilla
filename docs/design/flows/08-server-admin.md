@@ -327,6 +327,8 @@ Every key below is one string of `packages/web/src/strings/en.ts`, byte for byte
 - `admin.bot.moderationLog.unknownDate='Date unavailable'`
 - `admin.bot.moderationLog.more='Load more'`
 - `admin.bot.moderationLog.automaticMore='More automatic cases are available.'`
+- `admin.bot.moderationLog.voice='Voice'`, `admin.bot.moderationLog.loadVoice='Load voice actions'`, `admin.bot.moderationLog.voiceEmpty='No voice actions were returned.'` (Batch 4: the log's voice tab)
+- `admin.bot.moderationLog.voiceMute='{actor} server-muted {target}'`, `admin.bot.moderationLog.voiceUnmute='{actor} undid the server mute of {target}'`, `admin.bot.moderationLog.voiceDeafen='{actor} server-deafened {target}'`, `admin.bot.moderationLog.voiceUndeafen='{actor} undid the server deafen of {target}'`, `admin.bot.moderationLog.voiceMove='{actor} moved {target} from #{from} to #{to}'`, `admin.bot.moderationLog.voiceDisconnect='{actor} disconnected {target} from #{channel}'`
 - `mod.timeout.title='Text timeout for {name}'`
 - `mod.timeout.menu='Text timeout'`
 - `mod.timeout.body='{name} can still read, join voice, and use direct messages. They cannot post, react, edit, or pin in {server} while timed out.'`
