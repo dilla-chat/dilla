@@ -35,7 +35,17 @@ describe the files that actually shipped. No new features.
 
 ## Items and decisions
 
-### 1. #214 Bot music gap under host stalls (Jonas: "Detect host stalls")
+### 1. #214 Bot music gap under host stalls (Jonas: "Detect host stalls"; amended to "Evidence on failure")
+
+> **Amendment 2026-12-02 (Jonas: "Evidence on failure").** Calibration failed: squeezing the test's own cgroup
+> (systemd-run MemoryHigh 400M/150M) gave 0 ms gaps in all 10 runs, 100M broke call setup and 60M hung, and
+> machine-wide PSI on this host is dominated by other sessions (idle windows up to 1.7 s). With no data to set a
+> rule from, there is **no "inconclusive" classification yet**: the test keeps failing on a gap over 150 ms, and
+> its failure message prints the evidence for the window — its own cgroup's memory and io pressure
+> (`/proc/self/cgroup` → `memory.pressure`, `io.pressure` totals), its process's major faults, and the longest
+> scheduling stall seen in the window. The next real failure supplies the data to calibrate a rule later. Item 5
+> follows the same rule. The ci:local marker plumbing (Task 2) stays in place, unused until a rule exists.
+> The text below describes the original decision and is superseded where it conflicts.
 
 **Today.** `bot_next_queued_track_gap_is_under_150_ms` (clients/desktop/dilla-media/tests/call.rs) measures the
 silent gap at a track switch at the decoder output (`edge_of`, dilla-media/src/room.rs). Under heavy swapping
