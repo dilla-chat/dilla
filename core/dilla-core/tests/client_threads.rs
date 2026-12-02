@@ -611,7 +611,7 @@ fn threads_returns_at_most_50() {
 // Step 6: counts.
 
 #[test]
-fn a_thread_reply_counts_toward_unread_and_mentions() {
+fn a_thread_reply_counts_toward_mentions_but_not_unread() {
     let (_i, mut relay, mut me, mut peer) = start();
     let (root, _) = me.send(&mut relay, &GROUP, "my root", NOW);
     let me_hex: String = me.user.iter().map(|b| format!("{b:02x}")).collect();
@@ -629,7 +629,11 @@ fn a_thread_reply_counts_toward_unread_and_mentions() {
         .into_iter()
         .find(|a| a.group_id == GROUP)
         .expect("activity");
-    assert_eq!((row.unread, row.mentions), (1, 1));
+    assert_eq!(
+        (row.unread, row.mentions),
+        (0, 1),
+        "batch 4: a channel's unread is top-level only, its mention badge covers its threads"
+    );
     assert_eq!(
         seqs(&me).len(),
         1,
@@ -1169,7 +1173,7 @@ fn send_prepare_in_a_dm_accepts_a_thread_id() {
 }
 
 #[test]
-fn a_dm_thread_reply_counts_as_unread_and_its_root_resolves() {
+fn a_dm_thread_reply_stays_out_of_the_unread_count_and_its_root_resolves() {
     let (_i, mut relay, mut me, mut peer) = start_dm();
     let root = post_in(
         &mut peer,
@@ -1212,8 +1216,8 @@ fn a_dm_thread_reply_counts_as_unread_and_its_root_resolves() {
         .unread;
     assert_eq!(
         after,
-        before + 2,
-        "a held DM thread reply counts like a channel's"
+        before + 1,
+        "a held DM thread reply is not top-level (only the quote counts)"
     );
     let quoted = me
         .row_at(&DM_GROUP, quote)
