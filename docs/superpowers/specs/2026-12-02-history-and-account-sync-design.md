@@ -81,6 +81,76 @@ without the server ever reading content and without anyone being able to forge a
 7. **Who shares:** a new **"share history"** permission. Only members with it, in that channel, may answer a
    newcomer's history request.
 
+## Security decisions (builder-check round)
+
+Jonas, 2026-12-02:
+
+8. **Joiner check:**
+   - A sharing device sends history only to a joiner whose device appears in that person's signed device list, so the
+     server cannot invent a device.
+   - The person must not be in an unverified or changed-key state.
+   - Each channel has a rate and volume limit per sharer.
+   - Residual, recorded in `protocol/08`: a dishonest server can still admit a real person who should not have access,
+     and that person then gets history.
+9. **Account record is signed, with security-monotone trust:**
+   - Each section is signed by the writing device's own key and checked against the signed device list, so a removed
+     device's writes are rejected.
+   - Each device keeps a local "newest seen" floor (version and clock) and refuses older copies.
+   - "Verified" only ever syncs in the safe direction. A key change un-verifies everywhere. A new "verified" needs a
+     valid current device's signature.
+10. **Device keys:**
+    - A device keeps K_backup from its recovery-key sign-in. Already-enrolled devices ask for the recovery key once to
+      turn on sync and archive.
+    - Archive chunks and manifests are signed by the writing device's own key, checked against the signed device
+      list. No device keeps the account's master signing key (SSK_priv).
+    - The `protocol/03` custody table is corrected to match.
+    - Several devices writing one manifest use compare-and-swap.
+11. **Authorship cross-check:**
+    - The sharer includes, for each message, the sender device it saw in MLS and the time.
+    - The joiner drops any message where these disagree with the server's fingerprint row. The server alone cannot
+      re-attribute or re-date a shared message.
+    - The kept fingerprint row is `(seq, epoch, uploader_device, C, T, recv_ts)`.
+
+Controller's calls on the remaining builder-check questions (Jonas can overrule at approval):
+
+- **Fingerprint route:**
+  - Readable only by a device with an open, claimed history request for that channel, and only inside the channel's
+    depth.
+  - A delete keeps the row, as `protocol/02` requires for franking reports. The row goes only when the channel is
+    removed.
+- **History envelope:**
+  - A new envelope type in the 9-element CBOR. Its body names the request id, the joiner's device and the range. It
+    has its own upload class.
+  - Existing members' clients ignore the type. The rollout bumps the wire minor, so clients that would reject it are
+    upgraded first.
+  - The joiner accepts only an envelope naming its own device and request, from the server-assigned claimant.
+  - The joiner checks the declared size against the cap before downloading or decrypting.
+  - A replacement claimant's envelope supersedes an unfinished one. Duplicates are merged by seq.
+- **Trigger:**
+  - A request is per device, raised when a device gains a channel its *person* did not already have.
+  - A new device of an existing member restores from its own archive instead.
+  - Resync, heal and re-join do not raise requests.
+  - Bulk role grants are batched, one request per person per channel. The server throttles bundle production, and
+    joiners queue.
+- **DM and group-DM opt-in:**
+  - Each member's opt-in is a signed in-group message.
+  - The sharing client checks that every current member opted in. In a DM, any member may share.
+  - Withdrawing an opt-in stops any share not yet sent.
+- **Purged messages and attachments:**
+  - "Purged" means deleted or expired under moderation purge, not ciphertext retention: bundles come from the
+    sharer's local store.
+  - Attachments are referenced, not copied. A blob past its retention shows as unavailable. The archive backs up
+    envelopes, not attachment bytes.
+  - A bundle over `blobs.max_blob_bytes` is split into parts.
+- **Provenance:**
+  - Shared history can be re-shared, and keeps its original "shared by" provenance.
+  - The archive stores provenance, so restoring never upgrades trust.
+  - When one seq arrives from several sources, the copy from the most trusted source wins: live, then archive, then
+    shared.
+- **Timing:**
+  - Read-marker and archive uploads go out at a fixed cadence, padded to size buckets, so the server sees neither
+    reading activity in real time nor how much was read.
+
 ## Design
 
 ### History for new members
