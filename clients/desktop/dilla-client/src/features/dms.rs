@@ -21,6 +21,10 @@ use crate::state::{AppState, ChannelId, MessageId, UserId};
 
 use super::trust::{dm_group_state, memory, name_of};
 
+/// How many people a group DM holds, its opener included: the server's default `livekit.max_voice_participants`. The
+/// client is not told the instance's value, so a stricter instance's refusal shows in the picker.
+pub const GROUP_DM_MAX: usize = 25;
+
 /// The dms area's handle for dms: cheap to clone, no I/O on construction.
 #[derive(Clone)]
 pub struct Dms {
@@ -186,9 +190,8 @@ impl Dms {
     }
 
     /// `POST /v1/dms` with several recipients: the group DM of the caller and `users` (made each time; the instance
-    /// gives a group DM a fresh id). Feature `testing`: the desktop has no group-DM creation of its own yet; the
-    /// parity world seeds the crew DM of `dms/home-b` and `dms/conversation-b` with it.
-    #[cfg(feature = "testing")]
+    /// gives a group DM a fresh id, and its membership is fixed from then on). The picker offers at most
+    /// [`GROUP_DM_MAX`] - 1 people; an instance with a lower cap refuses with its own code.
     pub fn open_group_dm(
         &self,
         users: Vec<UserId>,

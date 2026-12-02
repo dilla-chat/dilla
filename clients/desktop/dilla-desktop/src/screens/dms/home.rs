@@ -157,7 +157,11 @@ pub fn items(state: &AppState, selected: Option<ChannelId>) -> Vec<DmItem> {
                 _ => (None, None),
             };
             DmItem {
-                name: dm.name.clone().into(),
+                name: if group {
+                    group_name(&other_names(state, dm)).into()
+                } else {
+                    dm.name.clone().into()
+                },
                 person: Person {
                     sub: if group {
                         Some(group_sub(state, dm).into())
@@ -179,9 +183,16 @@ pub fn items(state: &AppState, selected: Option<ChannelId>) -> Vec<DmItem> {
 /// Shell.tsx `dmPerson`: a group's sub line names every other member (a person no server shows by the first eight
 /// digits of the id) and then "you", in the DM's member order.
 fn group_sub(state: &AppState, dm: &DmSummary) -> String {
+    let mut names = other_names(state, dm);
+    names.push(t("shell.dm.you").to_owned());
+    names.join(", ")
+}
+
+/// The names of a DM's members but this account, in the DM's member order (a person no server shows by the first eight
+/// digits of the id).
+fn other_names(state: &AppState, dm: &DmSummary) -> Vec<String> {
     let own = state.account.user_id;
-    let mut names: Vec<String> = dm
-        .members
+    dm.members
         .iter()
         .filter(|id| Some(**id) != own)
         .map(|id| match member_anywhere(state, *id) {
@@ -189,9 +200,21 @@ fn group_sub(state: &AppState, dm: &DmSummary) -> String {
             Some(m) if !m.username.is_empty() => m.username.clone(),
             _ => id.hex()[..8].to_owned(),
         })
-        .collect();
-    names.push(t("shell.dm.you").to_owned());
-    names.join(", ")
+        .collect()
+}
+
+/// A group DM's name in the list: up to three of the other members' names, then the rest counted ("Ada, Bo, Cy +2").
+/// Membership is fixed at creation, so the name never moves once the members are known.
+pub fn group_name(names: &[String]) -> String {
+    const SHOWN: usize = 3;
+    let head = names[..names.len().min(SHOWN)].join(", ");
+    match names.len().saturating_sub(SHOWN) {
+        0 => head,
+        rest => tf(
+            "shell.dms.groupMore",
+            &[("names", &head), ("n", &rest.to_string())],
+        ),
+    }
 }
 
 fn ui_presence(p: Presence) -> dilla_desktop_ui::components::avatar::Presence {
@@ -405,6 +428,21 @@ mod tests {
 
     /// Shell.tsx `dmTopic` (Ruling Z): the handle and the presence, the status message when there is one, and a group's
     /// members with "you".
+    #[test]
+    fn group_name_lists_three_then_counts() {
+        let n = |k: usize| -> Vec<String> {
+            ["A", "B", "C", "D", "E"][..k]
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect()
+        };
+        assert_eq!(group_name(&n(5)), "A, B, C +2");
+        assert_eq!(group_name(&n(4)), "A, B, C +1");
+        assert_eq!(group_name(&n(3)), "A, B, C");
+        assert_eq!(group_name(&n(2)), "A, B");
+        assert_eq!(group_name(&[]), "");
+    }
+
     #[test]
     fn the_dm_topic_is_the_handle_and_the_status() {
         let s = world("");

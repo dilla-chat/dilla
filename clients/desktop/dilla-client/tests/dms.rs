@@ -800,6 +800,57 @@ async fn dm_open_list_send_and_unread() {
     .await;
 }
 
+/// Task 16: a group DM made from the picker (`open_group_dm`) is one DM of kind group listing everyone, the opener
+/// included, and choosing the same people again makes a fresh one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_group_dm_made_from_the_picker_lists_everyone() {
+    let host = host("t16-group").await;
+    let invite = host.invites.last().unwrap().clone();
+    let pa = sign_up(&host, &invite, "alice", "Alice", "t16-group").await;
+    let pb = sign_up(&host, &invite, "bob", "Bob", "t16-group").await;
+    let pc = sign_up(&host, &invite, "carol", "Carol", "t16-group").await;
+    let (host, pa, pb, pc) = tokio::task::spawn_blocking(move || {
+        community(&host, &pa, "crew", &[&pb, &pc]);
+        clear_session(&pa);
+        (host, pa, pb, pc)
+    })
+    .await
+    .unwrap();
+    let _keep = host;
+    let a = start(&pa).await;
+    a.dms().start();
+    wait_for(&a, WAIT, "a's member list", |s| {
+        s.members.values().any(|m| m.len() == 3)
+    })
+    .await;
+    let (b, c) = (UserId(pb.user_id), UserId(pc.user_id));
+    let dm = a
+        .dms()
+        .open_group_dm(vec![b, c])
+        .await
+        .unwrap()
+        .expect("the group DM opens");
+    let s = wait_for(&a, WAIT, "the group in a's DM list", |s| {
+        s.dms.get(dm).is_some()
+    })
+    .await;
+    let listed = s.dms.get(dm).unwrap();
+    assert_eq!(listed.kind, dilla_client::state::dms::DM_KIND_GROUP);
+    let mut members = listed.members.clone();
+    members.sort();
+    let mut want = vec![UserId(pa.user_id), b, c];
+    want.sort();
+    assert_eq!(members, want, "the opener and both people");
+    let again = a
+        .dms()
+        .open_group_dm(vec![b, c])
+        .await
+        .unwrap()
+        .expect("opens");
+    assert_ne!(again, dm, "the same people again make a fresh group");
+}
+
 /// Opening a channel whose group is frozen (protocol invariant 5: an instance Remove is outstanding and a member is
 /// online) is one open, not an error: the external join is refused 425 `E_COMMIT_REQUIRED`, the client waits for the
 /// group's epoch to move (a member's commit of the Remove) and joins then. The freeze is made deterministic with the

@@ -1,7 +1,9 @@
 //! The DM picker's list (Shell.tsx `DmPicker`, app.css `dw-dm-picker`): one row per member, the name (wrapping inside its
 //! row) and its small "message" button; rows `--row-gap` apart, the name and button `--group-gap` apart. The row the
-//! keyboard is on (type-ahead and arrows) carries the hover fill. Automation ids: `dm-pick-<i>` (the row) and
-//! `dm-pick-<i>-message` (its button).
+//! keyboard is on (type-ahead and arrows) carries the hover fill. Each row also has a check box (Task 16, a group DM's
+//! members) between the name and the button: shown while the row is hovered or any row is chosen, always in the layout,
+//! so the rows read as before while nothing is chosen. Automation ids: `dm-pick-<i>` (the row), `dm-pick-message-<i>`
+//! (its button) and `dm-pick-check-<i>` (its check).
 
 use std::rc::Rc;
 
@@ -14,6 +16,7 @@ use gpui::{
 
 use crate::a11y::{Accessible, Role};
 use crate::components::button::{Button, ButtonSize};
+use crate::components::check_list::check_box;
 use crate::metrics::Density;
 use crate::tokens::{color, radius, text};
 
@@ -44,6 +47,8 @@ pub struct DmPickerList {
     focused: bool,
     button: SharedString,
     on_pick: PickHandler,
+    chosen: Vec<bool>,
+    on_toggle: Option<PickHandler>,
 }
 
 impl DmPickerList {
@@ -60,6 +65,8 @@ impl DmPickerList {
             focused: true,
             button: button.into(),
             on_pick: Rc::new(on_pick),
+            chosen: Vec::new(),
+            on_toggle: None,
         }
     }
 
@@ -74,6 +81,17 @@ impl DmPickerList {
         self
     }
 
+    /// The rows' check boxes: whether each member is chosen (a missing entry is not), and what a click on one does.
+    pub fn checks(
+        mut self,
+        chosen: Vec<bool>,
+        on_toggle: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.chosen = chosen;
+        self.on_toggle = Some(Rc::new(on_toggle));
+        self
+    }
+
     /// While an open is out the buttons do nothing (`aria-disabled`).
     pub fn busy(mut self, busy: bool) -> Self {
         self.busy = busy;
@@ -85,6 +103,7 @@ impl RenderOnce for DmPickerList {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let density = Density::of(window, cx);
         let busy = self.busy;
+        let any_chosen = self.chosen.iter().any(|c| *c);
         div()
             .id("dm-picker")
             .flex()
@@ -93,8 +112,11 @@ impl RenderOnce for DmPickerList {
             .children(self.members.into_iter().enumerate().map(|(i, m)| {
                 let pick = self.on_pick.clone();
                 let picked = self.selected == Some(i);
+                let is_chosen = self.chosen.get(i).copied().unwrap_or(false);
+                let group = SharedString::from(format!("dm-pick-row-{i}"));
                 let mut row = div()
                     .id(("dm-pick", i))
+                    .group(group.clone())
                     .a11y(Role::ListBoxOption, m.name.clone())
                     .aria_selected(picked)
                     .when(picked, |r| r.aria_active_descendant())
@@ -109,8 +131,22 @@ impl RenderOnce for DmPickerList {
                             .flex_1()
                             .text_size(NAME_SIZE)
                             .text_color(NAME_COLOR)
-                            .child(m.name),
+                            .child(m.name.clone()),
                     )
+                    .children(self.on_toggle.clone().map(|toggle| {
+                        let check = check_box(("dm-pick-check", i), is_chosen, false)
+                            .a11y(Role::CheckBox, m.name.clone())
+                            .toggled(is_chosen)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| toggle(i, window, cx));
+                        if any_chosen {
+                            check
+                        } else {
+                            check
+                                .opacity(0.0)
+                                .group_hover(group.clone(), |s| s.opacity(1.0))
+                        }
+                    }))
                     .child(
                         div().flex_none().child(
                             Button::new(("dm-pick-message", i), self.button.clone())

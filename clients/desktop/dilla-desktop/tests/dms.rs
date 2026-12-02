@@ -469,6 +469,23 @@ fn parity_dms_picker() {
     native_with("picker", open_picker);
 }
 
+/// Task 16: two people chosen (Space, Down, Space): the checks show on every row and the footer counts them beside
+/// "Start group".
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_dms_picker_group() {
+    native_with("picker-group", |app| {
+        open_picker(app);
+        app.press("space");
+        app.press("down");
+        app.press("space");
+        app.wait_idle();
+    });
+}
+
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),

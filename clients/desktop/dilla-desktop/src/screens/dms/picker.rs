@@ -5,13 +5,19 @@
 //! Keyboard: the list has focus when the dialog opens. Up and Down move through the members (wrapping), typing jumps to
 //! the next member whose name starts with what was typed (type-ahead, the buffer resets after a second without a key),
 //! Enter opens the DM with the member the keyboard is on. Tab stays inside and Escape closes (the shared `Dialog`).
+//!
+//! Group DMs (Task 16): Space (while no type-ahead is under way) or a click on a row's check chooses the member. With
+//! one chosen, Enter opens their DM; with two or more, Enter or "Start group" opens the group of them and you. A row's
+//! own "message" button always opens that one person's DM. At most `GROUP_DM_MAX - 1` can be chosen. The group's
+//! membership is fixed from then on; a stricter instance's refusal shows in the dialog like any other.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use dilla_client::Client;
-use dilla_client::features::dms::{picker_members, type_ahead};
-use dilla_client::state::{AppState, CommunityId, Member};
+use dilla_client::features::dms::{GROUP_DM_MAX, picker_members, type_ahead};
+use dilla_client::state::{AppState, CommunityId, Member, UserId};
 use gpui::{
     AnyElement, App, AppContext as _, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, Styled, Window, WindowId, div,
@@ -19,6 +25,7 @@ use gpui::{
 
 use dilla_desktop_ui::a11y::{Accessible, Role};
 use dilla_desktop_ui::components::banner::{Banner, BannerTone};
+use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::dialog::{Dialog, InitialFocus};
 use dilla_desktop_ui::components::dms::privacy::body_text;
 use dilla_desktop_ui::components::dms::{DmPickerList, PickerMember};
@@ -38,6 +45,8 @@ pub struct PickerModel {
     pub open: bool,
     pub community: Option<CommunityId>,
     pub selected: Option<usize>,
+    /// The people chosen for a group DM (the keyboard's Space, a click on a row's check).
+    pub chosen: BTreeSet<UserId>,
     pub busy: bool,
     pub error: Option<String>,
     typed: String,
@@ -77,6 +86,7 @@ pub fn open(
     m.open = true;
     m.community = community;
     m.selected = Some(0);
+    m.chosen.clear();
     m.busy = false;
     m.error = None;
     m.typed.clear();
@@ -100,8 +110,52 @@ fn name_of(m: &Member) -> String {
     }
 }
 
-/// Opens the DM with `member`.
-fn pick(member: &Member, window: &mut Window, cx: &mut App) {
+/// What opening asks of the instance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Plan {
+    /// The DM with one person.
+    Pair(UserId),
+    /// The group DM of these people and you.
+    Group(Vec<UserId>),
+}
+
+/// Chooses `user`, or lets go of them. False, and nothing changes, when choosing would pass `GROUP_DM_MAX - 1` people
+/// (the group holds you too).
+pub fn toggle(m: &mut PickerModel, user: UserId) -> bool {
+    if m.chosen.remove(&user) {
+        return true;
+    }
+    if m.chosen.len() >= GROUP_DM_MAX - 1 {
+        return false;
+    }
+    m.chosen.insert(user);
+    true
+}
+
+/// What Enter on the keyboard's member `row` opens: with nothing chosen their DM, with one chosen that person's, with
+/// two or more the group.
+pub fn enter_plan(chosen: &BTreeSet<UserId>, row: UserId) -> Plan {
+    match chosen.len() {
+        0 => Plan::Pair(row),
+        1 => Plan::Pair(*chosen.iter().next().expect("one chosen")),
+        _ => Plan::Group(chosen.iter().copied().collect()),
+    }
+}
+
+/// Whether Space chooses the member rather than being a letter of the type-ahead prefix (a name may hold a space).
+pub fn space_chooses(typed: &str, typed_at: Option<Instant>, now: Instant) -> bool {
+    typed.is_empty() || typed_at.is_none_or(|t| now.duration_since(t) > TYPE_AHEAD_RESET)
+}
+
+/// Chooses `member`, or lets go of them (at the cap nothing changes; the footer says why).
+fn choose(member: &Member, window: &mut Window, cx: &mut App) {
+    let wid = window.window_handle().window_id();
+    toggle(model(wid, cx), member.user_id);
+    cx.refresh_windows();
+}
+
+/// Opens `plan`'s DM and goes to it.
+fn start(plan: Plan, window: &mut Window, cx: &mut App) {
     let wid = window.window_handle().window_id();
     let m = model(wid, cx);
     if m.busy {
@@ -112,7 +166,10 @@ fn pick(member: &Member, window: &mut Window, cx: &mut App) {
     };
     m.busy = true;
     m.error = None;
-    let answer = client.dms().open_dm(member.user_id);
+    let answer = match plan {
+        Plan::Pair(user) => client.dms().open_dm(user),
+        Plan::Group(users) => client.dms().open_group_dm(users),
+    };
     let handle = window.window_handle();
     cx.refresh_windows();
     cx.spawn(async move |cx| {
@@ -137,6 +194,11 @@ fn pick(member: &Member, window: &mut Window, cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// Opens the DM with `member`.
+fn pick(member: &Member, window: &mut Window, cx: &mut App) {
+    start(Plan::Pair(member.user_id), window, cx);
 }
 
 /// What a key does to the picker's selection over `names`: the new selection, and whether Enter asked to open it.
@@ -248,7 +310,21 @@ pub fn picker_overlay(state: &AppState, window: &mut Window, cx: &mut App) -> Op
         )
         .selected(m.selected)
         .focused(list.contains_focused(window, cx))
-        .busy(m.busy);
+        .busy(m.busy)
+        .checks(
+            members
+                .iter()
+                .map(|mem| m.chosen.contains(&mem.user_id))
+                .collect(),
+            {
+                let toggled = members.clone();
+                move |i, window, cx| {
+                    if let Some(member) = toggled.get(i) {
+                        choose(member, window, cx);
+                    }
+                }
+            },
+        );
         let keyed = members.clone();
         body = body.child(
             div()
@@ -262,6 +338,14 @@ pub fn picker_overlay(state: &AppState, window: &mut Window, cx: &mut App) -> Op
                     }
                     let now = Instant::now();
                     let m = model(wid, cx);
+                    if ks.key == "space" && space_chooses(&m.typed, m.typed_at, now) {
+                        let at = m.selected.and_then(|i| keyed.get(i));
+                        cx.stop_propagation();
+                        if let Some(member) = at {
+                            choose(member, window, cx);
+                        }
+                        return;
+                    }
                     let (mut typed, mut typed_at) = (std::mem::take(&mut m.typed), m.typed_at);
                     let (selected, enter) = on_key(
                         &names,
@@ -281,14 +365,53 @@ pub fn picker_overlay(state: &AppState, window: &mut Window, cx: &mut App) -> Op
                         cx.stop_propagation();
                     }
                     if enter && let Some(member) = selected.and_then(|i| keyed.get(i)) {
-                        pick(member, window, cx);
+                        let plan = enter_plan(&model(wid, cx).chosen, member.user_id);
+                        start(plan, window, cx);
                     }
                     cx.refresh_windows();
                 })
                 .child(rows),
         );
     }
-    Some(dialog.open(true).body(body).into_any_element())
+    let mut dialog = dialog.open(true).body(body);
+    let n = m.chosen.len();
+    if n > 0 {
+        let at_cap = n >= GROUP_DM_MAX - 1;
+        let note = if at_cap {
+            tf(
+                "shell.dms.groupLimit",
+                &[("max", &GROUP_DM_MAX.to_string())],
+            )
+        } else {
+            tf("shell.dms.chosen", &[("n", &n.to_string())])
+        };
+        let group: Vec<UserId> = m.chosen.iter().copied().collect();
+        dialog = dialog.footer(
+            div()
+                .flex()
+                .items_center()
+                .gap(density.group_gap())
+                .child(
+                    div()
+                        .id("dm-picker-chosen")
+                        .text_color(dilla_desktop_ui::tokens::color::FG_2)
+                        .text_size(dilla_desktop_ui::tokens::text::UI)
+                        .child(note),
+                )
+                .child(
+                    Button::new("dm-picker-start-group", t("shell.dms.startGroup"))
+                        .variant(ButtonVariant::Accent)
+                        .size(ButtonSize::Dialog)
+                        .disabled(n < 2 || m.busy)
+                        .on_click(move |_, window, cx| {
+                            if group.len() >= 2 {
+                                start(Plan::Group(group.clone()), window, cx);
+                            }
+                        }),
+                ),
+        );
+    }
+    Some(dialog.into_any_element())
 }
 
 #[cfg(test)]
@@ -300,6 +423,50 @@ mod tests {
             .iter()
             .map(|s| (*s).to_owned())
             .collect()
+    }
+
+    fn user(n: u8) -> UserId {
+        UserId([n; 16])
+    }
+
+    #[test]
+    fn toggling_stops_at_the_cap() {
+        let mut m = PickerModel::default();
+        for n in 0..(GROUP_DM_MAX - 1) as u8 {
+            assert!(toggle(&mut m, user(n)), "person {n}");
+        }
+        assert_eq!(m.chosen.len(), 24);
+        assert!(!toggle(&mut m, user(100)), "the 25th is refused");
+        assert_eq!(m.chosen.len(), 24, "and nothing changed");
+        assert!(toggle(&mut m, user(0)), "letting one go still works");
+        assert!(toggle(&mut m, user(100)), "and makes room");
+    }
+
+    #[test]
+    fn one_chosen_opens_a_pair_dm_and_two_a_group() {
+        let row = user(9);
+        let mut chosen = BTreeSet::new();
+        assert_eq!(enter_plan(&chosen, row), Plan::Pair(row), "none: the row");
+        chosen.insert(user(2));
+        assert_eq!(
+            enter_plan(&chosen, row),
+            Plan::Pair(user(2)),
+            "one: that person's DM"
+        );
+        chosen.insert(user(3));
+        assert_eq!(
+            enter_plan(&chosen, row),
+            Plan::Group(vec![user(2), user(3)]),
+            "two: the group"
+        );
+    }
+
+    #[test]
+    fn space_chooses_unless_a_prefix_is_being_typed() {
+        let t0 = Instant::now();
+        assert!(space_chooses("", None, t0));
+        assert!(!space_chooses("ada", Some(t0), t0), "a name with a space");
+        assert!(space_chooses("ada", Some(t0), t0 + Duration::from_secs(2)));
     }
 
     #[test]
