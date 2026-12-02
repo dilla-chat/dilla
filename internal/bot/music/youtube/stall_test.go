@@ -37,18 +37,18 @@ func TestStallCgroupPathIsTheV2Line(t *testing.T) {
 
 func TestStallEvidenceNamesItsDeltasAndSource(t *testing.T) {
 	got := formatEvidence(
-		stallSnapshot{pressure: &stallPressure{memoryUS: 100, ioUS: 10}, majorFaults: 5, haveFaults: true},
-		stallSnapshot{pressure: &stallPressure{memoryUS: 1100, ioUS: 60}, majorFaults: 9, haveFaults: true},
+		stallSnapshot{pressure: &stallPressure{memoryUS: 100, ioUS: 10, cpuUS: 7}, majorFaults: 5, haveFaults: true},
+		stallSnapshot{pressure: &stallPressure{memoryUS: 1100, ioUS: 60, cpuUS: 307}, majorFaults: 9, haveFaults: true},
 		120*time.Millisecond, true)
-	want := "window evidence: cgroup memory PSI total +1000 µs, cgroup io PSI total +50 µs, major faults +4, longest scheduling stall 120 ms"
+	want := "window evidence: cgroup memory PSI total +1000 µs, cgroup io PSI total +50 µs, cgroup cpu PSI total +300 µs, major faults +4, longest scheduling stall 120 ms"
 	if got != want {
 		t.Fatalf("evidence = %q, want %q", got, want)
 	}
 	host := formatEvidence(
 		stallSnapshot{pressure: &stallPressure{host: true}},
-		stallSnapshot{pressure: &stallPressure{host: true, memoryUS: 1, ioUS: 2}},
+		stallSnapshot{pressure: &stallPressure{host: true, memoryUS: 1, ioUS: 2, cpuUS: 3}},
 		0, false)
-	if !strings.Contains(host, "host memory PSI total +1 µs") || !strings.HasSuffix(host, "scheduling stall unavailable") {
+	if !strings.Contains(host, "host memory PSI total +1 µs") || !strings.Contains(host, "host cpu PSI total +3 µs") || !strings.HasSuffix(host, "scheduling stall unavailable") {
 		t.Fatalf("evidence = %q", host)
 	}
 }

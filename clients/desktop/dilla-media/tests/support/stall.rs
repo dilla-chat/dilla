@@ -45,6 +45,7 @@ pub struct Pressure {
     pub host: bool,
     pub memory_us: u64,
     pub io_us: u64,
+    pub cpu_us: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,11 +58,12 @@ fn read(path: &str) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-fn pressure_pair(memory: &str, io: &str, host: bool) -> Option<Pressure> {
+fn pressure_pair(memory: &str, io: &str, cpu: &str, host: bool) -> Option<Pressure> {
     Some(Pressure {
         host,
         memory_us: parse_psi_total(&read(memory)?)?,
         io_us: parse_psi_total(&read(io)?)?,
+        cpu_us: parse_psi_total(&read(cpu)?)?,
     })
 }
 
@@ -71,11 +73,18 @@ pub fn snapshot() -> Snapshot {
         pressure_pair(
             &format!("{dir}/memory.pressure"),
             &format!("{dir}/io.pressure"),
+            &format!("{dir}/cpu.pressure"),
             false,
         )
     });
-    let pressure =
-        cgroup.or_else(|| pressure_pair("/proc/pressure/memory", "/proc/pressure/io", true));
+    let pressure = cgroup.or_else(|| {
+        pressure_pair(
+            "/proc/pressure/memory",
+            "/proc/pressure/io",
+            "/proc/pressure/cpu",
+            true,
+        )
+    });
     Snapshot {
         pressure,
         major_faults: read("/proc/self/stat").and_then(|t| parse_major_faults(&t)),
@@ -92,9 +101,10 @@ pub fn format_evidence(
         (Some(a), Some(b)) if a.host == b.host => {
             let source = if a.host { "host" } else { "cgroup" };
             format!(
-                "{source} memory PSI total +{} µs, {source} io PSI total +{} µs",
+                "{source} memory PSI total +{} µs, {source} io PSI total +{} µs, {source} cpu PSI total +{} µs",
                 b.memory_us.saturating_sub(a.memory_us),
                 b.io_us.saturating_sub(a.io_us),
+                b.cpu_us.saturating_sub(a.cpu_us),
             )
         }
         _ => "pressure unavailable".to_string(),
@@ -197,12 +207,13 @@ mod tests {
         assert_eq!(parse_cgroup_path("1:name=x:/a\n"), None);
     }
 
-    fn snap(host: bool, mem: u64, io: u64, faults: u64) -> Snapshot {
+    fn snap(host: bool, mem: u64, io: u64, cpu: u64, faults: u64) -> Snapshot {
         Snapshot {
             pressure: Some(Pressure {
                 host,
                 memory_us: mem,
                 io_us: io,
+                cpu_us: cpu,
             }),
             major_faults: Some(faults),
         }
@@ -211,16 +222,17 @@ mod tests {
     #[test]
     fn the_evidence_names_its_deltas_and_its_source() {
         let e = format_evidence(
-            &snap(false, 100, 10, 5),
-            &snap(false, 1100, 60, 9),
+            &snap(false, 100, 10, 7, 5),
+            &snap(false, 1100, 60, 307, 9),
             Some(Duration::from_millis(120)),
         );
         assert_eq!(
             e,
-            "window evidence: cgroup memory PSI total +1000 µs, cgroup io PSI total +50 µs, major faults +4, longest scheduling stall 120 ms"
+            "window evidence: cgroup memory PSI total +1000 µs, cgroup io PSI total +50 µs, cgroup cpu PSI total +300 µs, major faults +4, longest scheduling stall 120 ms"
         );
-        let h = format_evidence(&snap(true, 0, 0, 0), &snap(true, 1, 2, 3), None);
+        let h = format_evidence(&snap(true, 0, 0, 0, 0), &snap(true, 1, 2, 3, 4), None);
         assert!(h.contains("host memory PSI total +1 µs"), "{h}");
+        assert!(h.contains("host cpu PSI total +3 µs"), "{h}");
         assert!(h.ends_with("scheduling stall unavailable"), "{h}");
     }
 

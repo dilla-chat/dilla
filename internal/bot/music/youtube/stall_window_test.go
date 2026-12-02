@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// Evidence for a timing test's window: pressure-stall totals, major faults and the longest scheduling stall. It
+// Evidence for a timing test's window: memory, io and cpu pressure-stall totals, major faults and the longest scheduling stall. It
 // classifies nothing: a test that fails on a timing assertion appends finish's text to its failure message, so the
 // next real failure carries the data a rule can be calibrated from. Mirrors clients/desktop/dilla-media/tests/
 // support/stall.rs. Passing runs print nothing. Off Linux every source reads as unavailable.
@@ -62,8 +62,8 @@ func parseCgroupPath(text string) (string, bool) {
 
 // stallPressure is one pressure source's totals: the test's own cgroup's, or the whole host's.
 type stallPressure struct {
-	host           bool
-	memoryUS, ioUS uint64
+	host                  bool
+	memoryUS, ioUS, cpuUS uint64
 }
 
 type stallSnapshot struct {
@@ -77,7 +77,7 @@ func readStallFile(path string) (string, bool) {
 	return string(data), err == nil
 }
 
-func pressurePair(memory, io string, host bool) *stallPressure {
+func pressurePair(memory, io, cpu string, host bool) *stallPressure {
 	m, ok := readStallFile(memory)
 	if !ok {
 		return nil
@@ -86,12 +86,17 @@ func pressurePair(memory, io string, host bool) *stallPressure {
 	if !ok {
 		return nil
 	}
-	mt, ok1 := parsePSITotal(m)
-	it, ok2 := parsePSITotal(i)
-	if !ok1 || !ok2 {
+	c, ok := readStallFile(cpu)
+	if !ok {
 		return nil
 	}
-	return &stallPressure{host: host, memoryUS: mt, ioUS: it}
+	mt, ok1 := parsePSITotal(m)
+	it, ok2 := parsePSITotal(i)
+	ct, ok3 := parsePSITotal(c)
+	if !ok1 || !ok2 || !ok3 {
+		return nil
+	}
+	return &stallPressure{host: host, memoryUS: mt, ioUS: it, cpuUS: ct}
 }
 
 func takeStallSnapshot() stallSnapshot {
@@ -102,11 +107,11 @@ func takeStallSnapshot() stallSnapshot {
 	if text, ok := readStallFile("/proc/self/cgroup"); ok {
 		if path, ok := parseCgroupPath(text); ok {
 			dir := "/sys/fs/cgroup/" + path
-			s.pressure = pressurePair(dir+"/memory.pressure", dir+"/io.pressure", false)
+			s.pressure = pressurePair(dir+"/memory.pressure", dir+"/io.pressure", dir+"/cpu.pressure", false)
 		}
 	}
 	if s.pressure == nil {
-		s.pressure = pressurePair("/proc/pressure/memory", "/proc/pressure/io", true)
+		s.pressure = pressurePair("/proc/pressure/memory", "/proc/pressure/io", "/proc/pressure/cpu", true)
 	}
 	if text, ok := readStallFile("/proc/self/stat"); ok {
 		s.majorFaults, s.haveFaults = parseMajorFaults(text)
@@ -129,9 +134,10 @@ func formatEvidence(before, after stallSnapshot, longest time.Duration, haveStal
 		if before.pressure.host {
 			source = "host"
 		}
-		pressure = fmt.Sprintf("%s memory PSI total +%d µs, %s io PSI total +%d µs",
+		pressure = fmt.Sprintf("%s memory PSI total +%d µs, %s io PSI total +%d µs, %s cpu PSI total +%d µs",
 			source, deltaUS(before.pressure.memoryUS, after.pressure.memoryUS),
-			source, deltaUS(before.pressure.ioUS, after.pressure.ioUS))
+			source, deltaUS(before.pressure.ioUS, after.pressure.ioUS),
+			source, deltaUS(before.pressure.cpuUS, after.pressure.cpuUS))
 	}
 	faults := "major faults unavailable"
 	if before.haveFaults && after.haveFaults {
