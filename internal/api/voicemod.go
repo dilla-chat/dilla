@@ -10,6 +10,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/livekit/protocol/livekit"
 
+	botaccess "github.com/dilla-chat/dilla/internal/bot/access"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/server"
@@ -379,6 +380,11 @@ func (h *Calls) voiceCut(w http.ResponseWriter, r *http.Request, move bool) {
 	if move {
 		reason, dest, action = afkPendingModMoved, &to.ID, VoiceModMove
 	}
+	// A move into the built-in AFK channel is the sweep's move (R-AW1: that channel hosts no call):
+	// the cut user is marked away as the sweep marks one, decided here, so an admission of theirs
+	// after this point wins (R-AW7).
+	intoAFK := move && h.isAFKChannel(ctx, to)
+	decided := h.afkDecision()
 	cut, cutErr := 0, error(nil)
 	for _, dev := range devs {
 		if err := h.cutForModerator(ctx, cid, target, row.LivekitRoom, dev, reason, dest); err != nil {
@@ -413,8 +419,13 @@ func (h *Calls) voiceCut(w http.ResponseWriter, r *http.Request, move bool) {
 			Actor: &s.UserID, Action: voiceModAuditAction(action), Target: target.String(), Detail: detail, At: now,
 		})
 	}); err != nil {
-		h.voiceModerationFail(w, r, err)
+		h.log.ErrorContext(ctx, "recording a moderator's voice action failed after its cut landed",
+			"community", cid, "actor", s.UserID, "target", target, "devices", devs, "action", action, "err", err)
+		server.WriteError(w, err)
 		return
+	}
+	if intoAFK {
+		h.sweepMarkAway(rctx, afkTracked{community: cid, channel: from.ID, user: target, room: row.LivekitRoom}, devs[0], decided)
 	}
 	if h.voiceFeed != nil {
 		h.voiceFeed.VoiceModerationChanged(cid)
@@ -499,19 +510,25 @@ func (h *Calls) voiceDevicesOf(ctx context.Context, room string, user id.ID) ([]
 	return out, nil
 }
 
-// voiceMoveAllowed refuses a move the member could not follow: 403 when they could not view or
-// connect in to (the built-in AFK channel's grant counts) or a Bot could not use it, and 409
-// E_CALL_FULL when to's live call is full for dev.
+// voiceMoveAllowed refuses a move the member could not follow: 409 E_BOT_NOT_MOVABLE for a managed
+// Bot (R21: its runtime does not follow moved_to, so a move would only disconnect it; disconnect
+// and mute stay open to moderators), 403 when they could not view or connect in to (the built-in
+// AFK channel's grant counts), and 409 E_CALL_FULL when to's live call is full for dev. A user
+// read that fails is returned, so nothing is cut on a guess.
 func (h *Calls) voiceMoveAllowed(ctx context.Context, user id.ID, to store.ChannelRow, dev id.ID) error {
+	bot, err := botaccess.IsBotUser(ctx, h.repo, user)
+	if err != nil {
+		return err
+	}
+	if bot {
+		return server.Errorf(server.CodeBotNotMovable, "the managed Bot cannot be moved; disconnect it instead")
+	}
 	bits, err := h.res.Resolve(ctx, user, to)
 	if err != nil {
 		return err
 	}
 	if !bits.Has(PermViewChannel) || !bits.Has(PermConnect) {
 		return server.Errorf(server.CodeForbidden, "the member cannot connect to the destination")
-	}
-	if err := h.botCanUseChannel(ctx, user, to); err != nil {
-		return err
 	}
 	row, live, err := h.liveCallOf(ctx, to, nil)
 	if err != nil {
@@ -561,35 +578,13 @@ func stillMoves(ctx context.Context, tx store.Repository, m moderation, channels
 	return outranks(ctx, tx, snap, m.session.UserID, m.target, m.community)
 }
 
-// cutForModerator cuts dev from room as moveAFK does: the pending reason (with dest for a move)
-// goes in before the removal, so the cut client's first read already says why, and a removal that
-// fails puts back what was there. Then the relay is revoked, the AFK timer stopped, and the user's
-// live connections are told (op 54).
+// cutForModerator cuts dev from room as the AFK sweep cuts one (cutWithPending: the reason, with
+// dest for a move, before the removal, put back if the removal fails), then tells the user's live
+// connections (op 54).
 func (h *Calls) cutForModerator(ctx context.Context, cid, user id.ID, room string, dev id.ID, reason uint64, dest *id.ID) error {
-	h.afkMu.Lock()
-	prev, hadPrev := h.afkPending[dev]
-	h.setAFKPendingToLocked(dev, reason, dest)
-	mine := h.afkPending[dev]
-	h.afkMu.Unlock()
-	removeCtx, cancel := sfuCtx(context.WithoutCancel(ctx))
-	err := h.sfu.RemoveParticipants(removeCtx, room, dev)
-	cancel()
-	if err != nil {
-		h.afkMu.Lock()
-		if cur, ok := h.afkPending[dev]; ok && cur.reason == mine.reason && cur.at.Equal(mine.at) {
-			if hadPrev {
-				h.afkPending[dev] = prev
-			} else {
-				delete(h.afkPending, dev)
-			}
-		}
-		h.afkMu.Unlock()
+	if _, err := h.cutWithPending(ctx, room, dev, reason, dest, "", nil); err != nil {
 		return err
 	}
-	h.revokeRelay(dev)
-	h.afkMu.Lock()
-	delete(h.afkTracked, dev)
-	h.afkMu.Unlock()
 	h.afkNotify.ChangedTo(context.WithoutCancel(ctx), cid, []id.ID{user})
 	return nil
 }

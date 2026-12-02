@@ -1156,6 +1156,7 @@ E_VERSION         : [code, detail, null, wire([uint]), e2ee([uint]), media([uint
 | 409 | `E_GROUP_CLOSED` | a commit (`POST /commit`, or an external commit on `POST /resync`) to a closed group: a call group whose call ended, a deleted channel's group, or one a mode change or a restore replaced. No commit of it lands | do not retry against this group; a call joiner reads the channel's call again and registers a fresh call group (`09` § Voice) |
 | 409 | `E_BOT_DUPLICATE` | a sealed Bot command's `request_id` was sent by another device in the last five minutes | mint a new `request_id` |
 | 409 | `E_NOT_BOT_CHANNEL` | a webhook's channel is not a Bot channel of its community: when the webhook is created, or on a POST after the channel was unmarked | pick a Bot channel, or mark the channel again |
+| 409 | `E_BOT_NOT_MOVABLE` | a moderator's move (`09` § Voice moderation) names the managed Bot, whose runtime does not follow a move; nothing is cut | disconnect or mute the Bot instead |
 | 410 | `E_PRUNED` | delivery retention has deleted a row of the requested stream at or above `from` (`from` is the first `seq` wanted; the instance records the highest `seq` delivery retention deleted from each stream, so the answer is exact; an archival deletion is not recorded, invariant 10) | resync; mark older messages "undecryptable (too old)" |
 | 410 | `E_INVITE_INVALID` | the invite is expired, exhausted or revoked | none |
 | 410 | `E_BOT_KEY_STALE` | a sealed Bot command names a `key_id` that is neither the community's published command key nor, for 24 hours after a rotation, the key it replaced | read the catalog once (the new publication) and resend the same `request_id` sealed to it |
@@ -1213,6 +1214,9 @@ answers its refusals as JSON `{"code", "message"}` with these codes rather than 
 was refused `422 E_COMMIT_INVALID` under rule `epoch`, which a call joiner whose external commit
 landed after the last member ended the call (`09` § Voice) read as a stale epoch; its own code tells
 the joiner to register a fresh call group instead. It is a delivery-service code.
+`E_BOT_NOT_MOVABLE` (409) came with voice moderation (`09` § Voice moderation): a moderator's move
+of the managed Bot, whose runtime does not follow a move, is refused before anything is cut; a
+disconnect or a mute of the Bot is not. It is not a delivery-service code.
 
 The four Plan 2 consumes are declared **here**, in the one task that owns the vocabulary, even though their
 only call sites are Plan 2's. The three `E_ENVELOPE_*` codes are 400 and mirror the Rust envelope

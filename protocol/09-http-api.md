@@ -915,7 +915,7 @@ and are out of scope. Every route below is `E`; a caller who is not a member of 
 |---|---|---|---|
 | `PUT /v1/communities/{id}/voice-moderation/{user_id}` | `[muted(uint), deafened(uint)]`, each `0` or `1` | `204`; sets both flags (`[0, 0]` lifts both); `400 E_INVALID_REQUEST` for any other body; `404 E_NOT_FOUND` when the target is not a member; `403 E_FORBIDDEN` without the permission or the rank | `mute_members` community-wide, and the rank rule of § Bans |
 | `GET /v1/communities/{id}/voice-moderation` | — | `200 [[user_id(bstr16), flags(uint)]]`: every member who is server muted or deafened, sorted by `user_id`; `flags` is `1` muted, `2` deafened, `3` both | community membership |
-| `POST /v1/channels/{id}/voice/{user_id}/move` | `[to_channel_id(bstr16)]` | `204` once the member's devices are cut from `{id}`'s call (below); `404 E_NOT_FOUND` for a channel the caller cannot see, a target who is not a member, or a member with no device in `{id}`'s live call; `400 E_INVALID_REQUEST` for any other body, and unless `{id}` and `to_channel_id` are two different voice channels of one community; `403 E_FORBIDDEN` without the permission or the rank, and when the member could not view or connect in the destination (the built-in AFK channel's grant counts); `409 E_CALL_FULL` when the destination's live call is full | `move_members` in `{id}` and in the destination, each with its channel's overwrites, and the rank rule of § Bans |
+| `POST /v1/channels/{id}/voice/{user_id}/move` | `[to_channel_id(bstr16)]` | `204` once the member's devices are cut from `{id}`'s call (below); `404 E_NOT_FOUND` for a channel the caller cannot see, a target who is not a member, or a member with no device in `{id}`'s live call; `400 E_INVALID_REQUEST` for any other body, and unless `{id}` and `to_channel_id` are two different voice channels of one community; `403 E_FORBIDDEN` without the permission or the rank, and when the member could not view or connect in the destination (the built-in AFK channel's grant counts); `409 E_CALL_FULL` when the destination's live call is full; `409 E_BOT_NOT_MOVABLE` when the target is the managed Bot | `move_members` in `{id}` and in the destination, each with its channel's overwrites, and the rank rule of § Bans |
 | `POST /v1/channels/{id}/voice/{user_id}/disconnect` | `[]` | `204` once the member's devices are cut from `{id}`'s call; `404 E_NOT_FOUND`, `400 E_INVALID_REQUEST` and `403 E_FORBIDDEN` as for a move, without the destination's | `move_members` in `{id}`, with its overwrites, and the rank rule of § Bans |
 
 - **Who may.** Mute and deafen apply community-wide, so setting or lifting either needs
@@ -958,7 +958,12 @@ and are out of scope. Every route below is `E`; a caller who is not a member of 
   and then its relay is revoked and op 54 `community_changed` goes to the member's live connections.
   A moved device's client joins `moved_to`; a disconnected one stays out until its user joins again.
   Nothing stops that rejoin: a stored server mute or deafen is untouched by either action and still
-  applies to the new grant. The Bot is in scope like any member. When no removal goes through the
+  applies to the new grant. A move into the built-in AFK channel is the sweep's move: that channel
+  hosts no call (`POST …/calls` there stays `403`), so the user is marked away in the community as
+  the sweep marks one (§ Voice), and a client whose `moved_to` is the snapshot's `channel_id` joins
+  nothing and shows the user in AFK. The managed Bot can be disconnected and muted like any member,
+  but its runtime does not follow a move, so a move of it is refused `409 E_BOT_NOT_MOVABLE` before
+  anything is cut. When no removal goes through the
   answer is `500 E_INTERNAL` and nothing is recorded; when some but not all do, the action is
   recorded and the answer is still `500 E_INTERNAL`.
 - **Records.** Each flag that changes writes, in the same transaction, one audit row naming the

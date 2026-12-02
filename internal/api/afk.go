@@ -748,23 +748,48 @@ func (h *Calls) moveAFK(ctx context.Context, dev id.ID, tracked afkTracked) erro
 	if !present {
 		return server.Errorf(server.CodeInvalidRequest, "device is not in this call")
 	}
-	h.afkMu.Lock()
-	current, ok := h.afkTracked[dev]
-	if !ok || current.channel != tracked.channel || current.room != tracked.room || !current.lastActive.Equal(tracked.lastActive) {
-		h.afkMu.Unlock()
-		return nil // fresh activity, an exempt report or a different call won the race
+	var decided uint64
+	cut, err := h.cutWithPending(ctx, row.LivekitRoom, dev, afkPendingSwept, nil, "sweep-pending", func() bool {
+		current, ok := h.afkTracked[dev]
+		if !ok || current.channel != tracked.channel || current.room != tracked.room || !current.lastActive.Equal(tracked.lastActive) {
+			return false // fresh activity, an exempt report or a different call won the race
+		}
+		// The away mark below is decided here: an admission of the user after this point wins (R-AW7).
+		decided = h.afkAdmitSeq
+		return true
+	})
+	if err != nil || !cut {
+		return err
 	}
-	// The away mark below is decided here: an admission of the user after this point wins (R-AW7).
-	decided := h.afkAdmitSeq
-	// The reason goes in BEFORE the removal (R3-n1), so the cut client's first read already says
-	// "moved"; a removal that fails puts back what was there.
+	// R-AW3: the cut marks the user away when no other device of theirs is in a call.
+	h.sweepMarkAway(ctx, tracked, dev, decided)
+	h.afkNotify.ChangedTo(context.WithoutCancel(ctx), tracked.community, []id.ID{tracked.user})
+	return nil
+}
+
+// cutWithPending is the pending cut the AFK sweep and a moderator's move or disconnect share. Under
+// afkMu, guard (nil goes on) decides whether to cut at all; then the reason (with to, a moderator's
+// destination) goes in BEFORE the removal (R3-n1), so the cut client's first read already says why.
+// stage, when not "", is the test hook between the two. A removal that fails puts back what was
+// there, unless something replaced this cut's entry meanwhile. A removal that lands revokes the
+// device's relay and stops its AFK timer. It answers whether it went on to cut, and the SFU's refusal.
+func (h *Calls) cutWithPending(ctx context.Context, room string, dev id.ID, reason uint64, to *id.ID,
+	stage string, guard func() bool,
+) (bool, error) {
+	h.afkMu.Lock()
+	if guard != nil && !guard() {
+		h.afkMu.Unlock()
+		return false, nil
+	}
 	prev, hadPrev := h.afkPending[dev]
-	h.setAFKPendingLocked(dev, afkPendingSwept)
+	h.setAFKPendingToLocked(dev, reason, to)
 	mine := h.afkPending[dev]
 	h.afkMu.Unlock()
-	h.afkStage("sweep-pending")
+	if stage != "" {
+		h.afkStage(stage)
+	}
 	removeCtx, cancel := sfuCtx(context.WithoutCancel(ctx))
-	err = h.sfu.RemoveParticipants(removeCtx, row.LivekitRoom, dev)
+	err := h.sfu.RemoveParticipants(removeCtx, room, dev)
 	cancel()
 	if err != nil {
 		h.afkMu.Lock()
@@ -776,16 +801,13 @@ func (h *Calls) moveAFK(ctx context.Context, dev id.ID, tracked afkTracked) erro
 			}
 		}
 		h.afkMu.Unlock()
-		return err
+		return true, err
 	}
 	h.revokeRelay(dev)
 	h.afkMu.Lock()
 	delete(h.afkTracked, dev)
 	h.afkMu.Unlock()
-	// R-AW3: the cut marks the user away when no other device of theirs is in a call.
-	h.sweepMarkAway(ctx, tracked, dev, decided)
-	h.afkNotify.ChangedTo(context.WithoutCancel(ctx), tracked.community, []id.ID{tracked.user})
-	return nil
+	return true, nil
 }
 
 // SweepAFK enforces inactivity in the server even if the browser's timers stop, and drops pending

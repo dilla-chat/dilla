@@ -394,6 +394,82 @@ func TestTheBotCanBeDisconnected(t *testing.T) {
 	}
 }
 
+// R21: the Bot's runtime does not follow moved_to, so a move of it is refused and changes nothing;
+// a disconnect of it stays open (TestTheBotCanBeDisconnected).
+func TestABotMoveIsRefusedAndRecordsNothing(t *testing.T) {
+	e, ch, ownerTok, group, stub, _ := callEnvCalls(t, api.CallsConfig{LiveKitURL: testLiveKitURL})
+	cid := ownerCommunityOf(t, e, ch)
+	to, _, status := newChannel(t, e, cid, ownerTok, 1 /* voice */, 1, 2, "stage")
+	if status != http.StatusCreated {
+		t.Fatalf("stage channel = %d", status)
+	}
+	user, dev, token := readyCallBot(t, e, ch, group, ownerTok)
+	if status, body := e.Do(http.MethodPost, "/v1/channels/"+ch.String()+"/calls", token, []any{}); status != http.StatusCreated {
+		t.Fatalf("bot start = %d %s", status, e.ErrCode(body))
+	}
+	stub.setPresent(stub.lastMint().Room, &livekit.ParticipantInfo{Identity: dev.String()})
+	status, body := e.Do(http.MethodPost, "/v1/channels/"+ch.String()+"/voice/"+user.String()+"/move", ownerTok, []any{to[:]})
+	if status != http.StatusConflict || e.ErrCode(body) != "E_BOT_NOT_MOVABLE" {
+		t.Fatalf("move the Bot = %d %s, want 409 E_BOT_NOT_MOVABLE", status, e.ErrCode(body))
+	}
+	if devices, identities := stub.removals(); len(devices) != 0 || len(identities) != 0 {
+		t.Fatalf("a refused Bot move removed %v %v", devices, identities)
+	}
+	if got := voiceAudit(t, e); len(got) != 0 {
+		t.Fatalf("a refused Bot move audited %+v", got)
+	}
+	if got, err := e.Repo.ListVoiceModerationEvents(t.Context(), cid, 0, 0, 100); err != nil || len(got) != 0 {
+		t.Fatalf("a refused Bot move recorded %+v (%v)", got, err)
+	}
+}
+
+// R-AW1: the AFK channel hosts no call, so a member moved there is not stranded trying to join one:
+// the move marks them away as the sweep's move does, the snapshot names the AFK channel, and a
+// start there stays refused.
+func TestAMoveIntoTheAFKChannelMarksTheMemberAway(t *testing.T) {
+	a := newAwayEnv(t)
+	status, body := a.e.Do(http.MethodPost, "/v1/channels/"+a.ch.String()+"/voice/"+a.member.String()+"/move", a.ownerTok,
+		[]any{a.afk[:]})
+	if status != http.StatusNoContent {
+		t.Fatalf("move into AFK = %d %s", status, a.e.ErrCode(body))
+	}
+	if !removedDevice(a.stub, a.room, a.memberDev) {
+		t.Fatal("the move did not cut the member's device")
+	}
+	if pending, to := afkMovedTo(t, a.e, a.cid, a.memberTok); pending != 4 || to == nil || *to != a.afk {
+		t.Fatalf("snapshot = pending %d moved_to %v, want 4 and the AFK channel", pending, to)
+	}
+	if !a.isAway(t, a.cid, a.member) {
+		t.Fatalf("roster after the move = %v, want the member away", a.roster(t, a.cid))
+	}
+	if n := len(a.away.sent(a.cid, a.member)); n == 0 {
+		t.Fatal("the AFK channel's audience heard no op 55 for the moved member")
+	}
+	if status, body := a.e.Do(http.MethodPost, "/v1/channels/"+a.afk.String()+"/calls", a.memberTok, []any{}); status != http.StatusForbidden {
+		t.Fatalf("start in AFK after the move = %d %s, want 403", status, a.e.ErrCode(body))
+	}
+}
+
+// A move does not lift a server deafen: the grant of the call the member joins next has neither
+// subscribe, the microphone nor a share's audio.
+func TestADeafenedMemberStaysDeafenedAfterAMove(t *testing.T) {
+	m := newMoveEnv(t, 0)
+	m.mustVoiceMod(t, m.member, 0, 1)
+	if status, body := m.move(m.member, m.to, m.modTok); status != http.StatusNoContent {
+		t.Fatalf("move = %d %s", status, m.e.ErrCode(body))
+	}
+	group := seedCallGroup(t, m.e, m.to, m.cid, callGroupEpoch)
+	seedLeaf(t, m.e, group, m.memberDev, 3, nil)
+	if status, body := m.e.Do(http.MethodPost, "/v1/channels/"+m.to.String()+"/calls", m.memberTok, []any{}); status != http.StatusCreated {
+		t.Fatalf("join the destination = %d %s", status, m.e.ErrCode(body))
+	}
+	p := m.stub.lastMint()
+	if p.Identity != m.memberDev.String() || p.Perm.GetCanSubscribe() || hasMic(p.Perm) ||
+		hasSource(p.Perm, livekit.TrackSource_SCREEN_SHARE_AUDIO) {
+		t.Fatalf("the destination's token = %+v, want no subscribe, no microphone and no screen audio", p)
+	}
+}
+
 // An older client reads the first five elements as before and ignores the sixth.
 func TestTheAFKSnapshotKeepsItsFirstFiveElements(t *testing.T) {
 	m := newMoveEnv(t, 0)
