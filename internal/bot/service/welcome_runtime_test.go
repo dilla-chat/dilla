@@ -7,10 +7,12 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
 	"github.com/dilla-chat/dilla/internal/bot/community/welcome"
 	"github.com/dilla-chat/dilla/internal/bot/native"
+	"github.com/dilla-chat/dilla/internal/bot/protocol"
 	"github.com/dilla-chat/dilla/internal/id"
 )
 
@@ -66,5 +68,61 @@ func TestWelcomeDestinationDefersWhileGroupIsBusy(t *testing.T) {
 	out := logs.String()
 	if !strings.Contains(out, "reason=group_busy") || strings.Contains(out, "secret-channel-name") {
 		t.Fatalf("refusal log %q: want reason=group_busy, ids only", out)
+	}
+}
+
+// busyWelcomeFixture is a WelcomeSender whose coordinator would wait an hour for a busy group, over a fake transport
+// (the transport seam: SendWelcome's *client.Session looks up the receipt before PrepareSend and cannot be faked).
+func busyWelcomeFixture(refusals int) (WelcomeSender, *sendSessionFake, *[]id.ID, welcome.SendRequest) {
+	c, n, s, in := sendFixture()
+	calls := &[]id.ID{}
+	c.native = refusingNative{sendNativeFake: n, refusals: refusals, status: helperStatusBusy, calls: calls}
+	c.settlePoll, c.settleWait = time.Millisecond, time.Hour
+	b := sendBinding()
+	ps := postingSession{sendSessionFake: s, accepted: sendReceipt(in.OperationID, in.AttemptID, in.GroupID, in.ExpectedGeneration, 9, protocol.ReceiptAccepted)}
+	sender := WelcomeSender{Coordinator: c, Authority: sendAuthorityFake{discovery: client.Discovery{InstanceID: b.Instance, Generation: in.ExpectedGeneration}},
+		Session: &client.Session{}, transport: ps, Native: n, CommunityID: b.Community, InstallationID: b.Installation, ExpectedGroupID: in.GroupID}
+	req := welcome.SendRequest{OperationID: in.OperationID, AttemptID: in.AttemptID, CommunityID: b.Community, InstallationID: b.Installation,
+		MemberID: sendID(9), EpisodeID: sendID(10), GroupID: in.GroupID, Text: "welcome", OriginalNow: in.OriginalNow}
+	return sender, s, calls, req
+}
+
+// A welcome into a group still settling a member's Add never holds the feed worker: it defers at once
+// (welcome.ErrRetryLater), and the retry set sends it once the group's commit lands.
+func TestABusyWelcomeGroupDefersWithoutWaiting(t *testing.T) {
+	sender, s, calls, req := busyWelcomeFixture(1 << 30)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := sender.SendWelcome(ctx, req)
+	if !errors.Is(err, welcome.ErrRetryLater) || !errors.Is(err, ErrGroupBusy) || ctx.Err() != nil {
+		t.Fatalf("err=%v ctx=%v, want ErrRetryLater before the deadline", err, ctx.Err())
+	}
+	if len(*calls) != 1 || s.posts != 0 || s.resolves != 0 {
+		t.Fatalf("prepares=%d posts=%d resolves=%d, want 1, 0 and 0", len(*calls), s.posts, s.resolves)
+	}
+}
+
+// The deferred welcome is the same attempt when its group settles, and it is posted exactly once.
+func TestABusyWelcomeIsSentOnceWhenItsGroupSettles(t *testing.T) {
+	sender, s, calls, req := busyWelcomeFixture(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := sender.SendWelcome(ctx, req); !errors.Is(err, welcome.ErrRetryLater) {
+		t.Fatalf("first send err=%v, want ErrRetryLater", err)
+	}
+	if s.posts != 0 {
+		t.Fatalf("a busy welcome posted (%d)", s.posts)
+	}
+	got, err := sender.SendWelcome(ctx, req)
+	if err != nil || got.Outcome != protocol.ReceiptAccepted {
+		t.Fatalf("second send=%+v err=%v", got, err)
+	}
+	if s.posts != 1 || s.resolves != 0 || len(*calls) != 2 {
+		t.Fatalf("posts=%d resolves=%d prepares=%d, want 1, 0 and 2", s.posts, s.resolves, len(*calls))
+	}
+	for i, a := range *calls {
+		if a != req.AttemptID {
+			t.Fatalf("prepare %d was not the same attempt", i)
+		}
 	}
 }

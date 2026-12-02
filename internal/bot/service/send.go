@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
@@ -79,6 +80,18 @@ type SendCoordinator struct {
 	binding   native.Binding
 	// settleWait and settlePoll override sendSettleWait and sendSettlePoll (tests).
 	settleWait, settlePoll time.Duration
+	// noSettle makes a busy group fail the send at once with ErrGroupBusy instead of waiting (WithoutSettleWait).
+	noSettle bool
+}
+
+// WithoutSettleWait returns a copy of s whose sends do not wait for a busy group: the first busy refusal (helper
+// status 6) fails the send with ErrGroupBusy. Nothing is sealed or posted by then and the journal keeps the attempt
+// (prepareSettled), so the caller repeats the same send later. The Bot's welcome on a live join uses it so that it
+// never holds the feed worker; every other caller keeps the sendSettleWait wait. s itself is unchanged.
+func (s *SendCoordinator) WithoutSettleWait() *SendCoordinator {
+	c := *s
+	c.noSettle = true
+	return &c
 }
 
 const (
@@ -115,7 +128,8 @@ func (s *SendCoordinator) sendGroup(ctx context.Context, in SendInput) (native.G
 // sealed or posted and the journal keeps the attempt, so the same call is safe to repeat (it replays the durable
 // attempt); the group's own feed clears the cause. The wait ends with the context, or after settleWait, with the last
 // busy refusal. waited reports that the group was busy at least once, so its epoch may have moved since it was
-// inspected.
+// inspected. A coordinator from WithoutSettleWait does not wait: the first busy refusal returns at once, wrapped in
+// ErrGroupBusy.
 func (s *SendCoordinator) prepareSettled(ctx context.Context, in SendInput) (prepared native.PreparedSend, waited bool, err error) {
 	wait, poll := s.settleWait, s.settlePoll
 	if wait <= 0 {
@@ -133,6 +147,10 @@ func (s *SendCoordinator) prepareSettled(ctx context.Context, in SendInput) (pre
 				slog.InfoContext(ctx, "bot send group settled", "sends", sends, "ok", err == nil)
 			}
 			return prepared, sends > 1, err
+		}
+		if s.noSettle {
+			slog.InfoContext(ctx, "bot send group busy")
+			return native.PreparedSend{}, false, fmt.Errorf("%w: %w", ErrGroupBusy, err)
 		}
 		if sends == 1 {
 			deadline = time.Now().Add(wait)
