@@ -527,8 +527,8 @@ fn sweep_unheld(cx: &mut App) {
 }
 
 /// Past [`DISPLAY_BYTES_HELD`] of decoded pictures held for display, victims are let go in this order (polish 3 Task 5):
-/// the lightbox's neighbours (as [`Holder::Lightbox`], in key order; one is not opened again while it stays a neighbour,
-/// [`AttachmentsUi::lightbox_unfit`]), then the playing cards by the lowest [`eviction_rank`] (as [`Holder::Card`]; they
+/// the lightbox's neighbours (as [`Holder::Lightbox`], in key order; one opens again while it stays a neighbour only
+/// once its size fits, [`AttachmentsUi::lightbox_unfit`]), then the playing cards by the lowest [`eviction_rank`] (as [`Holder::Card`]; they
 /// keep their stills until they scroll off, [`GifCard::evicted`]), then nothing. The picture the lightbox shows
 /// ([`AttachmentsUi::lightbox_current`]) is never picked: alone over the budget it still shows, and everything else
 /// goes. Each candidate is tried once per fit (letting go clears the hold that made it one): a neighbour its card also
@@ -552,7 +552,8 @@ fn fit_display_budget(landed: Option<ImageKey>, cx: &mut App) {
             .map(|(k, _)| *k)
             .min_by_key(|k| (k.client, k.channel.0, k.seq, k.index));
         if let Some(key) = neighbour {
-            u.lightbox_unfit.insert(key);
+            let size = u.image_bytes.get(&key).copied().unwrap_or(0);
+            u.lightbox_unfit.insert(key, size);
             let_go_whole(key, Holder::Lightbox, cx);
             continue;
         }
@@ -648,9 +649,10 @@ pub struct AttachmentsUi {
     pub lightbox: Option<LightboxState>,
     /// The whole picture the lightbox shows ([`lightbox_showing`]): [`fit_display_budget`] never lets go of it.
     pub lightbox_current: Option<ImageKey>,
-    /// The lightbox's neighbours [`fit_display_budget`] let go of: not opened again while they stay neighbours (no
-    /// decode loop); one opens once it is the picture shown.
-    pub lightbox_unfit: HashSet<ImageKey>,
+    /// The lightbox's neighbours [`fit_display_budget`] let go of, with their decoded size then (0 while unknown): one
+    /// opens again while it stays a neighbour only once that size fits beside what is held (no decode loop, and a step
+    /// to it stays instant once the cards scrolled off); one opens once it is the picture shown.
+    pub lightbox_unfit: HashMap<ImageKey, u64>,
     pub gif: Option<GifState>,
     /// The clients released so far (by `Client::serial`, never reused): a DM GIF notice whose read answers after its
     /// client was released is not shown (final review I5). Never pruned: one serial per released client for the
@@ -940,7 +942,7 @@ pub fn forget_owner(owner: u64, cx: &mut App) {
     u.image_bytes.retain(|k, _| k.client != owner);
     u.holders.retain(|k, _| k.client != owner);
     u.lightbox_current = u.lightbox_current.filter(|k| k.client != owner);
-    u.lightbox_unfit.retain(|k| k.client != owner);
+    u.lightbox_unfit.retain(|k, _| k.client != owner);
     u.gif_cards.retain(|k, _| k.client != owner);
     u.thumb_lru.retain(|k| k.client != owner);
     u.cards.retain(|k, _| k.client != owner);
@@ -1878,7 +1880,7 @@ fn lightbox_showing_with(
         .collect();
     let u = ui(cx);
     u.lightbox_current = Some(current);
-    u.lightbox_unfit.retain(|k| neighbours.contains(k));
+    u.lightbox_unfit.retain(|k, _| neighbours.contains(k));
     let far: Vec<ImageKey> = u
         .holders
         .iter()
@@ -1894,8 +1896,27 @@ fn lightbox_showing_with(
     }
     for key in neighbours {
         let u = ui(cx);
-        if u.holders.get(&key).is_some_and(|h| h.lightbox) || u.lightbox_unfit.contains(&key) {
+        if u.holders.get(&key).is_some_and(|h| h.lightbox) {
             continue;
+        }
+        // One the budget let go of opens again once its size fits beside what is held; a decode a card shares costs
+        // nothing more, and one whose size was unknown waits, like a fresh neighbour, for room under the budget.
+        if let Some(&size) = u.lightbox_unfit.get(&key) {
+            let cost = if u.holders.contains_key(&key) {
+                0
+            } else {
+                size
+            };
+            let held = u.display_bytes_held();
+            let fits = if size == 0 {
+                held < DISPLAY_BYTES_HELD
+            } else {
+                held + cost <= DISPLAY_BYTES_HELD
+            };
+            if !fits {
+                continue;
+            }
+            u.lightbox_unfit.remove(&key);
         }
         // One a card already decodes is held at no cost: the two share it.
         if u.images.contains_key(&key) {
@@ -3070,6 +3091,27 @@ mod tests {
                 vec![keys[1], keys[0]],
                 "shown, it opens"
             );
+        });
+    }
+
+    /// Polish 3 Task 5 (fix wave): a neighbour the budget let go opens again, while it stays a neighbour, once its
+    /// size fits beside what is held (the cards scrolled off), so a step to it stays instant.
+    #[gpui::test]
+    fn a_neighbour_the_budget_let_go_opens_again_once_it_fits(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let (a, b) = (thumb(1, false), thumb(2, false));
+            playing(a, 125 * MB, cx);
+            playing(b, 125 * MB, cx);
+            let keys = lightbox_keys(10);
+            assert_eq!(show(&keys, 2, cx), vec![keys[2], keys[1], keys[3]]);
+            land_ready(keys[1], 10 * MB, cx);
+            assert!(!ui(cx).images.contains_key(&keys[1]));
+            assert_eq!(show(&keys, 2, cx), Vec::<ImageKey>::new(), "no decode loop");
+            let w = WindowId::from(WINDOW);
+            gifs_frame_done(w, cx);
+            gifs_frame_done(w, cx);
+            assert_eq!(show(&keys, 2, cx), vec![keys[1]], "it fits now");
+            assert!(ui(cx).lightbox_unfit.is_empty());
         });
     }
 
