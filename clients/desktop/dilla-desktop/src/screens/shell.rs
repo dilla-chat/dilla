@@ -759,7 +759,8 @@ impl ShellView {
         ui: Option<gpui::Entity<crate::screens::messages::ui::MessageUi>>,
         cx: &mut Context<Self>,
     ) -> NavOutcome {
-        self.open_search_result(Navigate::Message(mention_hit(row)), ui, cx)
+        // Without `pick_community`: it would open the server's first channel (and read it) before the channel is chosen.
+        self.open_target(Navigate::Message(mention_hit(row)), ui, false, cx)
     }
 
     /// Opens what a search result names (Task 23). [`NavOutcome::Gone`] when it is gone, or is a screen the shell does not
@@ -769,6 +770,19 @@ impl ShellView {
         &mut self,
         target: Navigate,
         ui: Option<gpui::Entity<crate::screens::messages::ui::MessageUi>>,
+        cx: &mut Context<Self>,
+    ) -> NavOutcome {
+        self.open_target(target, ui, true, cx)
+    }
+
+    /// [`Self::open_search_result`]; `pick_server` first shows the target's server on its first channel, as a click on its
+    /// rail tile does. A target that is going to a channel itself skips it: that first channel would be opened, and read,
+    /// on the way.
+    fn open_target(
+        &mut self,
+        target: Navigate,
+        ui: Option<gpui::Entity<crate::screens::messages::ui::MessageUi>>,
+        pick_server: bool,
         cx: &mut Context<Self>,
     ) -> NavOutcome {
         let open = |this: &mut Self,
@@ -782,7 +796,9 @@ impl ShellView {
             {
                 return false;
             }
-            this.pick_community(community, cx);
+            if pick_server {
+                this.pick_community(community, cx);
+            }
             this.select(channel, cx);
             true
         };
@@ -2413,8 +2429,6 @@ fn start_dm_call(id: ChannelId, window: &mut Window, cx: &mut gpui::App) {
     );
 }
 
-/// `/dm` with no conversation open draws no header and no composer, only the "Pick a conversation or start one" state.
-/// The caller has already answered the no-server state, which Shell.tsx checks first.
 /// A mention as the palette's message hit: opening it is opening a search result at that message.
 fn mention_hit(row: &dilla_client::state::MentionRow) -> dilla_client::state::search::SearchHit {
     dilla_client::state::search::SearchHit {
@@ -2428,6 +2442,8 @@ fn mention_hit(row: &dilla_client::state::MentionRow) -> dilla_client::state::se
     }
 }
 
+/// `/dm` with no conversation open draws no header and no composer, only the "Pick a conversation or start one" state.
+/// The caller has already answered the no-server state, which Shell.tsx checks first.
 fn dm_home_is_empty(dm_view: bool, has_channel: bool) -> bool {
     dm_view && !has_channel
 }

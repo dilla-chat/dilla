@@ -8,11 +8,8 @@ attachments/media-player
 attachments/media-player-b
 commands/private-result
 commands/reminders-b
-members/context-menu
-members/context-menu-b
 members/pane
 members/pane-b
-members/profile-card
 members/profile-card-b
 messages/code-block
 messages/code-block-b

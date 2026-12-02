@@ -337,6 +337,38 @@ fn a_missing_sidecar_is_a_reference_failure() {
     }
 }
 
+/// Every fixture retired from its web frame (`retired-web-frames.txt`) has its fixture file and its GPUI golden with its
+/// text sidecar: a typo or a deleted golden would otherwise send the screen to a missing file at test time only.
+#[test]
+fn every_retired_web_frame_has_its_golden() {
+    let list = std::fs::read_to_string(parity().join("retired-web-frames.txt")).unwrap();
+    let mut problems = Vec::new();
+    let mut count = 0;
+    for name in list
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        count += 1;
+        let g = golden(name);
+        let txt = g.with_file_name(format!("{}-2x.txt", name.replace('/', "-")));
+        for (what, path) in [
+            ("fixture", fixture_path(name)),
+            ("golden", g),
+            ("sidecar", txt),
+        ] {
+            if !path.exists() {
+                problems.push(format!("{name}: no {what} at {}", path.display()));
+            }
+        }
+        if reference(name).exists() {
+            problems.push(format!("{name}: its web frame is still there"));
+        }
+    }
+    assert!(count > 0, "the list names no fixture");
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
 /// A copy of the channel-view fixture with `edit` applied to its JSON, written to a temp file.
 fn variant(edit: impl FnOnce(&mut serde_json::Value)) -> (tempfile::TempDir, PathBuf) {
     let mut json: serde_json::Value =

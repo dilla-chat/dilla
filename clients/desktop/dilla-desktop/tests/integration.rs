@@ -409,9 +409,10 @@ fn thread_opens_from_search_hit(cx: &mut TestAppContext) {
     scene.bjorn.stop();
 }
 
-/// Ruling R16: opening a mention in the inbox marks its channel read, as opening the channel does. Ada sits on the inbox
-/// (nothing shown, so nothing reads itself), Björn mentions her in #general, the inbox lists it, and its click leaves
-/// the channel with no unread mention and the rail's `@` count at none.
+/// Ruling R16: opening a mention in the inbox marks its channel read, as opening the channel does, and nothing else. Ada
+/// sits on the inbox (nothing shown, so nothing reads itself), Björn mentions her in #random (not the server's first
+/// channel) and writes in #general; the click leaves #random with no unread mention and the rail's `@` count at none, and
+/// #general, which the click never opened, still unread.
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn a_clicked_mention_leaves_its_channel_read(cx: &mut TestAppContext) {
@@ -420,8 +421,23 @@ fn a_clicked_mention_leaves_its_channel_read(cx: &mut TestAppContext) {
     let bjorn = w.start(&w.bjorn);
     let general = w.general(&ada);
     w.general(&bjorn);
-    w.open(&ada, general);
-    w.open(&bjorn, general);
+    let community = CommunityId(w.community);
+    let random =
+        w.rt.block_on(bjorn.onboarding().create_channel(
+            community,
+            dilla_client::features::signup::NewChannelKind::Text,
+            "random",
+            None,
+            &[],
+        ))
+        .expect("Björn makes #random");
+    w.wait(&ada, "#random in Ada's list", |s| {
+        s.channel(random).is_some()
+    });
+    for c in [general, random] {
+        w.open(&ada, c);
+        w.open(&bjorn, c);
+    }
     let (app, vcx) = window_on(cx, &w.ada, &ada);
     until(vcx, "the shell", |vcx| {
         app.read_with(vcx, |a, _| a.shell().is_some())
@@ -436,10 +452,12 @@ fn a_clicked_mention_leaves_its_channel_read(cx: &mut TestAppContext) {
         .user_id
         .expect("signed in")
         .hex();
-    w.send(&bjorn, general, &format!("<@{me}> are you there?"));
-    until(vcx, "the unread mention", |_| {
+    w.send(&bjorn, general, "anyone for lunch?");
+    w.send(&bjorn, random, &format!("<@{me}> are you there?"));
+    until(vcx, "the unread mention and message", |_| {
         let s = ada.state().borrow().clone();
         dilla_client::state::mention_total(&s) == 1
+            && s.unread.get(&general).is_some_and(|b| b.unread > 0)
     });
     // The inbox reads afresh when it is opened: open it again now that the mention is there.
     shell.update(vcx, |s, cx| s.navigate(Route::Activity, cx));
@@ -447,16 +465,27 @@ fn a_clicked_mention_leaves_its_channel_read(cx: &mut TestAppContext) {
         ada.state().borrow().mentions.rows.len() == 1
     });
     let row = ada.state().borrow().mentions.rows[0].clone();
-    assert!(row.unread && row.channel == general);
+    assert!(row.unread && row.channel == random);
     vcx.update(|window, cx| {
         let ui = dilla_desktop::screens::messages::ui::handle(window, cx);
         shell.update(cx, |s, cx| s.open_mention(&row, ui, cx));
     });
-    until(vcx, "the channel read", |_| {
+    until(vcx, "#random read", |_| {
         let s = ada.state().borrow().clone();
         dilla_client::state::mention_total(&s) == 0
-            && s.unread.get(&general).is_none_or(|b| b.mentions == 0)
+            && s.unread.get(&random).is_none_or(|b| b.mentions == 0)
     });
+    for _ in 0..20 {
+        pump(vcx);
+    }
+    assert!(
+        ada.state()
+            .borrow()
+            .unread
+            .get(&general)
+            .is_some_and(|b| b.unread > 0),
+        "the click opened #random only: the server's first channel stays unread"
+    );
     drop(app);
     bjorn.stop();
 }

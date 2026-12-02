@@ -1,6 +1,6 @@
-//! The server rail (packages/ui CommunityRail, Signal §5.1): the `@` tile (direct messages), a hairline, a round tile for
-//! each server (the selected one a rounded square in the accent, ringed), a mention count at the tile's corner, and the
-//! dashed "+" tile. One tab stop with roving focus over the tiles (Up and Down step, Home and End jump, Enter presses).
+//! The server rail (packages/ui CommunityRail, Signal §5.1): the DMs tile, the `@` tile (the mentions inbox, with the unread
+//! mention count of every server and DM at its corner), a hairline, a round tile for each server (the selected one a
+//! rounded square in the accent, ringed), a mention count at the tile's corner, and the dashed "+" tile. One tab stop with roving focus over the tiles (Up and Down step, Home and End jump, Enter presses).
 
 use std::collections::HashSet;
 use std::rc::Rc;

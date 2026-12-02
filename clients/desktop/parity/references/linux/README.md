@@ -33,7 +33,7 @@ Chromium 156.0.8078.4, the web client of `feat/gpui-desktop` with Tasks 9b and 1
 ## Retired web frames
 
 Jonas, 2026-12-02 ("Retire web frames"): the rail gained the `@` tile and the DMs tile a new glyph, so the web's frames of
-every screen that shows the rail no longer match (the negative controls of `parity/tests/screen.rs` use `native/shell-channel-view-b` as their reference). 68 of them are retired: their web frame and sidecar are gone (one
+every screen that shows the rail no longer match (the negative controls of `parity/tests/screen.rs` use `native/shell-channel-view-b` as their reference). 65 of them are retired: their web frame and sidecar are gone (one
 sidecar stays, `polls/card-b`'s, which `fixture/polls.rs` reads) and the screen is compared with its GPUI golden
 `native/<fixture name, / as ->-2x.png`, made from the fixture's own steps. The names are in
 `parity/retired-web-frames.txt`, why in `parity/TOLERANCES.md` ("Retired web frames"). The tests keep their names and call

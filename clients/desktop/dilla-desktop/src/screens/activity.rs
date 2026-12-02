@@ -134,7 +134,7 @@ pub fn view(
             .flex(),
         );
 
-    let body = if inbox.rows.is_empty() && !inbox.loading {
+    let body = if inbox.rows.is_empty() && !inbox.loading && inbox.loaded {
         crate::tracked(
             "activity-empty",
             EmptyState::new(

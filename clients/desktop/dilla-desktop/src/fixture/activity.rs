@@ -15,6 +15,8 @@ pub(super) fn apply(fixture: &ScreenFixture, ids: Ids<'_>, state: &mut AppState)
     if !fixture.name.starts_with("activity/") {
         return;
     }
+    // The inbox was read (an empty one says so; before the read it says nothing).
+    state.mentions.loaded = true;
     let world = &fixture.world;
     let viewer = fixture.viewer.as_str();
     let Some(display) = world
