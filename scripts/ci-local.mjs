@@ -424,6 +424,7 @@ export class Runner {
     const fd = openSync(logPath, 'w');
     const write = (s) => writeSync(fd, `${s}\n`);
     const cleanups = [];
+    const marker = this.inconclusiveFile(id); // first, so no path out of this job leaves an earlier run's markers for finish to read
     try {
       if (id in EXTRA_JOBS) return EXTRA_JOBS[id].script ? await this.runExtraScript(id, write, fd) : await this.runCodeql(id, write, fd);
       const job = this.jobs.get(id);
@@ -435,7 +436,7 @@ export class Runner {
         return { status: 'pass', reason: '' };
       }
       const env = this.baseEnv(job);
-      env.DILLA_INCONCLUSIVE_FILE = this.inconclusiveFile(id);
+      env.DILLA_INCONCLUSIVE_FILE = marker;
       const rewrites = [];
       // Ports: a block of its own for the browser suites and the ui job, one lock (across this user's lanes) for the fixed-port suites.
       if (info.ports === 'block' || info.ports === 'ui') {

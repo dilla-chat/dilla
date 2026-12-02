@@ -624,6 +624,34 @@ test('the_summary_lists_inconclusive_tests', () => {
   assert.deepEqual(inconclusiveSection([['desktop-gpui', []], ['go-1', []]]), []);
 });
 
+test('inconclusive_markers_ignore_a_trailing_carriage_return', () => {
+  assert.deepEqual(inconclusiveMarkers('INCONCLUSIVE a: b\r\nINCONCLUSIVE a: b\n'), [{ test: 'a', evidence: 'b' }]);
+});
+
+test('an_extra_job_gets_the_marker_file_and_never_github_actions', () => {
+  const saved = process.env.GITHUB_ACTIONS;
+  process.env.GITHUB_ACTIONS = 'true';
+  try {
+    const env = new Runner({}, [], [], {}, {}).extraEnv('x');
+    assert.ok(!('GITHUB_ACTIONS' in env), 'GITHUB_ACTIONS reached an extra job');
+    assert.equal(env.DILLA_INCONCLUSIVE_FILE, join(ROOT, 'target', 'ci-local', 'inconclusive', 'x.txt'));
+  } finally {
+    if (saved === undefined) delete process.env.GITHUB_ACTIONS; else process.env.GITHUB_ACTIONS = saved;
+  }
+});
+
+test('a_job_that_returns_early_never_reports_an_earlier_runs_markers', async () => {
+  const dir = join(ROOT, 'target', 'ci-local', 'inconclusive');
+  mkdirSync(dir, { recursive: true });
+  const stale = join(dir, 'changes.txt');
+  writeFileSync(stale, 'INCONCLUSIVE old: from an earlier run\n');
+  const runner = new Runner({}, [{ id: 'changes', name: 'changes', workflows: ['server'], matrix: {} }], ['changes'], {}, {});
+  runner.state.get('changes').started = Date.now();
+  await runner.runJob('changes'); // the `areas` job returns before it starts anything
+  runner.finish('changes', 'pass');
+  assert.deepEqual(runner.state.get('changes').inconclusive, []);
+});
+
 test('ci_local_never_tells_a_test_it_runs_on_github', () => {
   const env = scrubEnv({ GITHUB_ACTIONS: 'true', HOME: '/h' });
   assert.deepEqual(Object.keys(env), ['HOME']);

@@ -608,9 +608,10 @@ export function inconclusiveMarkers(text) {
   const seen = new Set();
   const out = [];
   for (const line of text.split('\n')) {
-    const m = /^INCONCLUSIVE (\S+): (.+)$/.exec(line);
-    if (!m || seen.has(line)) continue;
-    seen.add(line);
+    const m = /^INCONCLUSIVE (\S+): (.+?)\r?$/.exec(line);
+    const key = m && `${m[1]}: ${m[2]}`;
+    if (!m || seen.has(key)) continue;
+    seen.add(key);
     out.push({ test: m[1], evidence: m[2] });
   }
   return out;
