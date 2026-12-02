@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/livekit/protocol/livekit"
 
@@ -245,11 +246,17 @@ func voiceModerationIn(ctx context.Context, repo store.Repository, ch store.Chan
 }
 
 // moderatedGrant is the publish grant of speak, video and screen under a server mute and deafen: a
-// muted or deafened member loses the microphone, a deafened one also the right to subscribe. Server
-// mute removes the microphone only: a screen share keeps its audio. Callers apply
-// restrictBotCallGrant after it, so a muted Bot cannot publish either.
+// muted or deafened member loses the microphone and a share's audio (Jonas, 2026-12-02: "Mute screen
+// audio too"), keeping the camera and the shared picture; a deafened one also loses the right to
+// subscribe. Callers apply restrictBotCallGrant after it, so a muted Bot cannot publish either.
 func moderatedGrant(speak, video, screen, muted, deafened bool) *livekit.ParticipantPermission {
 	p := sfu.PublishGrant(speak && !muted && !deafened, video, screen)
+	if muted || deafened {
+		p.CanPublishSources = slices.DeleteFunc(p.CanPublishSources, func(s livekit.TrackSource) bool {
+			return s == livekit.TrackSource_SCREEN_SHARE_AUDIO
+		})
+		p.CanPublish = len(p.CanPublishSources) > 0
+	}
 	p.CanSubscribe = !deafened
 	return p
 }

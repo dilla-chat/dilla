@@ -1,6 +1,8 @@
 package api_test
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -125,11 +127,106 @@ func TestAServerMutedMembersGrantHasNoMicrophone(t *testing.T) {
 	}
 }
 
-func TestAServerDeafenedMembersGrantNeitherPublishesNorSubscribes(t *testing.T) {
+// A deafened member who holds no sharing slot has nothing to publish and may not subscribe.
+func TestAServerDeafenedMembersGrantHasNoMicrophoneAndNoSubscribe(t *testing.T) {
 	m := newMembershipCallEnvWithoutLoop(t)
 	m.mustVoiceMod(t, m.member, 0, 1)
 	if p := m.memberPerm(t); p.GetCanPublish() || len(p.GetCanPublishSources()) != 0 || p.GetCanSubscribe() {
 		t.Fatalf("deafened member's grant = %v, want no publish and no subscribe", p)
+	}
+}
+
+func hasSource(p *livekit.ParticipantPermission, src livekit.TrackSource) bool {
+	return slices.Contains(p.GetCanPublishSources(), src)
+}
+
+// Jonas, 2026-12-02 ("Mute screen audio too"): a server mute or deafen also blocks a share's audio;
+// the shared picture stays. Mute pushed live to a sharer (the reconcile push), and deafen applied
+// before the share (the share's own push, grantFor).
+func TestAServerMutedOrDeafenedSharerKeepsThePictureButNotItsAudio(t *testing.T) {
+	put := func(t *testing.T, l *leaseEnv, muted, deafened uint64) {
+		t.Helper()
+		cid := ownerCommunityOf(t, l.e, l.ch)
+		if status, body := putVoiceMod(l.e, cid, l.owner, l.ownerTok, muted, deafened); status != http.StatusNoContent {
+			t.Fatalf("PUT [%d,%d] = %d %s", muted, deafened, status, l.e.ErrCode(body))
+		}
+		l.calls.ProcessQueueForTest(t.Context())
+	}
+	check := func(t *testing.T, p *livekit.ParticipantPermission, subscribe bool) {
+		t.Helper()
+		if !p.GetCanPublish() || !hasSource(p, livekit.TrackSource_SCREEN_SHARE) || hasSource(p, livekit.TrackSource_SCREEN_SHARE_AUDIO) ||
+			hasSource(p, livekit.TrackSource_MICROPHONE) || p.GetCanSubscribe() != subscribe {
+			t.Fatalf("grant = %v, want the screen without its audio or the microphone, subscribe %v", p, subscribe)
+		}
+	}
+	t.Run("muted while sharing", func(t *testing.T) {
+		l := newLeaseEnv(t, 1, 1)
+		if status := l.share(0); status != http.StatusNoContent {
+			t.Fatalf("share = %d", status)
+		}
+		if p := l.stub.lastPerms()[l.devs[0].String()]; !hasSource(p, livekit.TrackSource_SCREEN_SHARE_AUDIO) {
+			t.Fatalf("the share's grant before the mute = %v, want the screen's audio", p)
+		}
+		put(t, l, 1, 0)
+		check(t, l.stub.lastPerms()[l.devs[0].String()], true)
+	})
+	t.Run("deafened, then shares", func(t *testing.T) {
+		l := newLeaseEnv(t, 1, 1)
+		put(t, l, 0, 1)
+		if status := l.share(0); status != http.StatusNoContent {
+			t.Fatalf("share = %d", status)
+		}
+		check(t, l.stub.lastPerms()[l.devs[0].String()], false)
+	})
+}
+
+// R18: a penalised device (or one in the AFK channel) is listen-only, but a server deafen still
+// takes subscribing away there: the penalty is client-triggerable, so it must not bypass the deafen.
+func TestAPenalisedDeafenedMemberIsAdmittedWithoutSubscribe(t *testing.T) {
+	f := newEventsFixture(t, api.CallsConfig{})
+	member, memberDev, _ := joinedMember(t, f.e, f.ch, f.group, "member")
+	f.stub.setPresent(f.room, &livekit.ParticipantInfo{Identity: f.dev.String()}, &livekit.ParticipantInfo{Identity: memberDev.String()})
+	f.send(t, webhook.EventParticipantJoined, memberDev.String(), nil)
+	f.send(t, webhook.EventTrackPublished, memberDev.String(), &livekit.TrackInfo{Sid: "TR_none",
+		Type: livekit.TrackType_AUDIO, Source: livekit.TrackSource_MICROPHONE, Encryption: livekit.Encryption_NONE})
+	cid := ownerCommunityOf(t, f.e, f.ch)
+	if status, body := putVoiceMod(f.e, cid, member, f.tok, 0, 1); status != http.StatusNoContent {
+		t.Fatalf("PUT [0,1] = %d %s", status, f.e.ErrCode(body))
+	}
+	f.calls.ProcessQueueForTest(t.Context())
+	p, err := f.calls.AdmitRoom(t.Context(), f.room, memberDev)
+	if err != nil {
+		t.Fatalf("AdmitRoom: %v", err)
+	}
+	if p.GetCanPublish() || p.GetCanSubscribe() {
+		t.Fatalf("a penalised, deafened member's admission = %v, want neither publish nor subscribe", p)
+	}
+	if live := f.stub.lastPerms()[memberDev.String()]; live == nil || live.GetCanSubscribe() || live.GetCanPublish() {
+		t.Fatalf("a penalised, deafened member's live grant = %v, want neither publish nor subscribe", live)
+	}
+}
+
+// voiceModFailRepo fails every read of the voice moderation row.
+type voiceModFailRepo struct{ store.Repository }
+
+func (voiceModFailRepo) GetVoiceModeration(context.Context, id.ID, id.ID) (store.VoiceModerationRow, error) {
+	return store.VoiceModerationRow{}, errors.New("voice moderation read unavailable")
+}
+
+// R19: a grant push that cannot read the server mute and deafen fails fully closed (no publish, no
+// subscribe) and is a pending repair, so a deafened member never hears through a store failure.
+func TestAReconcileThatCannotReadVoiceModerationPushesNothing(t *testing.T) {
+	m := newMembershipCallEnvWithoutLoop(t)
+	m.mustVoiceMod(t, m.member, 0, 1)
+	repo := voiceModFailRepo{m.e.Repo}
+	if err := api.SyncCallGrants(t.Context(), repo, api.NewResolver(repo), m.stub, m.calls, m.cid, &m.member, &m.ch); err == nil {
+		t.Fatal("SyncCallGrants with a failing voice moderation read answered no error")
+	}
+	if p := m.memberPerm(t); p.GetCanPublish() || p.GetCanSubscribe() || len(p.GetCanPublishSources()) != 0 {
+		t.Fatalf("the fallback push = %v, want nothing at all", p)
+	}
+	if m.calls.PendingRepairs() == 0 {
+		t.Fatal("the failed push left no pending repair")
 	}
 }
 

@@ -327,10 +327,11 @@ func (h *Calls) reconcileOutcome(ctx context.Context, d grantDeps, ch store.Chan
 	leased := h.leases.held(row.CallID, row.LivekitRoom, dev) && !dropSlot && !penalised
 	keepsSlot := (bits.Has(PermVideo) || bits.Has(PermScreenShare)) && !dropSlot && !penalised
 	// A server mute or deafen (voice moderation) is applied before the Bot restriction, so a muted
-	// Bot cannot publish either; a failed read of it is the no-publish push and a pending repair.
+	// Bot cannot publish either. A failed read of it pushes nothing at all, not even subscribing (R19:
+	// the member may be deafened), and is a pending repair.
 	muted, deafened, err := voiceModerationIn(ctx, d.repo, ch, dv.UserID)
 	if err != nil {
-		return false, pending(errors.Join(fmt.Errorf("device %s: %w", dev, err), h.pushNone(ctx, d, row, dev)), dropSlot)
+		return false, pending(errors.Join(fmt.Errorf("device %s: %w", dev, err), h.pushClosed(ctx, d, row, dev)), dropSlot)
 	}
 	perm := moderatedGrant(bits.Has(PermSpeak) && !penalised, bits.Has(PermVideo) && leased, bits.Has(PermScreenShare) && leased,
 		muted, deafened)
@@ -411,6 +412,19 @@ func (h *Calls) cutIdentity(ctx context.Context, d grantDeps, row store.VoiceSes
 	h.leases.clearPending(row.CallID, identity)
 	if h.counters != nil {
 		h.counters.CallCut()
+	}
+	return nil
+}
+
+// pushClosed pushes dev the empty permission: neither publish nor subscribe. It is the fallback when
+// dev's server deafen cannot be read (R19), where pushNone's listen-only grant could let a deafened
+// member hear. Its own failure is reported; the caller records the repair either way.
+func (h *Calls) pushClosed(ctx context.Context, d grantDeps, row store.VoiceSessionRow, dev id.ID) error {
+	pctx, cancel := sfuCtx(ctx)
+	err := d.tokens.UpdatePermission(pctx, row.LivekitRoom, dev.String(), &livekit.ParticipantPermission{})
+	cancel()
+	if err != nil && !errors.Is(err, sfu.ErrNoParticipant) {
+		return fmt.Errorf("fail-closed demotion of %s: %w", dev, err)
 	}
 	return nil
 }

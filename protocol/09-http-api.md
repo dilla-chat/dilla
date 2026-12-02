@@ -927,17 +927,18 @@ and are out of scope. Every route below is `E`; a caller who is not a member of 
   community, until a moderator lifts them. A deleted community takes them with it.
 - **The grant.** A member's call grant (the token a start mints, the `/rtc` admission, and every grant
   push) is computed from `speak`, `video` and `screen_share` as before and then: a server-muted
-  member has no microphone source; a server-deafened member has no microphone source and
-  `canSubscribe` false. A server mute removes the microphone only: a screen share keeps its audio.
-  Deafen implies mute, so lifting a deafen restores subscribing and also the microphone, unless a
+  member has neither the microphone source nor `screen_share_audio`; a server-deafened member has
+  neither of them and `canSubscribe` false. The camera and the shared screen's picture stay. This
+  holds in a listen-only grant too (a device penalised for media that is not dilla's, or in the AFK
+  channel): a deafened device there may not subscribe either. Deafen implies mute, so lifting a deafen restores subscribing and also the microphone, unless a
   server mute is still set. The Bot is in scope: a muted Bot publishes nothing. A `PUT` that changes
   a flag recomputes and pushes the grant of every device of the target in every live call of the
-  community after the commit; the SFU drops the microphone track, or every subscription, at once,
+  community after the commit; the SFU drops the audio tracks, or every subscription, at once,
   without a reconnect, and resubscribes the device by itself when subscribing is restored. Because
   the `/rtc` admission answers the moderated grant, a token minted before a mute cannot bring the
   microphone back on a rejoin: the client starts the call again for a new token. A read failure of
   the flags fails closed: no token is minted, the admission is refused, and a push falls back to the
-  no-publish grant as a pending repair.
+  empty grant (neither publish nor subscribe) as a pending repair.
 - **Telling clients.** Moderator state never rides op 50 `voice_state`: its flags stay within
   `0..31`, which the alpha.8 desktop requires (it drops a frame with a higher bit). After a change the
   instance sends op 54 `community_changed` (`02`) to the community's members, and clients read the

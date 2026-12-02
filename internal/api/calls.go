@@ -21,7 +21,6 @@ import (
 	"github.com/dilla-chat/dilla/internal/ds"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/server"
-	"github.com/dilla-chat/dilla/internal/sfu"
 	"github.com/dilla-chat/dilla/internal/store"
 )
 
@@ -1207,15 +1206,16 @@ func (h *Calls) caps() callCaps {
 // grantFor is dev's permission in the call: its speak/video/screen_share bits, the video sources
 // only while it holds a sharing slot of the call (ruling F1), and nothing while it is penalised in
 // the call's room for publishing media that is not dilla-sframe/1 (ruling F11) or the call is the
-// built-in AFK channel's (R3, R34). A server mute takes the microphone away and a server deafen also
-// the right to subscribe (moderatedGrant); a failed read of them is returned.
+// built-in AFK channel's (R3, R34). A server mute takes the microphone and a share's audio away and
+// a server deafen also the right to subscribe (moderatedGrant), in the listen-only branch too (R18);
+// a failed read of them is returned.
 func (h *Calls) grantFor(ctx context.Context, bits Bits, row store.VoiceSessionRow, dev id.ID) (*livekit.ParticipantPermission, error) {
-	if h.leases.penalised(row.CallID, row.LivekitRoom, dev) || h.inAFK(ctx, row) {
-		return restrictBotCallGrant(ctx, h.repo, dev, sfu.PublishGrant(false, false, false))
-	}
 	muted, deafened, err := h.voiceModerationOf(ctx, row, dev)
 	if err != nil {
 		return nil, err
+	}
+	if h.leases.penalised(row.CallID, row.LivekitRoom, dev) || h.inAFK(ctx, row) {
+		return restrictBotCallGrant(ctx, h.repo, dev, moderatedGrant(false, false, false, muted, deafened))
 	}
 	leased := h.leases.held(row.CallID, row.LivekitRoom, dev)
 	return restrictBotCallGrant(ctx, h.repo, dev, moderatedGrant(bits.Has(PermSpeak), bits.Has(PermVideo) && leased,
@@ -1225,14 +1225,15 @@ func (h *Calls) grantFor(ctx context.Context, bits Bits, row store.VoiceSessionR
 // admitGrant is what dev's token for row's room is minted with and what the /rtc gate admits: the
 // base grant, or listen-only while dev is penalised in that room (ruling F11) and in every call of
 // the built-in AFK channel (R3, R34). A server mute or deafen applies here too, so a token minted
-// before it cannot bring the microphone (or subscribing) back on a rejoin.
+// before it cannot bring the microphone (or subscribing) back on a rejoin. The deafen applies in the
+// listen-only branch too (R18): a penalty is client-triggerable and must not restore subscribing.
 func (h *Calls) admitGrant(ctx context.Context, bits Bits, row store.VoiceSessionRow, dev id.ID) (*livekit.ParticipantPermission, error) {
-	if h.leases.penalised(row.CallID, row.LivekitRoom, dev) || h.inAFK(ctx, row) {
-		return restrictBotCallGrant(ctx, h.repo, dev, sfu.PublishGrant(false, false, false))
-	}
 	muted, deafened, err := h.voiceModerationOf(ctx, row, dev)
 	if err != nil {
 		return nil, err
+	}
+	if h.leases.penalised(row.CallID, row.LivekitRoom, dev) || h.inAFK(ctx, row) {
+		return restrictBotCallGrant(ctx, h.repo, dev, moderatedGrant(false, false, false, muted, deafened))
 	}
 	return restrictBotCallGrant(ctx, h.repo, dev, baseGrant(bits, muted, deafened))
 }
