@@ -304,9 +304,12 @@ func TestTwoBotsDecryptEachOtherThroughTheSFU(t *testing.T) {
 		switch {
 		case code == "sif" || n == 0:
 		case code == media.DropIncomplete && n <= 2:
-			t.Logf("dropped[%s] = %d: a key frame lost its parameter-set packet in transport", code, n)
+			t.Logf("dropped[%s] = %d: a video frame lost part of itself in transport (parameter sets, an FU-A tail, or the packets after a departing publisher left it)", code, n)
 		default:
 			t.Errorf("dropped[%s] = %d; only SFU-injected SIF frames and up to 2 incomplete key frames may be dropped", code, n)
 		}
+	}
+	if t.Failed() {
+		t.Logf("drop samples (clear prefix bytes only): %+v", subRep.DropSamples)
 	}
 }

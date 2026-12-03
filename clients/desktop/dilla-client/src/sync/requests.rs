@@ -43,7 +43,7 @@ const UNAVAILABLE_BASE_MS: u64 = 500;
 const UNAVAILABLE_CAP_MS: u64 = 8_000;
 const UNAVAILABLE_JITTER_MS: u64 = 250;
 const UNAVAILABLE_MAX_WAIT_MS: u64 = 60_000;
-const TIMEOUT_ATTEMPTS: u32 = 5;
+pub(crate) const TIMEOUT_ATTEMPTS: u32 = 5;
 /// How soon a request the writer queue refused (`GatewayError::Full`) is tried again.
 const FULL_RETRY: Duration = Duration::from_millis(50);
 /// How long a request made inside [`DIALOG_WAIT`]'s scope may wait in the queue unwritten before it fails `E_NETWORK`.

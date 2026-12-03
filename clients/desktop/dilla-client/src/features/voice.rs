@@ -122,6 +122,9 @@ struct Runtime {
     /// (at most [`VOICE_SELF_RECONNECT_SENDS`] times), apart from the re-send rule's own budget.
     self_offline: Option<([u8; 16], u8)>,
     last_stats: Option<std::time::Instant>,
+    /// The newest AFK read seq of each community whose moderator move was acted on: a move is followed once per read
+    /// that announces it.
+    moved_seq: std::collections::HashMap<CommunityId, u64>,
 }
 
 impl Default for Runtime {
@@ -142,6 +145,7 @@ impl Default for Runtime {
             resends: None,
             self_offline: None,
             last_stats: None,
+            moved_seq: std::collections::HashMap::new(),
         }
     }
 }
@@ -344,9 +348,55 @@ fn participant_rows(
         .collect()
 }
 
+/// The microphone state a toggle asks for (`true`: muted), from the device's own switches: a deafened device counts as
+/// muted (the toggle then unmutes, which undeafens it too). While a moderator muted this user it is `E_MODERATOR_MUTED`
+/// and nothing changes.
+pub fn mute_after_toggle(
+    self_mute: bool,
+    self_deaf: bool,
+    moderator_muted: bool,
+) -> Result<bool, ClientError> {
+    if moderator_muted {
+        return Err(ClientError::Sync(
+            crate::features::voice_moderation::E_MODERATOR_MUTED.to_owned(),
+        ));
+    }
+    Ok(!(self_mute || self_deaf))
+}
+
 impl Voice {
     fn rt(&self) -> Arc<Mutex<Runtime>> {
         runtime(&self.inner)
+    }
+
+    fn inner_moderation(&self) -> crate::features::voice_moderation::VoiceModeration {
+        crate::features::voice_moderation::VoiceModeration::new(self.inner.clone())
+    }
+
+    /// Whether the own user is server-muted (or deafened, which mutes) in `community` as the instance has it now: the
+    /// moderation list is read again first. A mute that landed while a join was under way refuses the join's
+    /// microphone publish, and the media session joins again with the microphone withheld (final review M3). A failed
+    /// read answers the error.
+    pub fn server_muted_now(
+        &self,
+        community: CommunityId,
+    ) -> oneshot::Receiver<Result<bool, ClientError>> {
+        let this = self.clone();
+        self.inner.spawn(async move {
+            this.inner_moderation()
+                .load(community)
+                .await
+                .map_err(|_| ClientError::Stopped)??;
+            // The list is placed by the publisher after the read answered: asked there.
+            let (tx, rx) = oneshot::channel();
+            this.inner.publish(move |s| {
+                let locked = s.account.user_id.is_some_and(|own| {
+                    crate::features::voice_moderation::moderated(s, community, own) != 0
+                });
+                let _ = tx.send(locked);
+            });
+            rx.await.map_err(|_| ClientError::Stopped)
+        })
     }
 
     /// Starts following the instance: every community's calls are read on each ready (voice.ts `loadCommunity`, the
@@ -385,6 +435,7 @@ impl Voice {
                     for c in fresh {
                         // A failed read keeps what the frames show; the next ready reads again.
                         let _ = this.load_community(c).await;
+                        let _ = this.inner_moderation().load(c).await;
                     }
                 }
                 if states.changed().await.is_err() {
@@ -1037,8 +1088,30 @@ impl Voice {
             if !current {
                 return Ok(());
             }
-            let community = this.inner.snapshot().voice.call.community;
+            let snap = this.inner.snapshot();
+            let (community, channel) = (snap.voice.call.community, snap.voice.call.channel);
             let _ = this.leave_inner().await;
+            // The /rtc gate refuses a deafened member's old token, even on a signalling resume: the room gave up
+            // (`E_DISCONNECTED`), and the call is started again with a token of the grant as it is now. The list is read
+            // first: the nudge that says "deafened" may not have landed yet.
+            if code == "E_DISCONNECTED"
+                && let (Some(community), Some(channel)) = (community, channel)
+            {
+                // The AFK snapshot too: a pending cut of this device (a moderator's disconnect or move, a takeover, an AFK
+                // cut) is why the room gave up, and the call is not started again (M1, R30).
+                let _ = this.inner_moderation().load(community).await;
+                let _ = this.ring().load_afk(community).await;
+                // The list and the snapshot are placed by the publisher after the reads answered: asked there.
+                let (tx, rx) = oneshot::channel();
+                this.inner.publish(move |s| {
+                    // The call's community is read before the leave cleared it.
+                    let _ = tx.send(rejoin_after_give_up(s, community));
+                });
+                if rx.await.unwrap_or(false) {
+                    let _ = this.join(channel).await;
+                    return Ok(());
+                }
+            }
             this.after_end(community, Some(code)).await;
             Ok(())
         })
@@ -1082,7 +1155,25 @@ impl Voice {
         }
         if let Some(c) = community {
             let _ = self.ring().load_afk(c).await;
+            self.follow_move(c).await;
         }
+    }
+
+    /// A moderator moved this device (AFK reason 4 with `moved_to`): the call it left ended, so it joins the destination,
+    /// once per landed read (as Move to does). The device sees the same pending entry in every community's snapshot, so
+    /// only the call's own community is read, and only a destination in it counts. Reason 5 (disconnected) joins nothing.
+    async fn follow_move(&self, community: CommunityId) {
+        let seen = lock(&self.rt()).moved_seq.get(&community).copied();
+        // The read's snapshot is placed by the publisher, after `load_afk` answered: it is read there.
+        let (tx, rx) = oneshot::channel();
+        self.inner.publish(move |s| {
+            let _ = tx.send(move_to_follow(s, community, seen));
+        });
+        let Ok(Some((to, seq))) = rx.await else {
+            return;
+        };
+        lock(&self.rt()).moved_seq.insert(community, seq);
+        let _ = self.join(to).await;
     }
 
     /// controller.ts `voiceSelf`: kept as the last one for the call (before the online check, so the re-send rule
@@ -1138,7 +1229,12 @@ impl Voice {
 
     /// Mutes or unmutes this device's microphone in the current call (and before one: a join starts muted). Unmuting
     /// a deafened device undeafens it too (session.ts `setMuted`). The user panel (Task 8) calls it.
+    /// While a moderator muted or deafened this user in the call's community the toggle changes nothing
+    /// ([`Voice::toggle_mute`] says why).
     pub fn set_muted(&self, muted: bool) {
+        if !muted && self.moderator_muted() {
+            return;
+        }
         self.inner.publish(move |s| {
             s.voice.self_mute = muted;
             if !muted {
@@ -1148,9 +1244,27 @@ impl Voice {
         self.self_changed();
     }
 
+    fn moderator_muted(&self) -> bool {
+        crate::features::voice_moderation::own_locked(&self.inner.snapshot()).0
+    }
+
+    /// Flips this device's microphone mute. While a moderator muted (or deafened) this user it answers
+    /// `E_MODERATOR_MUTED` and `self_mute` stays as it is.
+    pub fn toggle_mute(&self) -> Result<(), ClientError> {
+        let s = self.inner.snapshot();
+        let target =
+            mute_after_toggle(s.voice.self_mute, s.voice.self_deaf, self.moderator_muted())?;
+        self.set_muted(target);
+        Ok(())
+    }
+
     /// Deafens or undeafens this device. A deafened device is muted too; undeafening restores the mute it had before
     /// (session.ts `setDeafened`). The user panel (Task 8) calls it.
     pub fn set_deafened(&self, deafened: bool) {
+        // A server-deafened user cannot undeafen: the instance holds the speaker closed.
+        if !deafened && crate::features::voice_moderation::own_locked(&self.inner.snapshot()).1 {
+            return;
+        }
         self.inner.publish(move |s| {
             s.voice.self_deaf = deafened;
         });
@@ -1338,6 +1452,49 @@ pub fn stats_frame(
     })
 }
 
+/// The destination of a moderator's move this device follows after `community`'s call ended: the community's AFK read
+/// says reason 4 with `moved_to`, the destination is a voice channel of that community (the device sees the same pending
+/// entry in every community's snapshot, so a snapshot of another community never counts), the read is newer than the
+/// last one acted on (`seen`), and this device is not already in another call. With the read's seq.
+/// Whether a call the room gave up on (`E_DISCONNECTED`) is started again: only for a member a moderator deafened (the
+/// /rtc gate refused its old token, even on a signalling resume), and never while the community's AFK snapshot holds a
+/// pending cut of this device (final review M1, ruling R30): a moderator's disconnect or move, a takeover or an AFK cut
+/// is why it left, and joining again would undo it. A move is followed by [`Voice::after_end`] instead.
+fn rejoin_after_give_up(s: &AppState, community: CommunityId) -> bool {
+    let cut = s
+        .ring
+        .afk
+        .get(&community)
+        .is_some_and(|a| a.pending || a.pending_reason != 0);
+    !cut && s.account.user_id.is_some_and(|own| {
+        crate::features::voice_moderation::moderated(s, community, own)
+            & crate::state::voice::moderation::DEAFENED
+            != 0
+    })
+}
+
+fn move_to_follow(
+    s: &AppState,
+    community: CommunityId,
+    seen: Option<u64>,
+) -> Option<(ChannelId, u64)> {
+    let read = s.ring.afk.get(&community)?;
+    let to = read.moved_to.filter(|_| read.pending_reason == 4)?;
+    // The AFK channel never hosts a call (the instance answers 403): a move there joins nothing, the user shows as away (the instance marks them, op 55).
+    if read.channel == Some(to) {
+        return None;
+    }
+    let channel = s.channel(to)?;
+    if channel.community_id != community
+        || channel.kind != 1
+        || seen.is_some_and(|seen| seen >= read.seq)
+        || s.voice.in_call()
+    {
+        return None;
+    }
+    Some((to, read.seq))
+}
+
 fn code_of(e: &crate::seams::HttpError) -> String {
     match e {
         crate::seams::HttpError::Status {
@@ -1446,6 +1603,21 @@ fn ended_removed(s: &mut AppState, channel: ChannelId, own: Option<DeviceId>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_mute_toggle_is_the_old_flip_and_a_moderator_mute_refuses_it() {
+        assert!(mute_after_toggle(false, false, false).unwrap());
+        assert!(!mute_after_toggle(true, false, false).unwrap());
+        // A deafened device counts as muted: the toggle unmutes it (and so undeafens it).
+        assert!(!mute_after_toggle(false, true, false).unwrap());
+        assert!(!mute_after_toggle(true, true, false).unwrap());
+        for (m, d) in [(false, false), (true, false), (false, true)] {
+            match mute_after_toggle(m, d, true) {
+                Err(ClientError::Sync(c)) => assert_eq!(c, "E_MODERATOR_MUTED"),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
     use super::*;
     use crate::gateway::frames::Value as V;
 
@@ -1513,6 +1685,94 @@ mod tests {
             group: crate::state::ChannelGroupState::Unsupported,
         });
         s
+    }
+
+    #[test]
+    fn a_moderator_move_is_followed_once_and_only_in_the_destinations_community() {
+        use crate::state::ring::AfkSnapshot;
+        let (c1, c2) = (CommunityId([1; 16]), CommunityId([2; 16]));
+        let to = ChannelId([4; 16]);
+        let mut s = state_with_channel(to.0);
+        // The device sees the one pending entry in every community's snapshot.
+        for c in [c1, c2] {
+            s.ring.afk.insert(
+                c,
+                AfkSnapshot {
+                    pending: true,
+                    pending_reason: 4,
+                    moved_to: Some(to),
+                    seq: 3,
+                    ..AfkSnapshot::default()
+                },
+            );
+        }
+        assert_eq!(
+            move_to_follow(&s, c2, None),
+            None,
+            "another community's read"
+        );
+        assert_eq!(move_to_follow(&s, c1, None), Some((to, 3)));
+        assert_eq!(move_to_follow(&s, c1, Some(3)), None, "once per read");
+        s.ring.afk.get_mut(&c1).unwrap().seq = 4;
+        assert_eq!(
+            move_to_follow(&s, c1, Some(3)),
+            Some((to, 4)),
+            "a newer read"
+        );
+        // A move into the community's AFK channel joins nothing.
+        s.ring.afk.get_mut(&c1).unwrap().channel = Some(to);
+        assert_eq!(
+            move_to_follow(&s, c1, Some(3)),
+            None,
+            "the AFK channel hosts no call"
+        );
+        s.ring.afk.get_mut(&c1).unwrap().channel = None;
+        s.ring.afk.get_mut(&c1).unwrap().pending_reason = 5;
+        assert_eq!(
+            move_to_follow(&s, c1, Some(3)),
+            None,
+            "a disconnect joins nothing"
+        );
+    }
+
+    /// Final review M1 (ruling R30): a deafened member's call the room gave up on is started again only when nothing
+    /// cut it on purpose. A pending AFK entry of this device (a moderator's disconnect or move, a takeover, an AFK cut)
+    /// says why it left: joining again would undo the cut.
+    #[test]
+    fn a_given_up_call_restarts_only_for_a_deafened_member_nothing_cut() {
+        use crate::state::ring::AfkSnapshot;
+        let community = CommunityId([1; 16]);
+        let own = UserId([9; 16]);
+        let mut s = AppState::default();
+        s.account.user_id = Some(own);
+        assert!(!rejoin_after_give_up(&s, community), "not deafened");
+        s.voice.moderation.entry(community).or_default().insert(
+            own,
+            crate::state::voice::moderation::DEAFENED | crate::state::voice::moderation::MUTED,
+        );
+        assert!(
+            rejoin_after_give_up(&s, community),
+            "deafened, no snapshot read"
+        );
+        s.ring.afk.insert(community, AfkSnapshot::default());
+        assert!(
+            rejoin_after_give_up(&s, community),
+            "deafened, nothing pending"
+        );
+        for reason in [1, 2, 3, 4, 5] {
+            s.ring.afk.insert(
+                community,
+                AfkSnapshot {
+                    pending: true,
+                    pending_reason: reason,
+                    ..AfkSnapshot::default()
+                },
+            );
+            assert!(
+                !rejoin_after_give_up(&s, community),
+                "pending reason {reason} cut the call on purpose"
+            );
+        }
     }
 
     #[test]

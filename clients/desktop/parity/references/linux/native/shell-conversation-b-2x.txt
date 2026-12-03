@@ -1,0 +1,78 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+night-shift-handover-notes
+Threads
+11
+Members
+Harbour Watch …
+1 online
+·
+0 in voice
+ONLINE — 1
+night-shift-hando…
+Ada
+AD
+idle
+general
+MC
+OFFLINE — 10
+AFK
+Björn
+HW
+BJ
+offline
+Glenn
+GL
+offline
+Ines
+IN
+offline
+Kari
+KA
+offline
+Liv
+LI
+offline
+Mira
+MI
+offline
+Ole
+OL
+Welcome to #night-shift-handover-notes
+offline
+This is the start of #night-shift-handover-notes.
+Sven
+SV
+offline
+TODAY
+Tove
+TO
+offline
+Sven
+SV
+11:09
+the tide table for tonight is pinned in the old place
+Ulf
+UL
+offline
+Kari
+KA
+11:09
+thanks, I will take the first watch and wake Liv at four
+Björn
+BJ
+11:09
+a very long line to check that the log wraps at the width of the column and that the list on the left	keeps cutting the long channel name with an ellipsis instead of growing
+Liv
+LI
+11:09
+four is fine
+›
+Message #night-shift-handover-notes
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

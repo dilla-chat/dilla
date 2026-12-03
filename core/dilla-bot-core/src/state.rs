@@ -284,7 +284,8 @@ pub(crate) fn cleanup_v1(store: &mut Store, groups: u64) -> Result<Vec<String>, 
 
 fn read_area(d: &mut Decoder<'_>) -> Result<i64, dilla_core::cbor::CborError> {
     let a = d.uint()?;
-    if a > 9 {
+    // Area 10 is the voice moderation cases (batch 4).
+    if a > 10 {
         return Err(cbor_shape());
     }
     Ok(a as i64)
@@ -445,6 +446,24 @@ mod tests {
             decoded_pair(&get(&s, &request.into_vec()).unwrap()),
             (0, None)
         );
+        drop(s);
+        let _ = fs::remove_dir_all(path);
+    }
+
+    /// Batch 4: the voice moderation cases' area 10 is open to reads and scans; area 11 is still refused.
+    #[test]
+    fn voice_case_area_is_available() {
+        let path = temp_dir();
+        let s = store(&path, [0x36; 32]);
+        let mut request = Encoder::new();
+        request.array(3).uint(0).uint(10).bytes(b"vc1-0");
+        assert_eq!(
+            decoded_pair(&get(&s, &request.into_vec()).unwrap()),
+            (0, None)
+        );
+        let mut beyond = Encoder::new();
+        beyond.array(3).uint(0).uint(11).bytes(b"vc1-0");
+        assert!(get(&s, &beyond.into_vec()).is_err());
         drop(s);
         let _ = fs::remove_dir_all(path);
     }

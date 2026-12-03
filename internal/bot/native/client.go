@@ -456,7 +456,7 @@ func (c *Client) StateGet(ctx context.Context, area uint64, key []byte) (StateVa
 	return resultAs[StateValue](v)
 }
 func (c *Client) StateScan(ctx context.Context, area uint64, after []byte, limit uint64) (StatePage, error) {
-	if area > 9 || (after != nil && (len(after) < 1 || len(after) > 128)) || limit < 1 || limit > 100 {
+	if area > maxStateArea || (after != nil && (len(after) < 1 || len(after) > 128)) || limit < 1 || limit > 100 {
 		return StatePage{}, errors.New("invalid state scan input")
 	}
 	var cur any
@@ -805,8 +805,12 @@ func cloneNullable(v []byte) any {
 	}
 	return append([]byte(nil), v...)
 }
+
+// maxStateArea is the helper's last state area: 10 holds the voice moderation cases (batch 4).
+const maxStateArea = 10
+
 func validAreaKey(area uint64, key []byte) error {
-	if area > 9 || len(key) < 1 || len(key) > 128 {
+	if area > maxStateArea || len(key) < 1 || len(key) > 128 {
 		return errors.New("invalid state area or key")
 	}
 	return nil

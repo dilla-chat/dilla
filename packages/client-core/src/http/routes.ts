@@ -521,6 +521,28 @@ export class Routes {
     await this.body('PUT', `/v1/communities/${id('communityId', communityId)}/afk/away`, 'write', true,
       { body: encode([]), ok: [204] });
   }
+  /** GET /v1/communities/{id}/voice-moderation: [[user_id, flags]…] by user id; flags 1 server muted, 2 server deafened
+   *  (batch 4). Read on the op 54 nudge, never from op 50. */
+  async getVoiceModeration(communityId: Uint8Array): Promise<{ userId: Uint8Array; flags: number }[]> {
+    const rows = bounded(decode(await this.body('GET', `/v1/communities/${id('communityId', communityId)}/voice-moderation`, 'read', true)), 100000, 'voice moderation');
+    return rows.map(value => { const row = atLeast(value, 2); return { userId: bin(row[0], 16), flags: u53(row[1]) }; });
+  }
+  /** PUT /v1/communities/{id}/voice-moderation/{user_id}: [muted, deafened], each 0 or 1. */
+  async putVoiceModeration(communityId: Uint8Array, userId: Uint8Array, muted: boolean, deafened: boolean): Promise<void> {
+    await this.body('PUT', `/v1/communities/${id('communityId', communityId)}/voice-moderation/${id('userId', userId)}`, 'write', true,
+      { body: encode([muted ? 1 : 0, deafened ? 1 : 0]), ok: [204] });
+  }
+  /** POST /v1/channels/{id}/voice/{user_id}/move: [to_channel_id]. A moderator moves a member's call to another voice channel. */
+  async moveVoiceMember(channelId: Uint8Array, userId: Uint8Array, toChannelId: Uint8Array): Promise<void> {
+    id('toChannelId', toChannelId);
+    await this.body('POST', `/v1/channels/${id('channelId', channelId)}/voice/${id('userId', userId)}/move`, 'write', true,
+      { body: encode([toChannelId]), ok: [204] });
+  }
+  /** POST /v1/channels/{id}/voice/{user_id}/disconnect: []. A moderator cuts a member from the channel's call. */
+  async disconnectVoiceMember(channelId: Uint8Array, userId: Uint8Array): Promise<void> {
+    await this.body('POST', `/v1/channels/${id('channelId', channelId)}/voice/${id('userId', userId)}/disconnect`, 'write', true,
+      { body: encode([]), ok: [204] });
+  }
   async getAFKSettings(communityId: Uint8Array): Promise<AFKSettings> {
     const a = atLeast(decode(await this.body('GET', `/v1/communities/${id('communityId', communityId)}/afk/settings`, 'read', true)), 2);
     return { channelId: opt(a[0], v => bin(v, 16)), timeoutSeconds: u53(a[1]) };

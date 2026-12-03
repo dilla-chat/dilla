@@ -1,5 +1,6 @@
 {
   "shots": {
+    "activity-inbox.png": { "test": "shell::native_activity_inbox", "frame": "native-activity-inbox-gpui-2x.png" },
     "attachments-cards.png": { "test": "attachments::parity_attachments_cards", "frame": "attachments-cards-gpui-2x.png" },
     "attachments-lightbox.png": { "test": "attachments::parity_attachments_lightbox", "frame": "attachments-lightbox-gpui-2x.png" },
     "attachments-media-player.png": { "test": "attachments::parity_attachments_media_player", "frame": "attachments-media-player-gpui-2x.png" },
@@ -15,6 +16,7 @@
     "dms-conversation.png": { "test": "dms::parity_dms_conversation", "frame": "native-dms-conversation-gpui-2x.png" },
     "dms-home.png": { "test": "dms::parity_dms_home", "frame": "native-dms-home-gpui-2x.png" },
     "dms-identity-changed.png": { "test": "dms::native_dms_identity_changed", "frame": "native-dms-identity-changed-gpui-2x.png" },
+    "dms-picker-group.png": { "test": "dms::parity_dms_picker_group", "frame": "native-dms-picker-group-gpui-2x.png" },
     "factor-app.png": { "test": "sign_in::native_factor_app", "frame": "native-factor-app-gpui-2x.png" },
     "factor-choose.png": { "test": "sign_in::native_factor_choose", "frame": "native-factor-choose-gpui-2x.png" },
     "gpui-music-card.png": { "test": "bot_admin::parity_music_card_live", "frame": "native-music-card-live-gpui-2x.png" },
@@ -32,6 +34,7 @@
     "messages-conversation-actions.png": { "test": "messages::driven::parity_messages_conversation_actions", "frame": "messages-conversation-actions-gpui-2x.png" },
     "messages-edit.png": { "test": "messages::driven::parity_messages_edit", "frame": "messages-edit-gpui-2x.png" },
     "messages-mention.png": { "test": "messages::driven::parity_messages_mention", "frame": "messages-mention-gpui-2x.png" },
+    "messages-new-divider.png": { "test": "messages::driven::native_messages_new_divider", "frame": "native-messages-new-divider-gpui-2x.png" },
     "messages-pins.png": { "test": "messages::driven::native_messages_pins", "frame": "native-messages-pins-gpui-2x.png" },
     "messages-webhook-post.png": { "test": "messages::driven::native_messages_webhook_post", "frame": "native-messages-webhook-post-gpui-2x.png" },
     "notify-settings.png": { "test": "notify::parity_notify_settings", "frame": "notify-settings-gpui-2x.png" },
@@ -59,9 +62,11 @@
     "threads-command-list.png": { "test": "threads::parity_threads_command_list", "frame": "native-threads-command-list-gpui-2x.png" },
     "user-settings-devices-named.png": { "test": "user_settings::native_user_settings_devices_named", "frame": "native-user-settings-devices-named-gpui-2x.png" },
     "user-settings-devices-sign-out-named.png": { "test": "user_settings::native_user_settings_devices_sign_out_named", "frame": "native-user-settings-devices-sign-out-named-gpui-2x.png" },
+    "user-settings-privacy-blocked.png": { "test": "user_settings::native_user_settings_privacy_blocked", "frame": "native-user-settings-privacy-blocked-gpui-2x.png" },
     "user-settings-sign-in.png": { "test": "user_settings::native_user_settings_sign_in", "frame": "native-user-settings-sign-in-gpui-2x.png" },
     "voice-dock.png": { "test": "voice::native_voice_dock", "frame": "native-voice-dock-gpui-2x.png", "crop": [112, 1340, 480, 260] },
     "voice-join-blocked.png": { "test": "voice::native_voice_join_blocked", "frame": "native-voice-join-blocked-gpui-2x.png" },
+    "voice-moderated-markers.png": { "test": "voice::parity_voice_moderated_markers", "frame": "native-voice-moderated-markers-gpui-2x.png" },
     "voice-settings-section.png": { "test": "voice_settings::parity::parity_voice_settings_section", "frame": "voice-settings-section-gpui-2x.png" },
     "voice-stage-focused.png": { "test": "voice::parity_voice_stage_focused", "frame": "native-voice-stage-focused-gpui-2x.png" },
     "voice-stage-group.png": { "test": "voice::parity_voice_stage_group", "frame": "native-voice-stage-group-gpui-2x.png" }

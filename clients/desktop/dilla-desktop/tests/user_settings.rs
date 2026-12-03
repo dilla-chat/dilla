@@ -186,6 +186,25 @@ native_keyboard! {
     native_user_settings_keyboard_b => "keyboard-b";
 }
 
+/// Settings -> Privacy with two people blocked (a GPUI-only reference, batch 4): "Blocked people" with its note, and a row
+/// each for Lin and Mira with Unblock.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_user_settings_privacy_blocked() {
+    let report = dilla_parity::screen::assert_native_screen(
+        &fixture_path("privacy-blocked"),
+        "user-settings-privacy-blocked",
+        |app| {
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("user-settings/privacy-blocked differs from its golden shot: {e}"));
+    assert!(report.text_lines > 0);
+}
+
 /// A window with the Profile section in it and Tab bound to the next focus, as the app's root does.
 struct Host {
     view: gpui::Entity<UserSettings>,
@@ -230,7 +249,7 @@ fn keyboard_user_settings_focus_order(cx: &mut TestAppContext) {
 /// list in `keyboard_table_matches_bindings`).
 #[test]
 fn keyboard_user_settings_every_shortcut_is_a_keystroke() {
-    assert_eq!(SHORTCUTS.len(), 7);
+    assert_eq!(SHORTCUTS.len(), 8);
     for s in SHORTCUTS {
         let k = gpui::Keystroke::parse(s.keystroke).expect(s.keystroke);
         assert!(!k.key.is_empty(), "{}", s.keystroke);
@@ -257,6 +276,7 @@ fn keyboard_table_follows_the_registered_bindings(cx: &mut TestAppContext) {
             "signalSettings.keyboard.close" => None,
             "signalSettings.keyboard.jump" => Some("dilla_shell::JumpToPresent"),
             "keyboard.dmCallAction" => Some("dilla_shell::CallOpenDm"),
+            "keyboard.jumpUnreadAction" => Some("message_log::JumpUnread"),
             other => panic!("{other}: a Settings -> Keyboard row this test does not know"),
         }
     };
@@ -312,6 +332,7 @@ fn every_printed_chord_is_bound_on_every_platform(cx: &mut TestAppContext) {
             "Ctrl" => "ctrl".to_owned(),
             "Alt" => "alt".to_owned(),
             "Esc" => "escape".to_owned(),
+            "Page Up" => "pageup".to_owned(),
             other => other.to_ascii_lowercase(),
         }
     };

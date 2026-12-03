@@ -85,6 +85,9 @@ pub struct PanelModel<'a> {
     pub in_room: Option<&'a str>,
     pub muted: bool,
     pub deafened: bool,
+    /// A moderator's server mute (`.0`) or deafen (`.1`) holds this user (Task 14): the button says "Muted by a
+    /// moderator" or "Deafened by a moderator" and a press changes nothing.
+    pub locked: (bool, bool),
     /// Push to talk is the input mode (UserPanel.tsx `ptt`): the PTT tag on the mute button, and whether the key is held
     /// now (the avatar's speaking ring).
     pub ptt: Option<bool>,
@@ -192,6 +195,7 @@ fn chord(letter: &'static str) -> [&'static str; 3] {
     ]
 }
 
+#[allow(clippy::too_many_arguments)]
 fn toggle(
     id: &'static str,
     off: IconName,
@@ -199,8 +203,11 @@ fn toggle(
     label: &'static str,
     letter: &'static str,
     pressed: bool,
+    locked: Option<&'static str>,
     handler: super::shell::Action,
 ) -> impl IntoElement {
+    // A moderator's lock names itself (`voiceMod.*Marker`) in the tooltip and to a reader, in the place of the verb.
+    let label = toggle_label(label, locked);
     let (fg, bg) = if pressed {
         (color::DANGER, color::DANGER_SOFT)
     } else {
@@ -228,6 +235,11 @@ fn toggle(
                 .size(Pixels::from(css::GLYPH))
                 .color(fg),
         )
+}
+
+/// A toggle's words (its tooltip and its name to a reader): `locked`'s, a moderator's mute or deafen, in place of `label`.
+pub fn toggle_label(label: &'static str, locked: Option<&'static str>) -> &'static str {
+    locked.unwrap_or(label)
 }
 
 /// The avatar's speaking ring is lit: push to talk is held, or this device is speaking (Task 5).
@@ -372,7 +384,8 @@ pub fn render(model: &PanelModel<'_>, handlers: &PanelHandlers) -> impl IntoElem
                 IconName::MicOff,
                 "voice.mute",
                 "M",
-                model.muted,
+                model.muted || model.locked.0,
+                model.locked.0.then_some("voiceMod.mutedMarker"),
                 handlers.on_mute.clone(),
             ));
             if model.ptt.is_some() {
@@ -387,7 +400,8 @@ pub fn render(model: &PanelModel<'_>, handlers: &PanelHandlers) -> impl IntoElem
             IconName::HeadphoneOff,
             "voice.deafen",
             "D",
-            model.deafened,
+            model.deafened || model.locked.1,
+            model.locked.1.then_some("voiceMod.deafenedMarker"),
             handlers.on_deafen.clone(),
         ))
         .child(
@@ -436,6 +450,7 @@ mod tests {
             in_room: None,
             muted: false,
             deafened: false,
+            locked: (false, false),
             ptt,
             speaking,
             status_menu_open: false,
@@ -492,6 +507,7 @@ mod tests {
             in_room: None,
             muted: false,
             deafened: false,
+            locked: (false, false),
             ptt: None,
             speaking: false,
             status_menu_open: false,

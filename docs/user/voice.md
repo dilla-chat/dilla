@@ -343,6 +343,32 @@ camera and no media server, and nobody hears anything. The channel instead lists
   sending a message or typing in that server clears your away status. Closing the app on every device
   also removes you from the list, 30 seconds later; a restart or a short network drop keeps you away. **Come back** does not rejoin your old call.
 
+## Moderating voice
+
+Two permissions, both given in a role ([Permissions that do nothing yet](getting-started.md#permissions-that-do-nothing-yet)
+lists what else works), let a moderator act on someone in a voice channel. They apply to community voice channels only,
+not to calls in direct messages.
+
+- **mute members** (community-wide) gives **Server mute** and **Server deafen** in a person's menu. A server deafen
+  also mutes. Both also stop the person's screen-share audio; their picture and camera stay. The server enforces it:
+  changing the app does not get around it. It lasts until someone undoes it with **Undo server mute** or **Undo server
+  deafen**, also from the person's profile card, and it survives leaving and rejoining the channel (and the server).
+  Someone who has left voice can be unmuted only once they rejoin a voice channel, where their menu offers the undo.
+- **move members** (in both channels) gives **Move to** a channel in the person's menu, the AFK channel included (they
+  are then shown as away), and **Disconnect**.
+- **The person's side.** A server-muted person's microphone button says "Muted by a moderator" and cannot be toggled.
+  They are told "A moderator moved you to {room}." or "A moderator disconnected you."; a moved app lands in the new
+  channel by itself.
+- **Markers.** The voice list shows a lock badge on a person a moderator muted or deafened ("Muted by a moderator",
+  "Deafened by a moderator").
+- **Limits.** You can act only on someone whose highest role ranks below yours, and never on the server's owner. The
+  Bot can be muted, deafened and disconnected, but not moved. When a server mute of the Bot is undone while it plays,
+  it stays silent for the rest of that track and plays again from the next one.
+- **The log.** **Load voice actions** in **Moderation log**, in the server settings, lists every action (it needs the
+  Bot installed; anyone who may **view audit log** sees it). Every action is also in the instance's audit log.
+
+![The voice channel list with a lock badge on a person a moderator muted](screenshots/voice-moderated-markers.png)
+
 ## Sounds
 
 dilla makes three short sounds of its own: a tick when someone else joins the call you are in, another when someone
@@ -438,4 +464,6 @@ more than a moment, ask the missing person to leave and join again.
 - Shortcuts in other apps follow your current keyboard layout on X11, Windows and macOS. A key your layout lacks falls back to the US key position, and if neither works the row says "This key isn’t on your current keyboard layout". If that US key is taken by a shortcut bound by character, the row says "Another shortcut uses this key on your current keyboard layout".
 - No ring while dilla is closed, and no answering from the notification itself.
 - No preview frames and no captions for videos; only the listed types play.
-- You cannot block a person so that their calls never ring.
+- Blocking a person ([Blocking](getting-started.md#blocking)) stops their calls ringing, but in a voice channel you
+  share you still hear them until you use **Mute for me**, and unblocking does not undo that mute.
+- A moderator's server mute and deafen work in community voice channels only, not in direct-message calls.

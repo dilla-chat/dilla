@@ -272,12 +272,108 @@ mod driven {
         .unwrap_or_else(|e| panic!("messages/webhook-post differs from its golden shot: {e}"));
     }
 
+    /// A GPUI-only reference (`native/messages-new-divider`): the channel opened with its read marker after Mira's third
+    /// message, so the accent "NEW MESSAGES" rule sits above Björn's, the first of someone else's after it (Ada's own message
+    /// at 4 does not open it).
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_new_divider() {
+        dilla_parity::screen::assert_native_screen(
+            &fixture("new-divider"),
+            "messages-new-divider",
+            |_| {},
+        )
+        .unwrap_or_else(|e| panic!("messages/new-divider differs from its golden shot: {e}"));
+    }
+
+    /// A GPUI-only reference (`native/messages-blocked-collapsed`, batch 4): Björn is blocked on this device, so each of his
+    /// two messages is one line, "Blocked message — show", and Mira's and Ada's are drawn as before.
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_blocked_collapsed() {
+        dilla_parity::screen::assert_native_screen(
+            &fixture("blocked-collapsed"),
+            "messages-blocked-collapsed",
+            |_| {},
+        )
+        .unwrap_or_else(|e| panic!("messages/blocked-collapsed differs from its golden shot: {e}"));
+    }
+
+    /// A press on a collapsed row shows that message only: its row grows to its text's height, and the blocked person's
+    /// other message stays one line.
+    #[test]
+    fn a_press_shows_one_blocked_message_only() {
+        let mut d = launch("blocked-collapsed");
+        // Rows: m1..m7 (0..6); Björn's are m5 and m7 (4 and 6).
+        let height =
+            |d: &mut Driver, row: usize| d.element(&format!("message-row-{row}")).unwrap().height;
+        let (one_line, other) = (height(&mut d, 4), height(&mut d, 6));
+        assert_eq!(one_line, other, "both blocked messages are one line");
+        assert!(
+            height(&mut d, 3) > one_line,
+            "an ordinary message is taller"
+        );
+        d.click("message-row-4");
+        d.wait_idle();
+        assert!(height(&mut d, 4) > one_line, "the pressed message is shown");
+        assert_eq!(height(&mut d, 6), other, "the other stays collapsed");
+    }
+
     fn launch(name: &str) -> Driver {
         let path = fixture(name);
         let loaded = dilla_parity::fixture::load(&path, dilla_parity::Os::Linux).unwrap();
         let mut d = Driver::launch_fixture(&path, loaded.shot_path.as_deref(), &[]);
         d.wait_idle();
         d
+    }
+
+    /// The divider is in view in a short log: no pill. In a long log opened at its end, with the divider far above the
+    /// viewport, the pill shows in the log's top edge, and pressing it brings the divider into view (and the pill goes).
+    #[test]
+    fn the_pill_shows_while_the_divider_is_out_of_view_and_jumps_to_it() {
+        let mut d = launch("new-divider");
+        assert!(d.element("jump-unread").is_none(), "the divider is in view");
+        let mut d = launch("new-divider-long");
+        let pill = d
+            .element("jump-unread")
+            .expect("the divider is above the viewport");
+        assert!(
+            pill.y < 40.0 + 45.0 + 16.0,
+            "in the log's top edge: {pill:?}"
+        );
+        d.click("jump-unread");
+        d.wait_idle();
+        assert!(
+            d.element("jump-unread").is_none(),
+            "the divider is in view after the jump"
+        );
+    }
+
+    /// Shift+PageUp does the pill's jump from the log's keyboard focus; plain PageUp only scrolls (the pill stays).
+    #[test]
+    fn shift_page_up_jumps_to_the_first_unread() {
+        let mut d = launch("new-divider-long");
+        assert!(d.element("jump-unread").is_some());
+        d.click("message-row-39");
+        d.wait_idle();
+        d.press("pageup");
+        d.wait_idle();
+        assert!(
+            d.element("jump-unread").is_some(),
+            "PageUp scrolled a page, the divider is still far above"
+        );
+        d.press("shift-pageup");
+        d.wait_idle();
+        assert!(
+            d.element("jump-unread").is_none(),
+            "Shift+PageUp brought the divider into view"
+        );
     }
 
     /// Saves the frame when `DILLA_SHOT_DIR` names a directory (for a person reading a failure).

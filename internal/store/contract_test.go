@@ -201,6 +201,11 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 		{"MemberTimeouts", reflect.TypeOf((*store.MemberTimeouts)(nil)).Elem(), []string{
 			"DeleteMemberTimeout", "GetMemberTimeout", "PutMemberTimeout",
 		}},
+		// Batch 4: a member's server mute and deafen and the voice moderation feed.
+		{"VoiceModeration", reflect.TypeOf((*store.VoiceModeration)(nil)).Elem(), []string{
+			"GetVoiceModeration", "ListVoiceModeration", "ListVoiceModerationEvents", "PutVoiceModeration",
+			"PutVoiceModerationEvent",
+		}},
 		{"ManualWarningActions", reflect.TypeOf((*store.ManualWarningActions)(nil)).Elem(), []string{
 			"GetManualWarningAction", "PutManualWarningAction",
 		}},
@@ -378,6 +383,8 @@ func TestRepositoryEmbedsOnlyThe1aSubInterfaces(t *testing.T) {
 		reflect.TypeOf((*store.ModerationRemovals)(nil)).Elem(),
 		// Bot v2 Task 9: 00057_bot_v2.sql.
 		reflect.TypeOf((*store.BotV2)(nil)).Elem(),
+		// Batch 4: 00059_voice_moderation.sql.
+		reflect.TypeOf((*store.VoiceModeration)(nil)).Elem(),
 	} {
 		for i := range embedded.NumMethod() {
 			want = append(want, embedded.Method(i).Name)
@@ -433,6 +440,9 @@ func TestDeferredRowTypesAreDeclared(t *testing.T) {
 		"BotCommandKeyRow":     store.BotCommandKeyRow{},
 		"BotChannelRow":        store.BotChannelRow{},
 		"BotStateRevisionRow":  store.BotStateRevisionRow{},
+		// Batch 4: 00059_voice_moderation.sql.
+		"VoiceModerationRow":      store.VoiceModerationRow{},
+		"VoiceModerationEventRow": store.VoiceModerationEventRow{},
 	}
 	for name, v := range rows {
 		if k := reflect.TypeOf(v).Kind(); k != reflect.Struct {

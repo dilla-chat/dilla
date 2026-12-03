@@ -86,6 +86,37 @@ fn native_shell_removed() {
         .unwrap_or_else(|e| panic!("shell/removed differs from its golden shot: {e}"));
 }
 
+/// GPUI-only references (`native/activity-inbox`, `native/activity-empty`): the mentions inbox the rail's `@` tile opens
+/// (the web client has no such screen). Ada has three mentions across a server and a DM, two of them unread, so the tile
+/// carries a count of two; with none, the inbox says so.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_activity_inbox() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("activity/inbox"),
+        "activity-inbox",
+        |_| {},
+    )
+    .unwrap_or_else(|e| panic!("activity/inbox differs from its golden shot: {e}"));
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_activity_empty() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("activity/empty"),
+        "activity-empty",
+        |_| {},
+    )
+    .unwrap_or_else(|e| panic!("activity/empty differs from its golden shot: {e}"));
+}
+
 /// A GPUI-only reference (`native/create-rail-menu`, the docs' create step): the rail's dashed + opens the add-a-server
 /// dialog over the shell, the rail's create action as the desktop has it.
 #[test]

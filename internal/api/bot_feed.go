@@ -29,7 +29,11 @@ import (
 //     call group the Bot's device is a member of;
 //   - channel_overwrites (task 15): the permission overwrites of that community's Bot channels and voice
 //     channels, and of no other channel, so the Bot authorises a command in its channel as dillad would;
-//   - member_timeout (task 15): a member's timeout end, so the Bot refuses a timed-out member.
+//   - member_timeout (task 15): a member's timeout end, so the Bot refuses a timed-out member;
+//   - voice_moderation (batch 4): that community's voice moderation actions (ids, the action code and the time), which
+//     the Bot seals into moderation cases. They are read from the event table: live, those after the last one the Bot
+//     was told of; in a snapshot, the last 30 days' (at most the newest 200), so an action taken while the Bot was
+//     offline still reaches it. The Bot de-duplicates by event id.
 //
 // Nothing about another community, and no message content. Every event is emitted after the change
 // committed: the write paths call in after their transaction (PutDeviceList, StructureNotifier, the
@@ -148,7 +152,17 @@ type feedBot struct {
 	overwrites   map[id.ID][]feedOverwrite
 	timeouts     map[id.ID]uint64
 	timeoutUsers map[id.ID]struct{}
+	// voice is set when the community's voice moderation feed gained events (batch 4); voiceSeq is the newest event the
+	// Bot was told of, its snapshot's or a live one's.
+	voice    bool
+	voiceSeq int64
 }
+
+// BotFeedVoiceSnapshotMax is the most voice moderation events a snapshot replays: the newest of the last 30 days.
+const BotFeedVoiceSnapshotMax = 200
+
+// botFeedVoicePage is how many voice moderation events one read of the event table takes.
+const botFeedVoicePage = 200
 
 // feedOverwrite is one channel_overwrites entry: target_kind 0 @everyone, 1 role, 2 member.
 type feedOverwrite struct {
@@ -265,6 +279,20 @@ func (f *BotFeed) MemberTimeoutChanged(community, user id.ID) {
 	})
 }
 
+// VoiceModerationChanged is the voice moderation feed hook (VoiceModerationFeed): the community's voice moderation
+// events after the last one its Bot was told of are queued. An offline Bot gets them in its next snapshot.
+func (f *BotFeed) VoiceModerationChanged(community id.ID) {
+	f.each(community, func(b *feedBot) {
+		b.mu.Lock()
+		queue := !b.offline
+		b.voice = b.voice || queue
+		b.mu.Unlock()
+		if queue {
+			b.poke()
+		}
+	})
+}
+
 // BotChannelMarked and BotChannelUnmarked are the feed's BotChannelEvents: they queue a Bot-channel diff.
 func (f *BotFeed) BotChannelMarked(community, _ id.ID)   { f.channelsChanged(community) }
 func (f *BotFeed) BotChannelUnmarked(community, _ id.ID) { f.channelsChanged(community) }
@@ -332,6 +360,7 @@ func (f *BotFeed) Drain(ctx context.Context) error {
 type feedBatch struct {
 	snapshot           BotFeedStream
 	structure, channel bool
+	voice              bool
 	users              []id.ID
 	timeouts           []id.ID
 	groups             []ds.EpochChange
@@ -341,7 +370,7 @@ type feedBatch struct {
 func (b *feedBot) take() (feedBatch, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	batch := feedBatch{snapshot: b.snapshot, structure: b.structure, channel: b.channels, groups: b.groups, barriers: b.barriers}
+	batch := feedBatch{snapshot: b.snapshot, structure: b.structure, channel: b.channels, voice: b.voice, groups: b.groups, barriers: b.barriers}
 	b.snapshotting = batch.snapshot != nil
 	// A snapshot taken now supersedes any failure before it (fix round 1 I-1): a goOffline from the
 	// old connection's last send, landing after the Bot re-identified, must not leave the feed deaf for
@@ -355,10 +384,10 @@ func (b *feedBot) take() (feedBatch, bool) {
 	for u := range b.timeoutUsers {
 		batch.timeouts = append(batch.timeouts, u)
 	}
-	b.snapshot, b.structure, b.channels, b.groups, b.barriers = nil, false, false, nil, nil
+	b.snapshot, b.structure, b.channels, b.voice, b.groups, b.barriers = nil, false, false, false, nil, nil
 	clear(b.users)
 	clear(b.timeoutUsers)
-	empty := batch.snapshot == nil && !batch.structure && !batch.channel && len(batch.users) == 0 && len(batch.groups) == 0 &&
+	empty := batch.snapshot == nil && !batch.structure && !batch.channel && !batch.voice && len(batch.users) == 0 && len(batch.groups) == 0 &&
 		len(batch.timeouts) == 0
 	return batch, !empty || len(batch.barriers) > 0
 }
@@ -441,6 +470,11 @@ func (f *BotFeed) process(b *feedBot, batch feedBatch) {
 				return err
 			}
 		}
+		if batch.voice {
+			if err := f.voiceModeration(ctx, b); err != nil {
+				return err
+			}
+		}
 		return nil
 	}()
 	switch {
@@ -465,7 +499,7 @@ func (f *BotFeed) goOffline(b *feedBot) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.offline, b.snapshotting = true, false
-	b.structure, b.channels, b.groups = false, false, nil
+	b.structure, b.channels, b.voice, b.groups = false, false, false, nil
 	clear(b.users)
 	clear(b.timeoutUsers)
 }
@@ -592,6 +626,11 @@ func (f *BotFeed) snapshot(ctx context.Context, b *feedBot, s BotFeedStream) err
 		return err
 	}
 	if err := f.memberTimeouts(ctx, b, users, func(u id.ID) bool { _, ok := members[u]; return ok }, send); err != nil {
+		return err
+	}
+	// Batch 4: the voice moderation actions of the last 30 days, at most the newest 200. One committed after this read is
+	// queued by VoiceModerationChanged and sent once snapshot_end has gone out.
+	if err := f.snapshotVoiceModeration(ctx, b, send); err != nil {
 		return err
 	}
 	end, err := event(gateway.BotEventSnapshotEnd, []any{b.community})
@@ -1091,5 +1130,92 @@ func (f *BotFeed) memberTimeouts(ctx context.Context, b *feedBot, users []id.ID,
 		}
 		b.mu.Unlock()
 	}
+	return nil
+}
+
+// voiceSince is the oldest voice moderation event time the feed sends: the event table's 30 days.
+func (f *BotFeed) voiceSince() int64 {
+	return f.o.Clock.Now().Unix() - store.VoiceModerationEventRetention
+}
+
+// voiceEvent encodes one kind 11 voice_moderation frame.
+func voiceEvent(r store.VoiceModerationEventRow) (gateway.Frame, error) {
+	if r.At < 0 {
+		return gateway.Frame{}, errors.New("bot feed: a voice moderation event before 1970")
+	}
+	var to any
+	if r.ToChannelID != nil {
+		to = *r.ToChannelID
+	}
+	return event(gateway.BotEventVoiceModeration, []any{r.CommunityID, r.EventID, r.Actor, r.Target, uint64(r.Action), r.ChannelID, to, uint64(r.At)})
+}
+
+// voiceModeration sends, live, the community's voice moderation events after the last one the Bot was told of.
+func (f *BotFeed) voiceModeration(ctx context.Context, b *feedBot) error {
+	send := f.liveSender(b)
+	since := f.voiceSince()
+	b.mu.Lock()
+	after := b.voiceSeq
+	b.mu.Unlock()
+	for {
+		rows, err := f.o.Repo.ListVoiceModerationEvents(ctx, b.community, after, since, botFeedVoicePage)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			fr, err := voiceEvent(r)
+			if err != nil {
+				return err
+			}
+			if err := send(fr); err != nil {
+				return err
+			}
+			after = r.Seq
+			b.mu.Lock()
+			b.voiceSeq = r.Seq
+			b.mu.Unlock()
+		}
+		if len(rows) < botFeedVoicePage {
+			return nil
+		}
+	}
+}
+
+// snapshotVoiceModeration sends, inside a snapshot, the community's voice moderation events of the last 30 days, at
+// most the newest BotFeedVoiceSnapshotMax, oldest first, and sets what the Bot was told to the newest.
+func (f *BotFeed) snapshotVoiceModeration(ctx context.Context, b *feedBot, send func(gateway.Frame) error) error {
+	since := f.voiceSince()
+	var newest []store.VoiceModerationEventRow
+	var after int64
+	for {
+		rows, err := f.o.Repo.ListVoiceModerationEvents(ctx, b.community, after, since, botFeedVoicePage)
+		if err != nil {
+			return err
+		}
+		newest = append(newest, rows...)
+		if len(newest) > BotFeedVoiceSnapshotMax {
+			newest = slices.Clone(newest[len(newest)-BotFeedVoiceSnapshotMax:])
+		}
+		if len(rows) < botFeedVoicePage {
+			break
+		}
+		after = rows[len(rows)-1].Seq
+	}
+	for _, r := range newest {
+		fr, err := voiceEvent(r)
+		if err != nil {
+			return err
+		}
+		if err := send(fr); err != nil {
+			return err
+		}
+	}
+	b.mu.Lock()
+	if len(newest) > 0 {
+		b.voiceSeq = newest[len(newest)-1].Seq
+	} else {
+		b.voiceSeq = after
+	}
+	b.mu.Unlock()
 	return nil
 }

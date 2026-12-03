@@ -100,7 +100,6 @@ moved it to a native reference.) Scores are the `DILLA_PARITY_MEASURE` lines of 
 | `attachments/cards-b` | colour | 2.6966 | 1.0786 | 2.16 | as cards, over nine tiles |
 | `reactions/many-wrapping` | chrome / colour | 0.2392 / 0.2719 | unchanged | 0.48 / 0.54 | colour emoji bitmap scaled to 15 px otherwise than Skia's (raster) |
 | `reactions/many-wrapping-b` | chrome / colour | 0.2331 / 0.2545 | unchanged | 0.47 / 0.51 | as many-wrapping |
-| `reactions/emoji-grid` | chrome / colour | 0.2812 / 0.4397 | unchanged | 0.57 / 0.88 | the picker grid's colour emoji, as many-wrapping |
 | `polls/card` | chrome (shared 0.2) | 0.5945 | unchanged | 1.19 | Jonas 2026-11-20, "design, not pixels" (Task 40): a browser-rendering artefact, accepted. Chromium lays the rows of the log at the fractions of its 20.14 px body lines (the third row starts at 475.61, its card at 535.5), where GPUI's log keeps whole-pixel row tops (476, card 536), so the card and everything in it sits half a pixel low and its borders, answer rows and the Close poll button snap one device pixel apart. Every difference is that offset: the card's height, its 6 + 6 px margins, the answers and the meta line were measured against the web's layout (`shoot.mjs --out`) and agree. `polls/card-b` (0.1789) and `polls/dialog` (0.1146) pass the shared limit |
 
 All of it is raster resampling, invisible to the eye at the screen's size: the trip crops (reference, GPUI, difference > 24)
@@ -122,6 +121,57 @@ shot its floor has fallen to the dead-silent end and the line sits on the -70 cl
 when it captures and shows the resting -48. It is the fixture's noise floor at capture time, not a drawing difference: the line is
 `left: ${threshold - MIN}%` of the meter's width on both sides (`SensitivityMeter::line_fraction`, `threshold_x_is_proportional`).
 The screens pass the shared gate (chrome 0.1638 / 0.0877).
+
+## Retired web frames (the rail change, Jonas 2026-12-02)
+
+The desktop rail gained the `@` tile (the unread mention count, opening the mentions inbox) under the DMs tile, and the DMs
+tile's glyph became messages-square (Jonas approved both). The web client's frames have one tile and the old glyph, so every
+screen whose rail is in the shot now misses its web reference by the rail's pixels. Jonas, 2026-12-02 ("Retire web frames"):
+those screens drop the web comparison and are held to their own GPUI golden, as `commands/reminders` and `shell/channel-view`
+were in the open-source pass. **No limit was raised.**
+
+Each name below fails its Linux gate only because of the rail. The check: the rail column (x < 112 px, below the top bar) holds
+12 000 to 14 000 pixels over the gate's delta against the web frame, 0.22 to 0.34 % of the frame; the screen's measured
+score less that (an estimate: the gates mask text, the rail count does not) is 0.03 to 0.19 % for the chrome gate (limit 0.2 %), 0.21 to 0.31 % for the whole-frame gate (limit 0.5 %) and
+0.14 % for `polls/card`'s colour gate (limit 0.3 %), which is what each passed with before. The list is
+`parity/retired-web-frames.txt` (one fixture name a line); `assert_screen` sends each name to
+`assert_native_screen_of_fixture`, which replays the fixture's own steps and compares with `native/<name, / as ->-2x.png`
+under the `native/<name>` limits of this file (the Linux ones, none set per screen). The web frames and their sidecars are
+deleted (`polls/card-b`'s sidecar stays: `fixture/polls.rs` reads its time shift). A golden is blessed with
+`DILLA_PARITY_BLESS=1` and looked at by eye.
+
+Retired later (ruling R28, extending "Retire web frames", batch 4 final wave): `members/context-menu`,
+`members/context-menu-b`, `members/profile-card`, `members/moderation-dialog` and `members/moderation-dialog-b`. Their web
+frames missed by more than the rail, and every difference beyond it was looked at (web frame against native render) and is an
+approved batch-4 feature, which the scrapped web client can never show:
+
+- `members/context-menu`, `members/context-menu-b`: the person menu's **Block** item (batch 4 Task 15) under Edit roles,
+  which lengthens the menu by one row.
+- `members/profile-card`: the profile card's **Block** button (Task 15) beside Message, Roles and Edit, which narrows the
+  Message button.
+- `members/moderation-dialog`, `members/moderation-dialog-b`: the same Block item moved the fixture's keyboard path (seven
+  Downs from Profile) from **Kick** to **Text timeout**, so the new frame showed the timeout dialog. Each fixture takes one more
+  Down, so the native golden shows the Kick dialog its web frame showed; the dialog itself is unchanged.
+- Present before batch 4 and within the gates then, so not new: the own user panel reads "idle" where the web frame reads
+  "online" (the native golden of `members/profile-card-native` at the batch's base has it too), and the long server name is
+  cut with "…" where the web frame clipped it.
+
+Their web frames and sidecars are deleted and each is held to `native/members-<name>` (blessed, looked at). No limit was
+raised.
+
+Re-blessed in the same wave (no web frame involved): `native/commands-modlog-dialog` (the rail, and the **Load voice
+actions** button of Task 10) and `native/user-settings-sign-in` (its PNG had been blessed outside the fixture's UTC pin in
+polish batch 2: it read 13:08 where its sidecar and every run read 11:08).
+
+Retired in a last step (ruling R28), after CI's gpui-linux-x64 failed it (chrome 0.5109 % against 0.5 %; 0.4087 % locally; 0.2812 %
+before batch 4): `reactions/emoji-grid`. Web frame against native render, viewed: the rail column (x < 112 px; 12,671 of the
+17,403 pixels over 64 differ there) is the whole growth, the batch-4 rail (the DMs tile's glyph, the new `@` tile with its
+hairline, which moves the server tiles down) that the web frame can never show. The 4,732 pixels outside the rail are the
+picker's colour emoji (the raster difference its old row named), the own user panel's "idle" where the web frame reads "online"
+and the server header's text, none of them new. Web frame and sidecar deleted, held to `native/reactions-emoji-grid` (blessed,
+looked at). No limit raised.
+
+Retired (71): `app/toast`, `attachments/cards`, `attachments/media-player`, `attachments/media-player-b`, `commands/private-result`, `commands/reminders-b`, `members/pane`, `members/pane-b`, `members/profile-card-b`, `messages/code-block`, `messages/code-block-b`, `messages/compact`, `messages/conversation-actions`, `messages/conversation-actions-b`, `messages/edit`, `messages/edit-b`, `messages/log-earlier`, `messages/log-earlier-b`, `messages/mention`, `messages/mention-b`, `messages/moderate-remove`, `messages/moderate-remove-b`, `messages/reply-compose`, `messages/reply-compose-b`, `messages/slow-mode`, `messages/slow-mode-b`, `messages/typing`, `messages/typing-several`, `notify/dm-badge`, `notify/dm-badge-b`, `notify/unread-badge`, `polls/card`, `polls/card-b`, `polls/dialog`, `polls/fallback`, `polls/fallback-b`, `reactions/bar`, `reactions/emoji-grid-b`, `ring/afk`, `ring/banner`, `search/palette`, `search/palette-b`, `search/results`, `search/results-b`, `search/scope-settings`, `search/scope-settings-b`, `shell/categories`, `shell/categories-b`, `shell/conversation`, `shell/conversation-b`, `shell/header-tooltip`, `shell/header-tooltip-b`, `shell/panes-resized`, `shell/panes-resized-b`, `shell/reconnecting`, `threads/count`, `threads/count-b`, `threads/pane-compact`, `threads/pane-open`, `threads/poll-card`, `threads/reply-chip`, `threads/reply-chip-b`, `threads/reply-compact`, `voice/stage-b`, `shell/channel-view-b`, `members/context-menu`, `members/context-menu-b`, `members/moderation-dialog`, `members/moderation-dialog-b`, `members/profile-card`, `reactions/emoji-grid`.
 
 ## Text sidecars (desktop polish 2)
 

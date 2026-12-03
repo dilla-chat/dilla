@@ -190,6 +190,19 @@ They use catalog entries of `handler_kind` 1, which the picker never shows:
 The moderation log reads its two pages as the app operations `160` (`moderation.cases`) and `164`
 (`moderation.evidence.list`), `[cursor bstr(1..256)|null]`, offered to members with `view_audit_log`.
 
+Its voice page (batch 4) is the app operation `165` (`moderation.voice`, v1 operation `65`), `[cursor bstr(1..256)|null]`,
+offered whatever the features to members with `view_audit_log`, which its reader checks again, fresh, on every page
+(without it: `E_FORBIDDEN`). It answers `[1, rows, cursor|null]`, at most 8 rows, newest first, each
+`[event_id(bstr 16), actor(bstr 16), target(bstr 16), action(uint 1..6), channel(bstr 16), to(bstr 16)|null,
+at(uint unix s)]`, the action and channel as the feed's kind 11 `voice_moderation` (`02` § Bot runtime) carried them. The
+Bot seals each kind 11 event as one voice case in its own state area 10, keyed
+`vc1-<hex(2^64 - 1 - at_ms, 8 bytes big-endian)><hex(event_id)>` (an ascending scan is newest first), its value the
+deterministic CBOR `[1, instance, community, installation, event_id, actor, target, action, channel, to|null, at_ms]`;
+a key already present is left as it is, so the snapshot's replay adds nothing. Voice cases are kept 90 days, as the
+automatic cases are. They are a page and an area of their own because a client of an earlier version decodes page
+`160` strictly: one voice row there would fail its whole page. A Bot that predates the page answers `165`
+`404 E_BOT_UNSUPPORTED`, and the client then hides the voice source.
+
 The operations on existing polls and reminders (poll get, list, vote, close and voters; reminders due, list, cancel
 and dismiss) are offered whatever the installation's features, as v1 kept them; only creating a poll or a reminder needs
 Polls or Reminders on.
@@ -731,7 +744,8 @@ and a client of this version neither offer nor accept any of it:
 - the capabilities report (operation 3) and the v1 due-reminders request (operation 84).
 
 The moderation log reads its pages, operations 60 and 64, as sealed app operations 160
-and 164 (§ App surfaces on sealed commands), for members with `view_audit_log`.
+and 164 (§ App surfaces on sealed commands), for members with `view_audit_log`; batch 4 adds
+its voice page, operation 65 as app operation 165.
 
 Nonempty data is strict deterministic CBOR array. Empty data allowed. status:
 0 ok,1 invalid,2 forbidden,3 expired,4 conflict,5 unavailable,6 busy,7 not_found,
@@ -1230,7 +1244,8 @@ outcomes fail; an old retry cannot change a newer successor. Retiring unused
 ciphertext never rewinds MLS ratchets. No generic send-requeue bypass is exposed.
 
 State areas are 0 settings,1 queues,2 schedules,3 occurrences,4 moderation,
-5 processed operations,6 structural cursors,7 role-grant sources,8 send operations.
+5 processed operations,6 structural cursors,7 role-grant sources,8 send operations,
+9 moderation evidence,10 voice moderation cases (batch 4).
 Keys are nonempty bstr of at most128 bytes; values are deterministic CBOR arrays
 of at most262144 bytes. State-get suboperation0 is `[area,key]` and returns
 `[revision,value|null]`, missing revision0. Suboperation1 scans

@@ -9,10 +9,10 @@ Midgard Crew
 1 online
 ·
 0 in voice
-MC
 general
 BOT
 news
+MC
 AFK
 Welcome to #general
 This is the start of #general.

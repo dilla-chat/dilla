@@ -262,6 +262,7 @@ Control+/ stay Control there).
 | Control+Shift+Enter | ⌘+Shift+Enter | Starts the open direct message's call |
 | Push-to-talk key (Settings → Keyboard or Voice) | the same | Opens the microphone while held, in a call, when no text field has focus; with "Shortcuts work in other apps" on, from any window, a text field included (a key that types text cannot be the push-to-talk key) |
 | Page Up, Page Down | the same | Scrolls the message log |
+| Shift+Page Up | Shift+Page Up | Jumps to the first unread message |
 | Up, in an empty composer | the same | Edits your newest message |
 | Enter, Shift+Enter | the same | Sends, starts a new line |
 | Tab, Shift+Tab | the same | Next and previous control; a dialog keeps them inside |

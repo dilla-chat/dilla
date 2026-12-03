@@ -25,6 +25,11 @@ func runtimeInteractionHandlers(overview service.OverviewInteractions, announcem
 			handlers[protocol.OpModerationEvidenceList] = evidence
 		}
 	}
+	if moderationInteractions.VoiceReader != nil {
+		if voice, ok := moderationInteractions.Handlers()[protocol.OpModerationVoice]; ok {
+			handlers[protocol.OpModerationVoice] = voice
+		}
+	}
 	if moderationInteractions.ManualRemovalLookup != nil && moderationInteractions.ManualWarningLookup != nil && moderationInteractions.EvidenceWriter != nil {
 		if evidence, ok := moderationInteractions.Handlers()[protocol.OpModerationEvidence]; ok {
 			handlers[protocol.OpModerationEvidence] = evidence

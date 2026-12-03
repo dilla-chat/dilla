@@ -11,6 +11,7 @@ use super::messages::{
     REASON_CLASS_MISMATCH, REASON_OWN_UNKNOWN, REASON_PRUNED, REASON_SENDER_MISMATCH,
     STATUS_CANNOT_DECRYPT, STATUS_DELETED, STATUS_OK, StoredMessage, TYPE_CLASS_MISMATCH,
     broadcast_ok, insert_message, mentionable_of, mentions_me_gated, own_roles_of, refold_insert,
+    replies_to_me,
 };
 use super::{ClientCore, ClientError, Own, wire};
 use crate::cbor::Encoder;
@@ -395,7 +396,8 @@ impl ClientCore {
                                 thread_id: envelope.thread_id.as_ref().map(MsgId::as_bytes), body: &envelope.body,
                                 envelope: Some(envelope_bytes), franking_tag: franking,
                                 mention: envelope.kind.as_u8() == 0 && sender.user_id.as_bytes() != &own.user_id
-                                    && mentions_me_gated(&envelope.body, &own.user_id, &roles, &mentionable, broadcast),
+                                    && (mentions_me_gated(&envelope.body, &own.user_id, &roles, &mentionable, broadcast)
+                                        || replies_to_me(c, id, envelope.reply_to.as_ref().map(MsgId::as_bytes), &own.user_id)?),
                             })?;
                             super::bot_events::record_accepted(
                                 c, &group, id, *seq, &own,
@@ -1003,7 +1005,8 @@ impl ClientCore {
                                             franking_tag: &m.franking_tag,
                                             mention: r.envelope.kind.as_u8() == 0
                                                 && r.sender.user_id.as_bytes() != &own.user_id
-                                                && mentions_me_gated(&r.envelope.body, &own.user_id, &roles, &mentionable, broadcast),
+                                                && (mentions_me_gated(&r.envelope.body, &own.user_id, &roles, &mentionable, broadcast)
+                                                    || replies_to_me(c, id, r.envelope.reply_to.as_ref().map(MsgId::as_bytes), &own.user_id)?),
                                         };
                                         insert_message(c, &msg)?;
                                         if status == STATUS_OK

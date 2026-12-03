@@ -602,7 +602,14 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 				}
 				// The feed handler is bound now, with the helper only (fix round 1, M-2): device lists, revocations
 				// included, are ingested while the installation is still joining; membership work binds the rest later.
-				gateways.feedFor(installation.ID, installation.CommunityID, *result.Installation.BotUser, feedDeps{core: nativeClient})
+				// Batch 4: the voice moderation feed (kind 11) is sealed into voice cases in this helper's state.
+				helperDeps := feedDeps{core: nativeClient}
+				if voiceSink, voiceErr := service.NewVoiceCaseSink(nativeClient, time.Now); voiceErr == nil {
+					helperDeps.voice = voiceSink
+				} else {
+					logger.Warn("bot voice cases unavailable", "installation_id", installation.ID.String())
+				}
+				gateways.feedFor(installation.ID, installation.CommunityID, *result.Installation.BotUser, helperDeps)
 			}
 			reconcileStage = "membership_source_sync"
 			var membership *service.MembershipReconciler
@@ -767,6 +774,17 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 										if interactionErr == nil {
 											var caseReader *service.ModerationCaseReader
 											caseReader, interactionErr = service.NewModerationCaseReader(caseSink, result.Session)
+											// Batch 4: the voice page (operation 65) reads the voice cases the feed sealed.
+											var voiceReader *service.VoiceCaseReader
+											voiceSink, voiceErr := service.NewVoiceCaseSink(nativeClient, time.Now)
+											if voiceErr == nil {
+												voiceReader, voiceErr = service.NewVoiceCaseReader(voiceSink, result.Session)
+											}
+											if voiceErr != nil {
+												// The page answers unavailable; the rest of the log is served.
+												voiceReader = nil
+												logger.Warn("bot voice moderation page unavailable", "installation_id", installation.ID.String(), "stage", "voice_reader")
+											}
 											if interactionErr == nil {
 												var announcementAuthority *service.CommunityActorAuthority
 												announcementAuthority, interactionErr = service.NewCommunityActorAuthority(result.Session, installation.CommunityID, nil)
@@ -778,7 +796,7 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 															InstallationID: installation.ID, ManualRemovalLookup: manualRemovalLookup{Session: result.Session},
 															EvidenceWriter:      moderation.NewEvidenceWriter(nativeClient),
 															EvidenceReader:      moderation.NewEvidenceReader(nativeClient, result.Session),
-															ManualWarningLookup: manualWarningLookup{Session: result.Session}},
+															ManualWarningLookup: manualWarningLookup{Session: result.Session}}.WithVoice(voiceReader),
 														musicInteractions,
 														nativeClient,
 														musicProviderStatus,
@@ -875,8 +893,14 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 							scheduleErr = errors.Join(scheduleErr, gateways.maintainOne(ctx, installation.ID, maintained))
 							reconcileStage = "moderation_evidence"
 							caseSink, caseErr := service.NewModerationCaseSink(nativeClient, time.Now)
+							var voiceSink *service.VoiceCaseSink
 							if caseErr == nil {
-								caseErr = maintainModerationEvidence(ctx, logger, installation.ID, caseSink)
+								voiceSink, caseErr = service.NewVoiceCaseSink(nativeClient, time.Now)
+							}
+							if caseErr == nil {
+								// Batch 4: the voice cases are purged at the same 90 days.
+								caseErr = maintainModerationEvidence(ctx, logger, installation.ID, moderationPurgers{caseSink,
+									voiceCasePurger{sink: voiceSink, logger: logger, installation: installation.ID}})
 							}
 							ensureErr = errors.Join(ensureErr, scheduleErr, caseErr)
 						}

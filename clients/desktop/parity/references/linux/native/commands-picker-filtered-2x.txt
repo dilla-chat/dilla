@@ -15,7 +15,6 @@ BJ
 ONLINE — 1
 11:08
 nice. did the voice e2e pass on all three platforms?
-MC
 general
 Ada
 AD
@@ -23,6 +22,7 @@ Ada
 idle
 AD
 AFK
+MC
 11:08
 linux and windows yes, macos is still running
 OFFLINE — 2

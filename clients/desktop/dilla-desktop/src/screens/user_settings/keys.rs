@@ -34,7 +34,7 @@ pub struct Shortcut {
 }
 
 /// The shortcuts, in the order Settings -> Keyboard lists them.
-pub const SHORTCUTS: [Shortcut; 7] = [
+pub const SHORTCUTS: [Shortcut; 8] = [
     Shortcut {
         action: "signalSettings.keyboard.search",
         chord: "signalSettings.keyboard.searchKeys",
@@ -75,6 +75,12 @@ pub const SHORTCUTS: [Shortcut; 7] = [
         action: "keyboard.dmCallAction",
         chord: "signalSettings.keyboard.dmCallKeys",
         keystroke: "ctrl-shift-enter",
+        voice: None,
+    },
+    Shortcut {
+        action: "keyboard.jumpUnreadAction",
+        chord: "keyboard.jumpUnread",
+        keystroke: "shift-pageup",
         voice: None,
     },
 ];

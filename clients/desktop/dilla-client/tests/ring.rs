@@ -488,6 +488,7 @@ fn frames_received_while_an_afk_read_is_in_flight_are_replayed_onto_it_and_each_
         timeout_seconds: 60,
         reason: 1,
         away: vec![away(PEER, 10)],
+        moved_to: None,
     };
     let s = book.land(c, token, read.clone()).unwrap();
     assert_eq!(s.away, vec![away(ME, 50), away(PEER, 10)]);
@@ -584,6 +585,7 @@ fn op_55_never_grows_the_away_roster_or_the_read_buffer_past_the_reads_bound() {
         timeout_seconds: 60,
         reason: 0,
         away: vec![],
+        moved_to: None,
     };
     assert_eq!(book.land(c, token, read).unwrap().away.len(), AFK_AWAY_MAX);
 }
@@ -1682,4 +1684,357 @@ async fn the_last_connection_closing_keeps_a_member_away_through_the_grace_then_
     );
     assert!(!s.ring.afk[&community].pending, "no cut pending");
     drop(host);
+}
+
+// ---- batch 4: blocking ----
+
+/// A ring as a snapshot listed it: its channel, caller and call.
+type RingRow = (ChannelId, UserId, [u8; 16]);
+
+/// What `client`'s published snapshots ever listed as a ring, every snapshot (none coalesced).
+fn record_callers(
+    client: &dilla_client::Client,
+) -> (
+    std::sync::Arc<std::sync::Mutex<Vec<RingRow>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut rx = client.snapshots();
+    let out = seen.clone();
+    let task = tokio::spawn(async move {
+        while let Some(s) = rx.recv().await {
+            let mut seen = out.lock().unwrap();
+            for r in &s.ring.rings {
+                let row = (r.channel, r.caller, r.call_id);
+                if !seen.contains(&row) {
+                    seen.push(row);
+                }
+            }
+        }
+    });
+    (seen, task)
+}
+
+/// Every decliner `client`'s outgoing ring ever listed, across its published snapshots.
+fn record_declines(
+    client: &dilla_client::Client,
+) -> (
+    std::sync::Arc<std::sync::Mutex<Vec<UserId>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut rx = client.snapshots();
+    let out = seen.clone();
+    let task = tokio::spawn(async move {
+        while let Some(s) = rx.recv().await {
+            if let Some(o) = &s.ring.outgoing {
+                out.lock().unwrap().extend(o.declined.iter().copied());
+            }
+        }
+    });
+    (seen, task)
+}
+
+/// The notify area's window: hidden (so every allowed notice notifies), nothing on screen.
+struct Hidden;
+
+impl dilla_client::features::notify::NotifyEnv for Hidden {
+    fn visible(&self) -> bool {
+        false
+    }
+    fn on_screen(&self) -> Option<ChannelId> {
+        None
+    }
+    fn presence(&self) -> dilla_client::features::notify::Presence {
+        dilla_client::features::notify::Presence::Online
+    }
+}
+
+/// The recording notifier, and each delivery also on a channel the test awaits.
+struct Tee {
+    recorder: dilla_client::features::notify::RecordingNotifier,
+    tx: tokio::sync::mpsc::UnboundedSender<dilla_client::features::notify::Notification>,
+}
+
+impl dilla_client::features::notify::Notifier for Tee {
+    fn deliver(&self, n: &dilla_client::features::notify::Notification) {
+        self.recorder.deliver(n);
+        let _ = self.tx.send(n.clone());
+    }
+}
+
+fn shows(s: &dilla_client::state::AppState, channel: ChannelId, body: &str) -> bool {
+    s.timelines.get(&channel).is_some_and(|t| {
+        t.items
+            .iter()
+            .any(|i| i.state == dilla_client::state::TimelineItemState::Ok && i.body == body)
+    })
+}
+
+fn dm_joined(s: &dilla_client::state::AppState, dm: ChannelId) -> bool {
+    s.dms
+        .get(dm)
+        .is_some_and(|d| d.group == dilla_client::state::ChannelGroupState::Active)
+}
+
+/// Moves the instance's clock past the ring pair gap (15 s), so one caller may ring the same person again.
+async fn pair_gap(control: &str) {
+    let control = control.to_owned();
+    tokio::task::spawn_blocking(move || world::advance_clock(&control, 16, false))
+        .await
+        .unwrap();
+}
+
+/// Leaves `joined` (alone, so the call ends) and tells the ring area.
+async fn leave(client: &dilla_client::Client, joined: &dilla_client::calls::Joined) {
+    client
+        .calls()
+        .leave(joined.group_id, joined.started.call_id, true)
+        .await
+        .unwrap()
+        .expect("left");
+    client.ring().set_in_call(None);
+}
+
+/// Batch 4 (Review Focus 5): B blocks A. A's call in their DM never rings B, and A's call in the group DM of A, B and C
+/// rings C, never B; C's call there rings B. Each "never" is read while A's ring is still live, at the moment a later
+/// ring of C reaches B (B's ring frames are handled in arrival order, so A's was handled first). No snapshot of B ever
+/// lists A's ring, A's outgoing ring is never declined, and nothing A sends notifies B, while C's message does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost, the wasi core and dilla-testkit"]
+async fn a_ring_from_a_blocked_caller_never_rings() {
+    use dilla_client::state::dms::listed_dms;
+    let tag = "b4-block-ring";
+    let host = tokio::task::spawn_blocking(move || world::start_host(tag))
+        .await
+        .unwrap();
+    let invite = host.invites.last().unwrap().clone();
+    let pa = world::sign_up(&host, &invite, "ann", tag).await;
+    let pb = world::sign_up(&host, &invite, "ben", tag).await;
+    let pc = world::sign_up(&host, &invite, "cat", tag).await;
+    let (host, pa, pb, pc) = tokio::task::spawn_blocking(move || {
+        world::voice_community(&host, &pa, &[&pb, &pc]);
+        world::clear_session(&pa);
+        world::clear_session(&pb);
+        world::clear_session(&pc);
+        (host, pa, pb, pc)
+    })
+    .await
+    .unwrap();
+    let control = host.control.clone();
+    let (ua, ub, uc) = (UserId(pa.user_id), UserId(pb.user_id), UserId(pc.user_id));
+    let a = world::start(&pa).await;
+    let b = world::start(&pb).await;
+    let c = world::start(&pc).await;
+    for x in [&a, &b, &c] {
+        world::connected(x).await;
+        x.dms().start();
+    }
+    // The DMs: A and B; A, B and C; C and B (the control's).
+    let pair = a.dms().open_dm(ub).await.unwrap().expect("the DM opens");
+    a.dms().open(pair).await.unwrap().expect("A holds the DM");
+    let group = a
+        .dms()
+        .open_group_dm(vec![ub, uc])
+        .await
+        .unwrap()
+        .expect("the group DM opens");
+    a.dms()
+        .open(group)
+        .await
+        .unwrap()
+        .expect("A holds the group DM");
+    let cb = c.dms().open_dm(ub).await.unwrap().expect("C's DM opens");
+    c.dms().open(cb).await.unwrap().expect("C holds its DM");
+    wait_for(&b, WAIT, "B in its three DMs", |s| {
+        dm_joined(s, pair) && dm_joined(s, group) && dm_joined(s, cb)
+    })
+    .await;
+    wait_for(&c, WAIT, "C in the group DM", |s| dm_joined(s, group)).await;
+
+    // B blocks A: the pair DM leaves B's list, the group DM stays.
+    b.blocks().block(ua).await.unwrap().expect("blocked");
+    let s = b.state().borrow().clone();
+    assert!(dilla_client::features::blocks::is_blocked(&s, ua));
+    let listed: Vec<ChannelId> = listed_dms(&s).map(|d| d.id).collect();
+    assert!(
+        !listed.contains(&pair) && listed.contains(&group) && listed.contains(&cb),
+        "{listed:?}"
+    );
+
+    let (rings, ring_task) = record_callers(&b);
+    let (declines, decline_task) = record_declines(&a);
+    let recorder = dilla_client::features::notify::RecordingNotifier::new();
+    let (tx, mut notified) = tokio::sync::mpsc::unbounded_channel();
+    let text: dilla_client::features::notify::Text = std::sync::Arc::new(|key, _| key.to_owned());
+    let _notify = b.notify().start(
+        &b,
+        std::sync::Arc::new(Tee {
+            recorder: recorder.clone(),
+            tx,
+        }),
+        std::sync::Arc::new(Hidden),
+        text,
+    );
+
+    // A's messages, in the DM and in the group DM: B receives both (its groups are untouched) and is told of neither.
+    a.dms()
+        .send_text(pair, "from ann, blocked".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    a.dms()
+        .send_text(group, "ann in the group".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    wait_for(&b, WAIT, "A's texts at B", |s| {
+        shows(s, pair, "from ann, blocked") && shows(s, group, "ann in the group")
+    })
+    .await;
+
+    // A calls B in their DM: A rings B. While it rings, C's call in its DM with B rings B: A's ring is not there.
+    let in_pair = join(&a, pair, None)
+        .await
+        .expect("not blocked")
+        .expect("A joined");
+    let s = wait_for(&a, WAIT, "A's outgoing ring", |s| {
+        s.ring
+            .outgoing
+            .as_ref()
+            .is_some_and(|o| o.channel == Some(pair))
+    })
+    .await;
+    assert_eq!(s.ring.outgoing.as_ref().unwrap().ringing, vec![ub]);
+    let c_to_b = join(&c, cb, None)
+        .await
+        .expect("not blocked")
+        .expect("C joined its DM's call");
+    let s = wait_for(&b, WAIT, "B rung by C in their DM", |s| {
+        s.ring.ring_of(cb).is_some_and(|r| r.caller == uc)
+    })
+    .await;
+    assert!(
+        s.ring.ring_of(pair).is_none(),
+        "A's ring never rings B: {:?}",
+        s.ring.rings
+    );
+    leave(&c, &c_to_b).await;
+    wait_for(&b, WAIT, "C's ring over", |s| s.ring.ring_of(cb).is_none()).await;
+    leave(&a, &in_pair).await;
+
+    // A calls in the group DM: C rings, B does not (read again at C's next ring of B, while A's still rings C).
+    let in_group = join(&a, group, None)
+        .await
+        .expect("not blocked")
+        .expect("A joined the group call");
+    wait_for(&c, WAIT, "C rung by A", |s| {
+        s.ring.ring_of(group).is_some_and(|r| r.caller == ua)
+    })
+    .await;
+    // The instance rings a (caller, recipient) pair at most once per 15 s (RV-4): its clock moves past that.
+    pair_gap(&control).await;
+    let c_to_b = join(&c, cb, None)
+        .await
+        .expect("not blocked")
+        .expect("C joined its DM's call again");
+    let s = wait_for(&b, WAIT, "B rung by C again", |s| {
+        s.ring.ring_of(cb).is_some_and(|r| r.caller == uc)
+    })
+    .await;
+    assert!(
+        s.ring.ring_of(group).is_none(),
+        "A's group ring never rings B: {:?}",
+        s.ring.rings
+    );
+    leave(&c, &c_to_b).await;
+    leave(&a, &in_group).await;
+    wait_for(&c, WAIT, "A's group ring over at C", |s| {
+        s.ring.ring_of(group).is_none()
+    })
+    .await;
+
+    // C's call in the group DM rings B, and C's message there notifies B.
+    // The instance rings a (caller, recipient) pair at most once per 15 s (RV-4): its clock moves past that.
+    pair_gap(&control).await;
+    let by_c = join(&c, group, None)
+        .await
+        .expect("not blocked")
+        .expect("C joined the group call");
+    wait_for(&b, WAIT, "B rung by C in the group DM", |s| {
+        s.ring.ring_of(group).is_some_and(|r| r.caller == uc)
+    })
+    .await;
+    c.dms()
+        .send_text(group, "cat in the group".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    let first = tokio::time::timeout(WAIT, notified.recv())
+        .await
+        .expect("C's message notifies B")
+        .expect("the notifier runs");
+    assert_eq!(first.channel, Some(group), "{first:?}");
+
+    let seen = rings.lock().unwrap().clone();
+    assert!(
+        seen.iter().all(|(_, caller, _)| *caller == uc),
+        "only C ever rang B: {seen:?}"
+    );
+    assert_eq!(
+        recorder.shown().len(),
+        1,
+        "only C's message notified B: {:?}",
+        recorder.shown()
+    );
+    assert!(
+        declines.lock().unwrap().is_empty(),
+        "A's outgoing ring was never declined"
+    );
+    leave(&c, &by_c).await;
+    ring_task.abort();
+    decline_task.abort();
+    drop(host);
+}
+
+/// Batch 4: the block list is the core's, on this device: after the client stops and starts again on the same store,
+/// its first snapshot already holds the block, and an unblock lasts the same way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost, the wasi core and dilla-testkit"]
+async fn the_block_list_survives_a_restart() {
+    let tag = "b4-block-restart";
+    let host = tokio::task::spawn_blocking(move || world::start_host(tag))
+        .await
+        .unwrap();
+    let invite = host.invites.last().unwrap().clone();
+    let pa = world::sign_up(&host, &invite, "ann", tag).await;
+    let pb = world::sign_up(&host, &invite, "ben", tag).await;
+    let (host, pa, pb) = tokio::task::spawn_blocking(move || {
+        world::voice_community(&host, &pa, &[&pb]);
+        world::clear_session(&pb);
+        (host, pa, pb)
+    })
+    .await
+    .unwrap();
+    let ua = UserId(pa.user_id);
+    let b = world::start(&pb).await;
+    b.blocks().block(ua).await.unwrap().expect("blocked");
+    assert!(b.state().borrow().blocked.contains(&ua));
+    tokio::task::spawn_blocking(move || b.stop()).await.unwrap();
+
+    let b = world::start(&pb).await;
+    assert!(
+        b.state().borrow().blocked.contains(&ua),
+        "the first snapshot after the restart holds the block"
+    );
+    b.blocks().unblock(ua).await.unwrap().expect("unblocked");
+    assert!(b.state().borrow().blocked.is_empty());
+    tokio::task::spawn_blocking(move || b.stop()).await.unwrap();
+    let b = world::start(&pb).await;
+    assert!(
+        b.state().borrow().blocked.is_empty(),
+        "the unblock lasts too"
+    );
+    tokio::task::spawn_blocking(move || b.stop()).await.unwrap();
+    drop((host, pa));
 }

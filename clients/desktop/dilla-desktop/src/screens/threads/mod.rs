@@ -432,8 +432,15 @@ pub fn thread_count(
     per_window(here, cx).chips.insert(root, focus.clone());
     let opener = ctx.clone();
     let probe = focus.clone();
-    let chip = ThreadChip::new("thread-chip", label)
-        .last(last)
+    let mut chip = ThreadChip::new("thread-chip", label).last(last);
+    // The replies of others the reader has not read ("2 new", the activity list's count).
+    if summary.unread > 0 {
+        chip = chip.unread(tf(
+            "activity.newCount",
+            &[("n", &summary.unread.to_string())],
+        ));
+    }
+    let chip = chip
         .focus(focus)
         .on_open(move |_, _, cx| open_thread(channel, root, &opener, cx));
     Some(Extra {
@@ -526,6 +533,7 @@ pub fn pane(_route: &Route, window: &mut Window, cx: &mut App) -> Option<AnyElem
         // A closed pane is unmounted in the web: its composer's picker starts empty the next time.
         if let Some(view) = existing {
             view.update(cx, |view, cx| view.closed(cx));
+            view::forget_revealed(window, cx);
         }
         return None;
     }
@@ -973,6 +981,8 @@ mod tests {
                 ThreadSummary {
                     count: 2,
                     last_ts: 1,
+                    unread: 0,
+                    mentions: 0,
                 },
             ))
             .collect(),
@@ -1009,8 +1019,15 @@ mod tests {
     fn an_own_thread_message_offers_edit_and_delete() {
         let mut own = item(TimelineItemState::Ok, "mine");
         own.own = true;
-        assert_eq!(view::row_actions(&own, None), ["edit", "delete"]);
-        assert!(view::row_actions(&item(TimelineItemState::Ok, "theirs"), None).is_empty());
+        assert_eq!(
+            view::row_actions(&own, None),
+            ["edit", "delete", "mark-unread"]
+        );
+        // Mark unread is on every stored message, another's included.
+        assert_eq!(
+            view::row_actions(&item(TimelineItemState::Ok, "theirs"), None),
+            ["mark-unread"]
+        );
         let mut pending = own.clone();
         pending.state = TimelineItemState::Pending;
         pending.seq = None;
@@ -1024,12 +1041,22 @@ mod tests {
     fn another_s_thread_message_offers_remove_for_everyone_to_a_moderator() {
         let manage = u64::from(dilla_client::features::roles::perm::MANAGE_MESSAGES);
         let theirs = item(TimelineItemState::Ok, "theirs");
-        assert_eq!(view::row_actions(&theirs, Some(manage)), ["moderateRemove"]);
-        assert!(view::row_actions(&theirs, None).is_empty(), "unknown bits");
-        assert!(view::row_actions(&theirs, Some(0)).is_empty());
+        assert_eq!(
+            view::row_actions(&theirs, Some(manage)),
+            ["moderateRemove", "mark-unread"]
+        );
+        assert_eq!(
+            view::row_actions(&theirs, None),
+            ["mark-unread"],
+            "unknown bits"
+        );
+        assert_eq!(view::row_actions(&theirs, Some(0)), ["mark-unread"]);
         let mut own = theirs.clone();
         own.own = true;
-        assert_eq!(view::row_actions(&own, Some(manage)), ["edit", "delete"]);
+        assert_eq!(
+            view::row_actions(&own, Some(manage)),
+            ["edit", "delete", "mark-unread"]
+        );
     }
 
     /// Review HL item 12 (weak test) and A M4, driven through the drawn pane as a person does: hovering a row shows its

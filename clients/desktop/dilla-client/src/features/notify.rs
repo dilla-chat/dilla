@@ -16,7 +16,7 @@
 //! Attacker statement (the web's lesson e): the notifier refuses nothing. What it shows is the body of a message the core
 //! already decrypted and the timeline renders, on this device only.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::watch;
@@ -337,6 +337,8 @@ pub struct NotifyContext {
     /// The own user and role ids, for a server that ignores @everyone and @here; either unset keeps every mention.
     pub me: Option<UserId>,
     pub roles: Option<Vec<[u8; 16]>>,
+    /// The people this account blocked on this device ([`AppState::blocked`]): nothing they send notifies.
+    pub blocked: BTreeSet<UserId>,
 }
 
 /// `mentionsDirectly`: the user or one of their roles, named (not @everyone or @here).
@@ -354,6 +356,10 @@ pub fn should_notify(
     ctx: &NotifyContext,
     src: &dyn SettingsSource,
 ) -> bool {
+    // A blocked person never notifies, whatever the mode.
+    if notice.sender_user.is_some_and(|u| ctx.blocked.contains(&u)) {
+        return false;
+    }
     if matches!(ctx.presence, Presence::Unknown | Presence::Dnd) {
         return false;
     }
@@ -904,6 +910,7 @@ impl Engine {
                 on_screen: self.env.on_screen(),
                 me,
                 roles,
+                blocked: state.blocked.clone(),
             };
             if let Some(n) =
                 notification_for(&notice, kind_of(&notice), &ctx, src, state, &self.text)
@@ -1169,7 +1176,37 @@ mod tests {
             on_screen: Some(GENERAL),
             me: None,
             roles: None,
+            blocked: BTreeSet::new(),
         }
+    }
+
+    /// Batch 4 (blocking): with the mode `All` and the window not focused, a blocked sender's message never notifies;
+    /// anyone else's does.
+    #[test]
+    fn a_blocked_senders_message_never_notifies() {
+        let all = settings(&[(KEY_DEFAULT, "everything")]);
+        let c = NotifyContext {
+            visible: false,
+            blocked: BTreeSet::from([BOB]),
+            ..ctx()
+        };
+        let from_bob = notice(GENERAL, NoticeKind::Message);
+        assert_eq!(
+            effective_notify_mode(&all, GENERAL, 0, Some(COMMUNITY)),
+            NotifyMode::All
+        );
+        assert!(!should_notify(&from_bob, 0, &c, &all));
+        assert!(!should_notify(&notice(DM, NoticeKind::Dm), 3, &c, &all));
+        let from_other = Notice {
+            sender_user: Some(UserId([0x33; 16])),
+            ..notice(GENERAL, NoticeKind::Message)
+        };
+        assert!(should_notify(&from_other, 0, &c, &all));
+        let unblocked = NotifyContext {
+            blocked: BTreeSet::new(),
+            ..c
+        };
+        assert!(should_notify(&from_bob, 0, &unblocked, &all));
     }
 
     fn channel(id: ChannelId, name: &str) -> Channel {

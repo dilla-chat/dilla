@@ -359,6 +359,8 @@ pub struct AfkRead {
     pub timeout_seconds: u64,
     pub reason: u8,
     pub away: Vec<Away>,
+    /// The sixth element: where a moderator moved this device (reason 4); `None` otherwise.
+    pub moved_to: Option<ChannelId>,
 }
 
 /// routes.ts `getAFK`'s decode: a row with since 0 is skipped, a repeated user keeps its first row (fix round 1, N3);
@@ -375,12 +377,16 @@ pub fn decode_afk(raw: &[u8]) -> Result<AfkRead, DecodeError> {
         Some(o) if o.len() <= 1024 => {}
         _ => return Err(DecodeError("AFK occupants")),
     }
-    // routes.ts `pendingReason`: 0, 1, 3 as they are, any other value is 2.
+    // routes.ts `pendingReason`: 0, 1, 3, 4 and 5 as they are, any other value is 2.
     let reason = match a.get(3).map(u53).transpose()? {
         None | Some(0) => 0,
-        Some(1) => 1,
-        Some(3) => 3,
+        Some(r @ (1 | 3 | 4 | 5)) => r as u8,
         Some(_) => 2,
+    };
+    // `moved_to` (the sixth element) is read for reason 4 only; a malformed one is none (the move still shows).
+    let moved_to = match (reason, a.get(5)) {
+        (4, Some(c @ Value::Bytes(_))) => bin16(c).ok().map(ChannelId),
+        _ => None,
     };
     let mut away: Vec<Away> = Vec::new();
     if let Some(rows) = a.get(4) {
@@ -404,6 +410,7 @@ pub fn decode_afk(raw: &[u8]) -> Result<AfkRead, DecodeError> {
         timeout_seconds,
         reason,
         away,
+        moved_to,
     })
 }
 
@@ -493,6 +500,7 @@ impl AfkBook {
             timeout_seconds: read.timeout_seconds,
             pending: read.reason != 0,
             pending_reason: read.reason,
+            moved_to: read.moved_to,
             seq: self.landed,
             away,
         })
@@ -748,6 +756,12 @@ async fn on_ring(inner: &Arc<Inner>, pc: &Arc<PerClient>, f: &CallRingFrame) {
         }
         return;
     }
+    // A person this account blocked never rings it, in a DM or a group DM: their ring is dropped here, before the DM
+    // list's re-read and the book, and nothing is answered (no decline: the caller is never told). Its later state 0
+    // finds nothing (the book matches an end by its call).
+    if f.state == 1 && caller_blocked(inner, f) {
+        return;
+    }
     guard(&pc.deferred).frame(channel);
     if f.state == 1 && !guard(&pc.dms).contains_key(&channel) {
         // A DM this device does not list yet (opened a moment ago): its list is read once more before the check, in a
@@ -780,6 +794,10 @@ async fn check_ring(
     deferred: Option<u64>,
 ) {
     let channel = ChannelId(f.channel_id);
+    // A block made while a deferred ring was checked: the ring still never enters the book.
+    if f.state == 1 && caller_blocked(inner, f) {
+        return;
+    }
     let step = if f.state == 1 {
         let members = guard(&pc.dms).get(&channel).map(|d| d.members.clone());
         let blocked = members.is_some() && channel_blocked(inner, channel).await;
@@ -812,6 +830,26 @@ async fn check_ring(
     }
     if step.changed {
         publish_rings(inner, pc);
+    }
+}
+
+/// The ring's caller is a person this account blocked ([`crate::features::blocks`]). Not the DM's send block (`blocked`
+/// in [`RingDeps`], trust): the two are never conflated.
+fn caller_blocked(inner: &Arc<Inner>, f: &CallRingFrame) -> bool {
+    crate::features::blocks::is_blocked(&inner.snapshot(), UserId(f.user_id))
+}
+
+/// A person was just blocked: a ring of theirs showing now ends (its timer finds nothing).
+pub(crate) fn drop_rings_of(inner: &Arc<Inner>, user: UserId) {
+    let pc = per_client(inner);
+    let changed = {
+        let mut book = guard(&pc.book);
+        let before = book.rings.len();
+        book.rings.retain(|r| r.caller != user);
+        book.rings.len() != before
+    };
+    if changed {
+        publish_rings(inner, &pc);
     }
 }
 
@@ -1631,5 +1669,37 @@ impl Ring {
                 ..RingState::default()
             };
         });
+    }
+}
+
+#[cfg(test)]
+mod afk_tests {
+    use super::*;
+    use crate::gateway::frames::Value;
+
+    fn body(reason: u64, moved_to: Option<Value>) -> Vec<u8> {
+        let mut v = vec![
+            Value::Null,
+            Value::Uint(60),
+            Value::Array(vec![]),
+            Value::Uint(reason),
+            Value::Array(vec![]),
+        ];
+        v.extend(moved_to);
+        Value::Array(v).encode()
+    }
+
+    #[test]
+    fn decode_afk_keeps_a_moderator_move_and_its_destination() {
+        let to = ChannelId([6; 16]);
+        let moved = decode_afk(&body(4, Some(Value::Bytes(to.0.to_vec())))).unwrap();
+        assert_eq!((moved.reason, moved.moved_to), (4, Some(to)));
+        let cut = decode_afk(&body(5, Some(Value::Null))).unwrap();
+        assert_eq!((cut.reason, cut.moved_to), (5, None));
+        // Any other reason reads as 2, and a destination only counts with reason 4.
+        let odd = decode_afk(&body(9, Some(Value::Bytes(to.0.to_vec())))).unwrap();
+        assert_eq!((odd.reason, odd.moved_to), (2, None));
+        // An older host's five elements have none.
+        assert_eq!(decode_afk(&body(4, None)).unwrap().moved_to, None);
     }
 }

@@ -524,6 +524,7 @@ routes! {
     DeleteSessions { "delete_sessions", DELETE, "/v1/devices/{device_id}/sessions", None, None, true, [204], None, Http, NoBody => () }
     DeleteWelcome { "delete_welcome", DELETE, "/v1/welcomes/{welcome_id}", None, None, true, [204, 404], None, Socket, NoBody => () }
     DisableBotInstallation { "disable_bot_installation", POST, "/v1/communities/{community_id}/bot/disable", Cbor, Body, true, [], None, Socket, Raw => Raw }
+    DisconnectVoiceMember { "disconnect_voice_member", POST, "/v1/channels/{channel_id}/voice/{user_id}/disconnect", Cbor, None, true, [204], None, Socket, Raw => () }
     EndCallIfAlone { "end_call_if_alone", DELETE, "/v1/calls/{call_id}?if_alone=1", None, None, true, [204], None, Socket, NoBody => () }
     GetAccountMe { "get_account_me", GET, "/v1/accounts/me", None, Body, true, [], None, Http, NoBody => Raw }
     GetAfk { "get_afk", GET, "/v1/communities/{community_id}/afk", None, Body, true, [], None, Socket, NoBody => Raw }
@@ -553,6 +554,7 @@ routes! {
     GetPermissions { "get_permissions", GET, "/v1/communities/{community_id}/permissions", None, Body, true, [], None, Socket, NoBody => Raw }
     GetPresenceSnapshot { "get_presence_snapshot", GET, "/v1/communities/{community_id}/presence", None, Body, true, [], None, Socket, NoBody => Raw }
     GetProposals { "get_proposals", GET, "/v1/groups/{group_id}/proposals", None, Body, true, [], None, Socket, NoBody => Raw }
+    GetVoiceModeration { "get_voice_moderation", GET, "/v1/communities/{community_id}/voice-moderation", None, Body, true, [], None, Socket, NoBody => Raw }
     GetWebhookAvatar { "get_webhook_avatar", GET, "/v1/communities/{community_id}/bot/webhook-avatars/{avatar_id}", None, Status, true, [200, 404], Some(1048576), Http, NoBody => Reply }
     GetWelcomes { "get_welcomes", GET, "/v1/welcomes?after={after}&limit=64", None, Body, true, [], None, Socket, NoBody => Raw }
     GifClearKey { "gif_clear_key", DELETE, "/v1/communities/{community_id}/gifs/key", None, None, true, [204], None, Socket, NoBody => () }
@@ -579,6 +581,7 @@ routes! {
     ListSelfRoles { "list_self_roles", GET, "/v1/communities/{community_id}/self-roles", None, Body, true, [], None, Socket, NoBody => Raw }
     MarkBotChannel { "mark_bot_channel", PUT, "/v1/communities/{community_id}/channels/{channel_id}/bot-channel", None, None, true, [204], Some(0), Socket, NoBody => () }
     NegotiateSession { "negotiate_session", POST, "/v1/sessions/negotiate", Cbor, Body, true, [200], None, Http, Raw => NegotiatedAnswer }
+    MoveVoiceMember { "move_voice_member", POST, "/v1/channels/{channel_id}/voice/{user_id}/move", Cbor, None, true, [204], None, Socket, Raw => () }
     PasskeyLoginBegin { "passkey_login_begin", POST, "/v1/auth/passkey/login/begin", Cbor, Body, false, [], None, Http, Raw => Raw }
     PasskeyLoginFinish { "passkey_login_finish", POST, "/v1/auth/passkey/login/finish", Cbor, Body, false, [], None, Http, Secret => Raw }
     PasskeyRegisterBegin { "passkey_register_begin", POST, "/v1/auth/passkey/register/begin", Cbor, Body, true, [], None, Http, Secret => Raw }
@@ -614,6 +617,7 @@ routes! {
     PutDeviceList { "put_device_list", PUT, "/v1/users/{user_id}/device-list", Cbor, None, true, [], None, Http, Raw => () }
     PutMemberTimeout { "put_member_timeout", PUT, "/v1/communities/{community_id}/members/{user_id}/timeout", Cbor, Body, true, [], None, Socket, Raw => Raw }
     PutOverwrite { "put_overwrite", PUT, "/v1/channels/{channel_id}/overwrites/{kind}/{target_id}", Cbor, None, true, [], None, Socket, Raw => () }
+    PutVoiceModeration { "put_voice_moderation", PUT, "/v1/communities/{community_id}/voice-moderation/{user_id}", Cbor, None, true, [204], None, Socket, Raw => () }
     ReAddBot { "re_add_bot", POST, "/v1/communities/{community_id}/channels/{channel_id}/bot-channel/re-add", None, Body, true, [], Some(64), Socket, NoBody => Raw }
     RecoveryVerify { "recovery_verify", POST, "/v1/auth/recovery/verify", Cbor, Body, false, [], None, Http, Secret => Raw }
     RegenerateBackupCodes { "regenerate_backup_codes", POST, "/v1/auth/recovery/codes", Cbor, Body, true, [], None, Socket, Raw => Raw }

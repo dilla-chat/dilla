@@ -15,13 +15,13 @@ morning, crew
 ·
 0 in voice
 Björn
-MC
 BJ
 No upcoming reminders.
 general
 11:08
 who is on watch tonight?
 AFK
+MC
 Ada
 AD
 Private to you, across your devices. Add one with	/remind.

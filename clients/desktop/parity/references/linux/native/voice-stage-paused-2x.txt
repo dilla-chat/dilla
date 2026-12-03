@@ -9,13 +9,13 @@ Midgard Crew
 1 online
 ·
 5 in voice
-MC
 Mira’s safety number changed, so this call is paused for you: nothing you say is sent and nothing	is played. Compare safety numbers in Privacy to continue, or wait until Mira leaves.
 Compare safety numbers
 Lounge
 5
 MI
 Mira
+MC
 SA
 Sam
 LIVE

@@ -379,7 +379,9 @@ fn check(f: &Frame) -> Result<(), FrameError> {
     let n0 = f.n == 0;
     match f.op {
         Op::TYPING => ok(is_id(at(0)) && is_id(at(1)) && is_id(at(2)) && bit(at(3)) && uint(at(4))),
-        Op::VOICE_STATE => ok(is_id(at(0)) && is_id(at(1)) && is_id(at(2)) && max(at(3), 31)),
+        // The flags are any uint: the bits above 31 are not this client's (R9: moderator state never rides op 50), and
+        // `voice_state_of` masks them off.
+        Op::VOICE_STATE => ok(is_id(at(0)) && is_id(at(1)) && is_id(at(2)) && uint(at(3))),
         Op::TYPING_SET => ok(n0 && is_id(at(0)) && bit(at(1))),
         Op::VOICE_SELF => ok(n0 && is_id(at(0)) && max(at(1), 3)),
         Op::CALL_RING => {
@@ -637,14 +639,14 @@ pub struct VoiceStateFrame {
     pub flags: u8,
 }
 
-/// op 50 `[user_id, device_id, call_id, flags]`.
+/// op 50 `[user_id, device_id, call_id, flags]`: any uint flags, masked with 31 (the bits this client knows).
 pub fn voice_state_of(f: &Frame) -> Result<VoiceStateFrame, FrameError> {
     match (f.op, f.payload.as_slice()) {
-        (Op::VOICE_STATE, [u, d, c, Value::Uint(flags)]) if *flags <= 31 => Ok(VoiceStateFrame {
+        (Op::VOICE_STATE, [u, d, c, Value::Uint(flags)]) => Ok(VoiceStateFrame {
             user_id: id16(u).ok_or(FrameError::Shape)?,
             device_id: id16(d).ok_or(FrameError::Shape)?,
             call_id: id16(c).ok_or(FrameError::Shape)?,
-            flags: *flags as u8,
+            flags: (*flags & 31) as u8,
         }),
         _ => Err(FrameError::Shape),
     }
@@ -1066,6 +1068,23 @@ mod tests {
             assert_eq!(wiped.capacity(), bound, "{size}: encode_wiped too");
             assert_eq!(&wiped[..], &bytes[..]);
         }
+    }
+
+    #[test]
+    fn a_voice_state_with_unknown_bits_is_kept_and_masked() {
+        let f = decode(&frame(
+            Op::VOICE_STATE,
+            0,
+            None,
+            vec![
+                Value::Bytes(vec![1; 16]),
+                Value::Bytes(vec![2; 16]),
+                Value::Bytes(vec![3; 16]),
+                Value::Uint(0x7f),
+            ],
+        ))
+        .unwrap();
+        assert_eq!(voice_state_of(&f).unwrap().flags, 31);
     }
 
     #[test]

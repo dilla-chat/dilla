@@ -61,8 +61,8 @@ per-process `boot_id`, the last in `ready`; a restart changes it), the client do
 it fails with `E_OUTCOME_UNKNOWN`, and the caller's own lost-answer handling (for a message, the catch-up that
 proves whether the upload exists) decides. A graceful shutdown lets running requests finish and answer first.
 The community area is socket-only too: communities (`/v1/communities`, `/v1/communities/{id}` and its
-members, permissions, join, leave, owner, presence, AFK and `afk/settings`, channels, invites, bans, member
-timeouts and warnings, roles, self-roles, role panels and the Bot join role), channels
+members, permissions, join, leave, owner, presence, AFK and `afk/settings`, channels, invites, bans, voice
+moderation, member timeouts and warnings, roles, self-roles, role panels and the Bot join role), channels
 (`/v1/channels/{id}`, its permissions, members and overwrites), `/v1/roles/{id}`, `DELETE /v1/invites/{id}`,
 `/v1/admin/…` (audit, diagnostics, a blob purge and a user disable), the GIF picker (`GET /v1/communities/{id}/gifs`,
 `…/gifs/key`, `…/gifs/rating`, `…/gifs/search`) and the human-facing Bot admin routes
@@ -626,6 +626,7 @@ full contract.
 | channels | `POST/GET /v1/communities/{id}/channels`, `GET/PATCH/DELETE /v1/channels/{id}`, `PUT /v1/channels/{id}/overwrites/{kind}/{target_id}`, `DELETE` the same, `GET /v1/channels/{id}/members`, `PUT/DELETE /v1/channels/{id}/members/{user_id}` |
 | roles | `POST /v1/communities/{id}/roles`, `PATCH/DELETE /v1/roles/{id}`, `PUT/DELETE /v1/communities/{id}/members/{user_id}/roles/{role_id}` |
 | bans | `PUT /v1/communities/{id}/bans/{user_id}`, `DELETE` the same, `GET /v1/communities/{id}/bans` |
+| voice moderation | `PUT /v1/communities/{id}/voice-moderation/{user_id}` `[muted, deafened]`, `GET /v1/communities/{id}/voice-moderation`, `POST /v1/channels/{id}/voice/{user_id}/move` `[to_channel_id]`, `POST /v1/channels/{id}/voice/{user_id}/disconnect` `[]`; see § Voice moderation |
 | invites | `POST /v1/communities/{id}/invites`, `GET /v1/communities/{id}/invites`, `DELETE /v1/invites/{id}` |
 | DMs | `POST /v1/dms` `[recipients([bstr16])]` → `[channel_id]`; `GET /v1/dms` |
 | readable | `POST /v1/channels/{id}/messages` `[envelope(bstr)]` → `[seq, franking_tag, recv_ts]`; `GET /v1/channels/{id}/messages?from=`; `PATCH`/`DELETE /v1/channels/{id}/messages/{seq}`; `GET /v1/channels/{id}/search?q=&limit=&before=`; `PUT /v1/channels/{id}/read-state` |
@@ -901,6 +902,80 @@ the kick needs `kick_members` (§ Permissions); `403 E_FORBIDDEN` otherwise.
   user the channel ACL no longer admits and that no outstanding instance `Remove` targets.
 - Every ban, lift and kick writes an audit row naming the moderator (`ban.create`, `ban.delete`,
   `member.kick`).
+
+### Voice moderation
+
+A moderator can server mute and server deafen a member of a community. Both are stored per member
+and community, apply in every voice channel of the community, and are enforced by the SFU through the
+member's call grant, so a modified client cannot get around them. DM and group-DM calls have no roles
+and are out of scope. Every route below is `E`; a caller who is not a member of the community answers
+`404 E_NOT_FOUND` exactly as an unknown community does.
+
+| Method and path | Request | Response | Permission |
+|---|---|---|---|
+| `PUT /v1/communities/{id}/voice-moderation/{user_id}` | `[muted(uint), deafened(uint)]`, each `0` or `1` | `204`; sets both flags (`[0, 0]` lifts both); `400 E_INVALID_REQUEST` for any other body; `404 E_NOT_FOUND` when the target is not a member; `403 E_FORBIDDEN` without the permission or the rank | `mute_members` community-wide, and the rank rule of § Bans |
+| `GET /v1/communities/{id}/voice-moderation` | — | `200 [[user_id(bstr16), flags(uint)]]`: every member who is server muted or deafened, sorted by `user_id`; `flags` is `1` muted, `2` deafened, `3` both | community membership |
+| `POST /v1/channels/{id}/voice/{user_id}/move` | `[to_channel_id(bstr16)]` | `204` once the member's devices are cut from `{id}`'s call (below); `404 E_NOT_FOUND` for a channel the caller cannot see, a target who is not a member, or a member with no device in `{id}`'s live call; `400 E_INVALID_REQUEST` for any other body, and unless `{id}` and `to_channel_id` are two different voice channels of one community; `403 E_FORBIDDEN` without the permission or the rank, and when the member could not view or connect in the destination (the built-in AFK channel's grant counts); `409 E_CALL_FULL` when the destination's live call is full; `409 E_BOT_NOT_MOVABLE` when the target is the managed Bot | `move_members` in `{id}` and in the destination, each with its channel's overwrites, and the rank rule of § Bans |
+| `POST /v1/channels/{id}/voice/{user_id}/disconnect` | `[]` | `204` once the member's devices are cut from `{id}`'s call; `404 E_NOT_FOUND`, `400 E_INVALID_REQUEST` and `403 E_FORBIDDEN` as for a move, without the destination's | `move_members` in `{id}`, with its overwrites, and the rank rule of § Bans |
+
+- **Who may.** Mute and deafen apply community-wide, so setting or lifting either needs
+  `mute_members` at community level: the roles' permission as § Permissions resolves it without
+  any channel overwrite (an overwrite that grants `mute_members` in one channel does not count).
+  The rank rule is the one bans and kicks follow: nobody acts on the owner, anyone but the owner
+  acts only on a member whose highest role is strictly below their own, and nobody acts on themself.
+  Both checks are repeated under the community lock in the transaction that writes the row.
+- **Persistence.** The flags belong to the member's place in the community, not to a call or a
+  membership: they survive leaving and rejoining any voice channel, and leaving and rejoining the
+  community, until a moderator lifts them. A deleted community takes them with it.
+- **The grant.** A member's call grant (the token a start mints, the `/rtc` admission, and every grant
+  push) is computed from `speak`, `video` and `screen_share` as before and then: a server-muted
+  member has neither the microphone source nor `screen_share_audio`; a server-deafened member has
+  neither of them and `canSubscribe` false. The camera and the shared screen's picture stay. This
+  holds in a listen-only grant too (a device penalised for media that is not dilla's, or in the AFK
+  channel): a deafened device there may not subscribe either. Deafen implies mute, so lifting a deafen restores subscribing and also the microphone, unless a
+  server mute is still set. The Bot is in scope: a muted Bot publishes nothing. A `PUT` that changes
+  a flag recomputes and pushes the grant of every device of the target in every live call of the
+  community after the commit; the SFU drops the audio tracks, or every subscription, at once,
+  without a reconnect, and resubscribes the device by itself when subscribing is restored. Because
+  the `/rtc` admission answers the moderated grant, a token minted before a mute cannot bring the
+  microphone back on a rejoin: the client starts the call again for a new token. A read failure of
+  the flags fails closed: no token is minted, the admission is refused, and a push falls back to the
+  empty grant (neither publish nor subscribe) as a pending repair.
+- **Telling clients.** Moderator state never rides op 50 `voice_state`: its flags stay within
+  `0..31`, which the alpha.8 desktop requires (it drops a frame with a higher bit). After a change the
+  instance sends op 54 `community_changed` (`02`) to the community's members, and clients read the
+  list again with `GET …/voice-moderation`.
+- **Move and disconnect.** Both act on one member's devices in the live call of a community voice
+  channel `{id}`: the devices whose identity (before any `#`) the call's SFU room lists. Disconnect
+  needs `move_members` in `{id}`; move needs it in `{id}` and in the destination, each resolved with
+  that channel's overwrites as § Permissions does; the rank rule is the one above. Both checks are
+  repeated under the community lock before anything is cut. A move is refused before anything is
+  cut when the destination's live call is full (the advisory count of `POST …/calls`) or when the
+  member could not view or connect there. The server cannot add a device to an end-to-end encrypted
+  call group, so it decides and the client carries the move out, as for the AFK sweep (§ Voice): each
+  device gets its pending reason (`4` moved, with `moved_to` the destination; `5` disconnected) before
+  its removal from the room with its `#` shadows, a removal that fails puts back the reason it had,
+  and then its relay is revoked and op 54 `community_changed` goes to the member's live connections.
+  A moved device's client joins `moved_to`; a disconnected one stays out until its user joins again.
+  Nothing stops that rejoin: a stored server mute or deafen is untouched by either action and still
+  applies to the new grant. A move into the built-in AFK channel is the sweep's move: that channel
+  hosts no call (`POST …/calls` there stays `403`), so the user is marked away in the community as
+  the sweep marks one (§ Voice), and a client whose `moved_to` is the snapshot's `channel_id` joins
+  nothing and shows the user in AFK. The managed Bot can be disconnected and muted like any member,
+  but its runtime does not follow a move, so a move of it is refused `409 E_BOT_NOT_MOVABLE` before
+  anything is cut. When no removal goes through the
+  answer is `500 E_INTERNAL` and nothing is recorded; when some but not all do, the action is
+  recorded and the answer is still `500 E_INTERNAL`.
+- **Records.** Each flag that changes writes, in the same transaction, one audit row naming the
+  moderator (`voice.mute`, `voice.unmute`, `voice.deafen`, `voice.undeafen`; the target user, the
+  community id as the detail) and one event of the community's voice moderation feed, which the
+  managed Bot seals into a moderation case. A move or disconnect that cut a device writes, after
+  the cut, one audit row (`voice.move` with the detail `<community> <from> <to>`, `voice.disconnect`
+  with `<community> <channel>`, ids in hex) and one feed event. A feed event carries the actor, the
+  target, the action (`1` mute, `2` unmute, `3` deafen, `4` undeafen, `5` move, `6` disconnect), the
+  channel (all zero for the community-wide mute and deafen), the destination channel of a move (all
+  zero otherwise), and the time; never content. Events are kept 30 days. A `PUT` that changes
+  nothing writes nothing and answers `204`.
 
 ### DMs
 
@@ -1232,7 +1307,7 @@ caller who may not view the channel gets `404 E_NOT_FOUND`, as for an unknown on
 | `POST /v1/calls/{call_id}/decline` | `[expires_ts(uint)]` | `204`, also when the user was no longer ringing or `expires_ts` names no ring; `400 E_INVALID_REQUEST` for a call of a community voice channel or a malformed body; `404 E_NOT_FOUND` for an unknown or ended call | a participant of the call's DM or group DM |
 | `GET /v1/communities/{id}/afk/settings` | — | `200 [channel_id(bstr16\|null), timeout_seconds(uint)]`: the built-in AFK channel and its timeout (default `300`) | `manage_community` |
 | `PUT /v1/communities/{id}/afk/settings` | `[timeout_seconds(uint)]`, or `[channel_id(bstr16), timeout_seconds(uint)]` when `channel_id` is the built-in AFK channel | `204`; timeout is one of `60, 300, 900, 1800, 3600` (there is no "off"); the channel is never chosen here: `400 E_INVALID_REQUEST` `the AFK channel is built in; send [timeout_seconds]` for any other `channel_id`, `null` included, and `400 E_INVALID_REQUEST` for any other timeout | `manage_community` |
-| `GET /v1/communities/{id}/afk` | — | `200 [channel_id(bstr16\|null), timeout_seconds(uint), [], pending(uint), away([[user_id(bstr16), since_ts(uint)]])]`: the built-in AFK channel; the third element is always the empty array (web3.8's retired occupant list, kept so a web3.8 parser still reads it); `pending` is the calling device's pending cut, a reason code (the dilla CBOR subset has no booleans): `0` none, `1` the sweep moved the device, `2` the device was cut because its user chose AFK (`PUT …/afk/away`), `3` another device of the same user joined voice and took it over (§ Voice, one device in voice); it is device-scoped, so every community's snapshot reports it to that device, a read does not consume it, and it lasts through gateway disconnects until an admission of that device clears it, at most 24 hours (held in memory; a restart drops it with the calls); a client reads any value it does not know as pending; `away` is the community's away roster (below), sorted by `user_id`, at most 1024 entries, `since_ts` the unix second each member became away. A client that reads four elements is unaffected. A community with no live AFK channel gets one here first; `channel_id` is `null` only if that fails. `away` is empty whenever `channel_id` is `null` for the caller, so the roster goes only to those who may reach the AFK channel, the audience of `afk_away` | community membership |
+| `GET /v1/communities/{id}/afk` | — | `200 [channel_id(bstr16\|null), timeout_seconds(uint), [], pending(uint), away([[user_id(bstr16), since_ts(uint)]]), moved_to(bstr16\|null)]`: the built-in AFK channel; the third element is always the empty array (web3.8's retired occupant list, kept so a web3.8 parser still reads it); `pending` is the calling device's pending cut, a reason code (the dilla CBOR subset has no booleans): `0` none, `1` the sweep moved the device, `2` the device was cut because its user chose AFK (`PUT …/afk/away`), `3` another device of the same user joined voice and took it over (§ Voice, one device in voice), `4` a moderator moved the device to `moved_to` (§ Voice moderation), `5` a moderator disconnected the device; it is device-scoped, so every community's snapshot reports it to that device, a read does not consume it, and it lasts through gateway disconnects until an admission of that device clears it, at most 24 hours (held in memory; a restart drops it with the calls); a client reads any value it does not know as pending; `away` is the community's away roster (below), sorted by `user_id`, at most 1024 entries, `since_ts` the unix second each member became away; `moved_to` is the voice channel a moderator moved the device to while `pending` is `4`, and `null` otherwise (it is device-scoped like `pending`, so every community's snapshot carries it). A client that reads four or five elements is unaffected, and one that knows only `0` to `3` reads `4` and `5` as pending. A community with no live AFK channel gets one here first; `channel_id` is `null` only if that fails. `away` is empty whenever `channel_id` is `null` for the caller, so the roster goes only to those who may reach the AFK channel, the audience of `afk_away` | community membership |
 | `PUT /v1/communities/{id}/afk/away` | `[]` | `204`; the caller's user goes to the AFK channel: the user is first marked away in this community (a member already away keeps the earlier `since_ts`; a user who holds no gateway connection, or one of whose devices was admitted to a call meanwhile, is not marked), then every device of the user is cut from every call room it is in (a community's or a DM's, in any community). Each device it cuts gets pending `2` (the snapshot above) before its removal, so its first read already says why; so does every other device of the user that was admitted to a call in the last 2 minutes and that no room lists now (a call recovering after the media server dropped it), so that its recovery does not rejoin. A cut that fails is logged, the device keeps pending `2`, and the answer is still `204`. `400 E_INVALID_REQUEST` for any other body; `404 E_NOT_FOUND` for a non-member (also when a kick lands during the request) and for a community whose AFK channel the caller cannot reach. There is no `DELETE`: only the instance clears away | community membership |
 | `POST /v1/communities/{id}/afk/activity` | `[channel_id(bstr16)]` or `[channel_id(bstr16), exempt(uint)]` | `204`; records this authenticated device's activity in that live community voice call. `exempt` is `0` or `1` (`400 E_INVALID_REQUEST` otherwise, and for a CBOR boolean); with `1` the device is never moved out of that call's room, even when the report precedes its admission | community membership |
 
@@ -1301,10 +1376,12 @@ caller who may not view the channel gets `404 E_NOT_FOUND`, as for an unknown on
   relay, marks a pending move for that device alone (`pending` `1`; it lasts through disconnects and
   reads until an admission of that device, at most 24 hours), marks the user away as above, and
   sends `community_changed` (`02`) to that user's live connections. The client reads `pending` from
-  the snapshot only to tell the user why the device left its call (`1` moved by the sweep, `2` chose
-  AFK, `3` voice moved to another device), never to join anything; any admission of that device to
-  a room clears it. Only the sweep (`1`), `PUT …/afk/away` (`2`, for each device it cuts) and the
-  voice takeover (`3`, below) set `pending`. Settings changes send `community_changed` to the
+  the snapshot to tell the user why the device left its call (`1` moved by the sweep, `2` chose
+  AFK, `3` voice moved to another device, `4` moved by a moderator, `5` disconnected by a
+  moderator), and joins nothing on it except a moderator's move, whose `moved_to` it joins; any
+  admission of that device to a room clears it. Only the sweep (`1`), `PUT …/afk/away` (`2`, for
+  each device it cuts), the voice takeover (`3`, below) and a moderator's move (`4`) or disconnect
+  (`5`, § Voice moderation) set `pending`. Settings changes send `community_changed` to the
   members.
 - **One device in voice per user.** A user is in voice on one device at a time: the device that
   joined last keeps it. When the media server reports a device of a user joined a call room (it is
@@ -1870,7 +1947,7 @@ are stored in a signed 64-bit integer on Postgres. A stored bit outside this tab
 | 18 | `mention_everyone` | channel |
 | 19 | `bypass_slowmode` | channel |
 | 20 | `administrator` | community |
-| 21 | `mute_members` | channel |
+| 21 | `mute_members` | channel (server mute and deafen read it community-wide: § Voice moderation) |
 | 22 | `move_members` | channel |
 | 23 | `manage_nicknames` | community |
 | 24 | `moderate_members` | community |

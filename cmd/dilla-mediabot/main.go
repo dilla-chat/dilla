@@ -51,6 +51,17 @@ type report struct {
 	DecryptedByKind map[string]uint64 `json:"decrypted_by_kind"`
 	EmptyFrames     uint64            `json:"empty_frames"`
 	Dropped         map[string]uint64 `json:"dropped"`
+	DropSamples     []dropSample      `json:"drop_samples"`
+}
+
+// dropSample is a media.DropSample as JSON (#220): one recent drop of a source with its codec, code,
+// length and clear prefix bytes in hex. It is reported, never logged.
+type dropSample struct {
+	Source string `json:"source"`
+	Codec  string `json:"codec"`
+	Code   string `json:"code"`
+	Len    int    `json:"len"`
+	Prefix string `json:"prefix"`
 }
 
 const maxTokenBytes = 1 << 20
@@ -377,17 +388,22 @@ func run(ctx context.Context, c *config) (report, error) {
 	}
 	byKind := map[string]uint64{}
 	dropped := map[string]uint64{}
+	samples := []dropSample{}
 	var decrypted, emptyFrames uint64
 	for source, counter := range counters {
+		kind := strings.ToLower(strings.TrimPrefix(source.String(), "SOURCE_"))
 		n, losses := counter.Snapshot()
-		byKind[strings.ToLower(strings.TrimPrefix(source.String(), "SOURCE_"))] = n
+		byKind[kind] = n
+		for _, s := range counter.DropSamples() {
+			samples = append(samples, dropSample{Source: kind, Codec: s.Codec, Code: s.Code, Len: s.Len, Prefix: hex.EncodeToString(s.Prefix[:s.PrefixLen])})
+		}
 		decrypted += n
 		emptyFrames += counter.EmptyFrames()
 		for reason, count := range losses {
 			dropped[reason] += count
 		}
 	}
-	return report{Published: published, Decrypted: decrypted, DecryptedByKind: byKind, EmptyFrames: emptyFrames, Dropped: dropped}, nil
+	return report{Published: published, Decrypted: decrypted, DecryptedByKind: byKind, EmptyFrames: emptyFrames, Dropped: dropped, DropSamples: samples}, nil
 }
 
 func main() {

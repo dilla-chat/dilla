@@ -12,13 +12,13 @@ Midgard Crew
 0 in voice
 ONLINE — 1
 Pinned in #general
-MC
 general
 Ada
 AD
 idle
 AFK
 A pin shows while the person who pinned it may pin in this channel.
+MC
 OFFLINE — 2
 Mira
 11:08

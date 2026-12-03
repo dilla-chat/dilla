@@ -42,6 +42,11 @@ func isBuiltinAFK(ch store.ChannelRow) bool { return string(ch.SettingsJSON) == 
 // every call anyway.
 const afkPendingTTL = 24 * time.Hour
 
+// afkMovedToTTL is how long a moderator's move names its destination (final review M2, R30): a
+// client that reads the snapshot later (a laptop that slept) still learns it was moved, as plain
+// reason 4, but is not sent into a call long after the moderator chose it.
+const afkMovedToTTL = 2 * time.Minute
+
 // The snapshot's pending reason codes (uint; 0 is none; a client that knows only 0|1 reads any
 // non-zero as pending).
 const (
@@ -49,6 +54,11 @@ const (
 	afkPendingChose = 2 // the user chose AFK: PUT …/afk/away cut the device
 	// afkPendingTakenOver: another device of the user joined voice and took it over (voicetakeover.go).
 	afkPendingTakenOver = 3
+	// afkPendingModMoved: a moderator moved the device (POST …/voice/{user_id}/move); the entry names
+	// the destination, which the snapshot reports as moved_to.
+	afkPendingModMoved = 4
+	// afkPendingModDisconnected: a moderator disconnected the device (POST …/voice/{user_id}/disconnect).
+	afkPendingModDisconnected = 5
 )
 
 // afkDefaultTimeout is the timeout a community starts with, in seconds (5 minutes).
@@ -64,28 +74,38 @@ type afkTracked struct {
 }
 
 // afkPendingEntry is a cut of one device (R33, R-AW6): the sweep's move (afkPendingSwept), a
-// chosen AFK (afkPendingChose) or a voice takeover by another device of the user
-// (afkPendingTakenOver). It is device-scoped: every community's snapshot reports it to that
-// device, whose client only tells the user why it left, and never joins anything on it.
+// chosen AFK (afkPendingChose), a voice takeover by another device of the user
+// (afkPendingTakenOver), or a moderator's move (afkPendingModMoved, with to the destination) or
+// disconnect (afkPendingModDisconnected). It is device-scoped: every community's snapshot reports
+// it to that device. Its client tells the user why it left; only a moderator's move names a channel
+// for it to join, the one the moderator chose.
 type afkPendingEntry struct {
 	reason uint64
+	to     *id.ID
 	at     time.Time
 }
 
 // setAFKPendingLocked records a pending cut of dev; a later one replaces an earlier. The caller
 // holds afkMu.
 func (h *Calls) setAFKPendingLocked(dev id.ID, reason uint64) {
+	h.setAFKPendingToLocked(dev, reason, nil)
+}
+
+// setAFKPendingToLocked is setAFKPendingLocked with a destination channel, which the snapshot
+// reports as moved_to while reason is afkPendingModMoved. The caller holds afkMu.
+func (h *Calls) setAFKPendingToLocked(dev id.ID, reason uint64, to *id.ID) {
 	if h.afkPending == nil {
 		h.afkPending = make(map[id.ID]afkPendingEntry)
 	}
-	h.afkPending[dev] = afkPendingEntry{reason: reason, at: h.clk.Now()}
+	h.afkPending[dev] = afkPendingEntry{reason: reason, to: to, at: h.clk.Now()}
 }
 
-// afkSnapshot is GET /v1/communities/{id}/afk: [channel_id|null, timeout_seconds, [], pending(uint
-// 0|1), away([[user_id, since_ts]])]. The third element is the retired web3.8 occupant list, always
-// empty, so a web3.8 parser still reads it; the dilla CBOR subset has no booleans (W-1). The fifth is
-// the stored away roster (AW2), ordered by user id, at most afkAwaySnapshotMax entries; a client
-// that reads four elements is unaffected.
+// afkSnapshot is GET /v1/communities/{id}/afk: [channel_id|null, timeout_seconds, [], pending(uint),
+// away([[user_id, since_ts]]), moved_to(bstr16|null)]. The third element is the retired web3.8
+// occupant list, always empty, so a web3.8 parser still reads it; the dilla CBOR subset has no
+// booleans (W-1). The fifth is the stored away roster (AW2), ordered by user id, at most
+// afkAwaySnapshotMax entries. The sixth is the destination of a moderator's move, set only while
+// pending is afkPendingModMoved and the move is younger than afkMovedToTTL. A client that reads four or five elements is unaffected.
 type afkSnapshot struct {
 	_              struct{} `cbor:",toarray"`
 	ChannelID      *id.ID
@@ -93,6 +113,7 @@ type afkSnapshot struct {
 	Retired        []struct{}
 	Pending        uint64
 	Away           []afkAwayEntry
+	MovedTo        *id.ID
 }
 
 // isAFKTimeout is the timeouts an administrator may pick: 1, 5, 15, 30 or 60 minutes.
@@ -588,6 +609,9 @@ func (h *Calls) afkSnapshot(w http.ResponseWriter, r *http.Request) {
 	// same reason until an admission of the device clears it.
 	if p, ok := h.afkPending[dev]; ok && h.clk.Since(p.at) < afkPendingTTL {
 		out.Pending = p.reason
+		if p.reason == afkPendingModMoved && h.clk.Since(p.at) < afkMovedToTTL {
+			out.MovedTo = p.to
+		}
 	}
 	h.afkMu.Unlock()
 	h.writeAFKSnapshot(w, r, out)
@@ -729,23 +753,48 @@ func (h *Calls) moveAFK(ctx context.Context, dev id.ID, tracked afkTracked) erro
 	if !present {
 		return server.Errorf(server.CodeInvalidRequest, "device is not in this call")
 	}
-	h.afkMu.Lock()
-	current, ok := h.afkTracked[dev]
-	if !ok || current.channel != tracked.channel || current.room != tracked.room || !current.lastActive.Equal(tracked.lastActive) {
-		h.afkMu.Unlock()
-		return nil // fresh activity, an exempt report or a different call won the race
+	var decided uint64
+	cut, err := h.cutWithPending(ctx, row.LivekitRoom, dev, afkPendingSwept, nil, "sweep-pending", func() bool {
+		current, ok := h.afkTracked[dev]
+		if !ok || current.channel != tracked.channel || current.room != tracked.room || !current.lastActive.Equal(tracked.lastActive) {
+			return false // fresh activity, an exempt report or a different call won the race
+		}
+		// The away mark below is decided here: an admission of the user after this point wins (R-AW7).
+		decided = h.afkAdmitSeq
+		return true
+	})
+	if err != nil || !cut {
+		return err
 	}
-	// The away mark below is decided here: an admission of the user after this point wins (R-AW7).
-	decided := h.afkAdmitSeq
-	// The reason goes in BEFORE the removal (R3-n1), so the cut client's first read already says
-	// "moved"; a removal that fails puts back what was there.
+	// R-AW3: the cut marks the user away when no other device of theirs is in a call.
+	h.sweepMarkAway(ctx, tracked, dev, decided)
+	h.afkNotify.ChangedTo(context.WithoutCancel(ctx), tracked.community, []id.ID{tracked.user})
+	return nil
+}
+
+// cutWithPending is the pending cut the AFK sweep and a moderator's move or disconnect share. Under
+// afkMu, guard (nil goes on) decides whether to cut at all; then the reason (with to, a moderator's
+// destination) goes in BEFORE the removal (R3-n1), so the cut client's first read already says why.
+// stage, when not "", is the test hook between the two. A removal that fails puts back what was
+// there, unless something replaced this cut's entry meanwhile. A removal that lands revokes the
+// device's relay and stops its AFK timer. It answers whether it went on to cut, and the SFU's refusal.
+func (h *Calls) cutWithPending(ctx context.Context, room string, dev id.ID, reason uint64, to *id.ID,
+	stage string, guard func() bool,
+) (bool, error) {
+	h.afkMu.Lock()
+	if guard != nil && !guard() {
+		h.afkMu.Unlock()
+		return false, nil
+	}
 	prev, hadPrev := h.afkPending[dev]
-	h.setAFKPendingLocked(dev, afkPendingSwept)
+	h.setAFKPendingToLocked(dev, reason, to)
 	mine := h.afkPending[dev]
 	h.afkMu.Unlock()
-	h.afkStage("sweep-pending")
+	if stage != "" {
+		h.afkStage(stage)
+	}
 	removeCtx, cancel := sfuCtx(context.WithoutCancel(ctx))
-	err = h.sfu.RemoveParticipants(removeCtx, row.LivekitRoom, dev)
+	err := h.sfu.RemoveParticipants(removeCtx, room, dev)
 	cancel()
 	if err != nil {
 		h.afkMu.Lock()
@@ -757,16 +806,13 @@ func (h *Calls) moveAFK(ctx context.Context, dev id.ID, tracked afkTracked) erro
 			}
 		}
 		h.afkMu.Unlock()
-		return err
+		return true, err
 	}
 	h.revokeRelay(dev)
 	h.afkMu.Lock()
 	delete(h.afkTracked, dev)
 	h.afkMu.Unlock()
-	// R-AW3: the cut marks the user away when no other device of theirs is in a call.
-	h.sweepMarkAway(ctx, tracked, dev, decided)
-	h.afkNotify.ChangedTo(context.WithoutCancel(ctx), tracked.community, []id.ID{tracked.user})
-	return nil
+	return true, nil
 }
 
 // SweepAFK enforces inactivity in the server even if the browser's timers stop, and drops pending

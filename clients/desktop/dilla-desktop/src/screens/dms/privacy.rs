@@ -143,6 +143,100 @@ fn compare_probe(i: usize) -> impl IntoElement {
     crate::automation::bounds_probe(id)
 }
 
+/// The people this device blocked, as the list shows them: name and id, by name (T15).
+pub fn blocked_people(
+    state: &dilla_client::state::AppState,
+) -> Vec<(String, dilla_client::state::UserId)> {
+    let mut people: Vec<_> = state
+        .blocked
+        .iter()
+        .map(|u| (crate::screens::members::person_name(state, *u), *u))
+        .collect();
+    people.sort_by_key(|(name, _)| name.to_lowercase());
+    people
+}
+
+/// The space under "Blocked people"'s explanation, before its rows (a settings group's body gap, 12px).
+const BLOCKED_BODY_GAP: f32 = 12.0;
+
+/// "Blocked people" (T15): what a block does and that this list stays on this device, then one row per person with
+/// Unblock, or the empty line. Unblocking acts at once and says so.
+fn blocked_list(ctx: &SlotCx) -> AnyElement {
+    use dilla_desktop_ui::components::settings::frame::group_heading;
+    use dilla_desktop_ui::components::settings::row::SettingsRow;
+    use dilla_desktop_ui::tokens::{color, text};
+    let people = blocked_people(&ctx.state);
+    let n = people.len();
+    let rows = people.into_iter().enumerate().map(|(i, (name, user))| {
+        let (client, state) = (ctx.client.clone(), ctx.state.clone());
+        let button = Button::new(("privacy-unblock", i), t("block.unblock"))
+            .variant(ButtonVariant::Ghost)
+            .on_click(
+                move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                    crate::screens::members::set_blocked(
+                        client.as_deref(),
+                        &state,
+                        user,
+                        false,
+                        window,
+                        cx,
+                    );
+                },
+            );
+        SettingsRow::new(("privacy-blocked", i), name)
+            .position(GroupPosition::of(i, n))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .debug_selector(move || format!("blocked-{i}-unblock"))
+                    .child(button),
+            )
+    });
+    div()
+        .id("privacy-blocked")
+        .flex()
+        .flex_col()
+        .child(group_heading(t("block.listTitle")))
+        .child(
+            div()
+                .pb(px(BLOCKED_BODY_GAP))
+                .child(dilla_desktop_ui::text::flow_paragraph(
+                    t("block.listBody"),
+                    text::UI,
+                    dilla_desktop_ui::text::root_line_height(text::UI),
+                    color::FG_2,
+                )),
+        )
+        .child(if n == 0 {
+            // A list that could not be read is not an empty one (final wave, T9): say so instead.
+            let (selector, key) = if ctx.state.blocked_unreadable {
+                ("blocked-unreadable", "block.listUnreadable")
+            } else {
+                ("blocked-empty", "block.listEmpty")
+            };
+            div()
+                .debug_selector(move || selector.to_owned())
+                .child(dilla_desktop_ui::text::flow_paragraph(
+                    t(key),
+                    text::SM,
+                    dilla_desktop_ui::text::root_line_height(text::SM),
+                    color::FG_3,
+                ))
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .max_w(px(section_width(false)))
+                .children(rows)
+                .into_any_element()
+        })
+        .into_any_element()
+}
+
 /// The Privacy section.
 pub fn section(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
     let heading = window
@@ -222,6 +316,7 @@ pub fn section(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> AnyElement {
                 .max_w(px(section_width(false)))
                 .children(rows),
         )
+        .child(blocked_list(ctx))
         .into_any_element()
 }
 

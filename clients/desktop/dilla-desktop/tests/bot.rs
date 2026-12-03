@@ -506,6 +506,26 @@ fn the_picker_covers_the_gutter() {
     );
 }
 
+/// Jonas 2026-12-03 ("Cap at ~480px, left"): on a wide window the command list is at most 480px wide, from the
+/// composer's left edge, not a row across the whole feed.
+#[test]
+fn the_picker_is_at_most_480_wide_from_the_left() {
+    use dilla_desktop_ui::components::commands::list::PICKER_MAX_WIDTH;
+    let max = f32::from(PICKER_MAX_WIDTH);
+    assert_eq!(max, 480.0);
+    let mut app = Driver::launch_fixture(&fixture("shell/channel-view.json"), None, &[]);
+    app.wait_for("composer", Duration::from_secs(20));
+    app.type_text("composer", "/");
+    let list = app.wait_for("command-picker", Duration::from_secs(5));
+    let column = app.element("shell-header").expect("the channel header");
+    assert!(column.width > max, "the window is wide: {column:?}");
+    assert!(list.width <= max + 0.01, "{list:?} is wider than {max}");
+    assert!(
+        list.x <= column.x,
+        "{list:?} starts at the left, from the log's edge {column:?}"
+    );
+}
+
 /// Task 28 follow-up 14 (CommandPicker.tsx `enterCommand`): picking a command turns the composer's field into its chips,
 /// one per argument; typing fills the active one (it grows with its text), Tab moves to the next, Backspace deletes, and
 /// Escape leaves the chips with the field back. Before, a pick only recorded the command.

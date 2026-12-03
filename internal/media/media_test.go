@@ -213,7 +213,7 @@ func TestLastSampleIsDecryptedWhenTheTrackEnds(t *testing.T) {
 	ring.InstallEpoch(1, base, roster, 1)
 	var counters Counters
 	joiner := frameJoiner{decryptor: NewFrameDecryptor(ring, sframe.Opus, alice, sframe.Mic, nil, &counters)}
-	joiner.add(sealed, 123)
+	joiner.add(sealed, 123, true)
 	if n, _ := counters.Snapshot(); n != 0 {
 		t.Fatalf("decrypted before timestamp transition: %d, want 0", n)
 	}
@@ -655,4 +655,403 @@ func TestAKeyFrameMissingItsParameterSetsIsDroppedAsIncompleteNotAsAnAuthFailure
 			t.Fatalf("decrypted %d, dropped %v; want 90 and none", n, dropped)
 		}
 	})
+}
+
+// A drop keeps what a diagnosis needs and nothing sealed: the codec, the code, the frame's length and
+// its first clear bytes (#220). A 9-byte VP8 key frame is shorter than its 10-byte clear prefix.
+func TestADropKeepsItsCodecLengthAndPrefix(t *testing.T) {
+	var c Counters
+	frame := unhex(t, "5002009d012a8002e0")
+	d := NewFrameDecryptor(sframe.NewKeyRing(nil), sframe.VP8, alice, sframe.Camera, nil, &c)
+	if out, err := d.DecryptFrame(frame); out != nil || err != nil {
+		t.Fatalf("DecryptFrame = %x, %v, want a drop", out, err)
+	}
+	got := c.DropSamples()
+	if len(got) != 1 {
+		t.Fatalf("%d samples, want 1: %+v", len(got), got)
+	}
+	s := got[0]
+	if s.Codec != "vp8" || s.Code != "E_SFRAME_MALFORMED_PREFIX" || s.Len != 9 || s.PrefixLen != 9 || !bytes.Equal(s.Prefix[:s.PrefixLen], frame) {
+		t.Fatalf("sample %+v, want vp8 E_SFRAME_MALFORMED_PREFIX len 9 prefix %x", s, frame)
+	}
+}
+
+// An H.264 drop sample keeps only the frame's parsed clear prefix (start code, NAL header, slice header
+// bytes), not the SFrame header or ciphertext after it; only a frame whose prefix does not parse keeps
+// its first 16 bytes as they arrived.
+func TestAnH264DropSampleStopsAtTheClearPrefix(t *testing.T) {
+	frames := h264Packets(t, 2)
+	if len(frames[1]) != 1 || frames[1][0].Payload[0]&0x1f != 1 {
+		t.Fatal("frame 1 of the fixture is not one single-NAL packet")
+	}
+	frame := append([]byte{0, 0, 0, 1}, frames[1][0].Payload...)
+	frame[len(frame)-1] ^= 0x01 // the tag no longer verifies
+	p, err := sframe.PrefixLen(sframe.H264, frame)
+	if err != nil || p >= 16 {
+		t.Fatalf("clear prefix %d, %v; want one shorter than 16 bytes", p, err)
+	}
+	ring := sframe.NewKeyRing(nil)
+	ring.InstallEpoch(1, base, roster, 1)
+	var c Counters
+	if out, _ := NewFrameDecryptor(ring, sframe.H264, alice, sframe.ScreenVideo, nil, &c).DecryptFrame(frame); out != nil {
+		t.Fatal("a frame with a flipped tag decrypted")
+	}
+	got := c.DropSamples()
+	if len(got) != 1 || got[0].Code != "E_SFRAME_AUTH" || got[0].PrefixLen != p || !bytes.Equal(got[0].Prefix[:p], frame[:p]) {
+		t.Fatalf("samples %+v; want one E_SFRAME_AUTH sample of the %d-byte clear prefix", got, p)
+	}
+}
+
+// testSIF stands in for a room's SIF trailer: LiveKit's is a random base62 secret (utils.RandomSecret).
+var testSIF = []byte("Q2hlY2tUcmFpbGVyMDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1u")
+
+// receivePackets feeds q, in order, to decryptPackets as an H.264 screen track of alice with the SIF
+// trailer testSIF, and answers the decryptor's counters.
+func receivePackets(t *testing.T, q []*rtp.Packet) *Counters {
+	t.Helper()
+	return receiveTrack(t, webrtc.MimeTypeH264, sframe.H264, sframe.ScreenVideo, q)
+}
+
+// receiveTrack is receivePackets for any video codec and slot.
+func receiveTrack(t *testing.T, mime string, cd sframe.Codec, slot sframe.Slot, q []*rtp.Packet) *Counters {
+	t.Helper()
+	ring := sframe.NewKeyRing(nil)
+	ring.InstallEpoch(1, base, roster, 1)
+	var c Counters
+	d := NewFrameDecryptor(ring, cd, alice, slot, testSIF, &c)
+	read := func() (*rtp.Packet, error) {
+		if len(q) == 0 {
+			return nil, io.EOF
+		}
+		p := q[0]
+		q = q[1:]
+		return p, nil
+	}
+	codec := webrtc.RTPCodecParameters{RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: mime, ClockRate: 90000}}
+	if err := decryptPackets(t.Context(), read, codec, d); err != nil {
+		t.Fatal(err)
+	}
+	return &c
+}
+
+// renumber gives q consecutive sequence numbers from q[0]'s, as an SFU's sequence-number munger does
+// over packets it did not forward.
+func renumber(q []*rtp.Packet) []*rtp.Packet {
+	out := make([]*rtp.Packet, len(q))
+	for i, p := range q {
+		c := *p
+		c.SequenceNumber = q[0].SequenceNumber + uint16(i)
+		out[i] = &c
+	}
+	return out
+}
+
+// livekitBlankH264 is LiveKit's injected H.264 frame (livekit-server v1.13.7 pkg/sfu/downtrack.go
+// getH264BlankFrame): one STAP-A of its 2x2 SPS, PPS and IDR, with the room's SIF trailer appended raw
+// after the last aggregated NAL, not as a NAL of its own.
+func livekitBlankH264(t *testing.T, ts uint32) *rtp.Packet {
+	t.Helper()
+	payload := []byte{0x18}
+	for _, nal := range []string{"6742c01f0fd91f888884000003000400000300c83c60c920", "6887cb83cb20", "6588840af2628000a7be"} {
+		b := unhex(t, nal)
+		payload = append(payload, byte(len(b)>>8), byte(len(b)))
+		payload = append(payload, b...)
+	}
+	payload = append(payload, testSIF...)
+	return &rtp.Packet{Header: rtp.Header{Version: 2, Timestamp: ts, Marker: true, PayloadType: 96}, Payload: payload}
+}
+
+// fuaRun reports whether a frame is two or more packets that end an FU-A run.
+func fuaRun(pk []*rtp.Packet) bool {
+	return len(pk) >= 2 && pk[len(pk)-1].Payload[0]&0x1f == 28
+}
+
+// #220: when a frame loses the tail of its FU-A run, the depacketiser must not keep the bytes it already
+// buffered for the next frame, and the cut frame is a transport loss, never E_SFRAME_MALFORMED_PREFIX.
+// An SFU forwards around a packet it did not send with consecutive sequence numbers, so that cut shows
+// only as the next frame's timestamp, and the sample builder hands the half run on as a sample: the
+// frame is counted incomplete. A plain loss leaves a sequence gap, and the sample builder discards the
+// half run before it is depacketised, uncounted, as it always has. A run that lost its head is never a
+// partition head, so the sample builder discards it too (depacketize guards it should one be popped).
+func TestAnFUAWithALostTailNeverLeaksIntoTheNextFrame(t *testing.T) {
+	frames := h264Packets(t, 90)
+	f := -1
+	for i := 1; i < len(frames)-1; i++ {
+		if fuaRun(frames[i]) && fuaRun(frames[i+1]) && frames[i][0].Payload[0]&0x1f != 24 {
+			f = i
+			break
+		}
+	}
+	if f < 0 {
+		t.Fatal("the fixture has no delta frame in an FU-A run followed by another")
+	}
+	tail := func(pk []*rtp.Packet) []*rtp.Packet { return pk[:len(pk)-1] }
+	head := func(pk []*rtp.Packet) []*rtp.Packet { return pk[1:] }
+	for _, tc := range []struct {
+		name       string
+		cut        func([]*rtp.Packet) []*rtp.Packet
+		renumbered bool
+		want       map[string]uint64
+	}{
+		{"the SFU forwarded around the cut", tail, true, map[string]uint64{DropIncomplete: 1}},
+		{"a sequence gap", tail, false, map[string]uint64{}},
+		{"the SFU forwarded around a lost head", head, true, map[string]uint64{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var q []*rtp.Packet
+			for i, pk := range frames {
+				if i == f {
+					pk = tc.cut(pk)
+				}
+				q = append(q, pk...)
+			}
+			if tc.renumbered {
+				q = renumber(q)
+			}
+			c := receivePackets(t, q)
+			n, dropped := c.Snapshot()
+			if !maps.Equal(dropped, tc.want) || n != 89 {
+				t.Fatalf("decrypted %d, dropped %v, samples %+v; want 89 and %v", n, dropped, c.DropSamples(), tc.want)
+			}
+		})
+	}
+}
+
+// #220: LiveKit packs its injected H.264 frame in one STAP-A and appends the SIF trailer after the last
+// NAL. It is the SFU's frame, counted as sif, between real frames that all decrypt; sent to close a frame
+// the publisher left half sent, it leaves that frame a transport loss.
+func TestAnSFUInjectedBlankFrameInAStapAIsRecognisedAsSIF(t *testing.T) {
+	frames := h264Packets(t, 30)
+	t.Run("between real frames", func(t *testing.T) {
+		var q []*rtp.Packet
+		for i, pk := range frames {
+			q = append(q, pk...)
+			if i == 10 {
+				q = append(q, livekitBlankH264(t, pk[0].Timestamp+1500))
+			}
+		}
+		c := receivePackets(t, renumber(q))
+		n, dropped := c.Snapshot()
+		if want := map[string]uint64{"sif": 1}; !maps.Equal(dropped, want) || n != 30 {
+			t.Fatalf("decrypted %d, dropped %v, samples %+v; want 30 and %v", n, dropped, c.DropSamples(), want)
+		}
+	})
+	t.Run("after a publisher left mid-frame", func(t *testing.T) {
+		f := len(frames) - 1
+		for !fuaRun(frames[f]) {
+			f--
+		}
+		var q []*rtp.Packet
+		for _, pk := range frames[:f] {
+			q = append(q, pk...)
+		}
+		q = append(q, frames[f][:len(frames[f])-1]...)
+		for i := range 3 {
+			// The first closes the open frame with its own timestamp (livekit-server v1.13.7
+			// rtpmunger.go UpdateAndGetPaddingSnTs, useLastTSForFirst).
+			q = append(q, livekitBlankH264(t, frames[f][0].Timestamp+uint32(3000*i)))
+		}
+		c := receivePackets(t, renumber(q))
+		n, dropped := c.Snapshot()
+		if want := map[string]uint64{"sif": 3, DropIncomplete: 1}; !maps.Equal(dropped, want) || n != uint64(f) {
+			t.Fatalf("decrypted %d, dropped %v, samples %+v; want %d and %v", n, dropped, c.DropSamples(), f, want)
+		}
+	})
+}
+
+// #220, VP8: a publisher that leaves mid-frame has LiveKit close the open frame with a blank frame of
+// that frame's own timestamp (livekit-server v1.13.7 rtpmunger.go, useLastTSForFirst), then more blank
+// frames. Each blank frame is one packet: descriptor 0x10 (codecmunger/vp8.go), the 8x8 key frame
+// (downtrack.go VP8KeyFrame8x8) and the SIF trailer. The cut frame is a transport loss: incomplete,
+// never E_SFRAME_AUTH; the blank frames are sif; every whole frame decrypts.
+func TestAVP8FrameCutByADepartingPublisherIsIncomplete(t *testing.T) {
+	sender, err := sframe.NewSender(base, 0, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pay := &codecs.VP8Payloader{}
+	var q []*rtp.Packet
+	var seq uint16 = 100
+	const n = 5
+	for i := range n {
+		frame := make([]byte, 2000)
+		frame[0] = 0x01 // an inter frame
+		for j := 1; j < len(frame); j++ {
+			frame[j] = byte(i + j)
+		}
+		sealed, err := sender.Encrypt(sframe.VP8, sframe.Camera, 0, frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pls := pay.Payload(1188, sealed)
+		if len(pls) < 2 {
+			t.Fatalf("frame %d is %d packet(s), want two or more", i, len(pls))
+		}
+		if i == n-1 {
+			pls = pls[:len(pls)-1] // the publisher left before the frame's last packet
+		}
+		for j, pl := range pls {
+			q = append(q, &rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: seq, Timestamp: uint32(3000 * (i + 1)), Marker: i < n-1 && j == len(pls)-1, PayloadType: 96}, Payload: pl})
+			seq++
+		}
+	}
+	blank := unhex(t, "10"+"1002009d012a080008000047088585888584880202000c0d6000feffab5080")
+	blank = append(blank, testSIF...)
+	for k := range 3 {
+		q = append(q, &rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: seq, Timestamp: uint32(3000 * (n + k)), Marker: true, PayloadType: 96}, Payload: blank})
+		seq++
+	}
+	c := receiveTrack(t, webrtc.MimeTypeVP8, sframe.VP8, sframe.Camera, q)
+	decrypted, dropped := c.Snapshot()
+	if want := map[string]uint64{"sif": 3, DropIncomplete: 1}; !maps.Equal(dropped, want) || decrypted != n-1 {
+		t.Fatalf("decrypted %d, dropped %v, samples %+v; want %d and %v", decrypted, dropped, c.DropSamples(), n-1, want)
+	}
+}
+
+// sealH264 seals one H.264 access unit (Annex B) for alice's screen slot and packetises it as the publisher
+// does, from sequence number seq, with the marker on its last packet only (RFC 6184 §5.1).
+func sealH264(t *testing.T, au []byte, ts uint32, seq uint16) []*rtp.Packet {
+	t.Helper()
+	sender, err := sframe.NewSender(base, 0, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, err := sender.Encrypt(sframe.H264, sframe.ScreenVideo, 0, au)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payloads := (&codecs.H264Payloader{}).Payload(1188, enc)
+	var pk []*rtp.Packet
+	for j, pl := range payloads {
+		pk = append(pk, &rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: seq + uint16(j), Timestamp: ts,
+			Marker: j == len(payloads)-1, PayloadType: 96}, Payload: pl})
+	}
+	return pk
+}
+
+// lastNAL is the last NAL unit of an Annex B access unit, with its start code.
+func lastNAL(t *testing.T, au []byte) []byte {
+	t.Helper()
+	i := bytes.LastIndex(au, []byte{0, 0, 1})
+	if i < 0 {
+		t.Fatal("the access unit has no start code")
+	}
+	if i > 0 && au[i-1] == 0 {
+		i--
+	}
+	return au[i:]
+}
+
+// #220, final wave (T2): an H.264 access unit ends at the packet with the marker bit (RFC 6184 §5.1), as a
+// VP8 frame does. A publisher that leaves between two NAL units of one access unit leaves every FU-A run
+// whole, so only the missing marker shows the cut: an IDR cut after its SPS/PPS STAP-A, and a multi-slice
+// access unit cut before its slices (the only NAL boundary a sealed one shows), are each a transport loss
+// (incomplete), never an E_SFRAME_* failure; LiveKit's blank frames that follow are sif, and a whole
+// multi-slice access unit still decrypts.
+func TestAnH264AccessUnitCutBetweenItsNALUnitsIsIncomplete(t *testing.T) {
+	t.Run("an IDR cut after its SPS/PPS STAP-A", func(t *testing.T) {
+		frames := h264Packets(t, 6)
+		if frames[0][0].Payload[0]&0x1f != 24 || len(frames[0]) < 2 {
+			t.Fatal("frame 0 of the fixture is not a STAP-A followed by the IDR")
+		}
+		q := []*rtp.Packet{frames[0][0], livekitBlankH264(t, frames[0][0].Timestamp)}
+		for _, pk := range frames[1:] {
+			q = append(q, pk...)
+		}
+		c := receivePackets(t, renumber(q))
+		n, dropped := c.Snapshot()
+		if want := map[string]uint64{"sif": 1, DropIncomplete: 1}; !maps.Equal(dropped, want) || n != 5 {
+			t.Fatalf("decrypted %d, dropped %v, samples %+v; want 5 and %v", n, dropped, c.DropSamples(), want)
+		}
+	})
+	t.Run("a multi-slice access unit cut before its slices", func(t *testing.T) {
+		p, err := newH264AUProvider("testdata/bars.h264")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		var aus [][]byte
+		for range 3 {
+			s, err := p.NextSample(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			aus = append(aus, s.Data)
+		}
+		nalStarts := func(pk []*rtp.Packet) int {
+			n := 0
+			for _, p := range pk {
+				if p.Payload[0]&0x1f != 28 || p.Payload[1]&0x80 != 0 {
+					n++
+				}
+			}
+			return n
+		}
+		// A sealed access unit keeps only its NAL headers up to the first slice header in the clear (protocol/05
+		// H.264): every later slice travels inside the first slice's escaped ciphertext, so the slices of a
+		// multi-slice unit show on the wire as one NAL unit, cut only inside its FU-A run. Its NAL boundaries on
+		// the wire are the ones before its first slice: here an SEI ahead of it, the cut a departure can leave.
+		twoSlices := append(append([]byte(nil), aus[1]...), lastNAL(t, aus[1])...)
+		if got := nalStarts(sealH264(t, twoSlices, 3000, 100)); got != 1 {
+			t.Fatalf("a sealed two-slice access unit starts %d NAL units on the wire, want 1", got)
+		}
+		sei := unhex(t, "0000000106060180"+"80")
+		whole := sealH264(t, append(append([]byte(nil), sei...), twoSlices...), 3000, 100)
+		cut := sealH264(t, append(append([]byte(nil), sei...), append(append([]byte(nil), aus[2]...), lastNAL(t, aus[2])...)...), 6000, 200)
+		if got := nalStarts(cut); got != 2 || cut[0].Payload[0]&0x1f != 6 {
+			t.Fatalf("the cut access unit starts %d NAL units on the wire (first type %d), want the SEI and the slices",
+				got, cut[0].Payload[0]&0x1f)
+		}
+		// The publisher left after the SEI, before the slices.
+		q := append(append([]*rtp.Packet(nil), whole...), cut[:1]...)
+		q = append(q, livekitBlankH264(t, 6000), livekitBlankH264(t, 9000))
+		c := receivePackets(t, renumber(q))
+		n, dropped := c.Snapshot()
+		if want := map[string]uint64{"sif": 2, DropIncomplete: 1}; !maps.Equal(dropped, want) || n != 1 {
+			t.Fatalf("decrypted %d, dropped %v, samples %+v; want 1 and %v", n, dropped, c.DropSamples(), want)
+		}
+	})
+}
+
+// depacketize marks a sample truncated unless each FU-A run in it goes from its start packet to its end
+// packet (#220), whatever the sample builder made of the packets around a loss.
+func TestASampleWithABrokenFUARunIsTruncated(t *testing.T) {
+	frames := h264Packets(t, 90)
+	var a, b []*rtp.Packet
+	for _, pk := range frames[1:] {
+		if fuaRun(pk) && len(pk) == 2 {
+			if a == nil {
+				a = pk
+			} else {
+				b = pk
+				break
+			}
+		}
+	}
+	if b == nil {
+		t.Fatal("the fixture has no two delta frames in FU-A runs")
+	}
+	single := frames[1]
+	if len(single) != 1 || single[0].Payload[0]&0x1f == 28 {
+		t.Fatal("frame 1 of the fixture is not a single-NAL packet")
+	}
+	for _, tc := range []struct {
+		name    string
+		packets []*rtp.Packet
+		want    bool
+	}{
+		{"a whole run", a, false},
+		{"a key unit (STAP-A, then the IDR's run)", frames[0], false},
+		{"a run without its end", a[:1], true},
+		{"a run without its start", a[1:], true},
+		{"a run cut by a new run", []*rtp.Packet{a[0], b[0], b[1]}, true},
+		{"a run cut by a single NAL", []*rtp.Packet{a[0], single[0]}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, truncated, ok := depacketize(webrtc.MimeTypeH264, tc.packets)
+			if !ok || truncated != tc.want {
+				t.Fatalf("truncated %v, ok %v; want %v, true", truncated, ok, tc.want)
+			}
+		})
+	}
 }

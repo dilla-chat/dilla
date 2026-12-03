@@ -37,7 +37,8 @@ server process with the voice calls; they are short-lived and never contain medi
    web3.10 left them) is ended, and the users with a current leaf in its group are marked away. A
    60-second grace follows; then a maintenance pass clears rows of users with no connection.
 
-`pending` is a device-scoped reason code: 0 none, 1 sweep, 2 AFK chosen elsewhere. A read of the
+`pending` is a device-scoped reason code: 0 none, 1 sweep, 2 AFK chosen elsewhere, 3 voice taken over by another device, 4 moved by a moderator
+(with `moved_to`), 5 disconnected by a moderator. A read of the
 snapshot does not consume it; it lasts until that device's next admission to any call, or 24
 hours. The client uses it to say "Moved to AFK" (1) or "You went AFK on another device." (2) and to
 not rejoin the cut call.
@@ -94,10 +95,12 @@ sequenceDiagram
 
 ## The snapshot and the frames
 
-`GET /v1/communities/{id}/afk` answers `[channel_id, timeout_seconds, [], pending, away]`. The third
-element is always empty (it held the occupants in web-3.8). `pending` is the calling device's
+`GET /v1/communities/{id}/afk` answers `[channel_id, timeout_seconds, [], pending, away, moved_to]`. The
+third element is always empty (it held the occupants in web-3.8). `pending` is the calling device's
 reason code (above). `away` is `[[user_id, since_ts]]`, ordered by user id, at most 1024 rows, and
-`[]` when the community has no AFK channel.
+`[]` when the community has no AFK channel. `moved_to` is the destination channel id of a moderator's
+move, set only while `pending` is 4 and the move is under two minutes old, else null (a device that reads
+later still learns it was moved, but joins nothing); a client that reads four or five elements is unaffected.
 
 Op 55 `afk_away` is `[community_id, user_id, since_ts]`, with `since_ts` 0 for "cleared". It goes
 to every live connection of every user who may view the AFK channel, only when a row was actually

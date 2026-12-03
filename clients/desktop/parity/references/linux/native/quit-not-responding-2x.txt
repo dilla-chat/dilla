@@ -16,7 +16,6 @@ ONLINE — 1
 11:08
 nic
 Dilla is not responding
-MC
 general
 Ada
 A Dilla window has not reported whether it is in use.	Quitting may end a call or discard text you have not	sent.
@@ -25,6 +24,7 @@ Ada
 idle
 AD
 AFK
+MC
 11:08
 lin
 OFFLINE — 2

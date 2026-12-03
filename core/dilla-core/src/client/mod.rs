@@ -323,6 +323,7 @@ fn remove_interaction_groups(provider: &DillaProvider) -> Result<u64, ClientErro
                         "app_messages",
                         "app_outbox",
                         "app_read_state",
+                        "app_thread_read_state",
                         "app_pins",
                         "app_reactions",
                         "app_authority",

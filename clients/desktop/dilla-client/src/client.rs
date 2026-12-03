@@ -32,8 +32,8 @@ use crate::state::messages::{build_timeline, decode_outbox, decode_timeline};
 use crate::state::removed::{REMOVALS_MAX, SelfRemoved, notices};
 use crate::state::unread::{build_badges, decode_activity};
 use crate::state::{
-    AccountPhase, AppState, Channel, ChannelId, CommunityId, ConnectionStatus, DeviceId, GroupId,
-    MessageId, TIMELINE_PAGE, UserId,
+    AccountPhase, AppState, Channel, ChannelId, CommunityId, ConnectionStatus, DeviceId,
+    DividerKey, GroupId, MessageId, TIMELINE_PAGE, UserId,
 };
 use crate::store::{StoreError, open_store};
 use crate::sync::api::{Api, CoreHandle, Identity, SessionError, try_core, with_core};
@@ -120,7 +120,7 @@ fn dialog_scoped<F: std::future::Future>(f: F) -> impl std::future::Future<Outpu
     }
 }
 
-fn now_s() -> u64 {
+pub(crate) fn now_s() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -141,6 +141,9 @@ enum Update {
     Loaded(u64, Box<Loaded>),
     Focus(Option<ChannelId>),
     MarkRead(ChannelId, oneshot::Sender<Result<(), ClientError>>),
+    /// "Mark unread" ([`Client::mark_unread`]): the channel's marker goes to just before the sequence number, and the
+    /// auto-read waits until focus moves.
+    MarkUnread(ChannelId, u64, oneshot::Sender<Result<(), ClientError>>),
     /// "Load earlier" ([`Client::load_earlier`]): an open channel's page grows by [`TIMELINE_PAGE`]; answered once the
     /// longer timeline is published.
     LoadEarlier(ChannelId, oneshot::Sender<Result<(), ClientError>>),
@@ -251,8 +254,17 @@ impl SyncHooks for Hooks {
         }
         let _ = self.tx.send(Update::Connection(event));
     }
-    fn community_changed(&self, _community: [u8; 16]) {
+    fn community_changed(&self, community: [u8; 16]) {
         let _ = self.tx.send(Update::Structure);
+        // Batch 4: a moderator's mute or deafen nudges the community (op 54); the moderation list is read again
+        // (R9: never from op 50's bits).
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            let moderation = crate::features::voice_moderation::VoiceModeration::new(inner.clone());
+            drop(inner.spawn(async move {
+                let _ = moderation.load(crate::state::CommunityId(community)).await;
+                Ok::<(), ClientError>(())
+            }));
+        }
     }
     fn area_frame(&self, area: Area, frame: Frame) {
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
@@ -437,11 +449,16 @@ impl Client {
         taps: Taps,
     ) -> Result<Client, ClientError> {
         let core: CoreHandle = Arc::new(Mutex::new(open_store(&cfg, kc.as_ref())?));
-        let identity = {
+        // The block list (device-local) is read with the identity, so the first snapshot already holds it: no ring or
+        // notification of a blocked person can come before it.
+        // A list that cannot be read is flagged, never taken for an empty one (final wave, T9).
+        let (identity, (blocked, blocked_unreadable)) = {
             let guard = core
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.identity().ok().and_then(|raw| Identity::decode(&raw))
+            let identity = guard.identity().ok().and_then(|raw| Identity::decode(&raw));
+            let blocked = crate::features::blocks::initial_blocked(guard.blocked_users());
+            (identity, blocked)
         };
         let Some(identity) = identity.filter(|i| i.phase == 2) else {
             return Err(ClientError::NoIdentity);
@@ -533,6 +550,8 @@ impl Client {
                 device_id: Some(DeviceId(device_id)),
                 username: identity.username.clone(),
             },
+            blocked,
+            blocked_unreadable,
             ..AppState::default()
         };
         let (state_tx, state_rx) = watch::channel(Arc::new(initial.clone()));
@@ -596,6 +615,8 @@ impl Client {
             own_user: user_id,
             own_device: device_id,
             focus: None,
+            held: None,
+            settling: None,
             pages: HashMap::new(),
             not_member: HashSet::new(),
             resyncing: HashSet::new(),
@@ -731,13 +752,35 @@ impl Client {
         let _ = self.inner.updates.send(Update::Focus(channel));
     }
 
-    /// Marks everything `channel` holds as read.
+    /// Marks everything `channel` holds as read: its top-level rows (a thread reply is read with its thread,
+    /// [`crate::features::threads::Threads::open`]).
     pub fn mark_read(&self, channel: ChannelId) -> oneshot::Receiver<Result<(), ClientError>> {
         let (tx, rx) = oneshot::channel();
         if self
             .inner
             .updates
             .send(Update::MarkRead(channel, tx))
+            .is_err()
+        {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(Err(ClientError::Stopped));
+            return rx;
+        }
+        rx
+    }
+
+    /// "Mark unread" from `seq` of `channel`: its read marker goes to `seq - 1` (the divider with it), and the channel is not
+    /// read again by focus or by new messages until focus moves to another channel.
+    pub fn mark_unread(
+        &self,
+        channel: ChannelId,
+        seq: u64,
+    ) -> oneshot::Receiver<Result<(), ClientError>> {
+        let (tx, rx) = oneshot::channel();
+        if self
+            .inner
+            .updates
+            .send(Update::MarkUnread(channel, seq, tx))
             .is_err()
         {
             let (tx, rx) = oneshot::channel();
@@ -986,6 +1029,11 @@ impl Inner {
             .send(Update::ApplyPublished(Box::new(f), tx))
             .map_err(|_| ClientError::Stopped)?;
         rx.await.unwrap_or(Err(ClientError::Stopped))
+    }
+
+    /// Reads `group`'s badges again (a marker moved).
+    pub(crate) fn reread(&self, group: [u8; 16]) {
+        let _ = self.updates.send(Update::Group(group));
     }
 
     /// The gateway's request transport (op 59/60) for areas that request over the socket.
@@ -1526,6 +1574,12 @@ struct Publisher {
     own_user: [u8; 16],
     own_device: [u8; 16],
     focus: Option<ChannelId>,
+    /// The channel "Mark unread" holds (top level): nothing marks it read until focus moves.
+    held: Option<DividerKey>,
+    /// A channel focused before the first ready (the launch's restored focus) whose backlog has not arrived: the first
+    /// rows that do are what the divider marks, so the divider is taken when they come, before the auto-read. Ends with
+    /// the capture or when focus moves.
+    settling: Option<ChannelId>,
     /// The open conversations and their pages (controller.ts `open`, `OpenChannel.limit`): a channel not listed reads one
     /// page.
     pages: HashMap<ChannelId, OpenPage>,
@@ -1753,11 +1807,48 @@ impl Publisher {
                         }
                     }
                     Update::Focus(channel) => {
+                        let moved = self.focus != channel;
                         self.focus = channel;
+                        if moved {
+                            // The divider and the hold are for the channel they were made in.
+                            self.state
+                                .dividers
+                                .retain(|k, _| k.thread.is_some() || Some(k.channel) == channel);
+                            if self.held.is_some_and(|h| Some(h.channel) != channel) {
+                                self.held = None;
+                            }
+                            self.settling = None;
+                        }
                         if let Some(c) = channel {
-                            let _ = self.mark_read(c).await;
+                            if self.held
+                                != Some(DividerKey {
+                                    channel: c,
+                                    thread: None,
+                                })
+                            {
+                                if moved {
+                                    self.capture_divider(c).await;
+                                    // Focus at launch comes before the backlog: wait for it to take the divider.
+                                    let key = DividerKey {
+                                        channel: c,
+                                        thread: None,
+                                    };
+                                    if self.state.connection.readies == 0
+                                        && !self.state.dividers.contains_key(&key)
+                                    {
+                                        self.settling = Some(c);
+                                    }
+                                }
+                                if self.settling != Some(c) {
+                                    let _ = self.mark_read(c).await;
+                                }
+                            }
                             groups.insert([0; 16]);
                         }
+                    }
+                    Update::MarkUnread(channel, seq, done) => {
+                        let _ = done.send(self.mark_unread(channel, seq).await);
+                        groups.insert([0; 16]);
                     }
                     Update::MarkRead(channel, done) => {
                         let _ = done.send(self.mark_read(channel).await);
@@ -1841,6 +1932,7 @@ impl Publisher {
                 }
                 while let Ok(update) = rx.try_recv() {
                     if let Update::MarkRead(_, done)
+                    | Update::MarkUnread(_, _, done)
                     | Update::LoadEarlier(_, done)
                     | Update::ApplyPublished(_, done) = update
                     {
@@ -2290,8 +2382,30 @@ impl Publisher {
         // A focused channel that changed is read as it changes.
         if let Some(focus) = self.focus
             && channels.contains(&focus.0)
+            && self.held
+                != Some(DividerKey {
+                    channel: focus,
+                    thread: None,
+                })
         {
-            let _ = self.mark_read(focus).await;
+            // A channel focused at launch holds its read marker until its backlog is visible: the group's head can run
+            // ahead of the rows a read shows, and marking it would read them before the divider took the marker.
+            let settled = if self.settling == Some(focus) {
+                self.capture_divider(focus).await;
+                let taken = self.state.dividers.contains_key(&DividerKey {
+                    channel: focus,
+                    thread: None,
+                });
+                if taken {
+                    self.settling = None;
+                }
+                taken
+            } else {
+                true
+            };
+            if settled {
+                let _ = self.mark_read(focus).await;
+            }
         }
         channels.extend(pages);
         self.refresh_channels(&channels).await;
@@ -2386,8 +2500,64 @@ impl Publisher {
         ))
     }
 
-    /// controller.ts `markRead`: the marker goes to the group's head (the core clamps it), so the thread replies the
-    /// main timeline does not list are read too.
+    /// Keeps the channel's read marker as it stands, as its divider, when it holds unread top-level rows: called as the
+    /// view opens, before [`Self::mark_read`] moves the marker.
+    async fn capture_divider(&mut self, channel: ChannelId) {
+        let rows = self.engine.groups().await;
+        let Some(group) = channel_group(channel, &rows)
+            .filter(|g| g.state != 4)
+            .map(|g| g.group_id)
+        else {
+            return;
+        };
+        let read = try_core(&self.core, move |c| {
+            let unread = c
+                .activity()
+                .ok()
+                .and_then(|raw| decode_activity(&raw).ok())
+                .is_some_and(|a| a.iter().any(|r| r.group_id == group && r.unread > 0));
+            (unread, c.read_marker(&group))
+        })
+        .await;
+        if let Ok((true, Ok(marker))) = read {
+            self.state.dividers.insert(
+                DividerKey {
+                    channel,
+                    thread: None,
+                },
+                marker,
+            );
+        }
+    }
+
+    /// "Mark unread" ([`Client::mark_unread`]): the marker moves to `seq - 1`; for the focused channel the divider moves with
+    /// it and the auto-read is held.
+    async fn mark_unread(&mut self, channel: ChannelId, seq: u64) -> Result<(), ClientError> {
+        let rows = self.engine.groups().await;
+        let Some(group) = channel_group(channel, &rows)
+            .filter(|g| g.state != 4)
+            .map(|g| g.group_id)
+        else {
+            return Err(ClientError::UnknownChannel);
+        };
+        let (marker, now) = (seq.saturating_sub(1), now_s());
+        try_core(&self.core, move |c| c.set_read_marker(&group, marker, now))
+            .await
+            .map_err(|e| ClientError::Sync(e.to_string()))?
+            .map_err(|e| ClientError::Sync(e.code.to_owned()))?;
+        if self.focus == Some(channel) {
+            let key = DividerKey {
+                channel,
+                thread: None,
+            };
+            self.state.dividers.insert(key, marker);
+            self.held = Some(key);
+        }
+        Ok(())
+    }
+
+    /// controller.ts `markRead`: the marker goes to the group's head (the core clamps it). Top level only: a thread's
+    /// replies have their own markers ([`crate::features::threads::Threads::open`]).
     async fn mark_read(&self, channel: ChannelId) -> Result<(), ClientError> {
         let rows = self.engine.groups().await;
         let Some(group) = channel_group(channel, &rows)

@@ -104,7 +104,13 @@ type awayEnv struct {
 
 func newAwayEnv(t *testing.T) *awayEnv {
 	t.Helper()
-	p := newPendingEnv(t)
+	return newAwayEnvRepo(t, nil)
+}
+
+// newAwayEnvRepo is newAwayEnv over newMembershipCallEnvRepo's wrap.
+func newAwayEnvRepo(t *testing.T, wrap func(store.Repository) store.Repository) *awayEnv {
+	t.Helper()
+	p := newPendingEnvRepo(t, wrap)
 	a := &awayEnv{pendingEnv: p, away: &awayGW{}, owner: p.e.sess[p.ownerTok].UserID, offline: map[id.ID]bool{}}
 	p.calls.WithAFKAway(a.away, a.connected)
 	t.Cleanup(p.calls.StopAFK)
@@ -170,8 +176,8 @@ func afkAwayOf(t *testing.T, e *env, cid id.ID, tok string) []awayEntry {
 	}
 	var raw []cbor.RawMessage
 	mustUnmarshal(t, body, &raw)
-	if len(raw) != 5 {
-		t.Fatalf("AFK snapshot has %d elements, want 5 (%x)", len(raw), body)
+	if len(raw) != 6 {
+		t.Fatalf("AFK snapshot has %d elements, want 6 (%x)", len(raw), body)
 	}
 	var out []awayEntry
 	mustUnmarshal(t, raw[4], &out)

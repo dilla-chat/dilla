@@ -433,6 +433,8 @@ pub mod rank {
             manage_messages: has(perm::MANAGE_MESSAGES),
             create_invite: has(perm::CREATE_INVITE),
             manage_roles: has(perm::MANAGE_ROLES),
+            mute_members: has(perm::MUTE_MEMBERS),
+            move_members: has(perm::MOVE_MEMBERS),
             loaded: true,
             everyone_id: None,
         }
@@ -1641,6 +1643,19 @@ mod tests {
 
     /// Integration item (Task 11 + 14): the threads area's send gate is fed the viewer's resolved channel bits; while the
     /// roles slice is not read the bits are unknown (`None`, which allows), and an overwrite denying send takes it away.
+    #[test]
+    fn access_of_reads_mute_and_move_members() {
+        use super::rank::access_of;
+        let none = access_of(0, 1, false);
+        assert!(!none.mute_members && !none.move_members);
+        let mute = access_of(u64::from(super::perm::MUTE_MEMBERS), 1, false);
+        assert!(mute.mute_members && !mute.move_members);
+        let mv = access_of(u64::from(super::perm::MOVE_MEMBERS), 1, false);
+        assert!(!mv.mute_members && mv.move_members);
+        let owner = access_of(0, super::rank::OWNER_TOP, true);
+        assert!(owner.mute_members && owner.move_members);
+    }
+
     #[test]
     fn the_viewer_s_channel_bits_come_from_the_roles_slice() {
         use crate::features::roles::{perm, viewer_channel_bits};

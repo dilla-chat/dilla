@@ -259,6 +259,22 @@ fn the_microphone_sender_is_bound_as_it_attaches_and_an_unbound_sender_sends_not
     testing::release(other);
 }
 
+/// Final wave (T12): a microphone publish that failed forgets the track it expected, so failed republish tries do not
+/// pile up expectations, and a sender that attaches under that id later is not bound to the microphone slot.
+#[test]
+fn a_forgotten_local_track_is_not_bound_when_it_attaches() {
+    let f = call();
+    f.media.expect_local("mic-failed", Slot::Microphone);
+    f.media.forget_local("mic-failed");
+    let tx = testing::attach(true, false, "mic-failed");
+    testing::frame(tx, "audio/opus", OPUS, false);
+    assert!(
+        testing::take_emitted(tx).is_empty(),
+        "forgotten: unbound, never sent"
+    );
+    testing::release(tx);
+}
+
 /// Task 17 fix (WB security I1, session.ts `dropKeys`): an epoch the core's gate refused drops every media key: nothing
 /// is sealed under the old epoch (a removed member must not keep hearing this device), and a received frame is not
 /// opened, until the next epoch is installed.

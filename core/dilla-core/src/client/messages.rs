@@ -511,6 +511,9 @@ fn decode_bot_send_row(bytes: &[u8]) -> Result<BotSendRow, ClientError> {
     Ok(row)
 }
 
+/// One row of the mention rescan: seq, sender, body, stored flag, reply target.
+type RescanRow = (i64, [u8; 16], String, i64, Option<[u8; 16]>);
+
 type BotSendOperationTuple = (
     [u8; 16],
     [u8; 16],
@@ -617,8 +620,8 @@ impl ClientCore {
         out.ok_or_else(|| ClientError::new(E_CORE_STORAGE, "the read produced no value"))
     }
 
-    /// Advance this device's read marker, clamped to the group's current head.
-    pub fn mark_read(&mut self, id: &[u8; 16], seq: u64, now: u64) -> Result<(), ClientError> {
+    /// The group's head clamp for a marker, after the own-identity and group-state checks.
+    fn marker_target(&self, id: &[u8; 16], seq: u64, now: u64) -> Result<(i64, i64), ClientError> {
         self.own()?;
         let now = checked("now", now)?;
         let row = self.read(|c| group_row(c, id))?.ok_or_else(not_found)?;
@@ -629,7 +632,14 @@ impl ClientCore {
             ));
         }
         let target = seq.min((row.next_seq - 1) as u64);
-        let target = checked("seq", target)?;
+        Ok((checked("seq", target)?, now))
+    }
+
+    /// Advance this device's read marker, clamped to the group's current head. It covers the
+    /// group's top-level rows only; a thread's replies have their own marker
+    /// (`mark_thread_read`). Forward only: `set_read_marker` moves it back.
+    pub fn mark_read(&mut self, id: &[u8; 16], seq: u64, now: u64) -> Result<(), ClientError> {
+        let (target, now) = self.marker_target(id, seq, now)?;
         self.write(|_, u| {
             u.with_conn(|c| {
                 c.execute(
@@ -644,27 +654,123 @@ impl ClientCore {
         })
     }
 
-    /// Per-group unread and mention counts for joined or resyncing groups.
+    /// Sets the group's read marker to `min(seq, head)`, lower or higher ("Mark unread").
+    pub fn set_read_marker(
+        &mut self,
+        id: &[u8; 16],
+        seq: u64,
+        now: u64,
+    ) -> Result<(), ClientError> {
+        let (target, now) = self.marker_target(id, seq, now)?;
+        self.write(|_, u| {
+            u.with_conn(|c| {
+                c.execute(
+                    "INSERT INTO app_read_state (group_id, last_read_seq, last_read_at) VALUES (?1, ?2, ?3) \
+                     ON CONFLICT (group_id) DO UPDATE SET last_read_seq = excluded.last_read_seq, \
+                     last_read_at = excluded.last_read_at",
+                    params![id.as_slice(), target, now],
+                )?;
+                Ok(())
+            })?;
+            Ok(())
+        })
+    }
+
+    /// The group's read marker; 0 when there is none.
+    pub fn read_marker(&self, id: &[u8; 16]) -> Result<u64, ClientError> {
+        self.own()?;
+        self.read_one(|c| {
+            Ok(c.query_row(
+                "SELECT last_read_seq FROM app_read_state WHERE group_id = ?1",
+                [id.as_slice()],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .unwrap_or(0) as u64)
+        })
+    }
+
+    fn write_thread_marker(
+        &mut self,
+        id: &[u8; 16],
+        root: &[u8; 16],
+        seq: u64,
+        now: u64,
+        forward_only: bool,
+    ) -> Result<(), ClientError> {
+        let (target, now) = self.marker_target(id, seq, now)?;
+        let sql = if forward_only {
+            "INSERT INTO app_thread_read_state (group_id, root, last_read_seq, last_read_at) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT (group_id, root) DO UPDATE SET last_read_seq = MAX(last_read_seq, excluded.last_read_seq), \
+             last_read_at = excluded.last_read_at"
+        } else {
+            "INSERT INTO app_thread_read_state (group_id, root, last_read_seq, last_read_at) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT (group_id, root) DO UPDATE SET last_read_seq = excluded.last_read_seq, \
+             last_read_at = excluded.last_read_at"
+        };
+        self.write(|_, u| {
+            u.with_conn(|c| {
+                c.execute(sql, params![id.as_slice(), root.as_slice(), target, now])?;
+                Ok(())
+            })?;
+            Ok(())
+        })
+    }
+
+    /// Advance one thread's read marker, clamped to the group's head; forward only.
+    pub fn mark_thread_read(
+        &mut self,
+        id: &[u8; 16],
+        root: &[u8; 16],
+        seq: u64,
+        now: u64,
+    ) -> Result<(), ClientError> {
+        self.write_thread_marker(id, root, seq, now, true)
+    }
+
+    /// Sets one thread's read marker to `min(seq, head)`, lower or higher.
+    pub fn set_thread_read_marker(
+        &mut self,
+        id: &[u8; 16],
+        root: &[u8; 16],
+        seq: u64,
+        now: u64,
+    ) -> Result<(), ClientError> {
+        self.write_thread_marker(id, root, seq, now, false)
+    }
+
+    /// One thread's read marker; 0 when there is none.
+    pub fn thread_read_marker(&self, id: &[u8; 16], root: &[u8; 16]) -> Result<u64, ClientError> {
+        self.own()?;
+        self.read_one(|c| {
+            Ok(c.query_row(
+                "SELECT last_read_seq FROM app_thread_read_state WHERE group_id = ?1 AND root = ?2",
+                [id.as_slice(), root.as_slice()],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .unwrap_or(0) as u64)
+        })
+    }
+
+    /// Per-group unread and mention counts for joined or resyncing groups. `unread` and the
+    /// last-row fields count top-level rows against the group marker; `mentions` adds each
+    /// thread's unread mentions against that thread's own marker (the channel's mention badge
+    /// covers its threads, its unread count does not).
     pub fn activity(&self) -> Result<Vec<u8>, ClientError> {
         let own = self.own()?;
         type ActivityRow = ([u8; 16], i64, i64, i64, i64, i64);
         let rows: Vec<ActivityRow> = self.read(|c| {
-            let mut stmt = c.prepare(
-                "SELECT g.group_id, \
-                 (SELECT COUNT(*) FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 \
-                    AND m.sender_user <> ?1 AND m.seq > COALESCE(r.last_read_seq, 0)), \
-                 (SELECT COUNT(*) FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 \
-                    AND m.sender_user <> ?1 AND m.seq > COALESCE(r.last_read_seq, 0) AND m.mention = 1), \
-                 COALESCE((SELECT m.seq FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 \
-                    AND m.sender_user <> ?1 AND m.seq > COALESCE(r.last_read_seq, 0) ORDER BY m.seq DESC LIMIT 1), 0), \
-                 COALESCE((SELECT m.recv_ts FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 \
-                    AND m.sender_user <> ?1 AND m.seq > COALESCE(r.last_read_seq, 0) ORDER BY m.seq DESC LIMIT 1), 0), \
-                 COALESCE(r.last_read_seq, 0) \
-                 FROM app_groups g LEFT JOIN app_read_state r ON r.group_id = g.group_id \
-                 WHERE g.state IN (2, 3) ORDER BY g.group_id",
-            )?;
+            let mut stmt = c.prepare(&activity_sql())?;
             stmt.query_map([own.user_id.as_slice()], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
             })?
             .collect::<Result<Vec<_>, _>>()
             .map_err(Into::into)
@@ -682,6 +788,176 @@ impl ClientCore {
         }
         Ok(e.into_vec())
     }
+
+    /// Blocks `user` on this device; a repeat keeps the first `since`. Blocking yourself is
+    /// refused.
+    pub fn block_user(&mut self, user: &[u8; 16], now: u64) -> Result<(), ClientError> {
+        let own = self.own()?;
+        if &own.user_id == user {
+            return Err(ClientError::new(E_CORE_INPUT, "cannot block yourself"));
+        }
+        let now = checked("now", now)?;
+        self.write(|_, u| {
+            u.with_conn(|c| {
+                c.execute(
+                    "INSERT OR IGNORE INTO app_blocked_users (user_id, since) VALUES (?1, ?2)",
+                    params![user.as_slice(), now],
+                )?;
+                Ok(())
+            })?;
+            Ok(())
+        })
+    }
+
+    /// Lifts a block; unblocking a user who is not blocked is a no-op.
+    pub fn unblock_user(&mut self, user: &[u8; 16]) -> Result<(), ClientError> {
+        self.own()?;
+        self.write(|_, u| {
+            u.with_conn(|c| {
+                c.execute(
+                    "DELETE FROM app_blocked_users WHERE user_id = ?1",
+                    [user.as_slice()],
+                )?;
+                Ok(())
+            })?;
+            Ok(())
+        })
+    }
+
+    /// The block list: CBOR `[[user_id, since]…]`, ordered by user id.
+    pub fn blocked_users(&self) -> Result<Vec<u8>, ClientError> {
+        self.own()?;
+        let rows: Vec<([u8; 16], i64)> = self.read(|c| {
+            let mut stmt =
+                c.prepare("SELECT user_id, since FROM app_blocked_users ORDER BY user_id")?;
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(Into::into)
+        })?;
+        let mut e = Encoder::new();
+        e.array(rows.len());
+        for (user, since) in rows {
+            e.array(2).bytes(&user).uint(since as u64);
+        }
+        Ok(e.into_vec())
+    }
+
+    /// The mentions inbox: shown type-0 rows flagged as a mention (a token, `@everyone` or a reply
+    /// to me) from other, unblocked users in joined or resyncing groups, newest first by
+    /// `(recv_ts, group_id, seq)`, strictly below the cursor (`before_ts` 0 starts from the
+    /// newest). CBOR `[[group_id, seq, msg_id, thread_root|null, sender_user, recv_ts, unread,
+    /// excerpt]…]`; `unread` is against the row's own marker, its thread's or its group's.
+    pub fn mentions(
+        &self,
+        before_ts: u64,
+        before_group: &[u8; 16],
+        before_seq: u64,
+        limit: u32,
+    ) -> Result<Vec<u8>, ClientError> {
+        let own = self.own()?;
+        if !(1..=50).contains(&limit) {
+            return Err(ClientError::new(E_CORE_INPUT, "limit out of range"));
+        }
+        let clamp = |v: u64| v.min(i64::MAX as u64) as i64;
+        type MentionRow = (
+            [u8; 16],
+            i64,
+            [u8; 16],
+            Option<[u8; 16]>,
+            Vec<u8>,
+            i64,
+            i64,
+            String,
+        );
+        let rows: Vec<MentionRow> = self.read(|c| {
+            let mut stmt = c.prepare(&mentions_sql())?;
+            stmt.query_map(
+                params![
+                    own.user_id.as_slice(),
+                    clamp(before_ts),
+                    before_group.as_slice(),
+                    clamp(before_seq),
+                    limit
+                ],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                },
+            )?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Into::into)
+        })?;
+        let mut e = Encoder::new();
+        e.array(rows.len());
+        for (group, seq, msg, root, sender, ts, unread, body) in rows {
+            e.array(8).bytes(&group).uint(seq as u64).bytes(&msg);
+            match root {
+                Some(r) => e.bytes(&r),
+                None => e.null(),
+            };
+            e.bytes(&sender)
+                .uint(ts as u64)
+                .uint(unread as u64)
+                .text(&fold::excerpt(&body));
+        }
+        Ok(e.into_vec())
+    }
+
+    /// The group's threads with an unread reply from another user, each against its own marker:
+    /// CBOR `[[root_msg_id, unread, mentions, last_read_seq]…]`, ordered by root.
+    pub fn thread_activity(&self, id: &[u8; 16]) -> Result<Vec<u8>, ClientError> {
+        let own = self.own()?;
+        let thread = format!("(m.thread_id IS NOT NULL AND {HELD_ROOT})");
+        let rows: Vec<([u8; 16], i64, i64, i64)> = self.read(|c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT m.thread_id, COUNT(*), COALESCE(SUM(m.mention), 0), \
+                 COALESCE((SELECT t.last_read_seq FROM app_thread_read_state t \
+                           WHERE t.group_id = m.group_id AND t.root = m.thread_id), 0) AS lr \
+                 FROM app_messages m WHERE m.group_id = ?1 AND m.status = 0 AND m.type = 0 AND {thread} \
+                 AND m.sender_user <> ?2 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.seq > lr GROUP BY m.thread_id ORDER BY m.thread_id"
+            ))?;
+            stmt.query_map(params![id.as_slice(), own.user_id.as_slice()], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Into::into)
+        })?;
+        let mut e = Encoder::new();
+        e.array(rows.len());
+        for (root, unread, mentions, last_read_seq) in rows {
+            e.array(4)
+                .bytes(&root)
+                .uint(unread as u64)
+                .uint(mentions as u64)
+                .uint(last_read_seq as u64);
+        }
+        Ok(e.into_vec())
+    }
+}
+
+/// True when `reply_to` names a held message `own` sent (a reply to me counts as a mention); false
+/// for an unheld target. Computed at store time, as the token flag is.
+pub(super) fn replies_to_me(
+    c: &rusqlite::Connection,
+    group: &[u8; 16],
+    reply_to: Option<&[u8; 16]>,
+    own: &[u8; 16],
+) -> Result<bool, StorageError> {
+    let Some(target) = reply_to else {
+        return Ok(false);
+    };
+    Ok(
+        super::fold::resolve(c, group, target)?
+            .is_some_and(|t| t.sender_user.as_ref() == Some(own)),
+    )
 }
 /// `before_seq` as SQLite's bound (a value above its signed range is later than every stored
 /// sequence, so 0: from the newest), after the page size's range check (1..=200).
@@ -2345,23 +2621,26 @@ impl ClientCore {
             let roles = own_roles_of(c, group_id)?;
             // Every gated token (@everyone, @here, a role) starts "<@"; a direct mention of me
             // reads the same under any view, so recomputing it changes nothing.
-            let rows: Vec<(i64, [u8; 16], String, i64)> = {
+            let rows: Vec<RescanRow> = {
                 let mut q = c.prepare(
-                    "SELECT seq, sender_user, body, mention FROM app_messages WHERE group_id = ?1 \
+                    "SELECT seq, sender_user, body, mention, reply_to FROM app_messages WHERE group_id = ?1 \
                      AND status = 0 AND type = 0 AND sender_user IS NOT NULL AND sender_user <> ?2 \
                      AND instr(body, '<@') > 0",
                 )?;
                 q.query_map(params![g, own.user_id.as_slice()], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
                 })?
                 .collect::<Result<_, _>>()?
             };
-            for (seq, sender, body, was) in rows {
+            for (seq, sender, body, was, reply_to) in rows {
                 if !every_sender && broadcast_changed.binary_search(&sender).is_err() {
                     continue;
                 }
                 let ok = broadcast_ok(c, group_id, &sender)?;
-                let now = i64::from(mentions_me_gated(&body, &own.user_id, &roles, &new_m, ok));
+                let now = i64::from(
+                    mentions_me_gated(&body, &own.user_id, &roles, &new_m, ok)
+                        || replies_to_me(c, group_id, reply_to.as_ref(), &own.user_id)?,
+                );
                 if now != was {
                     c.execute(
                         "UPDATE app_messages SET mention = ?3 WHERE group_id = ?1 AND seq = ?2",
@@ -2372,6 +2651,48 @@ impl ClientCore {
             Ok(())
         })
     }
+}
+
+/// [`ClientCore::activity`]'s statement: per joined or resyncing group, the unread top-level rows, the unread mentions
+/// (top level against the group marker, plus each thread's against its own marker), and the newest unread row.
+pub(super) fn activity_sql() -> String {
+    let top = format!("(m.thread_id IS NULL OR NOT {HELD_ROOT})");
+    let thread = format!("(m.thread_id IS NOT NULL AND {HELD_ROOT})");
+    format!(
+        "SELECT g.group_id, \
+                 (SELECT COUNT(*) FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.seq > COALESCE(r.last_read_seq, 0)), \
+                 (SELECT COUNT(*) FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.seq > COALESCE(r.last_read_seq, 0) AND m.mention = 1) \
+                 + (SELECT COUNT(*) FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {thread} \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.mention = 1 AND m.seq > COALESCE((SELECT t.last_read_seq \
+                    FROM app_thread_read_state t WHERE t.group_id = m.group_id AND t.root = m.thread_id), 0)), \
+                 COALESCE((SELECT m.seq FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.seq > COALESCE(r.last_read_seq, 0) ORDER BY m.seq DESC LIMIT 1), 0), \
+                 COALESCE((SELECT m.recv_ts FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.seq > COALESCE(r.last_read_seq, 0) ORDER BY m.seq DESC LIMIT 1), 0), \
+                 COALESCE(r.last_read_seq, 0) \
+                 FROM app_groups g LEFT JOIN app_read_state r ON r.group_id = g.group_id \
+                 WHERE g.state IN (2, 3) ORDER BY g.group_id"
+    )
+}
+
+/// [`ClientCore::mentions`]'s statement: the mentions inbox page before `(?2, ?3, ?4)`, newest first.
+pub(super) fn mentions_sql() -> String {
+    format!(
+        "SELECT x.group_id, x.seq, x.msg_id, x.root, x.sender_user, x.recv_ts, \
+                 x.seq > COALESCE(CASE WHEN x.root IS NOT NULL THEN (SELECT t.last_read_seq \
+                    FROM app_thread_read_state t WHERE t.group_id = x.group_id AND t.root = x.root) \
+                    ELSE (SELECT r.last_read_seq FROM app_read_state r WHERE r.group_id = x.group_id) END, 0), \
+                 COALESCE(x.edit_body, x.body) \
+                 FROM (SELECT m.group_id, m.seq, m.msg_id, m.sender_user, m.recv_ts, m.edit_body, m.body, \
+                    CASE WHEN m.thread_id IS NOT NULL AND {HELD_ROOT} THEN m.thread_id END AS root \
+                    FROM app_messages m JOIN app_groups g ON g.group_id = m.group_id \
+                    WHERE g.state IN (2, 3) AND m.status = 0 AND m.type = 0 AND m.mention = 1 \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) \
+                    AND (?2 = 0 OR (m.recv_ts, m.group_id, m.seq) < (?2, ?3, ?4))) x \
+                 ORDER BY x.recv_ts DESC, x.group_id DESC, x.seq DESC LIMIT ?5"
+    )
 }
 
 #[cfg(test)]
@@ -2896,5 +3217,43 @@ mod bot_send_intent_tests {
         let accepted = receipt(ATTEMPT, &upload, 1, Some(&response));
         assert!(core.bot_send_receipt(&OPERATION, &accepted).is_err());
         assert!(core.send_confirm(&message, &response).is_err());
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod query_plan_tests {
+    use super::*;
+
+    fn plan(c: &rusqlite::Connection, sql: &str) -> String {
+        let mut st = c
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("prepare");
+        let n = st.parameter_count();
+        let nulls = std::iter::repeat_n(rusqlite::types::Null, n);
+        let rows = st
+            .query_map(rusqlite::params_from_iter(nulls), |r| r.get::<_, String>(3))
+            .expect("plan");
+        rows.map(|r| r.expect("detail"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Final wave (I7, T3): the mention badges and the mentions inbox read only the rows that mention this account, by
+    /// an index of their own, instead of scanning every message of a group (activity's thread mentions) or of the store
+    /// (the inbox page). The indexes are additive: a migrated store has them, and an older client ignores them.
+    #[test]
+    fn the_mention_reads_use_their_indexes() {
+        let c = rusqlite::Connection::open_in_memory().expect("open");
+        super::super::schema::migrate_conn(&c).expect("migrate");
+        let activity = plan(&c, &activity_sql());
+        assert!(
+            activity.contains("USING INDEX app_messages_mentions "),
+            "activity's mention counts:\n{activity}"
+        );
+        let inbox = plan(&c, &mentions_sql());
+        assert!(
+            inbox.contains("USING INDEX app_messages_mentions_by_ts"),
+            "the mentions inbox:\n{inbox}"
+        );
     }
 }

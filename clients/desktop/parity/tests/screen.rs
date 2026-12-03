@@ -9,7 +9,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use dilla_parity::fixture;
-use dilla_parity::screen::{TEXT_FRINGE_PX, assert_screen, assert_screen_with, text_mask};
+use dilla_parity::screen::{TEXT_FRINGE_PX, assert_screen, text_mask};
 use dilla_parity::{Driver, NoReply, Os, ParityFailure, RgbaImage, TextMask, assert_parity_masked};
 
 fn parity() -> PathBuf {
@@ -18,6 +18,13 @@ fn parity() -> PathBuf {
 
 fn fixture_path(name: &str) -> PathBuf {
     parity().join("fixtures").join(format!("{name}.json"))
+}
+
+/// The GPUI golden of a screen whose web frame was retired (`native/<name, / as ->`): the negative controls' reference.
+fn golden(name: &str) -> PathBuf {
+    parity()
+        .join("references/linux/native")
+        .join(format!("{}-2x.png", name.replace('/', "-")))
 }
 
 fn reference(name: &str) -> PathBuf {
@@ -271,26 +278,26 @@ fn a_reference_shot_from_another_fixture_is_refused() {
     // The sidecar records the digest of the fixture file the shot was made from.
     let dir = tempfile::tempdir().unwrap();
     let copy = dir.path().join("parity");
-    for rel in ["fixtures/shell", "references/linux/shell"] {
+    for rel in ["fixtures/diagnostics", "references/linux/diagnostics"] {
         std::fs::create_dir_all(copy.join(rel)).unwrap();
     }
-    let text = std::fs::read_to_string(fixture_path("shell/channel-view-b")).unwrap();
+    let text = std::fs::read_to_string(fixture_path("diagnostics/section")).unwrap();
     std::fs::write(
-        copy.join("fixtures/shell/channel-view-b.json"),
-        text.replace("morning", "evening"),
+        copy.join("fixtures/diagnostics/section.json"),
+        format!("{text} "),
     )
     .unwrap();
     std::fs::copy(
-        reference("shell/channel-view-b"),
-        copy.join("references/linux/shell/channel-view-b-2x.png"),
+        reference("diagnostics/section"),
+        copy.join("references/linux/diagnostics/section-2x.png"),
     )
     .unwrap();
     std::fs::copy(
-        parity().join("references/linux/shell/channel-view-b.shot.json"),
-        copy.join("references/linux/shell/channel-view-b.shot.json"),
+        parity().join("references/linux/diagnostics/section.shot.json"),
+        copy.join("references/linux/diagnostics/section.shot.json"),
     )
     .unwrap();
-    match assert_screen(&copy.join("fixtures/shell/channel-view-b.json")) {
+    match assert_screen(&copy.join("fixtures/diagnostics/section.json")) {
         Err(ParityFailure::Reference { reason, .. }) => {
             assert!(
                 reason.contains("another version of this fixture"),
@@ -309,25 +316,57 @@ fn a_reference_shot_from_another_fixture_is_refused() {
 fn a_missing_sidecar_is_a_reference_failure() {
     let dir = tempfile::tempdir().unwrap();
     let copy = dir.path().join("parity");
-    for rel in ["fixtures/shell", "references/linux/shell"] {
+    for rel in ["fixtures/diagnostics", "references/linux/diagnostics"] {
         std::fs::create_dir_all(copy.join(rel)).unwrap();
     }
     std::fs::copy(
-        fixture_path("shell/channel-view-b"),
-        copy.join("fixtures/shell/channel-view-b.json"),
+        fixture_path("diagnostics/section"),
+        copy.join("fixtures/diagnostics/section.json"),
     )
     .unwrap();
     std::fs::copy(
-        reference("shell/channel-view-b"),
-        copy.join("references/linux/shell/channel-view-b-2x.png"),
+        reference("diagnostics/section"),
+        copy.join("references/linux/diagnostics/section-2x.png"),
     )
     .unwrap();
-    match assert_screen(&copy.join("fixtures/shell/channel-view-b.json")) {
+    match assert_screen(&copy.join("fixtures/diagnostics/section.json")) {
         Err(ParityFailure::Reference { reason, .. }) => {
             assert!(reason.contains("no sidecar"), "{reason}");
         }
         other => panic!("a reference with no sidecar must be refused, got {other:?}"),
     }
+}
+
+/// Every fixture retired from its web frame (`retired-web-frames.txt`) has its fixture file and its GPUI golden with its
+/// text sidecar: a typo or a deleted golden would otherwise send the screen to a missing file at test time only.
+#[test]
+fn every_retired_web_frame_has_its_golden() {
+    let list = std::fs::read_to_string(parity().join("retired-web-frames.txt")).unwrap();
+    let mut problems = Vec::new();
+    let mut count = 0;
+    for name in list
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        count += 1;
+        let g = golden(name);
+        let txt = g.with_file_name(format!("{}-2x.txt", name.replace('/', "-")));
+        for (what, path) in [
+            ("fixture", fixture_path(name)),
+            ("golden", g),
+            ("sidecar", txt),
+        ] {
+            if !path.exists() {
+                problems.push(format!("{name}: no {what} at {}", path.display()));
+            }
+        }
+        if reference(name).exists() {
+            problems.push(format!("{name}: its web frame is still there"));
+        }
+    }
+    assert!(count > 0, "the list names no fixture");
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 /// A copy of the channel-view fixture with `edit` applied to its JSON, written to a temp file.
@@ -360,7 +399,7 @@ fn a_route_the_app_cannot_draw_fails_the_launch() {
     for (route, phase) in [
         ("/settings", "ready"),
         ("/welcome", "ready"),
-        ("/activity", "ready"),
+        ("/you", "ready"),
     ] {
         let (_dir, path) = variant(|j| {
             j["route"] = route.into();
@@ -443,7 +482,7 @@ fn recolour(img: &RgbaImage, from: [u8; 3], to: [u8; 3]) -> (RgbaImage, u64) {
 )]
 fn wrong_fill_colour_fails() {
     let (shot, mask) = shoot("shell/channel-view-b", &[]);
-    let reference = reference("shell/channel-view-b");
+    let reference = golden("shell/channel-view-b");
     // Positive control: the honest frame passes.
     assert_parity_masked(&shot, &reference, Os::current(), &mask).unwrap();
     // The panel surface one token step off (BG_2 to BG_3): far under the chrome gate's delta, so only the colour gate sees it.
@@ -465,7 +504,7 @@ fn wrong_fill_colour_fails() {
 )]
 fn wrong_border_colour_fails() {
     let (shot, mask) = shoot("shell/channel-view-b", &[]);
-    let reference = reference("shell/channel-view-b");
+    let reference = golden("shell/channel-view-b");
     assert_parity_masked(&shot, &reference, Os::current(), &mask).unwrap();
     // Every hairline one token step off (HAIRLINE to HAIRLINE_2).
     let (wrong, changed) = recolour(&shot, HAIRLINE, HAIRLINE_2);
@@ -485,10 +524,12 @@ fn wrong_border_colour_fails() {
     ignore = "references are Linux and macOS only"
 )]
 fn fallback_font_fails() {
-    let result = assert_screen_with(
-        &fixture_path("shell/channel-view-b"),
+    // Against the GPUI golden: the web frame of `shell/channel-view-b` is retired (the rail change, 2026-12-02).
+    let (shot, mask) = shoot(
+        "shell/channel-view-b",
         &[("DILLA_AUTOMATION_FALLBACK_FONT", "1")],
     );
+    let result = assert_parity_masked(&shot, &golden("shell/channel-view-b"), Os::current(), &mask);
     assert!(
         matches!(result, Err(ParityFailure::Pixels { .. })),
         "a fallback face must fail the whole-frame gate, got {result:?}"
@@ -505,12 +546,7 @@ fn parity_negative_controls_measured() {
         return;
     }
     for name in ["shell/channel-view", "shell/channel-view-b"] {
-        let golden = if name == "shell/channel-view" {
-            parity().join("references/linux/native/shell-channel-view-2x.png")
-        } else {
-            reference(name)
-        };
-        let reference = image::open(golden).unwrap().to_rgba8();
+        let reference = image::open(golden(name)).unwrap().to_rgba8();
         let (shot, mask) = shoot(name, &[]);
         let line = |label: &str, frame: &RgbaImage, mask: &TextMask| {
             dilla_parity::screen::measure_line(&format!("{name}+{label}"), frame, &reference, mask)

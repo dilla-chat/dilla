@@ -276,6 +276,12 @@ impl CallMedia {
         self.lock().expected_local.insert(track_id.to_owned(), slot);
     }
 
+    /// Forgets a local track [`CallMedia::expect_local`] announced whose publish failed: it is never bound as it
+    /// attaches, and a failed try leaves no expectation behind.
+    pub fn forget_local(&self, track_id: &str) {
+        self.lock().expected_local.remove(track_id);
+    }
+
     /// Binds a sender transformer to a slot. Refused when the handle is already bound.
     pub fn bind_local(&self, handle: u64, slot: Slot) -> Result<(), MediaError> {
         self.bind(handle, Binding::Local(slot))

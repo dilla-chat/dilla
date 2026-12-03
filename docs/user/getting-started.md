@@ -325,11 +325,16 @@ for them. This cannot be undone." The screen announces "{name} moved." after a m
 
 ### Permissions that do nothing yet
 
-Some permissions are in the editor so that a later version can use them. In this version these have no effect:
-**manage messages**, **view audit log**, **mute members**, **move members** and **manage nicknames**. **add
-reactions** has no effect in channels the host cannot read. The rest work, with two caveats:
+Some permissions are in the editor so that a later version can use them. In this version only **manage nicknames**
+has no effect: no route changes another member's nickname. **add reactions** has no effect in channels the host cannot
+read. The rest work, with these notes:
 
-- **send messages** and **bypass slow mode** now work, and the host checks them: it refuses a post from a person
+- **manage messages** removes anyone's message for everyone, with a reason ([Members](#members)).
+- **view audit log** opens **Moderation log** in the server settings: the Bot's sealed log of moderation cases, which
+  now includes voice actions. The instance's own audit log is for the instance's admins.
+- **mute members** and **move members** moderate voice: see [Moderating voice](voice.md#moderating-voice).
+
+- **send messages** and **bypass slow mode** work, and the host checks them: it refuses a post from a person
   without **send messages**, and in a channel with slow mode it makes everyone without **bypass slow mode** wait. See
   [Slow mode, announcement channels and threads](#slow-mode-announcement-channels-and-threads). Pins and
   @everyone are still checked only by members' apps ([Who checks the rules](#who-checks-the-rules)).
@@ -494,7 +499,9 @@ A thread keeps the replies to one message together, out of the channel's main co
 - **Threads** in the channel header opens the last thread you opened in this channel, or the most recently active
   thread if you have not opened one. With no threads, the thread aside says “No threads yet”.  A thread whose first message is unavailable says “The message that started this thread cannot be shown here.”
 - Replies in a thread do not appear in the channel, but they still count as unread and as mentions. Opening the channel
-  marks its thread replies read; a thread has no unread count of its own.
+  does not read the threads: each thread has its own unread count and mention count in the thread list, and stays unread
+  until you open it. A channel's unread count counts top-level messages only, and its mention badge includes mentions
+  in its threads. **Mark unread** is in a thread reply's menu too.
 - **Threads** also works in a direct message and a group direct message. Open a thread from its reply chip, from
   **reply in thread** or from a search result; on a computer it opens in the side column, and a direct message has no
   member list beside it. The header of a direct message stays the name and topic, with no buttons.
@@ -743,7 +750,8 @@ From left to right:
   channel](#add-a-channel)). Text channels open here. Voice channels sit in the same list ([One channel
   list](#one-channel-list)), and one click joins one ([Voice, calls and media files](voice.md)). Channels the
   server can read ("Readable by this server") are listed, and selecting one shows "This channel does not open here
-  yet". An unread channel has a badge, and mentions have their own count. Opening a channel marks it read.
+  yet". An unread channel has a badge, and mentions have their own count. Opening a channel marks it read, and the channel
+  opens with a **New messages** line above the first message you had not read ([Catching up](#catching-up)).
 - **The conversation.** The channel's name at the top, with **Threads** and **Members** buttons at the right ([The header](#the-header)), the messages, and the message field
   ("message #general") with **send**. Each message shows the author's display name, and the time. Click the author's name or
   avatar to open their profile card ([Members](#members)). A message is at most 4000 bytes; in the last 400 the field shows
@@ -759,9 +767,10 @@ app](screenshots/shell-reconnecting.png)
 
 ### Home and direct messages
 
-The **@** tile at the top of the rail opens your direct messages, The sidebar then lists
-your direct messages instead of a server's channels, and the **@** tile stays selected until you pick a server. A direct
-message with unread messages has a dot in that list. A link to a direct message opens it with **@** selected too.
+The first tile of the rail (the messages glyph) opens your direct messages. The sidebar then lists
+your direct messages instead of a server's channels, and the tile stays selected until you pick a server. A direct
+message with unread messages has a dot in that list. A link to a direct message opens it with that tile selected too.
+The **@** tile under it is your mentions inbox ([Catching up](#catching-up)).
 
 ![Home: the @ tile selected and the list of direct messages, Mira with an unread dot and Björn](screenshots/dms-home.png)
 
@@ -1036,17 +1045,44 @@ If you changed your account's identity key from another device, a device still o
 
 A channel with unread messages shows how many are new ("1 new"), and mentions have their own count. A server's tile in
 the rail shows a count only for mentions. A direct message with unread messages has a dot in the direct-message list
-([Home and direct messages](#home-and-direct-messages)); the **@** tile carries no count yet. Opening a channel or a
-direct message marks it read. Your own messages, from any of your devices, never count as unread.
+([Home and direct messages](#home-and-direct-messages)). The **@** tile carries the number of unread mentions across
+all your servers and direct messages. Opening a channel or a
+direct message marks it read. Your own messages, from any of your devices, never count as unread. Read state is kept on
+each device: reading on one does not read on another.
 
-Under the **@** tile, choose **message someone** ("Pick a member of this server."), choose **message** next
+### Catching up
+
+- **New messages.** When you open a channel or a direct message with unread messages, a line "New messages" sits above
+  the first one you had not read.
+- **Jump to first unread.** A pill "Jump to first unread" appears while the line is out of sight; press it, or press
+  **Shift+Page Up**, to go there.
+- **Mark unread.** A message's menu has **mark unread**: the conversation counts as unread from that message on. It is
+  in a thread reply's menu too.
+- **Threads.** Each thread has its own unread count and stays unread until you open it. A channel's unread count counts
+  top-level messages only; its mention badge includes mentions inside its threads.
+- **Mentions.** A reply to one of your messages counts as a mention.
+- **The @ tile and the mentions inbox.** The **@** tile in the rail shows the number of unread mentions across your
+  servers and direct messages. It opens the mentions inbox, newest first, 25 at a time (**Show older mentions** loads
+  the next page). Opening a mention opens its channel or thread, at the message, and reads it.
+
+![The mentions inbox: the @ tile selected, mentions from #general and a direct message, the newest first](screenshots/activity-inbox.png)
+
+![A channel with the New messages line above the first unread message](screenshots/messages-new-divider.png)
+
+Under the direct-message tile, choose **message someone** ("Pick a member of this server."), choose **message** next
 to a person and write. A direct message someone else starts appears at once. Direct messages stay
-reachable when you are in no server, or when a server did not load: the **@** tile is still
+reachable when you are in no server, or when a server did not load: the direct-message tile is still
 there, and the channel list says what is wrong. Starting a new one needs a server, because the list of
 people comes from it.
 
 ![A direct message with Mira: her name, @mira and her status in the header, the conversation, and the message field
 with GIF](screenshots/dms-conversation.png)
+
+**Group direct messages.** In the picker, choose several people (Space, or a click, ticks a row; "{n} chosen" counts
+them) and press **Start group**. A group holds up to 25 people, you included, and its members are fixed when it is made.
+It is named after its members, "A, B, C +n" when the names do not fit.
+
+![The direct-message picker with two people chosen and Start group](screenshots/dms-picker-group.png)
 
 Settings → **Notifications** ("What reaches you, and how.") has a row for the server you are in, "Notify me for" with
 **All**, **Mentions** or **Nothing**; **@everyone and @here** ("Notify when someone allowed to use them"); **Desktop
@@ -1348,6 +1384,22 @@ changed device is a member until it’s removed." and has no **Compare**.
 A device that fails the checks pauses sending in the conversations that hold it: the message field says "A device in
 this conversation failed the identity check. Sending is paused here until it’s removed."
 
+### Blocking
+
+Block someone from their profile card or the person menu (**Block**, **Unblock**), or see everyone you have blocked in
+Settings → **Privacy**, under "Blocked people".
+
+- Their calls never ring you, they raise no notification, and their messages count nowhere: not as unread, not as
+  mentions.
+- A one-to-one direct message with them leaves your list, and comes back when you unblock. A group direct message stays,
+  with their messages collapsed as "Blocked message — show".
+- In a voice channel you share, you still hear them. Their tile is marked "Blocked", and its menu has a one-click
+  **Mute for me**. Unblocking does not undo that mute: unmute them yourself if you want to hear them.
+- They are not told, and nothing is sent to the server. The list is kept on this device only: another device of yours
+  has its own.
+
+![Settings → Privacy with the Blocked people list](screenshots/user-settings-privacy-blocked.png)
+
 ### Search
 
 ![The search window with "bridge" typed: three messages from #general, each with its author and time, and
@@ -1420,9 +1472,8 @@ second copy, so two copies never fight over one conversation.
 - Roles and private channels: the host refuses posts from people without **send messages** and enforces slow mode, but
   pins and mentioning everyone are checked only by members' apps, and the role view is not verified by the group
   ([Who checks the rules](#who-checks-the-rules)). People who gain a channel see only messages sent after they join
-  it. Five permissions have no effect yet ([Permissions that do nothing yet](#permissions-that-do-nothing-yet)).
-- Threads show their first 200 replies, a thread cannot start on a reply, and there is no unread count for a thread on
-  its own. Direct messages sent before this release have no threads. An older desktop app (before 0.1.0-beta.3) shows
+  it. One permission, manage nicknames, has no effect yet ([Permissions that do nothing yet](#permissions-that-do-nothing-yet)).
+- Threads show their first 200 replies and a thread cannot start on a reply. Direct messages sent before this release have no threads. An older desktop app (before 0.1.0-beta.3) shows
   thread replies in direct messages flat, and a message of more than four files, until it is updated.
 - Voice, calls and audio and video files have limits of their own: see [Voice, calls and media
   files](voice.md#known-limits).

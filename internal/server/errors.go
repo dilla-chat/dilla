@@ -84,6 +84,9 @@ const (
 	// CodeNotBotChannel is 409: a webhook's target channel is not a Bot channel of its community (Bot v2 task 13),
 	// at create time or, after an unmark, on every POST. Mark the channel again or pick a Bot channel.
 	CodeNotBotChannel Code = "E_NOT_BOT_CHANNEL"
+	// CodeBotNotMovable is 409: a moderator's move (POST …/voice/{user_id}/move) names the managed Bot, whose
+	// runtime does not follow a move. Nothing is cut; disconnect or mute the Bot instead.
+	CodeBotNotMovable Code = "E_BOT_NOT_MOVABLE"
 	// CodeProvisionalOutsidePairing is protocol/02 § Device sessions item 4:
 	// a provisional session reaching anything but its one pairing group.
 	CodeProvisionalOutsidePairing Code = "E_PROVISIONAL_OUTSIDE_PAIRING"
@@ -158,7 +161,7 @@ func (e *Error) Status() int {
 		return http.StatusForbidden
 	case CodeNotFound, CodeKeyPackagesExhausted:
 		return http.StatusNotFound
-	case CodeGroupExists, CodeCommitConflict, CodeRemovePending, CodeCallFull, CodeCallSharersFull, CodeCallNotAlone, CodeGroupClosed, CodeBotDuplicate, CodeNotBotChannel:
+	case CodeGroupExists, CodeCommitConflict, CodeRemovePending, CodeCallFull, CodeCallSharersFull, CodeCallNotAlone, CodeGroupClosed, CodeBotDuplicate, CodeNotBotChannel, CodeBotNotMovable:
 		return http.StatusConflict
 	case CodePruned, CodeInviteInvalid, CodeBotKeyStale:
 		return http.StatusGone

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1034,5 +1035,154 @@ func TestMemberTimeoutIsReadAtTheFeedsClock(t *testing.T) {
 	}
 	if !slices.Equal(got, []uint64{uint64(until)}) {
 		t.Fatalf("snapshot member_timeout = %v, want [%d]", got, until)
+	}
+}
+
+// voiceEventsOf is the kind 11 events of frames, each with whether it was ringed (a live frame) or not (a snapshot's).
+func voiceEventsOf(t *testing.T, frames []gateway.Frame) ([]feedEvent, []bool) {
+	t.Helper()
+	var out []feedEvent
+	var ringed []bool
+	for i, ev := range decodeFeed(t, frames) {
+		if ev.kind == gateway.BotEventVoiceModeration {
+			out = append(out, ev)
+			ringed = append(ringed, frames[i].Replay)
+		}
+	}
+	return out, ringed
+}
+
+// Batch 4 Task 10: a moderator's server mute reaches the Bot once, as one ringed kind 11 voice_moderation event with
+// the stored event's id, the actor, the target, the action, the (community-wide, so all-zero) channel, no destination
+// and the time.
+func TestAVoiceActionReachesTheBotOnce(t *testing.T) {
+	m := newMembershipCallEnvWithoutLoop(t)
+	gw := &feedGateway{frames: map[id.ID][]gateway.Frame{}}
+	feed := api.NewBotFeed(t.Context(), api.BotFeedOptions{Repo: m.e.Repo, Gateway: gw, Log: slog.New(slog.DiscardHandler), Clock: m.e.Clk})
+	t.Cleanup(feed.Stop)
+	m.calls.WithVoiceModerationFeed(feed)
+	device := id.New()
+	s := &feedStream{installation: id.New(), community: m.cid, device: device}
+	feed.BotIdentified(s)
+	drain := func() {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		if err := feed.Drain(ctx); err != nil {
+			t.Fatalf("Drain: %v", err)
+		}
+	}
+	drain()
+	if !s.finished {
+		t.Fatal("the cold-start snapshot did not finish")
+	}
+	gw.take(device)
+
+	m.mustVoiceMod(t, m.member, 1, 0)
+	drain()
+	events, ringed := voiceEventsOf(t, gw.take(device))
+	if len(events) != 1 {
+		t.Fatalf("one server mute sent %d voice_moderation events, want 1", len(events))
+	}
+	stored, err := m.e.Repo.ListVoiceModerationEvents(t.Context(), m.cid, 0, 0, 10)
+	if err != nil || len(stored) != 1 {
+		t.Fatalf("stored events %d (%v), want 1", len(stored), err)
+	}
+	owner, err := id.Parse(m.ownerTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := events[0]
+	if len(ev.body) != 8 {
+		t.Fatalf("voice_moderation has %d elements, want 8", len(ev.body))
+	}
+	if !ringed[0] {
+		t.Fatal("a live voice_moderation is not ringed")
+	}
+	if feedID(t, ev.body[0]) != m.cid || feedID(t, ev.body[1]) != stored[0].EventID || feedID(t, ev.body[2]) != owner ||
+		feedID(t, ev.body[3]) != m.member || feedUint(t, ev.body[4]) != uint64(api.VoiceModMute) || !feedID(t, ev.body[5]).IsZero() ||
+		feedUint(t, ev.body[7]) != uint64(m.e.Clk.Now().Unix()) {
+		t.Fatalf("voice_moderation names the wrong community, event, actor, target, action, channel or time")
+	}
+	if !bytes.Equal(ev.body[6], []byte{0xf6}) {
+		t.Fatalf("a mute's to_channel_id is %x, want null", []byte(ev.body[6]))
+	}
+	// Nothing changed: nothing more is sent.
+	if status, _ := putVoiceMod(m.e, m.cid, m.member, m.ownerTok, 1, 0); status != http.StatusNoContent {
+		t.Fatalf("repeated PUT = %d", status)
+	}
+	drain()
+	if again, _ := voiceEventsOf(t, gw.take(device)); len(again) != 0 {
+		t.Fatalf("an unchanged PUT sent %d more voice_moderation events", len(again))
+	}
+}
+
+// Batch 4 Task 10: a Bot's snapshot replays its community's voice actions of the last 30 days (so an action taken while
+// it was offline still reaches the log), at most the newest 200, before snapshot_end and never ringed; a later action
+// goes out live, alone.
+func TestTheSnapshotReplaysRecentVoiceActions(t *testing.T) {
+	f := newFeedFixture(t)
+	ctx := t.Context()
+	now := f.deps.Clock.Now().Unix()
+	const day = 86400
+	put := func(at int64, action uint8, to *id.ID) store.VoiceModerationEventRow {
+		t.Helper()
+		row := store.VoiceModerationEventRow{EventID: id.New(), CommunityID: f.community, Actor: f.owner.ID, Target: f.member.User.ID,
+			ChannelID: id.New(), ToChannelID: to, Action: action, At: at}
+		seq, err := f.deps.Repo.PutVoiceModerationEvent(ctx, row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row.Seq = seq
+		return row
+	}
+	put(now-31*day, api.VoiceModDisconnect, nil)
+	dest := id.New()
+	recent := []store.VoiceModerationEventRow{put(now-29*day, api.VoiceModMove, &dest), put(now-day, api.VoiceModDisconnect, nil)}
+	s := f.identify(t)
+	all := decodeFeed(t, s.sent)
+	events, ringed := voiceEventsOf(t, s.sent)
+	if len(events) != 2 {
+		t.Fatalf("the snapshot replayed %d voice actions, want the 2 of the last 30 days", len(events))
+	}
+	for i, ev := range events {
+		if ringed[i] {
+			t.Fatal("a snapshot's voice_moderation is ringed")
+		}
+		if feedID(t, ev.body[1]) != recent[i].EventID || feedUint(t, ev.body[4]) != uint64(recent[i].Action) ||
+			feedID(t, ev.body[5]) != recent[i].ChannelID || feedUint(t, ev.body[7]) != uint64(recent[i].At) {
+			t.Fatalf("snapshot voice action %d is not the stored event %d", i, i)
+		}
+	}
+	if feedID(t, events[0].body[6]) != dest {
+		t.Fatal("the move's to_channel_id is not its destination")
+	}
+	if all[len(all)-1].kind != gateway.BotEventSnapshotEnd {
+		t.Fatal("the voice actions are not before snapshot_end")
+	}
+	f.gw.take(f.botDevice)
+
+	// The Bot's view is now the newest event: a new action goes out live, alone.
+	later := put(now, api.VoiceModMute, nil)
+	f.feed.VoiceModerationChanged(f.community)
+	f.drain(t)
+	live, liveRinged := voiceEventsOf(t, f.gw.take(f.botDevice))
+	if len(live) != 1 || !liveRinged[0] || feedID(t, live[0].body[1]) != later.EventID {
+		t.Fatalf("after the snapshot a new action sent %d events, want the one, ringed", len(live))
+	}
+
+	// 250 recent actions: the next snapshot carries the newest 200, oldest first.
+	var many []store.VoiceModerationEventRow
+	for i := range 250 {
+		many = append(many, put(now-int64(250-i), api.VoiceModMute, nil))
+	}
+	s = f.identify(t)
+	events, _ = voiceEventsOf(t, s.sent)
+	if len(events) != 200 {
+		t.Fatalf("the snapshot replayed %d voice actions, want the newest 200", len(events))
+	}
+	for i, ev := range events {
+		if feedID(t, ev.body[1]) != many[50+i].EventID {
+			t.Fatalf("snapshot voice action %d is not the stored event %d", i, 50+i)
+		}
 	}
 }

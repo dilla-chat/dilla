@@ -27,7 +27,13 @@ type pendingEnv struct {
 
 func newPendingEnv(t *testing.T) *pendingEnv {
 	t.Helper()
-	b := newMembershipCallEnvWithoutLoop(t)
+	return newPendingEnvRepo(t, nil)
+}
+
+// newPendingEnvRepo is newPendingEnv over newMembershipCallEnvRepo's wrap.
+func newPendingEnvRepo(t *testing.T, wrap func(store.Repository) store.Repository) *pendingEnv {
+	t.Helper()
+	b := newMembershipCallEnvRepo(t, false, wrap)
 	afk, _ := afkPointer(t, b.e, b.cid)
 	if err := b.e.Repo.SetCommunityAFK(t.Context(), b.cid, store.CommunityAFK{ChannelID: &afk, TimeoutSeconds: 60}); err != nil {
 		t.Fatal(err)

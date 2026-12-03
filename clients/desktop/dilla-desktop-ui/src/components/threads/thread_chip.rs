@@ -12,7 +12,7 @@ use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
 use crate::text::line;
-use crate::tokens::{color, radius, text};
+use crate::tokens::{color, font, radius, text};
 
 /// `height: 1.5rem`, `margin-top: 0.25rem`, padding 0 0.5rem, gap 0.375rem, the glyph 12px.
 const HEIGHT: f32 = 24.0;
@@ -33,6 +33,7 @@ pub struct ThreadChip {
     id: ElementId,
     label: SharedString,
     last: Option<SharedString>,
+    unread: Option<SharedString>,
     focus: Option<FocusHandle>,
     on_open: Option<Open>,
 }
@@ -44,6 +45,7 @@ impl ThreadChip {
             id: id.into(),
             label: label.into(),
             last: None,
+            unread: None,
             focus: None,
             on_open: None,
         }
@@ -51,6 +53,12 @@ impl ThreadChip {
 
     pub fn last(mut self, last: impl Into<SharedString>) -> Self {
         self.last = Some(last.into());
+        self
+    }
+
+    /// The thread's unread count as the chip prints it ("2 new"), in the accent after the label.
+    pub fn unread(mut self, unread: impl Into<SharedString>) -> Self {
+        self.unread = Some(unread.into());
         self
     }
 
@@ -71,10 +79,13 @@ impl RenderOnce for ThreadChip {
         let size = text::XS;
         let lh = crate::text::root_line_height(size);
         // Named by what it shows: "2 replies", then the last reply's time.
-        let name = match &self.last {
+        let mut name = match &self.last {
             Some(last) => format!("{}, {last}", self.label),
             None => self.label.to_string(),
         };
+        if let Some(unread) = &self.unread {
+            name = format!("{name}, {unread}");
+        }
         let mut chip = div()
             .id(self.id)
             .a11y(Role::Button, name)
@@ -95,6 +106,11 @@ impl RenderOnce for ThreadChip {
                     .color(color::ACCENT),
             )
             .child(line(self.label, size, lh, color::ACCENT));
+        if let Some(unread) = self.unread {
+            chip = chip.child(
+                line(format!("· {unread}"), size, lh, color::ACCENT).weight(font::WEIGHT_LABEL),
+            );
+        }
         if let Some(last) = self.last {
             chip = chip.child(line(format!("· {last}"), size, lh, color::FG_3));
         }

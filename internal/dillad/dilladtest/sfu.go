@@ -219,6 +219,37 @@ func (h *Host) mountSFU(mux *http.ServeMux) {
 		h.setWithheld(body.Event, body.On)
 		w.WriteHeader(http.StatusNoContent)
 	})
+	// POST /debug/sfu/permission {"room","identity","speak"} sets a connected participant's grant through LiveKit's
+	// RoomService as the voice moderation does (sfu.PublishGrant(speak, false, false): subscribe stays): speak false
+	// revokes the microphone and unpublishes it, true grants it again. A media test drives the revoke and the regrant
+	// with it (Task 12); 404 when the room does not hold the identity.
+	mux.HandleFunc("POST /debug/sfu/permission", func(w http.ResponseWriter, r *http.Request) {
+		if h.sfu == nil {
+			http.Error(w, "this host runs no SFU (start it with -sfu)", http.StatusNotFound)
+			return
+		}
+		var body struct {
+			Room     string `json:"room"`
+			Identity string `json:"identity"`
+			Speak    bool   `json:"speak"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		if body.Room == "" || body.Identity == "" {
+			http.Error(w, "room and identity are both required", http.StatusBadRequest)
+			return
+		}
+		err := h.sfu.UpdatePermission(r.Context(), body.Room, body.Identity, sfu.PublishGrant(body.Speak, false, false))
+		switch {
+		case errors.Is(err, sfu.ErrNoParticipant):
+			http.Error(w, err.Error(), http.StatusNotFound)
+		case err != nil:
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	})
 	mux.HandleFunc("POST /debug/sfu/token", func(w http.ResponseWriter, r *http.Request) {
 		if h.sfu == nil {
 			http.Error(w, "this host runs no SFU (start it with -sfu)", http.StatusNotFound)

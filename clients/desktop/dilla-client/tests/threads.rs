@@ -266,11 +266,16 @@ async fn thread_mention_badges_channel_reply_stays_out() {
         .await
         .unwrap()
         .expect("queued");
-    let s = wait_for(&a, WAIT, "an unread count without a mention", |s| {
-        s.unread.get(&general).is_some_and(|b| b.unread > 0)
+    // A thread reply is counted in its thread, never in the channel's unread count (batch 4).
+    a.threads().track(general);
+    let s = wait_for(&a, WAIT, "an unread reply on the thread's summary", |s| {
+        s.threads
+            .summary(general, root)
+            .is_some_and(|x| x.unread == 1)
     })
     .await;
-    assert_eq!(s.unread[&general].mentions, 0);
+    assert_eq!(s.unread_of(general), 0);
+    assert_eq!(s.unread.get(&general).map_or(0, |b| b.mentions), 0);
 
     let ada = dilla_client::testing::host::hex(&pa.user_id);
     b.threads()
@@ -306,11 +311,20 @@ async fn thread_mention_badges_channel_reply_stays_out() {
     .await;
     assert_eq!(s.unread[&general].mentions, 1);
 
-    // Ada opens #general: its thread chip reads 2 and reading clears the badge.
+    // Ada opens #general: its thread chip reads 2, and the thread's mention stays until the thread itself is read.
     a.focus(Some(general));
-    a.threads().track(general);
-    let s = wait_for(&a, WAIT, "the chip's count of 2 and a read channel", |s| {
-        count_of(s, general, root) == 2 && s.unread.get(&general).is_none_or(|b| b.mentions == 0)
+    let s = wait_for(&a, WAIT, "the chip's count of 2", |s| {
+        count_of(s, general, root) == 2
+    })
+    .await;
+    assert_eq!(s.unread[&general].mentions, 1);
+    a.threads()
+        .open(general, root)
+        .await
+        .unwrap()
+        .expect("opens");
+    let s = wait_for(&a, WAIT, "the thread read and its badge cleared", |s| {
+        s.unread.get(&general).is_none_or(|b| b.mentions == 0)
     })
     .await;
     assert!(

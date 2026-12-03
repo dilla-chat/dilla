@@ -12,11 +12,11 @@ Direct messages
 Mira
 ringing Mira
 call code
-MC
 Mira
 MI
 @mira
 Ada (you)
+MC
 Mira
 This is the start of your conversation.
 ›

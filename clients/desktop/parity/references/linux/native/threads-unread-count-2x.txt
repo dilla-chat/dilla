@@ -1,0 +1,63 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+3
+Thread
+Midgard Crew
+#general · 2 new
+1 online
+·
+0 in voice
+Mira
+11:08
+MI
+I pushed the fix for the	sealed-command retry
+general
+AFK
+MC
+3 REPLIES
+Ada
+11:08
+AD
+looking now
+NEW MESSAGES
+Björn
+11:08
+BJ
+same here
+Mira
+11:08
+MI
+thanks both
+Welcome to #general
+This is the start of #general.
+TODAY
+Ada
+AD
+11:08
+morning, the release branch is green again
+1 reply
+· last 11:08
+Mira
+MI
+11:08
+I pushed the fix for the sealed-command retry
+3 replies
+· 2 new
+· last 11:08
+Björn
+BJ
+11:08
+on it, give me ten minutes
+›
+Message #general
+send ↵
+Ada
+⇧↵ new line
+›
+Reply in thread
+AD
+idle

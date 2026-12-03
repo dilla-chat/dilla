@@ -135,7 +135,13 @@ pub(crate) const STATE_PRIOR: &str = "state_prior";
 /// - `app_authority`, `app_authority_known`, `app_authority_mentionable`: see `APP_AUTHORITY`.
 /// - `app_outbox.state`: 0 queued, 1 in_flight, 2 failed.
 /// - `app_outbox.epoch`: the epoch send_encrypt framed the message in; read by send_confirm.
-/// - `app_read_state`: the device-local read marker of a group, never lowered.
+/// - `app_read_state`: the device-local read marker of a group's top-level rows; `mark_read`
+///   never lowers it, `set_read_marker` may ("Mark unread").
+/// - `app_thread_read_state` (`THREAD_READ_SCHEMA`): the device-local read marker of one thread,
+///   keyed by (group, root msg id). Seeded once (meta `thread_read_v1`) for every held root with
+///   a reply from its group's `app_read_state`, so an upgrade marks nothing unread.
+/// - `app_blocked_users` (`BLOCKED_USERS_SCHEMA`): the device-local block list, per account; a
+///   blocked sender's rows count in no unread, mention or thread badge and are not in the inbox.
 /// - `app_settings`: device-local settings.
 ///
 /// `APP_SCHEMA` runs on v1 and v2 stores before their migrations, so indexes naming migrated
@@ -524,6 +530,56 @@ pub(crate) fn refuse_newer(c: &rusqlite::Connection) -> Result<(), StorageError>
     }
 }
 
+/// The per-thread read markers (see the doc block above `APP_SCHEMA`).
+pub(super) const THREAD_READ_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS app_thread_read_state (
+  group_id      BLOB    NOT NULL CHECK (length(group_id) = 16),
+  root          BLOB    NOT NULL CHECK (length(root) = 16),
+  last_read_seq INTEGER NOT NULL DEFAULT 0,
+  last_read_at  INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (group_id, root)
+) WITHOUT ROWID;
+";
+
+/// The device-local block list (see the doc block above `APP_SCHEMA`).
+pub(super) const BLOCKED_USERS_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS app_blocked_users (
+  user_id BLOB    PRIMARY KEY CHECK (length(user_id) = 16),
+  since   INTEGER NOT NULL
+) WITHOUT ROWID;
+";
+
+/// The rows that mention this account, by group and by arrival (batch 4 final wave, I7/T3): `activity()`'s thread
+/// mention count seeks a group's mentions instead of reading every row of the group, and the mentions inbox pages by
+/// `(recv_ts, group_id, seq)` instead of reading every row of the store. Partial, so they hold only mention rows; the
+/// first also names the filter's columns, so the planner (with no statistics) prefers it to the primary key.
+/// Additive, with no schema bump: an older client ignores them, and a downgrade keeps working.
+pub(super) const MENTION_INDEXES: &str = "
+CREATE INDEX IF NOT EXISTS app_messages_mentions ON app_messages (group_id, mention, type, status, seq)
+  WHERE mention = 1 AND type = 0 AND status = 0;
+CREATE INDEX IF NOT EXISTS app_messages_mentions_by_ts ON app_messages (recv_ts, group_id, seq)
+  WHERE mention = 1 AND type = 0 AND status = 0;
+";
+
+/// Seeds `app_thread_read_state` from each group's marker, for every held root with a reply.
+fn seed_thread_read(c: &rusqlite::Connection) -> Result<(), StorageError> {
+    if meta_get(c, "thread_read_v1")?.is_some() {
+        return Ok(());
+    }
+    // A store with no `thread_id` column holds no threads.
+    if !has_column(c, "app_messages", "thread_id")? {
+        return meta_put(c, "thread_read_v1", &[1]);
+    }
+    c.execute_batch(&format!(
+        "INSERT OR IGNORE INTO app_thread_read_state (group_id, root, last_read_seq, last_read_at) \
+         SELECT r.group_id, t.root, r.last_read_seq, r.last_read_at FROM app_read_state r \
+         JOIN (SELECT DISTINCT m.group_id AS group_id, m.thread_id AS root FROM app_messages m \
+               WHERE m.type = 0 AND m.thread_id IS NOT NULL AND {}) t ON t.group_id = r.group_id",
+        super::messages::HELD_ROOT
+    ))?;
+    meta_put(c, "thread_read_v1", &[1])
+}
+
 /// Refuses a newer store untouched (`refuse_newer`), then runs `APP_SCHEMA`, then v1-to-v2,
 /// v2-to-v3, the v4 repairs and v4-to-v5 as needed. Returns the version it found before migrating, at most
 /// `APP_SCHEMA_SUPPORTED`; the caller's unit runs the appropriate backfills.
@@ -573,6 +629,10 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     if found <= 6 {
         meta_put(c, SCHEMA, &[6])?;
     }
+    c.execute_batch(THREAD_READ_SCHEMA)?;
+    seed_thread_read(c)?;
+    c.execute_batch(BLOCKED_USERS_SCHEMA)?;
+    c.execute_batch(MENTION_INDEXES)?;
     c.execute_batch(BOT_INTENTS_SCHEMA)?;
     if found <= 7 {
         meta_put(c, SCHEMA, &[7])?;

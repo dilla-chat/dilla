@@ -93,6 +93,8 @@ const WELCOME_TILE: f32 = 42.0;
 const WELCOME_TITLE_GAP: f32 = 10.0;
 const DIVIDER_PAD: f32 = 4.0;
 const DIVIDER_GAP: f32 = 10.0;
+/// The "jump to first unread" pill's distance from the log's top edge.
+const PILL_TOP: f32 = 8.0;
 /// MessageLog.css `.d-message-log__earlier`: the 32px button (Button.css `.d-btn`); its `margin-bottom:
 /// var(--group-gap)` steps with the density ([`Density::group_gap`]).
 const EARLIER_HEIGHT: f32 = 32.0;
@@ -174,6 +176,57 @@ pub fn centred_offset(top: f32, height: f32, viewport: f32, inner: f32) -> f32 {
     (top + height / 2.0 - viewport / 2.0).clamp(0.0, (inner - viewport).max(0.0))
 }
 
+/// The first item of the log the reader has not read: `state Ok`, not their own, and stored after `last_read` (the read
+/// marker the view opened with). The "new messages" divider sits above it.
+pub fn divider_before(items: &[TimelineItem], last_read: u64) -> Option<usize> {
+    items.iter().position(|i| {
+        i.state == TimelineItemState::Ok && !i.own && i.seq.is_some_and(|s| s > last_read)
+    })
+}
+
+/// Where the first unread message is, in the rows the log holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnreadAt {
+    /// Nothing the log holds is unread.
+    None,
+    /// The row at this index is the first unread: the divider is above it.
+    Row(usize),
+    /// Every row the log holds is after the marker and the history has more: the first unread is further back.
+    Earlier,
+}
+
+/// [`divider_before`] for loaded rows (`has_earlier`: the history holds more before them). The divider is only certain once
+/// the rows hold the read boundary: one at or before the marker, or the history's true start; until then the first unread
+/// may be in the rows not loaded.
+pub fn unread_among(items: &[TimelineItem], has_earlier: bool, last_read: u64) -> UnreadAt {
+    let Some(i) = divider_before(items, last_read) else {
+        return UnreadAt::None;
+    };
+    let boundary = !has_earlier || items.iter().any(|i| i.seq.is_some_and(|s| s <= last_read));
+    if boundary {
+        UnreadAt::Row(i)
+    } else {
+        UnreadAt::Earlier
+    }
+}
+
+/// [`unread_among`] for a loaded timeline.
+pub fn unread_at(timeline: &Timeline, last_read: u64) -> UnreadAt {
+    unread_among(&timeline.items, timeline.has_earlier, last_read)
+}
+
+/// The log's "new messages" divider for `channel`: the marker its view opened with ([`dilla_client::state::DividerKey`]).
+fn unread_in(state: &AppState, channel: ChannelId) -> UnreadAt {
+    let key = dilla_client::state::DividerKey {
+        channel,
+        thread: None,
+    };
+    match (state.dividers.get(&key), state.timelines.get(&channel)) {
+        (Some(marker), Some(t)) => unread_at(t, *marker),
+        _ => UnreadAt::None,
+    }
+}
+
 /// What the log draws for one item.
 struct Shown<'a> {
     item: &'a TimelineItem,
@@ -181,6 +234,8 @@ struct Shown<'a> {
     /// A follow-up that keeps a head line of its marks ([`marks_head`]).
     marks: bool,
     divider: Option<String>,
+    /// The "new messages" divider is above this row.
+    new_divider: bool,
     last: bool,
     /// The body: its height now (from the memo), its elements only when the row is drawn.
     body: Plan,
@@ -194,6 +249,8 @@ struct Shown<'a> {
     group: String,
     /// The row's place in the log: its automation ids are numbered by it.
     index: usize,
+    /// A blocked person's message, not shown (T15): it draws the one line `block.collapsed` and nothing of the message.
+    collapsed: bool,
 }
 
 impl Shown<'_> {
@@ -206,6 +263,8 @@ impl Shown<'_> {
             body: self.body.height(),
             extras: self.extras_height,
             divider: self.divider.is_some(),
+            new_divider: self.new_divider,
+            collapsed: self.collapsed,
         }
     }
 }
@@ -260,6 +319,10 @@ struct RowShape {
     extras: f32,
     /// A day divider above the row.
     divider: bool,
+    /// The "new messages" divider above the row (the day divider, when both, sits above it).
+    new_divider: bool,
+    /// A blocked person's message shown as one line ([`collapsed_height`]).
+    collapsed: bool,
 }
 
 /// Each row's top, from `start`, and the end of the last row: a divider, then the row, one after another.
@@ -268,6 +331,9 @@ fn row_tops(start: f32, rows: &[RowShape], d: Density) -> (Vec<f32>, f32) {
     let mut tops = Vec::with_capacity(rows.len());
     for r in rows {
         if r.divider {
+            y += divider_height(d);
+        }
+        if r.new_divider {
             y += divider_height(d);
         }
         tops.push(y);
@@ -279,6 +345,9 @@ fn row_tops(start: f32, rows: &[RowShape], d: Density) -> (Vec<f32>, f32) {
 impl RowShape {
     /// The row's height at the density `d` ([`row_height`]).
     fn height(&self, d: Density) -> f32 {
+        if self.collapsed {
+            return collapsed_height();
+        }
         row_height(
             self.grouped,
             self.marks,
@@ -906,6 +975,14 @@ pub fn arrival(
         Some((c, _)) if *c != channel.id => Some((key, None)),
         None => Some((key, None)),
         Some(_) if last.own || !readable(last) => Some((key, None)),
+        // A blocked person's message is not read out (T15).
+        Some(_)
+            if last
+                .sender_user
+                .is_some_and(|u| dilla_client::features::blocks::is_blocked(state, u)) =>
+        {
+            Some((key, None))
+        }
         Some(_) => {
             // Built once per new arrival, not per draw.
             let members = build_book(state, channel);
@@ -947,6 +1024,50 @@ pub(crate) fn attachments_slot(last: bool) -> f32 {
 /// the row's grid): its height and the grid's 1px gap; nothing without one.
 fn before_shift(height: f32) -> f32 {
     if height > 0.0 { height + MAIN_GAP } else { 0.0 }
+}
+
+/// Whether `item` is a stored message of a person this device blocked (T15): never the own, a pending one or a removed one.
+pub(crate) fn from_blocked(state: &AppState, item: &TimelineItem) -> bool {
+    item.state == TimelineItemState::Ok
+        && !item.own
+        && item
+            .sender_user
+            .is_some_and(|u| dilla_client::features::blocks::is_blocked(state, u))
+}
+
+/// Whether `item` is drawn as a follow-up of `prev` ([`grouped_with_above`]), except under a collapsed row: that line has
+/// no head to group under, so the row starts a run and shows its own (T15).
+fn grouped_in_log(
+    state: &AppState,
+    prev: Option<&TimelineItem>,
+    item: &TimelineItem,
+    clock: Clock,
+    revealed: &std::collections::HashSet<String>,
+) -> bool {
+    grouped_with_above(prev, item, clock) && !prev.is_some_and(|p| is_collapsed(state, p, revealed))
+}
+
+/// Whether the log draws `item` as the one collapsed line: it is from a blocked person and was not shown in this view
+/// (`revealed`, by row key).
+pub(crate) fn is_collapsed(
+    state: &AppState,
+    item: &TimelineItem,
+    revealed: &std::collections::HashSet<String>,
+) -> bool {
+    from_blocked(state, item) && !revealed.contains(&item.key)
+}
+
+/// "Blocked message — show": the row `key` is drawn in full from now on, until this view closes.
+fn show_blocked(ui: &gpui::Entity<MessageUi>, key: &str, cx: &mut App) {
+    ui.update(cx, |u, cx| {
+        u.revealed.insert(key.to_owned());
+        cx.notify();
+    });
+}
+
+/// A blocked person's collapsed row: one body line in a row's own padding, whatever the density.
+pub(crate) fn collapsed_height() -> f32 {
+    ROW_TOP + body_line() + ROW_BOTTOM
 }
 
 /// The height Chromium gives a row with a body `body` px high, `extras` px of other areas' parts under the body and
@@ -1142,13 +1263,22 @@ impl Placer {
 
     /// A day divider at `top`, `width` wide: the tracked label, then a rule to the right padding.
     fn divider(&mut self, top: f32, width: f32, label: String) {
+        self.rule(top, width, label, color::FG_3, color::HAIRLINE);
+    }
+
+    /// The "new messages" divider: the day divider's label and rule, in the accent.
+    fn new_divider(&mut self, top: f32, width: f32, label: String) {
+        self.rule(top, width, label, color::ACCENT, color::ACCENT);
+    }
+
+    fn rule(&mut self, top: f32, width: f32, label: String, ink: gpui::Hsla, rule: gpui::Hsla) {
         let label = label.to_uppercase();
         let size = text::MICRO;
         let label_width =
             label.chars().count() as f32 * f32::from(size) * (MONO_ADVANCE + LABEL_TRACKING_WIDE);
         let lh = line_height(size, self.density.line_height());
         self.line(
-            line(label, size, lh, color::FG_3)
+            line(label, size, lh, ink)
                 .weight(font::WEIGHT_LABEL)
                 .tracking(LABEL_TRACKING_WIDE),
             WELCOME_X,
@@ -1161,7 +1291,7 @@ impl Placer {
             div()
                 .w(px((width - WELCOME_X - rule_x).max(0.0)))
                 .h(len(1.))
-                .bg(color::HAIRLINE),
+                .bg(rule),
         );
     }
 }
@@ -1306,15 +1436,20 @@ fn draw_row(
     let laid = shown
         .body
         .laid(cx_row.width - CONTENT_X - ROW_RIGHT, frac, code_age);
-    let height = row_height(
-        shown.grouped,
-        shown.marks,
-        shown.last,
-        shift,
-        laid.height,
-        shown.extras_height,
-        d,
-    );
+    let collapsed = shown.collapsed;
+    let height = if collapsed {
+        collapsed_height()
+    } else {
+        row_height(
+            shown.grouped,
+            shown.marks,
+            shown.last,
+            shift,
+            laid.height,
+            shown.extras_height,
+            d,
+        )
+    };
     let mut placer = Placer {
         out: Vec::new(),
         density: d,
@@ -1334,7 +1469,14 @@ fn draw_row(
     } else {
         color::FG_3
     };
-    if !shown.grouped {
+    if collapsed {
+        // T15: one line, "Blocked message — show", where the body would start; a press (or Enter) shows this row only.
+        placer.line(
+            line(t("block.collapsed"), text::SM, body_line(), color::FG_3),
+            CONTENT_X,
+            local + ROW_TOP,
+        );
+    } else if !shown.grouped {
         let head = local + ROW_TOP + shift;
         let row_top = local + ROW_TOP + avatar_shift;
         let name = author(cx_row.state, cx_row.members, item);
@@ -1442,16 +1584,18 @@ fn draw_row(
     let body_top = local + shift + body_offset(shown.grouped, shown.marks, d);
     let content_w = cx_row.width - CONTENT_X - ROW_RIGHT;
     let body_end = body_top + laid.height;
-    placer.out.push(
-        div()
-            .absolute()
-            .left(px(CONTENT_X))
-            .top(px(snap_px(body_top)))
-            .w(px(content_w))
-            .h(px(snap_px(body_top + laid.height) - snap_px(body_top)))
-            .child(div().relative().size_full().children(laid.elements))
-            .into_any_element(),
-    );
+    if !collapsed {
+        placer.out.push(
+            div()
+                .absolute()
+                .left(px(CONTENT_X))
+                .top(px(snap_px(body_top)))
+                .w(px(content_w))
+                .h(px(snap_px(body_top + laid.height) - snap_px(body_top)))
+                .child(div().relative().size_full().children(laid.elements))
+                .into_any_element(),
+        );
+    }
     // The other areas' parts sit under the attachments slot (the web's grid: body, attachments, reactions, thread), so
     // no guest needs to know whether its row is the log's last (Task 10's coupling).
     if let Some(extras) = shown.extras {
@@ -1462,15 +1606,19 @@ fn draw_row(
     let flash = ui.update(cx, |u, cx| u.flash_of(&item.key, cx));
     // MessageRow.tsx's `<article>`: one node per message, named by its author, time and text. Its id is the message's
     // key, so a row keeps its node while earlier messages load above it.
-    let spoken = spoken_item_of(
-        cx_row.state,
-        cx_row.members,
-        cx_row.community,
-        item,
-        cx_row.clock,
-        cx_row.live,
-        parts.as_deref().map(Vec::as_slice),
-    );
+    let spoken = if collapsed {
+        t("block.collapsed").to_owned()
+    } else {
+        spoken_item_of(
+            cx_row.state,
+            cx_row.members,
+            cx_row.community,
+            item,
+            cx_row.clock,
+            cx_row.live,
+            parts.as_deref().map(Vec::as_slice),
+        )
+    };
     // The keyboard (Conversation.tsx `rowKey`, MessageRow.css): the active row is the log's one tab stop; Up and Down
     // step to the row above and below, Home and End to the first and the newest, Escape goes to the composer. A row
     // that holds the focus, or a control in it, shows its toolbar and the inset focus outline.
@@ -1508,6 +1656,11 @@ fn draw_row(
             if !own.is_focused(window) {
                 return;
             }
+            if collapsed && matches!(k.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                show_blocked(&ui, &key, cx);
+                return;
+            }
             let Some(from) = order.iter().position(|o| *o == key) else {
                 return;
             };
@@ -1530,7 +1683,14 @@ fn draw_row(
     };
     let mut row = div()
         .id(gpui::SharedString::from(format!("message-{}", item.key)))
-        .a11y(Role::Article, spoken)
+        .a11y(
+            if collapsed {
+                Role::Button
+            } else {
+                Role::Article
+            },
+            spoken,
+        )
         .track_focus(&handle.tab_stop(stop))
         .on_key_down(keys)
         .absolute()
@@ -1550,6 +1710,12 @@ fn draw_row(
     }
     if focused_in {
         row = row.shadow(inset_ring());
+    }
+    if collapsed {
+        let (ui, key) = (ui.clone(), item.key.clone());
+        row = row
+            .cursor_pointer()
+            .on_click(move |_, _, cx| show_blocked(&ui, &key, cx));
     }
     // MessageRow.css `data-replying` (after `data-mention` in the cascade): the row the composer's reply bar aims at.
     let replying = is_replying(
@@ -1607,7 +1773,9 @@ fn draw_row(
     ));
     // MessageRow.tsx's keyboard map: the toolbar comes right after the row itself (before the body, the attachments and
     // the reactions), so Tab from a focused row reaches its actions first.
-    if let Some(bar) = toolbar::toolbar(item, shown.index, &group, focused_in, ctx, ui, window, cx)
+    if !collapsed
+        && let Some(bar) =
+            toolbar::toolbar(item, shown.index, &group, focused_in, ctx, ui, window, cx)
     {
         row = row.child(bar);
     }
@@ -1755,11 +1923,41 @@ pub fn render(
     motion::set_scope(cx, window_id, LOG_SCOPE);
     if ui.read(cx).log.remounts((channel.id, ready)) {
         motion::remount_log(cx, window_id, LOG_SCOPE);
+        // A shown blocked message stays shown until its view closes (T15).
+        ui.update(cx, |u, _| u.revealed.clear());
     }
     let privates = crate::screens::commands::private_results(ctx, width, window, cx);
+    // The marker the view opened with (captured before the channel was read): where the "new messages" divider sits.
+    let unread = unread_in(state, channel.id);
     let mut shown = Vec::with_capacity(items.len());
+    let revealed_blocked = ui.read(cx).revealed.clone();
     for (n, item) in items.iter().enumerate() {
         let prev = n.checked_sub(1).map(|p| items[p]);
+        // A blocked person's message draws one line until it is shown (T15): none of its text is parsed, laid out or
+        // given extras, and nothing of it reaches a screen reader.
+        if is_collapsed(state, item, &revealed_blocked) {
+            shown.push(Shown {
+                item,
+                grouped: false,
+                marks: false,
+                divider: starts_day(prev, item, clock).then(|| day_label(item.ts, clock)),
+                new_divider: unread == UnreadAt::Row(n),
+                last: false,
+                body: Plan::Text {
+                    parts: Arc::new(Vec::new()),
+                    color: color::FG_3,
+                    height: 0.0,
+                },
+                extras: None,
+                extras_height: 0.0,
+                before: None,
+                before_height: 0.0,
+                group: format!("message-row-{}", item.key),
+                index: n,
+                collapsed: true,
+            });
+            continue;
+        }
         let body_color = match item.state {
             TimelineItemState::Ok => color::FG_BODY,
             TimelineItemState::Pending => color::FG_2,
@@ -1812,12 +2010,13 @@ pub fn render(
                 height,
             }
         };
-        let grouped = grouped_with_above(prev, item, clock);
+        let grouped = grouped_in_log(state, prev, item, clock, &revealed_blocked);
         shown.push(Shown {
             item,
             grouped,
             marks: grouped && marks_head(state, channel.community_id, item),
             divider: starts_day(prev, item, clock).then(|| day_label(item.ts, clock)),
+            new_divider: unread == UnreadAt::Row(n),
             last,
             body: laid,
             extras: Some(extras),
@@ -1827,6 +2026,7 @@ pub fn render(
             group: format!("message-row-{}", item.key),
 
             index: n,
+            collapsed: false,
         });
     }
     memo.end(items.len());
@@ -1918,6 +2118,13 @@ pub fn render(
         }
     }
     let (tops, rows_bottom) = row_tops(y, &shapes, density);
+    // The "new messages" divider's top: above its row, under the row's day divider.
+    let unread_top = match unread {
+        UnreadAt::Row(i) => tops.get(i).map(|top| top - divider_height(density)),
+        // Above the first row: the first unread message is in rows the log does not hold yet.
+        UnreadAt::Earlier => Some(0.0),
+        UnreadAt::None => None,
+    };
     // What the log was last drawn with, to keep the reader's place when earlier rows come in front.
     let first_key = items.first().map(|i| i.key.clone());
     let (prev_first, prev_height) = {
@@ -2070,8 +2277,20 @@ pub fn render(
     // which is only drawn): the player is read for these while the Bot is in the room (Decision D10).
     let mut cards_on_screen = std::collections::BTreeSet::new();
     for (s, top) in shown.into_iter().zip(tops) {
+        let below_new = if s.new_divider {
+            divider_height(density)
+        } else {
+            0.0
+        };
         if let Some(label) = s.divider.clone() {
-            placer.divider(top - divider_height(density), width, label);
+            placer.divider(top - below_new - divider_height(density), width, label);
+        }
+        if s.new_divider {
+            placer.new_divider(
+                top - divider_height(density),
+                width,
+                t("messages.newDivider").to_owned(),
+            );
         }
         let bottom = top + s.shape().height(density);
         let editing = matches!(s.body, Plan::Editor(_));
@@ -2152,7 +2371,29 @@ pub fn render(
         log
     };
     let to_top = (scroll.clone(), on_wheel.clone(), focus.clone(), ui.clone());
-    log.key_context("MessageLog")
+    // "Jump to first unread" shows while the divider is above the viewport, in the log's top edge.
+    let pill = (viewport > 0.0 && unread_top.is_some_and(|top| top < at)).then(|| {
+        let ui = ui.clone();
+        div()
+            .absolute()
+            .top(px(PILL_TOP))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(crate::tracked_box(
+                "jump-unread",
+                Button::new("jump-unread", t("messages.jumpUnread"))
+                    .variant(ButtonVariant::Accent)
+                    .on_click(move |_, window, cx| {
+                        let id = window.window_handle().window_id();
+                        ui.update(cx, |u, cx| u.jump_to_first_unread(id, cx))
+                    }),
+            ))
+    });
+    let jump_unread = (focus.clone(), ui.clone());
+    let log = log
+        .key_context("MessageLog")
         .track_focus(&focus)
         .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
             // A focusable control inside (a reaction chip, a button) took the focus on this press already (GPUI marks
@@ -2196,6 +2437,18 @@ pub fn render(
             }
         })
         .on_action(move |_: &PageUp, _, _| page(&pager, -1.0))
+        // Shift+PageUp: the first unread message, from the log or a row of it (not from a field inside the log).
+        .on_action(move |_: &JumpUnread, window, cx| {
+            let (log, ui) = &jump_unread;
+            let ours = log.is_focused(window)
+                || ui.read(cx).row_focus.values().any(|h| h.is_focused(window));
+            if !ours {
+                cx.propagate();
+                return;
+            }
+            let id = window.window_handle().window_id();
+            ui.update(cx, |u, cx| u.jump_to_first_unread(id, cx));
+        })
         .on_action({
             let pager = scroll.clone();
             move |_: &PageDown, _, _| page(&pager, 1.0)
@@ -2221,10 +2474,14 @@ pub fn render(
                 Some((opacity, offset)) => content.top(px(offset)).opacity(opacity),
                 None => content,
             }
-        })
+        });
+    div().relative().size_full().child(log).children(pill)
 }
 
-gpui::actions!(message_log, [PageUp, PageDown, LogTop, FocusComposer]);
+gpui::actions!(
+    message_log,
+    [PageUp, PageDown, LogTop, JumpUnread, FocusComposer]
+);
 
 /// PageUp and PageDown scroll the log by a viewport less a few lines.
 fn page(scroll: &ScrollHandle, direction: f32) {
@@ -2279,6 +2536,87 @@ mod tests {
             mention: false,
             actions: Vec::new(),
         }
+    }
+
+    /// T15: a blocked person's stored message is one collapsed line, whatever it says; the own, an unblocked person's, a
+    /// pending and a removed one are drawn as before; and a collapsed row is one body line tall, however long its text.
+    #[test]
+    fn a_blocked_persons_message_is_collapsed_until_shown() {
+        let mut state = AppState::default();
+        let none = std::collections::HashSet::new();
+        let theirs = item(7, 10);
+        assert!(!is_collapsed(&state, &theirs, &none), "not blocked yet");
+        state.blocked.insert(UserId([7; 16]));
+        assert!(is_collapsed(&state, &theirs, &none));
+        assert!(!is_collapsed(&state, &item(8, 11), &none), "another person");
+        let mut own = item(7, 12);
+        own.own = true;
+        assert!(!is_collapsed(&state, &own, &none), "never the own");
+        let mut pending = item(7, 13);
+        pending.state = TimelineItemState::Pending;
+        assert!(!is_collapsed(&state, &pending, &none));
+        let mut gone = item(7, 14);
+        gone.state = TimelineItemState::Deleted;
+        assert!(!is_collapsed(&state, &gone, &none), "a removal note stays");
+        let shape = |collapsed| RowShape {
+            grouped: false,
+            marks: false,
+            last: false,
+            before: 0.0,
+            body: 400.0,
+            extras: 60.0,
+            divider: false,
+            new_divider: false,
+            collapsed,
+        };
+        assert_eq!(shape(true).height(Density::Regular), collapsed_height());
+        assert!(shape(false).height(Density::Regular) > 3.0 * collapsed_height());
+        assert_eq!(t("block.collapsed"), "Blocked message — show");
+    }
+
+    /// T15 fix round 1: with two blocked messages in a row, showing the second one gives it its own head (name, time), as the
+    /// collapsed line above it has none to group under; revealed, both group as before.
+    #[test]
+    fn a_row_under_a_collapsed_one_keeps_its_head() {
+        let mut state = AppState::default();
+        state.blocked.insert(UserId([7; 16]));
+        let (first, second) = (item(7, 10), item(7, 20));
+        let clock = Clock::Fixed { now: 30, utc: true };
+        assert!(
+            grouped_with_above(Some(&first), &second, clock),
+            "same sender, close in time"
+        );
+        let mut shown = std::collections::HashSet::new();
+        shown.insert(second.key.clone());
+        let groups = |shown: &std::collections::HashSet<String>| {
+            grouped_in_log(&state, Some(&first), &second, clock, shown)
+        };
+        assert!(
+            !groups(&shown),
+            "the first is collapsed: the second shows a head"
+        );
+        shown.insert(first.key.clone());
+        assert!(groups(&shown), "both shown: grouped as any run");
+    }
+
+    /// T15: showing one blocked message shows that row only (by its key), and the person's other messages stay collapsed;
+    /// unblocking draws them all.
+    #[test]
+    fn show_reveals_only_that_message() {
+        let mut state = AppState::default();
+        state.blocked.insert(UserId([7; 16]));
+        let (first, second) = (item(7, 10), item(7, 20));
+        let mut shown = std::collections::HashSet::new();
+        assert!(is_collapsed(&state, &first, &shown) && is_collapsed(&state, &second, &shown));
+        shown.insert(first.key.clone());
+        assert!(!is_collapsed(&state, &first, &shown), "shown");
+        assert!(is_collapsed(&state, &second, &shown), "the next one is not");
+        state.blocked.clear();
+        assert!(!is_collapsed(
+            &state,
+            &second,
+            &std::collections::HashSet::new()
+        ));
     }
 
     /// Shell.tsx:1788-1793: a search hit's row goes to the middle of the viewport, within the log's ends.
@@ -2948,6 +3286,8 @@ mod tests {
             body: lh,
             extras,
             divider: false,
+            new_divider: false,
+            collapsed: false,
         };
         let follow = RowShape {
             grouped: true,
@@ -2957,6 +3297,8 @@ mod tests {
             body: 2.0 * lh,
             extras: 0.0,
             divider: true,
+            new_divider: false,
+            collapsed: false,
         };
         let (plain, plain_end) = row_tops(
             12.0,
@@ -2989,6 +3331,8 @@ mod tests {
             body: lh,
             extras: 0.0,
             divider: false,
+            new_divider: false,
+            collapsed: false,
         };
         let tall = RowShape {
             body: lh + 70.0,
@@ -3373,5 +3717,90 @@ mod tests {
         let p = markdown::parse_count();
         prep(&memo, &state, 400.0);
         assert_eq!(markdown::parse_count(), p + 6, "the rows parse again");
+    }
+
+    /// Items 1 to 6, the 4th the reader's own.
+    fn six() -> Vec<TimelineItem> {
+        (1..=6)
+            .map(|n| {
+                let mut i = item(2, n);
+                i.own = n == 4;
+                i
+            })
+            .collect()
+    }
+
+    /// The divider sits above the first message from someone else the reader has not read: the own message at 4 is
+    /// skipped, 5 is the first.
+    #[test]
+    fn divider_sits_above_the_first_unread_from_someone_else() {
+        let items = six();
+        assert_eq!(divider_before(&items, 3), Some(4));
+        assert_eq!(items[4].seq, Some(5));
+        // A message that does not read (a removed one) does not open it either.
+        let mut odd = six();
+        odd[4].state = TimelineItemState::Deleted;
+        assert_eq!(divider_before(&odd, 3), Some(5));
+    }
+
+    #[test]
+    fn no_divider_when_nothing_is_unread() {
+        let items = six();
+        assert_eq!(
+            divider_before(&items, 3),
+            Some(4),
+            "with the marker before it, there is one"
+        );
+        assert_eq!(divider_before(&items, 6), None);
+        // Only the reader's own message is after the marker.
+        assert_eq!(divider_before(&items[..4], 3), None);
+        assert_eq!(divider_before(&[], 0), None);
+    }
+
+    /// The marker the view opened with does not move as messages arrive, so neither does the divider's place.
+    #[test]
+    fn the_divider_stays_put_as_messages_arrive() {
+        let mut items = six();
+        let before = divider_before(&items, 3);
+        assert_eq!(before, Some(4));
+        items.push(item(2, 7));
+        items.push(item(3, 8));
+        assert_eq!(divider_before(&items, 3), before);
+    }
+
+    /// Until the rows hold the read boundary the first unread may be further back: the divider is not drawn at the first
+    /// loaded row then, and "jump to first unread" loads earlier.
+    #[test]
+    fn the_divider_waits_for_the_read_boundary() {
+        let held: Vec<TimelineItem> = (4..=6).map(|n| item(2, n)).collect();
+        assert_eq!(unread_among(&held, true, 2), UnreadAt::Earlier);
+        assert_eq!(unread_among(&held, false, 2), UnreadAt::Row(0));
+        assert_eq!(unread_among(&six(), true, 3), UnreadAt::Row(4));
+        assert_eq!(unread_among(&six(), true, 6), UnreadAt::None);
+    }
+
+    /// The divider takes a line of its own above its row, under the row's day divider.
+    #[test]
+    fn the_new_divider_moves_its_row_down_by_one_divider() {
+        let lh = body_line();
+        let one = RowShape {
+            grouped: false,
+            marks: false,
+            last: false,
+            before: 0.0,
+            body: lh,
+            extras: 0.0,
+            divider: false,
+            new_divider: false,
+            collapsed: false,
+        };
+        let marked = RowShape {
+            new_divider: true,
+            ..one
+        };
+        let (plain, _) = row_tops(0.0, &[one, one], Density::Regular);
+        let (with, _) = row_tops(0.0, &[one, marked], Density::Regular);
+        assert_eq!(with[0], plain[0]);
+        assert!((with[1] - plain[1] - divider_height(Density::Regular)).abs() < 1e-4);
     }
 }

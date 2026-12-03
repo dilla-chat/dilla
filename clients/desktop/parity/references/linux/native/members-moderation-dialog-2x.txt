@@ -1,0 +1,49 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+3
+Members
+Midgard Crew
+1 online
+·
+0 in voice
+ONLINE — 1
+Kick Björn from Midgard Crew?
+BJ
+general
+Ada
+Björn leaves every channel and call of Midgard	Crew at once. They can join again with an	invite. Messages they already received stay on	their devices.
+AD
+idle
+AFK
+MC
+OFFLINE — 2
+Björn
+BJ
+offline
+Mira
+Cancel
+Kick
+MI
+offline
+Welcome to #general
+This is the start of #general.
+TODAY
+Mira
+MI
+11:07
+morning, crew
+Björn
+BJ
+11:08
+morning! who is on watch today?
+›
+Message #general
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

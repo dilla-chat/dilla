@@ -11,12 +11,12 @@ Midgard Crew
 ·
 0 in voice
 ONLINE — 1
-MC
 general
 Ada
 AD
 idle
 AFK
+MC
 BOTS — 1
 Dilla Bot
 BOT
@@ -37,6 +37,7 @@ COMMANDS
 /announcement list
 Dilla Bot
 announcement list command
+had
 /announcement create
  [text]
 Dilla Bot

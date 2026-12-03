@@ -1,0 +1,46 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+release-coordination-and-long-running-discussions
+Threads
+11
+Northern Lights Coll…
+1 online
+·
+0 in voice
+release-coordinat…
+general
+MC
+PROJECTS
+NL
+desktop
+standup
+AFK
+Welcome to #release-coordination-and-long-running-discussions
+This is the start of #release-coordination-and-long-running-discussions.
+TODAY
+Björn
+BJ
+11:09
+morning! the desktop preview builds again
+Mira
+MI
+11:09
+I went through the whole release checklist for the preview this morning and everything that touches the timeline, the composer and	the sign-in flow behaves the way the web client does, including the wrapping of long lines like this one, which keeps going well	past the width of the message column so that it has to break onto a second and a third line before it ends
+the only thing left is the member count in the header
+Ada
+AD
+11:09
+great, then the two-digit count is the last check
+Liv
+LI
+11:09
+eleven of us now, so it is two digits
+›
+Message #release-coordination-and-long-running-discussions
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

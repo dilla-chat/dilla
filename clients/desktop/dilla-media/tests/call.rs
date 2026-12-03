@@ -962,6 +962,15 @@ fn seat_alice_with_bob_closing(
     rt: &tokio::runtime::Runtime,
     room_closes: dilla_media::RoomCloses,
 ) -> (dilla_media::Call, support::live::Peer, support::live::Host) {
+    seat_alice_with_bob_sending(rt, room_closes, None)
+}
+
+/// [`seat_alice_with_bob_closing`] whose Alice sends a sine at `alice_tone` Hz (`None`: silence).
+fn seat_alice_with_bob_sending(
+    rt: &tokio::runtime::Runtime,
+    room_closes: dilla_media::RoomCloses,
+    alice_tone: Option<f64>,
+) -> (dilla_media::Call, support::live::Peer, support::live::Host) {
     let host = support::live::start_host();
     let (_group, alice, bob, _) = call_raw_bob();
     let (a_dev, b_dev) = (hex(&alice.device), hex(&bob.device));
@@ -977,9 +986,20 @@ fn seat_alice_with_bob_closing(
         let (tx, frames) = tokio::sync::mpsc::channel::<Vec<i16>>(50);
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(10));
+            let mut n = 0usize;
             loop {
                 tick.tick().await;
-                if tx.send(vec![0; FRAME_SAMPLES]).await.is_err() {
+                let frame = match alice_tone {
+                    Some(hz) => (0..FRAME_SAMPLES)
+                        .map(|i| {
+                            let t = (n * FRAME_SAMPLES + i) as f64 / f64::from(RATE);
+                            ((t * hz * std::f64::consts::TAU).sin() * 8000.0) as i16
+                        })
+                        .collect(),
+                    None => vec![0; FRAME_SAMPLES],
+                };
+                n += 1;
+                if tx.send(frame).await.is_err() {
                     break;
                 }
             }
@@ -1063,6 +1083,79 @@ fn leaving_a_call_releases_every_frame_transformer() {
     if let Err(live) = every_transformer_released() {
         panic!("{live} frame transformers still alive 5 s after the leave");
     }
+}
+
+/// Task 12, Review Focus 3: a moderator's server mute removes the microphone's publish grant, and the SFU unpublishes the
+/// track; a regrant alone brings nothing back (TestAGrantChangeTakesEffectWithoutAReconnect: it needs a new publish). The
+/// call publishes the microphone again, and the remote hears 440 Hz again within 5 s. Only the call's audio edges are
+/// read (a stream going quiet, a stream turning audible), never the audio.
+#[test]
+#[ignore = "needs dillad with its SFU: target/dilla-testhost and the wasi core"]
+fn a_revoked_and_restored_microphone_is_published_again() {
+    let _serial = serial();
+    let rt = call_runtime();
+    let (call, mut bob, host) =
+        seat_alice_with_bob_sending(&rt, dilla_media::RoomCloses::default(), Some(440.0));
+    let room = hex(&CALL);
+    // Alice's device: the one Bob hears.
+    let heard_by = Instant::now() + Duration::from_secs(20);
+    let a_dev = loop {
+        if let Some(dev) = bob.stats()["peaks"]
+            .as_object()
+            .and_then(|o| o.keys().next().cloned())
+        {
+            break dev;
+        }
+        assert!(Instant::now() < heard_by, "Bob never heard a device");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    support::live::hears(&mut bob, &a_dev, 440.0, Duration::from_secs(20));
+    let permission =
+        |speak: bool| support::live::set_permission(&host.control, &room, &a_dev, speak);
+
+    // The revoke: the SFU unpublishes the microphone, and Bob's stream from Alice ends quiet.
+    permission(false);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        bob.send("edges");
+        let edges = bob.next("edges", Duration::from_secs(5));
+        if edges["heard"]
+            .as_array()
+            .and_then(|h| h.last())
+            .is_some_and(|e| e["audible"] == false)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the revoked microphone never went quiet at Bob"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // The regrant and the new publish: Bob hears a new audible stream from Alice's device.
+    bob.send("listen");
+    bob.next("listening", Duration::from_secs(5));
+    permission(true);
+    rt.block_on(call.republish_microphone())
+        .expect("the microphone is published again");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        bob.send("edges");
+        let edges = bob.next("edges", Duration::from_secs(5));
+        if edges["edges"].as_array().is_some_and(|all| {
+            all.iter()
+                .any(|e| e["device"] == a_dev.as_str() && e["audible"] == true)
+        }) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Bob never heard Alice's microphone again within 5 s"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    rt.block_on(call.leave());
 }
 
 /// A call left while its publisher renegotiates (a camera published just now: its offer goes out, and the room closes

@@ -17,12 +17,12 @@ Björn
 BJ
 11:08
 nice. did the voice e2e pass on all three platforms?
-MC
 No upcoming reminders.
 general
 Ada
 AD
 AFK
+MC
 11:08
 linux and windows yes, macos is still running
 Private to you, across your devices. Add one with	/remind.

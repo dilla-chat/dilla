@@ -789,9 +789,10 @@ pub fn picker(
             window.refresh();
         }
     });
-    // CommandPicker.css: 16px in from the composer's sides, 6px above it.
+    // From the composer's left edge (no inset), at most `PICKER_MAX_WIDTH` wide, `PICKER_GAP` above it.
     Some(
         div()
+            .max_w(dilla_desktop_ui::components::commands::list::PICKER_MAX_WIDTH)
             .px(dilla_desktop_ui::components::commands::list::PICKER_INSET_X)
             .pb(dilla_desktop_ui::components::commands::list::PICKER_GAP)
             .child(crate::tracked_box(

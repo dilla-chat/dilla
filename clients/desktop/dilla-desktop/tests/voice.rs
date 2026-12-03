@@ -879,6 +879,7 @@ fn the_user_panel_tags_push_to_talk(cx: &mut TestAppContext) {
                     in_room: None,
                     muted: false,
                     deafened: false,
+                    locked: (false, false),
                     ptt: self.0,
                     speaking: false,
                 },
@@ -940,6 +941,7 @@ fn the_user_panel_opens_the_status_menu_and_picks_a_status(cx: &mut TestAppConte
                         in_room: None,
                         muted: false,
                         deafened: false,
+                        locked: (false, false),
                         ptt: None,
                         speaking: false,
                     },
@@ -1058,6 +1060,288 @@ fn the_menu_reads_volumes_and_rooms_as_the_web() {
     s.channels.push(text);
     let rooms = voice::menu::rooms(&s, &channel());
     assert_eq!(rooms, vec![(ChannelId([10; 16]), "Upstairs".to_owned(), 0)]);
+}
+
+/// Batch 4, Task 14: the viewer (user 0) holds `mute` and `move` in the community and outranks everyone listed; the owner
+/// is someone else. `bot` makes user 1 a managed Bot.
+fn moderating(mute: bool, mv: bool, bot: bool) -> Arc<AppState> {
+    let mut s = (*state(3)).clone();
+    s.communities.push(dilla_client::state::Community {
+        id: COMMUNITY,
+        name: "Home".into(),
+        owner: UserId([9; 16]),
+        policy_version: 0,
+    });
+    s.roles.access.insert(
+        COMMUNITY,
+        dilla_client::state::roles::CommunityAccess {
+            top: 5,
+            loaded: true,
+            mute_members: mute,
+            move_members: mv,
+            ..Default::default()
+        },
+    );
+    if bot {
+        s.members.get_mut(&COMMUNITY).unwrap()[1].kind = 1;
+    }
+    let mut other = channel();
+    other.id = ChannelId([10; 16]);
+    other.name = "Upstairs".into();
+    s.channels.push(other);
+    Arc::new(s)
+}
+
+/// Opens person 1's menu by a right-click on their tile.
+fn open_person_menu(cx: &mut VisualTestContext) {
+    let tiles = area(cx, |ui| voice::tiles(&ui.state, VOICE));
+    let person1 = tiles
+        .iter()
+        .find(|k| !k.screen && k.device == DeviceId([101; 16]))
+        .expect("person 1's tile");
+    let bounds = area(cx, |ui| ui.menu.bounds.borrow().get(person1).copied())
+        .expect("person 1's tile was laid out");
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Right,
+        position: bounds.center(),
+        modifiers: gpui::Modifiers::none(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|window, cx| voice::menu::is_open(voice::wid(window), cx)));
+}
+
+/// Task 14: another person's tile offers server mute and deafen with `mute_members`, and Move to and Disconnect with
+/// `move_members`, each with the rank; with neither permission nothing of it shows. A managed Bot is offered everything but
+/// Move (R21); a server mute that holds is offered as its undo.
+#[gpui::test]
+fn menu_offers_moderation_only_with_the_permission_and_rank(cx: &mut TestAppContext) {
+    let upstairs: &'static str = format!("menu-item-mod-move:{}", ChannelId([10; 16]).hex()).leak();
+    // No permission: nothing.
+    let vcx = host(cx, moderating(false, false, false));
+    open_person_menu(vcx);
+    for item in [
+        "menu-item-server-mute",
+        "menu-item-server-deafen",
+        "menu-item-disconnect",
+        upstairs,
+    ] {
+        assert!(
+            vcx.debug_bounds(item).is_none(),
+            "{item} needs a permission"
+        );
+    }
+    assert!(
+        vcx.debug_bounds("menu-item-block").is_some(),
+        "T15's item stays"
+    );
+    press(vcx, "escape");
+    // Mute members only.
+    let vcx = host(cx, moderating(true, false, false));
+    open_person_menu(vcx);
+    assert!(vcx.debug_bounds("menu-item-server-mute").is_some());
+    assert!(vcx.debug_bounds("menu-item-server-deafen").is_some());
+    assert!(vcx.debug_bounds("menu-item-disconnect").is_none());
+    assert!(vcx.debug_bounds(upstairs).is_none());
+    press(vcx, "escape");
+    // Move members only.
+    let vcx = host(cx, moderating(false, true, false));
+    open_person_menu(vcx);
+    assert!(vcx.debug_bounds("menu-item-server-mute").is_none());
+    assert!(vcx.debug_bounds("menu-item-disconnect").is_some());
+    assert!(vcx.debug_bounds(upstairs).is_some());
+    press(vcx, "escape");
+    // The Bot: no Move, the rest stays.
+    let vcx = host(cx, moderating(true, true, true));
+    open_person_menu(vcx);
+    assert!(vcx.debug_bounds("menu-item-server-mute").is_some());
+    assert!(vcx.debug_bounds("menu-item-disconnect").is_some());
+    assert!(
+        vcx.debug_bounds(upstairs).is_none(),
+        "the Bot is not movable"
+    );
+    press(vcx, "escape");
+    // A held server mute is offered as its undo.
+    let mut s = (*moderating(true, true, false)).clone();
+    s.voice
+        .moderation
+        .insert(COMMUNITY, [(UserId([1; 16]), 1)].into());
+    let vcx = host(cx, Arc::new(s));
+    open_person_menu(vcx);
+    assert!(vcx.debug_bounds("menu-item-server-unmute").is_some());
+    assert!(vcx.debug_bounds("menu-item-server-mute").is_none());
+    assert!(vcx.debug_bounds("menu-item-server-deafen").is_some());
+}
+
+/// Task 14: the people list and the tile caption mark a moderator's mute or deafen in the danger colour with its own words.
+#[test]
+fn the_markers_name_a_moderator_s_mute_and_deafen() {
+    use dilla_client::state::voice::moderation::{DEAFENED, MUTED};
+    assert_eq!(voice::moderator_marker(0), None);
+    assert_eq!(
+        voice::moderator_marker(MUTED),
+        Some((dilla_desktop_ui::IconName::MicOff, "Muted by a moderator"))
+    );
+    assert_eq!(
+        voice::moderator_marker(MUTED | DEAFENED),
+        Some((
+            dilla_desktop_ui::IconName::HeadphoneOff,
+            "Deafened by a moderator"
+        ))
+    );
+}
+
+fn toast_in_vcx(cx: &mut VisualTestContext, id: WindowId) -> Option<String> {
+    cx.update(|_, cx| dilla_desktop_ui::components::toast::current_in(id, cx))
+        .map(|t| t.to_string())
+}
+
+/// Task 14: while a moderator muted this user the microphone key and button change nothing and say why; so does the
+/// speaker while a moderator deafened them.
+#[gpui::test]
+fn a_moderator_muted_members_mic_is_locked_and_says_why(cx: &mut TestAppContext) {
+    let locked = |bits: u8| {
+        let mut s = (*state(3)).clone();
+        s.voice.call.community = Some(COMMUNITY);
+        s.voice.call.channel = Some(VOICE);
+        s.voice
+            .moderation
+            .insert(COMMUNITY, [(UserId([0; 16]), bits)].into());
+        Arc::new(s)
+    };
+    let vcx = host(cx, locked(1));
+    let w = vcx.update(|window, _| voice::wid(window));
+    assert_eq!(vcx.update(|_, cx| voice::own_locked(w, cx)), (true, false));
+    // The shell's buttons: a locked microphone is refused and says why; the speaker, not locked, is left to the shell.
+    let state = vcx.update(|_, cx| voice::ui_mut(w, cx).state.clone());
+    assert!(vcx.update(|_, cx| voice::say_if_locked(&state, false, w, cx)));
+    assert_eq!(
+        toast_in_vcx(vcx, w).as_deref(),
+        Some("Muted by a moderator"),
+        "a press on the locked microphone says why"
+    );
+    assert!(!vcx.update(|_, cx| voice::say_if_locked(&state, true, w, cx)));
+    // The key and the call bar: the toggle never runs while locked; an `E_MODERATOR_MUTED` answer is refused too.
+    use std::cell::Cell;
+    let ran = Cell::new(0);
+    let ok = || {
+        ran.set(ran.get() + 1);
+        Ok(())
+    };
+    assert!(voice::mic_press(true, ok), "locked: refused");
+    assert_eq!(ran.get(), 0, "the toggle did not run while locked");
+    assert!(!voice::mic_press(false, ok), "not locked: it ran");
+    assert_eq!(ran.get(), 1);
+    assert!(voice::mic_press(false, || Err(
+        dilla_client::ClientError::Sync("E_MODERATOR_MUTED".into())
+    )));
+    assert!(!voice::mic_press(false, || Err(
+        dilla_client::ClientError::Sync("E_OTHER".into())
+    )));
+    // The labels of the bar's and the panel's buttons.
+    assert_eq!(
+        dilla_desktop::strings::t(voice::mic_word(false, true)),
+        "Muted by a moderator"
+    );
+    assert_eq!(
+        dilla_desktop::strings::t(voice::mic_word(true, false)),
+        "Unmute"
+    );
+    assert_eq!(
+        dilla_desktop::strings::t(voice::speaker_word(false, true)),
+        "Deafened by a moderator"
+    );
+    let panel = |locked| dilla_desktop::screens::user_panel::toggle_label("voice.mute", locked);
+    assert_eq!(panel(Some("voiceMod.mutedMarker")), "voiceMod.mutedMarker");
+    assert_eq!(panel(None), "voice.mute");
+
+    let vcx = host(cx, locked(2));
+    let w = vcx.update(|window, _| voice::wid(window));
+    assert_eq!(vcx.update(|_, cx| voice::own_locked(w, cx)), (true, true));
+    let ran = Cell::new(0);
+    assert!(voice::speaker_press(true, || ran.set(1)));
+    assert_eq!(
+        ran.get(),
+        0,
+        "the speaker's toggle did not run while locked"
+    );
+    assert!(!voice::speaker_press(false, || ran.set(1)));
+    assert_eq!(ran.get(), 1);
+    vcx.update(|_, cx| voice::toggle_deafen_in(w, cx));
+    assert_eq!(
+        toast_in_vcx(vcx, w).as_deref(),
+        Some("Deafened by a moderator")
+    );
+}
+
+/// R26: Move to… lists the community's AFK channel (the instance marks the member away), not the channel they are in; a
+/// person's own move list still leaves the AFK channel out.
+#[gpui::test]
+fn move_to_lists_the_afk_channel(cx: &mut TestAppContext) {
+    let mut s = (*moderating(false, true, false)).clone();
+    let mut afk = channel();
+    afk.id = ChannelId([12; 16]);
+    afk.name = "AFK".into();
+    s.channels.push(afk);
+    s.ring.afk.insert(
+        COMMUNITY,
+        dilla_client::state::ring::AfkSnapshot {
+            channel: Some(ChannelId([12; 16])),
+            ..Default::default()
+        },
+    );
+    let vcx = host(cx, Arc::new(s.clone()));
+    open_person_menu(vcx);
+    let afk_item: &'static str = format!("menu-item-mod-move:{}", ChannelId([12; 16]).hex()).leak();
+    assert!(vcx.debug_bounds(afk_item).is_some(), "AFK is a destination");
+    let here: &'static str = format!("menu-item-mod-move:{}", VOICE.hex()).leak();
+    assert!(
+        vcx.debug_bounds(here).is_none(),
+        "not the channel they are in"
+    );
+    let own = voice::menu::rooms(&s, &channel());
+    assert!(own.iter().all(|(id, _, _)| *id != ChannelId([12; 16])));
+}
+
+/// Task 14: after a moderator moved this device the stage says where (reason 4, `voiceMod.moved` with the room), and after
+/// a moderator cut it from the call (reason 5) `voiceMod.disconnected`.
+#[test]
+fn the_stage_says_a_moderator_moved_you() {
+    use dilla_client::state::ring::{AfkNotice, AfkSnapshot};
+    let mut s = (*state(3)).clone();
+    let mut up = channel();
+    up.id = ChannelId([10; 16]);
+    up.name = "Upstairs".into();
+    s.channels.push(up);
+    s.ring.afk.insert(
+        COMMUNITY,
+        AfkSnapshot {
+            channel: None,
+            pending: true,
+            pending_reason: 4,
+            moved_to: Some(ChannelId([10; 16])),
+            seq: 1,
+            ..Default::default()
+        },
+    );
+    s.ring.afk_notice = Some(AfkNotice {
+        community: COMMUNITY,
+        channel: None,
+        reason: 4,
+        seq: 1,
+    });
+    let moved = voice::stage_notice(&s, &channel()).expect("the move");
+    assert_eq!(moved.text, "A moderator moved you to Upstairs.");
+    assert_eq!(moved.id, "voice-afk-moved");
+    s.ring.afk_notice = Some(AfkNotice {
+        community: COMMUNITY,
+        channel: None,
+        reason: 5,
+        seq: 2,
+    });
+    let cut = voice::stage_notice(&s, &channel()).expect("the cut");
+    assert_eq!(cut.text, "A moderator disconnected you.");
 }
 
 const DM: ChannelId = ChannelId([7; 16]);
@@ -3475,6 +3759,7 @@ native_since_polish! {
     parity_voice_dm_call => "dm-call",
     parity_voice_stage_focused => "stage-focused",
     parity_voice_person_menu => "person-menu",
+    parity_voice_moderated_markers => "moderated-markers",
 }
 
 /// VoiceChannelRow.css: a voice row's `margin: var(--list-gap) 0` stays inside its `flow-root` item, so the people list
@@ -4175,4 +4460,96 @@ fn selecting_the_main_tile_scrolls_nothing(cx: &mut TestAppContext) {
         "the click moved the tile to the main view"
     );
     assert_eq!(area(cx, |ui| ui.strip_scroll.offset()), scrolled);
+}
+
+/// Batch 4 (T15): a person this device blocked still shares the voice channel and is still heard, so their tile says
+/// "Blocked" with a chip, "Mute for me", that mutes them for you in one click. Another person's tile and the own tile have
+/// neither, and pressing the chip does not also select the tile.
+#[gpui::test]
+fn a_blocked_persons_voice_tile_is_marked_and_mutes_for_me_in_one_click(cx: &mut TestAppContext) {
+    let device = |i: u8| DeviceId([100 + i; 16]).hex();
+    let marker = |i: u8| selector(format!("voice-tile-blocked-{}", device(i)));
+    let chip = |i: u8| selector(format!("voice-tile-blocked-mute-{}", device(i)));
+    let cx = host(cx, state(3));
+    for i in 0..3 {
+        assert!(
+            cx.debug_bounds(marker(i)).is_none(),
+            "nobody is blocked yet"
+        );
+    }
+    let mut blocked = (*state(3)).clone();
+    blocked.blocked.insert(UserId([2; 16]));
+    cx.update(|window, cx| {
+        voice::sync(voice::wid(window), Arc::new(blocked), None, cx);
+        window.refresh();
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds(marker(2)).is_some(),
+        "the blocked tile says so"
+    );
+    assert!(
+        cx.debug_bounds(chip(2)).is_some(),
+        "with its Mute for me chip"
+    );
+    for i in 0..2 {
+        assert!(
+            cx.debug_bounds(marker(i)).is_none(),
+            "tile {i} is not blocked"
+        );
+        assert!(cx.debug_bounds(chip(i)).is_none(), "tile {i} has no chip");
+    }
+    let before = area(cx, |ui| ui.focused.clone());
+    let at = cx.debug_bounds(chip(2)).expect("the chip").center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        area(cx, |ui| ui.focused.clone()),
+        before,
+        "the chip's press is its own: the tile is not selected"
+    );
+}
+
+/// The same chip in a live call: one press sets the person's volume to 0 in this device's voice settings (which the call
+/// plays at), a second puts it back.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_blocked_persons_chip_mutes_them_for_me_in_a_live_call(cx: &mut TestAppContext) {
+    let w = call_world("t15-chip");
+    cx.update(dilla_desktop::install);
+    let mut vcx = live_stage(cx, &w.alice, w.voice);
+    let wa = vcx.update(|window, _| voice::wid(window));
+    vcx.update(|_, cx| voice::join(w.voice, wa, cx));
+    vcx.run_until_parked();
+    w.rt.block_on(until(&w.alice, "alice is in the call", |s| {
+        s.voice.call.phase == CallPhase::In
+    }));
+    let bob_media = bob_with_media(&w);
+    let bob = w.bob.state().borrow().account.user_id.unwrap();
+    w.rt.block_on(until(&w.alice, "alice has bob's tile", |s| {
+        voice::tiles(s, w.voice)
+            .iter()
+            .any(|k| k.user == bob && !k.screen)
+    }));
+    w.rt.block_on(async { w.alice.blocks().block(bob).await.unwrap().unwrap() });
+    resync(&mut vcx, &w.alice);
+    let device = vcx.update(|window, cx| {
+        voice::tiles(
+            &voice::ui_of(voice::wid(window), cx).unwrap().state,
+            w.voice,
+        )
+        .into_iter()
+        .find(|k| k.user == bob && !k.screen)
+        .expect("bob's tile")
+        .device
+    });
+    let volume =
+        |c: &dilla_client::Client| c.voice_prefs().values().volumes.get(&bob.hex()).copied();
+    let chip = selector(format!("voice-tile-blocked-mute-{}", device.hex()));
+    assert_eq!(volume(&w.alice), None, "still heard at 100 %");
+    click(&mut vcx, chip);
+    assert_eq!(volume(&w.alice), Some(0), "muted for alice");
+    click(&mut vcx, chip);
+    assert_eq!(volume(&w.alice), None, "back to 100 %");
+    bob_media.quit();
 }

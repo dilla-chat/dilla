@@ -33,7 +33,7 @@ pub mod voice_prefs;
 pub use channels::{Channel, ChannelGroupState, Community};
 pub use members::Member;
 pub use messages::{PendingAction, TIMELINE_PAGE, Timeline, TimelineItem, TimelineItemState};
-pub use unread::BadgeState;
+pub use unread::{BadgeState, DividerKey, MentionRow, MentionsInbox, mention_total};
 
 macro_rules! id16 {
     ($($(#[$doc:meta])* $name:ident),* $(,)?) => {$(
@@ -210,6 +210,11 @@ pub struct AppState {
     pub bot_admin: bot_admin::BotAdminState,
     /// Task 22: mutes and notification defaults (the counts stay in `unread`).
     pub notify: unread::NotifyState,
+    /// The read marker of each open view as it stood when the view opened (the "new messages" divider's place): a channel's
+    /// top level or one thread.
+    pub dividers: HashMap<DividerKey, u64>,
+    /// The mentions inbox ([`crate::features::mentions::Mentions`]).
+    pub mentions: MentionsInbox,
     /// Task 23.
     pub search: search::SearchState,
     /// Task 24.
@@ -224,6 +229,12 @@ pub struct AppState {
     /// Task 32 (Create.tsx `rememberMade`): the channels this client made in this session, a new server's starters
     /// among them. An empty one says "nothing here yet" instead of "older messages are not shown".
     pub made_channels: BTreeSet<ChannelId>,
+    /// The people this account blocked on this device ([`crate::features::blocks`]): read from the core's local store at
+    /// sign-in and after each change. Never sent to the instance.
+    pub blocked: BTreeSet<UserId>,
+    /// The block list could not be read at start ([`crate::features::blocks::initial_blocked`]): `blocked` is empty
+    /// because nothing is known, not because nobody is blocked. Cleared by the next read that succeeds.
+    pub blocked_unreadable: bool,
 }
 
 impl AppState {

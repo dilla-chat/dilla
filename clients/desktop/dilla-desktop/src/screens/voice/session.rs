@@ -138,11 +138,15 @@ pub fn call_options(v: VoiceValues) -> CallOptions {
 /// is read on every pass, so a switch to push to talk mid-call applies at once, as session.ts `setMode` does).
 pub fn mic_want(prefs: &dilla_client::prefs::Prefs, s: &AppState) -> (bool, bool) {
     let ptt = VoiceValues::read(prefs).mode == InputMode::Ptt;
-    (!mic_open(s, ptt), s.voice.self_deaf)
+    let (_, server_deaf) = dilla_client::features::voice_moderation::own_locked(s);
+    (!mic_open(s, ptt), s.voice.self_deaf || server_deaf)
 }
 
+/// The microphone is open: not muted or deafened by this person or by a moderator (the call's community), and in
+/// push-to-talk mode only while the key is held.
 pub fn mic_open(s: &AppState, ptt_mode: bool) -> bool {
-    !(s.voice.self_mute || s.voice.self_deaf) && (!ptt_mode || s.voice.ptt_held)
+    let (server_mute, _) = dilla_client::features::voice_moderation::own_locked(s);
+    !(s.voice.self_mute || s.voice.self_deaf || server_mute) && (!ptt_mode || s.voice.ptt_held)
 }
 
 /// stats.ts `LINK_EVERY_MS`: how often the link's ping is read.
@@ -1093,17 +1097,33 @@ async fn in_call(
     // A muted or push-to-talk join: the microphone is muted before it is published. A microphone the OS denies the app
     // would only send silence (macOS, Windows): the call joins listen-only and says so (Package 7, beta.5's
     // `voice.micDenied` after a native Deny).
-    let options = if crate::native::permissions::microphone_denied() {
+    // A server-muted member joins with the microphone withheld: the instance's token has no microphone grant.
+    let withheld = dilla_client::features::voice_moderation::own_locked(&ctx.states.borrow()).0;
+    let denied = crate::native::permissions::microphone_denied();
+    if denied {
         ctx.voice.set_notice(Some(VoiceNotice::MicDenied));
-        CallOptions {
-            mic: Mic::None,
-            muted: true,
-            ..ctx.options()
+    }
+    let options = |withheld: bool| {
+        if denied {
+            CallOptions {
+                mic: Mic::None,
+                muted: true,
+                ..ctx.options()
+            }
+        } else {
+            CallOptions {
+                muted: !mic_open(&ctx.states.borrow(), ctx.ptt_mode()),
+                mic_withheld: withheld,
+                ..ctx.options()
+            }
         }
-    } else {
-        CallOptions {
-            muted: !mic_open(&ctx.states.borrow(), ctx.ptt_mode()),
-            ..ctx.options()
+    };
+    // M3: a mute that landed after `withheld` was read refuses the microphone's publish; the list is read again then.
+    let muted_now = || async {
+        let community = ctx.states.borrow().voice.call.community;
+        match community {
+            Some(c) => matches!(ctx.voice.server_muted_now(c).await, Ok(Ok(true))),
+            None => false,
         }
     };
     // The join runs while the person may already have moved on (Move to, another join, a leave): a join whose link is
@@ -1119,12 +1139,18 @@ async fn in_call(
             feeder.abort();
             return;
         }
-        r = Call::join_on(token_of(link), feed.clone(), options, ctx.host.clone()) => r,
+        r = join_withholding(
+            withheld,
+            !denied,
+            |w| Call::join_on(token_of(link), feed.clone(), options(w), ctx.host.clone()),
+            muted_now,
+        ) => r,
         () = superseded(links.clone(), link.call_id) => {
             feeder.abort();
             return;
         }
     };
+    let (joined, withheld) = joined;
     let call = match joined {
         Ok(call) => call,
         Err(dilla_media::MediaError::Audio(e)) => {
@@ -1190,6 +1216,7 @@ async fn in_call(
     let rtt = Arc::new(Mutex::new(RttReport::default()));
     let own = ctx.states.borrow().account.device_id;
     let mut applied: Option<(bool, bool)> = None;
+    let mut regrant = Regrant::new(withheld);
     let mut opens = Opens::default();
     // The application sound asked for before the screen share is up: it starts with the share.
     let mut sound = AppSoundSlot::default();
@@ -1210,6 +1237,19 @@ async fn in_call(
                 call.set_muted(want.0);
                 call.set_deafened(want.1);
                 applied = Some(want);
+            }
+            // A moderator's mute was lifted: the SFU unpublished the microphone with the grant, so it is published
+            // again (the mute above is applied first: the new track starts as the person left it).
+            // A republish that fails stays owed for the next pass; the last failure tells the person (T12).
+            let server_muted = dilla_client::features::voice_moderation::own_locked(&s).0;
+            if regrant.due(server_muted) {
+                let result = call.republish_microphone().await;
+                if let Err(e) = &result {
+                    log::warn!("voice: the microphone could not be published again: {e}");
+                }
+                if regrant.landed(result.is_ok()) {
+                    ctx.voice.set_notice(Some(VoiceNotice::MicNotRepublished));
+                }
             }
             // Task 5: this device speaks only while its microphone sends; a mute, deafen, pause or released key takes
             // its speaking away at once, not at the next level.
@@ -1923,6 +1963,91 @@ enum Published {
     Down,
 }
 
+/// The join of a call's media (final review M3, ruling R30). `join(withheld)` joins with the microphone withheld or
+/// published. The moderation list the join was made from may be a moment old: a mute that landed meanwhile refuses the
+/// microphone's publish (`E_ROOM`) and would fail the join. So a join that published a microphone (`retry`: there is
+/// one to withhold) and failed in the room reads the list again (`muted_now`) and, when the member is server-muted now,
+/// joins once more with the microphone withheld. Any other failure stands. Answers the join and whether its microphone
+/// was withheld.
+async fn join_withholding<C, J, JF, M, MF>(
+    withheld: bool,
+    retry: bool,
+    mut join: J,
+    muted_now: M,
+) -> (Result<C, dilla_media::MediaError>, bool)
+where
+    J: FnMut(bool) -> JF,
+    JF: std::future::Future<Output = Result<C, dilla_media::MediaError>>,
+    M: FnOnce() -> MF,
+    MF: std::future::Future<Output = bool>,
+{
+    match join(withheld).await {
+        Err(dilla_media::MediaError::Room(e)) if retry && !withheld => {
+            if muted_now().await {
+                log::warn!(
+                    "voice: the join's microphone was refused by a new server mute: joining with it withheld"
+                );
+                (join(true).await, true)
+            } else {
+                (Err(dilla_media::MediaError::Room(e)), false)
+            }
+        }
+        r => (r, withheld),
+    }
+}
+
+/// How many times a lifted moderator mute's microphone republish is tried (each try itself waits up to the media's
+/// `REPUBLISH_WAIT` for the grant) before it is given up and the person told.
+const REPUBLISH_TRIES: u8 = 3;
+
+/// The microphone a moderator's mute took away, and its republish once the mute is lifted (final wave, T12). The SFU
+/// unpublishes the microphone with the grant, so a lifted mute needs a new publish. One that fails stays owed, so the
+/// loop's next pass tries again; after [`REPUBLISH_TRIES`] failures it is given up and the person is told, rather than
+/// looking unmuted while sending nothing.
+struct Regrant {
+    /// A mute took the microphone away and it has not been published again.
+    owed: bool,
+    failures: u8,
+}
+
+impl Regrant {
+    /// A join withheld its microphone (the member was server-muted): it is owed from the start.
+    fn new(withheld: bool) -> Self {
+        Self {
+            owed: withheld,
+            failures: 0,
+        }
+    }
+
+    /// Whether this pass republishes the microphone: the moderator's mute is lifted and the microphone still owed. A
+    /// mute in force owes it (again), with a fresh count of tries.
+    fn due(&mut self, server_muted: bool) -> bool {
+        if server_muted {
+            self.owed = true;
+            self.failures = 0;
+            return false;
+        }
+        self.owed
+    }
+
+    /// The republish's outcome. Answers whether it failed for the last time: the person is told, and it is not tried
+    /// again until another mute is lifted.
+    fn landed(&mut self, ok: bool) -> bool {
+        if ok {
+            self.owed = false;
+            self.failures = 0;
+            return false;
+        }
+        self.failures += 1;
+        if self.failures >= REPUBLISH_TRIES {
+            self.owed = false;
+            self.failures = 0;
+            return true;
+        }
+        false
+    }
+}
+
 fn notice_of(e: MediaEvent) -> VoiceNotice {
     match e {
         MediaEvent::EnhancedUnavailable => VoiceNotice::EnhancedUnavailable,
@@ -1947,6 +2072,76 @@ fn unhex(h: &str) -> Option<[u8; 16]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Final review M3 (ruling R30): a mute that lands while the join is under way refuses its microphone publish. The
+    /// failed join reads the moderation list again and, when the member is server-muted now, joins once more with the
+    /// microphone withheld; otherwise (not muted, a withheld join, no microphone to withhold, a device failure) the
+    /// first failure stands, and nothing is tried twice.
+    #[tokio::test]
+    async fn a_join_refused_its_microphone_by_a_new_mute_joins_again_withheld() {
+        use dilla_media::MediaError;
+        let refused = || MediaError::Room("publish refused".into());
+        let tries = std::cell::RefCell::new(Vec::new());
+        let join = |w: bool| {
+            tries.borrow_mut().push(w);
+            let r = if w { Ok(7) } else { Err(refused()) };
+            async move { r }
+        };
+        let (r, withheld) = join_withholding(false, true, join, || async { true }).await;
+        assert_eq!((r.ok(), withheld), (Some(7), true));
+        assert_eq!(*tries.borrow(), vec![false, true], "tried again, withheld");
+
+        tries.borrow_mut().clear();
+        let (r, withheld) = join_withholding(false, true, join, || async { false }).await;
+        assert!(
+            matches!(r, Err(MediaError::Room(_))) && !withheld,
+            "not muted: the failure stands"
+        );
+        assert_eq!(*tries.borrow(), vec![false]);
+
+        tries.borrow_mut().clear();
+        let (r, _) = join_withholding(false, false, join, || async { true }).await;
+        assert!(r.is_err(), "no microphone to withhold: no second try");
+        assert_eq!(*tries.borrow(), vec![false]);
+
+        tries.borrow_mut().clear();
+        let audio = |w: bool| {
+            tries.borrow_mut().push(w);
+            async move { Err::<u8, _>(MediaError::Audio("no device".into())) }
+        };
+        let (r, _) = join_withholding(false, true, audio, || async { true }).await;
+        assert!(
+            matches!(r, Err(MediaError::Audio(_))),
+            "a device failure is the listen-only path's"
+        );
+        assert_eq!(*tries.borrow(), vec![false]);
+    }
+
+    /// Final wave (T12): a lifted moderator mute republishes the microphone; a republish that fails stays owed, so the
+    /// next pass tries again, and only after [`REPUBLISH_TRIES`] failures is it given up and the person told (the call
+    /// would otherwise look unmuted and send nothing). A new mute owes it again; a republish that lands owes nothing.
+    #[test]
+    fn a_failed_microphone_republish_is_retried_then_told() {
+        let mut r = Regrant::new(true);
+        assert!(!r.due(true), "still muted: nothing to republish");
+        assert!(r.due(false), "the mute was lifted");
+        for _ in 1..REPUBLISH_TRIES {
+            assert!(!r.landed(false), "a failed try is not yet final");
+            assert!(r.due(false), "the next pass tries again");
+        }
+        assert!(r.landed(false), "the last failure is told");
+        assert!(!r.due(false), "and then given up");
+        // Muted again, then lifted: owed again, and a landed republish owes nothing more.
+        assert!(!r.due(true));
+        assert!(r.due(false));
+        assert!(!r.landed(true));
+        assert!(!r.due(false));
+        // A join that was not withheld owes nothing until a mute comes.
+        let mut r = Regrant::new(false);
+        assert!(!r.due(false));
+        assert!(!r.due(true));
+        assert!(r.due(false));
+    }
 
     const CALL_A: [u8; 16] = [1; 16];
     const CALL_B: [u8; 16] = [2; 16];

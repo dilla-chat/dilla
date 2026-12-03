@@ -21,8 +21,11 @@ MI
 Compare safety numbers with Mira
 Not compared yet
 Appearance
+BLOCKED PEOPLE
 Privacy
+Blocked people can’t ring you, and their messages don’t notify you or count as unread. They are not told. This list is kept on this	device only.
 Diagnostics
+You haven’t blocked anyone.
 MIDGARD CREW
 Overview
 Roles

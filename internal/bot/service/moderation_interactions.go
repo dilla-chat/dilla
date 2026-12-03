@@ -69,6 +69,8 @@ type ModerationInteractions struct {
 	ManualWarningLookup manualWarningReceiptLookup
 	EvidenceWriter      manualEvidenceWriter
 	EvidenceReader      moderationEvidenceListReader
+	// VoiceReader reads the voice cases (batch 4, operation 65).
+	VoiceReader voiceCaseListReader
 }
 
 func (h ModerationInteractions) Handlers() map[protocol.Operation]InteractionHandlerSpec {
@@ -76,6 +78,7 @@ func (h ModerationInteractions) Handlers() map[protocol.Operation]InteractionHan
 		protocol.OpModerationCases:        {RecomputeOnReplay: true, Handle: h.listCases},
 		protocol.OpModerationEvidence:     {RevisionInHandler: true, Handle: h.saveManualEvidence},
 		protocol.OpModerationEvidenceList: {RecomputeOnReplay: true, Handle: h.listManualEvidence},
+		protocol.OpModerationVoice:        {RecomputeOnReplay: true, Handle: h.listVoiceCases},
 	}
 }
 

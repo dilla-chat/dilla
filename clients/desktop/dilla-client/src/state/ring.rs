@@ -82,8 +82,11 @@ pub struct AfkSnapshot {
     pub timeout_seconds: u64,
     /// This device has a pending cut.
     pub pending: bool,
-    /// Why: 1 the idle sweep moved it, 2 this user chose AFK elsewhere, 3 a newer device took voice over; 0 none.
+    /// Why: 1 the idle sweep moved it, 2 this user chose AFK elsewhere, 3 a newer device took voice over, 4 a moderator moved it
+    /// (see `moved_to`), 5 a moderator disconnected it; 0 none.
     pub pending_reason: u8,
+    /// Reason 4 (a moderator moved this device): the channel it was moved to.
+    pub moved_to: Option<ChannelId>,
     /// Rises with every landed read (one counter for the client's life): a read that says `pending` again is a new move.
     pub seq: u64,
     /// Sorted by user id.

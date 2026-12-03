@@ -1,0 +1,58 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+3
+Members
+Midgard Crew
+1 online
+·
+0 in voice
+ONLINE — 1
+general
+Ada
+AD
+idle
+AFK
+MC
+OFFLINE — 2
+Björn
+BJ
+offline
+Mira
+MI
+offline
+Welcome to #general
+This is the start of #general.
+TODAY
+Mira
+MI
+11:08
+the staging deploy is done
+Ada
+AD
+11:08
+thanks, checking the dashboards
+Mira
+MI
+11:08
+all green on my side
+Ada
+AD
+11:08
+merging the voice fix now
+Blocked message — show
+Mira
+MI
+11:09
+can you take a look at the failing e2e?
+Blocked message — show
+›
+Message #general
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

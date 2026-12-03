@@ -20,6 +20,7 @@ use std::rc::Rc;
 
 use dilla_client::Client;
 use dilla_client::ClientError;
+use dilla_client::features::members::block_action;
 use dilla_client::features::members::{
     GroupKind as Kind, MenuAction, member_card, member_groups, member_name, shown_presence,
 };
@@ -514,6 +515,11 @@ fn card_icon(a: MenuAction) -> Option<IconName> {
         MenuAction::Message => Some(IconName::MessageSquare),
         MenuAction::Compare => Some(IconName::Shield),
         MenuAction::Roles => Some(IconName::SquarePen),
+        MenuAction::Block => Some(IconName::Ban),
+        MenuAction::Unblock => Some(IconName::Eye),
+        // Task 14: the undo of a server mute or deafen shows on the card, so it works after the person left voice.
+        MenuAction::ServerUnmute => Some(IconName::Mic),
+        MenuAction::ServerUndeafen => Some(IconName::Headphones),
         _ => None,
     }
 }
@@ -538,6 +544,12 @@ fn action_id(a: MenuAction) -> &'static str {
         MenuAction::Timeout => "timeout",
         MenuAction::Kick => "kick",
         MenuAction::Ban => "ban",
+        MenuAction::Block => "block",
+        MenuAction::Unblock => "unblock",
+        MenuAction::ServerMute => "server-mute",
+        MenuAction::ServerUnmute => "server-unmute",
+        MenuAction::ServerDeafen => "server-deafen",
+        MenuAction::ServerUndeafen => "server-undeafen",
     }
 }
 
@@ -550,6 +562,12 @@ fn action_label(a: MenuAction, name: &str) -> String {
         MenuAction::Timeout => t("mod.timeout.menu").to_owned(),
         MenuAction::Kick => tf("members.menu.kickName", &[("name", name)]),
         MenuAction::Ban => tf("members.menu.banName", &[("name", name)]),
+        MenuAction::Block => t("block.block").to_owned(),
+        MenuAction::Unblock => t("block.unblock").to_owned(),
+        MenuAction::ServerMute => t("voiceMod.mute").to_owned(),
+        MenuAction::ServerUnmute => t("voiceMod.unmute").to_owned(),
+        MenuAction::ServerDeafen => t("voiceMod.deafen").to_owned(),
+        MenuAction::ServerUndeafen => t("voiceMod.undeafen").to_owned(),
     }
 }
 
@@ -704,6 +722,94 @@ fn compare(
     }
 }
 
+/// A person's name for a toast or a list row: the display name of a server member, else a contact's, else a short stand-in
+/// (the first bytes of the id), so a blocked person this device no longer shares a server with still reads as someone.
+pub fn person_name(state: &AppState, user: UserId) -> String {
+    crate::screens::dms::home::member_anywhere(state, user)
+        .map(|m| member_name(m).to_owned())
+        .or_else(|| state.trust.contact(user).map(|c| c.name.clone()))
+        .unwrap_or_else(|| user.hex().chars().take(8).collect())
+}
+
+/// Blocks (`block`) or unblocks `user` on this device and says so once the core has it (T15): at once, reversible, nothing
+/// sent. A refusal is a toast with its code.
+pub fn set_blocked(
+    client: Option<&Client>,
+    state: &AppState,
+    user: UserId,
+    block: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(client) = client else {
+        return;
+    };
+    let name = person_name(state, user);
+    let answer = if block {
+        client.blocks().block(user)
+    } else {
+        client.blocks().unblock(user)
+    };
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        let answer = answer.await;
+        let _ = cx.update_window(handle, |_, _, cx| {
+            let text = match answer {
+                Ok(Ok(())) => tf(
+                    if block {
+                        "block.blocked"
+                    } else {
+                        "block.unblocked"
+                    },
+                    &[("name", &name)],
+                ),
+                Ok(Err(ClientError::Sync(code))) => {
+                    tf("shell.banner.commandError", &[("code", &code)])
+                }
+                Ok(Err(_)) => tf("shell.banner.commandError", &[("code", "E_NETWORK")]),
+                Err(_) => tf("shell.banner.commandError", &[("code", "E_STOPPED")]),
+            };
+            show_toast_in(Some(handle.window_id()), text, cx);
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+}
+
+/// A server mute, unmute, deafen or undeafen of `user` (`id` is the action's id) in `community`, from the profile card and
+/// the voice person menu (Task 14): the flags it sends are the current ones with this action's bit changed. A refusal is
+/// a toast, as every failed command ([`report_when_done`](crate::screens::messages::actions::report_when_done)).
+pub fn set_server_moderation(
+    w: WindowId,
+    client: Option<&Client>,
+    state: &AppState,
+    community: CommunityId,
+    user: UserId,
+    id: &str,
+    cx: &mut App,
+) {
+    use dilla_client::state::voice::moderation::{DEAFENED, MUTED};
+    let Some(client) = client else {
+        return;
+    };
+    let bits = dilla_client::features::voice_moderation::moderated(state, community, user);
+    let (mut muted, mut deafened) = (bits & MUTED != 0, bits & DEAFENED != 0);
+    match id {
+        "server-mute" => muted = true,
+        "server-unmute" => muted = false,
+        "server-deafen" => deafened = true,
+        "server-undeafen" => deafened = false,
+        _ => return,
+    }
+    crate::screens::messages::actions::report_when_done(
+        w,
+        client
+            .voice_moderation()
+            .set(community, user, muted, deafened),
+        cx,
+    );
+}
+
 /// Runs a chosen action on `user` (the card's buttons and the person menu's items). Every action closes the card
 /// (MemberCardHost.tsx `onAction`).
 pub fn choose(
@@ -718,6 +824,28 @@ pub fn choose(
         return;
     };
     let state = ctx.state.clone();
+    if matches!(id, "block" | "unblock") {
+        close_card(w, window, cx);
+        ui(w, cx).menu = None;
+        set_blocked(
+            ctx.client.as_deref(),
+            &state,
+            user,
+            id == "block",
+            window,
+            cx,
+        );
+        return;
+    }
+    if matches!(
+        id,
+        "server-mute" | "server-unmute" | "server-deafen" | "server-undeafen"
+    ) {
+        close_card(w, window, cx);
+        ui(w, cx).menu = None;
+        set_server_moderation(w, ctx.client.as_deref(), &state, community, user, id, cx);
+        return;
+    }
     let Some(member) = state
         .members
         .get(&community)
@@ -846,7 +974,15 @@ pub fn profile_card(
     let me = state.account.user_id?;
     let owner = state.communities.iter().find(|c| c.id == community)?.owner;
     let access = state.roles.access.get(&community);
-    let card = member_card(member, access, me, owner, state.roles.roles_of(community));
+    let moderated = dilla_client::features::voice_moderation::moderated(state, community, user);
+    let card = member_card(
+        member,
+        access,
+        me,
+        owner,
+        state.roles.roles_of(community),
+        moderated,
+    );
     let presence = shown_presence(state, community, user);
     let sub = if card.status.is_empty() {
         format!("@{} · {}", card.username, presence_word(presence))
@@ -856,12 +992,14 @@ pub fn profile_card(
     let actions: Vec<CardAction> = card
         .actions
         .iter()
-        .filter(|a| **a != MenuAction::Message)
+        .copied()
+        .chain(block_action(state, user))
+        .filter(|a| *a != MenuAction::Message)
         .filter_map(|a| {
             Some(CardAction {
-                id: action_id(*a).into(),
-                label: action_label(*a, &card.name).into(),
-                icon: card_icon(*a)?,
+                id: action_id(a).into(),
+                label: action_label(a, &card.name).into(),
+                icon: card_icon(a)?,
                 danger: false,
             })
         })
@@ -910,7 +1048,15 @@ fn menu_overlay(
     let me = state.account.user_id?;
     let owner = state.communities.iter().find(|c| c.id == community)?.owner;
     let access = state.roles.access.get(&community);
-    let card = member_card(member, access, me, owner, state.roles.roles_of(community));
+    let moderated = dilla_client::features::voice_moderation::moderated(state, community, user);
+    let card = member_card(
+        member,
+        access,
+        me,
+        owner,
+        state.roles.roles_of(community),
+        moderated,
+    );
     // MemberCardHost.tsx: Profile, Message, Mention (where a composer is open), Copy username, Edit roles, then the
     // moderation the viewer may use, after a rule.
     let mut items = vec![MenuItem::new("profile", t("members.menu.profile")).icon(IconName::User)];
@@ -925,6 +1071,12 @@ fn menu_overlay(
     items.push(MenuItem::new("copy", t("members.menu.copy")).icon(IconName::Copy));
     if card.actions.contains(&MenuAction::Roles) {
         items.push(MenuItem::new("roles", t("members.menu.roles")).icon(IconName::Shield));
+    }
+    if let Some(a) = block_action(state, user) {
+        items.push(
+            MenuItem::new(action_id(a), action_label(a, &card.name))
+                .icon(card_icon(a).unwrap_or(IconName::Ban)),
+        );
     }
     for (i, a) in card
         .actions
@@ -1670,21 +1822,48 @@ pub(crate) fn moderation_log_section(
                         let ctx = ctx.clone();
                         move |_, _w, cx| load_log(wid, &ctx, modlog::Source::Manual, None, cx)
                     }),
-                ),
+                )
+                // Batch 4: the server's voice moderation actions, unless the Bot does not offer them.
+                .when(!log.voice_hidden, |row| {
+                    row.child(
+                        Button::new(
+                            "modlog-voice",
+                            label(modlog::Source::Voice, "admin.bot.moderationLog.loadVoice"),
+                        )
+                        .disabled(sending)
+                        .on_click({
+                            let ctx = ctx.clone();
+                            move |_, _w, cx| load_log(wid, &ctx, modlog::Source::Voice, None, cx)
+                        }),
+                    )
+                }),
         );
     if access.loaded && !access.view_audit_log && log.phase == modlog::Phase::Idle {
         root = root.child(note(t("admin.bot.moderationLog.denied")));
     }
-    match log.phase {
-        modlog::Phase::Denied => root = root.child(note(t("admin.bot.moderationLog.denied"))),
-        modlog::Phase::Error => root = root.child(note(t("admin.bot.moderationLog.error"))),
-        modlog::Phase::Unavailable => {
-            root = root.child(note(t("admin.bot.moderationLog.responseUnavailable")));
-        }
-        _ => {}
+    if let Some(key) = log.notice() {
+        root = root.child(note(t(key)));
     }
     if log.empty() {
-        root = root.child(note(t("admin.bot.moderationLog.empty")));
+        root = root.child(note(t(if log.source == modlog::Source::Voice {
+            "admin.bot.moderationLog.voiceEmpty"
+        } else {
+            "admin.bot.moderationLog.empty"
+        })));
+    }
+    for row in &log.voice {
+        let line = modlog::voice_line(
+            row,
+            |user| crate::screens::threads::name_of(&ctx.state, Some(community), Some(user)),
+            |channel| modlog::channel_label(ctx.state.channel(channel).map(|c| c.name.as_str())),
+        );
+        root = root.child(
+            div()
+                .flex()
+                .flex_col()
+                .child(note(line))
+                .child(note(log_date(&row.at.to_string()))),
+        );
     }
     for row in &log.cases {
         let meta = crate::strings::tf(
@@ -1704,13 +1883,11 @@ pub(crate) fn moderation_log_section(
         );
     }
     if let Some(cursor) = log.more() {
-        let cursor = cursor.to_owned();
+        let (cursor, source) = (cursor.to_owned(), log.source);
         root = root.child(
             Button::new("modlog-more", t("admin.bot.moderationLog.more")).on_click({
                 let ctx = ctx.clone();
-                move |_, _w, cx| {
-                    load_log(wid, &ctx, modlog::Source::Manual, Some(cursor.clone()), cx)
-                }
+                move |_, _w, cx| load_log(wid, &ctx, source, Some(cursor.clone()), cx)
             }),
         );
     }

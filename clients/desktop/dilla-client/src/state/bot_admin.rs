@@ -81,6 +81,8 @@ pub const APP_OPERATION_BASE: u64 = 100;
 /// Moderation log pages: the v1 operations (sealed: 100 + each).
 pub const MODERATION_CASES: u64 = 60;
 pub const MODERATION_EVIDENCE: u64 = 64;
+/// The moderation log's voice page (batch 4; sealed 165): the server's voice moderation actions the Bot sealed.
+pub const MODERATION_VOICE: u64 = 65;
 /// Music provider status (v1 operation 24, sealed 124).
 pub const PROVIDER_STATUS: u64 = 24;
 const READS: [(u64, u64); 3] = [(71, 91), (10, 92), (84, 93)];
@@ -520,12 +522,112 @@ impl std::fmt::Debug for ModerationCase {
     }
 }
 
-/// One page: its rows, and the cursor of the next (hex) when there is one.
+/// One page: its rows (automatic cases or manual evidence in `cases`, voice actions in `voice`), and the cursor of the
+/// next (hex) when there is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModerationPage {
     pub status: u8,
     pub cases: Vec<ModerationCase>,
+    pub voice: Vec<VoiceCase>,
     pub next_cursor: Option<String>,
+}
+
+/// A voice moderation action (dillad's `voice_moderation_events.action`, 1 to 6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceAction {
+    Mute,
+    Unmute,
+    Deafen,
+    Undeafen,
+    Move,
+    Disconnect,
+}
+
+impl VoiceAction {
+    fn of(code: u64) -> Option<Self> {
+        Some(match code {
+            1 => Self::Mute,
+            2 => Self::Unmute,
+            3 => Self::Deafen,
+            4 => Self::Undeafen,
+            5 => Self::Move,
+            6 => Self::Disconnect,
+            _ => return None,
+        })
+    }
+}
+
+/// One voice case of the moderation log (operation 65). `channel` is all zero for the community-wide mute and deafen;
+/// `to_channel` is a move's destination. `at` is unix seconds. Its Debug output names neither the actor nor the target.
+#[derive(Clone, PartialEq, Eq)]
+pub struct VoiceCase {
+    pub key: String,
+    pub actor: UserId,
+    pub target: UserId,
+    pub action: VoiceAction,
+    pub channel: ChannelId,
+    pub to_channel: Option<ChannelId>,
+    pub at: u64,
+}
+
+impl std::fmt::Debug for VoiceCase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VoiceCase")
+            .field("key", &self.key)
+            .field("action", &self.action)
+            .field("at", &self.at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Decodes the voice page's data, `[1, rows, cursor|null]`, strictly: at most 8 rows
+/// `[event_id, actor, target, action(1..6), channel, to|null, at]`, a destination exactly for a move. An unknown action
+/// fails the page.
+pub fn decode_voice_page(data: &[u8]) -> Result<(Vec<VoiceCase>, Option<String>), DecodeError> {
+    const SHAPE: DecodeError = DecodeError("voice moderation response shape is invalid");
+    const ROW: DecodeError = DecodeError("voice moderation case shape is invalid");
+    let v = decode_value(data).map_err(|_| SHAPE)?;
+    let f = v.as_array().ok_or(SHAPE)?;
+    if f.len() != 3 || f[0] != Value::Uint(1) {
+        return Err(SHAPE);
+    }
+    let rows = f[1].as_array().ok_or(SHAPE)?;
+    if rows.len() > MAX_ROWS {
+        return Err(SHAPE);
+    }
+    let cursor = match &f[2] {
+        Value::Null => None,
+        Value::Bytes(b) if (1..=256).contains(&b.len()) => Some(hex(b)),
+        _ => return Err(SHAPE),
+    };
+    let mut cases = Vec::with_capacity(rows.len());
+    for value in rows {
+        let [event, actor, target, action, channel, to, at] = value.as_array().ok_or(ROW)? else {
+            return Err(ROW);
+        };
+        let action = action
+            .as_uint()
+            .and_then(VoiceAction::of)
+            .ok_or(DecodeError("unknown voice moderation action"))?;
+        let to_channel = match to {
+            Value::Null => None,
+            other => Some(ChannelId(bin16(other).map_err(|_| ROW)?)),
+        };
+        if (action == VoiceAction::Move) != to_channel.is_some() {
+            return Err(ROW);
+        }
+        let event = bin16(event).map_err(|_| ROW)?;
+        cases.push(VoiceCase {
+            key: format!("voice:{}", hex(&event)),
+            actor: UserId(bin16(actor).map_err(|_| ROW)?),
+            target: UserId(bin16(target).map_err(|_| ROW)?),
+            action,
+            channel: ChannelId(bin16(channel).map_err(|_| ROW)?),
+            to_channel,
+            at: at.as_uint().ok_or(ROW)?,
+        });
+    }
+    Ok((cases, cursor))
 }
 
 const MAX_ROWS: usize = 8;

@@ -640,12 +640,17 @@ it is emitted only after the change committed. The kinds:
 | 8 | `community` | `[community_id, owner_user_id]`: the owner, who holds every permission |
 | 9 | `channel_overwrites` | `[community_id, channel_id, [[target_kind(uint 0 @everyone, 1 role, 2 member), target_id, allow(uint), deny(uint)]…], deleted(uint 0\|1)]`: the permission overwrites of a Bot channel or a voice channel, and of no other channel, so the Bot authorises a sealed command in its channel as the instance resolves it. Sent when the overwrites change and when a channel becomes a Bot or voice channel; `deleted = 1` (no entries) when it is deleted or stops being one. |
 | 10 | `member_timeout` | `[community_id, user_id, until_unix(uint) \| 0]`: a member's timeout end, `0` once cleared. The Bot refuses a timed-out member's commands (not its sealed reads) until then. |
+| 11 | `voice_moderation` | `[community_id, event_id(bstr 16), actor, target, action(uint 1..6), channel_id, to_channel_id(bstr 16)\|null, at(uint unix s)]`: one voice moderation action (`09` § Voice moderation), from the instance's event table: action 1 mute, 2 unmute, 3 deafen, 4 undeafen, 5 move, 6 disconnect; `channel_id` is all zero for the community-wide mute and deafen; `to_channel_id` is set for a move only. Ids and the action only, never a name or content. Sent live after each action, the events after the last one the Bot was told of, and replayed in the snapshot, so an action taken while the Bot was offline still reaches it. The Bot seals each into a voice moderation case (`10` § App surfaces on sealed commands) and de-duplicates by `event_id`. |
+
+A Bot that does not know a kind (one that predates it) refuses the event, acknowledges it and skips it, and goes on
+with the frames behind it: a new kind never stalls an older Bot.
 
 On a Bot identify (not a resume) the instance streams a cold-start snapshot: `snapshot_begin`, then
 the device list of every member, every member, every role, the owner, every Bot channel and the
 `channel_group` of each Bot channel's open text group and of each open call group the Bot's device is
-in, the `channel_overwrites` of every Bot and voice channel and the `member_timeout` of every timed-out
-member, then `snapshot_end`. It is one pass per Bot start, never per command or on a timer. The body frames are
+in, the `channel_overwrites` of every Bot and voice channel, the `member_timeout` of every timed-out
+member and the community's `voice_moderation` events of the last 30 days (at most the newest 200, oldest first), then
+`snapshot_end`. It is one pass per Bot start, never per command or on a timer. The body frames are
 sent with `n = 0` and are not ringed; `snapshot_end` is ringed. A Bot connection may resume only from
 an `n` at or above its `snapshot_end`: a drop before it is answered `invalid_session` on resume, and
 the Bot's next identify streams a fresh snapshot. Live commands and events that arrive while the
@@ -1151,6 +1156,7 @@ E_VERSION         : [code, detail, null, wire([uint]), e2ee([uint]), media([uint
 | 409 | `E_GROUP_CLOSED` | a commit (`POST /commit`, or an external commit on `POST /resync`) to a closed group: a call group whose call ended, a deleted channel's group, or one a mode change or a restore replaced. No commit of it lands | do not retry against this group; a call joiner reads the channel's call again and registers a fresh call group (`09` § Voice) |
 | 409 | `E_BOT_DUPLICATE` | a sealed Bot command's `request_id` was sent by another device in the last five minutes | mint a new `request_id` |
 | 409 | `E_NOT_BOT_CHANNEL` | a webhook's channel is not a Bot channel of its community: when the webhook is created, or on a POST after the channel was unmarked | pick a Bot channel, or mark the channel again |
+| 409 | `E_BOT_NOT_MOVABLE` | a moderator's move (`09` § Voice moderation) names the managed Bot, whose runtime does not follow a move; nothing is cut | disconnect or mute the Bot instead |
 | 410 | `E_PRUNED` | delivery retention has deleted a row of the requested stream at or above `from` (`from` is the first `seq` wanted; the instance records the highest `seq` delivery retention deleted from each stream, so the answer is exact; an archival deletion is not recorded, invariant 10) | resync; mark older messages "undecryptable (too old)" |
 | 410 | `E_INVITE_INVALID` | the invite is expired, exhausted or revoked | none |
 | 410 | `E_BOT_KEY_STALE` | a sealed Bot command names a `key_id` that is neither the community's published command key nor, for 24 hours after a rotation, the key it replaced | read the catalog once (the new publication) and resend the same `request_id` sealed to it |
@@ -1208,6 +1214,9 @@ answers its refusals as JSON `{"code", "message"}` with these codes rather than 
 was refused `422 E_COMMIT_INVALID` under rule `epoch`, which a call joiner whose external commit
 landed after the last member ended the call (`09` § Voice) read as a stale epoch; its own code tells
 the joiner to register a fresh call group instead. It is a delivery-service code.
+`E_BOT_NOT_MOVABLE` (409) came with voice moderation (`09` § Voice moderation): a moderator's move
+of the managed Bot, whose runtime does not follow a move, is refused before anything is cut; a
+disconnect or a mute of the Bot is not. It is not a delivery-service code.
 
 The four Plan 2 consumes are declared **here**, in the one task that owns the vocabulary, even though their
 only call sites are Plan 2's. The three `E_ENVELOPE_*` codes are 400 and mirror the Rust envelope

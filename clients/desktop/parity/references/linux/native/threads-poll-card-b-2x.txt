@@ -14,11 +14,11 @@ Midgard Crew
 Mira
 11:08
 MI
-MC
 release plan for the preview build:	the sealed-command retry fix goes	first, then the voice e2e on all	three platforms, and only then the	tag and the notes for the operator
 general
 BOT
 AFK
+MC
 4 REPLIES
 Björn
 11:08

@@ -4,6 +4,7 @@
 //! a line here.
 
 pub mod attachments;
+pub mod blocks;
 pub mod bot;
 pub mod bot_admin;
 pub mod browser_auth;
@@ -15,6 +16,7 @@ pub mod enrol;
 pub mod factors;
 pub mod gifs;
 pub mod members;
+pub mod mentions;
 pub mod messages;
 pub mod moderation;
 pub mod music;
@@ -31,6 +33,7 @@ pub mod threads;
 pub mod trust;
 pub mod utilities;
 pub mod voice;
+pub mod voice_moderation;
 pub mod voice_prefs;
 
 /// The Wave 1 areas of the ownership map (clients/desktop/OWNERSHIP.md), one per owning task. The gateway's frames that

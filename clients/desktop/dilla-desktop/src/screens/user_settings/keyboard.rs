@@ -601,9 +601,9 @@ mod tests {
         assert!(printed.iter().all(|r| !r.changed));
     }
 
-    /// The rows of `Keyboard.tsx` by their copy, with push to talk after Deafen.
+    /// The rows of `Keyboard.tsx` by their copy, with push to talk after Deafen and batch 4's jump to the first unread last.
     #[test]
-    fn the_rows_are_the_web_sections_seven_and_push_to_talk() {
+    fn the_rows_are_the_web_sections_seven_the_unread_jump_and_push_to_talk() {
         let actions: Vec<&str> = rows(false, &VoiceKeys::default())
             .iter()
             .map(|r| r.action)
@@ -619,6 +619,7 @@ mod tests {
                 "Jump to present",
                 "Open search",
                 "Call the open direct message",
+                "Jump to the first unread message",
             ]
         );
     }

@@ -377,14 +377,14 @@ pub fn ring_notification(instance: InstanceId, ring: &IncomingRing, cx: &mut App
         community: None,
     };
     let client = crate::windows::running_client(cx, instance);
-    let (permission, me) = client.as_ref().map_or_else(
+    let (permission, me, blocked) = client.as_ref().map_or_else(
         || {
             let s = AppState::default();
-            (s.notify.permission, s.account.user_id)
+            (s.notify.permission, s.account.user_id, s.blocked)
         },
         |c| {
             let s = c.state().borrow().clone();
-            (s.notify.permission, s.account.user_id)
+            (s.notify.permission, s.account.user_id, s.blocked.clone())
         },
     );
     let notify_ctx = NotifyContext {
@@ -395,6 +395,7 @@ pub fn ring_notification(instance: InstanceId, ring: &IncomingRing, cx: &mut App
         on_screen: None,
         me,
         roles: None,
+        blocked,
     };
     let text = crate::screens::notify::text();
     let decided = match &client {

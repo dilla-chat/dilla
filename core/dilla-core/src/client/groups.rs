@@ -535,6 +535,7 @@ impl ClientCore {
                         "app_messages",
                         "app_outbox",
                         "app_read_state",
+                        "app_thread_read_state",
                         "app_pins",
                         "app_reactions",
                         "app_authority",

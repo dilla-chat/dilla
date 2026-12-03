@@ -143,6 +143,26 @@ pub struct WorldSpec {
     /// relays, just before the frame; the GPUI side holds a typing row that outlasts the frozen clock.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub typing: Vec<TypingSpec>,
+    /// Where the viewer's read markers stood when a view opened (batch 4: the "new messages" divider's place, and a thread's
+    /// unread count). The GPUI side only; the web shooter has no counterpart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read: Vec<ReadSpec>,
+    /// The people the viewer blocked on this device (batch 4). The GPUI side only; the web shooter has no counterpart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<String>,
+}
+
+/// A read marker: everything after the message `after` is unread.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadSpec {
+    /// `<server>/<channel>` or `dm/<dm id>`.
+    pub channel: String,
+    /// The key of a thread's root message; none: the channel's top level.
+    #[serde(default)]
+    pub thread: Option<String>,
+    /// The key of the last message read (a thread's reply when `thread` is set).
+    pub after: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -437,6 +457,10 @@ pub struct ParticipantSpec {
     pub deafened: bool,
     #[serde(default)]
     pub sharing: bool,
+    /// A moderator's server mute (1), deafen (2) or both (3) on this person in the call's community
+    /// (`voice.moderation`, batch 4 Task 14); not their own mute.
+    #[serde(default)]
+    pub moderated: u8,
 }
 
 /// One person typing in a text channel (`<server>/<channel>`) or a DM (`dm/<id>`). Never the viewer: the indicator names
@@ -1081,6 +1105,31 @@ impl WorldSpec {
             }
             for p in &call.participants {
                 self.person(&p.person, "call participant")?;
+            }
+        }
+        for p in &self.blocked {
+            self.person(p, "blocked person")?;
+        }
+        // A read marker names a message of its channel (a thread's, a reply of it).
+        for r in &self.read {
+            let find = |key: &str| self.messages.iter().find(|m| m.key == key);
+            let ok = find(&r.after).is_some_and(|m| {
+                m.channel == r.channel
+                    && match &r.thread {
+                        Some(root) => {
+                            m.thread_of.as_deref() == Some(root.as_str())
+                                && find(root).is_some_and(|root| root.channel == r.channel)
+                        }
+                        None => m.thread_of.is_none(),
+                    }
+            });
+            if !ok {
+                return invalid(format!(
+                    "read marker after `{}`: not a message of `{}`{}",
+                    r.after,
+                    r.channel,
+                    if r.thread.is_some() { "'s thread" } else { "" }
+                ));
             }
         }
         for t in &self.typing {

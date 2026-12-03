@@ -6,7 +6,7 @@
 use dilla_client::Client;
 use dilla_client::features::dms::home_counts;
 use dilla_client::state::dms::DM_KIND_GROUP;
-use dilla_client::state::dms::DmSummary;
+use dilla_client::state::dms::{DmSummary, listed_dms};
 use dilla_client::state::members::{Member, Presence};
 use dilla_client::state::unread::BadgeState;
 use dilla_client::state::{AppState, ChannelId, CommunityId, UserId};
@@ -115,10 +115,7 @@ fn list_and(items: &[String]) -> String {
 /// Shell.tsx `dmOnline`: the two-person DMs whose other person is online.
 pub fn online_count(state: &AppState) -> usize {
     let own = state.account.user_id;
-    state
-        .dms
-        .all()
-        .iter()
+    listed_dms(state)
         .filter(|d| {
             d.members.len() == 2
                 && d.members
@@ -133,10 +130,7 @@ pub fn online_count(state: &AppState) -> usize {
 /// this account shares no server with has neither a dot nor a sub line.
 pub fn items(state: &AppState, selected: Option<ChannelId>) -> Vec<DmItem> {
     let own = state.account.user_id;
-    state
-        .dms
-        .all()
-        .iter()
+    listed_dms(state)
         .map(|dm| {
             let badge = state.unread.get(&dm.id).copied().unwrap_or_default();
             let group = dm.kind == DM_KIND_GROUP;
@@ -157,7 +151,11 @@ pub fn items(state: &AppState, selected: Option<ChannelId>) -> Vec<DmItem> {
                 _ => (None, None),
             };
             DmItem {
-                name: dm.name.clone().into(),
+                name: if group {
+                    group_name(&other_names(state, dm)).into()
+                } else {
+                    dm.name.clone().into()
+                },
                 person: Person {
                     sub: if group {
                         Some(group_sub(state, dm).into())
@@ -179,9 +177,16 @@ pub fn items(state: &AppState, selected: Option<ChannelId>) -> Vec<DmItem> {
 /// Shell.tsx `dmPerson`: a group's sub line names every other member (a person no server shows by the first eight
 /// digits of the id) and then "you", in the DM's member order.
 fn group_sub(state: &AppState, dm: &DmSummary) -> String {
+    let mut names = other_names(state, dm);
+    names.push(t("shell.dm.you").to_owned());
+    names.join(", ")
+}
+
+/// The names of a DM's members but this account, in the DM's member order (a person no server shows by the first eight
+/// digits of the id).
+fn other_names(state: &AppState, dm: &DmSummary) -> Vec<String> {
     let own = state.account.user_id;
-    let mut names: Vec<String> = dm
-        .members
+    dm.members
         .iter()
         .filter(|id| Some(**id) != own)
         .map(|id| match member_anywhere(state, *id) {
@@ -189,9 +194,21 @@ fn group_sub(state: &AppState, dm: &DmSummary) -> String {
             Some(m) if !m.username.is_empty() => m.username.clone(),
             _ => id.hex()[..8].to_owned(),
         })
-        .collect();
-    names.push(t("shell.dm.you").to_owned());
-    names.join(", ")
+        .collect()
+}
+
+/// A group DM's name in the list: up to three of the other members' names, then the rest counted ("Ada, Bo, Cy +2").
+/// Membership is fixed at creation, so the name never moves once the members are known.
+pub fn group_name(names: &[String]) -> String {
+    const SHOWN: usize = 3;
+    let head = names[..names.len().min(SHOWN)].join(", ");
+    match names.len().saturating_sub(SHOWN) {
+        0 => head,
+        rest => tf(
+            "shell.dms.groupMore",
+            &[("names", &head), ("n", &rest.to_string())],
+        ),
+    }
 }
 
 fn ui_presence(p: Presence) -> dilla_desktop_ui::components::avatar::Presence {
@@ -276,13 +293,13 @@ pub fn sidebar(
         // The DM view is showing: the list is read at its shortest interval.
         client.dms().viewing();
     }
-    let n = state.dms.all().len();
+    let n = listed_dms(&state).count();
     let count = if n == 1 {
         t("shell.dms.countOne").to_owned()
     } else {
         tf("shell.dms.count", &[("n", &n.to_string())])
     };
-    let ids: Vec<ChannelId> = state.dms.all().iter().map(|d| d.id).collect();
+    let ids: Vec<ChannelId> = listed_dms(&state).map(|d| d.id).collect();
     let (client, community) = (ctx.client.clone(), ctx.community);
     DmList::new(
         t("shell.dms.title"),
@@ -403,6 +420,22 @@ mod tests {
             .insert(C, std::iter::once((MIRA, Presence::Online)).collect());
     }
 
+    /// A group DM's list name: three names, then the rest counted.
+    #[test]
+    fn group_name_lists_three_then_counts() {
+        let n = |k: usize| -> Vec<String> {
+            ["A", "B", "C", "D", "E"][..k]
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect()
+        };
+        assert_eq!(group_name(&n(5)), "A, B, C +2");
+        assert_eq!(group_name(&n(4)), "A, B, C +1");
+        assert_eq!(group_name(&n(3)), "A, B, C");
+        assert_eq!(group_name(&n(2)), "A, B");
+        assert_eq!(group_name(&[]), "");
+    }
+
     /// Shell.tsx `dmTopic` (Ruling Z): the handle and the presence, the status message when there is one, and a group's
     /// members with "you".
     #[test]
@@ -438,6 +471,28 @@ mod tests {
             items(&online, None)[0].person.presence,
             Some(dilla_desktop_ui::components::avatar::Presence::Online)
         );
+    }
+
+    /// A person blocked on this device: their two-person DM leaves the list, the count and the online tally; a group DM
+    /// with them stays; unblocking lists it again.
+    #[test]
+    fn a_blocked_pair_dm_leaves_the_list() {
+        let mut s = world("");
+        mira_online(&mut s);
+        assert_eq!(items(&s, None).len(), 2);
+        assert_eq!(online_count(&s), 1);
+        s.blocked.insert(MIRA);
+        let rows = items(&s, None);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].person.sub.as_deref(),
+            Some("Mira, Björn, you"),
+            "the group stays"
+        );
+        assert_eq!(listed_dms(&s).count(), 1);
+        assert_eq!(online_count(&s), 0);
+        s.blocked.remove(&MIRA);
+        assert_eq!(items(&s, None).len(), 2);
     }
 
     /// Shell.tsx `dmsMenu`: the device-wide default, checked as stored (nothing stored: direct messages and mentions).

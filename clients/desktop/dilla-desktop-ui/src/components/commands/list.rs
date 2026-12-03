@@ -31,6 +31,9 @@ pub const ROW_HEIGHT: f32 = 48.0;
 /// The list sits this far in from the composer's sides: none, so it covers the feed from the log's left edge (the
 /// time gutter included) to its right edge.
 pub const PICKER_INSET_X: gpui::Pixels = gpui::px(0.0);
+/// The command list is at most this wide, from the composer's left edge: on a wide window it stays a list to read down,
+/// not a row across the whole feed.
+pub const PICKER_MAX_WIDTH: gpui::Pixels = gpui::px(480.0);
 /// CommandPicker.css: the gap between the list and the composer under it.
 pub const PICKER_GAP: gpui::Pixels = gpui::px(6.0);
 const ROW_PAD_Y: f32 = 4.0;

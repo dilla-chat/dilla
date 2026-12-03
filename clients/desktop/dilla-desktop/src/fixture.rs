@@ -26,6 +26,7 @@ use dilla_client::testing::spec::{self, ChannelKind, Phase, ScreenFixture, Shot,
 
 use crate::router::Route;
 
+mod activity;
 mod announcements;
 pub mod appearance;
 mod attachments;
@@ -59,6 +60,8 @@ pub enum FixtureScreen {
     ShellDm { dm: ChannelId },
     /// The shell on Home with the DM tile selected and no DM open (`/dm`: the DM list, no conversation).
     ShellDms,
+    /// The shell on the mentions inbox (`/activity`).
+    ShellActivity,
     /// A device with no account (`/welcome`): the sign-up's first step, as the web draws it, or the pre-account screen
     /// the fixture names ([`pre_account::start`]).
     Welcome(pre_account::PreAccount),
@@ -207,6 +210,7 @@ pub fn screen_of(route: &Route, phase: Phase) -> Result<FixtureScreen, String> {
         }),
         (Route::Dm(dm), Phase::Ready) => Ok(FixtureScreen::ShellDm { dm: *dm }),
         (Route::Dms, Phase::Ready) => Ok(FixtureScreen::ShellDms),
+        (Route::Activity, Phase::Ready) => Ok(FixtureScreen::ShellActivity),
         (Route::Welcome { .. }, Phase::SignedOut) => {
             Ok(FixtureScreen::Welcome(pre_account::PreAccount::SignUp))
         }
@@ -363,6 +367,8 @@ pub fn build_state(
     messages::apply(world, viewer, ids, fixture.clock + shift, &mut state);
     music::apply(world, ids, &mut state);
     notify::apply(fixture, ids, &mut state);
+    // After the notify facet: it sets the unread mention counts the inbox's rows are.
+    activity::apply(fixture, ids, &mut state);
     polls::apply(world, viewer, ids, &mut state);
     reactions::apply(world, viewer, &mut state);
     roles::apply(world, viewer, &mut state);
@@ -578,7 +584,7 @@ mod tests {
         for (route, phase) in [
             ("/settings", "ready"),
             ("/", "signed_out"),
-            ("/activity", "ready"),
+            ("/you", "ready"),
             ("/welcome", "ready"),
             ("/c/{midgard}/{midgard/general}", "signed_out"),
         ] {

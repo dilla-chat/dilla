@@ -64,11 +64,13 @@ The link banner (`nav.link.offline`, `nav.link.connecting`) is `role="status"`. 
 - `nav.call.open='open the call in {where}'`
 - `nav.link.offline='Offline. Reconnecting…'`
 - `nav.link.connecting='Connecting to {node}…'`
+- `nav.mentions='Mentions'`, `nav.mentionsCount='Mentions, {n} unread'` (Batch 4, the mentions inbox's tab and its unread count)
 - `activity.title='Activity'`
 - `activity.empty='Nothing new. Mentions and direct messages show up here.'`
 - `activity.mention='mentioned you: {text}'`, `activity.mentionEmpty='mentioned you'`, `activity.where='{server} · #{channel}'`, `activity.newCount='{n} new'`, `activity.mentionOne='1 mention'`, `activity.mentionMany='{n} mentions'`
 - `activity.dm='Direct message'`
 - `activity.emptyTitle='Nothing new'`
+- `activity.more='Show older mentions'`, `activity.unread='unread'` (Batch 4: the mentions list's older-page button and the unread mark)
 - `activity.reminder='Reminder · {where}'` (a due reminder's row, first on the tab, as the prototype lists it)
 - `you.title='You'`, `you.line='@{handle} · {status}'`, `you.connected='Connected to {host} · {ms} ms'`, `you.connectedNoPing='Connected to {host}'`, `you.connecting='Connecting to {host}…'`, `you.offline='Offline · reconnecting to {host}'`, `you.device='{browser} on {os} · device {id}'`, `you.deviceUnknown='This browser · device {id}'`
 - `you.settings='Settings'`

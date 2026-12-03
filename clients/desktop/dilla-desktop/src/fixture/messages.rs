@@ -2,7 +2,7 @@
 //! live client would hold, and who is typing (Task 34). Owned by Task 9; no other file maps it.
 
 use dilla_client::state::messages::{PinnedItem, Typer};
-use dilla_client::state::{AppState, ChannelId, UserId};
+use dilla_client::state::{AppState, ChannelId, DividerKey, UserId};
 use dilla_client::testing::spec::WorldSpec;
 
 use super::Ids;
@@ -41,6 +41,32 @@ pub(super) fn apply(world: &WorldSpec, viewer: &str, ids: Ids<'_>, now: u64, sta
         pins.push((*channel, list));
     }
     state.messages.pins.extend(pins);
+    // The people the viewer blocked on this device.
+    state
+        .blocked
+        .extend(world.blocked.iter().map(|p| ids.user(p)));
+    // The channel's read marker as the view opened with it: the "new messages" divider sits after the message `after`. A
+    // thread's marker is the threads facet's.
+    for r in world.read.iter().filter(|r| r.thread.is_none()) {
+        let channel = match r.channel.strip_prefix("dm/") {
+            Some(dm) => ChannelId(ids.of("dm", dm)),
+            None => ids.channel(&r.channel),
+        };
+        let seq = state
+            .timelines
+            .get(&channel)
+            .and_then(|t| t.items.iter().find(|i| i.key == r.after))
+            .and_then(|i| i.seq);
+        if let Some(seq) = seq {
+            state.dividers.insert(
+                DividerKey {
+                    channel,
+                    thread: None,
+                },
+                seq,
+            );
+        }
+    }
     for t in &world.typing {
         let channel = match t.channel.strip_prefix("dm/") {
             Some(dm) => ChannelId(ids.of("dm", dm)),

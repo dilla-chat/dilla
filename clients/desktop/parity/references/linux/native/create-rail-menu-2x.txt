@@ -12,12 +12,12 @@ Midgard Crew
 0 in voice
 ONLINE — 1
 Add a server
-MC
 general
 Ada
 AD
 idle
 AFK
+MC
 Join a server
 OFFLINE — 2
 Björn

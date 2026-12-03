@@ -1,11 +1,11 @@
-//! The server rail (packages/ui CommunityRail, Signal §5.1): the `@` tile (direct messages), a hairline, a round tile for
-//! each server (the selected one a rounded square in the accent, ringed), a mention count at the tile's corner, and the
-//! dashed "+" tile. One tab stop with roving focus over the tiles (Up and Down step, Home and End jump, Enter presses).
+//! The server rail (packages/ui CommunityRail, Signal §5.1): the DMs tile, the `@` tile (the mentions inbox, with the unread
+//! mention count of every server and DM at its corner), a hairline, a round tile for each server (the selected one a
+//! rounded square in the accent, ringed), a mention count at the tile's corner, and the dashed "+" tile. One tab stop with roving focus over the tiles (Up and Down step, Home and End jump, Enter presses).
 
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use dilla_client::state::{AppState, CommunityId};
+use dilla_client::state::{AppState, CommunityId, mention_total};
 use gpui::{
     App, BoxShadow, ClickEvent, InteractiveElement, IntoElement, ParentElement, Pixels,
     SharedString, StatefulInteractiveElement, Styled, Window, div, point, prelude::FluentBuilder,
@@ -47,8 +47,10 @@ mod css {
 pub struct RailModel<'a> {
     pub state: &'a AppState,
     pub selected: Option<CommunityId>,
-    /// The `@` tile is the selected one (a direct message or the DM list is open).
+    /// The DMs tile is the selected one (a direct message or the DM list is open).
     pub home_selected: bool,
+    /// The `@` tile is the selected one (the mentions inbox is open).
+    pub activity_selected: bool,
     /// Muted channels (hex ids): their mentions still count, their unread never does.
     pub muted: &'a HashSet<String>,
 }
@@ -57,6 +59,7 @@ pub struct RailModel<'a> {
 pub struct RailHandlers {
     pub on_pick: super::shell::PickServer,
     pub on_home: super::shell::Action,
+    pub on_mentions: super::shell::Action,
     pub on_add: super::shell::Action,
 }
 
@@ -172,6 +175,15 @@ pub fn item_label(name: &str, unread: u32, mentions: u32) -> String {
     }
 }
 
+/// The `@` tile's label: what it opens, and how many mentions wait there.
+pub fn mentions_label(total: u32) -> String {
+    if total > 0 {
+        tf("nav.mentionsCount", &[("n", &total.to_string())])
+    } else {
+        t("nav.mentions").to_owned()
+    }
+}
+
 /// A tile's focus wiring: the tile is a button of the rail's roving group.
 struct Stops {
     handles: Vec<gpui::FocusHandle>,
@@ -200,6 +212,49 @@ fn key_handler(
     }
 }
 
+/// A round glyph tile of the rail's top (the DMs and the `@` tile): a button of the roving group at `index`, its glyph
+/// in the accent on `--surface-hi` while selected (CommunityRail.css: the selected tile is a rounded square). The slot
+/// and its ring are the caller's, after it has added what sits on the tile.
+#[allow(clippy::too_many_arguments)]
+fn glyph_tile(
+    id: &'static str,
+    label: SharedString,
+    icon: IconName,
+    selected: bool,
+    stops: &Rc<Stops>,
+    index: usize,
+    handle: &gpui::FocusHandle,
+    press: super::shell::Action,
+) -> gpui::Stateful<gpui::Div> {
+    let (on_click, on_key) = (press.clone(), press);
+    let mut tile = div()
+        .id(id)
+        .a11y(Role::Button, label.clone())
+        .aria_selected(selected)
+        .track_focus(handle)
+        .flex_none()
+        .rounded_full()
+        .bg(color::HOVER)
+        .cursor_pointer()
+        .focus_visible(|s| s.shadow(focus_ring()))
+        .tooltip(dilla_desktop_ui::components::tooltip::tooltip(label, &[]))
+        .on_click(move |_: &ClickEvent, window, cx| on_click(window, cx))
+        .on_key_down(key_handler(stops.clone(), index, on_key))
+        .relative()
+        .child(centred(
+            layout::RAIL_TILE,
+            Icon::new(icon)
+                .size(Pixels::from(css::HOME_GLYPH))
+                .color(if selected { color::ACCENT } else { color::FG_2 }),
+        ));
+    if selected {
+        tile = tile.bg(color::SURFACE_HI).rounded(radius::XL);
+    }
+    #[cfg(feature = "automation")]
+    let tile = tile.child(crate::automation::focus_probe(id, handle));
+    tile
+}
+
 pub fn render(
     model: &RailModel<'_>,
     handlers: &RailHandlers,
@@ -207,17 +262,19 @@ pub fn render(
     cx: &mut App,
 ) -> impl IntoElement + use<> {
     let state = model.state;
-    // Stops in order: the `@` tile, then the servers; the "+" tile is the last.
-    let count = state.communities.len() + 2;
+    // Stops in order: the DMs tile, the `@` tile, then the servers; the "+" tile is the last.
+    let count = state.communities.len() + 3;
     let handles = focus_handles("rail-focus", count, window, cx);
     let active = if model.home_selected {
         Some(0)
+    } else if model.activity_selected {
+        Some(1)
     } else {
         state
             .communities
             .iter()
             .position(|c| Some(c.id) == model.selected)
-            .map(|i| i + 1)
+            .map(|i| i + 2)
     };
     let focused = handles.iter().position(|h| h.is_focused(window));
     let stops = Rc::new(Stops {
@@ -226,45 +283,47 @@ pub fn render(
     });
     let tab_stop = |i: usize| stops.handles[i].clone().tab_stop(i == stops.stop);
 
-    let home = {
-        let on_home = handlers.on_home.clone();
-        let on_key = handlers.on_home.clone();
-        let mut tile = div()
-            .id("rail-home")
-            .a11y(Role::Button, t("nav.tab.dms"))
-            .aria_selected(model.home_selected)
-            .track_focus(&tab_stop(0))
-            .flex_none()
-            .rounded_full()
-            .bg(color::HOVER)
-            .cursor_pointer()
-            .focus_visible(|s| s.shadow(focus_ring()))
-            .tooltip(dilla_desktop_ui::components::tooltip::tooltip(
-                t("nav.tab.dms"),
-                &[],
-            ))
-            .on_click(move |_: &ClickEvent, window, cx| on_home(window, cx))
-            .on_key_down(key_handler(stops.clone(), 0, on_key))
-            .relative()
-            .child(centred(
-                layout::RAIL_TILE,
-                Icon::new(IconName::AtSign)
-                    .size(Pixels::from(css::HOME_GLYPH))
-                    .color(if model.home_selected {
-                        color::ACCENT
-                    } else {
-                        color::FG_2
-                    }),
-            ));
-        if model.home_selected {
-            // CommunityRail.css: the selected `@` is a selected tile (the 10px square with its ring) on
-            // `--surface-hi`, its glyph in the accent.
-            tile = tile.bg(color::SURFACE_HI).rounded(radius::XL);
-        }
-        #[cfg(feature = "automation")]
-        let tile = tile.child(crate::automation::focus_probe("rail-home", &tab_stop(0)));
-        slot(model.home_selected, tile)
-    };
+    let home = slot(
+        model.home_selected,
+        glyph_tile(
+            "rail-home",
+            t("nav.tab.dms").into(),
+            IconName::MessagesSquare,
+            model.home_selected,
+            &stops,
+            0,
+            &tab_stop(0),
+            handlers.on_home.clone(),
+        ),
+    );
+
+    let mentions_total = mention_total(state);
+    let mentions_label = mentions_label(mentions_total);
+    let mentions = glyph_tile(
+        "rail-mentions",
+        mentions_label.into(),
+        IconName::AtSign,
+        model.activity_selected,
+        &stops,
+        1,
+        &tab_stop(1),
+        handlers.on_mentions.clone(),
+    )
+    .when(mentions_total > 0, |tile| {
+        tile.child(
+            div()
+                .absolute()
+                .right(Pixels::from(-css::BADGE_OUT))
+                .bottom(Pixels::from(-css::BADGE_OUT))
+                .child(
+                    Badge::new("rail-badge-mentions", BadgeKind::Mention, mentions_total).pop(
+                        dilla_desktop_ui::tokens::motion::RAIL_BADGE,
+                        dilla_desktop_ui::tokens::motion::EASE_OUT,
+                    ),
+                ),
+        )
+    });
+    let mentions = slot(model.activity_selected, mentions);
 
     let tiles = state.communities.iter().enumerate().map(|(i, c)| {
         let initials = dilla_desktop_ui::components::avatar::initials_of(&c.name);
@@ -276,7 +335,7 @@ pub fn render(
             .id(SharedString::from(format!("server-{}", c.id.hex())))
             .a11y(Role::Button, item_label(&c.name, unread, mentions))
             .aria_selected(picked)
-            .track_focus(&tab_stop(i + 1))
+            .track_focus(&tab_stop(i + 2))
             .relative()
             .flex_none()
             .size(layout::RAIL_TILE)
@@ -290,7 +349,7 @@ pub fn render(
                 &[],
             ))
             .on_click(move |_: &ClickEvent, window, cx| on_pick(id, window, cx))
-            .on_key_down(key_handler(stops.clone(), i + 1, press))
+            .on_key_down(key_handler(stops.clone(), i + 2, press))
             .child(initials_line(
                 &initials,
                 if picked {
@@ -302,7 +361,7 @@ pub fn render(
         #[cfg(feature = "automation")]
         let tile = tile.child(crate::automation::focus_probe(
             crate::screens::channel_list::probe_id("rail-server", &c.name),
-            &tab_stop(i + 1),
+            &tab_stop(i + 2),
         ));
         // Unread alone is for a screen reader; a mention is a count at the bottom right.
         let tile = tile.when(mentions > 0, |tile| {
@@ -389,6 +448,7 @@ pub fn render(
         .pt(Pixels::from(css::TOP))
         .gap(Pixels::from(css::GAP))
         .child(home)
+        .child(mentions)
         .child(
             div()
                 .my(Pixels::from(css::RULE_MARGIN))
@@ -479,6 +539,29 @@ mod tests {
         assert!((x("ß").unwrap() - 12.4).abs() < 0.01, "ß draws as SS");
         assert_eq!(x("世界"), None, "CJK is measured by the layout");
         assert_eq!(x("😀"), None, "an emoji is measured by the layout");
+    }
+
+    /// A server's channel, a muted channel and a DM, one mention each: the tile counts them all (a muted channel's mention
+    /// counts, as the server tile's does) and its label says so; at none it is the plain name.
+    #[test]
+    fn the_mentions_tile_counts_unread_mentions_everywhere() {
+        let (mut s, _) = world();
+        // The world's two channels hold one mention each; #c3 is muted. A DM holds the third.
+        s.unread.insert(
+            ChannelId([9; 16]),
+            BadgeState {
+                unread: 4,
+                mentions: 1,
+            },
+        );
+        let total = mention_total(&s);
+        assert_eq!(total, 3);
+        assert_eq!(mentions_label(total), "Mentions, 3 unread");
+        assert_eq!(mentions_label(0), "Mentions");
+        assert_eq!(
+            counts(&s, CommunityId([1; 16]), &[ChannelId([3; 16]).hex()].into()).1,
+            2
+        );
     }
 
     #[test]
