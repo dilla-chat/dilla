@@ -44,6 +44,8 @@ Five more were retired in batch 4's final wave (ruling R28): `members/context-me
 web frame only by Task 15's Block item or button (the moderation dialogs: the Block item moved the fixture's keyboard path,
 and each fixture takes one more Down to reach Kick again); `parity/TOLERANCES.md` names every difference.
 
+A last one, `reactions/emoji-grid`, was retired after CI failed it by the rail alone (R28); see `parity/TOLERANCES.md`.
+
 ## GPUI-only references (`native/`)
 
 A surface the web client never had has no web frame to compare with. Its reference is the app's own frame, made once
