@@ -1195,64 +1195,107 @@ pub mod structure_faults {
     }
 }
 
-/// Test-only fault injection (feature `testing`): a device's publisher waits, before it re-reads a changed channel, until
-/// released, so a test can move the focus while a message that landed in that channel is not published yet (the mention
-/// flake of the gpui9 release run).
+/// Test-only fault injection (feature `testing`): an automatic read waits, after it took the store's head and before it
+/// marks anything, until the test lets it go, so a test can move the focus (or close the thread pane) while a message that
+/// landed is not marked yet (the mention flake of the gpui9 release run). A hold is a guard: dropping it (a test that
+/// panics included) lets every read it held go.
 #[cfg(feature = "testing")]
-pub mod refresh_faults {
+pub mod read_faults {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
     use tokio::sync::watch;
 
-    /// Per device and channel: the sequence number a held re-read's store must be past, and the release.
-    type Held = HashMap<([u8; 16], [u8; 16]), (u64, watch::Sender<bool>)>;
+    /// Which read is held: the publisher's re-read of a changed channel, or the threads area's read of the open thread.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    enum Point {
+        ChannelRefresh,
+        ThreadRead,
+    }
 
-    static HELD: Mutex<Option<Held>> = Mutex::new(None);
+    /// The point, the device, and the channel or the thread root.
+    type Key = (Point, [u8; 16], [u8; 16]);
 
-    fn held_map() -> std::sync::MutexGuard<'static, Option<Held>> {
+    struct Entry {
+        /// Only a read whose head is past this sequence number waits.
+        after: u64,
+        go: watch::Sender<bool>,
+        engaged: watch::Sender<bool>,
+    }
+
+    static HELD: Mutex<Option<HashMap<Key, Entry>>> = Mutex::new(None);
+
+    fn held_map() -> std::sync::MutexGuard<'static, Option<HashMap<Key, Entry>>> {
         HELD.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Every re-read by `device`'s publisher of channel `channel` once its store holds a message past sequence number
-    /// `after` waits from now on until [`release_channel_refresh`].
-    pub fn hold_channel_refresh(device: [u8; 16], channel: [u8; 16], after: u64) {
-        held_map()
-            .get_or_insert_with(HashMap::new)
-            .insert((device, channel), (after, watch::channel(false).0));
+    /// A test's hold on one read: [`Hold::engaged`] answers once a read waits on it; dropping it lets the reads go.
+    #[must_use = "dropping the hold releases it at once"]
+    pub struct Hold {
+        key: Key,
+        engaged: watch::Receiver<bool>,
     }
 
-    /// Lets the held re-reads (and later ones) go.
-    pub fn release_channel_refresh(device: [u8; 16], channel: [u8; 16]) {
-        if let Some((_, tx)) = held_map()
-            .as_mut()
-            .and_then(|m| m.remove(&(device, channel)))
-        {
-            tx.send_replace(true);
+    impl Hold {
+        fn new(key: Key, after: u64) -> Self {
+            let (engaged_tx, engaged) = watch::channel(false);
+            held_map().get_or_insert_with(HashMap::new).insert(
+                key,
+                Entry {
+                    after,
+                    go: watch::channel(false).0,
+                    engaged: engaged_tx,
+                },
+            );
+            Self { key, engaged }
+        }
+
+        /// Waits until a read waits on this hold.
+        pub async fn engaged(&mut self) {
+            let _ = self.engaged.wait_for(|on| *on).await;
         }
     }
 
-    /// Whether a re-read by `device` of `channel` is waiting for [`release_channel_refresh`].
-    pub fn channel_refresh_waiting(device: [u8; 16], channel: [u8; 16]) -> bool {
-        held_map()
-            .as_ref()
-            .and_then(|m| m.get(&(device, channel)))
-            .is_some_and(|(_, tx)| tx.receiver_count() > 0)
+    impl Drop for Hold {
+        fn drop(&mut self) {
+            if let Some(e) = held_map().as_mut().and_then(|m| m.remove(&self.key)) {
+                e.go.send_replace(true);
+            }
+        }
     }
 
-    /// `heads`: the changed channels and the newest sequence number their groups' stores hold.
-    pub(super) async fn held(device: [u8; 16], heads: &HashMap<[u8; 16], u64>) {
+    /// Every re-read by `device`'s publisher of channel `channel` whose store is past sequence number `after` waits, once
+    /// it took the head and before it marks the focused channel read, until the hold is dropped.
+    pub fn hold_channel_refresh(device: [u8; 16], channel: [u8; 16], after: u64) -> Hold {
+        Hold::new((Point::ChannelRefresh, device, channel), after)
+    }
+
+    /// Every read by `device` of the open thread `root` whose group is past sequence number `after` waits, once it took
+    /// the head and before it marks the thread read, until the hold is dropped.
+    pub fn hold_thread_read(device: [u8; 16], root: [u8; 16], after: u64) -> Hold {
+        Hold::new((Point::ThreadRead, device, root), after)
+    }
+
+    async fn pass(key: Key, head: u64) {
         let rx = held_map().as_ref().and_then(|m| {
-            m.iter()
-                .find(|((d, c), (after, _))| {
-                    *d == device && heads.get(c).is_some_and(|head| head > after)
-                })
-                .map(|(_, (_, tx))| tx.subscribe())
+            m.get(&key).filter(|e| head > e.after).map(|e| {
+                let rx = e.go.subscribe();
+                e.engaged.send_replace(true);
+                rx
+            })
         });
         if let Some(mut rx) = rx {
             let _ = rx.wait_for(|go| *go).await;
         }
+    }
+
+    pub(crate) async fn channel_refresh(device: [u8; 16], channel: [u8; 16], head: u64) {
+        pass((Point::ChannelRefresh, device, channel), head).await;
+    }
+
+    pub(crate) async fn thread_read(device: [u8; 16], root: [u8; 16], head: u64) {
+        pass((Point::ThreadRead, device, root), head).await;
     }
 }
 
@@ -2450,16 +2493,6 @@ impl Publisher {
             .filter(|r| r.kind == 0 && groups.contains(&r.group_id))
             .map(|r| r.target_id)
             .collect();
-        #[cfg(feature = "testing")]
-        refresh_faults::held(
-            self.own_device,
-            &rows
-                .iter()
-                .filter(|r| r.kind == 0 && channels.contains(&r.target_id))
-                .map(|r| (r.target_id, r.next_seq.saturating_sub(1)))
-                .collect(),
-        )
-        .await;
         // A focused channel that changed is read as it changes.
         if let Some(focus) = self.focus
             && channels.contains(&focus.0)
@@ -2679,6 +2712,10 @@ impl Publisher {
             return Ok(());
         };
         let head = group.next_seq.saturating_sub(1).max(newest);
+        #[cfg(feature = "testing")]
+        if while_focused {
+            read_faults::channel_refresh(self.own_device, channel.0, head).await;
+        }
         // Asked after the head was read: a message up to it landed while the channel was still the UI's focus.
         if while_focused && !self.focus_current() {
             return Ok(());

@@ -578,7 +578,7 @@ async fn a_block_change_refreshes_the_thread_counts() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn a_message_landing_as_the_channel_is_left_stays_unread() {
-    use dilla_client::client::refresh_faults;
+    use dilla_client::client::read_faults;
     let (_host, pa, pb, c) = two_people("unread-left").await;
     let a = start(&pa).await;
     let b = start(&pb).await;
@@ -590,23 +590,19 @@ async fn a_message_landing_as_the_channel_is_left_stays_unread() {
     let s = wait_for(&a, WAIT, "the channel read", |s| s.unread_of(ch) == 0).await;
     let before = seq_of(&s, ch, "before").unwrap();
 
-    // B's message lands in A's store; A's publisher holds before it re-reads the channel (as a loaded runner's does).
-    refresh_faults::hold_channel_refresh(pa.device_id, ch.0, before);
+    // B's message lands in A's store; A's publisher holds as it re-reads the channel (as a loaded runner's does): it took
+    // the head, with the message, and has not marked it yet.
+    let mut hold = read_faults::hold_channel_refresh(pa.device_id, ch.0, before);
     b.send_text(ch, "as A leaves".into())
         .await
         .unwrap()
         .expect("queued");
-    let deadline = std::time::Instant::now() + WAIT;
-    while !refresh_faults::channel_refresh_waiting(pa.device_id, ch.0) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "timed out waiting for A's re-read of the channel to hold"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    tokio::time::timeout(WAIT, hold.engaged())
+        .await
+        .expect("A's re-read of the channel holds");
     // The UI leaves the channel while that re-read is under way.
     a.focus(None);
-    refresh_faults::release_channel_refresh(pa.device_id, ch.0);
+    drop(hold);
     let s = wait_for(&a, WAIT, "A to show the message", |s| {
         seq_of(s, ch, "as A leaves").is_some()
     })
@@ -615,5 +611,53 @@ async fn a_message_landing_as_the_channel_is_left_stays_unread() {
         s.unread_of(ch),
         1,
         "the channel was left before its re-read marked it: the message stays unread"
+    );
+}
+
+/// The same race in the thread pane: a reply lands in the open thread, the area's refresh reads the thread's head, and
+/// the pane closes before that read marks it. The reply was never shown: it stays unread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_reply_landing_as_the_thread_closes_stays_unread() {
+    use dilla_client::client::read_faults;
+    let (_host, pa, pb, c) = two_people("unread-thread-left").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let ch = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, ch).await;
+    b_posts(&a, &b, ch, &["root"]).await;
+    let s = wait_for(&a, WAIT, "the root listed", |s| {
+        seq_of(s, ch, "root").is_some()
+    })
+    .await;
+    let root = msg_of(&s, ch, "root").unwrap();
+    let root_seq = seq_of(&s, ch, "root").unwrap();
+    a.focus(Some(ch));
+    wait_for(&a, WAIT, "the root read", |s| s.unread_of(ch) == 0).await;
+    a.threads().track(ch);
+    a.threads().open(ch, root).await.unwrap().expect("opens");
+
+    // B's reply lands; A's refresh of the open thread holds once it took the head, with the reply, unmarked.
+    let mut hold = read_faults::hold_thread_read(pa.device_id, root.0, root_seq);
+    b.threads()
+        .send_in_thread(ch, root, "as the pane closes".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    tokio::time::timeout(WAIT, hold.engaged())
+        .await
+        .expect("A's read of the open thread holds");
+    // The pane closes while that read is under way.
+    a.threads().close();
+    drop(hold);
+    let s = wait_for(&a, WAIT, "the reply on the summary", |s| {
+        s.threads.summary(ch, root).is_some_and(|x| x.count == 1)
+    })
+    .await;
+    assert_eq!(
+        s.threads.summary(ch, root).map(|x| x.unread),
+        Some(1),
+        "the pane closed before the read marked the thread: the reply stays unread"
     );
 }
