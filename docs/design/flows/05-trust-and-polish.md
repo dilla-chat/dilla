@@ -207,6 +207,8 @@ The compare dialog traps focus and returns it to a surviving opener on close. Ac
 | keyboard.dmCallAction | Call the open direct message | Keyboard settings, the action of keyboard.dmCall |
 | keyboard.searchAlt | Control+/ | Keyboard settings, the Search row's second chord (opens the same palette) |
 | keyboard.or | or | Keyboard settings, between a row's two chords |
+| keyboard.jumpUnread | Shift+Page Up | Keyboard settings, jumps to the first unread message of the open channel (batch 4) |
+| keyboard.jumpUnreadAction | Jump to the first unread message | Keyboard settings, the action of keyboard.jumpUnread |
 | diagnostics.title | Diagnostics | heading |
 | diagnostics.copy | Copy codes | diagnostics action |
 | diagnostics.connection | Connection | diagnostics field |
