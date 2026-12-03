@@ -55,6 +55,9 @@ pub(crate) struct PerClient {
     reads: AtomicUsize,
     /// The open thread that "Mark unread" holds: while it is the open one, nothing reads it until the pane closes.
     held: Mutex<Option<OpenThread>>,
+    /// The thread the pane shows as the UI last asked ([`Threads::open`], [`Threads::close`]), set before the state
+    /// that says so is published: a read under way reads the open thread only while it is still this one.
+    shown: Mutex<Option<OpenThread>>,
 }
 
 /// What a refresh depends on: the tracked channels' groups (their next seq moves with every row, a thread reply
@@ -89,6 +92,17 @@ impl PerClient {
         {
             *h = None;
         }
+    }
+
+    fn set_shown(&self, open: Option<OpenThread>) {
+        if let Ok(mut s) = self.shown.lock() {
+            *s = open;
+        }
+    }
+
+    /// Whether the pane still shows `open` (a poisoned lock answers no: the thread stays unread).
+    fn shows(&self, open: OpenThread) -> bool {
+        self.shown.lock().is_ok_and(|s| *s == Some(open))
     }
 
     fn holds(&self, open: OpenThread) -> bool {
@@ -201,6 +215,7 @@ impl Threads {
     pub fn open(&self, channel: ChannelId, root: MessageId) -> Done<()> {
         let open = OpenThread { channel, root };
         self.me.release_unless(open);
+        self.me.set_shown(Some(open));
         self.inner.publish(move |s| show(s, open));
         self.start_loop();
         let (inner, me) = (self.inner.clone(), self.me.clone());
@@ -280,6 +295,7 @@ impl Threads {
     /// [`ThreadState::last_open`]: crate::state::threads::ThreadState::last_open
     pub fn close(&self) {
         self.me.release();
+        self.me.set_shown(None);
         self.inner.publish(hide);
     }
 
@@ -686,6 +702,18 @@ async fn mark_open_read(
         return false;
     };
     if unread == 0 {
+        return false;
+    }
+    #[cfg(feature = "testing")]
+    crate::client::read_faults::thread_read(
+        inner.snapshot().account.device_id.map_or([0; 16], |d| d.0),
+        open.root.0,
+        head,
+    )
+    .await;
+    // Asked after the head was read: the replies up to it landed while the pane still showed the thread. A pane closed
+    // (or moved to another thread) meanwhile never showed them: they stay unread.
+    if !me.shows(open) {
         return false;
     }
     if divider {

@@ -9,7 +9,7 @@
 //! changes; a refusal moves the account to its revoked, factor-setup or version-refused phase.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
@@ -333,6 +333,9 @@ struct Link {
     updates: mpsc::UnboundedSender<Update>,
     /// The app took the connection down (`Client::disconnect`) and has not asked for it again.
     app_offline: AtomicBool,
+    /// How many focus changes the UI has asked for ([`Client::focus`]), counted as each is sent: the publisher, which
+    /// takes them in order, knows from it whether a newer one is still on its way.
+    focus_asked: AtomicU64,
     /// Run before every connection attempt: the instance signer pin ([`pin_check`]).
     pre_connect: Option<crate::gateway::PreConnect>,
 }
@@ -565,6 +568,7 @@ impl Client {
             options,
             gateway: Mutex::new(None),
             app_offline: AtomicBool::new(false),
+            focus_asked: AtomicU64::new(0),
             updates: updates.clone(),
             pre_connect: Some(pin_check(api.clone(), core.clone())),
         });
@@ -615,6 +619,7 @@ impl Client {
             own_user: user_id,
             own_device: device_id,
             focus: None,
+            focus_taken: 0,
             held: None,
             settling: None,
             pages: HashMap::new(),
@@ -749,6 +754,8 @@ impl Client {
 
     /// The channel the UI shows (or none): it is marked read now and whenever it changes while focused.
     pub fn focus(&self, channel: Option<ChannelId>) {
+        // Counted before it is sent: the publisher never takes a focus it has not seen counted.
+        self.inner.link.focus_asked.fetch_add(1, Ordering::AcqRel);
         let _ = self.inner.updates.send(Update::Focus(channel));
     }
 
@@ -1188,6 +1195,136 @@ pub mod structure_faults {
     }
 }
 
+/// Test-only fault injection (feature `testing`): an automatic read waits, after it took the store's head and before it
+/// marks anything, until the test lets it go, so a test can move the focus (or close the thread pane) while a message
+/// that landed is not marked yet (the mention flake of the gpui9 release run). A hold is a guard: dropping it (a test
+/// that panics included) lets every read it held go.
+#[cfg(feature = "testing")]
+pub mod read_faults {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    use tokio::sync::watch;
+
+    /// Which read is held: the publisher's re-read of a changed channel, or the threads area's read of the open thread.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    enum Point {
+        ChannelRefresh,
+        ThreadRead,
+        CatchUp,
+    }
+
+    /// The point, the device, and the channel or the thread root.
+    type Key = (Point, [u8; 16], [u8; 16]);
+
+    struct Entry {
+        /// Only a read whose head is past this sequence number waits.
+        after: u64,
+        go: watch::Sender<bool>,
+        engaged: watch::Sender<bool>,
+    }
+
+    static HELD: Mutex<Option<HashMap<Key, Entry>>> = Mutex::new(None);
+
+    fn held_map() -> std::sync::MutexGuard<'static, Option<HashMap<Key, Entry>>> {
+        HELD.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A test's hold on one read: [`Hold::engaged`] answers once a read waits on it; dropping it lets the reads go.
+    #[must_use = "dropping the hold releases it at once"]
+    pub struct Hold {
+        key: Key,
+        engaged: watch::Receiver<bool>,
+    }
+
+    impl Hold {
+        fn new(key: Key, after: u64) -> Self {
+            let (engaged_tx, engaged) = watch::channel(false);
+            held_map().get_or_insert_with(HashMap::new).insert(
+                key,
+                Entry {
+                    after,
+                    go: watch::channel(false).0,
+                    engaged: engaged_tx,
+                },
+            );
+            Self { key, engaged }
+        }
+
+        /// Waits until a read waits on this hold.
+        pub async fn engaged(&mut self) {
+            let _ = self.engaged.wait_for(|on| *on).await;
+        }
+    }
+
+    impl Drop for Hold {
+        fn drop(&mut self) {
+            if let Some(e) = held_map().as_mut().and_then(|m| m.remove(&self.key)) {
+                e.go.send_replace(true);
+            }
+        }
+    }
+
+    /// Every re-read by `device`'s publisher of channel `channel` whose store is past sequence number `after` waits,
+    /// once it took the head and before it marks the focused channel read, until the hold is dropped.
+    pub fn hold_channel_refresh(device: [u8; 16], channel: [u8; 16], after: u64) -> Hold {
+        Hold::new((Point::ChannelRefresh, device, channel), after)
+    }
+
+    /// Every read by `device` of the open thread `root` whose group is past sequence number `after` waits, once it took
+    /// the head and before it marks the thread read, until the hold is dropped.
+    pub fn hold_thread_read(device: [u8; 16], root: [u8; 16], after: u64) -> Hold {
+        Hold::new((Point::ThreadRead, device, root), after)
+    }
+
+    /// Every catch-up of a group by `device`'s engine (the backlog a ready reads) waits before it reads anything, until
+    /// the hold is dropped.
+    pub fn hold_catch_up(device: [u8; 16]) -> Hold {
+        Hold::new((Point::CatchUp, device, [0; 16]), 0)
+    }
+
+    async fn pass(key: Key, head: u64) {
+        let rx = held_map().as_ref().and_then(|m| {
+            m.get(&key).filter(|e| head > e.after).map(|e| {
+                let rx = e.go.subscribe();
+                e.engaged.send_replace(true);
+                rx
+            })
+        });
+        if let Some(mut rx) = rx {
+            let _ = rx.wait_for(|go| *go).await;
+        }
+    }
+
+    pub(crate) async fn channel_refresh(device: [u8; 16], channel: [u8; 16], head: u64) {
+        pass((Point::ChannelRefresh, device, channel), head).await;
+    }
+
+    pub(crate) async fn thread_read(device: [u8; 16], root: [u8; 16], head: u64) {
+        pass((Point::ThreadRead, device, root), head).await;
+    }
+
+    /// Whether `client`'s engine still waits for `channel`'s backlog (the last ready's catch-up of its group); a
+    /// channel whose group it does not hold answers no.
+    pub async fn backlog_pending(client: &super::Client, channel: crate::state::ChannelId) -> bool {
+        let engine = &client.inner.engine;
+        let rows = engine.groups().await;
+        crate::state::channels::channel_group(channel, &rows)
+            .filter(|g| g.state != 4)
+            .is_some_and(|g| engine.backlog_pending(g.group_id))
+    }
+
+    /// Whether `client`'s engine ran the last ready's job to its end ([`crate::sync::Engine::ready_job_done`]).
+    pub fn ready_job_done(client: &super::Client) -> bool {
+        client.inner.engine.ready_job_done()
+    }
+
+    pub(crate) async fn catch_up(device: [u8; 16]) {
+        pass((Point::CatchUp, device, [0; 16]), 1).await;
+    }
+}
+
 async fn load_structure(api: &Api) -> Result<Loaded, ClientError> {
     let net = |e: crate::sync::api::ApiError| ClientError::Sync(e.code);
     let communities = decode_communities(&api.list_communities().await.map_err(net)?)
@@ -1574,11 +1711,13 @@ struct Publisher {
     own_user: [u8; 16],
     own_device: [u8; 16],
     focus: Option<ChannelId>,
+    /// How many of the UI's focus changes [`Self::focus`] has taken ([`Link::focus_asked`] counts those asked for).
+    focus_taken: u64,
     /// The channel "Mark unread" holds (top level): nothing marks it read until focus moves.
     held: Option<DividerKey>,
-    /// A channel focused before the first ready (the launch's restored focus) whose backlog has not arrived: the first
-    /// rows that do are what the divider marks, so the divider is taken when they come, before the auto-read. Ends with
-    /// the capture or when focus moves.
+    /// A channel focused before its backlog arrived (the launch's restored focus, before the first ready or before that
+    /// ready's catch-up of it): the first rows that do are what the divider marks, so the divider is taken when they
+    /// come, before the auto-read. Ends with the capture, with the catch-up read to the end, or when focus moves.
     settling: Option<ChannelId>,
     /// The open conversations and their pages (controller.ts `open`, `OpenChannel.limit`): a channel not listed reads one
     /// page.
@@ -1807,6 +1946,7 @@ impl Publisher {
                         }
                     }
                     Update::Focus(channel) => {
+                        self.focus_taken += 1;
                         let moved = self.focus != channel;
                         self.focus = channel;
                         if moved {
@@ -1827,20 +1967,20 @@ impl Publisher {
                                 })
                             {
                                 if moved {
-                                    self.capture_divider(c).await;
-                                    // Focus at launch comes before the backlog: wait for it to take the divider.
+                                    let pending = self.capture_divider(c).await;
+                                    // Focus at launch comes before the backlog: wait for it to take the divider. Before
+                                    // the first ready, or after it while its catch-up of the channel is still out (a
+                                    // launch focus a busy start took late: the gpui9 client-shard flake).
                                     let key = DividerKey {
                                         channel: c,
                                         thread: None,
                                     };
-                                    if self.state.connection.readies == 0
-                                        && !self.state.dividers.contains_key(&key)
-                                    {
+                                    if pending && !self.state.dividers.contains_key(&key) {
                                         self.settling = Some(c);
                                     }
                                 }
                                 if self.settling != Some(c) {
-                                    let _ = self.mark_read(c).await;
+                                    let _ = self.read_focused(c).await;
                                 }
                             }
                             groups.insert([0; 16]);
@@ -2391,20 +2531,24 @@ impl Publisher {
             // A channel focused at launch holds its read marker until its backlog is visible: the group's head can run
             // ahead of the rows a read shows, and marking it would read them before the divider took the marker.
             let settled = if self.settling == Some(focus) {
-                self.capture_divider(focus).await;
+                let pending = self.capture_divider(focus).await;
                 let taken = self.state.dividers.contains_key(&DividerKey {
                     channel: focus,
                     thread: None,
                 });
-                if taken {
+                // The backlog read to the end with nothing unread in it: nothing to mark, the channel reads as usual.
+                // The engine reports the group changed as its catch-up ends ([`Engine::backlog_pending`]), so this runs
+                // then.
+                let done = taken || !pending;
+                if done {
                     self.settling = None;
                 }
-                taken
+                done
             } else {
                 true
             };
             if settled {
-                let _ = self.mark_read(focus).await;
+                let _ = self.read_focused(focus).await;
             }
         }
         channels.extend(pages);
@@ -2502,13 +2646,21 @@ impl Publisher {
 
     /// Keeps the channel's read marker as it stands, as its divider, when it holds unread top-level rows: called as the
     /// view opens, before [`Self::mark_read`] moves the marker.
-    async fn capture_divider(&mut self, channel: ChannelId) {
+    ///
+    /// Answers whether the channel's backlog may still come in ([`Engine::backlog_pending`]; a channel whose group is
+    /// not held yet has it pending until the first ready). It is asked before the capture reads the store, so a backlog
+    /// it calls done is in what the capture read.
+    async fn capture_divider(&mut self, channel: ChannelId) -> bool {
         let rows = self.engine.groups().await;
-        let Some(group) = channel_group(channel, &rows)
+        let group = channel_group(channel, &rows)
             .filter(|g| g.state != 4)
-            .map(|g| g.group_id)
-        else {
-            return;
+            .map(|g| g.group_id);
+        let pending = match group {
+            Some(g) => self.engine.backlog_pending(g),
+            None => self.state.connection.readies == 0,
+        };
+        let Some(group) = group else {
+            return pending;
         };
         let read = try_core(&self.core, move |c| {
             let unread = c
@@ -2528,6 +2680,7 @@ impl Publisher {
                 marker,
             );
         }
+        pending
     }
 
     /// "Mark unread" ([`Client::mark_unread`]): the marker moves to `seq - 1`; for the focused channel the divider moves with
@@ -2559,6 +2712,27 @@ impl Publisher {
     /// controller.ts `markRead`: the marker goes to the group's head (the core clamps it). Top level only: a thread's
     /// replies have their own markers ([`crate::features::threads::Threads::open`]).
     async fn mark_read(&self, channel: ChannelId) -> Result<(), ClientError> {
+        self.read_to_head(channel, false).await
+    }
+
+    /// The focused channel reads itself ([`Self::mark_read`]) only while the UI still shows it: once the UI has asked
+    /// for another focus (still on its way to this loop, behind the work under way), a message that landed meanwhile
+    /// was never on screen and stays unread (the gpui9 release run: the mentions inbox, opened as a message landed in
+    /// the channel it left, found that message read).
+    async fn read_focused(&self, channel: ChannelId) -> Result<(), ClientError> {
+        self.read_to_head(channel, true).await
+    }
+
+    /// Whether the focus this loop holds is the one the UI last asked for.
+    fn focus_current(&self) -> bool {
+        self.link.focus_asked.load(Ordering::Acquire) == self.focus_taken
+    }
+
+    async fn read_to_head(
+        &self,
+        channel: ChannelId,
+        while_focused: bool,
+    ) -> Result<(), ClientError> {
         let rows = self.engine.groups().await;
         let Some(group) = channel_group(channel, &rows)
             .filter(|g| g.state != 4)
@@ -2577,6 +2751,14 @@ impl Publisher {
             return Ok(());
         };
         let head = group.next_seq.saturating_sub(1).max(newest);
+        #[cfg(feature = "testing")]
+        if while_focused {
+            read_faults::channel_refresh(self.own_device, channel.0, head).await;
+        }
+        // Asked after the head was read: a message up to it landed while the channel was still the UI's focus.
+        if while_focused && !self.focus_current() {
+            return Ok(());
+        }
         let now = now_s();
         try_core(&self.core, move |c| c.mark_read(&g, head, now))
             .await

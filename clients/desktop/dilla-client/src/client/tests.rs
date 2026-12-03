@@ -155,6 +155,7 @@ fn offline_link(engine: Arc<Engine>, updates: mpsc::UnboundedSender<Update>) -> 
         gateway: Mutex::new(None),
         updates,
         app_offline: AtomicBool::new(false),
+        focus_asked: AtomicU64::new(0),
         pre_connect: None,
     })
 }
@@ -289,6 +290,7 @@ fn offline_publisher() -> (
         own_user: [1; 16],
         own_device: [2; 16],
         focus: None,
+        focus_taken: 0,
         held: None,
         settling: None,
         pages: HashMap::new(),

@@ -288,6 +288,18 @@ struct JoinAllState {
 #[derive(Default)]
 struct St {
     ready: Option<ReadyInfo>,
+    /// The readies this engine had, counted as each comes in (before the client hears of it).
+    ready_gen: u64,
+    /// The ready whose catch-ups [`Self::backlog_waiting`] lists (it equals [`Self::ready_gen`] once the ready's job
+    /// listed them).
+    swept_gen: u64,
+    /// The groups whose backlog the last ready's catch-up has not finished reading (see [`Engine::backlog_pending`]).
+    /// Any catch-up of a group that ends takes it off ([`Engine::backlog_done`]), whatever started it: it read to the
+    /// end then (or gave up), which is all the list waits for.
+    backlog_waiting: HashSet<Gid>,
+    /// Tests: the last ready whose job ran to its end ([`Engine::ready_job_done`]).
+    #[cfg(feature = "testing")]
+    ready_job_done: u64,
     /// The hello's backoff (volunteer commits wait it out).
     backoff: (u64, u64),
     expected: Vec<ExpectedGroup>,
@@ -516,6 +528,30 @@ impl Engine {
 
     // ---- reads of the core ----
 
+    /// Whether `g`'s backlog may still come in: before the first ready, or until the last ready's catch-up of `g` read
+    /// to the end (or gave up). A group the ready did not catch up (not active then, joined since) has none pending.
+    pub fn backlog_pending(&self, g: Gid) -> bool {
+        let st = self.st();
+        st.ready_gen == 0 || st.swept_gen != st.ready_gen || st.backlog_waiting.contains(&g)
+    }
+
+    /// Tests: whether the last ready's job (heal checks, catch-up requests, joins, the trust pass) ran to its end.
+    #[cfg(feature = "testing")]
+    pub fn ready_job_done(&self) -> bool {
+        let st = self.st();
+        st.ready_gen > 0 && st.ready_job_done == st.ready_gen
+    }
+
+    /// `g`'s backlog waits no longer: a group that was waiting is reported changed, so the client looks at it again (a
+    /// focused channel holding its read marker for the backlog lets it go, also when the backlog brought nothing).
+    fn backlog_done(&self, g: Gid) {
+        let mut st = self.st();
+        if st.backlog_waiting.remove(&g) {
+            // Under the lock: whoever finds the backlog done finds the change already reported.
+            self.hooks.group_changed(g);
+        }
+    }
+
     /// Read by the publisher too: a poisoned core answers nothing here instead of unwinding its caller.
     pub async fn groups(&self) -> Vec<GroupRow> {
         api::try_core(&self.core, |c| c.groups())
@@ -657,6 +693,9 @@ impl Engine {
                     );
                 }
                 self.api.socket().on_ready(incarnation);
+                // Before the client hears of the ready: from now on every group's backlog is pending until the ready's
+                // job lists the catch-ups it starts.
+                self.st().ready_gen += 1;
                 self.hooks
                     .connection(ConnectionEvent::Ready(Box::new(info.clone())));
                 self.on_ready(info);
@@ -770,6 +809,7 @@ impl Engine {
         if self.stopped() {
             return;
         }
+        let generation = self.st().ready_gen;
         {
             let mut st = self.st();
             st.ready = Some(info.clone());
@@ -789,6 +829,15 @@ impl Engine {
                 let mut st = this.st();
                 for g in groups.iter().filter(|g| g.state == 2) {
                     st.heal_blocked.insert(g.group_id);
+                }
+                // A newer ready lists its own.
+                if st.ready_gen == generation {
+                    st.backlog_waiting = groups
+                        .iter()
+                        .filter(|g| g.state == 2)
+                        .map(|g| g.group_id)
+                        .collect();
+                    st.swept_gen = generation;
                 }
             }
             for d in &info.groups {
@@ -813,13 +862,15 @@ impl Engine {
                             if !this.stopped() && this.state_of(id).await == Some(2) {
                                 this.request_catch_up(id);
                                 this.request_drain(id);
+                            } else {
+                                this.backlog_done(id);
                             }
                         }
                         // A 404 catch-up can still find a removed member; any other failed repair holds the group.
                         Err(e) if e.api().is_some_and(|a| a.status == 404) && !this.stopped() => {
                             this.request_catch_up(id)
                         }
-                        Err(_) => {}
+                        Err(_) => this.backlog_done(id),
                     }
                 } else if g.state == 3 && !this.st().resync_tried.contains(&id) {
                     let t = Arc::clone(&this);
@@ -833,6 +884,10 @@ impl Engine {
             }
             // Leaves this device has not judged yet (a new member's) are read now, not only when a send needs them.
             this.refresh_trust().await;
+            #[cfg(feature = "testing")]
+            {
+                this.st().ready_job_done = generation;
+            }
         });
     }
 
@@ -1023,6 +1078,13 @@ impl Engine {
     /// engine.ts `catchUpNow`: true only when it read the group to the end with the group still active.
     pub fn catch_up_now(self: Arc<Self>, g: Gid, source: Source) -> BoxFut<bool> {
         Box::pin(async move {
+            #[cfg(feature = "testing")]
+            {
+                let device = self.st().ready.as_ref().map(|r| r.device_id);
+                if let Some(device) = device {
+                    crate::client::read_faults::catch_up(device).await;
+                }
+            }
             self.disarm_cursor(g);
             let mut carry: Option<u64> = None;
             let result: Result<(), SyncError> = async {
@@ -1074,6 +1136,8 @@ impl Engine {
                 }
             }
             .await;
+            // Read to the end or given up: either way this ready's backlog of the group waits no longer.
+            self.backlog_done(g);
             match result {
                 Ok(()) => {
                     // The DS answered every read: this device holds its leaf, whatever an earlier refusal reported.

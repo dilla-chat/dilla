@@ -479,6 +479,118 @@ async fn a_restart_with_unread_in_the_focused_channel_keeps_its_divider() {
     );
 }
 
+/// The gpui9 client-shard flake of the test above: the launch focus came after the first ready (a loaded runner
+/// scheduled the test late) but before that ready's catch-up stored the backlog. The divider was only kept for a focus
+/// before the first ready, so the backlog was read with no divider. A focus taken while the channel's store is behind
+/// the head the ready names keeps the marker until the backlog is visible, as one before the ready does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_launch_focus_after_the_ready_but_before_the_backlog_keeps_its_divider() {
+    use dilla_client::client::read_faults;
+    let (_host, pa, pb, c) = two_people("unread-late-focus").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let ch = channel_named(&a, c, "general").await;
+    let other = channel_named(&a, c, "general-2").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, ch).await;
+
+    b_posts(&a, &b, ch, &["seen"]).await;
+    a.focus(Some(ch));
+    let s = wait_for(&a, WAIT, "the first message read", |s| s.unread_of(ch) == 0).await;
+    let marker = seq_of(&s, ch, "seen").unwrap();
+
+    a.stop();
+    clear_session(&pa);
+    b_posts_alone(&b, ch, &["x1", "x2", "x3"]).await;
+    // Ada starts again; her ready is in, its catch-up (the backlog) is held; then the channel is focused.
+    let catch_up = read_faults::hold_catch_up(pa.device_id);
+    let a = start(&pa).await;
+    wait_for(&a, WAIT, "the ready", |s| s.connection.readies >= 1).await;
+    a.focus(Some(ch));
+    // Answered after the focus is taken (the publisher takes them in order); `other` is a channel Ada never opened, so
+    // nothing is marked.
+    a.mark_read(other).await.unwrap().expect("the round trip");
+    assert!(
+        seq_of(&a.state().borrow(), ch, "x1").is_none(),
+        "the backlog is not stored yet"
+    );
+    drop(catch_up);
+    let s = wait_for(&a, WAIT, "the backlog read", |s| {
+        seq_of(s, ch, "x3").is_some() && s.unread_of(ch) == 0
+    })
+    .await;
+    assert_eq!(
+        s.dividers.get(&top(ch)),
+        Some(&marker),
+        "the divider is the marker from before the backlog"
+    );
+}
+
+/// The other side of the test above (review of 06b6ac3b0): a launch focus that holds the read marker for a backlog that
+/// brings nothing lets it go when the catch-up ends. A message that then comes in live, read as it lands, gets no
+/// "new messages" divider.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_launch_focus_on_an_empty_backlog_reads_live_messages_without_a_divider() {
+    use dilla_client::client::read_faults;
+    let (_host, pa, pb, c) = two_people("unread-empty-backlog").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let ch = channel_named(&a, c, "general").await;
+    let other = channel_named(&a, c, "general-2").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, ch).await;
+
+    b_posts(&a, &b, ch, &["seen"]).await;
+    a.focus(Some(ch));
+    wait_for(&a, WAIT, "the first message read", |s| s.unread_of(ch) == 0).await;
+
+    // Ada quits and starts again with nothing new; the channel is focused while the ready's catch-up is held.
+    a.stop();
+    clear_session(&pa);
+    let catch_up = read_faults::hold_catch_up(pa.device_id);
+    let a = start(&pa).await;
+    wait_for(&a, WAIT, "the ready", |s| s.connection.readies >= 1).await;
+    a.focus(Some(ch));
+    // The rest of the ready's job (and what it reports) is done before the catch-up goes: its end is the last word.
+    let deadline = std::time::Instant::now() + WAIT;
+    while !read_faults::ready_job_done(&a) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for the ready's job"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    a.mark_read(other).await.unwrap().expect("the round trip");
+    drop(catch_up);
+    // The catch-up reads nothing new and ends; the round trip after it is answered once the publisher took its report.
+    let deadline = std::time::Instant::now() + WAIT;
+    while read_faults::backlog_pending(&a, ch).await {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for the catch-up to end"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    a.mark_read(other).await.unwrap().expect("the round trip");
+
+    // B writes while Ada watches the channel: read as it lands, under no divider.
+    b.send_text(ch, "live".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    let s = wait_for(&a, WAIT, "the live message read", |s| {
+        seq_of(s, ch, "live").is_some() && s.unread_of(ch) == 0
+    })
+    .await;
+    assert_eq!(
+        s.dividers.get(&top(ch)),
+        None,
+        "a message that came in while the channel was shown has no divider"
+    );
+}
+
 /// A blocked sender's mention rows leave an opened inbox at once and return on unblock; an inbox nobody opened is not read
 /// by the change.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -568,5 +680,96 @@ async fn a_block_change_refreshes_the_thread_counts() {
     assert!(
         s.threads.summary(ch, root).is_some_and(|x| x.unread == 2),
         "and counted again on unblock"
+    );
+}
+
+/// The mention flake of the gpui9 release run (dilla-desktop's `a_clicked_mention_leaves_its_channel_read`): the UI
+/// left the focused channel (`focus(None)`, the mentions inbox) while the publisher was still re-reading it, and a
+/// message that landed in it meanwhile was marked read by that re-read, before the publisher took the new focus. A
+/// channel the UI has left is not read by a re-read that was under way: the message stays unread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_message_landing_as_the_channel_is_left_stays_unread() {
+    use dilla_client::client::read_faults;
+    let (_host, pa, pb, c) = two_people("unread-left").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let ch = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, ch).await;
+    b_posts(&a, &b, ch, &["before"]).await;
+    a.focus(Some(ch));
+    let s = wait_for(&a, WAIT, "the channel read", |s| s.unread_of(ch) == 0).await;
+    let before = seq_of(&s, ch, "before").unwrap();
+
+    // B's message lands in A's store; A's publisher holds as it re-reads the channel (as a loaded runner's does): it
+    // took the head, with the message, and has not marked it yet.
+    let mut hold = read_faults::hold_channel_refresh(pa.device_id, ch.0, before);
+    b.send_text(ch, "as A leaves".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    tokio::time::timeout(WAIT, hold.engaged())
+        .await
+        .expect("A's re-read of the channel holds");
+    // The UI leaves the channel while that re-read is under way.
+    a.focus(None);
+    drop(hold);
+    let s = wait_for(&a, WAIT, "A to show the message", |s| {
+        seq_of(s, ch, "as A leaves").is_some()
+    })
+    .await;
+    assert_eq!(
+        s.unread_of(ch),
+        1,
+        "the channel was left before its re-read marked it: the message stays unread"
+    );
+}
+
+/// The same race in the thread pane: a reply lands in the open thread, the area's refresh reads the thread's head, and
+/// the pane closes before that read marks it. The reply was never shown: it stays unread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_reply_landing_as_the_thread_closes_stays_unread() {
+    use dilla_client::client::read_faults;
+    let (_host, pa, pb, c) = two_people("unread-thread-left").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let ch = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, ch).await;
+    b_posts(&a, &b, ch, &["root"]).await;
+    let s = wait_for(&a, WAIT, "the root listed", |s| {
+        seq_of(s, ch, "root").is_some()
+    })
+    .await;
+    let root = msg_of(&s, ch, "root").unwrap();
+    let root_seq = seq_of(&s, ch, "root").unwrap();
+    a.focus(Some(ch));
+    wait_for(&a, WAIT, "the root read", |s| s.unread_of(ch) == 0).await;
+    a.threads().track(ch);
+    a.threads().open(ch, root).await.unwrap().expect("opens");
+
+    // B's reply lands; A's refresh of the open thread holds once it took the head, with the reply, unmarked.
+    let mut hold = read_faults::hold_thread_read(pa.device_id, root.0, root_seq);
+    b.threads()
+        .send_in_thread(ch, root, "as the pane closes".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    tokio::time::timeout(WAIT, hold.engaged())
+        .await
+        .expect("A's read of the open thread holds");
+    // The pane closes while that read is under way.
+    a.threads().close();
+    drop(hold);
+    let s = wait_for(&a, WAIT, "the reply on the summary", |s| {
+        s.threads.summary(ch, root).is_some_and(|x| x.count == 1)
+    })
+    .await;
+    assert_eq!(
+        s.threads.summary(ch, root).map(|x| x.unread),
+        Some(1),
+        "the pane closed before the read marked the thread: the reply stays unread"
     );
 }
