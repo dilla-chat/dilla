@@ -50,11 +50,27 @@ pub(crate) struct Fake {
     pub(crate) channels_failures: Mutex<u32>,
     /// The Bot channels the instance lists.
     pub(crate) channels: Mutex<Vec<ChannelId>>,
+    /// While not empty, each Bot channel read takes the first entry and waits for its permit.
+    pub(crate) channels_stalls: Mutex<Vec<Arc<tokio::sync::Semaphore>>>,
+    /// Every catalog read, Bot channel read and Bot user lookup takes this long (a slow link).
+    pub(crate) slow: Mutex<Duration>,
+    /// Every catalog read of this community fails (503).
+    pub(crate) failing_community: Mutex<Option<CommunityId>>,
+}
+
+impl Fake {
+    async fn slow(&self) {
+        let slow = *lock(&self.slow);
+        if !slow.is_zero() {
+            tokio::time::sleep(slow).await;
+        }
+    }
 }
 
 #[async_trait]
 impl BotIo for Fake {
     async fn bot_user_of(&self, _: CommunityId) -> Candidate {
+        self.slow().await;
         *lock(&self.bot_user_lookups) += 1;
         let stall = {
             let mut stalls = lock(&self.bot_user_stalls);
@@ -134,7 +150,12 @@ impl BotIo for Fake {
         lock(&self.posted).push(body);
         Ok(())
     }
-    async fn fetch_catalog(&self, _: CommunityId) -> Result<Vec<u8>, Refusal> {
+    async fn fetch_catalog(&self, community: CommunityId) -> Result<Vec<u8>, Refusal> {
+        self.slow().await;
+        if *lock(&self.failing_community) == Some(community) {
+            *lock(&self.catalog_reads) += 1;
+            return Err(Refusal::new("E_UNAVAILABLE", 503));
+        }
         *lock(&self.catalog_reads) += 1;
         {
             let mut now = lock(&self.reads_at_once);
@@ -158,6 +179,14 @@ impl BotIo for Fake {
             .ok_or_else(|| Refusal::new("E_NOT_FOUND", 404))
     }
     async fn fetch_bot_channels(&self, _: CommunityId) -> Result<Vec<ChannelId>, Refusal> {
+        self.slow().await;
+        let stall = {
+            let mut stalls = lock(&self.channels_stalls);
+            (!stalls.is_empty()).then(|| stalls.remove(0))
+        };
+        if let Some(stall) = stall {
+            stall.acquire().await.unwrap().forget();
+        }
         {
             let mut failures = lock(&self.channels_failures);
             if *failures > 0 {
@@ -993,11 +1022,91 @@ async fn a_stalled_read_lets_go_of_the_read_gate() {
         let sealed = sealed.clone();
         async move { sealed.refresh(COMMUNITY).await }
     });
-    let second = tokio::time::timeout(crate::sync::requests::ATTEMPT_TIMEOUT * 2, second)
+    let second = tokio::time::timeout(READ_BOUND + Duration::from_secs(1), second)
         .await
         .expect("the later read is not stuck behind the stalled one")
         .unwrap();
     assert_eq!(second, Ok(()));
     assert!(first.await.unwrap().is_err(), "the stalled read failed");
     assert!(sealed.view(COMMUNITY).unwrap().fingerprint.is_some());
+}
+
+/// Review fix round 1 (I1): a slow but working link (the socket layer retrying a request, each attempt up to its 65 s)
+/// still reads the catalog: the bound is the whole read's, not one attempt's.
+#[tokio::test(start_paused = true)]
+async fn a_slow_but_working_link_still_reads_the_catalog() {
+    let fake = ready_fake();
+    *lock(&fake.catalog) = Some(catalog_with_remind(1));
+    *lock(&fake.slow) = crate::sync::requests::ATTEMPT_TIMEOUT * 4;
+    let sealed = Sealed::new(fake.clone());
+    assert_eq!(sealed.refresh(COMMUNITY).await, Ok(()));
+    let view = sealed.view(COMMUNITY).unwrap();
+    assert_eq!(view.status.state, BotStatusState::Ready);
+    assert!(view.fingerprint.is_some());
+}
+
+/// Review fix round 1 (m1): the commands show as soon as the catalog decodes, before the Bot channels are read.
+#[tokio::test]
+async fn the_commands_show_while_the_bot_channels_are_read() {
+    let fake = ready_fake();
+    *lock(&fake.catalog) = Some(catalog_with_remind(1));
+    *lock(&fake.channels) = vec![ChannelId([4; 16])];
+    let stall = Arc::new(tokio::sync::Semaphore::new(0));
+    *lock(&fake.channels_stalls) = vec![stall.clone()];
+    let sealed = Sealed::new(fake.clone());
+    let read = tokio::spawn({
+        let sealed = sealed.clone();
+        async move { sealed.refresh(COMMUNITY).await }
+    });
+    spin_until(|| lock(&fake.channels_stalls).is_empty()).await;
+    let view = sealed
+        .view(COMMUNITY)
+        .expect("the commands show while the Bot channels are read");
+    assert_eq!(view.commands.len(), 1);
+    assert_eq!(view.bot_channels, None);
+    stall.add_permits(1);
+    read.await.unwrap().unwrap();
+    assert_eq!(
+        sealed.view(COMMUNITY).unwrap().bot_channels,
+        Some(vec![ChannelId([4; 16])])
+    );
+}
+
+/// Review fix round 1 (m3): a community whose members come in late is read at once, not after another community's
+/// backed-off retry (up to a minute).
+#[tokio::test(start_paused = true)]
+async fn a_late_community_is_read_at_once_while_another_backs_off() {
+    let fake = ready_fake();
+    *lock(&fake.catalog) = Some(catalog_with_remind(1));
+    *lock(&fake.failing_community) = Some(ANOTHER);
+    let sealed = Sealed::new(fake.clone());
+    let generation = sealed.next_connection_generation();
+    let late = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reading = tokio::spawn({
+        let (sealed, late) = (sealed.clone(), late.clone());
+        async move {
+            sealed
+                .read_after_ready(generation, move || {
+                    Some(vec![
+                        (ANOTHER, true),
+                        (COMMUNITY, late.load(std::sync::atomic::Ordering::Relaxed)),
+                    ])
+                })
+                .await;
+        }
+    });
+    // ANOTHER fails on: its retries are a minute apart by now.
+    advance_until(|| *lock(&fake.catalog_reads) >= 8).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    late.store(true, std::sync::atomic::Ordering::Relaxed);
+    let arrived = tokio::time::Instant::now();
+    advance_until(|| sealed.view(COMMUNITY).is_some()).await;
+    assert!(
+        arrived.elapsed() <= Duration::from_secs(1),
+        "read {:?} after its members came in",
+        arrived.elapsed()
+    );
+    assert!(sealed.view(ANOTHER).is_none());
+    sealed.next_connection_generation();
+    reading.await.unwrap();
 }

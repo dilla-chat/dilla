@@ -38,9 +38,17 @@ pub const KEY_STALE_STATUS: u16 = 410;
 /// commands.ts `BOT_TRANSIENT_RESEND_MS`.
 pub const TRANSIENT_RESEND: Duration = Duration::from_secs(1);
 
-/// The longest one catalog read holds its community's read turn: the socket request timeout. A read stalled past it
-/// (a core call or a request that never answers) fails, so no later read waits behind it for ever.
-pub const READ_BOUND: Duration = crate::sync::requests::ATTEMPT_TIMEOUT;
+/// The longest one request of a catalog read may take: the socket layer's whole budget for it (each attempt up to its
+/// timeout, and one more), so a slow but working link is never cut off while the socket layer still retries.
+pub const REQUEST_BOUND: Duration = crate::sync::requests::ATTEMPT_TIMEOUT
+    .saturating_mul(crate::sync::requests::TIMEOUT_ATTEMPTS + 1);
+/// The longest the Bot user's pin and the key check of one read may take: they read the device list and may look the
+/// Bot user up and check the key twice.
+pub const PIN_BOUND: Duration = REQUEST_BOUND.saturating_mul(2);
+/// The longest one catalog read holds its community's read turn: the catalog and the Bot channels, each within
+/// [`REQUEST_BOUND`], then the pin and the key check within [`PIN_BOUND`]. A read stalled past a bound (a core call or a
+/// request that never answers) fails, so no later read waits behind it for ever.
+pub const READ_BOUND: Duration = REQUEST_BOUND.saturating_mul(2).saturating_add(PIN_BOUND);
 /// A ready's members wait: this many polls, this far apart (30 s), before the communities whose members are in are
 /// read without the others.
 const MEMBERS_POLLS: u32 = 120;
@@ -241,6 +249,16 @@ impl Store {
         let pinned = *self.pins.get(&community)?;
         (pinned == v.pinned).then(|| (v.publication.clone(), pinned))
     }
+}
+
+/// `step` within `bound`; past it, `E_BOT_READ_TIMEOUT`.
+async fn bounded<T>(
+    bound: Duration,
+    step: impl std::future::Future<Output = Result<T, Refusal>>,
+) -> Result<T, Refusal> {
+    tokio::time::timeout(bound, step)
+        .await
+        .unwrap_or_else(|_| Err(Refusal::new("E_BOT_READ_TIMEOUT", 0)))
 }
 
 /// The community a publication `[1, community_id, key_id, …]` names.
@@ -454,16 +472,13 @@ impl Sealed {
     pub async fn refresh(&self, community: CommunityId) -> Result<(), Refusal> {
         let gate = lock(&self.reads).entry(community).or_default().clone();
         let _one_at_a_time = gate.lock().await;
-        tokio::time::timeout(READ_BOUND, self.read(community))
-            .await
-            .unwrap_or_else(|_| Err(Refusal::new("E_BOT_READ_TIMEOUT", 0)))
+        self.read(community).await
     }
 
     async fn read(&self, community: CommunityId) -> Result<(), Refusal> {
-        let body = self.io.fetch_catalog(community).await?;
+        let body = bounded(REQUEST_BOUND, self.io.fetch_catalog(community)).await?;
         let decoded =
             decode_catalog_response(&body).map_err(|_| Refusal::new("E_BOT_CATALOG", 0))?;
-        let channels = self.io.fetch_bot_channels(community).await;
         let has_publication = decoded.publication.is_some();
         {
             let mut s = lock(&self.store);
@@ -486,15 +501,31 @@ impl Sealed {
                 },
             };
             entry.server_status = decoded.status;
-            entry.bot_channels = channels
-                .as_ref()
-                .ok()
-                .cloned()
-                .or_else(|| current.and_then(|c| c.bot_channels));
+            entry.bot_channels = current.and_then(|c| c.bot_channels);
             s.entries.insert(community, entry);
         }
-        // The commands show now, greyed until the key checks out: a stall in the Bot user's pin below never hides them.
+        // The commands show now, greyed until the key checks out: a stall in the Bot channels or the Bot user's pin below
+        // never hides them.
         self.notify(community);
+        let channels = bounded(REQUEST_BOUND, self.io.fetch_bot_channels(community)).await;
+        if let Ok(channels) = &channels
+            && let Some(e) = lock(&self.store).entries.get_mut(&community)
+        {
+            e.bot_channels = Some(channels.clone());
+        }
+        self.notify(community);
+        // A timeout here may cancel `resolve_bot` after the core pinned: the store's pin is then behind the core's, which
+        // fails closed (unpinned, greyed) until the next read resolves it again.
+        bounded(PIN_BOUND, async {
+            self.pin_and_check(community, has_publication).await;
+            Ok::<(), Refusal>(())
+        })
+        .await?;
+        channels.map(|_| ())
+    }
+
+    /// The Bot user's pin and the key check of a read.
+    async fn pin_and_check(&self, community: CommunityId, has_publication: bool) {
         if has_publication {
             self.load_pin(community).await;
             // Every read looks the Bot user up again: a reinstall under another account is noticed, never adopted.
@@ -514,7 +545,6 @@ impl Sealed {
         }
         self.verify_entry(community).await;
         self.notify(community);
-        channels.map(|_| ())
     }
 
     /// `resolveBot`: the first Bot user seen is pinned; the same again is fine; another is `changed` and never used; more
@@ -907,6 +937,7 @@ impl Sealed {
         let mut held: HashSet<CommunityId> = HashSet::new();
         let mut failing: HashSet<CommunityId> = HashSet::new();
         let mut delay = READ_RETRY_FIRST;
+        let mut retry_at = tokio::time::Instant::now();
         loop {
             if !live() {
                 return;
@@ -914,13 +945,20 @@ impl Sealed {
             let Some(s) = structure() else {
                 return;
             };
-            let mut outstanding = false;
+            // A community whose members just came in is read at once; one that failed waits for its retry.
+            let retry_due = tokio::time::Instant::now() >= retry_at;
+            let (mut waiting, mut failed, mut read_failed, mut read_held) =
+                (false, false, false, false);
             for (community, members) in s {
                 if held.contains(&community) {
                     continue;
                 }
                 if !members {
-                    outstanding = true;
+                    waiting = true;
+                    continue;
+                }
+                if failing.contains(&community) && !retry_due {
+                    failed = true;
                     continue;
                 }
                 if !live() {
@@ -930,20 +968,35 @@ impl Sealed {
                     Ok(()) => {
                         held.insert(community);
                         failing.remove(&community);
+                        read_held = true;
                     }
                     Err(r) => {
-                        outstanding = true;
+                        (failed, read_failed) = (true, true);
                         if failing.insert(community) {
                             log::warn!("bot: the Bot catalog read failed; retrying: {}", r.code);
                         }
                     }
                 }
             }
-            if !outstanding {
+            if !waiting && !failed {
                 return;
             }
-            tokio::time::sleep(delay).await;
-            delay = (delay * 2).min(READ_RETRY_MAX);
+            // Any read that held starts the backoff over; a failed round waits longer each time.
+            if read_held {
+                delay = READ_RETRY_FIRST;
+            }
+            if read_failed {
+                retry_at = tokio::time::Instant::now() + delay;
+                delay = (delay * 2).min(READ_RETRY_MAX);
+            }
+            // While a community's members are not in, look again soon; else sleep until the retry.
+            let poll = tokio::time::Instant::now() + MEMBERS_POLL;
+            let wake = match (waiting, failed) {
+                (true, true) => retry_at.min(poll),
+                (true, false) => poll,
+                _ => retry_at,
+            };
+            tokio::time::sleep_until(wake).await;
         }
     }
 
