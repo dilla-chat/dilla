@@ -479,6 +479,54 @@ async fn a_restart_with_unread_in_the_focused_channel_keeps_its_divider() {
     );
 }
 
+/// The gpui9 client-shard flake of the test above: the launch focus came after the first ready (a loaded runner scheduled
+/// the test late) but before that ready's catch-up stored the backlog. The divider was only kept for a focus before the
+/// first ready, so the backlog was read with no divider. A focus taken while the channel's store is behind the head the
+/// ready names keeps the marker until the backlog is visible, as one before the ready does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_launch_focus_after_the_ready_but_before_the_backlog_keeps_its_divider() {
+    use dilla_client::client::read_faults;
+    let (_host, pa, pb, c) = two_people("unread-late-focus").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let ch = channel_named(&a, c, "general").await;
+    let other = channel_named(&a, c, "general-2").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, ch).await;
+
+    b_posts(&a, &b, ch, &["seen"]).await;
+    a.focus(Some(ch));
+    let s = wait_for(&a, WAIT, "the first message read", |s| s.unread_of(ch) == 0).await;
+    let marker = seq_of(&s, ch, "seen").unwrap();
+
+    a.stop();
+    clear_session(&pa);
+    b_posts_alone(&b, ch, &["x1", "x2", "x3"]).await;
+    // Ada starts again; her ready is in, its catch-up (the backlog) is held; then the channel is focused.
+    let catch_up = read_faults::hold_catch_up(pa.device_id);
+    let a = start(&pa).await;
+    wait_for(&a, WAIT, "the ready", |s| s.connection.readies >= 1).await;
+    a.focus(Some(ch));
+    // Answered after the focus is taken (the publisher takes them in order); `other` is a channel Ada never opened, so
+    // nothing is marked.
+    a.mark_read(other).await.unwrap().expect("the round trip");
+    assert!(
+        seq_of(&a.state().borrow(), ch, "x1").is_none(),
+        "the backlog is not stored yet"
+    );
+    drop(catch_up);
+    let s = wait_for(&a, WAIT, "the backlog read", |s| {
+        seq_of(s, ch, "x3").is_some() && s.unread_of(ch) == 0
+    })
+    .await;
+    assert_eq!(
+        s.dividers.get(&top(ch)),
+        Some(&marker),
+        "the divider is the marker from before the backlog"
+    );
+}
+
 /// A blocked sender's mention rows leave an opened inbox at once and return on unblock; an inbox nobody opened is not read
 /// by the change.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

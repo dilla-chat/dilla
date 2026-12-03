@@ -288,6 +288,13 @@ struct JoinAllState {
 #[derive(Default)]
 struct St {
     ready: Option<ReadyInfo>,
+    /// The readies this engine had, counted as each comes in (before the client hears of it).
+    ready_gen: u64,
+    /// The ready whose catch-ups [`Self::backlog_waiting`] lists (it equals [`Self::ready_gen`] once the ready's job
+    /// listed them).
+    swept_gen: u64,
+    /// The groups whose backlog the last ready's catch-up has not finished reading (see [`Engine::backlog_pending`]).
+    backlog_waiting: HashSet<Gid>,
     /// The hello's backoff (volunteer commits wait it out).
     backoff: (u64, u64),
     expected: Vec<ExpectedGroup>,
@@ -517,6 +524,13 @@ impl Engine {
     // ---- reads of the core ----
 
     /// Read by the publisher too: a poisoned core answers nothing here instead of unwinding its caller.
+    /// Whether `g`'s backlog may still come in: before the first ready, or until the last ready's catch-up of `g` read
+    /// to the end (or gave up). A group the ready did not catch up (not active then, joined since) has none pending.
+    pub fn backlog_pending(&self, g: Gid) -> bool {
+        let st = self.st();
+        st.ready_gen == 0 || st.swept_gen != st.ready_gen || st.backlog_waiting.contains(&g)
+    }
+
     pub async fn groups(&self) -> Vec<GroupRow> {
         api::try_core(&self.core, |c| c.groups())
             .await
@@ -657,6 +671,9 @@ impl Engine {
                     );
                 }
                 self.api.socket().on_ready(incarnation);
+                // Before the client hears of the ready: from now on every group's backlog is pending until the ready's
+                // job lists the catch-ups it starts.
+                self.st().ready_gen += 1;
                 self.hooks
                     .connection(ConnectionEvent::Ready(Box::new(info.clone())));
                 self.on_ready(info);
@@ -770,6 +787,7 @@ impl Engine {
         if self.stopped() {
             return;
         }
+        let generation = self.st().ready_gen;
         {
             let mut st = self.st();
             st.ready = Some(info.clone());
@@ -789,6 +807,15 @@ impl Engine {
                 let mut st = this.st();
                 for g in groups.iter().filter(|g| g.state == 2) {
                     st.heal_blocked.insert(g.group_id);
+                }
+                // A newer ready lists its own.
+                if st.ready_gen == generation {
+                    st.backlog_waiting = groups
+                        .iter()
+                        .filter(|g| g.state == 2)
+                        .map(|g| g.group_id)
+                        .collect();
+                    st.swept_gen = generation;
                 }
             }
             for d in &info.groups {
@@ -813,13 +840,17 @@ impl Engine {
                             if !this.stopped() && this.state_of(id).await == Some(2) {
                                 this.request_catch_up(id);
                                 this.request_drain(id);
+                            } else {
+                                this.st().backlog_waiting.remove(&id);
                             }
                         }
                         // A 404 catch-up can still find a removed member; any other failed repair holds the group.
                         Err(e) if e.api().is_some_and(|a| a.status == 404) && !this.stopped() => {
                             this.request_catch_up(id)
                         }
-                        Err(_) => {}
+                        Err(_) => {
+                            this.st().backlog_waiting.remove(&id);
+                        }
                     }
                 } else if g.state == 3 && !this.st().resync_tried.contains(&id) {
                     let t = Arc::clone(&this);
@@ -1023,6 +1054,13 @@ impl Engine {
     /// engine.ts `catchUpNow`: true only when it read the group to the end with the group still active.
     pub fn catch_up_now(self: Arc<Self>, g: Gid, source: Source) -> BoxFut<bool> {
         Box::pin(async move {
+            #[cfg(feature = "testing")]
+            {
+                let device = self.st().ready.as_ref().map(|r| r.device_id);
+                if let Some(device) = device {
+                    crate::client::read_faults::catch_up(device).await;
+                }
+            }
             self.disarm_cursor(g);
             let mut carry: Option<u64> = None;
             let result: Result<(), SyncError> = async {
@@ -1074,6 +1112,8 @@ impl Engine {
                 }
             }
             .await;
+            // Read to the end or given up: either way this ready's backlog of the group waits no longer.
+            self.st().backlog_waiting.remove(&g);
             match result {
                 Ok(()) => {
                     // The DS answered every read: this device holds its leaf, whatever an earlier refusal reported.

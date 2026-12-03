@@ -1211,6 +1211,7 @@ pub mod read_faults {
     enum Point {
         ChannelRefresh,
         ThreadRead,
+        CatchUp,
     }
 
     /// The point, the device, and the channel or the thread root.
@@ -1277,6 +1278,12 @@ pub mod read_faults {
         Hold::new((Point::ThreadRead, device, root), after)
     }
 
+    /// Every catch-up of a group by `device`'s engine (the backlog a ready reads) waits before it reads anything, until
+    /// the hold is dropped.
+    pub fn hold_catch_up(device: [u8; 16]) -> Hold {
+        Hold::new((Point::CatchUp, device, [0; 16]), 0)
+    }
+
     async fn pass(key: Key, head: u64) {
         let rx = held_map().as_ref().and_then(|m| {
             m.get(&key).filter(|e| head > e.after).map(|e| {
@@ -1296,6 +1303,10 @@ pub mod read_faults {
 
     pub(crate) async fn thread_read(device: [u8; 16], root: [u8; 16], head: u64) {
         pass((Point::ThreadRead, device, root), head).await;
+    }
+
+    pub(crate) async fn catch_up(device: [u8; 16]) {
+        pass((Point::CatchUp, device, [0; 16]), 1).await;
     }
 }
 
@@ -1689,9 +1700,9 @@ struct Publisher {
     focus_taken: u64,
     /// The channel "Mark unread" holds (top level): nothing marks it read until focus moves.
     held: Option<DividerKey>,
-    /// A channel focused before the first ready (the launch's restored focus) whose backlog has not arrived: the first
-    /// rows that do are what the divider marks, so the divider is taken when they come, before the auto-read. Ends with
-    /// the capture or when focus moves.
+    /// A channel focused before its backlog arrived (the launch's restored focus, before the first ready or before that
+    /// ready's catch-up of it): the first rows that do are what the divider marks, so the divider is taken when they come,
+    /// before the auto-read. Ends with the capture, with the catch-up read to the end, or when focus moves.
     settling: Option<ChannelId>,
     /// The open conversations and their pages (controller.ts `open`, `OpenChannel.limit`): a channel not listed reads one
     /// page.
@@ -1942,13 +1953,15 @@ impl Publisher {
                             {
                                 if moved {
                                     self.capture_divider(c).await;
-                                    // Focus at launch comes before the backlog: wait for it to take the divider.
+                                    // Focus at launch comes before the backlog: wait for it to take the divider. Before the
+                                    // first ready, or after it while its catch-up of the channel is still out (a launch
+                                    // focus a busy start took late: the gpui9 client-shard flake).
                                     let key = DividerKey {
                                         channel: c,
                                         thread: None,
                                     };
-                                    if self.state.connection.readies == 0
-                                        && !self.state.dividers.contains_key(&key)
+                                    if !self.state.dividers.contains_key(&key)
+                                        && self.backlog_pending(c).await
                                     {
                                         self.settling = Some(c);
                                     }
@@ -2510,10 +2523,12 @@ impl Publisher {
                     channel: focus,
                     thread: None,
                 });
-                if taken {
+                // The backlog read to the end with nothing unread in it: nothing to mark, the channel reads as usual.
+                let done = taken || !self.backlog_pending(focus).await;
+                if done {
                     self.settling = None;
                 }
-                taken
+                done
             } else {
                 true
             };
@@ -2682,6 +2697,16 @@ impl Publisher {
     /// channel it left, found that message read).
     async fn read_focused(&self, channel: ChannelId) -> Result<(), ClientError> {
         self.read_to_head(channel, true).await
+    }
+
+    /// Whether `channel`'s backlog may still come in ([`Engine::backlog_pending`]); a channel whose group is not held yet has it pending until the first ready.
+    async fn backlog_pending(&self, channel: ChannelId) -> bool {
+        let rows = self.engine.groups().await;
+        match channel_group(channel, &rows).filter(|g| g.state != 4) {
+            Some(g) => self.engine.backlog_pending(g.group_id),
+            // Not held yet (opened at launch, joined with the ready): as before the first ready.
+            None => self.state.connection.readies == 0,
+        }
     }
 
     /// Whether the focus this loop holds is the one the UI last asked for.
