@@ -570,3 +570,50 @@ async fn a_block_change_refreshes_the_thread_counts() {
         "and counted again on unblock"
     );
 }
+
+/// The mention flake of the gpui9 release run (dilla-desktop's `a_clicked_mention_leaves_its_channel_read`): the UI left
+/// the focused channel (`focus(None)`, the mentions inbox) while the publisher was still re-reading it, and a message that
+/// landed in it meanwhile was marked read by that re-read, before the publisher took the new focus. A channel the UI has
+/// left is not read by a re-read that was under way: the message stays unread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_message_landing_as_the_channel_is_left_stays_unread() {
+    use dilla_client::client::refresh_faults;
+    let (_host, pa, pb, c) = two_people("unread-left").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let ch = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, ch).await;
+    b_posts(&a, &b, ch, &["before"]).await;
+    a.focus(Some(ch));
+    let s = wait_for(&a, WAIT, "the channel read", |s| s.unread_of(ch) == 0).await;
+    let before = seq_of(&s, ch, "before").unwrap();
+
+    // B's message lands in A's store; A's publisher holds before it re-reads the channel (as a loaded runner's does).
+    refresh_faults::hold_channel_refresh(pa.device_id, ch.0, before);
+    b.send_text(ch, "as A leaves".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    let deadline = std::time::Instant::now() + WAIT;
+    while !refresh_faults::channel_refresh_waiting(pa.device_id, ch.0) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for A's re-read of the channel to hold"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The UI leaves the channel while that re-read is under way.
+    a.focus(None);
+    refresh_faults::release_channel_refresh(pa.device_id, ch.0);
+    let s = wait_for(&a, WAIT, "A to show the message", |s| {
+        seq_of(s, ch, "as A leaves").is_some()
+    })
+    .await;
+    assert_eq!(
+        s.unread_of(ch),
+        1,
+        "the channel was left before its re-read marked it: the message stays unread"
+    );
+}
