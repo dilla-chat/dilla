@@ -369,6 +369,37 @@ fn every_retired_web_frame_has_its_golden() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// A retired fixture is compared as `native/<golden>`, which looks its limits up under that key: a per-screen key still
+/// naming the fixture is dead and silently leaves the screen at the default limit (the macOS profile-card miss).
+#[test]
+fn no_per_screen_limit_names_a_retired_fixture() {
+    let list = std::fs::read_to_string(parity().join("retired-web-frames.txt")).unwrap();
+    let retired: Vec<&str> = list
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    let file: toml::Table = std::fs::read_to_string(parity().join("tolerance.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let mut problems = Vec::new();
+    for (section, value) in &file {
+        if !section.ends_with("_screens") {
+            continue;
+        }
+        for key in value.as_table().unwrap().keys() {
+            if retired.contains(&key.as_str()) {
+                problems.push(format!(
+                    "[{section}.\"{key}\"] names a retired fixture: key it `native/{}`",
+                    key.replace('/', "-")
+                ));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
 /// A copy of the channel-view fixture with `edit` applied to its JSON, written to a temp file.
 fn variant(edit: impl FnOnce(&mut serde_json::Value)) -> (tempfile::TempDir, PathBuf) {
     let mut json: serde_json::Value =

@@ -45,6 +45,12 @@ Note: the web frames of `commands/reminders` and `shell/channel-view` named belo
 The eight avatar and picture screens get their own colour limit in `[macos_screens."<fixture>"]`, 2x their honest score.
 `polls/card` gets its own chrome limit too, 1.17 %: 2x its honest macOS score, 0.586 % (run 44883563855). That is the
 same half-pixel row-top snap Jonas accepted on Linux (Task 40, see "Linux per-screen").
+Batch 4 retired the web frames of `polls/card`, `members/profile-card` and `members/profile-card-b` ("Retired web frames"),
+so they are compared with their GPUI goldens and look their limits up as `native/<golden>`; the release macOS run
+47173835760 failed the two profile-card screens because their limits still sat under the old fixture keys (0.3 % default
+applied: 0.6273 and 0.4737 %). The limits moved unchanged to `native/members-profile-card` (colour 0.86 %),
+`native/members-profile-card-b` (colour 0.73 %) and `native/polls-card` (chrome 1.17 %); none was raised. The test
+`no_per_screen_limit_names_a_retired_fixture` (tests/screen.rs) fails on any per-screen key that names a retired fixture.
 The GPUI-only golden `native/voice-camera-tile` (made on Linux, four camera pictures) gets its own colour limit,
 0.72 %: 2x its honest macOS score, 0.3604 % (run 46504892931, desktop polish 1, once the stage's tiles grew). Native
 goldens look up their own limits as `native/<golden>`.
@@ -94,13 +100,10 @@ moved it to a native reference.) Scores are the `DILLA_PARITY_MEASURE` lines of 
 
 | screen | gate | before the crop fix | after | limit | reason |
 |---|---|---|---|---|---|
-| `attachments/cards` | chrome (shared 0.2) | 0.7293 | 0.0903 | shared | GPUI cropped the cover image in whole texels (`Window::paint_image`'s sub-tile rounds its offset and size); the tile now draws the whole picture into a clipped box offset by the cover offset (`card::cover_box`) |
-| `attachments/cards` | colour (shared 0.3) | 0.6533 | 0.3988 | 0.8 | raster resampling: GPUI scales the thumbnail bilinearly, Skia bicubically; the remaining row is the picture's blended top and bottom edge row (sub-pixel start) |
 | `attachments/cards-b` | chrome | 1.4499 | 0.4162 | 0.84 | as cards, over nine tiles |
 | `attachments/cards-b` | colour | 2.6966 | 1.0786 | 2.16 | as cards, over nine tiles |
 | `reactions/many-wrapping` | chrome / colour | 0.2392 / 0.2719 | unchanged | 0.48 / 0.54 | colour emoji bitmap scaled to 15 px otherwise than Skia's (raster) |
 | `reactions/many-wrapping-b` | chrome / colour | 0.2331 / 0.2545 | unchanged | 0.47 / 0.51 | as many-wrapping |
-| `polls/card` | chrome (shared 0.2) | 0.5945 | unchanged | 1.19 | Jonas 2026-11-20, "design, not pixels" (Task 40): a browser-rendering artefact, accepted. Chromium lays the rows of the log at the fractions of its 20.14 px body lines (the third row starts at 475.61, its card at 535.5), where GPUI's log keeps whole-pixel row tops (476, card 536), so the card and everything in it sits half a pixel low and its borders, answer rows and the Close poll button snap one device pixel apart. Every difference is that offset: the card's height, its 6 + 6 px margins, the answers and the meta line were measured against the web's layout (`shoot.mjs --out`) and agree. `polls/card-b` (0.1789) and `polls/dialog` (0.1146) pass the shared limit |
 
 All of it is raster resampling, invisible to the eye at the screen's size: the trip crops (reference, GPUI, difference > 24)
 show the same pictures, the same rounded 8 px corners and the same chip and cell positions.
@@ -170,6 +173,11 @@ hairline, which moves the server tiles down) that the web frame can never show. 
 picker's colour emoji (the raster difference its old row named), the own user panel's "idle" where the web frame reads "online"
 and the server header's text, none of them new. Web frame and sidecar deleted, held to `native/reactions-emoji-grid` (blessed,
 looked at). No limit raised.
+
+Linux per-screen limits of retired fixtures (`attachments/cards`, `reactions/emoji-grid`, `polls/card`) were deleted as dead:
+they excused the raster and half-pixel differences against the web frame, and the native golden is a GPUI frame made on
+Linux, so the shared limits apply (its Linux native lookup reads `[linux_screens."native/<golden>"]`, none set). The
+history rows of those limits are gone from the "Linux per-screen" table; the figures above stay as the record.
 
 Retired (71): `app/toast`, `attachments/cards`, `attachments/media-player`, `attachments/media-player-b`, `commands/private-result`, `commands/reminders-b`, `members/pane`, `members/pane-b`, `members/profile-card-b`, `messages/code-block`, `messages/code-block-b`, `messages/compact`, `messages/conversation-actions`, `messages/conversation-actions-b`, `messages/edit`, `messages/edit-b`, `messages/log-earlier`, `messages/log-earlier-b`, `messages/mention`, `messages/mention-b`, `messages/moderate-remove`, `messages/moderate-remove-b`, `messages/reply-compose`, `messages/reply-compose-b`, `messages/slow-mode`, `messages/slow-mode-b`, `messages/typing`, `messages/typing-several`, `notify/dm-badge`, `notify/dm-badge-b`, `notify/unread-badge`, `polls/card`, `polls/card-b`, `polls/dialog`, `polls/fallback`, `polls/fallback-b`, `reactions/bar`, `reactions/emoji-grid-b`, `ring/afk`, `ring/banner`, `search/palette`, `search/palette-b`, `search/results`, `search/results-b`, `search/scope-settings`, `search/scope-settings-b`, `shell/categories`, `shell/categories-b`, `shell/conversation`, `shell/conversation-b`, `shell/header-tooltip`, `shell/header-tooltip-b`, `shell/panes-resized`, `shell/panes-resized-b`, `shell/reconnecting`, `threads/count`, `threads/count-b`, `threads/pane-compact`, `threads/pane-open`, `threads/poll-card`, `threads/reply-chip`, `threads/reply-chip-b`, `threads/reply-compact`, `voice/stage-b`, `shell/channel-view-b`, `members/context-menu`, `members/context-menu-b`, `members/moderation-dialog`, `members/moderation-dialog-b`, `members/profile-card`, `reactions/emoji-grid`.
 
