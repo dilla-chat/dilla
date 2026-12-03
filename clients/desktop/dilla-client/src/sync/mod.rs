@@ -294,7 +294,12 @@ struct St {
     /// listed them).
     swept_gen: u64,
     /// The groups whose backlog the last ready's catch-up has not finished reading (see [`Engine::backlog_pending`]).
+    /// Any catch-up of a group that ends takes it off ([`Engine::backlog_done`]), whatever started it: it read to the
+    /// end then (or gave up), which is all the list waits for.
     backlog_waiting: HashSet<Gid>,
+    /// Tests: the last ready whose job ran to its end ([`Engine::ready_job_done`]).
+    #[cfg(feature = "testing")]
+    ready_job_done: u64,
     /// The hello's backoff (volunteer commits wait it out).
     backoff: (u64, u64),
     expected: Vec<ExpectedGroup>,
@@ -523,7 +528,6 @@ impl Engine {
 
     // ---- reads of the core ----
 
-    /// Read by the publisher too: a poisoned core answers nothing here instead of unwinding its caller.
     /// Whether `g`'s backlog may still come in: before the first ready, or until the last ready's catch-up of `g` read
     /// to the end (or gave up). A group the ready did not catch up (not active then, joined since) has none pending.
     pub fn backlog_pending(&self, g: Gid) -> bool {
@@ -531,6 +535,24 @@ impl Engine {
         st.ready_gen == 0 || st.swept_gen != st.ready_gen || st.backlog_waiting.contains(&g)
     }
 
+    /// Tests: whether the last ready's job (heal checks, catch-up requests, joins, the trust pass) ran to its end.
+    #[cfg(feature = "testing")]
+    pub fn ready_job_done(&self) -> bool {
+        let st = self.st();
+        st.ready_gen > 0 && st.ready_job_done == st.ready_gen
+    }
+
+    /// `g`'s backlog waits no longer: a group that was waiting is reported changed, so the client looks at it again (a
+    /// focused channel holding its read marker for the backlog lets it go, also when the backlog brought nothing).
+    fn backlog_done(&self, g: Gid) {
+        let mut st = self.st();
+        if st.backlog_waiting.remove(&g) {
+            // Under the lock: whoever finds the backlog done finds the change already reported.
+            self.hooks.group_changed(g);
+        }
+    }
+
+    /// Read by the publisher too: a poisoned core answers nothing here instead of unwinding its caller.
     pub async fn groups(&self) -> Vec<GroupRow> {
         api::try_core(&self.core, |c| c.groups())
             .await
@@ -841,16 +863,14 @@ impl Engine {
                                 this.request_catch_up(id);
                                 this.request_drain(id);
                             } else {
-                                this.st().backlog_waiting.remove(&id);
+                                this.backlog_done(id);
                             }
                         }
                         // A 404 catch-up can still find a removed member; any other failed repair holds the group.
                         Err(e) if e.api().is_some_and(|a| a.status == 404) && !this.stopped() => {
                             this.request_catch_up(id)
                         }
-                        Err(_) => {
-                            this.st().backlog_waiting.remove(&id);
-                        }
+                        Err(_) => this.backlog_done(id),
                     }
                 } else if g.state == 3 && !this.st().resync_tried.contains(&id) {
                     let t = Arc::clone(&this);
@@ -864,6 +884,10 @@ impl Engine {
             }
             // Leaves this device has not judged yet (a new member's) are read now, not only when a send needs them.
             this.refresh_trust().await;
+            #[cfg(feature = "testing")]
+            {
+                this.st().ready_job_done = generation;
+            }
         });
     }
 
@@ -1113,7 +1137,7 @@ impl Engine {
             }
             .await;
             // Read to the end or given up: either way this ready's backlog of the group waits no longer.
-            self.st().backlog_waiting.remove(&g);
+            self.backlog_done(g);
             match result {
                 Ok(()) => {
                     // The DS answered every read: this device holds its leaf, whatever an earlier refusal reported.

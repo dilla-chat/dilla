@@ -55,8 +55,8 @@ pub(crate) struct PerClient {
     reads: AtomicUsize,
     /// The open thread that "Mark unread" holds: while it is the open one, nothing reads it until the pane closes.
     held: Mutex<Option<OpenThread>>,
-    /// The thread the pane shows as the UI last asked ([`Threads::open`], [`Threads::close`]), set before the state that
-    /// says so is published: a read under way reads the open thread only while it is still this one.
+    /// The thread the pane shows as the UI last asked ([`Threads::open`], [`Threads::close`]), set before the state
+    /// that says so is published: a read under way reads the open thread only while it is still this one.
     shown: Mutex<Option<OpenThread>>,
 }
 
