@@ -1839,9 +1839,10 @@ pub(crate) fn sealed_for(inner: &Arc<Inner>) -> Arc<Sealed> {
 
 /// The gateway's lifecycle, as controller.ts drives the Bot catalog: on every ready the device lists are read again
 /// when needed and each community's catalog is read (its Bot user looked up again, its key checked) once the structure
-/// and the members are in. A loss or a refusal ends that wait. Nothing is forgotten here: a refused session is usually
-/// renewed (4004 on expiry), and its runs and Retries go on; only a revocation ([`revoked`]) or a stop ([`stopped`])
-/// forgets them, as TS `enterRevoked` and `forgetAccount`.
+/// and the members are in, and read again until it is held ([`Sealed::read_after_ready`]). A loss or a refusal ends
+/// that wait. Nothing is forgotten here: a refused session is usually renewed (4004 on expiry), and its runs and Retries
+/// go on; only a revocation ([`revoked`]) or a stop ([`stopped`]) forgets them, as TS `enterRevoked` and
+/// `forgetAccount`.
 pub(crate) fn on_connection(inner: &Arc<Inner>, event: &crate::sync::ConnectionEvent) {
     on_connection_of(&sealed_for(inner), Arc::downgrade(inner), event);
 }
@@ -1872,27 +1873,18 @@ pub(crate) fn on_connection_of(
     let weak = inner;
     let waiting = sealed.clone();
     sealed.spawn(Box::pin(async move {
-        // The structure is read after the ready: wait (bounded) for every community's members, while this connection
-        // lasts.
-        for _ in 0..120 {
-            if waiting.connection_generation() != generation {
-                return;
-            }
-            let Some(inner) = weak.upgrade() else {
-                return;
-            };
+        // Each community, and whether its members are in; `None` once the client is gone.
+        let structure = move || {
+            let inner = weak.upgrade()?;
             let s = inner.snapshot();
-            drop(inner);
-            if !s.communities.is_empty()
-                && s.communities.iter().all(|c| s.members.contains_key(&c.id))
-            {
-                for c in &s.communities {
-                    let _ = waiting.refresh(c.id).await;
-                }
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        }
+            Some(
+                s.communities
+                    .iter()
+                    .map(|c| (c.id, s.members.contains_key(&c.id)))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        waiting.read_after_ready(generation, structure).await;
     }));
 }
 
@@ -2056,7 +2048,13 @@ impl AreaFrames for Bot {
                     &spawn,
                     move |community| {
                         drop(catalog_reader.spawn(async move {
-                            let _ = sealed.refresh(community).await;
+                            if let Err(r) = sealed.refresh(community).await {
+                                // Kept as held; the next hint or ready reads again.
+                                log::warn!(
+                                    "bot: the Bot catalog read after a state change failed: {}",
+                                    r.code
+                                );
+                            }
                             Ok(())
                         }));
                     },

@@ -1208,9 +1208,15 @@ impl BotAdmin {
 /// After a mark or an unmark: the community's catalog and Bot channels again (the sealed path's read publishes them,
 /// and Task 21's catalog verdict with them). A failed read keeps what is held; the next op 63 reads again.
 async fn re_read_bot_channels(inner: &Arc<Inner>, community: CommunityId) {
-    let _ = crate::features::bot::Bot::of(inner)
+    if let Err(r) = crate::features::bot::Bot::of(inner)
         .sync_catalog(community)
-        .await;
+        .await
+    {
+        log::warn!(
+            "bot: the Bot catalog read after a Bot channel change failed: {}",
+            r.code
+        );
+    }
 }
 
 /// A cursor is 1 to 256 bytes as lower-case hex pairs.

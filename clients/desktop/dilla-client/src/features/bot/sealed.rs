@@ -38,6 +38,17 @@ pub const KEY_STALE_STATUS: u16 = 410;
 /// commands.ts `BOT_TRANSIENT_RESEND_MS`.
 pub const TRANSIENT_RESEND: Duration = Duration::from_secs(1);
 
+/// The longest one catalog read holds its community's read turn: the socket request timeout. A read stalled past it
+/// (a core call or a request that never answers) fails, so no later read waits behind it for ever.
+pub const READ_BOUND: Duration = crate::sync::requests::ATTEMPT_TIMEOUT;
+/// A ready's members wait: this many polls, this far apart (30 s), before the communities whose members are in are
+/// read without the others.
+const MEMBERS_POLLS: u32 = 120;
+const MEMBERS_POLL: Duration = Duration::from_millis(250);
+/// A ready's failed catalog read is tried again after 1 s, then twice as long each time, at most a minute apart.
+pub const READ_RETRY_FIRST: Duration = Duration::from_secs(1);
+pub const READ_RETRY_MAX: Duration = Duration::from_secs(60);
+
 /// The refusals that may mean another Bot account signed the key: the Bot user is looked up again.
 const SIGNER_REFUSALS: [&str; 3] = ["E_BOT_SIGNATURE", "E_DEVICE_UNLISTED", "E_CREDENTIAL"];
 /// The seal refusals of a key the core no longer holds as verified.
@@ -437,25 +448,30 @@ impl Sealed {
         }
     }
 
-    /// Reads the catalog and the Bot channels now (a sync, a state change, a stale key). A failure keeps what is held.
+    /// Reads the catalog and the Bot channels now (a sync, a state change, a stale key). A failure keeps what is held; a
+    /// failed Bot channel read is an error too (after the catalog is published), so a caller that retries reads it again.
+    /// One read of a community at a time, and none holds the turn for longer than [`READ_BOUND`].
     pub async fn refresh(&self, community: CommunityId) -> Result<(), Refusal> {
         let gate = lock(&self.reads).entry(community).or_default().clone();
         let _one_at_a_time = gate.lock().await;
+        tokio::time::timeout(READ_BOUND, self.read(community))
+            .await
+            .unwrap_or_else(|_| Err(Refusal::new("E_BOT_READ_TIMEOUT", 0)))
+    }
+
+    async fn read(&self, community: CommunityId) -> Result<(), Refusal> {
         let body = self.io.fetch_catalog(community).await?;
         let decoded =
             decode_catalog_response(&body).map_err(|_| Refusal::new("E_BOT_CATALOG", 0))?;
-        let channels = self.io.fetch_bot_channels(community).await.ok();
-        if decoded.publication.is_some() {
-            self.load_pin(community).await;
-            // Every read looks the Bot user up again: a reinstall under another account is noticed, never adopted.
-            self.resolve_bot(community).await;
-        }
+        let channels = self.io.fetch_bot_channels(community).await;
+        let has_publication = decoded.publication.is_some();
         {
             let mut s = lock(&self.store);
             let current = s.entries.get(&community).cloned();
             let keep = current
                 .as_ref()
                 .is_some_and(|c| c.revision > decoded.revision);
+            // Only a check of this very publication under the same pin is carried (and never across a problem).
             let verified = s.carried(community, decoded.publication.as_ref());
             let mut entry = match (&current, keep) {
                 (Some(c), true) => c.clone(),
@@ -470,12 +486,35 @@ impl Sealed {
                 },
             };
             entry.server_status = decoded.status;
-            entry.bot_channels = channels.or_else(|| current.and_then(|c| c.bot_channels));
+            entry.bot_channels = channels
+                .as_ref()
+                .ok()
+                .cloned()
+                .or_else(|| current.and_then(|c| c.bot_channels));
             s.entries.insert(community, entry);
+        }
+        // The commands show now, greyed until the key checks out: a stall in the Bot user's pin below never hides them.
+        self.notify(community);
+        if has_publication {
+            self.load_pin(community).await;
+            // Every read looks the Bot user up again: a reinstall under another account is noticed, never adopted.
+            self.resolve_bot(community).await;
+            // The lookup may have pinned another user or found a problem: a verdict carried above is kept only while it
+            // still holds (t28-bot-review M1), as if the lookup had come first.
+            let mut s = lock(&self.store);
+            let publication = s
+                .entries
+                .get(&community)
+                .and_then(|e| e.publication.clone());
+            if s.carried(community, publication.as_ref()).is_none()
+                && let Some(e) = s.entries.get_mut(&community)
+            {
+                e.verified = None;
+            }
         }
         self.verify_entry(community).await;
         self.notify(community);
-        Ok(())
+        channels.map(|_| ())
     }
 
     /// `resolveBot`: the first Bot user seen is pinned; the same again is fine; another is `changed` and never used; more
@@ -829,6 +868,83 @@ impl Sealed {
     /// The current connection generation.
     pub(crate) fn connection_generation(&self) -> u64 {
         self.connection.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// A ready's catalog reads, while connection `generation` lasts and the client is there. `structure` gives each
+    /// community and whether its members are in (`None` once the client is gone). It waits (30 s) for every community's
+    /// members, then reads each community whose members are in, and reads again each one that failed or was not in yet
+    /// ([`READ_RETRY_FIRST`] doubling to [`READ_RETRY_MAX`]) until every community's catalog and Bot channels are held.
+    /// A failure is logged once per community until it is held, by its code only.
+    pub(crate) async fn read_after_ready(
+        &self,
+        generation: u64,
+        structure: impl Fn() -> Option<Vec<(CommunityId, bool)>> + Send,
+    ) {
+        let live = || self.connection_generation() == generation;
+        let mut polls = 0;
+        loop {
+            if !live() {
+                return;
+            }
+            let Some(s) = structure() else {
+                return;
+            };
+            if !s.is_empty() && s.iter().all(|(_, members)| *members) {
+                break;
+            }
+            polls += 1;
+            if polls >= MEMBERS_POLLS {
+                if s.is_empty() {
+                    return;
+                }
+                log::warn!(
+                    "bot: a community's members are not in 30 s after connecting; reading the others, waiting for it"
+                );
+                break;
+            }
+            tokio::time::sleep(MEMBERS_POLL).await;
+        }
+        let mut held: HashSet<CommunityId> = HashSet::new();
+        let mut failing: HashSet<CommunityId> = HashSet::new();
+        let mut delay = READ_RETRY_FIRST;
+        loop {
+            if !live() {
+                return;
+            }
+            let Some(s) = structure() else {
+                return;
+            };
+            let mut outstanding = false;
+            for (community, members) in s {
+                if held.contains(&community) {
+                    continue;
+                }
+                if !members {
+                    outstanding = true;
+                    continue;
+                }
+                if !live() {
+                    return;
+                }
+                match self.refresh(community).await {
+                    Ok(()) => {
+                        held.insert(community);
+                        failing.remove(&community);
+                    }
+                    Err(r) => {
+                        outstanding = true;
+                        if failing.insert(community) {
+                            log::warn!("bot: the Bot catalog read failed; retrying: {}", r.code);
+                        }
+                    }
+                }
+            }
+            if !outstanding {
+                return;
+            }
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(READ_RETRY_MAX);
+        }
     }
 
     /// Unix seconds by the instance's clock where known (the command's `sent_at`).

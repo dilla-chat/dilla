@@ -41,11 +41,28 @@ pub(crate) struct Fake {
     pub(crate) verify_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// While not empty, each key check takes the first entry: it waits for that permit, then answers that verdict.
     pub(crate) verify_each: Mutex<Vec<(Arc<tokio::sync::Semaphore>, Verdict)>>,
+    /// The next this many catalog reads fail (503).
+    pub(crate) catalog_failures: Mutex<u32>,
+    /// While not empty, each Bot user lookup takes the first entry and waits for its permit (a stalled core call).
+    pub(crate) bot_user_stalls: Mutex<Vec<Arc<tokio::sync::Semaphore>>>,
+    pub(crate) bot_user_lookups: Mutex<u32>,
+    /// The next this many Bot channel reads fail (503).
+    pub(crate) channels_failures: Mutex<u32>,
+    /// The Bot channels the instance lists.
+    pub(crate) channels: Mutex<Vec<ChannelId>>,
 }
 
 #[async_trait]
 impl BotIo for Fake {
     async fn bot_user_of(&self, _: CommunityId) -> Candidate {
+        *lock(&self.bot_user_lookups) += 1;
+        let stall = {
+            let mut stalls = lock(&self.bot_user_stalls);
+            (!stalls.is_empty()).then(|| stalls.remove(0))
+        };
+        if let Some(stall) = stall {
+            stall.acquire().await.unwrap().forget();
+        }
         lock(&self.candidate).unwrap_or(Candidate::None)
     }
     async fn ingest_attestation(&self, _: [u8; 16]) -> Result<(), Refusal> {
@@ -129,12 +146,26 @@ impl BotIo for Fake {
             tokio::task::yield_now().await;
         }
         *lock(&self.reads_at_once) -= 1;
+        {
+            let mut failures = lock(&self.catalog_failures);
+            if *failures > 0 {
+                *failures -= 1;
+                return Err(Refusal::new("E_UNAVAILABLE", 503));
+            }
+        }
         lock(&self.catalog)
             .clone()
             .ok_or_else(|| Refusal::new("E_NOT_FOUND", 404))
     }
     async fn fetch_bot_channels(&self, _: CommunityId) -> Result<Vec<ChannelId>, Refusal> {
-        Ok(vec![])
+        {
+            let mut failures = lock(&self.channels_failures);
+            if *failures > 0 {
+                *failures -= 1;
+                return Err(Refusal::new("E_UNAVAILABLE", 503));
+            }
+        }
+        Ok(lock(&self.channels).clone())
     }
     fn now_s(&self) -> u64 {
         1_800_000_000
@@ -185,6 +216,17 @@ pub(crate) fn catalog_body(revision: u64) -> Vec<u8> {
     Value::Array(vec![
         Value::Uint(revision),
         Value::Array(vec![]),
+        Value::Bytes(publication(COMMUNITY.0)),
+        Value::Array(vec![Value::Uint(0), Value::Null]),
+    ])
+    .encode()
+}
+
+/// `GET /bot/catalog` with one command (`remind`).
+fn catalog_with_remind(revision: u64) -> Vec<u8> {
+    Value::Array(vec![
+        Value::Uint(revision),
+        Value::Array(frame(revision, None).commands),
         Value::Bytes(publication(COMMUNITY.0)),
         Value::Array(vec![Value::Uint(0), Value::Null]),
     ])
@@ -785,4 +827,177 @@ async fn an_older_key_check_answering_late_changes_nothing() {
             "the newer check's answer stands"
         );
     }
+}
+
+/// Lets paused time run in 100 ms steps until `done` (bounded: a step that never comes fails the test).
+async fn advance_until(done: impl Fn() -> bool) {
+    for _ in 0..100_000 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("never happened");
+}
+
+const ANOTHER: CommunityId = CommunityId([8; 16]);
+
+/// Live bug (alpha.8): a ready's catalog read that failed once left the community with no Bot commands and no Bot badge
+/// until the next reconnect. It is read again, 1 s, then 2 s later, …, until it is held.
+#[tokio::test(start_paused = true)]
+async fn a_ready_read_that_fails_is_retried_with_backoff_until_it_is_held() {
+    let fake = ready_fake();
+    *lock(&fake.catalog) = Some(catalog_with_remind(1));
+    *lock(&fake.catalog_failures) = 2;
+    let sealed = Sealed::new(fake.clone());
+    let generation = sealed.next_connection_generation();
+    let started = tokio::time::Instant::now();
+    sealed
+        .read_after_ready(generation, || Some(vec![(COMMUNITY, true)]))
+        .await;
+    assert_eq!(*lock(&fake.catalog_reads), 3, "read until it is held");
+    assert_eq!(
+        started.elapsed(),
+        Duration::from_secs(1 + 2),
+        "1 s, then 2 s"
+    );
+    let view = sealed.view(COMMUNITY).expect("the catalog is held");
+    assert_eq!(view.commands.len(), 1);
+    assert_eq!(view.status.state, BotStatusState::Ready);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_ready_retries_stop_with_the_connection_and_back_off_to_a_minute() {
+    let fake = ready_fake();
+    *lock(&fake.catalog) = Some(catalog_with_remind(1));
+    *lock(&fake.catalog_failures) = u32::MAX;
+    let sealed = Sealed::new(fake.clone());
+    let generation = sealed.next_connection_generation();
+    let started = tokio::time::Instant::now();
+    let reading = tokio::spawn({
+        let sealed = sealed.clone();
+        async move {
+            sealed
+                .read_after_ready(generation, || Some(vec![(COMMUNITY, true)]))
+                .await;
+        }
+    });
+    // 1 + 2 + 4 + 8 + 16 + 32 + 60 + 60 s: the ninth read.
+    advance_until(|| *lock(&fake.catalog_reads) >= 9).await;
+    assert_eq!(*lock(&fake.catalog_reads), 9);
+    assert!(started.elapsed() >= Duration::from_secs(183));
+    assert!(started.elapsed() < Duration::from_secs(184));
+    // The connection ends: the retries stop.
+    sealed.next_connection_generation();
+    reading.await.unwrap();
+    let reads = *lock(&fake.catalog_reads);
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(
+        *lock(&fake.catalog_reads),
+        reads,
+        "no read after the connection ended"
+    );
+}
+
+/// The badge reads the Bot channels: a failed channel read is read again too.
+#[tokio::test(start_paused = true)]
+async fn a_failed_bot_channel_read_after_a_ready_is_retried() {
+    let fake = ready_fake();
+    *lock(&fake.catalog) = Some(catalog_with_remind(1));
+    *lock(&fake.channels_failures) = 1;
+    *lock(&fake.channels) = vec![ChannelId([4; 16])];
+    let sealed = Sealed::new(fake.clone());
+    let generation = sealed.next_connection_generation();
+    sealed
+        .read_after_ready(generation, || Some(vec![(COMMUNITY, true)]))
+        .await;
+    assert_eq!(
+        sealed.view(COMMUNITY).unwrap().bot_channels,
+        Some(vec![ChannelId([4; 16])])
+    );
+}
+
+/// The members wait running out reads the communities whose members are in, and keeps waiting for the others.
+#[tokio::test(start_paused = true)]
+async fn a_community_whose_members_are_late_does_not_hold_the_others_back() {
+    let fake = ready_fake();
+    *lock(&fake.catalog) = Some(catalog_with_remind(1));
+    let sealed = Sealed::new(fake.clone());
+    let generation = sealed.next_connection_generation();
+    let late = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reading = tokio::spawn({
+        let (sealed, late) = (sealed.clone(), late.clone());
+        async move {
+            sealed
+                .read_after_ready(generation, move || {
+                    Some(vec![
+                        (COMMUNITY, true),
+                        (ANOTHER, late.load(std::sync::atomic::Ordering::Relaxed)),
+                    ])
+                })
+                .await;
+        }
+    });
+    advance_until(|| sealed.view(COMMUNITY).is_some()).await;
+    assert!(sealed.view(ANOTHER).is_none());
+    late.store(true, std::sync::atomic::Ordering::Relaxed);
+    advance_until(|| sealed.view(ANOTHER).is_some()).await;
+    reading.await.unwrap();
+}
+
+/// The commands show (greyed, unverified) as soon as the catalog decodes: a stalled Bot user lookup does not hide them.
+#[tokio::test]
+async fn the_commands_show_while_the_bot_user_is_still_looked_up() {
+    let fake = ready_fake();
+    *lock(&fake.catalog) = Some(catalog_with_remind(1));
+    let stall = Arc::new(tokio::sync::Semaphore::new(0));
+    *lock(&fake.bot_user_stalls) = vec![stall.clone()];
+    let sealed = Sealed::new(fake.clone());
+    let read = tokio::spawn({
+        let sealed = sealed.clone();
+        async move { sealed.refresh(COMMUNITY).await }
+    });
+    spin_until(|| *lock(&fake.bot_user_lookups) == 1).await;
+    let view = sealed
+        .view(COMMUNITY)
+        .expect("the commands show while the Bot user is looked up");
+    assert_eq!(view.commands.len(), 1);
+    assert_eq!(view.status.state, BotStatusState::Unverified, "greyed");
+    assert_eq!(view.fingerprint, None);
+    assert!(
+        lock(&sealed.store).publication(COMMUNITY).is_none(),
+        "nothing to seal to yet"
+    );
+    stall.add_permits(1);
+    read.await.unwrap().unwrap();
+    let view = sealed.view(COMMUNITY).unwrap();
+    assert_eq!(view.status.state, BotStatusState::Ready);
+    assert!(view.fingerprint.is_some());
+}
+
+/// A read that stalls (a core call or a socket request that never answers) lets go of the community's read gate within
+/// the request timeout: a later read is not stuck behind it.
+#[tokio::test(start_paused = true)]
+async fn a_stalled_read_lets_go_of_the_read_gate() {
+    let fake = ready_fake();
+    *lock(&fake.catalog) = Some(catalog_with_remind(1));
+    // Never released.
+    *lock(&fake.bot_user_stalls) = vec![Arc::new(tokio::sync::Semaphore::new(0))];
+    let sealed = Sealed::new(fake.clone());
+    let first = tokio::spawn({
+        let sealed = sealed.clone();
+        async move { sealed.refresh(COMMUNITY).await }
+    });
+    advance_until(|| *lock(&fake.bot_user_lookups) == 1).await;
+    let second = tokio::spawn({
+        let sealed = sealed.clone();
+        async move { sealed.refresh(COMMUNITY).await }
+    });
+    let second = tokio::time::timeout(crate::sync::requests::ATTEMPT_TIMEOUT * 2, second)
+        .await
+        .expect("the later read is not stuck behind the stalled one")
+        .unwrap();
+    assert_eq!(second, Ok(()));
+    assert!(first.await.unwrap().is_err(), "the stalled read failed");
+    assert!(sealed.view(COMMUNITY).unwrap().fingerprint.is_some());
 }
