@@ -105,7 +105,7 @@ pub fn fixture_window_controls() -> bool {
 pub const AUTOMATION_MARKER: &str = "dilla-automation-interface/1";
 
 /// The painted bounds of every probed element in the latest frame, by window and probe id. A probe id such as
-/// `topbar-voice` is painted by every window that draws a title bar, so the registry is kept per window, and per
+/// `topbar-search-field` is painted by every window that draws a title bar, so the registry is kept per window, and per
 /// thread ([`BOUNDS`]): a [`WindowId`] only numbers the windows of one app, and parallel tests each own an app.
 type BoundsMap = HashMap<(WindowId, &'static str), Bounds<Pixels>>;
 

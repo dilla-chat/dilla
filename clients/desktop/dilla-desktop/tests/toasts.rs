@@ -157,3 +157,25 @@ fn the_error_toast_and_the_success_toast_goldens() {
         .unwrap_or_else(|e| panic!("native/{golden} differs from its golden shot: {e}"));
     }
 }
+
+/// Review of T10: a poll that closed is good news, the success toast (the check), not the error one.
+#[test]
+fn a_successful_poll_close_is_a_success_toast() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/screens/commands/poll_votes.rs");
+    let text = std::fs::read_to_string(path).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut seen = 0;
+    for (n, line) in lines.iter().enumerate() {
+        if !line.contains("t(\"poll.closed\")") {
+            continue;
+        }
+        seen += 1;
+        let call = lines[n.saturating_sub(3)..=n].join(" ");
+        assert!(
+            call.contains("show_toast_in(") && !call.contains("show_error_toast_in("),
+            "line {}: the closed-poll toast is not a success toast",
+            n + 1
+        );
+    }
+    assert_eq!(seen, 2, "the two closed-poll toasts");
+}

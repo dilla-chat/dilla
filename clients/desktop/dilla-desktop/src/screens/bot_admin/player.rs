@@ -420,6 +420,9 @@ fn control(
     }
 }
 
+/// The control a press asked for.
+type PressedControl = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// What a press does when the cached snapshot says you may not control the player.
 #[derive(Debug, PartialEq, Eq)]
 enum BlockedPress {
@@ -460,7 +463,7 @@ fn refused_press(
     channel: ChannelId,
     blocked: String,
     bot: String,
-) -> impl Fn(Option<Rc<dyn Fn(&mut Window, &mut App)>>, &mut Window, &mut App) + 'static {
+) -> impl Fn(Option<PressedControl>, &mut Window, &mut App) + 'static {
     move |run, window, cx| {
         let Some(held) = client.clone() else {
             show_error_toast_in(Some(window.window_handle().window_id()), blocked.clone(), cx);

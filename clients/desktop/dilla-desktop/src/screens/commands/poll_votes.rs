@@ -370,7 +370,7 @@ pub fn close(
     if action.attempt.as_ref().is_some_and(|h| settled(h, poll)) {
         update(key, cx, |a| *a = CardAction::default());
         let window_id = window.window_handle().window_id();
-        dilla_desktop_ui::components::toast::show_error_toast_in(Some(window_id), t("poll.closed"), cx);
+        dilla_desktop_ui::components::toast::show_toast_in(Some(window_id), t("poll.closed"), cx);
         cx.refresh_windows();
         return;
     }
@@ -430,7 +430,7 @@ pub fn close(
                 took_effect = finish(a, closed.as_ref().err(), latest.as_ref(), true);
             });
             if took_effect {
-                dilla_desktop_ui::components::toast::show_error_toast_in(
+                dilla_desktop_ui::components::toast::show_toast_in(
                     Some(window_id),
                     t("poll.closed"),
                     cx,

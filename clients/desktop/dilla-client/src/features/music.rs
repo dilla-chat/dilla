@@ -87,14 +87,26 @@ fn request_revision(local: Option<u64>, shared: Option<&MusicSnapshot>) -> u64 {
     shared.map(|s| s.revision).or(local).unwrap_or(0)
 }
 
-/// Runs a control; a conflict (the Bot's revision moved on; `mutate` has re-read the snapshot by then) is run once more.
-async fn retried_once<F, Fut>(mut run: F) -> Result<(), MusicError>
+/// Runs a control; a conflict (the Bot's revision moved on; `mutate` has re-read the snapshot by then) is run once more,
+/// unless `retry_allowed` is false (a caller's own attempt id: the Bot would answer it from the first try) or `settled`
+/// says the re-read snapshot is already in the state the control wanted (a toggle must not run twice).
+async fn retried_once<F, Fut>(
+    mut run: F,
+    retry_allowed: bool,
+    settled: impl FnOnce() -> bool,
+) -> Result<(), MusicError>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<(), MusicError>>,
 {
     match run().await {
-        Err(MusicError::Conflict) => run().await,
+        Err(MusicError::Conflict) if retry_allowed => {
+            if settled() {
+                Ok(())
+            } else {
+                run().await
+            }
+        }
         other => other,
     }
 }
@@ -169,6 +181,9 @@ impl Client {
         Music::new(self.bot_admin())
     }
 }
+
+/// Whether a snapshot is already in the state a toggle asks for.
+type Wanted = Box<dyn Fn(&MusicSnapshot) -> bool + Send + Sync>;
 
 type Done<T> = oneshot::Receiver<Result<T, MusicError>>;
 
@@ -602,18 +617,30 @@ impl Music {
         args: Vec<BotArg>,
         attempt: Option<[u8; 16]>,
     ) -> Done<()> {
+        self.control_wanting(channel, operation, args, attempt, None)
+    }
+
+    /// [`Self::control`]; `wanted` says whether a snapshot is already in the state the control asks for (a toggle), which
+    /// the conflict's retry checks against the re-read snapshot before sending it again.
+    fn control_wanting(
+        &self,
+        channel: ChannelId,
+        operation: u64,
+        args: Vec<BotArg>,
+        attempt: Option<[u8; 16]>,
+        wanted: Option<Wanted>,
+    ) -> Done<()> {
         let this = self.clone();
         spawn(&self.inner, async move {
-            // A retry carries no attempt id: the Bot answered the first one as a refusal, and an id would read that back.
-            let sent = std::sync::atomic::AtomicBool::new(false);
-            retried_once(|| {
-                let id = if sent.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                    None
-                } else {
-                    attempt
-                };
-                this.mutate(channel, operation, args.clone(), id)
-            })
+            let settled = || match (&wanted, this.state_of(channel)) {
+                (Some(wanted), Some(s)) => wanted(&s),
+                _ => false,
+            };
+            retried_once(
+                || this.mutate(channel, operation, args.clone(), attempt),
+                attempt.is_none(),
+                settled,
+            )
             .await
         })
     }
@@ -658,7 +685,13 @@ impl Music {
         {
             return failed_ok(&self.inner);
         }
-        self.control(channel, 19, Vec::new(), attempt)
+        self.control_wanting(
+            channel,
+            19,
+            Vec::new(),
+            attempt,
+            Some(Box::new(move |s| s.shuffle == enabled)),
+        )
     }
     pub fn set_repeat(
         &self,
@@ -999,19 +1032,59 @@ mod tests {
                 }
             }
         };
-        assert_eq!(retried_once(|| next(2)).await, Ok(()));
+        assert_eq!(retried_once(|| next(2), true, || false).await, Ok(()));
         assert_eq!(count(), 2, "one retry");
         runs.store(0, std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(retried_once(|| next(9)).await, Err(MusicError::Conflict));
+        assert_eq!(
+            retried_once(|| next(9), true, || false).await,
+            Err(MusicError::Conflict)
+        );
         assert_eq!(count(), 2, "never a second retry");
         runs.store(0, std::sync::atomic::Ordering::SeqCst);
-        let forbidden = retried_once(|| {
-            runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            async { Err(MusicError::Forbidden) }
-        })
+        let forbidden = retried_once(
+            || {
+                runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async { Err(MusicError::Forbidden) }
+            },
+            true,
+            || false,
+        )
         .await;
         assert_eq!(forbidden, Err(MusicError::Forbidden));
         assert_eq!(count(), 1, "only a conflict is retried");
+    }
+
+    /// A toggle is not run twice: when the re-read snapshot is already in the wanted state the conflict is a success; and a
+    /// caller's own attempt id is never retried (the Bot answers it from the first try, an enqueue's `replayed_item_gone`).
+    #[tokio::test]
+    async fn a_conflict_is_not_retried_when_it_would_repeat_a_toggle_or_an_attempt() {
+        let runs = std::sync::atomic::AtomicUsize::new(0);
+        let conflict = || {
+            runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { Err(MusicError::Conflict) }
+        };
+        assert_eq!(retried_once(conflict, true, || true).await, Ok(()));
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1, "already shuffled: no second toggle");
+        runs.store(0, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            retried_once(conflict, false, || false).await,
+            Err(MusicError::Conflict)
+        );
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1, "an attempt id is not retried");
+    }
+
+    /// `Music::revision` reads the shared snapshot, so a fresh handle sends the revision the dock shows.
+    #[test]
+    fn a_fresh_handle_carries_the_shared_revision() {
+        let mut snap = {
+            let s = playing(AppState::default());
+            let MusicState::Available(snap) = s.bot_admin.music.get(&LOUNGE).cloned().unwrap() else {
+                unreachable!()
+            };
+            snap
+        };
+        snap.revision = 85;
+        assert_eq!(request_revision(Local::default().revisions.get(&LOUNGE).copied(), Some(&snap)), 85);
     }
 
     /// Root cause of the same bug: every `client.music()` is a handle of its own with no revision noted, so a control sent
