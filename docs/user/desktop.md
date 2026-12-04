@@ -284,7 +284,8 @@ What works the same on every system is described above. These are the places whe
 what the client still does not do.
 
 - **Tray and background:** the tray icon (its menu lists your open instances, "Start Dilla at login" and "Quit
-  Dilla"), close to tray, the unread count (the tray's tooltip; the dock badge on macOS; the launcher badge on KDE and
+  Dilla"), close to tray, the unread count (your @mentions and unread direct messages and group chats, added up over all your
+  instances, not plain channel messages; the tray's tooltip; the dock badge on macOS; the launcher badge on KDE and
   Ubuntu's dock) and start at login (in the tray, with no window) work. A start at login connects every instance, so
   rings and messages notify from the tray with no window open. It never asks for the keychain at login: an instance
   whose key cannot be read without a prompt (a locked keyring, or no Secret Service) connects when you open its

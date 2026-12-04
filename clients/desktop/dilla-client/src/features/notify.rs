@@ -282,17 +282,23 @@ pub fn dm_counts(state: &AppState, src: &dyn SettingsSource) -> (u32, u32) {
         })
 }
 
-/// The total the tray and dock icon show: every channel's and DM's unread count, a muted one's mentions only.
+/// The total the tray and dock icon show, as Discord counts it: every @mention in a known channel (a muted channel's
+/// mentions count, as `rail_counts` does) plus every unread message in a known DM or group DM (a muted DM's mentions
+/// only). A plain unread channel message never adds to it, and an entry that is neither a known channel nor a known DM
+/// counts nothing.
 pub fn total_badge(state: &AppState, src: &dyn SettingsSource) -> u32 {
     state
         .unread
         .keys()
         .map(|id| {
             let (unread, mentions) = row_counts(state, src, *id);
-            if is_muted(src, *id, state.channel(*id).map(|c| c.community_id)) {
+            if state.channel(*id).is_some() {
                 mentions
+            } else if state.dms.get(*id).is_some() {
+                // A DM's mentions are among its unread messages: the larger of the two, never their sum.
+                unread.max(mentions)
             } else {
-                unread
+                0
             }
         })
         .fold(0u32, u32::saturating_add)
@@ -2058,6 +2064,20 @@ mod tests {
         assert_eq!(shown[0].notification.body, "two");
     }
 
+    fn with_dm(state: &AppState, id: ChannelId, kind: u8) -> AppState {
+        let mut s = state.clone();
+        let mut list = s.dms.list.take().unwrap_or_default();
+        list.push(crate::state::dms::DmSummary {
+            id,
+            kind,
+            members: vec![],
+            name: "dm".into(),
+            group: crate::state::ChannelGroupState::Active,
+        });
+        s.dms.list = Some(list);
+        s
+    }
+
     fn with_badges(state: &AppState, pairs: &[(ChannelId, u32, u32)]) -> AppState {
         let mut s = state.clone();
         for (c, unread, mentions) in pairs {
@@ -2076,11 +2096,12 @@ mod tests {
     #[test]
     fn a_mute_hides_the_count_but_not_the_mention_and_the_totals_follow() {
         let state = with_badges(&world(), &[(GENERAL, 0, 0), (RANDOM, 1, 0), (DM, 2, 1)]);
+        let state = with_dm(&state, DM, 3);
         let none = settings(&[]);
         assert_eq!(row_counts(&state, &none, RANDOM), (1, 0));
         assert_eq!(rail_counts(&state, &none, COMMUNITY), (1, 0));
         assert_eq!(dm_counts(&state, &none), (2, 1));
-        assert_eq!(total_badge(&state, &none), 3);
+        assert_eq!(total_badge(&state, &none), 2);
         let loot = ChannelId([0xe5; 16]);
         let mut state = state;
         state.channels.push(channel(loot, "loot"));
@@ -2095,10 +2116,40 @@ mod tests {
         let muted = settings(&[(&key_channel_mute(loot), "1")]);
         assert_eq!(row_counts(&state, &muted, loot), (0, 1));
         assert_eq!(rail_counts(&state, &muted, COMMUNITY), (1, 1));
-        assert_eq!(total_badge(&state, &muted), 1 + 2 + 1);
+        assert_eq!(total_badge(&state, &muted), 1 + 2);
         let muted_server = settings(&[(&key_community_mute(COMMUNITY), "1")]);
         assert_eq!(row_counts(&state, &muted_server, RANDOM), (0, 0));
-        assert_eq!(total_badge(&state, &muted_server), 2 + 1);
+        assert_eq!(total_badge(&state, &muted_server), 1 + 2);
+    }
+
+    #[test]
+    fn the_badge_ignores_plain_channel_unread() {
+        let state = with_badges(&world(), &[(GENERAL, 5, 0), (RANDOM, 7, 0)]);
+        assert_eq!(total_badge(&state, &settings(&[])), 0);
+    }
+
+    #[test]
+    fn the_badge_counts_mentions_and_dm_unread() {
+        let group = ChannelId([0x9b; 16]);
+        let state = with_badges(
+            &world(),
+            &[(GENERAL, 4, 2), (RANDOM, 6, 0), (DM, 3, 1), (group, 2, 0)],
+        );
+        let state = with_dm(&with_dm(&state, DM, 3), group, 4);
+        assert_eq!(total_badge(&state, &settings(&[])), 2 + 3 + 2);
+        // A muted channel keeps its mentions; a muted DM keeps its mentions only.
+        let muted = settings(&[
+            (&key_channel_mute(GENERAL), "1"),
+            (&key_channel_mute(DM), "1"),
+        ]);
+        assert_eq!(total_badge(&state, &muted), 2 + 1 + 2);
+    }
+
+    #[test]
+    fn an_unknown_channel_never_counts() {
+        let stray = ChannelId([0xee; 16]);
+        let state = with_badges(&world(), &[(stray, 3, 3)]);
+        assert_eq!(total_badge(&state, &settings(&[])), 0);
     }
 
     #[test]
