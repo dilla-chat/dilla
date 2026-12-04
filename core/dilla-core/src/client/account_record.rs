@@ -525,7 +525,13 @@ impl ClientCore {
         self.write(|_, u| {
             u.with_conn(|c| {
                 let rows: Vec<(String, Option<Vec<u8>>)> = {
-                    let mut stmt = c.prepare("SELECT k, v FROM app_sync_applied ORDER BY k")?;
+                    // The value each entry holds now, not when it was queued: a newer change
+                    // since (a merge, a local unmute) is never reverted. A missing entry or a
+                    // tombstone is `null`.
+                    let mut stmt = c.prepare(
+                        "SELECT a.k, s.value FROM app_sync_applied a LEFT JOIN app_sync_keys s \
+                         ON s.kind = 4 AND s.key = CAST(a.k AS BLOB) ORDER BY a.k",
+                    )?;
                     stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                         .collect::<Result<_, _>>()?
                 };
@@ -783,11 +789,12 @@ fn put_entry(
     counter: u64,
     value: Option<&[u8]>,
 ) -> Result<(), StorageError> {
+    // Any write clears the own-origin mark; `mark_own` sets it again for this device's own blocks.
     c.execute(
-        "INSERT INTO app_sync_keys (kind, key, hlc_wall_ms, hlc_counter, value) \
-         VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (kind, key) DO UPDATE SET \
+        "INSERT INTO app_sync_keys (kind, key, hlc_wall_ms, hlc_counter, value, local) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 0) ON CONFLICT (kind, key) DO UPDATE SET \
          hlc_wall_ms = excluded.hlc_wall_ms, hlc_counter = excluded.hlc_counter, \
-         value = excluded.value",
+         value = excluded.value, local = 0",
         rusqlite::params![i64::from(kind), key, wall as i64, counter as i64, value],
     )?;
     Ok(())
@@ -835,7 +842,34 @@ pub(super) fn record_block(
         user,
         value.as_ref().map(|v| v.as_slice()),
         ms_of_secs(now),
-    )
+    )?;
+    mark_own(c, BLOCKS, user)
+}
+
+/// Marks an entry as this device's own explicit decision (local-only metadata, never sent), so
+/// it ranks first in its body and no flood displaces it. A newer entry from elsewhere clears it.
+fn mark_own(c: &rusqlite::Connection, kind: u8, key: &[u8]) -> Result<(), StorageError> {
+    c.execute(
+        "UPDATE app_sync_keys SET local = 1 WHERE kind = ?1 AND key = ?2",
+        rusqlite::params![i64::from(kind), key],
+    )?;
+    Ok(())
+}
+
+/// The own-origin column of `app_sync_keys` (additive).
+pub(super) fn ensure_own_mark(c: &rusqlite::Connection) -> Result<(), StorageError> {
+    let has: bool = c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('app_sync_keys') WHERE name = 'local')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has {
+        c.execute_batch(
+            "ALTER TABLE app_sync_keys ADD COLUMN local INTEGER NOT NULL DEFAULT 0 \
+             CHECK (local IN (0, 1))",
+        )?;
+    }
+    Ok(())
 }
 
 /// A verification entry's value: `umk_pub || verified (1 byte)`.
@@ -934,6 +968,8 @@ pub(super) fn seed_sync_keys(c: &rusqlite::Connection) -> Result<(), StorageErro
     for (user, since) in &blocks {
         let value = block_value(Some(since.max(&0).unsigned_abs()));
         put_entry(c, BLOCKS, user, 0, 0, value.as_ref().map(|v| v.as_slice()))?;
+        // Blocks this device made before sync are its own.
+        mark_own(c, BLOCKS, user)?;
     }
     if !blocks.is_empty() {
         bump_changes(c, BLOCKS)?;
@@ -1199,14 +1235,26 @@ fn select_body(c: &rusqlite::Connection, kind: u8) -> Result<Selected, StorageEr
         return Ok((Zeroizing::new(e.into_vec()), pruned));
     }
     let rows = entries_of(c, kind)?;
+    let own: BTreeSet<Vec<u8>> = {
+        let mut stmt = c.prepare("SELECT key FROM app_sync_keys WHERE kind = ?1 AND local = 1")?;
+        stmt.query_map([i64::from(kind)], |r| r.get(0))?
+            .collect::<Result<_, _>>()?
+    };
     let mut candidates = Vec::with_capacity(rows.len());
     for (key, wall, counter, value) in &rows {
         let stamp = uint_len(*wall) + uint_len(*counter);
         let (tier, size) = match kind {
             BLOCKS => {
                 let user: [u8; 16] = key.as_slice().try_into().map_err(|_| bad())?;
-                let known = super::trust::sync_pin(c, &user)?.is_some();
-                (u8::from(!known), 1 + str_len(16) + stamp + 9)
+                // This device's own blocks first, then pinned users, then the others.
+                let tier = if own.contains(key) {
+                    0
+                } else if super::trust::sync_pin(c, &user)?.is_some() {
+                    1
+                } else {
+                    2
+                };
+                (tier, 1 + str_len(16) + stamp + 9)
             }
             SETTINGS => {
                 let k = core::str::from_utf8(key).map_err(|_| bad())?;
@@ -1665,6 +1713,22 @@ fn apply_block(
         )?,
     };
     Ok(())
+}
+
+/// Every live stored block entry, `(user, since)`: the synced part of the effective block list
+/// (`app_blocked_effective`).
+pub(super) fn synced_live_blocks(
+    c: &rusqlite::Connection,
+) -> Result<Vec<([u8; 16], u64)>, StorageError> {
+    let bad = || StorageError::Codec("app_sync_keys is malformed".into());
+    let mut out = Vec::new();
+    for (key, _, _, value) in entries_of(c, BLOCKS)? {
+        let Some(v) = value else { continue };
+        let user: [u8; 16] = key.as_slice().try_into().map_err(|_| bad())?;
+        let since: [u8; 8] = v.as_slice().try_into().map_err(|_| bad())?;
+        out.push((user, u64::from_be_bytes(since)));
+    }
+    Ok(out)
 }
 
 /// When `user` is pinned, applies the stored synced block entry for them, if any: a block kept

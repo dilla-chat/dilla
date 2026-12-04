@@ -157,10 +157,15 @@ pub(super) const K_BACKUP: &str = "k_backup";
 ///   meta `sync_pruned_<kind>`.
 /// - `app_sync_dirty` (`ACCOUNT_RECORD_SCHEMA`): per kind, the local changes counted, those the
 ///   last confirmed upload covered, and the last seal (its stamp and the changes it covered).
-/// - `app_sync_applied` (`ACCOUNT_RECORD_SCHEMA`): synced settings that became applicable outside
-///   a merge, drained by `account_sync_take_applied`. The `app_sync_group_known_*` triggers fill
-///   it when a group row appears or returns from left (its channel's and community's stored live
-///   mutes), and seed the group's and its threads' read markers from the stored ones.
+/// - `app_sync_applied` (`ACCOUNT_RECORD_SCHEMA`): the keys of synced settings that became
+///   applicable outside a merge, drained by `account_sync_take_applied` with the value each holds
+///   then. The `app_groups_known_*_v1` triggers (dropped and created again at every open, so a
+///   later body takes effect on existing stores) fill it when a group row appears or returns from
+///   left (its channel's and community's stored live mutes), and seed the group's and its
+///   threads' read markers from the stored ones.
+/// - `app_blocked_effective` (view, created again at every open): the local block table and
+///   every live synced block; every block gate reads it.
+/// - `app_sync_keys.local`: this device's own explicit blocks (local-only, never sent).
 ///
 /// `APP_SCHEMA` runs on v1 and v2 stores before their migrations, so indexes naming migrated
 /// columns are created by `APP_INDEXES_V3` afterwards.
@@ -604,16 +609,24 @@ CREATE TABLE IF NOT EXISTS app_sync_applied (
   v BLOB
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS app_groups_by_community ON app_groups (community_id) WHERE state <> 4;
-CREATE TRIGGER IF NOT EXISTS app_sync_group_known_insert AFTER INSERT ON app_groups
+DROP VIEW IF EXISTS app_blocked_effective;
+CREATE VIEW app_blocked_effective AS
+  SELECT user_id FROM app_blocked_users
+  UNION SELECT key FROM app_sync_keys WHERE kind = 6 AND value IS NOT NULL;
+DROP TRIGGER IF EXISTS app_sync_group_known_insert;
+DROP TRIGGER IF EXISTS app_sync_group_known_update;
+DROP TRIGGER IF EXISTS app_groups_known_ins_v1;
+DROP TRIGGER IF EXISTS app_groups_known_upd_v1;
+CREATE TRIGGER app_groups_known_ins_v1 AFTER INSERT ON app_groups
   WHEN NEW.state <> 4
   BEGIN
     INSERT INTO app_sync_applied (k, v)
-      SELECT CAST(key AS TEXT), value FROM app_sync_keys
+      SELECT CAST(key AS TEXT), NULL FROM app_sync_keys
       WHERE kind = 4 AND value IS NOT NULL
         AND (key = CAST('notify.mute.channel.' || lower(hex(NEW.target_id)) AS BLOB)
           OR (NEW.community_id IS NOT NULL
               AND key = CAST('notify.mute.community.' || lower(hex(NEW.community_id)) AS BLOB)))
-      ON CONFLICT (k) DO UPDATE SET v = excluded.v;
+      ON CONFLICT (k) DO NOTHING;
     INSERT INTO app_read_state (group_id, last_read_seq, last_read_at)
       SELECT NEW.group_id, hlc_wall_ms, hlc_counter FROM app_sync_keys
       WHERE kind = 5 AND key = NEW.group_id
@@ -629,16 +642,16 @@ CREATE TRIGGER IF NOT EXISTS app_sync_group_known_insert AFTER INSERT ON app_gro
           THEN excluded.last_read_at ELSE last_read_at END,
         last_read_seq = MAX(last_read_seq, excluded.last_read_seq);
   END;
-CREATE TRIGGER IF NOT EXISTS app_sync_group_known_update AFTER UPDATE OF state ON app_groups
+CREATE TRIGGER app_groups_known_upd_v1 AFTER UPDATE OF state ON app_groups
   WHEN OLD.state = 4 AND NEW.state <> 4
   BEGIN
     INSERT INTO app_sync_applied (k, v)
-      SELECT CAST(key AS TEXT), value FROM app_sync_keys
+      SELECT CAST(key AS TEXT), NULL FROM app_sync_keys
       WHERE kind = 4 AND value IS NOT NULL
         AND (key = CAST('notify.mute.channel.' || lower(hex(NEW.target_id)) AS BLOB)
           OR (NEW.community_id IS NOT NULL
               AND key = CAST('notify.mute.community.' || lower(hex(NEW.community_id)) AS BLOB)))
-      ON CONFLICT (k) DO UPDATE SET v = excluded.v;
+      ON CONFLICT (k) DO NOTHING;
     INSERT INTO app_read_state (group_id, last_read_seq, last_read_at)
       SELECT NEW.group_id, hlc_wall_ms, hlc_counter FROM app_sync_keys
       WHERE kind = 5 AND key = NEW.group_id
@@ -792,6 +805,7 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     // (`account_record`). Additive, with no schema bump: an older client ignores them. The entries
     // are seeded once from the blocks and verifications this device already held.
     c.execute_batch(ACCOUNT_RECORD_SCHEMA)?;
+    super::account_record::ensure_own_mark(c)?;
     super::account_record::seed_sync_keys(c)?;
     if found < 13 {
         meta_put(c, SCHEMA, &[13])?;

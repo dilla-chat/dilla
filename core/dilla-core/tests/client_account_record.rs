@@ -2024,9 +2024,12 @@ fn settings_body(rows: &[(String, u64, &str)]) -> Vec<u8> {
 #[test]
 fn an_unblock_survives_pruning_against_a_stale_relay() {
     let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
-    a.core.block_user(&PEER, NOW).expect("block");
-    a.core.unblock_user(&PEER, NOW + 5).expect("unblock");
-    for v in 1..=2u64 {
+    // An unblock synced from another device (this device's own entries are never pruned).
+    let unblock = blocks_body(&[(PEER, NOW_MS + 5000, 0, None)]);
+    ship(&mut b, &mut a, BLOCKS, 1, &unblock, NOW_MS + 20_000)
+        .expect("apply")
+        .expect("above the floor");
+    for v in 2..=3u64 {
         let flood: Vec<_> = (0..3000u64)
             .map(|i| {
                 (
@@ -2055,7 +2058,9 @@ fn an_unblock_survives_pruning_against_a_stale_relay() {
         "the unblock was pruned"
     );
     let stale = blocks_body(&[(PEER, NOW_MS + 1000, 0, Some(NOW))]);
-    ship(&mut b, &mut a, BLOCKS, 3, &stale, NOW_MS + 20_000)
+    // Pinned now, an entry for them would rank above the flood and be kept.
+    pin_peer(&mut a);
+    ship(&mut b, &mut a, BLOCKS, 4, &stale, NOW_MS + 20_000)
         .expect("apply")
         .expect("above the floor");
     assert!(!blocked(&a).contains(&PEER), "the user stays unblocked");
@@ -2263,7 +2268,7 @@ fn a_synced_block_for_an_unknown_user_applies_when_they_are_pinned() {
         .expect("apply")
         .expect("above the floor");
     assert_eq!(
-        blocked(&a),
+        local_blocks(&a),
         Vec::<[u8; 16]>::new(),
         "not applied for an unknown user"
     );
@@ -2273,7 +2278,7 @@ fn a_synced_block_for_an_unknown_user_applies_when_they_are_pinned() {
         "kept and relayed"
     );
     pin_peer(&mut a);
-    assert_eq!(blocked(&a), vec![PEER], "applied on pinning");
+    assert_eq!(local_blocks(&a), vec![PEER], "applied on pinning");
 }
 
 /// Fix round 4: a flood of blocks for users this device has not met leaves its block list as it
@@ -2298,7 +2303,7 @@ fn a_flood_of_unknown_blocks_leaves_the_local_block_list_unchanged() {
         .expect("apply")
         .expect("above the floor");
     }
-    assert_eq!(blocked(&a), vec![honest]);
+    assert_eq!(local_blocks(&a), vec![honest]);
 }
 
 /// Fix round 4: a mute synced before its channel is known is handed to the client once a group of
@@ -2363,5 +2368,112 @@ fn a_read_marker_synced_before_the_group_is_joined_applies_on_join() {
             .thread_read_marker(&GROUP_A, &ROOT_A)
             .expect("thread"),
         7
+    );
+}
+
+// ---- Task 6 review fix round 5 ----
+
+/// The device-local block table, ordered by user id.
+fn local_blocks(core: &Core) -> Vec<[u8; 16]> {
+    core.probe
+        .lock()
+        .expect("lock")
+        .prepare("SELECT user_id FROM app_blocked_users ORDER BY user_id")
+        .expect("prepare")
+        .query_map([], |r| r.get(0))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("local blocks")
+}
+
+/// Fix round 5 (N1): a mute queued when its channel appeared is drained with the value the entry
+/// holds at drain time, so a newer unmute is not reverted.
+#[test]
+fn a_queued_mute_reverted_by_a_newer_unmute_is_delivered_as_unmuted() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let channel = [0x6c; 16];
+    let muted = mute_key(&channel);
+    ship(
+        &mut b,
+        &mut a,
+        SETTINGS,
+        1,
+        &settings_body(&[(muted.clone(), NOW_MS, "1")]),
+        NOW_MS + 1,
+    )
+    .expect("apply")
+    .expect("above the floor");
+    hold_channel(&a, &[0x6d; 16], &channel);
+    a.core
+        .sync_setting_record(&muted, None, NOW_MS + 10)
+        .expect("unmute");
+    assert_eq!(
+        changed_settings(&a.core.account_sync_take_applied().expect("take")),
+        vec![(muted, None)],
+        "the current value, not the one queued"
+    );
+}
+
+/// Fix round 5 (N3): a synced block gates at once, before the user is pinned, while the local
+/// table stays bounded.
+#[test]
+fn a_synced_block_for_an_unpinned_user_is_effective_immediately() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    ship(
+        &mut b,
+        &mut a,
+        BLOCKS,
+        1,
+        &blocks_body(&[(PEER, NOW_MS, 0, Some(NOW))]),
+        NOW_MS + 1,
+    )
+    .expect("apply")
+    .expect("above the floor");
+    assert_eq!(blocked(&a), vec![PEER], "effective before any pin");
+    assert_eq!(
+        local_blocks(&a),
+        Vec::<[u8; 16]>::new(),
+        "the local table is unchanged"
+    );
+    // A newer unblock lifts it at once too.
+    ship(
+        &mut b,
+        &mut a,
+        BLOCKS,
+        2,
+        &blocks_body(&[(PEER, NOW_MS + 5, 0, None)]),
+        NOW_MS + 6,
+    )
+    .expect("apply")
+    .expect("above the floor");
+    assert_eq!(blocked(&a), Vec::<[u8; 16]>::new());
+}
+
+/// Fix round 5 (N3): this device's own explicit blocks outrank any flood, pinned or not.
+#[test]
+fn own_blocks_survive_a_flood() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let honest = [0x5e; 16];
+    a.core.block_user(&honest, NOW).expect("block");
+    for v in 1..=2u64 {
+        let flood: Vec<_> = (0..4000u64)
+            .map(|i| (id(0xe0 + v as u8, i), NOW_MS + v * 10_000 + i, 0, Some(NOW)))
+            .collect();
+        ship(
+            &mut b,
+            &mut a,
+            BLOCKS,
+            v,
+            &blocks_body(&flood),
+            NOW_MS + 30_000,
+        )
+        .expect("apply")
+        .expect("above the floor");
+    }
+    assert!(
+        blocks_rows(&a.core.account_section_body(BLOCKS).expect("body"))
+            .iter()
+            .any(|r| r.0 == honest),
+        "the own block stays in the body and the store"
     );
 }
