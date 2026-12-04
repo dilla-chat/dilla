@@ -60,8 +60,8 @@ or "could not be read"): the object's list is the rollback floor, and accepting 
 an instance serve an older signed list and have a revoked device listed again. The repair is the
 devices': at each session a `browser` reads the stored state object and, when its own sealed state
 object carries the newest list it accepted (it published that list) and the stored bytes differ,
-uploads its own, since the stored one is then behind that list or junk (a browser holds no
-`K_backup` and cannot open it); a device revoking another with the recovery key re-seals and uploads
+uploads its own, since the stored one is then behind that list or junk (a device that holds no
+`K_backup` cannot open it; a desktop device keeps the key and can, `03` "Custody by tier"); a device revoking another with the recovery key re-seals and uploads
 the object too. Both are read by the user's own `enrolled` and `pending` sessions, so a device
 entering the recovery key fetches them before it holds a credential. Beside the two header objects
 the instance stores, as backup kinds (`09` § Backups), the archive's chunks (kind 2, one per writing
@@ -109,7 +109,8 @@ chunk plaintext = CBOR [
   entries        ; array of [group_id (bstr 16), channel_id (bstr 16), epoch (uint), seq (uint),
                  ;           sender_device (bstr 16), received_at (uint), envelope (bstr: 04 envelope CBOR)]
 ]
-chunk stored = CBOR [ v = 1, device_id, chunk_seq, nonce (bstr 12), ciphertext (bstr) ]
+chunk stored = CBOR [ v = 1, nonce (bstr 12), ciphertext (bstr) ]   ; the header objects' shape; device_id and chunk_seq
+               ; are the object's key on the instance (09 § Backups) and are bound by the aad below
                ; ciphertext = AES-256-GCM(K_backup, nonce, plaintext, aad = "dilla archive v1" || device_id || chunk_seq(8))
 manifest = CBOR [ v = 1, user_id, chunks (array of [device_id, chunk_seq, blob_id (bstr 32 = SHA-256 of stored chunk)]), sig_ssk (bstr 64) ]
 ```
@@ -131,7 +132,7 @@ first.
    `sig_ssk` against the SSK recovered from the root object, download every chunk, verify
    `blob_id`, decrypt, merge entries by `msg_id` (an `edit` supersedes by `received_at`; a `delete`
    wins).
-2. With another signed-in device: pair (`03-identity.md`), receive `K_backup` (native only),
+2. With another signed-in device: pair (`03-identity.md`), receive `K_backup` (a device that keeps it),
    then steps from "download the manifest".
 3. A chunk that fails to decrypt or whose `blob_id` mismatches is reported to the user as a gap
    with its `device_id` and `chunk_seq`; restore continues with the rest.
