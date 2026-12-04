@@ -184,25 +184,38 @@ settings: `density`, `reduceMotion`, `notify.default`, `notify.sounds`, `keys.mu
 settings (other `voice.*`, `layout.*`, `keys.global*`, `notify.desktop`, `drafts.*`) are never
 written, stored or relayed. A key is at most 128 bytes and a value at most 1024.
 
-**Bodies are bounded.** Every body holds at most 192 KiB of entries, so it always fits the largest
-bucket. Entries are ranked by tier, then within a tier by stamp (read markers: by read time)
-descending, then key ascending; the body holds the leading entries while their encoded sizes fit,
-emitted in key order, and is deterministic for the same state. The tiers, first kept first:
+**Bodies and stores are bounded.** Every body holds at most 192 KiB of entries, so it always fits
+the largest bucket. Entries are ranked by tier, then within a tier by stamp (read markers: by
+read time) descending, then key ascending, with live entries and tombstones in one ranking, so a
+newer unblock or unmute outranks an older block or mute. The body holds the leading entries while
+their encoded sizes fit, emitted in key order, and is deterministic for the same state. The
+tiers, first kept first:
 
-- read markers: groups and threads of groups the device holds; then markers it holds only from
-  sync;
-- settings: the exact synced keys; live keys under a synced prefix; their tombstones; keys the
-  device's release does not know;
-- blocks: live blocks; then tombstones;
+- read markers: groups and threads of groups the device holds; then the others;
+- settings: the exact synced keys; mute keys naming a channel or community the device knows (a
+  group of that channel or community); everything else, including mutes of channels or
+  communities it does not know;
+- blocks: one tier;
 - verifications: contacts the device has pinned (a pending change included); then the others.
 
-Relayed entries (markers held only from sync, tombstones, unknown setting keys, verifications of
-contacts not pinned) that fall outside the budget are dropped from the device's store after each
-merge, so what it stores of others' entries is what it sends, and a device that floods a section
-cannot make another device's body unsealable. A marker or entry left out deletes nothing
-elsewhere: read markers only rise, and a dropped relayed entry is still held by its writer. A read
-time from sync is taken as at most the reader's own time, and only a group the device holds gets
-a local marker from sync.
+The store is held to the same budget: after each merge, every stored entry outside it is dropped,
+live ones included, so a listed device that floods a section cannot grow another device's store
+or make its body unsealable. Dropping an entry does not undo its local effect (a block or a mute
+stays applied on the device). A marker or entry left out deletes nothing elsewhere: read markers
+only rise, and the entry's writer still holds it.
+
+**The pruned watermark.** For settings, blocks and verifications each device keeps the newest
+stamp it ever dropped. A merge takes no entry for a key the device holds no entry for when its
+stamp is at or below that watermark: it may be an entry the device dropped (an unblock, an
+unmute, an unverify), and an older relay must never bring the earlier state back, nor a stale
+verification upgrade trust. After a flood the watermark can be high, up to the reader's time plus
+the 24-hour skew; entries written since stay above it, since merging raises the local clock to
+the newest stored stamp and local changes tick above it, but older entries for keys the device
+never held are not taken until they are written again.
+
+Only a mute naming a channel or community the device knows is handed to the client; any other is
+kept and relayed at the lowest tier. A read time from sync is taken as at most the reader's own
+time, and only a group the device holds gets a local marker from sync.
 
 **Applying.** A fetched section is opened and merged in one transaction with the floor raise: a
 body that is malformed, repeats a key, or holds any entry stamp outside the clock bounds is refused

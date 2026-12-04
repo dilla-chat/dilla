@@ -907,15 +907,24 @@ fn blocked(core: &Core) -> Vec<[u8; 16]> {
 fn hold(core: &Core, group: &[u8; 16]) {
     let mut target = *group;
     target[15] ^= 0x5a;
+    hold_channel(core, group, &target);
+}
+
+/// Gives `core` an active group row for `group` whose target is `channel`.
+fn hold_channel(core: &Core, group: &[u8; 16], channel: &[u8; 16]) {
     core.probe
         .lock()
         .expect("lock")
         .execute(
             "INSERT INTO app_groups (group_id, kind, target_id, state, next_seq) \
              VALUES (?1, 1, ?2, 2, 101)",
-            rusqlite::params![group.as_slice(), target.as_slice()],
+            rusqlite::params![group.as_slice(), channel.as_slice()],
         )
         .expect("a held group");
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The READ body's groups and threads.
@@ -1055,6 +1064,7 @@ fn an_unblock_on_one_device_beats_an_older_block() {
 #[test]
 fn settings_merge_by_the_newest_writer() {
     let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    hold_channel(&a, &[0x6d; 16], &[0x6c; 16]);
     a.core
         .sync_setting_record("density", Some("compact"), NOW_MS)
         .expect("A records");
@@ -1062,7 +1072,11 @@ fn settings_merge_by_the_newest_writer() {
         .sync_setting_record("density", Some("cozy"), NOW_MS + 10)
         .expect("B records");
     b.core
-        .sync_setting_record("notify.mute.channel.abc", Some("1"), NOW_MS + 11)
+        .sync_setting_record(
+            "notify.mute.channel.6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c",
+            Some("1"),
+            NOW_MS + 11,
+        )
         .expect("B records a mute");
     let body = b.core.account_section_body(SETTINGS).expect("B's body");
     let changed = ship(&mut b, &mut a, SETTINGS, 1, &body, NOW_MS + 20)
@@ -1072,7 +1086,10 @@ fn settings_merge_by_the_newest_writer() {
         changed_settings(&changed),
         vec![
             ("density".to_owned(), Some("cozy".to_owned())),
-            ("notify.mute.channel.abc".to_owned(), Some("1".to_owned()))
+            (
+                "notify.mute.channel.6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c".to_owned(),
+                Some("1".to_owned())
+            )
         ]
     );
     // An older writer loses, and nothing changes.
@@ -1974,4 +1991,253 @@ fn held_read_markers_outrank_relayed_ones() {
     a.core
         .account_section_seal(READ, 3, &body, NOW_MS)
         .expect("still seals");
+}
+
+// ---- Task 6 review fix round 3 ----
+
+/// A 16-byte id from a tag and an index.
+fn id(tag: u8, i: u64) -> [u8; 16] {
+    let mut v = [0u8; 16];
+    v[0] = tag;
+    v[1..9].copy_from_slice(&i.to_be_bytes());
+    v
+}
+
+fn mute_key(channel: &[u8; 16]) -> String {
+    format!("notify.mute.channel.{}", hex(channel))
+}
+
+/// A SETTINGS body of `(key, wall, value)` live entries, counter 0.
+fn settings_body(rows: &[(String, u64, &str)]) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.array(rows.len());
+    for (k, w, v) in rows {
+        e.array(4).text(k).uint(*w).uint(0).text(v);
+    }
+    e.into_vec()
+}
+
+/// Fix round 3: an unblock pushed out of the store by a flood is not undone by an older relay of
+/// the block.
+#[test]
+fn an_unblock_survives_pruning_against_a_stale_relay() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    a.core.block_user(&PEER, NOW).expect("block");
+    a.core.unblock_user(&PEER, NOW + 5).expect("unblock");
+    for v in 1..=2u64 {
+        let flood: Vec<_> = (0..3000u64)
+            .map(|i| {
+                (
+                    id(0x90 + v as u8, i),
+                    NOW_MS + 10_000 + v * 3000 + i,
+                    0,
+                    Some(NOW),
+                )
+            })
+            .collect();
+        ship(
+            &mut b,
+            &mut a,
+            BLOCKS,
+            v,
+            &blocks_body(&flood),
+            NOW_MS + 20_000,
+        )
+        .expect("apply")
+        .expect("above the floor");
+    }
+    assert!(
+        blocks_rows(&a.core.account_section_body(BLOCKS).expect("body"))
+            .iter()
+            .all(|r| r.0 != PEER),
+        "the unblock was pruned"
+    );
+    let stale = blocks_body(&[(PEER, NOW_MS + 1000, 0, Some(NOW))]);
+    ship(&mut b, &mut a, BLOCKS, 3, &stale, NOW_MS + 20_000)
+        .expect("apply")
+        .expect("above the floor");
+    assert!(!blocked(&a).contains(&PEER), "the user stays unblocked");
+}
+
+/// Fix round 3: the same for an unmute of a channel this device knows.
+#[test]
+fn an_unmute_survives_pruning_against_a_stale_relay() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    {
+        let mut c = a.probe.lock().expect("lock");
+        let tx = c.transaction().expect("tx");
+        for i in 0..3101u64 {
+            tx.execute(
+                "INSERT INTO app_groups (group_id, kind, target_id, state, next_seq) \
+                 VALUES (?1, 1, ?2, 2, 1)",
+                rusqlite::params![id(0x40, i).as_slice(), id(0x50, i).as_slice()],
+            )
+            .expect("a known channel");
+        }
+        tx.commit().expect("commit");
+    }
+    let muted = mute_key(&id(0x50, 0));
+    a.core
+        .sync_setting_record(&muted, Some("1"), NOW_MS)
+        .expect("mute");
+    a.core
+        .sync_setting_record(&muted, None, NOW_MS + 5000)
+        .expect("unmute");
+    for v in 1..=2u64 {
+        let flood: Vec<_> = (1 + (v - 1) * 1550..=v * 1550)
+            .map(|i| (mute_key(&id(0x50, i)), NOW_MS + 10_000 + i, "1"))
+            .collect();
+        ship(
+            &mut b,
+            &mut a,
+            SETTINGS,
+            v,
+            &settings_body(&flood),
+            NOW_MS + 20_000,
+        )
+        .expect("apply")
+        .expect("above the floor");
+    }
+    assert!(
+        settings_rows(&a.core.account_section_body(SETTINGS).expect("body"))
+            .iter()
+            .all(|r| r.0 != muted),
+        "the unmute was pruned"
+    );
+    let changed = ship(
+        &mut b,
+        &mut a,
+        SETTINGS,
+        3,
+        &settings_body(&[(muted.clone(), NOW_MS + 1000, "1")]),
+        NOW_MS + 20_000,
+    )
+    .expect("apply")
+    .expect("above the floor");
+    assert_eq!(
+        changed_settings(&changed),
+        vec![],
+        "the stale mute is not handed out"
+    );
+    assert!(
+        settings_rows(&a.core.account_section_body(SETTINGS).expect("body"))
+            .iter()
+            .all(|r| r.0 != muted)
+    );
+}
+
+/// Fix round 3: an unverify pushed out of the store is not replaced by an older verification
+/// that would apply on pinning.
+#[test]
+fn a_pruned_unverify_cannot_be_upgraded_by_a_stale_verify() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let k1 = Keys::new(0x31);
+    let unverify = verified_body(&[(PEER, k1.umk(), 0, NOW_MS + 5000, 0)]);
+    ship(&mut b, &mut a, VERIFIED, 1, &unverify, NOW_MS + 20_000)
+        .expect("apply")
+        .expect("above the floor");
+    for v in 2..=4u64 {
+        let flood: Vec<VerifiedRow> = (0..1500u64)
+            .map(|i| {
+                (
+                    id(0xa0 + v as u8, i),
+                    [0x11; 32],
+                    1,
+                    NOW_MS + 10_000 + v * 1500 + i,
+                    0,
+                )
+            })
+            .collect();
+        ship(
+            &mut b,
+            &mut a,
+            VERIFIED,
+            v,
+            &verified_body(&flood),
+            NOW_MS + 20_000,
+        )
+        .expect("apply")
+        .expect("above the floor");
+    }
+    assert!(
+        verified_rows(&a.core.account_section_body(VERIFIED).expect("body"))
+            .iter()
+            .all(|r| r.0 != PEER),
+        "the unverify was pruned"
+    );
+    // The contact is pinned now, so an entry for it would be kept and take effect at once.
+    a.core
+        .ingest_device_list(&PEER, &k1.push(PEER), NOW + 30)
+        .expect("K1 pinned");
+    let stale = verified_body(&[(PEER, k1.umk(), 1, NOW_MS + 1000, 0)]);
+    ship(&mut b, &mut a, VERIFIED, 5, &stale, NOW_MS + 20_000)
+        .expect("apply")
+        .expect("above the floor");
+    assert_eq!(pin(&a, &PEER).1, 0, "never verified from stale data");
+}
+
+/// Fix round 3: floods of random mutes and blocks keep the stores bounded, and this device's own
+/// newest entries stay.
+#[test]
+fn a_flood_of_random_mutes_and_blocks_keeps_the_store_bounded() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let known = [0x6c; 16];
+    hold_channel(&a, &[0x6d; 16], &known);
+    let honest_user = [0x5e; 16];
+    for v in 1..=3u64 {
+        let mutes: Vec<_> = (0..2500u64)
+            .map(|i| {
+                (
+                    mute_key(&id(0xc0 + v as u8, i)),
+                    NOW_MS + v * 10_000 + i,
+                    "1",
+                )
+            })
+            .collect();
+        ship(
+            &mut b,
+            &mut a,
+            SETTINGS,
+            v,
+            &settings_body(&mutes),
+            NOW_MS + 50_000,
+        )
+        .expect("apply")
+        .expect("above the floor");
+        let blocks: Vec<_> = (0..4000u64)
+            .map(|i| (id(0xd0 + v as u8, i), NOW_MS + v * 10_000 + i, 0, Some(NOW)))
+            .collect();
+        ship(
+            &mut b,
+            &mut a,
+            BLOCKS,
+            v,
+            &blocks_body(&blocks),
+            NOW_MS + 50_000,
+        )
+        .expect("apply")
+        .expect("above the floor");
+        if v == 1 {
+            a.core.block_user(&honest_user, NOW + 200).expect("block");
+            a.core
+                .sync_setting_record(&mute_key(&known), Some("1"), NOW_MS + 200_000)
+                .expect("mute");
+        }
+    }
+    let settings = sync_key_count(&a, SETTINGS);
+    let blocks = sync_key_count(&a, BLOCKS);
+    assert!(settings <= 3000, "settings stay bounded: {settings}");
+    assert!(blocks <= 5400, "blocks stay bounded: {blocks}");
+    assert!(
+        settings_rows(&a.core.account_section_body(SETTINGS).expect("body"))
+            .iter()
+            .any(|r| r.0 == mute_key(&known)),
+        "the own newest mute stays"
+    );
+    assert!(
+        blocks_rows(&a.core.account_section_body(BLOCKS).expect("body"))
+            .iter()
+            .any(|r| r.0 == honest_user),
+        "the own newest block stays"
+    );
 }

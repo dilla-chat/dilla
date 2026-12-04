@@ -930,15 +930,13 @@ struct Candidate {
     key: Vec<u8>,
     /// Its encoded size in the body.
     size: usize,
-    /// A relayed entry this device may drop when it falls outside the budget.
-    prunable: bool,
 }
 
 /// The budget of one body (protocol/06 § Account record, "Bodies are bounded"): candidates
 /// ranked by `(tier asc, rank desc, key asc)` are kept while their encoded sizes fit
-/// `BODY_BUDGET`. Returns the kept keys and the prunable keys left out. Deterministic for the
-/// same candidates.
-fn budget(mut candidates: Vec<Candidate>) -> (BTreeSet<Vec<u8>>, Vec<Vec<u8>>) {
+/// `BODY_BUDGET`. Returns the kept keys, and the keys left out with their ranks. Deterministic
+/// for the same candidates.
+fn budget(mut candidates: Vec<Candidate>) -> (BTreeSet<Vec<u8>>, Vec<Pruned>) {
     candidates.sort_by(|x, y| {
         x.tier
             .cmp(&y.tier)
@@ -957,9 +955,7 @@ fn budget(mut candidates: Vec<Candidate>) -> (BTreeSet<Vec<u8>>, Vec<Vec<u8>>) {
             // Once one entry does not fit, none ranked below it is kept, so the kept set is a
             // prefix of the ranking.
             full = true;
-            if cand.prunable {
-                pruned.push(cand.key);
-            }
+            pruned.push((cand.key, cand.rank));
         }
     }
     (kept, pruned)
@@ -984,36 +980,111 @@ fn build_body(c: &rusqlite::Connection, kind: u8) -> Result<Zeroizing<Vec<u8>>, 
     Ok(select_body(c, kind)?.0)
 }
 
-/// Drops the relayed entries of `kind` that fall outside its body's budget, so what this device
-/// stores of others' entries stays what it would send.
+/// The app_meta key of a kind's pruned watermark.
+fn mark_key(kind: u8) -> String {
+    format!("sync_pruned_{kind}")
+}
+
+/// The newest stamp this device ever pruned for `kind`; `(0, 0)` before any.
+fn pruned_mark(c: &rusqlite::Connection, kind: u8) -> Result<(u64, u64), StorageError> {
+    match schema::meta_get(c, &mark_key(kind))? {
+        None => Ok((0, 0)),
+        Some(v) if v.len() == 16 => Ok((
+            u64::from_be_bytes(v[..8].try_into().expect("8 bytes")),
+            u64::from_be_bytes(v[8..].try_into().expect("8 bytes")),
+        )),
+        Some(_) => Err(StorageError::Codec(
+            "the pruned watermark is malformed".into(),
+        )),
+    }
+}
+
+/// Holds the store of `kind` to its body's budget: every stored entry outside it is dropped, live
+/// ones included (their local effect, a block or a mute, stays on this device). For the
+/// last-writer-wins kinds the newest stamp dropped raises the kind's pruned watermark, below which
+/// a merge takes no entry for a key it does not hold, so an older relay cannot bring a dropped
+/// entry (an unblock, an unmute, an unverify) back.
 fn prune(c: &rusqlite::Connection, kind: u8) -> Result<(), StorageError> {
-    for key in select_body(c, kind)?.1 {
-        c.execute(
+    let mut mark = pruned_mark(c, kind)?;
+    let before = mark;
+    for (key, rank) in select_body(c, kind)?.1 {
+        let dropped = c.execute(
             "DELETE FROM app_sync_keys WHERE kind = ?1 AND key = ?2",
             rusqlite::params![i64::from(kind), key],
         )?;
+        if dropped > 0 && kind != READ {
+            mark = mark.max(rank);
+        }
+    }
+    if mark > before {
+        let mut v = [0u8; 16];
+        v[..8].copy_from_slice(&mark.0.to_be_bytes());
+        v[8..].copy_from_slice(&mark.1.to_be_bytes());
+        schema::meta_put(c, &mark_key(kind), &v)?;
     }
     Ok(())
 }
 
-/// A body and the prunable keys outside its budget.
-type Selected = (Zeroizing<Vec<u8>>, Vec<Vec<u8>>);
+/// A key left out of a body, with its rank.
+type Pruned = (Vec<u8>, (u64, u64));
 
-/// The body of `kind` and the prunable keys outside its budget.
+/// A body and the stored keys outside its budget.
+type Selected = (Zeroizing<Vec<u8>>, Vec<Pruned>);
+
+/// Whether a synced-prefix setting names a channel or community this device knows (a group whose
+/// target or community it is); its id is the lowercase hex of 16 bytes.
+fn known_mute(c: &rusqlite::Connection, key: &str) -> Result<bool, StorageError> {
+    let (column, hex) = if let Some(h) = key.strip_prefix("notify.mute.channel.") {
+        ("target_id", h)
+    } else if let Some(h) = key.strip_prefix("notify.mute.community.") {
+        ("community_id", h)
+    } else {
+        return Ok(false);
+    };
+    let lower = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    if hex.len() != 32 || !hex.bytes().all(lower) {
+        return Ok(false);
+    }
+    let nibble = |b: u8| if b <= b'9' { b - b'0' } else { b - b'a' + 10 };
+    let bytes = hex.as_bytes();
+    let mut id = [0u8; 16];
+    for (i, byte) in id.iter_mut().enumerate() {
+        *byte = (nibble(bytes[2 * i]) << 4) | nibble(bytes[2 * i + 1]);
+    }
+    Ok(c.query_row(
+        &format!("SELECT EXISTS (SELECT 1 FROM app_groups WHERE {column} = ?1)"),
+        [id.as_slice()],
+        |r| r.get(0),
+    )?)
+}
+
+/// The settings tier of `key`: 0 an exact synced key; 1 a synced-prefix key naming a channel or
+/// community this device knows; 2 anything else (relayed only).
+fn setting_tier(c: &rusqlite::Connection, key: &str) -> Result<u8, StorageError> {
+    Ok(if SYNCED_SETTINGS.contains(&key) {
+        0
+    } else if synced_setting(key) && known_mute(c, key)? {
+        1
+    } else {
+        2
+    })
+}
+
+/// The body of `kind` and the stored keys outside its budget.
 ///
-/// Tiers, kept in this order:
-/// - READ: markers of groups this device holds, then markers it holds only from sync (prunable),
-///   each by read time.
-/// - SETTINGS: the exact synced keys; live keys under a synced prefix; their tombstones
-///   (prunable); keys this release does not know (prunable); each by stamp.
-/// - BLOCKS: live blocks, then tombstones (prunable), by stamp.
-/// - VERIFIED: contacts this device has pinned, then the others (prunable), by stamp.
+/// Tiers, kept in this order, each ranked by stamp (read markers: by read time) with live entries
+/// and tombstones together, so a newer tombstone outranks an older live entry:
+/// - READ: markers of groups this device holds, then the others.
+/// - SETTINGS: the exact synced keys; synced-prefix keys naming a channel or community this
+///   device knows; everything else.
+/// - BLOCKS: one tier.
+/// - VERIFIED: contacts this device has pinned, then the others.
 fn select_body(c: &rusqlite::Connection, kind: u8) -> Result<Selected, StorageError> {
     let mut e = Encoder::new();
     let bad = || StorageError::Codec("app_sync_keys is malformed".into());
     if kind == READ {
-        // key -> (seq, at, held, prunable)
-        let mut markers: BTreeMap<Vec<u8>, (u64, u64, bool, bool)> = BTreeMap::new();
+        // key -> (seq, at, held)
+        let mut markers: BTreeMap<Vec<u8>, (u64, u64, bool)> = BTreeMap::new();
         {
             let mut stmt =
                 c.prepare("SELECT group_id, last_read_seq, last_read_at FROM app_read_state")?;
@@ -1027,7 +1098,7 @@ fn select_body(c: &rusqlite::Connection, kind: u8) -> Result<Selected, StorageEr
             for row in rows {
                 let (g, seq, at) = row?;
                 let held = holds_group(c, &g)?;
-                markers.insert(g, (seq.max(0) as u64, at.max(0) as u64, held, false));
+                markers.insert(g, (seq.max(0) as u64, at.max(0) as u64, held));
             }
             let mut stmt = c.prepare(
                 "SELECT group_id, root, last_read_seq, last_read_at FROM app_thread_read_state",
@@ -1044,7 +1115,7 @@ fn select_body(c: &rusqlite::Connection, kind: u8) -> Result<Selected, StorageEr
                 let (mut g, root, seq, at) = row?;
                 let held = holds_group(c, &g)?;
                 g.extend_from_slice(&root);
-                markers.insert(g, (seq.max(0) as u64, at.max(0) as u64, held, false));
+                markers.insert(g, (seq.max(0) as u64, at.max(0) as u64, held));
             }
         }
         for (key, _, _, value) in entries_of(c, READ)? {
@@ -1060,19 +1131,18 @@ fn select_body(c: &rusqlite::Connection, kind: u8) -> Result<Selected, StorageEr
                 }
                 // Held only from sync: a relayed marker.
                 None => {
-                    markers.insert(key, (seq, at, false, true));
+                    markers.insert(key, (seq, at, false));
                 }
             }
         }
         let candidates = markers
             .iter()
-            .map(|(k, (seq, at, held, prunable))| Candidate {
+            .map(|(k, (seq, at, held))| Candidate {
                 tier: u8::from(!held),
                 rank: (*at, 0),
                 key: k.clone(),
                 // `[bstr 16 (, bstr 16), seq, at]`.
                 size: 1 + 17 * (k.len() / 16) + uint_len(*seq) + uint_len(*at),
-                prunable: *prunable,
             })
             .collect();
         let (kept, pruned) = budget(candidates);
@@ -1098,31 +1168,17 @@ fn select_body(c: &rusqlite::Connection, kind: u8) -> Result<Selected, StorageEr
     let mut candidates = Vec::with_capacity(rows.len());
     for (key, wall, counter, value) in &rows {
         let stamp = uint_len(*wall) + uint_len(*counter);
-        let (tier, size, prunable) = match kind {
-            BLOCKS => {
-                let live = value.is_some();
-                (u8::from(!live), 1 + str_len(16) + stamp + 9, !live)
-            }
+        let (tier, size) = match kind {
+            BLOCKS => (0, 1 + str_len(16) + stamp + 9),
             SETTINGS => {
                 let k = core::str::from_utf8(key).map_err(|_| bad())?;
-                let tier = if SYNCED_SETTINGS.contains(&k) {
-                    0
-                } else if synced_setting(k) {
-                    if value.is_some() { 1 } else { 2 }
-                } else {
-                    3
-                };
                 let v = value.as_ref().map_or(1, |v| str_len(v.len()));
-                (tier, 1 + str_len(key.len()) + stamp + v, tier >= 2)
+                (setting_tier(c, k)?, 1 + str_len(key.len()) + stamp + v)
             }
             _ => {
                 let user: [u8; 16] = key.as_slice().try_into().map_err(|_| bad())?;
                 let pinned = super::trust::sync_pin(c, &user)?.is_some();
-                (
-                    u8::from(!pinned),
-                    1 + str_len(16) + str_len(32) + 1 + stamp,
-                    !pinned,
-                )
+                (u8::from(!pinned), 1 + str_len(16) + str_len(32) + 1 + stamp)
             }
         };
         candidates.push(Candidate {
@@ -1130,7 +1186,6 @@ fn select_body(c: &rusqlite::Connection, kind: u8) -> Result<Selected, StorageEr
             rank: (*wall, *counter),
             key: key.clone(),
             size,
-            prunable,
         });
     }
     let (kept, pruned) = budget(candidates);
@@ -1421,13 +1476,20 @@ fn merge_parsed(
             }
         }
         Parsed::Blocks(rows) => {
+            let mark = pruned_mark(c, BLOCKS)?;
             for (user, wall, counter, since) in rows {
                 if user == own_user {
                     continue;
                 }
                 let value = block_value(*since);
                 let value = value.as_ref().map(|v| v.as_slice());
-                if !remote_wins((*wall, *counter, value), entry(c, BLOCKS, user)?.as_ref()) {
+                let held = entry(c, BLOCKS, user)?;
+                // Nothing at or below the pruned watermark comes back for a key not held: it may
+                // be an entry this device dropped, and an older relay must not revive it.
+                if held.is_none() && (*wall, *counter) <= mark {
+                    continue;
+                }
+                if !remote_wins((*wall, *counter, value), held.as_ref()) {
                     continue;
                 }
                 put_entry(c, BLOCKS, user, *wall, *counter, value)?;
@@ -1446,32 +1508,45 @@ fn merge_parsed(
             }
         }
         Parsed::Settings(rows) => {
+            let mark = pruned_mark(c, SETTINGS)?;
             for (key, wall, counter, value) in rows {
                 if per_device_setting(key) {
                     continue;
                 }
                 let value_bytes = value.as_deref().map(str::as_bytes);
                 let held = entry(c, SETTINGS, key.as_bytes())?;
+                if held.is_none() && (*wall, *counter) <= mark {
+                    continue;
+                }
                 if !remote_wins((*wall, *counter, value_bytes), held.as_ref()) {
                     continue;
                 }
                 put_entry(c, SETTINGS, key.as_bytes(), *wall, *counter, value_bytes)?;
                 newest = newest.max((*wall, *counter));
-                // Only a key this release syncs is handed to the client; an unknown one is relayed.
-                if synced_setting(key) && held.is_none_or(|(_, _, v)| v.as_deref() != value_bytes) {
+                // Only a key this release syncs, and for a mute a channel or community this device
+                // knows, is handed to the client; anything else is relayed.
+                if setting_tier(c, key)? < 2
+                    && held.is_none_or(|(_, _, v)| v.as_deref() != value_bytes)
+                {
                     changed.insert(key, value.as_deref());
                 }
             }
         }
         Parsed::Verified(rows) => {
+            let mark = pruned_mark(c, VERIFIED)?;
             for (user, umk, verified, wall, counter) in rows {
                 if user == own_user {
+                    continue;
+                }
+                let held = entry(c, VERIFIED, user)?;
+                // A dropped unverify is never upgraded by an older verification.
+                if held.is_none() && (*wall, *counter) <= mark {
                     continue;
                 }
                 // Only a strictly newer stamp is taken. At an equal stamp the stored entry stays:
                 // the verified direction is not settled by a value order, and an equal stamp
                 // from two devices (a saturated counter) must never turn a verification on.
-                if entry(c, VERIFIED, user)?.is_some_and(|(w, n, _)| (*wall, *counter) <= (w, n)) {
+                if held.is_some_and(|(w, n, _)| (*wall, *counter) <= (w, n)) {
                     continue;
                 }
                 put_entry(
