@@ -943,6 +943,14 @@ pub(crate) fn meta_get(c: &rusqlite::Connection, k: &str) -> Result<Option<Vec<u
         .optional()
         .map_err(Into::into)
 }
+/// Whether `k` has a row, without reading its value: a secret (K_backup) is never copied out into
+/// a buffer that is not wiped.
+pub(crate) fn meta_has(c: &rusqlite::Connection, k: &str) -> Result<bool, StorageError> {
+    c.query_row("SELECT 1 FROM app_meta WHERE k = ?1", [k], |_| Ok(()))
+        .optional()
+        .map(|row| row.is_some())
+        .map_err(Into::into)
+}
 pub(crate) fn meta_put(c: &rusqlite::Connection, k: &str, v: &[u8]) -> Result<(), StorageError> {
     c.execute(
         "INSERT INTO app_meta (k, v) VALUES (?1, ?2) ON CONFLICT (k) DO UPDATE SET v = excluded.v",
@@ -953,6 +961,25 @@ pub(crate) fn meta_put(c: &rusqlite::Connection, k: &str, v: &[u8]) -> Result<()
 pub(crate) fn meta_del(c: &rusqlite::Connection, k: &str) -> Result<(), StorageError> {
     c.execute("DELETE FROM app_meta WHERE k = ?1", [k])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod meta_has_tests {
+    use super::{meta_del, meta_has, meta_put, migrate_conn};
+
+    #[test]
+    fn meta_has_answers_presence_only() {
+        let db = rusqlite::Connection::open_in_memory().expect("db");
+        migrate_conn(&db).expect("schema");
+        assert!(!meta_has(&db, "k_backup").expect("absent"));
+        meta_put(&db, "k_backup", &[]).expect("put empty");
+        assert!(meta_has(&db, "k_backup").expect("an empty value is present"));
+        meta_put(&db, "k_backup", &[0x11; 32]).expect("put");
+        assert!(meta_has(&db, "k_backup").expect("present"));
+        assert!(!meta_has(&db, "k_backu").expect("an exact key"));
+        meta_del(&db, "k_backup").expect("del");
+        assert!(!meta_has(&db, "k_backup").expect("gone"));
+    }
 }
 
 #[cfg(test)]

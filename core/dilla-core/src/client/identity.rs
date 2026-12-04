@@ -1557,7 +1557,7 @@ impl ClientCore {
 /// Keeps `key` as this device's K_backup unless one is held already (protocol/03 § Custody by
 /// tier). Every holder derives it from the account's one recovery key, which is never rotated.
 fn keep_k_backup(c: &rusqlite::Connection, key: &[u8; 32]) -> Result<(), StorageError> {
-    if schema::meta_get(c, schema::K_BACKUP)?.is_none() {
+    if !schema::meta_has(c, schema::K_BACKUP)? {
         schema::meta_put(c, schema::K_BACKUP, key)?;
     }
     Ok(())
@@ -1569,16 +1569,15 @@ fn keep_k_backup(c: &rusqlite::Connection, key: &[u8; 32]) -> Result<(), Storage
 impl ClientCore {
     /// Whether this device holds K_backup: account sync and the archive are on.
     pub fn k_backup_held(&self) -> Result<bool, ClientError> {
-        Ok(self
-            .read(|c| schema::meta_get(c, schema::K_BACKUP))?
-            .is_some())
+        self.read(|c| schema::meta_has(c, schema::K_BACKUP))
     }
 
     /// Turns sync on for a ready device that does not hold K_backup (one enrolled by an older
     /// release): `recovery_key` as typed and `state_sealed`, the instance's state object (kind 1).
     /// A key that does not open the state object is `E_RECOVERY_KEY` and stores nothing. The
     /// object's device list must verify under this account's SSK, be this user's, and name this
-    /// device unrevoked, else `E_CORE_STATE`: a key that opens some other object is never kept.
+    /// device unrevoked, else `E_CORE_STATE`: a key that opens some other object is never kept. A
+    /// list older than the one this device last sealed (`state_list`) is `E_CORE_STATE` too.
     pub fn k_backup_enable(
         &mut self,
         recovery_key: &str,
@@ -1628,6 +1627,18 @@ impl ClientCore {
             let now = ready(decode_phase(identity, signup, enrol)?)?;
             if now.device_id != rec.device_id || now.user_id != rec.user_id {
                 return Err(ClientError::new(E_CORE_STATE, "the identity changed"));
+            }
+            // Fail closed: the list this device last sealed is the floor. An older state object,
+            // though validly signed and naming this device, may predate a revocation of it.
+            if let Some(raw) = u.with_conn(|c| schema::meta_get(c, schema::STATE_LIST))? {
+                let floor =
+                    decode_strict(&raw, |d| d.uint()).map_err(|_| malformed(schema::STATE_LIST))?;
+                if list.unsigned.version < floor {
+                    return Err(ClientError::new(
+                        E_CORE_STATE,
+                        "the backup state is older than this device's list",
+                    ));
+                }
             }
             u.with_conn(|c| keep_k_backup(c, &key))?;
             Ok(())

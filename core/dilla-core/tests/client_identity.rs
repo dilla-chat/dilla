@@ -4771,6 +4771,31 @@ fn a_state_object_that_lists_this_device_as_revoked_is_refused() {
     assert!(b.core.k_backup_held().expect("held"));
 }
 
+/// Fail closed: the device list this device last sealed (`state_list`) is the floor. An older
+/// state object, validly signed and naming this device unrevoked, may predate a revocation of it.
+#[test]
+fn a_state_object_older_than_the_sealed_list_is_refused() {
+    let (m, _a, mut b, state_b, v2) = enrolled_without_k_backup();
+    assert_eq!(v2.unsigned.version, 2, "B sealed list v2 at its enrolment");
+    let older = signed(&m.ssk, USER, 1, [0; 32], v2.unsigned.entries.clone());
+    let before = snapshot(&b.c);
+    let e = err(b.core.k_backup_enable(
+        &m.rk_text,
+        &seal_with(
+            &k_backup(&m.rk),
+            b"dilla state v1",
+            &state_plain(&older.encode(), &pins()),
+        ),
+    ));
+    assert_eq!(e.code, "E_CORE_STATE", "{e}");
+    assert!(!b.core.k_backup_held().expect("held"));
+    assert_eq!(snapshot(&b.c), before, "the refusal wrote nothing");
+    b.core
+        .k_backup_enable(&m.rk_text, &state_b)
+        .expect("the list at the floor is accepted");
+    assert!(b.core.k_backup_held().expect("held"));
+}
+
 #[test]
 fn k_backup_never_reaches_debug_or_errors() {
     let (m, mut a, mut b, state_b, v2) = enrolled_without_k_backup();
