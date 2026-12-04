@@ -179,9 +179,13 @@ func containsAny(s string, secrets []string) bool {
 	return false
 }
 
-func TestSecretInSkipsTheTimestamp(t *testing.T) {
-	rows := []map[string]any{{"time": "2026-12-02T10:49:00.098000123+01:00", "msg": "bot music playback ended"}}
-	if key, found := secretIn(rows, []string{"98000"}); found {
+// #221: release run 46872306598 failed on a playback start line whose timestamp's nanoseconds spelled 49000.
+func TestPrivacyCheckIgnoresTimestamps(t *testing.T) {
+	rows := []map[string]any{
+		{"time": "2026-12-02T12:59:40.54900034Z", "level": "INFO", "msg": "bot music playback start", "item_id": "second"},
+		{"time": "2026-12-02T10:49:00.098000123+01:00", "msg": "bot music playback ended"},
+	}
+	if key, found := secretIn(rows, []string{"98000", "97000", "49000"}); found {
 		t.Fatalf("the timestamp matched through %q", key)
 	}
 }
