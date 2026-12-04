@@ -30,17 +30,23 @@ const BUCKETS: [usize; 4] = [4 << 10, 16 << 10, 64 << 10, 256 << 10];
 /// The largest stored object: the largest plaintext, its 16-byte tag, and the CBOR around them.
 const MAX_STORED: usize = (256 << 10) + 64;
 
-/// The largest `hlc_wall_ms` a section may carry: 2^53 ms, about 285,000 years after 1970.
+/// The absolute cap on `hlc_wall_ms`, read and written: 2^53 ms, about 285,000 years after 1970.
 pub(crate) const HLC_WALL_MAX: u64 = 1 << 53;
-/// The largest `hlc_counter` a section may carry. Far below i64, so no stamp a reader accepts can
-/// bring its clock near the end of the counter: a device that merged the largest accepted stamp
-/// still has 2^63 - 2^32 ticks left.
+/// The cap on `hlc_counter`, read and written, so a writer never produces a stamp its readers
+/// refuse. A clock whose counter reaches it at one wall time cannot tick until real time passes
+/// that wall; the skew rule bounds how far ahead a merged wall can be, and so how long that lasts.
 pub(crate) const HLC_COUNTER_MAX: u64 = u32::MAX as u64;
+/// How far ahead of the reader's own time a stamp's wall may be: 24 hours.
+pub(crate) const MAX_SKEW_MS: u64 = 24 * 60 * 60 * 1000;
 
-/// Whether a hybrid-clock stamp is inside the bounds every reader accepts (protocol/06 § Account
-/// record). A stamp outside them is refused before it moves a floor or a clock.
-pub(crate) fn hlc_in_bounds(wall_ms: u64, counter: u64) -> bool {
-    wall_ms <= HLC_WALL_MAX && counter <= HLC_COUNTER_MAX
+/// Whether an incoming hybrid-clock stamp is acceptable at the reader's time `now_ms`
+/// (protocol/06 § Account record, "Clock bounds"): its wall at most `MAX_SKEW_MS` ahead of
+/// `now_ms` and at most `HLC_WALL_MAX`, its counter at most `HLC_COUNTER_MAX`. A stamp outside
+/// them is refused before it moves a floor or a clock.
+pub(crate) fn hlc_in_bounds(wall_ms: u64, counter: u64, now_ms: u64) -> bool {
+    wall_ms <= HLC_WALL_MAX
+        && wall_ms <= now_ms.saturating_add(MAX_SKEW_MS)
+        && counter <= HLC_COUNTER_MAX
 }
 
 /// `(version, hlc_wall_ms, hlc_counter)`, compared in that order.
@@ -246,12 +252,14 @@ impl ClientCore {
         })
     }
 
-    /// Opens one account section the instance served at `served_version`, and returns its body.
+    /// Opens one account section the instance served at `served_version`, at this device's time
+    /// `now_ms`, and returns its body.
     ///
     /// Fail closed, `E_CORE_INPUT` with nothing moved: the object does not open under K_backup and
     /// this kind; its plaintext is not a padded section of this kind at `served_version`; its
-    /// writer is not listed and unrevoked in the newest own device list this device accepted; or
-    /// the signature does not verify under that entry's DSK. `None` when
+    /// writer is not listed and unrevoked in the newest own device list this device accepted;
+    /// the signature does not verify under that entry's DSK; or its stamp is outside the clock
+    /// bounds at `now_ms` (`hlc_in_bounds`), which a later fetch may no longer be. `None` when
     /// `(version, hlc_wall_ms, hlc_counter)` is at or below this kind's floor. Otherwise the floor
     /// rises to it and the clock merges with it, in the same unit.
     pub fn account_section_open(
@@ -259,6 +267,7 @@ impl ClientCore {
         kind: u8,
         stored: &[u8],
         served_version: u64,
+        now_ms: u64,
     ) -> Result<Option<Vec<u8>>, ClientError> {
         check_kind(kind)?;
         if stored.len() > MAX_STORED {
@@ -314,7 +323,7 @@ impl ClientCore {
         if s.version != served_version {
             return Err(input("the section version disagrees with the served one"));
         }
-        if !fits(s.version) || !hlc_in_bounds(s.wall, s.counter) {
+        if !fits(s.version) || !hlc_in_bounds(s.wall, s.counter, now_ms) {
             return Err(input("the section stamp is out of range"));
         }
         self.write(|_, u| {

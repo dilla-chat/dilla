@@ -194,7 +194,7 @@ fn a_section_round_trips_and_pads_to_a_bucket() {
     assert!(s.pad.iter().all(|b| *b == 0), "the pad is zeros");
     assert_eq!(
         a.core
-            .account_section_open(SETTINGS, &small, 1)
+            .account_section_open(SETTINGS, &small, 1, NOW_MS)
             .expect("open"),
         Some(vec![7; 10])
     );
@@ -210,7 +210,9 @@ fn a_section_round_trips_and_pads_to_a_bucket() {
         "a 5000-byte body pads to 16 KiB"
     );
     assert_eq!(
-        a.core.account_section_open(READ, &stored, 1).expect("open"),
+        a.core
+            .account_section_open(READ, &stored, 1, NOW_MS)
+            .expect("open"),
         Some(big)
     );
 
@@ -250,18 +252,24 @@ fn an_older_section_is_refused_by_the_floor() {
         .account_section_seal(SETTINGS, 3, b"three", NOW_MS)
         .expect("seal");
     assert_eq!(
-        a.core.account_section_open(SETTINGS, &v3, 3).expect("open"),
+        a.core
+            .account_section_open(SETTINGS, &v3, 3, NOW_MS)
+            .expect("open"),
         Some(b"three".to_vec())
     );
     assert_eq!(floor_version(&a, SETTINGS), Some(3));
     let before = sync_rows(&a);
     assert_eq!(
-        a.core.account_section_open(SETTINGS, &v2, 2).expect("open"),
+        a.core
+            .account_section_open(SETTINGS, &v2, 2, NOW_MS)
+            .expect("open"),
         None,
         "an older section is below the floor"
     );
     assert_eq!(
-        a.core.account_section_open(SETTINGS, &v3, 3).expect("open"),
+        a.core
+            .account_section_open(SETTINGS, &v3, 3, NOW_MS)
+            .expect("open"),
         None,
         "the same section again is at the floor"
     );
@@ -273,7 +281,9 @@ fn an_older_section_is_refused_by_the_floor() {
         .account_section_seal(READ, 1, b"read", NOW_MS)
         .expect("seal");
     assert_eq!(
-        a.core.account_section_open(READ, &other, 1).expect("open"),
+        a.core
+            .account_section_open(READ, &other, 1, NOW_MS)
+            .expect("open"),
         Some(b"read".to_vec())
     );
     let v4 = a
@@ -281,14 +291,18 @@ fn an_older_section_is_refused_by_the_floor() {
         .account_section_seal(SETTINGS, 4, b"four", NOW_MS)
         .expect("seal");
     assert_eq!(
-        a.core.account_section_open(SETTINGS, &v4, 4).expect("open"),
+        a.core
+            .account_section_open(SETTINGS, &v4, 4, NOW_MS)
+            .expect("open"),
         Some(b"four".to_vec())
     );
     assert_eq!(floor_version(&a, SETTINGS), Some(4));
     // The floor survives a reload.
     let mut a = a.reopen();
     assert_eq!(
-        a.core.account_section_open(SETTINGS, &v3, 3).expect("open"),
+        a.core
+            .account_section_open(SETTINGS, &v3, 3, NOW_MS)
+            .expect("open"),
         None
     );
 }
@@ -310,7 +324,7 @@ fn a_revoked_writer_is_refused() {
         .account_section_seal(SETTINGS, 1, b"from b", NOW_MS)
         .expect("B seals");
     assert_eq!(
-        code(a.core.account_section_open(SETTINGS, &first, 1)),
+        code(a.core.account_section_open(SETTINGS, &first, 1, NOW_MS)),
         "E_CORE_INPUT",
         "B is not in the list A accepted yet"
     );
@@ -320,7 +334,7 @@ fn a_revoked_writer_is_refused() {
         .expect("A adopts v2");
     assert_eq!(
         a.core
-            .account_section_open(SETTINGS, &first, 1)
+            .account_section_open(SETTINGS, &first, 1, NOW_MS)
             .expect("open"),
         Some(b"from b".to_vec()),
         "B listed and unrevoked"
@@ -351,12 +365,15 @@ fn a_revoked_writer_is_refused() {
         .expect("B still seals");
     let before = sync_rows(&a);
     assert_eq!(
-        code(a.core.account_section_open(SETTINGS, &second, 2)),
+        code(a.core.account_section_open(SETTINGS, &second, 2, NOW_MS)),
         "E_CORE_INPUT",
         "a revoked writer"
     );
     assert_eq!(
-        code(a.core.account_section_open(6, &before_revocation, 1)),
+        code(
+            a.core
+                .account_section_open(6, &before_revocation, 1, NOW_MS)
+        ),
         "E_CORE_INPUT",
         "a section B sealed before its revocation, served after it"
     );
@@ -375,7 +392,10 @@ fn a_served_version_that_disagrees_is_refused() {
     let before = sync_rows(&a);
     for served in [1, 3] {
         assert_eq!(
-            code(a.core.account_section_open(SETTINGS, &stored, served)),
+            code(
+                a.core
+                    .account_section_open(SETTINGS, &stored, served, NOW_MS)
+            ),
             "E_CORE_INPUT",
             "served {served}"
         );
@@ -383,7 +403,7 @@ fn a_served_version_that_disagrees_is_refused() {
     assert_eq!(sync_rows(&a), before, "nothing moved");
     assert_eq!(
         a.core
-            .account_section_open(SETTINGS, &stored, 2)
+            .account_section_open(SETTINGS, &stored, 2, NOW_MS)
             .expect("open"),
         Some(b"v2".to_vec())
     );
@@ -399,19 +419,22 @@ fn a_section_sealed_for_another_kind_is_refused() {
         .expect("seal");
     let before = sync_rows(&a);
     assert_eq!(
-        code(a.core.account_section_open(READ, &stored, 1)),
+        code(a.core.account_section_open(READ, &stored, 1, NOW_MS)),
         "E_CORE_INPUT",
         "the kind is bound in the aad"
     );
     // The same plaintext re-sealed under the other kind's aad: the inner kind still differs.
     let moved = reseal(&key, READ, &plaintext(&key, SETTINGS, &stored));
     assert_eq!(
-        code(a.core.account_section_open(READ, &moved, 1)),
+        code(a.core.account_section_open(READ, &moved, 1, NOW_MS)),
         "E_CORE_INPUT",
         "the inner kind differs"
     );
     assert_eq!(
-        code(a.core.account_section_open(SETTINGS, &[0x83, 0x01], 1)),
+        code(
+            a.core
+                .account_section_open(SETTINGS, &[0x83, 0x01], 1, NOW_MS)
+        ),
         "E_CORE_INPUT",
         "a malformed object"
     );
@@ -449,7 +472,7 @@ fn a_forged_signature_or_unlisted_writer_is_refused() {
     assert_eq!(
         code(
             a.core
-                .account_section_open(SETTINGS, &reseal(&key, SETTINGS, &plain), 1)
+                .account_section_open(SETTINGS, &reseal(&key, SETTINGS, &plain), 1, NOW_MS)
         ),
         "E_CORE_INPUT",
         "a signature that does not cover the body"
@@ -460,7 +483,7 @@ fn a_forged_signature_or_unlisted_writer_is_refused() {
     assert_eq!(
         code(
             a.core
-                .account_section_open(SETTINGS, &reseal(&key, SETTINGS, &plain), 1)
+                .account_section_open(SETTINGS, &reseal(&key, SETTINGS, &plain), 1, NOW_MS)
         ),
         "E_CORE_INPUT",
         "another key under this device's id"
@@ -471,7 +494,7 @@ fn a_forged_signature_or_unlisted_writer_is_refused() {
     assert_eq!(
         code(
             a.core
-                .account_section_open(SETTINGS, &reseal(&key, SETTINGS, &plain), 1)
+                .account_section_open(SETTINGS, &reseal(&key, SETTINGS, &plain), 1, NOW_MS)
         ),
         "E_CORE_INPUT",
         "an unlisted writer"
@@ -506,7 +529,7 @@ fn the_clock_never_goes_backwards() {
         .account_section_seal(READ, 1, b"ahead", 9000)
         .expect("B seals");
     a.core
-        .account_section_open(READ, &ahead, 1)
+        .account_section_open(READ, &ahead, 1, NOW_MS)
         .expect("open")
         .expect("a newer section");
     assert_eq!(clock(&mut a, 4000), (9000, 1), "merged with B's clock");
@@ -518,11 +541,56 @@ fn the_clock_never_goes_backwards() {
     );
 }
 
-/// Review fix round 1: a listed device that stamps a section near the end of the clock would
-/// otherwise move every reader's clock there, and every later seal would fail for good. Such a
-/// section is refused before anything moves, though validly signed by a listed, unrevoked device.
-#[test]
-fn a_section_stamped_beyond_the_clock_bounds_is_refused() {
+/// The skew rule's window, as in `account_record::MAX_SKEW_MS`.
+const MAX_SKEW_MS: u64 = 24 * 60 * 60 * 1000;
+const COUNTER_MAX: u64 = u32::MAX as u64;
+
+/// A section of `kind` at `version`, stamped `(wall, counter)` and validly signed by `signer`
+/// for `writer`, sealed under `key`.
+#[allow(clippy::too_many_arguments)]
+fn forged_by(
+    signer: &SignatureKeyPair,
+    writer: [u8; 16],
+    key: &[u8; 32],
+    kind: u8,
+    version: u64,
+    wall: u64,
+    counter: u64,
+    body: &[u8],
+) -> Vec<u8> {
+    let s = Section {
+        kind: u64::from(kind),
+        version,
+        writer,
+        wall,
+        counter,
+        body: body.to_vec(),
+        pad: Vec::new(),
+        sig: [0; 64],
+    };
+    let sig: [u8; 64] = signer
+        .sign(&signed_part(&s))
+        .expect("sign")
+        .try_into()
+        .expect("64 bytes");
+    let mut e = Encoder::new();
+    e.array(9)
+        .uint(1)
+        .uint(s.kind)
+        .uint(s.version)
+        .bytes(&s.writer)
+        .uint(s.wall)
+        .uint(s.counter)
+        .bytes(&s.body);
+    let rest = e.as_slice().len() + 2 + 64;
+    e.bytes(&vec![0; 4096 - rest - 3]).bytes(&sig);
+    let plain = e.into_vec();
+    assert_eq!(plain.len(), 4096);
+    reseal(key, kind, &plain)
+}
+
+/// A (adopted B's list), B, K_backup, the recovery key and B's device key for forging B's sections.
+fn a_and_b() -> (Core, Core, [u8; 32], String, SignatureKeyPair) {
     let (mut a, rk) = ready_core_with_key(0x42, "alice");
     let key = kb(&rk);
     let b = enrolled_core(&a, &rk, NOW + 60);
@@ -540,66 +608,151 @@ fn a_section_stamped_beyond_the_clock_bounds_is_refused() {
         CIPHERSUITE.signature_algorithm(),
     )
     .expect("B's device key");
-    let seal_as_b = |wall: u64, counter: u64| {
-        let s = Section {
-            kind: u64::from(READ),
-            version: 1,
-            writer: b.device,
-            wall,
-            counter,
-            body: b"stamped".to_vec(),
-            pad: Vec::new(),
-            sig: [0; 64],
-        };
-        let sig: [u8; 64] = b_dsk
-            .sign(&signed_part(&s))
-            .expect("sign")
-            .try_into()
-            .expect("64 bytes");
-        let mut e = Encoder::new();
-        e.array(9)
-            .uint(1)
-            .uint(s.kind)
-            .uint(s.version)
-            .bytes(&s.writer)
-            .uint(s.wall)
-            .uint(s.counter)
-            .bytes(&s.body);
-        let rest = e.as_slice().len() + 2 + 64;
-        e.bytes(&vec![0; 4096 - rest - 3]).bytes(&sig);
-        let plain = e.into_vec();
-        assert_eq!(plain.len(), 4096);
-        reseal(&key, READ, &plain)
-    };
+    (a, b, key, rk, b_dsk)
+}
+
+fn clock_row(core: &Core) -> (i64, i64) {
+    let rows = sync_rows(core).1;
+    assert_eq!(rows.len(), 1, "one clock row");
+    (rows[0].1, rows[0].2)
+}
+
+/// Review fix round 2 (a, c): a stamp further ahead of the reader's time than `MAX_SKEW_MS`, a
+/// counter above u32::MAX, or a wall above 2^53 is refused, validly signed by a listed device or
+/// not, and moves nothing. A refused section opens on a later fetch once real time catches up.
+#[test]
+fn a_section_stamped_beyond_the_clock_bounds_is_refused() {
+    let (mut a, b, key, _rk, b_dsk) = a_and_b();
     let before = sync_rows(&a);
-    for (wall, counter, what) in [
-        (NOW_MS, i64::MAX as u64 - 1, "a counter near the end of i64"),
-        (NOW_MS, u64::from(u32::MAX) + 1, "a counter above u32::MAX"),
-        ((1 << 53) + 1, 0, "a wall time above 2^53"),
+    for (wall, counter, now, what) in [
+        (
+            NOW_MS + MAX_SKEW_MS + 1,
+            0,
+            NOW_MS,
+            "a wall beyond the skew",
+        ),
+        (NOW_MS, COUNTER_MAX + 1, NOW_MS, "a counter above u32::MAX"),
+        (
+            NOW_MS,
+            i64::MAX as u64 - 1,
+            NOW_MS,
+            "a counter near the end of i64",
+        ),
+        (
+            1 << 53,
+            COUNTER_MAX,
+            NOW_MS,
+            "the absolute caps at a realistic now",
+        ),
+        (
+            (1 << 53) + 1,
+            0,
+            u64::MAX,
+            "a wall above 2^53, whatever the time",
+        ),
     ] {
+        let stored = forged_by(&b_dsk, b.device, &key, READ, 1, wall, counter, b"x");
         assert_eq!(
-            code(
-                a.core
-                    .account_section_open(READ, &seal_as_b(wall, counter), 1)
-            ),
+            code(a.core.account_section_open(READ, &stored, 1, now)),
             "E_CORE_INPUT",
             "{what}"
         );
         assert_eq!(sync_rows(&a), before, "{what}: nothing moved");
     }
+    let ahead = forged_by(
+        &b_dsk,
+        b.device,
+        &key,
+        READ,
+        1,
+        NOW_MS + MAX_SKEW_MS + 1,
+        0,
+        b"ahead",
+    );
     assert_eq!(
         a.core
-            .account_section_open(READ, &seal_as_b(1 << 53, u64::from(u32::MAX)), 1)
+            .account_section_open(READ, &ahead, 1, NOW_MS + 1)
             .expect("open"),
-        Some(b"stamped".to_vec()),
-        "the bounds themselves are accepted"
+        Some(b"ahead".to_vec()),
+        "the refused section opens once the reader's time catches up"
+    );
+}
+
+/// Review fix round 2 (b): the most a listed device can plant, `(now + MAX_SKEW_MS, u32::MAX)`, is
+/// accepted; it stalls this device's writes only until real time passes the planted wall, and
+/// what this device then writes opens on a third device.
+#[test]
+fn a_planted_stamp_at_the_skew_stalls_writes_only_until_its_wall() {
+    let (mut a, b, key, rk, b_dsk) = a_and_b();
+    let planted = NOW_MS + MAX_SKEW_MS;
+    let stored = forged_by(
+        &b_dsk,
+        b.device,
+        &key,
+        READ,
+        1,
+        planted,
+        COUNTER_MAX,
+        b"planted",
     );
     assert_eq!(
-        code(
-            a.core
-                .account_section_seal(SETTINGS, 1, b"x", (1 << 53) + 1)
-        ),
-        "E_CORE_INPUT",
-        "a wall time above 2^53 is not sealed either"
+        a.core
+            .account_section_open(READ, &stored, 1, NOW_MS)
+            .expect("open"),
+        Some(b"planted".to_vec())
     );
+    assert_eq!(clock_row(&a), (planted as i64, COUNTER_MAX as i64));
+    assert_eq!(
+        a.core
+            .account_section_seal(SETTINGS, 1, b"stalled", NOW_MS)
+            .expect_err("the counter is at its cap")
+            .code,
+        "E_CORE_STATE",
+        "until real time passes the planted wall"
+    );
+    assert_eq!(clock_row(&a), (planted as i64, COUNTER_MAX as i64));
+    let sealed = a
+        .core
+        .account_section_seal(SETTINGS, 1, b"after", planted + 1)
+        .expect("real time passed the planted wall");
+    let s = parts(&plaintext(&key, SETTINGS, &sealed));
+    assert_eq!((s.wall, s.counter), (planted + 1, 0), "the counter resets");
+    // A third device, enrolled after B, lists A.
+    let mut c = enrolled_core(&b, &rk, NOW + 90);
+    assert_eq!(
+        c.core
+            .account_section_open(SETTINGS, &sealed, 1, planted + 1)
+            .expect("open"),
+        Some(b"after".to_vec())
+    );
+}
+
+/// Review fix round 2 (d): after an accepted merge, a thousand seals at later walls all succeed and
+/// all open on another reader.
+#[test]
+fn a_merged_clock_keeps_sealing_and_every_section_opens_elsewhere() {
+    let (mut a, mut b, key, _rk, b_dsk) = a_and_b();
+    let merged = forged_by(&b_dsk, b.device, &key, READ, 1, NOW_MS + 1000, 7, b"m");
+    a.core
+        .account_section_open(READ, &merged, 1, NOW_MS)
+        .expect("open")
+        .expect("accepted");
+    assert_eq!(clock_row(&a), ((NOW_MS + 1000) as i64, 7));
+    let sealed: Vec<Vec<u8>> = (1..=1000u64)
+        .map(|v| {
+            a.core
+                .account_section_seal(SETTINGS, v, b"later", NOW_MS + 2000 + v)
+                .expect("A seals")
+        })
+        .collect();
+    for (i, stored) in sealed.iter().enumerate() {
+        let v = i as u64 + 1;
+        assert_eq!(
+            b.core
+                .account_section_open(SETTINGS, stored, v, NOW_MS + 2000 + v)
+                .expect("B opens"),
+            Some(b"later".to_vec()),
+            "version {v}"
+        );
+    }
 }

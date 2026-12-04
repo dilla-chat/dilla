@@ -145,14 +145,27 @@ transaction.
 ticks it: a wall time above the clock's takes that time with counter 0; otherwise the clock keeps
 its wall time and raises its counter, so it never goes backwards when the system clock does. Opening
 a section whose stamp is ahead of the clock moves the clock up to it, so this device's next write
-orders after it.
+orders after it. Merging section contents (last writer wins per key, maximum for read markers)
+uses these stamps.
 
-**Clock bounds.** `hlc_wall_ms` is at most 2^53 and `hlc_counter` at most 2^32 − 1. A reader refuses
-(`E_CORE_INPUT`, nothing changed) a section stamped beyond either, however validly signed, and a
-device does not write one: otherwise one listed device, even one revoked later, could move every
-reader's clock to the end of its range and stop all their writes for good. The same bounds apply to
-every stamp inside a section's body. Merging section contents (last writer wins per key, maximum for read markers) uses
-these stamps.
+**Clock bounds.** A reader opening a section at its own time `now` refuses it (`E_CORE_INPUT`,
+nothing changed) when its stamp is outside these bounds, however validly signed:
+
+- `hlc_wall_ms` at most `now` + 24 hours (the skew rule), and never above 2^53;
+- `hlc_counter` at most 2^32 − 1.
+
+A writer keeps to the same caps: it does not write a wall time above 2^53, and when its counter
+reaches 2^32 − 1 at one wall time it writes nothing (`E_CORE_STATE`) until its real time passes that
+wall and the counter starts again at 0. So a writer never produces a stamp its readers refuse.
+
+The bound on the wall is relative because any fixed pair of caps can be planted: a device that
+merged a stamp at both caps could never write a later stamp. Since the floor does not move on a
+refusal, a section from a device whose clock runs fast opens on a later fetch, once the reader's
+time is within 24 hours of it.
+
+Residual: one listed device, even one revoked later, can plant a stamp 24 hours ahead with the
+largest counter. Each device that opens it can then write no section until its real time passes the
+planted wall, for at most 24 hours. The same bounds apply to every stamp inside a section's body.
 
 ## Archive
 
