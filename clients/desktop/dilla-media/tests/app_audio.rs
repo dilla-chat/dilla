@@ -7,7 +7,8 @@
 //!   one is opened only as screen audio.
 //!
 //! The live test needs dilla-testhost, the WASI core and a PipeWire session with `pw-play` and `pactl`
-//! (`cargo test -p dilla-media --test app_audio -- --ignored`); without PipeWire it says so and passes.
+//! (`cargo test -p dilla-media --test app_audio -- --ignored`); without PipeWire it says so and passes, unless
+//! `DILLA_REQUIRE_PIPEWIRE=1` is set (the Linux CI job starts a PipeWire session and sets it): then it fails.
 //!
 //! - Windows only (WASAPI process loopback): `captures_a_tone_from_a_child_process`, ignored, for a manual run on a
 //!   Windows machine with an audio endpoint.
@@ -22,10 +23,15 @@ mod client_support;
 
 mod support {
     pub mod live;
+    pub mod tone;
 }
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(target_os = "macos")]
+use std::path::Path;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use std::process::Command;
+#[cfg(target_os = "macos")]
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use client_support::{CALL, call_raw_bob};
@@ -33,105 +39,8 @@ use dilla_core::sframe::{Codec, KeyRing, NK, Slot};
 use dilla_media::transform::{CallMedia, Router};
 use serde_json::Value;
 use support::live::*;
+use support::tone::*;
 use webrtc_sys::dilla_transform_testing as testing;
-
-/// A 16-bit stereo WAV of a `hz` sine, `secs` long, at 48 kHz.
-fn sine_wav(path: &Path, hz: f64, secs: u32) {
-    let rate = 48_000u32;
-    let frames = rate * secs;
-    let mut data = Vec::with_capacity(frames as usize * 4);
-    for n in 0..frames {
-        let v = ((n as f64 / f64::from(rate) * hz * std::f64::consts::TAU).sin() * 12_000.0) as i16;
-        data.extend_from_slice(&v.to_le_bytes());
-        data.extend_from_slice(&v.to_le_bytes());
-    }
-    let mut wav = Vec::new();
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&2u16.to_le_bytes());
-    wav.extend_from_slice(&rate.to_le_bytes());
-    wav.extend_from_slice(&(rate * 4).to_le_bytes());
-    wav.extend_from_slice(&4u16.to_le_bytes());
-    wav.extend_from_slice(&16u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    wav.extend_from_slice(&data);
-    std::fs::write(path, wav).unwrap();
-}
-
-/// A null sink the players play into, unloaded when dropped.
-struct NullSink {
-    module: String,
-    name: String,
-}
-
-impl NullSink {
-    fn load() -> Option<NullSink> {
-        let name = format!("dilla_test_null_{}", std::process::id());
-        let out = Command::new("pactl")
-            .args([
-                "load-module",
-                "module-null-sink",
-                &format!("sink_name={name}"),
-            ])
-            .output()
-            .ok()?;
-        out.status.success().then(|| NullSink {
-            module: String::from_utf8_lossy(&out.stdout).trim().to_owned(),
-            name,
-        })
-    }
-}
-
-impl Drop for NullSink {
-    fn drop(&mut self) {
-        let _ = Command::new("pactl")
-            .args(["unload-module", &self.module])
-            .status();
-    }
-}
-
-/// A `pw-play` process outside this process's tree (a shell starts it in the background and exits, so it is
-/// reparented): this test process stands in for Dilla, whose whole tree the list leaves out.
-struct Player(u32);
-
-impl Player {
-    fn start(sink: &str, file: &Path) -> Player {
-        let out = Command::new("sh")
-            .arg("-c")
-            .arg("pw-play --target \"$1\" \"$2\" >/dev/null 2>&1 & echo $!")
-            .args(["sh", sink])
-            .arg(file)
-            .stderr(Stdio::null())
-            .output()
-            .expect("sh");
-        Player(
-            String::from_utf8_lossy(&out.stdout)
-                .trim()
-                .parse()
-                .expect("a pid"),
-        )
-    }
-
-    fn id(&self) -> u32 {
-        self.0
-    }
-}
-
-impl Drop for Player {
-    fn drop(&mut self) {
-        let _ = Command::new("kill").arg(self.0.to_string()).status();
-    }
-}
-
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("dilla-app-audio-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join(name)
-}
 
 /// application-audio.spec.ts "selected application reaches an encrypted listener while other applications and Dilla call
 /// audio stay excluded": alice (listen only, no microphone) shares the sound of the 440 Hz player while a 1000 Hz player
@@ -141,11 +50,11 @@ fn scratch(name: &str) -> PathBuf {
 #[ignore = "needs dilla-testhost (Go), the WASI core and a PipeWire session (pw-play, pactl)"]
 fn only_the_chosen_app_reaches_the_listener_encrypted() {
     if dilla_media::app_audio::sources().is_err() {
-        eprintln!("no PipeWire session here: application audio is not measured");
+        pipewire_missing("no PipeWire session here");
         return;
     }
     let Some(sink) = NullSink::load() else {
-        eprintln!("no pactl / null sink here: application audio is not measured");
+        pipewire_missing("no pactl / null sink here");
         return;
     };
     let (low, high) = (scratch("440.wav"), scratch("1000.wav"));

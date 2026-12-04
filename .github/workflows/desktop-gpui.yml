@@ -480,6 +480,39 @@ jobs:
         run: |
           go build -tags dilla_testhost -o target/dillabot ./cmd/dillabot
           cargo build -p dilla-bot-core --release --locked
+      # #37: the application-audio tests (dilla-media tests/app_audio.rs, dilla-desktop tests/share.rs) capture a real
+      # pw-play's sound, so the desktop and media shards run a real PipeWire session (PipeWire, WirePlumber on a private
+      # session bus, and pipewire-pulse for pactl's null sink). DILLA_REQUIRE_PIPEWIRE=1 makes those tests fail, not pass
+      # unmeasured, when the session is not reachable.
+      - name: A PipeWire session for the application-audio tests (Linux)
+        if: (matrix.shard == 'desktop' || matrix.shard == 'media') && !cancelled()
+        shell: bash
+        env:
+          DILLA_APT_FETCH_TIMEOUT: '600'
+        run: |
+          node scripts/retry-on.mjs --attempts 5 --wait 10 --pattern 'Temporary failure resolving|Could not resolve|Failed to fetch|Unable to fetch' -- bash scripts/ci-apt-install.sh pipewire pipewire-bin pipewire-pulse wireplumber pulseaudio-utils dbus-daemon
+          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-$RUNNER_TEMP/xdg-runtime}"
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$RUNNER_TEMP/pipewire-bus"
+          dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --fork --nopidfile
+          (pipewire >"$RUNNER_TEMP/pipewire.log" 2>&1 &)
+          (wireplumber >"$RUNNER_TEMP/wireplumber.log" 2>&1 &)
+          (pipewire-pulse >"$RUNNER_TEMP/pipewire-pulse.log" 2>&1 &)
+          deadline=$((SECONDS + 30))
+          until pw-cli info 0 >/dev/null 2>&1 && pactl info >/dev/null 2>&1; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              tail -n 40 "$RUNNER_TEMP/pipewire.log" "$RUNNER_TEMP/wireplumber.log" "$RUNNER_TEMP/pipewire-pulse.log"
+              echo "::error::no PipeWire session 30 s after starting it"
+              exit 1
+            fi
+            sleep 1
+          done
+          pactl info
+          {
+            echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"
+            echo "DILLA_REQUIRE_PIPEWIRE=1"
+          } >> "$GITHUB_ENV"
       - name: Run the ignored tests (Linux, client)
         if: matrix.shard == 'client' && !cancelled()
         shell: bash

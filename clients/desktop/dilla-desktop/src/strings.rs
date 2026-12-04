@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2304] = [
+pub static STRINGS: [(&str, &str); 2311] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -525,7 +525,14 @@ pub static STRINGS: [(&str, &str); 2304] = [
     ("callStage.share.quality", "Stream quality"),
     ("callStage.share.resolution", "Resolution"),
     ("callStage.share.screen", "Screen"),
+    ("callStage.share.sound", "Sound"),
+    ("callStage.share.soundChoose", "Choose what others hear before you share."),
+    ("callStage.share.soundNoApps", "No app is playing sound right now."),
+    ("callStage.share.soundNone", "No sound"),
+    ("callStage.share.soundStepNote", "Choose what others hear. Then pick what to share."),
+    ("callStage.share.soundStepTitle", "Sound for your share"),
     ("callStage.share.soundUnsupported", "This system can’t share an app’s sound"),
+    ("callStage.share.soundWindow", "Others hear this window’s app, if it plays."),
     ("callStage.share.source", "Source ≤4K"),
     ("callStage.share.tab", "Tab"),
     ("callStage.share.title", "Share your screen"),

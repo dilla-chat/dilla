@@ -131,6 +131,10 @@ export const EXTRA_JOBS = {
       'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm',
       'npx playwright install chromium',
       'cargo test -p dilla-media --test live --test call --test e2e_call --locked -- --ignored',
+      // Live bugs #37: the application-audio tests capture a real pw-play through this machine's own PipeWire session;
+      // as in CI (desktop-gpui.yml's PipeWire step), they fail without one instead of passing unmeasured.
+      'DILLA_REQUIRE_PIPEWIRE=1 cargo test -p dilla-media --test app_audio --locked -- --ignored',
+      'DILLA_REQUIRE_PIPEWIRE=1 cargo test -p dilla-desktop --test share --locked -- --ignored',
     ],
   },
 };
