@@ -20,9 +20,9 @@
 //! - write over a copy it could not open: a newer section `account_section_apply` refuses (a clock beyond the skew
 //!   bound, a writer this device does not list) leaves that kind unwritten and the status [`SyncStatus::Failed`] with the
 //!   core's code, until a later tick or nudge opens it (compare-and-swap names only the version this device applied).
-//!   The one exception is a copy its writer signed before that device was revoked (`E_CORE_WRITER_REVOKED`, confirmed
-//!   after reading the own device list again): no listed device will ever open it, so this device rewrites the kind
-//!   from its own state at `served + 1` on the next tick, under the usual compare-and-swap;
+//!   The one exception is a copy signed by a writer this device's accepted own device list revokes
+//!   (`E_CORE_WRITER_REVOKED`): no listed device will ever open it, so this device rewrites the kind from its own
+//!   state at `served + 1` on the next tick, under the usual compare-and-swap;
 //! - retry a section the instance rate-limited (`429 E_RATE_LIMITED`, the sections' own daily budget) before its
 //!   `retry_after_ms`: the section stays dirty (the status `Syncing`, not failed) and the other kinds go on;
 //! - pass a cached time: every seal and apply takes the wall clock as it is then;
@@ -79,7 +79,16 @@ pub struct SyncEngine {
     report: watch::Sender<SyncReport>,
     /// Set by [`SyncEngine::stop`] before it reports `Off`: a pass that ends after it writes nothing.
     stopped: Arc<AtomicBool>,
+    /// Test hook ([`SyncEngine::hold_nudges`]): fetches asked while set wait until it is cleared.
+    held: std::sync::Mutex<Hold>,
     task: tokio::task::AbortHandle,
+}
+
+/// Nudges held back by [`SyncEngine::hold_nudges`].
+#[derive(Default)]
+struct Hold {
+    on: bool,
+    fetch_waiting: bool,
 }
 
 impl Drop for SyncEngine {
@@ -117,19 +126,46 @@ impl SyncEngine {
             stopped: stopped.clone(),
             kinds: BTreeMap::new(),
             index_failed: None,
+            dirty_failed: None,
         };
         let task = tokio::spawn(worker.run(rx, ticks)).abort_handle();
         Self {
             cmds,
             report,
             stopped,
+            held: std::sync::Mutex::default(),
             task,
         }
     }
 
     /// Reads the index and applies every section newer than this device's (a ready, an op 13 nudge).
     pub fn fetch(&self) {
+        let mut held = self
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if held.on {
+            held.fetch_waiting = true;
+            return;
+        }
         let _ = self.cmds.send(Cmd::Fetch);
+    }
+
+    /// Feature `testing`: while `on`, fetches (op 13 nudges, readies) wait; clearing it runs one if any was asked. A
+    /// test makes a device write over a copy it has not fetched yet, so the instance's compare-and-swap refuses it.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_nudges(&self, on: bool) {
+        let waiting = {
+            let mut held = self
+                .held
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            held.on = on;
+            !on && std::mem::take(&mut held.fetch_waiting)
+        };
+        if waiting {
+            self.fetch();
+        }
     }
 
     /// Runs an upload pass now, as the tick would (the next tick stays where it was).
@@ -197,6 +233,8 @@ struct Worker {
     kinds: BTreeMap<u8, KindState>,
     /// The last index read failed (cleared by the next that succeeds).
     index_failed: Option<Undone>,
+    /// The last read of the dirty kinds failed (cleared by the next that succeeds).
+    dirty_failed: Option<Undone>,
 }
 
 fn now_ms() -> u64 {
@@ -301,14 +339,18 @@ impl Worker {
     /// `Failed` while something will not clear by waiting (a copy this device cannot open, a failed read or write);
     /// `Syncing` while a kind waits (a 429's `retry_after_ms`, a lost race, a rewrite due); else `Idle`.
     fn status(&self) -> SyncStatus {
-        let failure = self.index_failed.clone().or_else(|| {
-            self.kinds.values().find_map(|k| {
-                k.stalled
-                    .as_ref()
-                    .map(|(_, code)| code.clone())
-                    .or_else(|| k.failed.clone())
-            })
-        });
+        let failure = self
+            .index_failed
+            .clone()
+            .or_else(|| self.dirty_failed.clone())
+            .or_else(|| {
+                self.kinds.values().find_map(|k| {
+                    k.stalled
+                        .as_ref()
+                        .map(|(_, code)| code.clone())
+                        .or_else(|| k.failed.clone())
+                })
+            });
         if let Some(code) = failure {
             SyncStatus::Failed(code)
         } else if self.kinds.values().any(KindState::pending) {
@@ -358,8 +400,8 @@ impl Worker {
     /// Fetches section `kind` and applies it at this moment's time.
     ///
     /// A refusal that a fresher own device list could change is tried once more after reading that list (once per
-    /// served version). A copy its revoked writer signed is then taken as known: this device rewrites it from its own
-    /// state at the next tick. Any other refused copy stalls the kind (never written over); a missing one is forgotten.
+    /// served version). A copy signed by a writer this device's accepted own device list revokes is taken as known:
+    /// this device rewrites it from its own state at the next tick. Any other refused copy stalls the kind (never written over); a missing one is forgotten.
     async fn pull(&mut self, kind: u8) -> Result<(), Undone> {
         let served = match self.port.get_versioned(kind).await {
             Ok(served) => served,
@@ -439,22 +481,25 @@ impl Worker {
     /// Every dirty section, and every one due a rewrite, sealed and written.
     async fn upload_pending(&mut self) {
         let dirty = match core(&self.core, |c| c.account_section_dirty()).await {
-            Ok(d) => d,
+            Ok(d) => {
+                self.dirty_failed = None;
+                d
+            }
             Err(code) => {
-                // Not one kind's: kept on the first section until a tick reads the dirty set again.
-                self.kinds.entry(SECTION_KINDS[0]).or_default().failed = Some(code);
+                self.dirty_failed = Some(code);
                 return;
             }
         };
         for kind in SECTION_KINDS {
             let due = self.kinds.get(&kind).is_some_and(|k| k.rewrite);
             if dirty.contains(&kind) || due {
-                self.upload(kind).await;
+                self.upload(kind, dirty.contains(&kind)).await;
             }
         }
     }
 
-    async fn upload(&mut self, kind: u8) {
+    /// Seals and writes `kind`; `dirty`: this device changed it (else it is only due a rewrite).
+    async fn upload(&mut self, kind: u8, dirty: bool) {
         let state = self.kinds.entry(kind).or_default();
         if state.retry_at.is_some_and(|at| Instant::now() < at) {
             return;
@@ -503,6 +548,10 @@ impl Worker {
                     if self.pull(kind).await.is_err() {
                         return;
                     }
+                    // A kind sent only to rewrite a revoked writer's copy: another device has written over it already.
+                    if !dirty && !self.kinds.entry(kind).or_default().rewrite {
+                        return;
+                    }
                 }
                 Err(e) if e.status == 429 => {
                     let wait = e
@@ -512,7 +561,10 @@ impl Worker {
                         "account sync: kind {kind} rate limited for {} ms",
                         wait.as_millis()
                     );
-                    self.kinds.entry(kind).or_default().retry_at = Some(Instant::now() + wait);
+                    let state = self.kinds.entry(kind).or_default();
+                    state.retry_at = Some(Instant::now() + wait);
+                    // Waiting, not failed: an earlier write failure no longer describes this kind.
+                    state.failed = None;
                     return;
                 }
                 Err(e) => {
@@ -583,6 +635,32 @@ mod tests {
         ))
     }
 
+    /// Review round 2: a failed read of the dirty kinds is the engine's, not kind 4's, and the next read that succeeds
+    /// clears it.
+    #[tokio::test]
+    async fn a_failed_dirty_read_clears_on_the_next_tick() {
+        let (report, _) = watch::channel(SyncReport::default());
+        let mut worker = Worker {
+            core: memory_core(),
+            port: Arc::new(Stuck),
+            sink: Arc::new(NoSink),
+            report,
+            stopped: Arc::new(AtomicBool::new(false)),
+            kinds: BTreeMap::new(),
+            index_failed: None,
+            dirty_failed: Some("E_CORE_STORAGE".into()),
+        };
+        assert_eq!(worker.status(), SyncStatus::Failed("E_CORE_STORAGE".into()));
+        worker.upload_pending().await;
+        assert_eq!(worker.dirty_failed, None);
+        assert!(
+            matches!(worker.status(), SyncStatus::Idle { .. }),
+            "{:?}",
+            worker.status()
+        );
+        assert!(worker.kinds.values().all(|k| k.failed.is_none()));
+    }
+
     /// Review Minor 3: stopping reports `Off`, and a pass that ends after the stop (its last write races the abort)
     /// writes nothing over it.
     #[tokio::test]
@@ -601,6 +679,7 @@ mod tests {
             stopped: engine.stopped.clone(),
             kinds: BTreeMap::new(),
             index_failed: None,
+            dirty_failed: None,
         };
         late.publish(|r| {
             r.status = SyncStatus::Idle {

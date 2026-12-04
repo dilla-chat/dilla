@@ -937,6 +937,13 @@ impl Client {
         self.inner.upkeep.sync_tick_now();
     }
 
+    /// Feature `testing`: while `on`, the sync engine's fetches (op 13 nudges, readies) wait; clearing it runs one if
+    /// any was asked.
+    #[cfg(feature = "testing")]
+    pub fn sync_hold_nudges(&self, on: bool) {
+        self.inner.upkeep.sync_hold_nudges(on);
+    }
+
     /// Feature `testing`: this client's core, for a test that records or reads what the UI does not reach yet.
     #[cfg(feature = "testing")]
     pub fn core_handle(&self) -> crate::sync::api::CoreHandle {

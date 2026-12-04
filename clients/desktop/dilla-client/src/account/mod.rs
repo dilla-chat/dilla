@@ -237,6 +237,14 @@ impl Upkeep {
         }
     }
 
+    /// Feature `testing`: holds the engine's fetches back while `on` ([`SyncEngine::hold_nudges`]).
+    #[cfg(feature = "testing")]
+    pub(crate) fn sync_hold_nudges(&self, on: bool) {
+        if let Some(engine) = lock(&self.sync).as_ref() {
+            engine.hold_nudges(on);
+        }
+    }
+
     pub(crate) fn backup_status(&self) -> BackupStatus {
         lock(&self.backups_status).clone()
     }

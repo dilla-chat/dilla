@@ -788,9 +788,9 @@ async fn a_device_without_the_key_never_syncs() {
     assert_eq!(a.sync_reports().borrow().passes, 0, "no pass ever ran");
 }
 
-/// Review Minor 1: both devices change the same section in the same tick (A blocks Björn, B blocks another user); the
-/// real instance's compare-and-swap refuses one of them, which merges the other's copy and writes again. Both end with
-/// both blocks.
+/// Review Minor 1: both devices change the same section. B holds its fetches back, so it writes over A's block without
+/// having fetched it: the real instance's compare-and-swap refuses B (409), B merges A's copy and writes again, and both
+/// end with both blocks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn two_devices_changing_one_section_at_once_both_keep_their_change() {
@@ -803,27 +803,61 @@ async fn two_devices_changing_one_section_at_once_both_keep_their_change() {
             .expect("the first fetch ran")
             .unwrap();
     }
-    let other = [0x5e; 16];
+    let http = ReqwestHttp::new(
+        url::Url::parse(&host.public).unwrap(),
+        AuthToken::new(ada.token.as_str()),
+    )
+    .unwrap();
+    assert_eq!(section_version(&http, BLOCKS).await, None);
+    b.sync_hold_nudges(true);
+
     a.blocks()
         .block(UserId(bjorn.user_id))
         .await
         .unwrap()
         .expect("a blocks bjorn");
+    upload_now(&a).await;
+    assert_eq!(
+        section_version(&http, BLOCKS).await,
+        Some(1),
+        "a wrote first"
+    );
+
+    // B has not fetched A's copy: it writes with If-None-Match *, is refused, merges A's copy and writes again.
+    let other = [0x5e; 16];
     b.blocks()
         .block(UserId(other))
         .await
         .unwrap()
         .expect("b blocks another user");
-    a.sync_tick_now();
-    b.sync_tick_now();
-
+    upload_now(&b).await;
+    assert_eq!(
+        section_version(&http, BLOCKS).await,
+        Some(2),
+        "b wrote over a's copy"
+    );
     let (ca, cb) = (a.core_handle(), b.core_handle());
-    for (who, client, core) in [("a", &a, &ca), ("b", &b, &cb)] {
-        after_passes(client, &format!("{who} to hold both blocks"), || {
-            blocks(core, &bjorn.user_id) && blocks(core, &other)
-        })
-        .await;
-    }
+    assert!(
+        blocks(&cb, &bjorn.user_id) && blocks(&cb, &other),
+        "b holds both blocks"
+    );
+
+    b.sync_hold_nudges(false);
+    after_passes(&a, "a to hold both blocks", || {
+        blocks(&ca, &bjorn.user_id) && blocks(&ca, &other)
+    })
+    .await;
+}
+
+/// Runs an upload pass of `client` now and waits for it to end.
+async fn upload_now(client: &Client) {
+    let mut reports = client.sync_reports();
+    let passes = reports.borrow_and_update().passes;
+    client.sync_tick_now();
+    tokio::time::timeout(WAIT, reports.wait_for(|r| r.passes > passes))
+        .await
+        .expect("the upload pass ended")
+        .unwrap();
 }
 
 /// Ruling R16: device C writes the read markers and is then revoked; A, which never opened C's copy, finds it written

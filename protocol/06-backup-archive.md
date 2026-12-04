@@ -133,8 +133,8 @@ its sections are refused once the reader has accepted the list that revokes it. 
 opens and verifies under the `dsk_pub` of an entry the list marks revoked is refused with its own
 code, `E_CORE_WRITER_REVOKED` (nothing changed); every other refusal of the writer or signature,
 including an unlisted writer, stays `E_CORE_INPUT`. No listed device will ever open that copy, so a
-device that reads it again after refreshing its own device list writes its own section over it at
-the served version + 1, under the usual compare-and-swap, instead of waiting for a copy that never
+device whose accepted own device list revokes the writer writes its own section over it at the
+served version + 1, under the usual compare-and-swap, instead of waiting for a copy that never
 comes.
 
 **Opening.** The reader refuses, with nothing changed, an object that does not open under `K_backup`
