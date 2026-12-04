@@ -901,6 +901,8 @@ impl ClientCore {
                 schema::meta_put(c, schema::STATE_LIST, &state_list(1))?;
                 schema::meta_put(c, schema::IDENTITY, &identity.encode())?;
                 super::trust::pin_own(c, user_id, &cred.umk_pub, now.min(i64::MAX as u64) as i64)?;
+                // K_backup moves to its own key before the record goes; SSK_priv goes with it.
+                schema::meta_put(c, schema::K_BACKUP, &*rec.k_backup)?;
                 schema::meta_del(c, schema::SIGNUP)
             })?;
             Ok(put)
@@ -1367,6 +1369,7 @@ impl ClientCore {
                 schema::meta_put(c, schema::ROOT_SEALED, root_sealed)?;
                 schema::meta_put(c, schema::IDENTITY, &identity.encode())?;
                 super::trust::pin_own(c, &user_id, &cred.umk_pub, now.min(i64::MAX as u64) as i64)?;
+                keep_k_backup(c, &recovered.k_backup)?;
                 schema::meta_del(c, schema::ENROL)
             })?;
             Ok(wire::signed_lists(&put, &state, first.as_deref()))
@@ -1449,7 +1452,8 @@ impl ClientCore {
                 stash_prior_state(c, uploaded)?;
                 schema::meta_put(c, schema::STATE_SEALED, &state)?;
                 schema::meta_put(c, schema::STATE_LIST, &state_list(next.unsigned.version))?;
-                schema::meta_put(c, schema::IDENTITY, &rec.encode())
+                schema::meta_put(c, schema::IDENTITY, &rec.encode())?;
+                keep_k_backup(c, &recovered.k_backup)
             })?;
             Ok(wire::signed_lists(&put, &state, first.as_deref()))
         })
@@ -1547,6 +1551,146 @@ impl ClientCore {
             u.with_conn(|c| schema::meta_put(c, schema::IDENTITY, &rec.encode()))?;
             Ok(())
         })
+    }
+}
+
+/// Keeps `key` as this device's K_backup unless one is held already (protocol/03 § Custody by
+/// tier). Every holder derives it from the account's one recovery key, which is never rotated.
+fn keep_k_backup(c: &rusqlite::Connection, key: &[u8; 32]) -> Result<(), StorageError> {
+    if schema::meta_get(c, schema::K_BACKUP)?.is_none() {
+        schema::meta_put(c, schema::K_BACKUP, key)?;
+    }
+    Ok(())
+}
+
+/// K_backup custody (spec decision 10): a device keeps K_backup from its own signup, its
+/// recovery-key sign-in or revocation, or a one-time entry of the recovery key that turns on sync.
+/// No device keeps SSK_priv. The key never reaches an error, a log or a `Debug` rendering.
+impl ClientCore {
+    /// Whether this device holds K_backup: account sync and the archive are on.
+    pub fn k_backup_held(&self) -> Result<bool, ClientError> {
+        Ok(self
+            .read(|c| schema::meta_get(c, schema::K_BACKUP))?
+            .is_some())
+    }
+
+    /// Turns sync on for a ready device that does not hold K_backup (one enrolled by an older
+    /// release): `recovery_key` as typed and `state_sealed`, the instance's state object (kind 1).
+    /// A key that does not open the state object is `E_RECOVERY_KEY` and stores nothing. The
+    /// object's device list must verify under this account's SSK, be this user's, and name this
+    /// device unrevoked, else `E_CORE_STATE`: a key that opens some other object is never kept.
+    pub fn k_backup_enable(
+        &mut self,
+        recovery_key: &str,
+        state_sealed: &[u8],
+    ) -> Result<(), ClientError> {
+        let rec = ready(self.phase()?)?;
+        let rk = recovery_key_parse(recovery_key)?;
+        let key = Zeroizing::new(k_backup(&rk));
+        drop(rk);
+        let plain = open_sealed(&key, AAD_STATE, state_sealed).map_err(|e| match e {
+            Unsealed::Malformed => ClientError::new(E_CORE_INPUT, "state_sealed is malformed"),
+            Unsealed::Refused => ClientError::new(E_RECOVERY_KEY, ""),
+        })?;
+        let list = decode_strict(&plain, |d| {
+            d.array(3)?;
+            if d.uint()? != 1 {
+                return Err(shape());
+            }
+            let list = DeviceList::decode(d.bytes()?).map_err(|_| shape())?;
+            let pins = d.skip()?;
+            if pins.first().is_none_or(|b| b >> 5 != 4) {
+                return Err(shape());
+            }
+            Ok(list)
+        })
+        .map_err(|_| ClientError::new(E_CORE_INPUT, "the backup state could not be read"))?;
+        drop(plain);
+        if list.verify(&rec.ssk_pub).is_err()
+            || list.unsigned.user_id != UserId::from_bytes(rec.user_id)
+        {
+            return Err(ClientError::new(
+                E_CORE_STATE,
+                "the backup state's device list is not this account's",
+            ));
+        }
+        if !list
+            .lookup(&DeviceId::from_bytes(rec.device_id))
+            .is_some_and(|e| e.revoked_at.is_none() && e.dsk_pub == rec.dsk_pub)
+        {
+            return Err(ClientError::new(
+                E_CORE_STATE,
+                "the backup state does not list this device",
+            ));
+        }
+        self.write(|_, u| {
+            let (identity, signup, enrol) = u.with_conn(load_phase)?;
+            let now = ready(decode_phase(identity, signup, enrol)?)?;
+            if now.device_id != rec.device_id || now.user_id != rec.user_id {
+                return Err(ClientError::new(E_CORE_STATE, "the identity changed"));
+            }
+            u.with_conn(|c| keep_k_backup(c, &key))?;
+            Ok(())
+        })
+    }
+
+    /// This device's K_backup, for account sync and the archive (Part C waves 2 and 3).
+    #[allow(dead_code)] // The first callers land in wave 2.
+    pub(crate) fn k_backup(&self) -> Result<Zeroizing<[u8; 32]>, ClientError> {
+        let raw = self
+            .read(|c| schema::meta_get(c, schema::K_BACKUP))?
+            .map(Zeroizing::new)
+            .ok_or_else(|| ClientError::new(E_CORE_STATE, "sync is off"))?;
+        if raw.len() != 32 {
+            return Err(malformed(schema::K_BACKUP));
+        }
+        let mut key = Zeroizing::new([0u8; 32]);
+        key.copy_from_slice(&raw);
+        Ok(key)
+    }
+}
+
+#[cfg(test)]
+mod k_backup_tests {
+    use super::ClientCore;
+    use crate::client::ClientError;
+    use crate::identity::{k_backup, recovery_key_from_base32};
+    use std::sync::{Arc, Mutex};
+
+    /// The refusal, without `expect_err`, whose failure message would print the key.
+    fn refused(core: &ClientCore) -> ClientError {
+        match core.k_backup() {
+            Ok(_) => panic!("expected a refusal"),
+            Err(e) => e,
+        }
+    }
+
+    #[test]
+    fn k_backup_is_the_signup_key_and_sync_is_off_without_it() {
+        let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        let mut core = ClientCore::open(conn.clone()).unwrap();
+        let off = refused(&core);
+        assert_eq!(
+            (off.code, off.detail.as_str()),
+            ("E_CORE_STATE", "sync is off")
+        );
+        let rk = recovery_key_from_base32(&core.signup_begin(&[0x11; 16]).unwrap()).unwrap();
+        assert_eq!(refused(&core).detail, "sync is off");
+        let signer = ed25519_dalek::SigningKey::from_bytes(&[0x66; 32])
+            .verifying_key()
+            .to_bytes();
+        core.signup_complete(&[0x22; 16], "kb", 1_800_000_000, &signer)
+            .unwrap();
+        assert_eq!(*core.k_backup().unwrap(), k_backup(&rk));
+        conn.lock()
+            .unwrap()
+            .execute("UPDATE app_meta SET v = x'00' WHERE k = 'k_backup'", [])
+            .unwrap();
+        let bad = refused(&core);
+        assert_eq!(
+            (bad.code, bad.detail.as_str()),
+            ("E_CORE_STORAGE", "app_meta k_backup is malformed")
+        );
     }
 }
 

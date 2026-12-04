@@ -7,10 +7,10 @@ Per user:
 - **UMK** (user master key): Ed25519. Generated at signup on the first device. The private key is
   stored **only** in the recovery-key-encrypted header (`06-backup-archive.md`) and, transiently,
   on the device performing signup or recovery. It signs exactly one thing: the SSK.
-- **SSK** (user signing key): Ed25519, signed by the UMK. The private key lives on every `native`
-  device of the user and never on a `browser` device, with one exception: a `browser` device that
-  performs its own signup ("Browser-rooted signup" below). It signs device credentials and the
-  device list.
+- **SSK** (user signing key): Ed25519, signed by the UMK. No device keeps the private key ("Custody
+  by tier"): it is stored in the recovery header beside `UMK_priv`, and held only by a device
+  performing its own signup ("Browser-rooted signup" below) and, transiently, at a recovery-key
+  entry. It signs device credentials and the device list.
 
 Per device:
 
@@ -48,8 +48,9 @@ A `browser` device may create an account without any `native` device. It perform
 3. Register (`09-http-api.md`, `POST /v1/accounts`) with a credential whose `user_id` is 16 zero
    bytes: the instance mints the `user_id`, and `sig_ssk_dev` does not cover it.
 4. Replace `user_id` in the credential with the minted one (no signature changes), sign device list
-   version 1 naming this device, seal the first state object under `K_backup`, and delete the
-   pending signup record, which erases `SSK_priv` and `K_backup`. Then publish the device list.
+   version 1 naming this device, seal the first state object under `K_backup`, keep `K_backup` in
+   the device's encrypted store on its own ("Custody by tier"), and delete the pending signup
+   record, which erases `SSK_priv`. Then publish the device list.
 
 From step 4 on no device of the account holds `SSK_priv`: adding or revoking a device needs `RK`
 ("Recovery") or a `native` device. A device that is interrupted between steps 3 and 4 resumes from
@@ -308,15 +309,21 @@ account is attested as kind 1 like any other (§ Account kind attestation).
 | secret | native device | browser device |
 |---|---|---|
 | `UMK_priv` | never (only in the recovery header) | never, except transiently at a one-shot recovery-key entry (it signs the SSK binding of the new device's credential and is zeroised at once) |
-| `SSK_priv` | yes | never, except during its own browser-rooted signup (pending signup record only), and transiently at a one-shot recovery-key entry, zeroised afterwards |
+| `SSK_priv` | no device keeps it (only in the recovery header); held only during the device's own signup (pending signup record only) and transiently at a one-shot recovery-key entry, zeroised afterwards | the same |
 | `DSK_priv` | yes, in the OS keystore | yes, in the encrypted store (its key wrapped in IndexedDB) |
-| `K_backup` (archive key) | yes | only if the user enables "history in browser sessions" (default off); and during its own browser-rooted signup (pending signup record only); and transiently at a one-shot recovery-key entry, zeroised afterwards |
+| `K_backup` (archive key) | kept, in the device's encrypted store, by every device after its own signup, a recovery-key sign-in, or a one-time recovery-key entry that turns on sync ("Recovery") | the same |
 | MLS group state | yes | yes (OPFS) |
 
-A browser device can therefore decrypt and send in groups it belongs to, but cannot enrol other
-devices or publish device lists, except during its own browser-rooted signup and at a one-shot
-recovery-key entry, when it holds `SSK_priv` transiently and zeroises it. Peers show a `web` tag on
-members whose message came from a `browser`-tier leaf.
+A device can therefore decrypt and send in groups it belongs to, and open the objects sealed under
+`K_backup` once it keeps that key, but cannot enrol other devices or publish device
+lists, except during its own signup and at a one-shot recovery-key entry, when it holds `SSK_priv`
+transiently and zeroises it. Peers show a `web` tag on members whose message came from a
+`browser`-tier leaf.
+
+The desktop app's devices hold browser-tier credentials (`tier = 1`, `signer_tier = 1`), and keep
+their secrets in the core's encrypted store as the browser column says. "Native device" in
+`06-backup-archive.md` means a device that keeps `K_backup`, whatever its tier. A revoked device that
+kept `K_backup` can still open the objects sealed under it; a rotating account key is a follow-up.
 
 ## Pairing
 
@@ -369,7 +376,7 @@ it in the Downloads folder without asking; its object URL is revoked shortly aft
 the client itself keeps no copy of `RK`.
 The client shows `RK` before it registers the account and never stores it: the device performing
 signup keeps only the root object sealed under `K_header` and, after registration, the state object
-sealed under `K_backup`.
+sealed under `K_backup` and `K_backup` itself.
 
 Derived keys: `K_header = HKDF-SHA256(salt = "", IKM = RK, info = "dilla header v1", L = 32)` and
 `K_backup = HKDF-SHA256(salt = "", IKM = RK, info = "dilla archive v1", L = 32)`.
@@ -378,13 +385,24 @@ The **root object** (`06-backup-archive.md`, "Header") holds `UMK_priv` and `SSK
 `K_header`; it is written once, at signup, and never replaced (the instance stores it insert-only, `06`
 "Header"); recovery reads it and writes nothing to it, because `UMK_priv` is never on a device
 otherwise. The **state object** holds the device list and the UMK
-pin table under `K_backup`; any native device rewrites it on every change. Recovering on a new
-device with only `RK`: derive `K_header` and `K_backup`, fetch and decrypt the root object, enrol
-the new device by signing its credential with the recovered `SSK_priv`, fetch and decrypt the state
-object, publish a new device list revoking any device the user no longer holds, then restore
-history from the archive under `K_backup` (`06-backup-archive.md`, "Restore"). A user who loses
-every device **and** `RK` loses their history; the instance cannot help, and the onboarding copy
-says so.
+pin table under `K_backup`; a device that changes the device list rewrites it (`06`, "Header").
+Recovering on a new device with only `RK`: derive `K_header` and `K_backup`, fetch and decrypt the
+root object, enrol the new device by signing its credential with the recovered `SSK_priv`, fetch and
+decrypt the state object, publish a new device list revoking any device the user no longer holds,
+then restore history from the archive under `K_backup` (`06-backup-archive.md`, "Restore"). The
+device keeps `K_backup` and zeroises the rest; a device that enters `RK` to revoke another keeps
+`K_backup` too when it did not hold it. A user who loses every device **and** `RK` loses their
+history; the instance cannot help, and the onboarding copy says so.
+
+**Turning on sync.** A device enrolled before devices kept `K_backup` holds no copy of it. The user
+enters `RK` on it once: the device normalises and parses the key, derives `K_backup`, and opens the
+instance's state object (kind 1) under it with aad `"dilla state v1"`. A key that does not open the
+object is `E_RECOVERY_KEY`, and nothing is kept; an object that is missing or not
+`[1, device_list, pins]` is `E_CORE_INPUT`. The object's device list must verify under the
+account's `SSK`, be this user's list, and name this device unrevoked under its own `DSK`, else
+`E_CORE_STATE`; then the device keeps `K_backup`. It writes nothing else: no device list, no state
+object, and it never derives or keeps `K_header`, `UMK_priv` or `SSK_priv`. `K_backup` is kept
+in its own store record, not in the identity record, so an older client still opens the store.
 
 ## Safety number
 

@@ -82,6 +82,11 @@ pub(crate) const STATE_LIST: &str = "state_list";
 /// NEW-2): `[state_sealed bstr|null, state_list bstr|null, state_uploaded uint]`, the two meta
 /// values as stored. A dropped candidate restores it; a published one deletes it.
 pub(crate) const STATE_PRIOR: &str = "state_prior";
+/// The 32 bytes of K_backup (protocol/03 § Custody by tier): kept from this device's signup, its
+/// recovery-key sign-in, a revocation with the key, or a one-time entry of the key that turns on
+/// sync. Its own key rather than an element of `identity`, so an older client that decodes the
+/// thirteen-element identity record strictly still opens the store, and ignores this key.
+pub(super) const K_BACKUP: &str = "k_backup";
 
 /// App schema v3 column meanings (L-SQL-10, L-SQL-20, L-SQL-30):
 ///

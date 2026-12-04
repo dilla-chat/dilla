@@ -1317,7 +1317,6 @@ fn no_private_key_rests_outside_the_signup_record() {
             ("SSK_priv", &ssk[..]),
             ("the recovery key", &rk[..]),
             ("K_header", &kh[..]),
-            ("K_backup", &kb[..]),
         ] {
             assert!(
                 !contains(&cell, secret),
@@ -1325,6 +1324,13 @@ fn no_private_key_rests_outside_the_signup_record() {
             );
         }
     }
+    // K_backup is kept (spec decision 10), in its own app_meta key and nowhere else.
+    assert_eq!(meta(&c, "k_backup").as_deref(), Some(&kb[..]));
+    assert_eq!(
+        cells(&c).iter().filter(|(_, v)| contains(v, &kb)).count(),
+        1,
+        "K_backup rests in exactly one cell after signup_complete"
+    );
 }
 
 #[test]
@@ -1355,7 +1361,9 @@ fn the_deleted_signup_record_leaves_no_ssk_in_the_database_file() {
         !contains(&after, &ssk),
         "SSK_priv left in the database file"
     );
-    assert!(!contains(&after, &kb), "K_backup left in the database file");
+    // K_backup stays by design (spec decision 10): the app_meta `k_backup` row holds it, in the
+    // store that sqlite3mc encrypts on the desktop.
+    assert!(contains(&after, &kb), "K_backup is kept in the store");
     std::fs::remove_file(&path).expect("cleanup");
 }
 
@@ -4226,12 +4234,18 @@ fn no_recovered_secret_rests_in_the_store_after_enrol_complete() {
             ("SSK_priv", &m.ssk[..]),
             ("the recovery key", &m.rk[..]),
             ("K_header", &kh[..]),
-            ("K_backup", &kb[..]),
             ("the root plaintext", &root_plain[..]),
         ] {
             assert!(!contains(&cell, secret), "{name} found in {table}");
         }
     }
+    // K_backup is kept (spec decision 10), in its own app_meta key and nowhere else.
+    assert_eq!(meta(&b.c, "k_backup").as_deref(), Some(&kb[..]));
+    assert_eq!(
+        cells(&b.c).iter().filter(|(_, v)| contains(v, &kb)).count(),
+        1,
+        "K_backup rests in exactly one cell"
+    );
 }
 
 #[test]
@@ -4270,7 +4284,6 @@ fn the_enrol_record_and_the_recovered_keys_leave_no_trace_in_the_database_file()
         ("the 32 decoded recovery-key bytes", &m.rk[..]),
         ("the recovery key as text", m.rk_text.as_bytes()),
         ("K_header", &kh[..]),
-        ("K_backup", &kb[..]),
         ("the root plaintext", &root_plain[..]),
     ] {
         assert!(
@@ -4278,6 +4291,8 @@ fn the_enrol_record_and_the_recovered_keys_leave_no_trace_in_the_database_file()
             "{name} left in the database file"
         );
     }
+    // K_backup stays by design (spec decision 10), in the app_meta `k_backup` row.
+    assert!(contains(&after, &kb), "K_backup is kept in the store");
     std::fs::remove_file(&path).expect("cleanup");
 }
 
@@ -4487,4 +4502,340 @@ fn account_kind_ingest_verifies_before_it_stores_and_sets_seen_only_then() {
     );
     assert_eq!(stored_signature(&c, &other), Some(kept));
     assert_eq!(core.trust_generation().expect("generation"), after);
+}
+
+// ---------------------------------------------------------------------------------------------
+// K_backup custody (Part C wave 1, task 3): every device keeps K_backup in its own `app_meta`
+// key from its signup, a recovery-key sign-in or a one-time entry of the key; no device keeps
+// SSK_priv (spec decision 10). The identity record keeps its thirteen elements.
+
+fn drop_k_backup(c: &ConnHandle) {
+    c.lock()
+        .expect("lock")
+        .execute("DELETE FROM app_meta WHERE k = 'k_backup'", [])
+        .expect("delete k_backup");
+}
+
+fn identity_elements(c: &ConnHandle) -> u64 {
+    let record = meta(c, "identity").expect("identity record");
+    decode_strict(&record, |d| {
+        let n = d.array_len()?;
+        for _ in 0..n {
+            d.skip()?;
+        }
+        Ok(n)
+    })
+    .expect("an identity record") as u64
+}
+
+/// A's account with B enrolled, B's own `k_backup` row deleted (a device enrolled by an older
+/// release): (material, A, B, the state object B uploaded, B's list v2).
+fn enrolled_without_k_backup() -> (Material, ClientCore, Second, Vec<u8>, DeviceList) {
+    let (a, _ac, rk_text, reg, put_v1) = signed_up();
+    let m = material_of(&a, rk_text, reg, put_v1);
+    let mut b = second();
+    let (put_v2, state_b) = list_and_state(
+        &b.core
+            .enrol_complete(&m.rk_text, &m.root, &m.state, &m.put_v1, "alice", LATER)
+            .expect("enrol"),
+    );
+    b.core.device_list_published().expect("published");
+    drop_k_backup(&b.c);
+    let v2 = DeviceList::decode(&put_parts(&put_v2).1).expect("v2");
+    (m, a, b, state_b, v2)
+}
+
+#[test]
+fn signup_keeps_k_backup_and_never_ssk() {
+    let (mut core, c, rk, _reg) = begun();
+    let (_, ssk) = root_keys(&meta(&c, "root_sealed").expect("root"), &rk);
+    assert!(!core.k_backup_held().expect("held"), "pending: not held");
+    core.signup_complete(&USER, "alice", NOW, &INSTANCE_SIGNER_PUB)
+        .expect("signup_complete");
+    assert!(core.k_backup_held().expect("held"));
+    let kb = k_backup(&rk);
+    assert_eq!(
+        meta(&c, "k_backup").as_deref(),
+        Some(&kb[..]),
+        "app_meta k_backup is K_backup(RK)"
+    );
+    for (table, cell) in cells(&c) {
+        assert!(!contains(&cell, &ssk), "SSK_priv found in {table}");
+    }
+    let holders: Vec<String> = meta_rows(&c)
+        .into_iter()
+        .filter(|(_, v)| contains(v, &kb))
+        .map(|(k, _)| k)
+        .collect();
+    assert_eq!(
+        holders,
+        vec!["k_backup".to_owned()],
+        "only its own key holds it"
+    );
+    assert_eq!(
+        cells(&c).iter().filter(|(_, v)| contains(v, &kb)).count(),
+        1,
+        "K_backup rests in exactly one cell"
+    );
+    assert_eq!(
+        identity_elements(&c),
+        13,
+        "IdentityRecord keeps 13 elements"
+    );
+}
+
+#[test]
+fn recovery_sign_in_keeps_k_backup() {
+    let (mut a, ac, rk_text, reg, put_v1) = signed_up();
+    let m = material_of(&a, rk_text, reg, put_v1);
+    let kb = k_backup(&m.rk);
+    let mut b = second();
+    assert!(
+        !b.core.k_backup_held().expect("held"),
+        "enrolling: not held"
+    );
+    let (put_v2, state_b) = list_and_state(
+        &b.core
+            .enrol_complete(&m.rk_text, &m.root, &m.state, &m.put_v1, "alice", LATER)
+            .expect("enrol"),
+    );
+    assert!(b.core.k_backup_held().expect("held"));
+    assert_eq!(meta(&b.c, "k_backup").as_deref(), Some(&kb[..]));
+    for (table, cell) in cells(&b.c) {
+        assert!(!contains(&cell, &m.ssk), "SSK_priv found in {table}");
+        assert!(!contains(&cell, &m.umk), "UMK_priv found in {table}");
+    }
+    assert_eq!(identity_elements(&b.c), 13);
+
+    // A revocation with the key keeps it on a device that did not hold it.
+    b.core.device_list_published().expect("published");
+    let v2 = DeviceList::decode(&put_parts(&put_v2).1).expect("v2");
+    a.own_device_list_update(&history(&[&v2]))
+        .expect("A adopts v2");
+    drop_k_backup(&ac);
+    assert!(!a.k_backup_held().expect("held"));
+    a.device_list_revoke(&m.rk_text, &m.root, &state_b, &put_v2, &b.device, NOW + 120)
+        .expect("revoke B");
+    assert!(a.k_backup_held().expect("held"));
+    assert_eq!(meta(&ac, "k_backup").as_deref(), Some(&kb[..]));
+    for (table, cell) in cells(&ac) {
+        assert!(!contains(&cell, &m.ssk), "SSK_priv found in {table}");
+    }
+}
+
+#[test]
+fn an_enrolled_device_turns_sync_on_with_the_key_once() {
+    let (m, _a, mut b, state_b, _v2) = enrolled_without_k_backup();
+    assert!(!b.core.k_backup_held().expect("held"));
+    let mut before = meta_rows(&b.c);
+    b.core
+        .k_backup_enable(&as_typed(&m.rk_text), &state_b)
+        .expect("the key turns sync on");
+    assert!(b.core.k_backup_held().expect("held"));
+    assert_eq!(
+        meta(&b.c, "k_backup").as_deref(),
+        Some(&k_backup(&m.rk)[..])
+    );
+    let mut after = meta_rows(&b.c);
+    after.retain(|(k, _)| k != "k_backup");
+    before.sort();
+    after.sort();
+    assert_eq!(after, before, "nothing but k_backup is written");
+    b.core
+        .k_backup_enable(&m.rk_text, &state_b)
+        .expect("a second entry is harmless");
+    assert!(b.core.k_backup_held().expect("held"));
+    for (table, cell) in cells(&b.c) {
+        assert!(!contains(&cell, &m.ssk), "SSK_priv found in {table}");
+        assert!(!contains(&cell, &m.rk), "the recovery key found in {table}");
+    }
+}
+
+#[test]
+fn a_wrong_key_turns_nothing_on() {
+    let (m, _a, mut b, state_b, _v2) = enrolled_without_k_backup();
+    let before = snapshot(&b.c);
+    let recovery = ClientError {
+        code: "E_RECOVERY_KEY",
+        detail: String::new(),
+    };
+    assert_eq!(
+        err(b
+            .core
+            .k_backup_enable(&recovery_key_base32(&[0x0b; 32]), &state_b)),
+        recovery,
+        "a well-formed key that does not open the state object"
+    );
+    assert_eq!(
+        err(b.core.k_backup_enable("not a recovery key", &state_b)),
+        recovery,
+        "a malformed key"
+    );
+    assert_eq!(
+        err(b.core.k_backup_enable(&m.rk_text, &[])).code,
+        "E_CORE_INPUT",
+        "no state object"
+    );
+    assert_eq!(
+        err(b.core.k_backup_enable(&m.rk_text, &[0x83, 0x01])).code,
+        "E_CORE_INPUT",
+        "a malformed state object"
+    );
+    let not_a_state = seal_with(&k_backup(&m.rk), b"dilla state v1", &[0x80]);
+    assert_eq!(
+        err(b.core.k_backup_enable(&m.rk_text, &not_a_state)).code,
+        "E_CORE_INPUT",
+        "a state object whose plaintext is not [1, list, pins]"
+    );
+    let root_aad = seal_with(
+        &k_backup(&m.rk),
+        b"dilla root v1",
+        &state_plain(&m.v1.encode(), &pins()),
+    );
+    assert_eq!(
+        err(b.core.k_backup_enable(&m.rk_text, &root_aad)),
+        recovery,
+        "the state aad is bound"
+    );
+    assert!(!b.core.k_backup_held().expect("held"));
+    assert_eq!(snapshot(&b.c), before, "every refusal wrote nothing");
+
+    let (mut fresh, _fc) = core();
+    assert_eq!(
+        err(fresh.k_backup_enable(&m.rk_text, &state_b)).code,
+        "E_CORE_NO_IDENTITY",
+        "no identity to turn sync on for"
+    );
+    assert!(!fresh.k_backup_held().expect("held"));
+}
+
+#[test]
+fn a_state_object_that_lists_this_device_as_revoked_is_refused() {
+    let (m, mut a, mut b, state_b, v2) = enrolled_without_k_backup();
+    let kb = k_backup(&m.rk);
+    a.own_device_list_update(&history(&[&v2]))
+        .expect("A adopts v2");
+    let (_put_v3, state_a3) = list_and_state(
+        &a.device_list_revoke(
+            &m.rk_text,
+            &m.root,
+            &state_b,
+            &put_body(&v2),
+            &b.device,
+            NOW + 120,
+        )
+        .expect("A revokes B"),
+    );
+    let before = snapshot(&b.c);
+    let refused = |e: ClientError| assert_eq!(e.code, "E_CORE_STATE", "{e}");
+    refused(err(b.core.k_backup_enable(&m.rk_text, &state_a3)));
+    // A list that does not name this device at all: A's v1.
+    refused(err(b.core.k_backup_enable(&m.rk_text, &m.state)));
+    // A list naming this device, sealed under the right key but not signed by this account's SSK.
+    let forged = signed(
+        &[0x0c; 32],
+        USER,
+        v2.unsigned.version,
+        v2.unsigned.prev_hash,
+        v2.unsigned.entries.clone(),
+    );
+    refused(err(b.core.k_backup_enable(
+        &m.rk_text,
+        &seal_with(
+            &kb,
+            b"dilla state v1",
+            &state_plain(&forged.encode(), &pins()),
+        ),
+    )));
+    // Signed by the SSK and naming this device, but another user's list.
+    let other_user = signed(
+        &m.ssk,
+        [0x43; 16],
+        v2.unsigned.version,
+        v2.unsigned.prev_hash,
+        v2.unsigned.entries.clone(),
+    );
+    refused(err(b.core.k_backup_enable(
+        &m.rk_text,
+        &seal_with(
+            &kb,
+            b"dilla state v1",
+            &state_plain(&other_user.encode(), &pins()),
+        ),
+    )));
+    assert!(!b.core.k_backup_held().expect("held"));
+    assert_eq!(snapshot(&b.c), before, "every refusal wrote nothing");
+    b.core
+        .k_backup_enable(&m.rk_text, &state_b)
+        .expect("listed and unrevoked");
+    assert!(b.core.k_backup_held().expect("held"));
+}
+
+#[test]
+fn k_backup_never_reaches_debug_or_errors() {
+    let (m, mut a, mut b, state_b, v2) = enrolled_without_k_backup();
+    let kb = k_backup(&m.rk);
+    let hex_lower: String = kb.iter().map(|x| format!("{x:02x}")).collect();
+    let hex_upper = hex_lower.to_uppercase();
+    let decimal = format!("{kb:?}");
+    let decimal_inner = decimal.trim_matches(|ch| ch == '[' || ch == ']').to_owned();
+    let wrong = recovery_key_base32(&[0x0b; 32]);
+    let mut errors: Vec<ClientError> = vec![
+        err(b.core.k_backup_enable(&wrong, &state_b)),
+        err(b.core.k_backup_enable("not a key", &state_b)),
+        err(b.core.k_backup_enable(&m.rk_text, &[])),
+        err(b.core.k_backup_enable(&m.rk_text, &m.state)),
+        err(b
+            .core
+            .k_backup_enable(&m.rk_text, &seal_with(&kb, b"dilla state v1", &[0x80]))),
+    ];
+    a.own_device_list_update(&history(&[&v2]))
+        .expect("A adopts v2");
+    let (_, state_a3) = list_and_state(
+        &a.device_list_revoke(
+            &m.rk_text,
+            &m.root,
+            &state_b,
+            &put_body(&v2),
+            &b.device,
+            NOW + 120,
+        )
+        .expect("A revokes B"),
+    );
+    errors.push(err(b.core.k_backup_enable(&m.rk_text, &state_a3)));
+    let (mut fresh, _fc) = core();
+    errors.push(err(fresh.k_backup_enable(&m.rk_text, &state_b)));
+    // Errors after the key is held, so a stored key cannot leak through them either.
+    b.core
+        .k_backup_enable(&m.rk_text, &state_b)
+        .expect("turn sync on");
+    errors.push(err(b.core.k_backup_enable(&m.rk_text, &state_a3)));
+    errors.push(err(b.core.k_backup_enable(&wrong, &state_b)));
+    errors.push(err(b.core.enrol_complete(
+        &m.rk_text, &m.root, &m.state, &m.put_v1, "alice", LATER,
+    )));
+    errors.push(err(b.core.device_list_revoke(
+        &m.rk_text,
+        &m.root,
+        &state_b,
+        &m.put_v1,
+        &[0x77; 16],
+        NOW,
+    )));
+    assert_eq!(errors.len(), 11);
+    for e in &errors {
+        for rendered in [format!("{e}"), format!("{e:?}")] {
+            for needle in [&hex_lower, &hex_upper, &decimal, &decimal_inner] {
+                assert!(
+                    !rendered.contains(needle.as_str()),
+                    "K_backup reached an error: {}",
+                    e.code
+                );
+            }
+            assert!(
+                !rendered.contains(&m.rk_text),
+                "the recovery key reached an error"
+            );
+        }
+    }
 }

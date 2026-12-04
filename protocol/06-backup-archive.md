@@ -22,11 +22,15 @@ stored = CBOR [ v = 1, nonce (bstr 12), ciphertext (bstr) ]
           ; ciphertext = AES-256-GCM(K_header, nonce, plaintext, aad = "dilla root v1")
 ```
 
-**State object.** Rewritten by any `native` device on every change (new device paired, device
-revoked, a UMK pinned or verified), and by the device that holds `K_backup` transiently at a
-recovery-key entry (`03-identity.md`, "Recovery"), a browser included: that device writes the
-device list it published and the `pins` of the stored object merged with its own (a browser holds
-no pins, so they are carried through unchanged):
+**State object.** Written by the device performing signup and rewritten by each device that changes
+the device list with the recovery key: an enrolment by recovery-key sign-in or a revocation
+(`03-identity.md`, "Recovery"). Here a `native` device means one that keeps `K_backup`
+(`03-identity.md`, "Custody by tier"): every device after its own signup, a recovery-key sign-in,
+or a one-time recovery-key entry that turns on sync; a desktop app device counts as `native` once
+it keeps the key, although its credential is browser-tier. Keeping `K_backup` lets a device open
+the state object, but rewriting it also needs the next device list signed, so a device that only
+turned on sync reads it and does not write it. The writing device writes the device list it published and the
+`pins` of the stored object, carried through unchanged:
 
 ```
 plaintext = CBOR [
