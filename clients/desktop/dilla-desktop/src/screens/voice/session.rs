@@ -223,24 +223,106 @@ fn noise_name(mode: NoiseMode) -> &'static str {
     }
 }
 
-/// Applies the settings that changed during the call. A capture switch waits for the device (and the enhanced model);
-/// one that fails is logged, and the call keeps the microphone it had.
-async fn apply_mic(call: &Call, now: &MicSettings, changes: MicChanges) {
-    // A listen-only call has no device microphone to switch.
-    if changes.capture
-        && call.mic_mode().is_some()
-        && let Err(e) = call.set_mic(now.input.as_deref(), now.noise).await
-    {
-        log::warn!("voice: the microphone could not switch: {e}");
+/// A capture switch as a task of its own.
+pub type MicSwitchTask = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<NoiseMode, dilla_media::MediaError>> + Send>,
+>;
+
+/// The microphone controls of a call the loop uses ([`Call`]'s; a fake in tests).
+pub trait CallMic {
+    fn set_muted(&self, muted: bool);
+    fn set_deafened(&self, on: bool);
+    fn set_apm_flags(&self, flags: ApmFlags);
+    fn set_input(&self, input: dilla_media::gate::InputConfig);
+    /// The noise mode the device microphone runs; `None` without one.
+    fn mic_mode(&self) -> Option<NoiseMode>;
+    /// The switch to `id` in `noise`, to run apart from the loop; `None` without a device microphone.
+    fn switch_mic(&self, id: Option<String>, noise: NoiseMode) -> Option<MicSwitchTask>;
+}
+
+impl CallMic for Call {
+    fn set_muted(&self, muted: bool) {
+        Call::set_muted(self, muted);
     }
-    if changes.apm {
-        call.set_apm_flags(now.apm);
+    fn set_deafened(&self, on: bool) {
+        Call::set_deafened(self, on);
     }
-    if changes.stage {
-        call.set_input(now.stage);
+    fn set_apm_flags(&self, flags: ApmFlags) {
+        Call::set_apm_flags(self, flags);
     }
-    if changes.any() {
-        log::info!("{}", now.log_line(call.mic_mode()));
+    fn set_input(&self, input: dilla_media::gate::InputConfig) {
+        Call::set_input(self, input);
+    }
+    fn mic_mode(&self) -> Option<NoiseMode> {
+        Call::mic_mode(self)
+    }
+    fn switch_mic(&self, id: Option<String>, noise: NoiseMode) -> Option<MicSwitchTask> {
+        let switch = self.mic_switch()?;
+        Some(Box::pin(switch.switch(id, noise)))
+    }
+}
+
+/// What the call's loop applied to the microphone: the mute and deafen, and the voice settings.
+pub struct MicApplied {
+    want: Option<(bool, bool)>,
+    settings: MicSettings,
+}
+
+impl MicApplied {
+    /// The settings the call joined with.
+    pub fn new(settings: MicSettings) -> Self {
+        Self {
+            want: None,
+            settings,
+        }
+    }
+
+    /// The settings applied last.
+    pub fn settings(&self) -> &MicSettings {
+        &self.settings
+    }
+
+    /// One pass of the loop: the mute and deafen `want` first, then whatever changed in `now`. A device or noise switch
+    /// waits for the device (and the enhanced model), so it runs as a task of its own and its outcome reaches `switched`:
+    /// the pass never waits for it, so a mute, a key, a leave never wait behind a device that is slow or hangs.
+    pub async fn pass(
+        &mut self,
+        call: &impl CallMic,
+        want: (bool, bool),
+        now: MicSettings,
+        switched: &mpsc::UnboundedSender<Result<NoiseMode, dilla_media::MediaError>>,
+    ) {
+        if self.want != Some(want) {
+            call.set_muted(want.0);
+            call.set_deafened(want.1);
+            self.want = Some(want);
+        }
+        let changes = self.settings.changes(&now);
+        if !changes.any() {
+            return;
+        }
+        if changes.apm {
+            call.set_apm_flags(now.apm);
+        }
+        if changes.stage {
+            call.set_input(now.stage);
+        }
+        // A listen-only call has no device microphone to switch. The line for a switch is logged once it is done.
+        let switch = if changes.capture {
+            call.switch_mic(now.input.clone(), now.noise)
+        } else {
+            None
+        };
+        match switch {
+            Some(task) => {
+                let switched = switched.clone();
+                tokio::spawn(async move {
+                    let _ = switched.send(task.await);
+                });
+            }
+            None => log::info!("{}", now.log_line(call.mic_mode())),
+        }
+        self.settings = now;
     }
 }
 
@@ -1290,7 +1372,7 @@ async fn in_call(
     let live = ctx.live.begin();
     // The microphone settings as they were before the join read them: one changed meanwhile is applied on the call
     // loop's first pass (applying one again is harmless).
-    let mut mic_applied = MicSettings::of(&ctx.values());
+    let mut mic_applied = MicApplied::new(MicSettings::of(&ctx.values()));
     let joined = tokio::select! {
         biased;
         () = session_closed(ctx.closed.clone()) => {
@@ -1341,7 +1423,7 @@ async fn in_call(
         Err(e) => return failed(ctx, links, link.call_id, feeder, &e),
     };
     let _ = slot.set(call.media());
-    log::info!("{}", mic_applied.log_line(call.mic_mode()));
+    log::info!("{}", mic_applied.settings().log_line(call.mic_mode()));
     // An epoch refused before the call existed: its keys go now.
     if link.epochs.borrow().is_none() {
         call.drop_keys();
@@ -1374,7 +1456,8 @@ async fn in_call(
     let mut last_link: Option<(Instant, dilla_media::LinkRead)> = None;
     let rtt = Arc::new(Mutex::new(RttReport::default()));
     let own = ctx.states.borrow().account.device_id;
-    let mut applied: Option<(bool, bool)> = None;
+    // The outcome of a microphone switch, which runs apart from this loop ([`MicApplied::pass`]).
+    let (switched_tx, mut switched) = mpsc::unbounded_channel();
     let mut regrant = Regrant::new(withheld);
     let mut opens = Opens::default();
     // The application sound asked for before the screen share is up: it starts with the share.
@@ -1391,20 +1474,13 @@ async fn in_call(
         loop {
             let s = states.borrow_and_update().clone();
             // The settings are read on every pass: a mode switch publishes the voice values, which wakes this loop.
-            let want = mic_want(&ctx.prefs, &s);
-            if applied != Some(want) {
-                call.set_muted(want.0);
-                call.set_deafened(want.1);
-                applied = Some(want);
-            }
             // Settings -> Voice changed during the call (the device, noise suppression, echo and gain control, the
-            // input volume, the sensitivity, the mode): it applies now, not at the next join.
-            let mic_now = MicSettings::of(&ctx.values());
-            let changes = mic_applied.changes(&mic_now);
-            if changes.any() {
-                apply_mic(&call, &mic_now, changes).await;
-                mic_applied = mic_now;
-            }
+            // input volume, the sensitivity, the mode): it applies now, not at the next join; a device switch runs
+            // apart, so this loop goes on.
+            let want = mic_want(&ctx.prefs, &s);
+            mic_applied
+                .pass(&call, want, MicSettings::of(&ctx.values()), &switched_tx)
+                .await;
             // A moderator's mute was lifted: the SFU unpublished the microphone with the grant, so it is published
             // again (the mute above is applied first: the new track starts as the person left it).
             // A republish that fails stays owed for the next pass; the last failure tells the person (T12).
@@ -1443,6 +1519,11 @@ async fn in_call(
                     }
                 }
                 r = states.changed() => if r.is_err() { break },
+                // A microphone switch finished: the chain that runs now, or why the old one stays.
+                Some(done) = switched.recv() => match done {
+                    Ok(_) => log::info!("{}", mic_applied.settings().log_line(call.mic_mode())),
+                    Err(e) => log::warn!("voice: the microphone could not switch: {e}"),
+                },
                 // session.ts `onRoomEnd` → `leave('lost')`: the room ended on its own (a newer device took voice over,
                 // the room closed, the connection gave up). The call ends, saying why, and the takeover notice shows.
                 r = room_end.changed() => {
@@ -3265,6 +3346,62 @@ mod tests {
             line.log_line(None),
             "voice: mic chain: noise=none (asked lightweight) echo=true agc=true mode=vad gate=manual:-35dB gain=100%"
         );
+    }
+
+    /// A call whose device switch never finishes (a device that hangs on open), recording what the loop applied.
+    #[derive(Default)]
+    struct HangingMic {
+        muted: Mutex<Vec<bool>>,
+        switches: AtomicU64,
+    }
+
+    impl CallMic for HangingMic {
+        fn set_muted(&self, muted: bool) {
+            self.muted.lock().unwrap().push(muted);
+        }
+        fn set_deafened(&self, _: bool) {}
+        fn set_apm_flags(&self, _: ApmFlags) {}
+        fn set_input(&self, _: dilla_media::gate::InputConfig) {}
+        fn mic_mode(&self) -> Option<NoiseMode> {
+            Some(NoiseMode::Standard)
+        }
+        fn switch_mic(&self, _: Option<String>, _: NoiseMode) -> Option<MicSwitchTask> {
+            self.switches.fetch_add(1, Ordering::SeqCst);
+            Some(Box::pin(std::future::pending()))
+        }
+    }
+
+    /// Task 7 fix round 1 (review I1): a device or noise switch runs apart from the call's loop. While one hangs, the
+    /// loop's next pass still applies a mute at once ("mute wins"), and leaving (the loop's state dropped) waits for
+    /// nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_pending_microphone_switch_never_holds_a_mute_or_a_leave() {
+        let call = HangingMic::default();
+        let (switched_tx, mut switched) = mpsc::unbounded_channel();
+        let mut mic = MicApplied::new(MicSettings::of(&VoiceValues::default()));
+        let enhanced = MicSettings::of(&VoiceValues {
+            noise: NoisePreference::Automatic,
+            ..VoiceValues::default()
+        });
+        let bound = std::time::Duration::from_secs(5);
+        tokio::time::timeout(
+            bound,
+            mic.pass(&call, (false, false), enhanced.clone(), &switched_tx),
+        )
+        .await
+        .expect("the pass does not wait for the switch");
+        assert_eq!(call.switches.load(Ordering::SeqCst), 1);
+        // The person mutes while the switch hangs: applied on the next pass, at once.
+        tokio::time::timeout(
+            bound,
+            mic.pass(&call, (true, false), enhanced, &switched_tx),
+        )
+        .await
+        .expect("the mute does not wait for the switch");
+        assert_eq!(*call.muted.lock().unwrap(), vec![false, true]);
+        assert!(switched.try_recv().is_err(), "the switch is still pending");
+        // The leave: the loop's microphone state goes without waiting for the switch.
+        drop(mic);
     }
 
     /// Review I2 (session.ts `setMode` applies live): what the call's mic does is read from the settings on every pass

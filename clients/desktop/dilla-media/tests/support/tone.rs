@@ -11,11 +11,21 @@ use std::process::{Command, Stdio};
 
 /// A 16-bit stereo WAV of a `hz` sine, `secs` long, at 48 kHz.
 pub fn sine_wav(path: &Path, hz: f64, secs: u32) {
+    tone_wav(path, hz, 12_000.0, secs);
+}
+
+/// A 16-bit stereo WAV of digital silence, `secs` long, at 48 kHz.
+pub fn silent_wav(path: &Path, secs: u32) {
+    tone_wav(path, 440.0, 0.0, secs);
+}
+
+fn tone_wav(path: &Path, hz: f64, amplitude: f64, secs: u32) {
     let rate = 48_000u32;
     let frames = rate * secs;
     let mut data = Vec::with_capacity(frames as usize * 4);
     for n in 0..frames {
-        let v = ((n as f64 / f64::from(rate) * hz * std::f64::consts::TAU).sin() * 12_000.0) as i16;
+        let v =
+            ((n as f64 / f64::from(rate) * hz * std::f64::consts::TAU).sin() * amplitude) as i16;
         data.extend_from_slice(&v.to_le_bytes());
         data.extend_from_slice(&v.to_le_bytes());
     }

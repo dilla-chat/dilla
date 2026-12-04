@@ -1149,6 +1149,9 @@ fn seat_alice_with_bob_from(
         let (tx, frames) = tokio::sync::mpsc::channel::<Vec<i16>>(50);
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(10));
+            // A late tick is not made up in a burst: the microphone never runs ahead of real time into the channel, so
+            // the frame count is what the encoder is given, give or take a frame.
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut n = 0usize;
             loop {
                 tick.tick().await;
@@ -1420,17 +1423,17 @@ fn a_closed_gate_sends_no_audio_and_speech_resumes() {
     );
     assert!(empty >= 100, "the encoder's zero-byte DTX frames: {empty}");
 
-    // Speech: sent at the full rate, and Bob hears it after the gap.
-    // Measured from 500 ms in: the frames the microphone gives reach the encoder a buffer later.
+    // Speech: sent at the full rate from the switch on, and Bob hears it after the gap. In 2 s of speech the encoder
+    // sees all of it but what is still on its way: the source's 100 ms queue, the gate's 10 ms lookahead and one 20 ms
+    // Opus frame, so at least (2000 - 130) / 20 frames are sealed.
     speaking.store(true, Ordering::SeqCst);
-    wait(50);
     let before = sealed(&call);
-    wait(100);
+    wait(200);
     let speech = sealed(&call) - before;
     eprintln!(
-        "sealed audio frames: {quiet} in 3 s of keyboard ({empty} zero-byte), {speech} in 1 s of speech"
+        "sealed audio frames: {quiet} in 3 s of keyboard ({empty} zero-byte), {speech} in 2 s of speech"
     );
-    assert!(speech >= 45, "{speech} audio frames sent in 1 s of speech");
+    assert!(speech >= 93, "{speech} audio frames sent in 2 s of speech");
     support::live::hears(&mut bob, &a_dev, 440.0, Duration::from_secs(10));
     let stats = bob.stats();
     assert_eq!(

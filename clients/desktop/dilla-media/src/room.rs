@@ -984,6 +984,8 @@ pub struct Call {
     apm: Apm,
     /// The microphone feeder's input stage settings ([`Call::set_input`]).
     input: watch::Sender<InputConfig>,
+    /// Tells the feeder that the capture switched ([`MicSwitch`]).
+    restart: Arc<AtomicBool>,
     speaker: Option<Arc<Speaker>>,
     events_tx: mpsc::UnboundedSender<MediaEvent>,
     events: Mutex<Option<mpsc::UnboundedReceiver<MediaEvent>>>,
@@ -1236,6 +1238,7 @@ impl Call {
             capture: None,
             apm,
             input: watch::Sender::new(options.input),
+            restart: Arc::default(),
             speaker,
             events_tx,
             events: Mutex::new(Some(events_rx)),
@@ -1293,6 +1296,10 @@ impl Call {
                     // metadata. DTX on (as the web client's `MIC`): the silence of a closed gate, a mute or a
                     // released key leaves as zero-byte frames, which carry no content and no packet, plus sealed
                     // comfort-noise frames (about 5 a second); every frame with content is sealed as before.
+                    // livekit 0.11 sends this choice as the deprecated `AddTrackRequest.disable_dtx`; newer protocols
+                    // carry it in `audio_features` (`TF_NO_DTX`). At the next livekit bump check both directions:
+                    // tests/call.rs `a_closed_gate_sends_no_audio_and_speech_resumes` (DTX on here) and
+                    // tests/app_audio.rs `an_app_s_silence_is_sent_whole_without_dtx` (off for an application).
                     dtx: true,
                     red: false,
                     preconnect_buffer: false,
@@ -1373,7 +1380,7 @@ impl Call {
             while frames.try_recv().is_ok() {}
             tasks.push(tokio::spawn(feed_pcm(
                 frames,
-                Feeder::new(processor, self.input.subscribe()),
+                Feeder::new(processor, self.input.subscribe(), self.restart.clone()),
                 source,
                 (self.muted.clone(), self.local_level.clone()),
             )));
@@ -1438,15 +1445,20 @@ impl Call {
         id: Option<&str>,
         noise: NoiseMode,
     ) -> Result<NoiseMode, MediaError> {
-        let capture = self.capture.clone().ok_or_else(|| {
+        let switch = self.mic_switch().ok_or_else(|| {
             MediaError::Unsupported("this call does not publish a device microphone".into())
         })?;
-        let device = id.map(|i| DeviceId(i.to_owned()));
-        // The switch waits for the capture worker (which may load the enhanced model): never on
-        // an async worker thread.
-        tokio::task::spawn_blocking(move || capture.switch(device, noise))
-            .await
-            .map_err(|e| MediaError::Audio(e.to_string()))?
+        switch.switch(id.map(str::to_owned), noise).await
+    }
+
+    /// [`set_mic`](Self::set_mic) as a handle of its own, to run as a task of its own: a switch waits for the device
+    /// (and the enhanced model), and nothing else of the call should wait with it. `None` for a call without a device
+    /// microphone.
+    pub fn mic_switch(&self) -> Option<MicSwitch> {
+        Some(MicSwitch {
+            capture: self.capture.clone()?,
+            restart: self.restart.clone(),
+        })
     }
 
     /// The noise mode the device microphone runs (`Standard` after an `Enhanced` that could not load); `None` for a call
@@ -1913,7 +1925,8 @@ impl Call {
                 LocalTrack::Audio(track.clone()),
                 TrackPublishOptions {
                     source: TrackSource::ScreenshareAudio,
-                    // protocol/05 "No plaintext path", as the microphone.
+                    // protocol/05 "No plaintext path", as the microphone. DTX off: an application's silence is part of
+                    // its sound (see the microphone's publish for how livekit carries the choice).
                     dtx: false,
                     red: false,
                     preconnect_buffer: false,
@@ -2145,6 +2158,31 @@ impl LevelWindow {
     }
 }
 
+/// Switches a call's device microphone ([`Call::mic_switch`]). Once the switch is done the feeder's input stage starts
+/// over and measures the new room (input-stage-worklet.ts `restart`).
+#[derive(Clone)]
+pub struct MicSwitch {
+    capture: Arc<capture::Mic>,
+    restart: Arc<AtomicBool>,
+}
+
+impl MicSwitch {
+    /// Captures from `id` (`None`: the system default) in `noise`; answers the mode that runs.
+    pub async fn switch(
+        self,
+        id: Option<String>,
+        noise: NoiseMode,
+    ) -> Result<NoiseMode, MediaError> {
+        let MicSwitch { capture, restart } = self;
+        // The switch waits for the capture worker (which may load the enhanced model): never on an async worker thread.
+        let running = tokio::task::spawn_blocking(move || capture.switch(id.map(DeviceId), noise))
+            .await
+            .map_err(|e| MediaError::Audio(e.to_string()))??;
+        restart.store(true, Ordering::SeqCst);
+        Ok(running)
+    }
+}
+
 /// One microphone frame on its way to the encoder: the mute first, then the noise processor (a PCM microphone's; the
 /// device chain has run its own), then the input stage (input volume, voice-activity gate, ramp:
 /// [`crate::gate::InputStage`]), whose settings follow `input` from the next frame on. A muted or gated frame is
@@ -2155,10 +2193,16 @@ pub(crate) struct Feeder {
     input: watch::Receiver<InputConfig>,
     window: LevelWindow,
     muted_before: bool,
+    /// Set when the capture switched (another device or noise mode): the stage starts over and measures the new room.
+    restart: Arc<AtomicBool>,
 }
 
 impl Feeder {
-    pub(crate) fn new(processor: NoiseProcessor, mut input: watch::Receiver<InputConfig>) -> Self {
+    pub(crate) fn new(
+        processor: NoiseProcessor,
+        mut input: watch::Receiver<InputConfig>,
+        restart: Arc<AtomicBool>,
+    ) -> Self {
         let stage = InputStage::new(*input.borrow_and_update());
         Self {
             processor,
@@ -2166,6 +2210,7 @@ impl Feeder {
             input,
             window: LevelWindow::default(),
             muted_before: false,
+            restart,
         }
     }
 
@@ -2174,6 +2219,9 @@ impl Feeder {
     pub(crate) fn frame(&mut self, samples: &mut [i16], muted: bool) -> Option<f32> {
         if self.input.has_changed().unwrap_or(false) {
             self.stage.configure(*self.input.borrow_and_update());
+        }
+        if self.restart.swap(false, Ordering::SeqCst) {
+            self.stage.restart();
         }
         if muted {
             samples.fill(0);
@@ -3405,9 +3453,15 @@ mod gate_tests {
     };
 
     fn feeder(cfg: InputConfig) -> (Feeder, watch::Sender<InputConfig>) {
+        let (feeder, tx, _) = restartable(cfg);
+        (feeder, tx)
+    }
+
+    fn restartable(cfg: InputConfig) -> (Feeder, watch::Sender<InputConfig>, Arc<AtomicBool>) {
         let (tx, rx) = watch::channel(cfg);
         let processor = NoiseProcessor::new(NoiseMode::Off).expect("the off processor");
-        (Feeder::new(processor, rx), tx)
+        let restart = Arc::new(AtomicBool::new(false));
+        (Feeder::new(processor, rx, restart.clone()), tx, restart)
     }
 
     /// A deterministic signal source: white noise and a continuous sine, by the frame.
@@ -3550,6 +3604,26 @@ mod gate_tests {
             silent(&first),
             "the frame from before the mute is not sent after it"
         );
+    }
+
+    /// A switch to another input (input-stage-worklet.ts `restart`): the new room is measured from the start, so the
+    /// automatic line follows a noisier input within its first 100 ms instead of creeping up at 6 dB a second while the
+    /// old room's floor stays in the window; and nothing from before the switch is sent after it.
+    #[test]
+    fn a_switched_input_measures_its_room_again() {
+        let (mut feeder, _tx, restart) = restartable(VAD);
+        let mut synth = Synth::new();
+        let quiet: Vec<Vec<i16>> = (0..100).map(|_| synth.noise(-80.0)).collect();
+        send(&mut feeder, &quiet);
+        let quiet_line = feeder.stage.threshold();
+        assert!(quiet_line <= -65.0, "a quiet room's line: {quiet_line}");
+        restart.store(true, Ordering::SeqCst);
+        let noisy: Vec<Vec<i16>> = (0..10).map(|_| synth.noise(-50.0)).collect();
+        let sent = send(&mut feeder, &noisy);
+        assert!(sent.iter().all(|f| silent(f)), "the new room is not sent");
+        let line = feeder.stage.threshold();
+        assert!((line + 35.0).abs() <= 1.0, "the new room's line: {line}");
+        assert!(!restart.load(Ordering::SeqCst), "the switch was taken up");
     }
 
     /// A new input setting (a manual line lowered from 0 dB to -100 dB, then the input volume) applies from the next

@@ -330,6 +330,13 @@ impl InputStage {
         self.target = 0.0;
         self.gate.reset();
     }
+
+    /// A new capture (another device or another noise mode; input-stage-worklet.ts `restart`): silence first, and the
+    /// room is measured again from the start.
+    pub fn restart(&mut self) {
+        self.clear();
+        self.gate.reset_floor();
+    }
 }
 
 #[cfg(test)]

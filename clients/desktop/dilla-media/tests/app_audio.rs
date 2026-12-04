@@ -120,6 +120,84 @@ fn only_the_chosen_app_reaches_the_listener_encrypted() {
     let _ = std::fs::remove_dir_all(low.parent().unwrap());
 }
 
+/// Task 7 fix round 1: the microphone sends its silence with DTX, an application's sound never does (a pause in a film
+/// or a game is part of it, and a stream that drops in and out reads as broken). An application that plays digital
+/// silence is still sent at Opus's 50 frames a second, every one sealed: DTX would leave about 5 (tests/call.rs
+/// `a_closed_gate_sends_no_audio_and_speech_resumes`). This catches an SFU or a livekit bump that reads the publish's
+/// DTX choice another way (livekit 0.11 sends it as the deprecated `AddTrackRequest.disable_dtx`).
+#[test]
+#[ignore = "needs dilla-testhost (Go), the WASI core and a PipeWire session (pw-play, pactl)"]
+fn an_app_s_silence_is_sent_whole_without_dtx() {
+    if dilla_media::app_audio::sources().is_err() {
+        pipewire_missing("no PipeWire session here");
+        return;
+    }
+    let Some(sink) = NullSink::load() else {
+        pipewire_missing("no pactl / null sink here");
+        return;
+    };
+    let quiet = scratch("silence.wav");
+    silent_wav(&quiet, 60);
+    let player = Player::start(&sink.name, &quiet);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !dilla_media::app_audio::sources()
+        .unwrap()
+        .iter()
+        .any(|s| s.pid == player.id())
+    {
+        assert!(Instant::now() < deadline, "the player never appeared");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let host = start_host();
+    let (_call, alice, bob, _) = call_raw_bob();
+    let (a_dev, b_dev) = (hex(&alice.device), hex(&bob.device));
+    let room = hex(&CALL);
+    let (url, a_token) = token(&host.control, &room, &a_dev);
+    let (_, b_token) = token(&host.control, &room, &b_dev);
+    // Alice publishes no microphone: every frame she seals is the application's.
+    let mut a = Peer::listening(&url, &a_token);
+    let mut b = Peer::listening(&url, &b_token);
+    let e = alice_epoch(&alice);
+    a.epoch(&e);
+    b.epoch(&bob_epoch(&bob));
+    a.next("connected", Duration::from_secs(30));
+    b.next("connected", Duration::from_secs(30));
+    a.send(&format!("appaudio {}", player.id()));
+    let shared = a.next("appaudio", Duration::from_secs(15));
+    assert_eq!(shared["error"], Value::Null, "{shared}");
+    let a_kid = format!("{:x}", (e.own_leaf << 8) | (e.epoch & 0xff));
+    let sealed = |a: &mut Peer| {
+        a.stats()["media"]["encrypted"][&a_kid]
+            .as_u64()
+            .unwrap_or(0)
+    };
+    // The sound flows; then 2 s of it, read from Alice's own count.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while sealed(&mut a) == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the application's sound never flowed"
+        );
+    }
+    let (from, at) = (sealed(&mut a), Instant::now());
+    let mut sent = from;
+    while at.elapsed() < Duration::from_secs(2) {
+        sent = sealed(&mut a);
+    }
+    let rate = (sent - from) as f64 / at.elapsed().as_secs_f64();
+    eprintln!("an application's silence: {rate:.1} sealed frames a second");
+    assert!(
+        rate >= 40.0,
+        "{rate:.1} frames a second: the application's silence went out with DTX"
+    );
+    let s = b.stats();
+    assert_eq!(failed(&s), 0, "{s}");
+    a.send("unappaudio");
+    a.next("unappaudio", Duration::from_secs(5));
+    drop(player);
+    let _ = std::fs::remove_dir_all(quiet.parent().unwrap());
+}
+
 /// application-audio.spec.ts "native application audio without an authenticated source slot cannot fall back to
 /// plaintext": an application-audio sender whose track this call never announced for the screen-audio slot drops every
 /// frame; one that was is sealed under the screen-audio slot, and a listener opens it only as screen audio, never as a
