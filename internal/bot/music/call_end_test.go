@@ -16,7 +16,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/id"
 )
 
-// Live bugs 2026-12-04 (CT 144): when the last member leaves, dillad deletes the room and the Bot's track ends under
+// Live bugs 2026-12-04 (on a live instance): when the last member leaves, dillad deletes the room and the Bot's track ends under
 // it. That end is the call's ordinary end: it is logged call_ended (never invalid), the track stays current and the
 // queue paused (Jonas: no auto-resume, no queue clearing), and no automatic start fetches the next track from the
 // provider only to be refused at call_group_join with a WARN pair.

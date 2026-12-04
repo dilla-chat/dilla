@@ -463,7 +463,8 @@ async fn bot_play_from_enter_to_first_audio_frame_meets_g3() {
 /// one queued behind it; once both short ones must have ended (with a second to spare), the gap is the receiver's longest
 /// quiet span since the first track started. A receiver that is quiet at the end never heard the next track start.
 /// #214: the queued tracks play through the Bot's one stream (one publication, one sender), so the receiver hears both
-/// switches on the stream it first heard: no new stream, decoder or replay window per track. A run over the limit names
+/// switches on the stream it first heard: no new stream, decoder or replay window per track, and neither 5 s track is cut
+/// short (the 30 s one leads the receiver's audio no earlier than 9.9 s in). A run over the limit names
 /// its legs: the receiver's quiet and audible edges around the gap with each stream's edges near it, and the window's
 /// evidence for the receiver (`call-peer`), the host with its SFU, and the Bot.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -507,8 +508,21 @@ async fn bot_next_queued_track_gap_is_under_150_ms() {
             .await;
             assert!(queued.contains("Track added"), "{queued}");
         }
+        // The 30 s track (440 Hz) is the loudest of the receiver's last second only once both 5 s tracks (660 Hz)
+        // played out: its first reading here bounds when it started.
+        // Only after a 660 Hz reading: right after a /stop the receiver's last second can still hold the run before's 30 s
+        // track.
+        let (mut short_heard, mut long_from) = (false, None);
         while music::wall_ms() - started <= 11_000.0 {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            if long_from.is_none() {
+                let hz = bea.peak_hz().await;
+                if (hz - 660.0).abs() <= 20.0 {
+                    short_heard = true;
+                } else if short_heard && (hz - 440.0).abs() <= 20.0 {
+                    long_from = Some(music::wall_ms() - started);
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         evidence.push(window.finish());
         let after: Vec<_> = bea
@@ -535,7 +549,19 @@ async fn bot_next_queued_track_gap_is_under_150_ms() {
         // Both switches play through the stream the first track started on.
         let (_, streams) = bea.edges_raw().await;
         let heard = streams_audible_after(&streams, started);
-        eprintln!("G3 gap run {i}: {gap:.0} ms ({hz} Hz now), streams {heard:?}, edges {shown:?}");
+        eprintln!(
+            "G3 gap run {i}: {gap:.0} ms ({hz} Hz now, 440 Hz from {long_from:?} ms), streams {heard:?}, edges {shown:?}"
+        );
+        // Neither 5 s track was cut short: the 30 s one leads the receiver's audio only after two whole 5 s tracks
+        // (10 s from the first one's audible start, less what the cold first track lost to the subscription, plus about
+        // half the 1 s window the peak is taken over). A queued track whose last queued second was dropped leads at
+        // about 9.5 s.
+        let long_from = long_from.expect("440 Hz was heard by the end of the window");
+        assert!(
+            long_from >= 9_900.0,
+            "the 30 s track led the receiver's audio {long_from:.0} ms after the first track started: a 5 s track was \
+             cut short; edges {shown:?}"
+        );
         assert!(
             heard.len() == 1,
             "the queued tracks did not play through one stream: {heard:?}; each stream's: {streams:?}"

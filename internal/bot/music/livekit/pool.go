@@ -361,9 +361,9 @@ func (p *Pool) startSource(ctx context.Context, call client.Call, boundGroup id.
 			return nil, err
 		}
 		block = &reserved
-	} else {
-		_ = startStage(ctx, "counter_reserve", nil)
 	}
+	// Without a block the counter_reserve result waits for joinStream: the stream may have ended or moved meanwhile, and
+	// then the start reserves there. Every boundary still has exactly one result.
 	binding := bindingFor(call, boundGroup)
 	roomCtx, conn, generation, err := p.acquireRoom(ctx, call, binding)
 	if err == nil {
@@ -431,11 +431,19 @@ func (p *Pool) startSource(ctx context.Context, call client.Call, boundGroup id.
 	}
 
 	stream, err = p.joinStream(ctx, conn.room, generation, stream, boundGroup, initial, block, state, source)
+	var reserveErr *reserveFailure
+	reserveFailed := errors.As(err, &reserveErr)
+	if block == nil && !reserveFailed {
+		_ = startStage(ctx, "counter_reserve", nil)
+	}
 	if err != nil {
 		stopParent()
 		trackCancel()
 		_ = source.Close()
 		p.finishStarting(generation, startDone)
+		if reserveFailed {
+			return nil, startStage(ctx, "counter_reserve", err)
+		}
 		return nil, startStage(ctx, "track_publish", err)
 	}
 	unpublish := func() error { return p.releaseStream(stream, source) }

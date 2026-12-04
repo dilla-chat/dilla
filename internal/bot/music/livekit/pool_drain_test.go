@@ -210,6 +210,41 @@ func TestSkipDuringDrainStopsAtOnce(t *testing.T) {
 	}
 }
 
+// /stop during a drain closes the playback, then the draining tail (the supervisor's closePlaybackLocked order): the
+// stream hands out no sample of the next track and none of the tail after the stop, and is unpublished once.
+func TestStopDuringDrainEndsTheStream(t *testing.T) {
+	p, backend := newDrainPool(t)
+	epochs := newPoolEpochs()
+	call, group := poolCall(101, 102)
+	first, err := p.Start(context.Background(), call, group, epochs, drainTrack(t, 50))
+	if err != nil {
+		t.Fatal(err)
+	}
+	feed := streamFeed(t, backend)
+	if got := sampleIndex(t, feedSample(t, feed)); got != 0 {
+		t.Fatalf("first sample = packet %d", got)
+	}
+	next, err := p.Start(context.Background(), call, group, epochs, drainTrack(t, 5))
+	if err != nil {
+		t.Fatalf("the next track could not start while the first drained: %v", err)
+	}
+	_ = next.Close()
+	if n := backend.unpublishes(); n != 0 {
+		t.Fatalf("unpublishes with the draining tail still attached = %d, want 0", n)
+	}
+	// Between the two closes the stream still plays the tail, never the closed next track.
+	if got := sampleIndex(t, feedSample(t, feed)); got != 1 {
+		t.Fatalf("after the next track's close the stream gave packet %d, want the tail's next", got)
+	}
+	_ = first.Close()
+	if n := backend.unpublishes(); n != 1 {
+		t.Fatalf("unpublishes after /stop = %d, want the stream's 1", n)
+	}
+	if _, err := feed.NextSample(context.Background()); !errors.Is(err, io.EOF) {
+		t.Fatalf("the stopped stream's NextSample = %v, want io.EOF (nothing more of either track)", err)
+	}
+}
+
 // #214: across three queued tracks the Bot publishes one audio track once, its sender is never replaced, and the SFrame
 // counter runs on across both switches: no new counter block, so no new replay window on the receiver.
 func TestQueuedTracksShareOnePublication(t *testing.T) {

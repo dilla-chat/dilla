@@ -68,7 +68,7 @@ func callGroupJoinRows(t *testing.T, logs string) []map[string]any {
 	return out
 }
 
-// Live bugs 2026-12-04 (CT 144): the Bot's journal mixed slog JSON with Go text-log lines (everything that fell back to
+// Live bugs 2026-12-04 (on a live instance): the Bot's journal mixed slog JSON with Go text-log lines (everything that fell back to
 // slog.Default or the log package), and a warmed start logged call_group_join twice: once as text from the warm with the
 // group, once as JSON from the start with the zero group. Every Bot line is now slog JSON, and each start logs
 // call_group_join once, with the call's real group id.

@@ -535,6 +535,7 @@ mod tests {
         let len = file.metadata().unwrap().len() as usize;
         let page = 4096;
         let mut sum = 0u8;
+        let resident;
         // SAFETY: a private read-only mapping of a file this test owns, unmapped below; every read is inside it.
         unsafe {
             let fd = file.as_raw_fd();
@@ -549,13 +550,18 @@ mod tests {
             );
             assert_ne!(map, libc::MAP_FAILED);
             assert_eq!(libc::madvise(map, len, libc::MADV_RANDOM), 0);
+            // Whether the eviction took: a file system that keeps its pages in memory (tmpfs, some overlays) ignores
+            // DONTNEED, and then no read here can fault.
+            let mut residency = vec![0u8; len.div_ceil(page)];
+            assert_eq!(libc::mincore(map, len, residency.as_mut_ptr()), 0);
+            resident = residency.iter().filter(|r| *r & 1 == 1).count();
             for off in (0..len).step_by(page) {
                 sum = sum.wrapping_add(std::ptr::read_volatile(map.cast::<u8>().add(off)));
             }
             libc::munmap(map, len);
         }
         let mut out = std::io::stdout().lock();
-        writeln!(out, "\nstall-fault-child-done {sum}").unwrap();
+        writeln!(out, "\nstall-fault-child-done {sum} resident {resident}").unwrap();
         out.flush().unwrap();
         line.clear();
         let _ = stdin.read_line(&mut line);
@@ -605,13 +611,27 @@ mod tests {
         let done = stdout
             .lines()
             .map_while(Result::ok)
-            .any(|l| l.starts_with("stall-fault-child-done"));
-        assert!(done, "the faulting child never finished");
+            .find(|l| l.starts_with("stall-fault-child-done"));
+        let Some(done) = done else {
+            panic!("the faulting child never finished");
+        };
+        // Never a silent pass on a file system that cannot evict: say so.
+        let resident: usize = done
+            .rsplit(' ')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .expect("the child's residency count");
         let faults = window.major_faults_since(child.id());
         let line = window.finish();
         drop(stdin);
         let _ = child.wait();
         let _ = std::fs::remove_file(&path);
+        assert!(
+            resident < pages / 2,
+            "{resident} of {pages} pages stayed in the page cache after POSIX_FADV_DONTNEED: {} is on a file system \
+             that does not evict (tmpfs or an overlay?); point CARGO_TARGET_DIR at a disk",
+            path.display()
+        );
         let faults = faults.expect("the child is watched while it runs");
         assert!(
             faults > 0,

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/bot/client"
 	"github.com/dilla-chat/dilla/internal/bot/music"
 	"github.com/dilla-chat/dilla/internal/bot/native"
+	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/media"
 	"github.com/dilla-chat/dilla/internal/sframe"
 )
@@ -155,6 +157,81 @@ func (e *stageEpochs) StateGet(ctx context.Context, area uint64, key []byte) (na
 		return native.StateValue{}, e.reserveErr
 	}
 	return e.poolEpochs.StateGet(ctx, area, key)
+}
+
+// hookedEpochs runs onCall at the armed call number of CallMediaEpoch (the next start's revalidation).
+type hookedEpochs struct {
+	*stageEpochs
+	mu     sync.Mutex
+	calls  int
+	at     int
+	onCall func()
+}
+
+func (e *hookedEpochs) CallMediaEpoch(ctx context.Context, group id.ID) (native.CallMediaEpoch, error) {
+	e.mu.Lock()
+	e.calls++
+	run := e.calls == e.at && e.onCall != nil
+	e.mu.Unlock()
+	if run {
+		e.onCall()
+	}
+	return e.stageEpochs.CallMediaEpoch(ctx, group)
+}
+
+func (e *hookedEpochs) arm(after int, f func()) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.at, e.onCall = e.calls+after, f
+}
+
+// A start that expected to join the stream (it was under its epoch, so no block was reserved) finds the stream ended
+// meanwhile and reserves its own block there: a failed reservation is its counter_reserve stage, logged once, never
+// track_publish.
+func TestAReservationFailureAfterTheStreamEndedIsCounterReserve(t *testing.T) {
+	var logs bytes.Buffer
+	cause := errors.New("helper write refused")
+	epochs := &hookedEpochs{stageEpochs: &stageEpochs{poolEpochs: newPoolEpochs()}}
+	p, err := NewPool(time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.backend = &poolBackendStub{}
+	defer p.Close()
+	call, group := poolCall(46, 47)
+	first, err := p.Start(context.Background(), call, group, epochs, drainTrack(t, 50)) // its input ended: it drains
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The next start's second epoch read is its room revalidation, after its counter check: the playing track ends
+	// there (its stream with it) and the helper refuses writes from then on.
+	waitForSpare(t, p) // nothing reserves in the background from here on
+	epochs.arm(2, func() {
+		_ = first.Close()
+		p.mu.Lock()
+		p.spare = nil // the start must reserve afresh
+		p.mu.Unlock()
+		epochs.reserveErr = cause
+	})
+	ctx := music.WithPlaybackLogger(context.Background(), slog.New(slog.NewJSONHandler(&logs, nil)))
+	_, err = p.Start(ctx, call, group, epochs, drainTrack(t, 5))
+	var start *music.StartError
+	if !errors.As(err, &start) || start.Stage != "counter_reserve" || !errors.Is(err, cause) {
+		t.Fatalf("start = %v, want a counter_reserve StartError keeping its cause", err)
+	}
+	results := map[string]int{}
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		var row map[string]any
+		if json.Unmarshal([]byte(line), &row) != nil {
+			t.Fatalf("invalid log %q", line)
+		}
+		if stage, ok := row["stage"].(string); ok {
+			results[stage+"/"+row["level"].(string)]++
+		}
+	}
+	if results["counter_reserve/WARN"] != 1 || results["counter_reserve/INFO"] != 0 || results["track_publish/WARN"] != 0 {
+		t.Fatalf("stage results %v, want one counter_reserve failure and no track_publish one: %s", results, logs.String())
+	}
 }
 
 type stageBackend struct {

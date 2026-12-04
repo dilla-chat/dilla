@@ -120,7 +120,13 @@ func (p *Pool) newStream(ctx context.Context, room poolRoom, generation uint64, 
 // epoch, or, with no stream, publishes a new one for it. block is the start's reserved counter block, or nil when the
 // stream was already under epoch. On failure the reference is released; a failed publication ends the room.
 func (p *Pool) joinStream(ctx context.Context, room poolRoom, generation uint64, stream *liveStream, group id.ID, epoch native.CallMediaEpoch, block *counter.Range, state counter.State, source sourceLifecycle) (*liveStream, error) {
-	reserve := func() (counter.Range, error) { return p.reserveFor(ctx, state, group, epoch) }
+	reserve := func() (counter.Range, error) {
+		block, err := p.reserveFor(ctx, state, group, epoch)
+		if err != nil {
+			return counter.Range{}, &reserveFailure{err}
+		}
+		return block, nil
+	}
 	if stream != nil {
 		err := stream.keyTo(group, epoch, block, reserve)
 		if err == nil {
@@ -151,6 +157,12 @@ func (p *Pool) joinStream(ctx context.Context, room poolRoom, generation uint64,
 	p.mu.Unlock()
 	return stream, nil
 }
+
+// reserveFailure is a counter reservation that failed inside joinStream: the start reports it as its counter_reserve
+// stage, not track_publish.
+type reserveFailure struct{ error }
+
+func (e *reserveFailure) Unwrap() error { return e.error }
 
 // providerSource is a source that plays through a provider (runtime.Session). A source without one (a test's stub)
 // attaches nothing.
