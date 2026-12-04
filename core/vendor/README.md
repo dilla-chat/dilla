@@ -539,3 +539,9 @@ feature enables. Tests: `plain_styled_text_is_reported`, `a_wrapped_plain_text_i
 `a_glyph_shows_when_half_its_advance_does`, `a_row_is_listed_when_half_its_height_is`, `a_cover_in_the_middle_splits_a_row_into_pieces`
 and `a_clipped_first_row_does_not_lend_its_group` in `clients/desktop/dilla-desktop/src/automation.rs`. Keep it while the native
 goldens carry text sidecars.
+
+A drop-shadow change (live bugs #37, 2026-12-04), marked `DILLA PATCH`: in `src/window.rs`, `paint_drop_shadows` hands the
+renderers the element as `snap_bounds` snaps it (the snap `paint_quad` paints its fill at), not `cover_bounds`. The renderers
+now clip a drop shadow out of its element (gpui-pre-wgpu's fourth change, and the matching Metal and Direct3D changes), and
+`cover_bounds` (near edge floored, far edge ceiled) can be one device px larger than the fill at an off-grid offset, which
+would cut the ring's inner edge short of the box. Inset shadows keep `cover_bounds` as their clip, unchanged.

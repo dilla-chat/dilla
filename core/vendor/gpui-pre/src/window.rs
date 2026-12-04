@@ -4908,7 +4908,11 @@ impl Window {
         let scale_factor = self.scale_factor();
         let content_mask = self.snapped_content_mask();
         let opacity = self.element_opacity();
-        let element_bounds = self.cover_bounds(bounds);
+        // DILLA PATCH (core/vendor/README.md, "gpui-pre 0.3.12"): the renderers clip a drop shadow out of its element
+        // (gpui-pre-wgpu's fourth change), so the element is given with the snap its own fill is painted at (`paint_quad`'s
+        // `snap_bounds`), never `cover_bounds`, which can be a device px larger at an off-grid offset and would cut
+        // the shadow's inner edge short of the box.
+        let element_bounds = self.snap_bounds(bounds);
         let element_corner_radii = corner_radii.scale(scale_factor);
         for shadow in shadows {
             if shadow.inset {

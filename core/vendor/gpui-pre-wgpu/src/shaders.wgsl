@@ -1038,7 +1038,7 @@ fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
                                         shadow.element_corner_radii);
         alpha *= saturate(0.5 - element_distance);
     } else {
-        // DILLA PATCH (core/vendor/README.md, "gpui-pre-wgpu 0.3.12", change 2): as CSS clips an outer box-shadow out
+        // DILLA PATCH (core/vendor/README.md, "gpui-pre-wgpu 0.3.12", fourth change): as CSS clips an outer box-shadow out
         // of its border box, a drop shadow is never painted under or inside its own element. Without this a clear
         // element (a button with no fill) showed its focus ring's shadow as a fill. Same antialiased edge as above:
         // d <= -0.5 (inside the element) -> 0, d >= 0.5 (outside) -> 1.
