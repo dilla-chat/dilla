@@ -92,8 +92,10 @@ export const stage = {
   'callStage.stat.frameAudio': '{height}p · {fps} fps · audio',
   // Task 8b (README §6.6): the music player (NowPlaying), the prototype's copy. 'music.blocked.dj' is today's DJ rule (the
   // "Control music" role permission is wave C), worded like the /play refusal.
-  'music.error.operation-unavailable': "Glenn couldn't do that right now. Try again.",
-  'music.error.unavailable': "Glenn couldn't load that track. Try again or try another link.",
+  'music.error.operation-unavailable': "{bot} couldn't do that right now. Try again.",
+  'music.error.unavailable': "{bot} couldn't load that track. Try again or try another link.",
+  // The dock's row while the Bot is in the call but its player could not be read (Jonas 2026-12-04): pause and skip stay.
+  'music.unavailable': '{bot}’s player is not available right now',
   'music.region': 'Music player',
   'music.playing': 'Now playing',
   'music.paused': 'Paused',

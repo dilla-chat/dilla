@@ -258,4 +258,4 @@ All are polite, through the announcer inside settings while the workspace is ope
 - `perm.group.music='Music'`
 - `perm.group.moderation='Moderation'` (the role editor groups permissions as the prototype does: General, Moderation, Voice and Music, with Control music under Music; channel permissions keep General, Members, Text, Voice and Music)
 - `perm.music='Control music (DJ)'`
-- `perm.music.hint='Play, queue, skip, stop and set volume with Glenn in voice'`
+- `perm.music.hint='Play, queue, skip, stop and set volume with {bot} in voice'` (`{bot}`: the server's Bot by name)

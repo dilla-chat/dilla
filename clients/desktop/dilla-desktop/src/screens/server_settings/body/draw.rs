@@ -838,6 +838,8 @@ impl Body {
             }
             let mut group = div().flex().flex_col().gap(density.row_gap()).child(head);
             if shown {
+                let bot =
+                    crate::screens::bot_admin::community_bot_name(&self.state, self.community);
                 let groups: Vec<GridGroup> = PERM_GROUPS
                     .iter()
                     .map(|(group, keys)| GridGroup {
@@ -848,7 +850,7 @@ impl Body {
                             .map(|(k, bit)| GridRow {
                                 id: SharedString::from((*bit).to_string()),
                                 label: t(&format!("perm.{k}")).into(),
-                                hint: t(&format!("perm.{k}.hint")).into(),
+                                hint: crate::screens::bot_admin::perm_hint(k, &bot).into(),
                                 value: tri_of(entry.allow, entry.deny, *bit).wire(),
                                 disabled: !entry.editable || my_bits.is_some_and(|b| b & *bit == 0),
                             })

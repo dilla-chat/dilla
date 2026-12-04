@@ -113,6 +113,8 @@ pub struct NowPlaying {
     on_skip: Option<Action>,
     on_stop: Option<Action>,
     on_queue: Option<Toggle>,
+    /// The compact row's line while the Bot's player cannot be read ([`Self::unavailable`]).
+    unavailable: Option<SharedString>,
 }
 
 impl NowPlaying {
@@ -139,7 +141,15 @@ impl NowPlaying {
             on_skip: None,
             on_stop: None,
             on_queue: None,
+            unavailable: None,
         }
+    }
+
+    /// The Bot is in the call but its player could not be read (Jonas 2026-12-04): without a track, the compact row still
+    /// draws, `line` in place of the title, with play/pause and skip (they still reach the Bot).
+    pub fn unavailable(mut self, line: impl Into<SharedString>) -> Self {
+        self.unavailable = Some(line.into());
+        self
     }
 
     /// Absent: nothing plays (the idle card; the compact row is not drawn without a track).
@@ -219,7 +229,7 @@ impl NowPlaying {
         run: Option<Action>,
         toggle: bool,
     ) -> AnyElement {
-        let disabled = self.track.is_none();
+        let disabled = self.track.is_none() && self.unavailable.is_none();
         let (can, blocked) = (self.can_control, self.blocked.clone());
         let compact = self.variant == NowPlayingVariant::Compact;
         let (fg, bg) = match (toggle && !compact, disabled) {
@@ -307,7 +317,10 @@ impl NowPlaying {
 
     fn compact(self, cx: &App) -> AnyElement {
         let Some(track) = self.track.clone() else {
-            return div().into_any_element();
+            return match self.unavailable.clone() {
+                Some(words) => self.compact_unavailable(words, cx),
+                None => div().into_any_element(),
+            };
         };
         let duration = track.duration_s;
         let position = self.position_s.clamp(0.0, duration.max(0.0));
@@ -389,6 +402,64 @@ impl NowPlaying {
             EASE,
             cx,
         )
+    }
+
+    /// [`Self::compact`] while the player cannot be read: the Bot, the neutral line, play/pause and skip; no time, no bar.
+    fn compact_unavailable(self, words: SharedString, cx: &App) -> AnyElement {
+        let (toggle_icon, _) = self.toggle_icon();
+        let mut row = div().flex().items_center().gap(px(8.0)).min_w_0();
+        if let Some(bot) = &self.bot {
+            row = row.child(
+                Avatar::new((self.id.clone(), "bot"), bot.clone())
+                    .shape(AvatarShape::Bot)
+                    .size(AvatarSize::Sug),
+            );
+        }
+        let text_col = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(line(words, text::BTN, line_height(text::BTN, 1.3), color::FG_3).ellipsis());
+        let toggle = self.control(
+            (self.id.clone(), "toggle").into(),
+            toggle_icon,
+            13.0,
+            (26.0, 26.0),
+            self.on_toggle.clone(),
+            true,
+        );
+        let skip = self.control(
+            (self.id.clone(), "skip").into(),
+            IconName::SkipForward,
+            13.0,
+            (26.0, 26.0),
+            self.on_skip.clone(),
+            false,
+        );
+        let dock_row = div()
+            .id(self.id.clone())
+            .flex()
+            .flex_col()
+            .pt(px(8.0))
+            .border_t_1()
+            .border_color(color::OK_DIVIDER)
+            .child(row.child(text_col).child(toggle).child(skip));
+        rise_in(
+            dock_row,
+            (self.id.clone(), "rise"),
+            motion::PLAYER_ROW,
+            EASE,
+            cx,
+        )
+    }
+
+    fn toggle_icon(&self) -> (IconName, &SharedString) {
+        if self.playing {
+            (IconName::Pause, &self.labels.pause)
+        } else {
+            (IconName::Play, &self.labels.play)
+        }
     }
 
     /// The stage bar (NowPlaying.css `.d-np--stage`, NowPlaying.tsx's `stage` branch): 48px, the Bot's 28px square, the

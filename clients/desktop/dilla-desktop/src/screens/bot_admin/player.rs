@@ -385,24 +385,83 @@ fn control(
         Result<(), dilla_client::features::music::MusicError>,
     > + 'static,
     paused_now: bool,
+    bot: String,
 ) -> impl Fn(&mut Window, &mut App) + 'static {
     move |window: &mut Window, cx: &mut App| {
         let Some(client) = client.as_ref().and_then(std::rc::Weak::upgrade) else {
             return;
         };
         let rx = run(&client.music(), channel, paused_now);
+        let bot = bot.clone();
         window
             .spawn(cx, async move |cx| {
                 if let Ok(Err(error)) = rx.await {
-                    let key = error.toast_key();
+                    let text = toast_text(&error, &bot);
                     cx.update(|window, cx| {
-                        show_toast_in(Some(window.window_handle().window_id()), t(key), cx)
+                        show_toast_in(Some(window.window_handle().window_id()), text, cx)
                     })
                     .ok();
                 }
             })
             .detach();
     }
+}
+
+/// A refused control's toast (`MusicPlayer`'s catch), naming the community's Bot (`bot`; the fallback name while it is
+/// not known).
+fn toast_text(error: &dilla_client::features::music::MusicError, bot: &str) -> String {
+    tf(error.toast_key(), &[("bot", &bot_or_fallback(bot))])
+}
+
+/// The Bot's name for copy: the feed's, else the fallback.
+fn bot_or_fallback(bot: &str) -> String {
+    if bot.is_empty() {
+        t("serverSettings.bot.fallbackName").to_owned()
+    } else {
+        bot.to_owned()
+    }
+}
+
+/// The dock row's neutral line while the Bot is in this device's call and its player could not be read
+/// (`MusicState::Unavailable`, Jonas 2026-12-04); `None` otherwise (an idle Bot's player is read, not unavailable).
+fn unavailable_line(feed: &MusicFeed) -> Option<String> {
+    matches!(
+        feed.state.bot_admin.music.get(&feed.channel),
+        Some(MusicState::Unavailable)
+    )
+    .then(|| tf("music.unavailable", &[("bot", &bot_or_fallback(&feed.bot))]))
+}
+
+#[cfg(test)]
+fn dock_element_of(feed: &MusicFeed) -> Option<AnyElement> {
+    element(feed, NowPlayingVariant::Compact, "now-playing", false, None)
+}
+
+/// The compact row while the player cannot be read: the neutral line, the Bot, and play/pause and skip, which still reach
+/// the Bot (the playing state is not known: the toggle offers pause, as the Bot is in the call to play). A refused control
+/// says why in the toast, as ever.
+fn unavailable_row(feed: &MusicFeed, id: &'static str) -> AnyElement {
+    let line = unavailable_line(feed).unwrap_or_default();
+    NowPlaying::new(id, NowPlayingVariant::Compact, labels(0))
+        .unavailable(line)
+        .playing(true)
+        .bot(feed.bot.clone())
+        .can_control(true, t("music.blocked.dj"))
+        .on_toggle(control(
+            feed.client.clone(),
+            feed.channel,
+            |m, ch, paused| m.pause(ch, !paused, None),
+            false,
+            feed.bot.clone(),
+        ))
+        .on_skip(control(
+            feed.client.clone(),
+            feed.channel,
+            |m, ch, _| m.skip(ch, None),
+            false,
+            feed.bot.clone(),
+        ))
+        .into_any_element()
 }
 
 /// What the card calls when its queue toggle is pressed: whether the queue should now be open.
@@ -415,8 +474,12 @@ fn element(
     queue_open: bool,
     on_queue: Option<QueueToggle>,
 ) -> Option<AnyElement> {
-    let MusicState::Available(snapshot) = feed.state.bot_admin.music.get(&feed.channel)? else {
-        return None;
+    let snapshot = match feed.state.bot_admin.music.get(&feed.channel)? {
+        MusicState::Available(s) => s,
+        MusicState::Unavailable if variant == NowPlayingVariant::Compact => {
+            return Some(unavailable_row(feed, id));
+        }
+        MusicState::Unavailable => return None,
     };
     let name_of = |user: UserId| member_name(&feed.state, feed.community, user);
     let view = view_of(
@@ -441,18 +504,21 @@ fn element(
             feed.channel,
             |m, ch, paused| m.pause(ch, !paused, None),
             paused,
+            feed.bot.clone(),
         ))
         .on_skip(control(
             feed.client.clone(),
             feed.channel,
             |m, ch, _| m.skip(ch, None),
             paused,
+            feed.bot.clone(),
         ))
         .on_stop(control(
             feed.client.clone(),
             feed.channel,
             |m, ch, _| m.stop(ch, None),
             paused,
+            feed.bot.clone(),
         ));
     if let Some(volume) = view.volume {
         player = player.volume(tf("music.volume", &[("n", &volume.to_string())]));
@@ -763,7 +829,7 @@ pub fn music_card(
     .position(view.position_s)
     .playing(view.playing)
     .meta(view.meta.clone())
-    .bot(bot)
+    .bot(bot.clone())
     .can_control(view.can_control, view.blocked.clone())
     .queue(view.queue.clone(), queue_open)
     .on_toggle(control(
@@ -771,18 +837,21 @@ pub fn music_card(
         channel,
         |m, ch, paused| m.pause(ch, !paused, None),
         paused,
+        bot.clone(),
     ))
     .on_skip(control(
         client.clone(),
         channel,
         |m, ch, _| m.skip(ch, None),
         paused,
+        bot.clone(),
     ))
     .on_stop(control(
         client,
         channel,
         |m, ch, _| m.stop(ch, None),
         paused,
+        bot.clone(),
     ))
     .on_queue_toggle(move |next, _, cx| {
         open.update(cx, |o, cx| {
@@ -1038,6 +1107,86 @@ mod tests {
         );
         assert!(!stage_shows(Some(&feed), a, false), "nothing playing");
         assert!(!stage_shows(None, a, true), "not in a call with the Bot");
+    }
+
+    /// Jonas 2026-12-04: with the Bot in this device's call, an unreadable player still draws the dock's row, with a neutral
+    /// line naming the Bot, and its pause and skip.
+    #[test]
+    fn the_dock_row_draws_while_the_player_is_unavailable() {
+        use dilla_client::calls::CallPhase;
+        let (mut s, channel) = in_call(true, CallPhase::In);
+        assert!(
+            dock_element_of(&feed_of(&Arc::new(s.clone()), None, 0).unwrap()).is_none(),
+            "nothing read yet: no row"
+        );
+        s.bot_admin.music.insert(channel, MusicState::Unavailable);
+        let feed = feed_of(&Arc::new(s.clone()), None, 0).unwrap();
+        assert!(
+            dock_element_of(&feed).is_some(),
+            "unavailable: the row draws"
+        );
+        assert_eq!(
+            unavailable_line(&feed).as_deref(),
+            Some("Mr. Kim’s player is not available right now")
+        );
+        let mut idle = snapshot();
+        idle.track = None;
+        s.bot_admin
+            .music
+            .insert(channel, MusicState::Available(idle));
+        let feed = feed_of(&Arc::new(s.clone()), None, 0).unwrap();
+        assert_eq!(
+            unavailable_line(&feed),
+            None,
+            "an idle Bot's player is read, not unavailable"
+        );
+        s.bot_admin
+            .music
+            .insert(channel, MusicState::Available(snapshot()));
+        let feed = feed_of(&Arc::new(s), None, 0).unwrap();
+        assert_eq!(unavailable_line(&feed), None, "a track: the usual row");
+    }
+
+    /// The DJ permission's hint names the community's own Bot (its member row), the fallback only while it is unknown.
+    #[test]
+    fn the_music_permission_hint_names_the_bot() {
+        use crate::screens::bot_admin::{community_bot_name, perm_hint};
+        use dilla_client::calls::CallPhase;
+        let (s, _) = in_call(true, CallPhase::In);
+        let bot = community_bot_name(&s, CommunityId([7; 16]));
+        assert_eq!(bot, "Mr. Kim");
+        assert_eq!(
+            perm_hint("music", &bot),
+            "Play, queue, skip, stop and set volume with Mr. Kim in voice"
+        );
+        assert_eq!(
+            community_bot_name(&AppState::default(), CommunityId([7; 16])),
+            "Glenn"
+        );
+        assert_eq!(perm_hint("moderate", &bot), t("perm.moderate.hint"));
+    }
+
+    /// A refused control's toast names the community's own Bot, not the prototype's placeholder.
+    #[test]
+    fn a_refused_control_names_the_bot() {
+        use dilla_client::features::music::MusicError;
+        assert_eq!(
+            toast_text(&MusicError::OperationUnavailable, "Dilla Bot"),
+            "Dilla Bot couldn't do that right now. Try again."
+        );
+        assert_eq!(
+            toast_text(&MusicError::Unavailable, "Dilla Bot"),
+            "Dilla Bot couldn't load that track. Try again or try another link."
+        );
+        assert_eq!(
+            toast_text(&MusicError::Unavailable, ""),
+            "Glenn couldn't load that track. Try again or try another link.",
+            "no name known: the fallback"
+        );
+        assert_eq!(
+            toast_text(&MusicError::Forbidden, "Dilla Bot"),
+            t("music.blocked.dj")
+        );
     }
 
     #[test]

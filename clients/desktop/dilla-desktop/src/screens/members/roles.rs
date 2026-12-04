@@ -664,6 +664,7 @@ pub fn section(
             count: r.members,
         })
         .collect();
+    let bot = crate::screens::bot_admin::community_bot_name(&state, community);
     let groups: Vec<PermGroup> = view
         .permission_rows(allow)
         .into_iter()
@@ -674,7 +675,7 @@ pub fn section(
                 .map(|(k, on, lock)| PermToggle {
                     id: k.key().into(),
                     label: t(&format!("perm.{}", k.key())).into(),
-                    hint: t(&format!("perm.{}.hint", k.key())).into(),
+                    hint: crate::screens::bot_admin::perm_hint(k.key(), &bot).into(),
                     on,
                     disabled: lock.is_some(),
                     // RolesSection.tsx: the reason is drawn only on a role I may edit (a bit I do not hold).
