@@ -366,7 +366,7 @@ fn a_revoked_writer_is_refused() {
     let before = sync_rows(&a);
     assert_eq!(
         code(a.core.account_section_open(SETTINGS, &second, 2, NOW_MS)),
-        "E_CORE_INPUT",
+        "E_CORE_WRITER_REVOKED",
         "a revoked writer"
     );
     assert_eq!(
@@ -374,12 +374,80 @@ fn a_revoked_writer_is_refused() {
             a.core
                 .account_section_open(6, &before_revocation, 1, NOW_MS)
         ),
-        "E_CORE_INPUT",
+        "E_CORE_WRITER_REVOKED",
         "a section B sealed before its revocation, served after it"
     );
     assert_eq!(sync_rows(&a), before, "the refusals moved nothing");
     assert_eq!(floor_version(&a, SETTINGS), Some(1));
     assert_eq!(floor_version(&a, 6), None);
+}
+
+/// Ruling R16: a genuine section of a device the accepted own list revoked is refused with its own
+/// code, so a client can write over a copy no listed device will reopen. An unlisted writer, a
+/// signature that does not verify, or a stamp out of bounds stays `E_CORE_INPUT`, even under the
+/// revoked device's id. Nothing moves either way.
+#[test]
+fn a_section_written_by_a_revoked_device_is_refused_distinctly() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    let key = kb(&rk);
+    let mut b = enrolled_core(&a, &rk, NOW + 60);
+    let put_v2 = b.core.device_list_body().expect("B's list");
+    a.core
+        .own_device_list_update(&history(&put_v2))
+        .expect("A adopts v2");
+    let sealed = b.core.sealed_objects().expect("B's sealed objects");
+    let (root, state) = decode_strict(&sealed, |d| {
+        d.array(3)?;
+        let root = d.bytes()?.to_vec();
+        let state = d.bytes()?.to_vec();
+        d.uint()?;
+        Ok((root, state))
+    })
+    .expect("[root, state, uploaded]");
+    a.core
+        .device_list_revoke(&rk, &root, &state, &put_v2, &b.device, NOW + 120)
+        .expect("A revokes B");
+    a.core.device_list_published().expect("published");
+
+    let body = b.core.account_section_body(BLOCKS).expect("B's body");
+    let genuine = b
+        .core
+        .account_section_seal(BLOCKS, 1, &body, NOW_MS)
+        .expect("B still seals");
+    let before = sync_rows(&a);
+    assert_eq!(
+        code(a.core.account_section_apply(BLOCKS, &genuine, 1, NOW_MS)),
+        "E_CORE_WRITER_REVOKED",
+        "a section its revoked writer signed"
+    );
+
+    let ahead = b
+        .core
+        .account_section_seal(BLOCKS, 1, &body, NOW_MS + 25 * 3600 * 1000)
+        .expect("B seals ahead");
+    assert_eq!(
+        code(a.core.account_section_apply(BLOCKS, &ahead, 1, NOW_MS)),
+        "E_CORE_INPUT",
+        "a stamp out of bounds, from the revoked writer"
+    );
+
+    let mut s = parts(&plaintext(&key, BLOCKS, &genuine));
+    let stranger = SigningKey::from_bytes(&[0x3c; 32]);
+    let forged = reseal(&key, BLOCKS, &encode(&s, &stranger));
+    assert_eq!(
+        code(a.core.account_section_apply(BLOCKS, &forged, 1, NOW_MS)),
+        "E_CORE_INPUT",
+        "another key under the revoked device's id"
+    );
+    s.writer = [0x99; 16];
+    let unlisted = reseal(&key, BLOCKS, &encode(&s, &stranger));
+    assert_eq!(
+        code(a.core.account_section_apply(BLOCKS, &unlisted, 1, NOW_MS)),
+        "E_CORE_INPUT",
+        "an unlisted writer"
+    );
+    assert_eq!(sync_rows(&a), before, "the refusals moved nothing");
+    assert_eq!(floor_version(&a, BLOCKS), None);
 }
 
 #[test]

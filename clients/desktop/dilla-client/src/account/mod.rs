@@ -142,8 +142,8 @@ impl Upkeep {
             t.abort();
         }
         if let Some(engine) = lock(&self.sync).take() {
+            // Reports `Off`; a pass that ends after it writes nothing.
             engine.stop();
-            self.sync_report.send_modify(|r| r.status = SyncStatus::Off);
         }
     }
 

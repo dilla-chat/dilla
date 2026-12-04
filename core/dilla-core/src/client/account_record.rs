@@ -5,7 +5,7 @@
 //! device accepted, and only when it is above this kind's rollback floor. Bodies, K_backup and the
 //! DSK never reach an error, a log or a `Debug` rendering.
 
-use super::error::{E_CORE_INPUT, E_CORE_MLS, E_CORE_STATE, E_CORE_STORAGE};
+use super::error::{E_CORE_INPUT, E_CORE_MLS, E_CORE_STATE, E_CORE_STORAGE, E_CORE_WRITER_REVOKED};
 use super::identity::{
     IdentityRecord, Unsealed, decode_phase, load_phase, malformed, open_sealed, ready, seal,
 };
@@ -655,10 +655,11 @@ fn put_floor(
     Ok(())
 }
 
-/// The in-unit checks of an unsealed section: its writer is listed and unrevoked in the newest
-/// own device list this device accepted, and the signature verifies under that entry's DSK (else
-/// `E_CORE_INPUT`). False when its stamp is at or below this kind's floor; otherwise the floor
-/// rises to it and the clock merges with it, and true.
+/// The in-unit checks of an unsealed section: its writer is listed in the newest own device list
+/// this device accepted and the signature verifies under that entry's DSK (else `E_CORE_INPUT`),
+/// and the entry is not revoked (else `E_CORE_WRITER_REVOKED`: a genuine section of a device since
+/// removed). False when its stamp is at or below this kind's floor; otherwise the floor rises to it
+/// and the clock merges with it, and true.
 fn admit(
     u: &crate::mls::UnitScope<'_>,
     rec: &IdentityRecord,
@@ -669,8 +670,7 @@ fn admit(
     let accepted = DeviceList::decode(&rec.device_list).map_err(|_| malformed(schema::IDENTITY))?;
     let entry = accepted
         .lookup(&DeviceId::from_bytes(s.writer))
-        .filter(|e| e.revoked_at.is_none())
-        .ok_or_else(|| input("the section writer is not a listed, unrevoked device"))?;
+        .ok_or_else(|| input("the section writer is not a listed device"))?;
     let verified = VerifyingKey::from_bytes(&entry.dsk_pub).is_ok_and(|k| {
         k.verify_strict(
             &signed_part(kind, s.version, &s.writer, s.wall, s.counter, &s.body),
@@ -680,6 +680,13 @@ fn admit(
     });
     if !verified {
         return Err(input("the section signature does not verify"));
+    }
+    // Only a section its revoked writer really signed is told apart: anything else stays E_CORE_INPUT.
+    if entry.revoked_at.is_some() {
+        return Err(ClientError::new(
+            E_CORE_WRITER_REVOKED,
+            "the section writer is a revoked device",
+        ));
     }
     let stamp = (s.version, s.wall, s.counter);
     let floor = u.with_conn(|c| {

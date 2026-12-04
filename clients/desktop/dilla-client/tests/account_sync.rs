@@ -207,6 +207,13 @@ impl Fake {
     fn store(&self, kind: u8, object: Vec<u8>, version: u64) {
         lock(&self.sections).insert(kind, (object, version));
     }
+    /// How many times the engine read its own device list again.
+    fn lists(&self) -> usize {
+        lock(&self.log)
+            .iter()
+            .filter(|(m, _, _)| *m == "LIST")
+            .count()
+    }
     fn version(&self, kind: u8) -> Option<u64> {
         lock(&self.sections).get(&kind).map(|s| s.1)
     }
@@ -477,6 +484,11 @@ async fn a_lost_race_is_merged_and_retried_three_times_a_tick() {
             vec![BLOCKS],
             "the lost section waits for the next tick"
         );
+        assert_eq!(
+            engine.status(),
+            SyncStatus::Syncing,
+            "a lost race waits, it has not failed"
+        );
         let blocked = lock(&core).blocked_users().unwrap();
         assert!(
             holds_user(&blocked, &bjorn_id),
@@ -529,7 +541,11 @@ async fn a_rate_limited_section_waits_out_its_retry_after() {
         lock(&core).block_user(&[9; 16], now_s()).unwrap();
 
         let report = tick(&engine, start).await;
-        assert_eq!(report.status, SyncStatus::Failed("E_RATE_LIMITED".into()));
+        assert_eq!(
+            report.status,
+            SyncStatus::Syncing,
+            "waiting out retry_after_ms is pending, not failed"
+        );
         assert_eq!(fake.puts_of(READ), 1);
         assert_eq!(fake.puts_of(BLOCKS), 1, "the other kinds go on");
         assert_eq!(
@@ -538,8 +554,13 @@ async fn a_rate_limited_section_waits_out_its_retry_after() {
             "a rate-limited section stays dirty"
         );
 
+        // A fetch between the ticks leaves the pending section pending.
+        let before = engine.report().borrow().passes;
+        engine.fetch();
+        assert_eq!(passed(&engine, before).await.status, SyncStatus::Syncing);
+
         // 60 s and 120 s later: still inside the 150 s.
-        tick(&engine, start).await;
+        assert_eq!(tick(&engine, start).await.status, SyncStatus::Syncing);
         tick(&engine, start).await;
         assert_eq!(
             fake.puts_of(READ),
@@ -583,9 +604,22 @@ async fn a_newer_copy_that_does_not_open_is_never_written_over() {
         let report = passed(&engine, before).await;
         assert_eq!(report.status, SyncStatus::Failed("E_CORE_INPUT".into()));
 
+        // A fetch between the ticks keeps the stall: it does not clear by waiting.
+        let before = engine.report().borrow().passes;
+        engine.fetch();
+        assert_eq!(
+            passed(&engine, before).await.status,
+            SyncStatus::Failed("E_CORE_INPUT".into())
+        );
+
         lock(&core).mark_read(&group, seqs[1], now_s()).unwrap();
         let report = tick(&engine, start).await;
         assert_eq!(report.status, SyncStatus::Failed("E_CORE_INPUT".into()));
+        assert_eq!(
+            fake.lists(),
+            1,
+            "a refused version reads the own device list once, not on every try"
+        );
         assert_eq!(
             fake.puts_of(READ),
             0,
@@ -722,7 +756,7 @@ async fn a_second_device_sees_a_read_marker_after_the_nudge() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn a_device_without_the_key_never_syncs() {
-    let (host, ada, bjorn, _c) = people("sync-off").await;
+    let (_host, ada, bjorn, _c) = people("sync-off").await;
     // An older release's device: its store has no K_backup.
     {
         let conn = dilla_client::store::open_connection(&ada.cfg, ada.kc.as_ref()).unwrap();
@@ -743,18 +777,161 @@ async fn a_device_without_the_key_never_syncs() {
         .unwrap()
         .expect("a blocks bjorn");
     a.sync_tick_now();
+    // A later ready decides again, and still nothing starts.
+    a.disconnect();
+    a.reconnect();
+    tokio::time::timeout(WAIT, a.sync_reports().wait_for(|r| r.readies >= 2))
+        .await
+        .expect("the second ready's backup pass decided")
+        .unwrap();
     assert_eq!(a.sync_status(), SyncStatus::Off);
     assert_eq!(a.sync_reports().borrow().passes, 0, "no pass ever ran");
+}
+
+/// Review Minor 1: both devices change the same section in the same tick (A blocks Björn, B blocks another user); the
+/// real instance's compare-and-swap refuses one of them, which merges the other's copy and writes again. Both end with
+/// both blocks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn two_devices_changing_one_section_at_once_both_keep_their_change() {
+    let (host, mut ada, bjorn, _c) = people("sync-same").await;
+    let (b, _root) = second_device(&host, &mut ada, "sync-same").await;
+    let a = start(&ada).await;
+    for client in [&a, &b] {
+        tokio::time::timeout(WAIT, client.sync_reports().wait_for(|r| r.passes >= 1))
+            .await
+            .expect("the first fetch ran")
+            .unwrap();
+    }
+    let other = [0x5e; 16];
+    a.blocks()
+        .block(UserId(bjorn.user_id))
+        .await
+        .unwrap()
+        .expect("a blocks bjorn");
+    b.blocks()
+        .block(UserId(other))
+        .await
+        .unwrap()
+        .expect("b blocks another user");
+    a.sync_tick_now();
+    b.sync_tick_now();
+
+    let (ca, cb) = (a.core_handle(), b.core_handle());
+    for (who, client, core) in [("a", &a, &ca), ("b", &b, &cb)] {
+        after_passes(client, &format!("{who} to hold both blocks"), || {
+            blocks(core, &bjorn.user_id) && blocks(core, &other)
+        })
+        .await;
+    }
+}
+
+/// Ruling R16: device C writes the read markers and is then revoked; A, which never opened C's copy, finds it written
+/// by a revoked device, rewrites it from its own state at the served version + 1 on its next tick, and B then follows
+/// A's marker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_kind_last_written_by_a_revoked_device_is_rewritten() {
+    let (host, mut ada, bjorn, c) = people("sync-revoked").await;
+    let (b, _root_b) = second_device(&host, &mut ada, "sync-revoked-b").await;
+    let (cdev, _root_c) = second_device(&host, &mut ada, "sync-revoked-c").await;
+    let a = start(&ada).await;
+    let poster = start(&bjorn).await;
+    let ch = general(&a, c).await;
+    for client in [&b, &cdev, &poster] {
+        general(client, c).await;
+    }
+    for client in [&a, &b, &cdev, &poster] {
+        client
+            .open_channel(ch)
+            .await
+            .unwrap()
+            .expect("#general opens");
+    }
+    let bodies = ["one".to_owned(), "two".to_owned(), "three".to_owned()];
+    let seqs = posts(&cdev, &poster, ch, &bodies).await;
+    for (who, client) in [("a", &a), ("b", &b)] {
+        wait_for(client, WAIT, &format!("{who} to count three unread"), |s| {
+            s.unread_of(ch) == 3
+        })
+        .await;
+    }
+
+    // A is away while C writes its markers (only the first post read), so A never opens C's copy.
+    a.disconnect();
+    let c_core = cdev.core_handle();
+    let group = GroupRow::decode_all(&lock(&c_core).groups().unwrap())
+        .unwrap()
+        .into_iter()
+        .find(|g| g.kind == 0 && g.target_id == ch.0)
+        .expect("c holds #general's text group")
+        .group_id;
+    lock(&c_core).mark_read(&group, seqs[0], now_s()).unwrap();
+    cdev.sync_tick_now();
+    wait_for(&b, WAIT, "b to follow c's marker", |s| s.unread_of(ch) == 2).await;
     let http = ReqwestHttp::new(
         url::Url::parse(&host.public).unwrap(),
         AuthToken::new(ada.token.as_str()),
     )
     .unwrap();
-    for kind in [4u8, 5, 6, 7] {
-        let reply = http
-            .call::<r::GetSection>(&[&kind.to_string()], NoBody)
-            .await
-            .expect("get section");
-        assert_eq!(reply.status, 404, "kind {kind} was never written");
+    let served = section_version(&http, READ).await.expect("c's copy");
+
+    // B revokes C.
+    let c_id = cdev.state().borrow().account.device_id.expect("c's id");
+    b.devices()
+        .revoke(
+            c_id,
+            Some(zeroize::Zeroizing::new(ada.recovery_key.clone())),
+        )
+        .await
+        .expect("the client answers")
+        .expect("b revokes c");
+    drop(cdev);
+
+    // A comes back (its ready reads the revoking list), reads #general, and ticks.
+    let (readies, passes) = {
+        let r = a.sync_reports().borrow().clone();
+        (r.readies, r.passes)
+    };
+    a.reconnect();
+    tokio::time::timeout(
+        WAIT,
+        a.sync_reports()
+            .wait_for(|r| r.readies > readies && r.passes > passes),
+    )
+    .await
+    .expect("a's ready after coming back")
+    .unwrap();
+    a.focus(Some(ch));
+    wait_for(&a, WAIT, "a to read #general", |s| s.unread_of(ch) == 0).await;
+    a.sync_tick_now();
+    wait_for(&b, WAIT, "b's unread to follow a's rewrite", |s| {
+        s.unread_of(ch) == 0
+    })
+    .await;
+    assert_eq!(
+        section_version(&http, READ).await,
+        Some(served + 1),
+        "a wrote over the revoked device's copy at the served version + 1"
+    );
+}
+
+/// The version of the instance's copy of section `kind`, `None` when none is stored.
+async fn section_version(http: &ReqwestHttp, kind: u8) -> Option<u64> {
+    let reply = http
+        .call::<r::GetSection>(&[&kind.to_string()], NoBody)
+        .await
+        .expect("get section");
+    if reply.status == 404 {
+        return None;
     }
+    Some(
+        decode_strict(&reply.body, |d| {
+            d.array_len()?;
+            d.bytes()?;
+            d.uint()?;
+            d.uint()
+        })
+        .expect("[object, created, version]"),
+    )
 }

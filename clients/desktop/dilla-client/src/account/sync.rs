@@ -7,8 +7,9 @@
 //! - **Fetch**, when it starts (on a ready), on every later ready, and on every op 13 `account_changed` nudge: the index
 //!   (`GET /v1/backups/index`) names each section's version; each section newer than the one this device last took is
 //!   fetched and handed to the core's `account_section_apply`, the one unit that opens it, checks its writer, signature
-//!   and clock, merges it and raises the floor. What changed goes to the [`SyncSink`]. A section the core refuses gets
-//!   one more try after this device reads its own device list again (its writer may have enrolled since).
+//!   and clock, merges it and raises the floor. What changed goes to the [`SyncSink`]. A refusal that a fresher own
+//!   device list could change gets one more try (once per served version) after this device reads that list again
+//!   (its writer may have enrolled since).
 //! - **Upload**, only on the fixed tick ([`SYNC_TICK`], aligned to the engine's start, so a run of changes within one
 //!   tick is one PUT): each section the core calls dirty is sealed at `served + 1` and written with
 //!   `If-Match: "<served>"` (`If-None-Match: *` when none is stored). On a 409 the newer copy is fetched and applied,
@@ -18,14 +19,18 @@
 //!
 //! - write over a copy it could not open: a newer section `account_section_apply` refuses (a clock beyond the skew
 //!   bound, a writer this device does not list) leaves that kind unwritten and the status [`SyncStatus::Failed`] with the
-//!   core's code, until a later tick or nudge opens it (compare-and-swap names only the version this device applied);
+//!   core's code, until a later tick or nudge opens it (compare-and-swap names only the version this device applied).
+//!   The one exception is a copy its writer signed before that device was revoked (`E_CORE_WRITER_REVOKED`, confirmed
+//!   after reading the own device list again): no listed device will ever open it, so this device rewrites the kind
+//!   from its own state at `served + 1` on the next tick, under the usual compare-and-swap;
 //! - retry a section the instance rate-limited (`429 E_RATE_LIMITED`, the sections' own daily budget) before its
-//!   `retry_after_ms`: the section stays dirty and the other kinds go on;
+//!   `retry_after_ms`: the section stays dirty (the status `Syncing`, not failed) and the other kinds go on;
 //! - pass a cached time: every seal and apply takes the wall clock as it is then;
 //! - log a body, a key, a setting, a user, a group or a name: only kind numbers, versions, sizes and codes.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use tokio::sync::{mpsc, watch};
@@ -71,13 +76,15 @@ enum Cmd {
 /// The engine of one device. Dropping it (or [`SyncEngine::stop`]) ends its task.
 pub struct SyncEngine {
     cmds: mpsc::UnboundedSender<Cmd>,
-    report: watch::Receiver<SyncReport>,
+    report: watch::Sender<SyncReport>,
+    /// Set by [`SyncEngine::stop`] before it reports `Off`: a pass that ends after it writes nothing.
+    stopped: Arc<AtomicBool>,
     task: tokio::task::AbortHandle,
 }
 
 impl Drop for SyncEngine {
     fn drop(&mut self) {
-        self.task.abort();
+        self.stop();
     }
 }
 
@@ -98,7 +105,7 @@ impl SyncEngine {
     ) -> Self {
         report.send_modify(|r| r.status = SyncStatus::Syncing);
         let (cmds, rx) = mpsc::unbounded_channel();
-        let receiver = report.subscribe();
+        let stopped = Arc::new(AtomicBool::new(false));
         let mut ticks = tokio::time::interval_at(Instant::now() + SYNC_TICK, SYNC_TICK);
         // A tick missed while a pass ran is skipped, never bunched: the next one stays on the start's grid.
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -106,13 +113,16 @@ impl SyncEngine {
             core,
             port,
             sink,
-            report,
+            report: report.clone(),
+            stopped: stopped.clone(),
             kinds: BTreeMap::new(),
+            index_failed: None,
         };
         let task = tokio::spawn(worker.run(rx, ticks)).abort_handle();
         Self {
             cmds,
-            report: receiver,
+            report,
+            stopped,
             task,
         }
     }
@@ -133,25 +143,46 @@ impl SyncEngine {
 
     /// The status and the count of finished passes, as they change.
     pub fn report(&self) -> watch::Receiver<SyncReport> {
-        self.report.clone()
+        self.report.subscribe()
     }
 
-    /// Ends the engine's task; a pass under way stops at its next await.
+    /// Ends the engine's task and reports [`SyncStatus::Off`]; a pass under way stops at its next await, and one that
+    /// ends meanwhile does not write over the `Off`.
     pub fn stop(&self) {
+        // Set before `Off` is written, and read by the worker under the report's lock: whichever of the two writes
+        // comes last, the report says `Off`.
+        self.stopped.store(true, Ordering::Release);
         self.task.abort();
+        self.report.send_modify(|r| r.status = SyncStatus::Off);
     }
 }
 
 /// What the engine knows of one section kind.
 #[derive(Default)]
 struct KindState {
-    /// The version of the instance's copy this device last applied (or wrote): the compare-and-swap precondition.
-    /// `None`: no copy is stored, as far as this device knows.
+    /// The version of the instance's copy this device last applied (or wrote, or found written by a revoked device):
+    /// the compare-and-swap precondition. `None`: no copy is stored, as far as this device knows.
     applied: Option<u64>,
-    /// A newer copy the core refused to open, at this version: never written over until it opens.
-    refused: Option<u64>,
-    /// A 429 holds this kind back until then.
+    /// A newer copy the core refused to open, at this version, with the core's code: never written over until it
+    /// opens. Waiting does not clear it, so the status is `Failed`.
+    stalled: Option<(u64, Undone)>,
+    /// The version for which this device already read its own device list again after a refusal.
+    list_read_for: Option<u64>,
+    /// The copy at `applied` was written by a device since revoked: no listed device will open it, so this device
+    /// writes its own section over it on the next tick, changed here or not.
+    rewrite: bool,
+    /// A 429 holds this kind back until then (pending, not failed).
     retry_at: Option<Instant>,
+    /// Every round of the last tick was lost to other devices (pending).
+    contended: bool,
+    /// The last attempt's failure (a network or core error), cleared by the next success.
+    failed: Option<Undone>,
+}
+
+impl KindState {
+    fn pending(&self) -> bool {
+        self.retry_at.is_some() || self.contended || self.rewrite
+    }
 }
 
 /// A step that left its section undone: the stable code for the status.
@@ -162,7 +193,10 @@ struct Worker {
     port: Arc<dyn ReadyPort>,
     sink: Arc<dyn SyncSink>,
     report: watch::Sender<SyncReport>,
+    stopped: Arc<AtomicBool>,
     kinds: BTreeMap<u8, KindState>,
+    /// The last index read failed (cleared by the next that succeeds).
+    index_failed: Option<Undone>,
 }
 
 fn now_ms() -> u64 {
@@ -178,6 +212,16 @@ fn api_code(e: &ApiError) -> Undone {
         e.code.clone()
     }
 }
+
+/// A refusal that a fresher own device list could change: an unlisted writer (one enrolled since) is `E_CORE_INPUT`,
+/// which also covers a stamp out of bounds or a bad signature; a revoked one is told apart.
+fn list_related(code: &str) -> bool {
+    code == E_CORE_INPUT || code == E_CORE_WRITER_REVOKED
+}
+
+const E_CORE_INPUT: &str = "E_CORE_INPUT";
+/// The core's refusal of a section its writer signed but the accepted own device list revokes (protocol/06).
+const E_CORE_WRITER_REVOKED: &str = "E_CORE_WRITER_REVOKED";
 
 /// A core call: its code on a refusal, `E_CORE_POISONED` when the core cannot be used.
 async fn core<T: Send + 'static>(
@@ -228,36 +272,67 @@ impl Worker {
         }
     }
 
-    /// One pass, fetch or upload, reported: `Syncing` while it runs, then `Idle` or the first failure's code.
+    /// One pass, fetch or upload, then the status of the whole engine (not of this pass alone).
     async fn pass(&mut self, upload: bool) {
-        self.report.send_modify(|r| r.status = SyncStatus::Syncing);
-        let failures = if upload {
-            self.upload_dirty().await
+        self.publish(|r| r.status = SyncStatus::Syncing);
+        if upload {
+            self.upload_pending().await;
         } else {
-            self.fetch().await
-        };
-        let status = match failures.into_iter().next() {
-            None => SyncStatus::Idle {
-                last: SystemTime::now(),
-            },
-            Some(code) => SyncStatus::Failed(code),
-        };
-        self.report.send_modify(|r| {
+            self.fetch().await;
+        }
+        let status = self.status();
+        self.publish(|r| {
             r.status = status;
             r.passes += 1;
         });
     }
 
+    /// Writes the report unless the engine was stopped (its `Off` stands).
+    fn publish(&self, f: impl FnOnce(&mut SyncReport)) {
+        self.report.send_if_modified(|r| {
+            if self.stopped.load(Ordering::Acquire) {
+                return false;
+            }
+            f(r);
+            true
+        });
+    }
+
+    /// `Failed` while something will not clear by waiting (a copy this device cannot open, a failed read or write);
+    /// `Syncing` while a kind waits (a 429's `retry_after_ms`, a lost race, a rewrite due); else `Idle`.
+    fn status(&self) -> SyncStatus {
+        let failure = self.index_failed.clone().or_else(|| {
+            self.kinds.values().find_map(|k| {
+                k.stalled
+                    .as_ref()
+                    .map(|(_, code)| code.clone())
+                    .or_else(|| k.failed.clone())
+            })
+        });
+        if let Some(code) = failure {
+            SyncStatus::Failed(code)
+        } else if self.kinds.values().any(KindState::pending) {
+            SyncStatus::Syncing
+        } else {
+            SyncStatus::Idle {
+                last: SystemTime::now(),
+            }
+        }
+    }
+
     /// The index, then every section newer than the one applied here.
-    async fn fetch(&mut self) -> Vec<Undone> {
+    async fn fetch(&mut self) {
         let rows = match self.port.index().await {
-            Ok(rows) => rows,
+            Ok(rows) => {
+                self.index_failed = None;
+                rows
+            }
             Err(e) => {
                 log::warn!("account sync: the index read failed ({})", api_code(&e));
-                return vec![api_code(&e)];
+                self.index_failed = Some(api_code(&e));
+                return;
             }
         };
-        let mut failures = Vec::new();
         for kind in SECTION_KINDS {
             let served = rows
                 .iter()
@@ -269,46 +344,59 @@ impl Worker {
                 // Nothing stored (or no longer): the next write creates it.
                 None => {
                     state.applied = None;
-                    state.refused = None;
+                    state.stalled = None;
+                    state.rewrite = false;
                 }
                 Some(v) if state.applied.is_some_and(|a| a >= v) => {}
                 Some(_) => {
-                    if let Err(code) = self.pull(kind).await {
-                        failures.push(code);
-                    }
+                    let _ = self.pull(kind).await;
                 }
             }
         }
-        failures
     }
 
-    /// Fetches section `kind` and applies it at this moment's time. A copy the core refuses is remembered as refused
-    /// (and never written over); a missing one is forgotten.
+    /// Fetches section `kind` and applies it at this moment's time.
+    ///
+    /// A refusal that a fresher own device list could change is tried once more after reading that list (once per
+    /// served version). A copy its revoked writer signed is then taken as known: this device rewrites it from its own
+    /// state at the next tick. Any other refused copy stalls the kind (never written over); a missing one is forgotten.
     async fn pull(&mut self, kind: u8) -> Result<(), Undone> {
-        let served = self.port.get_versioned(kind).await.map_err(|e| {
-            log::warn!("account sync: kind {kind} read failed ({})", api_code(&e));
-            api_code(&e)
-        })?;
-        let state = self.kinds.entry(kind).or_default();
+        let served = match self.port.get_versioned(kind).await {
+            Ok(served) => served,
+            Err(e) => {
+                log::warn!("account sync: kind {kind} read failed ({})", api_code(&e));
+                self.kinds.entry(kind).or_default().failed = Some(api_code(&e));
+                return Err(api_code(&e));
+            }
+        };
         let Some(served) = served else {
+            let state = self.kinds.entry(kind).or_default();
             state.applied = None;
-            state.refused = None;
+            state.stalled = None;
+            state.rewrite = false;
+            state.failed = None;
             return Ok(());
         };
         let version = served.version;
         let size = served.object.len();
         let object = Arc::new(served.object);
         let mut applied = self.apply(kind, &object, version).await;
-        if applied.is_err() && self.port.refresh_own_list().await.is_ok() {
-            // A writer enrolled since this device last read its own device list is not listed here yet: with the list
-            // read again, the section gets one more try.
-            applied = self.apply(kind, &object, version).await;
+        if let Err(code) = &applied
+            && list_related(code)
+            && self.kinds.entry(kind).or_default().list_read_for != Some(version)
+        {
+            self.kinds.entry(kind).or_default().list_read_for = Some(version);
+            if self.port.refresh_own_list().await.is_ok() {
+                applied = self.apply(kind, &object, version).await;
+            }
         }
         let state = self.kinds.entry(kind).or_default();
         match applied {
             Ok(changed) => {
                 state.applied = Some(version);
-                state.refused = None;
+                state.stalled = None;
+                state.rewrite = false;
+                state.failed = None;
                 log::debug!("account sync: kind {kind} v{version} ({size} bytes) applied");
                 // `None`: at or below this kind's floor (this device's own upload, or an older copy).
                 if let Some(changed) = changed {
@@ -316,8 +404,18 @@ impl Worker {
                 }
                 Ok(())
             }
+            Err(code) if code == E_CORE_WRITER_REVOKED => {
+                state.applied = Some(version);
+                state.stalled = None;
+                state.rewrite = true;
+                state.failed = None;
+                log::info!(
+                    "account sync: kind {kind} v{version} was written by a revoked device; it is rewritten"
+                );
+                Ok(())
+            }
             Err(code) => {
-                state.refused = Some(version);
+                state.stalled = Some((version, code.clone()));
                 log::warn!("account sync: kind {kind} v{version} ({size} bytes) refused ({code})");
                 Err(code)
             }
@@ -338,55 +436,73 @@ impl Worker {
         .await
     }
 
-    /// Every dirty section, sealed and written; each one's failure is its own.
-    async fn upload_dirty(&mut self) -> Vec<Undone> {
+    /// Every dirty section, and every one due a rewrite, sealed and written.
+    async fn upload_pending(&mut self) {
         let dirty = match core(&self.core, |c| c.account_section_dirty()).await {
             Ok(d) => d,
-            Err(code) => return vec![code],
+            Err(code) => {
+                // Not one kind's: kept on the first section until a tick reads the dirty set again.
+                self.kinds.entry(SECTION_KINDS[0]).or_default().failed = Some(code);
+                return;
+            }
         };
-        let mut failures = Vec::new();
-        for kind in dirty.into_iter().filter(|k| SECTION_KINDS.contains(k)) {
-            if let Err(code) = self.upload(kind).await {
-                failures.push(code);
+        for kind in SECTION_KINDS {
+            let due = self.kinds.get(&kind).is_some_and(|k| k.rewrite);
+            if dirty.contains(&kind) || due {
+                self.upload(kind).await;
             }
         }
-        failures
     }
 
-    async fn upload(&mut self, kind: u8) -> Result<(), Undone> {
+    async fn upload(&mut self, kind: u8) {
         let state = self.kinds.entry(kind).or_default();
         if state.retry_at.is_some_and(|at| Instant::now() < at) {
-            return Err("E_RATE_LIMITED".to_owned());
+            return;
         }
         state.retry_at = None;
+        state.contended = false;
         // A newer copy this device could not open is never written over: open it first, or wait.
-        if state.refused.is_some() {
-            self.pull(kind).await?;
+        if state.stalled.is_some() && self.pull(kind).await.is_err() {
+            return;
         }
         for _ in 0..ROUNDS {
             let expected = self.kinds.entry(kind).or_default().applied;
             let version = expected.unwrap_or(0).saturating_add(1);
-            let stored = core(&self.core, move |c| {
+            let sealed = core(&self.core, move |c| {
                 let body = Zeroizing::new(c.account_section_body(kind)?);
                 c.account_section_seal(kind, version, &body, now_ms())
             })
-            .await?;
+            .await;
+            let stored = match sealed {
+                Ok(stored) => stored,
+                Err(code) => {
+                    self.kinds.entry(kind).or_default().failed = Some(code);
+                    return;
+                }
+            };
             match self.port.put_cas(kind, &stored, expected).await {
                 Ok(stored_version) => {
                     log::debug!(
                         "account sync: kind {kind} v{stored_version} ({} bytes) written",
                         stored.len()
                     );
-                    self.kinds.entry(kind).or_default().applied = Some(stored_version);
-                    return core(&self.core, move |c| {
+                    let done = core(&self.core, move |c| {
                         c.account_section_uploaded(kind, version)
                     })
                     .await;
+                    let state = self.kinds.entry(kind).or_default();
+                    state.applied = Some(stored_version);
+                    state.rewrite = false;
+                    state.failed = done.err();
+                    return;
                 }
                 Err(e) if e.status == 409 => {
-                    // Another device wrote first: take its copy, then seal again over it.
+                    // Another device wrote first: take its copy (or find it written by a revoked device), then seal
+                    // again over it.
                     log::debug!("account sync: kind {kind} v{version} lost a race");
-                    self.pull(kind).await?;
+                    if self.pull(kind).await.is_err() {
+                        return;
+                    }
                 }
                 Err(e) if e.status == 429 => {
                     let wait = e
@@ -397,15 +513,102 @@ impl Worker {
                         wait.as_millis()
                     );
                     self.kinds.entry(kind).or_default().retry_at = Some(Instant::now() + wait);
-                    return Err("E_RATE_LIMITED".to_owned());
+                    return;
                 }
                 Err(e) => {
                     log::warn!("account sync: kind {kind} write failed ({})", api_code(&e));
-                    return Err(api_code(&e));
+                    self.kinds.entry(kind).or_default().failed = Some(api_code(&e));
+                    return;
                 }
             }
         }
         // Lost every round to other devices this tick: still dirty, the next tick tries again.
-        Ok(())
+        self.kinds.entry(kind).or_default().contended = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::account::backups::{BackupError, BackupPort, IndexRow, OwnList, Sealed, Versioned};
+
+    /// A port whose index read never answers, so the engine's first pass stays under way.
+    struct Stuck;
+
+    #[async_trait::async_trait]
+    impl BackupPort for Stuck {
+        async fn list(&self) -> Result<Vec<u8>, ApiError> {
+            unreachable!()
+        }
+        async fn get(&self, _: u8) -> Result<Option<Vec<u8>>, ApiError> {
+            unreachable!()
+        }
+        async fn put(&self, _: u8, _: &[u8]) -> Result<(), ApiError> {
+            unreachable!()
+        }
+        async fn sealed(&self) -> Result<Sealed, BackupError> {
+            unreachable!()
+        }
+        async fn state_current(&self) -> Result<bool, BackupError> {
+            unreachable!()
+        }
+        async fn mark_uploaded(&self) -> Result<(), BackupError> {
+            unreachable!()
+        }
+        async fn index(&self) -> Result<Vec<IndexRow>, ApiError> {
+            std::future::pending().await
+        }
+        async fn get_versioned(&self, _: u8) -> Result<Option<Versioned>, ApiError> {
+            unreachable!()
+        }
+        async fn put_cas(&self, _: u8, _: &[u8], _: Option<u64>) -> Result<u64, ApiError> {
+            unreachable!()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ReadyPort for Stuck {
+        async fn refresh_own_list(&self) -> Result<OwnList, BackupError> {
+            unreachable!()
+        }
+        async fn identity_ready(&self) -> bool {
+            true
+        }
+    }
+
+    fn memory_core() -> CoreHandle {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        Arc::new(std::sync::Mutex::new(
+            dilla_core::client::ClientCore::open(Arc::new(std::sync::Mutex::new(conn))).unwrap(),
+        ))
+    }
+
+    /// Review Minor 3: stopping reports `Off`, and a pass that ends after the stop (its last write races the abort)
+    /// writes nothing over it.
+    #[tokio::test]
+    async fn a_stopped_engine_reports_off_and_a_late_pass_does_not_undo_it() {
+        let core = memory_core();
+        let engine = SyncEngine::start(core.clone(), Arc::new(Stuck), Arc::new(NoSink));
+        assert_eq!(engine.status(), SyncStatus::Syncing);
+        engine.stop();
+        assert_eq!(engine.status(), SyncStatus::Off);
+
+        let late = Worker {
+            core,
+            port: Arc::new(Stuck),
+            sink: Arc::new(NoSink),
+            report: engine.report.clone(),
+            stopped: engine.stopped.clone(),
+            kinds: BTreeMap::new(),
+            index_failed: None,
+        };
+        late.publish(|r| {
+            r.status = SyncStatus::Idle {
+                last: SystemTime::now(),
+            };
+            r.passes += 1;
+        });
+        assert_eq!(engine.status(), SyncStatus::Off);
+        assert_eq!(engine.report().borrow().passes, 0);
     }
 }
