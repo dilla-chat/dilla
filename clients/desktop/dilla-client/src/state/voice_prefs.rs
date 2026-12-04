@@ -2,7 +2,10 @@
 //! test and the audio notices the Voice section shows. Nothing here holds key material.
 
 use crate::features::voice_prefs::VoiceValues;
-use crate::features::voice_prefs::gate::AUTO_START_DB;
+
+/// The automatic line before any room noise was measured: `dilla_media::gate::AUTO_START_DB` (this crate does not link
+/// the media; dilla-media's `the_meter_s_resting_line_is_the_gate_s` keeps the two equal).
+pub const AUTO_START_DB: f32 = -48.0;
 
 /// One audio device as the settings list it: `id` is what the choice is stored as, `name` what the select shows.
 #[derive(Clone, Debug, PartialEq, Eq)]

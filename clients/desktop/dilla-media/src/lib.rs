@@ -22,6 +22,7 @@ pub mod capture;
 pub mod capture_source;
 pub mod devices;
 pub mod ffi;
+pub mod gate;
 pub mod noise;
 pub mod playout;
 pub mod ring;

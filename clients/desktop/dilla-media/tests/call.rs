@@ -1110,6 +1110,30 @@ fn seat_alice_with_bob_sending(
     room_closes: dilla_media::RoomCloses,
     alice_tone: Option<f64>,
 ) -> (dilla_media::Call, support::live::Peer, support::live::Host) {
+    seat_alice_with_bob_from(
+        rt,
+        room_closes,
+        dilla_media::gate::InputConfig::OPEN,
+        move |n| match alice_tone {
+            Some(hz) => (0..FRAME_SAMPLES)
+                .map(|i| {
+                    let t = (n * FRAME_SAMPLES + i) as f64 / f64::from(RATE);
+                    ((t * hz * std::f64::consts::TAU).sin() * 8000.0) as i16
+                })
+                .collect(),
+            None => vec![0; FRAME_SAMPLES],
+        },
+    )
+}
+
+/// [`seat_alice_with_bob_closing`] whose Alice's microphone sends frame `n` of `source` at the `n`th 10 ms tick, through
+/// the input stage `input`.
+fn seat_alice_with_bob_from(
+    rt: &tokio::runtime::Runtime,
+    room_closes: dilla_media::RoomCloses,
+    input: dilla_media::gate::InputConfig,
+    mut source: impl FnMut(usize) -> Vec<i16> + Send + 'static,
+) -> (dilla_media::Call, support::live::Peer, support::live::Host) {
     let host = support::live::start_host();
     let (_group, alice, bob, _) = call_raw_bob();
     let (a_dev, b_dev) = (hex(&alice.device), hex(&bob.device));
@@ -1128,15 +1152,7 @@ fn seat_alice_with_bob_sending(
             let mut n = 0usize;
             loop {
                 tick.tick().await;
-                let frame = match alice_tone {
-                    Some(hz) => (0..FRAME_SAMPLES)
-                        .map(|i| {
-                            let t = (n * FRAME_SAMPLES + i) as f64 / f64::from(RATE);
-                            ((t * hz * std::f64::consts::TAU).sin() * 8000.0) as i16
-                        })
-                        .collect(),
-                    None => vec![0; FRAME_SAMPLES],
-                };
+                let frame = source(n);
                 n += 1;
                 if tx.send(frame).await.is_err() {
                     break;
@@ -1158,6 +1174,7 @@ fn seat_alice_with_bob_sending(
                 playout: false,
                 key_timeout: Duration::from_secs(30),
                 room_closes,
+                input,
                 ..dilla_media::CallOptions::default()
             },
         )
@@ -1324,6 +1341,104 @@ fn leaving_while_the_publisher_renegotiates_releases_every_frame_transformer() {
             "{live} frame transformers still alive 5 s after a leave during the publisher's renegotiation"
         );
     }
+}
+
+/// Task 7 (live bugs; Jonas: "Why send at all?"): a keyboard in a quiet room stays under the gate's line, the gate sends
+/// silence, and the Opus encoder's DTX sends that silence as zero-byte frames, which leave no packet: in 3 s only the
+/// sealed comfort-noise frames (Chromium's DTX measured 4.7 a second, docs/spikes/2026-10-opus-sdp.md; the
+/// bound is 10 a second, against 50 without DTX). Speech then goes out at once at the full rate, and Bob, whose receive
+/// path is the one alpha.9 to alpha.11 ship, hears it after the gap with no frame refused. Counters only, never audio.
+#[test]
+#[ignore = "needs dillad with its SFU: target/dilla-testhost and the wasi core"]
+fn a_closed_gate_sends_no_audio_and_speech_resumes() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let _serial = serial();
+    let rt = call_runtime();
+    let speaking = Arc::new(AtomicBool::new(false));
+    let (count_tx, mut count) = tokio::sync::watch::channel(0usize);
+    let source = {
+        let speaking = speaking.clone();
+        let mut seed = 0x9e37_79b9u32;
+        // White noise at `db` dBFS RMS.
+        let mut noise = move |db: f32| -> Vec<i16> {
+            let peak = 10f32.powf(db / 20.0) * 3f32.sqrt() * 32767.0;
+            (0..FRAME_SAMPLES)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    ((seed as f32 / u32::MAX as f32 * 2.0 - 1.0) * peak) as i16
+                })
+                .collect()
+        };
+        move |n: usize| {
+            count_tx.send_replace(n);
+            if speaking.load(Ordering::SeqCst) {
+                (0..FRAME_SAMPLES)
+                    .map(|i| {
+                        let t = (n * FRAME_SAMPLES + i) as f64 / f64::from(RATE);
+                        ((t * 440.0 * std::f64::consts::TAU).sin() * 8000.0) as i16
+                    })
+                    .collect()
+            } else if n % 15 == 7 {
+                // A key click: 10 ms at -50 dB, under the line the room sets (-45 dB).
+                noise(-50.0)
+            } else {
+                noise(-60.0)
+            }
+        }
+    };
+    let vad = dilla_media::gate::InputConfig {
+        gain: 1.0,
+        gate: dilla_media::gate::SensitivityConfig::default(),
+    };
+    let (call, mut bob, _host) =
+        seat_alice_with_bob_from(&rt, dilla_media::RoomCloses::default(), vad, source);
+    let a_dev = call.identity();
+    // Waits until Alice's microphone has given `frames` more frames (10 ms each, at its own pace).
+    let mut wait = |frames: usize| {
+        let at = *count.borrow() + frames;
+        rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(30), count.wait_for(|n| *n >= at))
+                .await
+                .expect("the microphone gives frames")
+                .expect("the microphone runs");
+        });
+    };
+    let sealed = |call: &dilla_media::Call| call.stats().encrypted.values().sum::<u64>();
+
+    // The gate has closed and the encoder settled into DTX; then 3 s of keyboard.
+    wait(100);
+    let (before, empty_before) = (sealed(&call), call.stats().empty_send);
+    wait(300);
+    let quiet = sealed(&call) - before;
+    let empty = call.stats().empty_send - empty_before;
+    assert!(
+        quiet <= 30,
+        "{quiet} audio frames sent in 3 s of a closed gate"
+    );
+    assert!(empty >= 100, "the encoder's zero-byte DTX frames: {empty}");
+
+    // Speech: sent at the full rate, and Bob hears it after the gap.
+    // Measured from 500 ms in: the frames the microphone gives reach the encoder a buffer later.
+    speaking.store(true, Ordering::SeqCst);
+    wait(50);
+    let before = sealed(&call);
+    wait(100);
+    let speech = sealed(&call) - before;
+    eprintln!(
+        "sealed audio frames: {quiet} in 3 s of keyboard ({empty} zero-byte), {speech} in 1 s of speech"
+    );
+    assert!(speech >= 45, "{speech} audio frames sent in 1 s of speech");
+    support::live::hears(&mut bob, &a_dev, 440.0, Duration::from_secs(10));
+    let stats = bob.stats();
+    assert_eq!(
+        support::live::failed(&stats),
+        0,
+        "Bob refused a frame: {stats}"
+    );
+    rt.block_on(call.leave());
 }
 
 /// The own tile's self-view (session.ts `localCamera` / `localScreen`): while a share is published, `local_videos` holds

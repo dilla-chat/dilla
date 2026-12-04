@@ -50,6 +50,7 @@ use crate::apm::{Apm, ApmFlags};
 use crate::capture::{self, CaptureConfig};
 use crate::capture_source::{CaptureSource, Frame, PixelFormat, Pull, ShareKind, ShareOptions};
 use crate::devices::{self, AudioHost, DeviceId};
+use crate::gate::{InputConfig, InputStage};
 use crate::noise::{FRAME_SAMPLES, NoiseMode, NoiseProcessor, RATE, embedded_model};
 use crate::playout::{PlayoutSink, Speaker};
 use crate::transform::{CallMedia, Router, Stats, hex};
@@ -103,6 +104,9 @@ pub struct CallOptions {
     pub key_timeout: Duration,
     /// Echo cancellation and gain control of a device microphone (the person's voice settings).
     pub apm_flags: ApmFlags,
+    /// The microphone's input stage: the input volume and the voice-activity gate (the person's voice settings; push to
+    /// talk turns the gate off). [`Call::set_input`] changes it during the call. The default passes every frame.
+    pub input: InputConfig,
     /// Join muted: the microphone track is muted before it is published, so no frame of the person's voice is ever
     /// encoded before the mute (a muted or push-to-talk join).
     pub muted: bool,
@@ -157,6 +161,7 @@ impl Default for CallOptions {
             playout: true,
             key_timeout: Duration::from_secs(10),
             apm_flags: ApmFlags::default(),
+            input: InputConfig::OPEN,
             muted: false,
             mic_withheld: false,
             room_closes: RoomCloses::default(),
@@ -975,6 +980,10 @@ pub struct Call {
     /// published again as a new track on the same source ([`Call::republish_microphone`]).
     local: Mutex<Option<(LocalAudioTrack, NativeAudioSource)>>,
     capture: Option<Arc<capture::Mic>>,
+    /// The audio processing the device microphone and the speaker share ([`Call::set_apm_flags`]).
+    apm: Apm,
+    /// The microphone feeder's input stage settings ([`Call::set_input`]).
+    input: watch::Sender<InputConfig>,
     speaker: Option<Arc<Speaker>>,
     events_tx: mpsc::UnboundedSender<MediaEvent>,
     events: Mutex<Option<mpsc::UnboundedReceiver<MediaEvent>>>,
@@ -1225,6 +1234,8 @@ impl Call {
             media,
             local: Mutex::new(None),
             capture: None,
+            apm,
+            input: watch::Sender::new(options.input),
             speaker,
             events_tx,
             events: Mutex::new(Some(events_rx)),
@@ -1263,11 +1274,11 @@ impl Call {
     }
 
     /// Publishes `track` as the microphone: its sender transformer is bound to the slot, and a muted call starts the
-    /// track muted (silence, still sealed).
+    /// track muted (silence: DTX, nothing with content).
     async fn publish_mic_track(&self, track: &LocalAudioTrack) -> Result<(), MediaError> {
         let track_id = track.rtc_track().id();
         self.media.expect_local(&track_id, Slot::Microphone);
-        // A muted call: the track is muted (silence, still sealed) before it is published.
+        // A muted call: the track is muted (silence: DTX, nothing with content) before it is published.
         if self.muted.load(Ordering::SeqCst) {
             track.mute();
         }
@@ -1279,8 +1290,10 @@ impl Call {
                 TrackPublishOptions {
                     source: TrackSource::Microphone,
                     // protocol/05 "No plaintext path": no RED, no pre-connect buffer, no frame
-                    // metadata; DTX's zero-byte frames carry no content.
-                    dtx: false,
+                    // metadata. DTX on (as the web client's `MIC`): the silence of a closed gate, a mute or a
+                    // released key leaves as zero-byte frames, which carry no content and no packet, plus sealed
+                    // comfort-noise frames (about 5 a second); every frame with content is sealed as before.
+                    dtx: true,
                     red: false,
                     preconnect_buffer: false,
                     ..Default::default()
@@ -1330,7 +1343,7 @@ impl Call {
                 }
                 self.capture = Some(Arc::new(mic));
                 // The device chain has processed the frames (echo, gain, noise): the feeder only
-                // mutes and forwards.
+                // mutes and runs the input stage.
                 let source = native_source();
                 let track = LocalAudioTrack::create_audio_track(
                     "microphone",
@@ -1360,7 +1373,7 @@ impl Call {
             while frames.try_recv().is_ok() {}
             tasks.push(tokio::spawn(feed_pcm(
                 frames,
-                processor,
+                Feeder::new(processor, self.input.subscribe()),
                 source,
                 (self.muted.clone(), self.local_level.clone()),
             )));
@@ -1436,6 +1449,24 @@ impl Call {
             .map_err(|e| MediaError::Audio(e.to_string()))?
     }
 
+    /// The noise mode the device microphone runs (`Standard` after an `Enhanced` that could not load); `None` for a call
+    /// without a device microphone.
+    pub fn mic_mode(&self) -> Option<NoiseMode> {
+        self.capture.as_ref().map(|c| c.mode())
+    }
+
+    /// Switches echo cancellation and gain control of the device microphone during the call (a change rebuilds the
+    /// audio processing; the echo canceller converges again).
+    pub fn set_apm_flags(&self, flags: ApmFlags) {
+        self.apm.set_flags(flags);
+    }
+
+    /// The microphone's input stage (input volume, voice-activity gate) from the next frame on; the room noise the gate
+    /// measured is kept.
+    pub fn set_input(&self, input: InputConfig) {
+        self.input.send_replace(input);
+    }
+
     /// Plays on another output device (`None`: the system default).
     pub async fn set_speaker(&self, id: Option<&str>) -> Result<(), MediaError> {
         let speaker = self
@@ -1467,8 +1498,8 @@ impl Call {
         self.events.lock().unwrap_or_else(|p| p.into_inner()).take()
     }
 
-    /// Mutes or unmutes the microphone: the track is disabled (libwebrtc encodes silence, still
-    /// sealed) and the SFU is told; a PCM microphone also stops forwarding its samples.
+    /// Mutes or unmutes the microphone: the track is disabled (libwebrtc encodes silence, which
+    /// DTX sends as no packet) and the SFU is told; a PCM microphone also stops forwarding its samples.
     pub fn set_muted(&self, muted: bool) {
         self.muted.store(muted, Ordering::SeqCst);
         if let Some((track, _)) = &*self.local.lock().unwrap_or_else(|p| p.into_inner()) {
@@ -2114,15 +2145,62 @@ impl LevelWindow {
     }
 }
 
-/// Feeds the application's 10 ms frames through the noise processor into the published source. The level of each
-/// 100 ms sent (after the device chain's or this processor's noise suppression and gain, and the mute) goes to `level`.
+/// One microphone frame on its way to the encoder: the mute first, then the noise processor (a PCM microphone's; the
+/// device chain has run its own), then the input stage (input volume, voice-activity gate, ramp:
+/// [`crate::gate::InputStage`]), whose settings follow `input` from the next frame on. A muted or gated frame is
+/// zeros, which the encoder's DTX sends as no packet.
+pub(crate) struct Feeder {
+    processor: NoiseProcessor,
+    stage: InputStage,
+    input: watch::Receiver<InputConfig>,
+    window: LevelWindow,
+    muted_before: bool,
+}
+
+impl Feeder {
+    pub(crate) fn new(processor: NoiseProcessor, mut input: watch::Receiver<InputConfig>) -> Self {
+        let stage = InputStage::new(*input.borrow_and_update());
+        Self {
+            processor,
+            stage,
+            input,
+            window: LevelWindow::default(),
+            muted_before: false,
+        }
+    }
+
+    /// Processes `samples` (one 10 ms frame) in place into what is sent; answers the RMS of each 100 ms sent (after
+    /// the noise suppression, the input volume, the gate and the mute).
+    pub(crate) fn frame(&mut self, samples: &mut [i16], muted: bool) -> Option<f32> {
+        if self.input.has_changed().unwrap_or(false) {
+            self.stage.configure(*self.input.borrow_and_update());
+        }
+        if muted {
+            samples.fill(0);
+            if !self.muted_before {
+                // Nothing captured before the mute is sent after it.
+                self.stage.clear();
+            }
+        } else {
+            if let Err(e) = self.processor.process(samples) {
+                // The processor silenced the frame: never the unprocessed samples.
+                log::warn!("dilla-media: noise processor: {e}");
+            }
+            self.stage.process_samples(samples);
+        }
+        self.muted_before = muted;
+        self.window.push(samples)
+    }
+}
+
+/// Feeds the application's 10 ms frames through the [`Feeder`] into the published source. The level of each 100 ms
+/// sent goes to `level`.
 async fn feed_pcm(
     mut frames: mpsc::Receiver<Vec<i16>>,
-    mut processor: NoiseProcessor,
+    mut feeder: Feeder,
     source: NativeAudioSource,
     (muted, level): (Arc<AtomicBool>, watch::Sender<f32>),
 ) {
-    let mut window = LevelWindow::default();
     while let Some(mut samples) = frames.recv().await {
         if samples.len() != FRAME_SAMPLES {
             log::warn!(
@@ -2131,13 +2209,7 @@ async fn feed_pcm(
             );
             continue;
         }
-        if muted.load(Ordering::SeqCst) {
-            samples.fill(0);
-        } else if let Err(e) = processor.process(&mut samples) {
-            // The processor silenced the frame: never the unprocessed samples.
-            log::warn!("dilla-media: noise processor: {e}");
-        }
-        if let Some(rms) = window.push(&samples) {
+        if let Some(rms) = feeder.frame(&mut samples, muted.load(Ordering::SeqCst)) {
             level.send_replace(rms);
         }
         let frame = AudioFrame {
@@ -3305,5 +3377,213 @@ mod rtt_tests {
             "no pair in use"
         );
         assert_eq!(rtt_ms_of(&[]), None);
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+    use crate::gate::SensitivityConfig;
+
+    /// Voice activity with the automatic line (the default settings).
+    const VAD: InputConfig = InputConfig {
+        gain: 1.0,
+        gate: SensitivityConfig {
+            enabled: true,
+            auto: true,
+            threshold_db: -50.0,
+        },
+    };
+    /// Push to talk: the gate is off.
+    const PTT: InputConfig = InputConfig {
+        gain: 1.0,
+        gate: SensitivityConfig {
+            enabled: false,
+            auto: true,
+            threshold_db: -50.0,
+        },
+    };
+
+    fn feeder(cfg: InputConfig) -> (Feeder, watch::Sender<InputConfig>) {
+        let (tx, rx) = watch::channel(cfg);
+        let processor = NoiseProcessor::new(NoiseMode::Off).expect("the off processor");
+        (Feeder::new(processor, rx), tx)
+    }
+
+    /// A deterministic signal source: white noise and a continuous sine, by the frame.
+    struct Synth {
+        seed: u32,
+        n: usize,
+    }
+
+    impl Synth {
+        fn new() -> Self {
+            Self {
+                seed: 0x9e37_79b9,
+                n: 0,
+            }
+        }
+
+        /// One frame of white noise at `db` dBFS RMS (a uniform signal's RMS is its peak over the square root of 3).
+        fn noise(&mut self, db: f32) -> Vec<i16> {
+            let peak = 10f32.powf(db / 20.0) * 3f32.sqrt() * 32767.0;
+            (0..FRAME_SAMPLES)
+                .map(|_| {
+                    self.seed ^= self.seed << 13;
+                    self.seed ^= self.seed >> 17;
+                    self.seed ^= self.seed << 5;
+                    let u = self.seed as f32 / u32::MAX as f32 * 2.0 - 1.0;
+                    (u * peak) as i16
+                })
+                .collect()
+        }
+
+        /// One frame of a 440 Hz sine at `amplitude` (0..1), its phase carried on from the frame before.
+        fn speech(&mut self, amplitude: f32) -> Vec<i16> {
+            let frame = (0..FRAME_SAMPLES)
+                .map(|i| {
+                    let t = (self.n * FRAME_SAMPLES + i) as f32 / RATE as f32;
+                    ((std::f32::consts::TAU * 440.0 * t).sin() * amplitude * 32767.0) as i16
+                })
+                .collect();
+            self.n += 1;
+            frame
+        }
+
+        /// A keyboard in a quiet room: noise at -60 dB, and every 15th frame a 10 ms click at -50 dB (under the line the
+        /// room sets, -45 dB).
+        fn keyboard(&mut self, frame: usize) -> Vec<i16> {
+            if frame % 15 == 7 {
+                self.noise(-50.0)
+            } else {
+                self.noise(-60.0)
+            }
+        }
+    }
+
+    /// Runs `input` through the feeder unmuted; answers what is sent, frame by frame.
+    fn send(feeder: &mut Feeder, input: &[Vec<i16>]) -> Vec<Vec<i16>> {
+        input
+            .iter()
+            .map(|frame| {
+                let mut out = frame.clone();
+                feeder.frame(&mut out, false);
+                out
+            })
+            .collect()
+    }
+
+    fn silent(frame: &[i16]) -> bool {
+        frame.iter().all(|s| *s == 0)
+    }
+
+    /// Room noise and keyboard clicks under the line are never sent: every frame is silence (which the encoder's DTX
+    /// turns into no packet at all), and the level the own tile reads is 0.
+    #[test]
+    fn room_noise_alone_is_sent_as_silence() {
+        let (mut feeder, _tx) = feeder(VAD);
+        let mut synth = Synth::new();
+        let mut levels = Vec::new();
+        for frame in 0..200 {
+            let mut samples = synth.keyboard(frame);
+            assert!(!silent(&samples));
+            if let Some(level) = feeder.frame(&mut samples, false) {
+                levels.push(level);
+            }
+            assert!(silent(&samples), "frame {frame} was sent");
+        }
+        assert_eq!(levels, vec![0.0; 20], "the level of what is sent");
+    }
+
+    /// Speech over the line opens the gate at its first frame, and that frame is sent whole one frame late (the
+    /// lookahead): no word start is clipped. After the speech the gate holds 300 ms, then the room is silence again.
+    #[test]
+    fn speech_level_opens_the_gate() {
+        let (mut feeder, _tx) = feeder(VAD);
+        let mut synth = Synth::new();
+        let room: Vec<Vec<i16>> = (0..100).map(|f| synth.keyboard(f)).collect();
+        assert!(send(&mut feeder, &room).iter().all(|f| silent(f)));
+        // About -23 dBFS: well over the room's line.
+        let speech: Vec<Vec<i16>> = (0..50).map(|_| synth.speech(0.1)).collect();
+        let sent = send(&mut feeder, &speech);
+        // The frame the speech starts in sends the delayed room frame as the ramp opens; every later one sends the
+        // speech frame before it, whole.
+        for k in 1..speech.len() {
+            assert_eq!(sent[k], speech[k - 1], "speech frame {} sent whole", k - 1);
+        }
+        // Quiet again: the hold keeps the gate open 300 ms, the 60 ms release ramps it down, then nothing is sent.
+        let after: Vec<Vec<i16>> = (0..100).map(|_| synth.noise(-60.0)).collect();
+        let sent = send(&mut feeder, &after);
+        assert!(!silent(&sent[5]), "the hold sends the room for 300 ms");
+        assert!(
+            sent[40..].iter().all(|f| silent(f)),
+            "closed after the hold"
+        );
+    }
+
+    /// Under push to talk the gate is off: the key governs the microphone, and the room is sent while it is held.
+    #[test]
+    fn ptt_mode_bypasses_the_gate() {
+        let (mut feeder, _tx) = feeder(PTT);
+        let mut synth = Synth::new();
+        let room: Vec<Vec<i16>> = (0..100).map(|f| synth.keyboard(f)).collect();
+        let sent = send(&mut feeder, &room);
+        for k in 1..room.len() {
+            assert_eq!(sent[k], room[k - 1], "frame {} sent", k - 1);
+        }
+    }
+
+    /// The mute wins over everything: a muted frame is silence whatever the gate says, and nothing captured before the
+    /// mute is sent after it (the lookahead frame is dropped).
+    #[test]
+    fn a_muted_frame_is_silence_and_the_frame_before_the_mute_is_never_sent() {
+        let (mut feeder, _tx) = feeder(PTT);
+        let mut synth = Synth::new();
+        let mut before = synth.speech(0.1);
+        feeder.frame(&mut before, false);
+        let mut muted = synth.speech(0.1);
+        feeder.frame(&mut muted, true);
+        assert!(silent(&muted));
+        let mut first = synth.speech(0.1);
+        feeder.frame(&mut first, false);
+        assert!(
+            silent(&first),
+            "the frame from before the mute is not sent after it"
+        );
+    }
+
+    /// A new input setting (a manual line lowered from 0 dB to -100 dB, then the input volume) applies from the next
+    /// frame, in the call.
+    #[test]
+    fn a_new_input_setting_applies_at_the_next_frame() {
+        let line = |threshold_db| InputConfig {
+            gain: 1.0,
+            gate: SensitivityConfig {
+                enabled: true,
+                auto: false,
+                threshold_db,
+            },
+        };
+        let (mut feeder, tx) = feeder(line(0.0));
+        let mut synth = Synth::new();
+        let speech: Vec<Vec<i16>> = (0..20).map(|_| synth.speech(0.1)).collect();
+        assert!(
+            send(&mut feeder, &speech).iter().all(|f| silent(f)),
+            "under a 0 dB line"
+        );
+        tx.send_replace(line(-100.0));
+        let speech: Vec<Vec<i16>> = (0..3).map(|_| synth.speech(0.1)).collect();
+        let sent = send(&mut feeder, &speech);
+        assert_eq!(sent[1], speech[0], "sent from the frame after the change");
+        // The input volume: 50 % halves what is sent.
+        tx.send_replace(InputConfig {
+            gain: 0.5,
+            ..line(-100.0)
+        });
+        let speech: Vec<Vec<i16>> = (0..3).map(|_| synth.speech(0.1)).collect();
+        let sent = send(&mut feeder, &speech);
+        let peak = |f: &[i16]| f.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+        let ratio = f32::from(peak(&sent[2])) / f32::from(peak(&speech[1]));
+        assert!((ratio - 0.5).abs() < 0.01, "{ratio}");
     }
 }

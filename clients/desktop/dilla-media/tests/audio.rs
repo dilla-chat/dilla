@@ -1138,3 +1138,13 @@ fn the_system_host_lists_without_opening() {
     let _ = dilla_media::devices::default_input();
     let _ = dilla_media::devices::default_output();
 }
+
+/// Settings' meter rests on the gate's own automatic line before any room was measured (dilla-client keeps a copy of the
+/// constant: it does not link the media).
+#[test]
+fn the_meter_s_resting_line_is_the_gate_s() {
+    assert_eq!(
+        dilla_client::state::voice_prefs::AUTO_START_DB,
+        dilla_media::gate::AUTO_START_DB
+    );
+}

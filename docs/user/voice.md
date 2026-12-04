@@ -210,7 +210,8 @@ Settings → Voice has four groups:
   the threshold in dB beside it. With **Set sensitivity automatically** on (the default), dilla puts the line 15 dB over
   your room's noise (between −70 and −30 dB) and keeps it there as the room changes, never raising it into your voice.
   Turn it off to drag the line yourself, or move it with the arrow keys (1 dB) and Page Up and Page Down (10 dB). A
-  voice under the line is not sent: the others receive silence, encrypted like everything else. The gate opens on the
+  voice under the line is not sent at all: while the gate is closed (and while you are muted) nothing leaves your
+  device but a small encrypted keep-alive now and then, and the others hear silence. The gate opens on the
   first word at once (10 ms of look-ahead, so the word's start is kept) and stays open 300 ms after you stop. Settings
   never opens the microphone except during Let’s check, and Let’s check is not available during a call.
 - **Input mode**: **Voice activity** or **Push to talk** (above). Push to talk turns the sensitivity gate off: the key
