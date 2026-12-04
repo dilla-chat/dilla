@@ -163,8 +163,19 @@ func TestHistoryPrereqsMigrationUpDownUp(t *testing.T) {
 					t.Fatalf("blob %x after the rollback: marked unreferenced %v, want %v", b, marked, b >= 0xa3)
 				}
 			}
-			if err := exec(withVersion, user, 3, zero, blobOf(0xa3)); err == nil {
-				t.Fatal("the rolled-back table took a version column and kind 3")
+			// The two are proved apart: a kind the old table admits fails only for the version column,
+			// and kind 3 fails without it.
+			if err := exec(withVersion, user, 2, device, blobOf(0xa2)); err == nil {
+				t.Fatal("the rolled-back table took a version column")
+			}
+			if err := exec(old, user, 2, device, 0, blobOf(0xa2)); err != nil {
+				t.Fatalf("the same chunk row without a version after the rollback: %v", err)
+			}
+			if err := exec(`DELETE FROM backups WHERE user_id = ? AND kind = 2 AND chunk_seq = 0`, user); err != nil {
+				t.Fatal(err)
+			}
+			if err := exec(old, user, 3, zero, 0, blobOf(0xa3)); err == nil {
+				t.Fatal("the rolled-back table took kind 3")
 			}
 
 			if _, err := p.UpTo(ctx, 60); err != nil {

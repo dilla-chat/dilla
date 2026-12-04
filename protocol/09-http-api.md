@@ -1257,7 +1257,7 @@ other route here.
 |---|---|---|---|
 | `PUT /v1/backups/{kind}/{chunk_seq}` | E | `[object(bstr)]`; kinds `3`–`7` also `If-Match: "<version>"` or `If-None-Match: *` | kinds `0`–`1`: `201 [blob_id(bstr 32), size(uint)]` when the user had no object of this kind, `200` with the same body when it was replaced or already held these bytes. Kinds `2`–`7`: `201` or `200 [blob_id(bstr 32), size(uint), version(uint)]` |
 | `GET /v1/backups` | E or P | — | `[[kind(uint), chunk_seq(uint), size(uint), created(uint)]]` for kinds `0` and `1` only, kind `0` first; `[]` when none |
-| `GET /v1/backups/index` | E or P (socket) | — | `[[kind(uint), device_id(bstr 16), chunk_seq(uint), size(uint), created(uint), version(uint)]]` for kinds `2`–`7`, ordered by kind, then device, then `chunk_seq`; `device_id` is all zero for kinds `3`–`7`; `[]` when none |
+| `GET /v1/backups/index` | E or P (socket) | — (optional cursor `?after_kind=&after_device=&after_seq=`) | `[rows, next]`: `rows` is `[[kind(uint), device_id(bstr 16), chunk_seq(uint), size(uint), created(uint), version(uint)]]` for kinds `2`–`7` after the cursor, ordered by kind, then device, then `chunk_seq`, at most 1,000; `device_id` is all zero for kinds `3`–`7`. `next` is `[kind(uint), device_id(bstr 16), chunk_seq(uint)]`, the last row's key, when more rows follow, and `null` when this page holds the last row; `[[], null]` when none |
 | `GET /v1/backups/{kind}/{chunk_seq}` | E or P | — (kind `2`: `?device=`) | kinds `0`–`1`: `[object(bstr), created(uint)]`; kinds `2`–`7`: `[object(bstr), created(uint), version(uint)]`; `404 E_NOT_FOUND` when none is stored |
 | `DELETE /v1/backups/2/{chunk_seq}?device=` | E | — | `204`; `404 E_NOT_FOUND` when the user holds no such chunk (another user's device included) |
 | `DELETE /v1/backups/{kind}/{chunk_seq}`, any other kind | E | — | `501 E_INTERNAL`: not served |
@@ -1270,6 +1270,13 @@ other route here.
   because an alpha.9 client decodes it strictly. Kinds `2`–`7` are listed by `GET /v1/backups/index`,
   a socket route with no HTTP form (§ Socket requests); the objects themselves stay on HTTP (large
   bodies, and the compare-and-swap rides on request headers, which a socket request does not carry).
+- **Index pages.** The index is paged so its response stays far inside the gateway frame
+  (`max_frame_bytes`, 197,120 bytes by default; a frame over it takes the connection down): at most
+  1,000 rows, whose worst case is 55 bytes each, about 55 KiB a page. A first request names no cursor.
+  The next one passes the previous page's `next` as `after_kind` (one digit `2`–`7`),
+  `after_device` (32 lowercase hex) and `after_seq` (decimal, no leading zero) and gets the rows
+  strictly after that key. All three appear once each or none does; anything else is
+  `400 E_INVALID_REQUEST`. A client reads until `next` is `null`, never stopping on a short page.
 - **Compare-and-swap (kinds `3`–`7`).** Each object carries a `version`, the count of its writes. A
   `PUT` names the version it read, `If-Match: "<version>"` (decimal, quoted, no leading zero), or
   `If-None-Match: *` for the first write; exactly one of the two. Neither is `428 E_INVALID_REQUEST`;

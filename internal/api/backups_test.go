@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -826,6 +827,8 @@ func TestBackupKindsTwoToSevenAreServed(t *testing.T) {
 		http.StatusBadRequest, "E_INVALID_REQUEST")
 	wantRefusal(t, "GET a chunk with a malformed device", backupReq(t, h, http.MethodGet, "/v1/backups/2/1?device=XYZ", s.enrolled, nil),
 		http.StatusBadRequest, "E_INVALID_REQUEST")
+	wantRefusal(t, "GET a chunk with an uppercase device", backupReq(t, h, http.MethodGet, "/v1/backups/2/1?device="+"ABCDEF"+dev[6:], s.enrolled, nil),
+		http.StatusBadRequest, "E_INVALID_REQUEST")
 	wantRefusal(t, "GET a section naming a device", backupReq(t, h, http.MethodGet, "/v1/backups/4/0?device="+dev, s.enrolled, nil),
 		http.StatusBadRequest, "E_INVALID_REQUEST")
 	wantRefusal(t, "PUT a chunk naming a device", putWith(t, h, "/v1/backups/2/3?device="+dev, s.enrolled, state, "", ""),
@@ -843,10 +846,22 @@ func TestASectionWriteNeedsAPrecondition(t *testing.T) {
 
 	wantRefusal(t, "a section PUT with no precondition", putWith(t, h, "/v1/backups/4/0", s.enrolled, a, "", ""),
 		http.StatusPreconditionRequired, "E_INVALID_REQUEST")
-	for _, hv := range [][2]string{{"If-Match", "1"}, {"If-Match", `"x"`}, {"If-Match", `"01"`}, {"If-Match", "*"}, {"If-None-Match", `"1"`}} {
+	for _, hv := range [][2]string{
+		{"If-Match", "1"}, {"If-Match", `"x"`}, {"If-Match", `"01"`}, {"If-Match", "*"}, {"If-None-Match", `"1"`},
+		{"If-Match", `W/"1"`}, {"If-Match", `"18446744073709551616"`}, {"If-Match", `""`}, {"If-Match", `"-1"`},
+	} {
 		wantRefusal(t, hv[0]+": "+hv[1], putWith(t, h, "/v1/backups/4/0", s.enrolled, a, hv[0], hv[1]),
 			http.StatusBadRequest, "E_INVALID_REQUEST")
 	}
+	// Both headers at once are refused, whatever either says.
+	both := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/v1/backups/4/0", bytes.NewReader(mustCBOR(t, []any{a})))
+	both.Header.Set("Content-Type", "application/cbor")
+	both.Header.Set("Authorization", "Bearer "+s.enrolled)
+	both.Header.Set("If-Match", `"1"`)
+	both.Header.Set("If-None-Match", "*")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, both)
+	wantRefusal(t, "If-Match and If-None-Match together", rec, http.StatusBadRequest, "E_INVALID_REQUEST")
 	wantConflict(t, "If-Match on a section never written", putOver(t, h, "4", s.enrolled, a, 1), 0)
 	wantNothingStored(t, d, s.user, 4, a)
 
@@ -994,8 +1009,9 @@ func TestTheLegacyListStillListsOnlyRootAndState(t *testing.T) {
 	}
 }
 
-// GET /v1/backups/index is a socket route (enrolled or pending) listing kinds 2 to 7 as
-// [kind, device_id, chunk_seq, size, created, version], by kind, then device, then chunk.
+// GET /v1/backups/index is a socket route (enrolled or pending) answering [rows, next]: kinds 2 to
+// 7 as [kind, device_id, chunk_seq, size, created, version], by kind, then device, then chunk, and
+// next null when the page holds the last row.
 func TestTheIndexListsArchiveAndSections(t *testing.T) {
 	h, d, _ := newSyncAPI(t, nil)
 	s := backupSessions(t, d)
@@ -1008,8 +1024,8 @@ func TestTheIndexListsArchiveAndSections(t *testing.T) {
 	}
 
 	rec := backupReq(t, h, http.MethodGet, "/v1/backups/index", s.pending, nil)
-	if out := cborArray(t, rec); rec.Code != http.StatusOK || out == nil || len(out) != 0 {
-		t.Fatalf("the index with nothing stored = %d %v, want 200 []", rec.Code, out)
+	if out := cborArray(t, rec); rec.Code != http.StatusOK || !reflect.DeepEqual(out, []any{[]any{}, nil}) {
+		t.Fatalf("the index with nothing stored = %d %v, want 200 [[], null]", rec.Code, out)
 	}
 	root := rootObject(t, 0x91)
 	wantStored(t, "PUT root", putObject(t, h, "0", s.enrolled, root), http.StatusCreated, root)
@@ -1048,16 +1064,149 @@ func TestTheIndexListsArchiveAndSections(t *testing.T) {
 	)
 	for _, tok := range []string{s.enrolled, s.pending, tokB} {
 		rec := backupReq(t, h, http.MethodGet, "/v1/backups/index", tok, nil)
-		if out := cborArray(t, rec); rec.Code != http.StatusOK || !reflect.DeepEqual(out, want) {
-			t.Fatalf("the index = %d %v,\nwant %v", rec.Code, out, want)
+		if out := cborArray(t, rec); rec.Code != http.StatusOK || !reflect.DeepEqual(out, []any{want, nil}) {
+			t.Fatalf("the index = %d %v,\nwant [%v, null]", rec.Code, out, want)
 		}
 	}
 	stranger := backupSessions(t, d)
-	if out := cborArray(t, backupReq(t, h, http.MethodGet, "/v1/backups/index", stranger.enrolled, nil)); len(out) != 0 {
-		t.Fatalf("a stranger's index = %v, want []", out)
+	if out := cborArray(t, backupReq(t, h, http.MethodGet, "/v1/backups/index", stranger.enrolled, nil)); !reflect.DeepEqual(out, []any{[]any{}, nil}) {
+		t.Fatalf("a stranger's index = %v, want [[], null]", out)
 	}
 	wantRefusal(t, "a provisional index", backupReq(t, h, http.MethodGet, "/v1/backups/index", s.provisional, nil),
 		http.StatusForbidden, "E_PROVISIONAL_OUTSIDE_PAIRING")
+}
+
+// seedIndexRows stores n chunk rows of the user directly (blob rows included), with the given
+// values for every one: the paging tests need more rows than are sensible to upload.
+func seedIndexRows(t *testing.T, d api.Deps, user, device id.ID, n int, size, created, version, firstSeq uint64) {
+	t.Helper()
+	ctx := t.Context()
+	err := d.Repo.Tx(ctx, func(tx store.Repository) error {
+		for i := range n {
+			blobID := objectID([]byte("chunk " + strconv.Itoa(i) + " " + device.String()))
+			if err := tx.PutBlob(ctx, store.BlobRow{BlobID: blobID, Size: size, StorageRef: "fs:x", Created: 1}); err != nil {
+				return err
+			}
+			if err := tx.PutBackup(ctx, store.BackupRow{UserID: user, Kind: 2, DeviceID: device, ChunkSeq: firstSeq + uint64(i),
+				BlobID: blobID, Created: int64(created), Version: version}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("seed %d chunk rows: %v", n, err)
+	}
+}
+
+// indexPage reads one page of the index after the cursor (nil for the first) and answers its rows
+// and its next cursor.
+func indexPage(t *testing.T, h http.Handler, token string, after []any) ([]any, []any) {
+	t.Helper()
+	path := "/v1/backups/index"
+	if after != nil {
+		path += "?after_kind=" + strconv.FormatUint(after[0].(uint64), 10) + "&after_device=" + hex.EncodeToString(after[1].([]byte)) +
+			"&after_seq=" + strconv.FormatUint(after[2].(uint64), 10)
+	}
+	rec := backupReq(t, h, http.MethodGet, path, token, nil)
+	out := cborArray(t, rec)
+	if rec.Code != http.StatusOK || len(out) != 2 {
+		t.Fatalf("GET %s = %d %v, want 200 [rows, next]", path, rec.Code, out)
+	}
+	rows, _ := out[0].([]any)
+	next, _ := out[1].([]any)
+	if out[1] != nil && len(next) != 3 {
+		t.Fatalf("GET %s next = %v, want null or [kind, device_id, chunk_seq]", path, out[1])
+	}
+	return rows, next
+}
+
+// The index is paged at api.BackupIndexPage rows: one row more gives two pages, the first full with
+// a next cursor naming its last row, the second holding the one left and next null; nothing is
+// lost or repeated and the order holds across the boundary, the section after the chunks.
+func TestTheIndexIsPaged(t *testing.T) {
+	h, d, _ := newSyncAPI(t, nil)
+	s := backupSessions(t, d)
+	devB, _ := sameUserDevice(t, d, s.user)
+	first, second := s.device.ID, devB.ID
+	if bytes.Compare(first[:], second[:]) > 0 {
+		first, second = second, first
+	}
+	// The boundary falls inside the second device's chunks.
+	seedIndexRows(t, d, s.user.ID, first, api.BackupIndexPage-2, 100, 1, 1, 1)
+	seedIndexRows(t, d, s.user.ID, second, 2, 100, 1, 1, 1)
+	section := sealedObject(t, 60, 0xd1)
+	wantVersioned(t, "a section", putFirst(t, h, "5", s.enrolled, section), http.StatusCreated, section, 1)
+
+	rows, next := indexPage(t, h, s.pending, nil)
+	if len(rows) != api.BackupIndexPage || next == nil {
+		t.Fatalf("the first page = %d rows, next %v; want %d and a cursor", len(rows), next, api.BackupIndexPage)
+	}
+	last := rows[len(rows)-1].([]any)
+	if !reflect.DeepEqual(next, last[:3]) {
+		t.Fatalf("next = %v, want the last row's key %v", next, last[:3])
+	}
+	more, end := indexPage(t, h, s.pending, next)
+	if len(more) != 1 || end != nil {
+		t.Fatalf("the second page = %d rows, next %v; want 1 and null", len(more), end)
+	}
+	type key struct {
+		kind uint64
+		dev  string
+		seq  uint64
+	}
+	seen := map[key]bool{}
+	var prev key
+	for i, r := range append(rows, more...) {
+		row := r.([]any)
+		k := key{row[0].(uint64), hex.EncodeToString(row[1].([]byte)), row[2].(uint64)}
+		if seen[k] {
+			t.Fatalf("row %d %v is listed twice", i, k)
+		}
+		seen[k] = true
+		if i > 0 && (k.kind < prev.kind || k.kind == prev.kind && (k.dev < prev.dev || k.dev == prev.dev && k.seq <= prev.seq)) {
+			t.Fatalf("row %d %v is out of order after %v", i, k, prev)
+		}
+		prev = k
+	}
+	if len(seen) != api.BackupIndexPage+1 || prev.kind != 5 {
+		t.Fatalf("%d distinct rows ending at kind %d, want %d ending at the section", len(seen), prev.kind, api.BackupIndexPage+1)
+	}
+	// A cursor is all three parameters, well formed, or none.
+	dev := first.String()
+	for _, q := range []string{
+		"?after_kind=2", "?after_kind=2&after_device=" + dev, "?after_kind=9&after_device=" + dev + "&after_seq=1",
+		"?after_kind=2&after_device=XYZ&after_seq=1", "?after_kind=2&after_device=" + dev + "&after_seq=01",
+		"?after_kind=2&after_device=" + "ABCDEF" + dev[6:] + "&after_seq=1",
+		"?after_kind=2&after_kind=2&after_device=" + dev + "&after_seq=1",
+	} {
+		wantRefusal(t, "the cursor "+q, backupReq(t, h, http.MethodGet, "/v1/backups/index"+q, s.enrolled, nil),
+			http.StatusBadRequest, "E_INVALID_REQUEST")
+	}
+}
+
+// A full page of maximal rows (every number at its widest encoding) fits the gateway's frame with a
+// wide margin, so the index never produces a frame that would take the connection down.
+func TestAFullIndexPageFitsTheFrame(t *testing.T) {
+	h, d, _ := newSyncAPI(t, nil)
+	s := backupSessions(t, d)
+	const widest = 1<<63 - 1
+	seedIndexRows(t, d, s.user.ID, s.device.ID, api.BackupIndexPage+1, widest, widest, widest, widest-uint64(api.BackupIndexPage)-1)
+	frameBudget := d.Config.MaxFrameBytes()
+	if frameBudget == 0 {
+		frameBudget = 197120 // the gateway's default (gateway.Options.MaxFrameBytes) when the config is not derived
+	}
+	rec := backupReq(t, h, http.MethodGet, "/v1/backups/index", s.enrolled, nil)
+	out := cborArray(t, rec)
+	if rows, _ := out[0].([]any); rec.Code != http.StatusOK || len(out) != 2 || len(rows) != api.BackupIndexPage || out[1] == nil {
+		t.Fatalf("a full page = %d, want 200 with %d rows and a cursor", rec.Code, api.BackupIndexPage)
+	}
+	// The response frame adds [id, status, body] and the frame's own [op, n, group, payload] heads:
+	// well under 64 bytes. Half the budget is the margin asked of a page.
+	t.Logf("a full page of maximal rows: %d bytes of body, frame budget %d", rec.Body.Len(), frameBudget)
+	if size := uint64(rec.Body.Len()) + 64; size > frameBudget/2 {
+		t.Fatalf("a full page of maximal rows is %d bytes with framing, over half the %d-byte frame budget", size, frameBudget)
+	}
 }
 
 // A committed PUT of kinds 3 to 7 sends op 13 account_changed [kind, version] to the user's other
@@ -1129,6 +1278,11 @@ func TestDeletingAnotherUsersChunkIsNotFound(t *testing.T) {
 	}
 	if _, err := d.Blobs.Stat(objectID(theirs)); err != nil {
 		t.Fatalf("the stranger's bytes after the refusal: %v", err)
+	}
+	// A DELETE path is read as PUT and GET read it: a malformed kind or chunk is 404, not 501.
+	for _, path := range []string{"/v1/backups/02/1", "/v1/backups/8/0", "/v1/backups/2/0", "/v1/backups/2/01", "/v1/backups/4/1"} {
+		wantRefusal(t, "DELETE "+path, backupReq(t, h, http.MethodDelete, path+"?device="+devB.ID.String(), s.enrolled, nil),
+			http.StatusNotFound, "E_NOT_FOUND")
 	}
 	wantRefusal(t, "deleting with no device", backupReq(t, h, http.MethodDelete, "/v1/backups/2/1", s.enrolled, nil), http.StatusBadRequest, "E_INVALID_REQUEST")
 	wantRefusal(t, "a pending delete", backupReq(t, h, http.MethodDelete, "/v1/backups/2/1?device="+devB.ID.String(), s.pending, nil),

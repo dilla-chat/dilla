@@ -573,6 +573,14 @@ type BackupIndexRow struct {
 	Size *uint64
 }
 
+// BackupIndexCursor is a position in GET /v1/backups/index's order (kind, device, chunk): a page
+// holds the rows strictly after it. The zero cursor is before every row of kinds 2 to 7.
+type BackupIndexCursor struct {
+	Kind     uint64
+	DeviceID id.ID
+	ChunkSeq uint64
+}
+
 // VoiceModerationRow mirrors voice_moderation: a member's server mute and deafen in a community.
 type VoiceModerationRow struct {
 	CommunityID, UserID, ByUser id.ID

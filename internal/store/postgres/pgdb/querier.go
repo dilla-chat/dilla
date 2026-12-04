@@ -214,8 +214,10 @@ type Querier interface {
 	ListAllProposals(ctx context.Context, arg ListAllProposalsParams) ([]MlsPendingProposals, error)
 	ListAppMessages(ctx context.Context, arg ListAppMessagesParams) ([]MlsAppMessages, error)
 	ListAudit(ctx context.Context, arg ListAuditParams) ([]AuditLog, error)
-	// Part C: GET /v1/backups/index, the user's kinds 2 to 7 by kind, device and chunk, each with its
-	// blob's size. LEFT JOIN: a row whose blob row is missing is listed with no size, never dropped.
+	// Part C: GET /v1/backups/index, one page of the user's kinds 2 to 7 by kind, device and chunk,
+	// strictly after the cursor (after_kind, after_device, after_seq), each with its blob's size. A
+	// first page passes kind 1, which every row of kinds 2 to 7 is after. LEFT JOIN: a row whose blob
+	// row is missing is listed with no size, never dropped.
 	ListBackupIndex(ctx context.Context, arg ListBackupIndexParams) ([]ListBackupIndexRow, error)
 	ListBackups(ctx context.Context, arg ListBackupsParams) ([]Backups, error)
 	ListBans(ctx context.Context, arg ListBansParams) ([]Bans, error)

@@ -684,17 +684,8 @@ func (g *Gateway) DeliverSubscribed(groupID id.ID, f Frame) {
 }
 
 func (g *Gateway) DeliverUser(userID id.ID, f Frame) {
-	f.Scope = normalizeFrameScope(f)
-	requiresWire3, err := g.scopeRequiresWire3(context.Background(), f.Scope)
-	if err != nil {
-		return
-	}
-	for _, c := range g.reg.connsOfUser(userID) {
-		if g.allowWire3Scoped(c, requiresWire3) {
-			c.send(f)
-		}
-	}
-	g.countFrame(f)
+	// The all-zero id names no device (device ids are random), so nothing is skipped.
+	g.DeliverUserExcept(userID, id.ID{}, f)
 }
 
 // DeliverUserExcept is DeliverUser to every connection of the user but those of one device: the

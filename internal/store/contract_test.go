@@ -446,7 +446,8 @@ func TestDeferredRowTypesAreDeclared(t *testing.T) {
 		"VoiceModerationRow":      store.VoiceModerationRow{},
 		"VoiceModerationEventRow": store.VoiceModerationEventRow{},
 		// Part C wave 1: 00060_history_prereqs.sql.
-		"BackupIndexRow": store.BackupIndexRow{},
+		"BackupIndexRow":    store.BackupIndexRow{},
+		"BackupIndexCursor": store.BackupIndexCursor{},
 	}
 	for name, v := range rows {
 		if k := reflect.TypeOf(v).Kind(); k != reflect.Struct {

@@ -33,6 +33,15 @@ const (
 	minBackupCiphertext = 16
 )
 
+// BackupIndexPage is the most rows one GET /v1/backups/index answers. The index is a socket route,
+// and a response frame over the gateway's frame budget (197,120 bytes by default) takes the
+// connection down and is sent again after the reconnect. Worst-case row, in deterministic CBOR:
+// array head 1 + kind 1 + device_id 17 (bstr 16) + chunk_seq 9 + size 9 + created 9 + version 9 =
+// 55 bytes. 1,000 rows are 55,000 bytes; the page's heads and the 31-byte next cursor
+// ([kind, device_id, chunk_seq]) and the response frame's own heads add under 64 more: about 55 KiB,
+// under a third of the budget.
+const BackupIndexPage = 1000
+
 // The backup kinds (protocol/09 § Backups). Kinds 4 to 7 are the account sections: settings, read
 // markers, blocks and verifications.
 const (
@@ -691,18 +700,60 @@ func (d Deps) ListBackups(w http.ResponseWriter, r *http.Request) {
 	d.write(w, r, http.StatusOK, out)
 }
 
-// BackupIndex is GET /v1/backups/index (Part C, a socket route): the user's objects of kinds 2 to
-// 7 as [kind, device_id, chunk_seq, size, created, version], by kind, then device, then chunk.
+// indexCursor reads the index's optional cursor: after_kind (2 to 7), after_device (32 lowercase
+// hex) and after_seq (canonical decimal), all three once each, or none (the first page).
+func indexCursor(r *http.Request) (store.BackupIndexCursor, error) {
+	q := r.URL.Query()
+	kinds, devices, seqs := q["after_kind"], q["after_device"], q["after_seq"]
+	if len(kinds) == 0 && len(devices) == 0 && len(seqs) == 0 {
+		return store.BackupIndexCursor{}, nil
+	}
+	malformed := server.Errorf(server.CodeInvalidRequest, "a cursor is after_kind, after_device and after_seq, each once")
+	if len(kinds) != 1 || len(devices) != 1 || len(seqs) != 1 {
+		return store.BackupIndexCursor{}, malformed
+	}
+	k := kinds[0]
+	if len(k) != 1 || k[0] < byte('0'+kindChunk) || k[0] > byte('0'+kindLast) {
+		return store.BackupIndexCursor{}, malformed
+	}
+	device, err := id.Parse(devices[0])
+	if err != nil {
+		return store.BackupIndexCursor{}, malformed
+	}
+	seq, ok := canonicalSeq(seqs[0])
+	if !ok {
+		return store.BackupIndexCursor{}, malformed
+	}
+	return store.BackupIndexCursor{Kind: uint64(k[0] - '0'), DeviceID: device, ChunkSeq: uint64(seq)}, nil //nolint:gosec // G115: canonicalSeq answers only nonnegative numbers
+}
+
+// BackupIndex is GET /v1/backups/index (Part C, a socket route): one page of the user's objects of
+// kinds 2 to 7, [rows, next]. Each row is [kind, device_id, chunk_seq, size, created, version], by
+// kind, then device, then chunk, strictly after the request's cursor; at most BackupIndexPage of
+// them. next is the last row's [kind, device_id, chunk_seq] when more rows follow it, and null only
+// when the page holds the user's last row, so a client stops on null and never on a short page.
 func (d Deps) BackupIndex(w http.ResponseWriter, r *http.Request) {
 	sess, ok := session(r)
 	if !ok {
 		server.WriteError(w, server.Errorf(server.CodeUnauthenticated, ""))
 		return
 	}
-	rows, err := d.Repo.ListBackupIndex(r.Context(), sess.UserID)
+	after, err := indexCursor(r)
+	if err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	// One row past the page says whether another page follows.
+	rows, err := d.Repo.ListBackupIndex(r.Context(), sess.UserID, after, BackupIndexPage+1)
 	if err != nil {
 		server.WriteError(w, d.storeError(r, err))
 		return
+	}
+	var next any
+	if len(rows) > BackupIndexPage {
+		rows = rows[:BackupIndexPage]
+		last := rows[len(rows)-1]
+		next = []any{last.Kind, last.DeviceID[:], last.ChunkSeq}
 	}
 	out := make([]any, 0, len(rows))
 	for _, row := range rows {
@@ -713,7 +764,7 @@ func (d Deps) BackupIndex(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, []any{row.Kind, row.DeviceID[:], row.ChunkSeq, *row.Size, uint64(row.Created), row.Version}) //nolint:gosec // G115: a unix second this server wrote, never negative
 	}
-	d.write(w, r, http.StatusOK, out)
+	d.write(w, r, http.StatusOK, []any{out, next})
 }
 
 // GetBackup returns stored bytes; an unreadable referenced object is a server fault.
@@ -783,13 +834,13 @@ func (d Deps) DeleteBackup(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, server.Errorf(server.CodeUnauthenticated, ""))
 		return
 	}
-	if r.PathValue("kind") != "2" {
-		server.WriteError(w, notImplemented("DELETE /v1/backups serves only archive chunks"))
-		return
-	}
 	slot, err := backupPath(r)
 	if err != nil {
 		server.WriteError(w, err)
+		return
+	}
+	if slot.kind != kindChunk {
+		server.WriteError(w, notImplemented("DELETE /v1/backups serves only archive chunks"))
 		return
 	}
 	if slot.device, err = backupDevice(r, true); err != nil {

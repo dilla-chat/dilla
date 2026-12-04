@@ -3578,8 +3578,9 @@ func (r *Repo) GetBackup(ctx context.Context, userID id.ID, kind int32, deviceID
 	return backupRow(row), nil
 }
 
-func (r *Repo) ListBackupIndex(ctx context.Context, userID id.ID) ([]store.BackupIndexRow, error) {
-	rows, err := r.r.ListBackupIndex(ctx, sqlitedb.ListBackupIndexParams{UserID: userID})
+func (r *Repo) ListBackupIndex(ctx context.Context, userID id.ID, after store.BackupIndexCursor, limit int) ([]store.BackupIndexRow, error) {
+	rows, err := r.r.ListBackupIndex(ctx, sqlitedb.ListBackupIndexParams{UserID: userID, AfterKind: int64(after.Kind),
+		AfterDevice: after.DeviceID, AfterSeq: int64(after.ChunkSeq), MaxRows: int64(limit)})
 	if err != nil {
 		return nil, wrap(err)
 	}

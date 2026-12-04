@@ -182,12 +182,18 @@ SELECT user_id, kind, device_id, chunk_seq, blob_id, manifest_sig, created, vers
 FROM backups WHERE user_id = $1 AND kind = $2 AND device_id = $3 AND chunk_seq = $4;
 
 -- name: ListBackupIndex :many
--- Part C: GET /v1/backups/index, the user's kinds 2 to 7 by kind, device and chunk, each with its
--- blob's size. LEFT JOIN: a row whose blob row is missing is listed with no size, never dropped.
+-- Part C: GET /v1/backups/index, one page of the user's kinds 2 to 7 by kind, device and chunk,
+-- strictly after the cursor (after_kind, after_device, after_seq), each with its blob's size. A
+-- first page passes kind 1, which every row of kinds 2 to 7 is after. LEFT JOIN: a row whose blob
+-- row is missing is listed with no size, never dropped.
 SELECT k.user_id, k.kind, k.device_id, k.chunk_seq, k.blob_id, k.manifest_sig, k.created, k.version, b.size
 FROM backups k LEFT JOIN blobs b ON b.blob_id = k.blob_id
 WHERE k.user_id = sqlc.arg(user_id) AND k.kind BETWEEN 2 AND 7
-ORDER BY k.kind, k.device_id, k.chunk_seq;
+  AND (k.kind > sqlc.arg(after_kind)
+    OR (k.kind = sqlc.arg(after_kind) AND (k.device_id > sqlc.arg(after_device)
+      OR (k.device_id = sqlc.arg(after_device) AND k.chunk_seq > sqlc.arg(after_seq)))))
+ORDER BY k.kind, k.device_id, k.chunk_seq
+LIMIT sqlc.arg(max_rows)::bigint;
 
 -- name: DeleteBackup :execrows
 -- Part C: DELETE /v1/backups/2/{chunk_seq}, one row by its full key.

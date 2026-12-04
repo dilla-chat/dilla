@@ -291,11 +291,19 @@ const listBackupIndex = `-- name: ListBackupIndex :many
 SELECT k.user_id, k.kind, k.device_id, k.chunk_seq, k.blob_id, k.manifest_sig, k.created, k.version, b.size
 FROM backups k LEFT JOIN blobs b ON b.blob_id = k.blob_id
 WHERE k.user_id = $1 AND k.kind BETWEEN 2 AND 7
+  AND (k.kind > $2
+    OR (k.kind = $2 AND (k.device_id > $3
+      OR (k.device_id = $3 AND k.chunk_seq > $4))))
 ORDER BY k.kind, k.device_id, k.chunk_seq
+LIMIT $5::bigint
 `
 
 type ListBackupIndexParams struct {
-	UserID id.ID
+	UserID      id.ID
+	AfterKind   int64
+	AfterDevice id.ID
+	AfterSeq    int64
+	MaxRows     int64
 }
 
 type ListBackupIndexRow struct {
@@ -310,10 +318,18 @@ type ListBackupIndexRow struct {
 	Size        sql.NullInt64
 }
 
-// Part C: GET /v1/backups/index, the user's kinds 2 to 7 by kind, device and chunk, each with its
-// blob's size. LEFT JOIN: a row whose blob row is missing is listed with no size, never dropped.
+// Part C: GET /v1/backups/index, one page of the user's kinds 2 to 7 by kind, device and chunk,
+// strictly after the cursor (after_kind, after_device, after_seq), each with its blob's size. A
+// first page passes kind 1, which every row of kinds 2 to 7 is after. LEFT JOIN: a row whose blob
+// row is missing is listed with no size, never dropped.
 func (q *Queries) ListBackupIndex(ctx context.Context, arg ListBackupIndexParams) ([]ListBackupIndexRow, error) {
-	rows, err := q.db.QueryContext(ctx, listBackupIndex, arg.UserID)
+	rows, err := q.db.QueryContext(ctx, listBackupIndex,
+		arg.UserID,
+		arg.AfterKind,
+		arg.AfterDevice,
+		arg.AfterSeq,
+		arg.MaxRows,
+	)
 	if err != nil {
 		return nil, err
 	}
