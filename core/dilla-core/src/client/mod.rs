@@ -26,6 +26,7 @@ mod sync;
 mod trust;
 mod wire;
 
+pub use account_record::{SYNCED_SETTING_PREFIXES, SYNCED_SETTINGS};
 pub use error::ClientError;
 pub use identity::{recovery_key_check, session_preimage};
 pub use messages::{mentions_me, mentions_me_with_roles};

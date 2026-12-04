@@ -159,10 +159,12 @@ impl Trust {
                 return Err(ClientError::Sync("E_CORE_NOT_FOUND".into()));
             }
             let core = inner.engine().core().clone();
-            try_core(&core, move |c| c.trust_verify(&user.0, &key))
-                .await
-                .map_err(sync_err)?
-                .map_err(|e| core_code(&e))?;
+            try_core(&core, move |c| {
+                c.trust_verify(&user.0, &key, crate::client::now_s())
+            })
+            .await
+            .map_err(sync_err)?
+            .map_err(|e| core_code(&e))?;
             crate::sync::trust::forget_user(inner.engine(), &user.0).await;
             publish_trust(&inner).await?;
             republish_timelines(&inner).await;

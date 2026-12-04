@@ -756,3 +756,635 @@ fn a_merged_clock_keeps_sealing_and_every_section_opens_elsewhere() {
         );
     }
 }
+
+// ---- Task 6: section merges ----
+
+const BLOCKS: u8 = 6;
+const VERIFIED: u8 = 7;
+const GROUP_A: [u8; 16] = [0x61; 16];
+const ROOT_A: [u8; 16] = [0x62; 16];
+const PEER: [u8; 16] = [0x77; 16];
+
+/// A READ body: `[[group, seq, at]…]` and `[[group, root, seq, at]…]`.
+fn read_body(
+    groups: &[([u8; 16], u64, u64)],
+    threads: &[([u8; 16], [u8; 16], u64, u64)],
+) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.array(2).array(groups.len());
+    for (g, seq, at) in groups {
+        e.array(3).bytes(g).uint(*seq).uint(*at);
+    }
+    e.array(threads.len());
+    for (g, r, seq, at) in threads {
+        e.array(4).bytes(g).bytes(r).uint(*seq).uint(*at);
+    }
+    e.into_vec()
+}
+
+/// A BLOCKS body: `[[user, wall, counter, since|null]…]`.
+fn blocks_body(rows: &[([u8; 16], u64, u64, Option<u64>)]) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.array(rows.len());
+    for (u, w, n, since) in rows {
+        e.array(4).bytes(u).uint(*w).uint(*n).opt_uint(*since);
+    }
+    e.into_vec()
+}
+
+/// A VERIFIED body: `[[user, umk_pub, verified, wall, counter]…]`.
+fn verified_body(rows: &[VerifiedRow]) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.array(rows.len());
+    for (u, k, v, w, n) in rows {
+        e.array(5).bytes(u).bytes(k).uint(*v).uint(*w).uint(*n);
+    }
+    e.into_vec()
+}
+
+/// A one-entry SETTINGS body.
+fn setting_body(key: &str, wall: u64, counter: u64, value: &str) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.array(1)
+        .array(4)
+        .text(key)
+        .uint(wall)
+        .uint(counter)
+        .text(value);
+    e.into_vec()
+}
+
+type SettingRow = (String, u64, u64, Option<String>);
+
+fn opt_text(
+    d: &mut dilla_core::cbor::Decoder<'_>,
+) -> Result<Option<String>, dilla_core::cbor::CborError> {
+    if d.try_null()? {
+        Ok(None)
+    } else {
+        Ok(Some(d.text()?.to_owned()))
+    }
+}
+
+fn settings_rows(body: &[u8]) -> Vec<SettingRow> {
+    decode_strict(body, |d| {
+        let n = d.array_len()?;
+        let mut out = Vec::new();
+        for _ in 0..n {
+            d.array(4)?;
+            let k = d.text()?.to_owned();
+            let (w, c) = (d.uint()?, d.uint()?);
+            out.push((k, w, c, opt_text(d)?));
+        }
+        Ok(out)
+    })
+    .expect("settings body")
+}
+
+fn changed_settings(answer: &[u8]) -> Vec<(String, Option<String>)> {
+    decode_strict(answer, |d| {
+        let n = d.array_len()?;
+        let mut out = Vec::new();
+        for _ in 0..n {
+            d.array(2)?;
+            let k = d.text()?.to_owned();
+            out.push((k, opt_text(d)?));
+        }
+        Ok(out)
+    })
+    .expect("changed settings")
+}
+
+fn blocks_rows(body: &[u8]) -> Vec<([u8; 16], u64, u64, Option<u64>)> {
+    decode_strict(body, |d| {
+        let n = d.array_len()?;
+        let mut out = Vec::new();
+        for _ in 0..n {
+            d.array(4)?;
+            out.push((d.bytes_exact()?, d.uint()?, d.uint()?, d.opt_uint()?));
+        }
+        Ok(out)
+    })
+    .expect("blocks body")
+}
+
+type VerifiedRow = ([u8; 16], [u8; 32], u64, u64, u64);
+
+fn verified_rows(body: &[u8]) -> Vec<VerifiedRow> {
+    decode_strict(body, |d| {
+        let n = d.array_len()?;
+        let mut out = Vec::new();
+        for _ in 0..n {
+            d.array(5)?;
+            out.push((
+                d.bytes_exact()?,
+                d.bytes_exact()?,
+                d.uint()?,
+                d.uint()?,
+                d.uint()?,
+            ));
+        }
+        Ok(out)
+    })
+    .expect("verified body")
+}
+
+fn blocked(core: &Core) -> Vec<[u8; 16]> {
+    decode_strict(&core.core.blocked_users().expect("blocked"), |d| {
+        let n = d.array_len()?;
+        let mut out = Vec::new();
+        for _ in 0..n {
+            d.array(2)?;
+            out.push(d.bytes_exact()?);
+            d.uint()?;
+        }
+        Ok(out)
+    })
+    .expect("blocked users")
+}
+
+/// `writer` seals `body` as `kind` at `version` and `reader` applies it, at `now_ms`.
+fn ship(
+    writer: &mut Core,
+    reader: &mut Core,
+    kind: u8,
+    version: u64,
+    body: &[u8],
+    now_ms: u64,
+) -> Result<Option<Vec<u8>>, ClientError> {
+    let stored = writer
+        .core
+        .account_section_seal(kind, version, body, now_ms)
+        .expect("seal");
+    reader
+        .core
+        .account_section_apply(kind, &stored, version, now_ms)
+}
+
+#[test]
+fn read_markers_merge_to_the_maximum() {
+    let (mut a, _rk) = ready_core_with_key(0x42, "alice");
+    let merge = |a: &mut Core, g: u64, t: u64| {
+        a.core
+            .account_section_merge(
+                READ,
+                &read_body(&[(GROUP_A, g, 100)], &[(GROUP_A, ROOT_A, t, 100)]),
+                NOW_MS,
+            )
+            .expect("merge")
+    };
+    let markers = |a: &Core| {
+        (
+            a.core.read_marker(&GROUP_A).expect("marker"),
+            a.core
+                .thread_read_marker(&GROUP_A, &ROOT_A)
+                .expect("thread marker"),
+        )
+    };
+    merge(&mut a, 5, 7);
+    assert_eq!(markers(&a), (5, 7));
+    merge(&mut a, 3, 2);
+    assert_eq!(
+        markers(&a),
+        (5, 7),
+        "a marker never moves back through sync"
+    );
+    merge(&mut a, 9, 8);
+    assert_eq!(markers(&a), (9, 8));
+    assert_eq!(
+        a.core.account_section_body(READ).expect("body"),
+        read_body(&[(GROUP_A, 9, 100)], &[(GROUP_A, ROOT_A, 8, 100)]),
+        "the body carries the maximum"
+    );
+}
+
+#[test]
+fn an_unblock_on_one_device_beats_an_older_block() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    a.core.block_user(&PEER, NOW).expect("A blocks");
+    assert_eq!(
+        blocks_rows(&a.core.account_section_body(BLOCKS).expect("body")),
+        vec![(PEER, NOW_MS, 0, Some(NOW))],
+        "the block is stamped with the device's real time"
+    );
+    b.core.block_user(&PEER, NOW + 1).expect("B blocks");
+    b.core
+        .unblock_user(&PEER, NOW + 5)
+        .expect("B unblocks later");
+    let body = b.core.account_section_body(BLOCKS).expect("B's body");
+    assert_eq!(blocks_rows(&body), vec![(PEER, NOW_MS + 5000, 0, None)]);
+    ship(&mut b, &mut a, BLOCKS, 1, &body, NOW_MS + 6000)
+        .expect("apply")
+        .expect("above the floor");
+    assert_eq!(
+        blocked(&a),
+        Vec::<[u8; 16]>::new(),
+        "the newer unblock wins"
+    );
+    // An older block changes nothing.
+    let older = blocks_body(&[(PEER, NOW_MS + 4000, 9, Some(NOW))]);
+    a.core
+        .account_section_merge(BLOCKS, &older, NOW_MS + 6000)
+        .expect("merge");
+    assert_eq!(blocked(&a), Vec::<[u8; 16]>::new());
+    assert_eq!(
+        blocks_rows(&a.core.account_section_body(BLOCKS).expect("body")),
+        vec![(PEER, NOW_MS + 5000, 0, None)]
+    );
+    // B's newer block wins back.
+    b.core.block_user(&PEER, NOW + 7).expect("B blocks again");
+    let body = b.core.account_section_body(BLOCKS).expect("B's body");
+    ship(&mut b, &mut a, BLOCKS, 2, &body, NOW_MS + 8000)
+        .expect("apply")
+        .expect("above the floor");
+    assert_eq!(blocked(&a), vec![PEER]);
+}
+
+#[test]
+fn settings_merge_by_the_newest_writer() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    a.core
+        .sync_setting_record("density", Some("compact"), NOW_MS)
+        .expect("A records");
+    b.core
+        .sync_setting_record("density", Some("cozy"), NOW_MS + 10)
+        .expect("B records");
+    b.core
+        .sync_setting_record("notify.mute.channel.abc", Some("1"), NOW_MS + 11)
+        .expect("B records a mute");
+    let body = b.core.account_section_body(SETTINGS).expect("B's body");
+    let changed = ship(&mut b, &mut a, SETTINGS, 1, &body, NOW_MS + 20)
+        .expect("apply")
+        .expect("above the floor");
+    assert_eq!(
+        changed_settings(&changed),
+        vec![
+            ("density".to_owned(), Some("cozy".to_owned())),
+            ("notify.mute.channel.abc".to_owned(), Some("1".to_owned()))
+        ]
+    );
+    // An older writer loses, and nothing changes.
+    let changed = a
+        .core
+        .account_section_merge(
+            SETTINGS,
+            &setting_body("density", NOW_MS + 5, 3, "roomy"),
+            NOW_MS + 20,
+        )
+        .expect("merge");
+    assert_eq!(changed_settings(&changed), vec![]);
+    // A newer local write wins on the next merge into B.
+    a.core
+        .sync_setting_record("density", None, NOW_MS + 30)
+        .expect("A clears it");
+    let body = a.core.account_section_body(SETTINGS).expect("A's body");
+    assert_eq!(
+        settings_rows(&body)[0],
+        ("density".to_owned(), NOW_MS + 30, 0, None)
+    );
+    let changed = ship(&mut a, &mut b, SETTINGS, 2, &body, NOW_MS + 40)
+        .expect("apply")
+        .expect("above the floor");
+    assert_eq!(
+        changed_settings(&changed),
+        vec![("density".to_owned(), None)]
+    );
+}
+
+#[test]
+fn per_device_settings_are_refused() {
+    let (mut a, _rk) = ready_core_with_key(0x42, "alice");
+    for key in [
+        "voice.input",
+        "layout.sidebarWidth",
+        "keys.globalMute",
+        "notify.desktop",
+        "drafts.x",
+        "notify.mute.channel.",
+    ] {
+        assert_eq!(
+            code(a.core.sync_setting_record(key, Some("1"), NOW_MS)),
+            "E_CORE_INPUT",
+            "{key}"
+        );
+    }
+    for key in [
+        "density",
+        "keys.mute",
+        "voice.pttChord",
+        "notify.mute.community.c1",
+    ] {
+        a.core
+            .sync_setting_record(key, Some("1"), NOW_MS)
+            .expect(key);
+    }
+    // A per-device key in a section is never taken.
+    let changed = a
+        .core
+        .account_section_merge(
+            SETTINGS,
+            &setting_body("voice.input", NOW_MS + 1, 0, "mic"),
+            NOW_MS + 2,
+        )
+        .expect("merge");
+    assert_eq!(changed_settings(&changed), vec![]);
+    assert!(
+        settings_rows(&a.core.account_section_body(SETTINGS).expect("body"))
+            .iter()
+            .all(|r| r.0 != "voice.input")
+    );
+}
+
+/// A block held before account sync is seeded once at stamp (0, 0), so it syncs and any later
+/// change on any device orders after it.
+#[test]
+fn a_block_held_before_sync_is_seeded_once() {
+    let (mut a, _rk) = ready_core_with_key(0x42, "alice");
+    a.core.block_user(&PEER, NOW).expect("block");
+    {
+        let c = a.probe.lock().expect("lock");
+        c.execute_batch(
+            "DELETE FROM app_sync_keys; DELETE FROM app_sync_dirty; \
+             DELETE FROM app_meta WHERE k = 'sync_keys_v1';",
+        )
+        .expect("a store from before account sync");
+    }
+    let a = a.reopen();
+    assert_eq!(
+        blocks_rows(&a.core.account_section_body(BLOCKS).expect("body")),
+        vec![(PEER, 0, 0, Some(NOW))]
+    );
+    assert_eq!(a.core.account_section_dirty().expect("dirty"), vec![BLOCKS]);
+}
+
+#[test]
+fn blocking_marks_the_blocks_section_dirty() {
+    let (mut a, _rk) = ready_core_with_key(0x42, "alice");
+    assert_eq!(
+        a.core.account_section_dirty().expect("dirty"),
+        Vec::<u8>::new()
+    );
+    a.core.block_user(&PEER, NOW).expect("block");
+    assert_eq!(a.core.account_section_dirty().expect("dirty"), vec![BLOCKS]);
+    let body = a.core.account_section_body(BLOCKS).expect("body");
+    a.core
+        .account_section_seal(BLOCKS, 1, &body, NOW_MS)
+        .expect("seal");
+    // A change after the seal keeps the kind dirty past its upload.
+    a.core.block_user(&[0x78; 16], NOW).expect("block");
+    a.core
+        .account_section_uploaded(BLOCKS, 1)
+        .expect("uploaded");
+    assert_eq!(a.core.account_section_dirty().expect("dirty"), vec![BLOCKS]);
+    let body = a.core.account_section_body(BLOCKS).expect("body");
+    a.core
+        .account_section_seal(BLOCKS, 2, &body, NOW_MS + 1)
+        .expect("seal");
+    a.core
+        .account_section_uploaded(BLOCKS, 2)
+        .expect("uploaded");
+    assert_eq!(
+        a.core.account_section_dirty().expect("dirty"),
+        Vec::<u8>::new()
+    );
+}
+
+/// A user whose device lists A ingests by push: their UMK and SSK.
+struct Keys {
+    umk: dilla_core::identity::UmkSigner,
+    ssk: dilla_core::identity::SskSigner,
+}
+
+impl Keys {
+    fn new(seed: u8) -> Self {
+        Self {
+            umk: dilla_core::identity::UmkSigner::from_bytes(&[seed; 32]),
+            ssk: dilla_core::identity::SskSigner::from_bytes(&[seed ^ 0x5a; 32]),
+        }
+    }
+
+    fn umk(&self) -> [u8; 32] {
+        self.umk.public()
+    }
+
+    /// The push of a one-device v1 list for `user`.
+    fn push(&self, user: [u8; 16]) -> Vec<u8> {
+        use dilla_core::bot::device_list_push::{DeviceListPush, DeviceListRow};
+        use dilla_core::identity::{DeviceEntry, DeviceList, DeviceListUnsigned, Tier};
+        use dilla_core::ids::UserId;
+        let unsigned = DeviceListUnsigned {
+            v: 1,
+            user_id: UserId::from_bytes(user),
+            version: 1,
+            prev_hash: [0; 32],
+            entries: vec![DeviceEntry {
+                device_id: DeviceId::from_bytes([0x79; 16]),
+                dsk_pub: dilla_core::identity::SskSigner::from_bytes(&[0x66; 32]).public(),
+                tier: Tier::Native,
+                added_at: 100,
+                revoked_at: None,
+            }],
+        };
+        let sig_ssk = self.ssk.sign_device_list(&unsigned);
+        let list = DeviceList { unsigned, sig_ssk };
+        let ssk_pub = self.ssk.public();
+        DeviceListPush {
+            umk_pub: self.umk.public(),
+            ssk_pub,
+            sig_umk_ssk: self.umk.sign_ssk(&ssk_pub),
+            history: vec![DeviceListRow {
+                version: 1,
+                blob: list.encode(),
+                ssk_signature: list.sig_ssk,
+                prev_hash: [0; 32],
+            }],
+        }
+        .encode()
+    }
+}
+
+/// The pin of `user` in the trust state: (umk, verified, changed).
+fn pin(core: &Core, user: &[u8; 16]) -> ([u8; 32], u64, Option<[u8; 32]>) {
+    decode_strict(&core.core.trust_state().expect("trust state"), |d| {
+        let n = d.array_len()?;
+        let mut found = None;
+        for _ in 0..n {
+            d.array(6)?;
+            let candidate = d.bytes_exact::<16>()?;
+            let umk = d.bytes_exact::<32>()?;
+            d.uint()?;
+            let verified = d.uint()?;
+            let changed = d.opt_bytes_exact::<32>()?;
+            d.skip()?;
+            if candidate == *user {
+                found = Some((umk, verified, changed));
+            }
+        }
+        Ok(found)
+    })
+    .expect("trust state shape")
+    .expect("pinned")
+}
+
+/// Review Focus 3: A has a pending change from K1 to K2. B's newer `verified = 1` for K1 does
+/// not cross it: A stays unverified, and A's next body carries `verified = 0` for K2.
+#[test]
+fn verified_never_crosses_a_key_change() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let (k1, k2) = (Keys::new(0x31), Keys::new(0x32));
+    a.core
+        .ingest_device_list(&PEER, &k1.push(PEER), NOW)
+        .expect("K1 pinned");
+    a.core
+        .ingest_device_list(&PEER, &k2.push(PEER), NOW + 1)
+        .expect("K2 held");
+    assert_eq!(pin(&a, &PEER), (k1.umk(), 0, Some(k2.umk())));
+    let own_row = vec![(PEER, k2.umk(), 0, (NOW + 1) * 1000, 0)];
+    assert_eq!(
+        verified_rows(&a.core.account_section_body(VERIFIED).expect("body")),
+        own_row,
+        "the key change un-verifies with the device's real time"
+    );
+    let body = verified_body(&[(PEER, k1.umk(), 1, NOW_MS + 10_000, 0)]);
+    ship(&mut b, &mut a, VERIFIED, 1, &body, NOW_MS + 20_000)
+        .expect("apply")
+        .expect("above the floor");
+    assert_eq!(
+        pin(&a, &PEER),
+        (k1.umk(), 0, Some(k2.umk())),
+        "A stays unverified"
+    );
+    assert_eq!(
+        verified_rows(&a.core.account_section_body(VERIFIED).expect("body")),
+        own_row,
+        "A's next body carries verified = 0 for K2"
+    );
+}
+
+#[test]
+fn a_newer_unverify_wins() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let k1 = Keys::new(0x31);
+    a.core
+        .ingest_device_list(&PEER, &k1.push(PEER), NOW)
+        .expect("K1 pinned");
+    assert_eq!(pin(&a, &PEER).1, 0);
+    let mut send = |v: u64, verified: u64, wall: u64| {
+        let body = verified_body(&[(PEER, k1.umk(), verified, wall, 0)]);
+        ship(&mut b, &mut a, VERIFIED, v, &body, NOW_MS + 100_000)
+            .expect("apply")
+            .expect("above the floor");
+        pin(&a, &PEER).1
+    };
+    assert_eq!(send(1, 1, NOW_MS + 10), 1, "B's verification applies");
+    assert_eq!(send(2, 0, NOW_MS + 20), 0, "a newer unverify wins");
+    assert_eq!(send(3, 1, NOW_MS + 15), 0, "an older verify does not");
+    assert_eq!(
+        send(4, 1, NOW_MS + 30),
+        1,
+        "a newer verify of the same key does"
+    );
+}
+
+/// Controller ruling A: the floor raise and the merge are one write unit. A section that opens
+/// and verifies but whose body does not merge leaves the floor where it was.
+#[test]
+fn a_section_that_does_not_merge_leaves_the_floor_unmoved() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let before = sync_rows(&a);
+    assert_eq!(
+        code(ship(
+            &mut b,
+            &mut a,
+            BLOCKS,
+            1,
+            b"not a blocks body",
+            NOW_MS
+        )),
+        "E_CORE_INPUT"
+    );
+    assert_eq!(sync_rows(&a), before, "nothing moved");
+    assert_eq!(floor_version(&a, BLOCKS), None);
+    let body = blocks_body(&[(PEER, NOW_MS, 0, Some(NOW))]);
+    ship(&mut b, &mut a, BLOCKS, 1, &body, NOW_MS)
+        .expect("apply")
+        .expect("version 1 still applies");
+    assert_eq!(blocked(&a), vec![PEER]);
+    assert_eq!(floor_version(&a, BLOCKS), Some(1));
+}
+
+/// Controller ruling B: an entry stamped beyond the clock bounds refuses the whole section.
+#[test]
+fn an_entry_stamped_beyond_the_skew_refuses_the_section() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let before = sync_rows(&a);
+    let body = blocks_body(&[
+        (PEER, NOW_MS, 0, Some(NOW)),
+        ([0x78; 16], NOW_MS + MAX_SKEW_MS + 1, 0, Some(NOW)),
+    ]);
+    assert_eq!(
+        code(ship(&mut b, &mut a, BLOCKS, 1, &body, NOW_MS)),
+        "E_CORE_INPUT"
+    );
+    assert_eq!(sync_rows(&a), before, "nothing moved");
+    assert_eq!(blocked(&a), Vec::<[u8; 16]>::new());
+    for (kind, body) in [
+        (
+            VERIFIED,
+            verified_body(&[(PEER, [1; 32], 0, NOW_MS, COUNTER_MAX + 1)]),
+        ),
+        (SETTINGS, setting_body("density", (1 << 53) + 1, 0, "x")),
+    ] {
+        assert_eq!(
+            code(a.core.account_section_merge(kind, &body, u64::MAX)),
+            "E_CORE_INPUT",
+            "kind {kind}"
+        );
+    }
+    assert_eq!(sync_rows(&a), before);
+}
+
+/// Controller ruling C: this device's own upload raises its floor to the sealed stamp, so a
+/// stale copy the instance serves later is not applied below it.
+#[test]
+fn an_own_upload_raises_the_floor() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let stale_body = blocks_body(&[(PEER, NOW_MS, 0, Some(NOW))]);
+    let stale = b
+        .core
+        .account_section_seal(BLOCKS, 1, &stale_body, NOW_MS)
+        .expect("B seals");
+    let body = a.core.account_section_body(BLOCKS).expect("body");
+    let own = a
+        .core
+        .account_section_seal(BLOCKS, 2, &body, NOW_MS + 1)
+        .expect("A seals");
+    assert_eq!(
+        floor_version(&a, BLOCKS),
+        None,
+        "sealing alone moves no floor"
+    );
+    a.core
+        .account_section_uploaded(BLOCKS, 2)
+        .expect("uploaded");
+    assert_eq!(floor_version(&a, BLOCKS), Some(2));
+    assert_eq!(
+        a.core
+            .account_section_apply(BLOCKS, &stale, 1, NOW_MS + 2)
+            .expect("apply"),
+        None
+    );
+    assert_eq!(
+        a.core
+            .account_section_apply(BLOCKS, &own, 2, NOW_MS + 2)
+            .expect("apply"),
+        None,
+        "its own section served back is at the floor"
+    );
+    assert_eq!(blocked(&a), Vec::<[u8; 16]>::new());
+    assert_eq!(
+        code(a.core.account_section_uploaded(BLOCKS, 9)),
+        "E_CORE_INPUT",
+        "no section was sealed at that version"
+    );
+}

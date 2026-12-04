@@ -940,10 +940,15 @@ fn exact_key_verification_rechecks_the_signed_cache_and_releases_changed_key_blo
             .expect("block");
         }
     }
-    assert!(alice.core.trust_verify(&bob.user, &[0xdd; 32]).is_err());
+    assert!(
+        alice
+            .core
+            .trust_verify(&bob.user, &[0xdd; 32], NOW)
+            .is_err()
+    );
     alice
         .core
-        .trust_verify(&bob.user, &expected)
+        .trust_verify(&bob.user, &expected, NOW)
         .expect("exact validated key");
     let db = alice.probe.lock().expect("db");
     let blocks: i64 = db
@@ -979,7 +984,7 @@ fn first_seen_signed_contact_can_be_verified_after_comparison() {
         .unwrap();
     alice
         .core
-        .trust_verify(&bob.user, &expected)
+        .trust_verify(&bob.user, &expected, NOW)
         .expect("verified first sight");
     let verified: i64 = alice
         .probe
@@ -1024,7 +1029,7 @@ fn verify_refuses_a_pending_cached_key_after_real_mls_remove() {
     instance.propose_remove(&mut relay, bob.device);
     alice.commit(&mut relay);
     assert_eq!(
-        code(alice.core.trust_verify(&bob.user, &expected)),
+        code(alice.core.trust_verify(&bob.user, &expected, NOW)),
         "E_DEVICE_LIST_STALE"
     );
 }
@@ -1136,27 +1141,27 @@ fn real_rejoin_with_rotated_umk_requires_exact_current_leaf_at_verify() {
         "an older pending pin cannot replace the current signed candidate"
     );
     assert_eq!(
-        code(alice.core.trust_verify(&bob.user, &[0xee; 32])),
+        code(alice.core.trust_verify(&bob.user, &[0xee; 32], NOW)),
         "E_DEVICE_LIST_STALE"
     );
     instance.propose_remove(&mut relay, rotated.device);
     alice.commit(&mut relay);
     assert_eq!(
-        code(alice.core.trust_verify(&bob.user, &expected)),
+        code(alice.core.trust_verify(&bob.user, &expected, NOW)),
         "E_DEVICE_LIST_STALE"
     );
     let mut substitute = RawPeer::new_with_keys(0xb2, 0xd4, 0xd5, 0xd6);
     substitute.join_external(&mut relay);
     alice.sync(&relay);
     assert_eq!(
-        code(alice.core.trust_verify(&bob.user, &expected)),
+        code(alice.core.trust_verify(&bob.user, &expected, NOW)),
         "E_DEVICE_LIST_STALE"
     );
     instance.propose_remove(&mut relay, substitute.device);
     alice.commit(&mut relay);
     rotated.join_external(&mut relay);
     alice.sync(&relay);
-    alice.core.trust_verify(&bob.user, &expected).unwrap();
+    alice.core.trust_verify(&bob.user, &expected, NOW).unwrap();
     assert_eq!(
         sec_send(&mut alice),
         "OK",
@@ -1219,7 +1224,7 @@ fn another_users_signed_list_cannot_clear_a_victims_block() {
         rusqlite::params![victim.as_slice(), [0x55u8;32].as_slice(), [0x44u8;32].as_slice()],
     ).unwrap();
     drop(db);
-    let _ = alice.core.trust_verify(&attacker, &key);
+    let _ = alice.core.trust_verify(&attacker, &key, NOW);
     let blocks: i64 = alice
         .probe
         .lock()
@@ -1461,7 +1466,10 @@ fn sec_same_key_device_addition_keeps_a_verified_contact_readable() {
     let (_, mut relay, mut alice, mut bob, v1) = sec_raw_bob();
     let key = UmkSigner::from_bytes(&[0xb2; 32]).public();
     assert_eq!(sec_cached_umk(&alice, &bob.user), key);
-    alice.core.trust_verify(&bob.user, &key).expect("verify");
+    alice
+        .core
+        .trust_verify(&bob.user, &key, NOW)
+        .expect("verify");
     let mut added = RawPeer::new_with_keys(0xb2, 0xd4, 0xb2, 0xf2);
     let join = added.join_external(&mut relay);
     alice.sync(&relay);
@@ -1504,7 +1512,10 @@ fn sec_same_key_device_addition_keeps_a_verified_contact_readable() {
 fn sec_device_turnover_under_the_same_key_keeps_verification() {
     let (instance, mut relay, mut alice, bob, v1) = sec_raw_bob();
     let key = UmkSigner::from_bytes(&[0xb2; 32]).public();
-    alice.core.trust_verify(&bob.user, &key).expect("verify");
+    alice
+        .core
+        .trust_verify(&bob.user, &key, NOW)
+        .expect("verify");
     instance.propose_remove(&mut relay, bob.device);
     alice.commit(&mut relay);
     let mut added = RawPeer::new_with_keys(0xb2, 0xd4, 0xb2, 0xf2);
@@ -1627,7 +1638,7 @@ fn sec_a_list_back_under_the_pinned_key_keeps_a_changed_leaf_blocked() {
     );
     alice
         .core
-        .trust_verify(&bob.user, &key)
+        .trust_verify(&bob.user, &key, NOW)
         .expect("verify the pinned key");
     assert_eq!(
         sec_send(&mut alice),
@@ -1984,7 +1995,7 @@ fn fixa_an_anchor_only_history_is_checked_against_the_leafs_ssk() {
     );
     alice
         .core
-        .trust_verify(&bob.user, &k2)
+        .trust_verify(&bob.user, &k2, NOW)
         .expect("the changed key can be verified");
     let v4 = sec_next(&v3, vec![sec_entry(&rotated)], 0xd6);
     sec_ingest(&mut alice, &relay, &bob.user, rotated.device, &[&v3, &v4]);
@@ -2029,7 +2040,10 @@ fn fixa_trust_state_reports_a_stored_failed_verdict_per_user() {
     let (instance, mut relay, mut alice, bob) = alice_and_bob();
     ingest_core_list(&mut alice, &relay, &bob);
     let umk = sec_cached_umk(&alice, &bob.user);
-    alice.core.trust_verify(&bob.user, &umk).expect("verified");
+    alice
+        .core
+        .trust_verify(&bob.user, &umk, NOW)
+        .expect("verified");
     assert_eq!(fixa_row(&alice, &bob.user), Some((umk, 1, None, None)));
     // The instance joins a leaf claiming Bob's id under another key.
     let mut forged = RawPeer::new_with_keys(0xb2, 0xd3, 0xd5, 0xd6);
@@ -2246,7 +2260,10 @@ fn fixa_messages_under_a_changed_key_become_readable_after_verification() {
         "an unverified changed key releases nothing"
     );
     let k2 = UmkSigner::from_bytes(&[0xd5; 32]).public();
-    alice.core.trust_verify(&bob.user, &k2).expect("approve K2");
+    alice
+        .core
+        .trust_verify(&bob.user, &k2, NOW)
+        .expect("approve K2");
     for (seq, body) in [
         (early, "sent before my new list"),
         (pending, "sent while the change is pending"),
@@ -2358,7 +2375,10 @@ fn fixr_trust_state_reads_an_unloadable_groups_stored_verdicts() {
     let (_, mut relay, mut alice, bob) = alice_and_bob();
     ingest_core_list(&mut alice, &relay, &bob);
     let umk = sec_cached_umk(&alice, &bob.user);
-    alice.core.trust_verify(&bob.user, &umk).expect("verified");
+    alice
+        .core
+        .trust_verify(&bob.user, &umk, NOW)
+        .expect("verified");
     let mut forged = RawPeer::new_with_keys(0xb2, 0xd3, 0xd5, 0xd6);
     forged.join_external(&mut relay);
     alice.sync(&relay);
@@ -2409,7 +2429,7 @@ fn fixr_trust_verify_succeeds_once_saved_when_revalidation_fails() {
     let k2 = UmkSigner::from_bytes(&[0xd5; 32]).public();
     alice
         .core
-        .trust_verify(&bob.user, &k2)
+        .trust_verify(&bob.user, &k2, NOW)
         .expect("the saved approval is reported as done");
     let (umk, verified, changed, _) = fixa_row(&alice, &bob.user).expect("Bob's row");
     assert_eq!(
@@ -2577,7 +2597,7 @@ fn sec_old_key_traffic_and_refresh_never_end_a_pending_change() {
 
     alice
         .core
-        .trust_verify(&bob.user, &new_key)
+        .trust_verify(&bob.user, &new_key, NOW)
         .expect("the changed key stays verifiable");
     assert_eq!(sec_state_of(&alice, &bob.user), Some((new_key, 1, None)));
 }
@@ -2706,7 +2726,7 @@ fn a_rotated_user_changes_key_for_an_old_contact_and_the_attestation_holds_for_t
     );
     alice
         .core
-        .trust_verify(&bob.user, &changed_umk)
+        .trust_verify(&bob.user, &changed_umk, NOW)
         .expect("approve B");
     let held = alice.row_at(&GROUP, seq);
     assert_eq!(

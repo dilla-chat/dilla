@@ -110,7 +110,7 @@ impl Blocks {
                 match change {
                     Change::Read => {}
                     Change::Block(u) => c.block_user(&u.0, now)?,
-                    Change::Unblock(u) => c.unblock_user(&u.0)?,
+                    Change::Unblock(u) => c.unblock_user(&u.0, now)?,
                 }
                 c.blocked_users()
             })

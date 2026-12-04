@@ -5,7 +5,7 @@ use super::error::{
 };
 use super::fold::{self, FoldTrigger};
 use super::groups::{STATE_ACTIVE, STATE_GONE, checked, group_row};
-use super::{ClientCore, ClientError, Own, wire};
+use super::{ClientCore, ClientError, Own, account_record, wire};
 use crate::cbor::{Encoder, decode_strict};
 use crate::envelope::{Envelope, EnvelopeType};
 use crate::ids::MsgId;
@@ -648,7 +648,7 @@ impl ClientCore {
                      last_read_at = excluded.last_read_at",
                     params![id.as_slice(), target, now],
                 )?;
-                Ok(())
+                account_record::record_read(c, id, None, target, now)
             })?;
             Ok(())
         })
@@ -670,7 +670,8 @@ impl ClientCore {
                      last_read_at = excluded.last_read_at",
                     params![id.as_slice(), target, now],
                 )?;
-                Ok(())
+                // A move back ("Mark unread") stays on this device; a move forward syncs.
+                account_record::record_read(c, id, None, target, now)
             })?;
             Ok(())
         })
@@ -711,7 +712,7 @@ impl ClientCore {
         self.write(|_, u| {
             u.with_conn(|c| {
                 c.execute(sql, params![id.as_slice(), root.as_slice(), target, now])?;
-                Ok(())
+                account_record::record_read(c, id, Some(root), target, now)
             })?;
             Ok(())
         })
@@ -799,25 +800,33 @@ impl ClientCore {
         let now = checked("now", now)?;
         self.write(|_, u| {
             u.with_conn(|c| {
-                c.execute(
+                let added = c.execute(
                     "INSERT OR IGNORE INTO app_blocked_users (user_id, since) VALUES (?1, ?2)",
                     params![user.as_slice(), now],
                 )?;
+                if added == 1 {
+                    account_record::record_block(c, user, Some(now as u64), now as u64)?;
+                }
                 Ok(())
             })?;
             Ok(())
         })
     }
 
-    /// Lifts a block; unblocking a user who is not blocked is a no-op.
-    pub fn unblock_user(&mut self, user: &[u8; 16]) -> Result<(), ClientError> {
+    /// Lifts a block at Unix seconds `now`; unblocking a user who is not blocked is a no-op. A
+    /// lifted block is recorded for account sync (protocol/06 § Account record).
+    pub fn unblock_user(&mut self, user: &[u8; 16], now: u64) -> Result<(), ClientError> {
         self.own()?;
+        let now = checked("now", now)?;
         self.write(|_, u| {
             u.with_conn(|c| {
-                c.execute(
+                let removed = c.execute(
                     "DELETE FROM app_blocked_users WHERE user_id = ?1",
                     [user.as_slice()],
                 )?;
+                if removed > 0 {
+                    account_record::record_block(c, user, None, now as u64)?;
+                }
                 Ok(())
             })?;
             Ok(())

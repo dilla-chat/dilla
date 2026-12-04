@@ -167,6 +167,51 @@ Residual: one listed device, even one revoked later, can plant a stamp 24 hours 
 largest counter. Each device that opens it can then write no section until its real time passes the
 planted wall, for at most 24 hours. The same bounds apply to every stamp inside a section's body.
 
+**Section bodies.** Each body is CBOR, its entries in key order:
+
+```
+settings (4) = [[key (tstr), hlc_wall_ms, hlc_counter, value (tstr) / null]…]
+read (5)     = [ [[group_id (bstr 16), last_read_seq, last_read_at]…],
+                 [[group_id (bstr 16), root (bstr 16), last_read_seq, last_read_at]…] ]
+blocks (6)   = [[user_id (bstr 16), hlc_wall_ms, hlc_counter, since / null]…]
+verified (7) = [[user_id (bstr 16), umk_pub (bstr 32), verified (0 / 1), hlc_wall_ms, hlc_counter]…]
+```
+
+Each entry's stamp is the clock tick of the device that made the change, at that device's real time.
+A `null` value is a tombstone (a cleared setting, a lifted block). Only the synced settings travel:
+`density`, `reduceMotion`, `notify.default`, `notify.sounds`, `keys.mute`, `keys.deafen`,
+`voice.pttChord`, and keys under `notify.mute.channel.` and `notify.mute.community.`. Per-device
+settings (other `voice.*`, `layout.*`, `keys.global*`, `notify.desktop`, `drafts.*`) are never
+written, and a reader skips any setting key outside the list. A key is at most 128 bytes and a
+value at most 1024.
+
+**Applying.** A fetched section is opened and merged in one transaction with the floor raise: a
+body that is malformed, repeats a key, or holds any entry stamp outside the clock bounds is refused
+whole (`E_CORE_INPUT`), and the floor does not move, so the same version can apply on a later
+fetch. When a device's own upload of a section succeeds, its floor for that kind rises to the
+uploaded section's stamp, so a stale copy the instance serves later is not applied.
+
+**Merging.**
+
+- Read markers take the maximum per group and per thread. A marker never moves back through sync,
+  and a local move back ("Mark unread") is not synced: a device syncs a marker only above the
+  highest marker it has synced for that group or thread, and a synced marker moves the local one
+  only when it is above that highest synced marker.
+- Settings and blocks: last writer wins per key by `(hlc_wall_ms, hlc_counter)`; at an equal stamp,
+  by the value (a tombstone lowest, then the value's bytes), so every device settles on the same
+  entry. The changed settings are handed to the client to apply.
+- Verifications move only in the safe direction (security-monotone trust):
+  - a remote `verified = 0` for the pinned `umk_pub` applies whenever it is newer than the local
+    entry;
+  - a remote `verified = 1` applies only when its `umk_pub` is the pinned one, no key change is
+    pending, and it is newer than the local entry;
+  - a local key change writes `verified = 0` for the new key with a fresh stamp, and so un-verifies
+    on every device; a remote `verified = 1` for the old key never crosses it.
+- Entries naming the own account are skipped.
+
+Blocks and verifications a device held before account sync are seeded once at stamp `(0, 0)`, so
+any change made since on any device orders after them.
+
 ## Archive
 
 Decrypted message history, not MLS keys: restoring MLS group state would clone a leaf (sender

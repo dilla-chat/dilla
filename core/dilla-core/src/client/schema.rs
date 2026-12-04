@@ -150,6 +150,11 @@ pub(super) const K_BACKUP: &str = "k_backup";
 /// - `app_settings`: device-local settings.
 /// - `app_sync_floor` and `app_sync_clock` (`ACCOUNT_RECORD_SCHEMA`): the account-record rollback
 ///   floor per section kind and the hybrid logical clock (protocol/06 § Account record).
+/// - `app_sync_keys` (`ACCOUNT_RECORD_SCHEMA`): each synced entry with its clock stamp, per section
+///   kind; a NULL value is a tombstone. For read markers, the highest marker synced per group or
+///   thread (stamp 0). Seeded once (meta `sync_keys_v1`).
+/// - `app_sync_dirty` (`ACCOUNT_RECORD_SCHEMA`): per kind, the local changes counted, those the
+///   last confirmed upload covered, and the last seal (its stamp and the changes it covered).
 ///
 /// `APP_SCHEMA` runs on v1 and v2 stores before their migrations, so indexes naming migrated
 /// columns are created by `APP_INDEXES_V3` afterwards.
@@ -556,9 +561,9 @@ CREATE TABLE IF NOT EXISTS app_blocked_users (
 ) WITHOUT ROWID;
 ";
 
-/// The two sync tables (protocol/06 § Account record): each kind's rollback floor, the newest
-/// `(version, hlc_wall_ms, hlc_counter)` this device opened; and the device's hybrid logical clock.
-/// Additive: an older client ignores them.
+/// The sync tables (protocol/06 § Account record): each kind's rollback floor, the newest
+/// `(version, hlc_wall_ms, hlc_counter)` this device opened or uploaded; the device's hybrid
+/// logical clock; the synced entries; and the dirty marks. Additive: an older client ignores them.
 pub(super) const ACCOUNT_RECORD_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS app_sync_floor (
   kind        INTEGER PRIMARY KEY CHECK (kind BETWEEN 4 AND 7),
@@ -570,6 +575,23 @@ CREATE TABLE IF NOT EXISTS app_sync_clock (
   k       TEXT    PRIMARY KEY CHECK (k = 'hlc'),
   wall_ms INTEGER NOT NULL CHECK (wall_ms >= 0),
   counter INTEGER NOT NULL CHECK (counter >= 0)
+);
+CREATE TABLE IF NOT EXISTS app_sync_keys (
+  kind        INTEGER NOT NULL CHECK (kind BETWEEN 4 AND 7),
+  key         BLOB    NOT NULL,
+  hlc_wall_ms INTEGER NOT NULL CHECK (hlc_wall_ms >= 0),
+  hlc_counter INTEGER NOT NULL CHECK (hlc_counter >= 0),
+  value       BLOB,
+  PRIMARY KEY (kind, key)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS app_sync_dirty (
+  kind           INTEGER PRIMARY KEY CHECK (kind BETWEEN 4 AND 7),
+  changes        INTEGER NOT NULL DEFAULT 0 CHECK (changes >= 0),
+  uploaded       INTEGER NOT NULL DEFAULT 0 CHECK (uploaded >= 0),
+  sealed_changes INTEGER,
+  sealed_version INTEGER,
+  sealed_wall    INTEGER,
+  sealed_counter INTEGER
 );
 ";
 
@@ -705,9 +727,11 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     // An unreleased schema-13 build (S1 fix rounds 2-3) staged attestations in a table that fix
     // round 4 removed; a development store that ran it drops the orphan (Task 11).
     c.execute_batch("DROP TABLE IF EXISTS app_account_kind_staged;")?;
-    // Part C wave 2: the account-record sync floor and clock (`account_record`). Additive, with no
-    // schema bump and no seed (an empty floor and clock are the start): an older client ignores them.
+    // Part C wave 2: the account-record sync floor, clock, entries and dirty marks
+    // (`account_record`). Additive, with no schema bump: an older client ignores them. The entries
+    // are seeded once from the blocks and verifications this device already held.
     c.execute_batch(ACCOUNT_RECORD_SCHEMA)?;
+    super::account_record::seed_sync_keys(c)?;
     if found < 13 {
         meta_put(c, SCHEMA, &[13])?;
     }

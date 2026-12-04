@@ -489,12 +489,12 @@ fn an_old_key_refresh_of_the_same_list_keeps_a_pending_change_in_a_call() {
 
     // The compare-and-verify path is still there, for the new key only.
     assert_eq!(
-        code(alice.core.trust_verify(&bob.user, &old_key)),
+        code(alice.core.trust_verify(&bob.user, &old_key, NOW)),
         "E_DEVICE_LIST_STALE"
     );
     alice
         .core
-        .trust_verify(&bob.user, &new_key)
+        .trust_verify(&bob.user, &new_key, NOW)
         .expect("verify the changed key");
     assert_eq!(pin_of(&alice, &bob.user), Some((new_key, 1, None)));
 }

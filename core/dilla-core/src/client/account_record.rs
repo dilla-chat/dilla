@@ -6,7 +6,9 @@
 //! DSK never reach an error, a log or a `Debug` rendering.
 
 use super::error::{E_CORE_INPUT, E_CORE_MLS, E_CORE_STATE, E_CORE_STORAGE};
-use super::identity::{Unsealed, decode_phase, load_phase, malformed, open_sealed, ready, seal};
+use super::identity::{
+    IdentityRecord, Unsealed, decode_phase, load_phase, malformed, open_sealed, ready, seal,
+};
 use super::{ClientCore, ClientError, schema};
 use crate::cbor::{Encoder, decode_strict};
 use crate::identity::DeviceList;
@@ -15,6 +17,7 @@ use crate::mls::StorageError;
 use ed25519_dalek::{Signature, VerifyingKey};
 use openmls_traits::signatures::Signer;
 use rusqlite::OptionalExtension;
+use std::collections::BTreeMap;
 use zeroize::Zeroizing;
 
 /// The section numbers are the backup kinds (`09` § Backups).
@@ -247,7 +250,35 @@ impl ClientCore {
             let plaintext = encode(pad);
             debug_assert!(BUCKETS.contains(&plaintext.len()));
             let stored = seal(ctx.provider, &key, &aad(kind), &plaintext)?;
-            u.with_conn(|c| put_clock(c, wall, counter))?;
+            u.with_conn(|c| {
+                put_clock(c, wall, counter)?;
+                // What `account_section_uploaded` confirms: this seal's stamp, and the changes
+                // it covers when it carries this device's current body.
+                let changes: i64 = c
+                    .query_row(
+                        "SELECT changes FROM app_sync_dirty WHERE kind = ?1",
+                        [i64::from(kind)],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .unwrap_or(0);
+                let covered = (build_body(c, kind)?.as_slice() == body).then_some(changes);
+                c.execute(
+                    "INSERT INTO app_sync_dirty (kind, sealed_changes, sealed_version, \
+                     sealed_wall, sealed_counter) VALUES (?1, ?2, ?3, ?4, ?5) \
+                     ON CONFLICT (kind) DO UPDATE SET sealed_changes = excluded.sealed_changes, \
+                     sealed_version = excluded.sealed_version, sealed_wall = excluded.sealed_wall, \
+                     sealed_counter = excluded.sealed_counter",
+                    rusqlite::params![
+                        i64::from(kind),
+                        covered,
+                        version as i64,
+                        wall as i64,
+                        counter as i64
+                    ],
+                )?;
+                Ok(())
+            })?;
             Ok(stored)
         })
     }
@@ -269,6 +300,54 @@ impl ClientCore {
         served_version: u64,
         now_ms: u64,
     ) -> Result<Option<Vec<u8>>, ClientError> {
+        let s = self.unseal_section(kind, stored, served_version, now_ms)?;
+        self.write(|_, u| {
+            let rec = ready_record(u)?;
+            if !admit(u, &rec, kind, &s)? {
+                return Ok(None);
+            }
+            let mut s = s;
+            Ok(Some(core::mem::take(&mut *s.body)))
+        })
+    }
+
+    /// Opens a fetched section and merges it, in one write unit: the checks of
+    /// `account_section_open`, then the merge of `account_section_merge`, with the floor raise and
+    /// the clock merge. A section whose body does not merge (malformed, or an entry stamp outside
+    /// the clock bounds at `now_ms`) is `E_CORE_INPUT` and moves nothing, the floor included, so a
+    /// later fetch of the same version can still apply. `None` when the section is at or below
+    /// this kind's floor; otherwise what `account_section_merge` returns.
+    pub fn account_section_apply(
+        &mut self,
+        kind: u8,
+        stored: &[u8],
+        served_version: u64,
+        now_ms: u64,
+    ) -> Result<Option<Vec<u8>>, ClientError> {
+        let s = self.unseal_section(kind, stored, served_version, now_ms)?;
+        self.write(|_, u| {
+            let rec = ready_record(u)?;
+            if !admit(u, &rec, kind, &s)? {
+                return Ok(None);
+            }
+            // Decoded after the floor check, inside the unit: a body that does not merge rolls the
+            // floor raise back with it.
+            let parsed = parse_body(kind, &s.body, now_ms)?;
+            let changed = u.with_conn(|c| merge_parsed(c, &rec.user_id, &parsed))?;
+            Ok(Some(changed))
+        })
+    }
+
+    /// The checks of a fetched section that need no store: it opens under K_backup and this kind,
+    /// is padded to a bucket with a zero pad, is this kind at `served_version`, and its stamp is
+    /// in the clock bounds at `now_ms`.
+    fn unseal_section(
+        &self,
+        kind: u8,
+        stored: &[u8],
+        served_version: u64,
+        now_ms: u64,
+    ) -> Result<Opened, ClientError> {
         check_kind(kind)?;
         if stored.len() > MAX_STORED {
             return Err(input("the section is too large"));
@@ -326,62 +405,874 @@ impl ClientCore {
         if !fits(s.version) || !hlc_in_bounds(s.wall, s.counter, now_ms) {
             return Err(input("the section stamp is out of range"));
         }
+        Ok(s)
+    }
+
+    /// Builds the body of section `kind` from this device's state (protocol/06 § Account record,
+    /// "Section bodies"): every entry this device holds, in key order. `E_CORE_INPUT` for a kind
+    /// outside 4..=7.
+    pub fn account_section_body(&self, kind: u8) -> Result<Vec<u8>, ClientError> {
+        check_kind(kind)?;
+        let mut body = self.read(|c| build_body(c, kind))?;
+        Ok(core::mem::take(&mut *body))
+    }
+
+    /// Merges a section body into this device's state (protocol/06 § Account record, "Merging")
+    /// at this device's time `now_ms`, in one write unit, and returns the `SETTINGS` keys whose
+    /// value changed as `[[key, value|null]…]` in key order (an empty array for the other kinds),
+    /// for the client to apply to its preferences. A fetched section goes through
+    /// `account_section_apply`, which checks and raises the floor in the same unit.
+    ///
+    /// Fail closed, `E_CORE_INPUT` with nothing changed: a malformed body, a repeated key, or any
+    /// entry stamp outside the clock bounds at `now_ms`.
+    pub fn account_section_merge(
+        &mut self,
+        kind: u8,
+        body: &[u8],
+        now_ms: u64,
+    ) -> Result<Vec<u8>, ClientError> {
+        check_kind(kind)?;
+        let parsed = parse_body(kind, body, now_ms)?;
         self.write(|_, u| {
-            let (identity, signup, enrol) = u.with_conn(load_phase)?;
-            let rec = ready(decode_phase(identity, signup, enrol)?)?;
-            // The writer check reads the accepted list inside the unit that raises the floor.
-            let accepted =
-                DeviceList::decode(&rec.device_list).map_err(|_| malformed(schema::IDENTITY))?;
-            let entry = accepted
-                .lookup(&DeviceId::from_bytes(s.writer))
-                .filter(|e| e.revoked_at.is_none())
-                .ok_or_else(|| input("the section writer is not a listed, unrevoked device"))?;
-            let verified = VerifyingKey::from_bytes(&entry.dsk_pub).is_ok_and(|k| {
-                k.verify_strict(
-                    &signed_part(kind, s.version, &s.writer, s.wall, s.counter, &s.body),
-                    &Signature::from_bytes(&s.sig),
-                )
-                .is_ok()
-            });
-            if !verified {
-                return Err(input("the section signature does not verify"));
-            }
-            let stamp = (s.version, s.wall, s.counter);
-            let floor = u.with_conn(|c| {
-                read_stamp(
+            let rec = ready_record(u)?;
+            u.with_conn(|c| merge_parsed(c, &rec.user_id, &parsed))
+                .map_err(Into::into)
+        })
+    }
+
+    /// Records a change of a synced preference at this device's time `now_ms`; `None` clears it.
+    /// Only `SYNCED_SETTINGS` and keys under `SYNCED_SETTING_PREFIXES` sync: any other key (the
+    /// per-device ones among them) is `E_CORE_INPUT`, as is a value over 1024 bytes. Recording the
+    /// value the entry already holds changes nothing.
+    pub fn sync_setting_record(
+        &mut self,
+        key: &str,
+        value: Option<&str>,
+        now_ms: u64,
+    ) -> Result<(), ClientError> {
+        if !synced_setting(key) {
+            return Err(input("the setting does not sync"));
+        }
+        if value.is_some_and(|v| v.len() > MAX_SETTING_VALUE) {
+            return Err(input("value must be at most 1024 bytes"));
+        }
+        let value = value.map(str::as_bytes);
+        self.write(|_, u| {
+            u.with_conn(|c| {
+                if let Some((_, _, held)) = entry(c, SETTINGS, key.as_bytes())?
+                    && held.as_deref() == value
+                {
+                    return Ok(());
+                }
+                record_entry(c, SETTINGS, key.as_bytes(), value, now_ms)
+            })
+            .map_err(Into::into)
+        })
+    }
+
+    /// The section kinds changed on this device since their last confirmed upload, ascending, one
+    /// byte each.
+    pub fn account_section_dirty(&self) -> Result<Vec<u8>, ClientError> {
+        let kinds: Vec<i64> = self.read(|c| {
+            let mut stmt = c.prepare(
+                "SELECT kind FROM app_sync_dirty WHERE changes > uploaded ORDER BY kind",
+            )?;
+            stmt.query_map([], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(Into::into)
+        })?;
+        Ok(kinds
+            .into_iter()
+            .filter_map(|k| u8::try_from(k).ok())
+            .collect())
+    }
+
+    /// The instance stored this device's last sealed section of `kind` at `version`. This kind's
+    /// floor rises to that section's stamp, so an older copy the instance serves later is not
+    /// applied below it; and when the seal carried this device's current body, the changes it
+    /// covered are no longer dirty. `E_CORE_INPUT` when the last seal of `kind` was not at
+    /// `version`.
+    pub fn account_section_uploaded(&mut self, kind: u8, version: u64) -> Result<(), ClientError> {
+        check_kind(kind)?;
+        if !fits(version) {
+            return Err(input("version is out of range"));
+        }
+        let done = self.write(|_, u| {
+            u.with_conn(|c| {
+                let sealed: Option<SealedRow> = c
+                    .query_row(
+                        "SELECT sealed_version, sealed_wall, sealed_counter FROM app_sync_dirty \
+                         WHERE kind = ?1",
+                        [i64::from(kind)],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?;
+                let Some((Some(v), Some(wall), Some(counter))) = sealed else {
+                    return Ok(false);
+                };
+                if v != version as i64 {
+                    return Ok(false);
+                }
+                let floor = read_stamp(
                     c,
                     "SELECT version, hlc_wall_ms, hlc_counter FROM app_sync_floor WHERE kind = ?1",
                     [i64::from(kind)],
-                )
-            })?;
-            if let Some(row) = floor
-                && stamp <= unsigned(row, "app_sync_floor")?
-            {
-                return Ok(None);
-            }
-            let (wall, counter) = clock(u)?;
-            u.with_conn(|c| {
-                c.execute(
-                    "INSERT INTO app_sync_floor (kind, version, hlc_wall_ms, hlc_counter) \
-                     VALUES (?1, ?2, ?3, ?4) ON CONFLICT (kind) DO UPDATE SET \
-                     version = excluded.version, hlc_wall_ms = excluded.hlc_wall_ms, \
-                     hlc_counter = excluded.hlc_counter",
-                    rusqlite::params![
-                        i64::from(kind),
-                        s.version as i64,
-                        s.wall as i64,
-                        s.counter as i64
-                    ],
                 )?;
-                if (s.wall, s.counter) > (wall, counter) {
-                    put_clock(c, s.wall, s.counter)?;
+                if floor.is_none_or(|f| (v, wall, counter) > f) {
+                    put_floor(c, kind, v, wall, counter)?;
                 }
-                Ok(())
-            })?;
-            let mut s = s;
-            Ok(Some(core::mem::take(&mut *s.body)))
-        })
+                c.execute(
+                    "UPDATE app_sync_dirty SET \
+                     uploaded = MAX(uploaded, COALESCE(sealed_changes, uploaded)), \
+                     sealed_changes = NULL, sealed_version = NULL, sealed_wall = NULL, \
+                     sealed_counter = NULL WHERE kind = ?1",
+                    [i64::from(kind)],
+                )?;
+                Ok(true)
+            })
+            .map_err(ClientError::from)
+        })?;
+        if done {
+            Ok(())
+        } else {
+            Err(input("no section of this kind was sealed at this version"))
+        }
     }
+}
+
+/// `(sealed_version, sealed_wall, sealed_counter)` of `app_sync_dirty`.
+type SealedRow = (Option<i64>, Option<i64>, Option<i64>);
+
+/// The ready identity record, read inside the unit.
+fn ready_record(u: &crate::mls::UnitScope<'_>) -> Result<IdentityRecord, ClientError> {
+    let (identity, signup, enrol) = u.with_conn(load_phase)?;
+    ready(decode_phase(identity, signup, enrol)?)
+}
+
+fn put_floor(
+    c: &rusqlite::Connection,
+    kind: u8,
+    version: i64,
+    wall: i64,
+    counter: i64,
+) -> Result<(), StorageError> {
+    c.execute(
+        "INSERT INTO app_sync_floor (kind, version, hlc_wall_ms, hlc_counter) \
+         VALUES (?1, ?2, ?3, ?4) ON CONFLICT (kind) DO UPDATE SET \
+         version = excluded.version, hlc_wall_ms = excluded.hlc_wall_ms, \
+         hlc_counter = excluded.hlc_counter",
+        rusqlite::params![i64::from(kind), version, wall, counter],
+    )?;
+    Ok(())
+}
+
+/// The in-unit checks of an unsealed section: its writer is listed and unrevoked in the newest
+/// own device list this device accepted, and the signature verifies under that entry's DSK (else
+/// `E_CORE_INPUT`). False when its stamp is at or below this kind's floor; otherwise the floor
+/// rises to it and the clock merges with it, and true.
+fn admit(
+    u: &crate::mls::UnitScope<'_>,
+    rec: &IdentityRecord,
+    kind: u8,
+    s: &Opened,
+) -> Result<bool, ClientError> {
+    // The writer check reads the accepted list inside the unit that raises the floor.
+    let accepted = DeviceList::decode(&rec.device_list).map_err(|_| malformed(schema::IDENTITY))?;
+    let entry = accepted
+        .lookup(&DeviceId::from_bytes(s.writer))
+        .filter(|e| e.revoked_at.is_none())
+        .ok_or_else(|| input("the section writer is not a listed, unrevoked device"))?;
+    let verified = VerifyingKey::from_bytes(&entry.dsk_pub).is_ok_and(|k| {
+        k.verify_strict(
+            &signed_part(kind, s.version, &s.writer, s.wall, s.counter, &s.body),
+            &Signature::from_bytes(&s.sig),
+        )
+        .is_ok()
+    });
+    if !verified {
+        return Err(input("the section signature does not verify"));
+    }
+    let stamp = (s.version, s.wall, s.counter);
+    let floor = u.with_conn(|c| {
+        read_stamp(
+            c,
+            "SELECT version, hlc_wall_ms, hlc_counter FROM app_sync_floor WHERE kind = ?1",
+            [i64::from(kind)],
+        )
+    })?;
+    if let Some(row) = floor
+        && stamp <= unsigned(row, "app_sync_floor")?
+    {
+        return Ok(false);
+    }
+    let (wall, counter) = clock(u)?;
+    u.with_conn(|c| {
+        put_floor(c, kind, s.version as i64, s.wall as i64, s.counter as i64)?;
+        if (s.wall, s.counter) > (wall, counter) {
+            put_clock(c, s.wall, s.counter)?;
+        }
+        Ok(())
+    })?;
+    Ok(true)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Section entries (protocol/06 § Account record, "Section bodies" and "Merging").
+
+/// The preferences that follow the account (Jonas decision 1: `keys.*` chords sync).
+pub const SYNCED_SETTINGS: &[&str] = &[
+    "density",
+    "reduceMotion",
+    "notify.default",
+    "notify.sounds",
+    "keys.mute",
+    "keys.deafen",
+    "voice.pttChord",
+];
+/// Key prefixes that sync: a key is the prefix and at least one more byte.
+pub const SYNCED_SETTING_PREFIXES: &[&str] = &["notify.mute.channel.", "notify.mute.community."];
+/// A setting key's and value's caps, as `app_settings`' (`settings.rs`).
+const MAX_SETTING_KEY: usize = 128;
+const MAX_SETTING_VALUE: usize = 1024;
+
+/// Whether `key` is a synced preference. Every other key, the per-device ones among them
+/// (`voice.*` but `pttChord`, `layout.*`, `keys.global*`, `notify.desktop`, `drafts.*`), never
+/// leaves the device.
+fn synced_setting(key: &str) -> bool {
+    key.len() <= MAX_SETTING_KEY
+        && (SYNCED_SETTINGS.contains(&key)
+            || SYNCED_SETTING_PREFIXES
+                .iter()
+                .any(|p| key.len() > p.len() && key.starts_with(p)))
+}
+
+/// A stored integer that must be non-negative.
+fn stored_u64(v: i64) -> Result<u64, StorageError> {
+    u64::try_from(v).map_err(|_| StorageError::Codec("app_sync_keys is malformed".into()))
+}
+
+/// Unix seconds as the clock's milliseconds.
+pub(super) fn ms_of_secs(now: u64) -> u64 {
+    now.saturating_mul(1000)
+}
+
+/// Ticks this device's clock for a local change at `now_ms` and returns the change's stamp: a
+/// wall above the clock's takes `now_ms` with counter 0, otherwise the clock's wall with the next
+/// counter. A local change is never refused for the clock: at `HLC_COUNTER_MAX` the counter stays
+/// there (an entry stamped equal to another orders by its value) until real time passes the wall.
+fn tick_local(c: &rusqlite::Connection, now_ms: u64) -> Result<(u64, u64), StorageError> {
+    let now_ms = now_ms.min(HLC_WALL_MAX);
+    let (wall, counter) = match read_stamp(
+        c,
+        "SELECT wall_ms, counter, 0 FROM app_sync_clock WHERE k = 'hlc'",
+        [],
+    )? {
+        None => (0, 0),
+        Some((w, n, _)) => (stored_u64(w)?, stored_u64(n)?),
+    };
+    let next = if now_ms > wall {
+        (now_ms, 0)
+    } else {
+        (wall, counter.saturating_add(1).min(HLC_COUNTER_MAX))
+    };
+    put_clock(c, next.0, next.1)?;
+    Ok(next)
+}
+
+/// One stored entry: `(wall, counter, value)`, a `None` value a tombstone.
+type Entry = (u64, u64, Option<Vec<u8>>);
+
+fn entry(c: &rusqlite::Connection, kind: u8, key: &[u8]) -> Result<Option<Entry>, StorageError> {
+    let row: Option<(i64, i64, Option<Vec<u8>>)> = c
+        .query_row(
+            "SELECT hlc_wall_ms, hlc_counter, value FROM app_sync_keys WHERE kind = ?1 AND key = ?2",
+            rusqlite::params![i64::from(kind), key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    row.map(|(w, n, v)| Ok((stored_u64(w)?, stored_u64(n)?, v)))
+        .transpose()
+}
+
+fn put_entry(
+    c: &rusqlite::Connection,
+    kind: u8,
+    key: &[u8],
+    wall: u64,
+    counter: u64,
+    value: Option<&[u8]>,
+) -> Result<(), StorageError> {
+    c.execute(
+        "INSERT INTO app_sync_keys (kind, key, hlc_wall_ms, hlc_counter, value) \
+         VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (kind, key) DO UPDATE SET \
+         hlc_wall_ms = excluded.hlc_wall_ms, hlc_counter = excluded.hlc_counter, \
+         value = excluded.value",
+        rusqlite::params![i64::from(kind), key, wall as i64, counter as i64, value],
+    )?;
+    Ok(())
+}
+
+/// Counts a local change of `kind`, which makes it dirty until an upload covers it.
+fn bump_changes(c: &rusqlite::Connection, kind: u8) -> Result<(), StorageError> {
+    c.execute(
+        "INSERT INTO app_sync_dirty (kind, changes) VALUES (?1, 1) \
+         ON CONFLICT (kind) DO UPDATE SET changes = changes + 1",
+        [i64::from(kind)],
+    )?;
+    Ok(())
+}
+
+/// Records a local change of one entry, stamped at this device's time `now_ms`.
+fn record_entry(
+    c: &rusqlite::Connection,
+    kind: u8,
+    key: &[u8],
+    value: Option<&[u8]>,
+    now_ms: u64,
+) -> Result<(), StorageError> {
+    let (wall, counter) = tick_local(c, now_ms)?;
+    put_entry(c, kind, key, wall, counter, value)?;
+    bump_changes(c, kind)
+}
+
+/// A block entry's value: `since`, 8 bytes big-endian; `None` (an unblock) is a tombstone.
+fn block_value(since: Option<u64>) -> Option<[u8; 8]> {
+    since.map(u64::to_be_bytes)
+}
+
+/// Records a local block (`since`) or unblock (`None`) of `user` at Unix seconds `now`.
+pub(super) fn record_block(
+    c: &rusqlite::Connection,
+    user: &[u8; 16],
+    since: Option<u64>,
+    now: u64,
+) -> Result<(), StorageError> {
+    let value = block_value(since);
+    record_entry(
+        c,
+        BLOCKS,
+        user,
+        value.as_ref().map(|v| v.as_slice()),
+        ms_of_secs(now),
+    )
+}
+
+/// A verification entry's value: `umk_pub || verified (1 byte)`.
+fn verified_value(umk: &[u8; 32], verified: bool) -> [u8; 33] {
+    let mut v = [0u8; 33];
+    v[..32].copy_from_slice(umk);
+    v[32] = u8::from(verified);
+    v
+}
+
+/// Records a local verification of, or a key change for, `user`'s `umk` at Unix seconds `now`.
+pub(super) fn record_verified(
+    c: &rusqlite::Connection,
+    user: &[u8; 16],
+    umk: &[u8; 32],
+    verified: bool,
+    now: u64,
+) -> Result<(), StorageError> {
+    record_entry(
+        c,
+        VERIFIED,
+        user,
+        Some(&verified_value(umk, verified)),
+        ms_of_secs(now),
+    )
+}
+
+/// A read entry's key: the group, or the group and the thread's root.
+fn read_key(group: &[u8; 16], root: Option<&[u8; 16]>) -> Vec<u8> {
+    let mut k = group.to_vec();
+    if let Some(root) = root {
+        k.extend_from_slice(root);
+    }
+    k
+}
+
+/// A read entry's value: `last_read_seq || last_read_at`, 8 bytes big-endian each.
+fn read_value(seq: u64, at: u64) -> [u8; 16] {
+    let mut v = [0u8; 16];
+    v[..8].copy_from_slice(&seq.to_be_bytes());
+    v[8..].copy_from_slice(&at.to_be_bytes());
+    v
+}
+
+fn decode_read_value(v: Option<&[u8]>) -> Result<(u64, u64), StorageError> {
+    match v {
+        Some(v) if v.len() == 16 => {
+            let (seq, at) = v.split_at(8);
+            Ok((
+                u64::from_be_bytes(seq.try_into().expect("8 bytes")),
+                u64::from_be_bytes(at.try_into().expect("8 bytes")),
+            ))
+        }
+        _ => Err(StorageError::Codec("app_sync_keys is malformed".into())),
+    }
+}
+
+/// The highest marker synced for a group or thread, `0` when none.
+fn synced_read(c: &rusqlite::Connection, key: &[u8]) -> Result<u64, StorageError> {
+    match entry(c, READ, key)? {
+        None => Ok(0),
+        Some((_, _, v)) => Ok(decode_read_value(v.as_deref())?.0),
+    }
+}
+
+/// Records a local move of a read marker to `seq` at `at`. Only a move above the highest marker
+/// synced for that group or thread syncs: a move back ("Mark unread") stays on this device.
+pub(super) fn record_read(
+    c: &rusqlite::Connection,
+    group: &[u8; 16],
+    root: Option<&[u8; 16]>,
+    seq: i64,
+    at: i64,
+) -> Result<(), StorageError> {
+    let key = read_key(group, root);
+    let (seq, at) = (seq.max(0) as u64, at.max(0) as u64);
+    if seq <= synced_read(c, &key)? {
+        return Ok(());
+    }
+    put_entry(c, READ, &key, 0, 0, Some(&read_value(seq, at)))?;
+    bump_changes(c, READ)
+}
+
+/// Seeds the entries once (meta `sync_keys_v1`) from the blocks and the verifications this
+/// device held before account sync, stamped `(0, 0)` so that any change made since on any device
+/// orders after them; the kinds seeded are dirty.
+pub(super) fn seed_sync_keys(c: &rusqlite::Connection) -> Result<(), StorageError> {
+    if schema::meta_get(c, "sync_keys_v1")?.is_some() {
+        return Ok(());
+    }
+    let blocks: Vec<([u8; 16], i64)> = {
+        let mut stmt = c.prepare("SELECT user_id, since FROM app_blocked_users")?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    for (user, since) in &blocks {
+        let value = block_value(Some(since.max(&0).unsigned_abs()));
+        put_entry(c, BLOCKS, user, 0, 0, value.as_ref().map(|v| v.as_slice()))?;
+    }
+    if !blocks.is_empty() {
+        bump_changes(c, BLOCKS)?;
+    }
+    let pins = super::trust::synced_pins(c)?;
+    for (user, umk, verified) in &pins {
+        put_entry(
+            c,
+            VERIFIED,
+            user,
+            0,
+            0,
+            Some(&verified_value(umk, *verified)),
+        )?;
+    }
+    if !pins.is_empty() {
+        bump_changes(c, VERIFIED)?;
+    }
+    schema::meta_put(c, "sync_keys_v1", &[1])
+}
+
+/// The body of `kind` from this device's state.
+fn build_body(c: &rusqlite::Connection, kind: u8) -> Result<Zeroizing<Vec<u8>>, StorageError> {
+    let mut e = Encoder::new();
+    if kind == READ {
+        type Markers = BTreeMap<Vec<u8>, (u64, u64)>;
+        let mut groups: Markers = BTreeMap::new();
+        let mut threads: Markers = BTreeMap::new();
+        {
+            let mut stmt =
+                c.prepare("SELECT group_id, last_read_seq, last_read_at FROM app_read_state")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (g, seq, at) = row?;
+                groups.insert(g, (seq.max(0) as u64, at.max(0) as u64));
+            }
+            let mut stmt = c.prepare(
+                "SELECT group_id, root, last_read_seq, last_read_at FROM app_thread_read_state",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, Vec<u8>>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (mut g, root, seq, at) = row?;
+                g.extend_from_slice(&root);
+                threads.insert(g, (seq.max(0) as u64, at.max(0) as u64));
+            }
+        }
+        for (key, _, _, value) in entries_of(c, READ)? {
+            let synced = decode_read_value(value.as_deref())?;
+            let into = match key.len() {
+                16 => &mut groups,
+                32 => &mut threads,
+                _ => return Err(StorageError::Codec("app_sync_keys is malformed".into())),
+            };
+            let held = into.entry(key).or_insert(synced);
+            if synced.0 > held.0 {
+                *held = synced;
+            }
+        }
+        e.array(2).array(groups.len());
+        for (g, (seq, at)) in &groups {
+            e.array(3).bytes(g).uint(*seq).uint(*at);
+        }
+        e.array(threads.len());
+        for (k, (seq, at)) in &threads {
+            e.array(4)
+                .bytes(&k[..16])
+                .bytes(&k[16..])
+                .uint(*seq)
+                .uint(*at);
+        }
+        return Ok(Zeroizing::new(e.into_vec()));
+    }
+    let rows = entries_of(c, kind)?;
+    e.array(rows.len());
+    let bad = || StorageError::Codec("app_sync_keys is malformed".into());
+    for (key, wall, counter, value) in &rows {
+        match kind {
+            BLOCKS => {
+                let since = match value.as_deref() {
+                    None => None,
+                    Some(v) => Some(u64::from_be_bytes(v.try_into().map_err(|_| bad())?)),
+                };
+                if key.len() != 16 {
+                    return Err(bad());
+                }
+                e.array(4)
+                    .bytes(key)
+                    .uint(*wall)
+                    .uint(*counter)
+                    .opt_uint(since);
+            }
+            SETTINGS => {
+                let k = core::str::from_utf8(key).map_err(|_| bad())?;
+                e.array(4).text(k).uint(*wall).uint(*counter);
+                match value.as_deref() {
+                    None => e.null(),
+                    Some(v) => e.text(core::str::from_utf8(v).map_err(|_| bad())?),
+                };
+            }
+            _ => {
+                let v = value.as_deref().filter(|v| v.len() == 33 && v[32] <= 1);
+                let (Some(v), 16) = (v, key.len()) else {
+                    return Err(bad());
+                };
+                e.array(5)
+                    .bytes(key)
+                    .bytes(&v[..32])
+                    .uint(u64::from(v[32]))
+                    .uint(*wall)
+                    .uint(*counter);
+            }
+        }
+    }
+    Ok(Zeroizing::new(e.into_vec()))
+}
+
+/// Every stored entry of `kind`, in key order: `(key, wall, counter, value)`.
+fn entries_of(c: &rusqlite::Connection, kind: u8) -> Result<Vec<StoredRow>, StorageError> {
+    let mut stmt = c.prepare(
+        "SELECT key, hlc_wall_ms, hlc_counter, value FROM app_sync_keys WHERE kind = ?1 ORDER BY key",
+    )?;
+    let rows = stmt.query_map([i64::from(kind)], |r| {
+        Ok((
+            r.get::<_, Vec<u8>>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, Option<Vec<u8>>>(3)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (k, w, n, v) = row?;
+        out.push((k, stored_u64(w)?, stored_u64(n)?, v));
+    }
+    Ok(out)
+}
+
+/// `(key, wall, counter, value)` of `app_sync_keys`.
+type StoredRow = (Vec<u8>, u64, u64, Option<Vec<u8>>);
+/// `(group, root, last_read_seq, last_read_at)`.
+type ReadRow = ([u8; 16], Option<[u8; 16]>, u64, u64);
+/// `(user, umk_pub, verified, wall, counter)`.
+type VerifiedRow = ([u8; 16], [u8; 32], bool, u64, u64);
+
+/// A decoded, checked section body.
+enum Parsed {
+    /// `(group, root, last_read_seq, last_read_at)`; a group's own marker has no root.
+    Read(Vec<ReadRow>),
+    /// `(user, wall, counter, since|None)`.
+    Blocks(Vec<([u8; 16], u64, u64, Option<u64>)>),
+    /// `(key, wall, counter, value|None)`.
+    Settings(Vec<(String, u64, u64, Option<String>)>),
+    /// `(user, umk_pub, verified, wall, counter)`.
+    Verified(Vec<VerifiedRow>),
+}
+
+fn cbor_bad() -> crate::cbor::CborError {
+    crate::cbor::CborError::TypeMismatch {
+        expected: "a section entry",
+        offset: 0,
+    }
+}
+
+fn opt_text(d: &mut crate::cbor::Decoder<'_>) -> Result<Option<String>, crate::cbor::CborError> {
+    if d.try_null()? {
+        Ok(None)
+    } else {
+        Ok(Some(d.text()?.to_owned()))
+    }
+}
+
+/// Decodes and checks a body of `kind` at the reader's time `now_ms` (protocol/06 § Account
+/// record, "Section bodies"). The whole body is refused, `E_CORE_INPUT`, when it is malformed,
+/// repeats a key, holds a number SQLite cannot store, a setting over its caps, or any entry stamp
+/// outside the clock bounds at `now_ms`.
+fn parse_body(kind: u8, body: &[u8], now_ms: u64) -> Result<Parsed, ClientError> {
+    let malformed_body = || input("the section body is malformed");
+    let parsed = decode_strict(body, |d| {
+        Ok(match kind {
+            READ => {
+                let mut out = Vec::new();
+                d.array(2)?;
+                for _ in 0..d.array_len()? {
+                    d.array(3)?;
+                    out.push((d.bytes_exact()?, None, d.uint()?, d.uint()?));
+                }
+                for _ in 0..d.array_len()? {
+                    d.array(4)?;
+                    out.push((
+                        d.bytes_exact()?,
+                        Some(d.bytes_exact()?),
+                        d.uint()?,
+                        d.uint()?,
+                    ));
+                }
+                Parsed::Read(out)
+            }
+            BLOCKS => {
+                let mut out = Vec::new();
+                for _ in 0..d.array_len()? {
+                    d.array(4)?;
+                    out.push((d.bytes_exact()?, d.uint()?, d.uint()?, d.opt_uint()?));
+                }
+                Parsed::Blocks(out)
+            }
+            SETTINGS => {
+                let mut out = Vec::new();
+                for _ in 0..d.array_len()? {
+                    d.array(4)?;
+                    let key = d.text()?.to_owned();
+                    let (wall, counter) = (d.uint()?, d.uint()?);
+                    out.push((key, wall, counter, opt_text(d)?));
+                }
+                Parsed::Settings(out)
+            }
+            _ => {
+                let mut out = Vec::new();
+                for _ in 0..d.array_len()? {
+                    d.array(5)?;
+                    let user = d.bytes_exact()?;
+                    let umk = d.bytes_exact()?;
+                    let verified = match d.uint()? {
+                        0 => false,
+                        1 => true,
+                        _ => return Err(cbor_bad()),
+                    };
+                    out.push((user, umk, verified, d.uint()?, d.uint()?));
+                }
+                Parsed::Verified(out)
+            }
+        })
+    })
+    .map_err(|_| malformed_body())?;
+    let stamps_ok = |stamps: &mut dyn Iterator<Item = (u64, u64)>| {
+        stamps.fold(true, |ok, (w, n)| ok && hlc_in_bounds(w, n, now_ms))
+    };
+    let (keys, numbers_fit, in_bounds): (Vec<Vec<u8>>, bool, bool) = match &parsed {
+        Parsed::Read(rows) => (
+            rows.iter()
+                .map(|(g, r, ..)| read_key(g, r.as_ref()))
+                .collect(),
+            rows.iter().all(|(.., seq, at)| fits(*seq) && fits(*at)),
+            true,
+        ),
+        Parsed::Blocks(rows) => (
+            rows.iter().map(|r| r.0.to_vec()).collect(),
+            rows.iter().all(|r| r.3.is_none_or(fits)),
+            stamps_ok(&mut rows.iter().map(|r| (r.1, r.2))),
+        ),
+        Parsed::Settings(rows) => (
+            rows.iter().map(|r| r.0.as_bytes().to_vec()).collect(),
+            rows.iter().all(|r| {
+                (1..=MAX_SETTING_KEY).contains(&r.0.len())
+                    && r.3.as_ref().is_none_or(|v| v.len() <= MAX_SETTING_VALUE)
+            }),
+            stamps_ok(&mut rows.iter().map(|r| (r.1, r.2))),
+        ),
+        Parsed::Verified(rows) => (
+            rows.iter().map(|r| r.0.to_vec()).collect(),
+            true,
+            stamps_ok(&mut rows.iter().map(|r| (r.3, r.4))),
+        ),
+    };
+    if !in_bounds {
+        return Err(input("a section entry stamp is out of range"));
+    }
+    let distinct: std::collections::BTreeSet<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+    if !numbers_fit || distinct.len() != keys.len() {
+        return Err(malformed_body());
+    }
+    Ok(parsed)
+}
+
+/// Whether a remote entry wins over the stored one: last writer wins by `(wall, counter)`, and
+/// at an equal stamp by the value (a tombstone lowest, then by its bytes), so every device that
+/// holds both settles on the same one.
+fn remote_wins(remote: (u64, u64, Option<&[u8]>), local: Option<&Entry>) -> bool {
+    local.is_none_or(|(w, n, v)| remote > (*w, *n, v.as_deref()))
+}
+
+/// Merges a checked body into this device's state; returns the changed settings as CBOR
+/// `[[key, value|null]…]` in key order (empty for the other kinds). Entries naming this account
+/// (a block of oneself, a verification of one's own key) are skipped.
+fn merge_parsed(
+    c: &rusqlite::Connection,
+    own_user: &[u8; 16],
+    parsed: &Parsed,
+) -> Result<Vec<u8>, StorageError> {
+    let mut changed: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+    match parsed {
+        Parsed::Read(rows) => {
+            for (group, root, seq, at) in rows {
+                let key = read_key(group, root.as_ref());
+                if *seq <= synced_read(c, &key)? {
+                    continue;
+                }
+                put_entry(c, READ, &key, 0, 0, Some(&read_value(*seq, *at)))?;
+                let (seq, at) = (*seq as i64, *at as i64);
+                // The higher marker wins: a synced marker never moves this device's back.
+                match root {
+                    None => c.execute(
+                        "INSERT INTO app_read_state (group_id, last_read_seq, last_read_at) \
+                         VALUES (?1, ?2, ?3) ON CONFLICT (group_id) DO UPDATE SET \
+                         last_read_at = CASE WHEN excluded.last_read_seq > last_read_seq \
+                         THEN excluded.last_read_at ELSE last_read_at END, \
+                         last_read_seq = MAX(last_read_seq, excluded.last_read_seq)",
+                        rusqlite::params![group.as_slice(), seq, at],
+                    )?,
+                    Some(root) => c.execute(
+                        "INSERT INTO app_thread_read_state (group_id, root, last_read_seq, \
+                         last_read_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (group_id, root) DO \
+                         UPDATE SET last_read_at = CASE WHEN excluded.last_read_seq > \
+                         last_read_seq THEN excluded.last_read_at ELSE last_read_at END, \
+                         last_read_seq = MAX(last_read_seq, excluded.last_read_seq)",
+                        rusqlite::params![group.as_slice(), root.as_slice(), seq, at],
+                    )?,
+                };
+            }
+        }
+        Parsed::Blocks(rows) => {
+            for (user, wall, counter, since) in rows {
+                if user == own_user {
+                    continue;
+                }
+                let value = block_value(*since);
+                let value = value.as_ref().map(|v| v.as_slice());
+                if !remote_wins((*wall, *counter, value), entry(c, BLOCKS, user)?.as_ref()) {
+                    continue;
+                }
+                put_entry(c, BLOCKS, user, *wall, *counter, value)?;
+                match since {
+                    Some(since) => c.execute(
+                        "INSERT INTO app_blocked_users (user_id, since) VALUES (?1, ?2) \
+                         ON CONFLICT (user_id) DO NOTHING",
+                        rusqlite::params![user.as_slice(), *since as i64],
+                    )?,
+                    None => c.execute(
+                        "DELETE FROM app_blocked_users WHERE user_id = ?1",
+                        [user.as_slice()],
+                    )?,
+                };
+            }
+        }
+        Parsed::Settings(rows) => {
+            for (key, wall, counter, value) in rows {
+                if !synced_setting(key) {
+                    continue;
+                }
+                let value_bytes = value.as_deref().map(str::as_bytes);
+                let held = entry(c, SETTINGS, key.as_bytes())?;
+                if !remote_wins((*wall, *counter, value_bytes), held.as_ref()) {
+                    continue;
+                }
+                put_entry(c, SETTINGS, key.as_bytes(), *wall, *counter, value_bytes)?;
+                if held.is_none_or(|(_, _, v)| v.as_deref() != value_bytes) {
+                    changed.insert(key, value.as_deref());
+                }
+            }
+        }
+        Parsed::Verified(rows) => {
+            for (user, umk, verified, wall, counter) in rows {
+                if user == own_user {
+                    continue;
+                }
+                // Only a strictly newer stamp applies, in the safe direction only.
+                if entry(c, VERIFIED, user)?.is_some_and(|(w, n, _)| (*wall, *counter) <= (w, n)) {
+                    continue;
+                }
+                let Some((pinned, _, pending)) = super::trust::sync_pin(c, user)? else {
+                    continue;
+                };
+                let applies = match (verified, pending) {
+                    // A new verification needs the pinned key, with no change pending.
+                    (true, None) => *umk == pinned,
+                    (true, Some(_)) => false,
+                    // An unverify of the pinned key always applies; while a change is pending
+                    // the pin is unverified already, and the pending key's entry is kept.
+                    (false, None) => *umk == pinned,
+                    (false, Some(changed_key)) => *umk == changed_key,
+                };
+                if !applies {
+                    continue;
+                }
+                if pending.is_none() {
+                    super::trust::sync_set_verified(c, user, *verified)?;
+                }
+                put_entry(
+                    c,
+                    VERIFIED,
+                    user,
+                    *wall,
+                    *counter,
+                    Some(&verified_value(umk, *verified)),
+                )?;
+            }
+        }
+    }
+    let mut e = Encoder::new();
+    e.array(changed.len());
+    for (key, value) in changed {
+        e.array(2).text(key);
+        match value {
+            Some(v) => e.text(v),
+            None => e.null(),
+        };
+    }
+    Ok(e.into_vec())
 }
 
 #[cfg(test)]
