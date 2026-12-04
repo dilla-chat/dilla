@@ -184,10 +184,25 @@ settings: `density`, `reduceMotion`, `notify.default`, `notify.sounds`, `keys.mu
 settings (other `voice.*`, `layout.*`, `keys.global*`, `notify.desktop`, `drafts.*`) are never
 written, stored or relayed. A key is at most 128 bytes and a value at most 1024.
 
-**The read body is bounded.** A device's read markers are ranked by `(last_read_at` descending,
-then key ascending), and the body holds the leading ones while their encoded entries fit 192 KiB,
-emitted in key order. The rest stay on the device: a merge only raises markers, so a marker left
-out deletes nothing elsewhere.
+**Bodies are bounded.** Every body holds at most 192 KiB of entries, so it always fits the largest
+bucket. Entries are ranked by tier, then within a tier by stamp (read markers: by read time)
+descending, then key ascending; the body holds the leading entries while their encoded sizes fit,
+emitted in key order, and is deterministic for the same state. The tiers, first kept first:
+
+- read markers: groups and threads of groups the device holds; then markers it holds only from
+  sync;
+- settings: the exact synced keys; live keys under a synced prefix; their tombstones; keys the
+  device's release does not know;
+- blocks: live blocks; then tombstones;
+- verifications: contacts the device has pinned (a pending change included); then the others.
+
+Relayed entries (markers held only from sync, tombstones, unknown setting keys, verifications of
+contacts not pinned) that fall outside the budget are dropped from the device's store after each
+merge, so what it stores of others' entries is what it sends, and a device that floods a section
+cannot make another device's body unsealable. A marker or entry left out deletes nothing
+elsewhere: read markers only rise, and a dropped relayed entry is still held by its writer. A read
+time from sync is taken as at most the reader's own time, and only a group the device holds gets
+a local marker from sync.
 
 **Applying.** A fetched section is opened and merged in one transaction with the floor raise: a
 body that is malformed, repeats a key, or holds any entry stamp outside the clock bounds is refused
@@ -222,9 +237,13 @@ the clock up to the newest stamp it stored, so a later local change orders after
     change is pending. One for a contact not yet pinned takes effect when the contact is pinned
     under exactly that key with no change pending.
   - A local key change writes `verified = 0` for the new key with a fresh stamp, and so un-verifies
-    on every device. While it is pending, a newer entry about any other state of that contact
-    never crosses it: the device writes its `verified = 0` for the pending key again, stamped above
-    that entry.
+    on every device. While it is pending, a newer `verified = 1` for any other key never crosses
+    it: the device writes its `verified = 0` for the pending key again, stamped above that entry.
+    Every `verified = 0`, and a `verified = 1` for the pending key itself (another device's
+    decision), is kept and relayed unchanged, with no local effect while the change is pending.
+    Since a re-assertion answers only a `verified = 1` and only ever writes a `verified = 0`, two
+    devices with different pending keys settle on the newer unverify instead of answering each
+    other.
 - Entries naming the own account are skipped.
 
 Blocks and verifications a device held before account sync are seeded once at stamp `(0, 0)`, so

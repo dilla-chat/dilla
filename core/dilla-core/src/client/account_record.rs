@@ -17,7 +17,7 @@ use crate::mls::StorageError;
 use ed25519_dalek::{Signature, VerifyingKey};
 use openmls_traits::signatures::Signer;
 use rusqlite::OptionalExtension;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use zeroize::Zeroizing;
 
 /// The section numbers are the backup kinds (`09` § Backups).
@@ -32,10 +32,11 @@ const DOMAIN: &[u8; 16] = b"dilla account v1";
 const BUCKETS: [usize; 4] = [4 << 10, 16 << 10, 64 << 10, 256 << 10];
 /// The largest stored object: the largest plaintext, its 16-byte tag, and the CBOR around them.
 const MAX_STORED: usize = (256 << 10) + 64;
-/// The most a READ body holds, so it always fits the largest bucket with its envelope: 192 KiB.
-const READ_BUDGET: usize = 192 << 10;
-/// A READ body's own heads: the outer 2-array and each list's array head (at most 5 bytes).
-const READ_HEADS: usize = 1 + 5 + 5;
+/// The most any section body holds, so it always fits the largest bucket with its envelope:
+/// 192 KiB.
+const BODY_BUDGET: usize = 192 << 10;
+/// A body's own heads, at most: READ's outer 2-array and each list's array head (5 bytes).
+const BODY_HEADS: usize = 1 + 5 + 5;
 
 /// The length of a minimal CBOR unsigned integer.
 fn uint_len(v: u64) -> usize {
@@ -920,13 +921,99 @@ pub(super) fn seed_sync_keys(c: &rusqlite::Connection) -> Result<(), StorageErro
     schema::meta_put(c, "sync_keys_v1", &[1])
 }
 
-/// The body of `kind` from this device's state.
+/// One entry a body may carry, for the emit budget.
+struct Candidate {
+    /// Lower tiers are kept first.
+    tier: u8,
+    /// Within a tier, the higher rank first (a stamp, or a read time), then the key ascending.
+    rank: (u64, u64),
+    key: Vec<u8>,
+    /// Its encoded size in the body.
+    size: usize,
+    /// A relayed entry this device may drop when it falls outside the budget.
+    prunable: bool,
+}
+
+/// The budget of one body (protocol/06 § Account record, "Bodies are bounded"): candidates
+/// ranked by `(tier asc, rank desc, key asc)` are kept while their encoded sizes fit
+/// `BODY_BUDGET`. Returns the kept keys and the prunable keys left out. Deterministic for the
+/// same candidates.
+fn budget(mut candidates: Vec<Candidate>) -> (BTreeSet<Vec<u8>>, Vec<Vec<u8>>) {
+    candidates.sort_by(|x, y| {
+        x.tier
+            .cmp(&y.tier)
+            .then_with(|| y.rank.cmp(&x.rank))
+            .then_with(|| x.key.cmp(&y.key))
+    });
+    let mut used = BODY_HEADS;
+    let mut kept = BTreeSet::new();
+    let mut pruned = Vec::new();
+    let mut full = false;
+    for cand in candidates {
+        if !full && used + cand.size <= BODY_BUDGET {
+            used += cand.size;
+            kept.insert(cand.key);
+        } else {
+            // Once one entry does not fit, none ranked below it is kept, so the kept set is a
+            // prefix of the ranking.
+            full = true;
+            if cand.prunable {
+                pruned.push(cand.key);
+            }
+        }
+    }
+    (kept, pruned)
+}
+
+/// The length of a CBOR text or byte string of `n` bytes, head included.
+fn str_len(n: usize) -> usize {
+    bstr_head(n) + n
+}
+
+/// Whether `group` is one this device holds (a row in `app_groups`).
+fn holds_group(c: &rusqlite::Connection, group: &[u8]) -> Result<bool, StorageError> {
+    Ok(c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM app_groups WHERE group_id = ?1)",
+        [group],
+        |r| r.get(0),
+    )?)
+}
+
+/// The body of `kind` from this device's state, within the emit budget.
 fn build_body(c: &rusqlite::Connection, kind: u8) -> Result<Zeroizing<Vec<u8>>, StorageError> {
+    Ok(select_body(c, kind)?.0)
+}
+
+/// Drops the relayed entries of `kind` that fall outside its body's budget, so what this device
+/// stores of others' entries stays what it would send.
+fn prune(c: &rusqlite::Connection, kind: u8) -> Result<(), StorageError> {
+    for key in select_body(c, kind)?.1 {
+        c.execute(
+            "DELETE FROM app_sync_keys WHERE kind = ?1 AND key = ?2",
+            rusqlite::params![i64::from(kind), key],
+        )?;
+    }
+    Ok(())
+}
+
+/// A body and the prunable keys outside its budget.
+type Selected = (Zeroizing<Vec<u8>>, Vec<Vec<u8>>);
+
+/// The body of `kind` and the prunable keys outside its budget.
+///
+/// Tiers, kept in this order:
+/// - READ: markers of groups this device holds, then markers it holds only from sync (prunable),
+///   each by read time.
+/// - SETTINGS: the exact synced keys; live keys under a synced prefix; their tombstones
+///   (prunable); keys this release does not know (prunable); each by stamp.
+/// - BLOCKS: live blocks, then tombstones (prunable), by stamp.
+/// - VERIFIED: contacts this device has pinned, then the others (prunable), by stamp.
+fn select_body(c: &rusqlite::Connection, kind: u8) -> Result<Selected, StorageError> {
     let mut e = Encoder::new();
+    let bad = || StorageError::Codec("app_sync_keys is malformed".into());
     if kind == READ {
-        type Markers = BTreeMap<Vec<u8>, (u64, u64)>;
-        let mut groups: Markers = BTreeMap::new();
-        let mut threads: Markers = BTreeMap::new();
+        // key -> (seq, at, held, prunable)
+        let mut markers: BTreeMap<Vec<u8>, (u64, u64, bool, bool)> = BTreeMap::new();
         {
             let mut stmt =
                 c.prepare("SELECT group_id, last_read_seq, last_read_at FROM app_read_state")?;
@@ -939,7 +1026,8 @@ fn build_body(c: &rusqlite::Connection, kind: u8) -> Result<Zeroizing<Vec<u8>>, 
             })?;
             for row in rows {
                 let (g, seq, at) = row?;
-                groups.insert(g, (seq.max(0) as u64, at.max(0) as u64));
+                let held = holds_group(c, &g)?;
+                markers.insert(g, (seq.max(0) as u64, at.max(0) as u64, held, false));
             }
             let mut stmt = c.prepare(
                 "SELECT group_id, root, last_read_seq, last_read_at FROM app_thread_read_state",
@@ -954,63 +1042,101 @@ fn build_body(c: &rusqlite::Connection, kind: u8) -> Result<Zeroizing<Vec<u8>>, 
             })?;
             for row in rows {
                 let (mut g, root, seq, at) = row?;
+                let held = holds_group(c, &g)?;
                 g.extend_from_slice(&root);
-                threads.insert(g, (seq.max(0) as u64, at.max(0) as u64));
+                markers.insert(g, (seq.max(0) as u64, at.max(0) as u64, held, false));
             }
         }
         for (key, _, _, value) in entries_of(c, READ)? {
-            let synced = decode_read_value(value.as_deref())?;
-            let into = match key.len() {
-                16 => &mut groups,
-                32 => &mut threads,
-                _ => return Err(StorageError::Codec("app_sync_keys is malformed".into())),
-            };
-            let held = into.entry(key).or_insert(synced);
-            if synced.0 > held.0 {
-                *held = synced;
+            let (seq, at) = decode_read_value(value.as_deref())?;
+            if key.len() != 16 && key.len() != 32 {
+                return Err(bad());
+            }
+            match markers.get_mut(&key) {
+                Some(m) => {
+                    if seq > m.0 {
+                        (m.0, m.1) = (seq, at);
+                    }
+                }
+                // Held only from sync: a relayed marker.
+                None => {
+                    markers.insert(key, (seq, at, false, true));
+                }
             }
         }
-        // A bounded subset, so a heavy reader still seals: the most recently read markers, ranked
-        // by (last_read_at desc, key asc), while the encoded entries fit READ_BUDGET; emitted in
-        // key order. The others stay on this device (a merge only raises markers, so leaving one
-        // out deletes nothing elsewhere). Deterministic for the same state.
-        let mut ranked: Vec<(&Vec<u8>, u64, u64)> = groups
+        let candidates = markers
             .iter()
-            .chain(threads.iter())
-            .map(|(k, (seq, at))| (k, *seq, *at))
+            .map(|(k, (seq, at, held, prunable))| Candidate {
+                tier: u8::from(!held),
+                rank: (*at, 0),
+                key: k.clone(),
+                // `[bstr 16 (, bstr 16), seq, at]`.
+                size: 1 + 17 * (k.len() / 16) + uint_len(*seq) + uint_len(*at),
+                prunable: *prunable,
+            })
             .collect();
-        ranked.sort_by(|x, y| y.2.cmp(&x.2).then_with(|| x.0.cmp(y.0)));
-        let mut used = READ_HEADS;
-        let mut kept: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
-        for (k, seq, at) in ranked {
-            // `[bstr 16 (, bstr 16), seq, at]`: a 1-byte array head and 17 bytes per id.
-            let size = 1 + 17 * (k.len() / 16) + uint_len(seq) + uint_len(at);
-            if used + size > READ_BUDGET {
-                break;
-            }
-            used += size;
-            kept.insert(k.clone());
-        }
-        groups.retain(|k, _| kept.contains(k));
-        threads.retain(|k, _| kept.contains(k));
+        let (kept, pruned) = budget(candidates);
+        let (groups, threads): (Vec<_>, Vec<_>) = markers
+            .iter()
+            .filter(|(k, _)| kept.contains(*k))
+            .partition(|(k, _)| k.len() == 16);
         e.array(2).array(groups.len());
-        for (g, (seq, at)) in &groups {
+        for (g, (seq, at, ..)) in &groups {
             e.array(3).bytes(g).uint(*seq).uint(*at);
         }
         e.array(threads.len());
-        for (k, (seq, at)) in &threads {
+        for (k, (seq, at, ..)) in &threads {
             e.array(4)
                 .bytes(&k[..16])
                 .bytes(&k[16..])
                 .uint(*seq)
                 .uint(*at);
         }
-        return Ok(Zeroizing::new(e.into_vec()));
+        return Ok((Zeroizing::new(e.into_vec()), pruned));
     }
     let rows = entries_of(c, kind)?;
-    e.array(rows.len());
-    let bad = || StorageError::Codec("app_sync_keys is malformed".into());
+    let mut candidates = Vec::with_capacity(rows.len());
     for (key, wall, counter, value) in &rows {
+        let stamp = uint_len(*wall) + uint_len(*counter);
+        let (tier, size, prunable) = match kind {
+            BLOCKS => {
+                let live = value.is_some();
+                (u8::from(!live), 1 + str_len(16) + stamp + 9, !live)
+            }
+            SETTINGS => {
+                let k = core::str::from_utf8(key).map_err(|_| bad())?;
+                let tier = if SYNCED_SETTINGS.contains(&k) {
+                    0
+                } else if synced_setting(k) {
+                    if value.is_some() { 1 } else { 2 }
+                } else {
+                    3
+                };
+                let v = value.as_ref().map_or(1, |v| str_len(v.len()));
+                (tier, 1 + str_len(key.len()) + stamp + v, tier >= 2)
+            }
+            _ => {
+                let user: [u8; 16] = key.as_slice().try_into().map_err(|_| bad())?;
+                let pinned = super::trust::sync_pin(c, &user)?.is_some();
+                (
+                    u8::from(!pinned),
+                    1 + str_len(16) + str_len(32) + 1 + stamp,
+                    !pinned,
+                )
+            }
+        };
+        candidates.push(Candidate {
+            tier,
+            rank: (*wall, *counter),
+            key: key.clone(),
+            size,
+            prunable,
+        });
+    }
+    let (kept, pruned) = budget(candidates);
+    let rows: Vec<_> = rows.iter().filter(|r| kept.contains(&r.0)).collect();
+    e.array(rows.len());
+    for (key, wall, counter, value) in rows {
         match kind {
             BLOCKS => {
                 let since = match value.as_deref() {
@@ -1036,7 +1162,7 @@ fn build_body(c: &rusqlite::Connection, kind: u8) -> Result<Zeroizing<Vec<u8>>, 
             }
             _ => {
                 let v = value.as_deref().filter(|v| v.len() == 33 && v[32] <= 1);
-                let (Some(v), 16) = (v, key.len()) else {
+                let Some(v) = v else {
                     return Err(bad());
                 };
                 e.array(5)
@@ -1048,7 +1174,7 @@ fn build_body(c: &rusqlite::Connection, kind: u8) -> Result<Zeroizing<Vec<u8>>, 
             }
         }
     }
-    Ok(Zeroizing::new(e.into_vec()))
+    Ok((Zeroizing::new(e.into_vec()), pruned))
 }
 
 /// Every stored entry of `kind`, in key order: `(key, wall, counter, value)`.
@@ -1264,8 +1390,15 @@ fn merge_parsed(
                 if *seq <= synced_read(c, &key)? {
                     continue;
                 }
-                put_entry(c, READ, &key, 0, 0, Some(&read_value(*seq, *at)))?;
-                let (seq, at) = (*seq as i64, *at as i64);
+                // A read time is never ranked ahead of the reader's own time.
+                let at = (*at).min(now_ms);
+                put_entry(c, READ, &key, 0, 0, Some(&read_value(*seq, at)))?;
+                // Only a group this device holds gets a local marker; any other marker is kept
+                // and relayed (and bounded by the body's budget).
+                if !holds_group(c, group)? {
+                    continue;
+                }
+                let (seq, at) = (*seq as i64, at as i64);
                 // The higher marker wins: a synced marker never moves this device's back.
                 match root {
                     None => c.execute(
@@ -1355,9 +1488,13 @@ fn merge_parsed(
                     continue;
                 };
                 match pending {
-                    // A key change pending here un-verifies everywhere: an entry about any other
-                    // key never crosses it, and the change is asserted again above that entry.
-                    Some(key) if !(*umk == key && !*verified) => {
+                    // A key change pending here un-verifies everywhere: a verification of any other
+                    // key never crosses it, and the change is asserted again above it. Only a
+                    // `verified = 1` is answered, and only ever with a `verified = 0`, so two
+                    // devices with different pending keys settle instead of answering each other.
+                    // Every unverify, and a verification of the pending key itself (another
+                    // device's decision), is kept and relayed with no local effect while pending.
+                    Some(key) if *verified && *umk != key => {
                         raise_clock(c, *wall, *counter)?;
                         record_entry(
                             c,
@@ -1380,6 +1517,14 @@ fn merge_parsed(
     if newest > (0, 0) {
         raise_clock(c, newest.0, newest.1)?;
     }
+    let kind = match parsed {
+        Parsed::Read(_) => READ,
+        Parsed::Blocks(_) => BLOCKS,
+        Parsed::Settings(_) => SETTINGS,
+        Parsed::Verified(_) => VERIFIED,
+    };
+    // What this device stores of others' entries stays what its body would carry.
+    prune(c, kind)?;
     let mut e = Encoder::new();
     e.array(changed.len());
     for (key, value) in changed {

@@ -903,6 +903,57 @@ fn blocked(core: &Core) -> Vec<[u8; 16]> {
     .expect("blocked users")
 }
 
+/// Gives `core` an active group row for `group` with 100 rows, as a joined group has.
+fn hold(core: &Core, group: &[u8; 16]) {
+    let mut target = *group;
+    target[15] ^= 0x5a;
+    core.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_groups (group_id, kind, target_id, state, next_seq) \
+             VALUES (?1, 1, ?2, 2, 101)",
+            rusqlite::params![group.as_slice(), target.as_slice()],
+        )
+        .expect("a held group");
+}
+
+/// The READ body's groups and threads.
+type ReadRows = (
+    Vec<([u8; 16], u64, u64)>,
+    Vec<([u8; 16], [u8; 16], u64, u64)>,
+);
+
+fn read_rows(body: &[u8]) -> ReadRows {
+    decode_strict(body, |d| {
+        d.array(2)?;
+        let mut groups = Vec::new();
+        for _ in 0..d.array_len()? {
+            d.array(3)?;
+            groups.push((d.bytes_exact()?, d.uint()?, d.uint()?));
+        }
+        let mut threads = Vec::new();
+        for _ in 0..d.array_len()? {
+            d.array(4)?;
+            threads.push((d.bytes_exact()?, d.bytes_exact()?, d.uint()?, d.uint()?));
+        }
+        Ok((groups, threads))
+    })
+    .expect("read body")
+}
+
+fn sync_key_count(core: &Core, kind: u8) -> i64 {
+    core.probe
+        .lock()
+        .expect("lock")
+        .query_row(
+            "SELECT count(*) FROM app_sync_keys WHERE kind = ?1",
+            [i64::from(kind)],
+            |r| r.get(0),
+        )
+        .expect("count")
+}
+
 /// `writer` seals `body` as `kind` at `version` and `reader` applies it, at `now_ms`.
 fn ship(
     writer: &mut Core,
@@ -924,6 +975,7 @@ fn ship(
 #[test]
 fn read_markers_merge_to_the_maximum() {
     let (mut a, _rk) = ready_core_with_key(0x42, "alice");
+    hold(&a, &GROUP_A);
     let merge = |a: &mut Core, g: u64, t: u64| {
         a.core
             .account_section_merge(
@@ -1529,15 +1581,17 @@ fn a_heavy_reader_still_seals_its_read_markers() {
         .core
         .account_section_seal(READ, 1, &body, NOW_MS)
         .expect("a heavy reader still seals");
-    b.core
-        .account_section_apply(READ, &stored, 1, NOW_MS)
-        .expect("apply")
-        .expect("above the floor");
     let newest = 19_999u32.to_be_bytes();
     let mut g = [0u8; 16];
     g[..4].copy_from_slice(&newest);
     let mut r = [0xffu8; 16];
     r[..4].copy_from_slice(&newest);
+    hold(&b, &g);
+    hold(&b, &[0u8; 16]);
+    b.core
+        .account_section_apply(READ, &stored, 1, NOW_MS)
+        .expect("apply")
+        .expect("above the floor");
     assert_eq!(b.core.read_marker(&g).expect("marker"), 1000 + 19_999);
     assert_eq!(
         b.core.thread_read_marker(&g, &r).expect("thread"),
@@ -1690,4 +1744,234 @@ fn an_own_upload_raises_the_floor() {
         "E_CORE_INPUT",
         "no section was sealed at that version"
     );
+}
+
+// ---- Task 6 review fix round 2 ----
+
+/// `from` uploads its `kind` body at `version` (sealed and confirmed), and `to` applies it.
+fn exchange(from: &mut Core, to: &mut Core, kind: u8, version: u64, now_ms: u64) {
+    let body = from.core.account_section_body(kind).expect("body");
+    let stored = from
+        .core
+        .account_section_seal(kind, version, &body, now_ms)
+        .expect("seal");
+    from.core
+        .account_section_uploaded(kind, version)
+        .expect("uploaded");
+    to.core
+        .account_section_apply(kind, &stored, version, now_ms)
+        .expect("apply")
+        .expect("above the floor");
+}
+
+/// Fix round 2 (A): two devices with different pending keys for one contact do not answer each
+/// other's unverify: after one exchange each way nothing is dirty, and three rounds change
+/// nothing.
+#[test]
+fn two_devices_with_different_pending_keys_settle() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let (k1, k2, k3) = (Keys::new(0x31), Keys::new(0x32), Keys::new(0x33));
+    a.core
+        .ingest_device_list(&PEER, &k1.push(PEER), NOW)
+        .expect("A pins K1");
+    a.core
+        .ingest_device_list(&PEER, &k2.push(PEER), NOW + 1)
+        .expect("A holds K2");
+    b.core
+        .ingest_device_list(&PEER, &k1.push(PEER), NOW)
+        .expect("B pins K1");
+    b.core
+        .ingest_device_list(&PEER, &k3.push(PEER), NOW + 2)
+        .expect("B holds K3");
+    let mut version = 0;
+    for round in 0..3u64 {
+        let now = NOW_MS + 10_000 * (round + 1);
+        version += 1;
+        exchange(&mut a, &mut b, VERIFIED, version, now);
+        if round > 0 {
+            assert_eq!(
+                b.core.account_section_dirty().expect("dirty"),
+                Vec::<u8>::new(),
+                "B, round {round}"
+            );
+        }
+        version += 1;
+        exchange(&mut b, &mut a, VERIFIED, version, now + 1);
+        assert_eq!(
+            a.core.account_section_dirty().expect("dirty"),
+            Vec::<u8>::new(),
+            "A, round {round}"
+        );
+        assert_eq!(
+            b.core.account_section_dirty().expect("dirty"),
+            Vec::<u8>::new(),
+            "B, round {round}"
+        );
+    }
+    assert_eq!(pin(&a, &PEER), (k1.umk(), 0, Some(k2.umk())));
+    assert_eq!(pin(&b, &PEER), (k1.umk(), 0, Some(k3.umk())));
+    assert_eq!(
+        a.core.account_section_body(VERIFIED).expect("A"),
+        b.core.account_section_body(VERIFIED).expect("B"),
+        "both carry the newer unverify"
+    );
+}
+
+/// Fix round 2 (A): another device's newer verification of the very key pending here is relayed
+/// as it is, not overridden, and has no effect here while the change is pending.
+#[test]
+fn a_verification_of_the_new_key_elsewhere_is_relayed_not_overridden() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let (k1, k2) = (Keys::new(0x31), Keys::new(0x32));
+    a.core
+        .ingest_device_list(&PEER, &k1.push(PEER), NOW)
+        .expect("K1 pinned");
+    a.core
+        .ingest_device_list(&PEER, &k2.push(PEER), NOW + 1)
+        .expect("K2 held");
+    let body = a.core.account_section_body(VERIFIED).expect("body");
+    a.core
+        .account_section_seal(VERIFIED, 1, &body, NOW_MS + 5_000)
+        .expect("seal");
+    a.core
+        .account_section_uploaded(VERIFIED, 1)
+        .expect("uploaded");
+    let approved = vec![(PEER, k2.umk(), 1, NOW_MS + 10_000, 0)];
+    ship(
+        &mut b,
+        &mut a,
+        VERIFIED,
+        2,
+        &verified_body(&approved),
+        NOW_MS + 20_000,
+    )
+    .expect("apply")
+    .expect("above the floor");
+    assert_eq!(
+        pin(&a, &PEER),
+        (k1.umk(), 0, Some(k2.umk())),
+        "no effect while pending"
+    );
+    assert_eq!(
+        verified_rows(&a.core.account_section_body(VERIFIED).expect("body")),
+        approved,
+        "relayed as it is"
+    );
+    assert_eq!(
+        a.core.account_section_dirty().expect("dirty"),
+        Vec::<u8>::new()
+    );
+}
+
+/// Fix round 2 (B): relayed settings beyond the budget are pruned, so the body still seals, and
+/// the synced keys stay.
+#[test]
+fn an_oversized_settings_relay_still_seals() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    a.core
+        .sync_setting_record("density", Some("cozy"), NOW_MS)
+        .expect("A records");
+    let value = "v".repeat(1000);
+    for v in 1..=3u64 {
+        let mut e = Encoder::new();
+        e.array(200);
+        for i in 0..200u64 {
+            e.array(4)
+                .text(&format!("x.future.{v}.{i:03}"))
+                .uint(NOW_MS + v * 1000 + i)
+                .uint(0)
+                .text(&value);
+        }
+        ship(&mut b, &mut a, SETTINGS, v, &e.into_vec(), NOW_MS + 10_000)
+            .expect("apply")
+            .expect("above the floor");
+    }
+    let rows = sync_key_count(&a, SETTINGS);
+    assert!(rows <= 200, "the store stays bounded: {rows}");
+    let body = a.core.account_section_body(SETTINGS).expect("body");
+    assert!(body.len() <= 192 << 10, "{}", body.len());
+    assert!(settings_rows(&body).iter().any(|r| r.0 == "density"));
+    a.core
+        .account_section_seal(SETTINGS, 4, &body, NOW_MS + 10_000)
+        .expect("still seals");
+}
+
+/// Fix round 2 (B): relayed verifications for contacts not pinned here are bounded the same way;
+/// the pinned contact's entry stays.
+#[test]
+fn an_oversized_verified_relay_still_seals() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let (k1, k2) = (Keys::new(0x31), Keys::new(0x32));
+    a.core
+        .ingest_device_list(&PEER, &k1.push(PEER), NOW)
+        .expect("K1 pinned");
+    a.core
+        .ingest_device_list(&PEER, &k2.push(PEER), NOW + 1)
+        .expect("K2 held");
+    for v in 1..=3u64 {
+        let rows: Vec<VerifiedRow> = (0..1500u64)
+            .map(|i| {
+                let mut user = [0u8; 16];
+                user[0] = v as u8;
+                user[1..3].copy_from_slice(&(i as u16).to_be_bytes());
+                (user, [0x11; 32], 1, NOW_MS + 100 + i, 0)
+            })
+            .collect();
+        ship(
+            &mut b,
+            &mut a,
+            VERIFIED,
+            v,
+            &verified_body(&rows),
+            NOW_MS + 10_000,
+        )
+        .expect("apply")
+        .expect("above the floor");
+    }
+    let rows = sync_key_count(&a, VERIFIED);
+    assert!(rows <= 3200, "the store stays bounded: {rows}");
+    let body = a.core.account_section_body(VERIFIED).expect("body");
+    assert!(
+        verified_rows(&body)
+            .iter()
+            .any(|r| r.0 == PEER && r.1 == k2.umk() && r.2 == 0)
+    );
+    a.core
+        .account_section_seal(VERIFIED, 4, &body, NOW_MS + 10_000)
+        .expect("still seals");
+}
+
+/// Fix round 2 (C): markers of groups this device holds outrank markers it only relays, a relayed
+/// read time is never ahead of the reader's time, and the relayed markers are bounded.
+#[test]
+fn held_read_markers_outrank_relayed_ones() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    hold(&a, &GROUP_A);
+    a.core.mark_read(&GROUP_A, 50, 10).expect("read");
+    for v in 1..=2u64 {
+        let junk: Vec<([u8; 16], u64, u64)> = (0..6000u64)
+            .map(|i| {
+                let mut g = [0u8; 16];
+                g[0] = 0x80 | v as u8;
+                g[1..3].copy_from_slice(&(i as u16).to_be_bytes());
+                (g, 1, i64::MAX as u64 - i)
+            })
+            .collect();
+        ship(&mut b, &mut a, READ, v, &read_body(&junk, &[]), NOW_MS)
+            .expect("apply")
+            .expect("above the floor");
+    }
+    let rows = sync_key_count(&a, READ);
+    assert!(rows <= 7100, "the relayed markers stay bounded: {rows}");
+    let body = a.core.account_section_body(READ).expect("body");
+    let (groups, _) = read_rows(&body);
+    assert!(groups.contains(&(GROUP_A, 50, 10)), "the held marker stays");
+    assert!(
+        groups.iter().all(|g| g.2 <= NOW_MS),
+        "no read time ahead of the reader's"
+    );
+    assert_eq!(a.core.read_marker(&[0x81; 16]).expect("marker"), 0);
+    a.core
+        .account_section_seal(READ, 3, &body, NOW_MS)
+        .expect("still seals");
 }
