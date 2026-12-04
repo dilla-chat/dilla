@@ -1301,6 +1301,33 @@ fn handle(session: &mut Session, line: &str) -> Option<String> {
                 Err(e) => format!("err {e}"),
             }
         }
+        // `toast ok|error`: shows a success or an error toast in the window (the native toast goldens).
+        (Some("toast"), Some(kind), None) if kind == "ok" || kind == "error" => {
+            let window = session.window();
+            let done = session
+                .cx
+                .update_window(window, |_, w: &mut Window, cx: &mut App| {
+                    let id = Some(w.window_handle().window_id());
+                    if kind == "ok" {
+                        dilla_desktop_ui::components::toast::show_toast_in(
+                            id,
+                            crate::strings::t("serverSettings.invites.copied"),
+                            cx,
+                        );
+                    } else {
+                        dilla_desktop_ui::components::toast::show_error_toast_in(
+                            id,
+                            crate::strings::t("music.error.unconfirmed"),
+                            cx,
+                        );
+                    }
+                });
+            session.frame();
+            match done {
+                Ok(()) => "ok".to_owned(),
+                Err(e) => format!("err {e}"),
+            }
+        }
         (Some("quit-dialog"), Some(state), None) => {
             let shown = session
                 .cx

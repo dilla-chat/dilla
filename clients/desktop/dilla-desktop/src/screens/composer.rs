@@ -587,7 +587,7 @@ impl Composer {
             {
                 Ok(d) => d,
                 Err(text) => {
-                    dilla_desktop_ui::components::toast::show_toast_in(
+                    dilla_desktop_ui::components::toast::show_error_toast_in(
                         Some(window.window_handle().window_id()),
                         text,
                         cx,

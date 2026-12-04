@@ -272,6 +272,11 @@ impl Driver {
         self.expect_ok(&format!("attach {name} {bytes}"));
     }
 
+    /// Shows a toast: `error` for the refusal one (alert icon), else the success one (check).
+    pub fn toast(&mut self, error: bool) {
+        self.expect_ok(if error { "toast error" } else { "toast ok" });
+    }
+
     /// Moves the pointer to the centre of the element with GPUI element id `id`.
     pub fn hover(&mut self, id: &str) {
         self.expect_ok(&format!("hover {id}"));

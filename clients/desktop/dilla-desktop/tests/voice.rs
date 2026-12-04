@@ -3905,6 +3905,33 @@ fn native_voice_dock() {
     .unwrap_or_else(|e| panic!("native/voice-dock differs from its golden shot: {e}"));
 }
 
+/// Jonas 2026-12-04 ("remove the indicator up here"): in a call the top bar carries no call chip (the room and the ping);
+/// the bottom-left call panel is where the call and its ping show.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "needs the automation build, Linux and macOS only"
+)]
+fn the_top_bar_shows_no_call_chip_in_a_call() {
+    let path = parity_fixture("stage");
+    let steps = dilla_parity::fixture::load_unchecked(&path)
+        .expect("the fixture loads")
+        .steps;
+    let mut driver = dilla_parity::Driver::launch_fixture(&path, None, &[]);
+    for step in &steps {
+        dilla_parity::screen::replay(&mut driver, step);
+    }
+    driver.wait_idle();
+    assert!(
+        driver.element("topbar-voice").is_none(),
+        "the top bar draws a call chip"
+    );
+    assert!(
+        driver.element("topbar-search-field").is_some(),
+        "the top bar is there"
+    );
+}
+
 /// The docs' blocked join (`voice/join-blocked`): Mira and Björn talk in Lounge, Mira's identity changed, and Ada's join
 /// was refused before anything was sent. The stage says `voice.blockedChanged` naming Mira, offers the comparison and no
 /// join. The block is the fixture loader's (`fixture/calls.rs`), since the parity world cannot change a key.

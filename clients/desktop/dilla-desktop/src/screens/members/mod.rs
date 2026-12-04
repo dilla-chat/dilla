@@ -55,7 +55,7 @@ use dilla_desktop_ui::components::members::{
 use dilla_desktop_ui::components::select::Select;
 use dilla_desktop_ui::components::server_settings::layout as settings_layout;
 use dilla_desktop_ui::components::text_field::TextField;
-use dilla_desktop_ui::components::toast::show_toast_in;
+use dilla_desktop_ui::components::toast::{show_error_toast_in, show_toast_in};
 use dilla_desktop_ui::text::{flow_paragraph, line, line_height};
 use dilla_desktop_ui::tokens::{color, font, radius, text};
 
@@ -698,7 +698,7 @@ pub fn dm_opened(
         Err(_) => "E_STOPPED".to_owned(),
     };
     // Final review R4e: a DM that could not be opened says so, as every failed command does.
-    show_toast_in(
+    show_error_toast_in(
         Some(w),
         tf("shell.banner.commandError", &[("code", &code)]),
         cx,
@@ -754,22 +754,36 @@ pub fn set_blocked(
     cx.spawn(async move |cx| {
         let answer = answer.await;
         let _ = cx.update_window(handle, |_, _, cx| {
-            let text = match answer {
-                Ok(Ok(())) => tf(
-                    if block {
-                        "block.blocked"
-                    } else {
-                        "block.unblocked"
-                    },
-                    &[("name", &name)],
+            let (text, ok) = match answer {
+                Ok(Ok(())) => (
+                    tf(
+                        if block {
+                            "block.blocked"
+                        } else {
+                            "block.unblocked"
+                        },
+                        &[("name", &name)],
+                    ),
+                    true,
                 ),
-                Ok(Err(ClientError::Sync(code))) => {
-                    tf("shell.banner.commandError", &[("code", &code)])
-                }
-                Ok(Err(_)) => tf("shell.banner.commandError", &[("code", "E_NETWORK")]),
-                Err(_) => tf("shell.banner.commandError", &[("code", "E_STOPPED")]),
+                Ok(Err(ClientError::Sync(code))) => (
+                    tf("shell.banner.commandError", &[("code", &code)]),
+                    false,
+                ),
+                Ok(Err(_)) => (
+                    tf("shell.banner.commandError", &[("code", "E_NETWORK")]),
+                    false,
+                ),
+                Err(_) => (
+                    tf("shell.banner.commandError", &[("code", "E_STOPPED")]),
+                    false,
+                ),
             };
-            show_toast_in(Some(handle.window_id()), text, cx);
+            if ok {
+                show_toast_in(Some(handle.window_id()), text, cx);
+            } else {
+                show_error_toast_in(Some(handle.window_id()), text, cx);
+            }
             cx.refresh_windows();
         });
     })
@@ -2247,7 +2261,7 @@ fn assign_dialog(w: WindowId, ctx: &SlotCx, cx: &mut App) -> Option<AnyElement> 
     let Some(items) = assign_items(&ctx.state, community, user) else {
         if ctx.state.members.contains_key(&community) {
             close_assign(w, cx);
-            show_toast_in(
+            show_error_toast_in(
                 Some(w),
                 tf("roles.assign.error.gone", &[("name", &name)]),
                 cx,

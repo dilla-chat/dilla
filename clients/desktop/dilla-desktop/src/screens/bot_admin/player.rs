@@ -16,7 +16,7 @@ use dilla_client::{Client, features::music::Music};
 use dilla_desktop_ui::components::bot_admin::now_playing::{
     NowPlaying, NowPlayingLabels, NowPlayingVariant, PlayerTrack, QueueRow, up_next,
 };
-use dilla_desktop_ui::components::toast::show_toast_in;
+use dilla_desktop_ui::components::toast::show_error_toast_in;
 use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Window,
     div, px,
@@ -407,12 +407,105 @@ fn control(
         window
             .spawn(cx, async move |cx| {
                 if let Ok(Err(error)) = rx.await {
+                    // The code only, never a title or the Bot's answer.
+                    log::warn!("music: control on {} refused: {}", channel.hex(), error.code());
                     let text = toast_text(&error, &bot);
                     cx.update(|window, cx| {
-                        show_toast_in(Some(window.window_handle().window_id()), text, cx)
+                        show_error_toast_in(Some(window.window_handle().window_id()), text, cx)
                     })
                     .ok();
                 }
+            })
+            .detach();
+    }
+}
+
+/// What a press does when the cached snapshot says you may not control the player.
+#[derive(Debug, PartialEq, Eq)]
+enum BlockedPress {
+    /// The fresh snapshot lets you control it, and the control is still the right one: run it.
+    Run,
+    /// The fresh snapshot says no: say why.
+    Refuse,
+    /// The player could not be read again: say so, not that you may not.
+    Unreadable,
+    /// You may control it, but the player moved while it was read (paused or resumed): nothing runs; the card redraws
+    /// with the fresh player and the next press is the right one.
+    Changed,
+}
+
+/// Live bug 2026-12-04: a paused track schedules no re-read, so a `can_control: false` read earlier stayed and refused a DJ
+/// locally, nothing sent. The player is read again first (`read`), and only the fresh snapshot (`fresh`, called once the
+/// read answered) may refuse. `was_paused` is the paused flag of the snapshot the card was drawn from.
+async fn re_read_before_refusing(
+    read: tokio::sync::oneshot::Receiver<Result<(), dilla_client::features::music::MusicError>>,
+    was_paused: Option<bool>,
+    fresh: impl FnOnce() -> Option<MusicSnapshot>,
+) -> BlockedPress {
+    if !matches!(read.await, Ok(Ok(()))) {
+        return BlockedPress::Unreadable;
+    }
+    match fresh() {
+        Some(s) if !s.can_control => BlockedPress::Refuse,
+        Some(s) if was_paused.is_some_and(|p| p != s.paused) => BlockedPress::Changed,
+        Some(_) => BlockedPress::Run,
+        None => BlockedPress::Unreadable,
+    }
+}
+
+/// The player's `on_refused`: the press of a control the snapshot said no to. Reads the player again, then runs the
+/// control, says `blocked`, or says the player could not be read.
+fn refused_press(
+    client: Option<std::rc::Weak<Client>>,
+    channel: ChannelId,
+    blocked: String,
+    bot: String,
+) -> impl Fn(Option<Rc<dyn Fn(&mut Window, &mut App)>>, &mut Window, &mut App) + 'static {
+    move |run, window, cx| {
+        let Some(held) = client.clone() else {
+            show_error_toast_in(Some(window.window_handle().window_id()), blocked.clone(), cx);
+            return;
+        };
+        let Some(live) = held.upgrade() else { return };
+        let was_paused = match live.state().borrow().bot_admin.music.get(&channel) {
+            Some(MusicState::Available(s)) => Some(s.paused),
+            _ => None,
+        };
+        let read = live.music().refresh(channel);
+        drop(live);
+        let (blocked, bot) = (blocked.clone(), bot.clone());
+        window
+            .spawn(cx, async move |cx| {
+                let fresh = || {
+                    let live = held.upgrade()?;
+                    match live.state().borrow().bot_admin.music.get(&channel) {
+                        Some(MusicState::Available(s)) => Some(s.clone()),
+                        _ => None,
+                    }
+                };
+                let outcome = re_read_before_refusing(read, was_paused, fresh).await;
+                log::info!("music: a press the snapshot refused was re-read: {outcome:?}");
+                cx.update(|window, cx| {
+                    let shown_in = Some(window.window_handle().window_id());
+                    match outcome {
+                        BlockedPress::Run => {
+                            if let Some(run) = &run {
+                                run(window, cx);
+                            }
+                        }
+                        BlockedPress::Refuse => show_error_toast_in(shown_in, blocked, cx),
+                        BlockedPress::Unreadable => show_error_toast_in(
+                            shown_in,
+                            tf(
+                                "music.error.operation-unavailable",
+                                &[("bot", &bot_or_fallback(&bot))],
+                            ),
+                            cx,
+                        ),
+                        BlockedPress::Changed => window.refresh(),
+                    }
+                })
+                .ok();
             })
             .detach();
     }
@@ -496,9 +589,10 @@ fn unavailable_row(feed: &MusicFeed, id: &'static str, paused: bool) -> AnyEleme
                     .ok();
                 }
                 Ok(Err(error)) => {
+                    log::warn!("music: control on {} refused: {}", channel.hex(), error.code());
                     let text = toast_text(&error, &bot);
                     cx.update(|window, cx| {
-                        show_toast_in(Some(window.window_handle().window_id()), text, cx)
+                        show_error_toast_in(Some(window.window_handle().window_id()), text, cx)
                     })
                     .ok();
                 }
@@ -557,6 +651,12 @@ fn element(
         .meta(view.meta.clone())
         .bot(feed.bot.clone())
         .can_control(view.can_control, view.blocked.clone())
+        .on_refused(refused_press(
+            feed.client.clone(),
+            feed.channel,
+            view.blocked.clone(),
+            feed.bot.clone(),
+        ))
         .queue(view.queue.clone(), queue_open)
         .on_toggle(control(
             feed.client.clone(),
@@ -893,6 +993,12 @@ pub fn music_card(
     .meta(view.meta.clone())
     .bot(bot.clone())
     .can_control(view.can_control, view.blocked.clone())
+    .on_refused(refused_press(
+        client.clone(),
+        channel,
+        view.blocked.clone(),
+        bot.clone(),
+    ))
     .queue(view.queue.clone(), queue_open)
     .on_toggle(control(
         client.clone(),
@@ -1070,6 +1176,49 @@ mod tests {
                 received_at_ms: 10_000,
             }),
         }
+    }
+
+    /// Live bug 2026-12-04: the dock showed a paused track and refused a DJ from a `can_control: false` read taken earlier.
+    /// The press reads the player again and only the fresh snapshot may refuse.
+    #[test]
+    fn a_stale_can_control_is_re_read_before_refusing() {
+        use std::cell::Cell;
+        use std::task::{Context, Poll, Waker};
+        let fresh_with = |can: bool, paused: bool| {
+            let mut s = snapshot();
+            s.can_control = can;
+            s.paused = paused;
+            s
+        };
+        let decide = |answer: Result<(), MusicError>, was: Option<bool>, fresh: Option<MusicSnapshot>| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let asked = Cell::new(false);
+            let mut fut = Box::pin(re_read_before_refusing(rx, was, || {
+                asked.set(true);
+                fresh
+            }));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(fut.as_mut().poll(&mut cx).is_pending(), "it waits for the read");
+            assert!(!asked.get(), "the snapshot is not looked at before the read answers");
+            tx.send(answer).unwrap();
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(out) => out,
+                Poll::Pending => panic!("the read answered"),
+            }
+        };
+        use dilla_client::features::music::MusicError;
+        // The stale snapshot said no; the fresh one says yes (the DJ's own resume): the control runs.
+        assert_eq!(decide(Ok(()), Some(true), Some(fresh_with(true, true))), BlockedPress::Run);
+        // Still no on a fresh snapshot: now it is a refusal.
+        assert_eq!(decide(Ok(()), Some(true), Some(fresh_with(false, true))), BlockedPress::Refuse);
+        // The read failed: not a permission refusal.
+        assert_eq!(
+            decide(Err(MusicError::Conflict), Some(true), Some(fresh_with(false, true))),
+            BlockedPress::Unreadable
+        );
+        assert_eq!(decide(Ok(()), None, None), BlockedPress::Unreadable);
+        // The player was resumed meanwhile: the press would pause it, so nothing runs.
+        assert_eq!(decide(Ok(()), Some(true), Some(fresh_with(true, false))), BlockedPress::Changed);
     }
 
     fn names(user: UserId) -> String {

@@ -105,6 +105,10 @@ export const stage = {
   // "Control music" role permission is wave C), worded like the /play refusal.
   'music.error.operation-unavailable': "{bot} couldn't do that right now. Try again.",
   'music.error.unavailable': "{bot} couldn't load that track. Try again or try another link.",
+  'music.error.conflict': 'The player changed. Try again.',
+  'music.error.unconfirmed': "The track didn't start. Try again.",
+  'music.error.transport': "Couldn't reach {bot}. Check your connection and try again.",
+  'music.error.stale': 'The player is out of date. Try again in a moment.',
   // The dock's row while the Bot is in the call but its player could not be read (Jonas 2026-12-04): pause and skip stay.
   'music.unavailable': '{bot}’s player is not available right now',
   'music.region': 'Music player',

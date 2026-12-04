@@ -2348,7 +2348,7 @@ fn join_failed(window: WindowId, cx: &mut App) {
 
 /// Shows the join notice `key` in `window`.
 fn join_notice(window: WindowId, key: &'static str, cx: &mut App) {
-    dilla_desktop_ui::components::toast::show_toast_in(Some(window), t(key), cx);
+    dilla_desktop_ui::components::toast::show_error_toast_in(Some(window), t(key), cx);
 }
 
 /// Joins `channel`'s call through `window`'s own client (the voice row's join, the stage's join), once a call another
@@ -2453,7 +2453,7 @@ pub fn speaker_word(deafened: bool, moderator_deafened: bool) -> &'static str {
 /// Says why a locked control did nothing: a toast of `voiceMod.mutedMarker` (the microphone) or `voiceMod.deafenedMarker`
 /// (the speaker).
 pub fn say_locked(window: WindowId, speaker: bool, cx: &mut App) {
-    dilla_desktop_ui::components::toast::show_toast_in(
+    dilla_desktop_ui::components::toast::show_error_toast_in(
         Some(window),
         t(if speaker {
             "voiceMod.deafenedMarker"
@@ -2905,37 +2905,6 @@ pub fn link_text(ms: Option<u32>, rate: Option<(u32, u32)>) -> String {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ")
-}
-
-/// The top bar's voice chip (Signal §5.2): where the call is, its ping once one is read while the call is in, and whether
-/// the call is paused (`OwnCall::paused`: the chip's warn colours, its bars still).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VoiceChip {
-    pub room: String,
-    /// Where the call is as the dock says it ([`call_place`]: a DM's call is "the call with {name}"): the paused chip's
-    /// accessible name.
-    pub place: String,
-    pub ping: Option<String>,
-    pub paused: bool,
-}
-
-/// The chip of this device's call while it is joining or in one ([`call_room`]); `None` outside a call.
-pub fn call_chip(state: &AppState) -> Option<VoiceChip> {
-    let call = &state.voice.call;
-    Some(VoiceChip {
-        room: call_room(state)?,
-        place: call_place(state)?,
-        ping: (call.phase == CallPhase::In)
-            .then(|| ping_text(call.ping_ms))
-            .flatten(),
-        paused: call.paused(),
-    })
-}
-
-/// The chip of `window`'s call, read from the voice area's own state as the dock reads it (the shell's state with the
-/// automation's `voice-sim` steps over it).
-pub fn window_chip(window: WindowId, cx: &App) -> Option<VoiceChip> {
-    call_chip(&ui_of(window, cx)?.state)
 }
 
 /// Signal §5.4, desktop polish 1: the dock is drawn while the call is not idle and the route is not the call's own stage
@@ -6903,8 +6872,8 @@ mod tests {
         );
     }
 
-    /// Design, Voice: while `OwnCall::paused()` the dock's line says "paused in {where}" (drawn in `--warn`), and the top
-    /// bar's chip is the paused one.
+    /// Design, Voice: while `OwnCall::paused()` the dock's line says "paused in {where}" (drawn in `--warn`), and the call
+    /// is paused.
     #[test]
     fn a_paused_call_says_paused() {
         let mut s = own_call_in(LOUNGE);
@@ -6912,59 +6881,8 @@ mod tests {
         s.voice.call.error = Some("E_UMK_CHANGED".into());
         assert!(s.voice.call.paused());
         assert_eq!(dock_line(&s.voice.call, "Lounge"), "paused in Lounge");
-        assert_eq!(
-            call_chip(&s),
-            Some(VoiceChip {
-                room: "Lounge".into(),
-                place: "Lounge".into(),
-                ping: Some("24 ms".into()),
-                paused: true,
-            })
-        );
         s.voice.call.error = None;
         assert_eq!(dock_line(&s.voice.call, "Lounge"), "24 ms");
-        assert!(!call_chip(&s).expect("in a call").paused);
-    }
-
-    /// The chip holds the room and the ping once one is read; none outside a call, no ping before one is read or while
-    /// the call is joining.
-    #[test]
-    fn the_chip_names_the_room_and_its_ping() {
-        let (idle, _) = state_with(&[]);
-        assert_eq!(call_chip(&idle), None);
-        let mut s = own_call_in(LOUNGE);
-        assert_eq!(
-            call_chip(&s),
-            Some(VoiceChip {
-                room: "Lounge".into(),
-                place: "Lounge".into(),
-                ping: None,
-                paused: false,
-            })
-        );
-        s.voice.call.ping_ms = Some(24);
-        assert_eq!(call_chip(&s).and_then(|c| c.ping).as_deref(), Some("24 ms"));
-        s.voice.call.phase = CallPhase::Joining;
-        assert_eq!(call_chip(&s).and_then(|c| c.ping), None, "joining");
-    }
-
-    /// Fix round 1: a DM call's chip carries the dock's place ("the call with Mira") for its paused name.
-    #[test]
-    fn a_dm_call_s_chip_carries_the_dock_s_place() {
-        let dm = ChannelId([0xd4; 16]);
-        let mut s = own_call_in(dm);
-        s.dms.list = Some(vec![dilla_client::state::dms::DmSummary {
-            id: dm,
-            kind: dilla_client::state::dms::DM_KIND_PAIR,
-            members: vec![UserId([1; 16]), UserId([2; 16])],
-            name: "Mira".into(),
-            group: dilla_client::state::ChannelGroupState::Unsupported,
-        }]);
-        let chip = call_chip(&s).expect("in a DM call");
-        assert_eq!(
-            (chip.room.as_str(), chip.place.as_str()),
-            ("Mira", "the call with Mira")
-        );
     }
 
     fn state_with(people: &[(u8, u8, u8)]) -> (AppState, Channel) {

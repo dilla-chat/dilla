@@ -64,7 +64,7 @@ tile, never over the face. Your own tile has no volume.
 
 The call panel, and the compact Now playing card when music plays, show while you read anything but the call's own
 stage: a text channel, another voice channel, the direct messages. On the call's own stage they step aside, and the
-stage's toolbar and its own Now playing take their place. The top bar's voice chip shows meter bars and the ping.
+stage's toolbar and its own Now playing take their place. The call panel shows your ping; the top bar has no call indicator.
 
 At the bottom left, above your user panel, the call panel shows the channel name (hover it for the server) over your ping and data rates, like "24 ms · ↑48 ↓96 kb/s" (or "connecting", "reconnecting" or "paused
 in {where}" in place of the rates when that is so; before the first reading the ping is left out, with no "— ms"). The figures change colour with the connection: the normal text colour under 150 ms, amber from 150 to 300 ms, and red above 300 ms or with more than 5 % of packets lost. The colour is never the only signal: a screen reader can read the quality ("good", "poor" or "bad") along with the ping and rates, and the numbers are not announced as they change. ↑ is what this device sends (voice, and camera or screen when they are on) and ↓ is what it receives, in kb/s, read every two seconds on your own device and never sent to the server. On the right of the panel is one icon button, **leave**. Camera and share screen are on the stage's toolbar. Press the channel name to open Settings → Diagnostics, which shows the connection. The

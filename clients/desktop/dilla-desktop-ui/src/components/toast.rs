@@ -19,11 +19,30 @@ use crate::tokens::{color, radius, text};
 /// Toast.tsx: how long a toast shows.
 pub const TOAST_MS: u64 = 2400;
 
+/// What a toast reports. The prototype's toast is only ever a success (a check); a refusal or a failure is an
+/// [`ToastKind::Error`] (Jonas 2026-12-04, after a refused music control showed a green check).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToastKind {
+    /// Something worked: the check, in the success colour.
+    #[default]
+    Success,
+    /// Something was refused or failed: the alert, in the danger colour.
+    Error,
+}
+
+/// The icon and colour a toast of `kind` draws before its text.
+pub fn icon_of(kind: ToastKind) -> (IconName, gpui::Hsla) {
+    match kind {
+        ToastKind::Success => (IconName::Check, color::OK),
+        ToastKind::Error => (IconName::TriangleAlert, color::DANGER),
+    }
+}
+
 #[derive(Default)]
 struct Toasts {
-    /// The text showing, its sequence number (a timer only ends the toast it was started for) and the window it was
-    /// shown for (`None`: every window).
-    current: Option<(SharedString, u64, Option<WindowId>)>,
+    /// The text showing, its sequence number (a timer only ends the toast it was started for), the window it was
+    /// shown for (`None`: every window) and its kind.
+    current: Option<(SharedString, u64, Option<WindowId>, ToastKind)>,
     n: u64,
     /// A frozen clock (a drawn fixture's, as the web shooter's browser has): a toast never ends, so the frame holds it.
     frozen: bool,
@@ -48,7 +67,7 @@ pub fn shown_count(cx: &App) -> u64 {
 /// The text of the toast showing now, if any.
 pub fn current(cx: &App) -> Option<SharedString> {
     cx.try_global::<Toasts>()
-        .and_then(|t| t.current.as_ref().map(|(text, _, _)| text.clone()))
+        .and_then(|t| t.current.as_ref().map(|(text, _, _, _)| text.clone()))
 }
 
 /// The text of the toast `window` shows now: one shown for it, or for every window.
@@ -56,8 +75,18 @@ pub fn current_in(window: WindowId, cx: &App) -> Option<SharedString> {
     cx.try_global::<Toasts>().and_then(|t| {
         t.current
             .as_ref()
-            .filter(|(_, _, w)| w.is_none_or(|w| w == window))
-            .map(|(text, _, _)| text.clone())
+            .filter(|(_, _, w, _)| w.is_none_or(|w| w == window))
+            .map(|(text, _, _, _)| text.clone())
+    })
+}
+
+/// The kind of the toast `window` shows now, if any.
+pub fn kind_in(window: WindowId, cx: &App) -> Option<ToastKind> {
+    cx.try_global::<Toasts>().and_then(|t| {
+        t.current
+            .as_ref()
+            .filter(|(_, _, w, _)| w.is_none_or(|w| w == window))
+            .map(|(_, _, _, kind)| *kind)
     })
 }
 
@@ -68,8 +97,22 @@ pub fn show_toast(text: impl Into<SharedString>, cx: &mut App) {
     show_toast_in(window, text, cx);
 }
 
-/// Shows `text` as the toast of `window` (`None`: every window).
+/// Shows `text` as the success toast of `window` (`None`: every window).
 pub fn show_toast_in(window: Option<WindowId>, text: impl Into<SharedString>, cx: &mut App) {
+    show_kind_in(window, text, ToastKind::Success, cx);
+}
+
+/// Shows `text` as the error toast of `window` (`None`: every window): a refusal or a failure, with the alert icon.
+pub fn show_error_toast_in(window: Option<WindowId>, text: impl Into<SharedString>, cx: &mut App) {
+    show_kind_in(window, text, ToastKind::Error, cx);
+}
+
+fn show_kind_in(
+    window: Option<WindowId>,
+    text: impl Into<SharedString>,
+    kind: ToastKind,
+    cx: &mut App,
+) {
     let text = text.into();
     if !cx.has_global::<Toasts>() {
         cx.set_global(Toasts::default());
@@ -77,7 +120,7 @@ pub fn show_toast_in(window: Option<WindowId>, text: impl Into<SharedString>, cx
     let (n, frozen) = {
         let toasts = cx.global_mut::<Toasts>();
         toasts.n += 1;
-        toasts.current = Some((text, toasts.n, window));
+        toasts.current = Some((text, toasts.n, window, kind));
         (toasts.n, toasts.frozen)
     };
     cx.refresh_windows();
@@ -90,7 +133,7 @@ pub fn show_toast_in(window: Option<WindowId>, text: impl Into<SharedString>, cx
             .await;
         cx.update(|cx| {
             let toasts = cx.global_mut::<Toasts>();
-            if toasts.current.as_ref().is_some_and(|(_, k, _)| *k == n) {
+            if toasts.current.as_ref().is_some_and(|(_, k, _, _)| *k == n) {
                 toasts.current = None;
                 cx.refresh_windows();
             }
@@ -126,8 +169,9 @@ impl RenderOnce for ToastHost {
         let window_id = window.window_handle().window_id();
         let n = cx
             .try_global::<Toasts>()
-            .and_then(|t| t.current.as_ref().map(|(_, n, _)| *n))
+            .and_then(|t| t.current.as_ref().map(|(_, n, _, _)| *n))
             .unwrap_or_default();
+        let kind = kind_in(window_id, cx).unwrap_or_default();
         match current_in(window_id, cx) {
             None => region,
             // `role="status"`: read out once as it appears (each toast is a new node, so a repeated "Copied" is too).
@@ -149,7 +193,13 @@ impl RenderOnce for ToastHost {
                     .border_color(color::LINE_STRONG)
                     .rounded(radius::LG)
                     .shadow(shadow_toast())
-                    .child(Icon::new(IconName::Check).size(px(14.0)).color(color::OK))
+                    .child({
+                        let (icon, ink) = icon_of(kind);
+                        div()
+                            .flex_none()
+                            .debug_selector(move || format!("toast-icon-{}", icon.name()))
+                            .child(Icon::new(icon).size(px(14.0)).color(ink))
+                    })
                     .child(line(
                         message,
                         text::UI,
@@ -166,6 +216,32 @@ impl RenderOnce for ToastHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Jonas 2026-12-04: a refusal showed the success check. An error toast draws the alert in the danger colour and no
+    /// check; a success toast keeps the check.
+    #[gpui::test]
+    fn an_error_toast_has_no_check_icon(cx: &mut gpui::TestAppContext) {
+        struct Host;
+        impl gpui::Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div().size_full().relative().child(ToastHost::new("t"))
+            }
+        }
+        let (_, vcx) = cx.add_window_view(|_, _| Host);
+        let w = vcx.update(|window, _| window.window_handle().window_id());
+        vcx.update(|_, cx| show_error_toast_in(Some(w), "A DJ must control music", cx));
+        vcx.run_until_parked();
+        assert_eq!(vcx.update(|_, cx| kind_in(w, cx)), Some(ToastKind::Error));
+        assert!(vcx.debug_bounds("toast-icon-check").is_none(), "a check on an error");
+        assert!(vcx.debug_bounds("toast-icon-triangle-alert").is_some(), "no alert");
+        assert_eq!(icon_of(ToastKind::Error).1, color::DANGER);
+        vcx.update(|_, cx| show_toast_in(Some(w), "Saved", cx));
+        vcx.run_until_parked();
+        assert_eq!(vcx.update(|_, cx| kind_in(w, cx)), Some(ToastKind::Success));
+        assert!(vcx.debug_bounds("toast-icon-check").is_some(), "the success check");
+        assert!(vcx.debug_bounds("toast-icon-triangle-alert").is_none());
+        assert_eq!(icon_of(ToastKind::Success), (IconName::Check, color::OK));
+    }
 
     #[test]
     fn a_toast_shows_for_2_4_seconds() {

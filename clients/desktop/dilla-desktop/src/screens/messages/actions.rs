@@ -69,7 +69,7 @@ pub fn failure_text(code: &str) -> String {
 /// A failed command (`failure_code` said `Some`) is its `failure_text` toast in `window`; `None` shows nothing.
 pub fn report_failure(window: gpui::WindowId, code: Option<String>, cx: &mut gpui::App) {
     if let Some(code) = code {
-        dilla_desktop_ui::components::toast::show_toast_in(Some(window), failure_text(&code), cx);
+        dilla_desktop_ui::components::toast::show_error_toast_in(Some(window), failure_text(&code), cx);
     }
 }
 

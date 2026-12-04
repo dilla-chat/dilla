@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2313] = [
+pub static STRINGS: [(&str, &str); 2317] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1070,8 +1070,12 @@ pub static STRINGS: [(&str, &str); 2313] = [
     ("music.blocked.dj", "A DJ, owner, or administrator must control music in this voice channel."),
     ("music.blocked.join", "Join {room} to control playback"),
     ("music.ended", "{bot} played this in {room}"),
+    ("music.error.conflict", "The player changed. Try again."),
     ("music.error.operation-unavailable", "{bot} couldn't do that right now. Try again."),
+    ("music.error.stale", "The player is out of date. Try again in a moment."),
+    ("music.error.transport", "Couldn't reach {bot}. Check your connection and try again."),
     ("music.error.unavailable", "{bot} couldn't load that track. Try again or try another link."),
+    ("music.error.unconfirmed", "The track didn't start. Try again."),
     ("music.finished", "Finished"),
     ("music.idle", "Nothing playing"),
     ("music.idleIn", "{bot} is idle in {room}. /play starts the next one."),

@@ -71,8 +71,31 @@ impl MusicError {
         match self {
             Self::OperationUnavailable => "music.error.operation-unavailable",
             Self::Unavailable => "music.error.unavailable",
-            _ => "music.blocked.dj",
+            Self::Forbidden => "music.blocked.dj",
+            Self::Conflict => "music.error.conflict",
+            Self::AcceptedUnconfirmed { .. } => "music.error.unconfirmed",
+            Self::Transport(_) => "music.error.transport",
+            Self::Stale(_) => "music.error.stale",
+            Self::Invalid(_) => "music.error.operation-unavailable",
         }
+    }
+}
+
+/// The revision a control carries: the newest snapshot the shared state holds for the channel (every `client.music()` is
+/// a handle of its own, so its own notes lag), else this handle's own last read.
+fn request_revision(local: Option<u64>, shared: Option<&MusicSnapshot>) -> u64 {
+    shared.map(|s| s.revision).or(local).unwrap_or(0)
+}
+
+/// Runs a control; a conflict (the Bot's revision moved on; `mutate` has re-read the snapshot by then) is run once more.
+async fn retried_once<F, Fut>(mut run: F) -> Result<(), MusicError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(), MusicError>>,
+{
+    match run().await {
+        Err(MusicError::Conflict) => run().await,
+        other => other,
     }
 }
 
@@ -240,7 +263,8 @@ impl Music {
     }
 
     fn revision(&self, channel: ChannelId) -> u64 {
-        self.local().revisions.get(&channel).copied().unwrap_or(0)
+        let local = self.local().revisions.get(&channel).copied();
+        request_revision(local, self.state_of(channel).as_ref())
     }
 
     async fn request(
@@ -477,6 +501,7 @@ impl Music {
         }
         if result.status == 4 {
             forget(self);
+            log::warn!("music: op {operation} refused with status 4 (conflict)");
             // A conflict means our cached revision is stale. Refresh before rejecting so the next action can proceed.
             self.local().stale.insert(channel);
             self.refresh_now(channel).await?;
@@ -579,7 +604,17 @@ impl Music {
     ) -> Done<()> {
         let this = self.clone();
         spawn(&self.inner, async move {
-            this.mutate(channel, operation, args, attempt).await
+            // A retry carries no attempt id: the Bot answered the first one as a refusal, and an id would read that back.
+            let sent = std::sync::atomic::AtomicBool::new(false);
+            retried_once(|| {
+                let id = if sent.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    None
+                } else {
+                    attempt
+                };
+                this.mutate(channel, operation, args.clone(), id)
+            })
+            .await
         })
     }
 
@@ -930,6 +965,68 @@ mod tests {
         assert_eq!(response_error(9), MusicError::OperationUnavailable);
         assert_eq!(definite_failure(12), MusicError::Unavailable);
         assert_eq!(definite_failure(15), MusicError::OperationUnavailable);
+    }
+
+    /// Live bug 2026-12-04: only a real `Forbidden` is the DJ text; everything else says what happened.
+    #[test]
+    fn only_forbidden_shows_the_dj_text() {
+        for e in [
+            MusicError::Conflict,
+            MusicError::AcceptedUnconfirmed {
+                request_id: [1; 16],
+            },
+            MusicError::Transport("E_TIMEOUT".into()),
+            MusicError::Stale("x".into()),
+            MusicError::Invalid("music request"),
+        ] {
+            assert_ne!(e.toast_key(), "music.blocked.dj", "{e:?}");
+        }
+        assert_eq!(MusicError::Forbidden.toast_key(), "music.blocked.dj");
+    }
+
+    /// Live bug 2026-12-04 (op 14, status 4 `client_revision_stale`, eight times): a conflict is re-read and run once more.
+    #[tokio::test]
+    async fn a_stale_refusal_re_reads_and_retries_once() {
+        let runs = std::sync::atomic::AtomicUsize::new(0);
+        let count = || runs.load(std::sync::atomic::Ordering::SeqCst);
+        let next = |ok_on: usize| {
+            let n = runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            async move {
+                if n >= ok_on {
+                    Ok(())
+                } else {
+                    Err(MusicError::Conflict)
+                }
+            }
+        };
+        assert_eq!(retried_once(|| next(2)).await, Ok(()));
+        assert_eq!(count(), 2, "one retry");
+        runs.store(0, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(retried_once(|| next(9)).await, Err(MusicError::Conflict));
+        assert_eq!(count(), 2, "never a second retry");
+        runs.store(0, std::sync::atomic::Ordering::SeqCst);
+        let forbidden = retried_once(|| {
+            runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { Err(MusicError::Forbidden) }
+        })
+        .await;
+        assert_eq!(forbidden, Err(MusicError::Forbidden));
+        assert_eq!(count(), 1, "only a conflict is retried");
+    }
+
+    /// Root cause of the same bug: every `client.music()` is a handle of its own with no revision noted, so a control sent
+    /// revision 0 while the shared player held 85. A control carries the newest revision the shared state holds.
+    #[test]
+    fn a_control_sends_the_latest_known_revision() {
+        let mut s = playing(AppState::default());
+        let MusicState::Available(mut snap) = s.bot_admin.music.remove(&LOUNGE).unwrap() else {
+            unreachable!()
+        };
+        snap.revision = 85;
+        assert_eq!(request_revision(None, Some(&snap)), 85, "a fresh handle");
+        assert_eq!(request_revision(Some(60), Some(&snap)), 85, "a lagging one");
+        assert_eq!(request_revision(Some(60), None), 60);
+        assert_eq!(request_revision(None, None), 0);
     }
 
     #[test]

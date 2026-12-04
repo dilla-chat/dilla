@@ -55,13 +55,16 @@ fn every_window_calls(path: &str, text: &str) -> Vec<String> {
         .collect();
     let mut found = Vec::new();
     for (n, line) in code.iter().enumerate() {
-        let Some(at) = line.find("show_toast_in(") else {
+        let Some((at, call)) = ["show_toast_in(", "show_error_toast_in("]
+            .into_iter()
+            .find_map(|call| line.find(call).map(|at| (at, call)))
+        else {
             continue;
         };
-        if line.contains("pub fn show_toast_in(") {
+        if line.contains("pub fn show_toast_in(") || line.contains("pub fn show_error_toast_in(") {
             continue;
         }
-        let rest = &line[at + "show_toast_in(".len()..];
+        let rest = &line[at + call.len()..];
         let (arg, whole) = if rest.trim().is_empty() {
             let next = code[n + 1..]
                 .iter()
@@ -134,4 +137,23 @@ fn the_every_window_guard_reads_the_argument() {
 fn parity_app_toast() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../parity/fixtures/app/toast.json");
     dilla_parity::screen::assert_screen(&fixture).unwrap();
+}
+
+/// Jonas 2026-12-04: a refusal showed the success check. The error toast (the alert, in the danger colour) and the success
+/// toast (the check), over the channel the app opens on: `native/toast-error` and `native/toast-success`, GPUI-only goldens.
+#[cfg(feature = "automation")]
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn the_error_toast_and_the_success_toast_goldens() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../parity/fixtures/app/toast.json");
+    for (error, golden) in [(true, "toast-error"), (false, "toast-success")] {
+        dilla_parity::screen::assert_native_screen(&fixture, golden, |driver| {
+            driver.toast(error);
+            driver.wait_idle();
+        })
+        .unwrap_or_else(|e| panic!("native/{golden} differs from its golden shot: {e}"));
+    }
 }
