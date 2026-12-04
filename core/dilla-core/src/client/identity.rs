@@ -1661,7 +1661,9 @@ impl ClientCore {
     }
 }
 
-#[cfg(test)]
+// Native only: the test holds the store through `Arc<Mutex<_>>`, which is `ConnHandle` only off wasm32
+// (`mls/storage.rs`); the behaviour is the same there and `tests/client_identity.rs` covers it end to end.
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod k_backup_tests {
     use super::ClientCore;
     use crate::client::ClientError;
