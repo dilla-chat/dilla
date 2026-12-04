@@ -71,5 +71,9 @@
     "voice-stage-focused.png": { "test": "voice::parity_voice_stage_focused", "frame": "native-voice-stage-focused-gpui-2x.png" },
     "voice-stage-group.png": { "test": "voice::parity_voice_stage_group", "frame": "native-voice-stage-group-gpui-2x.png" }
   },
-  "manual": {}
+  "manual": {
+    "share-sound-choice.png": { "note": "the share picker with a screen selected and the Sound row listing the apps that play sound" },
+    "share-sound-chosen.png": { "note": "the same picker after an application is chosen" },
+    "share-sound-portal.png": { "note": "the application chooser that opens before the system dialog, where the system picks what to share" }
+  }
 }

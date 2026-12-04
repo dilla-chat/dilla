@@ -308,18 +308,16 @@ what the client still does not do.
   (quality and frame rate); Go live opens Dilla's picker with a thumbnail of every screen and window. On KDE Plasma
   (Wayland) the picker is Dilla's own too: Plasma 6.8 or newer needs nothing, and Plasma 6.0 to 6.7 needs the deb, rpm
   or AUR package installed (Plasma trusts the installed app; the AppImage and the tar.gz get the system's dialog there).
-  Elsewhere on Wayland (GNOME, and a Flatpak or Snap build) the system's own dialog chooses, every time; after you pick,
-  the share panel opens again so you can add an application's sound. On macOS the first share asks for Screen Recording
+  Elsewhere on Wayland (GNOME, and a Flatpak or Snap build) the system's own dialog chooses what to share, every time; before it opens, Dilla asks which application's sound to share, with "No sound" first. On macOS the first share asks for Screen Recording
   permission (System Settings → Privacy & Security → Screen Recording); after you allow it, quit and reopen Dilla. macOS
   15 and newer may ask again from time to time whether Dilla may keep recording the screen. A share can carry the sound
-  of one application (the share menu's sound section) on Linux, on Windows 10 version 2004 (build 19041) or newer, and
-  on macOS 14.2 or newer. On an older Windows or macOS the share has no application sound. Sharing a window brings that
-  window's application's sound by itself, and the sound section then reads "Sound from {app}". You can switch it off
-  there or choose another application, for that share only: every new share starts again from what it shares. Sharing a
-  whole screen brings no application's sound unless you choose one, and sound from outside the window's process tree is
-  not found automatically; your own tile and the sound row say "Sharing without sound" with Add sound. Nothing is chosen for you where the system's dialog
-  picks the window (Wayland outside KDE Plasma), when the window's application isn't playing, or for Windows Store apps.
-  The sound row is in the panel while you share, not before. Dilla's own sound is never shared. macOS may ask for
+  of one application on Linux, on Windows 10 version 2004 (build 19041) or newer, and on macOS 14.2 or newer. On an
+  older Windows or macOS the share has no application sound and the picker shows no Sound row. You choose the sound
+  before the share starts. Pick a screen and the picker's Sound row asks what others hear: "No sound" or one of the
+  applications that are playing sound now; Share waits until you choose. Pick a window and Dilla brings that window's
+  application's sound by itself (the row reads "Others hear this window's app, if it plays"); you can switch it off or
+  choose another application there. The choice is for that share only: every new share asks again. Dilla's own sound is
+  never shared. If a share has no sound, the share panel says so while you share. macOS may ask for
   permission to record system audio the first time. The camera works on Linux, Windows and macOS (the built-in camera,
   an external one, and Continuity Camera on macOS 14 or newer). Your own tiles show what you send: your share, and your
   camera mirrored as a mirror shows you (the others see it the right way round).

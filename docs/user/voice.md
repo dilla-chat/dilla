@@ -232,7 +232,9 @@ opens the share picker above it:
 
 - **Resolution**: 720p, 1080p, 1440p or Source ≤4K: your screen's or window's own size, and a larger one, like a
   Retina or 5K display, scaled down to fit 4K. **Frame rate**: 15, 30 or 60.
-- **Also share system audio**, where the system can share sound from the picked source (see below).
+- **Sound**, where the system can share an application's sound: with a screen selected, choose **No sound** or one of the
+  applications playing sound now before you press Share (the Share button waits for your choice). With a window
+  selected the window's own application is used unless you choose otherwise (see below).
 - The estimate, like "≈ 4.5 Mb/s up": what the stream will send. It is never above the server's share cap (8 Mb/s
   unless the server's operator changed it; a share also sends a small lower-quality copy on top). Above 9 Mb/s, which
   only Source and 1440p at 60 fps can ask for, and only a server whose cap its operator raised can send, it turns amber
@@ -244,15 +246,20 @@ opens the share picker above it:
 
 In the desktop app on macOS, Windows and Linux with X11, **Go live** opens a picker of your own: thumbnails of your
 windows and screens, one tile each, under **Windows** and **Screens** tabs; it opens on **Windows**. Choose a tile with the pointer or the arrow keys, then press
-Enter or **Share**. Escape or **Cancel** closes it without starting a share. On Linux with Wayland the desktop app keeps the system's own picker.
+Enter or **Share**. Escape or **Cancel** closes it without starting a share. On Linux with Wayland the desktop app keeps the system's own picker for what to share; before it opens, a short step titled "Sound for your share" asks which application's sound to share, with **No sound** first and **Continue** to go on. Cancelling it shares nothing.
+
+![The share picker with a screen selected: the Sound row offers No sound and the applications playing sound now](screenshots/share-sound-choice.png)
+
+![The same picker after an application is chosen](screenshots/share-sound-chosen.png)
+
+![The sound step before the system's dialog opens, with an application chosen](screenshots/share-sound-portal.png)
 
 In a DM call, **share screen** starts at once with your last choices. Pressed again it ends the share. A share is its own tile, "{name}’s screen",
 beside the person's own tile, so with the camera and a share both on, a person has two tiles
 ([The stage](#the-stage)). A share carries sound where the system allows it. Your own share tile and the sound row say "Sharing without sound",
 with **Add sound**, when it has none. A window share looks for its application's sound for 20 seconds; a whole-screen
 share has sound only from an application you choose, and sound from outside the window's process tree is not found
-automatically. Tick "Also share system audio" in the share picker, or choose an
-application under "sound from" to share only its sound. dilla leaves the call's own sound out of a shared screen. If a
+automatically. Choose "No sound" or an application in the picker's Sound row before you share. dilla leaves the call's own sound out of a shared screen. If a
 share has no sound, dilla tells the person sharing and shows "no sound" on the screen tile for everyone watching. Each
 person's stream also gets its own volume and mute. dilla never sends your microphone or another audio input as a
 stream's sound.
