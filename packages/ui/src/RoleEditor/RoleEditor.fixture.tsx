@@ -28,7 +28,7 @@ const EVERYONE: PermKey[] = ['view', 'send', 'connect', 'speak', 'screen'];
 const DJ: PermKey[] = ['view', 'send', 'connect', 'speak', 'music'];
 export const ALLOWS: Record<string, PermKey[]> = { raid: RAID, everyone: EVERYONE, crew: ['view', 'send', 'pin', 'connect', 'speak', 'screen'], dj: DJ };
 export const GROUPS = PERM_GROUPS.map(g => ({ id: g.id, title: t(`perm.group.${g.id}` as StringKey),
-  rows: g.keys.map(k => ({ id: k, label: t(`perm.${k}` as StringKey), hint: t(`perm.${k}.hint` as StringKey), disabled: false })) }));
+  rows: g.keys.map(k => ({ id: k, label: t(`perm.${k}` as StringKey), hint: t(`perm.${k}.hint` as StringKey, { bot: t('serverSettings.bot.fallbackName') }), disabled: false })) }));
 export const LABELS: RoleEditorProps['labels'] = { list: t('serverSettings.roles.list'), newRole: t('serverSettings.roles.new'),
   name: t('roles.editor.name'), color: t('roles.editor.color'), permissions: t('roles.editor.permissions'),
   allow: t('perm.allow'), inherit: t('perm.inherit'), deny: t('perm.deny') };
