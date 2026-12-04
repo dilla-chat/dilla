@@ -9,6 +9,7 @@ package ds_test
 // harness_test.go is already the longest file in the package.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -706,5 +707,125 @@ func TestASweepStillPrunesHandshakesWhenTheClosedGroupVoidFails(t *testing.T) {
 	rows, err := h.repo.ListHandshakes(ctx, reg.GroupID, 0, 100)
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("handshakes after Sweep = %v, %v, want none", rows, err)
+	}
+}
+
+// liveChannel gives the fixture group's target a real, live channel row. The harness's channels
+// are a fake (fakeChannels), so a group has no channels row unless a test makes one, and only a
+// text group whose channel is live keeps fingerprint rows (Part C wave 1). The channel is a text
+// channel of the group's community, or a DM when the group has none.
+func (h *dsHarness) liveChannel(t *testing.T, g *dsMessageGroup) id.ID {
+	t.Helper()
+	ctx := context.Background()
+	row, err := h.repo.GetGroup(ctx, g.id)
+	if err != nil {
+		t.Fatalf("GetGroup: %v", err)
+	}
+	ch := store.ChannelRow{
+		ID: row.TargetID, Kind: 3, SettingsJSON: []byte(`{}`), HostPolicyVersion: 1,
+		Created: h.clk.Now().Unix(),
+	}
+	if row.CommunityID != nil {
+		if _, err := h.repo.GetCommunity(ctx, *row.CommunityID); errors.Is(err, store.ErrNotFound) {
+			if err := h.repo.CreateCommunity(ctx, store.CommunityRow{
+				ID: *row.CommunityID, Owner: g.session.UserID, Name: "c", PolicyJSON: []byte(`{}`),
+				PolicyVersion: 1, Created: h.clk.Now().Unix(),
+			}); err != nil {
+				t.Fatalf("CreateCommunity: %v", err)
+			}
+		} else if err != nil {
+			t.Fatalf("GetCommunity: %v", err)
+		}
+		c := *row.CommunityID
+		ch.CommunityID, ch.Kind, ch.Name = &c, 0, "text"
+	}
+	if err := h.repo.CreateChannel(ctx, ch); err != nil {
+		t.Fatalf("CreateChannel: %v", err)
+	}
+	return ch.ID
+}
+
+// The fingerprint row (Part C wave 1) outlives the ciphertext: 31 days on, the sweep has deleted
+// the message, and the row still answers with exactly the six values the upload produced.
+func TestAFingerprintOutlivesItsCiphertext(t *testing.T) {
+	ctx := context.Background()
+	h := newDSHarness(t)
+	g := h.group(t)
+	channel := h.liveChannel(t, g)
+	out, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), h.message(t, g, g.Epoch()), 0)
+	if err != nil {
+		t.Fatalf("Upload: %v", err)
+	}
+	stored, err := h.repo.GetAppMessage(ctx, g.id, out.Seq)
+	if err != nil {
+		t.Fatalf("GetAppMessage before the sweep: %v", err)
+	}
+	if len(stored.CommitmentC) != 32 {
+		t.Fatalf("the stored commitment is %d bytes, want 32", len(stored.CommitmentC))
+	}
+
+	h.clk.Advance(31 * 24 * time.Hour)
+	report, err := h.ds.Sweep(ctx)
+	if err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+	if report.MessagesPruned != 1 {
+		t.Fatalf("the sweep pruned %d messages, want the one upload", report.MessagesPruned)
+	}
+	if _, err := h.repo.GetAppMessage(ctx, g.id, out.Seq); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("GetAppMessage after the sweep = %v, want ErrNotFound", err)
+	}
+	rows, err := h.repo.ListFingerprints(ctx, g.id, 0, 0, 100)
+	if err != nil {
+		t.Fatalf("ListFingerprints: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("ListFingerprints = %d rows, want the one upload's", len(rows))
+	}
+	f := rows[0]
+	if f.GroupID != g.id || f.ChannelID != channel || f.Seq != out.Seq || f.Epoch != out.Epoch ||
+		f.UploaderDevice != g.session.DeviceID || !bytes.Equal(f.CommitmentC, stored.CommitmentC) ||
+		!bytes.Equal(f.FrankingTag, out.FrankingTag) || f.RecvTS != int64(out.RecvTS) ||
+		f.FrankingKeyID != stored.FrankingKeyID {
+		t.Fatalf("the fingerprint row = %+v, want seq %d, epoch %d, uploader %v, C %x, T %x, recv_ts %d",
+			f, out.Seq, out.Epoch, g.session.DeviceID, stored.CommitmentC, out.FrankingTag, out.RecvTS)
+	}
+}
+
+// A delete tombstones the message and keeps its fingerprint row (the controller's call: the row
+// goes only with the channel).
+func TestADeleteKeepsTheFingerprint(t *testing.T) {
+	ctx := context.Background()
+	h := newDSHarness(t)
+	g := h.group(t)
+	h.liveChannel(t, g)
+	out, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), h.message(t, g, g.Epoch()), 0)
+	if err != nil {
+		t.Fatalf("Upload: %v", err)
+	}
+	if err := h.ds.DeleteMessage(ctx, g.session, g.id, out.Seq); err != nil {
+		t.Fatalf("DeleteMessage: %v", err)
+	}
+	stored, err := h.repo.GetAppMessage(ctx, g.id, out.Seq)
+	if err != nil || stored.DeletedAt == nil || stored.Blob != nil {
+		t.Fatalf("GetAppMessage after the delete = %+v, %v; want a tombstone", stored, err)
+	}
+	rows, err := h.repo.ListFingerprints(ctx, g.id, out.Seq, 0, 100)
+	if err != nil || len(rows) != 1 || rows[0].Seq != out.Seq || !bytes.Equal(rows[0].FrankingTag, out.FrankingTag) {
+		t.Fatalf("ListFingerprints after the delete = %+v, %v; want the deleted message's row", rows, err)
+	}
+}
+
+// A text group with no live channel row keeps no fingerprint row, and its upload is still accepted.
+func TestAnUploadWithoutALiveChannelKeepsNoFingerprint(t *testing.T) {
+	ctx := context.Background()
+	h := newDSHarness(t)
+	g := h.group(t)
+	if _, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), h.message(t, g, g.Epoch()), 0); err != nil {
+		t.Fatalf("Upload: %v", err)
+	}
+	rows, err := h.repo.ListFingerprints(ctx, g.id, 0, 0, 100)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("ListFingerprints = %+v, %v; want none without a channel row", rows, err)
 	}
 }

@@ -713,6 +713,23 @@ func TestDeletingAChannelOrCommunityClosesItsGroups(t *testing.T) {
 	ga := seedTextGroup(t, e, a, cid)
 	gb := seedTextGroup(t, e, b, cid)
 	gv := seedGroupOfKind(t, e, voice, cid, 1)
+	// Each text channel's message fingerprint rows (Part C wave 1) go with it.
+	for _, f := range []struct{ group, channel id.ID }{{ga, a}, {gb, b}} {
+		if err := e.Repo.PutFingerprint(t.Context(), store.FingerprintRow{
+			GroupID: f.group, Seq: 1, ChannelID: f.channel, Epoch: 1, UploaderDevice: id.New(),
+			CommitmentC: make([]byte, 32), FrankingTag: make([]byte, 32), RecvTS: 1, FrankingKeyID: id.New(),
+		}); err != nil {
+			t.Fatalf("PutFingerprint: %v", err)
+		}
+	}
+	fingerprints := func(group id.ID) int {
+		t.Helper()
+		rows, err := e.Repo.ListFingerprints(t.Context(), group, 0, 0, 10)
+		if err != nil {
+			t.Fatalf("ListFingerprints: %v", err)
+		}
+		return len(rows)
+	}
 
 	if status, _ := e.Do(http.MethodDelete, "/v1/channels/"+a.String(), ownerTok, nil); status != http.StatusNoContent {
 		t.Fatal("DELETE channel failed")
@@ -720,12 +737,18 @@ func TestDeletingAChannelOrCommunityClosesItsGroups(t *testing.T) {
 	if got := e.DS.closed(); len(got) != 1 || got[0] != ga {
 		t.Fatalf("Closed after the channel delete = %v, want [%v]", got, ga)
 	}
+	if na, nb := fingerprints(ga), fingerprints(gb); na != 0 || nb != 1 {
+		t.Fatalf("fingerprint rows after the channel delete: %d in the deleted channel, %d in the other; want 0 and 1", na, nb)
+	}
 	if status, _ := e.Do(http.MethodDelete, "/v1/communities/"+cid.String(), ownerTok, nil); status != http.StatusNoContent {
 		t.Fatal("DELETE community failed")
 	}
 	got := e.DS.closed()
 	if len(got) != 3 || !slices.Contains(got, gb) || !slices.Contains(got, gv) {
 		t.Fatalf("Closed after the community delete = %v, want %v, %v and %v", got, ga, gb, gv)
+	}
+	if nb := fingerprints(gb); nb != 0 {
+		t.Fatalf("fingerprint rows after the community delete = %d, want 0", nb)
 	}
 }
 

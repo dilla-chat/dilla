@@ -171,6 +171,24 @@ func (d *DS) Upload(ctx context.Context, s Session, groupID id.ID, epoch uint64,
 		}); err != nil {
 			return err
 		}
+		// The fingerprint row (Part C wave 1, protocol/02 § Retention): (seq, epoch, uploader, C, T,
+		// recv_ts), kept past the ciphertext until the channel is removed. Only a text group whose
+		// channel is live writes one; a call or pairing group has no channel to keep it with.
+		if row.Kind == groupKindText {
+			if err := putFingerprint(ctx, tx, store.FingerprintRow{
+				GroupID:        groupID,
+				Seq:            seq,
+				ChannelID:      row.TargetID,
+				Epoch:          row.Epoch,
+				UploaderDevice: s.DeviceID,
+				CommitmentC:    meta.AuthenticatedData,
+				FrankingTag:    tag,
+				RecvTS:         int64(recvTS), //nolint:gosec // G115: a unix second, far below 2^63
+				FrankingKeyID:  d.opts.Keys.FrankingKeyID,
+			}); err != nil {
+				return err
+			}
+		}
 		// Slow mode's durable mark (SB1 fix round 1): an accepted post into a community text group
 		// raises the user's mark in the channel, in this transaction. Retention prunes the row
 		// above; it never touches the mark, so a pruned post still holds the wait.
@@ -335,4 +353,18 @@ func (d *DS) AdvanceCursor(ctx context.Context, s Session, groupID id.ID, seq, e
 		return nil
 	}
 	return d.opts.Store.PutCursor(ctx, s.DeviceID, groupID, seq, epoch, d.now())
+}
+
+// putFingerprint writes a text group's fingerprint row in the upload's transaction when the
+// group's channel is live. A group with no live channel row writes none: there is nothing to keep
+// the row with, and a soft-deleted channel's rows were removed with it. Any other read error
+// fails the upload.
+func putFingerprint(ctx context.Context, tx store.Repository, f store.FingerprintRow) error {
+	if _, err := tx.GetChannel(ctx, f.ChannelID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	return tx.PutFingerprint(ctx, f)
 }

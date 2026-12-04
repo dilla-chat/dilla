@@ -23,6 +23,30 @@ INSERT INTO slowmode_marks (channel_id, user_id, last_post_at) VALUES (?, ?, ?)
 ON CONFLICT (channel_id, user_id) DO UPDATE
 SET last_post_at = max(slowmode_marks.last_post_at, excluded.last_post_at);
 
+-- name: PutFingerprint :exec
+-- Part C wave 1 (053_history_prereqs.sql): a message's fingerprint row, written in the upload's own
+-- transaction beside its mls_app_messages row. It outlives the ciphertext: neither a tombstone nor
+-- a retention prune touches it, only the channel's removal.
+INSERT INTO message_fingerprints (group_id, seq, channel_id, epoch, uploader_device, commitment_c,
+                                  franking_tag, recv_ts, franking_key_id)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+-- name: ListFingerprints :many
+-- A group's fingerprint rows from from_seq on, received at or after since, oldest first.
+SELECT * FROM message_fingerprints
+ WHERE group_id = sqlc.arg(group_id) AND seq >= sqlc.arg(from_seq) AND recv_ts >= sqlc.arg(since)
+ORDER BY seq LIMIT sqlc.arg(max_rows);
+
+-- name: DeleteChannelFingerprints :exec
+-- The explicit delete in the transaction that soft-deletes a channel: the tombstone keeps the
+-- channels row, so the ON DELETE CASCADE never fires.
+DELETE FROM message_fingerprints WHERE channel_id = ?;
+
+-- name: DeleteCommunityFingerprints :exec
+-- The same for every channel of a community being deleted.
+DELETE FROM message_fingerprints
+ WHERE channel_id IN (SELECT id FROM channels WHERE community_id = sqlc.arg(community_id));
+
 -- name: TombstoneAppMessage :exec
 UPDATE mls_app_messages SET blob = NULL, deleted_at = ?
 WHERE group_id = ? AND seq = ? AND deleted_at IS NULL;

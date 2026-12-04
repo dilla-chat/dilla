@@ -2284,6 +2284,64 @@ func (r *Repo) RaisePrunedBelow(ctx context.Context, groupID id.ID, below uint64
 	}))
 }
 
+// ---------------------------------------------------------------- Fingerprints
+
+// PutFingerprint writes a message's fingerprint row (Part C wave 1). It runs inside the delivery
+// service's upload transaction, beside PutAppMessage.
+func (r *Repo) PutFingerprint(ctx context.Context, f store.FingerprintRow) error {
+	seq, err := checkedInt64(f.Seq, "fingerprint sequence")
+	if err != nil {
+		return err
+	}
+	epoch, err := checkedInt64(f.Epoch, "fingerprint epoch")
+	if err != nil {
+		return err
+	}
+	return wrap(r.w.PutFingerprint(ctx, pgdb.PutFingerprintParams{
+		GroupID:        f.GroupID,
+		Seq:            seq,
+		ChannelID:      f.ChannelID,
+		Epoch:          epoch,
+		UploaderDevice: f.UploaderDevice,
+		CommitmentC:    f.CommitmentC,
+		FrankingTag:    f.FrankingTag,
+		RecvTs:         f.RecvTS,
+		FrankingKeyID:  f.FrankingKeyID,
+	}))
+}
+
+func (r *Repo) ListFingerprints(ctx context.Context, groupID id.ID, fromSeq uint64, since int64, limit int32) ([]store.FingerprintRow, error) {
+	from, err := checkedInt64(fromSeq, "fingerprint sequence")
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.r.ListFingerprints(ctx, pgdb.ListFingerprintsParams{
+		GroupID: groupID, FromSeq: from, Since: since, MaxRows: int64(limit),
+	})
+	if err != nil {
+		return nil, wrap(err)
+	}
+	out := make([]store.FingerprintRow, 0, len(rows))
+	for _, f := range rows {
+		out = append(out, store.FingerprintRow{
+			GroupID:        f.GroupID,
+			Seq:            uint64(f.Seq),
+			ChannelID:      f.ChannelID,
+			Epoch:          uint64(f.Epoch),
+			UploaderDevice: f.UploaderDevice,
+			CommitmentC:    f.CommitmentC,
+			FrankingTag:    f.FrankingTag,
+			RecvTS:         f.RecvTs,
+			FrankingKeyID:  f.FrankingKeyID,
+		})
+	}
+	return out, nil
+}
+
+func (r *Repo) DeleteChannelFingerprints(ctx context.Context, channelID id.ID) error {
+	return wrap(r.w.DeleteChannelFingerprints(ctx, pgdb.DeleteChannelFingerprintsParams{ChannelID: channelID}))
+}
+
 // ---------------------------------------------------------------- Cursors
 
 func (r *Repo) PutCursor(ctx context.Context, deviceID, groupID id.ID, lastSeq, lastEpoch uint64, at int64) error {
@@ -2950,24 +3008,40 @@ func (r *Repo) UpdateChannel(ctx context.Context, c store.ChannelRow) error {
 	return nil
 }
 
+// DeleteChannel soft-deletes a channel and, in the same transaction, removes its message
+// fingerprint rows (Part C wave 1): the tombstone keeps the channels row, so their ON DELETE
+// CASCADE never fires.
 func (r *Repo) DeleteChannel(ctx context.Context, channelID id.ID, at int64) error {
-	n, err := r.w.DeleteChannel(ctx, pgdb.DeleteChannelParams{
-		DeletedAt: sql.NullInt64{Int64: at, Valid: true},
-		ID:        channelID,
+	err := r.atomically(ctx, func(q *pgdb.Queries) error {
+		n, err := q.DeleteChannel(ctx, pgdb.DeleteChannelParams{
+			DeletedAt: sql.NullInt64{Int64: at, Valid: true},
+			ID:        channelID,
+		})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return store.ErrNotFound
+		}
+		return q.DeleteChannelFingerprints(ctx, pgdb.DeleteChannelFingerprintsParams{ChannelID: channelID})
 	})
-	if err != nil {
-		return wrap(err)
-	}
-	if n == 0 {
-		return store.ErrNotFound
-	}
-	return nil
+	return wrap(err)
 }
 
+// DeleteChannelsOfCommunity soft-deletes every channel of a community and, in the same
+// transaction, removes their message fingerprint rows (Part C wave 1).
 func (r *Repo) DeleteChannelsOfCommunity(ctx context.Context, communityID id.ID, at int64) (int64, error) {
-	n, err := r.w.DeleteChannelsOfCommunity(ctx, pgdb.DeleteChannelsOfCommunityParams{
-		DeletedAt:   sql.NullInt64{Int64: at, Valid: true},
-		CommunityID: &communityID,
+	var n int64
+	err := r.atomically(ctx, func(q *pgdb.Queries) error {
+		var err error
+		n, err = q.DeleteChannelsOfCommunity(ctx, pgdb.DeleteChannelsOfCommunityParams{
+			DeletedAt:   sql.NullInt64{Int64: at, Valid: true},
+			CommunityID: &communityID,
+		})
+		if err != nil {
+			return err
+		}
+		return q.DeleteCommunityFingerprints(ctx, pgdb.DeleteCommunityFingerprintsParams{CommunityID: &communityID})
 	})
 	return n, wrap(err)
 }

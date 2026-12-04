@@ -218,6 +218,12 @@ func (d *DS) AcceptBotMessage(ctx context.Context, r BotMessageRequest) (BotMess
 		if err := tx.PutAppMessage(ctx, store.AppMessageRow{GroupID: r.GroupID, Seq: seq, Epoch: group.Epoch, UploaderDevice: r.Session.DeviceID, Blob: r.Ciphertext, CommitmentC: meta.AuthenticatedData, FrankingTag: tag, Size: uint64(len(r.Ciphertext)), Created: recvAt, Expires: nil, FrankingKeyID: d.opts.Keys.FrankingKeyID, Class: &r.Class}); err != nil {
 			return err
 		}
+		// The fingerprint row, as Upload writes it (Part C wave 1).
+		if group.Kind == groupKindText {
+			if err := putFingerprint(ctx, tx, store.FingerprintRow{GroupID: r.GroupID, Seq: seq, ChannelID: group.TargetID, Epoch: group.Epoch, UploaderDevice: r.Session.DeviceID, CommitmentC: meta.AuthenticatedData, FrankingTag: tag, RecvTS: recvAt, FrankingKeyID: d.opts.Keys.FrankingKeyID}); err != nil {
+				return err
+			}
+		}
 		if r.Class == 0 && group.Kind == groupKindText {
 			if err := tx.PutSlowmodeMark(ctx, group.TargetID, r.Session.UserID, recvAt); err != nil {
 				return err

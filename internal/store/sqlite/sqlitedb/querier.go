@@ -89,11 +89,16 @@ type Querier interface {
 	DeleteBotWebhooksOfCommunity(ctx context.Context, arg DeleteBotWebhooksOfCommunityParams) error
 	DeleteCeremony(ctx context.Context, arg DeleteCeremonyParams) (int64, error)
 	DeleteChannel(ctx context.Context, arg DeleteChannelParams) (int64, error)
+	// The explicit delete in the transaction that soft-deletes a channel: the tombstone keeps the
+	// channels row, so the ON DELETE CASCADE never fires.
+	DeleteChannelFingerprints(ctx context.Context, arg DeleteChannelFingerprintsParams) error
 	DeleteChannelMember(ctx context.Context, arg DeleteChannelMemberParams) (int64, error)
 	DeleteChannelsOfCommunity(ctx context.Context, arg DeleteChannelsOfCommunityParams) (int64, error)
 	// Fix wave C3: a kick, ban or leave drops the user from every channel of the community, in the
 	// transaction that removes the membership. A DM has no community and is never matched.
 	DeleteCommunityChannelMembers(ctx context.Context, arg DeleteCommunityChannelMembersParams) (int64, error)
+	// The same for every channel of a community being deleted.
+	DeleteCommunityFingerprints(ctx context.Context, arg DeleteCommunityFingerprintsParams) error
 	DeleteKeyPackage(ctx context.Context, arg DeleteKeyPackageParams) error
 	DeleteMember(ctx context.Context, arg DeleteMemberParams) (int64, error)
 	DeleteMemberRole(ctx context.Context, arg DeleteMemberRoleParams) (int64, error)
@@ -261,6 +266,8 @@ type Querier interface {
 	ListDevicesByUser(ctx context.Context, arg ListDevicesByUserParams) ([]Devices, error)
 	// A community's references created strictly before the retention cutoff, oldest first.
 	ListExpiredBlobRefs(ctx context.Context, arg ListExpiredBlobRefsParams) ([]BlobRefs, error)
+	// A group's fingerprint rows from from_seq on, received at or after since, oldest first.
+	ListFingerprints(ctx context.Context, arg ListFingerprintsParams) ([]MessageFingerprints, error)
 	// The retention walk, and deliberately NOT `ListOpenGroups`: invariant 10 caps application
 	// ciphertext at thirty days for every group, and a group invariant 11 closed is still ciphertext
 	// on the disk. Filtering on `closed_at IS NULL` here would mean a closed group's blobs are never
@@ -397,6 +404,10 @@ type Querier interface {
 	PutCursor(ctx context.Context, arg PutCursorParams) error
 	PutDeviceList(ctx context.Context, arg PutDeviceListParams) error
 	PutEpochTree(ctx context.Context, arg PutEpochTreeParams) error
+	// Part C wave 1 (053_history_prereqs.sql): a message's fingerprint row, written in the upload's own
+	// transaction beside its mls_app_messages row. It outlives the ciphertext: neither a tombstone nor
+	// a retention prune touches it, only the channel's removal.
+	PutFingerprint(ctx context.Context, arg PutFingerprintParams) error
 	PutForkReport(ctx context.Context, arg PutForkReportParams) error
 	PutGroupState(ctx context.Context, arg PutGroupStateParams) error
 	PutInviteSignup(ctx context.Context, arg PutInviteSignupParams) error

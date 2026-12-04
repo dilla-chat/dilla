@@ -369,6 +369,22 @@ type AppMessageRow struct {
 	Class          *uint8
 }
 
+// FingerprintRow mirrors `message_fingerprints` (Part C wave 1, 053_history_prereqs.sql): the six
+// values a message is checked against, (Seq, Epoch, UploaderDevice, CommitmentC, FrankingTag,
+// RecvTS), with the channel the row goes with and the franking key the tag was made under. It
+// outlives the ciphertext and carries no content.
+type FingerprintRow struct {
+	GroupID        id.ID
+	Seq            uint64
+	ChannelID      id.ID
+	Epoch          uint64
+	UploaderDevice id.ID
+	CommitmentC    []byte
+	FrankingTag    []byte
+	RecvTS         int64
+	FrankingKeyID  id.ID
+}
+
 // CursorRow mirrors `device_cursors`.
 type CursorRow struct {
 	DeviceID  id.ID

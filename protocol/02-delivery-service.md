@@ -986,7 +986,10 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
     deletion never does. `expires` need not grow with `seq` (a community that shortens its policy
     makes newer messages expire before older ones), so a high-water raised to an expired `seq`
     would stand above messages that still exist and refuse a catch-up the instance can serve. A
-    catch-up across an archivally deleted message simply does not return it.
+    catch-up across an archivally deleted message simply does not return it. Neither half, nor a
+    delete, removes a message's **fingerprint row** `(seq, epoch, uploader_device, C, T, recv_ts)`:
+    the instance writes it with the upload of every message in a text group whose channel (a text
+    channel, DM or group DM) is live, and keeps it until that channel is removed (§ Retention).
 11. **Restore.** `dillad restore` bumps the instance `generation`; every group becomes
     epoch-unknown and every response carries the new generation. A member heals a group by
     `POST /v1/groups/{id}/heal`, uploading its member-signed GroupInfo together with its handshake
@@ -1258,6 +1261,13 @@ lengthening client-side past-epoch retention, which this version does not allow.
 (`09` § Blobs) have no delivery half: they follow the community's archival retention only (default:
 indefinite) and never the 30-day window, because a device restoring an archive needs attachments
 far older than that.
+
+Fingerprint rows: with each message in a text group whose channel is live, the instance stores
+the message's fingerprint row, `(seq, epoch, uploader_device, C, T, recv_ts)` and the id of the
+franking key `T` was made under: about 100 bytes a message and no content. It outlives the
+ciphertext. Neither retention half nor a delete (`DELETE /v1/groups/{id}/messages/{seq}`) touches
+it; it is kept until the channel is removed (deleted, or its community deleted), and goes with it.
+A newcomer's shared history is checked against these rows after the ciphertext has expired.
 
 Cursors: a device's cursor advances only on an **explicit client acknowledgement**, never on
 fan-out — a frame put on a writer queue is not a delivery. The prune floor is the minimum cursor

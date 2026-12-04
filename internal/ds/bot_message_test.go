@@ -127,6 +127,14 @@ func TestManagedBotSendAcceptReplayAndResolveAreDurable(t *testing.T) {
 	if err != nil || receipt.Outcome != protocol.ReceiptAccepted || receipt.SendResponse == nil {
 		t.Fatalf("accepted receipt = %+v, %v", receipt, err)
 	}
+	// A managed Bot's message keeps its fingerprint row as an upload's does (Part C wave 1).
+	fingerprints, err := h.repo.ListFingerprints(ctx, registered.GroupID, 0, 0, 10)
+	if err != nil || len(fingerprints) != 1 || fingerprints[0].Seq != receipt.SendResponse.Sequence ||
+		fingerprints[0].UploaderDevice != device || fingerprints[0].ChannelID != group.TargetID ||
+		!bytes.Equal(fingerprints[0].FrankingTag, receipt.SendResponse.FrankingTag) ||
+		fingerprints[0].RecvTS != int64(receipt.SendResponse.ReceiveTimestamp) {
+		t.Fatalf("the Bot message's fingerprint rows = %+v, %v; want the one accepted message", fingerprints, err)
+	}
 	replayed, err := delivery.AcceptBotMessage(ctx, request)
 	if err != nil {
 		t.Fatalf("AcceptBotMessage(replay): %v", err)

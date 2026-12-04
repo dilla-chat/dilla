@@ -114,6 +114,10 @@ var DumpTables = []string{
 	// 016_message_class.sql, appended by dilla web3.7 SB1. Its parents are channels and users; a
 	// restore that dropped it would reset every end-to-end encrypted channel's slow mode.
 	"slowmode_marks",
+	// 053_history_prereqs.sql (Part C wave 1, task 2). Its parent is channels (the cascade); it has
+	// no foreign key onto the messages it fingerprints, which retention deletes before it. A restore
+	// that dropped it would leave every message older than the ciphertext's retention unverifiable.
+	"message_fingerprints",
 	// 020_bot_installations.sql: runtime before installation, then claim/operation/session children.
 	"bot_runtimes", "bot_installations", "bot_join_role_policy", "bot_join_role_grant_receipts", "bot_claims", "bot_operations", "bot_session_bindings",
 	// 032_role_panels.sql: panels reference both channels and installations;

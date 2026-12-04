@@ -460,6 +460,18 @@ type Members struct {
 	Nick        string
 }
 
+type MessageFingerprints struct {
+	GroupID        id.ID
+	Seq            int64
+	ChannelID      id.ID
+	Epoch          int64
+	UploaderDevice id.ID
+	CommitmentC    []byte
+	FrankingTag    []byte
+	RecvTs         int64
+	FrankingKeyID  id.ID
+}
+
 type MlsAppMessages struct {
 	GroupID        id.ID
 	Seq            int64

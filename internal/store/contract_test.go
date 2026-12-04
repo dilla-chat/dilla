@@ -134,6 +134,8 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			// predicate answers "nothing is gone" about rows deleted minutes earlier.
 			"RaisePrunedBelow",
 			"TombstoneAppMessage",
+			// Part C wave 1: the fingerprint rows kept past the ciphertext until the channel goes.
+			"DeleteChannelFingerprints", "ListFingerprints", "PutFingerprint",
 		}},
 		{"Cursors", reflect.TypeOf((*store.Cursors)(nil)).Elem(), []string{
 			"GetCursor", "MinCursor", "PutCursor",
@@ -415,6 +417,7 @@ func TestDeferredRowTypesAreDeclared(t *testing.T) {
 		"WelcomeFull":          store.WelcomeFull{},
 		"ForkReportRow":        store.ForkReportRow{},
 		"AppMessageRow":        store.AppMessageRow{},
+		"FingerprintRow":       store.FingerprintRow{},
 		"CursorRow":            store.CursorRow{},
 		"CommunityRow":         store.CommunityRow{},
 		"MemberOfCommunityRow": store.MemberOfCommunityRow{},

@@ -588,6 +588,16 @@ type Messages interface {
 	// deletes; it stays on the interface for a caller that must record a deletion it made some
 	// other way.
 	RaisePrunedBelow(ctx context.Context, groupID id.ID, below uint64) error
+	// PutFingerprint writes a message's fingerprint row (Part C wave 1), in the upload's own
+	// transaction. The row outlives the ciphertext: TombstoneAppMessage and PruneAppMessages never
+	// touch it. It goes only with its channel (the cascade on a hard delete, or
+	// DeleteChannelFingerprints in the soft delete's transaction).
+	PutFingerprint(ctx context.Context, f FingerprintRow) error
+	// ListFingerprints answers a group's fingerprint rows with seq >= fromSeq and recv_ts >= since,
+	// in seq order, at most limit of them.
+	ListFingerprints(ctx context.Context, groupID id.ID, fromSeq uint64, since int64, limit int32) ([]FingerprintRow, error)
+	// DeleteChannelFingerprints removes every fingerprint row of a channel.
+	DeleteChannelFingerprints(ctx context.Context, channelID id.ID) error
 }
 
 // Cursors is `device_cursors`, implemented from task 23 onward.
