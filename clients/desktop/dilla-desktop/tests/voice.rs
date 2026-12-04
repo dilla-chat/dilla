@@ -4049,6 +4049,33 @@ fn arrow_right_enters_a_voice_row_s_people_and_left_returns() {
         Some("focus-channel-Lounge"),
         "Left goes back to the row"
     );
+    // T12 fix round 1: inside an open person menu Left is the menu's, never the list's: the focus stays in the menu, and
+    // Escape closes it back to the person.
+    driver.press("right");
+    driver.wait_idle();
+    driver.press("shift-f10");
+    driver.wait_idle();
+    let in_menu = driver.focused();
+    assert!(
+        !in_menu
+            .as_deref()
+            .is_some_and(|f| f.starts_with("focus-voice-person-")),
+        "the menu holds the focus: {in_menu:?}"
+    );
+    driver.press("left");
+    driver.wait_idle();
+    assert_ne!(
+        driver.focused().as_deref(),
+        Some("focus-channel-Lounge"),
+        "Left in the menu leaves the focus in it"
+    );
+    driver.press("escape");
+    driver.wait_idle();
+    assert_eq!(
+        driver.focused().as_deref(),
+        Some(first.as_str()),
+        "Escape closes the menu back to the person"
+    );
 }
 
 /// Jonas 2026-12-04 ("remove the indicator up here"): in a call the top bar carries no call chip (the room and the ping);
@@ -5076,6 +5103,42 @@ fn the_own_row_menu_has_no_volume(cx: &mut TestAppContext) {
     }
     assert!(cx.debug_bounds("voice-person-menu-volume").is_none());
     assert!(cx.debug_bounds("menu-item-mute-for-me").is_none());
+}
+
+/// T12 fix round 1: with two of your devices in the call and the other one listed first, your own row still opens your
+/// own menu (no volume, no Mute for me, no moderation of yourself).
+#[gpui::test]
+fn the_own_row_opens_the_own_menu_with_another_own_device_first(cx: &mut TestAppContext) {
+    let mut s = (*state(3)).clone();
+    let mut book = s.voice.participants(VOICE).to_vec();
+    book.insert(
+        0,
+        VoiceParticipant {
+            user_id: UserId([0; 16]),
+            device_id: DeviceId([99; 16]),
+            flags: flags::IN_CALL,
+            own: false,
+        },
+    );
+    s.voice.place(VOICE, Some(VOICE.0), book);
+    let cx = sidebar(cx, Arc::new(s));
+    let row = cx
+        .debug_bounds(person_row(UserId([0; 16])))
+        .expect("the own row");
+    right_click(cx, row.center());
+    assert!(menu_is_open(cx));
+    assert!(
+        cx.debug_bounds("menu-item-leave").is_some(),
+        "your own menu"
+    );
+    for absent in [
+        "voice-person-menu-volume",
+        "menu-item-mute-for-me",
+        "menu-item-block",
+        "menu-item-server-mute",
+    ] {
+        assert!(cx.debug_bounds(absent).is_none(), "{absent} is not offered");
+    }
 }
 
 /// With the stage and the sidebar both drawn for the same channel, exactly one popup opens, drawn by the surface it was

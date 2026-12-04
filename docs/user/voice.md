@@ -310,7 +310,7 @@ with each person (Settings → privacy) is still how you know who they are.
 
 ### Your voice menu
 
-Open your own tile or voice row’s menu with right-click, a long press or Shift+F10. In the channel list, the people
+Open your own tile or voice row’s menu with right-click, Shift+F10 or the Menu key. In the channel list, the people
 under a voice channel open the same menus, even while you read a text channel: right-click a person, or press Arrow
 Right on the voice channel to reach its people (Arrow Up and Down move between them, Arrow Left goes back) and press
 Shift+F10 or the Menu key. There, Profile is left out (it opens from a tile on the stage), and a person listed away under

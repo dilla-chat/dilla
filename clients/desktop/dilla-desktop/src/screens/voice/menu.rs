@@ -176,16 +176,48 @@ pub(super) fn row_focus_of(
     Some(handle)
 }
 
-/// Lets go of the row focus of `channel`'s people no longer listed under its row (an away person's row is none).
-pub(super) fn keep_rows(w: WindowId, channel: ChannelId, listed: &[UserId], cx: &mut App) {
-    if ui_of(w, cx).is_some() {
-        let menu = &mut ui_mut(w, cx).menu;
-        menu.rows
-            .retain(|(c, u), _| *c != channel || listed.contains(u));
-        menu.row_bounds
-            .borrow_mut()
-            .retain(|(c, u), _| *c != channel || listed.contains(u));
+/// Lets go of the row focus of `channel`'s people no longer listed under its row (an away person's row is none), and of
+/// every row of a channel that is gone or of another server (the list draws one server at a time). A sidebar menu whose
+/// row went with it closes.
+pub(super) fn keep_rows(
+    w: WindowId,
+    channel: &Channel,
+    listed: &[UserId],
+    state: &AppState,
+    cx: &mut App,
+) {
+    if ui_of(w, cx).is_none() {
+        return;
     }
+    let keep = |(c, u): &RowKey| {
+        if *c == channel.id {
+            listed.contains(u)
+        } else {
+            state
+                .channel(*c)
+                .is_some_and(|other| other.community_id == channel.community_id)
+        }
+    };
+    let menu = &mut ui_mut(w, cx).menu;
+    menu.rows.retain(|k, _| keep(k));
+    menu.row_bounds.borrow_mut().retain(|k, _| keep(k));
+    if menu.open.as_ref().is_some_and(|o| {
+        o.origin == Origin::Sidebar && !menu.rows.contains_key(&(o.channel, o.key.user))
+    }) {
+        menu.open = None;
+    }
+}
+
+/// The focus of every person row drawn under `channel`'s row.
+pub(super) fn rows_of(w: WindowId, channel: ChannelId, cx: &App) -> Vec<FocusHandle> {
+    ui_of(w, cx).map_or_else(Vec::new, |u| {
+        u.menu
+            .rows
+            .iter()
+            .filter(|((c, _), _)| *c == channel)
+            .map(|(_, h)| h.clone())
+            .collect()
+    })
 }
 
 /// The focus of `user`'s person row under `channel`'s row in the sidebar; `None` for a row that is no keyboard stop (an

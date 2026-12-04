@@ -533,7 +533,9 @@ fn row(
                         cx.stop_propagation();
                     }
                 }
-                "left" if !row_focus.is_focused(window) => {
+                // Only from one of its people: a key from the open person menu (drawn deferred, under this item for
+                // dispatch) is the menu's.
+                "left" if crate::screens::voice::person_row_focused(id, window, cx) => {
                     cx.stop_propagation();
                     window.focus(&row_focus, cx);
                 }

@@ -1803,7 +1803,13 @@ pub fn people(state: &AppState, channel: &Channel) -> Vec<Person> {
                 user,
             ),
             away: false,
-            device: devices.first().map(|d| d.device_id),
+            // This device first on your own row (another of your devices may be listed before it): the row opens your
+            // own menu, never another person's.
+            device: devices
+                .iter()
+                .find(|d| d.own)
+                .or(devices.first())
+                .map(|d| d.device_id),
         })
         .collect()
 }
@@ -2779,7 +2785,7 @@ pub fn channel_people(channel: &Channel, window: &mut Window, cx: &mut App) -> O
         .filter(|p| p.device.is_some())
         .map(|p| p.user)
         .collect();
-    menu::keep_rows(w, channel.id, &listed, cx);
+    menu::keep_rows(w, channel, &listed, &state, cx);
     if people.is_empty() {
         return None;
     }
@@ -2873,6 +2879,8 @@ fn person_row_nav(row: gpui::Stateful<Div>, nav: RowNav) -> gpui::Stateful<Div> 
             } else if let Some(next) =
                 dilla_desktop_ui::roving::Roving::List.next(k, index, people.len())
             {
+                // Up on the first person and Down on the last stay here too (the list's `next` clamps): they must not
+                // reach the channel list, which would move its own focus.
                 cx.stop_propagation();
                 window.focus(&people[next], cx);
             }
@@ -2889,6 +2897,13 @@ fn person_row_nav(row: gpui::Stateful<Div>, nav: RowNav) -> gpui::Stateful<Div> 
             .left_0()
             .size_full(),
         )
+}
+
+/// Whether a person row under `channel`'s row has the focus (Left goes back to the voice row only from one).
+pub fn person_row_focused(channel: ChannelId, window: &Window, cx: &App) -> bool {
+    menu::rows_of(wid(window), channel, cx)
+        .iter()
+        .any(|h| h.is_focused(window))
 }
 
 /// Focuses the first person with a menu under `channel`'s row (Right on the voice row, VoiceChannelRow.tsx fix round 2);
