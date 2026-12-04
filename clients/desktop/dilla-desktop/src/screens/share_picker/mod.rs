@@ -143,6 +143,7 @@ pub struct SharePickers {
     next: u64,
     lister: Option<Lister>,
     /// Tests: the system portal chooses, as on GNOME ([`set_portal`]).
+    #[cfg(feature = "test-hooks")]
     portal: bool,
 }
 
@@ -158,11 +159,15 @@ pub fn set_lister(lister: Lister, cx: &mut App) {
 /// no test list).
 pub fn portal(cx: &App) -> bool {
     let pickers = cx.try_global::<SharePickers>();
-    pickers.is_some_and(|p| p.portal)
-        || (pickers.is_none_or(|p| p.lister.is_none()) && desktop::portal())
+    #[cfg(feature = "test-hooks")]
+    if pickers.is_some_and(|p| p.portal) {
+        return true;
+    }
+    pickers.is_none_or(|p| p.lister.is_none()) && desktop::portal()
 }
 
 /// Tests: the system portal chooses the source (GNOME and the other non-KDE Wayland desktops), whatever the session.
+#[cfg(feature = "test-hooks")]
 pub fn set_portal(on: bool, cx: &mut App) {
     cx.default_global::<SharePickers>().portal = on;
 }
@@ -306,7 +311,8 @@ pub fn sound_required(window: WindowId, cx: &App) -> bool {
     selected_tile(window, cx).is_some_and(|t| asks_sound(t.source.kind, cx))
 }
 
-/// Whether Share would start the selected tile's share now (what the Share button's state says).
+/// Whether Share would start the selected tile's share now (what the Share button's state says; tests).
+#[cfg(feature = "test-hooks")]
 pub fn can_share(window: WindowId, cx: &App) -> bool {
     selected_tile(window, cx).is_some()
         && !(sound_required(window, cx) && picker_of(window, cx).is_some_and(|p| p.sound.is_none()))
@@ -343,6 +349,109 @@ pub fn set_tab(window: WindowId, tab: TileKind, cx: &mut App) {
         p.sound = None;
     }
     refresh(window, cx);
+}
+
+/// Automation (`share-sim <state>`, parity shots of #37): `window` shows the picker, or the portal's sound pre-step, in a
+/// fixed state, with made-up screens, windows and playing applications and no listing behind it:
+/// - `screen-quiet`: the Screens tab, the first screen selected, nothing plays.
+/// - `screen-apps`: the same with three applications playing, nothing chosen; `screen-none`: No sound chosen;
+///   `screen-app`: Spotify chosen; `screen-long`: many applications with long names.
+/// - `window`: the Windows tab, Valheim's window selected, three applications playing.
+/// - `portal-apps`, `portal-empty`, `portal-loading`: the portal's pre-step with three applications, with none, and
+///   while its list is read.
+#[cfg(feature = "test-hooks")]
+pub fn simulate(window: WindowId, what: &str, cx: &mut App) -> Result<(), String> {
+    let app = |pid: u32, label: &str| AppSource {
+        serial: u64::from(pid) * 10,
+        pid,
+        label: label.to_owned(),
+    };
+    let three = vec![
+        app(4101, "Valheim"),
+        app(4102, "Firefox"),
+        app(4103, "Spotify"),
+    ];
+    let long = vec![
+        app(4201, "Valheim"),
+        app(4202, "Firefox Developer Edition — dilla.chat release notes"),
+        app(4203, "Spotify"),
+        app(4204, "OBS Studio (virtual camera and replay buffer)"),
+        app(4205, "Discord"),
+        app(
+            4206,
+            "mpv — Some Very Long Video File Name 2026-12-04 1080p.mkv",
+        ),
+        app(4207, "Chromium"),
+        app(4208, "Steam"),
+        // A name as long as a list entry may be (512 characters): its toggle cuts it.
+        app(
+            4209,
+            &"An application that names itself at great length ".repeat(10),
+        ),
+    ];
+    if let Some(list) = match what {
+        "portal-apps" => Some(Some(three.clone())),
+        "portal-empty" => Some(Some(Vec::new())),
+        "portal-loading" => Some(None),
+        _ => None,
+    } {
+        apps::show_before_share(window, list, cx);
+        refresh(window, cx);
+        return Ok(());
+    }
+    let (tab, selected, playing, sound) = match what {
+        "screen-quiet" => (TileKind::Screen, "screen:1", Vec::new(), None),
+        "screen-apps" => (TileKind::Screen, "screen:1", three, None),
+        "screen-none" => (TileKind::Screen, "screen:1", three, Some(None)),
+        "screen-app" => {
+            let spotify = three[2].clone();
+            (TileKind::Screen, "screen:1", three, Some(Some(spotify)))
+        }
+        "screen-long" => (TileKind::Screen, "screen:1", long, None),
+        "window" => (TileKind::Window, "window:11", three, None),
+        other => return Err(format!("unknown share-sim state {other}")),
+    };
+    let source = |kind, id, title: &str| DesktopSource {
+        kind,
+        id,
+        title: title.to_owned(),
+        owner: None,
+    };
+    let tiles = [
+        source(SourceKind::Screen, 1, "Built-in display"),
+        source(SourceKind::Screen, 2, "DELL U2720Q"),
+        source(SourceKind::Window, 11, "Valheim"),
+        source(SourceKind::Window, 12, "Firefox — dilla.chat"),
+        source(SourceKind::Window, 13, "Terminal"),
+    ]
+    .into_iter()
+    .map(|source| Tile {
+        key: key_of(&source),
+        source,
+        image: None,
+    })
+    .collect();
+    let pickers = cx.default_global::<SharePickers>();
+    pickers.next += 1;
+    let generation = pickers.next;
+    pickers.open.insert(
+        window,
+        Picker {
+            tab,
+            selected: Some(selected.into()),
+            tiles: Some(tiles),
+            denied: false,
+            options: ShareOptions::default(),
+            sound,
+            playing: Some(playing),
+            opened: Instant::now(),
+            generation,
+            enumerating: false,
+            cancel: Cancel::default(),
+        },
+    );
+    refresh(window, cx);
+    Ok(())
 }
 
 /// A window that closes takes its picker with it.
@@ -459,12 +568,14 @@ fn refresh_loop(window: WindowId, generation: u64, cx: &mut App) {
                                 p.selected = None;
                             }
                             if let Some(playing) = playing {
-                                // An application chosen for the sound that stopped playing (or quit) is no longer a
+                                // The chosen application is the newly listed entry of its process (its first stream,
+                                // and so its key, may have changed); one that stopped playing (or quit) is no longer a
                                 // choice: the row asks again.
-                                if let Some(Some(app)) = &p.sound
-                                    && !playing.iter().any(|a| a.pid == app.pid)
-                                {
-                                    p.sound = None;
+                                if let Some(Some(app)) = &p.sound {
+                                    p.sound = playing
+                                        .iter()
+                                        .find(|a| a.pid == app.pid)
+                                        .map(|a| Some(a.clone()));
                                 }
                                 p.playing = Some(playing);
                             }

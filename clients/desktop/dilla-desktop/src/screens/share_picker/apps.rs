@@ -156,6 +156,17 @@ pub fn open_before_share(options: ShareOptions, window: &mut Window, cx: &mut Ap
     true
 }
 
+/// Automation ([`super::simulate`]): `window` shows the portal's pre-step with `list` (`None`: still being read), with
+/// no listing behind it.
+#[cfg(feature = "test-hooks")]
+pub fn show_before_share(window: WindowId, list: Option<Vec<AppSource>>, cx: &mut App) {
+    let choosers = cx.default_global::<AppChoosers>();
+    choosers.open.insert(window, list);
+    choosers
+        .before_share
+        .insert(window, ShareOptions::default());
+}
+
 /// Whether `window`'s open chooser is the portal's pre-step ([`open_before_share`]).
 pub fn before_share(window: WindowId, cx: &App) -> bool {
     cx.try_global::<AppChoosers>()
@@ -196,41 +207,48 @@ pub fn close(window: WindowId, chosen: Option<AppSource>, cx: &mut App) {
     super::refresh(window, cx);
 }
 
+/// What `window`'s open chooser offers now, in order: `None` is No sound (the portal pre-step's alone, offered at once,
+/// even while its list is read), then each application that plays. `None` overall: no chooser is open, or the live
+/// chooser's list is still being read.
+pub fn offered(window: WindowId, cx: &App) -> Option<Vec<Option<AppSource>>> {
+    let list = cx.try_global::<AppChoosers>()?.open.get(&window)?.clone();
+    if before_share(window, cx) {
+        let apps = list.unwrap_or_default().into_iter().map(Some);
+        return Some(std::iter::once(None).chain(apps).collect());
+    }
+    list.map(|apps| apps.into_iter().map(Some).collect())
+}
+
 /// The open chooser of `window`, drawn over it.
 pub fn overlay(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let id = window.window_handle().window_id();
-    let list = cx.try_global::<AppChoosers>()?.open.get(&id)?.clone();
+    let open = cx.try_global::<AppChoosers>()?.open.get(&id)?.clone();
     // #37: the portal's pre-step offers No sound beside the applications, and its choice starts the share.
     let pre_step = before_share(id, cx);
-    let mut body = div().flex().flex_col().gap(px(BODY_GAP));
-    if pre_step {
-        body = body.child(line(
-            t("callStage.share.soundStepNote"),
+    let offered = offered(id, cx);
+    let listed = open.as_ref().map(Vec::len);
+    let say = |key: &str, color| {
+        line(
+            t(key),
             text::UI,
             dilla_desktop_ui::text::root_line_height(text::UI),
-            color::FG,
-        ));
+            color,
+        )
+    };
+    let mut body = div().flex().flex_col().gap(px(BODY_GAP));
+    if pre_step {
+        body = body.child(say("callStage.share.soundStepNote", color::FG));
     }
-    match &list {
-        Some(apps) if apps.is_empty() && !pre_step => {
-            body = body.child(line(
-                t("callStage.share.appNone"),
-                text::UI,
-                dilla_desktop_ui::text::root_line_height(text::UI),
-                color::FG_2,
-            ));
+    match (&offered, listed) {
+        (Some(_), Some(0)) if !pre_step => {
+            body = body.child(say("callStage.share.appNone", color::FG_2));
         }
-        Some(apps) => {
+        (Some(choices), _) => {
             if !pre_step {
-                body = body.child(line(
-                    t("callStage.share.appChoose"),
-                    text::UI,
-                    dilla_desktop_ui::text::root_line_height(text::UI),
-                    color::FG,
-                ));
+                body = body.child(say("callStage.share.appChoose", color::FG));
             }
             body = body.child(line(
-                t(if pre_step && apps.is_empty() {
+                t(if pre_step && listed == Some(0) {
                     "callStage.share.soundNoApps"
                 } else {
                     "callStage.share.audioAppNote"
@@ -245,29 +263,28 @@ pub fn overlay(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
                 .flex()
                 .flex_col()
                 .gap(px(ROW_GAP));
-            if pre_step {
-                rows = rows.child(
-                    Button::new("share-app-none", t("callStage.share.soundNone"))
-                        .variant(ButtonVariant::Default)
-                        .size(ButtonSize::Dialog)
+            for choice in choices {
+                let button = match choice {
+                    None => Button::new("share-app-none", t("callStage.share.soundNone"))
                         .on_click(move |_, _, cx| choose_before_share(id, None, cx)),
-                );
-            }
-            for app in apps {
-                let chosen = app.clone();
+                    Some(app) => {
+                        let chosen = app.clone();
+                        Button::new(
+                            format!("share-app-{}-{}", app.pid, app.serial),
+                            super::view::short_label(&app.label),
+                        )
+                        .on_click(move |_, _, cx| close(id, Some(chosen.clone()), cx))
+                    }
+                };
                 rows = rows.child(
-                    Button::new(
-                        format!("share-app-{}-{}", app.pid, app.serial),
-                        app.label.clone(),
-                    )
-                    .variant(ButtonVariant::Default)
-                    .size(ButtonSize::Dialog)
-                    .on_click(move |_, _, cx| close(id, Some(chosen.clone()), cx)),
+                    button
+                        .variant(ButtonVariant::Default)
+                        .size(ButtonSize::Dialog),
                 );
             }
             body = body.child(rows);
         }
-        None => {}
+        (None, _) => {}
     }
     Some(
         Dialog::new(

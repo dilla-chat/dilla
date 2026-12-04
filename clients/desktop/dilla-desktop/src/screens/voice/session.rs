@@ -442,6 +442,9 @@ pub struct MediaSession {
     /// Test hook: while it holds, [`run`] waits before it takes up a call's media link ([`MediaSession::hold_pickup`]).
     #[cfg(feature = "test-hooks")]
     hold: watch::Sender<bool>,
+    /// Test hook: a recording session's commands, kept instead of run ([`MediaSession::recording`]).
+    #[cfg(feature = "test-hooks")]
+    recorded: Option<Mutex<mpsc::UnboundedReceiver<Command>>>,
 }
 
 /// What a share asks its [`SourceFactory`] for.
@@ -610,7 +613,48 @@ impl MediaSession {
             app_sound,
             #[cfg(feature = "test-hooks")]
             hold,
+            #[cfg(feature = "test-hooks")]
+            recorded: None,
         })
+    }
+
+    /// Test hook: a session with no runtime and no call that keeps every command it is sent, so a test sees what the UI
+    /// asked of its media ([`MediaSession::screen_starts`]) without a server.
+    #[cfg(feature = "test-hooks")]
+    pub fn recording() -> MediaSession {
+        let (commands, rx) = mpsc::unbounded_channel();
+        let (hold, _) = watch::channel(false);
+        MediaSession {
+            running: None,
+            commands: Some(commands),
+            closing: None,
+            live: Arc::new(MediaLive::default()),
+            room_closes: dilla_media::RoomCloses::default(),
+            videos: Arc::new(Mutex::new(RemoteVideos::new())),
+            local_videos: Arc::new(Mutex::new(LocalVideos::new())),
+            video_seq: Arc::new(AtomicU64::new(0)),
+            screen_sound: Arc::new(Mutex::new(BTreeSet::new())),
+            app_sound: Arc::new(Mutex::new(None)),
+            hold,
+            recorded: Some(Mutex::new(rx)),
+        }
+    }
+
+    /// Test hook: the screen share starts a recording session was sent since the last call, in order: whether each names
+    /// a source (`false`: the system's dialog chooses) and the sound it starts with.
+    #[cfg(feature = "test-hooks")]
+    pub fn screen_starts(&self) -> Vec<(bool, crate::screens::voice::ShareSound)> {
+        let Some(rx) = &self.recorded else {
+            return Vec::new();
+        };
+        let mut rx = rx.lock().unwrap_or_else(|p| p.into_inner());
+        let mut starts = Vec::new();
+        while let Ok(command) = rx.try_recv() {
+            if let Command::ShareScreen { source, sound, .. } = command {
+                starts.push((source.is_some(), sound));
+            }
+        }
+        starts
     }
 
     /// The window's call ended: no share start kept from before runs any more ([`Command::Forget`]).

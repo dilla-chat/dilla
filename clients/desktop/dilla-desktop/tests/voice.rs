@@ -4057,6 +4057,50 @@ fn native_voice_share_no_sound() {
     );
 }
 
+/// Live bugs #37 (Jonas 2026-12-04): the share picker's sound row and the portal's sound pre-step over Ada's call
+/// (`voice/share-no-sound`), each in a fixed state (`share-sim`, `screens::share_picker::simulate`).
+fn shoot_share(golden: &str, state: &str) {
+    dilla_parity::screen::assert_native_screen(
+        &parity_fixture("share-no-sound"),
+        golden,
+        |driver| {
+            let reply = driver.request(&format!("share-sim {state}"));
+            assert_eq!(reply, "ok", "share-sim {state}: {reply}");
+        },
+    )
+    .unwrap_or_else(|e| panic!("native/{golden} differs from its golden shot: {e}"));
+}
+
+macro_rules! share_shots {
+    ($($test:ident => $golden:literal, $state:literal;)*) => {$(
+        #[test]
+        #[cfg_attr(
+            not(any(target_os = "linux", target_os = "macos")),
+            ignore = "references are Linux and macOS only"
+        )]
+        fn $test() {
+            shoot_share($golden, $state);
+        }
+    )*};
+}
+
+share_shots! {
+    // A whole screen selected, nothing plays: the row offers No sound alone, and Share waits for it.
+    native_share_sound_screen_quiet => "share-sound-screen-quiet", "screen-quiet";
+    // Three applications play, nothing chosen yet.
+    native_share_sound_screen_apps => "share-sound-screen-apps", "screen-apps";
+    native_share_sound_screen_none => "share-sound-screen-none", "screen-none";
+    native_share_sound_screen_app => "share-sound-screen-app", "screen-app";
+    // A window selected: no choice needed (its own application's sound), the row offers one.
+    native_share_sound_window => "share-sound-window", "window";
+    // Many applications with long names: the toggles wrap.
+    native_share_sound_screen_long => "share-sound-screen-long", "screen-long";
+    // The portal's pre-step: with applications, with none, and while its list is read (No sound at once).
+    native_share_sound_portal_apps => "share-sound-portal-apps", "portal-apps";
+    native_share_sound_portal_empty => "share-sound-portal-empty", "portal-empty";
+    native_share_sound_portal_loading => "share-sound-portal-loading", "portal-loading";
+}
+
 /// #37 fix round 1: the same hint on a narrow tile: Ada shares without sound while Sam's share has the stage's focus
 /// (`voice/stage-group`, every other person's media there), so her share sits in the film strip. Its caption keeps "LIVE
 /// Your screen", the glyph and Add sound whole; "Sharing without sound" gives way with an ellipsis.

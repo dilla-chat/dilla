@@ -987,7 +987,8 @@ fn compare_changed(user: UserId, window: &mut Window, cx: &mut App) {
 
 impl VoiceUi {
     /// A screen share whose source the system portal's dialog chooses was started and is not live yet (#37: it starts
-    /// only after the sound pre-step's choice).
+    /// only after the sound pre-step's choice; tests).
+    #[cfg(feature = "test-hooks")]
     pub fn awaits_portal_pick(&self) -> bool {
         self.share_panel_after.is_some()
     }
@@ -2398,13 +2399,14 @@ pub fn toggle_share(kind: ShareKind, window: &mut Window, cx: &mut App) {
         ShareKind::Screen => !ui.state.voice.share.screen,
     };
     let (options, session) = (ui.share_options, ui.session.clone());
+    // Without the window's media session (it could not start, and does not come later) nothing can be shared: no picker
+    // or sound pre-step opens whose choice would start nothing.
+    let Some(session) = session else { return };
     // The call the press is for: the session runs a start in that call only (once it has taken the call up). A stop
     // applies to whatever share runs, call or no call.
     let call = ui.state.voice.call.call_id;
     if !on {
-        if let Some(session) = session {
-            session.share(kind, false, options, call);
-        }
+        session.share(kind, false, options, call);
         return;
     }
     // A start needs the press on the focused window, in a live call of this window.
@@ -2426,9 +2428,7 @@ pub fn toggle_share(kind: ShareKind, window: &mut Window, cx: &mut App) {
         }
         return;
     }
-    if let Some(session) = session {
-        session.share(kind, true, options, call);
-    }
+    session.share(kind, true, options, call);
 }
 
 /// #37: the portal pre-step's choice: `window`'s call starts a screen share at `options` whose source the system's own
@@ -2448,24 +2448,25 @@ pub fn share_portal(
     let Some(call) = ui.state.voice.call.call_id else {
         return;
     };
-    let session = ui.session.clone();
+    // No media session: nothing starts, and nothing of a share is recorded.
+    let Some(session) = ui.session.clone() else {
+        return;
+    };
+    // The system's dialog chooses: the shared window's own sound can never be looked up here.
+    sound_code(dilla_media::app_audio::NoWindowSound::Portal.code());
     let sound = if crate::screens::share_picker::apps::available(cx) {
         ShareSound::Person(chosen)
     } else {
         ShareSound::Unset
     };
-    match sound {
-        ShareSound::Person(None) => no_sound("no_sound_chosen"),
-        ShareSound::Unset => no_sound(dilla_media::app_audio::NoWindowSound::Portal.code()),
-        _ => {}
+    if sound == ShareSound::Person(None) {
+        sound_code("no_sound_chosen");
     }
     let ui = ui_mut(window, cx);
     ui.share_seq += 1;
     ui.share_panel_after = Some(ui.share_seq);
     ui.share_sound = sound;
-    if let Some(session) = session {
-        session.share_screen(None, options, ui.share_seq, ui.share_sound.clone(), call);
-    }
+    session.share_screen(None, options, ui.share_seq, ui.share_sound.clone(), call);
 }
 
 /// The application sound of `window`'s running screen share (parity plan Package 3): the application the person chose
@@ -2523,8 +2524,11 @@ pub fn share_source(
     if ui.state.voice.call.phase != CallPhase::In {
         return;
     }
-    let session = ui.session.clone();
     let Some(call) = ui.state.voice.call.call_id else {
+        return;
+    };
+    // No media session: nothing starts, and nothing of a share is recorded.
+    let Some(session) = ui.session.clone() else {
         return;
     };
     let ui = ui_mut(window, cx);
@@ -2535,18 +2539,16 @@ pub fn share_source(
         None => std::mem::take(&mut ui.share_sound).on_share(),
     };
     if ui.share_sound == ShareSound::Person(None) {
-        no_sound("no_sound_chosen");
+        sound_code("no_sound_chosen");
     }
     let ui_sound = ui.share_sound.clone();
     let look_up = (source.kind == dilla_media::sources::desktop::SourceKind::Window
         && ui.share_sound == ShareSound::Unset)
         .then(|| crate::screens::share_picker::apps::window_sound(cx))
         .flatten();
-    if let Some(s) = &session {
-        // The start carries its sound (the sound section's choice, or none until the window's is found): the session
-        // gives the new share exactly that once it is up, and the running share keeps its own until then.
-        s.share_screen(Some(source.clone()), options, seq, ui_sound, call);
-    }
+    // The start carries its sound (the sound section's choice, or none until the window's is found): the session gives
+    // the new share exactly that once it is up, and the running share keeps its own until then.
+    session.share_screen(Some(source.clone()), options, seq, ui_sound, call);
     // A shared window brings its application's sound (D21): found off the UI thread, applied only to this share. #37: an
     // application that starts playing a little later is found too: while nothing is found and nothing chosen, the
     // lookup runs again every `SOUND_RETRY` up to `SOUND_RETRY_FOR`, and stops with this share or the call.
@@ -2572,7 +2574,7 @@ pub fn share_source(
                 Err(why) => {
                     // The last try says why the share goes without sound (its code only).
                     if attempt == tries {
-                        no_sound(why.code());
+                        sound_code(why.code());
                     }
                     continue;
                 }
@@ -2599,10 +2601,14 @@ pub fn share_source(
     .detach();
 }
 
-/// #37: says at info why a share goes without sound, by its code only (`portal`, `owner_unknown`, `owner_not_playing`,
-/// `no_sound_chosen`): never a pid, a title or an application's name.
-fn no_sound(code: &'static str) {
-    log::info!("app audio: a share without sound: {code}");
+/// The prefix of [`sound_code`]'s log line (tests read it).
+pub const SOUND_CODE_LOG: &str = "app audio: no window sound: ";
+
+/// #37: says at info why a share brings no window's sound, by its code only: `portal` (the system's dialog chose, so the
+/// window cannot be known), `owner_unknown`, `owner_not_playing` (the lookup gave up), `no_sound_chosen` (the person
+/// chose No sound). Never a pid, a title or an application's name.
+fn sound_code(code: &'static str) {
+    log::info!("{SOUND_CODE_LOG}{code}");
 }
 
 /// The window share `seq` still wants its application looked up: it is the running (or starting) share of a live call,
@@ -6042,9 +6048,22 @@ fn share_menu(ui: &VoiceUi, viewport_w: gpui::Pixels) -> Option<AnyElement> {
     )
 }
 
+/// Tests: [`own_sound_hint`], what `window`'s own share tile says of its sound.
+#[cfg(feature = "test-hooks")]
+pub fn own_share_hint(window: WindowId, cx: &App) -> Option<SoundHint> {
+    own_sound_hint(window, cx)
+}
+
+/// Tests: `window`'s media session becomes `session` (a recording one, [`MediaSession::recording`]), as if its client's
+/// had started.
+#[cfg(feature = "test-hooks")]
+pub fn set_test_session(window: WindowId, session: Rc<MediaSession>, cx: &mut App) {
+    ui_mut(window, cx).session = Some(session);
+}
+
 /// #37: the hint of `window`'s own live share ([`sound_hint`]): the running session's application sound, where
 /// application audio exists.
-pub fn own_sound_hint(window: WindowId, cx: &App) -> Option<SoundHint> {
+fn own_sound_hint(window: WindowId, cx: &App) -> Option<SoundHint> {
     let ui = ui_of(window, cx)?;
     sound_hint(
         crate::screens::share_picker::apps::available_now(),

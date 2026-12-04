@@ -18,6 +18,20 @@ fn app_key(app: &AppSource) -> SharedString {
     format!("app-{}-{}", app.pid, app.serial).into()
 }
 
+/// The longest application name a sound toggle shows: a name may be 512 characters (`app_audio::MAX_LABEL`), and a
+/// toggle wider than the dialog would run out of it.
+const MAX_LABEL: usize = 48;
+
+/// `label` cut to [`MAX_LABEL`] characters with an ellipsis.
+pub(super) fn short_label(label: &str) -> String {
+    if label.chars().count() <= MAX_LABEL {
+        return label.to_owned();
+    }
+    let mut cut: String = label.chars().take(MAX_LABEL - 1).collect();
+    cut.push('…');
+    cut
+}
+
 /// The picker of `window`, or its application chooser, when one is open (the shell's overlays).
 pub fn overlay(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     if let Some(chooser) = super::apps::overlay(window, cx) {
@@ -106,7 +120,7 @@ fn sound_row(window: WindowId, cx: &App) -> Option<SoundRow> {
         none: (NO_SOUND.into(), t("callStage.share.soundNone").into()),
         apps: playing
             .iter()
-            .map(|a| (app_key(a), SharedString::from(a.label.clone())))
+            .map(|a| (app_key(a), SharedString::from(short_label(&a.label))))
             .collect(),
         chosen,
         required,

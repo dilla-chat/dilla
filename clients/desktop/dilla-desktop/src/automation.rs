@@ -35,6 +35,8 @@
 //! connection <status>     -> ok | err <why>                     (a fixture's shell takes the gateway status `reconnecting` (the
 //!                                                                link dropped: the banner "Offline. Reconnecting…"),
 //!                                                                `connecting` or `online`: the `offline` step's GPUI side)
+//! share-sim <state>       -> ok | err <why>                     (#37: the share picker, or the portal's sound pre-step,
+//!                                                                in a fixed state: `screens::share_picker::simulate`)
 //! quit-dialog <state>     -> ok <dialog> | err <why>            (asks to quit with one guard in `active-call`,
 //!                                                                `unsent-draft` or `not-responding`: the quit dialog
 //!                                                                over the screen, `native::quit::show_state`)
@@ -1320,6 +1322,24 @@ fn handle(session: &mut Session, line: &str) -> Option<String> {
                         what,
                         person,
                         pattern,
+                        cx,
+                    )
+                });
+            session.frame();
+            match done {
+                Ok(Ok(())) => "ok".to_owned(),
+                Ok(Err(why)) => format!("err {why}"),
+                Err(e) => format!("err {e}"),
+            }
+        }
+        (Some("share-sim"), Some(what), None) => {
+            let window = session.window();
+            let done = session
+                .cx
+                .update_window(window, |_, window: &mut Window, cx: &mut App| {
+                    crate::screens::share_picker::simulate(
+                        window.window_handle().window_id(),
+                        what,
                         cx,
                     )
                 });
