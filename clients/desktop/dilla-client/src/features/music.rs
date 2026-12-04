@@ -124,6 +124,14 @@ struct Local {
     attempt_order: Vec<[u8; 16]>,
 }
 
+impl Local {
+    /// A read of `channel` answered a snapshot at `revision`: this handle's newest read, never a reason to drop it (a
+    /// long-lived handle, such as `Client::follow_player`'s, would otherwise drop every read after a Bot reset; ruling R6).
+    fn note_read(&mut self, channel: ChannelId, revision: u64) {
+        self.revisions.insert(channel, revision);
+    }
+}
+
 /// The music adapter's handle: cheap to clone.
 #[derive(Clone)]
 pub struct Music {
@@ -223,18 +231,10 @@ impl Music {
     }
 
     /// A snapshot older than the newest one held is dropped.
+    /// The snapshot a read answered goes to the shared player, where [`merge_music`] alone decides whether it is stale (it
+    /// knows when the read started); this handle notes its revision only to check the answer (`refresh_now`, `mutate`).
     async fn apply(&self, channel: ChannelId, snapshot: MusicSnapshot, started: u64) {
-        {
-            let mut local = self.local();
-            if local
-                .revisions
-                .get(&channel)
-                .is_some_and(|r| *r > snapshot.revision)
-            {
-                return;
-            }
-            local.revisions.insert(channel, snapshot.revision);
-        }
+        self.local().note_read(channel, snapshot.revision);
         self.publish(channel, MusicState::Available(snapshot), started)
             .await;
     }
@@ -985,6 +985,43 @@ mod tests {
             held(&admin),
             at(64),
             "after a failure any snapshot is taken"
+        );
+    }
+
+    /// Round 4 (ruling R6 for a long-lived handle): `Client::follow_player` keeps ONE `Music` for its whole loop. After it
+    /// applied 65, a failed read (Unavailable, the retry resumes) and a Bot reset, its read of revision 3 reaches the shared
+    /// player and shows: the handle's own revisions never drop a read (`merge_music` alone decides).
+    #[test]
+    fn one_long_lived_handle_shows_the_bots_state_after_a_reset() {
+        let at = |revision: u64| {
+            let MusicState::Available(mut s) = playing(AppState::default())
+                .bot_admin
+                .music
+                .remove(&LOUNGE)
+                .unwrap()
+            else {
+                unreachable!()
+            };
+            s.revision = revision;
+            MusicState::Available(s)
+        };
+        let mut local = Local::default();
+        let mut admin = BotAdminState::default();
+        // `apply` as the handle runs it: note the read, then merge with the count noted at its start.
+        let apply = |local: &mut Local, admin: &mut BotAdminState, revision: u64| {
+            let started = admin.music_published.get(&LOUNGE).copied().unwrap_or(0);
+            local.note_read(LOUNGE, revision);
+            merge_music(admin, LOUNGE, at(revision), started);
+        };
+        apply(&mut local, &mut admin, 65);
+        assert_eq!(admin.music[&LOUNGE], at(65));
+        let started = admin.music_published[&LOUNGE];
+        merge_music(&mut admin, LOUNGE, MusicState::Unavailable, started);
+        apply(&mut local, &mut admin, 3);
+        assert_eq!(admin.music[&LOUNGE], at(3), "the reset Bot's state shows");
+        assert_eq!(
+            local.revisions[&LOUNGE], 3,
+            "refresh_now checks the answer against it"
         );
     }
 
