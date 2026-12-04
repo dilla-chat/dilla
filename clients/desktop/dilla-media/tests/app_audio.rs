@@ -57,6 +57,9 @@ fn only_the_chosen_app_reaches_the_listener_encrypted() {
         pipewire_missing("no pactl / null sink here");
         return;
     };
+    // The call-peer example is built before the players start: their sound lasts 60 s, and a stale example's rebuild
+    // must not spend it (final fix wave B2).
+    call_peer();
     let (low, high) = (scratch("440.wav"), scratch("1000.wav"));
     sine_wav(&low, 440.0, 60);
     sine_wav(&high, 1000.0, 60);
@@ -136,6 +139,7 @@ fn an_app_s_silence_is_sent_whole_without_dtx() {
         pipewire_missing("no pactl / null sink here");
         return;
     };
+    call_peer(); // before the player's 60 s start (B2)
     let quiet = scratch("silence.wav");
     silent_wav(&quiet, 60);
     let player = Player::start(&sink.name, &quiet);

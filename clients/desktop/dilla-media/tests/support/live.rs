@@ -117,8 +117,41 @@ fn spawn_host(
     }
 }
 
+/// The `call-peer` example, built once per test binary with this build's profile: `cargo test --test live` builds no
+/// example (and would leave a stale one).
+///
+/// Final fix wave B2: a stale example (a dilla-media source changed since its last build) rebuilds for a minute or more
+/// on a loaded machine. Built at the first peer's start it ran inside the test's timed section: after the host and
+/// the tokens, with the test's players already playing their fixed-length sound (app_audio), and every parallel test
+/// waited on it too. So a test calls this before anything it times starts (app_audio: before its players), and every
+/// host start calls it before the host is spawned; the peers' own call is then a no-op.
+pub fn call_peer() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let mut build = dilla_testkit::nested_cargo::command();
+            build.args(["build", "-p", "dilla-media", "--example", "call-peer"]);
+            if !cfg!(debug_assertions) {
+                build.arg("--release");
+            }
+            assert!(
+                build.status().unwrap().success(),
+                "cargo build --example call-peer"
+            );
+            let exe = std::env::current_exe().unwrap();
+            exe.parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("examples/call-peer")
+        })
+        .clone()
+}
+
 /// [`start_host`] with more flags for dilla-testhost (`-sfu-av1`: the SFU offers AV1 too).
 pub fn start_host_with(flags: &[&str]) -> Host {
+    // Every host's peers are call-peer processes: the example is built before the host starts (B2).
+    call_peer();
     let root = repo_root();
     let core = wasi_core(&root);
     assert!(core.exists(), "{} is missing", core.display());
@@ -206,28 +239,8 @@ impl Peer {
     }
 
     pub fn start_with(url: &str, token: &str, extra: &[&str]) -> Peer {
-        let exe = std::env::current_exe().unwrap();
-        let bin = exe
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("examples/call-peer");
-        static BUILT: std::sync::Once = std::sync::Once::new();
-        BUILT.call_once(|| {
-            // `cargo test --test live` builds no example (and would leave a stale one): build it
-            // once per run, with this build's profile.
-            let mut build = dilla_testkit::nested_cargo::command();
-            build.args(["build", "-p", "dilla-media", "--example", "call-peer"]);
-            if !cfg!(debug_assertions) {
-                build.arg("--release");
-            }
-            assert!(
-                build.status().unwrap().success(),
-                "cargo build --example call-peer"
-            );
-        });
-        let mut child = Command::new(bin)
+        // Built already by the test or its host's start (call_peer); a no-op then.
+        let mut child = Command::new(call_peer())
             .args(["--url", url, "--token", token])
             .args(extra)
             .stdin(Stdio::piped())

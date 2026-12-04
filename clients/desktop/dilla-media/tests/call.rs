@@ -404,6 +404,14 @@ const COLD_RUNS: usize = 10;
 // (CI: nine starts 257-342 ms and one 585 ms, measured alone) failed the budget; of 20 it is the 19th.
 const REPEAT_RUNS: usize = 20;
 const GAP_RUNS: usize = 3;
+/// The fixtures' lengths (`SHORT` is 5 s, `LONG` 30 s), in ms.
+const SHORT_MS: f64 = 5_000.0;
+const LONG_MS: f64 = 30_000.0;
+/// How long the gap test keeps recording after the 30 s track took over.
+const TAKEOVER_TAIL_MS: f64 = 2_000.0;
+/// When the gap test stops waiting for the takeover: both 5 s tracks, then half the 30 s one. The takeover belongs at
+/// about 10 s; past this the 30 s track would be half over and the run has failed for a reason other than timing.
+const TAKEOVER_DEADLINE_MS: f64 = 2.0 * SHORT_MS + LONG_MS / 2.0;
 
 /// bot-music.spec.ts `seatBoth`: Ada and Bea (each a started device) in `room`, muted, listening only.
 async fn seat_both(w: &mut World, room: dilla_client::state::ChannelId) -> (Seat, Seat) {
@@ -512,14 +520,23 @@ async fn bot_next_queued_track_gap_is_under_150_ms() {
         // played out: its first reading here bounds when it started.
         // Only after a 660 Hz reading: right after a /stop the receiver's last second can still hold the run before's 30 s
         // track.
+        // The window runs until TAKEOVER_TAIL_MS after the 440 Hz takeover, so the switch's edges are all recorded
+        // whenever it lands. It ends without one only at TAKEOVER_DEADLINE_MS, which the queue's own lengths set: a
+        // loaded machine that hears the takeover late is measured, not failed as "not heard yet" (final fix wave B1).
         let (mut short_heard, mut long_from) = (false, None);
-        while music::wall_ms() - started <= 11_000.0 {
-            if long_from.is_none() {
-                let hz = bea.peak_hz().await;
-                if (hz - 660.0).abs() <= 20.0 {
-                    short_heard = true;
-                } else if short_heard && (hz - 440.0).abs() <= 20.0 {
-                    long_from = Some(music::wall_ms() - started);
+        loop {
+            let elapsed = music::wall_ms() - started;
+            match long_from {
+                Some(from) if elapsed >= from + TAKEOVER_TAIL_MS => break,
+                None if elapsed > TAKEOVER_DEADLINE_MS => break,
+                Some(_) => {}
+                None => {
+                    let hz = bea.peak_hz().await;
+                    if (hz - 660.0).abs() <= 20.0 {
+                        short_heard = true;
+                    } else if short_heard && (hz - 440.0).abs() <= 20.0 {
+                        long_from = Some(music::wall_ms() - started);
+                    }
                 }
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -632,15 +649,20 @@ fn receiver_leg(after: &[music::Edge], streams: &[serde_json::Value], started: f
     )
 }
 
-/// Review Focus 3 (#214): a listener whose join meets a queued-track switch hears the next track, on the Bot's one
-/// stream, without a gap. The 5 s track plays with the 30 s one queued. The Bot's advance saves the queue as soon as
-/// the 5 s track's input ends, while its last queued second still plays: the newcomer starts joining at that moment
+/// Review Focus 3 (#214): a listener who joins right after a queued-track switch hears the next track, on the Bot's
+/// one stream, without a gap. The 5 s track plays with the 30 s one queued. The Bot's advance saves the queue as soon
+/// as the 5 s track's input ends, while its last queued second still plays: the newcomer starts joining at that moment
 /// (the first `/queue` that names the 30 s track as playing), so its join's commit (a new epoch, which the Bot re-keys
-/// its one sender to in place) meets the switch. The newcomer hears the 30 s track (440 Hz) and, from its first
-/// audible frame on, no quiet span of 150 ms; the first listener keeps hearing the one stream.
+/// its one sender to in place) lands after the next track attached to the stream, not during the switch itself. The
+/// newcomer hears the 30 s track (440 Hz) and, from its first audible frame on, no quiet span of 150 ms; the first
+/// listener keeps hearing the one stream.
+///
+/// The keying of a join that lands during the switch (before or after the next track attaches) is covered
+/// deterministically by the Bot's Go test `TestAListenerJoiningMidSwitchHearsTheNextTrack`
+/// (internal/bot/music/livekit/stream_test.go); this test is the end-to-end leg through the SFU.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs dillad with its Bot and SFU: target/dilla-testhost, target/dillabot, dilla-bot-core, the wasi core and ffmpeg"]
-async fn a_listener_joining_mid_switch_hears_the_next_track() {
+async fn a_listener_joining_after_a_switch_hears_the_next_track() {
     let _one = MUSIC.lock().await;
     let mut w = World::new("g3-switch-join", &["switch-room"]).await;
     let room = w.rooms[0];
@@ -685,7 +707,7 @@ async fn a_listener_joining_mid_switch_hears_the_next_track() {
     late.join(room).await;
     let heard = late.first_audio(joined_at).await;
     eprintln!(
-        "G3 mid-switch joiner heard the Bot {:.0} ms after starting to join, {:.0} ms into the first track",
+        "G3 after-switch joiner heard the Bot {:.0} ms after starting to join, {:.0} ms into the first track",
         heard - joined_at,
         joined_at - started
     );

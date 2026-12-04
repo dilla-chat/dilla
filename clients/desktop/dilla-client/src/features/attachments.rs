@@ -754,7 +754,7 @@ impl BlobCache {
                     // The opener was dropped before it finished: ask again.
                 }
                 Ok(tx) => {
-                    let _entry = FlightEntry {
+                    let entry = FlightEntry {
                         cache: self,
                         key,
                         flight: &tx,
@@ -766,6 +766,9 @@ impl BlobCache {
                     if let Ok(Some(stored)) = &outcome {
                         self.keep(key, stored);
                     }
+                    // The entry goes before the outcome is out: an open from then on finds the object kept, or (a
+                    // failure or a 404) asks afresh, never the finished flight's outcome (final fix wave B3).
+                    drop(entry);
                     tx.send_replace(Some(outcome.clone()));
                     return outcome;
                 }
@@ -2029,6 +2032,103 @@ mod tests {
         fake.open_gate();
         assert_eq!(&**fetch(&*routes, channel, &d2).await.unwrap(), b"second");
         assert_eq!(fake.gets(), 4);
+    }
+
+    /// Records, when it is woken, whether the cache still listed the open in flight: a waiter woken by the opener's
+    /// outcome sees the state an open arriving at that moment would.
+    struct FlightProbe {
+        cache: Arc<BlobCache>,
+        key: BlobKey,
+        listed_at_wake: StdMutex<Option<bool>>,
+    }
+
+    impl std::task::Wake for FlightProbe {
+        fn wake(self: Arc<Self>) {
+            let listed = self.cache.state().fetching.contains_key(&self.key);
+            self.listed_at_wake.lock().unwrap().get_or_insert(listed);
+        }
+    }
+
+    /// Final fix wave B3: the opener lets go of its in-flight entry before it hands out the outcome. An open that
+    /// arrives once the outcome is out finds no entry and asks afresh, instead of subscribing to the finished flight and
+    /// receiving its failure.
+    #[tokio::test]
+    async fn an_open_after_the_outcome_is_out_starts_fresh() {
+        use futures_util::FutureExt;
+        use std::future::Future;
+        let fake = Arc::new(GatedBlobs::new());
+        let cache = Arc::new(BlobCache::default());
+        let routes = cached(fake.clone(), &cache);
+        let (d, _) = descriptor(b"failing");
+        let channel = ChannelId([7; 16]);
+        let key = (channel, d.blob_id);
+        fake.answers
+            .lock()
+            .unwrap()
+            .push_back(Err(ApiError::local(503, "E_UNAVAILABLE", "")));
+        let mut opener = Box::pin(fetch(&*routes, channel, &d));
+        assert!((&mut opener).now_or_never().is_none(), "held at the gate");
+        let mut outcome = cache.state().fetching[&key].subscribe();
+        let probe = Arc::new(FlightProbe {
+            cache: cache.clone(),
+            key,
+            listed_at_wake: StdMutex::default(),
+        });
+        let waker = std::task::Waker::from(probe.clone());
+        let mut changed = Box::pin(outcome.changed());
+        assert!(
+            changed
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(&waker))
+                .is_pending()
+        );
+        fake.open_gate();
+        assert!(opener.await.is_err());
+        assert_eq!(
+            *probe.listed_at_wake.lock().unwrap(),
+            Some(false),
+            "the finished flight was still listed when its outcome went out"
+        );
+    }
+
+    /// Final fix wave B3: the production open path (`fetch`) asks `get_shared`, the cache's no-copy answer, never `get`.
+    #[tokio::test]
+    async fn fetch_asks_get_shared() {
+        struct SharedOnly(Vec<u8>);
+        #[async_trait::async_trait]
+        impl BlobRoutes for SharedOnly {
+            async fn put(&self, _: ChannelId, _: [u8; 32], _: Vec<u8>) -> Result<(), ApiError> {
+                unreachable!()
+            }
+            async fn get(
+                &self,
+                _: ChannelId,
+                _: [u8; 32],
+                _: u64,
+            ) -> Result<Option<Vec<u8>>, ApiError> {
+                panic!("fetch asked get, which copies a cached object")
+            }
+            async fn get_shared(
+                &self,
+                _: ChannelId,
+                _: [u8; 32],
+                _: u64,
+            ) -> Result<Option<Arc<Vec<u8>>>, ApiError> {
+                Ok(Some(Arc::new(self.0.clone())))
+            }
+            async fn delete(&self, _: ChannelId, _: [u8; 32]) -> Result<(), ApiError> {
+                unreachable!()
+            }
+            async fn confirm(&self, _: ChannelId, _: [u8; 32]) -> Result<(), ApiError> {
+                unreachable!()
+            }
+        }
+        let (d, stored) = descriptor(b"shared path");
+        let routes = SharedOnly(stored);
+        assert_eq!(
+            &**fetch(&routes, ChannelId([7; 16]), &d).await.unwrap(),
+            b"shared path"
+        );
     }
 
     /// A hit hands out the kept object itself, not a copy of up to 16 MiB.
