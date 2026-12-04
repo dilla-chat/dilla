@@ -2,7 +2,8 @@
 //! observer (`ring::effects::watch_instance`) and the app's sounds player, on a fake audio host.
 //!
 //! The sounds' audio host is app-wide (`voice_settings::sounds::set_host`), so this binary keeps the tests that play to
-//! it apart from the ring tests and runs them one at a time.
+//! it apart from the ring tests and runs them one at a time. The fake host is the automation build's.
+#![cfg(feature = "automation")]
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -70,10 +71,13 @@ fn in_call(rows: &[(UserId, u8)]) -> Arc<AppState> {
     Arc::new(s)
 }
 
-/// A running instance with no window, its state set by the test.
-fn instance(cx: &mut TestAppContext) -> tokio::sync::watch::Sender<Arc<AppState>> {
+/// A running instance with no window, its state set by the test, its preferences `prefs`.
+fn instance(
+    cx: &mut TestAppContext,
+    prefs: HashMap<String, String>,
+) -> tokio::sync::watch::Sender<Arc<AppState>> {
     let (tx, rx) = tokio::sync::watch::channel(Arc::new(AppState::default()));
-    let prefs: Rc<dyn SettingsSource> = Rc::new(HashMap::<String, String>::new());
+    let prefs: Rc<dyn SettingsSource> = Rc::new(prefs);
     cx.update(|cx| effects::watch_instance(InstanceId(1), 1001, rx, prefs, cx));
     cx.run_until_parked();
     tx
@@ -95,14 +99,20 @@ fn hear_a_tick(host: &FakeHost) -> usize {
     loud
 }
 
-fn joining_ticks(cx: &mut TestAppContext, joiner: UserId) {
+fn joining_ticks(
+    cx: &mut TestAppContext,
+    joiner: UserId,
+    prefs: HashMap<String, String>,
+) -> FakeHost {
     let _serial = SERIAL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     cx.update(dilla_desktop::install);
     let host = FakeHost::new();
     sounds::set_host(Arc::new(host.clone()));
-    let tx = instance(cx);
+    // The app-wide speaker choice starts unset, as at a start where Settings was never opened.
+    sounds::set_output_device(None);
+    let tx = instance(cx, prefs);
     assert!(cx.windows().is_empty(), "no window is open");
     // The first look at the call: the people already there make no sound.
     tx.send_replace(in_call(&[(ME, 10), (UserId([2; 16]), 20)]));
@@ -117,16 +127,33 @@ fn joining_ticks(cx: &mut TestAppContext, joiner: UserId) {
     let loud = hear_a_tick(&host);
     assert!(loud > 2000, "the join tick is audible: {loud} loud samples");
     assert_eq!(host.outputs_opened(), 1);
+    host
 }
 
 /// Another person joining the call this device is in plays the join tick, with every window closed.
 #[gpui::test]
 fn a_peer_joining_the_call_plays_a_tick_with_no_window(cx: &mut TestAppContext) {
-    joining_ticks(cx, UserId([3; 16]));
+    joining_ticks(cx, UserId([3; 16]), HashMap::new());
 }
 
 /// The Bot is a person here (Jonas, 2026-12-04; useSounds.tsx has no bot case): its join ticks.
 #[gpui::test]
 fn the_bot_joining_plays_a_tick(cx: &mut TestAppContext) {
-    joining_ticks(cx, BOT);
+    joining_ticks(cx, BOT, HashMap::new());
+}
+
+/// Fix round 1: the ticks play on the speaker Settings → Voice chose (`voice.output`), read from the instance's preferences
+/// by its observer; no Settings window is ever built.
+#[gpui::test]
+fn the_tick_plays_on_the_chosen_speaker_with_no_settings_window(cx: &mut TestAppContext) {
+    let prefs = HashMap::from([(
+        dilla_client::features::voice_prefs::values::OUTPUT.to_owned(),
+        "usb-headset".to_owned(),
+    )]);
+    let host = joining_ticks(cx, UserId([3; 16]), prefs);
+    assert_eq!(
+        host.playing_on().as_deref(),
+        Some("usb-headset"),
+        "the chosen speaker, not the system default (speakers)"
+    );
 }

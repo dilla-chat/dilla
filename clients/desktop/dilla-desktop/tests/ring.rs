@@ -207,14 +207,17 @@ impl Render for HookHost {
     }
 }
 
+/// A state with `rings`, the account's status known (online): the ring sounds only once it is (ruling L17).
 fn with_rings(rings: Vec<IncomingRing>) -> Arc<AppState> {
-    Arc::new(AppState {
+    let mut s = AppState {
         ring: RingState {
             rings,
             ..RingState::default()
         },
         ..AppState::default()
-    })
+    };
+    s.profile.presence_choice = Some(PresenceChoice::Online);
+    Arc::new(s)
 }
 
 #[gpui::test]
@@ -963,6 +966,30 @@ fn ring_is_silent_in_do_not_disturb(cx: &mut TestAppContext) {
         !cx.update(effects::sound_on),
         "Do Not Disturb set while ringing: the sound stops"
     );
+}
+
+/// Ruling L17 (Jonas, "matches the browser app"; useSounds.tsx `wantRing`): until the account's status is read, a ring
+/// makes no sound; its notification still shows. Once the status is known (not Do Not Disturb), it rings.
+#[gpui::test]
+fn ring_is_silent_until_the_status_is_known(cx: &mut TestAppContext) {
+    os_installed(cx);
+    let tx = instance(cx, 1);
+    let mut unknown = (*with_rings(vec![ring(DM, "Ada", false)])).clone();
+    unknown.profile.presence_choice = None;
+    tx.send_replace(Arc::new(unknown));
+    cx.run_until_parked();
+    assert!(
+        !cx.update(effects::sound_on),
+        "status not read yet: no sound"
+    );
+    assert_eq!(
+        cx.shown_system_notifications().len(),
+        1,
+        "it still notifies"
+    );
+    tx.send_replace(with_rings(vec![ring(DM, "Ada", false)]));
+    cx.run_until_parked();
+    assert!(cx.update(effects::sound_on), "status known: it rings");
 }
 
 /// The ring ends (the caller gave up, another device answered): its notification is withdrawn and the sound stops.

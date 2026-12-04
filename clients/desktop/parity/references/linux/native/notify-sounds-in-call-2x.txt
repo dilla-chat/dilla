@@ -25,7 +25,7 @@ SOUNDS
 MIDGARD CREW
 Join and leave sounds
 Invites
-No sound for your own join, mute or deafen
+A short tick when someone else joins or leaves your call
 Members
 Ring for calls
 Self-service roles

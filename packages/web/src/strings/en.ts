@@ -484,7 +484,8 @@ export const en = {
   'notify.desktop.hint': 'Only while a dilla tab is open',
   'notify.sounds.label': 'Join, leave and ring sounds',
   'notify.sounds.hint': 'No sound for your own join, mute or deafen',
-  // Desktop (live bug T9): the ring's own switch under "Sounds" (settings.sound.ring).
+  // Desktop (live bug T9): the two switches under "Sounds" (settings.sound.voice, settings.sound.ring).
+  'notify.voice.hint': 'A short tick when someone else joins or leaves your call',
   'notify.ring.hint': 'Silent while your status is do not disturb',
   'appearance.title': 'Appearance',
   'appearance.theme.label': 'Theme',

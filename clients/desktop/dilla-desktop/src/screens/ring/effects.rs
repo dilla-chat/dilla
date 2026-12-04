@@ -103,11 +103,22 @@ fn window_focus(instance: InstanceId, active: bool, cx: &mut App) {
     sync_instance(instance, &rings, active, cx);
 }
 
-/// Whether `state`'s ring may make a sound with the settings `prefs`: "Ring for calls" is on, and the status is not Do Not
-/// Disturb (useSounds.tsx `wantRing`; Jonas, 2026-12-04).
+/// Whether `state`'s ring may make a sound with the settings `prefs`: "Ring for calls" is on, and the status is known and
+/// not Do Not Disturb (useSounds.tsx `wantRing`; Jonas, 2026-12-04; ruling L17: silent until the status is read, as the
+/// browser app is).
 pub fn ring_sound_allowed(state: &AppState, prefs: &dyn SettingsSource) -> bool {
     notify::Settings(prefs).ring_sound_on()
-        && state.profile.presence_choice != Some(PresenceChoice::Dnd)
+        && state
+            .profile
+            .presence_choice
+            .is_some_and(|c| c != PresenceChoice::Dnd)
+}
+
+/// The speaker the sounds play on, as Settings → Voice chose it (`voice.output`; `None`: the system default).
+fn chosen_output(prefs: &dyn SettingsSource) -> Option<String> {
+    prefs
+        .get(dilla_client::features::voice_prefs::values::OUTPUT)
+        .filter(|id| dilla_client::features::voice_prefs::values::is_device_id(id))
 }
 
 /// Whether a window of `instance` is focused (read from the app: no frame is needed).
@@ -253,6 +264,8 @@ pub fn watch_instance(
     }
     let task = cx.spawn(async move |cx| {
         let mut heard = CueState::default();
+        // The speaker last handed to the sounds; `None` outside: not handed yet.
+        let mut output: Option<Option<String>> = None;
         loop {
             let now = state.borrow_and_update().clone();
             let settings = notify::Settings(&*prefs);
@@ -264,6 +277,13 @@ pub fn watch_instance(
                 now.voice.self_deaf,
             );
             let ring_sound = ring_sound_allowed(&now, &*prefs);
+            // The sounds play on the chosen speaker from the client's start, window or not (fix round 1): read again on
+            // every state, so a change made in Settings → Voice (which publishes the values) applies here too.
+            let chosen = chosen_output(&*prefs);
+            if output.as_ref() != Some(&chosen) {
+                crate::screens::voice_settings::sounds::set_output_device(chosen.clone());
+                output = Some(chosen);
+            }
             cx.update(|cx| {
                 for tick in ticks {
                     crate::screens::voice_settings::sounds::play(tick, cx);

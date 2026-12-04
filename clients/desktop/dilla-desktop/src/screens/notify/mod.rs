@@ -290,7 +290,7 @@ pub fn view(model: &SectionModel, sink: Sink) -> AnyElement {
         .child(
             SettingsRow::new("notify-sound-voice", t("settings.sound.voice"))
                 .icon(IconName::Volume2)
-                .hint(t("notify.sounds.hint"))
+                .hint(t("notify.voice.hint"))
                 .position(GroupPosition::of(0, 2))
                 .child(probed(
                     "notify-sound-voice-switch",

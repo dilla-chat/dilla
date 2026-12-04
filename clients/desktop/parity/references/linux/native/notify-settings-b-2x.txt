@@ -22,7 +22,7 @@ SOUNDS
 Privacy
 Join and leave sounds
 Diagnostics
-No sound for your own join, mute or deafen
+A short tick when someone else joins or leaves your call
 NORTHERN LIGHTS COLLECTIVE
 Ring for calls
 Silent while your status is do not disturb
