@@ -245,6 +245,7 @@ All are polite, through the announcer inside settings while the workspace is ope
 - `chperm.cannotSend='You cannot send messages in #{name}.'`
 - `mention.role='@{name}'`
 - `mention.role.secondary='role'`
+- `mention.unknownUser='@unknown user'` (desktop, 2026-12-04: a preview never shows a raw id)
 - `serverNotify.title='Servers'`
 - `serverNotify.body='A server’s setting applies to its channels unless a channel has its own.'`
 - `serverNotify.mode.default='Default'`
