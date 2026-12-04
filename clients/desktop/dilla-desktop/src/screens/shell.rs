@@ -1698,14 +1698,9 @@ impl Render for ShellView {
                     community: self.community,
                     selected: self.channel,
                     online,
-                    // People in the server's voice calls (17).
+                    // People in the server's voice calls (17); the people away are not in voice.
                     in_voice: self.community.map_or(0, |community| {
-                        state
-                            .channels
-                            .iter()
-                            .filter(|c| c.community_id == community && c.kind == 1)
-                            .map(|c| crate::screens::voice::count(&state, c.id))
-                            .sum()
+                        crate::screens::voice::in_voice(&state, community)
                     }),
                     can_add: owner && !has_categories,
                     can_add_in_category: owner && has_categories,
