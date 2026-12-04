@@ -25,34 +25,46 @@ import (
 var (
 	// ErrPoolCallEnded, ErrPoolDead, ErrPoolIdle and ErrRoomLifetime are the connection ending under a track, not the
 	// track failing: they match music.ErrConnectionEnded, so the track stays in the queue, paused (v0.1.0-bot2.2).
-	ErrPoolCallEnded error = &connectionEnded{text: "music livekit: server call ended"}
+	ErrPoolCallEnded error = &namedConnectionEnd{connectionEnded{text: "music livekit: server call ended"}, "call_ended"}
 	ErrPoolClosed          = errors.New("music livekit: publisher pool is closed")
-	ErrPoolDead      error = &connectionEnded{text: "music livekit: publisher room ended; explicit reset required"}
+	ErrPoolDead      error = &namedConnectionEnd{connectionEnded{text: "music livekit: publisher room ended; explicit reset required"}, "pool_dead"}
 	ErrPoolBusy            = errors.New("music livekit: publisher track is already active")
 	// ErrCallCatchUpTerminal marks a catch-up failure no retry can mend (the group is gone or needs a resync): the
 	// track stops at once.
-	ErrCallCatchUpTerminal error = &callCheckFailed{text: "music livekit: the call group cannot be caught up"}
+	ErrCallCatchUpTerminal error = &callCheckFailed{text: "music livekit: the call group cannot be caught up", class: "call_catch_up"}
 	// ErrCallBehind stops a track whose call group could not be caught up: its media might not be under the call's
 	// current epoch (fail closed).
-	ErrCallBehind error = &callCheckFailed{text: "music livekit: the call group is behind its current epoch"}
+	ErrCallBehind error = &callCheckFailed{text: "music livekit: the call group is behind its current epoch", class: "call_behind"}
 )
 
 // callCheckFailed is a failed call-group check under a playing track (music.ErrCallCheckFailed): the track is removed
-// unless the Bot was not admitted, whatever transient dillad error caused it (ruling R7d).
-type callCheckFailed struct{ text string }
+// unless the Bot was not admitted, whatever transient dillad error caused it (ruling R7d). Its class names the check
+// in both classifiers (live bugs 2026-12-04), never the catch-all "invalid".
+type callCheckFailed struct{ text, class string }
 
 func (e *callCheckFailed) Error() string        { return e.text }
 func (e *callCheckFailed) Is(target error) bool { return target == music.ErrCallCheckFailed }
+func (e *callCheckFailed) FailureClass() string { return e.class }
 
 // ErrRoomLifetime ends a track whose room reached its absolute connection lifetime (protocol/10: a transient
 // "connection lifetime expiry"). The track's error also keeps context.DeadlineExceeded.
-var ErrRoomLifetime error = &connectionEnded{text: "music livekit: room connection lifetime expired"}
+var ErrRoomLifetime error = &namedConnectionEnd{connectionEnded{text: "music livekit: room connection lifetime expired"}, "lifetime"}
 
 // connectionEnded is a connection end that is not the track's failure (music.ErrConnectionEnded).
 type connectionEnded struct{ text string }
 
 func (e *connectionEnded) Error() string        { return e.text }
 func (e *connectionEnded) Is(target error) bool { return target == music.ErrConnectionEnded }
+
+// namedConnectionEnd is a connection end with a fixed class for both classifiers (live bugs 2026-12-04): a server call
+// end logs call_ended, not the catch-all "invalid". A failed room connection (ErrRoomConnection) has none, so its
+// transport class (tls, ice, dns, ...) still decides.
+type namedConnectionEnd struct {
+	connectionEnded
+	class string
+}
+
+func (e *namedConnectionEnd) FailureClass() string { return e.class }
 
 // maxCatchUpFailures is how many monitor ticks in a row may fail to catch the call group up before the track stops.
 const maxCatchUpFailures = 3
@@ -692,7 +704,7 @@ func (p *Pool) lifecycleError(fallback error) error {
 }
 
 // ErrPoolIdle is the reason a room was left because nothing played for the idle-leave time.
-var ErrPoolIdle error = &connectionEnded{text: "music room left after idle timeout"}
+var ErrPoolIdle error = &namedConnectionEnd{connectionEnded{text: "music room left after idle timeout"}, "idle"}
 
 // LeaveIdle disconnects a retained room that has no active or starting track (Task 10c: the
 // Music page's "Leave voice when idle"). The next explicit Start connects a fresh room; automatic

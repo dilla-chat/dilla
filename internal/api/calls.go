@@ -608,6 +608,11 @@ func (h *Calls) start(w http.ResponseWriter, r *http.Request) {
 		}
 		groupID = kept.GroupID
 	}
+	// The start whose write opened the call logs it once (live bugs 2026-12-04), the pair of endCall's "call ended":
+	// ids and the room name only. A start that joins the live call, or lost the race to open it, logs nothing.
+	if status == http.StatusCreated && row.LivekitRoom == room {
+		h.log.InfoContext(r.Context(), "call started", "call_id", callID.String(), "room", row.LivekitRoom)
+	}
 	// DEV-44: the SFU never creates a room on a join (room.auto_create: false), so every start opens
 	// it first. CreateRoom is idempotent on a live room, and re-opens one LiveKit reaped (20 s after
 	// the last leave, 300 s when nobody joined) while the row was still live.

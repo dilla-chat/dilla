@@ -236,6 +236,60 @@ func withoutItem(skips []SkippedTrack, item string) ([]SkippedTrack, *SkippedTra
 // IdleLeaver is a TrackStarter that can leave its retained voice room while nothing plays.
 type IdleLeaver interface{ LeaveIdle() error }
 
+// CallEndWatcher is a TrackStarter that knows when the call its room played in has ended (dillad deleted or closed
+// the room: the pool's room-ended report), until a member's play prepares a call again (live bugs 2026-12-04).
+type CallEndWatcher interface{ CallEnded() bool }
+
+// callEndedLocked reports whether the starter saw the room's call end.
+func (s *Supervisor) callEndedLocked() bool {
+	watcher, ok := s.starter.(CallEndWatcher)
+	return ok && watcher.CallEnded()
+}
+
+// callEndedError is a playback end that surfaced as some other error (the encoder's input closing as the room is torn
+// down can win the race with the publisher's own end) while the call had ended: it is the connection's end, so the
+// track stays, paused (ErrConnectionEnded). Its cause stays visible to errors.Is.
+type callEndedError struct{ error }
+
+func (e callEndedError) Unwrap() error        { return e.error }
+func (e callEndedError) Is(target error) bool { return target == ErrConnectionEnded }
+
+// playbackEndLocked is how a playback's end err is logged and treated: its class, its detail and the error the
+// supervisor acts on. An end while the call has ended is the call's end (class call_ended), unless the Bot's helper
+// failed: that still removes the track (trackFailed) and keeps its own class.
+func (s *Supervisor) playbackEndLocked(err error) (class, detail string, end error) {
+	if err != nil && !errors.Is(err, ErrConnectionEnded) && !errors.Is(err, helper.ErrClosed) && !errors.Is(err, helper.ErrOutcomeUnknown) && s.callEndedLocked() {
+		return "call_ended", "connection", callEndedError{err}
+	}
+	return FailureClass(err), endDetail(err), err
+}
+
+// logPlaybackEnd logs a playback's end with an error. A call end that keeps the track is the call's ordinary end
+// (Info); every other error is a Warn with its helper class.
+func (s *Supervisor) logPlaybackEnd(logger *slog.Logger, err error, class, detail string) {
+	if class == "call_ended" && !trackFailed(err) {
+		logger.InfoContext(s.ctx, "bot music playback ended", "class", class, "detail", detail)
+		return
+	}
+	logger.WarnContext(s.ctx, "bot music playback ended", "class", class, "detail", detail, "error_class", helper.Class(err))
+}
+
+// automaticStartLocked is the supervisor's own start of the current track: the advance after a track's end, the
+// successor of a removed track and a source restart. It checks the call first (live bugs 2026-12-04, Review Focus 5):
+// once the call ended, nothing is fetched from the provider (only a member's play joins a call again); the queue is
+// saved paused on its current track, with one Info line and no failure.
+func (s *Supervisor) automaticStartLocked(budget *startBudget) ([]SkippedTrack, error) {
+	if s.callEndedLocked() {
+		logger := s.logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.InfoContext(s.ctx, "bot music advance", "stage", "call_check", "class", "call_ended")
+		return nil, s.pauseLocked(s.ctx)
+	}
+	return s.startLocked(s.ctx, false, budget)
+}
+
 // CallWarmer is a TrackStarter that can join its voice room ahead of the first start (Bot v2 Task 19): an authorised
 // /play begins the call-group join and the room connection while its track resolves. WarmCall must not block; the
 // start that follows uses what it prepared.
@@ -250,6 +304,10 @@ func (s *Supervisor) WarmCall(group id.ID) {
 	warmer, ok := s.starter.(CallWarmer)
 	busy := s.closed || s.playback != nil || s.starting != nil
 	ctx := s.ctx
+	if s.logger != nil {
+		// The warm's lines (a failed join, a failed room connection) carry the queue's log fields.
+		ctx = WithPlaybackLogger(ctx, s.logger)
+	}
 	s.mu.Unlock()
 	if ok && !busy {
 		warmer.WarmCall(WithPlaybackGroup(ctx, group))
@@ -971,14 +1029,14 @@ func (s *Supervisor) monitor(p Playback, budget *startBudget) {
 		logger = slog.Default()
 	}
 	logger = logger.With("item_id", s.playingItem, "restored", s.restored[s.playingItem])
-	detail := endDetail(err)
+	class, detail, err := s.playbackEndLocked(err)
 	if errors.Is(err, encode.ErrInvalidOpus) && detail == "invalid" && s.endedAtDurationLocked(p) {
 		// The Ogg stream stopped without its closing page at the track's own end: a normal end, not a failure.
 		// The Bot decides this from the known duration and logs only the verdict, never the duration.
 		logger.InfoContext(s.ctx, "bot music playback ended", "class", "eof", "detail", "eof")
 		err = nil
 	} else if err != nil {
-		logger.WarnContext(s.ctx, "bot music playback ended", "class", FailureClass(err), "detail", detail, "error_class", helper.Class(err))
+		s.logPlaybackEnd(logger, err, class, detail)
 	} else {
 		logger.InfoContext(s.ctx, "bot music playback ended", "class", "eof", "detail", detail)
 	}
@@ -989,7 +1047,7 @@ func (s *Supervisor) monitor(p Playback, budget *startBudget) {
 				s.state.PositionMS = s.playbackPositionLocked(source)
 				s.state.PositionAtMS = 0
 				var startErr error
-				skipped, startErr = s.startLocked(s.ctx, false, budget)
+				skipped, startErr = s.automaticStartLocked(budget)
 				if startErr != nil {
 					_ = s.pauseLocked(s.ctx)
 					if s.onAutomaticPlaybackFailure != nil {
@@ -1009,7 +1067,7 @@ func (s *Supervisor) monitor(p Playback, budget *startBudget) {
 				if !s.state.Paused && s.state.Current != nil {
 					var skips []SkippedTrack
 					var startErr error
-					skips, startErr = s.startLocked(s.ctx, false, budget)
+					skips, startErr = s.automaticStartLocked(budget)
 					skipped = append(skipped, skips...)
 					if startErr != nil {
 						if s.onAutomaticPlaybackFailure != nil {
@@ -1082,7 +1140,7 @@ func (s *Supervisor) advanceLocked(budget *startBudget, wasPaused bool) []Skippe
 		}
 		limit := after(advanceNoticeLimit, flushNotices)
 		var startErr error
-		skipped, startErr = s.startLocked(s.ctx, false, budget)
+		skipped, startErr = s.automaticStartLocked(budget)
 		limit.Stop()
 		flushNotices()
 		if err := startErr; err != nil {
@@ -1167,7 +1225,8 @@ func (s *Supervisor) advanceOnInputEnd(p Playback, budget *startBudget) bool {
 	if err == nil || (inputErr != nil && errors.Is(err, inputErr)) {
 		logger.InfoContext(s.ctx, "bot music playback ended", "class", "eof", "detail", "eof")
 	} else {
-		logger.WarnContext(s.ctx, "bot music playback ended", "class", FailureClass(err), "detail", endDetail(err), "error_class", helper.Class(err))
+		class, detail, err := s.playbackEndLocked(err)
+		s.logPlaybackEnd(logger, err, class, detail)
 	}
 	return true
 }

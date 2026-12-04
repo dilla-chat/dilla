@@ -348,7 +348,7 @@ func main() {
 	// default action (exit) cannot end a Bot that dillad nudges while it starts.
 	reload := make(chan os.Signal, 1)
 	signal.Notify(reload, syscall.SIGHUP)
-	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	logger := installBotLogger(os.Stderr)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// The service takes its configuration from dillad's supervisor (its environment, fd 3 and its state directory) or,
@@ -371,6 +371,15 @@ func main() {
 		stop()
 		os.Exit(1)
 	}
+}
+
+// installBotLogger is the Bot's one log format (live bugs 2026-12-04): slog JSON to w, installed as slog's default so
+// every line that falls back to slog.Default, slog's package functions or the log package is JSON with its level and
+// fields, not Go's text format.
+func installBotLogger(w io.Writer) *slog.Logger {
+	logger := slog.New(slog.NewJSONHandler(w, nil))
+	slog.SetDefault(logger)
+	return logger
 }
 
 func runVersionCommand(args []string, stdout io.Writer) bool {
