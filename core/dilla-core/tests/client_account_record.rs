@@ -1254,10 +1254,300 @@ fn verified_never_crosses_a_key_change() {
         (k1.umk(), 0, Some(k2.umk())),
         "A stays unverified"
     );
+    // The pending change is asserted again above B's stamp: the clock rose to it, and the
+    // re-assertion ticks at A's time.
     assert_eq!(
         verified_rows(&a.core.account_section_body(VERIFIED).expect("body")),
-        own_row,
-        "A's next body carries verified = 0 for K2"
+        vec![(PEER, k2.umk(), 0, NOW_MS + 20_000, 1)],
+        "A's next body carries verified = 0 for K2, newer than B's verification"
+    );
+    assert_eq!(
+        a.core.account_section_dirty().expect("dirty"),
+        vec![VERIFIED]
+    );
+}
+
+/// Review fix round 1: a verification for a key other than the one pinned now is never taken,
+/// though newer.
+#[test]
+fn a_verification_of_another_key_than_the_pinned_one_is_refused() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let (k1, k2) = (Keys::new(0x31), Keys::new(0x32));
+    a.core
+        .ingest_device_list(&PEER, &k2.push(PEER), NOW)
+        .expect("K2 pinned on first sight");
+    let body = verified_body(&[(PEER, k1.umk(), 1, NOW_MS + 10_000, 0)]);
+    ship(&mut b, &mut a, VERIFIED, 1, &body, NOW_MS + 20_000)
+        .expect("apply")
+        .expect("above the floor");
+    assert_eq!(pin(&a, &PEER), (k2.umk(), 0, None), "K2 stays unverified");
+}
+
+/// Review fix round 1: a verification for a contact this device has not pinned is kept, and
+/// applies once the contact is pinned under that key.
+#[test]
+fn a_verification_for_a_contact_pinned_later_applies_on_pinning() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let k1 = Keys::new(0x31);
+    let body = verified_body(&[(PEER, k1.umk(), 1, NOW_MS + 10, 0)]);
+    ship(&mut b, &mut a, VERIFIED, 1, &body, NOW_MS + 20)
+        .expect("apply")
+        .expect("above the floor");
+    a.core
+        .ingest_device_list(&PEER, &k1.push(PEER), NOW + 1)
+        .expect("K1 pinned");
+    assert_eq!(pin(&a, &PEER), (k1.umk(), 1, None), "verified on pinning");
+}
+
+/// Review fix round 1: entries this device cannot apply travel on in its next upload, so a new
+/// device's first upload never erases the account's verifications.
+#[test]
+fn an_upload_relays_entries_this_device_cannot_apply() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let rows = vec![
+        ([0x71; 16], [0x11; 32], 1, NOW_MS + 10, 0),
+        ([0x72; 16], [0x12; 32], 0, NOW_MS + 11, 2),
+    ];
+    ship(
+        &mut b,
+        &mut a,
+        VERIFIED,
+        1,
+        &verified_body(&rows),
+        NOW_MS + 20,
+    )
+    .expect("apply")
+    .expect("above the floor");
+    assert_eq!(
+        verified_rows(&a.core.account_section_body(VERIFIED).expect("body")),
+        rows
+    );
+}
+
+/// Review fix round 1: a synced-looking key this release does not know is relayed but not
+/// handed to the client; a per-device key is neither.
+#[test]
+fn an_unknown_synced_key_is_relayed_but_not_applied() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let mut e = Encoder::new();
+    e.array(2);
+    e.array(4)
+        .text("theme.future")
+        .uint(NOW_MS)
+        .uint(0)
+        .text("dusk");
+    e.array(4)
+        .text("voice.input")
+        .uint(NOW_MS)
+        .uint(0)
+        .text("mic");
+    let changed = ship(&mut b, &mut a, SETTINGS, 1, &e.into_vec(), NOW_MS + 1)
+        .expect("apply")
+        .expect("above the floor");
+    assert_eq!(
+        changed_settings(&changed),
+        vec![],
+        "nothing the client applies"
+    );
+    assert_eq!(
+        settings_rows(&a.core.account_section_body(SETTINGS).expect("body")),
+        vec![(
+            "theme.future".to_owned(),
+            NOW_MS,
+            0,
+            Some("dusk".to_owned())
+        )]
+    );
+}
+
+/// Review fix round 1: a marker moved back stays on this device when the old maximum arrives
+/// again; a newer one moves it.
+#[test]
+fn a_marker_moved_back_stays_local_across_a_merge() {
+    let (mut a, _rk) = ready_core_with_key(0x42, "alice");
+    {
+        let c = a.probe.lock().expect("lock");
+        c.execute(
+            "INSERT INTO app_groups (group_id, kind, target_id, state, next_seq) \
+             VALUES (?1, 1, ?2, 2, 101)",
+            rusqlite::params![GROUP_A.as_slice(), [0x63u8; 16].as_slice()],
+        )
+        .expect("a group with 100 rows");
+    }
+    a.core.mark_read(&GROUP_A, 50, 10).expect("read to 50");
+    a.core
+        .set_read_marker(&GROUP_A, 40, 11)
+        .expect("mark unread");
+    assert_eq!(a.core.read_marker(&GROUP_A).expect("marker"), 40);
+    a.core
+        .account_section_merge(READ, &read_body(&[(GROUP_A, 50, 10)], &[]), NOW_MS)
+        .expect("merge");
+    assert_eq!(
+        a.core.read_marker(&GROUP_A).expect("marker"),
+        40,
+        "stays local"
+    );
+    a.core
+        .account_section_merge(READ, &read_body(&[(GROUP_A, 60, 12)], &[]), NOW_MS)
+        .expect("merge");
+    assert_eq!(a.core.read_marker(&GROUP_A).expect("marker"), 60);
+}
+
+/// Review fix round 1: two devices that hold the same entries at an equal stamp settle on the same
+/// one, whichever order they merge in.
+#[test]
+fn equal_stamps_converge_in_either_order() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let x = setting_body("density", NOW_MS, 4, "cozy");
+    let y = setting_body("density", NOW_MS, 4, "compact");
+    let bx = blocks_body(&[(PEER, NOW_MS, 4, None)]);
+    let by = blocks_body(&[(PEER, NOW_MS, 4, Some(NOW))]);
+    for (kind, first, second) in [(SETTINGS, &x, &y), (BLOCKS, &bx, &by)] {
+        a.core
+            .account_section_merge(kind, first, NOW_MS)
+            .expect("A");
+        a.core
+            .account_section_merge(kind, second, NOW_MS)
+            .expect("A");
+        b.core
+            .account_section_merge(kind, second, NOW_MS)
+            .expect("B");
+        b.core
+            .account_section_merge(kind, first, NOW_MS)
+            .expect("B");
+        assert_eq!(
+            a.core.account_section_body(kind).expect("A"),
+            b.core.account_section_body(kind).expect("B"),
+            "kind {kind}"
+        );
+    }
+    assert_eq!(blocked(&a), blocked(&b));
+}
+
+/// Review fix round 1 (minor 2): a local change made after a merge orders after the merged entry,
+/// even when the device's time is behind it.
+#[test]
+fn a_local_change_after_a_merge_orders_after_it() {
+    let (mut a, _rk) = ready_core_with_key(0x42, "alice");
+    a.core
+        .account_section_merge(
+            SETTINGS,
+            &setting_body("density", NOW_MS + 50_000, 3, "cozy"),
+            NOW_MS + 60_000,
+        )
+        .expect("merge");
+    a.core
+        .sync_setting_record("density", Some("compact"), NOW_MS)
+        .expect("record");
+    assert_eq!(
+        settings_rows(&a.core.account_section_body(SETTINGS).expect("body")),
+        vec![(
+            "density".to_owned(),
+            NOW_MS + 50_000,
+            4,
+            Some("compact".to_owned())
+        )]
+    );
+}
+
+/// Review fix round 1: turning sync on seeds the device's settings below every stamp, so the
+/// account's existing settings win.
+#[test]
+fn turning_sync_on_does_not_overwrite_the_accounts_settings() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    a.core
+        .sync_setting_record("density", Some("cozy"), NOW_MS)
+        .expect("A records");
+    b.core
+        .sync_setting_seed("density", "compact")
+        .expect("B seeds");
+    b.core
+        .sync_setting_seed("reduceMotion", "1")
+        .expect("B seeds");
+    assert_eq!(
+        b.core.account_section_dirty().expect("dirty"),
+        vec![SETTINGS]
+    );
+    assert_eq!(
+        code(b.core.sync_setting_seed("voice.input", "mic")),
+        "E_CORE_INPUT"
+    );
+    let body = a.core.account_section_body(SETTINGS).expect("A's body");
+    let changed = ship(&mut a, &mut b, SETTINGS, 1, &body, NOW_MS + 1)
+        .expect("apply")
+        .expect("above the floor");
+    assert_eq!(
+        changed_settings(&changed),
+        vec![("density".to_owned(), Some("cozy".to_owned()))]
+    );
+    // A seed never replaces an entry.
+    b.core.sync_setting_seed("density", "roomy").expect("no-op");
+    assert_eq!(
+        settings_rows(&b.core.account_section_body(SETTINGS).expect("body")),
+        vec![
+            ("density".to_owned(), NOW_MS, 0, Some("cozy".to_owned())),
+            ("reduceMotion".to_owned(), 0, 0, Some("1".to_owned())),
+        ]
+    );
+}
+
+/// Review fix round 1: a heavy reader's READ body is a bounded subset, newest first, so it still
+/// seals, and the newest markers sync.
+#[test]
+fn a_heavy_reader_still_seals_its_read_markers() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    {
+        let mut c = a.probe.lock().expect("lock");
+        let tx = c.transaction().expect("tx");
+        for i in 0..20_000u32 {
+            let mut g = [0u8; 16];
+            g[..4].copy_from_slice(&i.to_be_bytes());
+            tx.execute(
+                "INSERT INTO app_read_state (group_id, last_read_seq, last_read_at) VALUES (?1, ?2, ?3)",
+                rusqlite::params![g.as_slice(), 1000 + i64::from(i), 1_000_000 + i64::from(i)],
+            )
+            .expect("group marker");
+            let mut r = [0xffu8; 16];
+            r[..4].copy_from_slice(&i.to_be_bytes());
+            tx.execute(
+                "INSERT INTO app_thread_read_state (group_id, root, last_read_seq, last_read_at) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    g.as_slice(),
+                    r.as_slice(),
+                    2000 + i64::from(i),
+                    1_000_000 + i64::from(i)
+                ],
+            )
+            .expect("thread marker");
+        }
+        tx.commit().expect("commit");
+    }
+    let body = a.core.account_section_body(READ).expect("body");
+    assert!(body.len() <= 192 << 10, "within the budget: {}", body.len());
+    let stored = a
+        .core
+        .account_section_seal(READ, 1, &body, NOW_MS)
+        .expect("a heavy reader still seals");
+    b.core
+        .account_section_apply(READ, &stored, 1, NOW_MS)
+        .expect("apply")
+        .expect("above the floor");
+    let newest = 19_999u32.to_be_bytes();
+    let mut g = [0u8; 16];
+    g[..4].copy_from_slice(&newest);
+    let mut r = [0xffu8; 16];
+    r[..4].copy_from_slice(&newest);
+    assert_eq!(b.core.read_marker(&g).expect("marker"), 1000 + 19_999);
+    assert_eq!(
+        b.core.thread_read_marker(&g, &r).expect("thread"),
+        2000 + 19_999
+    );
+    let oldest = [0u8; 16];
+    assert_eq!(
+        b.core.read_marker(&oldest).expect("marker"),
+        0,
+        "the oldest stay local"
     );
 }
 
@@ -1284,6 +1574,12 @@ fn a_newer_unverify_wins() {
         1,
         "a newer verify of the same key does"
     );
+    // Un-verifying is always safe: a newer unverify of any key clears the flag.
+    let body = verified_body(&[(PEER, [0x99; 32], 0, NOW_MS + 40, 0)]);
+    ship(&mut b, &mut a, VERIFIED, 5, &body, NOW_MS + 100_000)
+        .expect("apply")
+        .expect("above the floor");
+    assert_eq!(pin(&a, &PEER).1, 0, "a newer unverify of another key");
 }
 
 /// Controller ruling A: the floor raise and the merge are one write unit. A section that opens
@@ -1382,6 +1678,13 @@ fn an_own_upload_raises_the_floor() {
         "its own section served back is at the floor"
     );
     assert_eq!(blocked(&a), Vec::<[u8; 16]>::new());
+    a.core
+        .account_section_uploaded(BLOCKS, 2)
+        .expect("a repeat for a version at the floor is a no-op");
+    a.core
+        .account_section_uploaded(BLOCKS, 1)
+        .expect("and so is one below it");
+    assert_eq!(floor_version(&a, BLOCKS), Some(2));
     assert_eq!(
         code(a.core.account_section_uploaded(BLOCKS, 9)),
         "E_CORE_INPUT",

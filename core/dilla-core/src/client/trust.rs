@@ -404,6 +404,33 @@ fn record_key_change(
     Ok(())
 }
 
+/// After a pin write (first sight, or a pending change ending), applies a synced verification
+/// this device kept before it could: only `verified = 1` for exactly the pinned key with no change
+/// pending (the safe direction, as the merge's). Raises the trust generation when it applies.
+fn apply_stored_verification(
+    c: &rusqlite::Connection,
+    user: &[u8; 16],
+    pin: &Pin,
+) -> Result<(), StorageError> {
+    if pin.changed.is_none()
+        && !pin.verified
+        && let Some((umk, true)) = super::account_record::stored_verification(c, user)?
+        && umk == pin.umk
+        && own_user_key(c)?.is_none_or(|(own, _)| own != *user)
+    {
+        write_pin(
+            c,
+            user,
+            &Pin {
+                verified: true,
+                ..*pin
+            },
+        )?;
+        bump_generation(c)?;
+    }
+    Ok(())
+}
+
 /// The own account's pin: this device's own credential's UMK, verified, with no pending change.
 /// The client holds the ground truth for itself, so the own key is never taken on first use
 /// from what the instance serves. Written at signup, at enrolment and at every open.
@@ -496,6 +523,7 @@ fn repin(
     if let Some(pin) = next.filter(|p| prior != Some(*p)) {
         write_pin(c, user, &pin)?;
         record_key_change(c, user, prior, &pin, now)?;
+        apply_stored_verification(c, user, &pin)?;
         if prior.is_some() {
             bump_generation(c)?;
         }
@@ -2343,6 +2371,7 @@ impl ClientCore {
                 };
                 write_pin(c, requested_user, &pin)?;
                 record_key_change(c, requested_user, prior, &pin, now)?;
+                apply_stored_verification(c, requested_user, &pin)?;
                 c.execute("INSERT INTO app_device_lists(user_id,version,list,umk_pub,ssk_pub,credential) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(user_id) DO UPDATE SET version=excluded.version,list=excluded.list,umk_pub=excluded.umk_pub,ssk_pub=excluded.ssk_pub,credential=excluded.credential",params![validated.user_id.as_slice(),validated.version as i64,head_list,validated.umk_pub.as_slice(),validated.ssk_pub.as_slice(),validated.credential])?;
                 // Re-review M-A (task 20b): a leaf ingest that reaches a Bot's marked head clears the mark.
                 super::bot_command::clear_reached_behind(c, requested_user)?;

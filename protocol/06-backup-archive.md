@@ -178,18 +178,29 @@ verified (7) = [[user_id (bstr 16), umk_pub (bstr 32), verified (0 / 1), hlc_wal
 ```
 
 Each entry's stamp is the clock tick of the device that made the change, at that device's real time.
-A `null` value is a tombstone (a cleared setting, a lifted block). Only the synced settings travel:
-`density`, `reduceMotion`, `notify.default`, `notify.sounds`, `keys.mute`, `keys.deafen`,
+A `null` value is a tombstone (a cleared setting, a lifted block). A device writes only the synced
+settings: `density`, `reduceMotion`, `notify.default`, `notify.sounds`, `keys.mute`, `keys.deafen`,
 `voice.pttChord`, and keys under `notify.mute.channel.` and `notify.mute.community.`. Per-device
 settings (other `voice.*`, `layout.*`, `keys.global*`, `notify.desktop`, `drafts.*`) are never
-written, and a reader skips any setting key outside the list. A key is at most 128 bytes and a
-value at most 1024.
+written, stored or relayed. A key is at most 128 bytes and a value at most 1024.
+
+**The read body is bounded.** A device's read markers are ranked by `(last_read_at` descending,
+then key ascending), and the body holds the leading ones while their encoded entries fit 192 KiB,
+emitted in key order. The rest stay on the device: a merge only raises markers, so a marker left
+out deletes nothing elsewhere.
 
 **Applying.** A fetched section is opened and merged in one transaction with the floor raise: a
 body that is malformed, repeats a key, or holds any entry stamp outside the clock bounds is refused
 whole (`E_CORE_INPUT`), and the floor does not move, so the same version can apply on a later
 fetch. When a device's own upload of a section succeeds, its floor for that kind rises to the
-uploaded section's stamp, so a stale copy the instance serves later is not applied.
+uploaded section's stamp, so a stale copy the instance serves later is not applied; confirming an
+upload again for a version at or below the floor changes nothing.
+
+**Relaying.** Each upload is the writer's whole section and replaces the instance's copy, so a
+device keeps every well-formed entry it merges, last writer wins, whether or not the entry takes
+effect on it: a verification for a contact it has not pinned, a setting key its release does not
+know. Only the local effect is gated, and the entries travel on in its next upload. Merging moves
+the clock up to the newest stamp it stored, so a later local change orders after it.
 
 **Merging.**
 
@@ -199,18 +210,27 @@ uploaded section's stamp, so a stale copy the instance serves later is not appli
   only when it is above that highest synced marker.
 - Settings and blocks: last writer wins per key by `(hlc_wall_ms, hlc_counter)`; at an equal stamp,
   by the value (a tombstone lowest, then the value's bytes), so every device settles on the same
-  entry. The changed settings are handed to the client to apply.
-- Verifications move only in the safe direction (security-monotone trust):
-  - a remote `verified = 0` for the pinned `umk_pub` applies whenever it is newer than the local
-    entry;
-  - a remote `verified = 1` applies only when its `umk_pub` is the pinned one, no key change is
-    pending, and it is newer than the local entry;
-  - a local key change writes `verified = 0` for the new key with a fresh stamp, and so un-verifies
-    on every device; a remote `verified = 1` for the old key never crosses it.
+  entry. Equal stamps arise from two devices' ticks in the same millisecond, or from a counter
+  saturated at 2^32 − 1 (a local change is never refused for the clock; while the counter is at
+  its cap, each change takes the same stamp and the value order settles it). The changed synced
+  settings are handed to the client to apply.
+- Verifications move only in the safe direction (security-monotone trust). A remote entry is taken
+  only when its stamp is strictly newer than the stored one; at an equal stamp the stored entry
+  stays, since a value order must never turn a verification on.
+  - Un-verifying is always safe: a newer `verified = 0`, for any key, clears the local flag.
+  - A newer `verified = 1` takes effect only when its `umk_pub` is the pinned one and no key
+    change is pending. One for a contact not yet pinned takes effect when the contact is pinned
+    under exactly that key with no change pending.
+  - A local key change writes `verified = 0` for the new key with a fresh stamp, and so un-verifies
+    on every device. While it is pending, a newer entry about any other state of that contact
+    never crosses it: the device writes its `verified = 0` for the pending key again, stamped above
+    that entry.
 - Entries naming the own account are skipped.
 
 Blocks and verifications a device held before account sync are seeded once at stamp `(0, 0)`, so
-any change made since on any device orders after them.
+any change made since on any device orders after them. Turning sync on seeds the device's synced
+settings the same way, and only for keys the account holds no entry for, so it never overwrites
+the account's settings.
 
 ## Archive
 
