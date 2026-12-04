@@ -5024,7 +5024,7 @@ fn row_focused(cx: &mut VisualTestContext, user: UserId) -> bool {
     })
 }
 
-/// Jonas (2026-12-04, Casa Bonita → thim, Mr. Kim…): a right-click on a person under a voice row opens their person menu,
+/// Jonas (2026-12-04, a live report from the sidebar): a right-click on a person under a voice row opens their person menu,
 /// with their volume and Mute for me, though no stage is open. Profile is the stage's card, so the sidebar leaves it out.
 #[gpui::test]
 fn a_right_click_on_a_voice_person_row_opens_their_menu(cx: &mut TestAppContext) {
