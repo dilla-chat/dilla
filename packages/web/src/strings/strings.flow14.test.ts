@@ -35,8 +35,12 @@ describe('flow 14 (v0.1.0-web3.9, layout grammar, Discord layout and the built-i
       for (const f of FORBIDDEN as { word: string; re: RegExp }[]) expect(f.re.test(value), `${key}: ${f.word}`).toBe(false);
     }
     const listed = new Set(pairs.map(([key]) => key));
+    // Keys added after flow 14 by a desktop fix, not part of the flow's copy: afk.awayPerson is how a screen reader reads
+    // a person row under the desktop's AFK row (live bug T8, 2026-12-04).
+    const later = new Set(['afk.awayPerson']);
     const added = Object.keys(en).filter(k => /^(afk|layout|home)\./.test(k));
-    expect(added.filter(k => !listed.has(k))).toEqual([]);
+    expect(added.filter(k => !listed.has(k) && !later.has(k))).toEqual([]);
+    for (const key of later) expect(table[key], key).toBeDefined();
   });
   it('sections: States, Keyboard map, Focus rules and Announcements have content, and States has 20 or more rows', () => {
     const body = (title: string) => {
