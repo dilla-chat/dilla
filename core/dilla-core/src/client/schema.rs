@@ -152,9 +152,15 @@ pub(super) const K_BACKUP: &str = "k_backup";
 ///   floor per section kind and the hybrid logical clock (protocol/06 § Account record).
 /// - `app_sync_keys` (`ACCOUNT_RECORD_SCHEMA`): each synced entry with its clock stamp, per section
 ///   kind; a NULL value is a tombstone. For read markers, the highest marker synced per group or
-///   thread (stamp 0). Seeded once (meta `sync_keys_v1`).
+///   thread, with `(last_read_seq, last_read_at)` in the stamp columns. Seeded once (meta
+///   `sync_keys_v1`); held to each section's budget, with the newest stamp pruned per kind in
+///   meta `sync_pruned_<kind>`.
 /// - `app_sync_dirty` (`ACCOUNT_RECORD_SCHEMA`): per kind, the local changes counted, those the
 ///   last confirmed upload covered, and the last seal (its stamp and the changes it covered).
+/// - `app_sync_applied` (`ACCOUNT_RECORD_SCHEMA`): synced settings that became applicable outside
+///   a merge, drained by `account_sync_take_applied`. The `app_sync_group_known_*` triggers fill
+///   it when a group row appears or returns from left (its channel's and community's stored live
+///   mutes), and seed the group's and its threads' read markers from the stored ones.
 ///
 /// `APP_SCHEMA` runs on v1 and v2 stores before their migrations, so indexes naming migrated
 /// columns are created by `APP_INDEXES_V3` afterwards.
@@ -593,6 +599,61 @@ CREATE TABLE IF NOT EXISTS app_sync_dirty (
   sealed_wall    INTEGER,
   sealed_counter INTEGER
 );
+CREATE TABLE IF NOT EXISTS app_sync_applied (
+  k TEXT PRIMARY KEY,
+  v BLOB
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS app_groups_by_community ON app_groups (community_id) WHERE state <> 4;
+CREATE TRIGGER IF NOT EXISTS app_sync_group_known_insert AFTER INSERT ON app_groups
+  WHEN NEW.state <> 4
+  BEGIN
+    INSERT INTO app_sync_applied (k, v)
+      SELECT CAST(key AS TEXT), value FROM app_sync_keys
+      WHERE kind = 4 AND value IS NOT NULL
+        AND (key = CAST('notify.mute.channel.' || lower(hex(NEW.target_id)) AS BLOB)
+          OR (NEW.community_id IS NOT NULL
+              AND key = CAST('notify.mute.community.' || lower(hex(NEW.community_id)) AS BLOB)))
+      ON CONFLICT (k) DO UPDATE SET v = excluded.v;
+    INSERT INTO app_read_state (group_id, last_read_seq, last_read_at)
+      SELECT NEW.group_id, hlc_wall_ms, hlc_counter FROM app_sync_keys
+      WHERE kind = 5 AND key = NEW.group_id
+      ON CONFLICT (group_id) DO UPDATE SET
+        last_read_at = CASE WHEN excluded.last_read_seq > last_read_seq
+          THEN excluded.last_read_at ELSE last_read_at END,
+        last_read_seq = MAX(last_read_seq, excluded.last_read_seq);
+    INSERT INTO app_thread_read_state (group_id, root, last_read_seq, last_read_at)
+      SELECT NEW.group_id, substr(key, 17, 16), hlc_wall_ms, hlc_counter FROM app_sync_keys
+      WHERE kind = 5 AND length(key) = 32 AND substr(key, 1, 16) = NEW.group_id
+      ON CONFLICT (group_id, root) DO UPDATE SET
+        last_read_at = CASE WHEN excluded.last_read_seq > last_read_seq
+          THEN excluded.last_read_at ELSE last_read_at END,
+        last_read_seq = MAX(last_read_seq, excluded.last_read_seq);
+  END;
+CREATE TRIGGER IF NOT EXISTS app_sync_group_known_update AFTER UPDATE OF state ON app_groups
+  WHEN OLD.state = 4 AND NEW.state <> 4
+  BEGIN
+    INSERT INTO app_sync_applied (k, v)
+      SELECT CAST(key AS TEXT), value FROM app_sync_keys
+      WHERE kind = 4 AND value IS NOT NULL
+        AND (key = CAST('notify.mute.channel.' || lower(hex(NEW.target_id)) AS BLOB)
+          OR (NEW.community_id IS NOT NULL
+              AND key = CAST('notify.mute.community.' || lower(hex(NEW.community_id)) AS BLOB)))
+      ON CONFLICT (k) DO UPDATE SET v = excluded.v;
+    INSERT INTO app_read_state (group_id, last_read_seq, last_read_at)
+      SELECT NEW.group_id, hlc_wall_ms, hlc_counter FROM app_sync_keys
+      WHERE kind = 5 AND key = NEW.group_id
+      ON CONFLICT (group_id) DO UPDATE SET
+        last_read_at = CASE WHEN excluded.last_read_seq > last_read_seq
+          THEN excluded.last_read_at ELSE last_read_at END,
+        last_read_seq = MAX(last_read_seq, excluded.last_read_seq);
+    INSERT INTO app_thread_read_state (group_id, root, last_read_seq, last_read_at)
+      SELECT NEW.group_id, substr(key, 17, 16), hlc_wall_ms, hlc_counter FROM app_sync_keys
+      WHERE kind = 5 AND length(key) = 32 AND substr(key, 1, 16) = NEW.group_id
+      ON CONFLICT (group_id, root) DO UPDATE SET
+        last_read_at = CASE WHEN excluded.last_read_seq > last_read_seq
+          THEN excluded.last_read_at ELSE last_read_at END,
+        last_read_seq = MAX(last_read_seq, excluded.last_read_seq);
+  END;
 ";
 
 /// The rows that mention this account, by group and by arrival (batch 4 final wave, I7/T3): `activity()`'s thread

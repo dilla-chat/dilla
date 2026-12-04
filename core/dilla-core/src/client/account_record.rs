@@ -516,6 +516,40 @@ impl ClientCore {
         })
     }
 
+    /// Synced settings that became applicable outside a merge, as `[[key, value|null]…]` in key
+    /// order, and clears them. A mute synced for a channel or community this device did not know
+    /// is kept, not handed out; when a group of that channel or community appears (or returns
+    /// from left), its live mutes are queued here. The client drains this after group changes, as
+    /// it applies what `account_section_apply` returns.
+    pub fn account_sync_take_applied(&mut self) -> Result<Vec<u8>, ClientError> {
+        self.write(|_, u| {
+            u.with_conn(|c| {
+                let rows: Vec<(String, Option<Vec<u8>>)> = {
+                    let mut stmt = c.prepare("SELECT k, v FROM app_sync_applied ORDER BY k")?;
+                    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .collect::<Result<_, _>>()?
+                };
+                c.execute("DELETE FROM app_sync_applied", [])?;
+                let mut e = Encoder::new();
+                e.array(rows.len());
+                for (k, v) in &rows {
+                    e.array(2).text(k);
+                    match v.as_deref().map(core::str::from_utf8) {
+                        Some(Ok(v)) => e.text(v),
+                        Some(Err(_)) => {
+                            return Err(StorageError::Codec(
+                                "app_sync_applied is malformed".into(),
+                            ));
+                        }
+                        None => e.null(),
+                    };
+                }
+                Ok(e.into_vec())
+            })
+            .map_err(Into::into)
+        })
+    }
+
     /// The section kinds changed on this device since their last confirmed upload, ascending, one
     /// byte each.
     pub fn account_section_dirty(&self) -> Result<Vec<u8>, ClientError> {
@@ -881,7 +915,7 @@ pub(super) fn record_read(
     if seq <= synced_read(c, &key)? {
         return Ok(());
     }
-    put_entry(c, READ, &key, 0, 0, Some(&read_value(seq, at)))?;
+    put_entry(c, READ, &key, seq, at, Some(&read_value(seq, at)))?;
     bump_changes(c, READ)
 }
 
@@ -969,7 +1003,7 @@ fn str_len(n: usize) -> usize {
 /// Whether `group` is one this device holds (a row in `app_groups`).
 fn holds_group(c: &rusqlite::Connection, group: &[u8]) -> Result<bool, StorageError> {
     Ok(c.query_row(
-        "SELECT EXISTS (SELECT 1 FROM app_groups WHERE group_id = ?1)",
+        "SELECT EXISTS (SELECT 1 FROM app_groups WHERE group_id = ?1 AND state <> 4)",
         [group],
         |r| r.get(0),
     )?)
@@ -1052,7 +1086,7 @@ fn known_mute(c: &rusqlite::Connection, key: &str) -> Result<bool, StorageError>
         *byte = (nibble(bytes[2 * i]) << 4) | nibble(bytes[2 * i + 1]);
     }
     Ok(c.query_row(
-        &format!("SELECT EXISTS (SELECT 1 FROM app_groups WHERE {column} = ?1)"),
+        &format!("SELECT EXISTS (SELECT 1 FROM app_groups WHERE {column} = ?1 AND state <> 4)"),
         [id.as_slice()],
         |r| r.get(0),
     )?)
@@ -1169,7 +1203,11 @@ fn select_body(c: &rusqlite::Connection, kind: u8) -> Result<Selected, StorageEr
     for (key, wall, counter, value) in &rows {
         let stamp = uint_len(*wall) + uint_len(*counter);
         let (tier, size) = match kind {
-            BLOCKS => (0, 1 + str_len(16) + stamp + 9),
+            BLOCKS => {
+                let user: [u8; 16] = key.as_slice().try_into().map_err(|_| bad())?;
+                let known = super::trust::sync_pin(c, &user)?.is_some();
+                (u8::from(!known), 1 + str_len(16) + stamp + 9)
+            }
             SETTINGS => {
                 let k = core::str::from_utf8(key).map_err(|_| bad())?;
                 let v = value.as_ref().map_or(1, |v| str_len(v.len()));
@@ -1447,7 +1485,7 @@ fn merge_parsed(
                 }
                 // A read time is never ranked ahead of the reader's own time.
                 let at = (*at).min(now_ms);
-                put_entry(c, READ, &key, 0, 0, Some(&read_value(*seq, at)))?;
+                put_entry(c, READ, &key, *seq, at, Some(&read_value(*seq, at)))?;
                 // Only a group this device holds gets a local marker; any other marker is kept
                 // and relayed (and bounded by the body's budget).
                 if !holds_group(c, group)? {
@@ -1494,17 +1532,13 @@ fn merge_parsed(
                 }
                 put_entry(c, BLOCKS, user, *wall, *counter, value)?;
                 newest = newest.max((*wall, *counter));
-                match since {
-                    Some(since) => c.execute(
-                        "INSERT INTO app_blocked_users (user_id, since) VALUES (?1, ?2) \
-                         ON CONFLICT (user_id) DO NOTHING",
-                        rusqlite::params![user.as_slice(), *since as i64],
-                    )?,
-                    None => c.execute(
-                        "DELETE FROM app_blocked_users WHERE user_id = ?1",
-                        [user.as_slice()],
-                    )?,
-                };
+                // A synced block takes effect only for a user this device knows (has pinned); for
+                // anyone else it is kept and relayed, and applies when they are pinned (`trust`),
+                // so a flood of blocks cannot grow the local block list. An unblock only ever
+                // shrinks it and always applies.
+                if since.is_none() || super::trust::sync_pin(c, user)?.is_some() {
+                    apply_block(c, user, *since)?;
+                }
             }
         }
         Parsed::Settings(rows) => {
@@ -1610,6 +1644,48 @@ fn merge_parsed(
         };
     }
     Ok(e.into_vec())
+}
+
+/// Applies a block (`since`) or an unblock (`None`) to this device's block list; a block already
+/// in place keeps its first `since`.
+fn apply_block(
+    c: &rusqlite::Connection,
+    user: &[u8; 16],
+    since: Option<u64>,
+) -> Result<(), StorageError> {
+    match since {
+        Some(since) => c.execute(
+            "INSERT INTO app_blocked_users (user_id, since) VALUES (?1, ?2) \
+             ON CONFLICT (user_id) DO NOTHING",
+            rusqlite::params![user.as_slice(), since as i64],
+        )?,
+        None => c.execute(
+            "DELETE FROM app_blocked_users WHERE user_id = ?1",
+            [user.as_slice()],
+        )?,
+    };
+    Ok(())
+}
+
+/// When `user` is pinned, applies the stored synced block entry for them, if any: a block kept
+/// while they were unknown takes effect, in the unit that pins them and so before anything they
+/// sent is shown.
+pub(super) fn apply_stored_block(
+    c: &rusqlite::Connection,
+    user: &[u8; 16],
+) -> Result<(), StorageError> {
+    match entry(c, BLOCKS, user)? {
+        Some((_, _, None)) => apply_block(c, user, None),
+        Some((_, _, Some(v))) if v.len() == 8 => apply_block(
+            c,
+            user,
+            Some(u64::from_be_bytes(
+                v.as_slice().try_into().expect("8 bytes"),
+            )),
+        ),
+        Some(_) => Err(StorageError::Codec("app_sync_keys is malformed".into())),
+        None => Ok(()),
+    }
 }
 
 /// The stored verification of `user`, `(umk, verified)`, for applying it when the contact is

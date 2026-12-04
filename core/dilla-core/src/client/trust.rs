@@ -524,6 +524,7 @@ fn repin(
         write_pin(c, user, &pin)?;
         record_key_change(c, user, prior, &pin, now)?;
         apply_stored_verification(c, user, &pin)?;
+        super::account_record::apply_stored_block(c, user)?;
         if prior.is_some() {
             bump_generation(c)?;
         }
@@ -2372,6 +2373,7 @@ impl ClientCore {
                 write_pin(c, requested_user, &pin)?;
                 record_key_change(c, requested_user, prior, &pin, now)?;
                 apply_stored_verification(c, requested_user, &pin)?;
+                super::account_record::apply_stored_block(c, requested_user)?;
                 c.execute("INSERT INTO app_device_lists(user_id,version,list,umk_pub,ssk_pub,credential) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(user_id) DO UPDATE SET version=excluded.version,list=excluded.list,umk_pub=excluded.umk_pub,ssk_pub=excluded.ssk_pub,credential=excluded.credential",params![validated.user_id.as_slice(),validated.version as i64,head_list,validated.umk_pub.as_slice(),validated.ssk_pub.as_slice(),validated.credential])?;
                 // Re-review M-A (task 20b): a leaf ingest that reaches a Bot's marked head clears the mark.
                 super::bot_command::clear_reached_behind(c, requested_user)?;

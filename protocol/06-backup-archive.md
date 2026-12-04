@@ -195,7 +195,7 @@ tiers, first kept first:
 - settings: the exact synced keys; mute keys naming a channel or community the device knows (a
   group of that channel or community); everything else, including mutes of channels or
   communities it does not know;
-- blocks: one tier;
+- blocks: users the device has pinned; then the others;
 - verifications: contacts the device has pinned (a pending change included); then the others.
 
 The store is held to the same budget: after each merge, every stored entry outside it is dropped,
@@ -209,13 +209,28 @@ stamp it ever dropped. A merge takes no entry for a key the device holds no entr
 stamp is at or below that watermark: it may be an entry the device dropped (an unblock, an
 unmute, an unverify), and an older relay must never bring the earlier state back, nor a stale
 verification upgrade trust. After a flood the watermark can be high, up to the reader's time plus
-the 24-hour skew; entries written since stay above it, since merging raises the local clock to
-the newest stored stamp and local changes tick above it, but older entries for keys the device
-never held are not taken until they are written again.
+the 24-hour skew. Entries written since stay above it on this device, since merging raises the
+local clock to the newest stored stamp and local changes tick above it, and on other devices once
+they have merged the flood; older entries for keys the device never held are not taken until they
+are written again.
 
-Only a mute naming a channel or community the device knows is handed to the client; any other is
-kept and relayed at the lowest tier. A read time from sync is taken as at most the reader's own
-time, and only a group the device holds gets a local marker from sync.
+**Effects wait until the device knows their subject.** A synced entry is always kept and relayed,
+but takes effect on the device only once it knows what the entry names, so a flood cannot grow
+the device's own lists:
+
+- A block takes effect only for a user the device has pinned; for anyone else it waits, and
+  applies in the same transaction that pins them, so it is in place before anything they sent is
+  shown (an unpinned sender's messages are held unshown until their device list validates). An
+  unblock only shrinks the list and always applies.
+- A verification takes effect as described under Merging, and one for a contact not yet pinned
+  when they are pinned.
+- A mute is handed to the client only for a channel or community the device knows (a group of
+  it that it has not left); any other waits at the lowest tier. When such a group appears or
+  returns, its stored live mutes are queued, and the client takes them with
+  `account_sync_take_applied` after group changes, as it applies what a merge returns.
+- A read marker becomes a local marker only for a group the device holds; when the group
+  appears, the stored markers for it and its threads become its local markers (the higher one
+  wins). A read time from sync is taken as at most the reader's own time.
 
 **Applying.** A fetched section is opened and merged in one transaction with the floor raise: a
 body that is malformed, repeats a key, or holds any entry stamp outside the clock bounds is refused

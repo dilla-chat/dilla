@@ -1022,6 +1022,7 @@ fn read_markers_merge_to_the_maximum() {
 #[test]
 fn an_unblock_on_one_device_beats_an_older_block() {
     let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    pin_peer(&mut a);
     a.core.block_user(&PEER, NOW).expect("A blocks");
     assert_eq!(
         blocks_rows(&a.core.account_section_body(BLOCKS).expect("body")),
@@ -1658,6 +1659,7 @@ fn a_newer_unverify_wins() {
 #[test]
 fn a_section_that_does_not_merge_leaves_the_floor_unmoved() {
     let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    pin_peer(&mut a);
     let before = sync_rows(&a);
     assert_eq!(
         code(ship(
@@ -2239,5 +2241,127 @@ fn a_flood_of_random_mutes_and_blocks_keeps_the_store_bounded() {
             .iter()
             .any(|r| r.0 == honest_user),
         "the own newest block stays"
+    );
+}
+
+// ---- Task 6 review fix round 4 ----
+
+/// Pins PEER under K1 on `core`, as a device that has met them.
+fn pin_peer(core: &mut Core) {
+    core.core
+        .ingest_device_list(&PEER, &Keys::new(0x31).push(PEER), NOW)
+        .expect("PEER pinned");
+}
+
+/// Fix round 4: a synced block for a user this device has not met is kept, and takes effect in
+/// the unit that pins them.
+#[test]
+fn a_synced_block_for_an_unknown_user_applies_when_they_are_pinned() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let body = blocks_body(&[(PEER, NOW_MS, 0, Some(NOW))]);
+    ship(&mut b, &mut a, BLOCKS, 1, &body, NOW_MS + 1)
+        .expect("apply")
+        .expect("above the floor");
+    assert_eq!(
+        blocked(&a),
+        Vec::<[u8; 16]>::new(),
+        "not applied for an unknown user"
+    );
+    assert_eq!(
+        blocks_rows(&a.core.account_section_body(BLOCKS).expect("body")),
+        vec![(PEER, NOW_MS, 0, Some(NOW))],
+        "kept and relayed"
+    );
+    pin_peer(&mut a);
+    assert_eq!(blocked(&a), vec![PEER], "applied on pinning");
+}
+
+/// Fix round 4: a flood of blocks for users this device has not met leaves its block list as it
+/// was.
+#[test]
+fn a_flood_of_unknown_blocks_leaves_the_local_block_list_unchanged() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let honest = [0x5e; 16];
+    a.core.block_user(&honest, NOW).expect("block");
+    for v in 1..=2u64 {
+        let flood: Vec<_> = (0..4000u64)
+            .map(|i| (id(0xe0 + v as u8, i), NOW_MS + v * 10_000 + i, 0, Some(NOW)))
+            .collect();
+        ship(
+            &mut b,
+            &mut a,
+            BLOCKS,
+            v,
+            &blocks_body(&flood),
+            NOW_MS + 30_000,
+        )
+        .expect("apply")
+        .expect("above the floor");
+    }
+    assert_eq!(blocked(&a), vec![honest]);
+}
+
+/// Fix round 4: a mute synced before its channel is known is handed to the client once a group of
+/// that channel appears, once.
+#[test]
+fn a_mute_synced_before_the_channel_is_known_is_delivered_when_it_appears() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let channel = [0x6c; 16];
+    let muted = mute_key(&channel);
+    let changed = ship(
+        &mut b,
+        &mut a,
+        SETTINGS,
+        1,
+        &settings_body(&[(muted.clone(), NOW_MS, "1")]),
+        NOW_MS + 1,
+    )
+    .expect("apply")
+    .expect("above the floor");
+    assert_eq!(
+        changed_settings(&changed),
+        vec![],
+        "not yet: the channel is unknown"
+    );
+    assert_eq!(
+        changed_settings(&a.core.account_sync_take_applied().expect("take")),
+        vec![]
+    );
+    hold_channel(&a, &[0x6d; 16], &channel);
+    assert_eq!(
+        changed_settings(&a.core.account_sync_take_applied().expect("take")),
+        vec![(muted, Some("1".to_owned()))],
+        "delivered when the channel appears"
+    );
+    assert_eq!(
+        changed_settings(&a.core.account_sync_take_applied().expect("take")),
+        vec![],
+        "once"
+    );
+}
+
+/// Fix round 4: a read marker synced before its group is joined applies when the group appears.
+#[test]
+fn a_read_marker_synced_before_the_group_is_joined_applies_on_join() {
+    let (mut a, _rk) = ready_core_with_key(0x42, "alice");
+    a.core
+        .account_section_merge(
+            READ,
+            &read_body(&[(GROUP_A, 9, 100)], &[(GROUP_A, ROOT_A, 7, 100)]),
+            NOW_MS,
+        )
+        .expect("merge");
+    assert_eq!(
+        a.core.read_marker(&GROUP_A).expect("marker"),
+        0,
+        "not joined yet"
+    );
+    hold(&a, &GROUP_A);
+    assert_eq!(a.core.read_marker(&GROUP_A).expect("marker"), 9);
+    assert_eq!(
+        a.core
+            .thread_read_marker(&GROUP_A, &ROOT_A)
+            .expect("thread"),
+        7
     );
 }
