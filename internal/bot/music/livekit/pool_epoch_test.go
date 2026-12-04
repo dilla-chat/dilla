@@ -67,7 +67,7 @@ func TestQueuedTrackRekeysAfterAMemberLeaves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Session{sender: sender}
+	s := streamSession(sender, group, epochs.epoch)
 	caughtUp := 0
 	guards := CallGuards{CatchUp: func(context.Context, id.ID) error { caughtUp++; return nil }}
 	failures := 0
@@ -96,7 +96,7 @@ func TestATrackStopsWhenItsCallCannotBeFollowed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return &Session{sender: sender}, epochs
+		return streamSession(sender, group, epochs.epoch), epochs
 	}
 	t.Run("the Bot's own leaf was removed", func(t *testing.T) {
 		s, epochs := start(t)
@@ -191,7 +191,7 @@ func followRig(t *testing.T) (*Session, *movingEpochs, id.ID) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Session{sender: sender}, epochs, group
+	return streamSession(sender, group, epochs.epoch), epochs, group
 }
 
 // Fix round 2 (N1): a fresh join spares only the first publication its catch-up; the monitor's ticks always catch up.

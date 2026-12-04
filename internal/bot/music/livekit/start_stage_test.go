@@ -17,6 +17,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/bot/client"
 	"github.com/dilla-chat/dilla/internal/bot/music"
 	"github.com/dilla-chat/dilla/internal/bot/native"
+	"github.com/dilla-chat/dilla/internal/media"
 	"github.com/dilla-chat/dilla/internal/sframe"
 )
 
@@ -167,9 +168,9 @@ func (b *stageBackend) connect(ctx context.Context, call client.Call, disconnect
 	}
 	return b.poolBackendStub.connect(ctx, call, disconnected)
 }
-func (b *stageBackend) publish(room poolRoom, source sourceLifecycle, sender *sframe.Sender) (func() error, error) {
+func (b *stageBackend) publish(room poolRoom, feed *media.LiveOpusFeed, sender *sframe.Sender) (func() error, error) {
 	if b.publishErr != nil {
 		return nil, b.publishErr
 	}
-	return b.poolBackendStub.publish(room, source, sender)
+	return b.poolBackendStub.publish(room, feed, sender)
 }

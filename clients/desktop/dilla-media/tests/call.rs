@@ -461,9 +461,11 @@ async fn bot_play_from_enter_to_first_audio_frame_meets_g3() {
 
 /// e2e/voice/bot-music.spec.ts "next queued track gap is under 150 ms": the 5 s track, then a second 5 s one and the 30 s
 /// one queued behind it; once both short ones must have ended (with a second to spare), the gap is the receiver's longest
-/// quiet span since the first track started. A receiver that is quiet at the end never heard the next track start. The
-/// second 5 s track starts by an advance, with the listener already subscribed, and the 30 s one behind it delimits its
-/// end: its audible span is the whole fixture (the first, cold one loses its start to the listener's subscription).
+/// quiet span since the first track started. A receiver that is quiet at the end never heard the next track start.
+/// #214: the queued tracks play through the Bot's one stream (one publication, one sender), so the receiver hears both
+/// switches on the stream it first heard: no new stream, decoder or replay window per track. A run over the limit names
+/// its legs: the receiver's quiet and audible edges around the gap with each stream's edges near it, and the window's
+/// evidence for the receiver (`call-peer`), the host with its SFU, and the Bot.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs dillad with its Bot and SFU: target/dilla-testhost, target/dillabot, dilla-bot-core, the wasi core and ffmpeg"]
 async fn bot_next_queued_track_gap_is_under_150_ms() {
@@ -474,8 +476,8 @@ async fn bot_next_queued_track_gap_is_under_150_ms() {
         seat_both(&mut w, room).await
     };
     let mut gaps = Vec::new();
-    let mut spans = Vec::new();
     let mut evidence = Vec::new();
+    let mut legs = Vec::new();
     for i in 0..GAP_RUNS {
         run(
             &ada.client,
@@ -493,7 +495,7 @@ async fn bot_next_queued_track_gap_is_under_150_ms() {
             .iter()
             .rfind(|e| e.audible)
             .map_or(0.0, |e| e.t);
-        let window = support::stall::Window::begin();
+        let window = support::stall::Window::begin(&support::stall::media_path_pids());
         for track in [SHORT, LONG] {
             let queued = run(
                 &ada.client,
@@ -519,11 +521,7 @@ async fn bot_next_queued_track_gap_is_under_150_ms() {
             .iter()
             .map(|e| ((e.t - started) as i64, e.audible))
             .collect();
-        let gap = after
-            .windows(2)
-            .filter(|p| !p[0].audible)
-            .map(|p| p[1].t - p[0].t)
-            .fold(0.0, f64::max);
+        let gap = longest_quiet(&after).map_or(0.0, |(quiet, audible)| audible - quiet);
         if after.last().is_some_and(|e| !e.audible) {
             let (_, streams) = bea.edges_raw().await;
             panic!("the next track never started: edges {shown:?}; each stream's: {streams:?}");
@@ -534,60 +532,175 @@ async fn bot_next_queued_track_gap_is_under_150_ms() {
             (hz - 440.0).abs() <= 20.0,
             "the next track is not what plays: {hz} Hz, edges {shown:?}"
         );
-        // The queued 5 s track plays to its end: its own stream stays audible for the whole fixture, not cut off with
-        // the Bot's queued last second (the Bot unpublishes a track only once its queue drained).
+        // Both switches play through the stream the first track started on.
         let (_, streams) = bea.edges_raw().await;
-        let span = queued_track_span(&streams, started);
-        eprintln!(
-            "G3 gap run {i}: {gap:.0} ms ({hz} Hz now), queued track span {span:?} ms, edges {shown:?}"
-        );
-        let Some(span) = span else {
-            panic!(
-                "the queued track's stream has no audible span after {started}: each stream's: {streams:?}"
-            );
-        };
+        let heard = streams_audible_after(&streams, started);
+        eprintln!("G3 gap run {i}: {gap:.0} ms ({hz} Hz now), streams {heard:?}, edges {shown:?}");
         assert!(
-            span >= 4_900.0,
-            "the queued (5 s) track was audible for only {span:.0} ms: each stream's: {streams:?}"
+            heard.len() == 1,
+            "the queued tracks did not play through one stream: {heard:?}; each stream's: {streams:?}"
         );
+        legs.push(receiver_leg(&after, &streams, started));
         gaps.push(gap.max(0.0));
-        spans.push(span);
     }
     record("next-track-gap", &gaps);
-    record("queued-track-span", &spans);
     for (run, gap) in gaps.iter().enumerate() {
         assert!(
             *gap < 150.0,
-            "{}",
-            support::stall::gap_failure_message(run, *gap, &gaps, &evidence[run])
+            "{}; {}",
+            support::stall::gap_failure_message(run, *gap, &gaps, &evidence[run]),
+            legs[run]
         );
     }
 }
 
-/// The audible span, in ms, of the second track: the first stream to turn audible after the one that turned audible at
-/// `started` (the call audio's audible edge), from its audible edge to its first quiet edge, or `None` when it has no
-/// such pair.
-fn queued_track_span(streams: &[serde_json::Value], started: f64) -> Option<f64> {
-    let t = |e: &serde_json::Value| e["t"].as_f64();
-    let audible = |e: &serde_json::Value| e["audible"].as_bool();
-    let first =
-        streams.iter().find(|e| {
-            audible(e) == Some(true) && t(e).is_some_and(|t| (t - started).abs() < 0.5)
-        })?["stream"]
-            .as_str()?;
-    let on = streams.iter().find(|e| {
-        audible(e) == Some(true)
-            && e["stream"].as_str().is_some_and(|s| s != first)
-            && t(e).is_some_and(|t| t > started)
-    })?;
-    let stream = on["stream"].as_str()?;
-    let began = t(on)?;
-    let ended = streams.iter().find(|e| {
-        e["stream"].as_str() == Some(stream)
-            && audible(e) == Some(false)
-            && t(e).is_some_and(|t| t > began)
-    })?;
-    Some(t(ended)? - began)
+/// The longest quiet span of `edges`: its quiet edge and the audible edge that ends it (wall ms).
+fn longest_quiet(edges: &[music::Edge]) -> Option<(f64, f64)> {
+    edges
+        .windows(2)
+        .filter(|p| !p[0].audible)
+        .map(|p| (p[0].t, p[1].t))
+        .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+}
+
+/// The streams that turned audible at or after `started` (the call audio's audible edge, give or take half a ms).
+fn streams_audible_after(streams: &[serde_json::Value], started: f64) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in streams {
+        let at = e["t"].as_f64().unwrap_or(0.0);
+        if e["audible"].as_bool() == Some(true) && at >= started - 0.5 {
+            let s = e["stream"].as_str().unwrap_or_default().to_owned();
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+/// The receiver's leg of the longest quiet span after `started`, on the wall clock: its quiet edge and the audible edge
+/// that ends it, and each stream's edges within 500 ms of it.
+fn receiver_leg(after: &[music::Edge], streams: &[serde_json::Value], started: f64) -> String {
+    let Some((quiet, audible)) = longest_quiet(after) else {
+        return "receiver leg: no quiet span".to_owned();
+    };
+    let near: Vec<String> = streams
+        .iter()
+        .filter_map(|e| {
+            let t = e["t"].as_f64()?;
+            (t >= quiet - 500.0 && t <= audible + 500.0).then(|| {
+                let state = if e["audible"].as_bool() == Some(true) {
+                    "audible"
+                } else {
+                    "quiet"
+                };
+                format!("{} {state} at {t:.0}", e["stream"].as_str().unwrap_or("?"))
+            })
+        })
+        .collect();
+    format!(
+        "receiver leg: quiet at {quiet:.0} (+{:.0} ms), audible again at {audible:.0} (+{:.0} ms); each stream's near it: [{}]",
+        quiet - started,
+        audible - started,
+        near.join(", ")
+    )
+}
+
+/// Review Focus 3 (#214): a listener whose join meets a queued-track switch hears the next track, on the Bot's one
+/// stream, without a gap. The 5 s track plays with the 30 s one queued. The Bot's advance saves the queue as soon as
+/// the 5 s track's input ends, while its last queued second still plays: the newcomer starts joining at that moment
+/// (the first `/queue` that names the 30 s track as playing), so its join's commit (a new epoch, which the Bot re-keys
+/// its one sender to in place) meets the switch. The newcomer hears the 30 s track (440 Hz) and, from its first
+/// audible frame on, no quiet span of 150 ms; the first listener keeps hearing the one stream.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad with its Bot and SFU: target/dilla-testhost, target/dillabot, dilla-bot-core, the wasi core and ffmpeg"]
+async fn a_listener_joining_mid_switch_hears_the_next_track() {
+    let _one = MUSIC.lock().await;
+    let mut w = World::new("g3-switch-join", &["switch-room"]).await;
+    let room = w.rooms[0];
+    let (c, here) = (w.community, w.general);
+    // Bea's device signs in first, outside the call, so it joins during the switch.
+    let mut late = Seat::new(w.device(&w.bea).await);
+    let mut first = Seat::new(w.ada_client.take().unwrap());
+    first.join(room).await;
+    first.quiet().await;
+    timed_play(&first.client, c, here, &first, SHORT).await;
+    let started = first
+        .edges()
+        .await
+        .iter()
+        .rfind(|e| e.audible)
+        .map_or(0.0, |e| e.t);
+    run(
+        &first.client,
+        c,
+        here,
+        &music::play(LONG),
+        "Track added to the music queue.",
+    )
+    .await;
+    // The advance: once the 5 s track's input ended, the queue names the 30 s one as playing (each `/queue` waits for
+    // its answer; no fixed pause).
+    let deadline = std::time::Instant::now() + music::WAIT;
+    loop {
+        let queue = run(&first.client, c, here, "/queue", "Now playing: ").await;
+        if queue
+            .lines()
+            .any(|l| l.starts_with("Now playing: ") && l.contains(LONG))
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the Bot never advanced to the queued track: {queue}"
+        );
+    }
+    let joined_at = music::wall_ms();
+    late.join(room).await;
+    let heard = late.first_audio(joined_at).await;
+    eprintln!(
+        "G3 mid-switch joiner heard the Bot {:.0} ms after starting to join, {:.0} ms into the first track",
+        heard - joined_at,
+        joined_at - started
+    );
+    // The newcomer hears the next track: the 30 s one at 440 Hz.
+    let deadline = std::time::Instant::now() + music::WAIT;
+    loop {
+        let hz = late.peak_hz().await;
+        if (hz - 440.0).abs() <= 20.0 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the newcomer never heard the next track: {hz} Hz"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    // Two seconds of the next track: from its first audible frame on, the newcomer heard no quiet span over the limit.
+    while music::wall_ms() - heard <= 2_000.0 {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    let after: Vec<_> = late
+        .edges()
+        .await
+        .into_iter()
+        .filter(|e| e.t >= heard)
+        .collect();
+    let gap = longest_quiet(&after).map_or(0.0, |(quiet, audible)| audible - quiet);
+    let (_, streams) = late.edges_raw().await;
+    assert!(
+        after.last().is_some_and(|e| e.audible) && gap < 150.0,
+        "the newcomer's audio has a {gap:.0} ms gap or ended: edges {after:?}; {}",
+        receiver_leg(&after, &streams, heard)
+    );
+    // The first listener still hears the one stream the first track started on.
+    first.audible().await;
+    let (_, streams) = first.edges_raw().await;
+    let heard_streams = streams_audible_after(&streams, started);
+    assert!(
+        heard_streams.len() == 1,
+        "the first listener heard more than the one stream: {heard_streams:?}; each stream's: {streams:?}"
+    );
 }
 
 /// e2e/voice/bot-music.spec.ts "a repeated track starts within 500 ms at p95": the session's first `/play` joins the

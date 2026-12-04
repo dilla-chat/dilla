@@ -92,6 +92,7 @@ type Session struct {
 	pool       *Pool
 	generation uint64
 	sender     *sframe.Sender
+	stream     *liveStream // a pooled track's stream (stream.go); sender is its sender
 	mu         sync.RWMutex
 	err        error
 	once       sync.Once

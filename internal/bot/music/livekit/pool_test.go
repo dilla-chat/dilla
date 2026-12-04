@@ -13,6 +13,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/bot/music/runtime"
 	"github.com/dilla-chat/dilla/internal/bot/native"
 	"github.com/dilla-chat/dilla/internal/id"
+	"github.com/dilla-chat/dilla/internal/media"
 	"github.com/dilla-chat/dilla/internal/sframe"
 )
 
@@ -468,6 +469,9 @@ type poolBackendStub struct {
 	connectEntered chan struct{}
 	onUnpublish    func()
 	connections    []*poolRoomStub
+	// feeds and senders are what each publication was given (stream.go: one per stream, not per track).
+	feeds   []*media.LiveOpusFeed
+	senders []*sframe.Sender
 }
 
 func (b *poolBackendStub) connect(_ context.Context, _ client.Call, disconnected func()) (poolRoom, error) {
@@ -486,9 +490,10 @@ func (b *poolBackendStub) connect(_ context.Context, _ client.Call, disconnected
 	return room, nil
 }
 
-func (b *poolBackendStub) publish(_ poolRoom, _ sourceLifecycle, _ *sframe.Sender) (func() error, error) {
+func (b *poolBackendStub) publish(_ poolRoom, feed *media.LiveOpusFeed, sender *sframe.Sender) (func() error, error) {
 	b.mu.Lock()
 	b.publishes++
+	b.feeds, b.senders = append(b.feeds, feed), append(b.senders, sender)
 	gate, entered, unpublishErr := b.publishGate, b.publishEntered, b.unpublishErr
 	b.mu.Unlock()
 	if entered != nil {

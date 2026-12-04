@@ -121,7 +121,8 @@ type poolRoom interface{ Disconnect() }
 
 type poolBackend interface {
 	connect(context.Context, client.Call, func()) (poolRoom, error)
-	publish(poolRoom, sourceLifecycle, *sframe.Sender) (func() error, error)
+	// publish publishes the feed of a stream (stream.go) as one encrypted music track under sender.
+	publish(poolRoom, *media.LiveOpusFeed, *sframe.Sender) (func() error, error)
 }
 
 type liveKitPoolBackend struct{}
@@ -139,13 +140,12 @@ func (liveKitPoolBackend) connect(ctx context.Context, call client.Call, disconn
 	return room, nil
 }
 
-func (liveKitPoolBackend) publish(room poolRoom, source sourceLifecycle, sender *sframe.Sender) (func() error, error) {
+func (liveKitPoolBackend) publish(room poolRoom, feed *media.LiveOpusFeed, sender *sframe.Sender) (func() error, error) {
 	liveRoom, ok := room.(*lksdk.Room)
-	runtimeSource, sourceOK := source.(*runtime.Session)
-	if !ok || !sourceOK || runtimeSource == nil || sender == nil {
+	if !ok || feed == nil || sender == nil {
 		return nil, ErrBinding
 	}
-	publication, err := media.PublishLiveOpus(liveRoom, runtimeSource.Provider(), sender)
+	publication, err := media.PublishLiveOpusFeed(liveRoom, feed, sender)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +190,8 @@ type Pool struct {
 	roomCancel  context.CancelFunc
 	connection  *poolConnection
 	active      *Session
-	draining    *Session // the track before active, playing its queued tail beside it (draining.go); at most one
+	draining    *Session    // the track before active, playing its queued tail beside it (draining.go); at most one
+	stream      *liveStream // the one publication every track of the room plays through (stream.go)
 	connectDone chan struct{}
 	startDone   chan struct{}
 	closeDone   chan struct{}
@@ -347,11 +348,21 @@ func (p *Pool) startSource(ctx context.Context, call client.Call, boundGroup id.
 		_ = source.Close()
 		return nil, startStage(ctx, "counter_reserve", ErrBinding)
 	}
-	// The block reserved while the last track played, when it is for this very epoch; else a fresh one (spare.go).
-	sender, err := p.senderForEpoch(ctx, state, boundGroup, initial)
-	if err = startStage(ctx, "counter_reserve", err); err != nil {
-		_ = source.Close()
-		return nil, err
+	// A track that joins a stream already under this epoch needs no block (stream.go). Otherwise the block reserved
+	// while the last track played, when it is for this very epoch; else a fresh one (spare.go).
+	var block *counter.Range
+	if !p.currentStreamKeyedFor(boundGroup, initial) {
+		reserved, err := p.reserveFor(ctx, state, boundGroup, initial)
+		if err != nil {
+			err = fmt.Errorf("music livekit: sender counter reservation failed: %w", err)
+		}
+		if err = startStage(ctx, "counter_reserve", err); err != nil {
+			_ = source.Close()
+			return nil, err
+		}
+		block = &reserved
+	} else {
+		_ = startStage(ctx, "counter_reserve", nil)
 	}
 	binding := bindingFor(call, boundGroup)
 	roomCtx, conn, generation, err := p.acquireRoom(ctx, call, binding)
@@ -397,14 +408,20 @@ func (p *Pool) startSource(ctx context.Context, call client.Call, boundGroup id.
 	p.connecting = true // reserves the single publication slot during PublishTrack.
 	startDone := make(chan struct{})
 	p.startDone = startDone
-	// A track published while the one before it drains holds its first sample until that one played out.
-	if prev := p.draining; prev != nil {
-		if holder, ok := source.(sampleHolder); ok {
-			holder.HoldFirstSample(prev.playedOut())
-		}
+	// A track started while the one before it drains (or plays) joins its stream: the feed plays it right after that
+	// one's last sample, on the same publication and sender. The reference keeps the stream published until the track
+	// is attached or its start failed.
+	stream := p.stream
+	if stream != nil && stream.generation == generation {
+		stream.refs++
+	} else {
+		stream = nil
 	}
 	p.mu.Unlock()
 	if err := trackCtx.Err(); err != nil {
+		if stream != nil {
+			_ = p.releaseStream(stream, source)
+		}
 		stopParent()
 		trackCancel()
 		_ = source.Close()
@@ -413,15 +430,15 @@ func (p *Pool) startSource(ctx context.Context, call client.Call, boundGroup id.
 		return nil, startStage(ctx, "track_publish", terminal)
 	}
 
-	unpublish, err := p.backend.publish(conn.room, source, sender)
+	stream, err = p.joinStream(ctx, conn.room, generation, stream, boundGroup, initial, block, state, source)
 	if err != nil {
 		stopParent()
 		trackCancel()
 		_ = source.Close()
-		p.markDead(generation, err)
 		p.finishStarting(generation, startDone)
 		return nil, startStage(ctx, "track_publish", err)
 	}
+	unpublish := func() error { return p.releaseStream(stream, source) }
 	if err := trackCtx.Err(); err != nil {
 		_ = unpublish()
 		stopParent()
@@ -434,7 +451,7 @@ func (p *Pool) startSource(ctx context.Context, call client.Call, boundGroup id.
 	}
 	s := &Session{
 		source: source, cancel: trackCancel, done: make(chan struct{}),
-		unpublish: unpublish, pool: p, generation: generation, sender: sender,
+		unpublish: unpublish, pool: p, generation: generation, sender: stream.sender, stream: stream,
 		stopParent: stopParent,
 	}
 	p.mu.Lock()
@@ -779,7 +796,7 @@ func (p *Pool) Reset() error {
 		if p.generation == gen && p.dead && p.connectDone == nil {
 			p.connection, p.roomCtx, p.roomCancel, p.bound = nil, nil, nil, nil
 			p.active, p.draining, p.connecting, p.dead, p.deadReason = nil, nil, false, false, nil
-			p.spare = nil
+			p.spare, p.stream = nil, nil
 			// Invalidate the old room's deadline watcher and disconnect callback.
 			p.generation++
 		}
@@ -952,14 +969,20 @@ func (s *Session) followEpoch(ctx context.Context, guards CallGuards, group id.I
 		}
 	}
 	state, ok := epochs.(counter.State)
-	if !ok || s.sender == nil {
+	if !ok || s.stream == nil {
 		return failed("counter_reserve", ErrBinding)
 	}
-	reserved, err := s.pool.reserveFor(ctx, state, group, current)
-	if err != nil {
-		return failed("counter_reserve", fmt.Errorf("music livekit: sender counter reservation failed: %w", err))
-	}
-	if err := s.sender.RekeyRange(current.BaseKey, uint16(current.OwnLeaf), current.Epoch, reserved.Start, reserved.End); err != nil { //nolint:gosec // G115: validateSenderEpoch bounds OwnLeaf to uint16
+	// The stream's sender is shared by every track it plays: the first of them to see the new epoch moves it (with a
+	// fresh durable block), the others find it there already.
+	reserveFailed := false
+	if err := s.stream.keyTo(group, current, nil, func() (counter.Range, error) {
+		reserved, err := s.pool.reserveFor(ctx, state, group, current)
+		reserveFailed = err != nil
+		return reserved, err
+	}); err != nil {
+		if reserveFailed {
+			return failed("counter_reserve", err)
+		}
 		return failed("rekey", err)
 	}
 	// The spare reserved under the old epoch is stale: the next track's block is reserved under this one, for as long as
