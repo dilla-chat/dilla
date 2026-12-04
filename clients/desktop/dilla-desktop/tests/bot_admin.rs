@@ -581,3 +581,65 @@ async fn rename_refresh_disable() {
 fn native_bot_admin_installed() {
     native("bot-admin/installed", "bot-admin-installed");
 }
+
+/// Live bug (alpha.9 on dilla.chat): a member in a voice call runs `/play`, the Bot joins the call and plays and
+/// `/nowplaying` answers, but the dock's now-playing row never draws. The dock draws from the window's player feed
+/// (`player::feed_of`: this device's call, phase In, with the community's pinned Bot user among its participants) and the
+/// channel's music state (`MusicState::Available` with a track), which the feed's first read (`Music::refresh`) fills.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad with its Bot and SFU: target/dilla-testhost, target/dillabot, dilla-bot-core, the wasi core and ffmpeg"]
+async fn the_dock_player_follows_a_bot_playing_in_this_devices_call() {
+    use std::sync::Arc;
+
+    use dilla_client::state::bot_admin::MusicState;
+    use dilla_client::testing::host::music::{self, LONG, Seat, WAIT, World};
+    use dilla_client::testing::host::wait_for;
+    use dilla_desktop::screens::bot_admin::player::feed_of;
+
+    let mut w = World::new("live-dock-player", &["lounge"]).await;
+    let room = w.rooms[0];
+    let mut ada = Seat::new(w.ada_client.take().expect("Ada's first device"));
+    w.ready(&ada.client).await;
+    ada.join(room).await;
+    music::run(
+        &ada.client,
+        w.community,
+        w.general,
+        &music::play(LONG),
+        "Now playing: ",
+    )
+    .await;
+    // The dock's feed: the Bot is a participant of this device's call.
+    let s = wait_for(&ada.client, WAIT, "the dock's player feed", |s| {
+        feed_of(&Arc::new(s.clone()), None, 0).is_some()
+    })
+    .await;
+    let feed = feed_of(&s, None, 0).expect("a feed");
+    assert_eq!(feed.channel, room);
+    // The feed's first read, as `player::follow` sends it.
+    let read = ada.client.music().refresh(room).await.expect("answered");
+    let state = ada
+        .client
+        .state()
+        .borrow()
+        .bot_admin
+        .music
+        .get(&room)
+        .cloned();
+    assert!(
+        read.is_ok(),
+        "the player read failed: {read:?}, available {:?}",
+        state
+            .as_ref()
+            .map(|m| matches!(m, MusicState::Available(_)))
+    );
+    match state {
+        Some(MusicState::Available(s)) => assert!(s.track.is_some(), "no track in the snapshot"),
+        other => panic!(
+            "the player is not available: {:?}",
+            other.map(|m| matches!(m, MusicState::Available(_)))
+        ),
+    }
+    ada.stand().await;
+    drop(ada);
+}

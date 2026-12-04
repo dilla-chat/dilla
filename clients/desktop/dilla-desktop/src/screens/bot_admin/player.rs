@@ -64,6 +64,8 @@ impl MusicFeed {
 struct WindowMusic {
     feed: Option<MusicFeed>,
     track_end: TrackEnd,
+    /// The re-reads of the feed's player while it shows no track (`Client::follow_player`); they go with the feed.
+    retry: Option<dilla_client::features::music::PlayerRetry>,
 }
 
 /// The feed `window`'s dock draws, if it has one.
@@ -157,9 +159,11 @@ fn device_now_ms() -> u64 {
 /// holds the client weakly: a release never waits for it.
 pub fn follow(window: gpui::WindowId, state: &Arc<AppState>, client: &Rc<Client>, cx: &mut App) {
     let weak = Rc::downgrade(client);
-    let mut read = |channel: ChannelId, _: &mut App| {
+    let mut read = |channel: ChannelId, cx: &mut App| {
         if let Some(client) = weak.upgrade() {
             drop(client.music().refresh(channel));
+            crate::per_window::get_mut::<WindowMusic>(window, cx).retry =
+                Some(client.follow_player(channel));
         }
     };
     follow_in(
