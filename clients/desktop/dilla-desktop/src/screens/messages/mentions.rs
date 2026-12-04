@@ -437,13 +437,33 @@ pub fn plain_body(
                 }) {
                     return t("shell.message.mentionRole").to_owned();
                 }
-                crate::strings::tf(
-                    "shell.message.mentionUnknown",
-                    &[("id", &target[..target.len().min(8)])],
-                )
+                t("mention.unknownUser").to_owned()
             }
         })
         .collect()
+}
+
+/// The one place a message's text becomes a preview line: the inbox row, the reply quote, a search hit, the reminder
+/// bell. Each `<@id>` is the name the log shows ("@Ada"; the reader's own username; a role as "@name"), an id nobody
+/// here knows is "@unknown user", never the id, and bidi and control characters are gone, as in the body. `channel` and
+/// `community` say whose members and roles name the tokens (a DM has neither: every known member does). Never logged.
+pub fn preview_text(
+    state: &dilla_client::state::AppState,
+    channel: Option<dilla_client::state::ChannelId>,
+    community: Option<dilla_client::state::CommunityId>,
+    body: &str,
+) -> String {
+    let community = community.or_else(|| {
+        channel
+            .and_then(|c| state.channel(c))
+            .map(|c| c.community_id)
+    });
+    let (_, roles) = crate::screens::composer::mention_rights(state, channel);
+    let text: dilla_client::features::notify::Text =
+        std::sync::Arc::new(crate::strings::tf);
+    dilla_client::features::notify::plain_body_with(body, state, community, &text, &|id| {
+        roles.iter().find(|r| r.id == id).map(|r| r.name.clone())
+    })
 }
 
 /// The first `max` characters of `value`, line breaks as spaces (`excerpt`).
@@ -675,6 +695,27 @@ mod tests {
         assert_eq!(back, body);
     }
 
+    /// The shared preview: a member's name, the reader's own, a role's, and for nobody "@unknown user", never an id.
+    #[test]
+    fn an_unknown_mention_never_shows_its_id() {
+        let mut s = dilla_client::state::AppState::default();
+        s.account.user_id = Some(UserId([0x25; 16]));
+        s.account.username = "thim".into();
+        let shown = preview_text(
+            &s,
+            None,
+            None,
+            &format!("hi <@{ID}> and <@{}>", UserId([0x25; 16]).hex()),
+        );
+        assert_eq!(shown, "hi @unknown user and @thim");
+        assert!(!shown.contains("0123"), "no part of the id");
+        assert_eq!(
+            plain_body(&format!("<@{ID}>"), &[], None, &[]),
+            "@unknown user"
+        );
+        assert_eq!(preview_text(&s, None, None, "a\u{202e}b"), "ab");
+    }
+
     #[test]
     fn excerpts_flatten_lines() {
         assert_eq!(excerpt("a\nb\r\nc", 4), "a b ");
@@ -688,7 +729,7 @@ mod tests {
         let body = format!("hi <@{ada}> and <@{bjorn}>, <@everyone> <@{ID}>");
         assert_eq!(
             plain_body(&body, &people, None, &[]),
-            "hi @Ada L and @bjorn, @everyone @01234567"
+            "hi @Ada L and @bjorn, @everyone @unknown user"
         );
         assert_eq!(
             plain_body(&format!("<@{ID}>"), &[], Some((ID, "me")), &[]),
@@ -717,7 +758,7 @@ mod tests {
                 None,
                 &roles
             ),
-            "ping @Moderators @role @01234567 spam"
+            "ping @Moderators @role @unknown user spam"
         );
     }
 }

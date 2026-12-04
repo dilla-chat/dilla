@@ -289,7 +289,15 @@ fn messages(inputs: &Inputs<'_>, q: &str) -> Option<Group> {
                 .collect();
                 Item {
                     id: format!("msg:{}", h.id()),
-                    label: h.snippet.split_whitespace().collect::<Vec<_>>().join(" "),
+                    label: crate::screens::messages::mentions::preview_text(
+                        inputs.state,
+                        Some(h.channel),
+                        h.community,
+                        &h.snippet,
+                    )
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" "),
                     sub: Some(sub.join(" · ")),
                     glyph: Glyph::Icon(IconName::MessageSquare),
                     target: Navigate::Message(h.clone()),
@@ -600,6 +608,27 @@ mod tests {
         // The clock's "now" is 0, so the message is on another day: the day comes first.
         assert!(row.sub.as_deref().unwrap().starts_with("Ada · Mira · "));
         assert!(row.sub.as_deref().unwrap().ends_with(" 11:08"));
+    }
+
+    /// A hit's snippet shows a mention as the name, and one nobody here knows as "@unknown user", never its id.
+    #[test]
+    fn a_message_hit_shows_a_mention_as_a_name() {
+        let mut f = Fixture::new();
+        f.state.account.user_id = Some(UserId([0x25; 16]));
+        f.state.account.username = "thim".into();
+        f.hits = vec![hit(
+            1,
+            3,
+            &format!(
+                "ping <@{}> and <@{}> now",
+                UserId([0x25; 16]).hex(),
+                "ee".repeat(16)
+            ),
+            None,
+        )];
+        let gs = f.groups("ping");
+        let row = &gs.iter().find(|g| g.id == "messages").unwrap().items[0];
+        assert_eq!(row.label, "ping @thim and @unknown user now");
     }
 
     #[test]

@@ -93,7 +93,7 @@ fn text() -> Text {
             "activity.dm" => "Direct message",
             "activity.newCount" => "{n} new",
             "shell.message.mentionRole" => "a role",
-            "shell.message.mentionUnknown" => "@{id}",
+            "mention.unknownUser" => "@unknown user",
             other => panic!("no string for {other}"),
         };
         vars.iter().fold(src.to_owned(), |s, (k, v)| {

@@ -608,7 +608,9 @@ pub fn notice_title(
 }
 
 /// `plainBody`: the body with `<@id>` tokens as the names the timeline shows. A name the state does not know reads as
-/// `shell.message.mentionUnknown`; a role as `shell.message.mentionRole`.
+/// `mention.unknownUser`, never as the id inside the markup; a role as `shell.message.mentionRole`. Bidi and other control
+/// characters are removed (a line break stays), and a token cut off at the end of an excerpt is dropped. The one place a
+/// message preview turns mention markup into text: the notification, the inbox, the reply quote, a search hit.
 pub fn plain_body(
     body: &str,
     state: &AppState,
@@ -655,7 +657,7 @@ pub fn plain_body_with(
         if is_role {
             text("shell.message.mentionRole", &[])
         } else {
-            text("shell.message.mentionUnknown", &[("id", &id[..8])])
+            text("mention.unknownUser", &[])
         }
     };
     let mut out = String::with_capacity(body.len());
@@ -672,6 +674,10 @@ pub fn plain_body_with(
             Some("everyone") => out.push_str("@everyone"),
             Some("here") => out.push_str("@here"),
             Some(id) => out.push_str(&known(id)),
+            None if cut_token(after) => {
+                rest = "";
+                break;
+            }
             None => {
                 out.push_str("<@");
                 rest = after;
@@ -681,7 +687,28 @@ pub fn plain_body_with(
         rest = &after[token.map_or(0, str::len) + 1..];
     }
     out.push_str(rest);
+    out.retain(|c| !preview_hostile(c));
     out
+}
+
+/// What follows a `<@` that ends the text without its `>`: the start of an id (or `everyone`, `here`) an excerpt cut.
+fn cut_token(after: &str) -> bool {
+    (after.len() < 32
+        && after
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        || ["everyone", "here"]
+            .iter()
+            .any(|w| w.starts_with(after) && !after.is_empty())
+}
+
+/// Bidi controls and the other control characters a preview never shows (a line break and a tab are the caller's).
+fn preview_hostile(c: char) -> bool {
+    (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        || matches!(
+            c as u32,
+            0x61c | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2064 | 0x2066..=0x206f | 0xfeff
+        )
 }
 
 /// The notification a notice raises, or `None` when [`should_notify`] says no.
@@ -1207,7 +1234,7 @@ mod tests {
                 "activity.newCount" => "{n} new",
                 "shell.message.mentionRole" => "@role",
                 "mention.role" => "@{name}",
-                "shell.message.mentionUnknown" => "@{id}",
+                "mention.unknownUser" => "@unknown user",
                 other => panic!("no string {other}"),
             };
             vars.iter().fold(src.to_owned(), |s, (k, v)| {
@@ -1674,12 +1701,34 @@ mod tests {
             "@Ada L look, @bob and @everyone"
         );
         let dm = format!("ping <@{}> <@{}>", ME.hex(), "ee".repeat(16));
-        assert_eq!(plain_body(&dm, &state, None, &t), "ping @Ada L @eeeeeeee");
+        assert_eq!(
+            plain_body(&dm, &state, None, &t),
+            "ping @Ada L @unknown user"
+        );
         let role = format!("<@{}>", hex(&ROLE));
         assert_eq!(plain_body(&role, &state, Some(COMMUNITY), &t), "@role");
         assert_eq!(
             plain_body("a <@ b <@nothing> c", &state, None, &t),
             "a <@ b <@nothing> c"
+        );
+    }
+
+    #[test]
+    fn an_unknown_mention_never_shows_its_id() {
+        let state = world();
+        let t = text();
+        let id = "ee".repeat(16);
+        let shown = plain_body(&format!("hi <@{id}>!"), &state, None, &t);
+        assert_eq!(shown, "hi @unknown user!");
+        assert!(!shown.contains("eeee"));
+        // An excerpt cut inside the token drops the stub, and bidi controls never reach a preview.
+        assert_eq!(
+            plain_body(&format!("hi <@{}", &id[..12]), &state, None, &t),
+            "hi "
+        );
+        assert_eq!(
+            plain_body("a\u{202e}b\u{2066}c\u{7}d\ne", &state, None, &t),
+            "abcd\ne"
         );
     }
 
