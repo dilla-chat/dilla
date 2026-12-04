@@ -272,6 +272,12 @@ impl Section {
     }
 }
 
+/// The close button's place with no activity bar: 22px from the panel's top, 16px from its right (SettingsFrame.css).
+pub const CLOSE_TOP: f32 = 22.0;
+pub const CLOSE_RIGHT: f32 = 16.0;
+/// The activity bar's padding above and below its tallest item (the close button, 58px with its ESC).
+pub const BAR_PAD_Y: f32 = 12.0;
+
 /// A group's micro heading (10px 600, 0.12em, uppercase, `--fg-3`): 22px under the block above, 8px over its group.
 pub fn group_heading(text_: impl Into<SharedString>) -> gpui::Div {
     let text_: SharedString = text_.into();
@@ -344,6 +350,47 @@ impl RenderOnce for SettingsFrame {
             side = side.child(div().flex_none().min_w_0().child(part));
         }
 
+        // The close button: a 36px ring in `--control-edge` with the x, ESC under it. With no activity bar it sits at the
+        // panel's top right (the prototype's 22px from the top, 16px from the right); with one, it is the bar's last item,
+        // centred on the bar and clear of its divider (live bug T9b, Jonas 2026-12-04: it straddled the line).
+        let close_click = close_with.clone();
+        let close = div()
+            .id((self.id.clone(), "close"))
+            .a11y(Role::Button, self.close_label.clone())
+            .aria_keyshortcuts("Escape")
+            .debug_selector(|| "settings-close".to_owned())
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(4.0))
+            .rounded(radius::MD)
+            .cursor_pointer()
+            .tab_index(0)
+            .text_color(color::FG_2)
+            .hover(|s| s.text_color(color::FG))
+            .focus_visible(|s| s.shadow(focus_ring()))
+            .on_click(move |_, window, cx| close_click(window, cx))
+            .tooltip(super::super::tooltip::tooltip(
+                self.close_label.clone(),
+                &["Esc"],
+            ))
+            .tooltip_show_delay(super::super::tooltip::SHOW_DELAY)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(36.0))
+                    .rounded(radius::PILL)
+                    .border_1()
+                    .border_color(color::CONTROL_EDGE)
+                    .child(Icon::new(IconName::X).size(px(16.0)).color(color::FG_2)),
+            )
+            .child(
+                line("ESC", text::CHIP, line_height(text::CHIP, 1.5), color::FG_2).tracking(0.1),
+            );
+
         // The pane: the activity bar, the scrolling body, the sticky footer.
         let mut pane = div()
             .relative()
@@ -352,19 +399,32 @@ impl RenderOnce for SettingsFrame {
             .flex_1()
             .min_w_0()
             .h_full();
+        let mut close = Some(close);
         if let Some(activity) = self.activity {
             pane = pane.child(
                 div()
+                    .debug_selector(|| "settings-bar".to_owned())
                     .flex()
                     .items_center()
                     .gap(px(12.0))
                     .flex_none()
                     .pl(px(40.0))
-                    .pr(px(72.0))
-                    .py(px(12.0))
+                    .pr(px(CLOSE_RIGHT))
+                    .py(px(BAR_PAD_Y))
                     .border_b_1()
                     .border_color(color::HAIRLINE)
-                    .child(activity),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .flex_1()
+                            .min_w_0()
+                            // The 72px the bar kept clear of the close button before, less the button's 36px and the gap.
+                            .pr(px(72.0 - CLOSE_RIGHT - 36.0 - 12.0))
+                            .child(activity),
+                    )
+                    .children(close.take()),
             );
         }
         pane = pane.child(
@@ -409,46 +469,6 @@ impl RenderOnce for SettingsFrame {
             );
         }
 
-        // The close button: a 36px ring in `--control-edge` with the x, ESC under it.
-        let close_click = close_with.clone();
-        let close = div()
-            .id((self.id.clone(), "close"))
-            .a11y(Role::Button, self.close_label.clone())
-            .aria_keyshortcuts("Escape")
-            .absolute()
-            .top(px(22.0))
-            .right(px(16.0))
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(4.0))
-            .rounded(radius::MD)
-            .cursor_pointer()
-            .tab_index(0)
-            .text_color(color::FG_2)
-            .hover(|s| s.text_color(color::FG))
-            .focus_visible(|s| s.shadow(focus_ring()))
-            .on_click(move |_, window, cx| close_click(window, cx))
-            .tooltip(super::super::tooltip::tooltip(
-                self.close_label.clone(),
-                &["Esc"],
-            ))
-            .tooltip_show_delay(super::super::tooltip::SHOW_DELAY)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(36.0))
-                    .rounded(radius::PILL)
-                    .border_1()
-                    .border_color(color::CONTROL_EDGE)
-                    .child(Icon::new(IconName::X).size(px(16.0)).color(color::FG_2)),
-            )
-            .child(
-                line("ESC", text::CHIP, line_height(text::CHIP, 1.5), color::FG_2).tracking(0.1),
-            );
-
         let (next_panel, prev_panel) = (panel.clone(), panel.clone());
         let frame = root
             .absolute()
@@ -482,7 +502,9 @@ impl RenderOnce for SettingsFrame {
                     })
                     .child(side)
                     .child(pane)
-                    .child(close),
+                    .children(
+                        close.map(|c| c.absolute().top(px(CLOSE_TOP)).right(px(CLOSE_RIGHT))),
+                    ),
                 // SettingsFrame.css:5: the panel's `d-modal` over `--duration-modal`; none for a handoff (css:6).
                 (self.id.clone(), "panel-enter"),
                 motion::MODAL,
@@ -501,6 +523,91 @@ mod tests {
     fn the_content_column_is_720_or_1024_wide() {
         assert_eq!(section_width(false), 720.0);
         assert_eq!(section_width(true), 1024.0);
+    }
+
+    /// The frame open in a 1280x800 window, with a 32px "Return to call" as its activity or none.
+    fn frame_bounds(
+        cx: &mut gpui::TestAppContext,
+        in_call: bool,
+    ) -> (
+        Option<gpui::Bounds<gpui::Pixels>>,
+        gpui::Bounds<gpui::Pixels>,
+        gpui::Bounds<gpui::Pixels>,
+    ) {
+        use gpui::{Context, Render};
+
+        struct Host(bool);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let mut frame = SettingsFrame::new("frame", "Close settings")
+                    .title("Notifications")
+                    .open(true)
+                    .nav(div().h(px(200.0)));
+                if self.0 {
+                    frame = frame.activity(div().w(px(140.0)).h(px(32.0)));
+                }
+                div()
+                    .debug_selector(|| "settings-window".to_owned())
+                    .size_full()
+                    .child(frame)
+            }
+        }
+
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (_, vcx) = cx.add_window_view(|_, _| Host(in_call));
+        vcx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        let bar = vcx.debug_bounds("settings-bar");
+        let close = vcx
+            .debug_bounds("settings-close")
+            .expect("the close button is drawn");
+        let window = vcx
+            .debug_bounds("settings-window")
+            .expect("the window is drawn");
+        (bar, close, window)
+    }
+
+    /// Live bug T9b (Jonas, 2026-12-04): in a call, the close button and its ESC sit inside the activity bar, centred on
+    /// it, and the bar's divider (its 1px bottom border) runs under them, not through the ring.
+    #[gpui::test]
+    fn in_a_call_the_close_button_sits_in_the_bar_clear_of_its_divider(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (bar, close, window) = frame_bounds(cx, true);
+        let bar = bar.expect("the activity bar is drawn");
+        let divider_top = f32::from(bar.bottom()) - 1.0;
+        assert!(
+            f32::from(close.bottom()) <= divider_top,
+            "the close button ({close:?}) ends above the divider at {divider_top}"
+        );
+        assert!(
+            close.top() >= bar.top(),
+            "the close button starts inside the bar"
+        );
+        let bar_mid = (f32::from(bar.top()) + divider_top) / 2.0;
+        let close_mid = (f32::from(close.top()) + f32::from(close.bottom())) / 2.0;
+        assert!(
+            (bar_mid - close_mid).abs() <= 0.5,
+            "centred on the bar: {close_mid} vs {bar_mid}"
+        );
+        assert_eq!(
+            f32::from(window.right()) - f32::from(close.right()),
+            CLOSE_RIGHT,
+            "16px from the right, as without a call"
+        );
+    }
+
+    /// With no call there is no bar: the close button keeps the prototype's place, 22px down and 16px in.
+    #[gpui::test]
+    fn without_a_call_the_close_button_keeps_its_place(cx: &mut gpui::TestAppContext) {
+        let (bar, close, window) = frame_bounds(cx, false);
+        assert!(bar.is_none(), "no activity bar");
+        assert_eq!(f32::from(close.top()) - f32::from(window.top()), CLOSE_TOP);
+        assert_eq!(
+            f32::from(window.right()) - f32::from(close.right()),
+            CLOSE_RIGHT
+        );
     }
 
     /// SettingsFrame.css:6: a frame opened as the other's replacement (marked) has no entrance and clears the mark; one opened
