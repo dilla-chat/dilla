@@ -16,8 +16,8 @@ const ok = (message: string): CommandResult => ({ status: 'success', message, pr
 const fail = (message: string): CommandResult => ({ status: 'failure', message, private: true });
 const uncertain = (message: string): CommandResult => ({ status: 'uncertain', message, private: true });
 const resultError = (error: unknown): CommandResult => {
-  if (error instanceof Error && 'code' in error && error.code === 'operation-unavailable') return fail(t('music.error.operation-unavailable'));
-  if (error instanceof Error && 'code' in error && error.code === 'unavailable') return fail(t('music.error.unavailable'));
+  if (error instanceof Error && 'code' in error && error.code === 'operation-unavailable') return fail(t('music.error.operation-unavailable', { bot: t('serverSettings.bot.fallbackName') }));
+  if (error instanceof Error && 'code' in error && error.code === 'unavailable') return fail(t('music.error.unavailable', { bot: t('serverSettings.bot.fallbackName') }));
   // A refused send never ran (the Bot is offline or does not offer the operation): a plain failure, nothing to reconcile.
   if (error instanceof BotOperationRefusedError) return fail(error.message);
   const requestId = typeof error === 'object' && error !== null && 'requestId' in error ? String(error.requestId) : '';

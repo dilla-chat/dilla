@@ -26,6 +26,9 @@ pub struct BotAdminState {
     pub provider: HashMap<CommunityId, ProviderStatusState>,
     /// One player per voice channel the Bot plays in.
     pub music: HashMap<ChannelId, MusicState>,
+    /// How many times each channel's player was published (`features::music`): a read notes it as it starts, so an answer
+    /// that started before a newer snapshot landed is known to be stale (ruling R6).
+    pub music_published: HashMap<ChannelId, u64>,
     /// Voice channels whose player a music card on screen follows without this device being in their call.
     pub music_watched: BTreeSet<ChannelId>,
 }

@@ -61,6 +61,6 @@ export const perm = {
   'perm.moderate': 'Warn and time out members',
   'perm.moderate.hint': 'Warn members or temporarily block their messages and reactions.',
   'perm.music': 'Control music (DJ)',
-  'perm.music.hint': 'Play, queue, skip, stop and set volume with Glenn in voice',
+  'perm.music.hint': 'Play, queue, skip, stop and set volume with {bot} in voice',
   'perm.pinsNote': 'A pin shows while the person who pinned it may pin in this channel.',
 } as const;

@@ -22,6 +22,40 @@ use crate::slots::{SectionId, SlotCx};
 pub fn now_playing(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     player::compact_in_dock(window, cx)
 }
+
+/// The community's own Bot by name, wherever copy names it (`{bot}`): the member row (display name, else username) of the
+/// Bot user this device pinned, else of the installation's account; the fallback name only while neither is known.
+pub fn community_bot_name(
+    state: &dilla_client::state::AppState,
+    community: dilla_client::state::CommunityId,
+) -> String {
+    let user = state
+        .bot
+        .catalogs
+        .get(&community)
+        .and_then(|c| c.bot_user)
+        .or_else(|| {
+            state
+                .bot_admin
+                .installation
+                .get(&community)
+                .and_then(|i| i.user_id)
+        });
+    dilla_client::features::members::installation_bot_name(
+        state.members.get(&community).map(Vec::as_slice),
+        user,
+    )
+    .map_or_else(
+        || crate::strings::t("serverSettings.bot.fallbackName").to_owned(),
+        str::to_owned,
+    )
+}
+
+/// A permission's hint (`perm.{key}.hint`), with the community's Bot named where the hint names it.
+pub fn perm_hint(key: &str, bot: &str) -> String {
+    crate::strings::tf(&format!("perm.{key}.hint"), &[("bot", bot)])
+}
+
 /// The Bot and Music pages' manager (BotSection.tsx `access.loaded && access.manageCommunity`): Manage server in the
 /// page's community (the owner holds it), nobody before the access read lands. It reads the one access slice
 /// (`state.roles.access`, final review I2) that the host's nav and the members area read too, so a revoked grant hides

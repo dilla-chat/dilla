@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2303] = [
+pub static STRINGS: [(&str, &str); 2304] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1061,8 +1061,8 @@ pub static STRINGS: [(&str, &str); 2303] = [
     ("music.blocked.dj", "A DJ, owner, or administrator must control music in this voice channel."),
     ("music.blocked.join", "Join {room} to control playback"),
     ("music.ended", "{bot} played this in {room}"),
-    ("music.error.operation-unavailable", "Glenn couldn't do that right now. Try again."),
-    ("music.error.unavailable", "Glenn couldn't load that track. Try again or try another link."),
+    ("music.error.operation-unavailable", "{bot} couldn't do that right now. Try again."),
+    ("music.error.unavailable", "{bot} couldn't load that track. Try again or try another link."),
     ("music.finished", "Finished"),
     ("music.idle", "Nothing playing"),
     ("music.idleIn", "{bot} is idle in {room}. /play starts the next one."),
@@ -1084,6 +1084,7 @@ pub static STRINGS: [(&str, &str); 2303] = [
     ("music.started", "{name} started music in {room}"),
     ("music.stop", "Stop"),
     ("music.stopped", "Stopped"),
+    ("music.unavailable", "{bot}’s player is not available right now"),
     ("music.upNext", "{n} up next"),
     ("music.volume", "{n}%"),
     ("music.volumeName", "Volume"),
@@ -1234,7 +1235,7 @@ pub static STRINGS: [(&str, &str); 2303] = [
     ("perm.move", "Move members"),
     ("perm.move.hint", "Has no effect in this version."),
     ("perm.music", "Control music (DJ)"),
-    ("perm.music.hint", "Play, queue, skip, stop and set volume with Glenn in voice"),
+    ("perm.music.hint", "Play, queue, skip, stop and set volume with {bot} in voice"),
     ("perm.mute", "Mute members"),
     ("perm.mute.hint", "Has no effect in this version."),
     ("perm.nicknames", "Manage nicknames"),

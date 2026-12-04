@@ -17,10 +17,10 @@ use tokio::sync::oneshot;
 use crate::client::{Client, ClientError, Inner};
 use crate::features::bot_admin::{BotAdmin, BotArg, BotOperations, BotRequest, BotResult, OpError};
 use crate::state::bot_admin::{
-    MusicSearchResult, MusicSnapshot, MusicState, Repeat, decode_music_search,
+    BotAdminState, MusicSearchResult, MusicSnapshot, MusicState, Repeat, decode_music_search,
     decode_music_snapshot,
 };
-use crate::state::{ChannelId, CommunityId, UserId};
+use crate::state::{AppState, ChannelId, CommunityId, UserId};
 
 /// `VoiceMusicErrorCode` and the adapter's other failures.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -50,6 +50,22 @@ pub enum MusicError {
 }
 
 impl MusicError {
+    /// A stable code for the logs: the variant, and a transport refusal's own code when it is one (`E_…`). Never a
+    /// message, a title or anything the Bot answered beyond its code.
+    pub fn code(&self) -> String {
+        match self {
+            Self::Forbidden => "forbidden".to_owned(),
+            Self::Conflict => "conflict".to_owned(),
+            Self::Unavailable => "unavailable".to_owned(),
+            Self::OperationUnavailable => "operation-unavailable".to_owned(),
+            Self::AcceptedUnconfirmed { .. } => "accepted-unconfirmed".to_owned(),
+            Self::Stale(_) => "stale".to_owned(),
+            Self::Invalid(what) => format!("invalid {what}"),
+            Self::Transport(code) if is_code(code) => format!("transport {code}"),
+            Self::Transport(_) => "transport".to_owned(),
+        }
+    }
+
     /// The `strings.rs` key of the toast a refused control shows (MusicPlayer's catch).
     pub fn toast_key(&self) -> &'static str {
         match self {
@@ -58,6 +74,14 @@ impl MusicError {
             _ => "music.blocked.dj",
         }
     }
+}
+
+/// A refusal code (`E_SOMETHING`): upper-case letters, digits and underscores, at most 64 bytes.
+fn is_code(s: &str) -> bool {
+    s.len() <= 64
+        && s.starts_with("E_")
+        && s.bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
 fn response_error(status: u8) -> MusicError {
@@ -98,6 +122,14 @@ struct Local {
     stale: BTreeSet<ChannelId>,
     attempts: HashMap<[u8; 16], Attempt>,
     attempt_order: Vec<[u8; 16]>,
+}
+
+impl Local {
+    /// A read of `channel` answered a snapshot at `revision`: this handle's newest read, never a reason to drop it (a
+    /// long-lived handle, such as `Client::follow_player`'s, would otherwise drop every read after a Bot reset; ruling R6).
+    fn note_read(&mut self, channel: ChannelId, revision: u64) {
+        self.revisions.insert(channel, revision);
+    }
 }
 
 /// The music adapter's handle: cheap to clone.
@@ -173,26 +205,38 @@ impl Music {
             .publish(move |s| s.bot_admin.music_watched = channels);
     }
 
-    fn publish(&self, channel: ChannelId, state: MusicState) {
-        self.inner.publish(move |s| {
-            s.bot_admin.music.insert(channel, state);
-        });
+    /// Publishes the player state of `channel` and waits until the snapshot carries it: a read that follows (`state_of`)
+    /// sees it. A plain `Inner::publish` lands a moment later, on the publisher's loop, so the check after a read found
+    /// no snapshot and its failure path then published `Unavailable` over the snapshot just read (live bug, alpha.9: the
+    /// dock's player never drew).
+    ///
+    /// `started` is the channel's publish count ([`Music::published`]) when the read that answered `state` started.
+    async fn publish(&self, channel: ChannelId, state: MusicState, started: u64) {
+        // Only a stopped client refuses, and nothing reads its state then.
+        let _ = self
+            .inner
+            .publish_settled(move |s| merge_music(&mut s.bot_admin, channel, state, started))
+            .await;
+    }
+
+    /// How many times the player of `channel` was published so far: a read notes it as it starts.
+    fn published(&self, channel: ChannelId) -> u64 {
+        self.inner
+            .snapshot()
+            .bot_admin
+            .music_published
+            .get(&channel)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// A snapshot older than the newest one held is dropped.
-    fn apply(&self, channel: ChannelId, snapshot: MusicSnapshot) {
-        {
-            let mut local = self.local();
-            if local
-                .revisions
-                .get(&channel)
-                .is_some_and(|r| *r > snapshot.revision)
-            {
-                return;
-            }
-            local.revisions.insert(channel, snapshot.revision);
-        }
-        self.publish(channel, MusicState::Available(snapshot));
+    /// The snapshot a read answered goes to the shared player, where [`merge_music`] alone decides whether it is stale (it
+    /// knows when the read started); this handle notes its revision only to check the answer (`refresh_now`, `mutate`).
+    async fn apply(&self, channel: ChannelId, snapshot: MusicSnapshot, started: u64) {
+        self.local().note_read(channel, snapshot.revision);
+        self.publish(channel, MusicState::Available(snapshot), started)
+            .await;
     }
 
     fn revision(&self, channel: ChannelId) -> u64 {
@@ -208,6 +252,7 @@ impl Music {
         attempt: Option<[u8; 16]>,
     ) -> Result<BotResult, OpError> {
         let ops = self.ops(channel).map_err(|_| OpError::Invalid)?;
+        let started = self.published(channel);
         let result = ops
             .request(BotRequest {
                 operation,
@@ -221,9 +266,12 @@ impl Music {
             if result.status == 0 {
                 let snapshot = decode_music_snapshot(&result.data, now_ms());
                 match snapshot {
-                    Ok(s) if result.revision == Some(s.revision) => self.apply(channel, s),
+                    Ok(s) if result.revision == Some(s.revision) => {
+                        self.apply(channel, s, started).await;
+                    }
                     _ => {
-                        self.publish(channel, MusicState::Unavailable);
+                        self.publish(channel, MusicState::Unavailable, started)
+                            .await;
                         return Err(OpError::Refused {
                             code: "E_MUSIC_SNAPSHOT".to_owned(),
                             request_id: result.request_id,
@@ -231,7 +279,8 @@ impl Music {
                     }
                 }
             } else {
-                self.publish(channel, MusicState::Unavailable);
+                self.publish(channel, MusicState::Unavailable, started)
+                    .await;
             }
         }
         Ok(result)
@@ -266,8 +315,16 @@ impl Music {
         let this = self.clone();
         spawn(&self.inner, async move {
             let out = this.refresh_now(channel).await;
-            if out.is_err() {
-                this.publish(channel, MusicState::Unavailable);
+            if let Err(e) = &out {
+                // Codes and the channel id only: never a title or the Bot's answer.
+                log::warn!(
+                    "music: player read of {} failed: {}",
+                    channel.hex(),
+                    e.code()
+                );
+                let started = this.published(channel);
+                this.publish(channel, MusicState::Unavailable, started)
+                    .await;
             }
             out
         })
@@ -364,6 +421,7 @@ impl Music {
             }
         };
         let request_id = attempt.unwrap_or([0; 16]);
+        let started = self.published(channel);
         let result: BotResult = if attempt.is_some() && record.sent {
             let reconciled = ops
                 .read(request_id, operation)
@@ -434,7 +492,7 @@ impl Music {
         if immediate && result.data.len() > 1 {
             return match decode_music_snapshot(&result.data, now_ms()) {
                 Ok(s) if result.revision == Some(s.revision) => {
-                    self.apply(channel, s);
+                    self.apply(channel, s, started).await;
                     self.local().stale.remove(&channel);
                     forget(self);
                     Ok(())
@@ -716,6 +774,139 @@ fn validated_input(value: &str, limit: usize, label: &'static str) -> Result<Str
     Ok(trimmed.to_owned())
 }
 
+/// Puts `state` in the players of `admin`, unless it is a stale answer: a snapshot of a lower revision than the one held
+/// whose read started (`started`, the channel's publish count then) before the held one was published. Each
+/// `client.music()` is a handle of its own, so two reads at once (the dock's first read, a retry, a hint) may answer out
+/// of order. A read that started after the held snapshot landed answers the Bot's state now, so it is taken even at a
+/// lower revision (ruling R6: a Bot whose state was wiped or reinstalled counts from the start again). A failed read
+/// (`Unavailable`) always shows.
+fn merge_music(admin: &mut BotAdminState, channel: ChannelId, state: MusicState, started: u64) {
+    let published = admin.music_published.get(&channel).copied().unwrap_or(0);
+    if let (MusicState::Available(new), Some(MusicState::Available(held))) =
+        (&state, admin.music.get(&channel))
+        && held.revision > new.revision
+        && started < published
+    {
+        return;
+    }
+    admin.music.insert(channel, state);
+    admin.music_published.insert(channel, published + 1);
+}
+
+/// The first re-read of a player that was not read or could not be read, while the Bot is in this device's call.
+pub const RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
+/// The longest wait between those re-reads (the wait doubles from [`RETRY_FIRST`]).
+pub const RETRY_LAST: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether this device is in the call of `channel` (phase In) and the community's pinned Bot user is one of its
+/// participants (the dock's `bot_in_room`).
+pub fn bot_in_call(state: &AppState, channel: ChannelId) -> bool {
+    let call = &state.voice.call;
+    if call.phase != crate::calls::CallPhase::In || call.channel != Some(channel) {
+        return false;
+    }
+    let Some(bot) = state
+        .channel(channel)
+        .and_then(|c| state.bot.catalogs.get(&c.community_id))
+        .and_then(|c| c.bot_user)
+    else {
+        return false;
+    };
+    state
+        .voice
+        .calls
+        .get(&channel)
+        .is_some_and(|c| c.participants.iter().any(|p| p.user_id == bot))
+}
+
+/// Whether the player of `channel` is to be read again: never read, or its read failed. A snapshot that was read, a track
+/// or an idle Bot's, is kept current by the Bot's hints (op 63), so it is not polled.
+fn needs_read(state: &AppState, channel: ChannelId) -> bool {
+    matches!(
+        state.bot_admin.music.get(&channel),
+        None | Some(MusicState::Unavailable)
+    )
+}
+
+/// The re-reads of one call's player ([`Client::follow_player`]); dropping it stops them.
+pub struct PlayerRetry {
+    _stop: oneshot::Sender<()>,
+}
+
+impl Client {
+    /// While the Bot is in this device's call in `channel` and its player was not read or its read failed (an answer that
+    /// could not be read), the player is read again: after [`RETRY_FIRST`], the wait doubling to [`RETRY_LAST`]; a read
+    /// snapshot (a track, or an idle Bot's) resets the wait and is not polled. It stops when the call is left or the Bot leaves it, or when the
+    /// answer is dropped (the dock's feed changed). The dock's first read is its own (`player::follow`).
+    pub fn follow_player(&self, channel: ChannelId) -> PlayerRetry {
+        let (tx, stop) = oneshot::channel();
+        let music = self.music();
+        let states = self.state();
+        drop(self.inner().spawn(async move {
+            let read = move || {
+                let music = music.clone();
+                async move {
+                    let _ = music.refresh(channel).await;
+                }
+            };
+            retry_task(states, channel, read, stop).await;
+            Ok::<(), ClientError>(())
+        }));
+        PlayerRetry { _stop: tx }
+    }
+}
+
+/// [`Client::follow_player`]'s task: [`retry_loop`] until it ends or the [`PlayerRetry`] that holds `stop`'s sender
+/// drops.
+async fn retry_task<F, R>(
+    states: tokio::sync::watch::Receiver<Arc<AppState>>,
+    channel: ChannelId,
+    read: F,
+    stop: oneshot::Receiver<()>,
+) where
+    F: FnMut() -> R,
+    R: std::future::Future<Output = ()>,
+{
+    tokio::select! {
+        () = retry_loop(states, channel, read) => {}
+        _ = stop => {}
+    }
+}
+
+/// [`Client::follow_player`]'s loop over the published states, with the read it sends (`read`), so a test counts them.
+async fn retry_loop<F, R>(
+    mut states: tokio::sync::watch::Receiver<Arc<AppState>>,
+    channel: ChannelId,
+    mut read: F,
+) where
+    F: FnMut() -> R,
+    R: std::future::Future<Output = ()>,
+{
+    let mut wait = RETRY_FIRST;
+    loop {
+        let state = states.borrow_and_update().clone();
+        if !bot_in_call(&state, channel) {
+            return;
+        }
+        if !needs_read(&state, channel) {
+            wait = RETRY_FIRST;
+            if states.changed().await.is_err() {
+                return;
+            }
+            continue;
+        }
+        tokio::time::sleep(wait).await;
+        let state = states.borrow_and_update().clone();
+        if !bot_in_call(&state, channel) {
+            return;
+        }
+        if needs_read(&state, channel) {
+            read().await;
+            wait = (wait * 2).min(RETRY_LAST);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -752,5 +943,356 @@ mod tests {
             "music.error.unavailable"
         );
         assert_eq!(MusicError::Forbidden.toast_key(), "music.blocked.dj");
+    }
+
+    /// Review of 16c7eafa5: each `client.music()` is a handle of its own, so two reads at once (the dock's first read, a
+    /// retry, a hint) can answer out of order; an older snapshot never replaces a newer one held.
+    #[test]
+    fn an_older_snapshot_never_replaces_a_newer_one() {
+        let at = |revision: u64| {
+            let MusicState::Available(mut s) = playing(AppState::default())
+                .bot_admin
+                .music
+                .remove(&LOUNGE)
+                .unwrap()
+            else {
+                unreachable!()
+            };
+            s.revision = revision;
+            MusicState::Available(s)
+        };
+        let mut admin = BotAdminState::default();
+        let held = |a: &BotAdminState| a.music[&LOUNGE].clone();
+        // Two reads start together (publish count 0); the newer answer lands first.
+        merge_music(&mut admin, LOUNGE, at(65), 0);
+        merge_music(&mut admin, LOUNGE, at(61), 0);
+        assert_eq!(
+            held(&admin),
+            at(65),
+            "the older in-flight answer is dropped"
+        );
+        // A read started after it (count 1) at a higher revision.
+        merge_music(&mut admin, LOUNGE, at(66), 1);
+        assert_eq!(held(&admin), at(66));
+        merge_music(&mut admin, LOUNGE, MusicState::Unavailable, 1);
+        assert_eq!(
+            held(&admin),
+            MusicState::Unavailable,
+            "a failed read still shows"
+        );
+        merge_music(&mut admin, LOUNGE, at(64), 1);
+        assert_eq!(
+            held(&admin),
+            at(64),
+            "after a failure any snapshot is taken"
+        );
+    }
+
+    /// Round 4 (ruling R6 for a long-lived handle): `Client::follow_player` keeps ONE `Music` for its whole loop. After it
+    /// applied 65, a failed read (Unavailable, the retry resumes) and a Bot reset, its read of revision 3 reaches the shared
+    /// player and shows: the handle's own revisions never drop a read (`merge_music` alone decides).
+    #[test]
+    fn one_long_lived_handle_shows_the_bots_state_after_a_reset() {
+        let at = |revision: u64| {
+            let MusicState::Available(mut s) = playing(AppState::default())
+                .bot_admin
+                .music
+                .remove(&LOUNGE)
+                .unwrap()
+            else {
+                unreachable!()
+            };
+            s.revision = revision;
+            MusicState::Available(s)
+        };
+        let mut local = Local::default();
+        let mut admin = BotAdminState::default();
+        // `apply` as the handle runs it: note the read, then merge with the count noted at its start.
+        let apply = |local: &mut Local, admin: &mut BotAdminState, revision: u64| {
+            let started = admin.music_published.get(&LOUNGE).copied().unwrap_or(0);
+            local.note_read(LOUNGE, revision);
+            merge_music(admin, LOUNGE, at(revision), started);
+        };
+        apply(&mut local, &mut admin, 65);
+        assert_eq!(admin.music[&LOUNGE], at(65));
+        let started = admin.music_published[&LOUNGE];
+        merge_music(&mut admin, LOUNGE, MusicState::Unavailable, started);
+        apply(&mut local, &mut admin, 3);
+        assert_eq!(admin.music[&LOUNGE], at(3), "the reset Bot's state shows");
+        assert_eq!(
+            local.revisions[&LOUNGE], 3,
+            "refresh_now checks the answer against it"
+        );
+    }
+
+    /// Ruling R6: a Bot whose state was wiped or reinstalled counts its revisions from the start again. A read that started
+    /// after the held snapshot landed answers the Bot's state now and replaces it, however low its revision; the player is
+    /// never wedged on the old snapshot.
+    #[test]
+    fn a_fresh_read_after_a_bot_reset_replaces_the_held_snapshot() {
+        let at = |revision: u64| {
+            let MusicState::Available(mut s) = playing(AppState::default())
+                .bot_admin
+                .music
+                .remove(&LOUNGE)
+                .unwrap()
+            else {
+                unreachable!()
+            };
+            s.revision = revision;
+            MusicState::Available(s)
+        };
+        let mut admin = BotAdminState::default();
+        merge_music(&mut admin, LOUNGE, at(65), 0);
+        let started = admin.music_published[&LOUNGE];
+        merge_music(&mut admin, LOUNGE, at(3), started);
+        assert_eq!(admin.music[&LOUNGE], at(3), "the reset Bot's state shows");
+        // An answer that started before that read is still stale against it only by revision: 2 < 3 is dropped.
+        merge_music(&mut admin, LOUNGE, at(2), started);
+        assert_eq!(admin.music[&LOUNGE], at(3));
+    }
+
+    /// The logs carry codes only: a transport refusal's own `E_` code, never a message.
+    #[test]
+    fn a_failed_read_logs_a_code_only() {
+        assert_eq!(MusicError::Stale("secret words".into()).code(), "stale");
+        assert_eq!(
+            MusicError::Transport("E_TIMEOUT".into()).code(),
+            "transport E_TIMEOUT"
+        );
+        assert_eq!(
+            MusicError::Transport("a title the Bot said".into()).code(),
+            "transport"
+        );
+        assert_eq!(
+            MusicError::AcceptedUnconfirmed {
+                request_id: [1; 16]
+            }
+            .code(),
+            "accepted-unconfirmed"
+        );
+    }
+
+    const LOUNGE: ChannelId = ChannelId([8; 16]);
+
+    /// This device in the call of the voice channel "Lounge", with the community's pinned Bot in it when `bot_in`.
+    fn in_call(bot_in: bool) -> AppState {
+        use crate::state::bot::{BotCatalogView, BotStatus, BotStatusState};
+        use crate::state::voice::{VoiceCall, VoiceParticipant};
+        let (community, bot) = (CommunityId([7; 16]), UserId([9; 16]));
+        let mut s = AppState::default();
+        s.channels.push(crate::state::channels::Channel {
+            id: LOUNGE,
+            community_id: community,
+            kind: 1,
+            mode: 0,
+            name: String::new(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            slowmode: 0,
+            text_group_id: None,
+            group: Default::default(),
+        });
+        s.bot.catalogs.insert(
+            community,
+            BotCatalogView {
+                revision: 1,
+                commands: Vec::new(),
+                status: BotStatus {
+                    state: BotStatusState::Ready,
+                    since: None,
+                },
+                bot_channels: None,
+                bot_user: Some(bot),
+                fingerprint: None,
+            },
+        );
+        let participant = |user: [u8; 16], own: bool| VoiceParticipant {
+            user_id: UserId(user),
+            device_id: crate::state::DeviceId(user),
+            flags: 0,
+            own,
+        };
+        let mut participants = vec![participant([1; 16], true)];
+        if bot_in {
+            participants.push(participant(bot.0, false));
+        }
+        s.voice.calls.insert(
+            LOUNGE,
+            VoiceCall {
+                call_id: [3; 16],
+                participants,
+            },
+        );
+        s.voice.call.phase = crate::calls::CallPhase::In;
+        s.voice.call.channel = Some(LOUNGE);
+        s
+    }
+
+    fn playing(mut s: AppState) -> AppState {
+        s.bot_admin.music.insert(
+            LOUNGE,
+            MusicState::Available(MusicSnapshot {
+                revision: 3,
+                track: Some(crate::state::bot_admin::MusicTrack {
+                    id: "a".repeat(32),
+                    title: String::new(),
+                    artist: String::new(),
+                    album: None,
+                    duration_ms: 30_000,
+                    requester: None,
+                }),
+                queue: Vec::new(),
+                queue_total: None,
+                position_ms: 0,
+                volume: 100,
+                paused: false,
+                shuffle: false,
+                repeat: Repeat::Off,
+                can_control: true,
+                clock: None,
+            }),
+        );
+        s
+    }
+
+    /// The retry loop over `states`, its reads counted.
+    fn retrying(
+        states: tokio::sync::watch::Receiver<Arc<AppState>>,
+    ) -> (
+        Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = reads.clone();
+        let task = tokio::spawn(retry_loop(states, LOUNGE, move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::future::ready(())
+        }));
+        (reads, task)
+    }
+
+    async fn after(d: std::time::Duration) {
+        tokio::time::advance(d).await;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    fn count(reads: &std::sync::atomic::AtomicUsize) -> usize {
+        reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Live bug (alpha.9): the Bot in this device's call, its player unavailable: read again after 1 s, the wait doubling
+    /// to 30 s; a player that was read is not read again; one whose read fails starts again from 1 s.
+    #[tokio::test(start_paused = true)]
+    async fn an_unavailable_player_is_read_again_with_backoff_while_the_bot_is_in_the_call() {
+        use std::time::Duration;
+        let mut unavailable = in_call(true);
+        unavailable
+            .bot_admin
+            .music
+            .insert(LOUNGE, MusicState::Unavailable);
+        let (tx, rx) = tokio::sync::watch::channel(Arc::new(unavailable.clone()));
+        let (reads, task) = retrying(rx);
+        after(Duration::ZERO).await;
+        assert_eq!(
+            count(&reads),
+            0,
+            "the dock's own first read is not repeated"
+        );
+        let mut expected = 0;
+        for wait in [1, 2, 4, 8, 16, 30, 30] {
+            after(Duration::from_millis(wait * 1000 - 1)).await;
+            assert_eq!(count(&reads), expected, "not before {wait} s");
+            after(Duration::from_millis(1)).await;
+            expected += 1;
+            assert_eq!(count(&reads), expected, "after {wait} s");
+        }
+        // A read shows the track: nothing more is read, however long it plays.
+        tx.send(Arc::new(playing(in_call(true)))).unwrap();
+        after(Duration::from_secs(120)).await;
+        assert_eq!(count(&reads), expected);
+        // It becomes unavailable again: the wait starts at 1 s.
+        tx.send(Arc::new(unavailable)).unwrap();
+        after(Duration::ZERO).await;
+        after(Duration::from_secs(1)).await;
+        assert_eq!(count(&reads), expected + 1);
+        assert!(!task.is_finished());
+        // The Bot leaves the call: the loop ends.
+        tx.send(Arc::new(in_call(false))).unwrap();
+        after(Duration::from_secs(60)).await;
+        assert!(task.is_finished());
+        assert_eq!(count(&reads), expected + 1);
+    }
+
+    /// Review of 16c7eafa5: an idle Bot's player (read, no track) is kept current by the Bot's hints; it is not polled.
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_bot_is_not_polled() {
+        let mut idle = playing(in_call(true));
+        if let Some(MusicState::Available(s)) = idle.bot_admin.music.get_mut(&LOUNGE) {
+            s.track = None;
+        }
+        let (_tx, rx) = tokio::sync::watch::channel(Arc::new(idle));
+        let (reads, task) = retrying(rx);
+        after(std::time::Duration::ZERO).await;
+        for _ in 0..20 {
+            after(std::time::Duration::from_secs(30)).await;
+        }
+        assert_eq!(count(&reads), 0);
+        assert!(!task.is_finished(), "it waits for the state to change");
+    }
+
+    /// Review of 16c7eafa5: dropping the [`PlayerRetry`] (the dock's feed went) ends the task, mid-wait included.
+    #[tokio::test(start_paused = true)]
+    async fn dropping_the_retry_ends_its_task() {
+        let mut unavailable = in_call(true);
+        unavailable
+            .bot_admin
+            .music
+            .insert(LOUNGE, MusicState::Unavailable);
+        let (_tx, rx) = tokio::sync::watch::channel(Arc::new(unavailable));
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = reads.clone();
+        let (held, stop) = oneshot::channel();
+        let retry = PlayerRetry { _stop: held };
+        let task = tokio::spawn(retry_task(
+            rx,
+            LOUNGE,
+            move || {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::future::ready(())
+            },
+            stop,
+        ));
+        after(std::time::Duration::ZERO).await;
+        after(std::time::Duration::from_secs(1)).await;
+        assert_eq!(count(&reads), 1);
+        assert!(!task.is_finished());
+        drop(retry);
+        after(std::time::Duration::ZERO).await;
+        assert!(task.is_finished(), "the task ends with its handle");
+        after(std::time::Duration::from_secs(120)).await;
+        assert_eq!(count(&reads), 1, "no read after the drop");
+    }
+
+    /// Leaving the call (or a call without the Bot) reads nothing and ends the loop.
+    #[tokio::test(start_paused = true)]
+    async fn no_read_without_the_bot_in_this_devices_call() {
+        let (_tx, rx) = tokio::sync::watch::channel(Arc::new(in_call(false)));
+        let (reads, task) = retrying(rx);
+        after(std::time::Duration::from_secs(5)).await;
+        assert!(task.is_finished());
+        assert_eq!(count(&reads), 0);
+        let mut left = in_call(true);
+        left.voice.call.phase = crate::calls::CallPhase::Idle;
+        let (tx, rx) = tokio::sync::watch::channel(Arc::new(in_call(true)));
+        let (reads, task) = retrying(rx);
+        after(std::time::Duration::from_millis(500)).await;
+        tx.send(Arc::new(left)).unwrap();
+        after(std::time::Duration::from_secs(5)).await;
+        assert!(task.is_finished());
+        assert_eq!(count(&reads), 0);
     }
 }

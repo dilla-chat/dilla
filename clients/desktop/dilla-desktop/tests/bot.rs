@@ -490,24 +490,8 @@ fn the_composer_reports_its_draft_and_asks_before_it_sends() {
     app.wait_for("command-picker", Duration::from_secs(5));
 }
 
-/// Desktop polish 1, Task 7: the command list covers the feed from the log's left edge, the time gutter included, to
-/// its right edge: it is no longer inset 16px, which left the gutter's timestamps half showing beside it.
-#[test]
-fn the_picker_covers_the_gutter() {
-    let mut app = Driver::launch_fixture(&fixture("shell/channel-view.json"), None, &[]);
-    app.wait_for("composer", Duration::from_secs(20));
-    app.type_text("composer", "/");
-    let list = app.wait_for("command-picker", Duration::from_secs(5));
-    // The channel header spans the log's column.
-    let column = app.element("shell-header").expect("the channel header");
-    assert!(
-        list.x <= column.x,
-        "{list:?} starts inside the column {column:?}"
-    );
-}
-
 /// Jonas 2026-12-03 ("Cap at ~480px, left"): on a wide window the command list is at most 480px wide, from the
-/// composer's left edge, not a row across the whole feed.
+/// composer box's left edge, not a row across the whole feed.
 #[test]
 fn the_picker_is_at_most_480_wide_from_the_left() {
     use dilla_desktop_ui::components::commands::list::PICKER_MAX_WIDTH;
@@ -520,9 +504,38 @@ fn the_picker_is_at_most_480_wide_from_the_left() {
     let column = app.element("shell-header").expect("the channel header");
     assert!(column.width > max, "the window is wide: {column:?}");
     assert!(list.width <= max + 0.01, "{list:?} is wider than {max}");
+    let boxed = app.element("composer-box-edge").expect("the composer box");
     assert!(
-        list.x <= column.x,
-        "{list:?} starts at the left, from the log's edge {column:?}"
+        (list.x - boxed.x).abs() < 0.01,
+        "{list:?} starts at the left, from the box's edge {boxed:?}"
+    );
+}
+
+/// Jonas 2026-12-04 ("the bot chat popup, writing /pl, is still not adhering to the chat box"): the command list's left
+/// edge is the composer box's left (outer border) edge, its right edge no further than the box's, and its bottom sits
+/// `PICKER_GAP` above the box's top. It was drawn from the composer area's edge, 16px left of the box.
+#[test]
+fn the_picker_sits_on_the_composer_box() {
+    use dilla_desktop_ui::components::commands::list::PICKER_GAP;
+    let mut app = Driver::launch_fixture(&fixture("shell/channel-view.json"), None, &[]);
+    app.wait_for("composer", Duration::from_secs(20));
+    app.type_text("composer", "/");
+    let list = app.wait_for("command-picker", Duration::from_secs(5));
+    let boxed = app
+        .element("composer-box-edge")
+        .expect("the composer box's outer bounds");
+    assert!(
+        (list.x - boxed.x).abs() < 0.01,
+        "{list:?} starts at the box's left edge {boxed:?}"
+    );
+    assert!(
+        list.x + list.width <= boxed.x + boxed.width + 0.01,
+        "{list:?} stays within the box {boxed:?}"
+    );
+    let gap = f32::from(PICKER_GAP);
+    assert!(
+        (list.y + list.height + gap - boxed.y).abs() < 0.01,
+        "{list:?} ends {gap} above the box {boxed:?}"
     );
 }
 

@@ -7,6 +7,7 @@
 //! ([`crate::state::attachments::AttachmentState`]) names a tray file and its phase only, as `publishTray` does; an
 //! opened file is handed to its caller in a [`Zeroizing`] buffer and kept nowhere here.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -637,6 +638,149 @@ pub trait BlobRoutes: Send + Sync {
     async fn confirm(&self, channel: ChannelId, blob: [u8; 32]) -> Result<(), ApiError>;
 }
 
+/// What [`BlobCache`] keeps at most, in stored bytes; the least recently opened go first.
+pub const BLOB_CACHE_BYTES: u64 = 64 * 1024 * 1024;
+/// A stored object larger than this is never kept (it is fetched each time it opens).
+pub const BLOB_CACHE_ITEM_MAX: u64 = 16 * 1024 * 1024;
+
+type BlobKey = (ChannelId, [u8; 32]);
+type Fetching = Arc<tokio::sync::OnceCell<Option<Arc<Vec<u8>>>>>;
+
+/// The stored (sealed) objects this session fetched (one per client, gone with it): a playing GIF's whole picture is
+/// let go whenever its card leaves the screen and opened again when it is back, and each open went to the instance anew
+/// (live bug, alpha.9: 43 GETs of five GIFs in three minutes). A stored object is content addressed (its blob id is the
+/// hash `open_blob` checks) and never changes, so it is kept as fetched: sealed bytes, which the instance holds too, opened
+/// and checked again at every open. Opens of one object in flight together share one request; a failed or missing fetch
+/// is not kept.
+#[derive(Default)]
+pub(crate) struct BlobCache {
+    state: Mutex<BlobCacheState>,
+}
+
+#[derive(Default)]
+struct BlobCacheState {
+    kept: HashMap<BlobKey, Arc<Vec<u8>>>,
+    /// The keys of `kept`, least recently opened first.
+    order: std::collections::VecDeque<BlobKey>,
+    bytes: u64,
+    fetching: HashMap<BlobKey, Fetching>,
+}
+
+impl BlobCache {
+    fn state(&self) -> std::sync::MutexGuard<'_, BlobCacheState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn take_kept(&self, key: BlobKey) -> Option<Arc<Vec<u8>>> {
+        let mut s = self.state();
+        let hit = s.kept.get(&key).cloned()?;
+        if let Some(at) = s.order.iter().position(|k| *k == key) {
+            s.order.remove(at);
+        }
+        s.order.push_back(key);
+        Some(hit)
+    }
+
+    fn keep(&self, key: BlobKey, stored: &Arc<Vec<u8>>) {
+        let size = stored.len() as u64;
+        if size > BLOB_CACHE_ITEM_MAX {
+            return;
+        }
+        let mut s = self.state();
+        if s.kept.insert(key, stored.clone()).is_none() {
+            s.order.push_back(key);
+            s.bytes += size;
+        }
+        while s.bytes > BLOB_CACHE_BYTES {
+            let Some(old) = s.order.pop_front() else {
+                break;
+            };
+            if let Some(gone) = s.kept.remove(&old) {
+                s.bytes -= gone.len() as u64;
+            }
+        }
+    }
+
+    fn forget(&self, key: BlobKey) {
+        let mut s = self.state();
+        if let Some(gone) = s.kept.remove(&key) {
+            s.bytes -= gone.len() as u64;
+            s.order.retain(|k| *k != key);
+        }
+    }
+
+    /// The stored object `key`: kept, or fetched through `routes` once for every open waiting on it.
+    async fn get(
+        &self,
+        routes: &dyn BlobRoutes,
+        key: BlobKey,
+        cap: u64,
+    ) -> Result<Option<Arc<Vec<u8>>>, ApiError> {
+        if let Some(hit) = self.take_kept(key) {
+            return Ok(Some(hit));
+        }
+        let cell = self.state().fetching.entry(key).or_default().clone();
+        let fetched = cell
+            .get_or_try_init(|| async {
+                let stored = routes.get(key.0, key.1, cap).await?;
+                Ok::<_, ApiError>(stored.map(Arc::new))
+            })
+            .await
+            .cloned();
+        {
+            let mut s = self.state();
+            if s.fetching.get(&key).is_some_and(|c| Arc::ptr_eq(c, &cell)) {
+                s.fetching.remove(&key);
+            }
+        }
+        if let Ok(Some(stored)) = &fetched {
+            self.keep(key, stored);
+        }
+        fetched
+    }
+}
+
+/// `routes` with this session's [`BlobCache`] in front of its `get`.
+fn cached(routes: Arc<dyn BlobRoutes>, cache: &Arc<BlobCache>) -> Arc<dyn BlobRoutes> {
+    Arc::new(CachedBlobs {
+        routes,
+        cache: cache.clone(),
+    })
+}
+
+struct CachedBlobs {
+    routes: Arc<dyn BlobRoutes>,
+    cache: Arc<BlobCache>,
+}
+
+#[async_trait::async_trait]
+impl BlobRoutes for CachedBlobs {
+    async fn put(
+        &self,
+        channel: ChannelId,
+        blob: [u8; 32],
+        stored: Vec<u8>,
+    ) -> Result<(), ApiError> {
+        self.routes.put(channel, blob, stored).await
+    }
+    async fn get(
+        &self,
+        channel: ChannelId,
+        blob: [u8; 32],
+        cap: u64,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
+        let stored = self.cache.get(&*self.routes, (channel, blob), cap).await?;
+        Ok(stored.map(|s| s.as_ref().clone()))
+    }
+    async fn delete(&self, channel: ChannelId, blob: [u8; 32]) -> Result<(), ApiError> {
+        self.cache.forget((channel, blob));
+        self.routes.delete(channel, blob).await
+    }
+    async fn confirm(&self, channel: ChannelId, blob: [u8; 32]) -> Result<(), ApiError> {
+        self.routes.confirm(channel, blob).await
+    }
+}
+
 /// [`BlobRoutes`] over the instance (HTTP rows of the route table).
 struct InstanceBlobs(Arc<Api>);
 
@@ -1085,7 +1229,10 @@ impl Client {
 
 impl Attachments {
     fn routes(&self) -> Arc<dyn BlobRoutes> {
-        Arc::new(InstanceBlobs(self.inner.api().clone()))
+        cached(
+            Arc::new(InstanceBlobs(self.inner.api().clone())),
+            self.inner.blobs(),
+        )
     }
 
     /// The text group of `channel` this device holds, active (the worker's `timelineGroup`).
@@ -1640,6 +1787,72 @@ mod tests {
             2,
             "no request for a file over the cap"
         );
+    }
+
+    /// Live bug (alpha.9): a playing GIF card lets go of its whole picture whenever its log leaves the screen (a stage in
+    /// its place, another channel, scrolled off) and opens it again when it is back, each open a new GET of the same
+    /// stored object (43 GETs of five GIFs in three minutes of a call). The session's blob cache answers every open after
+    /// the first, and opens in flight together share one request.
+    #[tokio::test]
+    async fn a_view_drawn_again_fetches_each_stored_object_once_per_session() {
+        let fake = Arc::new(FakeBlobs::default());
+        let (d, stored) = descriptor(b"a gif's frames");
+        fake.stored.lock().unwrap().insert(d.blob_id, stored);
+        let cache = Arc::new(BlobCache::default());
+        let channel = ChannelId([7; 16]);
+        // Each draw of the view makes its routes anew, as `Attachments::open` does.
+        for _ in 0..8 {
+            let routes = cached(fake.clone(), &cache);
+            assert_eq!(
+                &**fetch(&*routes, channel, &d).await.unwrap(),
+                b"a gif's frames"
+            );
+        }
+        assert_eq!(
+            fake.caps.lock().unwrap().len(),
+            1,
+            "one GET for eight opens"
+        );
+        // Opens in flight together: one request.
+        let (other, stored) = descriptor(b"another gif");
+        fake.stored.lock().unwrap().insert(other.blob_id, stored);
+        let routes = cached(fake.clone(), &cache);
+        let opens = (0..4).map(|_| fetch(&*routes, channel, &other));
+        for opened in futures_util::future::join_all(opens).await {
+            assert_eq!(&**opened.unwrap(), b"another gif");
+        }
+        assert_eq!(
+            fake.caps.lock().unwrap().len(),
+            2,
+            "one GET for four opens at once"
+        );
+        // The same blob id in another channel is its own object.
+        let routes = cached(fake.clone(), &cache);
+        fetch(&*routes, ChannelId([8; 16]), &d).await.unwrap();
+        assert_eq!(fake.caps.lock().unwrap().len(), 3);
+    }
+
+    /// A failed or missing fetch is not kept: the next open asks again.
+    #[tokio::test]
+    async fn a_failed_or_missing_fetch_is_asked_again() {
+        let fake = Arc::new(FakeBlobs::default());
+        let cache = Arc::new(BlobCache::default());
+        let (d, stored) = descriptor(b"late");
+        let routes = cached(fake.clone(), &cache);
+        assert_eq!(
+            fetch(&*routes, ChannelId([7; 16]), &d).await.err(),
+            Some(AttachmentError::Missing)
+        );
+        *fake.fail_get.lock().unwrap() = Some(ApiError::local(503, "E_UNAVAILABLE", ""));
+        assert!(fetch(&*routes, ChannelId([7; 16]), &d).await.is_err());
+        fake.stored.lock().unwrap().insert(d.blob_id, stored);
+        assert_eq!(
+            &**fetch(&*routes, ChannelId([7; 16]), &d).await.unwrap(),
+            b"late"
+        );
+        assert_eq!(fake.caps.lock().unwrap().len(), 3);
+        fetch(&*routes, ChannelId([7; 16]), &d).await.unwrap();
+        assert_eq!(fake.caps.lock().unwrap().len(), 3, "kept once it landed");
     }
 
     #[derive(Default)]

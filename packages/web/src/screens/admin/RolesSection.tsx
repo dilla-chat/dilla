@@ -139,7 +139,7 @@ export function RolesSection({ communityId, announce }: SectionProps): React.JSX
     id: g.id, title: t(`perm.group.${g.id}` as StringKey),
     rows: g.keys.map(k => {
       const reason = !editable ? t('serverSettings.roles.locked') : (mine & PERM_BY_KEY[k]) === 0 ? t('roles.editor.notHeld') : null;
-      return { id: k, label: t(`perm.${k}` as StringKey), hint: t(`perm.${k}.hint` as StringKey), disabled: reason !== null,
+      return { id: k, label: t(`perm.${k}` as StringKey), hint: t(`perm.${k}.hint` as StringKey, { bot: t('serverSettings.bot.fallbackName') }), disabled: reason !== null,
         ...(reason !== null && editable ? { disabledHint: reason } : {}) };
     }),
   }));

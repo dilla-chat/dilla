@@ -79,7 +79,7 @@ const PERM_GROUPS: readonly { id: string; keys: readonly string[] }[] = [
 ];
 const EVERYONE_GROUPS: readonly PermissionGridGroup[] = PERM_GROUPS.map(g => ({
   id: g.id, title: t(`perm.group.${g.id}` as StringKey),
-  rows: g.keys.map(k => ({ id: k, label: t(`perm.${k}` as StringKey), hint: t(`perm.${k}.hint` as StringKey), disabled: false })),
+  rows: g.keys.map(k => ({ id: k, label: t(`perm.${k}` as StringKey), hint: t(`perm.${k}.hint` as StringKey, { bot: t('serverSettings.bot.fallbackName') }), disabled: false })),
 }));
 const EVERYONE: Record<string, PermValue> = { view: 'allow', invite: 'allow', send: 'allow', attach: 'allow', react: 'allow', history: 'allow', connect: 'allow', speak: 'allow', video: 'allow', screen: 'allow' };
 function EveryoneDemo() {

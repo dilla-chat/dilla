@@ -57,15 +57,18 @@ MI
 11:08
 thanks both
 Ada
+1
 COMMANDS
 ↑↓ move · tab complete · esc close
 /role remove
  <user> <role>
 built-in
+1
 Remove a role from a member
 /selfrole remove
  <role>
 built-in
+1
 Remove one of your self-assignable roles
 ›
 /rem

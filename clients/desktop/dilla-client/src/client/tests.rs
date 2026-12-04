@@ -904,6 +904,7 @@ fn offline_client() -> (Client, tempfile::TempDir) {
             prefs: Prefs::instance(dir.path()),
             upkeep: Upkeep::new(core, api, rt.handle().clone(), [1; 16], [2; 16]),
             self_removed: Arc::default(),
+            blobs: Arc::default(),
             taps: Taps::default(),
         })
     };

@@ -25,7 +25,7 @@ function channelGroups(disabledFor: (bit: number) => boolean): PermissionGridGro
     id: group.id,
     title: text(`perm.group.${group.id}`),
     rows: group.keys.filter(k => (PERM_BY_KEY[k] & COMMUNITY_BITS) === 0).map(k => ({
-      id: k, label: text(`perm.${k}`), hint: text(`perm.${k}.hint`), disabled: disabledFor(PERM_BY_KEY[k]),
+      id: k, label: text(`perm.${k}`), hint: text(`perm.${k}.hint`, { bot: t('serverSettings.bot.fallbackName') }), disabled: disabledFor(PERM_BY_KEY[k]),
       ...(disabledFor(PERM_BY_KEY[k]) ? { disabledHint: t('chperm.error.forbidden') } : {}),
     })),
   })).filter(group => group.rows.length > 0);

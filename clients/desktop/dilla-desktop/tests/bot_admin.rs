@@ -285,6 +285,51 @@ fn space_on_a_control_runs_that_control_only(cx: &mut TestAppContext) {
     assert_eq!(log(&host, cx), ["skip"]);
 }
 
+/// The dock row while the Bot's player cannot be read (Jonas 2026-12-04): no track, a neutral line.
+struct Unavailable {
+    root: FocusHandle,
+    log: Rc<RefCell<Vec<&'static str>>>,
+}
+
+impl Render for Unavailable {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let (toggle, skip) = (self.log.clone(), self.log.clone());
+        div()
+            .id("player-host")
+            .track_focus(&self.root)
+            .size_full()
+            .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+            .child(
+                NowPlaying::new("np", NowPlayingVariant::Compact, labels())
+                    .bot("Dilla Bot")
+                    .unavailable("Dilla Bot’s player is not available right now")
+                    .playing(true)
+                    .can_control(true, "")
+                    .on_toggle(move |_, _| toggle.borrow_mut().push("toggle"))
+                    .on_skip(move |_, _| skip.borrow_mut().push("skip")),
+            )
+    }
+}
+
+/// The unavailable dock row draws with its line, and its pause and skip still run.
+#[gpui::test]
+fn the_unavailable_dock_row_keeps_pause_and_skip(cx: &mut TestAppContext) {
+    install(cx);
+    let (host, cx) = cx.add_window_view(|_, cx| Unavailable {
+        root: cx.focus_handle(),
+        log: Rc::default(),
+    });
+    let root = host.read_with(cx, |p, _| p.root.clone());
+    cx.update(|window, cx| root.focus(window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("tab");
+    press(cx, "enter");
+    cx.simulate_keystrokes("tab");
+    press(cx, "enter");
+    let log = host.read_with(cx, |p, _| p.log.borrow().clone());
+    assert_eq!(log, ["toggle", "skip"], "both controls run without a track");
+}
+
 /// Without permission a press does nothing but say why.
 #[gpui::test]
 fn a_control_without_permission_says_why_and_runs_nothing(cx: &mut TestAppContext) {
@@ -580,4 +625,134 @@ async fn rename_refresh_disable() {
 )]
 fn native_bot_admin_installed() {
     native("bot-admin/installed", "bot-admin-installed");
+}
+
+/// Live bug (alpha.9 on dilla.chat): a member in a voice call runs `/play`, the Bot joins the call and plays and
+/// `/nowplaying` answers, but the dock's now-playing row never draws. The dock draws from the window's player feed
+/// (`player::feed_of`: this device's call, phase In, with the community's pinned Bot user among its participants) and the
+/// channel's music state (`MusicState::Available` with a track), which the feed's first read (`Music::refresh`) fills.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad with its Bot and SFU: target/dilla-testhost, target/dillabot, dilla-bot-core, the wasi core and ffmpeg"]
+async fn the_dock_player_follows_a_bot_playing_in_this_devices_call() {
+    use std::sync::Arc;
+
+    use dilla_client::state::bot_admin::MusicState;
+    use dilla_client::testing::host::music::{self, LONG, Seat, WAIT, World};
+    use dilla_client::testing::host::wait_for;
+    use dilla_desktop::screens::bot_admin::player::feed_of;
+
+    let mut w = World::new("live-dock-player", &["lounge"]).await;
+    let room = w.rooms[0];
+    let mut ada = Seat::new(w.ada_client.take().expect("Ada's first device"));
+    w.ready(&ada.client).await;
+    ada.join(room).await;
+    music::run(
+        &ada.client,
+        w.community,
+        w.general,
+        &music::play(LONG),
+        "Now playing: ",
+    )
+    .await;
+    // The dock's feed: the Bot is a participant of this device's call.
+    let s = wait_for(&ada.client, WAIT, "the dock's player feed", |s| {
+        feed_of(&Arc::new(s.clone()), None, 0).is_some()
+    })
+    .await;
+    let feed = feed_of(&s, None, 0).expect("a feed");
+    assert_eq!(feed.channel, room);
+    // The feed's first read, as `player::follow` sends it.
+    let read = ada.client.music().refresh(room).await.expect("answered");
+    let state = ada
+        .client
+        .state()
+        .borrow()
+        .bot_admin
+        .music
+        .get(&room)
+        .cloned();
+    assert!(
+        read.is_ok(),
+        "the player read failed: {read:?}, available {:?}",
+        state
+            .as_ref()
+            .map(|m| matches!(m, MusicState::Available(_)))
+    );
+    match state {
+        Some(MusicState::Available(s)) => assert!(s.track.is_some(), "no track in the snapshot"),
+        other => panic!(
+            "the player is not available: {:?}",
+            other.map(|m| matches!(m, MusicState::Available(_)))
+        ),
+    }
+    ada.stand().await;
+    drop(ada);
+}
+
+/// The dock's own wiring against the real Bot (review of 16c7eafa5): `player::follow`, as the shell's state loop calls it
+/// for a window, keeps the window's feed and sends its first read, which lands an Available snapshot with a track. Bea (a
+/// DJ, seated with media) starts the music; Ada's device is in the call too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad with its Bot and SFU: target/dilla-testhost, target/dillabot, dilla-bot-core, the wasi core and ffmpeg"]
+async fn the_dock_follow_reads_the_bots_player_for_its_window() {
+    use std::rc::Rc;
+
+    use dilla_client::state::bot_admin::MusicState;
+    use dilla_client::testing::host::music::{self, LONG, Seat, WAIT, World};
+    use dilla_client::testing::host::wait_for;
+    use dilla_desktop::screens::bot_admin::player::{feed, feed_of, follow};
+
+    let mut w = World::new("live-dock-follow", &["lounge"]).await;
+    let room = w.rooms[0];
+    let mut bea = Seat::new(w.device(&w.bea).await);
+    bea.join(room).await;
+    music::run(
+        &bea.client,
+        w.community,
+        w.general,
+        &music::play(LONG),
+        "Now playing: ",
+    )
+    .await;
+    let ada = Rc::new(w.ada_client.take().expect("Ada's first device"));
+    w.ready(&ada).await;
+    ada.voice().start();
+    ada.voice().set_muted(true);
+    ada.voice()
+        .join(room)
+        .await
+        .unwrap()
+        .expect("Ada joins the call");
+    let s = wait_for(&ada, WAIT, "the Bot in Ada's call", |s| {
+        feed_of(&std::sync::Arc::new(s.clone()), None, 0).is_some()
+    })
+    .await;
+    let app = gpui::TestAppContext::single();
+    let window = gpui::WindowId::from(7u64);
+    app.update(|cx| {
+        dilla_desktop::install(cx);
+        follow(window, &s, &ada, cx);
+        assert_eq!(
+            feed(window, cx).map(|f| f.channel),
+            Some(room),
+            "the window's feed"
+        );
+    });
+    let s = wait_for(&ada, WAIT, "the dock's read lands", |s| {
+        s.bot_admin.music.contains_key(&room)
+    })
+    .await;
+    match s.bot_admin.music.get(&room) {
+        Some(MusicState::Available(p)) => assert!(p.track.is_some(), "no track in the snapshot"),
+        _ => panic!("the dock's read left the player unavailable"),
+    }
+    // Leaving the call ends the window's feed (and its re-reads with it).
+    let _ = ada.voice().leave().await;
+    let s = wait_for(&ada, WAIT, "Ada left", |s| s.voice.call.channel.is_none()).await;
+    app.update(|cx| {
+        follow(window, &s, &ada, cx);
+        assert!(feed(window, cx).is_none());
+    });
+    bea.stand().await;
+    drop(bea);
 }

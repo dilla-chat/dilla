@@ -50,8 +50,7 @@ const TOOL_HEIGHT: f32 = 24.0;
 const TOOL_GLYPH: f32 = 14.0;
 /// The grid paints above the rows after it (the log's later rows), as the web's `z-index` does.
 const GRID_PRIORITY: usize = 6;
-/// The composer's pop (`.d-composer-pop > *`): 16px from the left, 6px above the composer.
-const POP_LEFT: f32 = 16.0;
+/// The composer's pop (`.d-composer-pop > *`): 6px above the composer; its left is the popup slot's (the box's edge).
 const POP_BOTTOM: f32 = 6.0;
 
 /// Gives `element` the automation id `id` and the focus handle's probe. The interface keys elements by `&'static str`
@@ -390,13 +389,13 @@ pub fn emoji_button(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<A
     Some(tracked_focus("composer-emoji", &handle, button).into_any_element())
 }
 
-/// The composer's grid, where the web draws `.d-composer-pop`: 16px from the composer's left, 6px above it.
+/// The composer's grid, where the web draws `.d-composer-pop`: on the composer box's left (the popup slot's own inset), 6px
+/// above it.
 pub fn emoji_popup(_ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let grid = picker::grid_for(&Target::Composer, window, cx)?;
     Some(
         div()
             .flex()
-            .ml(px(POP_LEFT))
             .mb(px(POP_BOTTOM))
             .child(tracked_box("emoji-grid", grid))
             .into_any_element(),
