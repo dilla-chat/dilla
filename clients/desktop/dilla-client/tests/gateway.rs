@@ -72,7 +72,7 @@ fn vectors_round_trip() {
     let v: serde_json::Value = serde_json::from_slice(&raw).expect("json");
     let cases = v["cases"].as_array().expect("cases");
     let rejects = v["rejects"].as_array().expect("rejects");
-    assert_eq!(cases.len(), 44, "the corpus this codec was written against");
+    assert_eq!(cases.len(), 45, "the corpus this codec was written against");
     assert_eq!(rejects.len(), 22);
 
     for c in cases {

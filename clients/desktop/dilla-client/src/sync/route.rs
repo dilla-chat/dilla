@@ -22,6 +22,8 @@ pub(crate) const SYNC_CONSUMED: &[u8] = &[
     Op::WELCOME,
     Op::MESSAGE_DELETED,
     Op::COMMUNITY_CHANGED,
+    // Part C wave 2: the account record's nudge, for the account's sync (`crate::account::sync`).
+    Op::ACCOUNT_CHANGED,
 ];
 
 /// The area an op the sync engine does not consume goes to, or `None` (a transport op, or one the TS client ignores).

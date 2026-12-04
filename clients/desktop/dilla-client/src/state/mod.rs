@@ -7,6 +7,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
+pub mod account;
 pub mod attachments;
 pub mod bot;
 pub mod bot_admin;

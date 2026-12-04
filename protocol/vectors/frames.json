@@ -107,6 +107,14 @@
       "frame": "840c0650070707070707070707070707070707078101"
     },
     {
+      "name": "account_changed",
+      "op": 13,
+      "n": 0,
+      "group_id": "",
+      "payload": "820407",
+      "frame": "840d00f6820407"
+    },
+    {
       "name": "mls.handshake",
       "op": 16,
       "n": 6,

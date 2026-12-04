@@ -30,6 +30,8 @@ pub(crate) const VERIFIED: u8 = 7;
 const DOMAIN: &[u8; 16] = b"dilla account v1";
 /// The plaintext sizes a section pads to: 4, 16, 64 and 256 KiB.
 const BUCKETS: [usize; 4] = [4 << 10, 16 << 10, 64 << 10, 256 << 10];
+/// The plaintext sizes a sealed section pads to (`BUCKETS`), for a client that checks what it uploads.
+pub const SECTION_BUCKETS: &[usize] = &BUCKETS;
 /// The largest stored object: the largest plaintext, its 16-byte tag, and the CBOR around them.
 const MAX_STORED: usize = (256 << 10) + 64;
 /// The most any section body holds, so it always fits the largest bucket with its envelope:

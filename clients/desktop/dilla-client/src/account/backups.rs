@@ -68,6 +68,41 @@ pub trait BackupPort: Send + Sync {
     async fn state_current(&self) -> Result<bool, BackupError>;
     /// `ClientCore::state_sealed_uploaded`.
     async fn mark_uploaded(&self) -> Result<(), BackupError>;
+    /// `GET /v1/backups/index` (a socket route), read page by page to its end: every stored archive chunk and account
+    /// section (kinds 2 to 7) of the account, with its version.
+    async fn index(&self) -> Result<Vec<IndexRow>, ApiError>;
+    /// `GET /v1/backups/{kind}/0` of an account section (kinds 4 to 7): the stored object and its version, `None` on 404.
+    async fn get_versioned(&self, kind: u8) -> Result<Option<Versioned>, ApiError>;
+    /// `PUT /v1/backups/{kind}/0` of an account section with its compare-and-swap precondition: `If-Match: "<v>"` for
+    /// `expected = Some(v)`, `If-None-Match: *` for `None` (no copy stored yet). Answers the version the instance stored.
+    /// A 409 `E_BACKUP_CONFLICT` (another device wrote first) and a 429 `E_RATE_LIMITED` (with its `retry_after_ms`)
+    /// reach the caller at once, never retried here.
+    async fn put_cas(
+        &self,
+        kind: u8,
+        object: &[u8],
+        expected: Option<u64>,
+    ) -> Result<u64, ApiError>;
+}
+
+/// An account section as the instance serves it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Versioned {
+    /// The stored object, `[1, nonce, ciphertext]` (opened only by the core).
+    pub object: Vec<u8>,
+    pub version: u64,
+}
+
+/// One row of `GET /v1/backups/index`: `[kind, device_id, chunk_seq, size, created, version]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndexRow {
+    pub kind: u8,
+    /// The writing device for an archive chunk (kind 2); zero for every other kind.
+    pub device: [u8; 16],
+    pub chunk_seq: u64,
+    pub size: u64,
+    pub created: u64,
+    pub version: u64,
 }
 
 /// enrol.ts `refreshOwnDeviceList`'s answer: the newest own list this device accepted, and whether it names this device.
@@ -212,10 +247,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The live port: the instance's routes and the client's core, for the account `user` on device `device`.
-pub(crate) struct Live<'a> {
-    pub core: &'a CoreHandle,
-    pub api: &'a Api,
+/// The live port: the instance's routes and the client's core, for the account `user` on device `device`. It holds
+/// its own handles, so the sync engine keeps one for as long as it runs.
+pub(crate) struct Live {
+    pub core: CoreHandle,
+    pub api: std::sync::Arc<Api>,
     pub user: [u8; 16],
     pub device: [u8; 16],
 }
@@ -279,8 +315,51 @@ pub fn decode_sealed(raw: &[u8]) -> Result<Sealed, value::DecodeError> {
     })
 }
 
+/// An index cursor: a row's `[kind, device_id, chunk_seq]`.
+pub type IndexCursor = (u8, [u8; 16], u64);
+
+/// One page of the index: `[rows, next]`, `next` the last row's [`IndexCursor`] or null on the last page.
+pub fn decode_index_page(
+    raw: &[u8],
+) -> Result<(Vec<IndexRow>, Option<IndexCursor>), value::DecodeError> {
+    let v = value::decode(raw)?;
+    let page = at_least(&v, 2)?;
+    let rows = page[0]
+        .as_array()
+        .ok_or(value::DecodeError("index rows"))?
+        .iter()
+        .map(|row| {
+            let a = at_least(row, 6)?;
+            Ok(IndexRow {
+                kind: u8::try_from(uint(&a[0])?).map_err(|_| value::DecodeError("index kind"))?,
+                device: value::bin16(&a[1])?,
+                chunk_seq: uint(&a[2])?,
+                size: uint(&a[3])?,
+                created: uint(&a[4])?,
+                version: uint(&a[5])?,
+            })
+        })
+        .collect::<Result<Vec<_>, value::DecodeError>>()?;
+    let next = match &page[1] {
+        Value::Null => None,
+        cursor => {
+            let c = at_least(cursor, 3)?;
+            Some((
+                u8::try_from(uint(&c[0])?).map_err(|_| value::DecodeError("index cursor"))?,
+                value::bin16(&c[1])?,
+                uint(&c[2])?,
+            ))
+        }
+    };
+    Ok((rows, next))
+}
+
+fn hex16(b: &[u8; 16]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
 #[async_trait::async_trait]
-impl BackupPort for Live<'_> {
+impl BackupPort for Live {
     async fn list(&self) -> Result<Vec<u8>, ApiError> {
         let Raw(raw) = self
             .api
@@ -323,23 +402,96 @@ impl BackupPort for Live<'_> {
     }
 
     async fn sealed(&self) -> Result<Sealed, BackupError> {
-        let raw = core_call(self.core, |c| c.sealed_objects()).await?;
+        let raw = core_call(&self.core, |c| c.sealed_objects()).await?;
         decode_sealed(&raw).map_err(|e| BackupError::Core(format!("E_CORE_DECODE: {}", e.0)))
     }
 
     async fn state_current(&self) -> Result<bool, BackupError> {
-        core_call(self.core, |c| c.state_sealed_current()).await
+        core_call(&self.core, |c| c.state_sealed_current()).await
     }
 
     async fn mark_uploaded(&self) -> Result<(), BackupError> {
-        core_call(self.core, |c| c.state_sealed_uploaded()).await
+        core_call(&self.core, |c| c.state_sealed_uploaded()).await
+    }
+
+    async fn index(&self) -> Result<Vec<IndexRow>, ApiError> {
+        let mut rows = Vec::new();
+        let mut after: Option<IndexCursor> = None;
+        loop {
+            let cursor = after
+                .map(|(kind, device, seq)| (kind.to_string(), hex16(&device), seq.to_string()));
+            let args: Vec<&str> = match &cursor {
+                Some((k, d, s)) => vec![k.as_str(), d.as_str(), s.as_str()],
+                None => Vec::new(),
+            };
+            let answer = self
+                .api
+                .socket_call::<r::ListBackupIndex>(&args, None, None, true)
+                .await?;
+            let (page, next) = decode_index_page(&answer.body).map_err(decode_err)?;
+            rows.extend(page);
+            match next {
+                None => return Ok(rows),
+                // Fail closed: a cursor that does not move forward would page for ever.
+                Some(n) if after.is_some_and(|a| n <= a) => {
+                    return Err(ApiError::local(
+                        0,
+                        "E_DECODE",
+                        "the index cursor did not advance",
+                    ));
+                }
+                Some(n) => after = Some(n),
+            }
+        }
+    }
+
+    async fn get_versioned(&self, kind: u8) -> Result<Option<Versioned>, ApiError> {
+        let reply = self
+            .api
+            .http_call::<r::GetSection>(&[&kind.to_string()], NoBody, true)
+            .await?;
+        if reply.status == 404 {
+            return Ok(None);
+        }
+        let v = value::decode(&reply.body).map_err(decode_err)?;
+        let a = at_least(&v, 3).map_err(decode_err)?;
+        Ok(Some(Versioned {
+            object: value::bytes(&a[0]).map_err(decode_err)?,
+            version: uint(&a[2]).map_err(decode_err)?,
+        }))
+    }
+
+    async fn put_cas(
+        &self,
+        kind: u8,
+        object: &[u8],
+        expected: Option<u64>,
+    ) -> Result<u64, ApiError> {
+        let body = Value::Array(vec![Value::Bytes(object.to_vec())]).encode();
+        let precondition = match expected {
+            Some(v) => ("If-Match", format!("\"{v}\"")),
+            None => ("If-None-Match", "*".to_owned()),
+        };
+        let Raw(reply) = self
+            .api
+            .http_call_with_headers::<r::PutSection>(
+                &[&kind.to_string()],
+                Raw(body),
+                true,
+                &[precondition],
+            )
+            .await?;
+        // `[blob_id, size, version]`.
+        let v = value::decode(&reply).map_err(decode_err)?;
+        let a = at_least(&v, 3).map_err(decode_err)?;
+        uint(&a[2]).map_err(decode_err)
     }
 }
 
 #[async_trait::async_trait]
-impl ReadyPort for Live<'_> {
+impl ReadyPort for Live {
     async fn identity_ready(&self) -> bool {
-        core_call(self.core, |c| c.identity())
+        core_call(&self.core, |c| c.identity())
             .await
             .ok()
             .and_then(|raw| crate::sync::api::Identity::decode(&raw))
@@ -350,7 +502,7 @@ impl ReadyPort for Live<'_> {
     /// this device holds, the signed history after it, page by page, each adopted by the core (which checks every
     /// signature against the account's SSK).
     async fn refresh_own_list(&self) -> Result<OwnList, BackupError> {
-        let raw = core_call(self.core, |c| c.own_device_list()).await?;
+        let raw = core_call(&self.core, |c| c.own_device_list()).await?;
         let device = self.device;
         let mut result = decode_own_list(&raw, &device)
             .map_err(|e| BackupError::Core(format!("E_CORE_DECODE: {}", e.0)))?;
@@ -366,7 +518,7 @@ impl ReadyPort for Live<'_> {
             if rows.is_empty() {
                 return Ok(result);
             }
-            let status = core_call(self.core, move |c| c.own_device_list_update(&page)).await?;
+            let status = core_call(&self.core, move |c| c.own_device_list_update(&page)).await?;
             result = decode_list_status(&status)
                 .map_err(|e| BackupError::Core(format!("E_CORE_DECODE: {}", e.0)))?;
             if rows.len() < HISTORY_PAGE
@@ -470,6 +622,72 @@ mod tests {
             lock(&self.sealed).state_uploaded = true;
             Ok(())
         }
+        // The root and state cases never read an account section (the sync engine's are `tests/account_sync.rs`).
+        async fn index(&self) -> Result<Vec<IndexRow>, ApiError> {
+            unreachable!("ensure and repair never read the index")
+        }
+        async fn get_versioned(&self, _kind: u8) -> Result<Option<Versioned>, ApiError> {
+            unreachable!("ensure and repair never read a section")
+        }
+        async fn put_cas(
+            &self,
+            _kind: u8,
+            _object: &[u8],
+            _expected: Option<u64>,
+        ) -> Result<u64, ApiError> {
+            unreachable!("ensure and repair never write a section")
+        }
+    }
+
+    /// `GET /v1/backups/index`'s page: `[rows, next]`, `next` a cursor or null on the last page; a short row or a kind
+    /// past a byte is refused.
+    #[test]
+    fn an_index_page_decodes_its_rows_and_cursor() {
+        let row = |kind: u64, device: u8, seq: u64, version: u64| {
+            Value::Array(vec![
+                Value::Uint(kind),
+                Value::Bytes(vec![device; 16]),
+                Value::Uint(seq),
+                Value::Uint(300),
+                Value::Uint(1_790_000_000),
+                Value::Uint(version),
+            ])
+        };
+        let page = Value::Array(vec![
+            Value::Array(vec![row(2, 7, 1, 1), row(5, 0, 0, 9)]),
+            Value::Array(vec![
+                Value::Uint(5),
+                Value::Bytes(vec![0; 16]),
+                Value::Uint(0),
+            ]),
+        ])
+        .encode();
+        let (rows, next) = decode_index_page(&page).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[1],
+            IndexRow {
+                kind: 5,
+                device: [0; 16],
+                chunk_seq: 0,
+                size: 300,
+                created: 1_790_000_000,
+                version: 9
+            }
+        );
+        assert_eq!(next, Some((5, [0; 16], 0)));
+        let last = Value::Array(vec![Value::Array(vec![row(7, 0, 0, 2)]), Value::Null]).encode();
+        assert_eq!(decode_index_page(&last).unwrap().1, None);
+        for bad in [
+            Value::Array(vec![Value::Array(vec![row(256, 0, 0, 1)]), Value::Null]),
+            Value::Array(vec![
+                Value::Array(vec![Value::Array(vec![Value::Uint(5)])]),
+                Value::Null,
+            ]),
+            Value::Array(vec![Value::Array(vec![])]),
+        ] {
+            assert!(decode_index_page(&bad.encode()).is_err());
+        }
     }
 
     fn confirmed() -> Mutex<Option<Vec<u8>>> {
@@ -505,6 +723,20 @@ mod tests {
         }
         async fn mark_uploaded(&self) -> Result<(), BackupError> {
             self.backups.mark_uploaded().await
+        }
+        async fn index(&self) -> Result<Vec<IndexRow>, ApiError> {
+            self.backups.index().await
+        }
+        async fn get_versioned(&self, kind: u8) -> Result<Option<Versioned>, ApiError> {
+            self.backups.get_versioned(kind).await
+        }
+        async fn put_cas(
+            &self,
+            kind: u8,
+            object: &[u8],
+            expected: Option<u64>,
+        ) -> Result<u64, ApiError> {
+            self.backups.put_cas(kind, object, expected).await
         }
     }
 

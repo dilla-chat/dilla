@@ -235,9 +235,46 @@ struct Hooks {
     inner: Arc<OnceLock<Weak<Inner>>>,
 }
 
+/// What the account record's sync ([`crate::account::sync::SyncEngine`]) tells the client a fetched section changed:
+/// read markers moved, so every group's badges are read again. Synced settings are applied by Task 8's sync feature.
+pub(crate) struct AccountSyncSink {
+    inner: Weak<Inner>,
+}
+
+impl AccountSyncSink {
+    pub(crate) fn new(inner: &Arc<Inner>) -> Self {
+        Self {
+            inner: Arc::downgrade(inner),
+        }
+    }
+}
+
+impl crate::account::sync::SyncSink for AccountSyncSink {
+    fn applied(&self, kind: u8, _changed: &[u8]) {
+        if kind != crate::account::sync::READ {
+            return;
+        }
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        let me = inner.clone();
+        drop(inner.spawn(async move {
+            for row in me.engine.groups().await {
+                me.reread(row.group_id);
+            }
+            Ok(())
+        }));
+    }
+}
+
 impl SyncHooks for Hooks {
     fn group_changed(&self, group: [u8; 16]) {
         let _ = self.tx.send(Update::Group(group));
+    }
+    fn account_changed(&self) {
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            inner.upkeep.sync_fetch();
+        }
     }
     fn membership(&self, group: [u8; 16], status: Membership) {
         let _ = self.tx.send(Update::Membership(group, status));
@@ -880,6 +917,30 @@ impl Client {
     /// The last ready's backup pass: what failed in it, if anything (a failed own-list refresh skips the repair).
     pub fn backups(&self) -> crate::account::BackupStatus {
         self.inner.upkeep.backup_status()
+    }
+
+    /// The account record's sync (Part C wave 2): [`crate::state::account::SyncStatus::Off`] on a device without
+    /// K_backup, else how its last pass went.
+    pub fn sync_status(&self) -> crate::state::account::SyncStatus {
+        self.inner.upkeep.sync_status()
+    }
+
+    /// Feature `testing`: the sync engine's status and pass counters, as they change.
+    #[cfg(feature = "testing")]
+    pub fn sync_reports(&self) -> watch::Receiver<crate::state::account::SyncReport> {
+        self.inner.upkeep.sync_reports()
+    }
+
+    /// Feature `testing`: an upload pass of the account record now, as the tick would run it.
+    #[cfg(feature = "testing")]
+    pub fn sync_tick_now(&self) {
+        self.inner.upkeep.sync_tick_now();
+    }
+
+    /// Feature `testing`: this client's core, for a test that records or reads what the UI does not reach yet.
+    #[cfg(feature = "testing")]
+    pub fn core_handle(&self) -> crate::sync::api::CoreHandle {
+        self.inner.engine.core().clone()
     }
 
     /// The instance holds a backup root this device did not seal (enrol.ts `E_ROOT_MISMATCH`, BACKUPS-RECOVERY-04): every

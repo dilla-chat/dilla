@@ -17,6 +17,8 @@ impl Op {
     pub const RECONNECT: u8 = 8;
     pub const ERROR: u8 = 9;
     pub const COMMIT_ACK: u8 = 12;
+    /// Part C wave 2: another device of this account wrote an account section (`[kind, version]`).
+    pub const ACCOUNT_CHANGED: u8 = 13;
     pub const HANDSHAKE: u8 = 16;
     pub const COMMIT_NEEDED: u8 = 17;
     pub const EPOCH_CHANGED: u8 = 18;
@@ -388,6 +390,12 @@ fn check(f: &Frame) -> Result<(), FrameError> {
             ok(n0 && is_id(at(0)) && is_id(at(1)) && is_id(at(2)) && max(at(3), 2) && uint(at(4)))
         }
         Op::COMMUNITY_CHANGED => ok(n0 && is_id(at(0))),
+        // At least `[kind, version]`: a later instance may add elements after them.
+        Op::ACCOUNT_CHANGED => ok(n0
+            && f.group_id.is_none()
+            && p.len() >= 2
+            && max(at(0), u64::from(u8::MAX))
+            && uint(at(1))),
         Op::AFK_AWAY => ok(n0 && is_id(at(0)) && is_id(at(1)) && uint(at(2))),
         Op::APP_BUILD => ok(n0 && at(0).and_then(Value::as_text).is_some_and(valid_app_entry)),
         Op::REQUEST => ok(valid_request_payload(p)),
@@ -522,8 +530,10 @@ fn arity_precheck(bytes: &[u8]) -> Result<(), FrameError> {
     if fits { Ok(()) } else { Err(FrameError::Shape) }
 }
 
-/// The ops whose malformed frame a ready gateway drops without closing the socket (frames.ts `DROPPABLE_OPS`).
+/// The ops whose malformed frame a ready gateway drops without closing the socket (frames.ts `DROPPABLE_OPS`, and the
+/// account record's nudge, which frames.ts does not read).
 pub const DROPPABLE_OPS: &[u8] = &[
+    Op::ACCOUNT_CHANGED,
     Op::VOICE_STATE,
     Op::CALL_RING,
     Op::COMMUNITY_CHANGED,
@@ -675,6 +685,19 @@ pub fn call_ring_of(f: &Frame) -> Result<CallRingFrame, FrameError> {
                 expires_ts: *exp,
             })
         }
+        _ => Err(FrameError::Shape),
+    }
+}
+
+/// op 13 `[kind, version, ...]`: the section kind another device wrote and the version it stored.
+pub fn account_changed_of(f: &Frame) -> Result<(u8, u64), FrameError> {
+    match (f.op, f.payload.as_slice()) {
+        (Op::ACCOUNT_CHANGED, [kind, version, ..]) => Ok((
+            kind.as_uint()
+                .and_then(|k| u8::try_from(k).ok())
+                .ok_or(FrameError::Shape)?,
+            version.as_uint().ok_or(FrameError::Shape)?,
+        )),
         _ => Err(FrameError::Shape),
     }
 }
@@ -831,6 +854,61 @@ mod tests {
         bytes.resize(bytes.len() + items, 0);
         assert_eq!(decode_response(&bytes), Err(FrameError::Shape));
         assert_eq!(frame_op(&bytes), Some(Op::RESPONSE));
+    }
+
+    /// op 13 `account_changed` `[kind, version, ...]` (Part C wave 2): at least two uints, no group id, n = 0. A later
+    /// instance may add elements; the first two are read.
+    #[test]
+    fn account_changed_decodes_its_kind_and_version() {
+        let two = frame(
+            Op::ACCOUNT_CHANGED,
+            0,
+            None,
+            vec![Value::Uint(5), Value::Uint(9)],
+        );
+        let f = decode(&two).expect("two elements");
+        assert_eq!(account_changed_of(&f), Ok((5, 9)));
+        let three = frame(
+            Op::ACCOUNT_CHANGED,
+            0,
+            None,
+            vec![Value::Uint(4), Value::Uint(1), Value::Text("later".into())],
+        );
+        let f = decode(&three).expect("a longer payload");
+        assert_eq!(account_changed_of(&f), Ok((4, 1)));
+        for bad in [
+            frame(Op::ACCOUNT_CHANGED, 0, None, vec![Value::Uint(5)]),
+            frame(
+                Op::ACCOUNT_CHANGED,
+                0,
+                None,
+                vec![Value::Uint(256), Value::Uint(1)],
+            ),
+            frame(
+                Op::ACCOUNT_CHANGED,
+                0,
+                None,
+                vec![Value::Uint(5), Value::Null],
+            ),
+            frame(
+                Op::ACCOUNT_CHANGED,
+                1,
+                None,
+                vec![Value::Uint(5), Value::Uint(1)],
+            ),
+            frame(
+                Op::ACCOUNT_CHANGED,
+                0,
+                Some([7; 16]),
+                vec![Value::Uint(5), Value::Uint(1)],
+            ),
+        ] {
+            assert_eq!(decode(&bad), Err(FrameError::Shape));
+        }
+        assert!(
+            DROPPABLE_OPS.contains(&Op::ACCOUNT_CHANGED),
+            "a malformed nudge is dropped, the socket kept"
+        );
     }
 
     #[test]
