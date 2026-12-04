@@ -1,5 +1,6 @@
-// Package api serves the two header objects of protocol/06 ("Header") at /v1/backups (protocol/09 § Backups).
-// The root object is written once (F3), the state object is replaced; both are stored
+// Package api serves the backup objects of protocol/06 at /v1/backups (protocol/09 § Backups): the
+// two header objects ("Header": the root, written once (F3), and the state object, replaced), the
+// archive chunks and manifest and the account sections of Part C (kinds 2 to 7). All are stored
 // content-addressed in the blob store and read back by the user's own enrolled and pending sessions.
 package api
 
@@ -10,10 +11,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 
 	"github.com/fxamacker/cbor/v2"
 
 	"github.com/dilla-chat/dilla/internal/blob"
+	"github.com/dilla-chat/dilla/internal/cborx"
+	"github.com/dilla-chat/dilla/internal/gateway"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
@@ -23,10 +27,35 @@ const (
 	rootObjectLen       = 103
 	maxRootBody         = 256
 	maxStateBody        = 1<<20 + 64
+	maxChunkBody        = 4<<20 + 1<<10
+	maxManifestBody     = 1<<20 + 64
+	maxSectionBody      = 256<<10 + 64
 	minBackupCiphertext = 16
 )
 
-var errRootStored = errors.New("api: a different root object is stored")
+// BackupIndexPage is the most rows one GET /v1/backups/index answers. The index is a socket route,
+// and a response frame over the gateway's frame budget (197,120 bytes by default) takes the
+// connection down and is sent again after the reconnect. Worst-case row, in deterministic CBOR:
+// array head 1 + kind 1 + device_id 17 (bstr 16) + chunk_seq 9 + size 9 + created 9 + version 9 =
+// 55 bytes. 1,000 rows are 55,000 bytes; the page's heads and the 31-byte next cursor
+// ([kind, device_id, chunk_seq]) and the response frame's own heads add under 64 more: about 55 KiB,
+// under a third of the budget.
+const BackupIndexPage = 1000
+
+// The backup kinds (protocol/09 § Backups). Kinds 4 to 7 are the account sections: settings, read
+// markers, blocks and verifications.
+const (
+	kindRoot     int32 = 0
+	kindState    int32 = 1
+	kindChunk    int32 = 2
+	kindManifest int32 = 3
+	kindLast     int32 = 7
+)
+
+var (
+	errRootStored  = errors.New("api: a different root object is stored")
+	errChunkStored = errors.New("api: this device stored this chunk already")
+)
 
 // errAttachmentBytes and errBackupBytes keep backup objects and attachments disjoint (branch review
 // BACKUPS-RECOVERY-05): each refuses, with 409, bytes the other kind already names.
@@ -35,17 +64,137 @@ var (
 	errBackupBytes     = errors.New("api: a backup object names these bytes")
 )
 
-func backupPath(r *http.Request) (kind int32, limit int64, err error) {
-	if r.PathValue("chunk_seq") != "0" {
-		return 0, 0, server.Errorf(server.CodeNotFound, "no such backup")
+// backupConflict is a compare-and-swap PUT refused inside its recording transaction: current is the
+// version stored, 0 when none is.
+type backupConflict struct{ current uint64 }
+
+func (*backupConflict) Error() string { return "api: the stored backup version is another" }
+
+// AccountChangedGateway is the one gateway method the backup PUT needs: op 13 account_changed to
+// every connection of the user's devices but the writing one (*gateway.Gateway).
+type AccountChangedGateway interface {
+	DeliverUserExcept(userID, except id.ID, f gateway.Frame)
+}
+
+// backupSlot names one stored object: its kind, its device (the all-zero id but for a kind 2
+// chunk), its chunk number and its kind's body cap.
+type backupSlot struct {
+	kind   int32
+	device id.ID
+	seq    int64
+	limit  int64
+}
+
+// versioned kinds answer a version (2 to 7); swapped kinds are written by compare-and-swap (3 to 7).
+func versioned(kind int32) bool { return kind >= kindChunk }
+func swapped(kind int32) bool   { return kind >= kindManifest }
+
+// backupPath reads {kind}/{chunk_seq}: a kind of one digit 0 to 7 and a chunk number in canonical
+// decimal, positive for a chunk (kind 2) and 0 for every other kind. Anything else is 404.
+func backupPath(r *http.Request) (backupSlot, error) {
+	notFound := server.Errorf(server.CodeNotFound, "no such backup")
+	k := r.PathValue("kind")
+	if len(k) != 1 || k[0] < '0' || k[0] > byte('0'+kindLast) {
+		return backupSlot{}, notFound
 	}
-	switch r.PathValue("kind") {
-	case "0":
-		return 0, maxRootBody, nil
-	case "1":
-		return 1, maxStateBody, nil
+	kind := int32(k[0] - '0')
+	seq, ok := canonicalSeq(r.PathValue("chunk_seq"))
+	if !ok || (kind == kindChunk) != (seq > 0) {
+		return backupSlot{}, notFound
+	}
+	limit := int64(maxSectionBody)
+	switch kind {
+	case kindRoot:
+		limit = maxRootBody
+	case kindState:
+		limit = maxStateBody
+	case kindChunk:
+		limit = maxChunkBody
+	case kindManifest:
+		limit = maxManifestBody
+	}
+	return backupSlot{kind: kind, seq: seq, limit: limit}, nil
+}
+
+// canonicalSeq parses a chunk number: "0", or digits without a leading zero that fit an int64.
+func canonicalSeq(s string) (int64, bool) {
+	if s == "0" {
+		return 0, true
+	}
+	if s == "" || s[0] < '1' || s[0] > '9' {
+		return 0, false
+	}
+	for i := 1; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	return v, err == nil
+}
+
+// backupDevice reads the `device` query parameter: required (one 32-hex id) where a chunk is read
+// or deleted, refused everywhere else, since no other object is named by a device.
+func backupDevice(r *http.Request, required bool) (id.ID, error) {
+	values, present := r.URL.Query()["device"]
+	if !required {
+		if present {
+			return id.ID{}, server.Errorf(server.CodeInvalidRequest, "only a chunk read or delete names a device")
+		}
+		return id.ID{}, nil
+	}
+	if len(values) != 1 {
+		return id.ID{}, server.Errorf(server.CodeInvalidRequest, "a chunk is named by ?device=<32 hex>")
+	}
+	device, err := id.Parse(values[0])
+	if err != nil {
+		return id.ID{}, server.Errorf(server.CodeInvalidRequest, "a chunk is named by ?device=<32 hex>")
+	}
+	return device, nil
+}
+
+// precondition is a compare-and-swap PUT's condition: create (If-None-Match: *) or the version the
+// writer read (If-Match: "<version>").
+type precondition struct {
+	create  bool
+	version uint64
+}
+
+// backupPrecondition reads exactly one of If-Match and If-None-Match. Neither is 428; both, more than
+// one value, or a value of another form is 400.
+func backupPrecondition(r *http.Request) (precondition, error) {
+	match, hasMatch := r.Header["If-Match"]
+	none, hasNone := r.Header["If-None-Match"]
+	malformed := server.Errorf(server.CodeInvalidRequest, `a section write carries If-Match: "<version>" or If-None-Match: *`)
+	switch {
+	case hasMatch && hasNone:
+		return precondition{}, malformed
+	case hasNone:
+		if len(none) != 1 || none[0] != "*" {
+			return precondition{}, malformed
+		}
+		return precondition{create: true}, nil
+	case hasMatch:
+		v := ""
+		if len(match) == 1 && len(match[0]) >= 3 && match[0][0] == '"' && match[0][len(match[0])-1] == '"' {
+			v = match[0][1 : len(match[0])-1]
+		}
+		if v == "" || (v != "0" && v[0] == '0') {
+			return precondition{}, malformed
+		}
+		for i := range len(v) {
+			if v[i] < '0' || v[i] > '9' {
+				return precondition{}, malformed
+			}
+		}
+		version, err := strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			return precondition{}, malformed
+		}
+		return precondition{version: version}, nil
 	default:
-		return 0, 0, server.Errorf(server.CodeNotFound, "no such backup")
+		return precondition{}, server.WithStatus(http.StatusPreconditionRequired,
+			server.Errorf(server.CodeInvalidRequest, `a section write needs If-Match: "<version>" or If-None-Match: *`))
 	}
 }
 
@@ -68,7 +217,7 @@ func backupObject(raw cbor.RawMessage, kind int32) ([]byte, error) {
 	if versionErr != nil || version != 1 || nonceErr != nil || len(nonce) != 12 || ciphertextErr != nil || len(ciphertext) < minBackupCiphertext {
 		return nil, server.Errorf(server.CodeInvalidRequest, "object is not a stored header object")
 	}
-	if kind == 0 && len(object) != rootObjectLen {
+	if kind == kindRoot && len(object) != rootObjectLen {
 		return nil, server.Errorf(server.CodeInvalidRequest, "a root object is 103 bytes")
 	}
 	return object, nil
@@ -81,10 +230,26 @@ func (d Deps) PutBackup(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, server.Errorf(server.CodeUnauthenticated, ""))
 		return
 	}
-	kind, limit, err := backupPath(r)
+	slot, err := backupPath(r)
 	if err != nil {
 		server.WriteError(w, err)
 		return
+	}
+	if _, err := backupDevice(r, false); err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	if slot.kind == kindChunk {
+		// A device writes only its own chunks.
+		slot.device = sess.DeviceID
+	}
+	var pre precondition
+	if swapped(slot.kind) {
+		// Checked before a byte of the body is read or metered.
+		if pre, err = backupPrecondition(r); err != nil {
+			server.WriteError(w, err)
+			return
+		}
 	}
 	if d.Blobs == nil || d.Config == nil {
 		d.logf(r, "api: backup store not wired")
@@ -93,19 +258,21 @@ func (d Deps) PutBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	// The root (kind 0) spends the blob upload meter before a byte of the body is read, exactly as
 	// the attachment PUT does (security review F3); the reservation is the body cap or the announced
-	// length, and every byte read spends the day's budget whatever happens to the object. The state
-	// object (kind 1) does not: it spends only the device session's write bucket the route mounts
-	// (branch review BACKUPS-RECOVERY-01). On the user's shared meter a stolen session of the same
-	// user kept the bucket empty at its own device rate, and the owner's state PUT, which revoking
-	// another device starts with, answered 429 for as long as the thief kept at it. Instead it
-	// spends the device's own daily byte budget (StateMeter, keyed by the session's device), which
-	// with the immediate deletion of the replaced object below bounds what one device can make the
-	// instance read and write through the route.
+	// length, and every byte read spends the day's budget whatever happens to the object. The
+	// archive (kinds 2 and 3, Part C) spends it the same way. The state object (kind 1) does not: it
+	// spends only the device session's write bucket the route mounts (branch review
+	// BACKUPS-RECOVERY-01). On the user's shared meter a stolen session of the same user kept the
+	// bucket empty at its own device rate, and the owner's state PUT, which revoking another device
+	// starts with, answered 429 for as long as the thief kept at it. Instead it spends the device's
+	// own daily byte budget (StateMeter, keyed by the session's device), which with the immediate
+	// deletion of the replaced object below bounds what one device can make the instance read and
+	// write through the route. The account sections (kinds 4 to 7) spend that per-device budget too,
+	// for the same reason: a thief must not be able to stop the owner's devices syncing.
 	meter, meterKey := d.UploadMeter, sess.UserID
-	if kind == 1 {
+	if slot.kind == kindState || slot.kind > kindManifest {
 		meter, meterKey = d.StateMeter, sess.DeviceID
 	}
-	reserve := limit
+	reserve := slot.limit
 	if r.ContentLength >= 0 && r.ContentLength < reserve {
 		reserve = r.ContentLength
 	}
@@ -120,13 +287,13 @@ func (d Deps) PutBackup(w http.ResponseWriter, r *http.Request) {
 		io.Closer
 	}{counted, r.Body}
 	var raw cbor.RawMessage
-	err = server.DecodeBody(w, r, limit, &raw)
+	err = server.DecodeBody(w, r, slot.limit, &raw)
 	meter.settle(meterKey, held, counted.n)
 	if err != nil {
 		server.WriteError(w, err)
 		return
 	}
-	object, err := backupObject(raw, kind)
+	object, err := backupObject(raw, slot.kind)
 	if err != nil {
 		server.WriteError(w, err)
 		return
@@ -166,14 +333,16 @@ func (d Deps) PutBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	now := d.Clock.Now().Unix()
 	status := http.StatusCreated
-	var replaced store.BlobRow // the replaced state object's row, deleted in the transaction, to unlink
+	var version uint64         // the stored row's version, answered for kinds 2 to 7
+	var replaced store.BlobRow // the replaced object's row, deleted in the transaction, to unlink
 	err = d.Repo.Tx(ctx, func(tx store.Repository) error {
-		replaced = store.BlobRow{}
-		if kind == 1 {
-			// One state replacement of a user at a time: the users row FOR UPDATE on Postgres, the
-			// write transaction on SQLite (the lock device registration takes). Without it two
-			// devices' concurrent PUTs both read the same predecessor under READ COMMITTED, and the
-			// object the first one stored was replaced by the second and never deleted.
+		replaced, status, version = store.BlobRow{}, http.StatusCreated, 0
+		if slot.kind != kindRoot {
+			// One write of a user's replaceable objects at a time (kinds 1 to 7): the users row FOR
+			// UPDATE on Postgres, the write transaction on SQLite (the lock device registration
+			// takes). Without it two devices' concurrent PUTs both read the same predecessor under
+			// READ COMMITTED: the object the first one stored was replaced by the second and never
+			// deleted, and both passed the same compare-and-swap.
 			if err := tx.LockUserForDeviceRegistration(ctx, sess.UserID); err != nil {
 				return err
 			}
@@ -216,25 +385,42 @@ func (d Deps) PutBackup(w http.ResponseWriter, r *http.Request) {
 		if err := tx.ClearBlobUnreferenced(ctx, blobID); err != nil {
 			return err
 		}
-		row := store.BackupRow{UserID: sess.UserID, Kind: uint64(kind), //nolint:gosec // G115: backupPath returns only 0 or 1
-			DeviceID: id.ID{}, ChunkSeq: 0, BlobID: blobID, Created: now}
-		if kind == 0 {
+		row := store.BackupRow{UserID: sess.UserID, Kind: uint64(slot.kind), //nolint:gosec // G115: backupPath returns only 0 to 7
+			DeviceID: slot.device, ChunkSeq: uint64(slot.seq), BlobID: blobID, Created: now} //nolint:gosec // G115: backupPath returns only nonnegative chunks
+		if slot.kind == kindRoot || slot.kind == kindChunk {
+			// Insert-only: the root once per user, a chunk once per (user, device, chunk_seq).
+			if slot.kind == kindChunk {
+				row.Version = 1
+			}
 			if err := tx.InsertBackup(ctx, row); errors.Is(err, store.ErrConflict) {
-				return errRootStored
+				if slot.kind == kindRoot {
+					return errRootStored
+				}
+				return errChunkStored
 			} else if err != nil {
 				return err
 			}
+			version = row.Version
 			return d.withinQuota(ctx, tx, sess.UserID)
 		}
-		prev, err := tx.GetBackup(ctx, sess.UserID, 1, id.ID{}, 0)
-		// noLarger: the replacement is no larger than the state object it replaces.
-		noLarger := false
-		var prevBlob store.BlobRow
+		prev, err := tx.GetBackup(ctx, sess.UserID, slot.kind, id.ID{}, 0)
+		found := err == nil
 		if errors.Is(err, store.ErrNotFound) {
 			prev = store.BackupRow{}
 		} else if err != nil {
 			return err
-		} else {
+		}
+		if swapped(slot.kind) {
+			// The compare-and-swap, under the user lock above.
+			if pre.create && found || !pre.create && (!found || prev.Version != pre.version) {
+				return &backupConflict{current: prev.Version}
+			}
+			row.Version = prev.Version + 1
+		}
+		// noLarger: the replacement is no larger than the object it replaces.
+		noLarger := false
+		var prevBlob store.BlobRow
+		if found {
 			status = http.StatusOK
 			prevBlob, err = tx.GetBlob(ctx, prev.BlobID)
 			if err != nil {
@@ -245,6 +431,7 @@ func (d Deps) PutBackup(w http.ResponseWriter, r *http.Request) {
 		if err := tx.PutBackup(ctx, row); err != nil {
 			return err
 		}
+		version = row.Version
 		// The quota check for a replacement is the delta over the object it replaces (branch review
 		// BACKUPS-RECOVERY-01): one no larger never fails it, even for a user already at or past the
 		// quota, so re-sealing the state object can never be refused for storage. A larger one is
@@ -254,26 +441,9 @@ func (d Deps) PutBackup(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		if prev.BlobID != nil && !bytes.Equal(prev.BlobID, blobID) {
-			refers, err := tx.BackupRefersToBlob(ctx, prev.BlobID)
-			if err != nil || refers {
-				return err
-			}
-			refs, err := tx.CountBlobRefs(ctx, prev.BlobID)
-			if err != nil {
-				return err
-			}
-			if refs > 0 {
-				return tx.MarkBlobUnreferenced(ctx, prev.BlobID, now)
-			}
-			// Nothing else names the replaced bytes: their row goes in this transaction and their
-			// file right after the commit, never through blobs.gc_grace (branch review
-			// BACKUPS-RECOVERY-01 as amended). Kept for the grace, every distinct replacement at
-			// the device's write rate stayed on disk a day, uncounted by any quota.
-			if err := tx.DeleteBlob(ctx, prev.BlobID); err != nil && !errors.Is(err, store.ErrNotFound) {
-				return err
-			}
-			replaced = prevBlob
+		if found && !bytes.Equal(prev.BlobID, blobID) {
+			replaced, err = releaseBackupBytes(ctx, tx, prevBlob, now)
+			return err
 		}
 		return nil
 	})
@@ -306,6 +476,18 @@ func (d Deps) PutBackup(w http.ResponseWriter, r *http.Request) {
 			server.WriteError(w, errBytesGoneRetry())
 			return
 		}
+		var conflict *backupConflict
+		if errors.As(err, &conflict) {
+			// A lost compare-and-swap is the expected answer to two devices writing one section; the
+			// loser's bytes go at once, as a replaced object's do, rather than waiting out
+			// blobs.gc_grace on disk.
+			if created {
+				d.unlinkReplaced(ctx, store.BlobRow{BlobID: blobID, Size: uint64(n), //nolint:gosec // G115: n is a nonnegative byte count
+					StorageRef: blob.StorageRef(d.Config.Blobs.Backend, blobID)}, now)
+			}
+			server.WriteError(w, server.BackupConflict(conflict.current))
+			return
+		}
 		if created {
 			d.orphanBackup(ctx, blobID, n, now)
 		}
@@ -313,17 +495,21 @@ func (d Deps) PutBackup(w http.ResponseWriter, r *http.Request) {
 			server.WriteError(w, errStorageFull())
 			return
 		}
-		if errors.Is(err, errRootStored) {
-			existing, readErr := d.Repo.GetBackup(ctx, sess.UserID, 0, id.ID{}, 0)
+		if errors.Is(err, errRootStored) || errors.Is(err, errChunkStored) {
+			existing, readErr := d.Repo.GetBackup(ctx, sess.UserID, slot.kind, slot.device, slot.seq)
 			if readErr != nil {
 				server.WriteError(w, d.storeError(r, readErr))
 				return
 			}
 			if bytes.Equal(existing.BlobID, blobID) {
-				d.write(w, r, http.StatusOK, []any{blobID, uint64(n)}) //nolint:gosec // G115: n is a nonnegative byte count
+				d.writeStored(w, r, http.StatusOK, slot.kind, blobID, n, existing.Version)
 				return
 			}
-			server.WriteError(w, server.WithStatus(http.StatusConflict, server.Errorf(server.CodeInvalidRequest, "root object already stored")))
+			detail := "root object already stored"
+			if slot.kind == kindChunk {
+				detail = "this device stored other bytes as this chunk"
+			}
+			server.WriteError(w, server.WithStatus(http.StatusConflict, server.Errorf(server.CodeInvalidRequest, "%s", detail)))
 			return
 		}
 		server.WriteError(w, d.storeError(r, err))
@@ -332,7 +518,61 @@ func (d Deps) PutBackup(w http.ResponseWriter, r *http.Request) {
 	if replaced.BlobID != nil {
 		d.unlinkReplaced(ctx, replaced, now)
 	}
-	d.write(w, r, status, []any{blobID, uint64(n)}) //nolint:gosec // G115: n is a nonnegative byte count
+	if swapped(slot.kind) {
+		d.nudgeAccountChanged(ctx, sess.UserID, sess.DeviceID, slot.kind, version)
+	}
+	d.writeStored(w, r, status, slot.kind, blobID, n, version)
+}
+
+// writeStored answers a stored object: [blob_id, size] for kinds 0 and 1, [blob_id, size, version]
+// for kinds 2 to 7.
+func (d Deps) writeStored(w http.ResponseWriter, r *http.Request, status int, kind int32, blobID []byte, n int64, version uint64) {
+	size := uint64(n) //nolint:gosec // G115: n is a nonnegative byte count
+	if versioned(kind) {
+		d.write(w, r, status, []any{blobID, size, version})
+		return
+	}
+	d.write(w, r, status, []any{blobID, size})
+}
+
+// nudgeAccountChanged sends op 13 account_changed [kind, version] to every connection of the
+// user's other devices after a committed section or manifest write. It is not replayed: a device
+// that misses it reads GET /v1/backups/index on its next ready.
+func (d Deps) nudgeAccountChanged(ctx context.Context, userID, writer id.ID, kind int32, version uint64) {
+	if d.AccountChanged == nil {
+		return
+	}
+	payload, err := cborx.Marshal([]any{uint64(kind), version}) //nolint:gosec // G115: kind is 3 to 7
+	if err != nil {
+		d.Log.ErrorContext(ctx, "encode account_changed", "err", err)
+		return
+	}
+	d.AccountChanged.DeliverUserExcept(userID, writer, gateway.Frame{Op: gateway.OpAccountChanged, Payload: payload})
+}
+
+// releaseBackupBytes lets go of the bytes a replaced or deleted backups row named, inside the
+// transaction that removed the row. Bytes another backups row still names are kept; bytes a
+// channel references are marked as the blob routes mark them; otherwise their blobs row goes now
+// and the caller unlinks the file after the commit (unlinkReplaced), never through blobs.gc_grace
+// (branch review BACKUPS-RECOVERY-01 as amended). Kept for the grace, every distinct replacement
+// at the device's write rate stayed on disk a day, uncounted by any quota. It answers the row to
+// unlink, or a zero row when nothing is to be unlinked.
+func releaseBackupBytes(ctx context.Context, tx store.Repository, old store.BlobRow, now int64) (store.BlobRow, error) {
+	refers, err := tx.BackupRefersToBlob(ctx, old.BlobID)
+	if err != nil || refers {
+		return store.BlobRow{}, err
+	}
+	refs, err := tx.CountBlobRefs(ctx, old.BlobID)
+	if err != nil {
+		return store.BlobRow{}, err
+	}
+	if refs > 0 {
+		return store.BlobRow{}, tx.MarkBlobUnreferenced(ctx, old.BlobID, now)
+	}
+	if err := tx.DeleteBlob(ctx, old.BlobID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return store.BlobRow{}, err
+	}
+	return old, nil
 }
 
 // errBytesGone is a recording transaction finding the file it is about to name gone: a replaced
@@ -357,14 +597,15 @@ func bytesPresent(bs *blob.Store, blobID []byte) error {
 	return nil
 }
 
-// unlinkReplaced unlinks the file of a replaced state object whose row the committed transaction
-// deleted, safely against an upload of the same bytes (same content address) racing it. In its own
-// transaction it claims the row again (PutBlob, an insert that is a no-op when the row exists: on
-// Postgres it waits on an uncommitted insert of the same id, on SQLite the write transaction
-// serialises it with every other recording transaction) and re-checks under that claim that no
-// backups row and no blob_refs row names the bytes. Only then does it delete the row and unlink the
-// file, before its commit. An upload that recorded first keeps its row and file; one that records
-// after finds the file gone in its own transaction (bytesPresent) and records nothing.
+// unlinkReplaced unlinks the file of a replaced or deleted backup object whose row the committed
+// transaction deleted (or of a compare-and-swap loser's fresh bytes), safely against an upload of
+// the same bytes (same content address) racing it. In its own transaction it claims the row again
+// (PutBlob, an insert that is a no-op when the row exists: on Postgres it waits on an uncommitted
+// insert of the same id, on SQLite the write transaction serialises it with every other recording
+// transaction) and re-checks under that claim that no backups row and no blob_refs row names the
+// bytes. Only then does it delete the row and unlink the file, before its commit. An upload that
+// recorded first keeps its row and file; one that records after finds the file gone in its own
+// transaction (bytesPresent) and records nothing.
 func (d Deps) unlinkReplaced(ctx context.Context, row store.BlobRow, now int64) {
 	ctx = context.WithoutCancel(ctx)
 	err := d.Repo.Tx(ctx, func(tx store.Repository) error {
@@ -393,7 +634,7 @@ func (d Deps) unlinkReplaced(ctx context.Context, row store.BlobRow, now int64) 
 	if err != nil {
 		// The replacing transaction already deleted the row; when this one fails (the unlink
 		// included) the file stays without a row, a stray file `dillad doctor` reports.
-		d.Log.ErrorContext(ctx, "unlink a replaced state object", "err", err)
+		d.Log.ErrorContext(ctx, "unlink a replaced backup object", "err", err)
 	}
 }
 
@@ -431,7 +672,8 @@ func (d Deps) orphanBackup(ctx context.Context, blobID []byte, n, now int64) {
 	}
 }
 
-// ListBackups returns the two served kinds in root-then-state order.
+// ListBackups returns the root and the state object, root first. Its shape is fixed: alpha.9's
+// client decodes it strictly, so kinds 2 to 7 are listed by BackupIndex instead.
 func (d Deps) ListBackups(w http.ResponseWriter, r *http.Request) {
 	sess, ok := session(r)
 	if !ok {
@@ -439,7 +681,7 @@ func (d Deps) ListBackups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := make([]any, 0)
-	for _, kind := range []int32{0, 1} {
+	for _, kind := range []int32{kindRoot, kindState} {
 		rows, err := d.Repo.ListBackups(r.Context(), sess.UserID, kind)
 		if err != nil {
 			server.WriteError(w, d.storeError(r, err))
@@ -458,6 +700,73 @@ func (d Deps) ListBackups(w http.ResponseWriter, r *http.Request) {
 	d.write(w, r, http.StatusOK, out)
 }
 
+// indexCursor reads the index's optional cursor: after_kind (2 to 7), after_device (32 lowercase
+// hex) and after_seq (canonical decimal), all three once each, or none (the first page).
+func indexCursor(r *http.Request) (store.BackupIndexCursor, error) {
+	q := r.URL.Query()
+	kinds, devices, seqs := q["after_kind"], q["after_device"], q["after_seq"]
+	if len(kinds) == 0 && len(devices) == 0 && len(seqs) == 0 {
+		return store.BackupIndexCursor{}, nil
+	}
+	malformed := server.Errorf(server.CodeInvalidRequest, "a cursor is after_kind, after_device and after_seq, each once")
+	if len(kinds) != 1 || len(devices) != 1 || len(seqs) != 1 {
+		return store.BackupIndexCursor{}, malformed
+	}
+	k := kinds[0]
+	if len(k) != 1 || k[0] < byte('0'+kindChunk) || k[0] > byte('0'+kindLast) {
+		return store.BackupIndexCursor{}, malformed
+	}
+	device, err := id.Parse(devices[0])
+	if err != nil {
+		return store.BackupIndexCursor{}, malformed
+	}
+	seq, ok := canonicalSeq(seqs[0])
+	if !ok {
+		return store.BackupIndexCursor{}, malformed
+	}
+	return store.BackupIndexCursor{Kind: uint64(k[0] - '0'), DeviceID: device, ChunkSeq: uint64(seq)}, nil //nolint:gosec // G115: canonicalSeq answers only nonnegative numbers
+}
+
+// BackupIndex is GET /v1/backups/index (Part C, a socket route): one page of the user's objects of
+// kinds 2 to 7, [rows, next]. Each row is [kind, device_id, chunk_seq, size, created, version], by
+// kind, then device, then chunk, strictly after the request's cursor; at most BackupIndexPage of
+// them. next is the last row's [kind, device_id, chunk_seq] when more rows follow it, and null only
+// when the page holds the user's last row, so a client stops on null and never on a short page.
+func (d Deps) BackupIndex(w http.ResponseWriter, r *http.Request) {
+	sess, ok := session(r)
+	if !ok {
+		server.WriteError(w, server.Errorf(server.CodeUnauthenticated, ""))
+		return
+	}
+	after, err := indexCursor(r)
+	if err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	// One row past the page says whether another page follows.
+	rows, err := d.Repo.ListBackupIndex(r.Context(), sess.UserID, after, BackupIndexPage+1)
+	if err != nil {
+		server.WriteError(w, d.storeError(r, err))
+		return
+	}
+	var next any
+	if len(rows) > BackupIndexPage {
+		rows = rows[:BackupIndexPage]
+		last := rows[len(rows)-1]
+		next = []any{last.Kind, last.DeviceID[:], last.ChunkSeq}
+	}
+	out := make([]any, 0, len(rows))
+	for _, row := range rows {
+		if row.Size == nil {
+			d.logf(r, "api: backup blob row missing", "kind", row.Kind)
+			server.WriteError(w, server.Errorf(server.CodeInternal, ""))
+			return
+		}
+		out = append(out, []any{row.Kind, row.DeviceID[:], row.ChunkSeq, *row.Size, uint64(row.Created), row.Version}) //nolint:gosec // G115: a unix second this server wrote, never negative
+	}
+	d.write(w, r, http.StatusOK, []any{out, next})
+}
+
 // GetBackup returns stored bytes; an unreadable referenced object is a server fault.
 func (d Deps) GetBackup(w http.ResponseWriter, r *http.Request) {
 	sess, ok := session(r)
@@ -465,8 +774,14 @@ func (d Deps) GetBackup(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, server.Errorf(server.CodeUnauthenticated, ""))
 		return
 	}
-	kind, _, err := backupPath(r)
+	slot, err := backupPath(r)
 	if err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	// A chunk is read from any device of the session's own user: the device is the query's, the
+	// user always the session's.
+	if slot.device, err = backupDevice(r, slot.kind == kindChunk); err != nil {
 		server.WriteError(w, err)
 		return
 	}
@@ -475,7 +790,7 @@ func (d Deps) GetBackup(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, server.Errorf(server.CodeInternal, "the backup store is not wired"))
 		return
 	}
-	row, err := d.Repo.GetBackup(r.Context(), sess.UserID, kind, id.ID{}, 0)
+	row, err := d.Repo.GetBackup(r.Context(), sess.UserID, slot.kind, slot.device, slot.seq)
 	if errors.Is(err, store.ErrNotFound) {
 		server.WriteError(w, server.Errorf(server.CodeNotFound, "no backup of this kind"))
 		return
@@ -491,7 +806,7 @@ func (d Deps) GetBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = f.Close() }()
-	if size < 0 || size > maxStateBody {
+	if size < 0 || size > slot.limit {
 		d.logf(r, "api: backup size outside bound", "size", size)
 		server.WriteError(w, server.Errorf(server.CodeInternal, ""))
 		return
@@ -502,10 +817,76 @@ func (d Deps) GetBackup(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, server.Errorf(server.CodeInternal, ""))
 		return
 	}
-	d.write(w, r, http.StatusOK, []any{object, uint64(row.Created)}) //nolint:gosec // G115: a unix second this server wrote, never negative
+	created := uint64(row.Created) //nolint:gosec // G115: a unix second this server wrote, never negative
+	if versioned(slot.kind) {
+		d.write(w, r, http.StatusOK, []any{object, created, row.Version})
+		return
+	}
+	d.write(w, r, http.StatusOK, []any{object, created})
 }
 
-// DeleteBackup is reserved at wire 1.
-func (d Deps) DeleteBackup(w http.ResponseWriter, _ *http.Request) {
-	server.WriteError(w, notImplemented("DELETE /v1/backups is not served at wire 1"))
+// DeleteBackup removes one archive chunk (kind 2) of the session's own user, written by any of its
+// devices, and lets go of its bytes as a replacement does. Every other kind is not deleted here
+// (501, as at wires 1 and 2).
+func (d Deps) DeleteBackup(w http.ResponseWriter, r *http.Request) {
+	sess, ok := session(r)
+	if !ok {
+		server.WriteError(w, server.Errorf(server.CodeUnauthenticated, ""))
+		return
+	}
+	slot, err := backupPath(r)
+	if err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	if slot.kind != kindChunk {
+		server.WriteError(w, notImplemented("DELETE /v1/backups serves only archive chunks"))
+		return
+	}
+	if slot.device, err = backupDevice(r, true); err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	if d.Blobs == nil || d.Config == nil {
+		d.logf(r, "api: backup store not wired")
+		server.WriteError(w, server.Errorf(server.CodeInternal, "the backup store is not wired"))
+		return
+	}
+	ctx := r.Context()
+	now := d.Clock.Now().Unix()
+	var released store.BlobRow
+	err = d.Repo.Tx(ctx, func(tx store.Repository) error {
+		released = store.BlobRow{}
+		if err := tx.LockUserForDeviceRegistration(ctx, sess.UserID); err != nil {
+			return err
+		}
+		row, err := tx.GetBackup(ctx, sess.UserID, kindChunk, slot.device, slot.seq)
+		if err != nil {
+			return err
+		}
+		if err := tx.DeleteBackup(ctx, sess.UserID, kindChunk, slot.device, slot.seq); err != nil {
+			return err
+		}
+		old, err := tx.GetBlob(ctx, row.BlobID)
+		if errors.Is(err, store.ErrNotFound) {
+			// No blobs row: the file, if any, is still removed after the commit.
+			old = store.BlobRow{BlobID: row.BlobID, StorageRef: blob.StorageRef(d.Config.Blobs.Backend, row.BlobID)}
+		} else if err != nil {
+			return err
+		}
+		released, err = releaseBackupBytes(ctx, tx, old, now)
+		return err
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		server.WriteError(w, server.Errorf(server.CodeNotFound, "no such chunk"))
+		return
+	}
+	if err != nil {
+		server.WriteError(w, d.storeError(r, err))
+		return
+	}
+	if released.BlobID != nil {
+		d.unlinkReplaced(ctx, released, now)
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

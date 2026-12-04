@@ -24,7 +24,7 @@ export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const TIMINGS_FILE = join(ROOT, 'scripts', 'go-shard-timings.json');
 
 /** web3.9: the AFK backfill and channel-parent rules are the internal/api tests with a Postgres leg. */
-export const POSTGRES_API_RUN = 'AFK|Afk|HiddenCategory|HiddenParent|ParentAnywhere|Marker|ConcurrentEnsures|ReadsThePointer';
+export const POSTGRES_API_RUN = 'AFK|Afk|HiddenCategory|HiddenParent|ParentAnywhere|Marker|ConcurrentEnsures|ReadsThePointer|RacingOneSection';
 
 /**
  * The sharded Go jobs of server.yml, by job name: how many shards each matrix has and which packages it tests. `go` is

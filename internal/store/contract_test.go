@@ -134,6 +134,8 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			// predicate answers "nothing is gone" about rows deleted minutes earlier.
 			"RaisePrunedBelow",
 			"TombstoneAppMessage",
+			// Part C wave 1: the fingerprint rows kept past the ciphertext until the channel goes.
+			"DeleteChannelFingerprints", "ListFingerprints", "PutFingerprint",
 		}},
 		{"Cursors", reflect.TypeOf((*store.Cursors)(nil)).Elem(), []string{
 			"GetCursor", "MinCursor", "PutCursor",
@@ -291,6 +293,8 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			// Branch review BACKUPS-RECOVERY-05: the per-blob lock that keeps backup objects and
 			// attachments disjoint under concurrency.
 			"LockBlob",
+			// Part C wave 1 (00060_history_prereqs.sql): GET /v1/backups/index and the chunk DELETE.
+			"DeleteBackup", "ListBackupIndex",
 		}},
 	}
 
@@ -413,6 +417,7 @@ func TestDeferredRowTypesAreDeclared(t *testing.T) {
 		"WelcomeFull":          store.WelcomeFull{},
 		"ForkReportRow":        store.ForkReportRow{},
 		"AppMessageRow":        store.AppMessageRow{},
+		"FingerprintRow":       store.FingerprintRow{},
 		"CursorRow":            store.CursorRow{},
 		"CommunityRow":         store.CommunityRow{},
 		"MemberOfCommunityRow": store.MemberOfCommunityRow{},
@@ -443,6 +448,9 @@ func TestDeferredRowTypesAreDeclared(t *testing.T) {
 		// Batch 4: 00059_voice_moderation.sql.
 		"VoiceModerationRow":      store.VoiceModerationRow{},
 		"VoiceModerationEventRow": store.VoiceModerationEventRow{},
+		// Part C wave 1: 00060_history_prereqs.sql.
+		"BackupIndexRow":    store.BackupIndexRow{},
+		"BackupIndexCursor": store.BackupIndexCursor{},
 	}
 	for name, v := range rows {
 		if k := reflect.TypeOf(v).Kind(); k != reflect.Struct {

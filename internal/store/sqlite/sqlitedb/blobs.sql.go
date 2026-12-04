@@ -91,6 +91,31 @@ func (q *Queries) DeleteAllBlobRefs(ctx context.Context, arg DeleteAllBlobRefsPa
 	return result.RowsAffected()
 }
 
+const deleteBackup = `-- name: DeleteBackup :execrows
+DELETE FROM backups WHERE user_id = ? AND kind = ? AND device_id = ? AND chunk_seq = ?
+`
+
+type DeleteBackupParams struct {
+	UserID   id.ID
+	Kind     int64
+	DeviceID id.ID
+	ChunkSeq int64
+}
+
+// Part C: DELETE /v1/backups/2/{chunk_seq}, one row by its full key.
+func (q *Queries) DeleteBackup(ctx context.Context, arg DeleteBackupParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteBackup,
+		arg.UserID,
+		arg.Kind,
+		arg.DeviceID,
+		arg.ChunkSeq,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteBlob = `-- name: DeleteBlob :execrows
 DELETE FROM blobs WHERE blob_id = ?
 `
@@ -122,7 +147,7 @@ func (q *Queries) DeleteBlobRef(ctx context.Context, arg DeleteBlobRefParams) er
 }
 
 const getBackup = `-- name: GetBackup :one
-SELECT user_id, kind, device_id, chunk_seq, blob_id, manifest_sig, created
+SELECT user_id, kind, device_id, chunk_seq, blob_id, manifest_sig, created, version
 FROM backups WHERE user_id = ? AND kind = ? AND device_id = ? AND chunk_seq = ?
 `
 
@@ -149,6 +174,7 @@ func (q *Queries) GetBackup(ctx context.Context, arg GetBackupParams) (Backups, 
 		&i.BlobID,
 		&i.ManifestSig,
 		&i.Created,
+		&i.Version,
 	)
 	return i, err
 }
@@ -216,8 +242,8 @@ func (q *Queries) GetBlobTombstone(ctx context.Context, arg GetBlobTombstonePara
 }
 
 const insertBackup = `-- name: InsertBackup :exec
-INSERT INTO backups (user_id, kind, device_id, chunk_seq, blob_id, manifest_sig, created)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO backups (user_id, kind, device_id, chunk_seq, blob_id, manifest_sig, created, version)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertBackupParams struct {
@@ -228,6 +254,7 @@ type InsertBackupParams struct {
 	BlobID      []byte
 	ManifestSig []byte
 	Created     int64
+	Version     int64
 }
 
 // dilla-web-2a (L-SQL-21, F3, Q27): the root object is written once. No ON CONFLICT: a taken
@@ -241,6 +268,7 @@ func (q *Queries) InsertBackup(ctx context.Context, arg InsertBackupParams) erro
 		arg.BlobID,
 		arg.ManifestSig,
 		arg.Created,
+		arg.Version,
 	)
 	return err
 }
@@ -258,8 +286,82 @@ func (q *Queries) InstanceBlobBytes(ctx context.Context) (int64, error) {
 	return column_1, err
 }
 
+const listBackupIndex = `-- name: ListBackupIndex :many
+SELECT k.user_id, k.kind, k.device_id, k.chunk_seq, k.blob_id, k.manifest_sig, k.created, k.version, b.size
+FROM backups k LEFT JOIN blobs b ON b.blob_id = k.blob_id
+WHERE k.user_id = ?1 AND k.kind BETWEEN 2 AND 7
+  AND (k.kind > ?2
+    OR (k.kind = ?2 AND (k.device_id > ?3
+      OR (k.device_id = ?3 AND k.chunk_seq > ?4))))
+ORDER BY k.kind, k.device_id, k.chunk_seq
+LIMIT ?5
+`
+
+type ListBackupIndexParams struct {
+	UserID      id.ID
+	AfterKind   int64
+	AfterDevice id.ID
+	AfterSeq    int64
+	MaxRows     int64
+}
+
+type ListBackupIndexRow struct {
+	UserID      id.ID
+	Kind        int64
+	DeviceID    id.ID
+	ChunkSeq    int64
+	BlobID      []byte
+	ManifestSig []byte
+	Created     int64
+	Version     int64
+	Size        sql.NullInt64
+}
+
+// Part C: GET /v1/backups/index, one page of the user's kinds 2 to 7 by kind, device and chunk,
+// strictly after the cursor (after_kind, after_device, after_seq), each with its blob's size. A
+// first page passes kind 1, which every row of kinds 2 to 7 is after. LEFT JOIN: a row whose blob
+// row is missing is listed with no size, never dropped.
+func (q *Queries) ListBackupIndex(ctx context.Context, arg ListBackupIndexParams) ([]ListBackupIndexRow, error) {
+	rows, err := q.db.QueryContext(ctx, listBackupIndex,
+		arg.UserID,
+		arg.AfterKind,
+		arg.AfterDevice,
+		arg.AfterSeq,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListBackupIndexRow{}
+	for rows.Next() {
+		var i ListBackupIndexRow
+		if err := rows.Scan(
+			&i.UserID,
+			&i.Kind,
+			&i.DeviceID,
+			&i.ChunkSeq,
+			&i.BlobID,
+			&i.ManifestSig,
+			&i.Created,
+			&i.Version,
+			&i.Size,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listBackups = `-- name: ListBackups :many
-SELECT user_id, kind, device_id, chunk_seq, blob_id, manifest_sig, created
+SELECT user_id, kind, device_id, chunk_seq, blob_id, manifest_sig, created, version
 FROM backups WHERE user_id = ? AND kind = ?
 ORDER BY device_id, chunk_seq
 `
@@ -286,6 +388,7 @@ func (q *Queries) ListBackups(ctx context.Context, arg ListBackupsParams) ([]Bac
 			&i.BlobID,
 			&i.ManifestSig,
 			&i.Created,
+			&i.Version,
 		); err != nil {
 			return nil, err
 		}
@@ -605,10 +708,11 @@ func (q *Queries) MarkBlobUnreferenced(ctx context.Context, arg MarkBlobUnrefere
 }
 
 const putBackup = `-- name: PutBackup :exec
-INSERT INTO backups (user_id, kind, device_id, chunk_seq, blob_id, manifest_sig, created)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO backups (user_id, kind, device_id, chunk_seq, blob_id, manifest_sig, created, version)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (user_id, kind, device_id, chunk_seq) DO UPDATE SET
-  blob_id = excluded.blob_id, manifest_sig = excluded.manifest_sig, created = excluded.created
+  blob_id = excluded.blob_id, manifest_sig = excluded.manifest_sig, created = excluded.created,
+  version = excluded.version
 `
 
 type PutBackupParams struct {
@@ -619,9 +723,11 @@ type PutBackupParams struct {
 	BlobID      []byte
 	ManifestSig []byte
 	Created     int64
+	Version     int64
 }
 
-// One row per (user, kind, device, chunk); a re-upload of the same chunk replaces it.
+// One row per (user, kind, device, chunk); a re-upload of the same chunk replaces it. The caller
+// decides the version (Part C: compare-and-swap for kinds 3 to 7, under the user lock).
 func (q *Queries) PutBackup(ctx context.Context, arg PutBackupParams) error {
 	_, err := q.db.ExecContext(ctx, putBackup,
 		arg.UserID,
@@ -631,6 +737,7 @@ func (q *Queries) PutBackup(ctx context.Context, arg PutBackupParams) error {
 		arg.BlobID,
 		arg.ManifestSig,
 		arg.Created,
+		arg.Version,
 	)
 	return err
 }

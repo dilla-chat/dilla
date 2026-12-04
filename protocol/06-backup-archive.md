@@ -22,11 +22,15 @@ stored = CBOR [ v = 1, nonce (bstr 12), ciphertext (bstr) ]
           ; ciphertext = AES-256-GCM(K_header, nonce, plaintext, aad = "dilla root v1")
 ```
 
-**State object.** Rewritten by any `native` device on every change (new device paired, device
-revoked, a UMK pinned or verified), and by the device that holds `K_backup` transiently at a
-recovery-key entry (`03-identity.md`, "Recovery"), a browser included: that device writes the
-device list it published and the `pins` of the stored object merged with its own (a browser holds
-no pins, so they are carried through unchanged):
+**State object.** Written by the device performing signup and rewritten by each device that changes
+the device list with the recovery key: an enrolment by recovery-key sign-in or a revocation
+(`03-identity.md`, "Recovery"). Here a `native` device means one that keeps `K_backup`
+(`03-identity.md`, "Custody by tier"): every device after its own signup, a recovery-key sign-in,
+or a one-time recovery-key entry that turns on sync; a desktop app device counts as `native` once
+it keeps the key, although its credential is browser-tier. Keeping `K_backup` lets a device open
+the state object, but rewriting it also needs the next device list signed, so a device that only
+turned on sync reads it and does not write it. The writing device writes the device list it published and the
+`pins` of the stored object, carried through unchanged:
 
 ```
 plaintext = CBOR [
@@ -47,20 +51,27 @@ session once they exist.
 
 **At the instance.** One root object per user, stored insert-only: a second, different root object
 is refused and the first stays; the same bytes again are accepted and change nothing. One state
-object per user, replaced by each upload; the bytes it replaced are collected after
-`blobs.gc_grace`. A device recovering by key that cannot open the stored state object (missing,
-corrupt, replaced, or sealed under another key) treats it as holding no pins and writes a sound
+object per user, replaced by each upload; the bytes it replaced are deleted at once (`09` §
+Backups), never kept for `blobs.gc_grace`. A device recovering by key that cannot open the stored
+state object (missing, corrupt, replaced, or sealed under another key) treats it as holding no pins and writes a sound
 object in its place only while the served device list is version 1, when no device has written
 another state object yet. Past version 1 it refuses (`E_CORE_INPUT`, "the backup state is missing"
 or "could not be read"): the object's list is the rollback floor, and accepting its absence would let
 an instance serve an older signed list and have a revoked device listed again. The repair is the
 devices': at each session a `browser` reads the stored state object and, when its own sealed state
 object carries the newest list it accepted (it published that list) and the stored bytes differ,
-uploads its own, since the stored one is then behind that list or junk (a browser holds no
-`K_backup` and cannot open it); a device revoking another with the recovery key re-seals and uploads
+uploads its own, since the stored one is then behind that list or junk (a device that holds no
+`K_backup` cannot open it; a desktop device keeps the key and can, `03` "Custody by tier"); a device revoking another with the recovery key re-seals and uploads
 the object too. Both are read by the user's own `enrolled` and `pending` sessions, so a device
-entering the recovery key fetches them before it holds a credential. Archive chunks and the
-manifest are not served at wires 1 and 2. The instance cannot open either object.
+entering the recovery key fetches them before it holds a credential. Beside the two header objects
+the instance stores, as backup kinds (`09` § Backups), the archive's chunks (kind 2, one per writing
+device and `chunk_seq`, written once), its manifest (kind 3, one per user) and the account sections
+(kinds 4 to 7: settings, read markers, blocks and verifications, one each per user). The manifest
+and the sections carry a version and are written by compare-and-swap, so two devices writing from
+the same version cannot both land; the loser fetches, merges and writes again, and the user's
+other connected devices are told of each committed write (op 13 `account_changed`, `02` § Control).
+Each of them is stored as `[1, nonce, ciphertext]`, the shape of the header objects. The instance
+cannot open any of these objects.
 
 **An interrupted publication.** A device that changes the device list writes the state object
 naming the new list before or after it publishes that list; when the list `PUT` is lost (a failed
@@ -98,7 +109,8 @@ chunk plaintext = CBOR [
   entries        ; array of [group_id (bstr 16), channel_id (bstr 16), epoch (uint), seq (uint),
                  ;           sender_device (bstr 16), received_at (uint), envelope (bstr: 04 envelope CBOR)]
 ]
-chunk stored = CBOR [ v = 1, device_id, chunk_seq, nonce (bstr 12), ciphertext (bstr) ]
+chunk stored = CBOR [ v = 1, nonce (bstr 12), ciphertext (bstr) ]   ; the header objects' shape; device_id and chunk_seq
+               ; are the object's key on the instance (09 § Backups) and are bound by the aad below
                ; ciphertext = AES-256-GCM(K_backup, nonce, plaintext, aad = "dilla archive v1" || device_id || chunk_seq(8))
 manifest = CBOR [ v = 1, user_id, chunks (array of [device_id, chunk_seq, blob_id (bstr 32 = SHA-256 of stored chunk)]), sig_ssk (bstr 64) ]
 ```
@@ -120,7 +132,7 @@ first.
    `sig_ssk` against the SSK recovered from the root object, download every chunk, verify
    `blob_id`, decrypt, merge entries by `msg_id` (an `edit` supersedes by `received_at`; a `delete`
    wins).
-2. With another signed-in device: pair (`03-identity.md`), receive `K_backup` (native only),
+2. With another signed-in device: pair (`03-identity.md`), receive `K_backup` (a device that keeps it),
    then steps from "download the manifest".
 3. A chunk that fails to decrypt or whose `blob_id` mismatches is reported to the user as a gap
    with its `device_id` and `chunk_seq`; restore continues with the rest.

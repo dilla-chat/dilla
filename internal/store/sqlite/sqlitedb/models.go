@@ -27,6 +27,7 @@ type Backups struct {
 	BlobID      []byte
 	ManifestSig []byte
 	Created     int64
+	Version     int64
 }
 
 type Bans struct {
@@ -457,6 +458,18 @@ type Members struct {
 	UserID      id.ID
 	Joined      int64
 	Nick        string
+}
+
+type MessageFingerprints struct {
+	GroupID        id.ID
+	Seq            int64
+	ChannelID      id.ID
+	Epoch          int64
+	UploaderDevice id.ID
+	CommitmentC    []byte
+	FrankingTag    []byte
+	RecvTs         int64
+	FrankingKeyID  id.ID
 }
 
 type MlsAppMessages struct {

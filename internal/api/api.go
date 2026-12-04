@@ -151,8 +151,14 @@ type Deps struct {
 	// StateMeter is the per-DEVICE daily byte budget PUT /v1/backups/1/0 spends (the state object;
 	// branch review BACKUPS-RECOVERY-01 as amended): StateBytesPerDevicePerDay, keyed by the
 	// session's device, so a thief exhausting its own budget or the user's upload meter cannot
-	// block the owner's device. Register builds it when it is nil.
+	// block the owner's device. Register builds it when it is nil. The account sections (kinds 4 to
+	// 7, Part C) spend it too.
 	StateMeter *UploadMeter
+
+	// AccountChanged carries op 13 account_changed (Part C) to the user's other devices after a
+	// committed PUT of backup kinds 3 to 7. Nil sends nothing: a device then learns of the change
+	// from GET /v1/backups/index on its next ready.
+	AccountChanged AccountChangedGateway
 
 	// BotIdentity verifies the public credential's native bot tuple in the real
 	// WASI runtime. Nil refuses bot enrollment and final credential publication.
@@ -360,6 +366,9 @@ func Register(m *server.Mux, d Deps) {
 	m.Handle("GET /v1/backups", d.scoped(dsMeter(d.Limiter, dsClassRead, d.ListBackups), auth.ScopePending))
 	m.Handle("GET /v1/backups/{kind}/{chunk_seq}", d.scoped(dsMeter(d.Limiter, dsClassRead, d.GetBackup), auth.ScopePending))
 	m.Handle("DELETE /v1/backups/{kind}/{chunk_seq}", d.enrolled(dsMeter(d.Limiter, dsClassWrite, d.DeleteBackup)))
+	// Part C: the index of kinds 2 to 7 is a small body, so a socket route; the objects themselves
+	// stay on HTTP (large bodies, and the compare-and-swap rides on If-Match headers).
+	m.SocketAuthed("GET /v1/backups/index", d.socketChain(auth.ScopePending, dsClassRead), http.HandlerFunc(d.BackupIndex))
 
 	// Sessions. The challenge and establish routes carry NO session middleware:
 	// they are how a session is obtained, so requiring one would be circular.

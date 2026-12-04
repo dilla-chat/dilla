@@ -279,11 +279,12 @@ func TestEverySQLiteTableIsStrictAndTyped(t *testing.T) {
 // invite_signups; dilla web3.7 SB1 added 016_message_class.sql's slowmode_marks; Task4B adds the
 // runtime, installation, claim and session-binding tables, task 5B4B adds publication receipts,
 // Task5 adds managed group-registration receipts, and batch 4 adds 052_voice_moderation.sql's
-// voice_moderation and voice_moderation_events.
+// voice_moderation and voice_moderation_events. Part C wave 1's 053_history_prereqs.sql rebuilds
+// backups (kinds 2 to 7, a version column) in task 1 and adds message_fingerprints in task 2.
 var wantTables = []string{
 	"audit_log", "backups", "bans", "blob_refs", "blob_tombstones", "blobs", "bot_catalogs", "bot_channels", "bot_claims", "bot_command_keys", "bot_event_acks", "bot_event_streams", "bot_group_registration_receipts", "bot_installations", "bot_join_role_grant_receipts", "bot_join_role_grant_sources", "bot_join_role_policy", "bot_keypackage_publication_receipts", "bot_operations", "bot_runtimes", "bot_send_attempts", "bot_send_operations", "bot_session_bindings", "bot_state_revisions", "bot_structural_events", "bot_webhooks", "channel_members", "channel_overwrites", "channels", "communities", "community_afk", "community_afk_away", "community_member_episodes", "community_member_timeouts", "device_cursors", "device_lists", "devices", "fork_reports",
 	"instance_settings", "instances", "invite_signups", "invites", "key_packages", "login_attempts",
-	"manual_warning_actions", "member_role_grant_sources", "member_roles", "members",
+	"manual_warning_actions", "member_role_grant_sources", "member_roles", "members", "message_fingerprints",
 	"mls_app_messages", "mls_epoch_trees", "mls_groups", "mls_handshakes", "mls_members",
 	"mls_pending_proposals", "mls_welcome_payloads", "mls_welcomes", "moderation_removal_heads", "moderation_removals", "oidc_identities",
 	"password_credentials", "pending_joins", "reaction_role_grant_sources", "read_state", "readable_messages", "recovery_codes", "reports", "role_panel_options", "role_panels", "roles", "self_role_policy", "sessions", "slowmode_marks", "totp_secrets", "user_presence", "users",

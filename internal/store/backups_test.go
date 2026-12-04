@@ -287,3 +287,155 @@ func TestTheSweeperNeverCollectsABackupObject(t *testing.T) {
 		})
 	}
 }
+
+// Part C wave 1 (migration 00060): kinds 2 to 7 are stored with a version, the device rule holds
+// (only kind 2 names a device), kind 8 is refused by the table, and the index lists kinds 2 to 7
+// only, ordered by kind, then device, then chunk, each with its blob's size.
+func TestBackupKindsTwoToSevenCarryAVersionAndAnIndex(t *testing.T) {
+	for engine, repo := range engines(t) {
+		t.Run(engine, func(t *testing.T) {
+			ctx := context.Background()
+			user, other := seedUser(ctx, t, repo).ID, seedUser(ctx, t, repo).ID
+			devA, devB := seedDevice(ctx, t, repo, user), seedDevice(ctx, t, repo, user)
+			if bytes.Compare(devA[:], devB[:]) > 0 {
+				devA, devB = devB, devA
+			}
+			var none id.ID
+			for b := byte(0x80); b < 0x90; b++ {
+				if err := repo.PutBlob(ctx, store.BlobRow{BlobID: digest(b), Size: uint64(b), StorageRef: "fs:x", Created: 1}); err != nil {
+					t.Fatalf("PutBlob %x: %v", b, err)
+				}
+			}
+			put := func(row store.BackupRow) {
+				t.Helper()
+				if err := repo.PutBackup(ctx, row); err != nil {
+					t.Fatalf("PutBackup kind %d: %v", row.Kind, err)
+				}
+			}
+			put(store.BackupRow{UserID: user, Kind: 0, DeviceID: none, BlobID: digest(0x80), Created: 1})
+			put(store.BackupRow{UserID: user, Kind: 1, DeviceID: none, BlobID: digest(0x81), Created: 1})
+			put(store.BackupRow{UserID: user, Kind: 7, DeviceID: none, BlobID: digest(0x87), Created: 7, Version: 2})
+			put(store.BackupRow{UserID: user, Kind: 4, DeviceID: none, BlobID: digest(0x84), Created: 4, Version: 9})
+			put(store.BackupRow{UserID: user, Kind: 3, DeviceID: none, BlobID: digest(0x83), Created: 3, Version: 1})
+			put(store.BackupRow{UserID: user, Kind: 2, DeviceID: devB, ChunkSeq: 1, BlobID: digest(0x8b), Created: 2, Version: 1})
+			put(store.BackupRow{UserID: user, Kind: 2, DeviceID: devA, ChunkSeq: 2, BlobID: digest(0x8a), Created: 2, Version: 1})
+			put(store.BackupRow{UserID: user, Kind: 2, DeviceID: devA, ChunkSeq: 1, BlobID: digest(0x89), Created: 2, Version: 1})
+			put(store.BackupRow{UserID: other, Kind: 5, DeviceID: none, BlobID: digest(0x85), Created: 5, Version: 1})
+
+			got, err := repo.GetBackup(ctx, user, 4, none, 0)
+			if err != nil || got.Version != 9 || !bytes.Equal(got.BlobID, digest(0x84)) || got.Created != 4 {
+				t.Fatalf("GetBackup kind 4 = %+v, %v; want version 9", got, err)
+			}
+			put(store.BackupRow{UserID: user, Kind: 4, DeviceID: none, BlobID: digest(0x8c), Created: 8, Version: 10})
+			if got, err := repo.GetBackup(ctx, user, 4, none, 0); err != nil || got.Version != 10 || !bytes.Equal(got.BlobID, digest(0x8c)) {
+				t.Fatalf("GetBackup kind 4 after the upsert = %+v, %v; want version 10", got, err)
+			}
+			if rows, err := repo.ListBackups(ctx, user, 7); err != nil || len(rows) != 1 || rows[0].Version != 2 {
+				t.Fatalf("ListBackups kind 7 = %+v, %v; want one row at version 2", rows, err)
+			}
+
+			index, err := repo.ListBackupIndex(ctx, user, store.BackupIndexCursor{}, 100)
+			if err != nil {
+				t.Fatalf("ListBackupIndex: %v", err)
+			}
+			type key struct {
+				kind   uint64
+				device id.ID
+				seq    uint64
+				size   uint64
+				ver    uint64
+			}
+			want := []key{
+				{2, devA, 1, 0x89, 1}, {2, devA, 2, 0x8a, 1}, {2, devB, 1, 0x8b, 1},
+				{3, none, 0, 0x83, 1}, {4, none, 0, 0x8c, 10}, {7, none, 0, 0x87, 2},
+			}
+			if len(index) != len(want) {
+				t.Fatalf("ListBackupIndex = %d rows %+v, want %d", len(index), index, len(want))
+			}
+			for i, w := range want {
+				r := index[i]
+				if r.Kind != w.kind || r.DeviceID != w.device || r.ChunkSeq != w.seq || r.Size == nil || *r.Size != w.size || r.Version != w.ver || r.UserID != user {
+					t.Fatalf("index row %d = %+v, want %+v", i, r, w)
+				}
+			}
+			if rows, err := repo.ListBackupIndex(ctx, seedUser(ctx, t, repo).ID, store.BackupIndexCursor{}, 100); err != nil || len(rows) != 0 {
+				t.Fatalf("ListBackupIndex of a user with nothing = %+v, %v; want none", rows, err)
+			}
+			// A row whose blob row is missing is listed with no size, never dropped.
+			put(store.BackupRow{UserID: user, Kind: 6, DeviceID: none, BlobID: digest(0x9f), Created: 9, Version: 1})
+			index, err = repo.ListBackupIndex(ctx, user, store.BackupIndexCursor{}, 100)
+			if err != nil || len(index) != len(want)+1 || index[5].Kind != 6 || index[5].Size != nil || index[6].Kind != 7 {
+				t.Fatalf("ListBackupIndex with a row missing its blob = %+v, %v; want kind 6 before kind 7 with no size", index, err)
+			}
+
+			// Paging: pages of two from the zero cursor, each after the previous page's last row,
+			// visit every row once in order; a cursor inside a kind and device resumes after it.
+			var paged []store.BackupIndexRow
+			var after store.BackupIndexCursor
+			for range 10 {
+				page, err := repo.ListBackupIndex(ctx, user, after, 2)
+				if err != nil || len(page) > 2 {
+					t.Fatalf("a page after %+v = %d rows, %v", after, len(page), err)
+				}
+				if len(page) == 0 {
+					break
+				}
+				paged = append(paged, page...)
+				last := page[len(page)-1]
+				after = store.BackupIndexCursor{Kind: last.Kind, DeviceID: last.DeviceID, ChunkSeq: last.ChunkSeq}
+			}
+			if len(paged) != len(index) {
+				t.Fatalf("paging visited %d rows, want %d", len(paged), len(index))
+			}
+			for i := range index {
+				if paged[i].Kind != index[i].Kind || paged[i].DeviceID != index[i].DeviceID || paged[i].ChunkSeq != index[i].ChunkSeq {
+					t.Fatalf("paged row %d = %+v, want %+v", i, paged[i].BackupRow, index[i].BackupRow)
+				}
+			}
+			if page, err := repo.ListBackupIndex(ctx, user, store.BackupIndexCursor{Kind: 2, DeviceID: devA, ChunkSeq: 1}, 1); err != nil ||
+				len(page) != 1 || page[0].DeviceID != devA || page[0].ChunkSeq != 2 {
+				t.Fatalf("the page after (2, A, 1) = %+v, %v; want A's chunk 2", page, err)
+			}
+
+			// The table refuses kind 8 and a device-scoped section.
+			if err := repo.PutBackup(ctx, store.BackupRow{UserID: user, Kind: 8, DeviceID: none, BlobID: digest(0x8d), Created: 9}); err == nil {
+				t.Fatal("kind 8 was stored")
+			}
+			if err := repo.PutBackup(ctx, store.BackupRow{UserID: user, Kind: 5, DeviceID: devA, BlobID: digest(0x8d), Created: 9}); err == nil {
+				t.Fatal("a kind 5 row naming a device was stored")
+			}
+		})
+	}
+}
+
+// DeleteBackup removes one row by its full key; a key with no row (another user's included) is
+// ErrNotFound and removes nothing.
+func TestDeleteBackupRemovesOneRow(t *testing.T) {
+	for engine, repo := range engines(t) {
+		t.Run(engine, func(t *testing.T) {
+			ctx := context.Background()
+			user, other := seedUser(ctx, t, repo).ID, seedUser(ctx, t, repo).ID
+			dev := seedDevice(ctx, t, repo, user)
+			for _, seq := range []uint64{1, 2} {
+				if err := repo.InsertBackup(ctx, store.BackupRow{UserID: user, Kind: 2, DeviceID: dev, ChunkSeq: seq, BlobID: digest(byte(0x90 + seq)), Created: 1, Version: 1}); err != nil {
+					t.Fatalf("InsertBackup chunk %d: %v", seq, err)
+				}
+			}
+			if err := repo.DeleteBackup(ctx, other, 2, dev, 1); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("DeleteBackup under another user = %v, want ErrNotFound", err)
+			}
+			if err := repo.DeleteBackup(ctx, user, 2, dev, 1); err != nil {
+				t.Fatalf("DeleteBackup: %v", err)
+			}
+			if err := repo.DeleteBackup(ctx, user, 2, dev, 1); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("DeleteBackup again = %v, want ErrNotFound", err)
+			}
+			if _, err := repo.GetBackup(ctx, user, 2, dev, 1); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("the deleted chunk: %v, want ErrNotFound", err)
+			}
+			if got, err := repo.GetBackup(ctx, user, 2, dev, 2); err != nil || got.Version != 1 {
+				t.Fatalf("the other chunk = %+v, %v; want it kept", got, err)
+			}
+		})
+	}
+}

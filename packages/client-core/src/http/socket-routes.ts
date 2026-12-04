@@ -27,6 +27,8 @@ export const SOCKET_ROUTES: readonly SocketRoute[] = [
   { method: 'POST', pattern: '/v1/auth/stepup' },
   { method: 'POST', pattern: '/v1/auth/stepup/passkey/begin' },
   { method: 'POST', pattern: '/v1/auth/stepup/passkey/finish' },
+  // Part C: the index of backup kinds 2 to 7, paged by ?after_kind=&after_device=&after_seq= (the objects stay on HTTP).
+  { method: 'GET', pattern: '/v1/backups/index' },
   // The Bot runtime's device-session routes (Bot v2 task 14): the Bot sends them on its socket; the app never calls them.
   { method: 'PUT', pattern: '/v1/bot-runtime/communities/{community}/catalog' },
   { method: 'PUT', pattern: '/v1/bot-runtime/communities/{community}/command-key' },

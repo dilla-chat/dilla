@@ -588,6 +588,16 @@ type Messages interface {
 	// deletes; it stays on the interface for a caller that must record a deletion it made some
 	// other way.
 	RaisePrunedBelow(ctx context.Context, groupID id.ID, below uint64) error
+	// PutFingerprint writes a message's fingerprint row (Part C wave 1), in the upload's own
+	// transaction. The row outlives the ciphertext: TombstoneAppMessage and PruneAppMessages never
+	// touch it. It goes only with its channel (the cascade on a hard delete, or
+	// DeleteChannelFingerprints in the soft delete's transaction).
+	PutFingerprint(ctx context.Context, f FingerprintRow) error
+	// ListFingerprints answers a group's fingerprint rows with seq >= fromSeq and recv_ts >= since,
+	// in seq order, at most limit of them.
+	ListFingerprints(ctx context.Context, groupID id.ID, fromSeq uint64, since int64, limit int32) ([]FingerprintRow, error)
+	// DeleteChannelFingerprints removes every fingerprint row of a channel.
+	DeleteChannelFingerprints(ctx context.Context, channelID id.ID) error
 }
 
 // Cursors is `device_cursors`, implemented from task 23 onward.
@@ -1025,6 +1035,13 @@ type OpsBackups interface {
 	GetBackup(ctx context.Context, userID id.ID, kind int32, deviceID id.ID, chunkSeq int64) (BackupRow, error)
 	// BackupRefersToBlob reports whether any backups row of any user names the blob.
 	BackupRefersToBlob(ctx context.Context, blobID []byte) (bool, error)
+	// ListBackupIndex lists at most limit of the user's rows of kinds 2 to 7 strictly after the
+	// cursor, by kind, device and chunk, each with its blob's size (Part C, GET /v1/backups/index).
+	// The zero cursor starts at the first row.
+	ListBackupIndex(ctx context.Context, userID id.ID, after BackupIndexCursor, limit int) ([]BackupIndexRow, error)
+	// DeleteBackup removes one row by its full key; ErrNotFound when there is none (Part C,
+	// DELETE /v1/backups/2/{chunk_seq}).
+	DeleteBackup(ctx context.Context, userID id.ID, kind int32, deviceID id.ID, chunkSeq int64) error
 	// LockBlob takes the per-blob lock inside Tx: the blobs row FOR UPDATE on Postgres (the caller
 	// inserts it first if absent), a write claim on SQLite, whose one writer already serialises
 	// every write transaction. The attachment and backup recording transactions take it before

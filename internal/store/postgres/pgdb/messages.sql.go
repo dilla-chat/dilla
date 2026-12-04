@@ -12,6 +12,36 @@ import (
 	id "github.com/dilla-chat/dilla/internal/id"
 )
 
+const deleteChannelFingerprints = `-- name: DeleteChannelFingerprints :exec
+DELETE FROM message_fingerprints WHERE channel_id = $1
+`
+
+type DeleteChannelFingerprintsParams struct {
+	ChannelID id.ID
+}
+
+// The explicit delete in the transaction that soft-deletes a channel: the tombstone keeps the
+// channels row, so the ON DELETE CASCADE never fires.
+func (q *Queries) DeleteChannelFingerprints(ctx context.Context, arg DeleteChannelFingerprintsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteChannelFingerprints, arg.ChannelID)
+	return err
+}
+
+const deleteCommunityFingerprints = `-- name: DeleteCommunityFingerprints :exec
+DELETE FROM message_fingerprints
+ WHERE channel_id IN (SELECT id FROM channels WHERE community_id = $1)
+`
+
+type DeleteCommunityFingerprintsParams struct {
+	CommunityID *id.ID
+}
+
+// The same for every channel of a community being deleted.
+func (q *Queries) DeleteCommunityFingerprints(ctx context.Context, arg DeleteCommunityFingerprintsParams) error {
+	_, err := q.db.ExecContext(ctx, deleteCommunityFingerprints, arg.CommunityID)
+	return err
+}
+
 const getAppMessage = `-- name: GetAppMessage :one
 SELECT group_id, seq, epoch, uploader_device, blob, commitment_c, franking_tag, size, created, expires, deleted_at, franking_key_id, class FROM mls_app_messages WHERE group_id = $1 AND seq = $2
 `
@@ -117,6 +147,58 @@ func (q *Queries) ListAppMessages(ctx context.Context, arg ListAppMessagesParams
 			&i.DeletedAt,
 			&i.FrankingKeyID,
 			&i.Class,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFingerprints = `-- name: ListFingerprints :many
+SELECT group_id, seq, channel_id, epoch, uploader_device, commitment_c, franking_tag, recv_ts, franking_key_id FROM message_fingerprints
+ WHERE group_id = $1 AND seq >= $2 AND recv_ts >= $3
+ORDER BY seq LIMIT $4::bigint
+`
+
+type ListFingerprintsParams struct {
+	GroupID id.ID
+	FromSeq int64
+	Since   int64
+	MaxRows int64
+}
+
+// A group's fingerprint rows from from_seq on, received at or after since, oldest first.
+func (q *Queries) ListFingerprints(ctx context.Context, arg ListFingerprintsParams) ([]MessageFingerprints, error) {
+	rows, err := q.db.QueryContext(ctx, listFingerprints,
+		arg.GroupID,
+		arg.FromSeq,
+		arg.Since,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MessageFingerprints{}
+	for rows.Next() {
+		var i MessageFingerprints
+		if err := rows.Scan(
+			&i.GroupID,
+			&i.Seq,
+			&i.ChannelID,
+			&i.Epoch,
+			&i.UploaderDevice,
+			&i.CommitmentC,
+			&i.FrankingTag,
+			&i.RecvTs,
+			&i.FrankingKeyID,
 		); err != nil {
 			return nil, err
 		}
@@ -293,6 +375,42 @@ func (q *Queries) PutCursor(ctx context.Context, arg PutCursorParams) error {
 		arg.LastSeq,
 		arg.LastEpoch,
 		arg.Updated,
+	)
+	return err
+}
+
+const putFingerprint = `-- name: PutFingerprint :exec
+INSERT INTO message_fingerprints (group_id, seq, channel_id, epoch, uploader_device, commitment_c,
+                                  franking_tag, recv_ts, franking_key_id)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+`
+
+type PutFingerprintParams struct {
+	GroupID        id.ID
+	Seq            int64
+	ChannelID      id.ID
+	Epoch          int64
+	UploaderDevice id.ID
+	CommitmentC    []byte
+	FrankingTag    []byte
+	RecvTs         int64
+	FrankingKeyID  id.ID
+}
+
+// Part C wave 1 (053_history_prereqs.sql): a message's fingerprint row, written in the upload's own
+// transaction beside its mls_app_messages row. It outlives the ciphertext: neither a tombstone nor
+// a retention prune touches it, only the channel's removal.
+func (q *Queries) PutFingerprint(ctx context.Context, arg PutFingerprintParams) error {
+	_, err := q.db.ExecContext(ctx, putFingerprint,
+		arg.GroupID,
+		arg.Seq,
+		arg.ChannelID,
+		arg.Epoch,
+		arg.UploaderDevice,
+		arg.CommitmentC,
+		arg.FrankingTag,
+		arg.RecvTs,
+		arg.FrankingKeyID,
 	)
 	return err
 }

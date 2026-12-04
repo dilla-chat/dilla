@@ -72,6 +72,8 @@ type Querier interface {
 	// P2-D18 (Plan 2 task 11): the admin purge removes every reference to the blob, in every
 	// channel, in one statement.
 	DeleteAllBlobRefs(ctx context.Context, arg DeleteAllBlobRefsParams) (int64, error)
+	// Part C: DELETE /v1/backups/2/{chunk_seq}, one row by its full key.
+	DeleteBackup(ctx context.Context, arg DeleteBackupParams) (int64, error)
 	DeleteBan(ctx context.Context, arg DeleteBanParams) (int64, error)
 	DeleteBlob(ctx context.Context, arg DeleteBlobParams) (int64, error)
 	DeleteBlobRef(ctx context.Context, arg DeleteBlobRefParams) error
@@ -87,11 +89,16 @@ type Querier interface {
 	DeleteBotWebhooksOfCommunity(ctx context.Context, arg DeleteBotWebhooksOfCommunityParams) error
 	DeleteCeremony(ctx context.Context, arg DeleteCeremonyParams) (int64, error)
 	DeleteChannel(ctx context.Context, arg DeleteChannelParams) (int64, error)
+	// The explicit delete in the transaction that soft-deletes a channel: the tombstone keeps the
+	// channels row, so the ON DELETE CASCADE never fires.
+	DeleteChannelFingerprints(ctx context.Context, arg DeleteChannelFingerprintsParams) error
 	DeleteChannelMember(ctx context.Context, arg DeleteChannelMemberParams) (int64, error)
 	DeleteChannelsOfCommunity(ctx context.Context, arg DeleteChannelsOfCommunityParams) (int64, error)
 	// Fix wave C3: a kick, ban or leave drops the user from every channel of the community, in the
 	// transaction that removes the membership. A DM has no community and is never matched.
 	DeleteCommunityChannelMembers(ctx context.Context, arg DeleteCommunityChannelMembersParams) (int64, error)
+	// The same for every channel of a community being deleted.
+	DeleteCommunityFingerprints(ctx context.Context, arg DeleteCommunityFingerprintsParams) error
 	DeleteKeyPackage(ctx context.Context, arg DeleteKeyPackageParams) error
 	DeleteMember(ctx context.Context, arg DeleteMemberParams) (int64, error)
 	DeleteMemberRole(ctx context.Context, arg DeleteMemberRoleParams) (int64, error)
@@ -210,6 +217,11 @@ type Querier interface {
 	ListAllProposals(ctx context.Context, arg ListAllProposalsParams) ([]MlsPendingProposals, error)
 	ListAppMessages(ctx context.Context, arg ListAppMessagesParams) ([]MlsAppMessages, error)
 	ListAudit(ctx context.Context, arg ListAuditParams) ([]AuditLog, error)
+	// Part C: GET /v1/backups/index, one page of the user's kinds 2 to 7 by kind, device and chunk,
+	// strictly after the cursor (after_kind, after_device, after_seq), each with its blob's size. A
+	// first page passes kind 1, which every row of kinds 2 to 7 is after. LEFT JOIN: a row whose blob
+	// row is missing is listed with no size, never dropped.
+	ListBackupIndex(ctx context.Context, arg ListBackupIndexParams) ([]ListBackupIndexRow, error)
 	ListBackups(ctx context.Context, arg ListBackupsParams) ([]Backups, error)
 	ListBans(ctx context.Context, arg ListBansParams) ([]Bans, error)
 	ListBarredMembers(ctx context.Context, arg ListBarredMembersParams) ([]MlsMembers, error)
@@ -254,6 +266,8 @@ type Querier interface {
 	ListDevicesByUser(ctx context.Context, arg ListDevicesByUserParams) ([]Devices, error)
 	// A community's references created strictly before the retention cutoff, oldest first.
 	ListExpiredBlobRefs(ctx context.Context, arg ListExpiredBlobRefsParams) ([]BlobRefs, error)
+	// A group's fingerprint rows from from_seq on, received at or after since, oldest first.
+	ListFingerprints(ctx context.Context, arg ListFingerprintsParams) ([]MessageFingerprints, error)
 	// The retention walk, and deliberately NOT `ListOpenGroups`: invariant 10 caps application
 	// ciphertext at thirty days for every group, and a group invariant 11 closed is still ciphertext
 	// on the disk. Filtering on `closed_at IS NULL` here would mean a closed group's blobs are never
@@ -365,7 +379,8 @@ type Querier interface {
 	PurgeAllKeyPackages(ctx context.Context) (int64, error)
 	PurgeKeyPackagesKeepingLastResort(ctx context.Context) (int64, error)
 	PutAppMessage(ctx context.Context, arg PutAppMessageParams) error
-	// One row per (user, kind, device, chunk); a re-upload of the same chunk replaces it.
+	// One row per (user, kind, device, chunk); a re-upload of the same chunk replaces it. The caller
+	// decides the version (Part C: compare-and-swap for kinds 3 to 7, under the user lock).
 	PutBackup(ctx context.Context, arg PutBackupParams) error
 	// Bans (Plan 2 task 4, 00007_bans.sql).
 	PutBan(ctx context.Context, arg PutBanParams) error
@@ -389,6 +404,10 @@ type Querier interface {
 	PutCursor(ctx context.Context, arg PutCursorParams) error
 	PutDeviceList(ctx context.Context, arg PutDeviceListParams) error
 	PutEpochTree(ctx context.Context, arg PutEpochTreeParams) error
+	// Part C wave 1 (053_history_prereqs.sql): a message's fingerprint row, written in the upload's own
+	// transaction beside its mls_app_messages row. It outlives the ciphertext: neither a tombstone nor
+	// a retention prune touches it, only the channel's removal.
+	PutFingerprint(ctx context.Context, arg PutFingerprintParams) error
 	PutForkReport(ctx context.Context, arg PutForkReportParams) error
 	PutGroupState(ctx context.Context, arg PutGroupStateParams) error
 	PutInviteSignup(ctx context.Context, arg PutInviteSignupParams) error

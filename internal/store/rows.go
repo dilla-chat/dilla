@@ -369,6 +369,22 @@ type AppMessageRow struct {
 	Class          *uint8
 }
 
+// FingerprintRow mirrors `message_fingerprints` (Part C wave 1, 053_history_prereqs.sql): the six
+// values a message is checked against, (Seq, Epoch, UploaderDevice, CommitmentC, FrankingTag,
+// RecvTS), with the channel the row goes with and the franking key the tag was made under. It
+// outlives the ciphertext and carries no content.
+type FingerprintRow struct {
+	GroupID        id.ID
+	Seq            uint64
+	ChannelID      id.ID
+	Epoch          uint64
+	UploaderDevice id.ID
+	CommitmentC    []byte
+	FrankingTag    []byte
+	RecvTS         int64
+	FrankingKeyID  id.ID
+}
+
 // CursorRow mirrors `device_cursors`.
 type CursorRow struct {
 	DeviceID  id.ID
@@ -561,6 +577,24 @@ type BackupRow struct {
 	BlobID      []byte
 	ManifestSig []byte
 	Created     int64
+	// Version is the compare-and-swap count of kinds 3 to 7 (Part C, migration 00060): 0 for a row
+	// written before it and for kinds 0 and 1, 1 for an archive chunk.
+	Version uint64
+}
+
+// BackupIndexRow is one row of GET /v1/backups/index (Part C): a backups row of kinds 2 to 7 and
+// its blob's size, nil when the blob row is missing (a server fault the route reports).
+type BackupIndexRow struct {
+	BackupRow
+	Size *uint64
+}
+
+// BackupIndexCursor is a position in GET /v1/backups/index's order (kind, device, chunk): a page
+// holds the rows strictly after it. The zero cursor is before every row of kinds 2 to 7.
+type BackupIndexCursor struct {
+	Kind     uint64
+	DeviceID id.ID
+	ChunkSeq uint64
 }
 
 // VoiceModerationRow mirrors voice_moderation: a member's server mute and deafen in a community.

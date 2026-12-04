@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"os"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/dilla-chat/dilla/internal/api"
 	"github.com/dilla-chat/dilla/internal/auth"
@@ -126,6 +128,21 @@ func TestManagedBotSendAcceptReplayAndResolveAreDurable(t *testing.T) {
 	receipt, err := protocol.DecodeReceipt(accepted.Receipt)
 	if err != nil || receipt.Outcome != protocol.ReceiptAccepted || receipt.SendResponse == nil {
 		t.Fatalf("accepted receipt = %+v, %v", receipt, err)
+	}
+	// A managed Bot's message keeps its fingerprint row as an upload's does (Part C wave 1).
+	// C is the stored message's commitment, and the key id the instance's franking key.
+	stored, err := h.repo.GetAppMessage(ctx, registered.GroupID, receipt.SendResponse.Sequence)
+	if err != nil || len(stored.CommitmentC) != 32 {
+		t.Fatalf("GetAppMessage(the Bot message) = %+v, %v", stored, err)
+	}
+	fingerprints, err := h.repo.ListFingerprints(ctx, registered.GroupID, 0, 0, 10)
+	if err != nil || len(fingerprints) != 1 || fingerprints[0].Seq != receipt.SendResponse.Sequence ||
+		fingerprints[0].Epoch != group.Epoch || fingerprints[0].UploaderDevice != device ||
+		fingerprints[0].ChannelID != group.TargetID || !bytes.Equal(fingerprints[0].CommitmentC, stored.CommitmentC) ||
+		!bytes.Equal(fingerprints[0].FrankingTag, receipt.SendResponse.FrankingTag) ||
+		fingerprints[0].RecvTS != int64(receipt.SendResponse.ReceiveTimestamp) ||
+		fingerprints[0].FrankingKeyID != testInstanceKeys(t).FrankingKeyID {
+		t.Fatalf("the Bot message's fingerprint rows = %+v, %v; want the one accepted message", fingerprints, err)
 	}
 	replayed, err := delivery.AcceptBotMessage(ctx, request)
 	if err != nil {
@@ -281,13 +298,26 @@ func sha256Bytes(value []byte) []byte {
 	return sum[:]
 }
 
-func TestManagedBotSendAcceptReplayOnPostgres(t *testing.T) {
-	dsn := os.Getenv("DILLA_TEST_PG")
-	if dsn == "" {
-		t.Skip("DILLA_TEST_PG is unset")
-	}
+// pgBotSend is a managed Bot ready to send into the fixture group on a Postgres instance, whose text
+// channel is live.
+type pgBotSend struct {
+	repo         store.Repository
+	db           *sql.DB
+	delivery     *ds.DS
+	request      ds.BotMessageRequest
+	session      auth.Session
+	community    id.ID
+	channel      id.ID
+	group        store.GroupRow
+	installation store.BotInstallationRow
+	instance     store.InstanceRow
+	ciphertext   []byte
+}
+
+func newPGBotSend(t *testing.T, dsn string) pgBotSend {
+	t.Helper()
 	ctx := context.Background()
-	repo, _, _, seedDS, wasm, clk := newManagedPostgresDS(t, dsn)
+	repo, _, db, seedDS, wasm, clk := newManagedPostgresDS(t, dsn)
 	t.Cleanup(func() { _ = wasm.Close(context.Background()) })
 	fixture := dsFixture(t)
 	community := id.New()
@@ -352,6 +382,21 @@ func TestManagedBotSendAcceptReplayOnPostgres(t *testing.T) {
 	}
 	ciphertext := privateMessage(t, 32, group.Epoch, 64)
 	request := ds.BotMessageRequest{Session: session, InstallationID: installation.ID, OperationID: id.New(), AttemptID: id.New(), CommunityID: community, GroupID: fixture.groupID, ExpectedGeneration: instance.Generation, Epoch: group.Epoch, Class: 1, Ciphertext: ciphertext}
+	return pgBotSend{
+		repo: repo, db: db, delivery: delivery, request: request, session: session, community: community,
+		channel: group.TargetID, group: group, installation: installation, instance: instance, ciphertext: ciphertext,
+	}
+}
+
+func TestManagedBotSendAcceptReplayOnPostgres(t *testing.T) {
+	dsn := os.Getenv("DILLA_TEST_PG")
+	if dsn == "" {
+		t.Skip("DILLA_TEST_PG is unset")
+	}
+	ctx := context.Background()
+	f := newPGBotSend(t, dsn)
+	repo, delivery, request, session, community := f.repo, f.delivery, f.request, f.session, f.community
+	installation, instance, group, ciphertext := f.installation, f.instance, f.group, f.ciphertext
 	first, err := delivery.AcceptBotMessage(ctx, request)
 	if err != nil {
 		t.Fatalf("AcceptBotMessage(Postgres): %v", err)
@@ -363,15 +408,93 @@ func TestManagedBotSendAcceptReplayOnPostgres(t *testing.T) {
 	if !first.NewlyAccepted || second.NewlyAccepted || !bytes.Equal(first.Receipt, second.Receipt) {
 		t.Fatal("Postgres retry did not return the exact accepted receipt without a second acceptance")
 	}
-	rows, err := repo.ListAppMessages(ctx, fixture.groupID, 0, 10)
+	rows, err := repo.ListAppMessages(ctx, request.GroupID, 0, 10)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("Postgres application rows = %d err=%v; want exactly one", len(rows), err)
 	}
-	resolved, err := delivery.ResolveBotMessage(ctx, ds.BotMessageResolveRequest{Session: session, InstallationID: installation.ID, OperationID: request.OperationID, AttemptID: request.AttemptID, CommunityID: community, GroupID: fixture.groupID, ExpectedGeneration: instance.Generation, Epoch: group.Epoch, Class: 1, CiphertextSHA256: sha256Bytes(ciphertext)})
+	resolved, err := delivery.ResolveBotMessage(ctx, ds.BotMessageResolveRequest{Session: session, InstallationID: installation.ID, OperationID: request.OperationID, AttemptID: request.AttemptID, CommunityID: community, GroupID: request.GroupID, ExpectedGeneration: instance.Generation, Epoch: group.Epoch, Class: 1, CiphertextSHA256: sha256Bytes(ciphertext)})
 	if err != nil || !bytes.Equal(first.Receipt, resolved.Receipt) {
 		t.Fatalf("ResolveBotMessage(Postgres accepted): receipt equal=%v err=%v", bytes.Equal(first.Receipt, resolved.Receipt), err)
 	}
 	if got, err := protocol.DecodeReceipt(resolved.Receipt); err != nil || got.Outcome != protocol.ReceiptAccepted {
 		t.Fatalf("Postgres resolution outcome=%v err=%v", got.Outcome, err)
+	}
+}
+
+// A managed Bot send racing a channel delete leaves no fingerprint row behind its soft-deleted
+// channel (Part C wave 1, review fix round 1). The delete holds the community lock and has
+// soft-deleted the channel and removed its rows, uncommitted, when the send starts. The send's
+// LockBotCommunity (FOR UPDATE) waits for it, so its GetChannel then sees the channel gone. Without
+// that lock nothing blocks the send: the uncommitted UPDATE does not conflict with the fingerprint
+// insert's FOR KEY SHARE, so the send reads the channel as live and commits a row the delete's
+// DELETE never saw.
+func TestABotSendRacingAChannelDeleteLeavesNoFingerprint(t *testing.T) {
+	dsn := os.Getenv("DILLA_TEST_PG")
+	if dsn == "" {
+		t.Skip("DILLA_TEST_PG is unset")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	f := newPGBotSend(t, dsn)
+
+	held, release := make(chan struct{}), make(chan struct{})
+	deleted := make(chan error, 1)
+	go func() {
+		deleted <- f.repo.Tx(ctx, func(tx store.Repository) error {
+			if err := tx.LockCommunity(ctx, f.community); err != nil {
+				return err
+			}
+			if err := tx.DeleteChannel(ctx, f.channel, 50); err != nil {
+				return err
+			}
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-held:
+	case err := <-deleted:
+		t.Fatalf("the channel delete: %v", err)
+	}
+
+	sent := make(chan error, 1)
+	go func() {
+		_, err := f.delivery.AcceptBotMessage(ctx, f.request)
+		sent <- err
+	}()
+	// Wait, on the database's own state, until the send is blocked on a lock or has finished.
+	var sendErr error
+	finished := false
+	for !finished {
+		select {
+		case sendErr = <-sent:
+			finished = true
+			continue
+		default:
+		}
+		var waiting int
+		if err := f.db.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity
+		    WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+			t.Fatalf("pg_stat_activity: %v", err)
+		}
+		if waiting > 0 {
+			break
+		}
+	}
+	close(release)
+	if err := <-deleted; err != nil {
+		t.Fatalf("the channel delete: %v", err)
+	}
+	if !finished {
+		sendErr = <-sent
+	}
+	rows, err := f.repo.ListFingerprints(ctx, f.request.GroupID, 0, 0, 10)
+	if err != nil {
+		t.Fatalf("ListFingerprints: %v", err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("the send (%v; finished before the delete committed: %v) left %d fingerprint rows behind the deleted channel",
+			sendErr, finished, len(rows))
 	}
 }
