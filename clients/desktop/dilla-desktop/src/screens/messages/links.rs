@@ -52,6 +52,8 @@ pub struct LinkMenu {
 pub struct LinkUi {
     /// Each row's links' focus handles in the body's reading order, by the row's key (kept while the row is in the log).
     focus: HashMap<String, Vec<FocusHandle>>,
+    /// Each row's code cards' Copy focus handles, in the body's order, by the row's key.
+    cards: HashMap<String, Vec<FocusHandle>>,
     menu: Option<LinkMenu>,
     /// The code card whose button says "Copied" (its row, its place among the body's cards) and which copy it was.
     copied: Option<(String, usize, u64)>,
@@ -62,6 +64,7 @@ impl LinkUi {
     /// Forgets the rows no longer in the log (`order`).
     pub fn retain(&mut self, order: &[String]) {
         self.focus.retain(|k, _| order.contains(k));
+        self.cards.retain(|k, _| order.contains(k));
         if self.menu.as_ref().is_some_and(|m| !order.contains(&m.row)) {
             self.menu = None;
         }
@@ -75,6 +78,19 @@ impl LinkUi {
             .position(|h| h.is_focused(window))
     }
 
+    /// Which of row `row`'s code cards' Copy holds the focus.
+    pub fn copy_focused(&self, row: &str, window: &Window) -> Option<usize> {
+        self.cards
+            .get(row)?
+            .iter()
+            .position(|h| h.is_focused(window))
+    }
+
+    /// Whether a link menu is open.
+    pub fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
     /// Whether row `row`'s code card `card` says "Copied".
     pub fn copied(&self, row: &str, card: usize) -> bool {
         self.copied
@@ -82,14 +98,41 @@ impl LinkUi {
             .is_some_and(|(r, c, _)| r == row && *c == card)
     }
 
-    /// Row `row`'s `n` link focus handles, made on first use.
-    fn handles(&mut self, row: &str, n: usize, cx: &mut App) -> Vec<FocusHandle> {
-        let handles = self.focus.entry(row.to_owned()).or_default();
-        while handles.len() < n {
-            handles.push(cx.focus_handle());
+    /// Row `row` is drawn with the links `hrefs` and `cards` code cards: its focus handles (made on first use), and its
+    /// open menu closed when the link it was opened on is no longer that address (the message was edited).
+    fn row(
+        &mut self,
+        row: &str,
+        hrefs: &[SharedString],
+        cards: usize,
+        cx: &mut App,
+    ) -> (Vec<FocusHandle>, Vec<FocusHandle>) {
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.row == row && hrefs.get(m.link) != Some(&m.href))
+        {
+            self.menu = None;
         }
-        handles.truncate(n);
-        handles.clone()
+        let grow = |map: &mut HashMap<String, Vec<FocusHandle>>, n: usize| {
+            let handles = map.entry(row.to_owned()).or_default();
+            while handles.len() < n {
+                handles.push(cx.focus_handle());
+            }
+            handles.truncate(n);
+            handles.clone()
+        };
+        (
+            grow(&mut self.focus, hrefs.len()),
+            grow(&mut self.cards, cards),
+        )
+    }
+
+    /// Row `row` is drawn with no text body (its editor is open): its link menu closes.
+    pub fn no_body(&mut self, row: &str) {
+        if self.menu.as_ref().is_some_and(|m| m.row == row) {
+            self.menu = None;
+        }
     }
 }
 
@@ -103,16 +146,28 @@ pub fn open(href: &str, cx: &mut App) -> bool {
     true
 }
 
-/// How many links `parts` hold, in reading order (quotes and formatting included).
-pub fn count(parts: &[Body]) -> usize {
+/// The addresses of the links `parts` hold, in reading order (quotes and formatting included).
+pub fn hrefs(parts: &[Body]) -> Vec<SharedString> {
+    fn walk(parts: &[Body], out: &mut Vec<SharedString>) {
+        for p in parts {
+            match p {
+                Body::Link { href } => out.push(href.clone().into()),
+                Body::Strong(c) | Body::Em(c) | Body::Strike(c) | Body::Quote(c) => walk(c, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(parts, &mut out);
+    out
+}
+
+/// How many code cards `parts` hold.
+fn cards(parts: &[Body]) -> usize {
     parts
         .iter()
-        .map(|p| match p {
-            Body::Link { .. } => 1,
-            Body::Strong(c) | Body::Em(c) | Body::Strike(c) | Body::Quote(c) => count(c),
-            _ => 0,
-        })
-        .sum()
+        .filter(|p| matches!(p, Body::CodeBlock { .. }))
+        .count()
 }
 
 /// What one row's drawn body acts through.
@@ -120,27 +175,30 @@ pub struct Acts {
     ui: Entity<MessageUi>,
     row: SharedString,
     handles: Vec<FocusHandle>,
+    copy_handles: Vec<FocusHandle>,
     /// The focus is in the row: its links and code cards' Copy are tab stops.
     tab: bool,
     focused: Option<usize>,
 }
 
 impl Acts {
-    /// The acts of row `row`, whose body holds `links` links; `tab` when the focus is in the row.
+    /// The acts of row `row`, whose body is `parts`; `tab` when the focus is in the row.
     pub fn of(
         ui: &Entity<MessageUi>,
         row: &str,
-        links: usize,
+        parts: &[Body],
         tab: bool,
         window: &Window,
         cx: &mut App,
     ) -> Self {
-        let handles = ui.update(cx, |u, cx| u.links.handles(row, links, cx));
+        let (hrefs, cards) = (hrefs(parts), cards(parts));
+        let (handles, copy_handles) = ui.update(cx, |u, cx| u.links.row(row, &hrefs, cards, cx));
         let focused = handles.iter().position(|h| h.is_focused(window));
         Self {
             ui: ui.clone(),
             row: row.to_owned().into(),
             handles,
+            copy_handles,
             tab,
             focused,
         }
@@ -252,22 +310,51 @@ impl Acts {
         code: &str,
     ) -> AnyElement {
         let selector = format!("code-copy-{}-{card}", self.row);
-        let (ui, row, code) = (self.ui.clone(), self.row.clone(), code.to_owned());
+        let code: SharedString = code.to_owned().into();
+        let (ui, row, text) = (self.ui.clone(), self.row.clone(), code.clone());
+        let (key_ui, key_row) = (self.ui.clone(), self.row.clone());
         let mut el = button
             .id(ElementId::Name(format!("code-copy-{card}").into()))
             .debug_selector(move || selector.clone())
             .a11y(Role::Button, label.to_owned())
             .cursor_pointer()
-            .on_click(move |_, _, cx| {
+            // The pointer's click; Enter and Space are the key handler's (one copy a press).
+            .on_click(move |e: &gpui::ClickEvent, window, cx| {
+                if e.is_keyboard() {
+                    return;
+                }
                 cx.stop_propagation();
-                cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
-                ui.update(cx, |u, cx| copied(u, &row, card, cx));
-            });
-        if self.tab {
-            el = el.tab_index(0).focus_visible(|s| s.shadow(focus_ring()));
+                copy_code(&ui, &row, card, &text, window, cx);
+            })
+            .focus_visible(|s| s.shadow(focus_ring()));
+        if let Some(handle) = self.copy_handles.get(card) {
+            el = el
+                .track_focus(&handle.clone().tab_stop(self.tab))
+                .on_key_down(move |event, window, cx| {
+                    let k = &event.keystroke;
+                    if matches!(k.key.as_str(), "enter" | "space") && !k.modifiers.modified() {
+                        cx.stop_propagation();
+                        copy_code(&key_ui, &key_row, card, &code, window, cx);
+                    }
+                });
         }
         el.into_any_element()
     }
+}
+
+/// Code card `card` of row `row` copies `code`: the clipboard, "Copied" on the button, and the same word read out
+/// (the web's status text is announced; WCAG 4.1.3).
+fn copy_code(
+    ui: &Entity<MessageUi>,
+    row: &str,
+    card: usize,
+    code: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    cx.write_to_clipboard(ClipboardItem::new_string(code.to_owned()));
+    ui.update(cx, |u, cx| copied(u, row, card, cx));
+    dilla_desktop_ui::a11y::announce(t("shell.code.copied"), window, cx);
 }
 
 /// Code card `card` of row `row` says "Copied" for [`COPIED`], then Copy again (unless another copy came since).
@@ -370,7 +457,50 @@ mod tests {
                 user: None,
             },
         );
-        assert_eq!(count(&parts), 3);
+        assert_eq!(
+            hrefs(&parts)
+                .iter()
+                .map(AsRef::as_ref)
+                .collect::<Vec<&str>>(),
+            [
+                "https://a.example/",
+                "https://b.example/",
+                "https://c.example/"
+            ]
+        );
+    }
+
+    /// Fix round 1: a link's menu closes when its row is drawn with another address at that place (the message was
+    /// edited) or with no text body (its editor is open); the same address keeps it open.
+    #[gpui::test]
+    fn an_edited_message_closes_its_link_menu(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let menu = || {
+                Some(LinkMenu {
+                    row: "m1".into(),
+                    link: 0,
+                    href: "https://a.example/".into(),
+                    at: Point::default(),
+                    keyboard: false,
+                })
+            };
+            let mut links = LinkUi {
+                menu: menu(),
+                ..LinkUi::default()
+            };
+            links.row("m1", &["https://a.example/".into()], 0, cx);
+            assert!(links.menu_open(), "the same address keeps it");
+            links.row("m2", &[], 0, cx);
+            assert!(links.menu_open(), "another row's draw leaves it");
+            links.row("m1", &["https://b.example/".into()], 0, cx);
+            assert!(!links.menu_open(), "an edited address closes it");
+            links.menu = menu();
+            links.row("m1", &[], 0, cx);
+            assert!(!links.menu_open(), "a link gone closes it");
+            links.menu = menu();
+            links.no_body("m1");
+            assert!(!links.menu_open(), "the editor closes it");
+        });
     }
 
     #[test]

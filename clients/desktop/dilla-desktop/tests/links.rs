@@ -22,9 +22,14 @@ fn fixture(name: &str) -> PathBuf {
 
 /// The links fixture's app in a test window.
 fn app(cx: &mut TestAppContext) -> &mut VisualTestContext {
+    app_of(cx, "messages/links")
+}
+
+/// Fixture `name`'s app in a test window.
+fn app_of<'a>(cx: &'a mut TestAppContext, name: &str) -> &'a mut VisualTestContext {
     use dilla_desktop::app::{AppView, Launch};
-    let loaded = dilla_desktop::fixture::Fixture::load(&fixture("messages/links"), None)
-        .expect("the links fixture");
+    let loaded =
+        dilla_desktop::fixture::Fixture::load(&fixture(name), None).expect("the fixture loads");
     cx.update(dilla_desktop::install);
     let (_app, vcx) =
         cx.add_window_view(|window, cx| AppView::new(Launch::fixture(loaded), window, cx));
@@ -78,15 +83,17 @@ fn focused_link(vcx: &mut VisualTestContext, key: &str) -> Option<usize> {
     })
 }
 
-/// A point on the row's body text left of everything else: the row's first character.
+/// A point on m1's plain text "see " left of its link: `columns_left` characters left of the link, a character's
+/// advance measured from the link's own box (`https://example.com/a`, 21 characters).
 fn row_text(
     vcx: &mut VisualTestContext,
     link_box: Bounds<Pixels>,
     columns_left: f32,
 ) -> gpui::Point<Pixels> {
     let _ = vcx;
+    let advance = f32::from(link_box.size.width) / "https://example.com/a".len() as f32;
     gpui::point(
-        link_box.origin.x - gpui::px(columns_left * 7.8),
+        link_box.origin.x - gpui::px(columns_left * advance),
         link_box.center().y,
     )
 }
@@ -193,6 +200,12 @@ fn the_code_block_copy_button_copies_and_says_copied(cx: &mut TestAppContext) {
     click(vcx, copy.center());
     assert_eq!(clipboard(vcx).as_deref(), Some("echo hi"));
     assert!(label(vcx), "the button says Copied");
+    let said = vcx.update(|window, cx| dilla_desktop_ui::a11y::last_announcement(window, cx));
+    assert_eq!(
+        said.as_deref(),
+        Some("Copied"),
+        "and a screen reader hears it"
+    );
     vcx.executor().advance_clock(
         dilla_desktop::screens::messages::links::COPIED + std::time::Duration::from_millis(1),
     );
@@ -277,4 +290,51 @@ fn native_messages_link_menu() {
         },
     )
     .unwrap_or_else(|e| panic!("messages/links differs from its golden shot: {e}"));
+}
+
+/// Fix round 1: a scheme written in capitals is still a link; it shows its normalised address and opens exactly that
+/// (`messages/links-case`: m1 `HTTPS://EXAMPLE.COM/Up`, m2 `MAILTO:ada@example.com`).
+#[gpui::test]
+fn capital_schemes_open_as_drawn(cx: &mut TestAppContext) {
+    let vcx = app_of(cx, "messages/links-case");
+    let https = link(vcx, "m1", 0, 0).expect("HTTPS:// is a link");
+    click(vcx, https.center());
+    assert_eq!(opened(vcx).as_deref(), Some("https://example.com/Up"));
+    let mail = link(vcx, "m2", 0, 0).expect("MAILTO: is a link");
+    click(vcx, mail.center());
+    assert_eq!(opened(vcx).as_deref(), Some("mailto:ada@example.com"));
+}
+
+/// Fix round 1: the code card's Copy is reached by Tab from its row; Enter and Space copy, and "Copied" is read out
+/// (the web's status text, WCAG 4.1.3).
+#[gpui::test]
+fn the_code_block_copy_is_reached_by_tab_and_copies_from_the_keyboard(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let copy = vcx
+        .debug_bounds("code-copy-m4-0")
+        .expect("the card's Copy button");
+    // The row's head ("Ada"), left of the card's Copy: a press there takes the row.
+    let card_left = copy.origin.x - gpui::px(400.0);
+    click(vcx, gpui::point(card_left, copy.origin.y - gpui::px(30.0)));
+    assert!(row_focused(vcx, "m4"), "the press took m4's row");
+    let copy_focused = |vcx: &mut VisualTestContext| {
+        vcx.update(|window, cx| {
+            ui::handle(window, cx).and_then(|ui| ui.read(cx).links.copy_focused("m4", window))
+        })
+    };
+    let mut presses = 0;
+    while copy_focused(vcx).is_none() && presses < 8 {
+        vcx.simulate_keystrokes("tab");
+        vcx.run_until_parked();
+        presses += 1;
+    }
+    assert_eq!(copy_focused(vcx), Some(0), "Tab reaches Copy");
+    for key in ["enter", "space"] {
+        vcx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new())));
+        vcx.simulate_keystrokes(key);
+        vcx.run_until_parked();
+        assert_eq!(clipboard(vcx).as_deref(), Some("echo hi"), "{key} copies");
+    }
+    let said = vcx.update(|window, cx| dilla_desktop_ui::a11y::last_announcement(window, cx));
+    assert_eq!(said.as_deref(), Some("Copied"));
 }

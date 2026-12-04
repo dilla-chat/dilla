@@ -1459,7 +1459,10 @@ fn draw_row(
     // Live bug T11: the body's links open, copy and take Tab (while the focus is in the row); its code cards copy.
     let acts = parts
         .as_ref()
-        .map(|p| links::Acts::of(ui, &item.key, links::count(p), focused_in, window, cx));
+        .map(|p| links::Acts::of(ui, &item.key, p, focused_in, window, cx));
+    if parts.is_none() {
+        ui.update(cx, |u, _| u.links.no_body(&item.key));
+    }
     let laid = shown.body.laid(
         cx_row.width - CONTENT_X - ROW_RIGHT,
         frac,
