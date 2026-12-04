@@ -1,8 +1,9 @@
 //! Area **notify** (Task 22): the Notifications section of the settings.
 //!
-//! Port of `packages/web/src/screens/settings/Notifications.tsx`: exactly the prototype's four rows. The selected server's
-//! mode and its @everyone switch (absent with no server), desktop notifications on this device, and one switch for the join,
-//! leave and ring sounds. Every value is written through [`dilla_client::features::notify::Notify`], which keeps it in the
+//! Port of `packages/web/src/screens/settings/Notifications.tsx`: the prototype's rows. The selected server's mode and its
+//! @everyone switch (absent with no server) and desktop notifications on this device; then, under "Sounds", two switches
+//! (live bug T9, Jonas 2026-12-04, as docs/user/voice.md describes): "Join and leave sounds" and "Ring for calls", where
+//! the web has one for both. Every value is written through [`dilla_client::features::notify::Notify`], which keeps it in the
 //! instance's preferences; the section keeps no copy and draws what the settings hold on every redraw.
 //!
 //! Activity (`screens/Activity.tsx`) is out of scope: the web client reaches it only from the phone's tab bar
@@ -26,7 +27,7 @@ use gpui::{AnyElement, App, InteractiveElement, IntoElement, ParentElement, Styl
 
 use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::components::segmented::Segmented;
-use dilla_desktop_ui::components::settings::frame::section_header;
+use dilla_desktop_ui::components::settings::frame::{group_heading, section_header};
 use dilla_desktop_ui::components::settings::row::{GroupPosition, SettingsRow};
 use dilla_desktop_ui::components::toggle::{Fit, Toggle};
 
@@ -52,7 +53,10 @@ pub struct SectionModel {
     pub desktop_on: bool,
     /// The OS permission blocks the switch (denied or unsupported): the hint says why.
     pub desktop_blocked: Option<&'static str>,
-    pub sounds_on: bool,
+    /// "Join and leave sounds".
+    pub voice_sounds_on: bool,
+    /// "Ring for calls".
+    pub ring_sound_on: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,7 +98,8 @@ pub fn model(
         }),
         desktop_on: permission == Permission::Granted && settings.desktop_on(),
         desktop_blocked: blocked,
-        sounds_on: settings.sounds_on(),
+        voice_sounds_on: settings.voice_sounds_on(),
+        ring_sound_on: settings.ring_sound_on(),
     }
 }
 
@@ -105,7 +110,10 @@ pub enum Change {
     /// Whether the server's @everyone and @here notify.
     EveryoneNotifies(CommunityId, bool),
     Desktop(bool),
-    Sounds(bool),
+    /// "Join and leave sounds".
+    VoiceSounds(bool),
+    /// "Ring for calls".
+    RingSound(bool),
 }
 
 /// Where the controls report: the client in the app, a recorder in a test.
@@ -118,7 +126,8 @@ pub fn apply(client: &Client, change: Change) {
         Change::ServerMode(id, mode) => notify.set_community_mode(id, Some(mode)),
         Change::EveryoneNotifies(id, on) => notify.set_everyone_notifies(id, on),
         Change::Desktop(on) => notify.set_desktop(on),
-        Change::Sounds(on) => notify.set_sounds(on),
+        Change::VoiceSounds(on) => notify.set_voice_sounds(on),
+        Change::RingSound(on) => notify.set_ring_sound(on),
     };
 }
 
@@ -187,9 +196,13 @@ fn apply_local(prefs: &mut HashMap<String, String>, change: Change) {
             dilla_client::features::notify::key_community_everyone(id),
             (!on).then_some("1"),
         ),
-        Change::Sounds(on) => write(
-            dilla_client::features::notify::KEY_SOUNDS.to_owned(),
-            (!on).then_some("off"),
+        Change::VoiceSounds(on) => write(
+            dilla_client::features::notify::KEY_SOUND_VOICE.to_owned(),
+            Some(dilla_client::features::notify::on_off(on)),
+        ),
+        Change::RingSound(on) => write(
+            dilla_client::features::notify::KEY_SOUND_RING.to_owned(),
+            Some(dilla_client::features::notify::on_off(on)),
         ),
         Change::Desktop(_) => {}
     }
@@ -197,7 +210,7 @@ fn apply_local(prefs: &mut HashMap<String, String>, change: Change) {
 
 /// The section for `model`; the controls report their changes to `sink`.
 pub fn view(model: &SectionModel, sink: Sink) -> AnyElement {
-    let rows = 2 * usize::from(model.server.is_some()) + 2;
+    let rows = 2 * usize::from(model.server.is_some()) + 1;
     let mut index = 0;
     let mut next = || {
         let at = GroupPosition::of(index, rows);
@@ -268,23 +281,44 @@ pub fn view(model: &SectionModel, sink: Sink) -> AnyElement {
             )),
     );
 
-    let on_sounds = sink;
-    group = group.child(
-        SettingsRow::new("notify-sounds", t("notify.sounds.label"))
-            .icon(IconName::Volume2)
-            .hint(t("notify.sounds.hint"))
-            .position(next())
-            .child(probed(
-                "notify-sounds-switch",
-                Toggle::new(
-                    "notify-sounds-switch",
-                    t("notify.sounds.label"),
-                    model.sounds_on,
-                )
-                .fit(Fit::Row)
-                .on_change(move |on, _, cx| on_sounds(Change::Sounds(on), cx)),
-            )),
-    );
+    // Sounds: a group of its own under its heading.
+    let on_voice = sink.clone();
+    let on_ring = sink;
+    let sounds = div()
+        .flex()
+        .flex_col()
+        .child(
+            SettingsRow::new("notify-sound-voice", t("settings.sound.voice"))
+                .icon(IconName::Volume2)
+                .hint(t("notify.sounds.hint"))
+                .position(GroupPosition::of(0, 2))
+                .child(probed(
+                    "notify-sound-voice-switch",
+                    Toggle::new(
+                        "notify-sound-voice-switch",
+                        t("settings.sound.voice"),
+                        model.voice_sounds_on,
+                    )
+                    .fit(Fit::Row)
+                    .on_change(move |on, _, cx| on_voice(Change::VoiceSounds(on), cx)),
+                )),
+        )
+        .child(
+            SettingsRow::new("notify-sound-ring", t("settings.sound.ring"))
+                .icon(IconName::Bell)
+                .hint(t("notify.ring.hint"))
+                .position(GroupPosition::of(1, 2))
+                .child(probed(
+                    "notify-sound-ring-switch",
+                    Toggle::new(
+                        "notify-sound-ring-switch",
+                        t("settings.sound.ring"),
+                        model.ring_sound_on,
+                    )
+                    .fit(Fit::Row)
+                    .on_change(move |on, _, cx| on_ring(Change::RingSound(on), cx)),
+                )),
+        );
 
     div()
         .id("notify-section")
@@ -292,6 +326,8 @@ pub fn view(model: &SectionModel, sink: Sink) -> AnyElement {
         .flex_col()
         .child(section_header(t("notify.title"), Some(t("notify.sub"))))
         .child(group)
+        .child(group_heading(t("settings.notify.sounds")))
+        .child(sounds)
         .into_any_element()
 }
 
@@ -305,7 +341,9 @@ pub fn text() -> dilla_client::features::notify::Text {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dilla_client::features::notify::{KEY_DEFAULT, KEY_DESKTOP, KEY_SOUNDS};
+    use dilla_client::features::notify::{
+        KEY_DEFAULT, KEY_DESKTOP, KEY_SOUND_RING, KEY_SOUND_VOICE, KEY_SOUNDS,
+    };
     use dilla_client::state::UserId;
 
     fn state() -> AppState {
@@ -342,7 +380,7 @@ mod tests {
         assert_eq!(server.name, "Midgard Crew");
         assert_eq!(server.mode, NotifyMode::Mentions);
         assert!(server.everyone_notifies);
-        assert!(m.sounds_on);
+        assert!(m.voice_sounds_on && m.ring_sound_on);
         let m = model(&AppState::default(), None, &settings(&[]));
         assert!(m.server.is_none());
     }
@@ -378,6 +416,23 @@ mod tests {
             model(&s, None, &settings(&[])).desktop_blocked,
             Some("notify.permission.unsupported")
         );
-        assert!(!model(&state(), None, &settings(&[(KEY_SOUNDS, "off")])).sounds_on);
+    }
+
+    /// Live bug T9: the old single switch's off shows both switches off; each one written since shows its own value, and
+    /// a change writes only its own key, under the value the client writes.
+    #[test]
+    fn the_sound_switches_show_and_write_their_own_keys() {
+        let m = model(&state(), None, &settings(&[(KEY_SOUNDS, "off")]));
+        assert!(!m.voice_sounds_on && !m.ring_sound_on);
+        let mut prefs = settings(&[(KEY_SOUNDS, "off")]);
+        apply_local(&mut prefs, Change::VoiceSounds(true));
+        let m = model(&state(), None, &prefs);
+        assert!(m.voice_sounds_on && !m.ring_sound_on);
+        assert_eq!(prefs.get(KEY_SOUND_VOICE).map(String::as_str), Some("on"));
+        apply_local(&mut prefs, Change::RingSound(true));
+        apply_local(&mut prefs, Change::VoiceSounds(false));
+        let m = model(&state(), None, &prefs);
+        assert!(!m.voice_sounds_on && m.ring_sound_on);
+        assert_eq!(prefs.get(KEY_SOUND_RING).map(String::as_str), Some("on"));
     }
 }

@@ -37,7 +37,7 @@
     "messages-new-divider.png": { "test": "messages::driven::native_messages_new_divider", "frame": "native-messages-new-divider-gpui-2x.png" },
     "messages-pins.png": { "test": "messages::driven::native_messages_pins", "frame": "native-messages-pins-gpui-2x.png" },
     "messages-webhook-post.png": { "test": "messages::driven::native_messages_webhook_post", "frame": "native-messages-webhook-post-gpui-2x.png" },
-    "notify-settings.png": { "test": "notify::parity_notify_settings", "frame": "notify-settings-gpui-2x.png" },
+    "notify-settings.png": { "test": "notify::parity_notify_settings", "frame": "native-notify-settings-gpui-2x.png" },
     "notify-unread-badge.png": { "test": "notify::parity_notify_unread_badge", "frame": "notify-unread-badge-gpui-2x.png" },
     "onboarding-done.png": { "test": "sign_in::parity_onboarding_done", "frame": "onboarding-done-gpui-2x.png" },
     "onboarding-identity.png": { "test": "sign_in::parity_onboarding_identity", "frame": "onboarding-identity-gpui-2x.png" },

@@ -381,8 +381,9 @@ not to calls in direct messages.
 
 dilla makes three short sounds of its own: a tick when someone else joins the call you are in, another when someone
 leaves it, and the ring (a short double ping every 2 seconds while a ring lasts). They are on by default. They never
-play for your own join, leave, mute or deafen, nor while you are deafened, and a muted direct message rings without
-sound.
+play for your own join, leave, mute or deafen, nor for your other devices or the people already in a call when you
+join it, nor while you are deafened. A muted direct message rings without sound, and so does every ring while your
+status is do not disturb. The Bot's join and leave tick like anyone's.
 
 To turn them off, open **Settings → notifications** and, under "sounds", switch off "join and leave sounds", "ring
 for calls", or both.

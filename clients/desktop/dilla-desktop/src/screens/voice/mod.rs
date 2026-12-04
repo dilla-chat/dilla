@@ -8,6 +8,7 @@
 //! newest remote frames.
 
 pub mod afk;
+pub mod cues;
 pub mod keys;
 pub mod menu;
 pub mod session;

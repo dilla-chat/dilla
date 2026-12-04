@@ -32,8 +32,14 @@ use crate::state::{AppState, ChannelId, CommunityId, TimelineItemState, UserId, 
 pub const KEY_DEFAULT: &str = "notify.default";
 /// `SETTINGS.notifyDesktop` (`on` | `off`): notifications on this device. Absent is on.
 pub const KEY_DESKTOP: &str = "notify.desktop";
-/// The join, leave and ring sounds (`on` | `off`), which Task 19's `sounds` read through [`Settings::sounds_on`].
+/// The one switch for the join, leave and ring sounds that came before the two below (`on` | `off`). It is no longer
+/// written; a device that holds it keeps its choice for both switches until each is set ([`Settings::voice_sounds_on`],
+/// [`Settings::ring_sound_on`]).
 pub const KEY_SOUNDS: &str = "notify.sounds";
+/// "Join and leave sounds" (`on` | `off`, the web's `sound.voice`): the ticks when someone else joins or leaves the call.
+pub const KEY_SOUND_VOICE: &str = "notify.sound.voice";
+/// "Ring for calls" (`on` | `off`, the web's `sound.ring`): the ring's sound.
+pub const KEY_SOUND_RING: &str = "notify.sound.ring";
 
 /// `SETTINGS.notifyChannel`: `all` | `mentions` | `nothing`.
 pub fn key_channel_mode(channel: ChannelId) -> String {
@@ -191,10 +197,23 @@ impl Settings<'_> {
         self.0.get(KEY_DESKTOP).as_deref() != Some("off")
     }
 
-    /// `notify.sounds` is not `off` (the web keeps two keys, `sound.voice` and `sound.ring`, and the Notifications row
-    /// writes both; one key here).
-    pub fn sounds_on(&self) -> bool {
-        self.0.get(KEY_SOUNDS).as_deref() != Some("off")
+    /// "Join and leave sounds" is on.
+    pub fn voice_sounds_on(&self) -> bool {
+        self.switch(KEY_SOUND_VOICE)
+    }
+
+    /// "Ring for calls" is on.
+    pub fn ring_sound_on(&self) -> bool {
+        self.switch(KEY_SOUND_RING)
+    }
+
+    /// A sound switch: its own value once set, before that the old single switch's ([`KEY_SOUNDS`]); on by default.
+    fn switch(&self, key: &str) -> bool {
+        self.0
+            .get(key)
+            .or_else(|| self.0.get(KEY_SOUNDS))
+            .as_deref()
+            != Some("off")
     }
 
     pub fn default_choice(&self) -> DefaultChoice {
@@ -203,6 +222,11 @@ impl Settings<'_> {
             .and_then(|v| DefaultChoice::parse(&v))
             .unwrap_or(DefaultChoice::DmsMentions)
     }
+}
+
+/// A sound switch's stored value.
+pub fn on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
 }
 
 /// Settings → Notifications' "Notify me for" value while the server has none of its own: the device default as the
@@ -1040,9 +1064,14 @@ impl Notify {
         Ok(())
     }
 
-    /// The join, leave and ring sounds.
-    pub fn set_sounds(&self, on: bool) -> Result<(), PrefsError> {
-        self.write(KEY_SOUNDS, (!on).then_some("off"))
+    /// "Join and leave sounds". The value is written either way, so it no longer follows the old single switch.
+    pub fn set_voice_sounds(&self, on: bool) -> Result<(), PrefsError> {
+        self.write(KEY_SOUND_VOICE, Some(on_off(on)))
+    }
+
+    /// "Ring for calls". The value is written either way, so it no longer follows the old single switch.
+    pub fn set_ring_sound(&self, on: bool) -> Result<(), PrefsError> {
+        self.write(KEY_SOUND_RING, Some(on_off(on)))
     }
 
     /// `askPermission`: the in-app notifier needs no OS permission, so it is granted. The OS delivery of the next plan asks
@@ -1103,6 +1132,38 @@ mod tests {
         AccountState, BadgeState, Channel, ChannelGroupState, Community, Member, Timeline,
         TimelineItem,
     };
+
+    /// Live bug T9: the one old switch (`notify.sounds`) became two. A device that switched it off keeps both off, and
+    /// each switch set since then wins for itself alone.
+    #[test]
+    fn the_old_sounds_setting_carries_over_to_both_switches() {
+        let read = |pairs: &[(&str, &str)]| {
+            let src: HashMap<String, String> = pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            let s = Settings(&src);
+            (s.voice_sounds_on(), s.ring_sound_on())
+        };
+        assert_eq!(read(&[]), (true, true), "on by default");
+        assert_eq!(
+            read(&[(KEY_SOUNDS, "off")]),
+            (false, false),
+            "the old off holds for both"
+        );
+        assert_eq!(read(&[(KEY_SOUNDS, "on")]), (true, true));
+        assert_eq!(
+            read(&[(KEY_SOUNDS, "off"), (KEY_SOUND_VOICE, on_off(true))]),
+            (true, false),
+            "join and leave switched on again; the ring keeps the old off"
+        );
+        assert_eq!(
+            read(&[(KEY_SOUNDS, "off"), (KEY_SOUND_RING, on_off(true))]),
+            (false, true)
+        );
+        assert_eq!(read(&[(KEY_SOUND_RING, on_off(false))]), (true, false));
+        assert_eq!(read(&[(KEY_SOUND_VOICE, on_off(false))]), (false, true));
+    }
 
     /// Integration 3, re-review minor: the in-app notifier keeps the newest `RECORDED_MAX` notifications (oldest first,
     /// the oldest dropped), and a release forgets them all (their titles and bodies name people and messages).

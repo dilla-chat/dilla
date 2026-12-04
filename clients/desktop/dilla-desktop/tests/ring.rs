@@ -11,7 +11,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use dilla_client::features::notify::{KEY_SOUND_RING, KEY_SOUNDS, SettingsSource};
 use dilla_client::seams::InstanceId;
+use dilla_client::state::profile::PresenceChoice;
 use dilla_client::state::ring::{
     AfkNotice, AfkSnapshot, Away, BlockWhen, CallBlock, IncomingRing, RING, RingState,
 };
@@ -820,8 +822,34 @@ fn client_key(id: u8) -> usize {
 /// A running instance whose client state the test sets: the app-level ring observer watches it, window or not
 /// (`windows::keep_client` starts the same observer on a real client's state).
 fn instance(cx: &mut TestAppContext, id: u8) -> tokio::sync::watch::Sender<Arc<AppState>> {
+    instance_with(cx, id, &TestPrefs::default())
+}
+
+/// The instance's preferences as a test sets them (the app's are the client's `Prefs`).
+#[derive(Clone, Default)]
+struct TestPrefs(Rc<RefCell<std::collections::HashMap<String, String>>>);
+
+impl SettingsSource for TestPrefs {
+    fn get(&self, key: &str) -> Option<String> {
+        self.0.borrow().get(key).cloned()
+    }
+}
+
+impl TestPrefs {
+    fn set(&self, key: &str, value: &str) {
+        self.0.borrow_mut().insert(key.into(), value.into());
+    }
+}
+
+/// [`instance`] with its preferences.
+fn instance_with(
+    cx: &mut TestAppContext,
+    id: u8,
+    prefs: &TestPrefs,
+) -> tokio::sync::watch::Sender<Arc<AppState>> {
     let (tx, rx) = tokio::sync::watch::channel(Arc::new(AppState::default()));
-    cx.update(|cx| effects::watch_instance(InstanceId(id), client_key(id), rx, cx));
+    let prefs: Rc<dyn SettingsSource> = Rc::new(prefs.clone());
+    cx.update(|cx| effects::watch_instance(InstanceId(id), client_key(id), rx, prefs, cx));
     cx.run_until_parked();
     tx
 }
@@ -870,6 +898,70 @@ fn a_ring_with_no_window_open_sounds_and_notifies(cx: &mut TestAppContext) {
     assert_eq!(
         tray[0].label().map(|l| l.to_string()).as_deref(),
         Some("Ada is calling")
+    );
+}
+
+/// Live bug T9: "Ring for calls" switched off, a ring makes no sound (its banner and notification stay); switched off
+/// while it rings, the sound stops with the next state; on again, it rings. The old single switch's off counts too.
+#[gpui::test]
+fn ring_is_silent_with_its_switch_off(cx: &mut TestAppContext) {
+    os_installed(cx);
+    let prefs = TestPrefs::default();
+    prefs.set(KEY_SOUND_RING, "off");
+    let tx = instance_with(cx, 1, &prefs);
+    tx.send_replace(with_rings(vec![ring(DM, "Ada", false)]));
+    cx.run_until_parked();
+    assert!(!cx.update(effects::sound_on), "the ring makes no sound");
+    assert_eq!(
+        cx.shown_system_notifications().len(),
+        1,
+        "it still notifies"
+    );
+    prefs.set(KEY_SOUND_RING, "on");
+    tx.send_replace(with_rings(vec![ring(DM, "Ada", false)]));
+    cx.run_until_parked();
+    assert!(cx.update(effects::sound_on), "on again: it rings");
+    prefs.set(KEY_SOUND_RING, "off");
+    tx.send_replace(with_rings(vec![ring(DM, "Ada", false)]));
+    cx.run_until_parked();
+    assert!(
+        !cx.update(effects::sound_on),
+        "off while ringing: the sound stops"
+    );
+
+    let old = TestPrefs::default();
+    old.set(KEY_SOUNDS, "off");
+    let tx = instance_with(cx, 2, &old);
+    tx.send_replace(with_rings(vec![ring(DM2, "Bob", false)]));
+    cx.run_until_parked();
+    assert!(
+        !cx.update(effects::sound_on),
+        "the old single switch's off holds"
+    );
+}
+
+/// Live bug T9 (Jonas, 2026-12-04; useSounds.tsx `wantRing`): with the status Do Not Disturb a ring makes no sound; back
+/// online, the same ring sounds.
+#[gpui::test]
+fn ring_is_silent_in_do_not_disturb(cx: &mut TestAppContext) {
+    os_installed(cx);
+    let tx = instance(cx, 1);
+    let status = |choice: Option<PresenceChoice>| {
+        let mut s = (*with_rings(vec![ring(DM, "Ada", false)])).clone();
+        s.profile.presence_choice = choice;
+        Arc::new(s)
+    };
+    tx.send_replace(status(Some(PresenceChoice::Dnd)));
+    cx.run_until_parked();
+    assert!(!cx.update(effects::sound_on), "Do Not Disturb: no sound");
+    tx.send_replace(status(Some(PresenceChoice::Online)));
+    cx.run_until_parked();
+    assert!(cx.update(effects::sound_on), "online: it rings");
+    tx.send_replace(status(Some(PresenceChoice::Dnd)));
+    cx.run_until_parked();
+    assert!(
+        !cx.update(effects::sound_on),
+        "Do Not Disturb set while ringing: the sound stops"
     );
 }
 
@@ -1073,7 +1165,8 @@ fn an_answer_from_the_notification_acts_only_on_the_current_ring(cx: &mut TestAp
         dilla_desktop::native::NativeShell::window_opened(id, Some(InstanceId(1)), cx);
     });
     let (tx, rx) = tokio::sync::watch::channel(Arc::new(server()));
-    vcx.update(|_, cx| effects::watch_instance(InstanceId(1), client_key(1), rx, cx));
+    let prefs: Rc<dyn SettingsSource> = Rc::new(TestPrefs::default());
+    vcx.update(|_, cx| effects::watch_instance(InstanceId(1), client_key(1), rx, prefs, cx));
     vcx.deactivate_window();
     vcx.run_until_parked();
     let ringing = |vcx: &mut VisualTestContext| {

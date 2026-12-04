@@ -7,7 +7,10 @@
 //! (`windows::keep_client` starts it), and [`sync_instance`] decides:
 //!
 //! - The ring sound plays while any ring of any instance is neither busy nor quiet (useSounds.tsx: no sound while in a
-//!   call or for a muted DM): one sound for the app, started with the first such ring and stopped with the last.
+//!   call or for a muted DM), and that instance's "Ring for calls" is on and its status is not Do Not Disturb (live bug
+//!   T9): one sound for the app, started with the first such ring and stopped with the last.
+//! - The join and leave ticks of the instance's call play as `screens::voice::cues` decides (live bug T9), here and not in
+//!   a window, so they play with every window closed, as the ring does.
 //! - A ring raises one notification while no window of its instance is focused (flow 06: Ring.tsx
 //!   `useRingNotifications`), closed when the ring ends or a window of the instance is focused again; a busy or quiet
 //!   ring raises none. It goes to the OS (`native::notifier::show_ring`, with Answer and Decline) and to the in-app
@@ -20,13 +23,15 @@
 //! the engine itself starts with the client) and keeps its unread badge running (`native::badge::attach`).
 
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use dilla_client::features::notify::{
-    self, Notifier, NotifyContext, Presence, RecordingNotifier, RingInput,
+    self, Notifier, NotifyContext, Presence, RecordingNotifier, RingInput, SettingsSource,
 };
 use dilla_client::seams::InstanceId;
 use dilla_client::state::AppState;
+use dilla_client::state::profile::PresenceChoice;
 use dilla_client::state::ring::IncomingRing;
 use gpui::{App, Global, SharedString, Task, Window, WindowId};
 use tokio::sync::watch;
@@ -34,6 +39,7 @@ use tokio::sync::watch;
 use super::ring_key;
 use crate::native::NativeShell;
 use crate::native::notifier::Owner;
+use crate::screens::voice::cues::{CueState, voice_cues};
 use crate::slots::SlotCx;
 
 /// One running instance's rings, as last observed.
@@ -42,6 +48,8 @@ struct Ringing {
     rings: Vec<IncomingRing>,
     /// Some ring of it rings audibly.
     playing: bool,
+    /// Its ring may make a sound: "Ring for calls" is on and the status is not Do Not Disturb.
+    ring_sound: bool,
     /// A window of it is focused.
     active: bool,
     /// The rings whose notification was raised (or decided against: a ring that may not notify is remembered too, so a
@@ -95,6 +103,13 @@ fn window_focus(instance: InstanceId, active: bool, cx: &mut App) {
     sync_instance(instance, &rings, active, cx);
 }
 
+/// Whether `state`'s ring may make a sound with the settings `prefs`: "Ring for calls" is on, and the status is not Do Not
+/// Disturb (useSounds.tsx `wantRing`; Jonas, 2026-12-04).
+pub fn ring_sound_allowed(state: &AppState, prefs: &dyn SettingsSource) -> bool {
+    notify::Settings(prefs).ring_sound_on()
+        && state.profile.presence_choice != Some(PresenceChoice::Dnd)
+}
+
 /// Whether a window of `instance` is focused (read from the app: no frame is needed).
 fn any_window_active(instance: InstanceId, cx: &mut App) -> bool {
     let ids: Vec<WindowId> = NativeShell::open_windows(cx)
@@ -120,6 +135,18 @@ pub fn sync_instance(
     any_window_active: bool,
     cx: &mut App,
 ) {
+    decide(instance, rings, any_window_active, None, cx);
+}
+
+/// [`sync_instance`], with whether the instance's ring may make a sound when that was read anew (`None`: as last read;
+/// an instance not read yet may).
+fn decide(
+    instance: InstanceId,
+    rings: &[IncomingRing],
+    any_window_active: bool,
+    ring_sound: Option<bool>,
+    cx: &mut App,
+) {
     let keys: HashSet<SharedString> = rings.iter().map(ring_key).collect();
     let effects = cx.default_global::<Effects>();
     let before = effects.instances.iter().any(|r| r.playing);
@@ -134,6 +161,7 @@ pub fn sync_instance(
                 instance,
                 rings: Vec::new(),
                 playing: false,
+                ring_sound: true,
                 active: false,
                 noted: HashSet::new(),
             });
@@ -143,7 +171,10 @@ pub fn sync_instance(
     let entry = &mut effects.instances[at];
     entry.rings = rings.to_vec();
     entry.active = any_window_active;
-    entry.playing = rings.iter().any(audible);
+    if let Some(allowed) = ring_sound {
+        entry.ring_sound = allowed;
+    }
+    entry.playing = entry.ring_sound && rings.iter().any(audible);
     // Notifications: those of rings gone (or all, once a window is focused) are closed; each new ring is decided once.
     let closed: Vec<SharedString> = entry
         .noted
@@ -195,13 +226,16 @@ pub fn resync(instance: InstanceId, cx: &mut App) {
     sync_instance(instance, &rings, active, cx);
 }
 
-/// Starts the app-level observer of `instance`'s client (`client`: its `Rc::as_ptr`; `state`: `Client::state`): every
-/// change of the state decides its rings ([`sync_instance`]), with or without a window. Once per client; a new client
-/// of the instance (a sign-in again) replaces the old one's observer.
+/// Starts the app-level observer of `instance`'s client (`client`: its `Rc::as_ptr`; `state`: `Client::state`; `prefs`:
+/// its preferences): every change of the state decides its rings ([`sync_instance`]) and plays the join and leave ticks
+/// of its call (`screens::voice::cues`), with or without a window. A change of a sound switch reaches it as a state
+/// change too (the notify handle bumps `notify.revision`). Once per client; a new client of the instance (a sign-in
+/// again) replaces the old one's observer.
 pub fn watch_instance(
     instance: InstanceId,
     client: usize,
     mut state: watch::Receiver<Arc<AppState>>,
+    prefs: Rc<dyn SettingsSource>,
     cx: &mut App,
 ) {
     let effects = cx.default_global::<Effects>();
@@ -218,11 +252,24 @@ pub fn watch_instance(
         unwatch_client(c, cx);
     }
     let task = cx.spawn(async move |cx| {
+        let mut heard = CueState::default();
         loop {
-            let rings = state.borrow_and_update().ring.rings.clone();
+            let now = state.borrow_and_update().clone();
+            let settings = notify::Settings(&*prefs);
+            let ticks = voice_cues(
+                &mut heard,
+                &now.voice,
+                now.account.user_id,
+                settings.voice_sounds_on(),
+                now.voice.self_deaf,
+            );
+            let ring_sound = ring_sound_allowed(&now, &*prefs);
             cx.update(|cx| {
+                for tick in ticks {
+                    crate::screens::voice_settings::sounds::play(tick, cx);
+                }
                 let active = any_window_active(instance, cx);
-                sync_instance(instance, &rings, active, cx);
+                decide(instance, &now.ring.rings, active, Some(ring_sound), cx);
             });
             if state.changed().await.is_err() {
                 break;

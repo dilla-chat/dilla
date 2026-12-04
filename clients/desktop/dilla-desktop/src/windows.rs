@@ -199,7 +199,8 @@ pub fn keep_client(cx: &mut App, id: InstanceId, client: Rc<Client>) {
     let windowless = live.window.is_none();
     live.client = Some(client.clone());
     live.starting = None;
-    crate::screens::ring::effects::watch_instance(id, key, state, cx);
+    let prefs: Rc<dyn dilla_client::features::notify::SettingsSource> = Rc::new(client.prefs());
+    crate::screens::ring::effects::watch_instance(id, key, state, prefs, cx);
     // A window's client starts its engine on the window's first frame (`notifier::attach`), already knowing the
     // window's focus: started here, unfocused, a message could notify before that frame although the window is focused.
     // A window closed before such a frame starts it then (`install_close_hook`).

@@ -1,7 +1,8 @@
 //! The synthesised call sounds (packages/web/src/call/sounds.ts `Sounds`), played through dilla-media's `Speaker`
-//! (Task 19). The voice area (17) plays the join and leave ticks, the ring area (18) the ring. Whether a sound may play
-//! at all (the settings, deafened, one's own join or leave, busy or quiet rings) is the caller's decision, as on the
-//! web (screens/voice/useSounds.tsx): this module only plays.
+//! (Task 19). The instance's state observer (`ring::effects::watch_instance`) plays the join and leave ticks
+//! (`screens::voice::cues` decides them) and the ring. Whether a sound may play at all (the settings, deafened, one's
+//! own join or leave, busy or quiet rings, Do Not Disturb) is the caller's decision, as on the web
+//! (screens/voice/useSounds.tsx): this module only plays.
 //!
 //! No sound file ships: each sound is a few triangle tones, every one under 300 ms, shaped by a 5 ms attack and release
 //! so none clicks. [`TICK`], [`RING`] and [`PEAK`] are the table of sounds.ts; [`synth_tick`] and [`synth_ping`] make the

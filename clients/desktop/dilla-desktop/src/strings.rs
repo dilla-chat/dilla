@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2317] = [
+pub static STRINGS: [(&str, &str); 2318] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1140,6 +1140,7 @@ pub static STRINGS: [(&str, &str); 2317] = [
     ("notify.permission.granted", "On"),
     ("notify.permission.label", "Desktop notifications"),
     ("notify.permission.unsupported", "This system cannot show notifications."),
+    ("notify.ring.hint", "Silent while your status is do not disturb"),
     ("notify.server.hint", "Notify me for"),
     ("notify.server.label", "Notify me for {server}"),
     ("notify.sounds.hint", "No sound for your own join, mute or deafen"),
