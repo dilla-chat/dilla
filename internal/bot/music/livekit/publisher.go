@@ -287,6 +287,13 @@ func (s *Session) finish(err error) {
 		_ = s.source.Close()
 	})
 	if unpublishErr != nil && s.pool != nil {
+		// Known gap (final fix wave A4, follow-up): a /stop whose unpublish fails because the room is being torn down
+		// (the last member left, dillad deleting the room) marks the pool dead here, first, with this cause. The room's
+		// ROOM_DELETED disconnect that follows is then a no-op in markDead (already dead), so the room-ended report never
+		// runs and the starter's CallEnded stays false until a member's play prepares a call again. The queue is already
+		// stopped by the user and a dead pool waits for an explicit play's Reset, so what is lost is the call-end handling
+		// the report drives (CallEnded), not audio. Not fixed here: letting a later call end override an earlier dead cause
+		// changes markDead's once-per-generation contract.
 		s.pool.markDead(s.generation, errors.New("music livekit: track unpublication failed"))
 	}
 }

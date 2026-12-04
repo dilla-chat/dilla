@@ -608,11 +608,6 @@ func (h *Calls) start(w http.ResponseWriter, r *http.Request) {
 		}
 		groupID = kept.GroupID
 	}
-	// The start whose write opened the call logs it once (live bugs 2026-12-04), the pair of endCall's "call ended":
-	// ids and the room name only. A start that joins the live call, or lost the race to open it, logs nothing.
-	if status == http.StatusCreated && row.LivekitRoom == room {
-		h.log.InfoContext(r.Context(), "call started", "call_id", callID.String(), "room", row.LivekitRoom)
-	}
 	// DEV-44: the SFU never creates a room on a join (room.auto_create: false), so every start opens
 	// it first. CreateRoom is idempotent on a live room, and re-opens one LiveKit reaped (20 s after
 	// the last leave, 300 s when nobody joined) while the row was still live.
@@ -620,6 +615,12 @@ func (h *Calls) start(w http.ResponseWriter, r *http.Request) {
 		h.log.ErrorContext(r.Context(), "opening a LiveKit room failed", "room", row.LivekitRoom, "err", err)
 		server.WriteError(w, server.Errorf(server.CodeInternal, "the SFU could not open the room"))
 		return
+	}
+	// The start whose write opened the call logs it once its room exists (live bugs 2026-12-04; final fix wave A2),
+	// the pair of endCall's "call ended": ids and the room name only. A start that joins the live call, or lost the race
+	// to open it, logs nothing; neither does one whose CreateRoom failed (its retry joins the row as a live call).
+	if status == http.StatusCreated && row.LivekitRoom == room {
+		h.log.InfoContext(r.Context(), "call started", "call_id", callID.String(), "room", row.LivekitRoom)
 	}
 	// A device whose cut or demotion in this call has not landed in the SFU gets no token for it until
 	// the repair does; the start drives that device's own repair first.

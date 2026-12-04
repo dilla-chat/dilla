@@ -257,6 +257,14 @@ func (e callEndedError) Is(target error) bool { return target == ErrConnectionEn
 // playbackEndLocked is how a playback's end err is logged and treated: its class, its detail and the error the
 // supervisor acts on. An end while the call has ended is the call's end (class call_ended), unless the Bot's helper
 // failed: that still removes the track (trackFailed) and keeps its own class.
+//
+// Once the call ended, the end overrides every other reading of err (final fix wave A3): an item-specific provider
+// refusal, a failed call-group check that ruling R7d would remove, and an Ogg stream cut short (encode.ErrInvalidOpus)
+// all become the call's end, so the track stays, paused. The monitor's ErrInvalidOpus end-of-track check then sees
+// detail "connection", not "invalid", and does not treat the cut as the track's end. That is benign: an error at the
+// moment the room is torn down is almost always the teardown's (the input closing under it), and a call that ended
+// starts nothing anyway (automaticStartLocked pauses), so the only cost is that the next /play resumes the same track,
+// where a real item failure then fails its start and removes it, and a track at its very end finishes at once.
 func (s *Supervisor) playbackEndLocked(err error) (class, detail string, end error) {
 	if err != nil && !errors.Is(err, ErrConnectionEnded) && !errors.Is(err, helper.ErrClosed) && !errors.Is(err, helper.ErrOutcomeUnknown) && s.callEndedLocked() {
 		return "call_ended", "connection", callEndedError{err}

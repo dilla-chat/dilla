@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/dilla-chat/dilla/internal/bot/client"
+	"github.com/dilla-chat/dilla/internal/bot/helper"
 	"github.com/dilla-chat/dilla/internal/bot/music"
 	"github.com/dilla-chat/dilla/internal/bot/music/counter"
 	"github.com/dilla-chat/dilla/internal/bot/native"
@@ -24,6 +26,14 @@ import (
 // Keying stays fail-closed. The stream's sender is keyed for exactly one epoch (and key) at a time; a track start or an
 // epoch change moves it forward with a fresh durable counter block (RekeyRange), never back: an older epoch than the
 // stream's is ignored (the stream is already under a newer key), and the same epoch under another key is refused.
+
+// renewMargin is how many counters the stream's block must still hold (final fix wave A1). The whole queue shares one
+// block while the epoch holds, so a block that runs below it is renewed for the same epoch (renew). One room's lifetime
+// of 20 ms frames: no stream outlives its room, so a block holding that many cannot run out under it, and a renewal
+// needs only one tick to land (epochPollInterval, 2 s, is 100 frames). Today a stream starts on a fresh 2^20 block and
+// lives at most maxPublisherLifetime (90,000 frames), so the renewal is the backstop for a longer room or a faster
+// frame rate, never a per-track cost.
+const renewMargin = uint64(maxPublisherLifetime / media.LiveOpusSampleDuration)
 
 // liveStream is the pool's publication for the tracks of one room generation.
 type liveStream struct {
@@ -86,6 +96,55 @@ func (s *liveStream) keyTo(group id.ID, epoch native.CallMediaEpoch, block *coun
 	return nil
 }
 
+// renew gives the sender a fresh block of the epoch it is under, for group, when its block holds fewer than
+// renewMargin counters (final fix wave A1). left is what the block held. A stream under another epoch is left alone
+// (keyTo moves it). The new block comes from reserve, whose durable cursor is past every block before it, so the
+// counters move only forward and RekeyRange refuses any that would not. On a failed reservation the sender keeps its
+// block: it spends what is left, then refuses (ErrCounterExhausted), never a counter twice, never plaintext.
+func (s *liveStream) renew(group id.ID, epoch native.CallMediaEpoch, reserve func() (counter.Range, error)) (left uint64, renewed bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.keyed.same(streamKey(group, epoch)) {
+		return 0, false, nil
+	}
+	left = s.sender.Remaining()
+	if left >= renewMargin {
+		return left, false, nil
+	}
+	block, err := reserve()
+	if err != nil {
+		return left, false, err
+	}
+	if err := s.sender.RekeyRange(epoch.BaseKey, uint16(epoch.OwnLeaf), epoch.Epoch, block.Start, block.End); err != nil { //nolint:gosec // G115: validateSenderEpoch bounds OwnLeaf to uint16
+		return left, false, err
+	}
+	return left, true, nil
+}
+
+// renewStream renews stream's block when it runs low (renew) and logs the outcome: a renewal at INFO, a failed one at
+// WARN, with counts and the helper's error class only. A renewal that took the spare reserves the next one, for as
+// long as the room lives. p may be nil (a session outside a pool): its reservation is then fresh.
+func (p *Pool) renewStream(ctx context.Context, stream *liveStream, generation uint64, state counter.State, group id.ID, epoch native.CallMediaEpoch) {
+	if stream == nil || state == nil {
+		return
+	}
+	left, renewed, err := stream.renew(group, epoch, func() (counter.Range, error) {
+		return p.reserveFor(ctx, state, group, epoch)
+	})
+	logger := music.PlaybackLogger(ctx)
+	switch {
+	case err != nil:
+		logger.WarnContext(ctx, "bot music counter block renewal failed", "group_id", group.String(), "epoch", epoch.Epoch,
+			"counters_left", left, "error_class", helper.Class(err))
+	case renewed:
+		logger.InfoContext(ctx, "bot music counter block renewed", "group_id", group.String(), "epoch", epoch.Epoch,
+			"counters_left", left, "block_size", counter.BlockSize)
+		if roomCtx := p.roomContext(generation); roomCtx != nil {
+			go p.prepareSpare(client.WithBackground(roomCtx), state, group, epoch, generation)
+		}
+	}
+}
+
 // currentStreamKeyedFor reports whether the pool holds a live stream already under exactly epoch for group: a start
 // then needs no counter block of its own.
 func (p *Pool) currentStreamKeyedFor(group id.ID, epoch native.CallMediaEpoch) bool {
@@ -130,6 +189,8 @@ func (p *Pool) joinStream(ctx context.Context, room poolRoom, generation uint64,
 	if stream != nil {
 		err := stream.keyTo(group, epoch, block, reserve)
 		if err == nil {
+			// The queue shares the stream's block: it is renewed before this track's first sample when it runs low.
+			p.renewStream(ctx, stream, generation, state, group, epoch)
 			err = attachSource(stream.feed, source)
 		}
 		if err != nil {

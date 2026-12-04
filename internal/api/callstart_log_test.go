@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -70,5 +71,31 @@ func TestACallStartLogsCallStarted(t *testing.T) {
 	}
 	if strings.Contains(string(logs.Bytes()), "secret-voice-name") {
 		t.Fatalf("the channel name reached the log: %s", string(logs.Bytes()))
+	}
+}
+
+// Final fix wave A2: "call started" is the pair of a room that exists. A start whose CreateRoom fails answers an error
+// and logs no "call started".
+func TestACallWhoseRoomCannotOpenLogsNoStart(t *testing.T) {
+	e, cid, tok := channelEnv(t)
+	ch, _, status := newChannel(t, e, cid, tok, 1 /* voice */, 1, 2, "voice")
+	if status != http.StatusCreated {
+		t.Fatalf("voice channel = %d", status)
+	}
+	var logs lockedBuffer
+	calls := api.NewCalls(e.Repo, api.NewResolver(e.Repo), &stubSFU{createFail: errors.New("sfu down")}, api.CallsConfig{
+		LiveKitURL: testLiveKitURL, TURNSecret: testTURNSecret,
+		TURNURLs:      []string{"turns:chat.example.test:443?transport=tcp"},
+		CredentialTTL: time.Hour,
+	}, e.Clk, slog.New(slog.NewJSONHandler(&logs, nil)))
+	calls.Register(e.Mux)
+	group := seedCallGroup(t, e, ch, cid, callGroupEpoch)
+	seedLeaf(t, e, group, deviceOf(t, e, tok), 3, nil)
+
+	if status, body := e.Do(http.MethodPost, "/v1/channels/"+ch.String()+"/calls", tok, []any{}); status != http.StatusInternalServerError {
+		t.Fatalf("start with the SFU down = %d (%x), want 500", status, body)
+	}
+	if strings.Contains(string(logs.Bytes()), `"msg":"call started"`) {
+		t.Fatalf("a call whose room never opened logged call started: %s", string(logs.Bytes()))
 	}
 }

@@ -961,6 +961,11 @@ func (s *Session) followEpoch(ctx context.Context, guards CallGuards, group id.I
 				return failed("admit", err)
 			}
 		}
+		// The epoch holds, so the queue still shares the stream's block, paused silence included: it is renewed when it
+		// runs low (final fix wave A1). A failed renewal is logged and retried on the next tick.
+		if state, ok := epochs.(counter.State); ok {
+			s.pool.renewStream(ctx, s.stream, s.generation, state, group, active)
+		}
 		return active, nil
 	} else if !errors.Is(err, ErrEpochChanged) {
 		return failed("media_epoch", epochFailureOf(err, false))

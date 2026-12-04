@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dilla-chat/dilla/internal/bot/helper"
 	music "github.com/dilla-chat/dilla/internal/bot/music"
 	"github.com/dilla-chat/dilla/internal/bot/music/livekit"
 	"github.com/dilla-chat/dilla/internal/bot/music/persistence"
@@ -198,4 +199,40 @@ func TestAnAutomaticAdvanceAfterTheCallEndedFetchesNothing(t *testing.T) {
 		t.Fatalf("no call_check line: %s", r.log.String())
 	}
 	r.assertQuiet(t)
+}
+
+// Final fix wave A3 (ruling L4's exclusions): a helper failure under the track is the track's own failure even when
+// the call ended at the same time. The track is removed with its skip notice and a WARN keeping the helper's class;
+// the next track becomes current, paused (the call ended, so nothing is fetched).
+func TestAHelperFailureAtCallEndStillRemovesTheTrack(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"a closed helper", helper.ErrClosed},
+		{"a helper outcome unknown", helper.ErrOutcomeUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newCallEndRig(t, 0)
+			r.starter.ended.Store(true)
+			r.starter.end(t, "first", tc.err)
+			state := r.waitPaused(t)
+			if state.Current == nil || state.Current.ID != "second" || len(state.Queue) != 0 {
+				t.Fatalf("state = %+v, want first removed and second current, paused", state)
+			}
+			r.mu.Lock()
+			skipped := slices.Clone(r.skipped)
+			r.mu.Unlock()
+			if !slices.Equal(skipped, []string{"first"}) {
+				t.Fatalf("skip notices = %v, want first's", skipped)
+			}
+			rows := r.log.rows(t, "bot music playback ended")
+			if len(rows) != 1 || rows[0]["level"] != "WARN" || rows[0]["class"] == "call_ended" {
+				t.Fatalf("playback ended = %v, want one WARN with the helper's class", rows)
+			}
+			if r.starter.startCount("second") != 0 {
+				t.Fatalf("the next track was fetched after the call ended: starts = %v", r.starter.starts)
+			}
+		})
+	}
 }
