@@ -50,9 +50,26 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
 
 fn main() {
     #[cfg(feature = "automation")]
-    if std::env::args().any(|arg| arg == "--automation") {
-        dilla_desktop::automation::run(std::env::args().collect());
-        return;
+    {
+        // The test driver's check that the binary it is about to launch is an automation build (final fix wave C5).
+        if std::env::args().any(|arg| arg == "--automation-marker") {
+            println!("{}", dilla_desktop::automation::AUTOMATION_MARKER);
+            return;
+        }
+        if std::env::args().any(|arg| arg == "--automation") {
+            dilla_desktop::automation::run(std::env::args().collect());
+            return;
+        }
+    }
+    // A build without the interface asked to be driven (a test launched a plain build, e.g. one another cargo build put
+    // at the automation build's path): refuse loudly, before the single-instance lock could hand the launch to a
+    // running Dilla and end here without a word (final fix wave C5).
+    #[cfg(not(feature = "automation"))]
+    if std::env::args().any(|arg| arg.starts_with("--automation")) {
+        eprintln!(
+            "dilla-desktop: this build has no test interface (build it with --features automation)"
+        );
+        std::process::exit(2);
     }
     let argv: Vec<String> = std::env::args().collect();
     let args = match parse_args(argv.iter().skip(1).cloned()) {
