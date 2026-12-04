@@ -236,7 +236,9 @@ pub trait CallMic {
     fn set_input(&self, input: dilla_media::gate::InputConfig);
     /// The noise mode the device microphone runs; `None` without one.
     fn mic_mode(&self) -> Option<NoiseMode>;
-    /// The switch to `id` in `noise`, to run apart from the loop; `None` without a device microphone.
+    /// The switch to `id` in `noise`, to run apart from the loop; `None` without a device microphone. The switch is
+    /// queued with the capture when this is called and the task only waits for it, so switches apply in the order the
+    /// loop asked for them, whichever task runs first (final fix wave C2).
     fn switch_mic(&self, id: Option<String>, noise: NoiseMode) -> Option<MicSwitchTask>;
 }
 
@@ -3402,6 +3404,51 @@ mod tests {
         assert!(switched.try_recv().is_err(), "the switch is still pending");
         // The leave: the loop's microphone state goes without waiting for the switch.
         drop(mic);
+    }
+
+    /// Records each switch as the loop asks for it; the switch's task never finishes.
+    #[derive(Default)]
+    struct OrderedMic {
+        asked: Mutex<Vec<Option<String>>>,
+    }
+
+    impl CallMic for OrderedMic {
+        fn set_muted(&self, _: bool) {}
+        fn set_deafened(&self, _: bool) {}
+        fn set_apm_flags(&self, _: ApmFlags) {}
+        fn set_input(&self, _: dilla_media::gate::InputConfig) {}
+        fn mic_mode(&self) -> Option<NoiseMode> {
+            Some(NoiseMode::Standard)
+        }
+        fn switch_mic(&self, id: Option<String>, _: NoiseMode) -> Option<MicSwitchTask> {
+            self.asked.lock().unwrap().push(id);
+            Some(Box::pin(std::future::pending()))
+        }
+    }
+
+    /// Final fix wave C2: two quick device switches, A then B, are asked of the call in that order within the loop's
+    /// passes (the switch is queued there, not in its task: dilla-media `two_quick_microphone_switches_end_on_the_second`),
+    /// and the applied settings say B.
+    #[tokio::test]
+    async fn two_quick_switches_are_asked_in_order_and_the_settings_say_the_last() {
+        let call = OrderedMic::default();
+        let (switched_tx, _switched) = mpsc::unbounded_channel();
+        let mut mic = MicApplied::new(MicSettings::of(&VoiceValues::default()));
+        let on = |device: &str| {
+            MicSettings::of(&VoiceValues {
+                input: Some(device.to_owned()),
+                ..VoiceValues::default()
+            })
+        };
+        mic.pass(&call, (false, false), on("usb"), &switched_tx)
+            .await;
+        mic.pass(&call, (false, false), on("builtin"), &switched_tx)
+            .await;
+        assert_eq!(
+            *call.asked.lock().unwrap(),
+            vec![Some("usb".to_owned()), Some("builtin".to_owned())]
+        );
+        assert_eq!(mic.settings().input.as_deref(), Some("builtin"));
     }
 
     /// Review I2 (session.ts `setMode` applies live): what the call's mic does is read from the settings on every pass

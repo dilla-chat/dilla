@@ -2167,19 +2167,35 @@ pub struct MicSwitch {
 }
 
 impl MicSwitch {
+    /// The switch of a capture of its own, outside a call (a test's): its restart flag is its own.
+    pub fn of(capture: Arc<capture::Mic>) -> Self {
+        Self {
+            capture,
+            restart: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
     /// Captures from `id` (`None`: the system default) in `noise`; answers the mode that runs.
-    pub async fn switch(
+    ///
+    /// The switch is queued with the capture worker here, when it is asked for, and the returned future only waits for
+    /// it (final fix wave C2): two quick switches each run as a task of their own apply in the order they were asked
+    /// for, whichever task runs first, so the capture ends on the last one.
+    pub fn switch(
         self,
         id: Option<String>,
         noise: NoiseMode,
-    ) -> Result<NoiseMode, MediaError> {
+    ) -> impl std::future::Future<Output = Result<NoiseMode, MediaError>> + Send + 'static {
         let MicSwitch { capture, restart } = self;
-        // The switch waits for the capture worker (which may load the enhanced model): never on an async worker thread.
-        let running = tokio::task::spawn_blocking(move || capture.switch(id.map(DeviceId), noise))
-            .await
-            .map_err(|e| MediaError::Audio(e.to_string()))??;
-        restart.store(true, Ordering::SeqCst);
-        Ok(running)
+        let queued = capture.request_switch(id.map(DeviceId), noise);
+        async move {
+            let reply = queued?;
+            // The wait is for the capture worker (which may load the enhanced model): never on an async worker thread.
+            let running = tokio::task::spawn_blocking(move || reply.wait())
+                .await
+                .map_err(|e| MediaError::Audio(e.to_string()))??;
+            restart.store(true, Ordering::SeqCst);
+            Ok(running)
+        }
     }
 }
 
