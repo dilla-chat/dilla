@@ -1535,6 +1535,59 @@ fn the_portal_pre_step_continues_only_after_a_choice(cx: &mut TestAppContext) {
     );
 }
 
+/// Fix round 3: a choice made in the portal pre-step, then Cancel, starts nothing; the same with Escape (the dialog's own
+/// close, drawn over its window).
+#[gpui::test]
+fn a_pre_step_choice_then_cancel_or_escape_starts_nothing(cx: &mut TestAppContext) {
+    cx.update(dilla_desktop::install);
+    let rec = Arc::new(Recorder::default());
+    rec.install(cx);
+    let music = AppSource {
+        serial: 40,
+        pid: 4000,
+        label: "Music".to_owned(),
+    };
+    let listed = music.clone();
+    cx.update(|cx| {
+        apps::set_lister(Arc::new(move || Ok(vec![listed.clone()])), cx);
+        share_picker::set_portal(true, cx);
+    });
+    let (_, vcx) = cx.add_window_view(|_, _| PickerHost);
+    vcx.update(|window, _| window.activate_window());
+    vcx.run_until_parked();
+    let id = vcx.update(|window, _| window.window_handle().window_id());
+    vcx.update(|_, cx| {
+        voice::sync(id, call_state(false), None, cx);
+        voice::set_test_session(id, Rc::new(MediaSession::recording()), cx);
+    });
+    let starts = |vcx: &mut gpui::VisualTestContext| {
+        vcx.read(|cx| voice::session_of(id, cx).unwrap().screen_starts())
+    };
+    for how in ["cancel", "escape"] {
+        vcx.update(|window, cx| voice::toggle_share(ShareKind::Screen, window, cx));
+        vcx.run_until_parked();
+        assert!(
+            vcx.read(|cx| apps::before_share(id, cx)),
+            "{how}: the pre-step opens"
+        );
+        vcx.update(|_, cx| apps::choose_in_pre_step(id, Some(music.clone()), cx));
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        match how {
+            "cancel" => vcx.update(|_, cx| apps::close(id, None, cx)),
+            _ => vcx.simulate_keystrokes("escape"),
+        }
+        vcx.run_until_parked();
+        assert!(!vcx.read(|cx| apps::is_open(id, cx)), "{how} closes it");
+        assert_eq!(starts(vcx), vec![], "{how}: nothing starts");
+        assert_eq!(
+            vcx.read(|cx| voice::ui_of(id, cx).unwrap().share_sound.clone()),
+            voice::ShareSound::Unset,
+            "{how}: no sound is kept"
+        );
+    }
+}
+
 /// Fix round 1 (important 1): a window without a media session (it could not start, and none comes later) opens no
 /// picker and no sound pre-step on Share, and a choice that still reaches the share entry points records nothing.
 #[gpui::test]

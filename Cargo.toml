@@ -71,3 +71,9 @@ gpui-pre = { path = "core/vendor/gpui-pre" }
 # GPUI's Linux platform 0.3.12 with AltGr's state kept for the app: xkb's Level3 is none of gpui's modifiers, so push to
 # talk could not refuse AltGr with its key (Package 9). core/vendor/README.md, "gpui-pre-linux 0.3.12".
 gpui-pre-linux = { path = "core/vendor/gpui-pre-linux" }
+# GPUI's macOS (Metal) and Windows (Direct3D) renderers 0.3.12 with a drop shadow never painted under its own element, as
+# CSS clips an outer box-shadow out of its border box (the same change as gpui-pre-wgpu's shaders.wgsl): a clear button's
+# focus ring showed as a fill (Jonas 2026-12-04, #37). core/vendor/README.md, "gpui-pre-apple 0.3.12" and
+# "gpui-pre-windows 0.3.12".
+gpui-pre-apple = { path = "core/vendor/gpui-pre-apple" }
+gpui-pre-windows = { path = "core/vendor/gpui-pre-windows" }

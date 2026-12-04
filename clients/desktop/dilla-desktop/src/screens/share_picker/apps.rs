@@ -338,7 +338,12 @@ pub fn overlay(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
 /// #37 (Jonas 2026-12-04): the portal's pre-step: what it is for, then the picker's own sound row (No sound at once,
 /// the applications once listed; one chosen at most), and Continue (disabled until a choice is made) beside Cancel.
 fn pre_step_overlay(id: WindowId, list: Option<Vec<AppSource>>, cx: &App) -> AnyElement {
-    let apps = list.clone().unwrap_or_default();
+    // What [`offered`] says the pre-step offers: No sound (the row's first toggle, always), then each application.
+    let apps: Vec<AppSource> = offered(id, cx)
+        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .collect();
     let chosen = pre_step_choice(id, cx).map(|c| match c {
         None => gpui::SharedString::from(super::view::NO_SOUND),
         Some(app) => super::view::app_key(&app),

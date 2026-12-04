@@ -8,7 +8,7 @@ use gpui::{
 use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
-use crate::metrics::{OPACITY_DISABLED, focus_ring, focus_ring_inside};
+use crate::metrics::{OPACITY_DISABLED, focus_ring};
 use crate::text::line;
 use crate::tokens::{color, font, radius, text};
 
@@ -53,17 +53,6 @@ pub(crate) struct Palette {
 /// `Button.css`: default is transparent with `--control-edge`; accent fills with `--accent` (hover `--accent-2`); danger is
 /// `--danger` on `--danger-border` (hover `--danger-soft`); ghost is `--fg-2` with no edge (hover `--fg` on `--hover`).
 /// A pressed toggle is the accent fill. A disabled accent button is an outline in `--fg-3`.
-/// The focus ring of a button whose fill is `bg`: the outer [`focus_ring`] around a filled one; on a clear one
-/// [`focus_ring_inside`], because GPUI paints an outer ring's shadow under the whole box and a clear button would show it
-/// as an accent fill, the look of a pressed toggle.
-pub(crate) fn focus_ring_of(bg: gpui::Hsla) -> Vec<gpui::BoxShadow> {
-    if bg.a == 0.0 {
-        focus_ring_inside()
-    } else {
-        focus_ring()
-    }
-}
-
 pub(crate) fn palette(variant: ButtonVariant, pressed: bool, disabled: bool) -> Palette {
     let clear = gpui::transparent_black();
     if pressed {
@@ -350,13 +339,10 @@ impl RenderOnce for Button {
             Some(handle) => base.track_focus(handle).tab_stop(true),
             None => base.tab_index(0),
         };
-        // Focus is a ring only, never a fill (a fill means chosen, Jonas 2026-12-04): a clear button's ring is drawn just
-        // inside its edge, since GPUI's outer ring would fill it ([`focus_ring_of`]).
-        let ring = focus_ring_of(p.bg);
         base = base
             .cursor_pointer()
             .hover(move |s| s.bg(p.hover_bg).text_color(p.hover_fg))
-            .focus_visible(move |s| s.shadow(ring.clone()));
+            .focus_visible(|s| s.shadow(focus_ring()));
         match self.on_click {
             Some(handler) => base.on_click(handler),
             None => base,
@@ -367,31 +353,6 @@ impl RenderOnce for Button {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Jonas 2026-12-04: focus is a ring only, a fill means chosen. A clear button or an unpressed toggle (no fill of its
-    /// own) takes the ring inside its edge, which GPUI paints as a ring; a filled one (Accent, a pressed toggle) keeps
-    /// the outer ring around it.
-    #[test]
-    fn focus_never_fills_a_clear_button() {
-        for (variant, pressed) in [
-            (ButtonVariant::Default, false),
-            (ButtonVariant::Ghost, false),
-            (ButtonVariant::Danger, false),
-        ] {
-            let ring = focus_ring_of(palette(variant, pressed, false).bg);
-            assert!(ring.iter().all(|s| s.inset), "{variant:?}: a ring inside");
-        }
-        for (variant, pressed) in [
-            (ButtonVariant::Accent, false),
-            (ButtonVariant::Default, true),
-        ] {
-            let ring = focus_ring_of(palette(variant, pressed, false).bg);
-            assert!(
-                ring.iter().all(|s| !s.inset),
-                "{variant:?} {pressed}: the ring around"
-            );
-        }
-    }
 
     #[test]
     fn variants_draw_the_css_colours() {

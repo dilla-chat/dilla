@@ -4103,6 +4103,102 @@ share_shots! {
     native_share_sound_portal_loading => "share-sound-portal-loading", "portal-loading";
 }
 
+/// Moves the focus with Tab (from no focus, the pointer rested) to the element the accessibility tree names `name`;
+/// answers its bounds (logical px: x, y, width, height).
+fn focus_named(driver: &mut dilla_parity::Driver, name: &str) -> [f64; 4] {
+    driver.rest();
+    let mut seen = Vec::new();
+    for _ in 0..80 {
+        driver.press("tab");
+        driver.wait_idle();
+        let tree = driver.a11y_tree();
+        let focused = tree.focused();
+        let here = focused.and_then(|n| n.name()).unwrap_or("-").to_owned();
+        if here == name {
+            return focused
+                .and_then(|n| n.bounds)
+                .expect("a focused element has bounds");
+        }
+        seen.push(here);
+    }
+    panic!("Tab never reached {name}: {seen:?}");
+}
+
+/// Fix round 3 (Jonas 2026-12-04): focus reads as a ring only, never a fill, on every focusable. In the frame with the
+/// element at `bounds` focused: 1px outside its edge is the `--accent` ring; 4px inside, beside its content, is not.
+fn ring_only(frame: &dilla_parity::RgbaImage, bounds: [f64; 4], what: &str) {
+    let scale = f64::from(frame.width()) / 1280.0;
+    let at = |x: f64, y: f64| {
+        let p = frame.get_pixel((x * scale) as u32, (y * scale) as u32).0;
+        (i32::from(p[0]), i32::from(p[1]), i32::from(p[2]))
+    };
+    let accent = |(r, _, b): (i32, i32, i32)| b > 150 && b > r + 40;
+    let [x, y, _, h] = bounds;
+    let mid = y + h / 2.0;
+    assert!(
+        accent(at(x - 1.0, mid)),
+        "{what}: the ring around it ({:?})",
+        at(x - 1.0, mid)
+    );
+    assert!(
+        !accent(at(x + 4.0, mid)),
+        "{what}: no fill inside it ({:?})",
+        at(x + 4.0, mid)
+    );
+}
+
+/// Shoots `golden` over `voice/share-no-sound` (after `sim`, a `share-sim` state, if any) with the element named `name`
+/// focused and held, and checks that its focus is a ring only ([`ring_only`]).
+fn shoot_focused(golden: &str, sim: Option<&str>, name: &str) {
+    dilla_parity::screen::assert_native_screen_focused(
+        &parity_fixture("share-no-sound"),
+        golden,
+        |driver| {
+            if let Some(state) = sim {
+                let reply = driver.request(&format!("share-sim {state}"));
+                assert_eq!(reply, "ok", "share-sim {state}: {reply}");
+            }
+            let bounds = focus_named(driver, name);
+            driver.wait_idle();
+            ring_only(&driver.screenshot(), bounds, name);
+        },
+    )
+    .unwrap_or_else(|e| panic!("native/{golden} differs from its golden shot: {e}"));
+}
+
+/// A clear toggle (the share picker's unpressed Valheim, with Spotify chosen beside it): a ring, no fill.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn focus_never_fills_a_clear_button() {
+    shoot_focused("focus-ring-sound-toggle", Some("screen-app"), "Valheim");
+}
+
+/// A clear icon button (the channel list's New channel) and a clear call-bar control (Camera): a ring, no fill.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn focus_never_fills_an_icon_button() {
+    shoot_focused(
+        "focus-ring-channel-add",
+        None,
+        "New channel in Midgard Crew",
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn focus_never_fills_a_call_bar_control() {
+    shoot_focused("focus-ring-call-bar", None, "Camera");
+}
+
 /// #37 fix round 1: the same hint on a narrow tile: Ada shares without sound while Sam's share has the stage's focus
 /// (`voice/stage-group`, every other person's media there), so her share sits in the film strip. Its caption keeps "LIVE
 /// Your screen", the glyph and Add sound whole; "Sharing without sound" gives way with an ellipsis.
