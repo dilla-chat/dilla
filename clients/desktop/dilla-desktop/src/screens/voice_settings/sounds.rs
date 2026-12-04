@@ -268,6 +268,8 @@ fn run(host: Arc<dyn AudioHost>, mut output: Option<String>, rx: std::sync::mpsc
     let mut quiet_for = Duration::ZERO;
     // Whether the current speaker choice's failure was logged already (reset when the choice changes).
     let mut warned = false;
+    // After a round where no speaker opened at all, no new round before this (the next sound, LINGER later).
+    let mut retry_at: Option<std::time::Instant> = None;
     let frame_every = Duration::from_millis(10);
     let mut next = std::time::Instant::now();
     loop {
@@ -294,6 +296,7 @@ fn run(host: Arc<dyn AudioHost>, mut output: Option<String>, rx: std::sync::mpsc
                     output = device;
                     speaker = None;
                     warned = false;
+                    retry_at = None;
                 }
             }
             if speaker.is_none() && !mixer.idle() {
@@ -311,7 +314,7 @@ fn run(host: Arc<dyn AudioHost>, mut output: Option<String>, rx: std::sync::mpsc
         match mixer.next_frame() {
             Some(frame) => {
                 quiet_for = Duration::ZERO;
-                if speaker.is_none() {
+                if speaker.is_none() && retry_at.is_none_or(|at| now >= at) {
                     let open = |device: Option<DeviceId>| {
                         Speaker::open_with(
                             host.clone(),
@@ -344,6 +347,7 @@ fn run(host: Arc<dyn AudioHost>, mut output: Option<String>, rx: std::sync::mpsc
                         Err(_) => {}
                     }
                     warned = speaker.is_none() || fell_back;
+                    retry_at = speaker.is_none().then(|| now + LINGER);
                 }
                 if let Some((_, sink)) = &speaker {
                     sink.push("sounds", &frame);
@@ -573,6 +577,29 @@ mod tests {
             host.outputs_opened(),
             1,
             "one fallback open, not one per frame"
+        );
+    }
+
+    /// Final fix wave part 4: with no speaker at all (the saved one gone and no default), a sound does not try two
+    /// opens every 10 ms frame: after one failed round it waits LINGER before trying again.
+    #[test]
+    fn no_speaker_at_all_is_not_retried_every_frame() {
+        let host = crate::screens::voice_settings::testing::FakeHost::new();
+        host.remove_default_output();
+        let _player = {
+            let p = Player::start(Arc::new(host.clone()), Some("gone-headset".to_owned()));
+            p.play(SoundKind::Join);
+            p
+        };
+        // The tick lasts 220 ms (22 frames); watch a little longer, stopping early once a second round is tried.
+        let end = std::time::Instant::now() + Duration::from_millis(400);
+        while std::time::Instant::now() < end && host.output_attempts() <= 2 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            host.output_attempts(),
+            2,
+            "one round: the saved speaker, then the default"
         );
     }
 

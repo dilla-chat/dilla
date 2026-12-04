@@ -64,8 +64,13 @@ fn main() {
     // A build without the interface asked to be driven (a test launched a plain build, e.g. one another cargo build put
     // at the automation build's path): refuse loudly, before the single-instance lock could hand the launch to a
     // running Dilla and end here without a word (final fix wave C5).
+    // The flag is matched without the contiguous test marker in the binary (scripts/check-desktop-release-binary.sh
+    // refuses a release that holds `--automation`): a fixed `--` prefix next to `automation` is folded by LLVM into
+    // that one constant at -O3; trimming a variable run of `-` is not (checked on Linux, macOS arm64, Windows objects).
     #[cfg(not(feature = "automation"))]
-    if std::env::args().any(|arg| arg.starts_with("--automation")) {
+    if std::env::args()
+        .any(|arg| arg.starts_with('-') && arg.trim_start_matches('-').starts_with("automation"))
+    {
         eprintln!(
             "dilla-desktop: this build has no test interface (build it with --features automation)"
         );

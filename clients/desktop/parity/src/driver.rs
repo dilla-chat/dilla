@@ -150,7 +150,12 @@ pub fn automation_binary() -> &'static Path {
         std::fs::hard_link(&built, &staged)
             .or_else(|_| std::fs::copy(&built, &staged).map(|_| ()))
             .expect("the automation build is linked to its own path");
-        std::fs::rename(&staged, &own).expect("the automation build's own path is set");
+        // On Windows a running executable cannot be replaced (another test process may be running the shared
+        // name): this process then launches its own staged name, which stays on disk (one per such process).
+        let own = match std::fs::rename(&staged, &own) {
+            Ok(()) => own,
+            Err(_) => staged,
+        };
         let probe = Command::new(&own)
             .arg("--automation-marker")
             .stdin(Stdio::null())
