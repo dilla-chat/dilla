@@ -17,7 +17,7 @@ use tokio::sync::oneshot;
 use crate::client::{Client, ClientError, Inner};
 use crate::features::bot_admin::{BotAdmin, BotArg, BotOperations, BotRequest, BotResult, OpError};
 use crate::state::bot_admin::{
-    MusicSearchResult, MusicSnapshot, MusicState, Repeat, decode_music_search,
+    BotAdminState, MusicSearchResult, MusicSnapshot, MusicState, Repeat, decode_music_search,
     decode_music_snapshot,
 };
 use crate::state::{AppState, ChannelId, CommunityId, UserId};
@@ -201,16 +201,29 @@ impl Music {
     /// sees it. A plain `Inner::publish` lands a moment later, on the publisher's loop, so the check after a read found
     /// no snapshot and its failure path then published `Unavailable` over the snapshot just read (live bug, alpha.9: the
     /// dock's player never drew).
-    async fn publish(&self, channel: ChannelId, state: MusicState) {
+    ///
+    /// `started` is the channel's publish count ([`Music::published`]) when the read that answered `state` started.
+    async fn publish(&self, channel: ChannelId, state: MusicState, started: u64) {
         // Only a stopped client refuses, and nothing reads its state then.
         let _ = self
             .inner
-            .publish_settled(move |s| merge_music(&mut s.bot_admin.music, channel, state))
+            .publish_settled(move |s| merge_music(&mut s.bot_admin, channel, state, started))
             .await;
     }
 
+    /// How many times the player of `channel` was published so far: a read notes it as it starts.
+    fn published(&self, channel: ChannelId) -> u64 {
+        self.inner
+            .snapshot()
+            .bot_admin
+            .music_published
+            .get(&channel)
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// A snapshot older than the newest one held is dropped.
-    async fn apply(&self, channel: ChannelId, snapshot: MusicSnapshot) {
+    async fn apply(&self, channel: ChannelId, snapshot: MusicSnapshot, started: u64) {
         {
             let mut local = self.local();
             if local
@@ -222,7 +235,8 @@ impl Music {
             }
             local.revisions.insert(channel, snapshot.revision);
         }
-        self.publish(channel, MusicState::Available(snapshot)).await;
+        self.publish(channel, MusicState::Available(snapshot), started)
+            .await;
     }
 
     fn revision(&self, channel: ChannelId) -> u64 {
@@ -238,6 +252,7 @@ impl Music {
         attempt: Option<[u8; 16]>,
     ) -> Result<BotResult, OpError> {
         let ops = self.ops(channel).map_err(|_| OpError::Invalid)?;
+        let started = self.published(channel);
         let result = ops
             .request(BotRequest {
                 operation,
@@ -251,9 +266,12 @@ impl Music {
             if result.status == 0 {
                 let snapshot = decode_music_snapshot(&result.data, now_ms());
                 match snapshot {
-                    Ok(s) if result.revision == Some(s.revision) => self.apply(channel, s).await,
+                    Ok(s) if result.revision == Some(s.revision) => {
+                        self.apply(channel, s, started).await;
+                    }
                     _ => {
-                        self.publish(channel, MusicState::Unavailable).await;
+                        self.publish(channel, MusicState::Unavailable, started)
+                            .await;
                         return Err(OpError::Refused {
                             code: "E_MUSIC_SNAPSHOT".to_owned(),
                             request_id: result.request_id,
@@ -261,7 +279,8 @@ impl Music {
                     }
                 }
             } else {
-                self.publish(channel, MusicState::Unavailable).await;
+                self.publish(channel, MusicState::Unavailable, started)
+                    .await;
             }
         }
         Ok(result)
@@ -303,7 +322,9 @@ impl Music {
                     channel.hex(),
                     e.code()
                 );
-                this.publish(channel, MusicState::Unavailable).await;
+                let started = this.published(channel);
+                this.publish(channel, MusicState::Unavailable, started)
+                    .await;
             }
             out
         })
@@ -400,6 +421,7 @@ impl Music {
             }
         };
         let request_id = attempt.unwrap_or([0; 16]);
+        let started = self.published(channel);
         let result: BotResult = if attempt.is_some() && record.sent {
             let reconciled = ops
                 .read(request_id, operation)
@@ -470,7 +492,7 @@ impl Music {
         if immediate && result.data.len() > 1 {
             return match decode_music_snapshot(&result.data, now_ms()) {
                 Ok(s) if result.revision == Some(s.revision) => {
-                    self.apply(channel, s).await;
+                    self.apply(channel, s, started).await;
                     self.local().stale.remove(&channel);
                     forget(self);
                     Ok(())
@@ -752,17 +774,23 @@ fn validated_input(value: &str, limit: usize, label: &'static str) -> Result<Str
     Ok(trimmed.to_owned())
 }
 
-/// Puts `state` in the players, unless it is a snapshot older than the one held: each `client.music()` is a handle of its
-/// own (its revisions are its own), so two reads at once (the dock's first read, a retry, a hint) may answer out of
-/// order. A failed read (`Unavailable`) always shows, and after it any snapshot is taken.
-fn merge_music(music: &mut HashMap<ChannelId, MusicState>, channel: ChannelId, state: MusicState) {
+/// Puts `state` in the players of `admin`, unless it is a stale answer: a snapshot of a lower revision than the one held
+/// whose read started (`started`, the channel's publish count then) before the held one was published. Each
+/// `client.music()` is a handle of its own, so two reads at once (the dock's first read, a retry, a hint) may answer out
+/// of order. A read that started after the held snapshot landed answers the Bot's state now, so it is taken even at a
+/// lower revision (ruling R6: a Bot whose state was wiped or reinstalled counts from the start again). A failed read
+/// (`Unavailable`) always shows.
+fn merge_music(admin: &mut BotAdminState, channel: ChannelId, state: MusicState, started: u64) {
+    let published = admin.music_published.get(&channel).copied().unwrap_or(0);
     if let (MusicState::Available(new), Some(MusicState::Available(held))) =
-        (&state, music.get(&channel))
+        (&state, admin.music.get(&channel))
         && held.revision > new.revision
+        && started < published
     {
         return;
     }
-    music.insert(channel, state);
+    admin.music.insert(channel, state);
+    admin.music_published.insert(channel, published + 1);
 }
 
 /// The first re-read of a player that was not read or could not be read, while the Bot is in this device's call.
@@ -933,24 +961,58 @@ mod tests {
             s.revision = revision;
             MusicState::Available(s)
         };
-        let mut music = HashMap::new();
-        merge_music(&mut music, LOUNGE, at(65));
-        merge_music(&mut music, LOUNGE, at(61));
-        assert_eq!(music[&LOUNGE], at(65), "the older answer is dropped");
-        merge_music(&mut music, LOUNGE, at(66));
-        assert_eq!(music[&LOUNGE], at(66));
-        merge_music(&mut music, LOUNGE, MusicState::Unavailable);
+        let mut admin = BotAdminState::default();
+        let held = |a: &BotAdminState| a.music[&LOUNGE].clone();
+        // Two reads start together (publish count 0); the newer answer lands first.
+        merge_music(&mut admin, LOUNGE, at(65), 0);
+        merge_music(&mut admin, LOUNGE, at(61), 0);
         assert_eq!(
-            music[&LOUNGE],
+            held(&admin),
+            at(65),
+            "the older in-flight answer is dropped"
+        );
+        // A read started after it (count 1) at a higher revision.
+        merge_music(&mut admin, LOUNGE, at(66), 1);
+        assert_eq!(held(&admin), at(66));
+        merge_music(&mut admin, LOUNGE, MusicState::Unavailable, 1);
+        assert_eq!(
+            held(&admin),
             MusicState::Unavailable,
             "a failed read still shows"
         );
-        merge_music(&mut music, LOUNGE, at(3));
+        merge_music(&mut admin, LOUNGE, at(64), 1);
         assert_eq!(
-            music[&LOUNGE],
-            at(3),
+            held(&admin),
+            at(64),
             "after a failure any snapshot is taken"
         );
+    }
+
+    /// Ruling R6: a Bot whose state was wiped or reinstalled counts its revisions from the start again. A read that started
+    /// after the held snapshot landed answers the Bot's state now and replaces it, however low its revision; the player is
+    /// never wedged on the old snapshot.
+    #[test]
+    fn a_fresh_read_after_a_bot_reset_replaces_the_held_snapshot() {
+        let at = |revision: u64| {
+            let MusicState::Available(mut s) = playing(AppState::default())
+                .bot_admin
+                .music
+                .remove(&LOUNGE)
+                .unwrap()
+            else {
+                unreachable!()
+            };
+            s.revision = revision;
+            MusicState::Available(s)
+        };
+        let mut admin = BotAdminState::default();
+        merge_music(&mut admin, LOUNGE, at(65), 0);
+        let started = admin.music_published[&LOUNGE];
+        merge_music(&mut admin, LOUNGE, at(3), started);
+        assert_eq!(admin.music[&LOUNGE], at(3), "the reset Bot's state shows");
+        // An answer that started before that read is still stale against it only by revision: 2 < 3 is dropped.
+        merge_music(&mut admin, LOUNGE, at(2), started);
+        assert_eq!(admin.music[&LOUNGE], at(3));
     }
 
     /// The logs carry codes only: a transport refusal's own `E_` code, never a message.

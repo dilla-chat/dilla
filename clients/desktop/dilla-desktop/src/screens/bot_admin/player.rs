@@ -66,6 +66,9 @@ struct WindowMusic {
     track_end: TrackEnd,
     /// The re-reads of the feed's player while it shows no track (`Client::follow_player`); they go with the feed.
     retry: Option<dilla_client::features::music::PlayerRetry>,
+    /// The unavailable row's own paused flag (no snapshot says it): set by its toggle once the Bot took the pause or the
+    /// resume, cleared when a snapshot arrives or the feed moves to another call.
+    unavailable_paused: bool,
 }
 
 /// The feed `window`'s dock draws, if it has one.
@@ -205,7 +208,15 @@ fn follow_in(
         crate::per_window::set::<WindowMusic>(window, None, cx);
         return;
     };
-    crate::per_window::get_mut::<WindowMusic>(window, cx).feed = next;
+    let snapshot_held = matches!(
+        state.bot_admin.music.get(&channel),
+        Some(MusicState::Available(_))
+    );
+    let music = crate::per_window::get_mut::<WindowMusic>(window, cx);
+    music.feed = next;
+    if before != Some(channel) || snapshot_held {
+        music.unavailable_paused = false;
+    }
     if before != Some(channel) {
         read(channel, cx);
     }
@@ -434,26 +445,73 @@ fn unavailable_line(feed: &MusicFeed) -> Option<String> {
 
 #[cfg(test)]
 fn dock_element_of(feed: &MusicFeed) -> Option<AnyElement> {
-    element(feed, NowPlayingVariant::Compact, "now-playing", false, None)
+    element(
+        feed,
+        NowPlayingVariant::Compact,
+        "now-playing",
+        false,
+        None,
+        false,
+    )
+}
+
+/// The unavailable row's toggle with its own paused flag `paused`: what it shows (playing: the pause button) and the
+/// `pause` it sends (`Music::pause(channel, paused)`): playing sends a pause, paused a resume.
+fn unavailable_toggle(paused: bool) -> (bool, bool) {
+    (!paused, !paused)
+}
+
+/// Whether the unavailable row of `window` shows its music paused.
+fn unavailable_paused(window: gpui::WindowId, cx: &App) -> bool {
+    crate::per_window::get::<WindowMusic>(window, cx).is_some_and(|m| m.unavailable_paused)
+}
+
+/// The Bot took the unavailable row's pause (`paused`) or resume, in `window`'s call of `channel`.
+fn set_unavailable_paused(window: gpui::WindowId, channel: ChannelId, paused: bool, cx: &mut App) {
+    if feed(window, cx).is_some_and(|f| f.channel == channel) {
+        crate::per_window::get_mut::<WindowMusic>(window, cx).unavailable_paused = paused;
+    }
 }
 
 /// The compact row while the player cannot be read: the neutral line, the Bot, and play/pause and skip, which still reach
 /// the Bot (the playing state is not known: the toggle offers pause, as the Bot is in the call to play). A refused control
 /// says why in the toast, as ever.
-fn unavailable_row(feed: &MusicFeed, id: &'static str) -> AnyElement {
+fn unavailable_row(feed: &MusicFeed, id: &'static str, paused: bool) -> AnyElement {
     let line = unavailable_line(feed).unwrap_or_default();
+    let (playing, send) = unavailable_toggle(paused);
+    let (client, channel, bot) = (feed.client.clone(), feed.channel, feed.bot.clone());
+    let toggle = move |window: &mut Window, cx: &mut App| {
+        let Some(client) = client.as_ref().and_then(std::rc::Weak::upgrade) else {
+            return;
+        };
+        let rx = client.music().pause(channel, send, None);
+        let (bot, id) = (bot.clone(), window.window_handle().window_id());
+        window
+            .spawn(cx, async move |cx| match rx.await {
+                Ok(Ok(())) => {
+                    cx.update(|window, cx| {
+                        set_unavailable_paused(id, channel, send, cx);
+                        window.refresh();
+                    })
+                    .ok();
+                }
+                Ok(Err(error)) => {
+                    let text = toast_text(&error, &bot);
+                    cx.update(|window, cx| {
+                        show_toast_in(Some(window.window_handle().window_id()), text, cx)
+                    })
+                    .ok();
+                }
+                Err(_) => {}
+            })
+            .detach();
+    };
     NowPlaying::new(id, NowPlayingVariant::Compact, labels(0))
         .unavailable(line)
-        .playing(true)
+        .playing(playing)
         .bot(feed.bot.clone())
         .can_control(true, t("music.blocked.dj"))
-        .on_toggle(control(
-            feed.client.clone(),
-            feed.channel,
-            |m, ch, paused| m.pause(ch, !paused, None),
-            false,
-            feed.bot.clone(),
-        ))
+        .on_toggle(toggle)
         .on_skip(control(
             feed.client.clone(),
             feed.channel,
@@ -473,11 +531,12 @@ fn element(
     id: &'static str,
     queue_open: bool,
     on_queue: Option<QueueToggle>,
+    unavailable_paused: bool,
 ) -> Option<AnyElement> {
     let snapshot = match feed.state.bot_admin.music.get(&feed.channel)? {
         MusicState::Available(s) => s,
         MusicState::Unavailable if variant == NowPlayingVariant::Compact => {
-            return Some(unavailable_row(feed, id));
+            return Some(unavailable_row(feed, id, unavailable_paused));
         }
         MusicState::Unavailable => return None,
     };
@@ -540,12 +599,14 @@ pub fn compact_in_dock(window: &mut Window, cx: &mut App) -> Option<AnyElement> 
         window,
         cx,
     );
+    let paused = unavailable_paused(window.window_handle().window_id(), cx);
     element(
         &feed,
         NowPlayingVariant::Compact,
         "now-playing",
         false,
         None,
+        paused,
     )
 }
 
@@ -579,6 +640,7 @@ pub fn stage_bar(channel: ChannelId, window: &mut Window, cx: &mut App) -> Optio
         "now-playing-stage",
         false,
         None,
+        false,
     )
 }
 
@@ -1164,6 +1226,47 @@ mod tests {
             "Glenn"
         );
         assert_eq!(perm_hint("moderate", &bot), t("perm.moderate.hint"));
+    }
+
+    /// Review of round 2: the unavailable row's toggle is a real toggle. Playing (the default) it shows pause and sends a
+    /// pause; once the Bot took that pause it shows play and sends a resume. A snapshot, or another call, clears it.
+    #[gpui::test]
+    fn the_unavailable_toggle_pauses_and_resumes(cx: &mut gpui::TestAppContext) {
+        use dilla_client::calls::CallPhase;
+        assert_eq!(
+            unavailable_toggle(false),
+            (true, true),
+            "shows pause, sends a pause"
+        );
+        assert_eq!(
+            unavailable_toggle(true),
+            (false, false),
+            "shows play, sends a resume"
+        );
+        let w = cx
+            .add_empty_window()
+            .update(|w, _| w.window_handle().window_id());
+        let (mut s, channel) = in_call(true, CallPhase::In);
+        s.bot_admin.music.insert(channel, MusicState::Unavailable);
+        let unavailable = Arc::new(s.clone());
+        cx.update(|cx| {
+            follow_in(w, &unavailable, None, 0, &mut |_, _| {}, cx);
+            assert!(!unavailable_paused(w, cx));
+            set_unavailable_paused(w, channel, true, cx);
+            assert!(unavailable_paused(w, cx), "the Bot took the pause");
+            follow_in(w, &unavailable, None, 0, &mut |_, _| {}, cx);
+            assert!(unavailable_paused(w, cx), "kept while still unavailable");
+            set_unavailable_paused(w, ChannelId([5; 16]), false, cx);
+            assert!(
+                unavailable_paused(w, cx),
+                "another call's answer changes nothing"
+            );
+            s.bot_admin
+                .music
+                .insert(channel, MusicState::Available(snapshot()));
+            follow_in(w, &Arc::new(s.clone()), None, 0, &mut |_, _| {}, cx);
+            assert!(!unavailable_paused(w, cx), "a snapshot clears it");
+        });
     }
 
     /// A refused control's toast names the community's own Bot, not the prototype's placeholder.

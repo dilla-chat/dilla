@@ -22,6 +22,7 @@ use crate::slots::{SectionId, SlotCx};
 pub fn now_playing(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     player::compact_in_dock(window, cx)
 }
+
 /// The community's own Bot by name, wherever copy names it (`{bot}`): the member row (display name, else username) of the
 /// Bot user this device pinned, else of the installation's account; the fallback name only while neither is known.
 pub fn community_bot_name(
