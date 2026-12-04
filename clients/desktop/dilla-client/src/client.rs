@@ -353,6 +353,8 @@ pub(crate) struct Inner {
     upkeep: Arc<Upkeep>,
     /// The servers this account left or deleted itself (Task 15): a list read missing one is no removal notice.
     self_removed: Arc<Mutex<SelfRemoved>>,
+    /// The stored attachment objects this session fetched (`features::attachments::BlobCache`).
+    blobs: Arc<crate::features::attachments::BlobCache>,
     #[cfg_attr(
         not(feature = "testing"),
         allow(
@@ -582,6 +584,7 @@ impl Client {
             prefs: Prefs::instance(&cfg.data_dir),
             upkeep: upkeep.clone(),
             self_removed: self_removed.clone(),
+            blobs: Arc::default(),
             taps: taps.clone(),
         });
         let _ = area_inner.set(Arc::downgrade(&inner));
@@ -1110,6 +1113,10 @@ impl Inner {
     }
 
     /// The account's upkeep (key packages, backups: [`crate::account`]).
+    pub(crate) fn blobs(&self) -> &Arc<crate::features::attachments::BlobCache> {
+        &self.blobs
+    }
+
     pub(crate) fn upkeep(&self) -> &Arc<Upkeep> {
         &self.upkeep
     }
