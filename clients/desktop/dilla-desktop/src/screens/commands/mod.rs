@@ -789,7 +789,7 @@ pub fn picker(
             window.refresh();
         }
     });
-    // From the composer's left edge (no inset), at most `PICKER_MAX_WIDTH` wide, `PICKER_GAP` above it.
+    // Anchored to the composer box (left edge on the box's), at most `PICKER_MAX_WIDTH` wide, `PICKER_GAP` above it.
     Some(
         div()
             .max_w(dilla_desktop_ui::components::commands::list::PICKER_MAX_WIDTH)

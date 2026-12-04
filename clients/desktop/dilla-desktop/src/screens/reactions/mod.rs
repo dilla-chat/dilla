@@ -50,7 +50,7 @@ const TOOL_HEIGHT: f32 = 24.0;
 const TOOL_GLYPH: f32 = 14.0;
 /// The grid paints above the rows after it (the log's later rows), as the web's `z-index` does.
 const GRID_PRIORITY: usize = 6;
-/// The composer's pop (`.d-composer-pop > *`): 16px from the left, 6px above the composer.
+/// The composer's pop (`.d-composer-pop > *`): 6px above the composer; its left is the popup slot's (the box's edge).
 const POP_BOTTOM: f32 = 6.0;
 
 /// Gives `element` the automation id `id` and the focus handle's probe. The interface keys elements by `&'static str`

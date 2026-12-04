@@ -1228,7 +1228,7 @@ impl Render for Composer {
                         text::SM,
                         dilla_desktop_ui::text::root_line_height(text::SM),
                         color::FG_2,
-                        (width - 32.0).max(1.0),
+                        (width - 2.0 * AREA_PAD_X).max(1.0),
                     ))
             }))
             .child(
@@ -1248,7 +1248,7 @@ impl Render for Composer {
                         text::SM,
                         dilla_desktop_ui::text::root_line_height(text::SM),
                         color::FG_2,
-                        (width - 32.0).max(1.0),
+                        (width - 2.0 * AREA_PAD_X).max(1.0),
                     ))
             }))
             .children(composing::counter_visible(remaining).then(|| {
@@ -1279,7 +1279,8 @@ impl Render for Composer {
                     .child(crate::screens::messages::probe("mention-list"))
             }))
             .children(popup.map(|popup| {
-                // Over the box, not the area: the popup's edges are the box's (the area's side padding in).
+                // Anchored to the composer box's side edges (the area's side padding in). Vertically it sits above the area's
+                // top, so a reply bar, tray or notice showing stays uncovered: intended.
                 div()
                     .absolute()
                     .left(len(AREA_PAD_X))
