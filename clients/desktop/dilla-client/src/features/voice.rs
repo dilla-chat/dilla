@@ -1630,7 +1630,11 @@ mod tests {
         s.voice.notice = Some(VoiceNotice::MicDenied);
         begin_join(&mut s, ChannelId([1; 16]), None);
         forget_media_failure(&mut s);
-        assert_eq!(s.voice.notice, Some(VoiceNotice::MicDenied), "a device notice stays");
+        assert_eq!(
+            s.voice.notice,
+            Some(VoiceNotice::MicDenied),
+            "a device notice stays"
+        );
     }
 
     #[test]

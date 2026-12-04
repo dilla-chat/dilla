@@ -408,7 +408,11 @@ fn control(
             .spawn(cx, async move |cx| {
                 if let Ok(Err(error)) = rx.await {
                     // The code only, never a title or the Bot's answer.
-                    log::warn!("music: control on {} refused: {}", channel.hex(), error.code());
+                    log::warn!(
+                        "music: control on {} refused: {}",
+                        channel.hex(),
+                        error.code()
+                    );
                     let text = toast_text(&error, &bot);
                     cx.update(|window, cx| {
                         show_error_toast_in(Some(window.window_handle().window_id()), text, cx)
@@ -466,7 +470,11 @@ fn refused_press(
 ) -> impl Fn(Option<PressedControl>, &mut Window, &mut App) + 'static {
     move |run, window, cx| {
         let Some(held) = client.clone() else {
-            show_error_toast_in(Some(window.window_handle().window_id()), blocked.clone(), cx);
+            show_error_toast_in(
+                Some(window.window_handle().window_id()),
+                blocked.clone(),
+                cx,
+            );
             return;
         };
         let Some(live) = held.upgrade() else { return };
@@ -592,7 +600,11 @@ fn unavailable_row(feed: &MusicFeed, id: &'static str, paused: bool) -> AnyEleme
                     .ok();
                 }
                 Ok(Err(error)) => {
-                    log::warn!("music: control on {} refused: {}", channel.hex(), error.code());
+                    log::warn!(
+                        "music: control on {} refused: {}",
+                        channel.hex(),
+                        error.code()
+                    );
                     let text = toast_text(&error, &bot);
                     cx.update(|window, cx| {
                         show_error_toast_in(Some(window.window_handle().window_id()), text, cx)
@@ -1193,35 +1205,55 @@ mod tests {
             s.paused = paused;
             s
         };
-        let decide = |answer: Result<(), MusicError>, was: Option<bool>, fresh: Option<MusicSnapshot>| {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            let asked = Cell::new(false);
-            let mut fut = Box::pin(re_read_before_refusing(rx, was, || {
-                asked.set(true);
-                fresh
-            }));
-            let mut cx = Context::from_waker(Waker::noop());
-            assert!(fut.as_mut().poll(&mut cx).is_pending(), "it waits for the read");
-            assert!(!asked.get(), "the snapshot is not looked at before the read answers");
-            tx.send(answer).unwrap();
-            match fut.as_mut().poll(&mut cx) {
-                Poll::Ready(out) => out,
-                Poll::Pending => panic!("the read answered"),
-            }
-        };
+        let decide =
+            |answer: Result<(), MusicError>, was: Option<bool>, fresh: Option<MusicSnapshot>| {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let asked = Cell::new(false);
+                let mut fut = Box::pin(re_read_before_refusing(rx, was, || {
+                    asked.set(true);
+                    fresh
+                }));
+                let mut cx = Context::from_waker(Waker::noop());
+                assert!(
+                    fut.as_mut().poll(&mut cx).is_pending(),
+                    "it waits for the read"
+                );
+                assert!(
+                    !asked.get(),
+                    "the snapshot is not looked at before the read answers"
+                );
+                tx.send(answer).unwrap();
+                match fut.as_mut().poll(&mut cx) {
+                    Poll::Ready(out) => out,
+                    Poll::Pending => panic!("the read answered"),
+                }
+            };
         use dilla_client::features::music::MusicError;
         // The stale snapshot said no; the fresh one says yes (the DJ's own resume): the control runs.
-        assert_eq!(decide(Ok(()), Some(true), Some(fresh_with(true, true))), BlockedPress::Run);
+        assert_eq!(
+            decide(Ok(()), Some(true), Some(fresh_with(true, true))),
+            BlockedPress::Run
+        );
         // Still no on a fresh snapshot: now it is a refusal.
-        assert_eq!(decide(Ok(()), Some(true), Some(fresh_with(false, true))), BlockedPress::Refuse);
+        assert_eq!(
+            decide(Ok(()), Some(true), Some(fresh_with(false, true))),
+            BlockedPress::Refuse
+        );
         // The read failed: not a permission refusal.
         assert_eq!(
-            decide(Err(MusicError::Conflict), Some(true), Some(fresh_with(false, true))),
+            decide(
+                Err(MusicError::Conflict),
+                Some(true),
+                Some(fresh_with(false, true))
+            ),
             BlockedPress::Unreadable
         );
         assert_eq!(decide(Ok(()), None, None), BlockedPress::Unreadable);
         // The player was resumed meanwhile: the press would pause it, so nothing runs.
-        assert_eq!(decide(Ok(()), Some(true), Some(fresh_with(true, false))), BlockedPress::Changed);
+        assert_eq!(
+            decide(Ok(()), Some(true), Some(fresh_with(true, false))),
+            BlockedPress::Changed
+        );
     }
 
     fn names(user: UserId) -> String {

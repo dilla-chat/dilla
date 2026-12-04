@@ -766,10 +766,9 @@ pub fn set_blocked(
                     ),
                     true,
                 ),
-                Ok(Err(ClientError::Sync(code))) => (
-                    tf("shell.banner.commandError", &[("code", &code)]),
-                    false,
-                ),
+                Ok(Err(ClientError::Sync(code))) => {
+                    (tf("shell.banner.commandError", &[("code", &code)]), false)
+                }
                 Ok(Err(_)) => (
                     tf("shell.banner.commandError", &[("code", "E_NETWORK")]),
                     false,

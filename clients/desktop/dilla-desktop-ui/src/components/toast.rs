@@ -232,13 +232,22 @@ mod tests {
         vcx.update(|_, cx| show_error_toast_in(Some(w), "A DJ must control music", cx));
         vcx.run_until_parked();
         assert_eq!(vcx.update(|_, cx| kind_in(w, cx)), Some(ToastKind::Error));
-        assert!(vcx.debug_bounds("toast-icon-check").is_none(), "a check on an error");
-        assert!(vcx.debug_bounds("toast-icon-triangle-alert").is_some(), "no alert");
+        assert!(
+            vcx.debug_bounds("toast-icon-check").is_none(),
+            "a check on an error"
+        );
+        assert!(
+            vcx.debug_bounds("toast-icon-triangle-alert").is_some(),
+            "no alert"
+        );
         assert_eq!(icon_of(ToastKind::Error).1, color::DANGER);
         vcx.update(|_, cx| show_toast_in(Some(w), "Saved", cx));
         vcx.run_until_parked();
         assert_eq!(vcx.update(|_, cx| kind_in(w, cx)), Some(ToastKind::Success));
-        assert!(vcx.debug_bounds("toast-icon-check").is_some(), "the success check");
+        assert!(
+            vcx.debug_bounds("toast-icon-check").is_some(),
+            "the success check"
+        );
         assert!(vcx.debug_bounds("toast-icon-triangle-alert").is_none());
         assert_eq!(icon_of(ToastKind::Success), (IconName::Check, color::OK));
     }

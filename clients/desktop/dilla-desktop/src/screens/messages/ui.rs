@@ -880,7 +880,9 @@ impl MessageUi {
                     Err(e) => {
                         m.phase = ModPhase::Confirm;
                         let text = super::actions::failure_text(&e.code);
-                        dilla_desktop_ui::components::toast::show_error_toast_in(shown_in, text, cx);
+                        dilla_desktop_ui::components::toast::show_error_toast_in(
+                            shown_in, text, cx,
+                        );
                     }
                 }
                 cx.notify();

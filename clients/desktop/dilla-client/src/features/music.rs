@@ -1064,13 +1064,21 @@ mod tests {
             async { Err(MusicError::Conflict) }
         };
         assert_eq!(retried_once(conflict, true, || true).await, Ok(()));
-        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1, "already shuffled: no second toggle");
+        assert_eq!(
+            runs.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "already shuffled: no second toggle"
+        );
         runs.store(0, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(
             retried_once(conflict, false, || false).await,
             Err(MusicError::Conflict)
         );
-        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1, "an attempt id is not retried");
+        assert_eq!(
+            runs.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "an attempt id is not retried"
+        );
     }
 
     /// `Music::revision` reads the shared snapshot, so a fresh handle sends the revision the dock shows.
@@ -1078,13 +1086,20 @@ mod tests {
     fn a_fresh_handle_carries_the_shared_revision() {
         let mut snap = {
             let s = playing(AppState::default());
-            let MusicState::Available(snap) = s.bot_admin.music.get(&LOUNGE).cloned().unwrap() else {
+            let MusicState::Available(snap) = s.bot_admin.music.get(&LOUNGE).cloned().unwrap()
+            else {
                 unreachable!()
             };
             snap
         };
         snap.revision = 85;
-        assert_eq!(request_revision(Local::default().revisions.get(&LOUNGE).copied(), Some(&snap)), 85);
+        assert_eq!(
+            request_revision(
+                Local::default().revisions.get(&LOUNGE).copied(),
+                Some(&snap)
+            ),
+            85
+        );
     }
 
     /// Root cause of the same bug: every `client.music()` is a handle of its own with no revision noted, so a control sent
