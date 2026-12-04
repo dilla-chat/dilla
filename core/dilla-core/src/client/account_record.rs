@@ -30,6 +30,19 @@ const BUCKETS: [usize; 4] = [4 << 10, 16 << 10, 64 << 10, 256 << 10];
 /// The largest stored object: the largest plaintext, its 16-byte tag, and the CBOR around them.
 const MAX_STORED: usize = (256 << 10) + 64;
 
+/// The largest `hlc_wall_ms` a section may carry: 2^53 ms, about 285,000 years after 1970.
+pub(crate) const HLC_WALL_MAX: u64 = 1 << 53;
+/// The largest `hlc_counter` a section may carry. Far below i64, so no stamp a reader accepts can
+/// bring its clock near the end of the counter: a device that merged the largest accepted stamp
+/// still has 2^63 - 2^32 ticks left.
+pub(crate) const HLC_COUNTER_MAX: u64 = u32::MAX as u64;
+
+/// Whether a hybrid-clock stamp is inside the bounds every reader accepts (protocol/06 § Account
+/// record). A stamp outside them is refused before it moves a floor or a clock.
+pub(crate) fn hlc_in_bounds(wall_ms: u64, counter: u64) -> bool {
+    wall_ms <= HLC_WALL_MAX && counter <= HLC_COUNTER_MAX
+}
+
 /// `(version, hlc_wall_ms, hlc_counter)`, compared in that order.
 type Stamp = (u64, u64, u64);
 
@@ -155,7 +168,7 @@ struct Opened {
     writer: [u8; 16],
     wall: u64,
     counter: u64,
-    body: Vec<u8>,
+    body: Zeroizing<Vec<u8>>,
     sig: [u8; 64],
 }
 
@@ -172,7 +185,7 @@ impl ClientCore {
         now_ms: u64,
     ) -> Result<Vec<u8>, ClientError> {
         check_kind(kind)?;
-        if !fits(version) || !fits(now_ms) {
+        if !fits(version) || now_ms > HLC_WALL_MAX {
             return Err(input("version or time is out of range"));
         }
         if body.len() > BUCKETS[3] {
@@ -191,7 +204,7 @@ impl ClientCore {
             } else {
                 let next = last_counter
                     .checked_add(1)
-                    .filter(|n| fits(*n))
+                    .filter(|n| *n <= HLC_COUNTER_MAX)
                     .ok_or_else(|| ClientError::new(E_CORE_STATE, "the clock is exhausted"))?;
                 (last_wall, next)
             };
@@ -273,7 +286,7 @@ impl ClientCore {
             let writer = d.bytes_exact()?;
             let wall = d.uint()?;
             let counter = d.uint()?;
-            let body = d.bytes()?.to_vec();
+            let body = Zeroizing::new(d.bytes()?.to_vec());
             let pad_zero = d.bytes()?.iter().all(|b| *b == 0);
             let sig = d.bytes_exact()?;
             Ok((
@@ -301,7 +314,7 @@ impl ClientCore {
         if s.version != served_version {
             return Err(input("the section version disagrees with the served one"));
         }
-        if !fits(s.version) || !fits(s.wall) || !fits(s.counter) {
+        if !fits(s.version) || !hlc_in_bounds(s.wall, s.counter) {
             return Err(input("the section stamp is out of range"));
         }
         self.write(|_, u| {
@@ -356,7 +369,8 @@ impl ClientCore {
                 }
                 Ok(())
             })?;
-            Ok(Some(s.body))
+            let mut s = s;
+            Ok(Some(core::mem::take(&mut *s.body)))
         })
     }
 }

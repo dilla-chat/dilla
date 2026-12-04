@@ -13,7 +13,11 @@ use dilla_core::identity::{k_backup, recovery_key_from_base32};
 use ed25519_dalek::{Signer as _, SigningKey};
 
 mod client_support;
-use client_support::{Core, NOW, enrolled_core, ready_core_with_key};
+use client_support::{Core, NOW, enrolled_core, list_of, ready_core_with_key};
+use dilla_core::ids::DeviceId;
+use dilla_core::mls::{CIPHERSUITE, DillaStorage};
+use openmls_basic_credential::SignatureKeyPair;
+use openmls_traits::signatures::Signer as _;
 
 const SETTINGS: u8 = 4;
 const READ: u8 = 5;
@@ -331,6 +335,11 @@ fn a_revoked_writer_is_refused() {
         Ok((root, state))
     })
     .expect("[root, state, uploaded]");
+    // Sealed while B was listed, served only after the revocation: a fresh kind, so no floor masks it.
+    let before_revocation = b
+        .core
+        .account_section_seal(6, 1, b"sealed before", NOW_MS + 1)
+        .expect("B seals");
     a.core
         .device_list_revoke(&rk, &root, &state, &put_v2, &b.device, NOW + 120)
         .expect("A revokes B");
@@ -346,8 +355,14 @@ fn a_revoked_writer_is_refused() {
         "E_CORE_INPUT",
         "a revoked writer"
     );
-    assert_eq!(sync_rows(&a), before, "the refusal moved nothing");
+    assert_eq!(
+        code(a.core.account_section_open(6, &before_revocation, 1)),
+        "E_CORE_INPUT",
+        "a section B sealed before its revocation, served after it"
+    );
+    assert_eq!(sync_rows(&a), before, "the refusals moved nothing");
     assert_eq!(floor_version(&a, SETTINGS), Some(1));
+    assert_eq!(floor_version(&a, 6), None);
 }
 
 #[test]
@@ -500,5 +515,91 @@ fn the_clock_never_goes_backwards() {
         clock(&mut a, 4000),
         (9000, 2),
         "the clock survives a reload"
+    );
+}
+
+/// Review fix round 1: a listed device that stamps a section near the end of the clock would
+/// otherwise move every reader's clock there, and every later seal would fail for good. Such a
+/// section is refused before anything moves, though validly signed by a listed, unrevoked device.
+#[test]
+fn a_section_stamped_beyond_the_clock_bounds_is_refused() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    let key = kb(&rk);
+    let b = enrolled_core(&a, &rk, NOW + 60);
+    let put_v2 = b.core.device_list_body().expect("B's list");
+    a.core
+        .own_device_list_update(&history(&put_v2))
+        .expect("A adopts v2");
+    let dsk_pub = list_of(&put_v2)
+        .lookup(&DeviceId::from_bytes(b.device))
+        .expect("B listed")
+        .dsk_pub;
+    let b_dsk = SignatureKeyPair::read(
+        &DillaStorage::new(b.probe.clone()),
+        &dsk_pub,
+        CIPHERSUITE.signature_algorithm(),
+    )
+    .expect("B's device key");
+    let seal_as_b = |wall: u64, counter: u64| {
+        let s = Section {
+            kind: u64::from(READ),
+            version: 1,
+            writer: b.device,
+            wall,
+            counter,
+            body: b"stamped".to_vec(),
+            pad: Vec::new(),
+            sig: [0; 64],
+        };
+        let sig: [u8; 64] = b_dsk
+            .sign(&signed_part(&s))
+            .expect("sign")
+            .try_into()
+            .expect("64 bytes");
+        let mut e = Encoder::new();
+        e.array(9)
+            .uint(1)
+            .uint(s.kind)
+            .uint(s.version)
+            .bytes(&s.writer)
+            .uint(s.wall)
+            .uint(s.counter)
+            .bytes(&s.body);
+        let rest = e.as_slice().len() + 2 + 64;
+        e.bytes(&vec![0; 4096 - rest - 3]).bytes(&sig);
+        let plain = e.into_vec();
+        assert_eq!(plain.len(), 4096);
+        reseal(&key, READ, &plain)
+    };
+    let before = sync_rows(&a);
+    for (wall, counter, what) in [
+        (NOW_MS, i64::MAX as u64 - 1, "a counter near the end of i64"),
+        (NOW_MS, u64::from(u32::MAX) + 1, "a counter above u32::MAX"),
+        ((1 << 53) + 1, 0, "a wall time above 2^53"),
+    ] {
+        assert_eq!(
+            code(
+                a.core
+                    .account_section_open(READ, &seal_as_b(wall, counter), 1)
+            ),
+            "E_CORE_INPUT",
+            "{what}"
+        );
+        assert_eq!(sync_rows(&a), before, "{what}: nothing moved");
+    }
+    assert_eq!(
+        a.core
+            .account_section_open(READ, &seal_as_b(1 << 53, u64::from(u32::MAX)), 1)
+            .expect("open"),
+        Some(b"stamped".to_vec()),
+        "the bounds themselves are accepted"
+    );
+    assert_eq!(
+        code(
+            a.core
+                .account_section_seal(SETTINGS, 1, b"x", (1 << 53) + 1)
+        ),
+        "E_CORE_INPUT",
+        "a wall time above 2^53 is not sealed either"
     );
 }

@@ -145,7 +145,13 @@ transaction.
 ticks it: a wall time above the clock's takes that time with counter 0; otherwise the clock keeps
 its wall time and raises its counter, so it never goes backwards when the system clock does. Opening
 a section whose stamp is ahead of the clock moves the clock up to it, so this device's next write
-orders after it. Merging section contents (last writer wins per key, maximum for read markers) uses
+orders after it.
+
+**Clock bounds.** `hlc_wall_ms` is at most 2^53 and `hlc_counter` at most 2^32 − 1. A reader refuses
+(`E_CORE_INPUT`, nothing changed) a section stamped beyond either, however validly signed, and a
+device does not write one: otherwise one listed device, even one revoked later, could move every
+reader's clock to the end of its range and stop all their writes for good. The same bounds apply to
+every stamp inside a section's body. Merging section contents (last writer wins per key, maximum for read markers) uses
 these stamps.
 
 ## Archive
