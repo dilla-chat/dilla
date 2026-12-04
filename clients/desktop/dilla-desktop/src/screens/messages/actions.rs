@@ -14,7 +14,6 @@ use zeroize::Zeroizing;
 
 use dilla_desktop_ui::IconName;
 
-use super::mentions::plain_body;
 use super::ui;
 use crate::slots::MessageAction;
 use crate::strings::{t, tf};
@@ -182,22 +181,12 @@ pub fn ask_moderate_remove(
     let Some(h) = ui::handle(window, cx) else {
         return;
     };
-    let state = &ctx.state;
-    let members = ctx
-        .channel
-        .and_then(|c| state.channel(c))
-        .and_then(|c| state.members.get(&c.community_id))
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let me = state.account.user_id.map(|u| u.hex());
-    // The community's roles whose names are read (shell-model.ts `withRoles`), for the role mentions.
-    let (_, roles) = crate::screens::composer::mention_rights(state, ctx.channel);
-    let plain = Zeroizing::new(plain_body(
+    // The shared preview text: names, "@unknown user", no bidi or control characters.
+    let plain = Zeroizing::new(super::mentions::preview_text(
+        &ctx.state,
+        ctx.channel,
+        None,
         &item.body,
-        members,
-        me.as_deref()
-            .map(|id| (id, state.account.username.as_str())),
-        &roles,
     ));
     h.update(cx, |ui, cx| ui.ask_moderate(ctx, item, &plain, window, cx));
 }
