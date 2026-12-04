@@ -94,6 +94,60 @@ raises `E_ROOT_MISMATCH` with an alert. The server does not prevent this first-w
 An operator can repair that account by deleting its kind-0 backup row after verifying ownership;
 there is no wire-1 DELETE route for the owner to do so.
 
+## Account record
+
+The account record is the personal state that follows the user between devices. Each section is
+one backup kind, written by compare-and-swap (`09` § Backups): settings (4), read markers (5),
+blocks (6) and verifications (7). Only devices that keep `K_backup` read or write them. Per-device
+settings never leave the device.
+
+```
+plaintext = CBOR [
+  v,              ; uint, = 1
+  kind,           ; uint: the section, 4..7, the backup kind it is stored under
+  version,        ; uint: the compare-and-swap version it is written at
+  writer_device,  ; bstr 16: the writing device
+  hlc_wall_ms,    ; uint: the writer's hybrid logical clock, wall time in ms
+  hlc_counter,    ; uint: and its counter
+  body,           ; bstr: the section's content
+  pad,            ; bstr: zeros
+  sig             ; bstr 64
+]
+sig = Ed25519(DSK_priv of writer_device,
+              "dilla account v1" || CBOR [v, kind, version, writer_device, hlc_wall_ms, hlc_counter, body])
+stored = CBOR [ v = 1, nonce (bstr 12), ciphertext (bstr) ]
+          ; ciphertext = AES-256-GCM(K_backup, nonce, plaintext, aad = "dilla account v1" || kind (1 byte))
+```
+
+**Padding.** `pad` fills the plaintext to exactly the smallest bucket of 4, 16, 64 or 256 KiB that it
+can fill, so the instance learns only the bucket. The pad's own CBOR head grows with its length, so a
+few totals cannot be met exactly; such a plaintext takes the next bucket. A body that fits no bucket
+is refused (`E_CORE_INPUT`). A reader refuses a plaintext of any other length, or a pad that is not
+zeros.
+
+**Signing.** The writing device signs with its own device key (DSK); no device holds `SSK_priv` for
+this. A reader verifies `sig` under the `dsk_pub` that the newest own device list it accepted
+(`03-identity.md` § Device list) gives `writer_device`, and only when that entry is not revoked. A
+device the user removed may still hold `K_backup` (a known gap until the account key rotates), but
+its sections are refused once the reader has accepted the list that revokes it.
+
+**Opening.** The reader refuses, with nothing changed, an object that does not open under `K_backup`
+and the kind it was served under, whose inner `kind` differs, whose inner `version` is not the
+version the instance served, whose writer is not listed and unrevoked, or whose signature does not
+verify.
+
+**The floor.** Each device keeps, per kind, the newest `(version, hlc_wall_ms, hlc_counter)` it
+opened, compared in that order. A section at or below it is ignored, so an instance that serves an
+older copy cannot roll a section back. Opening a newer section raises the floor in the same
+transaction.
+
+**The clock.** Each device keeps one hybrid logical clock `(wall_ms, counter)`. Writing a section
+ticks it: a wall time above the clock's takes that time with counter 0; otherwise the clock keeps
+its wall time and raises its counter, so it never goes backwards when the system clock does. Opening
+a section whose stamp is ahead of the clock moves the clock up to it, so this device's next write
+orders after it. Merging section contents (last writer wins per key, maximum for read markers) uses
+these stamps.
+
 ## Archive
 
 Decrypted message history, not MLS keys: restoring MLS group state would clone a leaf (sender

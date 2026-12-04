@@ -799,6 +799,8 @@ fn open_creates_app_schema_v13_and_reopens_idempotently() {
             "app_search_rows",
             "app_search_rows_recent",
             "app_settings",
+            "app_sync_clock",
+            "app_sync_floor",
             "app_thread_read_state",
             "app_trust_audit",
             "app_trust_pins",
@@ -4793,6 +4795,35 @@ fn a_state_object_older_than_the_sealed_list_is_refused() {
     b.core
         .k_backup_enable(&m.rk_text, &state_b)
         .expect("the list at the floor is accepted");
+    assert!(b.core.k_backup_held().expect("held"));
+}
+
+/// Controller ruling R11: without a `state_list` row (a store that never sealed one) the floor is
+/// still the list this device accepted, read in the identity record.
+#[test]
+fn a_state_object_older_than_the_accepted_list_is_refused_without_a_state_list() {
+    let (m, _a, mut b, state_b, v2) = enrolled_without_k_backup();
+    b.c.lock()
+        .expect("lock")
+        .execute("DELETE FROM app_meta WHERE k = 'state_list'", [])
+        .expect("delete state_list");
+    assert!(meta(&b.c, "state_list").is_none());
+    let older = signed(&m.ssk, USER, 1, [0; 32], v2.unsigned.entries.clone());
+    let before = snapshot(&b.c);
+    let e = err(b.core.k_backup_enable(
+        &m.rk_text,
+        &seal_with(
+            &k_backup(&m.rk),
+            b"dilla state v1",
+            &state_plain(&older.encode(), &pins()),
+        ),
+    ));
+    assert_eq!(e.code, "E_CORE_STATE", "{e}");
+    assert!(!b.core.k_backup_held().expect("held"));
+    assert_eq!(snapshot(&b.c), before, "the refusal wrote nothing");
+    b.core
+        .k_backup_enable(&m.rk_text, &state_b)
+        .expect("the accepted list itself is at the floor");
     assert!(b.core.k_backup_held().expect("held"));
 }
 

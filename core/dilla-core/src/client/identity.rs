@@ -58,7 +58,7 @@ pub fn session_preimage(
     out
 }
 
-fn malformed(key: &str) -> ClientError {
+pub(super) fn malformed(key: &str) -> ClientError {
     ClientError::new(E_CORE_STORAGE, format!("app_meta {key} is malformed"))
 }
 fn ensure_no_bot_identity(u: &UnitScope<'_>) -> Result<(), ClientError> {
@@ -394,12 +394,16 @@ pub(super) fn seal(
     Ok(e.into_vec())
 }
 
-enum Unsealed {
+pub(super) enum Unsealed {
     Malformed,
     Refused,
 }
 
-fn open_sealed(key: &[u8; 32], aad: &[u8], stored: &[u8]) -> Result<Zeroizing<Vec<u8>>, Unsealed> {
+pub(super) fn open_sealed(
+    key: &[u8; 32],
+    aad: &[u8],
+    stored: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, Unsealed> {
     let (nonce, ct) = decode_strict(stored, |d| {
         d.array(3)?;
         if d.uint()? != 1 {
@@ -702,7 +706,7 @@ fn pending(phase: Phase) -> Result<SignupRecord, ClientError> {
         Phase::Ready(_) => Err(ClientError::new(E_CORE_STATE, "the identity is complete")),
     }
 }
-fn ready(phase: Phase) -> Result<IdentityRecord, ClientError> {
+pub(super) fn ready(phase: Phase) -> Result<IdentityRecord, ClientError> {
     match phase {
         Phase::Ready(rec) => Ok(rec),
         _ => Err(ClientError::new(E_CORE_NO_IDENTITY, "")),
@@ -1577,7 +1581,8 @@ impl ClientCore {
     /// A key that does not open the state object is `E_RECOVERY_KEY` and stores nothing. The
     /// object's device list must verify under this account's SSK, be this user's, and name this
     /// device unrevoked, else `E_CORE_STATE`: a key that opens some other object is never kept. A
-    /// list older than the one this device last sealed (`state_list`) is `E_CORE_STATE` too.
+    /// list older than the newer of the one this device last sealed (`state_list`) and the one it
+    /// accepted (its identity record) is `E_CORE_STATE` too.
     pub fn k_backup_enable(
         &mut self,
         recovery_key: &str,
@@ -1628,17 +1633,24 @@ impl ClientCore {
             if now.device_id != rec.device_id || now.user_id != rec.user_id {
                 return Err(ClientError::new(E_CORE_STATE, "the identity changed"));
             }
-            // Fail closed: the list this device last sealed is the floor. An older state object,
-            // though validly signed and naming this device, may predate a revocation of it.
+            // Fail closed: the newer of the list this device last sealed and the list it accepted
+            // (its identity record, ruling R11: a store with no `state_list` row still has a
+            // floor) is the floor. An older state object, though validly signed and naming this
+            // device, may predate a revocation of it.
+            let mut floor = DeviceList::decode(&now.device_list)
+                .map_err(|_| malformed(schema::IDENTITY))?
+                .unsigned
+                .version;
             if let Some(raw) = u.with_conn(|c| schema::meta_get(c, schema::STATE_LIST))? {
-                let floor =
+                let sealed =
                     decode_strict(&raw, |d| d.uint()).map_err(|_| malformed(schema::STATE_LIST))?;
-                if list.unsigned.version < floor {
-                    return Err(ClientError::new(
-                        E_CORE_STATE,
-                        "the backup state is older than this device's list",
-                    ));
-                }
+                floor = floor.max(sealed);
+            }
+            if list.unsigned.version < floor {
+                return Err(ClientError::new(
+                    E_CORE_STATE,
+                    "the backup state is older than this device's list",
+                ));
             }
             u.with_conn(|c| keep_k_backup(c, &key))?;
             Ok(())
@@ -1646,7 +1658,6 @@ impl ClientCore {
     }
 
     /// This device's K_backup, for account sync and the archive (Part C waves 2 and 3).
-    #[allow(dead_code)] // The first callers land in wave 2.
     pub(crate) fn k_backup(&self) -> Result<Zeroizing<[u8; 32]>, ClientError> {
         let raw = self
             .read(|c| schema::meta_get(c, schema::K_BACKUP))?

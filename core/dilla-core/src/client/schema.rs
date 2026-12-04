@@ -148,6 +148,8 @@ pub(super) const K_BACKUP: &str = "k_backup";
 /// - `app_blocked_users` (`BLOCKED_USERS_SCHEMA`): the device-local block list, per account; a
 ///   blocked sender's rows count in no unread, mention or thread badge and are not in the inbox.
 /// - `app_settings`: device-local settings.
+/// - `app_sync_floor` and `app_sync_clock` (`ACCOUNT_RECORD_SCHEMA`): the account-record rollback
+///   floor per section kind and the hybrid logical clock (protocol/06 § Account record).
 ///
 /// `APP_SCHEMA` runs on v1 and v2 stores before their migrations, so indexes naming migrated
 /// columns are created by `APP_INDEXES_V3` afterwards.
@@ -554,6 +556,23 @@ CREATE TABLE IF NOT EXISTS app_blocked_users (
 ) WITHOUT ROWID;
 ";
 
+/// The two sync tables (protocol/06 § Account record): each kind's rollback floor, the newest
+/// `(version, hlc_wall_ms, hlc_counter)` this device opened; and the device's hybrid logical clock.
+/// Additive: an older client ignores them.
+pub(super) const ACCOUNT_RECORD_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS app_sync_floor (
+  kind        INTEGER PRIMARY KEY CHECK (kind BETWEEN 4 AND 7),
+  version     INTEGER NOT NULL CHECK (version >= 0),
+  hlc_wall_ms INTEGER NOT NULL CHECK (hlc_wall_ms >= 0),
+  hlc_counter INTEGER NOT NULL CHECK (hlc_counter >= 0)
+);
+CREATE TABLE IF NOT EXISTS app_sync_clock (
+  k       TEXT    PRIMARY KEY CHECK (k = 'hlc'),
+  wall_ms INTEGER NOT NULL CHECK (wall_ms >= 0),
+  counter INTEGER NOT NULL CHECK (counter >= 0)
+);
+";
+
 /// The rows that mention this account, by group and by arrival (batch 4 final wave, I7/T3): `activity()`'s thread
 /// mention count seeks a group's mentions instead of reading every row of the group, and the mentions inbox pages by
 /// `(recv_ts, group_id, seq)` instead of reading every row of the store. Partial, so they hold only mention rows; the
@@ -686,6 +705,9 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     // An unreleased schema-13 build (S1 fix rounds 2-3) staged attestations in a table that fix
     // round 4 removed; a development store that ran it drops the orphan (Task 11).
     c.execute_batch("DROP TABLE IF EXISTS app_account_kind_staged;")?;
+    // Part C wave 2: the account-record sync floor and clock (`account_record`). Additive, with no
+    // schema bump and no seed (an empty floor and clock are the start): an older client ignores them.
+    c.execute_batch(ACCOUNT_RECORD_SCHEMA)?;
     if found < 13 {
         meta_put(c, SCHEMA, &[13])?;
     }

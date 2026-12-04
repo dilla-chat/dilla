@@ -3,6 +3,7 @@
 //! change runs inside exactly one `DillaStorage::unit`.
 
 mod account_kind;
+mod account_record;
 mod bot_command;
 mod bot_events;
 mod bot_identity;
