@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -786,5 +787,45 @@ func TestDefaultCiphertextCapIs196608(t *testing.T) {
 	}
 	if c.MaxFrameBytes() != 197120 {
 		t.Fatalf("max frame = %d, want 197120", c.MaxFrameBytes())
+	}
+}
+
+// Ruling R11 (Part C wave 2): the account sections' per-device daily budget defaults to 256 MiB, a
+// file written before the key existed loads with that default, and a budget under 1 MiB (zero and
+// negative included: the sections are never unmetered) is refused at load.
+func TestTheSectionBudgetDefaultsAndIsValidated(t *testing.T) {
+	if got := config.Default().Blobs.SectionBytesPerDevicePerDay; got != 256<<20 {
+		t.Fatalf("blobs.section_bytes_per_device_per_day default = %d, want 256 MiB", got)
+	}
+	body, err := os.ReadFile("testdata/minimal.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := loadTestdata(t, "legacy-generated.toml")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Blobs.SectionBytesPerDevicePerDay != 256<<20 {
+		t.Fatalf("a file without the key = %d, want the default", c.Blobs.SectionBytesPerDevicePerDay)
+	}
+	dir := t.TempDir()
+	writeSecrets(t, dir)
+	t.Chdir(dir)
+	path := filepath.Join(dir, "dilla.toml")
+	for _, tc := range []struct {
+		budget string
+		valid  bool
+	}{{"1048576", true}, {"1073741824", true}, {"1048575", false}, {"0", false}, {"-1", false}} {
+		file := append(append([]byte{}, body...), []byte("\n[blobs]\nsection_bytes_per_device_per_day = "+tc.budget+"\n")...)
+		if err := os.WriteFile(path, file, 0600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := config.Load(path)
+		if (err == nil) != tc.valid {
+			t.Fatalf("section budget %s: valid = %v, error %v", tc.budget, tc.valid, err)
+		}
+		if tc.valid && strconv.FormatInt(c.Blobs.SectionBytesPerDevicePerDay, 10) != tc.budget {
+			t.Fatalf("section budget %s loaded as %d", tc.budget, c.Blobs.SectionBytesPerDevicePerDay)
+		}
 	}
 }

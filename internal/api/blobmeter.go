@@ -59,6 +59,15 @@ func NewStateMeter(clk clock.Clock, bytesPerDay int64) *UploadMeter {
 	return newBlobMeter(clk, 0, bytesPerDay)
 }
 
+// NewSectionMeter is the per-device account-section meter (backup kinds 4 to 7, ruling R11):
+// a byte bucket of bytesPerDay (blobs.section_bytes_per_device_per_day) that refills continuously,
+// keyed by device id, with no request bucket. It is a meter of its own, never StateMeter: every
+// device's sync loop uploads its dirty sections on a fixed tick, and on the state object's meter a
+// busy loop could spend the budget the device's state PUT (the revocation path) needs.
+func NewSectionMeter(clk clock.Clock, bytesPerDay int64) *UploadMeter {
+	return newBlobMeter(clk, 0, bytesPerDay)
+}
+
 func newBlobMeter(clk clock.Clock, perMinute int, perDay int64) *UploadMeter {
 	return &UploadMeter{clk: clk, perMinute: float64(perMinute), perDay: float64(perDay),
 		users: map[id.ID]*uploadBuckets{}}

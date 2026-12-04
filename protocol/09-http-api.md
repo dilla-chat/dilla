@@ -1333,11 +1333,25 @@ other route here.
   the state object (kind `1`) or of an account section (kinds `4`–`7`) does not touch that shared
   budget: on it, a stolen session of the same user could keep it empty and so refuse the owner the
   state `PUT` that revoking the thief's device starts with, or stop the owner's devices syncing. It
-  spends the device session's `write` bucket and a per-device budget of 64 MiB a day (67,108,864
-  bytes, refilling continuously, every byte read counted, shared by kinds `1` and `4`–`7`),
-  `429 E_RATE_LIMITED` with its `retry_after_ms` past it, before the body is read; another device of
-  the same user keeps its own. With the replaced object deleted at once, one device's `PUT`s hold at
-  most one object of each replaced kind on disk.
+  spends the device session's `write` bucket and a per-device daily byte budget (refilling
+  continuously, every byte read counted, a compare-and-swap `PUT` refused `409` included),
+  `429 E_RATE_LIMITED` with `Retry-After` and its `retry_after_ms` past it, before the body is read
+  and with nothing stored; another device of the same user keeps its own. The two kinds have
+  separate budgets, so no amount of section traffic can refuse a device its state `PUT`:
+  - **State object (kind `1`):** 64 MiB a day (67,108,864 bytes), 64 objects at the body cap.
+  - **Account sections (kinds `4`–`7`):** `blobs.section_bytes_per_device_per_day`, default
+    256 MiB (268,435,456 bytes, about 182 KiB a minute of refill), floor 1 MiB. A device's sync loop
+    uploads a section only when it is dirty, padded to 4, 16, 64 or 256 KiB, on a 60 s tick. The
+    section that changes all day, the read markers, at the 64 KiB bucket on every tick for a day is
+    1,440 × 64 KiB = 90 MiB, 180 MiB if every upload is retried once after a `409`, which leaves
+    76 MiB for the other three sections. The worst case, all four sections at 256 KiB on every tick,
+    is 4 × 256 KiB × 1,440 = 1,440 MiB (about 1.4 GiB) a day and is not budgeted: such a device
+    drains a full budget in about five hours and is then held to the refill rate. A client answered
+    `429` keeps the section dirty, waits `retry_after_ms` before its next section upload (its tick
+    backs off), and then uploads the section as it stands; its state `PUT` is never waited on.
+
+  With the replaced object deleted at once, one device's `PUT`s hold at most one object of each
+  replaced kind on disk.
 
 ### Voice
 

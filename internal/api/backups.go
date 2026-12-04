@@ -266,11 +266,16 @@ func (d Deps) PutBackup(w http.ResponseWriter, r *http.Request) {
 	// starts with, answered 429 for as long as the thief kept at it. Instead it spends the device's
 	// own daily byte budget (StateMeter, keyed by the session's device), which with the immediate
 	// deletion of the replaced object below bounds what one device can make the instance read and
-	// write through the route. The account sections (kinds 4 to 7) spend that per-device budget too,
-	// for the same reason: a thief must not be able to stop the owner's devices syncing.
+	// write through the route. The account sections (kinds 4 to 7) are per-device too, for the same
+	// reason (a thief must not be able to stop the owner's devices syncing), but on a budget of their
+	// own (SectionMeter, ruling R11): every device's sync loop uploads its dirty sections on a fixed
+	// tick, compare-and-swap retries included, and must never spend what its state PUT needs.
 	meter, meterKey := d.UploadMeter, sess.UserID
-	if slot.kind == kindState || slot.kind > kindManifest {
+	switch {
+	case slot.kind == kindState:
 		meter, meterKey = d.StateMeter, sess.DeviceID
+	case slot.kind > kindManifest:
+		meter, meterKey = d.SectionMeter, sess.DeviceID
 	}
 	reserve := slot.limit
 	if r.ContentLength >= 0 && r.ContentLength < reserve {

@@ -267,6 +267,9 @@ func (c *Config) Validate() error {
 	if v := c.LiveKit.LimitNumTracks; v < 0 || v > math.MaxInt32 {
 		add("livekit.limit_num_tracks is %d; the range is 0..%d", v, math.MaxInt32)
 	}
+	if c.Blobs.SectionBytesPerDevicePerDay < 1<<20 {
+		add("blobs.section_bytes_per_device_per_day is %d; the floor is 1048576 (1 MiB): the account sections are always metered", c.Blobs.SectionBytesPerDevicePerDay)
+	}
 	if c.LiveKit.LimitBytesPerSec < 0 {
 		add("livekit.limit_bytes_per_sec is %d; it cannot be negative", c.LiveKit.LimitBytesPerSec)
 	}
