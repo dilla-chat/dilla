@@ -21,6 +21,7 @@ use std::sync::OnceLock;
 
 use super::cache::{Lru, Shared};
 use super::highlight::{TokenKind, highlight_cached};
+use super::links::Acts;
 use super::markdown::{Body, Pill};
 use crate::screens::messages::css::len;
 use crate::strings::{t, tf};
@@ -72,6 +73,8 @@ struct Style {
     strike: bool,
     underline: bool,
     pill: Option<PillStyle>,
+    /// The link this span is, by its number in the body (live bug T11).
+    link: Option<u16>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -92,6 +95,7 @@ impl Style {
             strike: false,
             underline: false,
             pill: None,
+            link: None,
         }
     }
 }
@@ -107,14 +111,24 @@ enum Cell {
 struct Flow {
     styles: Vec<Style>,
     cells: Vec<Cell>,
+    /// The number in the body of this flow's first link, and each of its links' address in order.
+    first_link: usize,
+    hrefs: Vec<gpui::SharedString>,
 }
 
 impl Flow {
-    fn new() -> Self {
+    fn new(first_link: usize) -> Self {
         Self {
             styles: Vec::new(),
             cells: Vec::new(),
+            first_link,
+            hrefs: Vec::new(),
         }
+    }
+
+    /// The address of the body's link `link` (one of this flow's).
+    fn href(&self, link: u16) -> &gpui::SharedString {
+        &self.hrefs[usize::from(link) - self.first_link]
     }
 
     fn style(&mut self, s: Style) -> u16 {
@@ -177,8 +191,11 @@ fn add_inline(flow: &mut Flow, parts: &[Body], base: Style) {
                 flow.cells.push(Cell::Pad(CODE_PAD, st));
             }
             Body::Link { href } => {
+                let link = (flow.first_link + flow.hrefs.len()) as u16;
+                flow.hrefs.push(href.clone().into());
                 let st = flow.style(Style {
                     underline: true,
+                    link: Some(link),
                     ..base
                 });
                 flow.text(href, st);
@@ -275,7 +292,9 @@ fn break_lines(flow: &Flow, avail: f32) -> Vec<Vec<Cell>> {
     lines
 }
 
-/// One line of cells as elements at (`x0`, `top`): glyph runs, code frames, pill fills, underlines and strikes.
+/// One line of cells as elements at (`x0`, `top`): glyph runs, code frames, pill fills, underlines and strikes, and a
+/// link's press area when the body acts (`frags` counts the lines each link has been drawn on so far).
+#[allow(clippy::too_many_arguments)]
 fn draw_line(
     out: &mut Vec<AnyElement>,
     flow: &Flow,
@@ -284,6 +303,8 @@ fn draw_line(
     top: f32,
     lh: f32,
     group: u64,
+    acts: Option<&Acts>,
+    frags: &mut std::collections::HashMap<u16, usize>,
 ) {
     // Trailing spaces hang: nothing is drawn for them.
     let mut end = cells.len();
@@ -366,6 +387,12 @@ fn draw_line(
                 color_of(st),
             ));
         }
+        // Live bug T11: the link's press area over its part on this line, a line tall (a wrapped link has one a line).
+        if let (Some(link), Some(acts)) = (st.link, acts) {
+            let frag = frags.entry(link).or_insert(0);
+            out.push(acts.hit(usize::from(link), *frag, flow.href(link), x, top, width, lh));
+            *frag += 1;
+        }
         x += width;
         i = j;
     }
@@ -421,37 +448,82 @@ fn pill_box(kind: PillStyle, x: f32, top: f32, width: f32, height: f32) -> AnyEl
     .into_any_element()
 }
 
+/// What drawing a body carries from block to block: how it acts (`None` for a body only measured), and the number the
+/// next link and the next code card take in the body, in reading order.
+struct Draw<'a> {
+    acts: Option<&'a Acts>,
+    links: usize,
+    cards: usize,
+}
+
+impl<'a> Draw<'a> {
+    fn new(acts: Option<&'a Acts>) -> Self {
+        Self {
+            acts,
+            links: 0,
+            cards: 0,
+        }
+    }
+}
+
 /// The inline run's lines at `top`: elements pushed, the height answered.
-fn layout_inline(out: &mut Vec<AnyElement>, flow: &Flow, x: f32, top: f32, avail: f32) -> f32 {
+fn layout_inline(
+    out: &mut Vec<AnyElement>,
+    flow: &Flow,
+    x: f32,
+    top: f32,
+    avail: f32,
+    d: &mut Draw<'_>,
+) -> f32 {
     let lh = body_line();
     let lines = break_lines(flow, avail);
     // The inline run's lines are one wrapped text: its spans share a group in the automation build's text report.
     let group = dilla_desktop_ui::text::next_group();
+    let mut frags = std::collections::HashMap::new();
     for (n, l) in lines.iter().enumerate() {
-        draw_line(out, flow, l, x, top + n as f32 * lh, lh, group);
+        draw_line(
+            out,
+            flow,
+            l,
+            x,
+            top + n as f32 * lh,
+            lh,
+            group,
+            d.acts,
+            &mut frags,
+        );
     }
+    d.links += flow.hrefs.len();
     lines.len() as f32 * lh
 }
 
 /// A run's items (inline parts and quotes) as a stack.
-fn layout_run(out: &mut Vec<AnyElement>, parts: &[Body], top: f32, avail: f32, fg: Hsla) -> f32 {
+fn layout_run(
+    out: &mut Vec<AnyElement>,
+    parts: &[Body],
+    top: f32,
+    avail: f32,
+    fg: Hsla,
+    d: &mut Draw<'_>,
+) -> f32 {
     let mut y = top;
-    let mut flow = Flow::new();
+    let mut flow = Flow::new(d.links);
     let base = Style::base(fg);
-    let flush = |out: &mut Vec<AnyElement>, flow: &mut Flow, y: &mut f32| {
+    let flush = |out: &mut Vec<AnyElement>, flow: &mut Flow, y: &mut f32, d: &mut Draw<'_>| {
         if !flow.cells.is_empty() {
-            *y += layout_inline(out, flow, 0.0, *y, avail);
-            *flow = Flow::new();
+            *y += layout_inline(out, flow, 0.0, *y, avail, d);
+            *flow = Flow::new(d.links);
         }
     };
     for p in parts {
         if let Body::Quote(children) = p {
-            flush(out, &mut flow, &mut y);
-            let mut qflow = Flow::new();
+            flush(out, &mut flow, &mut y, d);
+            let mut qflow = Flow::new(d.links);
             add_inline(&mut qflow, children, Style::base(color::FG_2));
             let qavail = (avail - QUOTE_INDENT).max(1.0);
             let before = out.len();
-            let h = layout_inline(out, &qflow, QUOTE_INDENT, y + QUOTE_MARGIN, qavail);
+            let h = layout_inline(out, &qflow, QUOTE_INDENT, y + QUOTE_MARGIN, qavail, d);
+            flow.first_link = d.links;
             let _ = before;
             out.push(
                 div()
@@ -468,7 +540,7 @@ fn layout_run(out: &mut Vec<AnyElement>, parts: &[Body], top: f32, avail: f32, f
             add_inline(&mut flow, std::slice::from_ref(p), base);
         }
     }
-    flush(out, &mut flow, &mut y);
+    flush(out, &mut flow, &mut y, d);
     y - top
 }
 
@@ -488,8 +560,15 @@ fn code_height(lines: usize) -> f32 {
 }
 
 /// A fenced code card at (`x`, `top`) (README §6.4): the language, the line count, Copy, and the numbered, highlighted
-/// lines.
-fn code_card(lang: Option<&str>, code: &str, width: f32) -> (AnyElement, f32) {
+/// lines. When the body acts, Copy copies `code` and says "Copied" for a moment (card `card` of the body).
+fn code_card(
+    lang: Option<&str>,
+    code: &str,
+    width: f32,
+    card: usize,
+    acts: Option<&Acts>,
+    cx: Option<&gpui::App>,
+) -> (AnyElement, f32) {
     let rows = highlight_cached(lang, code);
     let height = code_height(rows.len());
     let inner = width - 2.0;
@@ -518,31 +597,38 @@ fn code_card(lang: Option<&str>, code: &str, width: f32) -> (AnyElement, f32) {
     );
     let meta = text::META;
     let meta_lh = line_height(meta, 1.5);
-    let copy = t("shell.code.copy");
+    // CodeBlock.tsx: "Copied" with a check for `COPIED_MS` after a copy.
+    let copied = acts.zip(cx).is_some_and(|(a, cx)| a.copied(card, cx));
+    let (copy, glyph) = if copied {
+        (t("shell.code.copied"), dilla_desktop_ui::IconName::Check)
+    } else {
+        (t("shell.code.copy"), dilla_desktop_ui::IconName::Copy)
+    };
     let copy_w = copy.chars().count() as f32 * f32::from(meta) * MONO_ADVANCE;
     // 22px high, 0 8px padding, a 12px icon and 5px between it and the label; `COPY_RIGHT` from the head's right edge
     // (anchored by its right, so rounding its width never moves its edge off the web's).
     let btn_w = 8.0 + 12.0 + 5.0 + copy_w + 8.0;
-    kids.push(
-        div()
-            .absolute()
-            .right(len(COPY_RIGHT))
-            .top(px((CARD_HEAD_CONTENT - 22.0) / 2.0))
-            .w(px(btn_w.round()))
-            .h(len(22.))
-            .rounded(radius::ROW)
-            .flex()
-            .items_center()
-            .gap(len(5.))
-            .px(len(8.))
-            .child(
-                dilla_desktop_ui::Icon::new(dilla_desktop_ui::IconName::Copy)
-                    .size(len(12.))
-                    .color(color::FG_STRONG),
-            )
-            .child(line(copy, meta, meta_lh, color::FG_STRONG))
-            .into_any_element(),
-    );
+    let button = div()
+        .absolute()
+        .right(len(COPY_RIGHT))
+        .top(px((CARD_HEAD_CONTENT - 22.0) / 2.0))
+        .w(px(btn_w.round()))
+        .h(len(22.))
+        .rounded(radius::ROW)
+        .flex()
+        .items_center()
+        .gap(len(5.))
+        .px(len(8.))
+        .child(
+            dilla_desktop_ui::Icon::new(glyph)
+                .size(len(12.))
+                .color(color::FG_STRONG),
+        )
+        .child(line(copy, meta, meta_lh, color::FG_STRONG));
+    kids.push(match acts {
+        Some(acts) => acts.copy_button(button, card, copy, code),
+        None => button.into_any_element(),
+    });
     kids.push(
         div()
             .absolute()
@@ -681,7 +767,7 @@ fn content_key(parts: &[Body], out: &mut String) {
     }
 }
 
-/// The body `parts` laid out in `width` px, in the colour `fg`.
+/// The body `parts` laid out in `width` px, in the colour `fg` (drawn only: its links and Copy do nothing).
 pub fn layout(parts: &[Body], width: f32, fg: Hsla) -> Laid {
     layout_from(parts, width, fg, 0.0)
 }
@@ -689,21 +775,25 @@ pub fn layout(parts: &[Body], width: f32, fg: Hsla) -> Laid {
 /// [`layout`] with the first line `y0` px below the box's top: the box sits on a whole pixel and the body's own position
 /// has a fraction, which the lines keep (they are placed at the CSS position, not rounded with the box).
 pub fn layout_from(parts: &[Body], width: f32, fg: Hsla, y0: f32) -> Laid {
-    layout_entering(parts, width, fg, y0, None)
+    layout_entering(parts, width, fg, y0, None, None)
 }
 
 /// [`layout_from`] with the code cards `entered` ago (`d-up` over `--duration-slow`, CodeBlock.css:2, from the row's mount;
-/// `None` draws them as they are).
+/// `None` draws them as they are), its links and code cards' Copy acting through `acts` (live bug T11; `None`: drawn
+/// only).
 pub fn layout_entering(
     parts: &[Body],
     width: f32,
     fg: Hsla,
     y0: f32,
     entered: Option<std::time::Duration>,
+    acts: Option<(&Acts, &gpui::App)>,
 ) -> Laid {
     let mut out: Vec<AnyElement> = Vec::new();
+    let (acts, cx) = (acts.map(|(a, _)| a), acts.map(|(_, cx)| cx));
+    let mut d = Draw::new(acts);
     if !parts.iter().any(|p| matches!(p, Body::CodeBlock { .. })) {
-        let h = layout_run(&mut out, parts, y0, width, fg);
+        let h = layout_run(&mut out, parts, y0, width, fg, &mut d);
         return Laid {
             height: h,
             elements: out,
@@ -713,26 +803,37 @@ pub fn layout_entering(
     let mut y = y0;
     let mut first = true;
     let mut run: Vec<Body> = Vec::new();
-    let flush_run =
-        |out: &mut Vec<AnyElement>, run: &mut Vec<Body>, y: &mut f32, first: &mut bool| {
-            if run.is_empty() {
-                return;
-            }
-            if !*first {
-                *y += BLOCK_GAP;
-            }
-            *first = false;
-            *y += layout_run(out, run, *y, width, fg);
-            run.clear();
-        };
+    let flush_run = |out: &mut Vec<AnyElement>,
+                     run: &mut Vec<Body>,
+                     y: &mut f32,
+                     first: &mut bool,
+                     d: &mut Draw<'_>| {
+        if run.is_empty() {
+            return;
+        }
+        if !*first {
+            *y += BLOCK_GAP;
+        }
+        *first = false;
+        *y += layout_run(out, run, *y, width, fg, d);
+        run.clear();
+    };
     for p in parts {
         if let Body::CodeBlock { text, lang } = p {
-            flush_run(&mut out, &mut run, &mut y, &mut first);
+            flush_run(&mut out, &mut run, &mut y, &mut first, &mut d);
             if !first {
                 y += BLOCK_GAP;
             }
             first = false;
-            let (card, h) = code_card(lang.as_deref(), text, card_width(width));
+            let (card, h) = code_card(
+                lang.as_deref(),
+                text,
+                card_width(width),
+                d.cards,
+                d.acts,
+                cx,
+            );
+            d.cards += 1;
             let mut slot = div().absolute().left(len(0.)).top(px(y.round()));
             if let Some(age) = entered.filter(|a| *a < token::SLOW) {
                 let (opacity, offset) =
@@ -745,7 +846,7 @@ pub fn layout_entering(
             run.push(p.clone());
         }
     }
-    flush_run(&mut out, &mut run, &mut y, &mut first);
+    flush_run(&mut out, &mut run, &mut y, &mut first, &mut d);
     Laid {
         height: y - y0,
         elements: out,

@@ -1,0 +1,94 @@
+{
+  "name": "messages/links",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "mira",
+  "route": "/c/{midgard}/{midgard/general}",
+  "clock": 1794481738,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          },
+          {
+            "id": "afk",
+            "kind": "voice",
+            "name": "AFK",
+            "system": true,
+            "position": 1073741824
+          }
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "key": "m1",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794481730,
+        "body": "see https://example.com/a now"
+      },
+      {
+        "key": "m2",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481731,
+        "body": "the long one: https://example.com/raid-notes-for-saturday-night/raid-notes-for-saturday-night/raid-notes-for-saturday-night/raid-notes-for-saturday-night/raid-notes-for-saturday-night/raid-notes-for-saturday-night/raid-notes-for-saturday-night/raid-notes-for-saturday-night/end"
+      },
+      {
+        "key": "m3",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481732,
+        "body": "[x](javascript:alert(1)) and https://user:pw@example.com/ stay text"
+      },
+      {
+        "key": "m4",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794481733,
+        "body": "```bash\necho hi\n```"
+      },
+      {
+        "key": "m5",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481734,
+        "body": "lookalike https://exаmple.com/ here"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "do": "settle"
+    }
+  ]
+}

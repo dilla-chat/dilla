@@ -55,6 +55,10 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
 - Author names take the colour of their highest coloured role. Names sort by your system's language (the DM picker, the
   member lists and the @-mention list).
 - The reply bar and the attachment tray sit over the message box. A direct message with something new has an unread dot.
+- A link in a message opens in your browser when you click it. It shows exactly the address it opens, so a lookalike
+  host is shown as `xn--...`. Right-click a link (or press the menu key or Shift+F10 on it) for **Open link** and
+  **Copy link**. From a message, Tab reaches its links and Enter opens one. A code block's **Copy** copies the code and
+  says **Copied** for a moment.
 - **Load earlier** at the top of a channel or a direct message fetches older messages (a long thread's pane has it too). A search result older
   than what is shown jumps to it.
 - A channel row's menu (right-click or Shift+F10) sets how it notifies you (default, all messages, mentions or nothing) and has
@@ -264,6 +268,7 @@ Control+/ stay Control there).
 | Page Up, Page Down | the same | Scrolls the message log |
 | Shift+Page Up | Shift+Page Up | Jumps to the first unread message |
 | Up, in an empty composer | the same | Edits your newest message |
+| Enter on a link; Shift+F10 or the menu key on a link | the same | Opens the link; opens its menu (Open link, Copy link) |
 | Enter, Shift+Enter | the same | Sends, starts a new line |
 | Tab, Shift+Tab | the same | Next and previous control; a dialog keeps them inside |
 | Escape | the same | Closes the open search, dialog, thread pane, lightbox or GIF picker |

@@ -244,6 +244,8 @@ pub struct MessageUi {
     pub log: LogEntrances<(ChannelId, bool)>,
     /// Desktop polish 1, Task 2: each plain row's body parts and height, so a draw of an unchanged row parses nothing.
     pub rows: RowMemo,
+    /// Live bug T11: the bodies' links (their focus, their open menu) and the code cards' "Copied".
+    pub links: super::links::LinkUi,
 }
 
 /// A row's remembered body: its parts and its height, and what they were made from. The row is found by `item.key`; the
