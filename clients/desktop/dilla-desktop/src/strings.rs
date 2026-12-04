@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2312] = [
+pub static STRINGS: [(&str, &str); 2313] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -310,6 +310,7 @@ pub static STRINGS: [(&str, &str); 2312] = [
     ("admin.transfer.none", "There is no other member to hand the server to yet."),
     ("admin.transfer.title", "Hand {server} to another member"),
     ("afk.away", "away"),
+    ("afk.awayPerson", "{name}, away"),
     ("afk.channel.note", "This is the server’s AFK channel. Nobody is connected here; people who are away are listed."),
     ("afk.comeBack", "Come back"),
     ("afk.elsewhere", "You went AFK on another device."),

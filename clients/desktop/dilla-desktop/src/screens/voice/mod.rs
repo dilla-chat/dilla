@@ -20,7 +20,6 @@ use std::time::Duration;
 
 use dilla_client::Client;
 use dilla_client::calls::CallPhase;
-use dilla_client::state::ring::Away;
 #[cfg(any(test, feature = "test-hooks"))]
 use dilla_client::state::voice::SfuRemote;
 use dilla_client::state::voice::{STRANGER_USER, VoiceNotice, VoiceParticipant};
@@ -1698,15 +1697,36 @@ fn moderator_marker_element(id: String, bits: u8) -> Option<AnyElement> {
     )
 }
 
-/// The away roster of `channel` when it is its server's AFK channel, by the AFK snapshot's channel id (a renamed AFK
-/// channel is still found); `None` for any other channel, and while the snapshot is not read.
-pub fn away_roster(state: &AppState, channel: ChannelId) -> Option<&[Away]> {
-    state
+/// The people listed away under `channel` when it is its server's AFK channel, by the AFK snapshot's channel id (a
+/// renamed AFK channel is still found), in the snapshot's order; `None` for any other channel, and while the snapshot
+/// is not read. Someone in a call of the same server is left out: the voice state wins over an op 55 still on its way.
+pub fn away_roster(state: &AppState, channel: ChannelId) -> Option<Vec<UserId>> {
+    let (community, snapshot) = state
         .ring
         .afk
-        .values()
-        .find(|s| s.channel == Some(channel))
-        .map(|s| s.away.as_slice())
+        .iter()
+        .find(|(_, s)| s.channel == Some(channel))?;
+    let in_a_call = |user: UserId| {
+        state
+            .channels
+            .iter()
+            .filter(|c| c.community_id == *community && c.kind == 1 && c.id != channel)
+            .any(|c| {
+                state
+                    .voice
+                    .participants(c.id)
+                    .iter()
+                    .any(|p| p.user_id == user)
+            })
+    };
+    Some(
+        snapshot
+            .away
+            .iter()
+            .map(|a| a.user)
+            .filter(|u| !in_a_call(*u))
+            .collect(),
+    )
 }
 
 /// The people listed under `channel`'s row: the AFK channel's away roster (AFK is a status, not a room, so its call is
@@ -1715,11 +1735,11 @@ pub fn away_roster(state: &AppState, channel: ChannelId) -> Option<&[Away]> {
 pub fn people(state: &AppState, channel: &Channel) -> Vec<Person> {
     if let Some(away) = away_roster(state, channel.id) {
         return away
-            .iter()
-            .map(|a| Person {
-                user: a.user,
-                name: name_of(state, Some(channel), a.user),
-                bot: is_bot(state, Some(channel), a.user),
+            .into_iter()
+            .map(|user| Person {
+                user,
+                name: name_of(state, Some(channel), user),
+                bot: is_bot(state, Some(channel), user),
                 muted: false,
                 deafened: false,
                 video: false,
@@ -1760,15 +1780,18 @@ pub fn people(state: &AppState, channel: &Channel) -> Vec<Person> {
 }
 
 /// The server whose AFK snapshot a voice row of `channel` asks for: its own, while not read (the AFK row lists the away
-/// roster from it, and op 55 only patches a snapshot that is held). `Ring::load_afk` reads once at a time.
+/// roster from it, and op 55 only patches a snapshot that is held) or held from before the gateway's last ready (the
+/// frames sent meanwhile are lost). `Ring::load_afk` reads once at a time.
 pub fn afk_to_read(state: &AppState, channel: &Channel) -> Option<CommunityId> {
-    (channel.kind == 1 && !state.ring.afk.contains_key(&channel.community_id))
-        .then_some(channel.community_id)
+    let community = channel.community_id;
+    (channel.kind == 1
+        && (!state.ring.afk.contains_key(&community) || state.ring.afk_stale.contains(&community)))
+    .then_some(community)
 }
 
 /// The voice row's number: the AFK channel's away people, else how many people are in `channel`'s call.
 pub fn count(state: &AppState, channel: ChannelId) -> usize {
-    away_roster(state, channel).map_or_else(|| in_call(state, channel), <[Away]>::len)
+    away_roster(state, channel).map_or_else(|| in_call(state, channel), |away| away.len())
 }
 
 /// How many people are in `channel`'s call.
@@ -1797,16 +1820,28 @@ pub fn in_voice(state: &AppState, community: CommunityId) -> usize {
         .sum()
 }
 
-/// A person row's name colour: an away person's steps back to `--fg-2` (VoiceChannelRow.css `[data-away]`).
-pub fn person_name_colour(p: &Person) -> gpui::Hsla {
+/// A person row's name: its colour and opacity. An away person's steps back to `--fg-2` alone (VoiceChannelRow.css
+/// `[data-away]`), never dimmed further: it keeps 4.5:1 on the sidebar.
+pub fn person_name_style(p: &Person) -> (gpui::Hsla, f32) {
     if p.away {
-        color::FG_2
+        (color::FG_2, 1.0)
     } else {
-        color::FG_STRONG
+        (color::FG_STRONG, 1.0)
     }
 }
 
-/// Whether a person row's avatar and name are dimmed: an away person's (Jonas, 2026-12-04).
+/// What a screen reader reads for a person row: an away person's name with the word (`afk.awayPerson`, "Ada, away"),
+/// else the name.
+pub fn person_label(p: &Person) -> String {
+    if p.away {
+        tf("afk.awayPerson", &[("name", &p.name)])
+    } else {
+        p.name.clone()
+    }
+}
+
+/// Whether a person row's avatar is dimmed: an away person's (Jonas, 2026-12-04; the name steps back by its colour,
+/// [`person_name_style`]).
 pub fn person_dimmed(p: &Person) -> bool {
     p.away
 }
@@ -2725,7 +2760,7 @@ pub fn channel_people(channel: &Channel, window: &mut Window, cx: &mut App) -> O
     )
 }
 
-fn person_row(p: &Person) -> Div {
+fn person_row(p: &Person) -> gpui::Stateful<Div> {
     let avatar = Avatar::new(
         ElementId::Name(format!("voice-person-{}", p.user.hex()).into()),
         p.name.clone(),
@@ -2773,9 +2808,13 @@ fn person_row(p: &Person) -> Div {
     } else {
         None
     };
-    // An away person (the AFK row): the avatar and the name dimmed, and the word "away" where the glyphs go.
+    // An away person (the AFK row): the avatar dimmed, the name in `--fg-2`, and the word "away" where the glyphs go.
     let dim = if person_dimmed(p) { OPACITY_MUTED } else { 1.0 };
+    let (name_colour, name_opacity) = person_name_style(p);
     div()
+        .id(ElementId::Name(
+            format!("voice-person-row-{}", p.user.hex()).into(),
+        ))
         .flex()
         .items_center()
         .gap(px(m::PERSON_GAP))
@@ -2791,9 +2830,11 @@ fn person_row(p: &Person) -> Div {
                 .flex_initial()
                 .min_w_0()
                 .overflow_hidden()
-                .opacity(dim)
-                .child(line(p.name.clone(), text::UI, 15.0, person_name_colour(p))),
+                .opacity(name_opacity)
+                .child(line(p.name.clone(), text::UI, 15.0, name_colour)),
         )
+        // The away row is read as one: its name and the word.
+        .when(p.away, |d| d.a11y(Role::Group, person_label(p)))
         // VoiceChannelRow.tsx: a bot's row says "playback only" after the name (its rounded-square avatar marks it).
         .when(p.bot, |d| {
             d.child(

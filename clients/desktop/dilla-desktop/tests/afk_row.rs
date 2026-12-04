@@ -130,6 +130,26 @@ fn world(away: Option<Vec<Away>>) -> AppState {
     s
 }
 
+/// [`world`] with the viewer away: out of Lounge's call (being away cuts every call of the server, R-AW3).
+fn viewer_away(away: Vec<Away>) -> AppState {
+    let mut s = world(Some(away));
+    s.voice.place(
+        LOUNGE,
+        Some(LOUNGE.0),
+        [20u8, 21]
+            .iter()
+            .map(|i| VoiceParticipant {
+                user_id: UserId([*i; 16]),
+                device_id: DeviceId([100 + i; 16]),
+                flags: flags::IN_CALL,
+                own: false,
+            })
+            .collect(),
+    );
+    s.voice.call = OwnCall::default();
+    s
+}
+
 fn names(people: &[voice::Person]) -> Vec<&str> {
     people.iter().map(|p| p.name.as_str()).collect()
 }
@@ -151,7 +171,7 @@ fn the_afk_row_lists_the_away_roster_not_the_voice_book() {
 
 #[test]
 fn the_viewer_away_is_listed_under_afk_too() {
-    let s = world(Some(vec![away(ME, 5), away(ADA, 10)]));
+    let s = viewer_away(vec![away(ME, 5), away(ADA, 10)]);
     let people = voice::people(&s, &afk_channel());
     assert_eq!(names(&people), ["Me", "Ada"]);
     assert_eq!(people[0].user, ME);
@@ -273,11 +293,11 @@ fn row_of(user: UserId) -> &'static str {
 
 #[gpui::test]
 fn an_away_row_reads_away_and_is_dimmed(cx: &mut TestAppContext) {
-    let s = world(Some(vec![away(ME, 5), away(ADA, 10)]));
+    let s = viewer_away(vec![away(ME, 5), away(ADA, 10)]);
     let people = voice::people(&s, &afk_channel());
     for p in &people {
         assert_eq!(
-            voice::person_name_colour(p),
+            voice::person_name_style(p).0,
             color::FG_2,
             "an away name steps back"
         );
@@ -287,7 +307,10 @@ fn an_away_row_reads_away_and_is_dimmed(cx: &mut TestAppContext) {
         );
     }
     let lounge = voice::people(&s, &voice_channel(LOUNGE, "Lounge", 0));
-    assert_eq!(voice::person_name_colour(&lounge[0]), color::FG_STRONG);
+    assert_eq!(
+        voice::person_name_style(&lounge[0]),
+        (color::FG_STRONG, 1.0)
+    );
     assert!(!voice::person_dimmed(&lounge[0]));
     let cx = draw(cx, s);
     assert!(
@@ -354,4 +377,77 @@ fn the_afk_row_golden() {
         driver.wait_idle();
     })
     .unwrap_or_else(|e| panic!("native/afk-row differs from its golden shot: {e}"));
+}
+
+/// Fix round 1 (review I1): after a reconnect the held list is read again (op 55 frames sent while offline are lost),
+/// and drawn until the new read lands.
+#[test]
+fn a_stale_afk_list_is_read_again_and_still_drawn() {
+    let mut s = world(Some(vec![away(ADA, 10)]));
+    assert_eq!(voice::afk_to_read(&s, &afk_channel()), None);
+    s.ring.afk_stale.insert(COMMUNITY);
+    assert_eq!(voice::afk_to_read(&s, &afk_channel()), Some(COMMUNITY));
+    assert_eq!(names(&voice::people(&s, &afk_channel())), ["Ada"]);
+    assert_eq!(voice::count(&s, AFK), 1);
+}
+
+/// WCAG 1.4.3 contrast of `fg` painted at `opacity` over `bg`.
+fn contrast_over(fg: gpui::Hsla, opacity: f32, bg: gpui::Hsla) -> f32 {
+    let (f, b) = (gpui::Rgba::from(fg), gpui::Rgba::from(bg));
+    let mix = |x: f32, y: f32| x * opacity + y * (1.0 - opacity);
+    let lum = |r: f32, g: f32, bl: f32| {
+        let lin = |v: f32| {
+            if v <= 0.040_45 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(bl)
+    };
+    let x = lum(mix(f.r, b.r), mix(f.g, b.g), mix(f.b, b.b));
+    let y = lum(b.r, b.g, b.b);
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// Fix round 1 (review I2): the away name is `--fg-2` alone (VoiceChannelRow.css `[data-away]`), at least 4.5:1 on the
+/// sidebar; only the avatar is dimmed.
+#[test]
+fn an_away_name_keeps_4_5_to_1_on_the_sidebar() {
+    let s = world(Some(vec![away(ADA, 10)]));
+    let ada = &voice::people(&s, &afk_channel())[0];
+    let (colour, opacity) = voice::person_name_style(ada);
+    assert_eq!(
+        (colour, opacity),
+        (color::FG_2, 1.0),
+        "--fg-2, no extra opacity"
+    );
+    let ratio = contrast_over(colour, opacity, color::BG_2);
+    assert!(ratio >= 4.5, "the away name on the sidebar: {ratio:.2}:1");
+    assert!(voice::person_dimmed(ada), "the avatar is still dimmed");
+}
+
+/// Fix round 1 (minor 1): someone in a call of the server and on its away list at once (the gap between op 55 and the
+/// voice state) is listed in the call only; the AFK row neither lists nor counts them.
+#[test]
+fn someone_in_a_call_and_away_is_listed_in_the_call_only() {
+    let cy = UserId([20; 16]);
+    let s = world(Some(vec![away(ADA, 10), away(cy, 11)]));
+    assert_eq!(names(&voice::people(&s, &afk_channel())), ["Ada"]);
+    assert_eq!(voice::count(&s, AFK), 1);
+    let lounge = voice::people(&s, &voice_channel(LOUNGE, "Lounge", 0));
+    assert!(
+        lounge.iter().any(|p| p.user == cy && !p.away),
+        "Cy is in Lounge"
+    );
+}
+
+/// Fix round 1 (minor 3): an away row is named with the word, as a screen reader reads it; a call row by its name.
+#[test]
+fn an_away_row_is_named_with_away() {
+    let s = world(Some(vec![away(ADA, 10)]));
+    let ada = &voice::people(&s, &afk_channel())[0];
+    assert_eq!(voice::person_label(ada), "Ada, away");
+    let lounge = voice::people(&s, &voice_channel(LOUNGE, "Lounge", 0));
+    assert_eq!(voice::person_label(&lounge[1]), "Cy");
 }

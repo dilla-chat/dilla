@@ -4695,3 +4695,84 @@ fn a_blocked_persons_chip_mutes_them_for_me_in_a_live_call(cx: &mut TestAppConte
     assert_eq!(volume(&w.alice), None, "back to 100 %");
     bob_media.quit();
 }
+
+/// The AFK row's people, as the channel list draws them under the row of `.0`.
+struct AfkRowHost(Channel);
+
+impl Render for AfkRowHost {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(voice::channel_people(&self.0, window, cx))
+    }
+}
+
+/// Live bug T8 (Jonas 2026-12-04, "you're not visible in the AFK channel"), on a real instance: a window that has read
+/// nothing of the server's AFK list draws the AFK row, and the row reads it; bob then goes AFK, op 55 brings it, and the
+/// row lists him.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn the_afk_row_reads_the_away_list_and_lists_who_goes_away(cx: &mut TestAppContext) {
+    let w = call_world("t-afk-row");
+    let community = w
+        .alice
+        .state()
+        .borrow()
+        .channel(w.voice)
+        .expect("the voice channel")
+        .community_id;
+    let builtin = |c: &Channel| {
+        c.community_id == community
+            && c.kind == 1
+            && dilla_client::features::ring::is_builtin_afk(c.id, c.position.into(), None)
+    };
+    let afk =
+        w.rt.block_on(until(&w.alice, "the AFK channel is listed", |s| {
+            s.channels.iter().any(builtin)
+        }))
+        .channels
+        .iter()
+        .find(|c| builtin(c))
+        .cloned()
+        .expect("the AFK channel");
+    assert!(
+        !w.alice.state().borrow().ring.afk.contains_key(&community),
+        "nothing has read the AFK list yet"
+    );
+    cx.update(dilla_desktop::install);
+    let win = cx.add_window({
+        let afk = afk.clone();
+        move |_, _| AfkRowHost(afk)
+    });
+    let id = win.window_id();
+    let vcx = &mut VisualTestContext::from_window(win.into(), cx);
+    let resync = |vcx: &mut VisualTestContext| {
+        let s = w.alice.state().borrow().clone();
+        vcx.update(|window, cx| {
+            voice::sync(id, s, Some(&w.alice), cx);
+            window.refresh();
+        });
+        vcx.run_until_parked();
+    };
+    resync(vcx);
+    w.rt.block_on(until(&w.alice, "the AFK row reads the AFK list", |s| {
+        s.ring
+            .afk
+            .get(&community)
+            .is_some_and(|a| a.channel == Some(afk.id))
+    }));
+    let bob = w.bob.state().borrow().account.user_id.expect("bob's id");
+    w.rt.block_on(async { w.bob.ring().go_afk(community).await })
+        .expect("the answer")
+        .expect("bob goes AFK");
+    w.rt.block_on(until(&w.alice, "op 55 lists bob away", |s| {
+        s.ring.is_away(community, bob)
+    }));
+    resync(vcx);
+    let row: &'static str = format!("voice-person-row-{}", bob.hex()).leak();
+    assert!(vcx.debug_bounds(row).is_some(), "the AFK row lists bob");
+    let word: &'static str = format!("voice-person-away-{}", bob.hex()).leak();
+    assert!(vcx.debug_bounds(word).is_some(), "with the word away");
+}
