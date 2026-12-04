@@ -158,26 +158,40 @@ ORDER BY blob_refs.created, blob_refs.channel_id, blob_refs.blob_id
 LIMIT sqlc.arg(max_rows)::bigint;
 
 -- name: PutBackup :exec
--- One row per (user, kind, device, chunk); a re-upload of the same chunk replaces it.
-INSERT INTO backups (user_id, kind, device_id, chunk_seq, blob_id, manifest_sig, created)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+-- One row per (user, kind, device, chunk); a re-upload of the same chunk replaces it. The caller
+-- decides the version (Part C: compare-and-swap for kinds 3 to 7, under the user lock).
+INSERT INTO backups (user_id, kind, device_id, chunk_seq, blob_id, manifest_sig, created, version)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (user_id, kind, device_id, chunk_seq) DO UPDATE SET
-  blob_id = excluded.blob_id, manifest_sig = excluded.manifest_sig, created = excluded.created;
+  blob_id = excluded.blob_id, manifest_sig = excluded.manifest_sig, created = excluded.created,
+  version = excluded.version;
 
 -- name: ListBackups :many
-SELECT user_id, kind, device_id, chunk_seq, blob_id, manifest_sig, created
+SELECT user_id, kind, device_id, chunk_seq, blob_id, manifest_sig, created, version
 FROM backups WHERE user_id = $1 AND kind = $2
 ORDER BY device_id, chunk_seq;
 
 -- name: InsertBackup :exec
 -- dilla-web-2a (L-SQL-21, F3, Q27): the root object is written once. No ON CONFLICT: a taken
 -- (user_id, kind, device_id, chunk_seq) is a unique violation, which the adapters map to ErrConflict.
-INSERT INTO backups (user_id, kind, device_id, chunk_seq, blob_id, manifest_sig, created)
-VALUES ($1, $2, $3, $4, $5, $6, $7);
+INSERT INTO backups (user_id, kind, device_id, chunk_seq, blob_id, manifest_sig, created, version)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
 
 -- name: GetBackup :one
-SELECT user_id, kind, device_id, chunk_seq, blob_id, manifest_sig, created
+SELECT user_id, kind, device_id, chunk_seq, blob_id, manifest_sig, created, version
 FROM backups WHERE user_id = $1 AND kind = $2 AND device_id = $3 AND chunk_seq = $4;
+
+-- name: ListBackupIndex :many
+-- Part C: GET /v1/backups/index, the user's kinds 2 to 7 by kind, device and chunk, each with its
+-- blob's size. LEFT JOIN: a row whose blob row is missing is listed with no size, never dropped.
+SELECT k.user_id, k.kind, k.device_id, k.chunk_seq, k.blob_id, k.manifest_sig, k.created, k.version, b.size
+FROM backups k LEFT JOIN blobs b ON b.blob_id = k.blob_id
+WHERE k.user_id = sqlc.arg(user_id) AND k.kind BETWEEN 2 AND 7
+ORDER BY k.kind, k.device_id, k.chunk_seq;
+
+-- name: DeleteBackup :execrows
+-- Part C: DELETE /v1/backups/2/{chunk_seq}, one row by its full key.
+DELETE FROM backups WHERE user_id = $1 AND kind = $2 AND device_id = $3 AND chunk_seq = $4;
 
 -- name: BackupRefersToBlob :one
 -- COUNT, not EXISTS, for the reason GetBlobTombstone gives.

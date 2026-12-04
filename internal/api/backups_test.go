@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +22,8 @@ import (
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/clock"
 	"github.com/dilla-chat/dilla/internal/config"
+	"github.com/dilla-chat/dilla/internal/gateway"
+	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
 )
@@ -39,6 +45,7 @@ func newBackupAPI(t *testing.T, tune func(*config.Config)) (http.Handler, api.De
 // existing device, protocol/02 item 2) and provisional (purpose 2).
 type backupTokens struct {
 	user                           store.UserRow
+	device                         store.DeviceRow
 	enrolled, pending, provisional string
 }
 
@@ -66,6 +73,7 @@ func backupSessions(t *testing.T, d api.Deps) backupTokens {
 	}
 	return backupTokens{
 		user:        u,
+		device:      dev,
 		enrolled:    establish(auth.PurposeSession, nil, auth.ScopeEnrolled),
 		pending:     establish(auth.PurposeSession, []byte(d.Assertions.Issue(u.ID, 0)), auth.ScopePending),
 		provisional: establish(auth.PurposeProvisional, nil, auth.ScopeProvisional),
@@ -303,7 +311,9 @@ func TestThePendingSessionReachesTheTwoReadsOnly(t *testing.T) {
 		http.StatusNotFound, "E_NOT_FOUND")
 }
 
-// L-HTTP-50, -52, Q27: only kinds 0 and 1 at chunk 0 exist at wire 1; kind 2 is not served.
+// L-HTTP-50, -52, Q27: kinds 0 and 1 exist at chunk 0 only. Changed by Part C wave 1: kinds 2 to 7
+// are served too (TestBackupKindsTwoToSevenAreServed), and a kind 2 chunk is never chunk 0, so the
+// paths below stay 404, as do a kind past 7 and every non-canonical number.
 func TestOnlyKindsZeroAndOneAtChunkZeroExist(t *testing.T) {
 	h, d := newBackupAPI(t, nil)
 	s := backupSessions(t, d)
@@ -317,6 +327,8 @@ func TestOnlyKindsZeroAndOneAtChunkZeroExist(t *testing.T) {
 	for _, path := range []string{
 		"/v1/backups/2/0", "/v1/backups/0/1", "/v1/backups/1/7", "/v1/backups/00/0",
 		"/v1/backups/x/0", "/v1/backups/0/-1", "/v1/backups/1/00",
+		"/v1/backups/8/0", "/v1/backups/3/1", "/v1/backups/2/01", "/v1/backups/2/-1",
+		"/v1/backups/2/9223372036854775808", "/v1/backups/9/0", "/v1/backups/+2/1",
 	} {
 		wantRefusal(t, "PUT "+path, backupReq(t, h, http.MethodPut, path, s.enrolled, body), http.StatusNotFound, "E_NOT_FOUND")
 		wantRefusal(t, "GET "+path, backupReq(t, h, http.MethodGet, path, s.enrolled, nil), http.StatusNotFound, "E_NOT_FOUND")
@@ -328,14 +340,16 @@ func TestOnlyKindsZeroAndOneAtChunkZeroExist(t *testing.T) {
 	}
 }
 
-// L-HTTP-53, Q27: DELETE is mounted and answers 501 E_INTERNAL with an empty detail.
+// L-HTTP-53, Q27: DELETE is mounted and answers 501 E_INTERNAL with an empty detail. Changed by
+// Part C wave 1: a kind 2 chunk is deleted (TestDeletingAnotherUsersChunkIsNotFound); every other
+// kind stays 501.
 func TestDeletingABackupIsNotServed(t *testing.T) {
 	h, d := newBackupAPI(t, nil)
 	s := backupSessions(t, d)
 	now := uint64(d.Clock.Now().Unix())
 	root := rootObject(t, 0x61)
 	wantStored(t, "PUT root", putObject(t, h, "0", s.enrolled, root), http.StatusCreated, root)
-	for _, path := range []string{"/v1/backups/0/0", "/v1/backups/1/0", "/v1/backups/2/0"} {
+	for _, path := range []string{"/v1/backups/0/0", "/v1/backups/1/0", "/v1/backups/3/0", "/v1/backups/7/0"} {
 		rec := backupReq(t, h, http.MethodDelete, path, s.enrolled, nil)
 		wantRefusal(t, "DELETE "+path, rec, http.StatusNotImplemented, "E_INTERNAL")
 		if out := cborArray(t, rec); len(out) < 2 || out[1] != "" {
@@ -650,4 +664,513 @@ func TestAStoredObjectThatCannotBeReadIsAServerFault(t *testing.T) {
 	}
 	wantRefusal(t, "GET a root whose file is gone", backupReq(t, h, http.MethodGet, "/v1/backups/0/0", s.enrolled, nil),
 		http.StatusInternalServerError, "E_INTERNAL")
+}
+
+// ---------------------------------------------------------------- Part C wave 1: kinds 2 to 7
+
+// accountChangedFake records the op 13 nudges PUT /v1/backups hands the gateway.
+type accountChangedFake struct {
+	mu    sync.Mutex
+	calls []accountChangedCall
+}
+
+type accountChangedCall struct {
+	user, except id.ID
+	frame        gateway.Frame
+}
+
+func (f *accountChangedFake) DeliverUserExcept(user, except id.ID, fr gateway.Frame) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, accountChangedCall{user: user, except: except, frame: fr})
+}
+
+func (f *accountChangedFake) taken() []accountChangedCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.calls
+	f.calls = nil
+	return out
+}
+
+// newSyncAPI is newBackupAPI with the op 13 gateway fake wired.
+func newSyncAPI(t *testing.T, tune func(*config.Config)) (http.Handler, api.Deps, *accountChangedFake) {
+	t.Helper()
+	gw := &accountChangedFake{}
+	h, d := newTestAPIFull(t, func(c *config.Config) {
+		c.Limits.Rate.ReadBurst, c.Limits.Rate.WriteBurst = 1000, 1000
+		if tune != nil {
+			tune(c)
+		}
+	}, func(d *api.Deps) { d.AccountChanged = gw })
+	return h, d, gw
+}
+
+// sameUserDevice adds a second device to the user and answers it with an enrolled session.
+func sameUserDevice(t *testing.T, d api.Deps, user store.UserRow) (store.DeviceRow, string) {
+	t.Helper()
+	ctx := t.Context()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := d.Clock.Now().Unix()
+	dev := store.DeviceRow{ID: id.New(), UserID: user.ID, DSKPub: pub, CredentialBlob: []byte{1}, VerifiedAt: &now, LastSeen: now, Created: now}
+	if err := d.Repo.CreateDevice(ctx, dev); err != nil {
+		t.Fatalf("CreateDevice: %v", err)
+	}
+	nonce, _, err := d.Sessions.Challenge(ctx, dev.ID)
+	if err != nil {
+		t.Fatalf("Challenge: %v", err)
+	}
+	pre := auth.SessionPreimage(d.Sessions.InstanceID(), dev.ID, nonce, auth.PurposeSession)
+	tok, err := d.Sessions.Establish(ctx, auth.EstablishRequest{DeviceID: dev.ID, Nonce: nonce, Purpose: auth.PurposeSession, Sig: ed25519.Sign(priv, pre)})
+	if err != nil {
+		t.Fatalf("Establish: %v", err)
+	}
+	return dev, tok.Token
+}
+
+// putWith is a backup PUT carrying one precondition header (none when name is empty).
+func putWith(t *testing.T, h http.Handler, path, token string, object []byte, name, value string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, path, bytes.NewReader(mustCBOR(t, []any{object})))
+	req.Header.Set("Content-Type", "application/cbor")
+	req.Header.Set("Authorization", "Bearer "+token)
+	if name != "" {
+		req.Header.Set(name, value)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func putFirst(t *testing.T, h http.Handler, kind, token string, object []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	return putWith(t, h, "/v1/backups/"+kind+"/0", token, object, "If-None-Match", "*")
+}
+
+func putOver(t *testing.T, h http.Handler, kind, token string, object []byte, version uint64) *httptest.ResponseRecorder {
+	t.Helper()
+	return putWith(t, h, "/v1/backups/"+kind+"/0", token, object, "If-Match", `"`+strconv.FormatUint(version, 10)+`"`)
+}
+
+// wantVersioned asserts a kinds 2 to 7 PUT's answer: [SHA-256(object), len(object), version].
+func wantVersioned(t *testing.T, what string, rec *httptest.ResponseRecorder, status int, object []byte, version uint64) {
+	t.Helper()
+	if rec.Code != status {
+		t.Fatalf("%s = %d, want %d; body %x", what, rec.Code, status, rec.Body.Bytes())
+	}
+	if out := cborArray(t, rec); !reflect.DeepEqual(out, []any{objectID(object), uint64(len(object)), version}) {
+		t.Fatalf("%s body = %v, want [blob_id, %d, %d]", what, out, len(object), version)
+	}
+}
+
+// wantConflict asserts 409 E_BACKUP_CONFLICT whose extra element is the stored version.
+func wantConflict(t *testing.T, what string, rec *httptest.ResponseRecorder, current uint64) {
+	t.Helper()
+	wantRefusal(t, what, rec, http.StatusConflict, "E_BACKUP_CONFLICT")
+	if out := cborArray(t, rec); len(out) != 4 || out[2] != nil || out[3] != current {
+		t.Fatalf("%s body = %v, want [code, detail, null, %d]", what, out, current)
+	}
+}
+
+// Every kind round-trips. A chunk (kind 2) is addressed by its device; a section (kinds 3 to 7)
+// is the user's own at chunk 0. GET of kinds 2 to 7 answers [object, created, version]; kinds 0
+// and 1 keep their two elements; kind 8 is not a kind.
+func TestBackupKindsTwoToSevenAreServed(t *testing.T) {
+	h, d, _ := newSyncAPI(t, nil)
+	s := backupSessions(t, d)
+	now := uint64(d.Clock.Now().Unix())
+	dev := s.device.ID.String()
+
+	chunk := sealedObject(t, 4<<20, 0x20) // the largest chunk: 4 MiB of ciphertext fits the 4 MiB + 1 KiB cap
+	wantVersioned(t, "PUT chunk 1", putWith(t, h, "/v1/backups/2/1", s.enrolled, chunk, "", ""), http.StatusCreated, chunk, 1)
+	rec := backupReq(t, h, http.MethodGet, "/v1/backups/2/1?device="+dev, s.pending, nil)
+	if out := cborArray(t, rec); rec.Code != http.StatusOK || !reflect.DeepEqual(out, []any{chunk, now, uint64(1)}) {
+		t.Fatalf("GET chunk 1 = %d, %d elements; want 200 [object, created, 1]", rec.Code, len(out))
+	}
+	wantRefusal(t, "a chunk over 4 MiB + 1 KiB", putWith(t, h, "/v1/backups/2/2", s.enrolled, sealedObject(t, 4<<20+1024, 0x21), "", ""),
+		http.StatusRequestEntityTooLarge, "E_TOO_LARGE")
+
+	caps := map[string]int{"3": 1 << 20, "4": 256 << 10, "5": 256 << 10, "6": 256 << 10, "7": 256 << 10}
+	for kind := 3; kind <= 7; kind++ {
+		k := strconv.Itoa(kind)
+		// Ciphertext of exactly the kind's nominal size fits: the array, bstr heads and nonce add
+		// under the 64 bytes each cap allows beyond it. 64 more bytes of ciphertext do not.
+		object := sealedObject(t, caps[k], byte(0x30+kind))
+		wantVersioned(t, "PUT kind "+k, putFirst(t, h, k, s.enrolled, object), http.StatusCreated, object, 1)
+		rec := backupReq(t, h, http.MethodGet, "/v1/backups/"+k+"/0", s.pending, nil)
+		if out := cborArray(t, rec); rec.Code != http.StatusOK || !reflect.DeepEqual(out, []any{object, now, uint64(1)}) {
+			t.Fatalf("GET kind %s = %d, %d elements; want 200 [object, created, 1]", k, rec.Code, len(out))
+		}
+		wantRefusal(t, "kind "+k+" over its cap", putOver(t, h, k, s.enrolled, sealedObject(t, caps[k]+64, byte(0x40+kind)), 1),
+			http.StatusRequestEntityTooLarge, "E_TOO_LARGE")
+	}
+	root, state := rootObject(t, 0x28), sealedObject(t, 64, 0x29)
+	wantStored(t, "PUT root", putObject(t, h, "0", s.enrolled, root), http.StatusCreated, root)
+	wantStored(t, "PUT state", putObject(t, h, "1", s.enrolled, state), http.StatusCreated, state)
+	for path, object := range map[string][]byte{"/v1/backups/0/0": root, "/v1/backups/1/0": state} {
+		rec := backupReq(t, h, http.MethodGet, path, s.enrolled, nil)
+		if out := cborArray(t, rec); rec.Code != http.StatusOK || !reflect.DeepEqual(out, []any{object, now}) {
+			t.Fatalf("GET %s = %d %v, want the two-element answer", path, rec.Code, out)
+		}
+	}
+	for _, path := range []string{"/v1/backups/8/0", "/v1/backups/8/1"} {
+		wantRefusal(t, "PUT "+path, putWith(t, h, path, s.enrolled, state, "If-None-Match", "*"), http.StatusNotFound, "E_NOT_FOUND")
+		wantRefusal(t, "GET "+path, backupReq(t, h, http.MethodGet, path, s.enrolled, nil), http.StatusNotFound, "E_NOT_FOUND")
+	}
+	// A chunk is read by its device: a GET with none, or with a malformed one, is refused, and a
+	// section takes none.
+	wantRefusal(t, "GET a chunk with no device", backupReq(t, h, http.MethodGet, "/v1/backups/2/1", s.enrolled, nil),
+		http.StatusBadRequest, "E_INVALID_REQUEST")
+	wantRefusal(t, "GET a chunk with a malformed device", backupReq(t, h, http.MethodGet, "/v1/backups/2/1?device=XYZ", s.enrolled, nil),
+		http.StatusBadRequest, "E_INVALID_REQUEST")
+	wantRefusal(t, "GET a section naming a device", backupReq(t, h, http.MethodGet, "/v1/backups/4/0?device="+dev, s.enrolled, nil),
+		http.StatusBadRequest, "E_INVALID_REQUEST")
+	wantRefusal(t, "PUT a chunk naming a device", putWith(t, h, "/v1/backups/2/3?device="+dev, s.enrolled, state, "", ""),
+		http.StatusBadRequest, "E_INVALID_REQUEST")
+}
+
+// Kinds 3 to 7 are compare-and-swap: no precondition is 428; If-None-Match: * on a stored section
+// and If-Match of another version are 409 E_BACKUP_CONFLICT carrying the stored version. A
+// replacement answers the stored version plus one, and the bytes it replaced are deleted at once.
+func TestASectionWriteNeedsAPrecondition(t *testing.T) {
+	h, d, _ := newSyncAPI(t, nil)
+	s := backupSessions(t, d)
+	ctx := t.Context()
+	a, b, c := sealedObject(t, 300, 0x51), sealedObject(t, 310, 0x52), sealedObject(t, 320, 0x53)
+
+	wantRefusal(t, "a section PUT with no precondition", putWith(t, h, "/v1/backups/4/0", s.enrolled, a, "", ""),
+		http.StatusPreconditionRequired, "E_INVALID_REQUEST")
+	for _, hv := range [][2]string{{"If-Match", "1"}, {"If-Match", `"x"`}, {"If-Match", `"01"`}, {"If-Match", "*"}, {"If-None-Match", `"1"`}} {
+		wantRefusal(t, hv[0]+": "+hv[1], putWith(t, h, "/v1/backups/4/0", s.enrolled, a, hv[0], hv[1]),
+			http.StatusBadRequest, "E_INVALID_REQUEST")
+	}
+	wantConflict(t, "If-Match on a section never written", putOver(t, h, "4", s.enrolled, a, 1), 0)
+	wantNothingStored(t, d, s.user, 4, a)
+
+	wantVersioned(t, "the first write", putFirst(t, h, "4", s.enrolled, a), http.StatusCreated, a, 1)
+	wantConflict(t, "If-None-Match: * on a stored section", putFirst(t, h, "4", s.enrolled, b), 1)
+	wantConflict(t, "If-Match of a version not stored", putOver(t, h, "4", s.enrolled, b, 2), 1)
+	if _, err := d.Blobs.Stat(objectID(b)); !errors.Is(err, blob.ErrNotFound) {
+		t.Fatalf("a refused section's bytes: %v, want them removed", err)
+	}
+	wantVersioned(t, "If-Match of the stored version", putOver(t, h, "4", s.enrolled, b, 1), http.StatusOK, b, 2)
+	if _, err := d.Repo.GetBlob(ctx, objectID(a)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the replaced section's blobs row: %v, want ErrNotFound", err)
+	}
+	if _, err := d.Blobs.Stat(objectID(a)); !errors.Is(err, blob.ErrNotFound) {
+		t.Fatalf("the replaced section's file: %v, want blob.ErrNotFound", err)
+	}
+	wantConflict(t, "the old version again", putOver(t, h, "4", s.enrolled, c, 1), 2)
+	// Sections are separate: kind 5 starts at its own first write.
+	wantVersioned(t, "kind 5's first write", putFirst(t, h, "5", s.enrolled, c), http.StatusCreated, c, 1)
+	if row, err := d.Repo.GetBackup(ctx, s.user.ID, 4, id.ID{}, 0); err != nil || row.Version != 2 || !bytes.Equal(row.BlobID, objectID(b)) {
+		t.Fatalf("kind 4 = %+v, %v; want b at version 2", row, err)
+	}
+}
+
+// Two devices race one section from the same version: exactly one wins with the next version, the
+// other is 409 with it, and of the objects only the winner's is left on disk. Eight rounds, on
+// both engines (DILLA_TEST_PG adds Postgres, where the users-row lock is what serialises them).
+func TestTwoDevicesRacingOneSectionOneWins(t *testing.T) {
+	engines := map[string]store.Repository{"sqlite": newAPIRepo(t)}
+	if pg, ok := policyEngines(t)["postgres"]; ok {
+		engines["postgres"] = pg
+	}
+	for engine, repo := range engines {
+		t.Run(engine, func(t *testing.T) {
+			gw := &accountChangedFake{}
+			h, d := newTestAPIFullWithRepo(t, repo, func(c *config.Config) {
+				c.Limits.Rate.ReadBurst, c.Limits.Rate.WriteBurst = 1000, 1000
+			}, func(d *api.Deps) { d.AccountChanged = gw })
+			s := backupSessions(t, d)
+			_, other := sameUserDevice(t, d, s.user)
+			stored := sealedObject(t, 200, 0x60)
+			wantVersioned(t, "the first write", putFirst(t, h, "6", s.enrolled, stored), http.StatusCreated, stored, 1)
+			gw.taken()
+			for round := uint64(1); round <= 8; round++ {
+				objects := [2][]byte{sealedObject(t, 210, byte(2*round)), sealedObject(t, 220, byte(2*round+1))}
+				tokens := [2]string{s.enrolled, other}
+				var recs [2]*httptest.ResponseRecorder
+				var wg sync.WaitGroup
+				for i := range 2 {
+					wg.Go(func() {
+						req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/v1/backups/6/0", bytes.NewReader(mustCBOR(t, []any{objects[i]})))
+						req.Header.Set("Content-Type", "application/cbor")
+						req.Header.Set("Authorization", "Bearer "+tokens[i])
+						req.Header.Set("If-Match", `"`+strconv.FormatUint(round, 10)+`"`)
+						recs[i] = httptest.NewRecorder()
+						h.ServeHTTP(recs[i], req)
+					})
+				}
+				wg.Wait()
+				win, lose := 0, 1
+				if recs[0].Code != http.StatusOK {
+					win, lose = 1, 0
+				}
+				wantVersioned(t, "the winner", recs[win], http.StatusOK, objects[win], round+1)
+				wantConflict(t, "the loser", recs[lose], round+1)
+				for what, object := range map[string][]byte{"the replaced object": stored, "the loser's object": objects[lose]} {
+					if _, err := d.Blobs.Stat(objectID(object)); !errors.Is(err, blob.ErrNotFound) {
+						t.Fatalf("round %d: %s is still on disk: %v", round, what, err)
+					}
+				}
+				if _, err := d.Blobs.Stat(objectID(objects[win])); err != nil {
+					t.Fatalf("round %d: the winner's object: %v", round, err)
+				}
+				if row, err := d.Repo.GetBackup(t.Context(), s.user.ID, 6, id.ID{}, 0); err != nil || row.Version != round+1 || !bytes.Equal(row.BlobID, objectID(objects[win])) {
+					t.Fatalf("round %d: kind 6 = %+v, %v; want the winner at version %d", round, row, err, round+1)
+				}
+				if calls := gw.taken(); len(calls) != 1 {
+					t.Fatalf("round %d: %d nudges, want one for the winner", round, len(calls))
+				}
+				stored = objects[win]
+			}
+		})
+	}
+}
+
+// A chunk is insert-only per (user, writing device, chunk_seq): the same bytes again are 200,
+// different bytes 409 E_INVALID_REQUEST with the first kept. Another device of the user writes
+// its own chunk 1, and any device of the user reads either; another user's device is not found.
+func TestAChunkIsInsertOnlyPerDevice(t *testing.T) {
+	h, d, gw := newSyncAPI(t, nil)
+	s := backupSessions(t, d)
+	devB, tokB := sameUserDevice(t, d, s.user)
+	stranger := backupSessions(t, d)
+	now := uint64(d.Clock.Now().Unix())
+	a, b := sealedObject(t, 500, 0x71), sealedObject(t, 600, 0x72)
+
+	wantVersioned(t, "A's chunk 1", putWith(t, h, "/v1/backups/2/1", s.enrolled, a, "", ""), http.StatusCreated, a, 1)
+	wantVersioned(t, "A's chunk 1 again", putWith(t, h, "/v1/backups/2/1", s.enrolled, a, "", ""), http.StatusOK, a, 1)
+	wantRefusal(t, "other bytes as A's chunk 1", putWith(t, h, "/v1/backups/2/1", s.enrolled, b, "", ""),
+		http.StatusConflict, "E_INVALID_REQUEST")
+	wantVersioned(t, "B's chunk 1", putWith(t, h, "/v1/backups/2/1", tokB, b, "", ""), http.StatusCreated, b, 1)
+	// A chunk write takes no precondition; one that carries a header is still insert-only.
+	wantVersioned(t, "A's chunk 2 with If-None-Match", putWith(t, h, "/v1/backups/2/2", s.enrolled, b, "If-None-Match", "*"), http.StatusCreated, b, 1)
+
+	for _, c := range []struct {
+		device id.ID
+		token  string
+		object []byte
+	}{{s.device.ID, tokB, a}, {devB.ID, s.enrolled, b}, {s.device.ID, s.enrolled, a}} {
+		rec := backupReq(t, h, http.MethodGet, "/v1/backups/2/1?device="+c.device.String(), c.token, nil)
+		if out := cborArray(t, rec); rec.Code != http.StatusOK || !reflect.DeepEqual(out, []any{c.object, now, uint64(1)}) {
+			t.Fatalf("GET chunk 1 of %s = %d, want 200 with its bytes", c.device, rec.Code)
+		}
+	}
+	wantRefusal(t, "a stranger reading A's chunk", backupReq(t, h, http.MethodGet, "/v1/backups/2/1?device="+s.device.ID.String(), stranger.enrolled, nil),
+		http.StatusNotFound, "E_NOT_FOUND")
+	wantRefusal(t, "A reading a chunk A's device never wrote", backupReq(t, h, http.MethodGet, "/v1/backups/2/9?device="+s.device.ID.String(), s.enrolled, nil),
+		http.StatusNotFound, "E_NOT_FOUND")
+	if calls := gw.taken(); len(calls) != 0 {
+		t.Fatalf("chunk writes nudged %d times, want none (op 13 is for kinds 3 to 7)", len(calls))
+	}
+}
+
+// GET /v1/backups keeps its shape for alpha.9's strict decoder: kinds 0 and 1 only, four elements
+// each, whatever kinds 2 to 7 hold.
+func TestTheLegacyListStillListsOnlyRootAndState(t *testing.T) {
+	h, d, _ := newSyncAPI(t, nil)
+	s := backupSessions(t, d)
+	now := uint64(d.Clock.Now().Unix())
+	root, state := rootObject(t, 0x81), sealedObject(t, 90, 0x82)
+	wantStored(t, "PUT root", putObject(t, h, "0", s.enrolled, root), http.StatusCreated, root)
+	wantStored(t, "PUT state", putObject(t, h, "1", s.enrolled, state), http.StatusCreated, state)
+	wantVersioned(t, "PUT chunk", putWith(t, h, "/v1/backups/2/1", s.enrolled, sealedObject(t, 80, 0x83), "", ""), http.StatusCreated, sealedObject(t, 80, 0x83), 1)
+	for kind := 3; kind <= 7; kind++ {
+		object := sealedObject(t, 70, byte(0x84+kind))
+		wantVersioned(t, "PUT kind "+strconv.Itoa(kind), putFirst(t, h, strconv.Itoa(kind), s.enrolled, object), http.StatusCreated, object, 1)
+	}
+	rec := backupReq(t, h, http.MethodGet, "/v1/backups", s.enrolled, nil)
+	want := []any{
+		[]any{uint64(0), uint64(0), uint64(103), now},
+		[]any{uint64(1), uint64(0), uint64(len(state)), now},
+	}
+	if out := cborArray(t, rec); rec.Code != http.StatusOK || !reflect.DeepEqual(out, want) {
+		t.Fatalf("GET /v1/backups = %d %v, want only the root and the state", rec.Code, out)
+	}
+}
+
+// GET /v1/backups/index is a socket route (enrolled or pending) listing kinds 2 to 7 as
+// [kind, device_id, chunk_seq, size, created, version], by kind, then device, then chunk.
+func TestTheIndexListsArchiveAndSections(t *testing.T) {
+	h, d, _ := newSyncAPI(t, nil)
+	s := backupSessions(t, d)
+	devB, tokB := sameUserDevice(t, d, s.user)
+	clk := d.Clock.(*clock.Fake)
+	t0 := uint64(clk.Now().Unix())
+	m := muxOf(t, h)
+	if !slices.Contains(m.SocketPatterns(), "GET /v1/backups/index") || slices.Contains(m.Patterns(), "GET /v1/backups/index") {
+		t.Fatal("GET /v1/backups/index is not a socket-only route")
+	}
+
+	rec := backupReq(t, h, http.MethodGet, "/v1/backups/index", s.pending, nil)
+	if out := cborArray(t, rec); rec.Code != http.StatusOK || out == nil || len(out) != 0 {
+		t.Fatalf("the index with nothing stored = %d %v, want 200 []", rec.Code, out)
+	}
+	root := rootObject(t, 0x91)
+	wantStored(t, "PUT root", putObject(t, h, "0", s.enrolled, root), http.StatusCreated, root)
+	chunks := map[string][]byte{"A1": sealedObject(t, 40, 0x92), "A2": sealedObject(t, 41, 0x93), "B1": sealedObject(t, 42, 0x94)}
+	putWith(t, h, "/v1/backups/2/2", s.enrolled, chunks["A2"], "", "")
+	putWith(t, h, "/v1/backups/2/1", tokB, chunks["B1"], "", "")
+	putWith(t, h, "/v1/backups/2/1", s.enrolled, chunks["A1"], "", "")
+	manifest, settings := sealedObject(t, 50, 0x95), sealedObject(t, 51, 0x96)
+	putFirst(t, h, "3", s.enrolled, manifest)
+	clk.Advance(time.Minute)
+	settings2 := sealedObject(t, 52, 0x97)
+	putFirst(t, h, "4", tokB, settings)
+	wantVersioned(t, "settings again", putOver(t, h, "4", s.enrolled, settings2, 1), http.StatusOK, settings2, 2)
+
+	first, second := s.device.ID, devB.ID
+	firstA := true
+	if bytes.Compare(first[:], second[:]) > 0 {
+		first, second, firstA = second, first, false
+	}
+	type entry struct {
+		dev  id.ID
+		seq  uint64
+		name string
+	}
+	order := []entry{{first, 1, "A1"}, {first, 2, "A2"}, {second, 1, "B1"}}
+	if !firstA {
+		order = []entry{{first, 1, "B1"}, {second, 1, "A1"}, {second, 2, "A2"}}
+	}
+	var want []any
+	for _, e := range order {
+		want = append(want, []any{uint64(2), e.dev[:], e.seq, uint64(len(chunks[e.name])), t0, uint64(1)})
+	}
+	want = append(want,
+		[]any{uint64(3), make([]byte, 16), uint64(0), uint64(len(manifest)), t0, uint64(1)},
+		[]any{uint64(4), make([]byte, 16), uint64(0), uint64(len(settings2)), t0 + 60, uint64(2)},
+	)
+	for _, tok := range []string{s.enrolled, s.pending, tokB} {
+		rec := backupReq(t, h, http.MethodGet, "/v1/backups/index", tok, nil)
+		if out := cborArray(t, rec); rec.Code != http.StatusOK || !reflect.DeepEqual(out, want) {
+			t.Fatalf("the index = %d %v,\nwant %v", rec.Code, out, want)
+		}
+	}
+	stranger := backupSessions(t, d)
+	if out := cborArray(t, backupReq(t, h, http.MethodGet, "/v1/backups/index", stranger.enrolled, nil)); len(out) != 0 {
+		t.Fatalf("a stranger's index = %v, want []", out)
+	}
+	wantRefusal(t, "a provisional index", backupReq(t, h, http.MethodGet, "/v1/backups/index", s.provisional, nil),
+		http.StatusForbidden, "E_PROVISIONAL_OUTSIDE_PAIRING")
+}
+
+// A committed PUT of kinds 3 to 7 sends op 13 account_changed [kind, version] to the user's other
+// devices, never the writing one; a refused write, a chunk, the root and the state object do not.
+func TestASectionWriteNudgesOnlyTheOtherDevices(t *testing.T) {
+	h, d, gw := newSyncAPI(t, nil)
+	s := backupSessions(t, d)
+	_, tokB := sameUserDevice(t, d, s.user)
+	nudged := func(what string, kind, version uint64) {
+		t.Helper()
+		calls := gw.taken()
+		if len(calls) != 1 {
+			t.Fatalf("%s: %d nudges, want 1", what, len(calls))
+		}
+		c := calls[0]
+		var payload []uint64
+		if err := cborx.Unmarshal(c.frame.Payload, &payload); err != nil {
+			t.Fatalf("%s: payload: %v", what, err)
+		}
+		if c.user != s.user.ID || c.except != s.device.ID || c.frame.Op != gateway.OpAccountChanged || c.frame.Replay ||
+			c.frame.GroupID != nil || !reflect.DeepEqual(payload, []uint64{kind, version}) {
+			t.Fatalf("%s: nudge %+v payload %v, want op 13 [%d, %d] to the user's devices but the writer's", what, c, payload, kind, version)
+		}
+	}
+	quiet := func(what string) {
+		t.Helper()
+		if calls := gw.taken(); len(calls) != 0 {
+			t.Fatalf("%s: %d nudges, want none", what, len(calls))
+		}
+	}
+	a, b := sealedObject(t, 60, 0xa1), sealedObject(t, 61, 0xa2)
+	putFirst(t, h, "5", s.enrolled, a)
+	nudged("the first read-marker write", 5, 1)
+	putOver(t, h, "5", s.enrolled, b, 1)
+	nudged("a read-marker replacement", 5, 2)
+	wantConflict(t, "a stale write", putOver(t, h, "5", s.enrolled, a, 1), 2)
+	quiet("a refused write")
+	putWith(t, h, "/v1/backups/5/0", s.enrolled, a, "", "")
+	quiet("a write with no precondition")
+	putWith(t, h, "/v1/backups/2/1", s.enrolled, a, "", "")
+	quiet("a chunk")
+	putObject(t, h, "0", s.enrolled, rootObject(t, 0xa3))
+	putObject(t, h, "1", s.enrolled, b)
+	quiet("the root and the state object")
+	// The other device's write nudges the first device and skips its own.
+	putFirst(t, h, "7", tokB, a)
+	calls := gw.taken()
+	if len(calls) != 1 || calls[0].except == s.device.ID || calls[0].user != s.user.ID {
+		t.Fatalf("B's write nudged %+v, want one nudge skipping B", calls)
+	}
+}
+
+// DELETE /v1/backups/2/{chunk_seq}?device= removes a chunk of the session's own user, from any of
+// its devices, and frees its bytes at once; another user's chunk is not found and stays.
+func TestDeletingAnotherUsersChunkIsNotFound(t *testing.T) {
+	h, d, _ := newSyncAPI(t, nil)
+	s := backupSessions(t, d)
+	devB, tokB := sameUserDevice(t, d, s.user)
+	stranger := backupSessions(t, d)
+	ctx := t.Context()
+	mine, theirs := sealedObject(t, 70, 0xb1), sealedObject(t, 71, 0xb2)
+	wantVersioned(t, "B's chunk", putWith(t, h, "/v1/backups/2/1", tokB, mine, "", ""), http.StatusCreated, mine, 1)
+	wantVersioned(t, "a stranger's chunk", putWith(t, h, "/v1/backups/2/1", stranger.enrolled, theirs, "", ""), http.StatusCreated, theirs, 1)
+
+	path := "/v1/backups/2/1?device=" + stranger.device.ID.String()
+	wantRefusal(t, "deleting a stranger's chunk", backupReq(t, h, http.MethodDelete, path, s.enrolled, nil), http.StatusNotFound, "E_NOT_FOUND")
+	if _, err := d.Repo.GetBackup(ctx, stranger.user.ID, 2, stranger.device.ID, 1); err != nil {
+		t.Fatalf("the stranger's chunk after the refusal: %v", err)
+	}
+	if _, err := d.Blobs.Stat(objectID(theirs)); err != nil {
+		t.Fatalf("the stranger's bytes after the refusal: %v", err)
+	}
+	wantRefusal(t, "deleting with no device", backupReq(t, h, http.MethodDelete, "/v1/backups/2/1", s.enrolled, nil), http.StatusBadRequest, "E_INVALID_REQUEST")
+	wantRefusal(t, "a pending delete", backupReq(t, h, http.MethodDelete, "/v1/backups/2/1?device="+devB.ID.String(), s.pending, nil),
+		http.StatusForbidden, "E_FORBIDDEN")
+
+	// A deletes B's chunk: same user, any device.
+	rec := backupReq(t, h, http.MethodDelete, "/v1/backups/2/1?device="+devB.ID.String(), s.enrolled, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("deleting the user's own chunk = %d %x, want 204", rec.Code, rec.Body.Bytes())
+	}
+	if _, err := d.Repo.GetBackup(ctx, s.user.ID, 2, devB.ID, 1); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the deleted chunk's row: %v, want ErrNotFound", err)
+	}
+	if _, err := d.Repo.GetBlob(ctx, objectID(mine)); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the deleted chunk's blobs row: %v, want ErrNotFound", err)
+	}
+	if _, err := d.Blobs.Stat(objectID(mine)); !errors.Is(err, blob.ErrNotFound) {
+		t.Fatalf("the deleted chunk's file: %v, want blob.ErrNotFound", err)
+	}
+	wantRefusal(t, "deleting it again", backupReq(t, h, http.MethodDelete, "/v1/backups/2/1?device="+devB.ID.String(), s.enrolled, nil),
+		http.StatusNotFound, "E_NOT_FOUND")
+}
+
+// Kinds 4 to 7 spend the writing device's daily state budget (StateMeter); kinds 2 and 3 spend the
+// user's upload budget, as the root does.
+func TestSectionsSpendTheDeviceBudgetAndTheArchiveTheUploadBudget(t *testing.T) {
+	_, d, _ := newSyncAPI(t, func(c *config.Config) { c.Blobs.UploadBytesPerDay = 2000 })
+	d.StateMeter = api.NewStateMeter(d.Clock, 1000)
+	m := server.NewMux()
+	api.Register(m, d)
+	s := backupSessions(t, d)
+	_, tokB := sameUserDevice(t, d, s.user)
+	section := sealedObject(t, 700, 0xc1)
+	wantVersioned(t, "a section within the device budget", putFirst(t, m, "4", s.enrolled, section), http.StatusCreated, section, 1)
+	wantRefusal(t, "a section past the device budget", putOver(t, m, "4", s.enrolled, sealedObject(t, 700, 0xc2), 1),
+		http.StatusTooManyRequests, "E_RATE_LIMITED")
+	// Another device of the user keeps its own budget.
+	next := sealedObject(t, 700, 0xc3)
+	wantVersioned(t, "another device's section", putOver(t, m, "4", tokB, next, 1), http.StatusOK, next, 2)
+
+	chunk := sealedObject(t, 1200, 0xc4)
+	wantVersioned(t, "a chunk within the upload budget", putWith(t, m, "/v1/backups/2/1", s.enrolled, chunk, "", ""), http.StatusCreated, chunk, 1)
+	wantRefusal(t, "a manifest past the upload budget", putFirst(t, m, "3", tokB, sealedObject(t, 1200, 0xc5)),
+		http.StatusTooManyRequests, "E_RATE_LIMITED")
 }

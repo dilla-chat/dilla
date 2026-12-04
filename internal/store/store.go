@@ -1025,6 +1025,12 @@ type OpsBackups interface {
 	GetBackup(ctx context.Context, userID id.ID, kind int32, deviceID id.ID, chunkSeq int64) (BackupRow, error)
 	// BackupRefersToBlob reports whether any backups row of any user names the blob.
 	BackupRefersToBlob(ctx context.Context, blobID []byte) (bool, error)
+	// ListBackupIndex lists the user's rows of kinds 2 to 7 by kind, device and chunk, each with its
+	// blob's size (Part C, GET /v1/backups/index).
+	ListBackupIndex(ctx context.Context, userID id.ID) ([]BackupIndexRow, error)
+	// DeleteBackup removes one row by its full key; ErrNotFound when there is none (Part C,
+	// DELETE /v1/backups/2/{chunk_seq}).
+	DeleteBackup(ctx context.Context, userID id.ID, kind int32, deviceID id.ID, chunkSeq int64) error
 	// LockBlob takes the per-blob lock inside Tx: the blobs row FOR UPDATE on Postgres (the caller
 	// inserts it first if absent), a write claim on SQLite, whose one writer already serialises
 	// every write transaction. The attachment and backup recording transactions take it before

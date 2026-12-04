@@ -72,6 +72,8 @@ type Querier interface {
 	// P2-D18 (Plan 2 task 11): the admin purge removes every reference to the blob, in every
 	// channel, in one statement.
 	DeleteAllBlobRefs(ctx context.Context, arg DeleteAllBlobRefsParams) (int64, error)
+	// Part C: DELETE /v1/backups/2/{chunk_seq}, one row by its full key.
+	DeleteBackup(ctx context.Context, arg DeleteBackupParams) (int64, error)
 	DeleteBan(ctx context.Context, arg DeleteBanParams) (int64, error)
 	DeleteBlob(ctx context.Context, arg DeleteBlobParams) (int64, error)
 	DeleteBlobRef(ctx context.Context, arg DeleteBlobRefParams) error
@@ -212,6 +214,9 @@ type Querier interface {
 	ListAllProposals(ctx context.Context, arg ListAllProposalsParams) ([]MlsPendingProposals, error)
 	ListAppMessages(ctx context.Context, arg ListAppMessagesParams) ([]MlsAppMessages, error)
 	ListAudit(ctx context.Context, arg ListAuditParams) ([]AuditLog, error)
+	// Part C: GET /v1/backups/index, the user's kinds 2 to 7 by kind, device and chunk, each with its
+	// blob's size. LEFT JOIN: a row whose blob row is missing is listed with no size, never dropped.
+	ListBackupIndex(ctx context.Context, arg ListBackupIndexParams) ([]ListBackupIndexRow, error)
 	ListBackups(ctx context.Context, arg ListBackupsParams) ([]Backups, error)
 	ListBans(ctx context.Context, arg ListBansParams) ([]Bans, error)
 	ListBarredMembers(ctx context.Context, arg ListBarredMembersParams) ([]MlsMembers, error)
@@ -365,7 +370,8 @@ type Querier interface {
 	PurgeAllKeyPackages(ctx context.Context) (int64, error)
 	PurgeKeyPackagesKeepingLastResort(ctx context.Context) (int64, error)
 	PutAppMessage(ctx context.Context, arg PutAppMessageParams) error
-	// One row per (user, kind, device, chunk); a re-upload of the same chunk replaces it.
+	// One row per (user, kind, device, chunk); a re-upload of the same chunk replaces it. The caller
+	// decides the version (Part C: compare-and-swap for kinds 3 to 7, under the user lock).
 	PutBackup(ctx context.Context, arg PutBackupParams) error
 	// Bans (Plan 2 task 4, 00007_bans.sql).
 	PutBan(ctx context.Context, arg PutBanParams) error

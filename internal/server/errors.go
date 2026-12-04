@@ -87,6 +87,10 @@ const (
 	// CodeBotNotMovable is 409: a moderator's move (POST …/voice/{user_id}/move) names the managed Bot, whose
 	// runtime does not follow a move. Nothing is cut; disconnect or mute the Bot instead.
 	CodeBotNotMovable Code = "E_BOT_NOT_MOVABLE"
+	// CodeBackupConflict is 409 with one extra element, the stored version (Part C): a
+	// compare-and-swap PUT of backup kinds 3 to 7 whose If-Match or If-None-Match does not hold. The
+	// client fetches that version, merges, reseals and sends it again.
+	CodeBackupConflict Code = "E_BACKUP_CONFLICT"
 	// CodeProvisionalOutsidePairing is protocol/02 § Device sessions item 4:
 	// a provisional session reaching anything but its one pairing group.
 	CodeProvisionalOutsidePairing Code = "E_PROVISIONAL_OUTSIDE_PAIRING"
@@ -138,7 +142,7 @@ type Error struct {
 	Code         Code
 	Detail       string
 	RetryAfterMS *uint64
-	Extra        []any // appended after retry_after_ms; only four codes have any
+	Extra        []any // appended after retry_after_ms; only five codes have any
 	status       int   // set only where the status is not the code's default
 }
 
@@ -161,7 +165,8 @@ func (e *Error) Status() int {
 		return http.StatusForbidden
 	case CodeNotFound, CodeKeyPackagesExhausted:
 		return http.StatusNotFound
-	case CodeGroupExists, CodeCommitConflict, CodeRemovePending, CodeCallFull, CodeCallSharersFull, CodeCallNotAlone, CodeGroupClosed, CodeBotDuplicate, CodeNotBotChannel, CodeBotNotMovable:
+	case CodeGroupExists, CodeCommitConflict, CodeRemovePending, CodeCallFull, CodeCallSharersFull, CodeCallNotAlone, CodeGroupClosed, CodeBotDuplicate, CodeNotBotChannel, CodeBotNotMovable,
+		CodeBackupConflict:
 		return http.StatusConflict
 	case CodePruned, CodeInviteInvalid, CodeBotKeyStale:
 		return http.StatusGone
@@ -201,7 +206,13 @@ func WithStatus(status int, e *Error) *Error {
 	return e
 }
 
-// The four refusals that carry extra elements, and the one that carries a delay.
+// The five refusals that carry extra elements, and the one that carries a delay.
+
+// BackupConflict is a compare-and-swap PUT of backup kinds 3 to 7 refused: current is the version
+// the instance holds, 0 when it holds none.
+func BackupConflict(current uint64) *Error {
+	return &Error{Code: CodeBackupConflict, Detail: "the stored version is another", Extra: []any{current}}
+}
 
 func CommitConflict(winning []byte, proposals [][]byte) *Error {
 	return &Error{Code: CodeCommitConflict, Detail: "another commit won this epoch",

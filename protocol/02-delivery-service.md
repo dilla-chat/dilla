@@ -307,6 +307,7 @@ does.
 | 10 | `subscribe` | C→S | `[group_ids([bstr 16])]` |
 | 11 | `unsubscribe` | C→S | `[group_ids([bstr 16])]` |
 | 12 | `commit_ack` | C→S | `[round(uint)]`, `group_id` set — the acknowledgement invariant 7 counts lost rounds against |
+| 13 | `account_changed` | S→C | `[kind(uint), version(uint)]` — after a committed `PUT` of a backup kind `3`–`7` (`09` § Backups), to every connection of the user's other devices, never the writing device's. Not replayed and not persisted: a device that was not connected reads `GET /v1/backups/index` after its next `ready` and fetches each kind whose version is newer than its own. An older client ignores it (an unknown opcode with any payload) |
 
 On a successful resume, the server sends the new `resumed` frame before the
 replayed frames. If the requested durable acknowledgement is `last_n`, its range
@@ -1114,14 +1115,15 @@ error = [
 ```
 
 served as `Content-Type: application/cbor`. Codes are stable strings and are the only thing a
-client switches on. Four refusals carry additional fixed-position elements appended after
-`retry_after_ms`, and only those four:
+client switches on. Five refusals carry additional fixed-position elements appended after
+`retry_after_ms`, and only those five:
 
 ```
 E_COMMIT_CONFLICT : [code, detail, null, winning_commit(bstr), proposals([bstr])]
 E_COMMIT_REQUIRED : [code, detail, retry_after_ms, proposals([bstr])]
 E_COMMIT_INVALID  : [code, detail, null, rule(tstr)]
 E_VERSION         : [code, detail, null, wire([uint]), e2ee([uint]), media([uint])]
+E_BACKUP_CONFLICT : [code, detail, null, current_version(uint)]
 ```
 
 | HTTP | code | meaning | client action |
@@ -1157,6 +1159,7 @@ E_VERSION         : [code, detail, null, wire([uint]), e2ee([uint]), media([uint
 | 409 | `E_BOT_DUPLICATE` | a sealed Bot command's `request_id` was sent by another device in the last five minutes | mint a new `request_id` |
 | 409 | `E_NOT_BOT_CHANNEL` | a webhook's channel is not a Bot channel of its community: when the webhook is created, or on a POST after the channel was unmarked | pick a Bot channel, or mark the channel again |
 | 409 | `E_BOT_NOT_MOVABLE` | a moderator's move (`09` § Voice moderation) names the managed Bot, whose runtime does not follow a move; nothing is cut | disconnect or mute the Bot instead |
+| 409 | `E_BACKUP_CONFLICT` | a compare-and-swap `PUT` of a backup kind `3`–`7` (`09` § Backups) whose `If-Match` or `If-None-Match` does not hold; the extra element is the stored version, `0` when none is stored | fetch that version, merge, reseal and send it again with `If-Match` naming it |
 | 410 | `E_PRUNED` | delivery retention has deleted a row of the requested stream at or above `from` (`from` is the first `seq` wanted; the instance records the highest `seq` delivery retention deleted from each stream, so the answer is exact; an archival deletion is not recorded, invariant 10) | resync; mark older messages "undecryptable (too old)" |
 | 410 | `E_INVITE_INVALID` | the invite is expired, exhausted or revoked | none |
 | 410 | `E_BOT_KEY_STALE` | a sealed Bot command names a `key_id` that is neither the community's published command key nor, for 24 hours after a rotation, the key it replaced | read the catalog once (the new publication) and resend the same `request_id` sealed to it |
@@ -1216,7 +1219,11 @@ landed after the last member ended the call (`09` § Voice) read as a stale epoc
 the joiner to register a fresh call group instead. It is a delivery-service code.
 `E_BOT_NOT_MOVABLE` (409) came with voice moderation (`09` § Voice moderation): a moderator's move
 of the managed Bot, whose runtime does not follow a move, is refused before anything is cut; a
-disconnect or a mute of the Bot is not. It is not a delivery-service code.
+disconnect or a mute of the Bot is not. It is not a delivery-service code. `E_BACKUP_CONFLICT`
+(409) came with Part C's account sync: a backup section or the archive manifest is written by
+compare-and-swap (`09` § Backups), and the refusal carries the stored version as its one extra
+element, so the losing device knows which version to fetch and merge. It is not a delivery-service
+code.
 
 The four Plan 2 consumes are declared **here**, in the one task that owns the vocabulary, even though their
 only call sites are Plan 2's. The three `E_ENVELOPE_*` codes are 400 and mirror the Rust envelope

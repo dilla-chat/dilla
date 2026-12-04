@@ -27,6 +27,7 @@ type Backups struct {
 	BlobID      []byte
 	ManifestSig []byte
 	Created     int64
+	Version     int64
 }
 
 type Bans struct {

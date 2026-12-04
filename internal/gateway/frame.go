@@ -41,6 +41,10 @@ const (
 	// three-lost-rounds Remove is dead code that only a unit test can reach. It is the one
 	// client opcode that is group-scoped.
 	OpCommitAck Op = 12
+	// OpAccountChanged is the account-changed nudge (Part C): after a committed PUT of a backup
+	// kind 3 to 7, `[kind, version]` goes to the user's other connected devices, never to the writing
+	// one, and is not replayed. A device that missed it reads GET /v1/backups/index on its next ready.
+	OpAccountChanged Op = 13
 
 	OpMLSHandshake    Op = 16
 	OpMLSCommitNeeded Op = 17
@@ -177,6 +181,9 @@ var opSpecs = map[Op]opSpec{
 	OpSubscribe:      {elements: 1, fromClient: true},
 	OpUnsubscribe:    {elements: 1, fromClient: true},
 	OpCommitAck:      {elements: 1, fromClient: true, grouped: true},
+	// [kind, version] (Part C). Server-to-client and never replayed, so a client op 13 is
+	// E_FRAME_TYPE at the opcode check.
+	OpAccountChanged: {elements: 2},
 
 	OpMLSHandshake:    {elements: 5, grouped: true, replayable: true},
 	OpMLSCommitNeeded: {elements: 4, grouped: true},

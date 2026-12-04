@@ -3601,7 +3601,22 @@ func (r *Repo) PutBackup(ctx context.Context, b store.BackupRow) error {
 		BlobID:      b.BlobID,
 		ManifestSig: b.ManifestSig,
 		Created:     b.Created,
+		Version:     int64(b.Version),
 	}))
+}
+
+// backupRow converts the generated row; every backups query selects the same eight columns.
+func backupRow(row pgdb.Backups) store.BackupRow {
+	return store.BackupRow{
+		UserID:      row.UserID,
+		Kind:        uint64(row.Kind),
+		DeviceID:    row.DeviceID,
+		ChunkSeq:    uint64(row.ChunkSeq),
+		BlobID:      row.BlobID,
+		ManifestSig: row.ManifestSig,
+		Created:     row.Created,
+		Version:     uint64(row.Version),
+	}
 }
 
 func (r *Repo) ListBackups(ctx context.Context, userID id.ID, kind int32) ([]store.BackupRow, error) {
@@ -3611,21 +3626,13 @@ func (r *Repo) ListBackups(ctx context.Context, userID id.ID, kind int32) ([]sto
 	}
 	out := make([]store.BackupRow, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, store.BackupRow{
-			UserID:      row.UserID,
-			Kind:        uint64(row.Kind),
-			DeviceID:    row.DeviceID,
-			ChunkSeq:    uint64(row.ChunkSeq),
-			BlobID:      row.BlobID,
-			ManifestSig: row.ManifestSig,
-			Created:     row.Created,
-		})
+		out = append(out, backupRow(row))
 	}
 	return out, nil
 }
 
 func (r *Repo) InsertBackup(ctx context.Context, b store.BackupRow) error {
-	return wrap(r.w.InsertBackup(ctx, pgdb.InsertBackupParams{UserID: b.UserID, Kind: int64(b.Kind), DeviceID: b.DeviceID, ChunkSeq: int64(b.ChunkSeq), BlobID: b.BlobID, ManifestSig: b.ManifestSig, Created: b.Created}))
+	return wrap(r.w.InsertBackup(ctx, pgdb.InsertBackupParams{UserID: b.UserID, Kind: int64(b.Kind), DeviceID: b.DeviceID, ChunkSeq: int64(b.ChunkSeq), BlobID: b.BlobID, ManifestSig: b.ManifestSig, Created: b.Created, Version: int64(b.Version)}))
 }
 
 func (r *Repo) GetBackup(ctx context.Context, userID id.ID, kind int32, deviceID id.ID, chunkSeq int64) (store.BackupRow, error) {
@@ -3633,7 +3640,38 @@ func (r *Repo) GetBackup(ctx context.Context, userID id.ID, kind int32, deviceID
 	if err != nil {
 		return store.BackupRow{}, wrap(err)
 	}
-	return store.BackupRow{UserID: row.UserID, Kind: uint64(row.Kind), DeviceID: row.DeviceID, ChunkSeq: uint64(row.ChunkSeq), BlobID: row.BlobID, ManifestSig: row.ManifestSig, Created: row.Created}, nil
+	return backupRow(row), nil
+}
+
+func (r *Repo) ListBackupIndex(ctx context.Context, userID id.ID) ([]store.BackupIndexRow, error) {
+	rows, err := r.r.ListBackupIndex(ctx, pgdb.ListBackupIndexParams{UserID: userID})
+	if err != nil {
+		return nil, wrap(err)
+	}
+	out := make([]store.BackupIndexRow, 0, len(rows))
+	for _, row := range rows {
+		entry := store.BackupIndexRow{BackupRow: backupRow(pgdb.Backups{
+			UserID: row.UserID, Kind: row.Kind, DeviceID: row.DeviceID, ChunkSeq: row.ChunkSeq,
+			BlobID: row.BlobID, ManifestSig: row.ManifestSig, Created: row.Created, Version: row.Version,
+		})}
+		if row.Size.Valid {
+			size := uint64(row.Size.Int64)
+			entry.Size = &size
+		}
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
+func (r *Repo) DeleteBackup(ctx context.Context, userID id.ID, kind int32, deviceID id.ID, chunkSeq int64) error {
+	n, err := r.w.DeleteBackup(ctx, pgdb.DeleteBackupParams{UserID: userID, Kind: int64(kind), DeviceID: deviceID, ChunkSeq: chunkSeq})
+	if err != nil {
+		return wrap(err)
+	}
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
 }
 
 func (r *Repo) LockBlob(ctx context.Context, blobID []byte) error {

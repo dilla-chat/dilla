@@ -291,6 +291,8 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			// Branch review BACKUPS-RECOVERY-05: the per-blob lock that keeps backup objects and
 			// attachments disjoint under concurrency.
 			"LockBlob",
+			// Part C wave 1 (00060_history_prereqs.sql): GET /v1/backups/index and the chunk DELETE.
+			"DeleteBackup", "ListBackupIndex",
 		}},
 	}
 
@@ -443,6 +445,8 @@ func TestDeferredRowTypesAreDeclared(t *testing.T) {
 		// Batch 4: 00059_voice_moderation.sql.
 		"VoiceModerationRow":      store.VoiceModerationRow{},
 		"VoiceModerationEventRow": store.VoiceModerationEventRow{},
+		// Part C wave 1: 00060_history_prereqs.sql.
+		"BackupIndexRow": store.BackupIndexRow{},
 	}
 	for name, v := range rows {
 		if k := reflect.TypeOf(v).Kind(); k != reflect.Struct {

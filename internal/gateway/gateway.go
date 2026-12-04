@@ -697,6 +697,22 @@ func (g *Gateway) DeliverUser(userID id.ID, f Frame) {
 	g.countFrame(f)
 }
 
+// DeliverUserExcept is DeliverUser to every connection of the user but those of one device: the
+// account-changed nudge (op 13) goes to the user's other devices, never to the one that wrote.
+func (g *Gateway) DeliverUserExcept(userID, except id.ID, f Frame) {
+	f.Scope = normalizeFrameScope(f)
+	requiresWire3, err := g.scopeRequiresWire3(context.Background(), f.Scope)
+	if err != nil {
+		return
+	}
+	for _, c := range g.reg.connsOfUser(userID) {
+		if c.deviceID != except && g.allowWire3Scoped(c, requiresWire3) {
+			c.send(f)
+		}
+	}
+	g.countFrame(f)
+}
+
 // SetChannelMembers replaces the users a readable channel's frames reach (Plan 2 task 8, P2-D14).
 // A readable channel has no MLS group, so DeliverGroup cannot reach it; the api layer writes the
 // channel's audience here — its channel_members that are still community members — before it
@@ -1033,7 +1049,8 @@ var opNames = map[Op]string{
 	OpResumed: "resumed", OpInvalidSession: "invalid_session", OpHeartbeat: "heartbeat",
 	OpHeartbeatAck: "heartbeat_ack", OpReconnect: "reconnect", OpError: "error",
 	OpSubscribe: "subscribe", OpUnsubscribe: "unsubscribe", OpCommitAck: "commit_ack",
-	OpMLSHandshake: "mls.handshake", OpMLSCommitNeeded: "mls.commit_needed",
+	OpAccountChanged: "account_changed", OpMLSHandshake: "mls.handshake",
+	OpMLSCommitNeeded: "mls.commit_needed",
 	OpMLSEpochChanged: "mls.epoch_changed", OpMessageCT: "message.ct",
 	OpMLSWelcome: "mls.welcome", OpMessageDeleted: "message.deleted",
 	OpMessagePlain: "message.plain", OpInteraction: "interaction",

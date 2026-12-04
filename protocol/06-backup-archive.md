@@ -51,9 +51,9 @@ session once they exist.
 
 **At the instance.** One root object per user, stored insert-only: a second, different root object
 is refused and the first stays; the same bytes again are accepted and change nothing. One state
-object per user, replaced by each upload; the bytes it replaced are collected after
-`blobs.gc_grace`. A device recovering by key that cannot open the stored state object (missing,
-corrupt, replaced, or sealed under another key) treats it as holding no pins and writes a sound
+object per user, replaced by each upload; the bytes it replaced are deleted at once (`09` §
+Backups), never kept for `blobs.gc_grace`. A device recovering by key that cannot open the stored
+state object (missing, corrupt, replaced, or sealed under another key) treats it as holding no pins and writes a sound
 object in its place only while the served device list is version 1, when no device has written
 another state object yet. Past version 1 it refuses (`E_CORE_INPUT`, "the backup state is missing"
 or "could not be read"): the object's list is the rollback floor, and accepting its absence would let
@@ -63,8 +63,15 @@ object carries the newest list it accepted (it published that list) and the stor
 uploads its own, since the stored one is then behind that list or junk (a browser holds no
 `K_backup` and cannot open it); a device revoking another with the recovery key re-seals and uploads
 the object too. Both are read by the user's own `enrolled` and `pending` sessions, so a device
-entering the recovery key fetches them before it holds a credential. Archive chunks and the
-manifest are not served at wires 1 and 2. The instance cannot open either object.
+entering the recovery key fetches them before it holds a credential. Beside the two header objects
+the instance stores, as backup kinds (`09` § Backups), the archive's chunks (kind 2, one per writing
+device and `chunk_seq`, written once), its manifest (kind 3, one per user) and the account sections
+(kinds 4 to 7: settings, read markers, blocks and verifications, one each per user). The manifest
+and the sections carry a version and are written by compare-and-swap, so two devices writing from
+the same version cannot both land; the loser fetches, merges and writes again, and the user's
+other connected devices are told of each committed write (op 13 `account_changed`, `02` § Control).
+Each of them is stored as `[1, nonce, ciphertext]`, the shape of the header objects. The instance
+cannot open any of these objects.
 
 **An interrupted publication.** A device that changes the device list writes the state object
 naming the new list before or after it publishes that list; when the list `PUT` is lost (a failed

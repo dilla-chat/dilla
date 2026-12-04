@@ -561,6 +561,16 @@ type BackupRow struct {
 	BlobID      []byte
 	ManifestSig []byte
 	Created     int64
+	// Version is the compare-and-swap count of kinds 3 to 7 (Part C, migration 00060): 0 for a row
+	// written before it and for kinds 0 and 1, 1 for an archive chunk.
+	Version uint64
+}
+
+// BackupIndexRow is one row of GET /v1/backups/index (Part C): a backups row of kinds 2 to 7 and
+// its blob's size, nil when the blob row is missing (a server fault the route reports).
+type BackupIndexRow struct {
+	BackupRow
+	Size *uint64
 }
 
 // VoiceModerationRow mirrors voice_moderation: a member's server mute and deafen in a community.

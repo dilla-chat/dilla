@@ -523,6 +523,8 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	// Bot v2 Task 10: sealed commands go to the Bot runtime's connection, replies to the requesting
 	// device and state hints to their scope, all through the gateway.
 	deps.BotRelay = gw
+	// Part C: a committed backup section or manifest write nudges the user's other devices (op 13).
+	deps.AccountChanged = gw
 	// Bot v2 Task 13: an incoming webhook POST goes to the Bot's live connection (op 66) and waits for its ack.
 	deps.BotWebhooks = gw
 	// Fix round 1: a sender's avatar_url is fetched by dillad (hardened, internal/webhookavatar), re-encoded and

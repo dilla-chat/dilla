@@ -82,8 +82,8 @@ installation is still enrolling, which the gateway does not admit. The retired `
 - *Large binary bodies.* Blob upload and download (`/v1/channels/{id}/blobs/…`), GIF media bytes
   (`GET …/gifs/media/{gif_id}`), the webhook avatars the instance fetched (`GET
   /v1/communities/{community}/bot/webhook-avatars/{avatar_id}`) and the backup chunks
-  (`/v1/backups/…`, bodies up to 1 MiB, above the 197120-byte frame). They stream, or are larger than
-  a frame.
+  (`/v1/backups/…`, bodies up to 4 MiB + 1 KiB, above the 197120-byte frame; their small index,
+  `GET /v1/backups/index`, is a socket route). They stream, or are larger than a frame.
 - *Unauthenticated or public.* `GET /v1/instance` and `/v1/instance/limits`, the invite preview
   `GET /i/{code}` and the invite landing (metered by client address), the web assets and the desktop
   downloads, `/healthz`, and incoming webhooks `POST /hooks/{webhook_id}/{secret}` (unauthenticated
@@ -632,7 +632,7 @@ full contract.
 | readable | `POST /v1/channels/{id}/messages` `[envelope(bstr)]` → `[seq, franking_tag, recv_ts]`; `GET /v1/channels/{id}/messages?from=`; `PATCH`/`DELETE /v1/channels/{id}/messages/{seq}`; `GET /v1/channels/{id}/search?q=&limit=&before=`; `PUT /v1/channels/{id}/read-state` |
 | gifs | `GET /v1/communities/{id}/gifs`, `PUT/DELETE …/gifs/key`, `PUT …/gifs/rating`, `GET …/gifs/search`, `GET …/gifs/media/{gif_id}`; see § GIFs |
 | blobs | `PUT/GET/HEAD/DELETE /v1/channels/{cid}/blobs/{blob_id}` (raw octets, `201` new / `200` already present, `422 E_INVALID_REQUEST` on a hash mismatch, `507 E_STORAGE_FULL`), `DELETE /v1/admin/blobs/{blob_id}`, `POST /v1/channels/{cid}/blobs/{blob_id}/confirm` |
-| backups | `PUT /v1/backups/{kind}/{chunk_seq}` `[object(bstr)]` → `[blob_id, size]`, `GET /v1/backups`, `GET /v1/backups/{kind}/{chunk_seq}` → `[object, created]`, `DELETE` the same (`501` at wires 1 and 2); see § Backups |
+| backups | `PUT /v1/backups/{kind}/{chunk_seq}` `[object(bstr)]` → `[blob_id, size]` (kinds 0–1) or `[blob_id, size, version]` (kinds 2–7, compare-and-swap for 3–7), `GET /v1/backups` (kinds 0–1), `GET /v1/backups/index` (kinds 2–7, socket), `GET /v1/backups/{kind}/{chunk_seq}` → `[object, created]` or `[object, created, version]`, `DELETE` a kind 2 chunk (`501` for every other kind); see § Backups |
 | reports | `POST /v1/reports` `[group_id, seq, envelope(bstr), k_f(bstr32)]`, `GET /v1/reports`, `PATCH /v1/reports/{id}` |
 | voice | `POST /v1/channels/{id}/calls` → `[call_id, group_id, livekit_url, token, ice_servers]`, `DELETE /v1/calls/{call_id}`, `GET /v1/channels/{id}/call` → `[group_id, call_id, participants]`, `GET /v1/communities/{id}/calls` → `[[channel_id, call_id, participants]]`, `POST /v1/calls/{call_id}/decline` `[expires_ts]` → `204` |
 | admin | `GET /v1/admin/diagnostics`, `GET /v1/admin/audit`, `POST /v1/admin/users/{id}/disable` |
@@ -1231,23 +1231,66 @@ and the existing community membership checks still apply. Every route is `E`.
 
 ### Backups
 
-The two header objects of `06-backup-archive.md` ("Header"), for the session's own user: no route
-names a user. `{kind}` is `0` (the root object) or `1` (the state object) and `{chunk_seq}` is `0`,
-both as plain decimal path segments; any other value of either, kind `2` (archive chunks)
-included, is `404 E_NOT_FOUND`: this wire version serves no archive. The instance stores each
-object under `SHA-256(object)` in its blob store and cannot open it.
+The sealed objects of `06-backup-archive.md`, for the session's own user: no route names a user.
+The instance stores each object under `SHA-256(object)` in its blob store and cannot open it.
+
+| kind | object | scope | `chunk_seq` | body cap | written |
+|---|---|---|---|---|---|
+| `0` | root (`06` "Header") | the user | `0` | 256 bytes | once |
+| `1` | state (`06` "Header") | the user | `0` | 1,048,640 bytes (1 MiB + 64) | replaced by each `PUT` |
+| `2` | archive chunk (`06` "Archive") | the writing device | `> 0` | 4,195,328 bytes (4 MiB + 1 KiB) | once per device and `chunk_seq` |
+| `3` | archive manifest | the user | `0` | 1,048,640 bytes (1 MiB + 64) | compare-and-swap |
+| `4` | settings section | the user | `0` | 262,208 bytes (256 KiB + 64) | compare-and-swap |
+| `5` | read-marker section | the user | `0` | 262,208 bytes | compare-and-swap |
+| `6` | blocks section | the user | `0` | 262,208 bytes | compare-and-swap |
+| `7` | verifications section | the user | `0` | 262,208 bytes | compare-and-swap |
+
+`{kind}` is one digit `0`–`7` and `{chunk_seq}` a plain decimal path segment without a leading zero
+that fits a signed 64-bit integer: positive for kind `2` and `0` for every other kind. Any other
+value of either (kind `8`, chunk `0` of kind `2`, chunk `1` of a section) is `404 E_NOT_FOUND`. A
+chunk is stored under the session's own device and read or deleted by naming its device in the
+query, `?device=<32 lowercase hex>`; the user is always the session's. A chunk read or delete
+without exactly one well-formed `device` is `400 E_INVALID_REQUEST`, and so is a `device` on any
+other route here.
 
 | Method and path | Auth | Request | Response |
 |---|---|---|---|
-| `PUT /v1/backups/{kind}/{chunk_seq}` | E | `[object(bstr)]` | `201 [blob_id(bstr 32), size(uint)]` when the user had no object of this kind, `200` with the same body when it was replaced or already held these bytes |
-| `GET /v1/backups` | E or P | — | `[[kind(uint), chunk_seq(uint), size(uint), created(uint)]]`, kind `0` first; `[]` when none |
-| `GET /v1/backups/{kind}/{chunk_seq}` | E or P | — | `[object(bstr), created(uint)]`; `404 E_NOT_FOUND` when none is stored |
-| `DELETE /v1/backups/{kind}/{chunk_seq}` | E | — | `501 E_INTERNAL`: not served at wires 1 and 2 |
+| `PUT /v1/backups/{kind}/{chunk_seq}` | E | `[object(bstr)]`; kinds `3`–`7` also `If-Match: "<version>"` or `If-None-Match: *` | kinds `0`–`1`: `201 [blob_id(bstr 32), size(uint)]` when the user had no object of this kind, `200` with the same body when it was replaced or already held these bytes. Kinds `2`–`7`: `201` or `200 [blob_id(bstr 32), size(uint), version(uint)]` |
+| `GET /v1/backups` | E or P | — | `[[kind(uint), chunk_seq(uint), size(uint), created(uint)]]` for kinds `0` and `1` only, kind `0` first; `[]` when none |
+| `GET /v1/backups/index` | E or P (socket) | — | `[[kind(uint), device_id(bstr 16), chunk_seq(uint), size(uint), created(uint), version(uint)]]` for kinds `2`–`7`, ordered by kind, then device, then `chunk_seq`; `device_id` is all zero for kinds `3`–`7`; `[]` when none |
+| `GET /v1/backups/{kind}/{chunk_seq}` | E or P | — (kind `2`: `?device=`) | kinds `0`–`1`: `[object(bstr), created(uint)]`; kinds `2`–`7`: `[object(bstr), created(uint), version(uint)]`; `404 E_NOT_FOUND` when none is stored |
+| `DELETE /v1/backups/2/{chunk_seq}?device=` | E | — | `204`; `404 E_NOT_FOUND` when the user holds no such chunk (another user's device included) |
+| `DELETE /v1/backups/{kind}/{chunk_seq}`, any other kind | E | — | `501 E_INTERNAL`: not served |
 
 - **Shape.** `object` is a stored object of `06`, `[1, nonce(bstr 12), ciphertext(bstr)]` in
-  deterministic CBOR with at least 16 bytes of ciphertext; anything else is `400 E_INVALID_REQUEST`.
-  A root object is exactly 103 bytes (`400 E_INVALID_REQUEST` otherwise). The body is at most 256
-  bytes for kind `0` and 1,048,640 bytes for kind `1` (`413 E_TOO_LARGE`).
+  deterministic CBOR with at least 16 bytes of ciphertext, for every kind; anything else is
+  `400 E_INVALID_REQUEST`. A root object is exactly 103 bytes (`400 E_INVALID_REQUEST` otherwise).
+  The body is at most the kind's cap in the table above (`413 E_TOO_LARGE`).
+- **Two lists.** `GET /v1/backups` keeps its wire-6 shape, the root and the state object only,
+  because an alpha.9 client decodes it strictly. Kinds `2`–`7` are listed by `GET /v1/backups/index`,
+  a socket route with no HTTP form (§ Socket requests); the objects themselves stay on HTTP (large
+  bodies, and the compare-and-swap rides on request headers, which a socket request does not carry).
+- **Compare-and-swap (kinds `3`–`7`).** Each object carries a `version`, the count of its writes. A
+  `PUT` names the version it read, `If-Match: "<version>"` (decimal, quoted, no leading zero), or
+  `If-None-Match: *` for the first write; exactly one of the two. Neither is `428 E_INVALID_REQUEST`;
+  both, another value, or a malformed one is `400 E_INVALID_REQUEST`. These are checked before a byte
+  of the body is read. When the condition does not hold (`If-None-Match: *` and an object is stored,
+  or `If-Match` naming a version other than the stored one, or naming one when none is stored) the
+  answer is `409 E_BACKUP_CONFLICT` whose extra element is the stored version, `0` when there is
+  none (`02` § Errors); nothing is stored and the refused bytes are removed at once. The client
+  fetches that version, merges, reseals and sends it again. On success the stored version is the
+  previous one plus 1 (`1` for the first write) and the answer names it. The replaced bytes go
+  at once, as for the state object below. One user's writes of kinds `1`–`7` are serialised, so of
+  two devices writing from the same version exactly one gets `200` and the other `409`.
+- **Archive chunks (kind `2`) are written once** per user, writing device and `chunk_seq`, and carry
+  version `1`. The same bytes again answer `200`; different bytes answer `409 E_INVALID_REQUEST`
+  and the stored chunk stays. A chunk `PUT` takes no precondition. Any device of the user reads any
+  of the user's chunks. `DELETE /v1/backups/2/{chunk_seq}?device=` removes one chunk of the user,
+  written by any of the user's devices, and lets go of its bytes as a replacement does.
+- **Account changed.** After a committed `PUT` of kinds `3`–`7`, the instance sends op 13
+  `account_changed [kind, version]` (`02` § Control) to every connection of the user's other
+  devices, never to the writing device. It is not replayed: a device that was offline reads
+  `GET /v1/backups/index` when it connects and fetches each kind whose version is newer than its own.
 - **The root object is written once.** The first `PUT` of kind `0` stores it; the same bytes again
   answer `200` and change nothing; different bytes answer `409 E_INVALID_REQUEST` and the stored
   object stays. A stolen enrolled session can upload a junk root before the owner's first upload;
@@ -1265,25 +1308,29 @@ object under `SHA-256(object)` in its blob store and cannot open it.
   are `507 E_STORAGE_FULL` and nothing is stored) and toward the uploader's
   `blobs.quota_bytes_per_user` together with their attachments, each distinct blob once (§ Blobs);
   an upload that would take the user past it is `507 E_STORAGE_FULL` and the stored object stays.
-  A replaced state object leaves the count, and the quota check for a replacement is the delta over
-  the object it replaces: a replacement no larger than its predecessor never fails the quota, even
-  for a user already at or past it, so re-sealing the state object (which revoking another device
-  starts with) is never refused for storage. An object whose bytes an instance administrator removed (§ Admin) is `410 E_PRUNED` and nothing
+  Every kind counts. A replaced object (kinds `1` and `3`–`7`) leaves the count, and the quota check
+  for a replacement is the delta over the object it replaces: a replacement no larger than its
+  predecessor never fails the quota, even for a user already at or past it, so re-sealing the state
+  object (which revoking another device starts with) is never refused for storage. A chunk is
+  checked whole, as the root is; a deleted chunk leaves the count. An object whose bytes an instance administrator removed (§ Admin) is `410 E_PRUNED` and nothing
   is stored, as for a blob: content addressing would otherwise hand the removed name straight back.
-- **Pending.** The two reads admit a `pending` session (`02` § Device sessions item 4), so a
-  device entering the recovery key reads both objects before it holds a credential; `PUT` and
-  `DELETE` need an `enrolled` one (`403 E_FORBIDDEN`).
+- **Pending.** The reads (the two lists and `GET /v1/backups/{kind}/{chunk_seq}`) admit a
+  `pending` session (`02` § Device sessions item 4), so a device entering the recovery key reads
+  the objects before it holds a credential; `PUT` and `DELETE` need an `enrolled` one
+  (`403 E_FORBIDDEN`).
 - Every route spends the device session's `read` or `write` bucket (§ Rate limits). A `PUT` of the
-  root (kind `0`) also spends the user's blob upload budget exactly as an attachment upload does
-  (§ Blobs, "Upload rate"): one upload of `blobs.uploads_per_minute` and the bytes it reads of
-  `blobs.upload_bytes_per_day`, `429 E_RATE_LIMITED` with its `retry_after_ms` over either, before
-  the body is read. A `PUT` of the state object (kind `1`) does not touch that shared budget: on
-  it, a stolen session of the same user could keep it empty and so refuse the owner the state
-  `PUT` that revoking the thief's device starts with. It spends the device session's `write`
-  bucket and a per-device budget of 64 MiB a day (67,108,864 bytes, refilling continuously, every
-  byte read counted), `429 E_RATE_LIMITED` with its `retry_after_ms` past it, before the body is
-  read; another device of the same user keeps its own. With the replaced object deleted at once,
-  one device's state `PUT`s hold at most one state object on disk.
+  root (kind `0`) or of the archive (kinds `2` and `3`) also spends the user's blob upload budget
+  exactly as an attachment upload does (§ Blobs, "Upload rate"): one upload of
+  `blobs.uploads_per_minute` and the bytes it reads of `blobs.upload_bytes_per_day`,
+  `429 E_RATE_LIMITED` with its `retry_after_ms` over either, before the body is read. A `PUT` of
+  the state object (kind `1`) or of an account section (kinds `4`–`7`) does not touch that shared
+  budget: on it, a stolen session of the same user could keep it empty and so refuse the owner the
+  state `PUT` that revoking the thief's device starts with, or stop the owner's devices syncing. It
+  spends the device session's `write` bucket and a per-device budget of 64 MiB a day (67,108,864
+  bytes, refilling continuously, every byte read counted, shared by kinds `1` and `4`–`7`),
+  `429 E_RATE_LIMITED` with its `retry_after_ms` past it, before the body is read; another device of
+  the same user keeps its own. With the replaced object deleted at once, one device's `PUT`s hold at
+  most one object of each replaced kind on disk.
 
 ### Voice
 
@@ -2019,7 +2066,9 @@ Body caps: `max_ciphertext_bytes + 4096` on `POST /v1/groups/{id}/message`; `max
 `POST /v1/channels/{id}/messages`, `PATCH /v1/channels/{id}/messages/{seq}` and `POST /v1/reports`
 (`protocol/04`'s own worst-case legal envelope, ten attachments and two previews, is ≈ 129 KiB, so a
 64 KiB cap would refuse a maximal but valid envelope before the validator ever saw it); `PUT /v1/backups/0/0` 256 bytes,
-`PUT /v1/backups/1/0` 1,048,640 bytes (1 MiB + 64); 64 KiB on every other CBOR route;
+`PUT /v1/backups/1/0` and `/3/0` 1,048,640 bytes (1 MiB + 64), `PUT /v1/backups/2/{chunk_seq}`
+4,195,328 bytes (4 MiB + 1 KiB), `PUT /v1/backups/4/0` to `/7/0` 262,208 bytes (256 KiB + 64); 64 KiB
+on every other CBOR route;
 `blobs.max_blob_bytes` on a blob `PUT`.
 
 ## Instance

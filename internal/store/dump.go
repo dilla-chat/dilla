@@ -105,7 +105,8 @@ var DumpTables = []string{
 	// 008_blobs.sql, appended by Plan 2 task 10. blobs before blob_refs, which names it with
 	// ON DELETE RESTRICT and whose other parent is channels; blob_tombstones has no parent, and
 	// backups' parent is users. A restore that dropped blob_tombstones would let a purged blob be
-	// uploaded again under its old name.
+	// uploaded again under its old name. 053_history_prereqs.sql (Part C wave 1) adds backups.version
+	// as the table's last column (kinds 2 to 7 count their compare-and-swap writes in it).
 	"blobs", "blob_refs", "blob_tombstones", "backups",
 	// 014_invite_signups.sql, appended by dilla-web-3.1. Its parents are users and invites; a
 	// restore that dropped it would make the join after a backed-up sign-up spend a second use.
