@@ -53,7 +53,7 @@ A `browser` device may create an account without any `native` device. It perform
    record, which erases `SSK_priv`. Then publish the device list.
 
 From step 4 on no device of the account holds `SSK_priv`: adding or revoking a device needs `RK`
-("Recovery") or a `native` device. A device that is interrupted between steps 3 and 4 resumes from
+("Recovery"). A device that is interrupted between steps 3 and 4 resumes from
 the pending record; a device that loses its store in that window has registered an account it
 cannot complete, and the user starts a new signup.
 
