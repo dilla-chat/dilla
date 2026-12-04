@@ -359,6 +359,10 @@ pub struct VoiceUi {
     pub menu: menu::MenuState,
     /// The shell's way to open a voice channel (Move to), set as it draws ([`set_open_voice`]).
     open_voice: Option<OpenVoice>,
+    /// The shell's way to a route (the call panel's name opens the call), set as it draws ([`set_open_route`]).
+    open_route: Option<OpenRoute>,
+    /// The call panel's name's focus: a Tab stop, a button that opens the call.
+    dock_name_focus: Option<FocusHandle>,
     /// The DM box's call code disclosure is open (CallStage.tsx's `<details>`), and its summary's focus.
     pub code_open: bool,
     code_focus: Option<FocusHandle>,
@@ -700,6 +704,25 @@ pub type OpenVoice = Rc<dyn Fn(ChannelId, &mut App)>;
 /// `window`'s shell's way to open a voice channel, set on each render of the shell.
 pub fn set_open_voice(window: WindowId, open: OpenVoice, cx: &mut App) {
     ui_mut(window, cx).open_voice = Some(open);
+}
+
+/// How a window's shell goes to a route.
+pub type OpenRoute = Rc<dyn Fn(crate::router::Route, &mut App)>;
+
+/// `window`'s shell's way to a route, set on each render of the shell.
+pub fn set_open_route(window: WindowId, open: OpenRoute, cx: &mut App) {
+    ui_mut(window, cx).open_route = Some(open);
+}
+
+/// Opens this device's call in `window` (the call panel's name, Jonas 2026-12-04: the top bar's chip is gone): the voice
+/// channel's stage, or the DM of a DM call.
+pub fn open_call(window: WindowId, cx: &mut App) {
+    let Some((route, open)) =
+        ui_of(window, cx).and_then(|u| Some((call_route(&u.state)?, u.open_route.clone()?)))
+    else {
+        return;
+    };
+    open(route, cx);
 }
 
 /// Opens `channel`'s stage in `window` (the person menu's Move to), through its shell.
@@ -1658,6 +1681,9 @@ pub struct Person {
     pub moderated: u8,
     /// Listed on the AFK row's away roster: no voice connection, drawn dimmed with the word "away".
     pub away: bool,
+    /// The person's first device in the call, whose person menu the row opens; `None` for an away person, who has no
+    /// voice connection and so no menu.
+    pub device: Option<DeviceId>,
 }
 
 /// The marker a moderator's server mute or deafen draws, for the `bits` of [`Person::moderated`]: the glyph (the
@@ -1748,6 +1774,7 @@ pub fn people(state: &AppState, channel: &Channel) -> Vec<Person> {
                 speaking: false,
                 moderated: 0,
                 away: true,
+                device: None,
             })
             .collect();
     }
@@ -1776,6 +1803,7 @@ pub fn people(state: &AppState, channel: &Channel) -> Vec<Person> {
                 user,
             ),
             away: false,
+            device: devices.first().map(|d| d.device_id),
         })
         .collect()
 }
@@ -2743,10 +2771,46 @@ pub fn channel_people(channel: &Channel, window: &mut Window, cx: &mut App) -> O
         drop(client.ring().load_afk(community));
     }
     let people = people(&state, channel);
+    let w = wid(window);
+    // Live bug T12: a person in the call is a keyboard stop (outside the Tab order, VoiceChannelRow.tsx fix round 2) that
+    // opens their person menu; an away person has no voice connection and no menu.
+    let listed: Vec<UserId> = people
+        .iter()
+        .filter(|p| p.device.is_some())
+        .map(|p| p.user)
+        .collect();
+    menu::keep_rows(w, channel.id, &listed, cx);
     if people.is_empty() {
         return None;
     }
-    let rows = people.into_iter().map(|p| person_row(&p));
+    let handles: Rc<Vec<FocusHandle>> = Rc::new(
+        listed
+            .iter()
+            .filter_map(|u| menu::row_focus_of(w, channel.id, *u, cx))
+            .collect(),
+    );
+    let bounds = ui_of(w, cx)?.menu.row_bounds.clone();
+    let rows: Vec<_> = people
+        .iter()
+        .map(|p| {
+            let nav = p.device.and_then(|device| {
+                let index = listed.iter().position(|u| *u == p.user)?;
+                Some(RowNav {
+                    key: TileKey {
+                        user: p.user,
+                        device,
+                        screen: false,
+                    },
+                    channel: channel.id,
+                    people: handles.clone(),
+                    index,
+                    bounds: bounds.clone(),
+                })
+            });
+            person_row(p, nav)
+        })
+        .collect();
+    let popup = menu::person_menu(w, channel, menu::Origin::Sidebar, cx);
     Some(
         div()
             .flex()
@@ -2757,11 +2821,98 @@ pub fn channel_people(channel: &Channel, window: &mut Window, cx: &mut App) -> O
             .pr(px(m::PEOPLE_END))
             .debug_selector(|| "voice-people".to_owned())
             .children(rows)
+            .children(popup)
             .into_any_element(),
     )
 }
 
-fn person_row(p: &Person) -> gpui::Stateful<Div> {
+/// What makes a sidebar person row a keyboard stop that opens its person menu.
+struct RowNav {
+    /// The menu's person: their first device.
+    key: TileKey,
+    channel: ChannelId,
+    /// The focus of the row's people who have a menu, in order (Up and Down move between them).
+    people: Rc<Vec<FocusHandle>>,
+    index: usize,
+    bounds: menu::RowBounds,
+}
+
+/// The row's keys: Shift+F10 or the Menu key opens the person menu under the row; Up and Down move to the previous and
+/// next person (and stop at the ends). Left is the channel list's (back to the voice row).
+fn person_row_nav(row: gpui::Stateful<Div>, nav: RowNav) -> gpui::Stateful<Div> {
+    let RowNav {
+        key,
+        channel,
+        people,
+        index,
+        bounds,
+    } = nav;
+    let focus = people[index].clone();
+    let (menu_key, record_key) = (key.clone(), (channel, key.user));
+    row.relative()
+        .rounded(radius::ROW)
+        .track_focus(&focus)
+        .focus_visible(|s| s.shadow(focus_ring()))
+        .on_mouse_down(gpui::MouseButton::Right, move |e, window, cx| {
+            cx.stop_propagation();
+            menu::open(
+                wid(window),
+                menu_key.clone(),
+                e.position,
+                (channel, menu::Origin::Sidebar),
+                cx,
+            );
+            window.refresh();
+        })
+        .on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
+            let k = &e.keystroke;
+            if dilla_desktop_ui::components::action_menu::opens_context_menu(k) {
+                cx.stop_propagation();
+                menu::open_from_row_key(wid(window), key.clone(), channel, cx);
+                window.refresh();
+            } else if let Some(next) =
+                dilla_desktop_ui::roving::Roving::List.next(k, index, people.len())
+            {
+                cx.stop_propagation();
+                window.focus(&people[next], cx);
+            }
+        })
+        .child(
+            gpui::canvas(
+                move |b, _, _| {
+                    bounds.borrow_mut().insert(record_key, b);
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+}
+
+/// Focuses the first person with a menu under `channel`'s row (Right on the voice row, VoiceChannelRow.tsx fix round 2);
+/// `false` when there is none.
+pub fn focus_first_person(channel: ChannelId, window: &mut Window, cx: &mut App) -> bool {
+    let w = wid(window);
+    let Some(first) = ui_of(w, cx).and_then(|u| {
+        people(&u.state, u.state.channel(channel)?)
+            .into_iter()
+            .find(|p| p.device.is_some())
+            .map(|p| p.user)
+    }) else {
+        return false;
+    };
+    match menu::row_focus(w, channel, first, cx) {
+        Some(h) => {
+            window.focus(&h, cx);
+            true
+        }
+        None => false,
+    }
+}
+
+fn person_row(p: &Person, nav: Option<RowNav>) -> gpui::Stateful<Div> {
     let avatar = Avatar::new(
         ElementId::Name(format!("voice-person-{}", p.user.hex()).into()),
         p.name.clone(),
@@ -2812,7 +2963,7 @@ fn person_row(p: &Person) -> gpui::Stateful<Div> {
     // An away person (the AFK row): the avatar dimmed, the name in `--fg-2`, and the word "away" where the glyphs go.
     let dim = if person_dimmed(p) { OPACITY_MUTED } else { 1.0 };
     let (name_colour, name_opacity) = person_name_style(p);
-    div()
+    let row = div()
         .id(ElementId::Name(
             format!("voice-person-row-{}", p.user.hex()).into(),
         ))
@@ -2872,7 +3023,25 @@ fn person_row(p: &Person) -> gpui::Stateful<Div> {
                     })
                     .child(line(t("afk.away"), text::UI, 15.0, color::FG_2)),
             )
-        })
+        });
+    match nav {
+        Some(nav) => {
+            #[cfg(feature = "automation")]
+            let row = {
+                use crate::screens::channel_list::probe_id;
+                row.child(crate::automation::bounds_probe(probe_id(
+                    "voice-person",
+                    &p.name,
+                )))
+                .child(crate::automation::focus_probe(
+                    probe_id("focus-voice-person", &p.name),
+                    &nav.people[nav.index],
+                ))
+            };
+            person_row_nav(row.a11y(Role::Button, p.name.clone()), nav)
+        }
+        None => row,
+    }
 }
 
 fn live_tag() -> Div {
@@ -3040,15 +3209,46 @@ pub fn dock(
                 .danger(true)
                 .on_click(|_, window, cx| leave(wid(window), cx)),
         ));
+    // Jonas (2026-12-04): the call's name is a button that opens the call (the top bar's chip that did is gone).
+    if ui_of(w, cx)?.dock_name_focus.is_none() {
+        let handle = cx.focus_handle().tab_stop(true);
+        ui_mut(w, cx).dock_name_focus = Some(handle);
+    }
+    let name_focus = ui_of(w, cx)?.dock_name_focus.clone()?;
+    // "open the call in {where}": the room (a DM's name), not the panel's "the call with {name}".
+    let open_label = tf(
+        "nav.call.open",
+        &[("where", &call_room(&state).unwrap_or_default())],
+    );
+    let name_button = div()
+        .id("voice-dock-name")
+        .debug_selector(|| "voice-dock-name".into())
+        .a11y(Role::Button, open_label)
+        .track_focus(&name_focus)
+        .flex()
+        .min_w_0()
+        .rounded(radius::MD)
+        .cursor_pointer()
+        .focus_visible(|s| s.shadow(focus_ring()))
+        .on_click(|_, window, cx| open_call(wid(window), cx))
+        // Enter and Space press it (handled here, so the key-up does not press it again).
+        .on_key_down(|e: &gpui::KeyDownEvent, window, cx| {
+            let k = &e.keystroke;
+            if matches!(k.key.as_str(), "enter" | "space") && !k.modifiers.modified() {
+                cx.stop_propagation();
+                open_call(wid(window), cx);
+            }
+        })
+        .child(
+            line(name, text::UI, line_height(text::UI, 1.3), color::OK_TEXT)
+                .weight(font::WEIGHT_LABEL),
+        );
     let status = div()
         .flex()
         .flex_col()
         .flex_1()
         .min_w_0()
-        .child(
-            line(name, text::UI, line_height(text::UI, 1.3), color::OK_TEXT)
-                .weight(font::WEIGHT_LABEL),
-        )
+        .child(name_button)
         .child(stats);
     // VoiceDock.tsx: `role="region" aria-label="voice controls"`.
     let card = div()
@@ -3654,7 +3854,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
             .and_then(|u| u.add_sound_focus.as_ref())
             .map(|(tile, _)| tile.clone()),
     );
-    let person_menu = menu::person_menu(w, channel, cx);
+    let person_menu = menu::person_menu(w, channel, menu::Origin::Stage, cx);
     let profile_card = menu::profile_card(w, channel, window, cx);
     let values = client_of(w, cx).map(|c| c.voice_prefs().values());
     // A tile shown full screen whose stream is gone (or a stage that is not the call's) goes back, and the window with it.
@@ -4565,6 +4765,7 @@ fn tile(
     let probe: Option<Div> = None;
     let key = k.clone();
     let menu_key = k.clone();
+    let menu_channel = channel.id;
     let bounds_key = k.clone();
     let bounds = bounds.clone();
     div()
@@ -4585,7 +4786,13 @@ fn tile(
         .border_color(edge_color)
         .cursor_pointer()
         .on_mouse_down(gpui::MouseButton::Right, move |e, window, cx| {
-            menu::open(wid(window), menu_key.clone(), e.position, cx);
+            menu::open(
+                wid(window),
+                menu_key.clone(),
+                e.position,
+                (menu_channel, menu::Origin::Stage),
+                cx,
+            );
             window.refresh();
         })
         .child(

@@ -1949,6 +1949,15 @@ impl Render for ShellView {
             }),
             cx,
         );
+        // The call panel's name opens the call (its voice channel, or its DM).
+        let to_call = shell.clone();
+        crate::screens::voice::set_open_route(
+            self.window_id,
+            Rc::new(move |route, cx| {
+                let _ = to_call.update(cx, |shell, cx| shell.navigate(route, cx));
+            }),
+            cx,
+        );
         // Built after the stage's own setters above (`set_come_back`, `ring::provide`): the AFK stage reads them as it is made.
         // The log's "started music" cards read their players only while the log is on screen (Decision D10): a stage in its
         // place, or no channel, shows none.

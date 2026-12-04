@@ -518,6 +518,29 @@ fn row(
                 ),
         );
     }
+    // Live bug T12 (VoiceChannelRow.tsx fix round 2): Right on a voice row enters its people (each opens its person menu
+    // from the keyboard), Left on one of them goes back to the row.
+    if c.kind == 1 {
+        let row_focus = focus.clone();
+        item = item.on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
+            let k = &e.keystroke;
+            if k.modifiers.modified() {
+                return;
+            }
+            match k.key.as_str() {
+                "right" if row_focus.is_focused(window) => {
+                    if crate::screens::voice::focus_first_person(id, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }
+                "left" if !row_focus.is_focused(window) => {
+                    cx.stop_propagation();
+                    window.focus(&row_focus, cx);
+                }
+                _ => {}
+            }
+        });
+    }
     let item = item.child(crate::slots::channel_row_extras(c, window, cx));
     #[cfg(feature = "automation")]
     let item = item.child(crate::automation::bounds_probe(probe_id(

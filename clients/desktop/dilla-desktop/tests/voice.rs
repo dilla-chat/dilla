@@ -175,6 +175,68 @@ fn the_dock_leaves_the_call_s_own_stage_and_holds_now_playing(cx: &mut TestAppCo
     }
 }
 
+/// Jonas (2026-12-04): with the top bar's call chip gone, the call panel's name is the way back to the call. A press on
+/// it, or Enter on it from the keyboard, opens the call: the voice channel's stage from another server's text channel,
+/// the DM from the DM list.
+#[gpui::test]
+fn the_call_panel_name_opens_the_call(cx: &mut TestAppContext) {
+    use dilla_desktop::router::Route;
+    cx.update(dilla_desktop::install);
+    let mut dm = (*dm_state()).clone();
+    dm.dms.list = Some(vec![dilla_client::state::dms::DmSummary {
+        id: DM,
+        kind: dilla_client::state::dms::DM_KIND_PAIR,
+        members: vec![UserId([0; 16]), UserId([1; 16])],
+        name: "Bob".into(),
+        group: ChannelGroupState::Active,
+    }]);
+    for (s, route, call, by_key) in [
+        (
+            state(3),
+            Route::Channel {
+                community: CommunityId([2; 16]),
+                channel: Some(ChannelId([20; 16])),
+            },
+            Route::Channel {
+                community: COMMUNITY,
+                channel: Some(VOICE),
+            },
+            false,
+        ),
+        (Arc::new(dm), Route::Dms, Route::Dm(DM), true),
+    ] {
+        let (_, vcx) = cx.add_window_view(|_, _| DockHost(route.clone()));
+        let opened: Rc<std::cell::RefCell<Vec<Route>>> = Rc::default();
+        let record = opened.clone();
+        vcx.update(|window, cx| {
+            let w = voice::wid(window);
+            voice::sync(w, s, None, cx);
+            voice::set_open_route(w, Rc::new(move |r, _| record.borrow_mut().push(r)), cx);
+            window.refresh();
+        });
+        vcx.run_until_parked();
+        let name = vcx
+            .debug_bounds("voice-dock-name")
+            .expect("the call panel's name");
+        vcx.simulate_click(name.center(), gpui::Modifiers::none());
+        vcx.run_until_parked();
+        assert_eq!(
+            opened.borrow().as_slice(),
+            std::slice::from_ref(&call),
+            "from {route:?} a press on the name opens the call, once"
+        );
+        if by_key {
+            // The press left the focus on the name: Enter presses it again, once.
+            press(vcx, "enter");
+            assert_eq!(
+                opened.borrow().as_slice(),
+                [call.clone(), call.clone()].as_slice(),
+                "Enter on the name opens the call, once"
+            );
+        }
+    }
+}
+
 fn host(cx: &mut TestAppContext, s: Arc<AppState>) -> &mut VisualTestContext {
     cx.update(dilla_desktop::install);
     let (_, cx) = cx.add_window_view(|_, _| Host);
@@ -3905,6 +3967,90 @@ fn native_voice_dock() {
     .unwrap_or_else(|e| panic!("native/voice-dock differs from its golden shot: {e}"));
 }
 
+/// Live bug T12 (Jonas 2026-12-04): in the Lounge's call (`voice/stage-group`), Ada reads #general; Mira's row under the
+/// Lounge in the channel list opens Mira's person menu (her volume, Message, Mute for me, Copy username) with no stage
+/// open. The row is pressed, then Shift+F10 opens the menu under it.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_voice_sidebar_person_menu() {
+    let path = parity_fixture("stage-group");
+    let steps = dilla_parity::fixture::load_unchecked(&path)
+        .expect("the fixture loads")
+        .steps;
+    dilla_parity::screen::assert_native_screen(&path, "voice-sidebar-person-menu", |driver| {
+        for step in &steps {
+            dilla_parity::screen::replay(driver, step);
+        }
+        driver.click("channel-general");
+        driver.wait_idle();
+        driver.click("voice-person-Mira");
+        driver.press("shift-f10");
+        driver.wait_idle();
+    })
+    .unwrap_or_else(|e| {
+        panic!("native/voice-sidebar-person-menu differs from its golden shot: {e}")
+    });
+}
+
+/// VoiceChannelRow.tsx fix round 2, in the app: Arrow Right on the Lounge's row enters its people, Up and Down move
+/// between them, Arrow Left goes back to the row.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "needs the automation build, Linux and macOS only"
+)]
+fn arrow_right_enters_a_voice_row_s_people_and_left_returns() {
+    let path = parity_fixture("stage-group");
+    let steps = dilla_parity::fixture::load_unchecked(&path)
+        .expect("the fixture loads")
+        .steps;
+    let mut driver = dilla_parity::Driver::launch_fixture(&path, None, &[]);
+    for step in &steps {
+        dilla_parity::screen::replay(&mut driver, step);
+    }
+    driver.click("channel-general");
+    driver.wait_idle();
+    // The press focused #general's row; the list's arrows reach the Lounge's (Home, then Down).
+    assert_eq!(driver.focused().as_deref(), Some("focus-channel-general"));
+    driver.press("home");
+    for _ in 0..8 {
+        if driver.focused().as_deref() == Some("focus-channel-Lounge") {
+            break;
+        }
+        driver.press("down");
+        driver.wait_idle();
+    }
+    assert_eq!(
+        driver.focused().as_deref(),
+        Some("focus-channel-Lounge"),
+        "the arrows reach the Lounge's row"
+    );
+    driver.press("right");
+    driver.wait_idle();
+    let first = driver.focused().expect("a person holds the focus");
+    assert!(
+        first.starts_with("focus-voice-person-"),
+        "Right enters the people: {first}"
+    );
+    driver.press("down");
+    driver.wait_idle();
+    let second = driver.focused().expect("a person holds the focus");
+    assert!(
+        second.starts_with("focus-voice-person-") && second != first,
+        "Down moves to the next person: {second}"
+    );
+    driver.press("left");
+    driver.wait_idle();
+    assert_eq!(
+        driver.focused().as_deref(),
+        Some("focus-channel-Lounge"),
+        "Left goes back to the row"
+    );
+}
+
 /// Jonas 2026-12-04 ("remove the indicator up here"): in a call the top bar carries no call chip (the room and the ping);
 /// the bottom-left call panel is where the call and its ping show.
 #[test]
@@ -4802,4 +4948,250 @@ fn the_afk_row_reads_the_away_list_and_lists_who_goes_away(cx: &mut TestAppConte
     assert!(vcx.debug_bounds(row).is_some(), "the AFK row lists bob");
     let word: &'static str = format!("voice-person-away-{}", bob.hex()).leak();
     assert!(vcx.debug_bounds(word).is_some(), "with the word away");
+}
+
+// ---- Live bug T12: the sidebar's person rows open the person menu -------------------------------------------------
+
+/// The people under `channel()`'s row with no stage drawn: the normal case of a call while a text channel is open.
+fn sidebar(cx: &mut TestAppContext, s: Arc<AppState>) -> &mut VisualTestContext {
+    cx.update(dilla_desktop::install);
+    let (_, cx) = cx.add_window_view(|_, _| AfkRowHost(channel()));
+    cx.update(|window, cx| {
+        voice::sync(voice::wid(window), s, None, cx);
+        window.refresh();
+    });
+    cx.run_until_parked();
+    cx
+}
+
+fn person_row(user: UserId) -> &'static str {
+    selector(format!("voice-person-row-{}", user.hex()))
+}
+
+/// A right press and its release at `at` (GPUI's right release runs only aux-click listeners).
+fn right_click(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Right,
+        position: at,
+        modifiers: gpui::Modifiers::none(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        button: gpui::MouseButton::Right,
+        position: at,
+        modifiers: gpui::Modifiers::none(),
+        click_count: 1,
+    });
+    cx.run_until_parked();
+}
+
+fn menu_is_open(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, cx| voice::menu::is_open(voice::wid(window), cx))
+}
+
+fn row_focused(cx: &mut VisualTestContext, user: UserId) -> bool {
+    cx.update(|window, cx| {
+        voice::menu::row_focus(voice::wid(window), VOICE, user, cx)
+            .is_some_and(|h| h.is_focused(window))
+    })
+}
+
+/// Jonas (2026-12-04, Casa Bonita → thim, Mr. Kim…): a right-click on a person under a voice row opens their person menu,
+/// with their volume and Mute for me, though no stage is open. Profile is the stage's card, so the sidebar leaves it out.
+#[gpui::test]
+fn a_right_click_on_a_voice_person_row_opens_their_menu(cx: &mut TestAppContext) {
+    let cx = sidebar(cx, state(3));
+    let row = cx
+        .debug_bounds(person_row(UserId([1; 16])))
+        .expect("person 1's row");
+    right_click(cx, row.center());
+    assert!(menu_is_open(cx), "the person menu opens");
+    assert!(
+        cx.debug_bounds("voice-person-menu-sidebar").is_some(),
+        "the sidebar draws it"
+    );
+    assert!(
+        cx.debug_bounds("voice-person-menu-volume").is_some(),
+        "their volume"
+    );
+    for item in [
+        "menu-item-mute-for-me",
+        "menu-item-message",
+        "menu-item-copy",
+    ] {
+        assert!(cx.debug_bounds(item).is_some(), "{item} is offered");
+    }
+    assert!(
+        cx.debug_bounds("menu-item-profile").is_none(),
+        "Profile is the stage's card"
+    );
+    assert!(cx.debug_bounds("menu-item-leave").is_none());
+    press(cx, "escape");
+    assert!(!menu_is_open(cx));
+}
+
+/// VoiceChannelRow.tsx fix rounds 1-2: a person row is a keyboard stop (outside the Tab order); Shift+F10 opens the menu
+/// under it, and Escape gives the focus back to the row. Up and Down move between the row's people.
+#[gpui::test]
+fn shift_f10_on_a_voice_person_row_opens_the_menu_under_it(cx: &mut TestAppContext) {
+    let cx = sidebar(cx, state(3));
+    let one = UserId([1; 16]);
+    let row = cx.debug_bounds(person_row(one)).expect("person 1's row");
+    cx.simulate_click(row.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(row_focused(cx, one), "a press focuses the row");
+    assert!(!menu_is_open(cx), "a left press opens nothing");
+    press(cx, "shift-f10");
+    assert!(menu_is_open(cx), "Shift+F10 opens the menu");
+    let volume = cx
+        .debug_bounds("voice-person-menu-volume")
+        .expect("their volume");
+    assert!(volume.top() >= row.bottom(), "the menu sits under the row");
+    assert!(!row_focused(cx, one), "the menu has the focus");
+    press(cx, "escape");
+    assert!(!menu_is_open(cx));
+    assert!(row_focused(cx, one), "the focus is back on the row");
+    press(cx, "down");
+    assert!(
+        row_focused(cx, UserId([2; 16])),
+        "Down moves to the next person"
+    );
+    press(cx, "up");
+    press(cx, "up");
+    assert!(row_focused(cx, UserId([0; 16])), "Up to the first");
+}
+
+/// Your own row offers your own menu (Mute, Deafen, Leave voice) and no volume.
+#[gpui::test]
+fn the_own_row_menu_has_no_volume(cx: &mut TestAppContext) {
+    let cx = sidebar(cx, state(3));
+    let row = cx
+        .debug_bounds(person_row(UserId([0; 16])))
+        .expect("the own row");
+    right_click(cx, row.center());
+    assert!(menu_is_open(cx));
+    for item in ["menu-item-mute", "menu-item-deafen", "menu-item-leave"] {
+        assert!(cx.debug_bounds(item).is_some(), "{item} is offered");
+    }
+    assert!(cx.debug_bounds("voice-person-menu-volume").is_none());
+    assert!(cx.debug_bounds("menu-item-mute-for-me").is_none());
+}
+
+/// With the stage and the sidebar both drawn for the same channel, exactly one popup opens, drawn by the surface it was
+/// opened from.
+#[gpui::test]
+fn the_person_menu_opens_once_with_the_stage_and_the_sidebar_drawn(cx: &mut TestAppContext) {
+    let cx = host(cx, state(3));
+    let tiles = area(cx, |ui| voice::tiles(&ui.state, VOICE));
+    let person1 = tiles
+        .iter()
+        .find(|k| !k.screen && k.device == DeviceId([101; 16]))
+        .expect("person 1's tile");
+    let tile = area(cx, |ui| ui.menu.bounds.borrow().get(person1).copied())
+        .expect("person 1's tile was laid out");
+    right_click(cx, tile.center());
+    assert!(menu_is_open(cx));
+    assert!(cx.debug_bounds("voice-person-menu-stage").is_some());
+    assert!(
+        cx.debug_bounds("voice-person-menu-sidebar").is_none(),
+        "one popup: the stage's"
+    );
+    press(cx, "escape");
+    let row = cx
+        .debug_bounds(person_row(UserId([1; 16])))
+        .expect("person 1's row");
+    right_click(cx, row.center());
+    assert!(menu_is_open(cx));
+    assert!(cx.debug_bounds("voice-person-menu-sidebar").is_some());
+    assert!(
+        cx.debug_bounds("voice-person-menu-stage").is_none(),
+        "one popup: the sidebar's"
+    );
+}
+
+/// A full-screen tile's menu is drawn over the full-screen view: its items take the pointer.
+#[gpui::test]
+fn a_full_screen_tile_s_menu_is_drawn_over_it(cx: &mut TestAppContext) {
+    let cx = host(cx, state(3));
+    let focus = stage_focus(cx);
+    cx.update(|window, cx| focus.focus(window, cx));
+    press(cx, "enter");
+    let key = area(cx, |ui| ui.focused.clone()).expect("a focused tile");
+    cx.update(|window, cx| voice::toggle_tile_fullscreen(key.clone(), window, cx));
+    cx.run_until_parked();
+    let middle = cx.update(|window, _| {
+        let s = window.viewport_size();
+        gpui::point(s.width / 2.0, s.height / 2.0)
+    });
+    right_click(cx, middle);
+    assert!(menu_is_open(cx));
+    let copy = cx.debug_bounds("menu-item-copy").expect("Copy username");
+    cx.simulate_click(copy.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text())),
+        Some(format!("@person{}", key.user.0[0])),
+        "the click reached the menu, not the full-screen view under it"
+    );
+}
+
+/// The sidebar menu's volume, on a real instance: the slider (a press on it, then Home and Right) and Mute for me set
+/// bob's volume in this device's voice settings, with no stage open.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn the_sidebar_person_menu_sets_their_volume(cx: &mut TestAppContext) {
+    let w = call_world("t12-sidebar-menu");
+    // Bob is in the call with his media; alice reads elsewhere (the voice list lists him once his media is up).
+    let bob_media = bob_with_media(&w);
+    let bob = w.bob.state().borrow().account.user_id.unwrap();
+    // The channel's voice list, as the shell reads it for the sidebar.
+    w.rt.block_on(w.alice.voice().load_channel(w.voice))
+        .expect("the voice list");
+    w.rt.block_on(until(&w.alice, "alice lists bob in the call", |s| {
+        s.voice
+            .participants(w.voice)
+            .iter()
+            .any(|p| p.user_id == bob)
+    }));
+    let channel = w
+        .alice
+        .state()
+        .borrow()
+        .channel(w.voice)
+        .cloned()
+        .expect("the voice channel");
+    cx.update(dilla_desktop::install);
+    let win = cx.add_window(move |_, _| AfkRowHost(channel));
+    let mut vcx = VisualTestContext::from_window(win.into(), cx);
+    resync(&mut vcx, &w.alice);
+    let row = vcx
+        .debug_bounds(selector(format!("voice-person-row-{}", bob.hex())))
+        .expect("bob's row");
+    right_click(&mut vcx, row.center());
+    assert!(menu_is_open(&mut vcx));
+    let volume =
+        |c: &dilla_client::Client| c.voice_prefs().values().volumes.get(&bob.hex()).copied();
+    assert_eq!(volume(&w.alice), None, "100 %: no entry");
+    let slider = vcx
+        .debug_bounds("voice-person-menu-volume")
+        .expect("bob's volume");
+    vcx.simulate_click(
+        gpui::point(slider.left() + slider.size.width * 0.75, slider.center().y),
+        gpui::Modifiers::none(),
+    );
+    vcx.run_until_parked();
+    assert!(
+        volume(&w.alice).is_some_and(|v| v > 100 && v < 200),
+        "a press three quarters along: louder than 100 %"
+    );
+    press(&mut vcx, "home");
+    assert_eq!(volume(&w.alice), Some(0), "Home: 0 %");
+    press(&mut vcx, "right");
+    assert_eq!(volume(&w.alice), Some(10), "one step up");
+    click(&mut vcx, "menu-item-mute-for-me");
+    assert_eq!(volume(&w.alice), Some(0), "muted for alice");
+    click(&mut vcx, "menu-item-mute-for-me");
+    assert_eq!(volume(&w.alice), Some(10), "back to what it was");
+    bob_media.quit();
 }

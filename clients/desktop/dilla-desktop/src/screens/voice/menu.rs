@@ -8,14 +8,21 @@
 //!   in each; the AFK channel is not offered) and Leave voice. A move joins that room and says "You moved to {room}".
 //!
 //! Edit roles (Manage roles) and Mention (only with an open composer, which the stage has none of) are not offered here.
+//!
+//! Live bug T12 (Jonas, 2026-12-04): the sidebar's person rows under a voice row open the same menu
+//! (VoiceChannelRow.tsx:75-105: a right-click, the Menu key or Shift+F10), with no stage open. The surface that opened it
+//! draws it ([`Origin`]), so a stage and a sidebar of the same channel never draw two. The sidebar's menu leaves Profile
+//! out: its card is placed by a stage tile.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use dilla_client::features::voice_prefs::values::{Setting, VoiceValues};
 use dilla_client::state::{AppState, Channel, ChannelId, UserId};
 use gpui::{
-    AnyElement, App, Bounds, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Styled,
-    Window, WindowId, anchored, deferred, div, point, px,
+    AnyElement, App, Bounds, FocusHandle, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Point, Styled, Window, WindowId, anchored, deferred, div, point, px,
 };
 
 use dilla_desktop_ui::IconName;
@@ -42,6 +49,8 @@ mod m {
     pub const VOLUME_GAP: f32 = 4.0;
     /// CallTile.css `.d-call-tile__chip`: 0.375rem in.
     pub const CHIP_PAD_X: f32 = 6.0;
+    /// The popup's layer: over a full-screen tile (whose view is layer 6), which opens it too.
+    pub const PRIORITY: usize = 7;
 }
 
 /// contextMenuTrigger.ts: a menu opened from the keyboard sits this far in from its element's left edge.
@@ -53,34 +62,136 @@ const MOVE: &str = "move:";
 /// The id prefix of a moderator's move of another person to a room (Task 14).
 const MOD_MOVE: &str = "mod-move:";
 
+/// The surface a person menu was opened from, which alone draws it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// A stage tile (the full-screen one included).
+    Stage,
+    /// A person row under a voice row in the sidebar.
+    Sidebar,
+}
+
+/// An open person menu: whose tile (the person's first device for a sidebar row), where it opened, in which channel, and
+/// from which surface.
+#[derive(Clone, Debug)]
+pub struct OpenMenu {
+    pub key: TileKey,
+    pub at: Point<Pixels>,
+    pub channel: ChannelId,
+    pub origin: Origin,
+}
+
+/// A sidebar person row: its channel and person.
+type RowKey = (ChannelId, UserId);
+
+/// Each sidebar person row's bounds as last laid out.
+pub type RowBounds = Rc<RefCell<HashMap<RowKey, Bounds<Pixels>>>>;
+
 /// The menu's state in a window: whose tile, where it opened, and what Mute for me goes back to.
 #[derive(Default)]
 pub struct MenuState {
-    pub open: Option<(TileKey, Point<Pixels>)>,
+    pub open: Option<OpenMenu>,
     /// The profile card the menu's Profile opened, beside whose tile.
     pub card: Option<TileKey>,
     /// Mute for me's volume to go back to, by (stream, user).
     before_mute: HashMap<(bool, UserId), u32>,
     /// Each tile's bounds as last laid out: a key opens the menu under its tile.
-    pub bounds: std::rc::Rc<std::cell::RefCell<HashMap<TileKey, Bounds<Pixels>>>>,
+    pub bounds: Rc<RefCell<HashMap<TileKey, Bounds<Pixels>>>>,
+    /// The sidebar's person rows' focus (keyboard stops outside the Tab order): a closed menu gives the focus back there.
+    rows: HashMap<RowKey, FocusHandle>,
+    /// Each sidebar person row's bounds as last laid out: a key opens the menu under its row.
+    pub row_bounds: RowBounds,
 }
 
-/// Opens the person menu of `key`'s tile at `at` (a right-click's position).
-pub fn open(w: WindowId, key: TileKey, at: Point<Pixels>, cx: &mut App) {
+/// Opens the person menu of `key` in `channel` at `at` (a right-click's position), drawn by the `origin` surface.
+pub fn open(
+    w: WindowId,
+    key: TileKey,
+    at: Point<Pixels>,
+    (channel, origin): (ChannelId, Origin),
+    cx: &mut App,
+) {
     if ui_of(w, cx).is_some() {
-        ui_mut(w, cx).menu.open = Some((key, at));
+        ui_mut(w, cx).menu.open = Some(OpenMenu {
+            key,
+            at,
+            channel,
+            origin,
+        });
     }
 }
 
-/// Opens the person menu of `key`'s tile from the keyboard: 8px in from the tile's bottom left, as the web places it for
-/// a key (contextMenuTrigger.ts `box.left + 8, box.bottom`).
+/// Where a menu opened from the keyboard sits: 8px in from its element's bottom left, as the web places it for a key
+/// (contextMenuTrigger.ts `box.left + 8, box.bottom`).
+fn under(bounds: Option<Bounds<Pixels>>) -> Point<Pixels> {
+    bounds.map_or(Point::default(), |b| {
+        b.bottom_left() + point(px(KEY_MENU_IN), Pixels::ZERO)
+    })
+}
+
+/// Opens the person menu of `key`'s tile on the call's stage from the keyboard, under the tile.
 pub fn open_from_key(w: WindowId, key: TileKey, cx: &mut App) {
-    let at = ui_of(w, cx)
-        .and_then(|u| u.menu.bounds.borrow().get(&key).copied())
-        .map_or(Point::default(), |b| {
-            b.bottom_left() + point(px(KEY_MENU_IN), Pixels::ZERO)
-        });
-    open(w, key, at, cx);
+    let Some((at, Some(channel))) = ui_of(w, cx).map(|u| {
+        (
+            under(u.menu.bounds.borrow().get(&key).copied()),
+            u.state.voice.call.channel,
+        )
+    }) else {
+        return;
+    };
+    open(w, key, at, (channel, Origin::Stage), cx);
+}
+
+/// Opens the person menu of `key`'s person row under `channel`'s row from the keyboard, under the row.
+pub fn open_from_row_key(w: WindowId, key: TileKey, channel: ChannelId, cx: &mut App) {
+    let Some(at) = ui_of(w, cx).map(|u| {
+        under(
+            u.menu
+                .row_bounds
+                .borrow()
+                .get(&(channel, key.user))
+                .copied(),
+        )
+    }) else {
+        return;
+    };
+    open(w, key, at, (channel, Origin::Sidebar), cx);
+}
+
+/// The focus of `user`'s person row under `channel`'s row, made on first use.
+pub(super) fn row_focus_of(
+    w: WindowId,
+    channel: ChannelId,
+    user: UserId,
+    cx: &mut App,
+) -> Option<FocusHandle> {
+    if let Some(h) = ui_of(w, cx)?.menu.rows.get(&(channel, user)) {
+        return Some(h.clone());
+    }
+    let handle = cx.focus_handle();
+    ui_mut(w, cx)
+        .menu
+        .rows
+        .insert((channel, user), handle.clone());
+    Some(handle)
+}
+
+/// Lets go of the row focus of `channel`'s people no longer listed under its row (an away person's row is none).
+pub(super) fn keep_rows(w: WindowId, channel: ChannelId, listed: &[UserId], cx: &mut App) {
+    if ui_of(w, cx).is_some() {
+        let menu = &mut ui_mut(w, cx).menu;
+        menu.rows
+            .retain(|(c, u), _| *c != channel || listed.contains(u));
+        menu.row_bounds
+            .borrow_mut()
+            .retain(|(c, u), _| *c != channel || listed.contains(u));
+    }
+}
+
+/// The focus of `user`'s person row under `channel`'s row in the sidebar; `None` for a row that is no keyboard stop (an
+/// away person's) or not drawn.
+pub fn row_focus(w: WindowId, channel: ChannelId, user: UserId, cx: &App) -> Option<FocusHandle> {
+    ui_of(w, cx)?.menu.rows.get(&(channel, user)).cloned()
 }
 
 /// Whether `w`'s person menu is open (tests).
@@ -248,12 +359,27 @@ pub fn moderation_items(
     move_rooms
 }
 
-/// The person menu, while one is open on `channel`'s stage.
-pub fn person_menu(w: WindowId, channel: &Channel, cx: &mut App) -> Option<AnyElement> {
+/// The person menu, while one opened from `origin` is open on `channel`: each surface draws only its own, so there is
+/// one popup.
+pub fn person_menu(
+    w: WindowId,
+    channel: &Channel,
+    origin: Origin,
+    cx: &mut App,
+) -> Option<AnyElement> {
     let ui = ui_of(w, cx)?;
-    let (key, at) = ui.menu.open.clone()?;
+    let open = ui.menu.open.clone()?;
+    if open.origin != origin || open.channel != channel.id {
+        return None;
+    }
+    let (key, at) = (open.key, open.at);
     let state = ui.state.clone();
-    let return_focus = ui.stage_focus.clone();
+    let return_focus = match origin {
+        Origin::Stage => ui.stage_focus.clone(),
+        Origin::Sidebar => ui.menu.rows.get(&(channel.id, key.user)).cloned(),
+    };
+    // Profile's card is placed by a stage tile: the sidebar's menu leaves it out.
+    let profile = origin == Origin::Stage;
     let p = state
         .voice
         .participants(channel.id)
@@ -318,7 +444,9 @@ pub fn person_menu(w: WindowId, channel: &Channel, cx: &mut App) -> Option<AnyEl
             })
             .hint(deafen_keys),
         );
-        items.push(MenuItem::new("profile", t("members.menu.profile")).icon(IconName::User));
+        if profile {
+            items.push(MenuItem::new("profile", t("members.menu.profile")).icon(IconName::User));
+        }
         move_rooms = rooms(&state, channel);
         for (i, (id, room, n)) in move_rooms.iter().enumerate() {
             let mut item = MenuItem::new(format!("{MOVE}{}", id.hex()), room.clone())
@@ -339,7 +467,10 @@ pub fn person_menu(w: WindowId, channel: &Channel, cx: &mut App) -> Option<AnyEl
         items.push(leave);
     } else {
         if person {
-            items.push(MenuItem::new("profile", t("members.menu.profile")).icon(IconName::User));
+            if profile {
+                items
+                    .push(MenuItem::new("profile", t("members.menu.profile")).icon(IconName::User));
+            }
             items.push(
                 MenuItem::new("message", t("members.menu.message")).icon(IconName::MessageSquare),
             );
@@ -448,13 +579,18 @@ pub fn person_menu(w: WindowId, channel: &Channel, cx: &mut App) -> Option<AnyEl
                         .child(line(value, text::XS, line_height(text::XS, 1.5), color::FG)),
                 )
                 .child(
-                    Slider::new("voice-person-menu-volume", level as i32, 0, 200)
-                        .label(label_for_slider)
-                        .step(10)
-                        .page(50)
-                        .on_change(move |v, _commit, _window, cx| {
-                            set_volume(w, user, stream, v.clamp(0, 200) as u32, cx);
-                        }),
+                    div()
+                        .flex()
+                        .debug_selector(|| "voice-person-menu-volume".into())
+                        .child(
+                            Slider::new("voice-person-menu-volume", level as i32, 0, 200)
+                                .label(label_for_slider)
+                                .step(10)
+                                .page(50)
+                                .on_change(move |v, _commit, _window, cx| {
+                                    set_volume(w, user, stream, v.clamp(0, 200) as u32, cx);
+                                }),
+                        ),
                 ),
         );
     }
@@ -464,38 +600,46 @@ pub fn person_menu(w: WindowId, channel: &Channel, cx: &mut App) -> Option<AnyEl
         .map(|(id, room, _)| (format!("{prefix}{}", id.hex()), (id, room)))
         .collect();
     let (source, community) = (channel.id, channel.community_id);
-    Some(
-        ActionMenu::new(
-            "voice-person-menu",
-            tf("callStage.menu.label", &[("name", &name)]),
-            items,
-        )
-        .no_trigger(return_focus.as_ref())
-        .open(true)
-        .at(at)
-        .width(px(m::WIDTH))
-        .head(head)
-        .on_open_change(move |open, _w, cx| {
-            if !open {
-                if ui_of(w, cx).is_some() {
-                    ui_mut(w, cx).menu.open = None;
-                }
-                cx.refresh_windows();
+    let drawn_by = match origin {
+        Origin::Stage => "voice-person-menu-stage",
+        Origin::Sidebar => "voice-person-menu-sidebar",
+    };
+    let menu = ActionMenu::new(
+        "voice-person-menu",
+        tf("callStage.menu.label", &[("name", &name)]),
+        items,
+    )
+    .no_trigger(return_focus.as_ref())
+    .open(true)
+    .at(at)
+    .priority(m::PRIORITY)
+    .width(px(m::WIDTH))
+    .head(head)
+    .on_open_change(move |open, _w, cx| {
+        if !open {
+            if ui_of(w, cx).is_some() {
+                ui_mut(w, cx).menu.open = None;
             }
-        })
-        .on_select(move |id, window, cx| {
-            choose(
-                w,
-                id,
-                (&key, source, community),
-                stream,
-                &username,
-                &room_names,
-                window,
-                cx,
-            );
-        })
-        .into_any_element(),
+            cx.refresh_windows();
+        }
+    })
+    .on_select(move |id, window, cx| {
+        choose(
+            w,
+            id,
+            (&key, source, community),
+            stream,
+            &username,
+            &room_names,
+            window,
+            cx,
+        );
+    });
+    Some(
+        div()
+            .debug_selector(move || drawn_by.into())
+            .child(menu)
+            .into_any_element(),
     )
 }
 

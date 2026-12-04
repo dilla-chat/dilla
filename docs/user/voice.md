@@ -67,7 +67,7 @@ stage: a text channel, another voice channel, the direct messages. On the call's
 stage's toolbar and its own Now playing take their place. The call panel shows your ping; the top bar has no call indicator.
 
 At the bottom left, above your user panel, the call panel shows the channel name (hover it for the server) over your ping and data rates, like "24 ms · ↑48 ↓96 kb/s" (or "connecting", "reconnecting" or "paused
-in {where}" in place of the rates when that is so; before the first reading the ping is left out, with no "— ms"). The figures change colour with the connection: the normal text colour under 150 ms, amber from 150 to 300 ms, and red above 300 ms or with more than 5 % of packets lost. The colour is never the only signal: a screen reader can read the quality ("good", "poor" or "bad") along with the ping and rates, and the numbers are not announced as they change. ↑ is what this device sends (voice, and camera or screen when they are on) and ↓ is what it receives, in kb/s, read every two seconds on your own device and never sent to the server. On the right of the panel is one icon button, **leave**. Camera and share screen are on the stage's toolbar. Press the channel name to open Settings → Diagnostics, which shows the connection. The
+in {where}" in place of the rates when that is so; before the first reading the ping is left out, with no "— ms"). The figures change colour with the connection: the normal text colour under 150 ms, amber from 150 to 300 ms, and red above 300 ms or with more than 5 % of packets lost. The colour is never the only signal: a screen reader can read the quality ("good", "poor" or "bad") along with the ping and rates, and the numbers are not announced as they change. ↑ is what this device sends (voice, and camera or screen when they are on) and ↓ is what it receives, in kb/s, read every two seconds on your own device and never sent to the server. On the right of the panel is one icon button, **leave**. Camera and share screen are on the stage's toolbar. Press the channel name (or Tab to it and press Enter) to go back to the call: the voice channel's stage, or the direct message of a DM call. Settings → Diagnostics shows the connection. The
 panel has no microphone meter: the level of your microphone is in Settings → Voice. It has no mute or deafen either:
 those are in the user panel under it, which is always there ([the user panel](getting-started.md#the-user-panel)). It
 stays on screen while you read other channels, so you can leave from anywhere. Point at an icon, or reach it with Tab and the arrow keys, and its name shows above it; Escape hides the name
@@ -310,7 +310,11 @@ with each person (Settings → privacy) is still how you know who they are.
 
 ### Your voice menu
 
-Open your own tile or voice row’s menu with right-click, a long press or Shift+F10. It offers **Mute**, **Deafen**
+Open your own tile or voice row’s menu with right-click, a long press or Shift+F10. In the channel list, the people
+under a voice channel open the same menus, even while you read a text channel: right-click a person, or press Arrow
+Right on the voice channel to reach its people (Arrow Up and Down move between them, Arrow Left goes back) and press
+Shift+F10 or the Menu key. There, Profile is left out (it opens from a tile on the stage), and a person listed away under
+AFK has no menu. The menu offers **Mute**, **Deafen**
 (with their keyboard shortcuts), **Profile**, **Move to** with channel counts, and **Leave voice**. Mute and Deafen
 change to their undo actions while active. A row for yourself connected from another device offers Profile only.
 Other people’s menus offer Profile, Message, Mention, Copy username and Edit roles when permitted, along with

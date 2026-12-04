@@ -1,0 +1,66 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+5
+Members
+Midgard Crew
+1 online
+·
+5 in voice
+ONLINE — 1
+Lounge
+5
+Ada
+AD
+idle
+MI
+Mira
+MC
+OFFLINE — 4
+S
+Mira
+MI
+Björn
+in Lounge
+BJ
+B
+offline
+L
+User volume
+100%
+Lin
+LI
+A
+offline
+g
+Mira
+Message
+MI
+offline
+A
+Mute for me
+Sam
+SA
+offline
+Copy username
+Block
+Server mute
+Server deafen
+MOVE TO
+Move to AFK
+0
+Disconnect
+Welcome to #general
+This is the start of #general.
+nothing here yet. Messages sent before this device joined are not shown.
+Lounge
+›
+Message #general
+send ↵
+Ada
+AD
+⇧↵ new line
+in Lounge

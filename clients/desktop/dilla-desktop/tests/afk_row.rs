@@ -291,6 +291,41 @@ fn row_of(user: UserId) -> &'static str {
     format!("voice-person-row-{}", user.hex()).leak()
 }
 
+/// Live bug T12: an away person has no voice connection, so their row opens no person menu (no volume to set) and is no
+/// keyboard stop; a right-click on it does nothing.
+#[gpui::test]
+fn an_away_row_opens_no_menu(cx: &mut TestAppContext) {
+    // Stray is listed away and (wrongly) in the AFK channel's voice book too: the row still opens nothing.
+    let s = world(Some(vec![away(ADA, 10), away(STRAY, 20)]));
+    let cx = draw(cx, s);
+    for user in [ADA, STRAY] {
+        let row = cx.debug_bounds(row_of(user)).expect("an away row");
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Right,
+            position: row.center(),
+            modifiers: gpui::Modifiers::none(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Right,
+            position: row.center(),
+            modifiers: gpui::Modifiers::none(),
+            click_count: 1,
+        });
+        cx.run_until_parked();
+        assert!(
+            !cx.update(|window, cx| voice::menu::is_open(voice::wid(window), cx)),
+            "a right-click on an away row opens nothing"
+        );
+        assert!(
+            cx.update(|window, cx| voice::menu::row_focus(voice::wid(window), AFK, user, cx))
+                .is_none(),
+            "an away row is no keyboard stop"
+        );
+    }
+}
+
 #[gpui::test]
 fn an_away_row_reads_away_and_is_dimmed(cx: &mut TestAppContext) {
     let s = viewer_away(vec![away(ME, 5), away(ADA, 10)]);
