@@ -205,9 +205,7 @@ impl Music {
         // Only a stopped client refuses, and nothing reads its state then.
         let _ = self
             .inner
-            .publish_settled(move |s| {
-                s.bot_admin.music.insert(channel, state);
-            })
+            .publish_settled(move |s| merge_music(&mut s.bot_admin.music, channel, state))
             .await;
     }
 
@@ -754,7 +752,20 @@ fn validated_input(value: &str, limit: usize, label: &'static str) -> Result<Str
     Ok(trimmed.to_owned())
 }
 
-/// The first re-read of a player that does not show a track, while the Bot is in this device's call.
+/// Puts `state` in the players, unless it is a snapshot older than the one held: each `client.music()` is a handle of its
+/// own (its revisions are its own), so two reads at once (the dock's first read, a retry, a hint) may answer out of
+/// order. A failed read (`Unavailable`) always shows, and after it any snapshot is taken.
+fn merge_music(music: &mut HashMap<ChannelId, MusicState>, channel: ChannelId, state: MusicState) {
+    if let (MusicState::Available(new), Some(MusicState::Available(held))) =
+        (&state, music.get(&channel))
+        && held.revision > new.revision
+    {
+        return;
+    }
+    music.insert(channel, state);
+}
+
+/// The first re-read of a player that was not read or could not be read, while the Bot is in this device's call.
 pub const RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
 /// The longest wait between those re-reads (the wait doubles from [`RETRY_FIRST`]).
 pub const RETRY_LAST: std::time::Duration = std::time::Duration::from_secs(30);
@@ -780,11 +791,12 @@ pub fn bot_in_call(state: &AppState, channel: ChannelId) -> bool {
         .is_some_and(|c| c.participants.iter().any(|p| p.user_id == bot))
 }
 
-/// Whether the player of `channel` shows a track (the dock's compact row draws it).
-fn shows_track(state: &AppState, channel: ChannelId) -> bool {
+/// Whether the player of `channel` is to be read again: never read, or its read failed. A snapshot that was read, a track
+/// or an idle Bot's, is kept current by the Bot's hints (op 63), so it is not polled.
+fn needs_read(state: &AppState, channel: ChannelId) -> bool {
     matches!(
         state.bot_admin.music.get(&channel),
-        Some(MusicState::Available(s)) if s.track.is_some()
+        None | Some(MusicState::Unavailable)
     )
 }
 
@@ -794,9 +806,9 @@ pub struct PlayerRetry {
 }
 
 impl Client {
-    /// While the Bot is in this device's call in `channel` and its player shows no track (a failed read, an answer that
-    /// could not be read), the player is read again: after [`RETRY_FIRST`], the wait doubling to [`RETRY_LAST`]; a
-    /// player that shows a track resets the wait. It stops when the call is left or the Bot leaves it, or when the
+    /// While the Bot is in this device's call in `channel` and its player was not read or its read failed (an answer that
+    /// could not be read), the player is read again: after [`RETRY_FIRST`], the wait doubling to [`RETRY_LAST`]; a read
+    /// snapshot (a track, or an idle Bot's) resets the wait and is not polled. It stops when the call is left or the Bot leaves it, or when the
     /// answer is dropped (the dock's feed changed). The dock's first read is its own (`player::follow`).
     pub fn follow_player(&self, channel: ChannelId) -> PlayerRetry {
         let (tx, stop) = oneshot::channel();
@@ -809,13 +821,27 @@ impl Client {
                     let _ = music.refresh(channel).await;
                 }
             };
-            tokio::select! {
-                () = retry_loop(states, channel, read) => {}
-                _ = stop => {}
-            }
+            retry_task(states, channel, read, stop).await;
             Ok::<(), ClientError>(())
         }));
         PlayerRetry { _stop: tx }
+    }
+}
+
+/// [`Client::follow_player`]'s task: [`retry_loop`] until it ends or the [`PlayerRetry`] that holds `stop`'s sender
+/// drops.
+async fn retry_task<F, R>(
+    states: tokio::sync::watch::Receiver<Arc<AppState>>,
+    channel: ChannelId,
+    read: F,
+    stop: oneshot::Receiver<()>,
+) where
+    F: FnMut() -> R,
+    R: std::future::Future<Output = ()>,
+{
+    tokio::select! {
+        () = retry_loop(states, channel, read) => {}
+        _ = stop => {}
     }
 }
 
@@ -834,7 +860,7 @@ async fn retry_loop<F, R>(
         if !bot_in_call(&state, channel) {
             return;
         }
-        if shows_track(&state, channel) {
+        if !needs_read(&state, channel) {
             wait = RETRY_FIRST;
             if states.changed().await.is_err() {
                 return;
@@ -846,7 +872,7 @@ async fn retry_loop<F, R>(
         if !bot_in_call(&state, channel) {
             return;
         }
-        if !shows_track(&state, channel) {
+        if needs_read(&state, channel) {
             read().await;
             wait = (wait * 2).min(RETRY_LAST);
         }
@@ -889,6 +915,42 @@ mod tests {
             "music.error.unavailable"
         );
         assert_eq!(MusicError::Forbidden.toast_key(), "music.blocked.dj");
+    }
+
+    /// Review of 16c7eafa5: each `client.music()` is a handle of its own, so two reads at once (the dock's first read, a
+    /// retry, a hint) can answer out of order; an older snapshot never replaces a newer one held.
+    #[test]
+    fn an_older_snapshot_never_replaces_a_newer_one() {
+        let at = |revision: u64| {
+            let MusicState::Available(mut s) = playing(AppState::default())
+                .bot_admin
+                .music
+                .remove(&LOUNGE)
+                .unwrap()
+            else {
+                unreachable!()
+            };
+            s.revision = revision;
+            MusicState::Available(s)
+        };
+        let mut music = HashMap::new();
+        merge_music(&mut music, LOUNGE, at(65));
+        merge_music(&mut music, LOUNGE, at(61));
+        assert_eq!(music[&LOUNGE], at(65), "the older answer is dropped");
+        merge_music(&mut music, LOUNGE, at(66));
+        assert_eq!(music[&LOUNGE], at(66));
+        merge_music(&mut music, LOUNGE, MusicState::Unavailable);
+        assert_eq!(
+            music[&LOUNGE],
+            MusicState::Unavailable,
+            "a failed read still shows"
+        );
+        merge_music(&mut music, LOUNGE, at(3));
+        assert_eq!(
+            music[&LOUNGE],
+            at(3),
+            "after a failure any snapshot is taken"
+        );
     }
 
     /// The logs carry codes only: a transport refusal's own `E_` code, never a message.
@@ -1024,7 +1086,7 @@ mod tests {
     }
 
     /// Live bug (alpha.9): the Bot in this device's call, its player unavailable: read again after 1 s, the wait doubling
-    /// to 30 s; a player that shows a track is not read; one that loses it starts again from 1 s.
+    /// to 30 s; a player that was read is not read again; one whose read fails starts again from 1 s.
     #[tokio::test(start_paused = true)]
     async fn an_unavailable_player_is_read_again_with_backoff_while_the_bot_is_in_the_call() {
         use std::time::Duration;
@@ -1064,6 +1126,56 @@ mod tests {
         after(Duration::from_secs(60)).await;
         assert!(task.is_finished());
         assert_eq!(count(&reads), expected + 1);
+    }
+
+    /// Review of 16c7eafa5: an idle Bot's player (read, no track) is kept current by the Bot's hints; it is not polled.
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_bot_is_not_polled() {
+        let mut idle = playing(in_call(true));
+        if let Some(MusicState::Available(s)) = idle.bot_admin.music.get_mut(&LOUNGE) {
+            s.track = None;
+        }
+        let (_tx, rx) = tokio::sync::watch::channel(Arc::new(idle));
+        let (reads, task) = retrying(rx);
+        after(std::time::Duration::ZERO).await;
+        for _ in 0..20 {
+            after(std::time::Duration::from_secs(30)).await;
+        }
+        assert_eq!(count(&reads), 0);
+        assert!(!task.is_finished(), "it waits for the state to change");
+    }
+
+    /// Review of 16c7eafa5: dropping the [`PlayerRetry`] (the dock's feed went) ends the task, mid-wait included.
+    #[tokio::test(start_paused = true)]
+    async fn dropping_the_retry_ends_its_task() {
+        let mut unavailable = in_call(true);
+        unavailable
+            .bot_admin
+            .music
+            .insert(LOUNGE, MusicState::Unavailable);
+        let (_tx, rx) = tokio::sync::watch::channel(Arc::new(unavailable));
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = reads.clone();
+        let (held, stop) = oneshot::channel();
+        let retry = PlayerRetry { _stop: held };
+        let task = tokio::spawn(retry_task(
+            rx,
+            LOUNGE,
+            move || {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::future::ready(())
+            },
+            stop,
+        ));
+        after(std::time::Duration::ZERO).await;
+        after(std::time::Duration::from_secs(1)).await;
+        assert_eq!(count(&reads), 1);
+        assert!(!task.is_finished());
+        drop(retry);
+        after(std::time::Duration::ZERO).await;
+        assert!(task.is_finished(), "the task ends with its handle");
+        after(std::time::Duration::from_secs(120)).await;
+        assert_eq!(count(&reads), 1, "no read after the drop");
     }
 
     /// Leaving the call (or a call without the Bot) reads nothing and ends the loop.
