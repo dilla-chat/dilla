@@ -1470,6 +1470,71 @@ fn a_chosen_app_follows_its_new_stream(cx: &mut TestAppContext) {
     );
 }
 
+/// Fix round 2 (Jonas 2026-12-04): the picker keeps its height when a sound is chosen; the note's line stays, so neither
+/// the dialog nor its Share button moves.
+#[gpui::test]
+fn the_picker_keeps_its_height_when_a_sound_is_chosen(cx: &mut TestAppContext) {
+    cx.update(dilla_desktop::install);
+    let (_, vcx) = cx.add_window_view(|_, _| PickerHost);
+    let id = vcx.update(|window, _| window.window_handle().window_id());
+    let height = |vcx: &mut gpui::VisualTestContext| {
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        vcx.debug_bounds("dialog-panel")
+            .expect("the picker draws its dialog")
+            .size
+            .height
+    };
+    vcx.update(|_, cx| share_picker::simulate(id, "screen-apps", cx))
+        .unwrap();
+    let asking = height(vcx);
+    vcx.update(|_, cx| share_picker::choose_sound(id, None, cx));
+    assert_eq!(height(vcx), asking, "No sound chosen: the same height");
+    vcx.update(|_, cx| share_picker::simulate(id, "screen-app", cx))
+        .unwrap();
+    assert_eq!(
+        height(vcx),
+        asking,
+        "an application chosen: the same height"
+    );
+}
+
+/// Fix round 2 (Jonas 2026-12-04): the portal pre-step is the picker's toggle row with Continue: a toggle only chooses
+/// (nothing starts), Continue waits for a choice and then starts the share with it; No sound is there at once.
+#[gpui::test]
+fn the_portal_pre_step_continues_only_after_a_choice(cx: &mut TestAppContext) {
+    let (w, id, music, _) = sound_world(cx);
+    cx.update(|cx| share_picker::set_portal(true, cx));
+    w.update(cx, |_, window, cx| {
+        voice::toggle_share(ShareKind::Screen, window, cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| apps::pre_step_choice(id, cx)), None);
+    // Continue with nothing chosen: nothing.
+    cx.update(|cx| apps::continue_pre_step(id, cx));
+    assert!(cx.read(|cx| apps::before_share(id, cx)), "still asking");
+    assert_eq!(starts(cx, id), vec![]);
+    // Toggles choose, and the last one pressed is the choice; nothing starts yet.
+    cx.update(|cx| apps::choose_in_pre_step(id, None, cx));
+    cx.update(|cx| apps::choose_in_pre_step(id, Some(music.clone()), cx));
+    assert_eq!(
+        cx.read(|cx| apps::pre_step_choice(id, cx)),
+        Some(Some(music.clone()))
+    );
+    assert_eq!(starts(cx, id), vec![], "a toggle starts nothing");
+    w.update(cx, |_, window, cx| {
+        assert!(apps::overlay(window, cx).is_some(), "the pre-step draws");
+    })
+    .unwrap();
+    cx.update(|cx| apps::continue_pre_step(id, cx));
+    assert!(!cx.read(|cx| apps::is_open(id, cx)));
+    assert_eq!(
+        starts(cx, id),
+        vec![(false, voice::ShareSound::Person(Some(music)))]
+    );
+}
+
 /// Fix round 1 (important 1): a window without a media session (it could not start, and none comes later) opens no
 /// picker and no sound pre-step on Share, and a choice that still reaches the share entry points records nothing.
 #[gpui::test]

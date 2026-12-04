@@ -209,6 +209,20 @@ pub fn focus_ring() -> Vec<BoxShadow> {
     }]
 }
 
+/// [`focus_ring`] for an element with no fill of its own (a clear button or toggle): the same 2px `--accent` ring, drawn
+/// just inside its edge. GPUI paints a drop shadow under the whole box, not only around it as CSS does, so the outer
+/// ring would show through a clear element as an accent fill, which reads as "chosen" (Jonas 2026-12-04: focus is a
+/// ring only; a fill means chosen).
+pub fn focus_ring_inside() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: color::ACCENT,
+        offset: point(px(0.0), px(0.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(2.0),
+        inset: true,
+    }]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

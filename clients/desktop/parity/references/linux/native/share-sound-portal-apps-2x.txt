@@ -17,14 +17,21 @@ Ada
 Choose what others hear. Then pick what to share.
 MC
 general
-Dilla’s own call audio is excluded.
+Sound
 AFK
+[ ]
 No sound
+[ ]
 Valheim
+[ ]
 Firefox
-opus 48k
+[ ]
 Spotify
+Dilla’s own call audio is excluded.
 Cancel
+Continue
+opus 48k
+AD
 Ada (you)
 Ada
 Lounge

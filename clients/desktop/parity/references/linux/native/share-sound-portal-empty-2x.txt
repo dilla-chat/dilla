@@ -17,10 +17,13 @@ Ada
 Choose what others hear. Then pick what to share.
 MC
 general
-No app is playing sound right now.
+Sound
 AFK
+[ ]
 No sound
+No app is playing sound right now.
 Cancel
+Continue
 opus 48k
 AD
 Ada (you)

@@ -357,8 +357,8 @@ pub fn set_tab(window: WindowId, tab: TileKind, cx: &mut App) {
 /// - `screen-apps`: the same with three applications playing, nothing chosen; `screen-none`: No sound chosen;
 ///   `screen-app`: Spotify chosen; `screen-long`: many applications with long names.
 /// - `window`: the Windows tab, Valheim's window selected, three applications playing.
-/// - `portal-apps`, `portal-empty`, `portal-loading`: the portal's pre-step with three applications, with none, and
-///   while its list is read.
+/// - `portal-apps`, `portal-chosen`, `portal-empty`, `portal-loading`: the portal's pre-step with three applications
+///   (and Valheim chosen), with none, and while its list is read.
 #[cfg(feature = "test-hooks")]
 pub fn simulate(window: WindowId, what: &str, cx: &mut App) -> Result<(), String> {
     let app = |pid: u32, label: &str| AppSource {
@@ -389,13 +389,14 @@ pub fn simulate(window: WindowId, what: &str, cx: &mut App) -> Result<(), String
             &"An application that names itself at great length ".repeat(10),
         ),
     ];
-    if let Some(list) = match what {
-        "portal-apps" => Some(Some(three.clone())),
-        "portal-empty" => Some(Some(Vec::new())),
-        "portal-loading" => Some(None),
+    if let Some((list, chosen)) = match what {
+        "portal-apps" => Some((Some(three.clone()), None)),
+        "portal-chosen" => Some((Some(three.clone()), Some(Some(three[0].clone())))),
+        "portal-empty" => Some((Some(Vec::new()), None)),
+        "portal-loading" => Some((None, None)),
         _ => None,
     } {
-        apps::show_before_share(window, list, cx);
+        apps::show_before_share(window, list, chosen, cx);
         refresh(window, cx);
         return Ok(());
     }

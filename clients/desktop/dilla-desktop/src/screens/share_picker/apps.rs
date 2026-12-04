@@ -2,12 +2,16 @@
 //! message box): "Share application sound", "Choose the application others will hear", one button per application
 //! that plays (Dilla's own process tree left out), Cancel; with none, beta.5's "No playback applications are
 //! available…". It opens only from a press on the focused window; the list is read off the UI thread.
+//!
+//! #37: on a portal desktop the same chooser is the pre-step before the system's share dialog, drawn as the picker's
+//! sound row with Continue ([`open_before_share`]).
 
 use std::collections::HashMap;
 
 use dilla_desktop_ui::a11y::{Accessible, Role};
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::dialog::Dialog;
+use dilla_desktop_ui::components::share_picker::{SoundRow, sound_choices};
 use dilla_desktop_ui::text::{line, line_height};
 use dilla_desktop_ui::tokens::{color, text};
 use dilla_media::ShareOptions;
@@ -38,14 +42,20 @@ pub type WindowSound =
 #[derive(Default)]
 pub struct AppChoosers {
     open: HashMap<WindowId, Option<Vec<AppSource>>>,
-    /// #37: the open choosers that are the portal's pre-step (the sound is chosen before the system's share dialog), with
-    /// the stream quality that share starts at.
-    before_share: HashMap<WindowId, ShareOptions>,
+    /// #37: the open choosers that are the portal's pre-step (the sound is chosen before the system's share dialog).
+    before_share: HashMap<WindowId, PreStep>,
     lister: Option<AppLister>,
     window_sound: Option<WindowSound>,
 }
 
 impl Global for AppChoosers {}
+
+/// One window's portal pre-step: the stream quality its share starts at, and the choice made so far (`None`: nothing
+/// yet; `Some(None)`: No sound).
+struct PreStep {
+    options: ShareOptions,
+    chosen: Option<Option<AppSource>>,
+}
 
 /// The tests' application list.
 pub fn set_lister(lister: AppLister, cx: &mut App) {
@@ -140,8 +150,9 @@ pub fn open(window: &mut Window, cx: &mut App) -> bool {
 }
 
 /// #37 (Jonas 2026-12-04): on a portal desktop the sound is chosen before the system's share dialog. Opens the chooser
-/// as that pre-step over `window` (the focused window only): an application, or No sound, starts the share at `options`
-/// with that sound; Cancel shares nothing. False when it did not open.
+/// as that pre-step over `window` (the focused window only): the picker's sound row (No sound, then each application
+/// that plays) and Continue, which starts the share at `options` with the choice; Cancel shares nothing. False when it
+/// did not open.
 pub fn open_before_share(options: ShareOptions, window: &mut Window, cx: &mut App) -> bool {
     let id = window.window_handle().window_id();
     if is_open(id, cx) && !before_share(id, cx) {
@@ -152,19 +163,32 @@ pub fn open_before_share(options: ShareOptions, window: &mut Window, cx: &mut Ap
     }
     cx.default_global::<AppChoosers>()
         .before_share
-        .insert(id, options);
+        .entry(id)
+        .or_insert(PreStep {
+            options,
+            chosen: None,
+        });
     true
 }
 
-/// Automation ([`super::simulate`]): `window` shows the portal's pre-step with `list` (`None`: still being read), with
-/// no listing behind it.
+/// Automation ([`super::simulate`]): `window` shows the portal's pre-step with `list` (`None`: still being read) and the
+/// choice `chosen` made, with no listing behind it.
 #[cfg(feature = "test-hooks")]
-pub fn show_before_share(window: WindowId, list: Option<Vec<AppSource>>, cx: &mut App) {
+pub fn show_before_share(
+    window: WindowId,
+    list: Option<Vec<AppSource>>,
+    chosen: Option<Option<AppSource>>,
+    cx: &mut App,
+) {
     let choosers = cx.default_global::<AppChoosers>();
     choosers.open.insert(window, list);
-    choosers
-        .before_share
-        .insert(window, ShareOptions::default());
+    choosers.before_share.insert(
+        window,
+        PreStep {
+            options: ShareOptions::default(),
+            chosen,
+        },
+    );
 }
 
 /// Whether `window`'s open chooser is the portal's pre-step ([`open_before_share`]).
@@ -173,18 +197,47 @@ pub fn before_share(window: WindowId, cx: &App) -> bool {
         .is_some_and(|c| c.before_share.contains_key(&window))
 }
 
-/// The pre-step's choice: an application, or No sound (`None`). The chooser closes and the share starts with that sound
-/// (the system's dialog chooses what is shared).
+/// The pre-step's choice so far: `None` while nothing is chosen, `Some(None)` for No sound.
+pub fn pre_step_choice(window: WindowId, cx: &App) -> Option<Option<AppSource>> {
+    cx.try_global::<AppChoosers>()?
+        .before_share
+        .get(&window)?
+        .chosen
+        .clone()
+}
+
+/// A press on one of the pre-step's toggles: `chosen` (an application, or `None`: No sound) becomes its choice.
+pub fn choose_in_pre_step(window: WindowId, chosen: Option<AppSource>, cx: &mut App) {
+    if let Some(step) = cx
+        .default_global::<AppChoosers>()
+        .before_share
+        .get_mut(&window)
+    {
+        step.chosen = Some(chosen);
+    }
+    super::refresh(window, cx);
+}
+
+/// The pre-step's Continue: with a choice made, the chooser closes and the share starts with it
+/// ([`choose_before_share`]); with none, nothing happens (Continue is disabled then).
+pub fn continue_pre_step(window: WindowId, cx: &mut App) {
+    if let Some(chosen) = pre_step_choice(window, cx) {
+        choose_before_share(window, chosen, cx);
+    }
+}
+
+/// Starts the pre-step's share with `chosen` (an application, or `None`: No sound): the chooser closes and the system's
+/// dialog chooses what is shared.
 pub fn choose_before_share(window: WindowId, chosen: Option<AppSource>, cx: &mut App) {
-    let options = if cx.has_global::<AppChoosers>() {
+    let step = if cx.has_global::<AppChoosers>() {
         let choosers = cx.global_mut::<AppChoosers>();
         choosers.open.remove(&window);
         choosers.before_share.remove(&window)
     } else {
         None
     };
-    if let Some(options) = options {
-        crate::screens::voice::share_portal(window, options, chosen, cx);
+    if let Some(step) = step {
+        crate::screens::voice::share_portal(window, step.options, chosen, cx);
     }
     super::refresh(window, cx);
 }
@@ -219,14 +272,14 @@ pub fn offered(window: WindowId, cx: &App) -> Option<Vec<Option<AppSource>>> {
     list.map(|apps| apps.into_iter().map(Some).collect())
 }
 
-/// The open chooser of `window`, drawn over it.
+/// The open chooser of `window`, drawn over it: the portal's pre-step ([`pre_step_overlay`]) or the live share's
+/// application chooser.
 pub fn overlay(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let id = window.window_handle().window_id();
-    let open = cx.try_global::<AppChoosers>()?.open.get(&id)?.clone();
-    // #37: the portal's pre-step offers No sound beside the applications, and its choice starts the share.
-    let pre_step = before_share(id, cx);
-    let offered = offered(id, cx);
-    let listed = open.as_ref().map(Vec::len);
+    let list = cx.try_global::<AppChoosers>()?.open.get(&id)?.clone();
+    if before_share(id, cx) {
+        return Some(pre_step_overlay(id, list, cx));
+    }
     let say = |key: &str, color| {
         line(
             t(key),
@@ -236,68 +289,120 @@ pub fn overlay(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         )
     };
     let mut body = div().flex().flex_col().gap(px(BODY_GAP));
-    if pre_step {
-        body = body.child(say("callStage.share.soundStepNote", color::FG));
-    }
-    match (&offered, listed) {
-        (Some(_), Some(0)) if !pre_step => {
+    match &list {
+        Some(apps) if apps.is_empty() => {
             body = body.child(say("callStage.share.appNone", color::FG_2));
         }
-        (Some(choices), _) => {
-            if !pre_step {
-                body = body.child(say("callStage.share.appChoose", color::FG));
-            }
-            body = body.child(line(
-                t(if pre_step && listed == Some(0) {
-                    "callStage.share.soundNoApps"
-                } else {
-                    "callStage.share.audioAppNote"
-                }),
-                text::META,
-                line_height(text::META, 1.35),
-                color::FG_3,
-            ));
+        Some(apps) => {
+            body = body
+                .child(say("callStage.share.appChoose", color::FG))
+                .child(line(
+                    t("callStage.share.audioAppNote"),
+                    text::META,
+                    line_height(text::META, 1.35),
+                    color::FG_3,
+                ));
             let mut rows = div()
                 .id("share-app-list")
                 .a11y(Role::List, t("callStage.share.appChoose"))
                 .flex()
                 .flex_col()
                 .gap(px(ROW_GAP));
-            for choice in choices {
-                let button = match choice {
-                    None => Button::new("share-app-none", t("callStage.share.soundNone"))
-                        .on_click(move |_, _, cx| choose_before_share(id, None, cx)),
-                    Some(app) => {
-                        let chosen = app.clone();
-                        Button::new(
-                            format!("share-app-{}-{}", app.pid, app.serial),
-                            super::view::short_label(&app.label),
-                        )
-                        .on_click(move |_, _, cx| close(id, Some(chosen.clone()), cx))
-                    }
-                };
+            for app in apps {
+                let chosen = app.clone();
                 rows = rows.child(
-                    button
-                        .variant(ButtonVariant::Default)
-                        .size(ButtonSize::Dialog),
+                    Button::new(
+                        format!("share-app-{}-{}", app.pid, app.serial),
+                        super::view::short_label(&app.label),
+                    )
+                    .variant(ButtonVariant::Default)
+                    .size(ButtonSize::Dialog)
+                    .on_click(move |_, _, cx| close(id, Some(chosen.clone()), cx)),
                 );
             }
             body = body.child(rows);
         }
-        (None, _) => {}
+        None => {}
     }
-    Some(
-        Dialog::new(
-            "share-app-chooser",
-            t(if pre_step {
-                "callStage.share.soundStepTitle"
-            } else {
-                "callStage.share.appTitle"
-            }),
-            t("callStage.share.appCancel"),
-        )
-        .body(body)
-        .on_close(move |_, cx| close(id, None, cx))
-        .into_any_element(),
+    Dialog::new(
+        "share-app-chooser",
+        t("callStage.share.appTitle"),
+        t("callStage.share.appCancel"),
     )
+    .body(body)
+    .on_close(move |_, cx| close(id, None, cx))
+    .into_any_element()
+    .into()
+}
+
+/// #37 (Jonas 2026-12-04): the portal's pre-step: what it is for, then the picker's own sound row (No sound at once,
+/// the applications once listed; one chosen at most), and Continue (disabled until a choice is made) beside Cancel.
+fn pre_step_overlay(id: WindowId, list: Option<Vec<AppSource>>, cx: &App) -> AnyElement {
+    let apps = list.clone().unwrap_or_default();
+    let chosen = pre_step_choice(id, cx).map(|c| match c {
+        None => gpui::SharedString::from(super::view::NO_SOUND),
+        Some(app) => super::view::app_key(&app),
+    });
+    let ready = chosen.is_some();
+    let row = SoundRow {
+        label: t("callStage.share.sound").into(),
+        note: Some(
+            t(if list.as_ref().is_some_and(Vec::is_empty) {
+                "callStage.share.soundNoApps"
+            } else {
+                "callStage.share.audioAppNote"
+            })
+            .into(),
+        ),
+        none: (
+            super::view::NO_SOUND.into(),
+            t("callStage.share.soundNone").into(),
+        ),
+        apps: apps
+            .iter()
+            .map(|a| {
+                (
+                    super::view::app_key(a),
+                    super::view::short_label(&a.label).into(),
+                )
+            })
+            .collect(),
+        chosen,
+        required: true,
+    };
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(line(
+            t("callStage.share.soundStepNote"),
+            text::UI,
+            dilla_desktop_ui::text::root_line_height(text::UI),
+            color::FG,
+        ))
+        .child(sound_choices("share-pre-step", row, move |key, _, cx| {
+            if key.as_ref() == super::view::NO_SOUND {
+                choose_in_pre_step(id, None, cx);
+            } else if let Some(app) = apps.iter().find(|a| super::view::app_key(a) == key) {
+                choose_in_pre_step(id, Some(app.clone()), cx);
+            }
+        }));
+    Dialog::new(
+        "share-app-chooser",
+        t("callStage.share.soundStepTitle"),
+        t("callStage.share.appCancel"),
+    )
+    .body(body)
+    .footer(
+        Button::new(
+            "share-pre-step-continue",
+            t("callStage.share.soundContinue"),
+        )
+        .variant(ButtonVariant::Accent)
+        .size(ButtonSize::Dialog)
+        .disabled(!ready)
+        .on_click(move |_, _, cx| continue_pre_step(id, cx)),
+    )
+    .on_close(move |_, cx| close(id, None, cx))
+    .into_any_element()
 }

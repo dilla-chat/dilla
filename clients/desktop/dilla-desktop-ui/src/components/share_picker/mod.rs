@@ -501,6 +501,16 @@ impl RenderOnce for SharePicker {
 }
 
 /// The sound row: its label, the choices as toggles in a wrapping row 6px apart, and its note.
+/// The sound row on its own, for another dialog that asks for the sound (#37: the portal's pre-step): the same label,
+/// toggles and note as the picker's. `on_sound` hears a press on a choice, with its key.
+pub fn sound_choices(
+    id: impl Into<ElementId>,
+    row: SoundRow,
+    on_sound: impl Fn(SharedString, &mut Window, &mut App) + 'static,
+) -> gpui::AnyElement {
+    sound_row(&id.into(), row, Some(Rc::new(on_sound)))
+}
+
 fn sound_row(id: &ElementId, row: SoundRow, on_sound: Option<OnTile>) -> gpui::AnyElement {
     let mut choices = div()
         .id((id.clone(), "sound"))
@@ -533,14 +543,16 @@ fn sound_row(id: &ElementId, row: SoundRow, on_sound: Option<OnTile>) -> gpui::A
             color::FG_2,
         ))
         .child(choices);
-    if let Some(note) = row.note {
-        section = section.child(line(
-            note,
-            text::META,
-            line_height(text::META, 1.35),
-            color::FG_3,
-        ));
-    }
+    // The note's line is kept when there is no note (a choice was made), so the dialog and its buttons do not move
+    // (Jonas 2026-12-04).
+    section = section.child(match row.note {
+        Some(note) => {
+            line(note, text::META, line_height(text::META, 1.35), color::FG_3).into_any_element()
+        }
+        None => div()
+            .h(px(line_height(text::META, 1.35)))
+            .into_any_element(),
+    });
     section.into_any_element()
 }
 

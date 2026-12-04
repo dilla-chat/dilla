@@ -4097,6 +4097,8 @@ share_shots! {
     native_share_sound_screen_long => "share-sound-screen-long", "screen-long";
     // The portal's pre-step: with applications, with none, and while its list is read (No sound at once).
     native_share_sound_portal_apps => "share-sound-portal-apps", "portal-apps";
+    // A choice made in the pre-step: Continue is on.
+    native_share_sound_portal_chosen => "share-sound-portal-chosen", "portal-chosen";
     native_share_sound_portal_empty => "share-sound-portal-empty", "portal-empty";
     native_share_sound_portal_loading => "share-sound-portal-loading", "portal-loading";
 }

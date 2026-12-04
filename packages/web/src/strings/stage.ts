@@ -94,6 +94,7 @@ export const stage = {
   'callStage.share.soundNoApps': 'No app is playing sound right now.',
   'callStage.share.soundStepTitle': 'Sound for your share',
   'callStage.share.soundStepNote': 'Choose what others hear. Then pick what to share.',
+  'callStage.share.soundContinue': 'Continue',
   // Tile stats (the prototype's): the own microphone's codec and rate, a screen's frame height and rate.
   'callStage.stat.codec': '{codec} {khz}k',
   // Fix round 1: another person's ping, as their own device publishes it.

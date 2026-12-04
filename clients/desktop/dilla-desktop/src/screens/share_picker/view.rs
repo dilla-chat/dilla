@@ -11,10 +11,10 @@ use gpui::{AnyElement, App, IntoElement, SharedString, Window, WindowId};
 use crate::strings::t;
 
 /// The sound row's key for No sound.
-const NO_SOUND: &str = "none";
+pub(super) const NO_SOUND: &str = "none";
 
 /// The sound row's key for an application.
-fn app_key(app: &AppSource) -> SharedString {
+pub(super) fn app_key(app: &AppSource) -> SharedString {
     format!("app-{}-{}", app.pid, app.serial).into()
 }
 
