@@ -34,14 +34,17 @@ This is the start of #general.
 TODAY
 COMMANDS
 ↑↓ move · tab complete · esc close
+1
 /announcement list
 Dilla Bot
 announcement list command
-had
+1
+d
 /announcement create
  [text]
 Dilla Bot
 Mark a channel as a Bot channel first
+1
 /announcement edit
  <announcement> <text>
 Dilla Bot
@@ -53,6 +56,7 @@ announcement delete command
 /announcement rows
 Dilla Bot
 announcement rows command
+1
 ›
 /announcement
 send ↵

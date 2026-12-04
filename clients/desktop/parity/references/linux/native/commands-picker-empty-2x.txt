@@ -62,8 +62,10 @@ AD
 ci is green, the tag goes out this afternoon
 COMMANDS
 ↑↓ move · tab complete · esc close
+1
 No command matches /zzz
 Send as text
+1
 ›
 /zzz
 send ↵

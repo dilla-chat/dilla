@@ -876,6 +876,8 @@ fn mention_list(options: &[MentionOption], active: usize, cx: &gpui::App) -> gpu
 
 /// Composer.css `.d-composer__box:focus-within`: `box-shadow: 0 0 0 3px var(--accent-soft)`.
 const FOCUS_RING_SPREAD: f32 = 3.0;
+/// The composer area's side padding: the box, the mention list and the command popups all start this far in.
+const AREA_PAD_X: f32 = 16.0;
 
 /// The paused line under the box: why nothing can be sent (`name` is the channel's, for the read-only line).
 fn paused_line(blocked: Blocked, name: &str, clock: crate::screens::shell::Clock) -> String {
@@ -1210,7 +1212,7 @@ impl Render for Composer {
             .relative()
             .w_full()
             .bg(color::BG)
-            .px(len(16.))
+            .px(len(AREA_PAD_X))
             .pb(len(14.))
             // ComposerArea.tsx `top`: the command's bar, then the reply bar and the tray.
             .children(chips_bar)
@@ -1229,7 +1231,14 @@ impl Render for Composer {
                         (width - 32.0).max(1.0),
                     ))
             }))
-            .child(box_)
+            .child(
+                // The box's outer edge (its border included), which the popups above it line up with.
+                div()
+                    .relative()
+                    .w_full()
+                    .child(box_)
+                    .child(crate::screens::messages::probe("composer-box-edge")),
+            )
             .children(reason.map(|r| {
                 div()
                     .debug_selector(|| "composer-paused".to_owned())
@@ -1263,17 +1272,18 @@ impl Render for Composer {
             .children((!options.is_empty()).then(|| {
                 div()
                     .absolute()
-                    .left(len(16.))
+                    .left(len(AREA_PAD_X))
                     .bottom_full()
                     .mb(len(6.))
                     .child(mention_list(&options, active, cx))
                     .child(crate::screens::messages::probe("mention-list"))
             }))
             .children(popup.map(|popup| {
+                // Over the box, not the area: the popup's edges are the box's (the area's side padding in).
                 div()
                     .absolute()
-                    .left_0()
-                    .right_0()
+                    .left(len(AREA_PAD_X))
+                    .right(len(AREA_PAD_X))
                     .bottom_full()
                     .child(popup)
             }))

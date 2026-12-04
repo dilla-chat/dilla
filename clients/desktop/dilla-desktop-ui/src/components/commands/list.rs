@@ -28,8 +28,8 @@ pub const LIST_MAX: f32 = LIST_ROWS as f32 * ROW_HEIGHT;
 pub const SOURCE_MIN_WIDTH: f32 = 320.0;
 /// One row: `min-height: 2.5rem` and 4px above and below (content-box).
 pub const ROW_HEIGHT: f32 = 48.0;
-/// The list sits this far in from the composer's sides: none, so it covers the feed from the log's left edge (the
-/// time gutter included) to its right edge.
+/// The list sits this far in from its anchor's sides: none. The anchor is the composer box (the composer's popup slot
+/// is inset by the area's padding), so the list's left edge is the box's left edge.
 pub const PICKER_INSET_X: gpui::Pixels = gpui::px(0.0);
 /// The command list is at most this wide, from the composer's left edge: on a wide window it stays a list to read down,
 /// not a row across the whole feed.
