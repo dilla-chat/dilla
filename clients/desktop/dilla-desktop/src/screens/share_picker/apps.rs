@@ -28,6 +28,8 @@ use crate::strings::t;
 const BODY_GAP: f32 = 8.0;
 /// The gap inside an application row (icon, name, state).
 const ROW_GAP: f32 = 6.0;
+/// The pre-step body's gap between its note and the sound row (the share picker's section gap).
+const PRE_STEP_GAP: f32 = 12.0;
 
 /// Lists the applications (the real `dilla_media::app_audio::sources`; the tests' fake).
 pub type AppLister =
@@ -378,7 +380,7 @@ fn pre_step_overlay(id: WindowId, list: Option<Vec<AppSource>>, cx: &App) -> Any
     let body = div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(px(PRE_STEP_GAP))
         .child(line(
             t("callStage.share.soundStepNote"),
             text::UI,
