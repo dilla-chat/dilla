@@ -1264,9 +1264,9 @@ far older than that.
 
 Fingerprint rows: with each message in a text group whose channel is live, the instance stores
 the message's fingerprint row, `(seq, epoch, uploader_device, C, T, recv_ts)` and the id of the
-franking key `T` was made under: about 100 bytes a message and no content. It outlives the
-ciphertext. Neither retention half nor a delete (`DELETE /v1/groups/{id}/messages/{seq}`) touches
-it; it is kept until the channel is removed (deleted, or its community deleted), and goes with it.
+franking key `T` was made under: about 150 bytes of data a message, 200 to 300 bytes on disk with
+its indexes, and no content. It outlives the ciphertext. Neither retention half nor a delete
+(`DELETE /v1/groups/{id}/messages/{seq}`) touches it; it is kept until the channel is removed (deleted, or its community deleted), and goes with it.
 A newcomer's shared history is checked against these rows after the ciphertext has expired.
 
 Cursors: a device's cursor advances only on an **explicit client acknowledgement**, never on

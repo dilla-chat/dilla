@@ -12,6 +12,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -817,15 +819,36 @@ func TestADeleteKeepsTheFingerprint(t *testing.T) {
 }
 
 // A text group with no live channel row keeps no fingerprint row, and its upload is still accepted.
+// The case is not expected in production, so it is logged with ids only.
 func TestAnUploadWithoutALiveChannelKeepsNoFingerprint(t *testing.T) {
 	ctx := context.Background()
 	h := newDSHarness(t)
 	g := h.group(t)
-	if _, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), h.message(t, g, g.Epoch()), 0); err != nil {
+	var logged bytes.Buffer
+	d, err := ds.New(ds.Options{
+		Store: h.repo, Wasm: h.wasm, Gateway: h.gw, Clock: h.clk,
+		Keys: testInstanceKeys(t), Policy: ds.DefaultPolicy(), Channels: h.channels, ACL: h.acl,
+		Log: slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn})),
+	})
+	if err != nil {
+		t.Fatalf("ds.New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Shutdown(context.Background()) })
+	if _, err := d.Upload(ctx, g.session, g.id, g.Epoch(), h.message(t, g, g.Epoch()), 0); err != nil {
 		t.Fatalf("Upload: %v", err)
 	}
 	rows, err := h.repo.ListFingerprints(ctx, g.id, 0, 0, 100)
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("ListFingerprints = %+v, %v; want none without a channel row", rows, err)
+	}
+	row, err := h.repo.GetGroup(ctx, g.id)
+	if err != nil {
+		t.Fatalf("GetGroup: %v", err)
+	}
+	line := logged.String()
+	if !strings.Contains(line, "level=WARN") || !strings.Contains(line, "no live channel") ||
+		!strings.Contains(line, "group="+g.id.String()) || !strings.Contains(line, "channel="+row.TargetID.String()) ||
+		strings.Count(line, "\n") != 1 {
+		t.Fatalf("the log = %q, want one warning naming the group and the channel", line)
 	}
 }

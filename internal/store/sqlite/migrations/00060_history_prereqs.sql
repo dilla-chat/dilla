@@ -25,8 +25,8 @@ ALTER TABLE backups_next RENAME TO backups;
 -- ==== Part C wave 1, task 2: message fingerprints kept past the ciphertext (schema 053_history_prereqs.sql) ====
 -- Part C wave 1, task 2 (fingerprints): each message's fingerprint row, (seq, epoch, uploader_device,
 -- C, T, recv_ts) and the franking key id, kept past the ciphertext's retention so a newcomer's
--- shared history can be checked against it (protocol/02 § Retention). About 100 bytes a message
--- and no content. A delete (tombstone) and retention pruning never touch it; the row goes only
+-- shared history can be checked against it (protocol/02 § Retention). About 150 bytes of data a
+-- message, 200 to 300 bytes on disk with its indexes, and no content. A delete (tombstone) and retention pruning never touch it; the row goes only
 -- with its channel: the cascade below on a hard delete, or the store's explicit delete in the
 -- transaction that soft-deletes the channel or deletes its community. Only an upload whose group
 -- has a live channel (a text group of a channel, DM or group DM) writes one.

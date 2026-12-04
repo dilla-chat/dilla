@@ -175,7 +175,7 @@ func (d *DS) Upload(ctx context.Context, s Session, groupID id.ID, epoch uint64,
 		// recv_ts), kept past the ciphertext until the channel is removed. Only a text group whose
 		// channel is live writes one; a call or pairing group has no channel to keep it with.
 		if row.Kind == groupKindText {
-			if err := putFingerprint(ctx, tx, store.FingerprintRow{
+			if err := d.putFingerprint(ctx, tx, store.FingerprintRow{
 				GroupID:        groupID,
 				Seq:            seq,
 				ChannelID:      row.TargetID,
@@ -358,10 +358,13 @@ func (d *DS) AdvanceCursor(ctx context.Context, s Session, groupID id.ID, seq, e
 // putFingerprint writes a text group's fingerprint row in the upload's transaction when the
 // group's channel is live. A group with no live channel row writes none: there is nothing to keep
 // the row with, and a soft-deleted channel's rows were removed with it. Any other read error
-// fails the upload.
-func putFingerprint(ctx context.Context, tx store.Repository, f store.FingerprintRow) error {
+// fails the upload. The skip is not expected in production (a deleted channel's group is closed),
+// so it is logged, with ids only.
+func (d *DS) putFingerprint(ctx context.Context, tx store.Repository, f store.FingerprintRow) error {
 	if _, err := tx.GetChannel(ctx, f.ChannelID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
+			d.log().Warn("a text group's message has no live channel to keep its fingerprint with",
+				"group", f.GroupID, "channel", f.ChannelID)
 			return nil
 		}
 		return err
