@@ -307,7 +307,7 @@ pub fn apply_synced(
 struct SlotSeen {
     /// The slot's `synced_at` bound last.
     bound: u64,
-    /// A key was set here and the client has not published its record yet: the slot's `set_here_at` then.
+    /// A key was set here and the client has not published its record yet: that record's mark.
     awaiting: Option<u64>,
 }
 
@@ -334,8 +334,8 @@ pub fn follow_synced(
             .0
             .entry((client, action))
             .or_default();
-        if let Some(before) = seen.awaiting {
-            if slot.set_here_at <= before {
+        if let Some(mark) = seen.awaiting {
+            if slot.set_here_seq < mark {
                 continue;
             }
             seen.awaiting = None;
@@ -353,16 +353,17 @@ pub fn follow_synced(
     }
 }
 
-/// `action`'s key was set here (Settings -> Keyboard) and recorded through `client`, whose state's slot carried
-/// `set_here_at` then: no synced value of that slot is bound until the client publishes this record (a newer
-/// `set_here_at`), and none older than it after (review round 3: a synced value published just before the record must
-/// not replace the key set here).
-pub fn set_locally(client: u64, action: VoiceAction, set_here_at: u64, cx: &mut App) {
+/// `action`'s key was set here (Settings -> Keyboard) and recorded through `client` under `mark`
+/// ([`Sync::record_key`](dilla_client::features::sync::Sync::record_key)'s answer): no synced value of that slot is
+/// bound until the client's state carries this record (`set_here_seq` at least `mark`), and none older than it after
+/// (review round 3: a synced value published just before the record must not replace the key set here; round 4: an
+/// earlier set's publish does not end the wait for a later one).
+pub fn set_locally(client: u64, action: VoiceAction, mark: u64, cx: &mut App) {
     cx.default_global::<SyncedSeen>()
         .0
         .entry((client, action))
         .or_default()
-        .awaiting = Some(set_here_at);
+        .awaiting = Some(mark);
 }
 
 /// The push-to-talk check verdicts per chord, against the mute and deafen keys and the keymap's version they were
@@ -751,6 +752,7 @@ mod tests {
             value: value.map(|v| v.map(Into::into)),
             synced_at,
             set_here_at,
+            set_here_seq: 0,
         }
     }
 
@@ -803,12 +805,13 @@ mod tests {
         };
         cx.update(|cx| follow_synced(7, &synced, None, cx));
         assert_eq!(cx.update(|cx| bound(cx)).mute, "ctrl-alt-f5");
-        // Mute set here; the client's record (set_here_at 4) is published.
+        // Mute set here (mark 1); the client's record is published (set_here_at 4, mark 1).
         cx.update(|cx| set_key(VoiceAction::Mute, Some("ctrl-alt-f6"), cx))
             .unwrap();
-        cx.update(|cx| set_locally(7, VoiceAction::Mute, 0, cx));
+        cx.update(|cx| set_locally(7, VoiceAction::Mute, 1, cx));
         synced.revision = 4;
         synced.mute.set_here_at = 4;
+        synced.mute.set_here_seq = 1;
         cx.update(|cx| follow_synced(7, &synced, None, cx));
         // Another device changes only deafen: the mute slot comes again, unchanged.
         synced.revision = 5;
@@ -818,13 +821,14 @@ mod tests {
         assert_eq!(keys.mute, "ctrl-alt-f6", "the mute set here stays");
         assert_eq!(keys.deafen, "ctrl-alt-f4");
 
-        // The narrow race: a synced mute published just before the record of a key set here (synced_at 6, the record
-        // not published yet) is not bound; once the record is published (set_here_at 7), it is older and stays unbound.
+        // The narrow race: a synced mute published just before the record of a key set here (mark 2, not published
+        // yet) is not bound; once the record is published, it is older and stays unbound.
         cx.update(|cx| set_key(VoiceAction::Mute, Some("ctrl-alt-f3"), cx))
             .unwrap();
-        cx.update(|cx| set_locally(7, VoiceAction::Mute, 4, cx));
+        cx.update(|cx| set_locally(7, VoiceAction::Mute, 2, cx));
         synced.revision = 6;
         synced.mute = slot(Some(Some("ctrl-alt-f2")), 6, 4);
+        synced.mute.set_here_seq = 1;
         cx.update(|cx| follow_synced(7, &synced, None, cx));
         assert_eq!(
             cx.update(|cx| bound(cx)).mute,
@@ -833,15 +837,43 @@ mod tests {
         );
         synced.revision = 7;
         synced.mute.set_here_at = 7;
+        synced.mute.set_here_seq = 2;
         cx.update(|cx| follow_synced(7, &synced, None, cx));
         assert_eq!(
             cx.update(|cx| bound(cx)).mute,
             "ctrl-alt-f3",
             "older than the record"
         );
+
+        // Round 4: two quick sets (marks 3 and 4) with a synced mute racing between their records. The first record's
+        // publish (mark 3) does not end the wait for the second: the racing mute is never bound.
+        cx.update(|cx| set_key(VoiceAction::Mute, Some("ctrl-alt-f8"), cx))
+            .unwrap();
+        cx.update(|cx| set_locally(7, VoiceAction::Mute, 3, cx));
+        cx.update(|cx| set_key(VoiceAction::Mute, Some("ctrl-alt-f9"), cx))
+            .unwrap();
+        cx.update(|cx| set_locally(7, VoiceAction::Mute, 4, cx));
+        synced.revision = 9;
+        synced.mute.set_here_at = 8;
+        synced.mute.set_here_seq = 3;
+        synced.mute.value = Some(Some("ctrl-alt-f10".into()));
+        synced.mute.synced_at = 9;
+        cx.update(|cx| follow_synced(7, &synced, None, cx));
+        assert_eq!(
+            cx.update(|cx| bound(cx)).mute,
+            "ctrl-alt-f9",
+            "still awaiting the second record"
+        );
+        synced.revision = 10;
+        synced.mute.set_here_at = 10;
+        synced.mute.set_here_seq = 4;
+        cx.update(|cx| follow_synced(7, &synced, None, cx));
+        assert_eq!(cx.update(|cx| bound(cx)).mute, "ctrl-alt-f9");
+
         // A synced mute after the record binds.
-        synced.revision = 8;
-        synced.mute = slot(Some(Some("ctrl-alt-f1")), 8, 7);
+        synced.revision = 11;
+        synced.mute.value = Some(Some("ctrl-alt-f1".into()));
+        synced.mute.synced_at = 11;
         cx.update(|cx| follow_synced(7, &synced, None, cx));
         assert_eq!(cx.update(|cx| bound(cx)).mute, "ctrl-alt-f1");
     }

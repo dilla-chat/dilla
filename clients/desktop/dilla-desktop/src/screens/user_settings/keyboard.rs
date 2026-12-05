@@ -405,16 +405,11 @@ impl KeyboardSection {
         } else {
             // The app's key; recorded for the account (ruling R20) once it is set here.
             voice_keys::set_key(action, chord, cx).inspect(|()| {
-                if let Some(client) = &self.client {
-                    // Read before the record: its publish makes the slot's `set_here_at` newer than this.
-                    let keys = client.state().borrow().voice_prefs.synced_keys.clone();
-                    let slot = if action == VoiceAction::Mute {
-                        keys.mute
-                    } else {
-                        keys.deafen
-                    };
-                    voice_keys::set_locally(client.serial(), action, slot.set_here_at, cx);
-                    client.sync().record_key(action, chord);
+                if let Some(client) = &self.client
+                    && let Some(mark) = client.sync().record_key(action, chord)
+                {
+                    // Synced keys of this action wait until the state carries this record.
+                    voice_keys::set_locally(client.serial(), action, mark, cx);
                 }
             })
         };

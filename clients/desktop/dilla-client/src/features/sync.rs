@@ -102,13 +102,17 @@ impl Sync {
 
     /// The desktop set the app's mute or deafen key ([`VoiceKeys::apply`] on the device's prefs; `None`: its default):
     /// recorded for the account on a device that syncs. Push to talk is the instance's and records through its own
-    /// setter, so it is ignored here, as is a chord that names no key.
-    pub fn record_key(&self, action: VoiceAction, chord: Option<&str>) {
+    /// setter, so it is ignored here, as is a chord that names no key (`None`).
+    ///
+    /// Answers this set's mark: the client publishes it as the action's
+    /// [`SyncedKey::set_here_seq`](crate::state::voice_prefs::SyncedKey) after every synced key that could have raced
+    /// it, so the desktop holds synced keys of that action back until the state carries at least this mark.
+    pub fn record_key(&self, action: VoiceAction, chord: Option<&str>) -> Option<u64> {
         if action == VoiceAction::PushToTalk {
-            return;
+            return None;
         }
         let Ok(keys) = VoiceKeys::default().with(action, chord) else {
-            return;
+            return None;
         };
         let value = keys
             .get(action)
@@ -124,11 +128,13 @@ impl Sync {
             let keys = &mut s.voice_prefs.synced_keys;
             keys.revision += 1;
             let revision = keys.revision;
-            match action {
-                VoiceAction::Mute => keys.mute.set_here_at = revision,
-                VoiceAction::Deafen => keys.deafen.set_here_at = revision,
-                VoiceAction::PushToTalk => {}
-            }
+            let slot = match action {
+                VoiceAction::Mute => &mut keys.mute,
+                VoiceAction::Deafen => &mut keys.deafen,
+                VoiceAction::PushToTalk => return,
+            };
+            slot.set_here_at = revision;
+            slot.set_here_seq = slot.set_here_seq.max(seq);
         });
         enqueue(
             &self.inner,
@@ -137,9 +143,11 @@ impl Sync {
                 value,
                 set_ms,
                 seq: Some(seq),
+                order: seq,
                 attempt: 1,
             }),
         );
+        Some(seq)
     }
 
     /// Feature `testing`: answers once every apply asked for before it is done.
@@ -409,6 +417,8 @@ struct Record {
     set_ms: u64,
     /// Its mark in [`Applier::pending`]; `None` for a retry, which marks nothing (a key never stays held back).
     seq: Option<u64>,
+    /// Its mark, kept by a retry too: a newer change of the same key made here (a higher mark) supersedes it.
+    order: u64,
     /// 1 for the first try.
     attempt: u32,
 }
@@ -424,10 +434,12 @@ impl Applier {
     }
 }
 
-/// [`Applier::pending`]: the newest mark per key, and the last mark handed out.
+/// [`Applier::pending`]: the newest mark per key still waiting for its record, the newest mark per key ever (never
+/// cleared: one per synced key this device changed), and the last mark handed out.
 #[derive(Default)]
 struct PendingRecords {
     keys: std::collections::HashMap<String, u64>,
+    newest: std::collections::HashMap<String, u64>,
     last: u64,
 }
 
@@ -437,7 +449,16 @@ fn mark_pending(inner: &Inner, key: &str) -> u64 {
     pending.last += 1;
     let seq = pending.last;
     pending.keys.insert(key.to_owned(), seq);
+    pending.newest.insert(key.to_owned(), seq);
     seq
+}
+
+/// Whether a newer change of `key` than the one marked `order` was made here since.
+fn changed_since(inner: &Inner, key: &str, order: u64) -> bool {
+    lock(&inner.sync_applier().pending)
+        .newest
+        .get(key)
+        .is_some_and(|newest| *newest > order)
 }
 
 /// The record marked `seq` ran (or its change was not made): `key` is no longer pending unless a newer change marked it.
@@ -535,6 +556,7 @@ pub(crate) fn write_recorded<E>(
                     value,
                     set_ms,
                     seq: Some(seq),
+                    order: seq,
                     attempt: 1,
                 }),
             );
@@ -549,8 +571,10 @@ pub(crate) fn write_recorded<E>(
 
 /// Records a setter's change on the core, off the async workers, and clears its pending mark.
 ///
-/// - An entry stamped after the change was made (another device's newer change, merged meanwhile) wins: nothing is
-///   recorded, and that entry's value is applied here instead.
+/// - A newer change of the same key made here since (a retry overtaken by a later set) supersedes it: nothing is
+///   recorded; the newer change records itself.
+/// - Another device's change made after it and merged meanwhile wins ([`record_in`]): nothing is recorded, and that
+///   entry's value is applied here instead.
 /// - A refusal by the core is kept and tried again on a later drain, at most [`RECORD_ATTEMPTS`] tries in all; after
 ///   the last it is logged by its code once and dropped (the preference stays written here; its next change records
 ///   again).
@@ -558,7 +582,11 @@ async fn record(inner: &Arc<Inner>, r: Record) {
     let me = inner.clone();
     let job = r.clone();
     let recorded = try_core(inner.engine().core(), move |c| {
-        let recorded = record_in(c, &job.key, job.value.as_deref(), job.set_ms);
+        let recorded = if changed_since(&me, &job.key, job.order) {
+            Ok(Recorded::No)
+        } else {
+            record_in(c, &job.key, job.value.as_deref(), job.set_ms)
+        };
         // Cleared while the core is held: an apply reads the entry under it, so it sees the record or the mark.
         if let Some(seq) = job.seq {
             clear_pending(&me, &job.key, seq);
@@ -594,13 +622,17 @@ pub(crate) enum Recorded {
     Yes,
     /// Nothing to record: the key does not sync, this device does not sync, or the entry holds the value already.
     No,
-    /// The entry was stamped after the change was made (another device's newer change): it stays.
+    /// The entry was stamped after the change was made and no later than now (another device's newer change): it
+    /// stays.
     Superseded,
 }
 
-/// Records `key` at `value`, a change made at `set_ms`, in the core `c`, when it syncs, this device syncs, the entry
-/// does not hold that value already (no entry reads as cleared) and no entry stamped after `set_ms` arrived meanwhile.
-/// The appearance setters run it in the core call that writes their setting.
+/// Records `key` at `value`, a change made at `set_ms`, in the core `c`, when it syncs, this device syncs and the entry
+/// does not hold that value already (no entry reads as cleared). An entry stamped after `set_ms` but no later than now
+/// is another device's later change, merged meanwhile: it wins ([`Recorded::Superseded`]). An entry stamped beyond now
+/// is a skewed clock's (at most the 24 h the merge admits), not a later change: the change is recorded and wins (the
+/// device clock ticks above that stamp, ruling R13), so a skewed device never reverts this one's changes. The
+/// appearance setters run it in the core call that writes their setting.
 pub(crate) fn record_in(
     c: &mut ClientCore,
     key: &str,
@@ -610,7 +642,10 @@ pub(crate) fn record_in(
     if !is_synced(key) || !c.k_backup_held()? || c.sync_setting_value(key)?.as_deref() == value {
         return Ok(Recorded::No);
     }
-    if c.sync_setting_wall(key)?.is_some_and(|wall| wall > set_ms) {
+    let now = now_ms();
+    if c.sync_setting_wall(key)?
+        .is_some_and(|wall| set_ms < wall && wall <= now)
+    {
         return Ok(Recorded::Superseded);
     }
     c.sync_setting_record(key, value, set_ms)?;

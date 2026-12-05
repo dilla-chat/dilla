@@ -126,4 +126,7 @@ pub struct SyncedKey {
     /// The [`SyncedKeys::revision`] at which a key set here was last recorded (published after any synced value that
     /// could have raced it).
     pub set_here_at: u64,
+    /// The mark ([`crate::features::sync::Sync::record_key`]'s answer) of the newest key set here whose record was
+    /// published: the desktop holds this action's synced keys back until it reaches the mark of a key it set.
+    pub set_here_seq: u64,
 }

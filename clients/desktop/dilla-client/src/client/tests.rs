@@ -1247,8 +1247,35 @@ fn wall_ms() -> u64 {
     .unwrap()
 }
 
-/// Review round 3 (minor 2): a change made here is recorded as of when it was made. Another device's change stamped
-/// after it, merged before the queued record ran, wins: nothing is recorded, and its value is applied here.
+/// Merges another device's entry for `key` at `value`, stamped `wall`, into the store (as a merge leaves it).
+fn merged_entry(conn: &Mutex<rusqlite::Connection>, key: &str, value: &str, wall: u64) {
+    conn.lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO app_sync_keys (kind, key, hlc_wall_ms, hlc_counter, value, local) \
+             VALUES (4, CAST(?1 AS BLOB), ?2, 0, CAST(?3 AS BLOB), 0) \
+             ON CONFLICT (kind, key) DO UPDATE SET hlc_wall_ms = excluded.hlc_wall_ms, \
+             hlc_counter = 0, value = excluded.value",
+            rusqlite::params![key, i64::try_from(wall).unwrap(), value],
+        )
+        .unwrap();
+}
+
+/// The value the core's synced settings entry `key` holds.
+fn entry_value(client: &Client, key: &str) -> Option<String> {
+    client
+        .inner
+        .engine()
+        .core()
+        .lock()
+        .unwrap()
+        .sync_setting_value(key)
+        .unwrap()
+}
+
+/// Review round 3 (minor 2), round 4: a change made here is recorded as of when it was made. Another device's change
+/// made after it (stamped between the set and now), merged before the queued record ran, wins: nothing is recorded,
+/// and its value is applied here.
 #[test]
 fn a_newer_merged_change_wins_over_a_queued_record() {
     let (client, _dir, conn) = syncing_client_holding(&[]);
@@ -1260,15 +1287,12 @@ fn a_newer_merged_change_wins_over_a_queued_record() {
             .set_default(crate::features::notify::DefaultChoice::Everything)
             .unwrap();
     }));
-    // Merged meanwhile: another device's change, made after this one.
-    conn.lock()
-        .unwrap()
-        .execute(
-            "INSERT INTO app_sync_keys (kind, key, hlc_wall_ms, hlc_counter, value, local) \
-             VALUES (4, CAST('notify.default' AS BLOB), ?1, 0, CAST('nothing' AS BLOB), 0)",
-            [i64::try_from(wall_ms() + 60_000).unwrap()],
-        )
-        .unwrap();
+    // Merged meanwhile: another device's change, made after this one (a later millisecond, not past now).
+    let set_by = wall_ms();
+    while wall_ms() <= set_by {
+        std::hint::spin_loop();
+    }
+    merged_entry(&conn, "notify.default", "nothing", wall_ms());
     drop(held);
     client.sync().settled().blocking_recv().unwrap();
     assert_eq!(client.sync().setting_records(), 0, "nothing recorded");
@@ -1276,6 +1300,94 @@ fn a_newer_merged_change_wins_over_a_queued_record() {
         client.prefs().get::<String>("notify.default").as_deref(),
         Some("nothing"),
         "the newer change is applied here"
+    );
+}
+
+/// Review round 4: an entry stamped in the future (a listed device's skewed clock, within the 24 h the merge admits)
+/// is not a later change: the change made here is recorded and wins, so a skewed device never reverts it.
+#[test]
+fn a_future_stamped_entry_does_not_revert_a_change_made_here() {
+    let (client, _dir, conn) = syncing_client_holding(&[]);
+    merged_entry(&conn, "notify.default", "nothing", wall_ms() + 60_000);
+    client
+        .notify()
+        .set_default(crate::features::notify::DefaultChoice::Everything)
+        .unwrap();
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(client.sync().setting_records(), 1, "recorded");
+    assert_eq!(
+        client.prefs().get::<String>("notify.default").as_deref(),
+        Some("everything")
+    );
+    assert_eq!(
+        entry_value(&client, "notify.default").as_deref(),
+        Some("everything"),
+        "the change wins in the record"
+    );
+    // The next change of the key too (the device clock now runs ahead with the skewed stamp).
+    client
+        .notify()
+        .set_default(crate::features::notify::DefaultChoice::DmsMentions)
+        .unwrap();
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(client.sync().setting_records(), 2);
+    assert_eq!(
+        entry_value(&client, "notify.default").as_deref(),
+        Some("dms-mentions")
+    );
+}
+
+/// Review round 4: a refused record retried after a newer change of the same key was recorded (under a clock a skewed
+/// stamp raised) never writes over that newer change.
+#[test]
+fn a_retried_record_never_overrides_a_newer_change() {
+    let (client, _dir, conn) = syncing_client_holding(&[]);
+    let rename = |from: &str, to: &str| {
+        conn.lock()
+            .unwrap()
+            .execute(&format!("ALTER TABLE {from} RENAME TO {to}"), [])
+            .unwrap();
+    };
+    rename("app_sync_keys", "app_sync_keys_away");
+    client
+        .notify()
+        .set_default(crate::features::notify::DefaultChoice::Everything)
+        .unwrap();
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(client.inner.sync_applier().retries_waiting(), 1);
+    rename("app_sync_keys_away", "app_sync_keys");
+    // A skewed device's entry, merged: the device clock runs ahead with it, so the newer change is stamped in the
+    // future too.
+    let ahead = wall_ms() + 60_000;
+    merged_entry(&conn, "notify.default", "dms-mentions", ahead);
+    conn.lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO app_sync_clock (k, wall_ms, counter) VALUES ('hlc', ?1, 0) \
+             ON CONFLICT (k) DO UPDATE SET wall_ms = excluded.wall_ms, counter = 0",
+            [i64::try_from(ahead).unwrap()],
+        )
+        .unwrap();
+    client
+        .notify()
+        .set_default(crate::features::notify::DefaultChoice::Nothing)
+        .unwrap();
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(
+        entry_value(&client, "notify.default").as_deref(),
+        Some("nothing")
+    );
+    crate::features::sync::group_joined(&client.inner);
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(client.inner.sync_applier().retries_waiting(), 0);
+    assert_eq!(
+        entry_value(&client, "notify.default").as_deref(),
+        Some("nothing"),
+        "the older retried change does not win"
+    );
+    assert_eq!(
+        client.prefs().get::<String>("notify.default").as_deref(),
+        Some("nothing")
     );
 }
 
