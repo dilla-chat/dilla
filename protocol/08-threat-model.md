@@ -185,7 +185,7 @@ Stated plainly in the product's documentation and onboarding:
 - **Account sync** (`06-backup-archive.md` § Account record). The settings, read markers, blocks and verifications of
   an account are stored by the instance as sealed objects (backup kinds 4 to 7) under `K_backup`:
   - The instance reads none of their content. It sees that a device wrote a section of one of four padded sizes (4,
-    16, 64 or 256 KiB), the version, and when. A device uploads a changed section at most once a minute, so the write times do not follow
+    16, 64 or 256 KiB), the version, and when. A device uploads a changed section on a one-minute tick, or at once when the person presses Sync now, so the write times do not follow
     activity closely.
   - A revoked device that kept `K_backup` can still open those objects. This is the known gap of the key's custody
     (`03` § Custody by tier): `K_backup` does not rotate yet, so revoking a device ends its place in groups and its

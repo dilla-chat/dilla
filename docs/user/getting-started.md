@@ -1434,7 +1434,7 @@ and the server cannot read any of it: it only keeps what your devices put there,
 - what you have read, in channels and in threads;
 - the people you have blocked;
 - the safety-number checks you have done ("Verified"). A check only ever carries over when it is still safe: if
-  someone's key changes, the check is cleared everywhere;
+  their safety number changes, the check is cleared everywhere;
 - notification settings: the mode for each server and channel, mutes, the @everyone switch, and the join, leave and ring
   sounds;
 - appearance: density and motion;
@@ -1445,9 +1445,9 @@ and the server cannot read any of it: it only keeps what your devices put there,
 switch, how the app starts and shows notifications on this device, drafts, and the theme.
 
 **Turn it on.** Open **Settings → Sync** and press **Turn on sync**. "Enter your recovery key once to turn on sync on
-this device." The app uses the key for that and does not keep it. A device you set up before this feature, or that
+this device." The app does not store your recovery key. A wrong key is refused in the dialog and sync stays off. A device you set up before this feature, or that
 signed in without the key, asks for it once; every device you want in sync needs turning on this way. The first time you
-open the app after updating, a one-time line says "Turn on sync to keep your settings the same on every device." with
+open the app after updating, a one-time line (once per account on each device) says "Turn on sync to keep your settings the same on every device." with
 **Not now**; **Not now** hides it on this device only.
 
 **While it is on,** the row says "Synced {when}" and **Sync now** checks straight away. Changes reach your other devices
