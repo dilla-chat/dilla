@@ -195,6 +195,7 @@ impl CreateFlows {
                             if !prefilled {
                                 this.error = None;
                             }
+                            this.slug_typed_name(window, cx);
                             // The channel hint follows the name.
                             cx.notify();
                         }
@@ -254,6 +255,11 @@ impl CreateFlows {
     /// The join dialog's field as it stands.
     pub fn invite_value(&self, cx: &gpui::App) -> String {
         self.invite.read(cx).value().to_string()
+    }
+
+    /// The create-channel dialog's name field as it stands.
+    pub fn channel_name_value(&self, cx: &gpui::App) -> String {
+        self.channel_name.read(cx).value().to_string()
     }
 
     fn community_name(&self, community: CommunityId) -> String {
@@ -800,10 +806,25 @@ impl CreateFlows {
         out
     }
 
+    /// A text channel's name is a slug as it is typed: the field takes the slug's form (the caret ends up at its end).
+    fn slug_typed_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.kind().slugged() {
+            return;
+        }
+        let typed = self.channel_name.read(cx).value().to_string();
+        let slug = su::slug_while_typing(&typed);
+        if slug != typed {
+            self.channel_name
+                .update(cx, |s, cx| s.set_value(slug, window, cx));
+        }
+    }
+
     fn channel_hint(&self, cx: &gpui::App) -> String {
         let kind = self.kind();
         let shown = su::channel_name(kind, &self.channel_name.read(cx).value());
-        if shown.is_empty() {
+        if shown.is_empty() && kind.slugged() {
+            t("create.channel.hintSlug").to_owned()
+        } else if shown.is_empty() {
             t("create.channel.hint").to_owned()
         } else if kind == NewChannelKind::Voice {
             tf("create.channel.hintVoice", &[("name", &shown)])
@@ -1114,7 +1135,7 @@ impl Render for CreateFlows {
                 };
                 let this = cx.entity().downgrade();
                 let segmented = Segmented::new("create-channel-kind", &kinds, value).on_change(
-                    move |v, _, cx| {
+                    move |v, window, cx| {
                         let kind = match v {
                             "voice" => NewChannelKind::Voice,
                             "announcement" => NewChannelKind::Announcement,
@@ -1123,6 +1144,7 @@ impl Render for CreateFlows {
                         let _ = this.update(cx, |this, cx| {
                             this.kind = kind;
                             this.error = None;
+                            this.slug_typed_name(window, cx);
                             cx.notify();
                         });
                     },

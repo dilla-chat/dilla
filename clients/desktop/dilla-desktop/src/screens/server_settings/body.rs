@@ -263,7 +263,7 @@ pub struct Body {
     /// The edit dialog's "Bot channel" switch (ChannelEditFlow.tsx): a mark in flight, and why the last one failed.
     bot_marking: bool,
     bot_mark_error: Option<String>,
-    edit_name: Entity<InputState>,
+    pub edit_name: Entity<InputState>,
     edit_topic: Entity<InputState>,
     edit_parent: String,
     edit_slow: String,
@@ -357,6 +357,15 @@ impl Body {
                 },
             ));
         }
+        subscriptions.push(cx.subscribe_in(
+            &edit_name,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.slug_edit_name(window, cx);
+                }
+            },
+        ));
         for input in [&edit_name, &edit_topic, &category_name, &typed, &gif_key] {
             subscriptions.push(cx.subscribe_in(
                 input,
@@ -1017,6 +1026,25 @@ impl Body {
         });
     }
 
+    /// A text channel's new name is a slug as it is typed. The name it already has is left as it is until it is edited.
+    fn slug_edit_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Dialogue::Edit(channel) = self.dialogue else {
+            return;
+        };
+        let Some(c) = self.state.channel(channel) else {
+            return;
+        };
+        if c.kind != 0 {
+            return;
+        }
+        let typed = self.edit_name.read(cx).value().to_string();
+        let slug = dilla_client::features::signup::slug_while_typing(&typed);
+        if slug != typed && typed != c.name {
+            self.edit_name
+                .update(cx, |s, cx| s.set_value(slug, window, cx));
+        }
+    }
+
     pub fn open_edit(&mut self, channel: ChannelId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(c) = self.state.channel(channel).cloned() else {
             return;
@@ -1097,7 +1125,12 @@ impl Body {
         };
         let kind = c.kind;
         let typed_name = self.edit_name.read(cx).value().to_string();
-        let shown = channel_name(kind, &typed_name);
+        // An existing name that was not edited stays as it is, whatever its form.
+        let shown = if typed_name == c.name {
+            typed_name.clone()
+        } else {
+            channel_name(kind, &typed_name)
+        };
         if let Some(problem) = name_problem(&shown, CHANNEL_NAME_MAX_BYTES) {
             self.dialogue_error = Some(
                 match problem {
@@ -1632,10 +1665,11 @@ fn permission_error(e: &AdminError) -> String {
 
 /// Create.tsx `channelName`: a text channel as a lower-case slug (`ship-talk`), a voice channel or category as typed, trimmed.
 fn channel_name(kind: u8, raw: &str) -> String {
-    let slug = kind == 0;
-    let words: Vec<&str> = raw.split_whitespace().collect();
-    let joined = words.join(if slug { "-" } else { " " });
-    if slug { joined.to_lowercase() } else { joined }
+    if kind == 0 {
+        dilla_client::features::signup::slug_channel_name(raw)
+    } else {
+        raw.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
 }
 
 /// The host of an invite link.

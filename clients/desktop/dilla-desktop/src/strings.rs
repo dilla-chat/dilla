@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2340] = [
+pub static STRINGS: [(&str, &str); 2342] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -191,6 +191,7 @@ pub static STRINGS: [(&str, &str); 2340] = [
     ("admin.channel.error.topicLong", "That topic is too long. A topic is up to 1024 characters (fewer for some letters)."),
     ("admin.channel.name", "Channel name"),
     ("admin.channel.nameHint", "Up to 100 characters (fewer for some letters)."),
+    ("admin.channel.nameHintSlug", "Lowercase letters, numbers, - and _. Spaces become -."),
     ("admin.channel.open", "Edit channel"),
     ("admin.channel.save", "Save"),
     ("admin.channel.saving", "Saving…"),
@@ -604,6 +605,7 @@ pub static STRINGS: [(&str, &str); 2340] = [
     ("create.channel.error.takenText", "There is already a text channel called #{name}. Try another."),
     ("create.channel.error.takenVoice", "There is already a voice channel called {name}. Try another."),
     ("create.channel.hint", "Up to 100 characters (fewer for some letters)."),
+    ("create.channel.hintSlug", "Lowercase letters, numbers, - and _. Spaces become -."),
     ("create.channel.hintText", "Shown as #{name}. Up to 100 characters (fewer for some letters)."),
     ("create.channel.hintVoice", "Shown as {name}. Up to 100 characters (fewer for some letters)."),
     ("create.channel.kind", "Kind"),

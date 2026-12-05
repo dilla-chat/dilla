@@ -531,7 +531,11 @@ impl Body {
         let mut body = div().flex().flex_col().gap(layout::SECTION_GAP);
         body = body.child(
             TextField::new("edit-name", t("admin.channel.name"), &self.edit_name)
-                .hint(t("admin.channel.nameHint"))
+                .hint(t(if c.kind == 0 {
+                    "admin.channel.nameHintSlug"
+                } else {
+                    "admin.channel.nameHint"
+                }))
                 .hint_width(measure)
                 .disabled(self.dialogue_busy),
         );

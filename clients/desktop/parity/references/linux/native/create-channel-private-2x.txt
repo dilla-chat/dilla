@@ -29,7 +29,7 @@ offline
 Mira
 MI
 offline
-Up to 100 characters (fewer for some letters).
+Lowercase letters, numbers, - and _. Spaces become -.
 Private	channel
 Only you, the owner, administrators and the	roles you tick can see it.
 ROLES THAT CAN SEE IT
