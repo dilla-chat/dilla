@@ -301,6 +301,32 @@ fn the_server_name_field_is_not_capped_like_the_template(cx: &mut gpui::TestAppC
     );
 }
 
+/// A text channel's name is a slug as it is typed in the edit dialog; a name it already has stays as it was until edited.
+#[gpui::test]
+fn a_renamed_text_channel_is_slugged_as_it_is_typed(cx: &mut gpui::TestAppContext) {
+    let (body, cx) = body_in(cx, ServerSection::Channels);
+    let general = dilla_client::state::ChannelId([7; 16]);
+    cx.update(|window, cx| {
+        body.update(cx, |b, cx| b.open_edit(general, window, cx));
+    });
+    cx.run_until_parked();
+    let field = body.read_with(cx, |b, _| b.edit_name.clone());
+    assert_eq!(
+        field.read_with(cx, |s, _| s.value().to_string()),
+        "general",
+        "the name it has is shown as it is"
+    );
+    cx.update(|window, cx| {
+        field.update(cx, |s, cx| s.set_value("", window, cx));
+    });
+    paste_into(cx, &field, "Jimbo's Guns");
+    assert_eq!(
+        field.read_with(cx, |s, _| s.value().to_string()),
+        "jimbos-guns",
+        "typed into the field, the name takes the slug's form"
+    );
+}
+
 /// The loaded form as the app draws it (a GPUI-only reference: Jonas's "design, not pixels", ruling R34; the web's frame
 /// of this state needs a Bot whose clock agrees with the shooter's frozen one).
 #[test]
@@ -379,7 +405,8 @@ fn native_server_settings_channel_permissions_b() {
     });
 }
 
-/// The access rows of a private channel, @everyone open: a chevron down, View channels set to Deny, no `[ ]`.
+/// The access rows of a private channel, closed: @everyone and the one role it admits, each a right chevron and no `[ ]`.
+/// (An open row, its down chevron and View channels = Deny, are the next test's.)
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),
@@ -391,15 +418,6 @@ fn native_server_settings_channel_permissions_private() {
         "server-settings-channel-permissions-private",
         |app| {
             app.click("edit-dev");
-            app.wait_idle();
-            let mut rows: Vec<_> = app
-                .elements()
-                .into_iter()
-                .filter(|e| e.id.starts_with("perm-entry-"))
-                .collect();
-            rows.sort_by(|a, b| a.y.total_cmp(&b.y));
-            let first = rows.first().expect("the @everyone row").id.clone();
-            app.click(&first);
             app.wait_idle();
         },
     )
@@ -449,6 +467,11 @@ fn access_rows_open_with_a_chevron_and_a_private_channels_everyone_denies_viewin
         tree.find("Button", everyone).and_then(|n| n.expanded),
         Some(true),
         "open: a down chevron"
+    );
+    assert_eq!(
+        tree.find("Button", "crew").and_then(|n| n.expanded),
+        Some(false),
+        "a role's row stays closed under it: a right chevron"
     );
     // The grid's first row is "View channels" (`PERM_GROUPS`): its three choices, in the grid's order.
     let mut choices: Vec<_> = tree.by_role("RadioButton").collect();

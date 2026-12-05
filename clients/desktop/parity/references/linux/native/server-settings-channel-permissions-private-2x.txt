@@ -14,7 +14,7 @@ Notifications
 dev
 #general
 Voice
-Up to 100 characters (fewer for some letters).
+Lowercase letters, numbers, - and _. Spaces become -.
 Keyboard
 Topic
 AFK
@@ -53,14 +53,12 @@ Who has settings here
 Join roles
 @everyone
 Moderation log
+crew
+remove
 Bans
-GENERAL
+Role or person
 Ownership / Leave
-View channels
-Allow
-Default
-Deny
-See text and voice channels
-Manage channels
+Mira
+add a role or person
 Cancel
 Save

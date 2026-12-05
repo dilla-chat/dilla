@@ -1507,10 +1507,19 @@ pub(crate) fn private_ids(
     everyone: RoleId,
     overwrites: &[(ChannelId, OverwriteSummary)],
 ) -> std::collections::HashSet<ChannelId> {
-    overwrites
-        .iter()
-        .filter(|(_, o)| o.kind == 0 && o.target_id == everyone && o.deny & perm::VIEW_CHANNEL != 0)
-        .map(|(c, _)| *c)
+    // Each channel's overwrites go through the one predicate (`perm::is_private`).
+    let mut by: HashMap<ChannelId, Vec<perm::PermOverwrite>> = HashMap::new();
+    for (channel, o) in overwrites {
+        by.entry(*channel).or_default().push(perm::PermOverwrite {
+            kind: o.kind,
+            target_id: o.target_id,
+            allow: o.allow,
+            deny: o.deny,
+        });
+    }
+    by.into_iter()
+        .filter(|(_, rows)| perm::is_private(rows, everyone))
+        .map(|(channel, _)| channel)
         .collect()
 }
 

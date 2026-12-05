@@ -32,6 +32,19 @@
           "mira",
           "bjorn"
         ],
+        "roles": [
+          {
+            "id": "crew",
+            "name": "crew",
+            "colour": "#5aa8e6",
+            "permissions": [
+              "view"
+            ],
+            "members": [
+              "mira"
+            ]
+          }
+        ],
         "channels": [
           {
             "id": "general",
@@ -55,7 +68,10 @@
             "name": "dev",
             "parent": "text",
             "position": 2,
-            "private": true
+            "private": true,
+            "allow_roles": [
+              "crew"
+            ]
           },
           {
             "id": "design",

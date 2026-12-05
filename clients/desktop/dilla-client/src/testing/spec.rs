@@ -371,6 +371,9 @@ pub struct ChannelSpec {
     /// no channel private, so a fixture with this set has no web reference.
     #[serde(default)]
     pub private: bool,
+    /// The ids of the server's roles a private channel admits: each has an overwrite allowing it to view the channel.
+    #[serde(default)]
+    pub allow_roles: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

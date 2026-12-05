@@ -193,6 +193,205 @@ fn offline_parts_on(
     (core, api, engine)
 }
 
+/// An instance answering the structure routes of one community (`COMMUNITY`, its channels vault and general, @everyone
+/// `EVERYONE`), whose `vault` has an @everyone overwrite denying viewing. With `refuse` the roles and overwrites reads
+/// are refused (403), as for a caller the instance would not answer.
+struct Canned {
+    socket: Arc<SocketRequests>,
+    refuse: bool,
+}
+
+const COMMUNITY: [u8; 16] = [1; 16];
+const VAULT: [u8; 16] = [2; 16];
+const GENERAL: [u8; 16] = [3; 16];
+const EVERYONE: [u8; 16] = [4; 16];
+
+impl crate::sync::requests::RequestSink for Canned {
+    fn send_now(&self, frame: Vec<u8>) -> Result<(), crate::seams::GatewayError> {
+        use crate::gateway::frames::{self, Op, Value};
+        let f = frames::decode(&frame).expect("a request frame");
+        let id = f.payload[0].as_uint().expect("an id");
+        let route = f.payload[2].as_text().expect("a route").to_owned();
+        let bytes = |b: [u8; 16]| Value::Bytes(b.to_vec());
+        let uint = |n: u64| Value::Uint(n);
+        let text = |t: &str| Value::Text(t.into());
+        let channel = |id: [u8; 16], name: &str| {
+            Value::Array(vec![
+                bytes(id),
+                uint(0),
+                uint(0),
+                uint(0),
+                Value::Null,
+                text(name),
+                text(""),
+                uint(0),
+                uint(0),
+                uint(0),
+                Value::Null,
+            ])
+        };
+        let refused = self.refuse && (route.ends_with("/roles") || route.ends_with("/overwrites"));
+        let (status, body) = if refused {
+            let e = Value::Array(vec![text("E_FORBIDDEN"), text(""), Value::Null]);
+            (403, e.encode())
+        } else if route.ends_with("/overwrites") {
+            let row = Value::Array(vec![
+                bytes(VAULT),
+                uint(0),
+                bytes(EVERYONE),
+                uint(0),
+                uint(1),
+            ]);
+            (200, Value::Array(vec![row]).encode())
+        } else if route.ends_with("/roles") {
+            let row = Value::Array(vec![
+                bytes(EVERYONE),
+                text("@everyone"),
+                uint(0),
+                uint(0),
+                uint(1),
+                uint(0),
+                uint(0),
+                uint(0),
+            ]);
+            (200, Value::Array(vec![row]).encode())
+        } else if route.ends_with("/channels") {
+            (
+                200,
+                Value::Array(vec![channel(VAULT, "vault"), channel(GENERAL, "general")]).encode(),
+            )
+        } else if route.ends_with("/members") {
+            (200, Value::Array(Vec::new()).encode())
+        } else {
+            let row = Value::Array(vec![
+                bytes(COMMUNITY),
+                text("Midgard"),
+                bytes([9; 16]),
+                uint(1),
+            ]);
+            (200, Value::Array(vec![row]).encode())
+        };
+        let reply = frames::encode(&frames::Frame {
+            op: Op::RESPONSE,
+            n: 0,
+            group_id: None,
+            payload: vec![Value::Uint(id), Value::Uint(status), Value::Bytes(body)],
+        })
+        .expect("a response frame");
+        let socket = self.socket.clone();
+        tokio::spawn(async move { socket.on_response(&reply) });
+        Ok(())
+    }
+}
+
+/// The publisher of [`offline_publisher`] with an Api that talks to a [`Canned`] instance.
+fn publisher_on_canned(refuse: bool) -> (Publisher, Arc<Api>) {
+    let (mut p, _rx, _state_rx, core, _engine) = offline_publisher();
+    let auth = AuthToken::new("token");
+    let http =
+        ReqwestHttp::new(url::Url::parse("http://127.0.0.1:9").unwrap(), auth.clone()).unwrap();
+    let socket = SocketRequests::new();
+    socket.attach_sink(Some(Arc::new(Canned {
+        socket: socket.clone(),
+        refuse,
+    })));
+    socket.on_ready("one".into());
+    let (tx, _updates) = mpsc::unbounded_channel();
+    let api = client_api(http, socket, auth, core, &tx);
+    p.api = api.clone();
+    (p, api)
+}
+
+/// The fetch path end to end (`load_structure`, then `on_loaded`): a plain read of the roles and overwrites marks the
+/// channel `@everyone` may not view private, and only that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_structure_read_marks_the_channel_everyone_may_not_view_private() {
+    let (mut p, api) = publisher_on_canned(false);
+    let loaded = load_structure(&api, None).await.expect("the structure");
+    p.on_loaded(loaded).await;
+    let flags = |name: &str| {
+        p.state
+            .channels
+            .iter()
+            .find(|c| c.name == name)
+            .map(|c| c.private)
+    };
+    assert_eq!(
+        flags("vault"),
+        Some(true),
+        "its @everyone overwrite denies viewing"
+    );
+    assert_eq!(
+        flags("general"),
+        Some(false),
+        "an open channel carries no lock"
+    );
+}
+
+/// A read the instance refuses leaves the lock as it was: a channel that was private stays so, an open one stays open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_privacy_read_keeps_the_old_flag() {
+    use crate::state::channels::ChannelGroupState;
+    let (mut p, api) = publisher_on_canned(true);
+    let before = |id: [u8; 16], name: &str, private: bool| Channel {
+        id: ChannelId(id),
+        community_id: CommunityId(COMMUNITY),
+        kind: 0,
+        mode: 0,
+        name: name.into(),
+        topic: String::new(),
+        parent_id: None,
+        position: 0,
+        slowmode: 0,
+        text_group_id: None,
+        group: ChannelGroupState::None,
+        private,
+    };
+    p.state.channels = vec![
+        before(VAULT, "vault", true),
+        before(GENERAL, "general", false),
+    ];
+    let loaded = load_structure(&api, None).await.expect("the structure");
+    assert!(
+        loaded.private.is_empty(),
+        "the refused reads leave the community out"
+    );
+    p.on_loaded(loaded).await;
+    let flags = |name: &str| {
+        p.state
+            .channels
+            .iter()
+            .find(|c| c.name == name)
+            .map(|c| c.private)
+    };
+    assert_eq!(flags("vault"), Some(true), "the old lock stays");
+    assert_eq!(flags("general"), Some(false));
+}
+
+/// An op 54 names its community: only that community's privacy is read again, the others keep their flags.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_structure_read_fetches_privacy_only_for_the_communities_named() {
+    let (_p, api) = publisher_on_canned(false);
+    let named = HashSet::from([CommunityId(COMMUNITY)]);
+    let none = HashSet::new();
+    let read = |due: Option<&HashSet<CommunityId>>| {
+        let api = api.clone();
+        let due = due.cloned();
+        async move {
+            load_structure(&api, due.as_ref())
+                .await
+                .expect("the structure")
+                .private
+        }
+    };
+    assert!(
+        read(Some(&none)).await.is_empty(),
+        "no community named: none read"
+    );
+    assert_eq!(read(Some(&named)).await.len(), 1, "the named one is read");
+    assert_eq!(read(None).await.len(), 1, "a ready reads every community");
+}
+
 fn offline_link(engine: Arc<Engine>, updates: mpsc::UnboundedSender<Update>) -> Arc<Link> {
     Arc::new(Link {
         engine,
@@ -343,6 +542,7 @@ fn offline_publisher() -> (
         settling: None,
         pages: HashMap::new(),
         not_member: HashSet::new(),
+        privacy_due: None,
         resyncing: HashSet::new(),
         listed: None,
         self_removed: Arc::default(),
