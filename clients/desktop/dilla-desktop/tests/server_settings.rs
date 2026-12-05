@@ -442,22 +442,26 @@ fn the_category_dialog_has_one_cancel_and_its_hint_wraps_inside_it() {
         .next()
         .and_then(|d| d.bounds)
         .expect("the dialog is drawn");
-    let hints: Vec<[f64; 4]> = tree
-        .by_role("Paragraph")
-        .filter(|n| {
-            n.name()
-                .is_some_and(|l| l.starts_with("Up to 100 characters"))
-        })
-        .filter_map(|n| n.bounds)
+    // The painted line boxes of the hint (a node's own bounds are its layout box, which a long line does not widen).
+    let hint_lines: Vec<_> = app
+        .text_lines()
+        .into_iter()
+        .filter(|l| l.text.contains("characters (fewer") || l.text.contains("holds no messages"))
         .collect();
-    assert_eq!(hints.len(), 1, "the field's hint is drawn once");
-    let [x, _, w, _] = hints[0];
     assert!(
-        x + w <= dialog[0] + dialog[2] + 0.5,
-        "the hint ends at {} past the dialog's edge {}",
-        x + w,
-        dialog[0] + dialog[2]
+        hint_lines.len() >= 2,
+        "the hint wraps onto lines: {:?}",
+        hint_lines.iter().map(|l| &l.text).collect::<Vec<_>>()
     );
+    for l in &hint_lines {
+        let right = f64::from(l.bounds.x + l.bounds.width);
+        assert!(
+            right <= dialog[0] + dialog[2] + 0.5,
+            "hint line {:?} ends at {right} past the dialog's edge {}",
+            l.text,
+            dialog[0] + dialog[2]
+        );
+    }
 }
 
 // ---- keyboard (S6) ----

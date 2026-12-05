@@ -1705,9 +1705,10 @@ impl Body {
 
     pub(super) fn danger_section(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let field_w = DialogKind::Confirm.body_width(f32::from(window.viewport_size().width));
         let access = self.access();
         let owner = access.owner;
         let name = self.server_name();
@@ -1787,14 +1788,15 @@ impl Body {
         }
         out.push(rows.into_any_element());
         out.push(self.leave_dialog(&name, cx));
-        out.push(self.delete_server_dialog(&name, cx));
-        out.push(self.transfer_dialog(&name, &others, cx));
+        out.push(self.delete_server_dialog(&name, field_w, cx));
+        out.push(self.transfer_dialog(&name, &others, field_w, cx));
         out
     }
 
-    fn typed_field(&self, label: &str, cx: &App) -> TextField {
+    fn typed_field(&self, label: &str, width: f32, cx: &App) -> TextField {
         let typed = self.typed.read(cx).value().to_string();
-        let mut field = TextField::new("typed-name", label.to_owned(), &self.typed);
+        let mut field =
+            TextField::new("typed-name", label.to_owned(), &self.typed).hint_width(width);
         if !typed.is_empty() && nfc(&typed) != nfc(&self.server_name()) {
             field = field.hint(t("admin.delete.mismatch"));
         }
@@ -1805,8 +1807,13 @@ impl Body {
         nfc(&self.typed.read(cx).value()) == nfc(&self.server_name())
     }
 
-    fn delete_server_dialog(&mut self, name: &str, cx: &mut Context<Self>) -> AnyElement {
-        let fields = self.typed_field(t("admin.delete.confirmName"), cx);
+    fn delete_server_dialog(
+        &mut self,
+        name: &str,
+        field_w: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let fields = self.typed_field(t("admin.delete.confirmName"), field_w, cx);
         ConfirmDialog::new(
             "delete-server-dialog",
             tf("admin.delete.title", &[("server", name)]),
@@ -1829,6 +1836,7 @@ impl Body {
         &mut self,
         name: &str,
         others: &[dilla_client::state::Member],
+        field_w: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let chosen = others
@@ -1866,7 +1874,7 @@ impl Body {
                     cx.notify();
                 })),
             )
-            .child(self.typed_field(t("admin.transfer.confirmName"), cx));
+            .child(self.typed_field(t("admin.transfer.confirmName"), field_w, cx));
         let can = self.matches_name(cx) && chosen.is_some();
         ConfirmDialog::new(
             "transfer-dialog",

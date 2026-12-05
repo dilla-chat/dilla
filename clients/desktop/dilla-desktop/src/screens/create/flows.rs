@@ -1045,7 +1045,8 @@ impl Render for CreateFlows {
                                     t("create.server.name"),
                                     &self.server_name,
                                 )
-                                .hint(t("create.server.hint"));
+                                .hint(t("create.server.hint"))
+                                .hint_width(body_w);
                                 if let Some(e) = self.error.clone() {
                                     f = f.error(e);
                                 }
@@ -1066,7 +1067,8 @@ impl Render for CreateFlows {
             Dialog::Join => {
                 let field_focus = self.invite.focus_handle(cx);
                 let mut field = TextField::new("join-invite-field", t("join.invite"), &self.invite)
-                    .hint(t("join.inviteHint"));
+                    .hint(t("join.inviteHint"))
+                    .hint_width(body_w);
                 if let Some(e) = self.error.clone() {
                     field = field.error(e);
                 }
@@ -1130,7 +1132,8 @@ impl Render for CreateFlows {
                     t("create.channel.name"),
                     &self.channel_name,
                 )
-                .hint(self.channel_hint(cx));
+                .hint(self.channel_hint(cx))
+                .hint_width(body_w);
                 if let Some(e) = self.error.clone() {
                     field = field.error(e);
                 }
