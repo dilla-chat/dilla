@@ -328,14 +328,11 @@ impl RenderOnce for SettingsNav {
                 // When it becomes current, scrolls the side column the least that shows this item whole
                 // (`scrollIntoView({ block: 'nearest' })` on the route change); afterwards the column is the person's.
                 row = row.child(into_view(scrolled_to.clone(), item.id.clone()));
-            }
-            if focused == Some(i) {
-                // Ruling R25 (WCAG 2.4.11): an item the keyboard focuses is brought into view the same way, once per
-                // focus, so a focus ring below the window's edge is never hidden; the wheel then has the column again.
-                row = row.child(into_view(focused_to.clone(), item.id.clone()));
                 // The channel row's bar: 2px at the left edge, 8px in from the top and bottom.
+                let bar = format!("nav-bar-{}", item.id);
                 row = row.child(
                     div()
+                        .debug_selector(move || bar.clone())
                         .absolute()
                         .left_0()
                         .top(px(8.0))
@@ -344,6 +341,11 @@ impl RenderOnce for SettingsNav {
                         .rounded(px(2.0))
                         .bg(color::ACCENT),
                 );
+            }
+            if focused == Some(i) {
+                // Ruling R25 (WCAG 2.4.11): an item the keyboard focuses is brought into view the same way, once per
+                // focus, so a focus ring below the window's edge is never hidden; the wheel then has the column again.
+                row = row.child(into_view(focused_to.clone(), item.id.clone()));
             }
             if glyphs {
                 row = row.child(

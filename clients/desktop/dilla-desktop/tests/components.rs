@@ -563,6 +563,32 @@ fn a_nav_item_the_keyboard_focuses_is_scrolled_into_view(cx: &mut TestAppContext
     );
 }
 
+/// T10 review fix 1: the accent bar marks the current section only (it matches `aria-current`), whether or not the focus is
+/// in the nav; a non-current item the keyboard focuses gets the focus ring, never the bar.
+#[gpui::test]
+fn the_nav_bar_marks_the_current_item_not_the_focused_one(cx: &mut TestAppContext) {
+    install(cx);
+    let (_host, cx) = cx.add_window_view(|_, _| NavHost { active: "s0" });
+    cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("nav-bar-s0").is_some(),
+        "the current item has its bar with the focus elsewhere"
+    );
+    let first = cx.debug_bounds("nav-item-s0").expect("the first item");
+    cx.simulate_click(first.center(), gpui::Modifiers::none());
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("nav-bar-s1").is_none(),
+        "a focused item that is not current has no bar"
+    );
+    assert!(
+        cx.debug_bounds("nav-bar-s0").is_some(),
+        "the current item keeps its bar"
+    );
+}
+
 /// A dialog whose body is taller than the window allows it.
 struct TallDialog;
 
