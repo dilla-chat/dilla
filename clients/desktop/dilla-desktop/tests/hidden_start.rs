@@ -170,6 +170,14 @@ fn a_hidden_start_connects_and_rings(cx: &mut TestAppContext) {
         Some(Rc::as_ptr(&client) as usize),
         "the ring observer follows the hidden client"
     );
+    // A ring stays silent until the client has read its status (ruling L17, `effects::ring_sound_allowed`), and the
+    // ring observer decides with the status it last saw. The client was handed over as soon as it started, possibly
+    // before its gateway was ready: the status is waited for, and the observer's pass on it run.
+    let read = run_until(cx, Duration::from_secs(30), |_| {
+        client.state().borrow().profile.presence_choice.is_some()
+    });
+    assert!(read, "the hidden client read its status");
+    cx.run_until_parked();
     // A ring, as the client's state lists it.
     let dm = dilla_client::state::ChannelId([0xd4; 16]);
     let ring = dilla_client::state::ring::IncomingRing {
