@@ -11,7 +11,6 @@ import (
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
 	"github.com/dilla-chat/dilla/internal/bot/music"
-	"github.com/dilla-chat/dilla/internal/bot/music/runtime"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/media"
 	"github.com/dilla-chat/dilla/internal/sframe"
@@ -268,21 +267,13 @@ func wantEOF(t *testing.T, f *media.LiveOpusFeed) {
 	}
 }
 
-// endsWhenTold is a drained track whose end the pool sees only once the test closes done. Its provider's drain and
-// the pool's detach of it race the feed's hand-out of its last sample (a race of the feed, older than the hold: the
-// feed may drop that sample and log the switch as cut); the test lets the feed read the track's EOF first.
-type endsWhenTold struct {
-	*runtime.Session
-	done chan struct{}
-}
-
-func (s *endsWhenTold) Done() <-chan struct{} { return s.done }
-
+// The first track ends on its own drain: its monitor lets go of the stream (and detaches it) as its last sample is
+// handed out, racing the feed's booking of that sample. The feed hands it out and logs no cut either way
+// (media.TestATrackDetachedWhileItsLastSampleIsInFlightHandsItOut).
 func TestNextTrackSlowerThanTheTailKeepsOneStream(t *testing.T) {
 	epochs := newPoolEpochs()
 	h := newHoldHarness(t, 111, 112)
-	firstSource := &endsWhenTold{Session: drainTrack(t, 5), done: make(chan struct{})}
-	first := h.start(t, epochs, firstSource)
+	first := h.start(t, epochs, drainTrack(t, 5))
 	// The supervisor's advance: the hold, then the next start, which is slower than the whole tail.
 	release := h.hold(t, first)
 	defer release()
@@ -304,7 +295,6 @@ func TestNextTrackSlowerThanTheTailKeepsOneStream(t *testing.T) {
 	if data := take(); isTrackPacket(data) {
 		t.Fatal("after the drained tail the stream gave a track packet, want silence")
 	}
-	close(firstSource.done)
 	waitTrackDone(t, first) // the first track drained fully and let go of the stream
 	if n := h.backend.unpublishes(); n != 0 {
 		t.Fatalf("unpublishes after the tail drained with the next start under way = %d, want 0", n)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -164,5 +165,110 @@ func TestAClosedFeedEndsTheWriterAndRefusesSources(t *testing.T) {
 	}
 	if err := f.Attach(feedTrack(t, 1, 1)); !errors.Is(err, ErrLiveOpusClosed) {
 		t.Fatalf("Attach after Close = %v, want ErrLiveOpusClosed", err)
+	}
+}
+
+// gpui13 round 2: a track that played to its end is detached by its owner once its provider drained (the pool's
+// monitor ends it and lets go of the stream). That detach can land before the feed has read the track's EOF: the
+// switch to the next track is still not a cut.
+func TestATrackDetachedAfterItsLastSampleIsNotACut(t *testing.T) {
+	f := NewLiveOpusFeed()
+	switches := make(chan FeedSwitch, 2)
+	f.OnSwitch(func(s FeedSwitch) { switches <- s })
+	first := feedTrack(t, 1, 2)
+	for _, p := range []*LiveOpusProvider{first, feedTrack(t, 2, 1)} {
+		if err := f.Attach(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	feedNext(t, f)
+	if got := feedNext(t, f); got[1] != 1 || got[2] != 1 {
+		t.Fatalf("second sample %v, want the first track's last", got)
+	}
+	<-first.Drained()
+	f.Detach(first) // its owner saw it drain, before the feed read its EOF
+	if got := feedNext(t, f); got[1] != 2 {
+		t.Fatalf("after the first track the feed gave %v, want the next track's first", got)
+	}
+	if s := <-switches; s.Detached || s.Samples != 2 {
+		t.Fatalf("switch %+v, want a played-out track of 2 samples (not cut)", s)
+	}
+}
+
+// The same detach while the feed is still handing out the track's last sample (the provider gave it, the feed has not
+// booked it yet): the last sample is handed out, then the next track's first, with no cut. The test holds the feed's
+// lock across that window, so the interleaving is exact.
+func TestATrackDetachedWhileItsLastSampleIsInFlightHandsItOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := NewLiveOpusFeed()
+		switches := make(chan FeedSwitch, 2)
+		f.OnSwitch(func(s FeedSwitch) { switches <- s })
+		first, err := NewLiveOpusProvider(2) // its encoder has not written the last sample yet
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := first.WriteSample(context.Background(), []byte{0xfc, 1, 0}); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []*LiveOpusProvider{first, feedTrack(t, 2, 1)} {
+			if err := f.Attach(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		feedNext(t, f)
+		got := make(chan []byte, 1)
+		go func() {
+			s, err := f.NextSample(context.Background())
+			if err != nil {
+				t.Error(err)
+			}
+			got <- s.Data
+		}()
+		synctest.Wait() // the writer waits in the head's NextSample, outside the feed's lock
+		// Hold the feed's lock so the writer cannot book what it receives next.
+		f.mu.Lock()
+		if f.inflight != first {
+			f.mu.Unlock()
+			t.Fatal("the feed's writer is not waiting on its head")
+		}
+		if err := first.WriteSample(context.Background(), []byte{0xfc, 1, 1}); err != nil {
+			f.mu.Unlock()
+			t.Fatal(err)
+		}
+		_ = first.CloseInput()
+		<-first.Drained() // the provider handed its last sample to the writer's call
+		f.detachLocked(first)
+		f.mu.Unlock()
+		if b := <-got; b[1] != 1 || b[2] != 1 {
+			t.Fatalf("the feed gave %v, want the first track's last sample", b)
+		}
+		if b := feedNext(t, f); b[1] != 2 {
+			t.Fatalf("then %v, want the next track's first", b)
+		}
+		synctest.Wait()
+		if s := <-switches; s.Detached || s.Samples != 2 {
+			t.Fatalf("switch %+v, want a played-out track of 2 samples (not cut)", s)
+		}
+	})
+}
+
+// A skip still cuts: a track detached with samples left is never handed out again, and the switch says so.
+func TestASkippedTrackIsStillACut(t *testing.T) {
+	f := NewLiveOpusFeed()
+	switches := make(chan FeedSwitch, 2)
+	f.OnSwitch(func(s FeedSwitch) { switches <- s })
+	first := feedTrack(t, 1, 3)
+	for _, p := range []*LiveOpusProvider{first, feedTrack(t, 2, 1)} {
+		if err := f.Attach(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	feedNext(t, f)
+	f.Detach(first)
+	if got := feedNext(t, f); got[1] != 2 {
+		t.Fatalf("after the skip the feed gave %v, want the next track's first", got)
+	}
+	if s := <-switches; !s.Detached {
+		t.Fatalf("switch %+v, want a cut", s)
 	}
 }
