@@ -529,11 +529,6 @@ fn opening_a_dm_reads_it_and_a_list_focuses_none(cx: &mut TestAppContext) {
             .expect("queued");
     };
     let unread = |c: ChannelId| ada.state().borrow().unread_of(c);
-    let settle = |vcx: &mut VisualTestContext| {
-        for _ in 0..20 {
-            pump(vcx);
-        }
-    };
     let holds = |c: ChannelId, body: &str| {
         ada.state()
             .borrow()
@@ -551,19 +546,31 @@ fn opening_a_dm_reads_it_and_a_list_focuses_none(cx: &mut TestAppContext) {
         unread(dm) == 0
             && dilla_client::features::dms::home_counts(&ada.state().borrow()).unread == 0
     });
-    // The DM is open, #general is not: its new message is unread, the DM's own stays read.
-    w.send(&bjorn, general, "left behind");
-    until(vcx, "#general unread", |_| unread(general) == 1);
+    // The DM is open: its next message is read as it lands (read in the same state that holds it).
     dm_send("two");
-    until(vcx, "the DM's second message", |_| holds(dm, "two"));
-    settle(vcx);
-    assert_eq!(unread(dm), 0, "a message in the open DM is read");
-    assert_eq!(unread(general), 1);
-    // The DM list shows no conversation: a message in the DM left is unread.
+    until(vcx, "the DM's second message read", |_| {
+        holds(dm, "two") && unread(dm) == 0
+    });
+    // #general is not open: two messages count two (a focus left on it would have read them).
+    w.send(&bjorn, general, "left behind 1");
+    w.send(&bjorn, general, "left behind 2");
+    until(vcx, "#general unread", |_| unread(general) == 2);
+    // The DM list shows no conversation: two messages in the DM left count two.
     shell.update(vcx, |s, cx| s.navigate(Route::Dms, cx));
     pump(vcx);
     dm_send("three");
-    until(vcx, "the DM's unread on the list", |_| unread(dm) == 1);
+    dm_send("four");
+    until(vcx, "the DM's unread on the list", |_| unread(dm) == 2);
+    // A server channel, then the list: the channel left counts what comes in.
+    go_to(&app, vcx, w.community, general);
+    until(vcx, "#general read", |_| unread(general) == 0);
+    shell.update(vcx, |s, cx| s.navigate(Route::Dms, cx));
+    pump(vcx);
+    w.send(&bjorn, general, "after the list 1");
+    w.send(&bjorn, general, "after the list 2");
+    until(vcx, "#general unread after the list", |_| {
+        unread(general) == 2
+    });
     drop(app);
     bjorn.stop();
 }
