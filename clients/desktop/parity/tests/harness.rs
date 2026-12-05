@@ -179,7 +179,7 @@ fn tolerance_file_ships_measured_linux_and_exact_placeholders() {
         (mac.colour_max_delta, mac.colour_radius, mac.colour_max_pct),
         (2, 2, 0.3)
     );
-    let profile = dilla_parity::tolerance_for_screen(Os::MacOs, "user-settings/profile").unwrap();
+    let profile = dilla_parity::tolerance_for_screen(Os::MacOs, "native/user-settings-profile").unwrap();
     assert_eq!(
         profile,
         Tolerance {
@@ -188,7 +188,7 @@ fn tolerance_file_ships_measured_linux_and_exact_placeholders() {
         }
     );
     assert_eq!(
-        dilla_parity::tolerance_for_screen(Os::Linux, "user-settings/profile").unwrap(),
+        dilla_parity::tolerance_for_screen(Os::Linux, "native/user-settings-profile").unwrap(),
         tolerance_for(Os::Linux).unwrap(),
         "the per-screen limits are macOS only"
     );
