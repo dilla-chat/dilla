@@ -194,6 +194,9 @@ Stated plainly in the product's documentation and onboarding:
   - A revoked device cannot change the record: a section is accepted only when it verifies under the device key of an
     unrevoked device of the newest device list the reader accepted, so writes from a removed device are refused and a
     device whose list revokes the writer writes its own copy over it.
+  - A synced verification only confirms a contact's key change this device learned itself from the contact's own
+    signed device list (the key the list names is the one verified): it never introduces, pins or accepts a key the
+    device has not seen, and a verification of any other key leaves the change pending here.
   - The instance cannot roll a section back: each device keeps, per kind, the newest version and clock stamp it opened
     and ignores anything at or below it. It can withhold a section, so a device then keeps its local state.
   - A listed device whose clock runs up to 24 hours ahead can stall sync writes. Readers refuse a stamp more than 24

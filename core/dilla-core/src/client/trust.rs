@@ -477,6 +477,15 @@ pub(super) fn seed_own_pin(c: &rusqlite::Connection) -> Result<(), StorageError>
     pin_own(c, &user, &umk, 0)
 }
 
+/// Who accepts a key (`ClientCore::accept_key`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Approval {
+    /// The person compared safety numbers here.
+    Person,
+    /// One of the account's own devices verified the key this device learned (ruling R32).
+    Synced,
+}
+
 /// A visitor of each active group (one non-generic body for the three walkers: wasm size).
 type GroupVisitor<'a> = dyn FnMut(&[u8; 16], &DillaGroup) -> Result<(), ClientError> + 'a;
 
@@ -1898,7 +1907,12 @@ impl ClientCore {
     ) -> Result<Vec<u8>, ClientError> {
         // An unknown group is refused before parsing the untrusted history.
         let first = self.current_leaf(group_id, leaf_index)?;
-        self.ingest_leaf(first, requested_user, history_body, head_list, now, true)
+        let verdict =
+            self.ingest_leaf(first, requested_user, history_body, head_list, now, true)?;
+        // A key change learned here that the account already verified is accepted (ruling R32).
+        // Best effort: the ingest stands either way, and a later ingest or merge tries again.
+        let _ = self.follow_synced_verification(requested_user, now);
+        Ok(verdict)
     }
 
     /// Bot v2 (task 8): ingests a device-list push (`bot::device_list_push::DeviceListPush`) for
@@ -2470,6 +2484,70 @@ impl ClientCore {
         expected_umk: &[u8; 32],
         now: u64,
     ) -> Result<(), ClientError> {
+        self.accept_key(user_id, expected_umk, now, Approval::Person)
+    }
+
+    /// Jonas, "follow the other device" (ruling R32): a key change of `user` this device learned
+    /// itself (its pending key, from the contact's own validated signed list) is accepted as
+    /// verified when the synced verifications already hold exactly that key verified, written by
+    /// one of the account's own devices. Nothing else is ever accepted: a synced entry naming
+    /// another key, or a key this device has not learned, leaves the pin as it is. Answers whether
+    /// it accepted; a refusal leaves the change pending, as before.
+    pub(super) fn follow_synced_verification(
+        &mut self,
+        user: &[u8; 16],
+        now: u64,
+    ) -> Result<bool, ClientError> {
+        let due = self.read(|c| {
+            let Some(key) = read_pin(c, user)?.and_then(|p| p.changed) else {
+                return Ok(None);
+            };
+            if own_user_key(c)?.is_some_and(|(own, _)| own == *user) {
+                return Ok(None);
+            }
+            Ok(
+                (super::account_record::stored_verification(c, user)? == Some((key, true)))
+                    .then_some(key),
+            )
+        })?;
+        let Some(key) = due else {
+            return Ok(false);
+        };
+        match self.accept_key(user, &key, now, Approval::Synced) {
+            Ok(()) => Ok(true),
+            // The cached list no longer names that key: the change stays pending.
+            Err(e) if e.code == E_DEVICE_LIST_STALE || e.code == E_CREDENTIAL => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `follow_synced_verification` for every contact with a key change pending (after a merge of
+    /// the synced verifications).
+    pub(super) fn follow_synced_verifications(&mut self, now: u64) -> Result<(), ClientError> {
+        let users: Vec<[u8; 16]> = self.read(|c| {
+            let mut stmt =
+                c.prepare("SELECT user_id FROM app_trust_pins WHERE changed_umk IS NOT NULL")?;
+            stmt.query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()
+                .map_err(Into::into)
+        })?;
+        for user in users {
+            self.follow_synced_verification(&user, now)?;
+        }
+        Ok(())
+    }
+
+    /// Accepts `expected_umk` for `user_id` as verified: the pending changed key or the pinned one,
+    /// and only while the cached signed list (validated by this device) is under it. A person's
+    /// approval also needs a current leaf of that key named by the list, and is recorded for
+    /// account sync; a synced one is already in the record.
+    fn accept_key(
+        &mut self,
+        user_id: &[u8; 16],
+        expected_umk: &[u8; 32],
+        now: u64,
+        approval: Approval,
+    ) -> Result<(), ClientError> {
         let cached: Option<([u8; 32], [u8; 32], Vec<u8>)> = self.read(|c| {
             c.query_row(
                 "SELECT umk_pub,ssk_pub,list FROM app_device_lists WHERE user_id=?1",
@@ -2503,17 +2581,20 @@ impl ClientCore {
                     && leaf.credential.verify_signatures(&leaf.dsk_pub).is_ok()
             })
             .collect();
-        // The verified key must still hold a current leaf that its signed list names.
-        if !endorsed.iter().any(|leaf| {
-            leaf.credential.ssk_pub == ssk
-                && list
-                    .check_leaf(
-                        &leaf.credential.device_id,
-                        &leaf.dsk_pub,
-                        leaf.credential.tier,
-                    )
-                    .is_ok()
-        }) {
+        // The verified key must still hold a current leaf that its signed list names (a person's
+        // comparison was of that leaf's key).
+        if approval == Approval::Person
+            && !endorsed.iter().any(|leaf| {
+                leaf.credential.ssk_pub == ssk
+                    && list
+                        .check_leaf(
+                            &leaf.credential.device_id,
+                            &leaf.dsk_pub,
+                            leaf.credential.tier,
+                        )
+                        .is_ok()
+            })
+        {
             return Err(failure(E_DEVICE_LIST_STALE));
         }
         // Blocks this verification ends: every leaf of the verified key, current or named by its
@@ -2539,7 +2620,9 @@ impl ClientCore {
                         changed: None,
                     },
                 )?;
-                if own_user_key(c)?.is_none_or(|(own, _)| own != *user_id) {
+                if approval == Approval::Person
+                    && own_user_key(c)?.is_none_or(|(own, _)| own != *user_id)
+                {
                     super::account_record::record_verified(c, user_id, expected_umk, true, now)?;
                 }
                 for key in &released {

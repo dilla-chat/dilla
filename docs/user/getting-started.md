@@ -1434,7 +1434,8 @@ and the server cannot read any of it: it only keeps what your devices put there,
 - what you have read, in channels and in threads;
 - the people you have blocked;
 - the safety-number checks you have done ("Verified"). A check only ever carries over when it is still safe: if
-  their safety number changes, the check is cleared everywhere;
+  their safety number changes, the check is cleared everywhere. Once you check the new safety number on one device,
+  your other devices take that check too when they see the same new number, and ask again for any other;
 - notification settings: the mode for each server and channel, mutes, the @everyone switch, and the join, leave and ring
   sounds;
 - appearance: density and motion;

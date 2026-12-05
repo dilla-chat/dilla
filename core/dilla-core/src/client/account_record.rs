@@ -352,7 +352,7 @@ impl ClientCore {
         now_ms: u64,
     ) -> Result<Option<Vec<u8>>, ClientError> {
         let s = self.unseal_section(kind, stored, served_version, now_ms)?;
-        self.write(|_, u| {
+        let applied = self.write(|_, u| {
             let rec = ready_record(u)?;
             match admit(u, &rec, kind, &s)? {
                 Admit::Above => {}
@@ -369,7 +369,20 @@ impl ClientCore {
             let parsed = parse_body(kind, &s.body, now_ms)?;
             let changed = u.with_conn(|c| merge_parsed(c, &rec.user_id, &parsed, now_ms))?;
             Ok(Some(changed))
-        })
+        })?;
+        if applied.is_some() {
+            self.after_merge(kind, now_ms);
+        }
+        Ok(applied)
+    }
+
+    /// After a merge of the synced verifications: a key change this device learned that one of
+    /// the account's own devices verified is accepted here too (Jonas, ruling R32). Best effort:
+    /// the merge stands either way, and the next merge or ingest tries again.
+    fn after_merge(&mut self, kind: u8, now_ms: u64) {
+        if kind == VERIFIED {
+            let _ = self.follow_synced_verifications(now_ms / 1000);
+        }
     }
 
     /// The checks of a fetched section that need no store: it opens under K_backup and this kind,
@@ -470,11 +483,13 @@ impl ClientCore {
     ) -> Result<Vec<u8>, ClientError> {
         check_kind(kind)?;
         let parsed = parse_body(kind, body, now_ms)?;
-        self.write(|_, u| {
+        let changed = self.write(|_, u| {
             let rec = ready_record(u)?;
             u.with_conn(|c| merge_parsed(c, &rec.user_id, &parsed, now_ms))
                 .map_err(Into::into)
-        })
+        })?;
+        self.after_merge(kind, now_ms);
+        Ok(changed)
     }
 
     /// Records a change of a synced preference at this device's time `now_ms`; `None` clears it.
@@ -1808,7 +1823,8 @@ fn merge_parsed(
                     // `verified = 1` is answered, and only ever with a `verified = 0`, so two
                     // devices with different pending keys settle instead of answering each other.
                     // Every unverify, and a verification of the pending key itself (another
-                    // device's decision), is kept and relayed with no local effect while pending.
+                    // device's decision), is kept and relayed; the latter is followed once the
+                    // merge is done (`follow_synced_verifications`, ruling R32).
                     Some(key) if *verified && *umk != key => {
                         raise_clock(c, *wall, *counter)?;
                         record_entry(

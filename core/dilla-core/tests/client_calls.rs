@@ -621,3 +621,132 @@ fn a_kept_rotation_is_settled_by_catch_up_whichever_commit_won() {
         .expect("the next rotation builds");
     call.commit(&next).expect("from epoch 3");
 }
+
+// ---- Jonas, "follow the other device" (ruling R32) ----
+
+/// A synced VERIFIED body of one entry `(user, umk, verified)` stamped at `wall_ms`.
+#[cfg(feature = "test-hooks")]
+fn synced_verification(user: &[u8; 16], umk: &[u8; 32], verified: bool, wall_ms: u64) -> Vec<u8> {
+    let mut e = dilla_core::cbor::Encoder::new();
+    e.array(1)
+        .array(5)
+        .bytes(user)
+        .bytes(umk)
+        .uint(u64::from(verified))
+        .uint(wall_ms)
+        .uint(0);
+    e.into_vec()
+}
+
+/// The time Alice merges at: a minute after the ingests.
+#[cfg(feature = "test-hooks")]
+const MERGE_MS: u64 = (NOW + 60) * 1000;
+
+/// Bob rotates to a new UMK (seed `umk_seed`) on a new device under his SSK; Alice learns it
+/// through the call group. Answers the new key and the new head.
+#[cfg(feature = "test-hooks")]
+fn rotate(
+    call: &mut Relay,
+    alice: &mut Core,
+    bob: &RawPeer,
+    lists: &[&dilla_core::identity::DeviceList],
+    device: u8,
+    umk_seed: u8,
+) -> ([u8; 32], dilla_core::identity::DeviceList) {
+    let mut rotated = RawPeer::new_with_keys(0xb2, device, umk_seed, 0xf2);
+    rotated.join_external_call(call);
+    alice.sync(call);
+    let head = lists.last().expect("a list");
+    let mut entries = head.unsigned.entries.clone();
+    entries.push(sec_entry(&rotated));
+    let next = sec_next(head, entries, 0xf2);
+    let mut all = lists.to_vec();
+    all.push(&next);
+    call_ingest(alice, call, &bob.user, rotated.device, &all);
+    (UmkSigner::from_bytes(&[umk_seed; 32]).public(), next)
+}
+
+#[cfg(feature = "test-hooks")]
+fn merge_verified(alice: &mut Core, body: &[u8]) {
+    alice
+        .core
+        .account_section_merge(7, body, MERGE_MS)
+        .expect("merge");
+}
+
+/// The account verified Bob's new key K2 on another device before this one learned of the change:
+/// when this device learns K2 from Bob's own signed list, it accepts K2 as verified.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_synced_verification_held_before_the_change_is_followed_when_it_arrives() {
+    let (mut call, mut alice, bob, v1) = call_raw_bob();
+    let old_key = UmkSigner::from_bytes(&[0xb2; 32]).public();
+    let new_key = UmkSigner::from_bytes(&[0xd5; 32]).public();
+    merge_verified(
+        &mut alice,
+        &synced_verification(&bob.user, &new_key, true, MERGE_MS - 1000),
+    );
+    assert_eq!(
+        pin_of(&alice, &bob.user),
+        Some((old_key, 0, None)),
+        "a key this device has not seen is held, never pinned or accepted"
+    );
+    rotate(&mut call, &mut alice, &bob, &[&v1], 0xd4, 0xd5);
+    assert_eq!(
+        pin_of(&alice, &bob.user),
+        Some((new_key, 1, None)),
+        "accepted as verified, nothing pending"
+    );
+}
+
+/// This device learned the change first (pending); the account's verification of the same key
+/// arrives later and is followed on the merge.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_late_learner_follows_a_synced_verification_of_the_key_it_learned() {
+    let (mut call, mut alice, bob, v1) = call_raw_bob();
+    let old_key = UmkSigner::from_bytes(&[0xb2; 32]).public();
+    let (new_key, _) = rotate(&mut call, &mut alice, &bob, &[&v1], 0xd4, 0xd5);
+    assert_eq!(pin_of(&alice, &bob.user), Some((old_key, 0, Some(new_key))));
+    merge_verified(
+        &mut alice,
+        &synced_verification(&bob.user, &new_key, true, MERGE_MS - 1000),
+    );
+    assert_eq!(pin_of(&alice, &bob.user), Some((new_key, 1, None)));
+}
+
+/// The account verified a key K3 this device never learned, while it learned K2: nothing is
+/// accepted, K2 stays pending and unverified.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_synced_verification_of_another_key_leaves_the_change_pending() {
+    let (mut call, mut alice, bob, v1) = call_raw_bob();
+    let old_key = UmkSigner::from_bytes(&[0xb2; 32]).public();
+    let (new_key, _) = rotate(&mut call, &mut alice, &bob, &[&v1], 0xd4, 0xd5);
+    let other = UmkSigner::from_bytes(&[0xd7; 32]).public();
+    merge_verified(
+        &mut alice,
+        &synced_verification(&bob.user, &other, true, MERGE_MS - 1000),
+    );
+    assert_eq!(pin_of(&alice, &bob.user), Some((old_key, 0, Some(new_key))));
+    assert_eq!(
+        code(alice.core.call_media_epoch(&CALL)),
+        "E_UMK_CHANGED",
+        "still held on the changed key"
+    );
+}
+
+/// After following the account to K2, a later change to K3 un-verifies again.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_later_change_after_following_unverifies_again() {
+    let (mut call, mut alice, bob, v1) = call_raw_bob();
+    let (k2, v2) = rotate(&mut call, &mut alice, &bob, &[&v1], 0xd4, 0xd5);
+    merge_verified(
+        &mut alice,
+        &synced_verification(&bob.user, &k2, true, MERGE_MS - 1000),
+    );
+    assert_eq!(pin_of(&alice, &bob.user), Some((k2, 1, None)));
+    let (k3, _) = rotate(&mut call, &mut alice, &bob, &[&v2], 0xd6, 0xd7);
+    assert_eq!(pin_of(&alice, &bob.user), Some((k2, 0, Some(k3))));
+}
