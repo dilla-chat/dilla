@@ -94,8 +94,11 @@ type Session struct {
 	generation uint64
 	sender     *sframe.Sender
 	stream     *liveStream // a pooled track's stream (stream.go); sender is its sender
-	// endedOnItsOwn marks a pooled track whose source ended by itself (monitorPooled): its unpublish lets it off the
-	// stream as played out rather than cut. Set before finish; a skip, stop or failure never sets it.
+	// endedOnItsOwn marks a pooled track whose source ended by itself, played out or failed, before its finish: seen by
+	// monitorPooled, or by finish itself when another closer (session.Session) woke on the same end first. Its unpublish
+	// then detaches it (media.LiveOpusFeed.Detach): a cut unless its provider drained. A skip or stop closes the
+	// publisher before the source ends, so it never sets it; a room end, epoch failure or lifetime bound that races a
+	// natural end can.
 	endedOnItsOwn atomic.Bool
 	mu            sync.RWMutex
 	err           error
@@ -275,6 +278,11 @@ func epochStillBound(current, initial native.CallMediaEpoch) error {
 func (s *Session) finish(err error) {
 	var unpublishErr error
 	s.once.Do(func() {
+		if sourceEnded(s.source) {
+			// The source ended on its own before this finish, whoever runs it: session.Session wakes on the same
+			// end and closes the publisher first about half the time. Read before s.cancel, which can end it too.
+			s.endedOnItsOwn.Store(true)
+		}
 		s.mu.Lock()
 		s.err = err
 		s.mu.Unlock()
@@ -328,6 +336,17 @@ func allZero(b []byte) bool {
 		v |= x
 	}
 	return v == 0
+}
+
+// sourceEnded reports a source whose Done already closed while it was not paused: it ended by itself (played out, or
+// its encoder failed). A skip or stop never closes it first: session.Session closes the publisher before the encoder.
+func sourceEnded(source sourceLifecycle) bool {
+	select {
+	case <-source.Done():
+		return !sourceIsPaused(source)
+	default:
+		return false
+	}
 }
 
 func sourceIsPaused(source sourceLifecycle) bool {

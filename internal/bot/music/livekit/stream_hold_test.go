@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -661,4 +662,52 @@ func TestASkipOfATrackWhoseQueueRanDryIsACut(t *testing.T) {
 	if cut, _ := h.waitSwitch(t)["cut"].(bool); !cut {
 		t.Fatal("the skip's switch did not log cut=true")
 	}
+}
+
+// endedForOthers is a track whose own end its pooled monitor never sees (the first Done call, monitorPooled's, gets a
+// channel that never closes) while every later caller sees it ended: production's session.Session wakes on the same
+// end and closes the publisher before monitorPooled does.
+type endedForOthers struct {
+	*runtime.Session
+	monitorDone chan struct{}
+	ended       chan struct{}
+	calls       atomic.Int32
+}
+
+func (s *endedForOthers) Done() <-chan struct{} {
+	if s.calls.Add(1) == 1 {
+		return s.monitorDone
+	}
+	return s.ended
+}
+
+// Round 4: a track that played to its end and is closed by its session wrapper (which saw the end first) is not a
+// cut: the end decides, not who closes.
+func TestATrackClosedAfterItsOwnEndIsNotACut(t *testing.T) {
+	epochs := newPoolEpochs()
+	h := newHoldHarness(t, 133, 134)
+	first := h.start(t, epochs, &endedForOthers{Session: drainTrack(t, 2), monitorDone: make(chan struct{}), ended: closedChan()})
+	feed := streamFeed(t, h.backend)
+	feedSample(t, feed)
+	feedSample(t, feed) // its last sample: its provider drained
+	release := h.hold(t, first)
+	defer release()
+	_ = first.Close() // the session wrapper, woken by the end first
+	h.start(t, epochs, drainTrack(t, 3))
+	if got := sampleIndex(t, feedSample(t, feed)); got != 0 {
+		t.Fatalf("after the end the stream gave packet %d, want the next track's first", got)
+	}
+	sw := h.waitSwitch(t)
+	if cut, _ := sw["cut"].(bool); cut {
+		t.Fatal("a track closed after its own end logged cut=true")
+	}
+	if n, _ := sw["old_samples"].(int64); n != 2 {
+		t.Fatalf("the ended track's switch logged old_samples %v, want its 2", sw["old_samples"])
+	}
+}
+
+func closedChan() chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
 }
