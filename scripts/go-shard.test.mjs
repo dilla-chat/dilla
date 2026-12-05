@@ -245,6 +245,12 @@ test('the_go_walk_never_names_target', () => {
   assert.deepEqual(moduleRoots('/r', { readdir }), ['./cmd/...', './internal/...']);
 });
 
+test('the roots command prints the module roots on one line, for go vet and the lint lanes', () => {
+  const result = spawnSync(process.execPath, [SCRIPT, 'roots'], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, `${moduleRoots(ROOT).join(' ')}\n`);
+});
+
 test('the real repo: the Go roots include cmd and internal and never match target or node_modules', () => {
   const roots = moduleRoots(ROOT);
   assert.ok(roots.includes('./cmd/...') && roots.includes('./internal/...'), roots.join(' '));

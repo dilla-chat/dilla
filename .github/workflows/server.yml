@@ -295,7 +295,7 @@ jobs:
           name: dilla-core-wasi
           path: internal/mlswasi/testdata
       - run: go mod verify
-      - run: go vet ./...
+      - run: go vet $(node scripts/go-shard.mjs roots)
       - name: The pinned module graph still compiles cgo-free
         run: CGO_ENABLED=0 go build -tags dillapins ./internal/deps
       - name: TURN permission timer backport regression
@@ -483,7 +483,7 @@ jobs:
       - name: FTS5 on native linux/arm64
         run: go test ./internal/store/sqlite/...
 
-  # go-lint, go-vuln and go-sqlc carry no `needs:` on purpose: `go vet ./...` and `go build` exit 0 with
+  # go-lint, go-vuln and go-sqlc carry no `needs:` on purpose: `go vet` and `go build` exit 0 with
   # the wasi artifact absent, so they start at t=0.
   go-lint:
     needs: [changes]
@@ -498,7 +498,7 @@ jobs:
       - name: Download Go modules (retried only on known network errors)
         run: node scripts/retry-on.mjs --pattern 'proxy\.golang\.org[^\n]*:\s(50[0-4]|429)\b|stream error|INTERNAL_ERROR|TLS handshake timeout|connection reset|i/o timeout' -- go mod download
       - run: bash scripts/install-ci-tool.sh golangci-lint
-      - run: golangci-lint run ./...
+      - run: golangci-lint run $(node scripts/go-shard.mjs roots)
 
   go-vuln:
     needs: [changes]
@@ -512,7 +512,7 @@ jobs:
           cache-dependency-path: go.sum
       - name: Download Go modules (retried only on known network errors)
         run: node scripts/retry-on.mjs --pattern 'proxy\.golang\.org[^\n]*:\s(50[0-4]|429)\b|stream error|INTERNAL_ERROR|TLS handshake timeout|connection reset|i/o timeout' -- go mod download
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 $(node scripts/go-shard.mjs roots)
       - name: The pinned-but-unimported module graph is scanned too
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 -scan package -tags dillapins ./internal/deps
 

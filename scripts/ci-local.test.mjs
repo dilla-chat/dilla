@@ -605,9 +605,9 @@ test('lock directory: a symlink, a group- or world-writable directory, a foreign
 });
 
 test('the go jobs that walk ./... run on a clean tree, so the walk never enters the Rust target/ of the worktree', () => {
-  assert.deepEqual(JOB_MAP.server['go-checks'].cleanTree, ['go vet ./...']);
-  assert.deepEqual(JOB_MAP.server['go-lint'].cleanTree, ['golangci-lint run ./...']);
-  assert.deepEqual(JOB_MAP.server['go-vuln'].cleanTree, ['go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...']);
+  assert.deepEqual(JOB_MAP.server['go-checks'].cleanTree, ['go vet $(node scripts/go-shard.mjs roots)']);
+  assert.deepEqual(JOB_MAP.server['go-lint'].cleanTree, ['golangci-lint run $(node scripts/go-shard.mjs roots)']);
+  assert.deepEqual(JOB_MAP.server['go-vuln'].cleanTree, ['go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 $(node scripts/go-shard.mjs roots)']);
 });
 
 test('inconclusive_markers_are_read_one_per_line', () => {
