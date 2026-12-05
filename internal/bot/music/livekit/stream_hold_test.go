@@ -13,6 +13,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/bot/client"
 	"github.com/dilla-chat/dilla/internal/bot/music"
 	"github.com/dilla-chat/dilla/internal/bot/music/runtime"
+	"github.com/dilla-chat/dilla/internal/bot/native"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/media"
 	"github.com/dilla-chat/dilla/internal/sframe"
@@ -713,5 +714,75 @@ func TestATrackClosedAfterItsOwnEndIsNotACut(t *testing.T) {
 	}
 	if n, _ := sw["old_samples"].(int64); n != 2 {
 		t.Fatalf("the ended track's switch logged old_samples %v, want its 2", sw["old_samples"])
+	}
+}
+
+// parkedRevalidation is a start's epochs whose second lookup, the room stage's revalidation just before the start
+// takes its slot and the stream's hold, waits for the test: the start has passed every stage that checks its context.
+type parkedRevalidation struct {
+	*poolEpochs
+	calls   atomic.Int32
+	parked  chan struct{}
+	proceed chan struct{}
+}
+
+func (e *parkedRevalidation) CallMediaEpoch(ctx context.Context, group id.ID) (native.CallMediaEpoch, error) {
+	if e.calls.Add(1) == 2 {
+		close(e.parked)
+		<-e.proceed
+	}
+	return e.poolEpochs.CallMediaEpoch(ctx, group)
+}
+
+// Final-review fix wave (Minor 2): skip, then skip. The first skip's start is cancelled by the second after its last
+// context-checking stage, and the second skip's hold is the one live by then. The cancelled start must leave that hold
+// alone (never adopt it and then let go of what may be the stream's last reference), so the second skip's start
+// joins the stream it kept published: one publication, no unpublish.
+func TestACancelledStartLeavesTheNextSkipsHold(t *testing.T) {
+	epochs := newPoolEpochs()
+	h := newHoldHarness(t, 135, 136)
+	first := h.start(t, epochs, drainTrack(t, 50))
+	release1 := h.hold(t, first) // skip 1
+	defer release1()
+	_ = first.Close()
+
+	gated := &parkedRevalidation{poolEpochs: epochs, parked: make(chan struct{}), proceed: make(chan struct{})}
+	ctx1, cancel1 := context.WithCancel(h.ctx)
+	defer cancel1()
+	result := make(chan error, 1)
+	go func() {
+		s, err := h.p.startSource(ctx1, h.call, h.group, gated, drainTrack(t, 3))
+		if s != nil {
+			_ = s.Close()
+		}
+		result <- err
+	}()
+	select {
+	case <-gated.parked:
+	case <-time.After(time.Second):
+		t.Fatal("skip 1's start did not reach its room revalidation")
+	}
+	release2 := h.hold(t, first) // skip 2: its hold replaces skip 1's
+	defer release2()
+	cancel1() // skip 2 cancels skip 1's start
+	close(gated.proceed)
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("skip 1's cancelled start succeeded")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("skip 1's cancelled start did not return")
+	}
+	if n := h.backend.unpublishes(); n != 0 {
+		t.Fatalf("unpublishes after the cancelled start = %d, want 0 (skip 2's hold keeps the stream)", n)
+	}
+	if stream, refs := streamState(h.p); stream == nil || refs != 1 {
+		t.Fatalf("after the cancelled start the stream has %d references, want skip 2's hold", refs)
+	}
+	h.start(t, epochs, drainTrack(t, 3)) // skip 2's start
+	_ = streamFeed(t, h.backend)         // one publication
+	if n := h.backend.unpublishes(); n != 0 {
+		t.Fatalf("unpublishes once skip 2's start joined = %d, want 0", n)
 	}
 }

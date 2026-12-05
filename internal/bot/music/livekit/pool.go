@@ -417,9 +417,18 @@ func (p *Pool) startSource(ctx context.Context, call client.Call, boundGroup id.
 	// one's last sample, on the same publication and sender. The reference keeps the stream published until the track
 	// is attached or its start failed. A held stream (stream_hold.go) hands this start the hold's reference: the stream
 	// stayed published, sending silence, while the start ran its stages, however long the tail before it was.
+	//
+	// A cancelled start takes nothing: waitSlotLocked returns at once with a free slot, so a skip that cancelled this
+	// start after its last context-checking stage is only seen here, under p.mu. That skip's own hold must stay for its
+	// own start; adopting it and then letting it go could drop the stream's last reference. trackCtx follows ctx only
+	// through an AfterFunc goroutine, so ctx is checked too.
+	cancelled := ctx.Err()
+	if cancelled == nil {
+		cancelled = trackCtx.Err()
+	}
 	stream := p.stream
 	var stopHold func()
-	if stream != nil && stream.generation == generation {
+	if cancelled == nil && stream != nil && stream.generation == generation {
 		var adopted bool
 		if stopHold, adopted = p.adoptHoldLocked(stream); !adopted {
 			stream.refs++
@@ -431,7 +440,10 @@ func (p *Pool) startSource(ctx context.Context, call client.Call, boundGroup id.
 	if stopHold != nil {
 		stopHold()
 	}
-	if err := trackCtx.Err(); err != nil {
+	if cancelled == nil {
+		cancelled = trackCtx.Err()
+	}
+	if err := cancelled; err != nil {
 		if stream != nil {
 			_ = p.releaseStream(stream, source, false)
 		}
