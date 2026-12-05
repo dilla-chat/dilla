@@ -10,51 +10,52 @@ Devices
 ⋯
 Restart
 Managed bot · online
-Notifications
+Sync
 Music
-Voice
+Notifications
 Play, queue, skip and volume in voice channels
-Keyboard
+Voice
 Polls
-Appearance
+Keyboard
 Poll cards with named voters, 2–10 answers
-Privacy
+Appearance
 Reminders
 Private one-time reminders for each member
-Diagnostics
+Privacy
 Welcome messages
+Diagnostics
 Greet new members in a channel you pick
 MIDGARD CREW
-Overview
 Roles
 Join roles and self-service role panels
-Roles
+Overview
 Announcements
-Invites
+Roles
 Scheduled posts in announcement channels
-Bot
+Invites
 Warnings and timeouts
 Warn and timeout, logged in modlog
-Music
+Bot
 Message removal
-Channels
+Music
 Remove messages, logged in modlog
-GIFs
+Channels
 Kick
 Kick members, logged in modlog
-Members
+GIFs
 Ban
-Self-service roles
+Members
 Ban members, logged in modlog
-Welcome messages
+Self-service roles
 Voice access
 Roles
 Glenn can connect and speak. It can’t hear microphones or see screens.
+Welcome messages
 Join roles
-Moderation log
 Commands are working
-Bans
+Moderation log
 BOT CHANNELS
+Bans
 Ownership / Leave
 #bot-log
 BOT

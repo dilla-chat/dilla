@@ -195,6 +195,13 @@ every settings frame missed its web gate on the nav column. The check, per frame
 and the pixels over the 64-level delta outside the nav column are 0.008 to 0.300 % of the frame, under the whole-frame gate's
 0.5 % (task-10-report.md, "Golden rebless"). The four profile macOS colour limits moved unchanged to `native/<golden>`.
 
+**Anti-aliasing drift found in the same rebless (ruling R25).** Five native goldens (`bot-admin-installed`,
+`server-settings-bot-channel`, `server-settings-channel-permissions{,-b}`, `voice-settings-section-b`) differed from today's
+render outside the nav as well: 5 to 202 pixels over 4 levels, at most 19, all on the round edges of toggles, their knobs and
+slider thumbs. A shot of today's code with the Sync nav item taken out differs from those goldens by exactly the same
+pixels, and from the shot with Sync by none outside the nav, so it is drift of the renderer's round-shape anti-aliasing since
+those goldens were blessed (well under every gate's delta), not this change. They were reblessed with it.
+
 ## Text sidecars (desktop polish 2)
 
 The gates above all mask the pixels inside text boxes, so a wrong or missing string passes them. A native golden

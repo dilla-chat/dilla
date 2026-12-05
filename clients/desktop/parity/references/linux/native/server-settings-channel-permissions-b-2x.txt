@@ -8,48 +8,48 @@ Edit Lounge
 Devices
 No category
 Channel name
-Notifications
+Sync
 #announcem
 Lounge
-Voice
+Notifications
 Up to 100 characters (fewer for some letters).
 #general
-Keyboard
+Voice
 Category
-Appearance
+Keyboard
 AFK
 Voice
-Privacy
+Appearance
 Permissions
-Diagnostics
+Privacy
 Text channel
 private channel
-MIDGARD CREW
+Diagnostics
 Only the roles and people you add can see it, with the owner	and administrators. The host still knows who is in it.
 #dev
-Overview
+MIDGARD CREW
 #design
-Roles
+Overview
 Who has settings here
-Invites
+Roles
 #qa
 No role or person has settings of their own here yet.
-Bot
+Invites
 Role or person
 Voice
-Music
+Bot
 @everyone
 add a role or person
-Channels
+Music
 Lounge
-GIFs
+Channels
 Cancel
 Save
 Daily stan
+GIFs
 Members
-Self-service roles
 Archive
+Self-service roles
 Welcome messages
 Join roles
 Moderation log
-Bans
