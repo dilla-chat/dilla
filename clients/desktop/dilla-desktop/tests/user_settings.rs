@@ -462,6 +462,40 @@ fn native_user_settings_devices_named() {
     .unwrap_or_else(|e| panic!("user-settings/devices-named differs from its golden shot: {e}"));
 }
 
+/// Settings -> Sync (GPUI-only references, Part C wave 2 Task 10): `sync-off` says sync is off on this device and offers
+/// Turn on sync; `sync-on` says when it last synced (five minutes before the frozen clock) and offers Sync now. Both name
+/// what stays on this device. The fixtures' sync facet (`fixture::sync`) sets the state.
+macro_rules! native_sync {
+    ($($test:ident => $name:literal);* $(;)?) => {$(
+        #[test]
+        #[cfg_attr(
+            not(any(target_os = "linux", target_os = "macos")),
+            ignore = "references are Linux and macOS only"
+        )]
+        fn $test() {
+            let report = dilla_parity::screen::assert_native_screen(
+                &fixture_path($name),
+                concat!("user-settings-", $name),
+                |app| {
+                    app.wait_idle();
+                },
+            )
+            .unwrap_or_else(|e| {
+                panic!(
+                    "user-settings/{} differs from its golden shot native/user-settings-{}: {e}",
+                    $name, $name
+                )
+            });
+            assert!(report.text_lines > 0);
+        }
+    )*};
+}
+
+native_sync! {
+    native_user_settings_sync_off => "sync-off";
+    native_user_settings_sync_on => "sync-on";
+}
+
 /// The sign-out dialog over the list, at both sizes. A GPUI reference since desktop polish 1 (Jonas 2026-11-29): the dialog
 /// sits at 12 % and the recovery-key field has room over its label, which the web's frame does not.
 #[test]

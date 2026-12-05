@@ -1355,13 +1355,17 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
         // Mute and deafen are the device's: an earlier build's keys in this instance's prefs are adopted once (no keymap work on
         // later publishes).
         keys::adopt_from(&prefs, cx);
-        // Mute and deafen keys another device of the account set (ruling R20), bound once per revision.
-        keys::follow_synced(
+        // Mute and deafen keys another device of the account set (ruling R20), bound once per revision; one D6 refused
+        // here is said in this window's error toast (ruling R23), by its action only.
+        let refused = keys::follow_synced(
             client.serial(),
             &state.voice_prefs.synced_keys,
             v.ptt_chord,
             cx,
         );
+        if let Some(key) = keys::refused_toast(&refused) {
+            dilla_desktop_ui::components::toast::show_error_toast_in(Some(window), t(key), cx);
+        }
     }
     if ui_mut(window, cx).state.voice.call.phase != CallPhase::Idle
         && state.voice.call.phase == CallPhase::Idle

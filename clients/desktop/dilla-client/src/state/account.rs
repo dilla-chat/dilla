@@ -19,6 +19,31 @@ pub enum SyncStatus {
     Failed(String),
 }
 
+/// The account record's sync as the app state carries it (ruling R22): published on every change of the engine's report,
+/// so the Settings section and the turn-on prompt draw from the state and never poll.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncState {
+    pub status: SyncStatus,
+    /// A ready's backup pass has decided whether this device syncs (or sync is on): until then an `Off` status is "not
+    /// known yet", not "off", so a device that syncs never flashes the prompt to turn it on.
+    pub checked: bool,
+}
+
+impl SyncState {
+    /// What the app state carries of the engine's `report`.
+    pub fn of(report: &SyncReport) -> Self {
+        Self {
+            status: report.status.clone(),
+            checked: report.readies > 0 || report.status != SyncStatus::Off,
+        }
+    }
+
+    /// Sync is known to be off on this device (the prompt to turn it on may show).
+    pub fn is_off(&self) -> bool {
+        self.checked && self.status == SyncStatus::Off
+    }
+}
+
 /// The engine's progress: its status, and counters a test or the diagnostics wait on (a status alone can repeat).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SyncReport {

@@ -87,6 +87,7 @@ fn the_nav_lists_the_registry_in_order_under_you() {
             "profile",
             "signin",
             "devices",
+            "sync",
             "notifications",
             "voice",
             "keyboard",

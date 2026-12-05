@@ -404,9 +404,60 @@ pub(crate) async fn backups_after_ready(inner: &Arc<Inner>) -> Result<AfterReady
     inner.upkeep().ready_pass(sink).await
 }
 
+/// Ruling R22: hands `publish` what the app state carries of the sync engine's report ([`SyncState::of`]) now and on
+/// every change of it (a report that moves only a counter is not one), until the upkeep's report ends.
+pub(crate) async fn publish_sync(
+    mut reports: tokio::sync::watch::Receiver<SyncReport>,
+    publish: impl Fn(crate::state::account::SyncState),
+) {
+    let mut last = None;
+    loop {
+        let now = crate::state::account::SyncState::of(&reports.borrow_and_update());
+        if last.as_ref() != Some(&now) {
+            last = Some(now.clone());
+            publish(now);
+        }
+        if reports.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ruling R22: every change of the sync engine's report that changes what the app state carries is published (the
+    /// section and the banner draw from the state, never by polling); a report that changes only a counter is not, and
+    /// the forwarding ends with the upkeep's report.
+    #[tokio::test]
+    async fn the_sync_status_is_published_on_every_change() {
+        use crate::state::account::SyncState;
+        let (tx, rx) = tokio::sync::watch::channel(SyncReport::default());
+        let (out_tx, mut out) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(publish_sync(rx, move |s: SyncState| {
+            let _ = out_tx.send(s);
+        }));
+        let slice = |status: SyncStatus, checked: bool| Some(SyncState { status, checked });
+        assert_eq!(out.recv().await, slice(SyncStatus::Off, false));
+        tx.send_modify(|r| r.readies += 1);
+        assert_eq!(out.recv().await, slice(SyncStatus::Off, true));
+        tx.send_modify(|r| r.passes += 1);
+        tx.send_modify(|r| r.status = SyncStatus::Syncing);
+        assert_eq!(
+            out.recv().await,
+            slice(SyncStatus::Syncing, true),
+            "a counter alone publishes nothing"
+        );
+        tx.send_modify(|r| r.status = SyncStatus::Failed("E_NETWORK".into()));
+        assert_eq!(
+            out.recv().await,
+            slice(SyncStatus::Failed("E_NETWORK".into()), true)
+        );
+        drop(tx);
+        task.await.unwrap();
+        assert_eq!(out.recv().await, None, "nothing after the report ends");
+    }
 
     /// A panic inside a refill attempt resets `busy` (and is recorded and retried), so later publishes still run.
     #[tokio::test]

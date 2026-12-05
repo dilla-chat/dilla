@@ -170,6 +170,7 @@ fn user_icon(section: UserSection) -> IconName {
         UserSection::Profile => IconName::User,
         UserSection::Signin => IconName::Lock,
         UserSection::Devices => IconName::MonitorSmartphone,
+        UserSection::Sync => IconName::Repeat,
         UserSection::Appearance => IconName::Palette,
         UserSection::Notifications => IconName::Bell,
         UserSection::Voice => IconName::Mic,
@@ -182,7 +183,15 @@ fn user_icon(section: UserSection) -> IconName {
 /// SettingsNavigation.tsx's order of the person's own sections: the prototype's six, then the rest.
 fn user_sections() -> Vec<UserSection> {
     use UserSection::*;
-    let first = [Profile, Signin, Devices, Notifications, Voice, Keyboard];
+    let first = [
+        Profile,
+        Signin,
+        Devices,
+        Sync,
+        Notifications,
+        Voice,
+        Keyboard,
+    ];
     first
         .iter()
         .copied()

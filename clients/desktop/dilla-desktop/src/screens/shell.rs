@@ -1821,7 +1821,17 @@ impl Render for ShellView {
         let log_width = window_width - f32::from(layout::RAIL) - panes.sidebar - aside_width;
         // The reaction bars wrap to the message column (10).
         crate::screens::reactions::set_log_width(window.window_handle().window_id(), log_width, cx);
-        let banners = slots::banners(&ctx, window, cx);
+        let mut banners = slots::banners(&ctx, window, cx);
+        // The one-time prompt to turn sync on (Part C wave 2): its Turn on sync opens Settings -> Sync.
+        let to_sync = shell.clone();
+        banners.extend(crate::screens::user_settings::sync::banner(
+            &ctx,
+            Rc::new(move |_, cx| {
+                let _ = to_sync.update(cx, |shell, cx| {
+                    shell.navigate(Route::Settings(Some(UserSection::Sync)), cx)
+                });
+            }),
+        ));
         // What the search palette (23) draws with, and how it opens a result.
         let host = cx.entity().downgrade();
         search::provide(

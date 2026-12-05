@@ -319,12 +319,15 @@ impl Global for SyncedSeen {}
 /// after the one bound from it and after the newest key set here (`set_here_at`), so a slot another action's change
 /// republishes never binds again and an older synced key never overrides a key set here. While a key set here waits
 /// for its record to be published ([`set_locally`]), its slot is left alone.
+///
+/// Answers the actions whose synced key D6 refused here (ruling R23: the caller says so in a toast, [`refused_toast`]).
 pub fn follow_synced(
     client: u64,
     keys: &dilla_client::state::voice_prefs::SyncedKeys,
     ptt: Option<String>,
     cx: &mut App,
-) {
+) -> Vec<VoiceAction> {
+    let mut refused = Vec::new();
     for (action, slot) in [
         (VoiceAction::Mute, &keys.mute),
         (VoiceAction::Deafen, &keys.deafen),
@@ -349,7 +352,23 @@ pub fn follow_synced(
         {
             // D6: the device keeps its own key; no chord is logged.
             log::warn!("keyboard: a synced voice key was not bound: it is in use here");
+            refused.push(action);
         }
+    }
+    refused
+}
+
+/// Ruling R23: the `strings.rs` key of the toast that says which synced keys were refused here (a mute and deafen swap
+/// another device made is refused both ways: one toast names both); none when nothing was. The copy names the action,
+/// never the chord.
+pub fn refused_toast(refused: &[VoiceAction]) -> Option<&'static str> {
+    let mute = refused.contains(&VoiceAction::Mute);
+    let deafen = refused.contains(&VoiceAction::Deafen);
+    match (mute, deafen) {
+        (true, true) => Some("sync.keysRefused"),
+        (true, false) => Some("sync.muteKeyRefused"),
+        (false, true) => Some("sync.deafenKeyRefused"),
+        (false, false) => None,
     }
 }
 
@@ -876,6 +895,35 @@ mod tests {
         synced.mute.synced_at = 11;
         cx.update(|cx| follow_synced(7, &synced, None, cx));
         assert_eq!(cx.update(|cx| bound(cx)).mute, "ctrl-alt-f1");
+    }
+
+    /// Ruling R23: a mute and deafen swap made on another device is refused here both ways (each chord is the other's key
+    /// now); both are answered, the device keeps its keys, and one toast names both actions, never a chord.
+    #[gpui::test]
+    fn a_refused_synced_key_is_answered_for_its_toast(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let synced = dilla_client::state::voice_prefs::SyncedKeys {
+            revision: 1,
+            mute: slot(Some(Some(VoiceKeys::DEFAULT_DEAFEN)), 1, 0),
+            deafen: slot(Some(Some(VoiceKeys::DEFAULT_MUTE)), 1, 0),
+        };
+        let refused = cx.update(|cx| follow_synced(9, &synced, None, cx));
+        assert_eq!(refused, [VoiceAction::Mute, VoiceAction::Deafen]);
+        assert_eq!(cx.update(|cx| bound(cx)), VoiceKeys::default(), "kept");
+        assert_eq!(refused_toast(&refused), Some("sync.keysRefused"));
+        let text = crate::strings::t("sync.keysRefused");
+        assert!(text.contains("mute") && text.contains("deafen"));
+        assert!(!text.contains(VoiceKeys::DEFAULT_MUTE), "no chord");
+        assert_eq!(
+            refused_toast(&[VoiceAction::Deafen]),
+            Some("sync.deafenKeyRefused")
+        );
+        assert_eq!(refused_toast(&[]), None);
+        // The same slots again are not judged (nor told) again.
+        assert!(
+            cx.update(|cx| follow_synced(9, &synced, None, cx))
+                .is_empty()
+        );
     }
 
     /// D6 for synced keys: a synced chord another shortcut, the other voice key or this instance's push-to-talk key uses

@@ -208,6 +208,19 @@ static REGISTRY: &[Entry] = &[
         &[],
     ),
     user(
+        UserSection::Sync,
+        "sync.section",
+        &[
+            "other devices",
+            "recovery key",
+            "read positions",
+            "blocks",
+            "verifications",
+            "turn on",
+        ],
+        &[],
+    ),
+    user(
         UserSection::Notifications,
         "workspace.notifications",
         &[
@@ -546,6 +559,16 @@ mod tests {
                 .iter()
                 .all(|f| f.section == Section::User(UserSection::Voice))
         );
+    }
+
+    /// Part C wave 2: "sync" finds the Sync section first ("You / Sync"), as does what it keeps the same everywhere.
+    #[test]
+    fn sync_finds_the_sync_section() {
+        let found = search(false, "sync", &Access::default());
+        assert_eq!(found[0].breadcrumb, "You / Sync");
+        assert_eq!(found[0].section, Section::User(UserSection::Sync));
+        let found = search(false, "read positions", &Access::default());
+        assert_eq!(found[0].section, Section::User(UserSection::Sync));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2335] = [
+pub static STRINGS: [(&str, &str); 2338] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -2112,9 +2112,12 @@ pub static STRINGS: [(&str, &str); 2335] = [
     ("stage.screen", "{name}’s screen"),
     ("sync.banner", "Turn on sync to keep your settings the same on every device."),
     ("sync.bannerDismiss", "Not now"),
+    ("sync.deafenKeyRefused", "Your deafen key from another device is already used here, so this device keeps its own."),
     ("sync.failed", "Sync didn’t finish. It’ll try again."),
     ("sync.intro", "Your settings, read positions, blocks and verifications follow you to your other devices."),
     ("sync.keyPrompt", "Enter your recovery key once to turn on sync on this device."),
+    ("sync.keysRefused", "Your mute and deafen keys from another device are already used here, so this device keeps its own."),
+    ("sync.muteKeyRefused", "Your mute key from another device is already used here, so this device keeps its own."),
     ("sync.now", "Sync now"),
     ("sync.off", "Sync is off on this device."),
     ("sync.on", "Synced {when}"),

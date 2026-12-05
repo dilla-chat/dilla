@@ -13,4 +13,8 @@ export const sync = {
   'sync.banner': 'Turn on sync to keep your settings the same on every device.',
   'sync.bannerDismiss': 'Not now',
   'sync.perDevice': 'Audio devices, window layout and system-wide shortcuts stay on this device.',
+  // Task 10 (ruling R23): a mute or deafen key from another device that another shortcut here already uses.
+  'sync.muteKeyRefused': 'Your mute key from another device is already used here, so this device keeps its own.',
+  'sync.deafenKeyRefused': 'Your deafen key from another device is already used here, so this device keeps its own.',
+  'sync.keysRefused': 'Your mute and deafen keys from another device are already used here, so this device keeps its own.',
 } as const;

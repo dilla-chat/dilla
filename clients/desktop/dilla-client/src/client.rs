@@ -594,6 +594,7 @@ impl Client {
                 user_id: Some(UserId(user_id)),
                 device_id: Some(DeviceId(device_id)),
                 username: identity.username.clone(),
+                sync: crate::state::account::SyncState::default(),
             },
             blocked,
             blocked_unreadable,
@@ -685,6 +686,16 @@ impl Client {
             publisher.updates.clone(),
         ));
         runtime.spawn(publisher.run(updates_rx));
+        // The sync engine's status in the app state (ruling R22), on every change of it, while the client lives.
+        let synced = Arc::downgrade(&inner);
+        runtime.spawn(crate::account::publish_sync(
+            inner.upkeep.sync_reports(),
+            move |sync| {
+                if let Some(inner) = synced.upgrade() {
+                    inner.publish(move |s| s.account.sync = sync);
+                }
+            },
+        ));
         if !owed {
             let _enter = runtime.enter();
             link.connect();

@@ -46,6 +46,7 @@ pub mod pre_account;
 mod reactions;
 mod roles;
 mod server_admin;
+mod sync;
 mod threads;
 
 /// What a fixture's route and phase draw.
@@ -334,6 +335,7 @@ pub fn build_state(
             user_id: Some(ids.user(viewer)),
             device_id: None,
             username,
+            sync: Default::default(),
         },
         connection: ConnectionState {
             status: ConnectionStatus::Online,
@@ -380,6 +382,7 @@ pub fn build_state(
     factors::apply(&fixture.name, fixture.clock + shift, &mut state);
     gifs::apply(&fixture.name, &mut state);
     invites::apply(&fixture.name, fixture.clock + shift, &mut state);
+    sync::apply(&fixture.name, fixture.clock + shift, &mut state);
     threads::apply(world, viewer, &mut state);
     state
 }
