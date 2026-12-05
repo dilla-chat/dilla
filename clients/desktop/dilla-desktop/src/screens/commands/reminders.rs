@@ -501,7 +501,13 @@ fn item(state: &AppState, clock: Clock, now: u64, row: &Row, busy: bool) -> Item
         .unwrap_or_default();
     Item {
         id: hex(&r.id).into(),
-        text: r.text.clone().into(),
+        text: crate::screens::messages::mentions::preview_text(
+            state,
+            r.source_channel,
+            None,
+            &r.text,
+        )
+        .into(),
         when: when.into(),
         place: place.into(),
         due: r.state == ReminderStatus::Due,
@@ -635,6 +641,27 @@ mod tests {
             state,
             revision: 1,
         }
+    }
+
+    /// A reminder set from a message keeps its mention markup; the bell shows the name.
+    #[test]
+    fn a_reminder_row_shows_a_mention_as_a_name() {
+        let mut s = AppState::default();
+        s.account.user_id = Some(dilla_client::state::UserId([0x25; 16]));
+        s.account.username = "thim".into();
+        let mut r = reminder(1, 10, ReminderStatus::Scheduled);
+        r.text = format!(
+            "answer <@{}>",
+            dilla_client::state::UserId([0x25; 16]).hex()
+        );
+        let row = Row {
+            community: CommunityId([1; 16]),
+            reminder: r,
+        };
+        assert_eq!(
+            item(&s, Clock::Local, 0, &row, false).text.as_ref(),
+            "answer @thim"
+        );
     }
 
     /// `currentRecords` and `fetchInbox`'s filter: the servers this account is still in, scheduled and due reminders

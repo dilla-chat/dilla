@@ -45,6 +45,17 @@ func PublishLiveOpus(room *lksdk.Room, p *LiveOpusProvider, sender *sframe.Sende
 	}, NewFrameEncryptor(sender, sframe.Opus, sframe.Mic, 0), "music", livekit.TrackSource_MICROPHONE, nil)
 }
 
+// PublishLiveOpusFeed is PublishLiveOpus for a feed of queued tracks (#214): one encrypted "music" microphone track
+// and one sender for every track the feed plays.
+func PublishLiveOpusFeed(room *lksdk.Room, f *LiveOpusFeed, sender *sframe.Sender) (*lksdk.LocalTrackPublication, error) {
+	if room == nil || f == nil || sender == nil {
+		return nil, errors.New("media: live Opus publication requires room, feed, and sender")
+	}
+	return publishWithCompletion(room, f, webrtc.RTPCodecCapability{
+		MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2,
+	}, NewFrameEncryptor(sender, sframe.Opus, sframe.Mic, 0), "music", livekit.TrackSource_MICROPHONE, nil)
+}
+
 // PublishVP8IVF publishes a VP8 IVF file as source (single layer), encrypted by enc, under the name
 // "vp8".
 func PublishVP8IVF(room *lksdk.Room, path string, enc *FrameEncryptor, source livekit.TrackSource) (*lksdk.LocalTrackPublication, error) {
@@ -81,17 +92,6 @@ func publishWithCompletion(room *lksdk.Room, p lksdk.SampleProvider, codec webrt
 		return nil, err
 	}
 	track.OnBind(func() {
-		// A held live provider (HoldFirstSample) starts its writer only once its gate opened: LiveKit's writer paces
-		// samples from its first call, so a writer that waited inside NextSample would burst the held audio.
-		if held, ok := p.(interface{ startGate() <-chan struct{} }); ok {
-			if gate := held.startGate(); gate != nil {
-				go func() {
-					<-gate
-					_ = track.StartWrite(p, onWriteComplete)
-				}()
-				return
-			}
-		}
 		// StartWrite fails only for a provider whose OnBind fails, which these never do.
 		_ = track.StartWrite(p, onWriteComplete)
 	})

@@ -73,3 +73,5 @@ members/moderation-dialog
 members/moderation-dialog-b
 members/profile-card
 reactions/emoji-grid
+notify/settings
+notify/settings-b

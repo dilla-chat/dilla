@@ -2217,6 +2217,9 @@ impl Publisher {
                 self.state.connection.wire_version = Some(info.wire);
                 self.state.connection.readies += 1;
                 self.state.account.phase = phase_on_ready(self.state.account.phase);
+                // The op 55 frames sent while the gateway was down are lost (the instance clears a member's away after
+                // 30 s with no connection): every held AFK list is read again, and drawn meanwhile.
+                self.state.ring.afk_stale = self.state.ring.afk.keys().copied().collect();
                 self.after_ready(&info);
                 self.removals_due = true;
                 true

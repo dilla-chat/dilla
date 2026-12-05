@@ -629,14 +629,8 @@ impl Voice {
             r.last_self = None;
             r.generation
         };
-        self.inner.publish(move |s| {
-            s.voice.call = OwnCall {
-                phase: CallPhase::Joining,
-                channel: Some(channel),
-                community,
-                ..OwnCall::default()
-            };
-        });
+        self.inner
+            .publish(move |s| begin_join(s, channel, community));
         // An earlier leave still in flight finishes first (its self-Remove and forget work on the group by id: see
         // `Runtime::leave_done`). A leave or a newer join meanwhile cancels this join as it would later.
         let leaving = lock(&rt).leave_done.clone();
@@ -798,6 +792,7 @@ impl Voice {
         let call_id = live.call_id;
         let group_id = live.group_id;
         self.inner.publish(move |s| {
+            forget_media_failure(s);
             s.voice.call = OwnCall {
                 phase: CallPhase::In,
                 channel: Some(channel),
@@ -1601,8 +1596,47 @@ fn ended_removed(s: &mut AppState, channel: ChannelId, own: Option<DeviceId>) {
     s.voice.share = LocalShare::default();
 }
 
+/// A join starts: the call is joining, and an earlier attempt's "the call's media did not start" is no longer the news
+/// (live bug 2026-12-04: the banner stayed over a call that had joined). Device notices stay until dismissed.
+fn begin_join(s: &mut AppState, channel: ChannelId, community: Option<CommunityId>) {
+    forget_media_failure(s);
+    s.voice.call = OwnCall {
+        phase: CallPhase::Joining,
+        channel: Some(channel),
+        community,
+        ..OwnCall::default()
+    };
+}
+
+/// Drops a media-failure notice (and only that one).
+fn forget_media_failure(s: &mut AppState) {
+    if s.voice.notice == Some(VoiceNotice::MediaFailed) {
+        s.voice.notice = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// Live bug 2026-12-04: an earlier join's media failure stayed on the stage over a later, working call.
+    #[test]
+    fn a_successful_join_clears_an_earlier_media_failure() {
+        let mut s = AppState::default();
+        s.voice.notice = Some(VoiceNotice::MediaFailed);
+        begin_join(&mut s, ChannelId([1; 16]), None);
+        assert_eq!(s.voice.notice, None, "a new join starts clean");
+        s.voice.notice = Some(VoiceNotice::MediaFailed);
+        forget_media_failure(&mut s);
+        assert_eq!(s.voice.notice, None, "the call coming up clears it too");
+        s.voice.notice = Some(VoiceNotice::MicDenied);
+        begin_join(&mut s, ChannelId([1; 16]), None);
+        forget_media_failure(&mut s);
+        assert_eq!(
+            s.voice.notice,
+            Some(VoiceNotice::MicDenied),
+            "a device notice stays"
+        );
+    }
+
     #[test]
     fn the_mute_toggle_is_the_old_flip_and_a_moderator_mute_refuses_it() {
         assert!(mute_after_toggle(false, false, false).unwrap());

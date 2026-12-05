@@ -526,6 +526,27 @@ pub fn afk_notice(community: CommunityId, snapshot: &AfkSnapshot) -> Option<AfkN
     })
 }
 
+/// The move a landed read announces over `held`, the snapshot it replaces: [`afk_notice`], except that a read again
+/// (after a reconnect) of the same pending move as the held one says nothing more, since the instance keeps a pending
+/// cut through any number of reads.
+pub fn afk_notice_after(
+    held: Option<&AfkSnapshot>,
+    community: CommunityId,
+    landed: &AfkSnapshot,
+) -> Option<AfkNotice> {
+    let again = held.is_some_and(|h| {
+        h.pending
+            && landed.pending
+            && h.pending_reason == landed.pending_reason
+            && h.moved_to == landed.moved_to
+    });
+    if again {
+        None
+    } else {
+        afk_notice(community, landed)
+    }
+}
+
 // ---- the client's ring area ----
 
 /// A DM this device knows (`GET /v1/dms`): its kind (3 a DM, 4 a group DM) and members, the own user included.
@@ -1582,15 +1603,18 @@ impl Ring {
     }
 
     /// Reads `community`'s AFK snapshot (readAFK): the frames received while it is in flight are replayed onto it, and
-    /// a read that says this device has a pending cut announces the move once ([`RingState::afk_notice`]). A failed read
-    /// keeps the snapshot held.
+    /// a read that says this device has a pending cut announces the move once ([`RingState::afk_notice`],
+    /// [`afk_notice_after`]). A failed read keeps the snapshot held; a landed one is no longer stale
+    /// ([`RingState::afk_stale`]). A read the book refuses answers at once, spawning nothing.
     pub fn load_afk(&self, community: CommunityId) -> oneshot::Receiver<Result<(), ClientError>> {
         let inner = self.inner.clone();
         let pc = per_client(&inner);
         // Review I2: one read at a time per community, and none within AFK_RETRY of a failure: a view that asks on every
         // frame reads once.
         let Some(token) = guard(&pc.afk).begin(community, Instant::now()) else {
-            return self.inner.spawn(async { Ok(()) });
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(Ok(()));
+            return rx;
         };
         self.inner.spawn(async move {
             let read = socket(&inner)
@@ -1610,9 +1634,10 @@ impl Ring {
             let Some(snapshot) = guard(&pc.afk).land(community, token, read) else {
                 return Ok(());
             };
-            let notice = afk_notice(community, &snapshot);
             inner.publish(move |s| {
+                let notice = afk_notice_after(s.ring.afk.get(&community), community, &snapshot);
                 s.ring.afk.insert(community, snapshot);
+                s.ring.afk_stale.remove(&community);
                 if let Some(n) = notice {
                     s.ring.afk_notice = Some(n);
                 }
@@ -1666,6 +1691,7 @@ impl Ring {
         self.inner.publish(|s| {
             s.ring = RingState {
                 afk: std::mem::take(&mut s.ring.afk),
+                afk_stale: std::mem::take(&mut s.ring.afk_stale),
                 ..RingState::default()
             };
         });

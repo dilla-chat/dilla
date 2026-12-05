@@ -1,0 +1,340 @@
+//! Live bug T11 (2026-12-04): a link in a message opens in the browser on a click, or from the keyboard (Tab to it, then
+//! Enter), and its right-click menu (or the context-menu key) opens or copies it; a code card's Copy copies its code and
+//! says "Copied" for a moment. Only an address `markdown::safe_link` accepts again at the click is opened, and it is
+//! the address the link shows. The fixture is `parity/fixtures/messages/links.json`: m1 holds a short link, m2 one long
+//! enough to wrap, m3 two addresses the spec keeps as text, m4 a code card and m5 a lookalike host.
+//!
+//! Run with `cargo test -p dilla-desktop --features automation --test links`.
+
+#![cfg(feature = "automation")]
+
+use std::path::{Path, PathBuf};
+
+use gpui::{Bounds, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext};
+
+use dilla_desktop::screens::messages::ui;
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../parity/fixtures")
+        .join(format!("{name}.json"))
+}
+
+/// The links fixture's app in a test window.
+fn app(cx: &mut TestAppContext) -> &mut VisualTestContext {
+    app_of(cx, "messages/links")
+}
+
+/// Fixture `name`'s app in a test window.
+fn app_of<'a>(cx: &'a mut TestAppContext, name: &str) -> &'a mut VisualTestContext {
+    use dilla_desktop::app::{AppView, Launch};
+    let loaded =
+        dilla_desktop::fixture::Fixture::load(&fixture(name), None).expect("the fixture loads");
+    cx.update(dilla_desktop::install);
+    let (_app, vcx) =
+        cx.add_window_view(|window, cx| AppView::new(Launch::fixture(loaded), window, cx));
+    vcx.run_until_parked();
+    vcx
+}
+
+fn selector(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
+/// The hit area of fragment `frag` (one per line the link is drawn on) of link `link` in row `row`.
+fn link(
+    vcx: &mut VisualTestContext,
+    row: &str,
+    link: usize,
+    frag: usize,
+) -> Option<Bounds<Pixels>> {
+    vcx.debug_bounds(selector(format!("message-link-{row}-{link}-{frag}")))
+}
+
+fn opened(vcx: &mut VisualTestContext) -> Option<String> {
+    vcx.opened_url()
+}
+
+fn clipboard(vcx: &mut VisualTestContext) -> Option<String> {
+    vcx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()))
+}
+
+fn click(vcx: &mut VisualTestContext, at: gpui::Point<Pixels>) {
+    vcx.simulate_click(at, Modifiers::none());
+    vcx.run_until_parked();
+}
+
+/// The row `key`'s own focus handle holds the focus.
+fn row_focused(vcx: &mut VisualTestContext, key: &str) -> bool {
+    vcx.update(|window, cx| {
+        ui::handle(window, cx).is_some_and(|ui| {
+            ui.read(cx)
+                .row_focus
+                .get(key)
+                .is_some_and(|h| h.is_focused(window))
+        })
+    })
+}
+
+/// The link of row `key` that holds the focus.
+fn focused_link(vcx: &mut VisualTestContext, key: &str) -> Option<usize> {
+    vcx.update(|window, cx| {
+        ui::handle(window, cx).and_then(|ui| ui.read(cx).links.focused(key, window))
+    })
+}
+
+/// A point on m1's plain text "see " left of its link: `columns_left` characters left of the link, a character's
+/// advance measured from the link's own box (`https://example.com/a`, 21 characters).
+fn row_text(
+    vcx: &mut VisualTestContext,
+    link_box: Bounds<Pixels>,
+    columns_left: f32,
+) -> gpui::Point<Pixels> {
+    let _ = vcx;
+    let advance = f32::from(link_box.size.width) / "https://example.com/a".len() as f32;
+    gpui::point(
+        link_box.origin.x - gpui::px(columns_left * advance),
+        link_box.center().y,
+    )
+}
+
+#[gpui::test]
+fn a_link_click_opens_its_address(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let hit = link(vcx, "m1", 0, 0).expect("the link in m1 has a click area");
+    click(vcx, hit.center());
+    assert_eq!(opened(vcx).as_deref(), Some("https://example.com/a"));
+}
+
+#[gpui::test]
+fn plain_text_click_opens_nothing(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let hit = link(vcx, "m1", 0, 0).expect("the link in m1 has a click area");
+    // "see " sits left of the link: its middle character.
+    let at = row_text(vcx, hit, 2.5);
+    click(vcx, at);
+    assert_eq!(
+        opened(vcx),
+        None,
+        "a press on the text around a link opens nothing"
+    );
+}
+
+#[gpui::test]
+fn the_second_line_of_a_wrapped_link_opens(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let first = link(vcx, "m2", 0, 0).expect("the long link's first line");
+    let second = link(vcx, "m2", 0, 1).expect("the long link wraps onto a second line");
+    assert!(second.origin.y > first.origin.y, "one hit area a line");
+    click(vcx, second.center());
+    let href = opened(vcx).expect("the second line opens the link");
+    assert!(
+        href.starts_with("https://example.com/raid-notes-for-saturday-night/")
+            && href.ends_with("/end"),
+        "the whole address, not the line's part: {href}"
+    );
+}
+
+#[gpui::test]
+fn an_unsafe_link_has_no_click_area(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    assert!(
+        link(vcx, "m3", 0, 0).is_none(),
+        "`[x](javascript:…)` and an address with a password stay text"
+    );
+    // The lookalike host is shown and opened as punycode, never as the Cyrillic letters.
+    let hit = link(vcx, "m5", 0, 0).expect("the lookalike is a link");
+    click(vcx, hit.center());
+    let href = opened(vcx).expect("the lookalike opens");
+    assert!(
+        href.starts_with("https://xn--") && href.is_ascii(),
+        "punycode: {href}"
+    );
+    // And the click-time check refuses an address that is not exactly what the parser makes.
+    vcx.update(|_, cx| {
+        use dilla_desktop::screens::messages::links::open;
+        assert!(!open("javascript:alert(1)", cx));
+        assert!(!open("https://user:pw@example.com/", cx));
+        assert!(
+            !open("https://example.com", cx),
+            "not normalised: not what a link shows"
+        );
+    });
+}
+
+#[gpui::test]
+fn copy_link_puts_the_address_on_the_clipboard(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let hit = link(vcx, "m1", 0, 0).expect("the link in m1 has a click area");
+    vcx.simulate_mouse_down(hit.center(), MouseButton::Right, Modifiers::none());
+    vcx.simulate_mouse_up(hit.center(), MouseButton::Right, Modifiers::none());
+    vcx.run_until_parked();
+    assert!(
+        vcx.debug_bounds("menu-item-open").is_some(),
+        "the menu offers Open link"
+    );
+    let copy = vcx
+        .debug_bounds("menu-item-copy")
+        .expect("the menu offers Copy link");
+    click(vcx, copy.center());
+    assert_eq!(clipboard(vcx).as_deref(), Some("https://example.com/a"));
+    assert_eq!(opened(vcx), None, "copying opens nothing");
+    assert!(
+        vcx.debug_bounds("menu-item-copy").is_none(),
+        "the menu closed"
+    );
+}
+
+#[gpui::test]
+fn the_code_block_copy_button_copies_and_says_copied(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let label = |vcx: &mut VisualTestContext| {
+        vcx.update(|window, cx| {
+            ui::handle(window, cx).is_some_and(|ui| ui.read(cx).links.copied("m4", 0))
+        })
+    };
+    assert!(!label(vcx));
+    let copy = vcx
+        .debug_bounds("code-copy-m4-0")
+        .expect("the card's Copy button");
+    click(vcx, copy.center());
+    assert_eq!(clipboard(vcx).as_deref(), Some("echo hi"));
+    assert!(label(vcx), "the button says Copied");
+    let said = vcx.update(|window, cx| dilla_desktop_ui::a11y::last_announcement(window, cx));
+    assert_eq!(
+        said.as_deref(),
+        Some("Copied"),
+        "and a screen reader hears it"
+    );
+    vcx.executor().advance_clock(
+        dilla_desktop::screens::messages::links::COPIED + std::time::Duration::from_millis(1),
+    );
+    vcx.run_until_parked();
+    assert!(!label(vcx), "and Copy again after a moment");
+}
+
+#[gpui::test]
+fn a_link_click_does_not_trigger_the_row(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let hit = link(vcx, "m1", 0, 0).expect("the link in m1 has a click area");
+    click(vcx, hit.center());
+    assert!(!row_focused(vcx, "m1"), "the link's press is not the row's");
+    // The control: a press on the row's own text focuses the row.
+    let at = row_text(vcx, hit, 2.5);
+    click(vcx, at);
+    assert!(
+        row_focused(vcx, "m1"),
+        "a press on the row's text takes the row"
+    );
+}
+
+#[gpui::test]
+fn tab_reaches_a_link_and_enter_opens_it(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let hit = link(vcx, "m1", 0, 0).expect("the link in m1 has a click area");
+    let at = row_text(vcx, hit, 2.5);
+    click(vcx, at);
+    assert!(row_focused(vcx, "m1"));
+    // From the row: its toolbar's buttons, then the link.
+    let mut presses = 0;
+    while focused_link(vcx, "m1").is_none() && presses < 8 {
+        vcx.simulate_keystrokes("tab");
+        vcx.run_until_parked();
+        presses += 1;
+    }
+    assert_eq!(focused_link(vcx, "m1"), Some(0), "Tab reaches the link");
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+    assert_eq!(opened(vcx).as_deref(), Some("https://example.com/a"));
+    // The context-menu key opens its menu, focus on its first item; Escape gives the focus back to the link.
+    vcx.simulate_keystrokes("shift-f10");
+    vcx.run_until_parked();
+    assert!(
+        vcx.debug_bounds("menu-item-copy").is_some(),
+        "Shift+F10 opens the link's menu"
+    );
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("menu-item-copy").is_none());
+    assert_eq!(
+        focused_link(vcx, "m1"),
+        Some(0),
+        "the focus is back on the link"
+    );
+}
+
+/// A GPUI-only reference (`native/messages-link-menu`): the menu of Ada's link in #general, opened from the keyboard
+/// (the row, Tab to its link, Shift+F10): Open link and Copy link under the link. The web's link has the browser's menu.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_messages_link_menu() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("messages/links"),
+        "messages-link-menu",
+        |app| {
+            app.click("message-row-0");
+            app.wait_idle();
+            for _ in 0..8 {
+                if app.focused().as_deref() == Some("message-link-m1-0-0") {
+                    break;
+                }
+                app.press("tab");
+                app.wait_idle();
+            }
+            assert_eq!(app.focused().as_deref(), Some("message-link-m1-0-0"));
+            app.press("shift-f10");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("messages/links differs from its golden shot: {e}"));
+}
+
+/// Fix round 1: a scheme written in capitals is still a link; it shows its normalised address and opens exactly that
+/// (`messages/links-case`: m1 `HTTPS://EXAMPLE.COM/Up`, m2 `MAILTO:ada@example.com`).
+#[gpui::test]
+fn capital_schemes_open_as_drawn(cx: &mut TestAppContext) {
+    let vcx = app_of(cx, "messages/links-case");
+    let https = link(vcx, "m1", 0, 0).expect("HTTPS:// is a link");
+    click(vcx, https.center());
+    assert_eq!(opened(vcx).as_deref(), Some("https://example.com/Up"));
+    let mail = link(vcx, "m2", 0, 0).expect("MAILTO: is a link");
+    click(vcx, mail.center());
+    assert_eq!(opened(vcx).as_deref(), Some("mailto:ada@example.com"));
+}
+
+/// Fix round 1: the code card's Copy is reached by Tab from its row; Enter and Space copy, and "Copied" is read out
+/// (the web's status text, WCAG 4.1.3).
+#[gpui::test]
+fn the_code_block_copy_is_reached_by_tab_and_copies_from_the_keyboard(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let copy = vcx
+        .debug_bounds("code-copy-m4-0")
+        .expect("the card's Copy button");
+    // The row's head ("Ada"), left of the card's Copy: a press there takes the row.
+    let card_left = copy.origin.x - gpui::px(400.0);
+    click(vcx, gpui::point(card_left, copy.origin.y - gpui::px(30.0)));
+    assert!(row_focused(vcx, "m4"), "the press took m4's row");
+    let copy_focused = |vcx: &mut VisualTestContext| {
+        vcx.update(|window, cx| {
+            ui::handle(window, cx).and_then(|ui| ui.read(cx).links.copy_focused("m4", window))
+        })
+    };
+    let mut presses = 0;
+    while copy_focused(vcx).is_none() && presses < 8 {
+        vcx.simulate_keystrokes("tab");
+        vcx.run_until_parked();
+        presses += 1;
+    }
+    assert_eq!(copy_focused(vcx), Some(0), "Tab reaches Copy");
+    for key in ["enter", "space"] {
+        vcx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new())));
+        vcx.simulate_keystrokes(key);
+        vcx.run_until_parked();
+        assert_eq!(clipboard(vcx).as_deref(), Some("echo hi"), "{key} copies");
+    }
+    let said = vcx.update(|window, cx| dilla_desktop_ui::a11y::last_announcement(window, cx));
+    assert_eq!(said.as_deref(), Some("Copied"));
+}

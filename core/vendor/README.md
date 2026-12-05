@@ -299,7 +299,8 @@ Remove this copy when upstream stops the negotiation on close.
 Upstream: <https://crates.io/crates/gpui-pre-wgpu> (Zed's GPUI, wgpu renderer and cosmic-text system). Apache-2.0. The
 copy is the published crate minus `.cargo-ok` and `Cargo.lock`.
 
-**Platform coverage: Linux only.** `gpui-pre-platform` pulls this crate in only under `cfg(target_os = "linux")`. Windows
+**Platform coverage: Linux only** (the fourth change is mirrored for macOS and Windows, see `gpui-pre-apple` and
+`gpui-pre-windows`). `gpui-pre-platform` pulls this crate in only under `cfg(target_os = "linux")`. Windows
 renders with GPUI's DirectX renderer (`directx_renderer.rs`, `shaders.hlsl`) and lays text out with DirectWrite; macOS
 renders with Metal and Core Text. Every patch below therefore changes Linux only; on Windows and macOS the client draws
 upstream's colour-emoji fallback, dash pattern and gradient geometry until the matching follow-ups land (a DirectX/HLSL
@@ -332,6 +333,35 @@ side, so a 135deg band on a 258 x 52 box ran almost left to right (the profile p
 end; the colour gate failed at 0.63 %). Test: `parity_user_settings_profile` in `clients/desktop/dilla-desktop/tests/
 user_settings.rs` (the band against the web's). Linux only (see above): the DirectX renderer of Windows and the Metal
 renderer of macOS keep upstream's stretched geometry until their ports' tolerances are measured.
+
+A fourth change (live bugs #37, Jonas 2026-12-04), marked `DILLA PATCH`: in `src/shaders.wgsl`, `fs_shadow`'s drop path
+multiplies its alpha by `saturate(0.5 + d)`, `d` the signed distance to the shadow's own element (`element_bounds` and
+`element_corner_radii`, which gpui-pre's `paint_drop_shadows` already fills for every shadow). A drop shadow is never painted
+under or inside its element, as CSS clips an outer box-shadow out of the border box. Upstream filled the whole box, so a
+clear element's 2px focus ring (`dilla_desktop_ui::metrics::focus_ring`, a spread shadow) drew as an accent fill, the look
+of a chosen toggle. Inset shadows are unchanged. The same change is in the Metal (`gpui-pre-apple`) and Direct3D
+(`gpui-pre-windows`) shaders, below, so every renderer the client ships agrees. Tests: `focus_never_fills_a_clear_button`,
+`focus_never_fills_an_icon_button` and `focus_never_fills_a_call_bar_control` in `clients/desktop/dilla-desktop/tests/
+voice.rs` (a focused element's frame: the ring outside its edge, no accent inside), with their goldens
+`focus-ring-*-2x.png`.
+
+## gpui-pre-apple 0.3.12
+
+Upstream: <https://crates.io/crates/gpui-pre-apple> (Zed's GPUI, Metal renderer for macOS). Apache-2.0. The copy is the
+published crate minus `.cargo-ok` and `Cargo.lock`.
+
+One change (live bugs #37, Jonas 2026-12-04), marked `DILLA PATCH`: in `src/shaders.metal`, `shadow_fragment`'s drop path
+gets gpui-pre-wgpu's fourth change line for line (a drop shadow is never painted inside its own element). Compiled and run
+only on macOS: CI's macOS jobs prove it (this repository's Linux hosts cannot compile Metal).
+
+## gpui-pre-windows 0.3.12
+
+Upstream: <https://crates.io/crates/gpui-pre-windows> (Zed's GPUI, Direct3D 11 renderer for Windows). Apache-2.0. The copy
+is the published crate minus `.cargo-ok` and `Cargo.lock`.
+
+One change (live bugs #37, Jonas 2026-12-04), marked `DILLA PATCH`: in `src/shaders.hlsl`, `shadow_fragment`'s drop path
+gets gpui-pre-wgpu's fourth change line for line (a drop shadow is never painted inside its own element). `build.rs`
+compiles the HLSL with `fxc.exe`, which exists only on Windows: CI's Windows jobs prove it.
 
 ## gpui-pre-linux 0.3.12
 
@@ -509,3 +539,9 @@ feature enables. Tests: `plain_styled_text_is_reported`, `a_wrapped_plain_text_i
 `a_glyph_shows_when_half_its_advance_does`, `a_row_is_listed_when_half_its_height_is`, `a_cover_in_the_middle_splits_a_row_into_pieces`
 and `a_clipped_first_row_does_not_lend_its_group` in `clients/desktop/dilla-desktop/src/automation.rs`. Keep it while the native
 goldens carry text sidecars.
+
+A drop-shadow change (live bugs #37, 2026-12-04), marked `DILLA PATCH`: in `src/window.rs`, `paint_drop_shadows` hands the
+renderers the element as `snap_bounds` snaps it (the snap `paint_quad` paints its fill at), not `cover_bounds`. The renderers
+now clip a drop shadow out of its element (gpui-pre-wgpu's fourth change, and the matching Metal and Direct3D changes), and
+`cover_bounds` (near edge floored, far edge ceiled) can be one device px larger than the fill at an off-grid offset, which
+would cut the ring's inner edge short of the box. Inset shadows keep `cover_bounds` as their clip, unchanged.

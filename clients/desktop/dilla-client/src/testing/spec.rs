@@ -207,6 +207,10 @@ pub struct ServerSpec {
     /// host's Bot (the web shooter's), and a GPUI fixture draws the installation as ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot: Option<BotSpec>,
+    /// The members listed away under the server's AFK channel (its AFK snapshot's away roster).
+    /// GPUI fixtures only: the host's world does not make anyone away.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub away: Vec<String>,
 }
 
 /// The capability names a [`BotSpec`] may list and the bits they set (`host::bot::cap`, internal/api/bot_installations.go
@@ -996,6 +1000,9 @@ impl WorldSpec {
                         }
                     }
                 }
+            }
+            if let Some(who) = s.away.iter().find(|a| !s.members.contains(a)) {
+                return invalid(format!("server {}: away `{who}` must be a member", s.id));
             }
             // The message names the ban by its place only: who banned whom is moderation content.
             for (i, b) in s.bans.iter().enumerate() {

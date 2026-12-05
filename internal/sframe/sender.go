@@ -75,6 +75,10 @@ func (s *Sender) Rekey(baseKey [16]byte, leaf uint16, epoch uint64) {
 // RekeyRange moves a reserved sender to a newer epoch's key with that epoch's own durable Mic/0 counter interval, in
 // one step: the next frame is under the new key, and no frame after it under an older one. The caller must persist
 // the reservation first, as for NewSenderRange. An older epoch than the current is ErrStaleEpoch.
+//
+// The same epoch renews the block (a long stream whose block runs low): the counters move on to the new block, and a
+// range starting below a counter the epoch already spent is ErrCounterExhausted, since under the same key it would
+// reuse a nonce.
 func (s *Sender) RekeyRange(baseKey [16]byte, leaf uint16, epoch, start, end uint64) error {
 	if start >= end || end > MaxSeq+1 {
 		return ErrCounterExhausted
@@ -88,6 +92,9 @@ func (s *Sender) RekeyRange(baseKey [16]byte, leaf uint16, epoch, start, end uin
 	}
 	if epoch < s.epoch {
 		return ErrStaleEpoch
+	}
+	if start < s.next[counterKey{epoch: epoch, slot: Mic, layer: 0}] {
+		return ErrCounterExhausted
 	}
 	s.epoch, s.kid, s.keys, s.minEpoch = epoch, kid, keys, epoch
 	s.reservedEpoch, s.reservedEnd, s.reservedInvalid = epoch, end, false
@@ -146,6 +153,21 @@ func (s *Sender) Encrypt(c Codec, slot Slot, layer uint8, frame []byte) ([]byte,
 	}
 	s.next[k] = seq + 1
 	return Protect(s.keys, s.kid, ctr, c, frame)
+}
+
+// Remaining is how many Mic/0 counters a reserved sender's block has left in its epoch: 0 for an unreserved sender,
+// one whose block is spent, or one whose reservation a plain Rekey invalidated.
+func (s *Sender) Remaining() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.reserved || s.reservedInvalid || s.epoch != s.reservedEpoch {
+		return 0
+	}
+	next := s.next[counterKey{epoch: s.epoch, slot: Mic, layer: 0}]
+	if next >= s.reservedEnd {
+		return 0
+	}
+	return s.reservedEnd - next
 }
 
 // Exhausted is true once any counter has been refused for exhaustion.

@@ -84,6 +84,17 @@ export const stage = {
   'callStage.share.noSound': 'Sharing without sound',
   'callStage.share.addSound': 'Add sound',
   'callStage.share.soundUnsupported': 'This system can’t share an app’s sound',
+  // Live bugs #37 (Jonas 2026-12-04): the desktop picker's sound row, chosen before a share starts. A whole screen asks
+  // for an app that plays or No sound; a window brings its own app's sound unless one is chosen. On GNOME and the other
+  // portal desktops the same choice comes first, before the system's share dialog.
+  'callStage.share.sound': 'Sound',
+  'callStage.share.soundNone': 'No sound',
+  'callStage.share.soundChoose': 'Choose what others hear before you share.',
+  'callStage.share.soundWindow': 'Others hear this window’s app, if it plays.',
+  'callStage.share.soundNoApps': 'No app is playing sound right now.',
+  'callStage.share.soundStepTitle': 'Sound for your share',
+  'callStage.share.soundStepNote': 'Choose what others hear. Then pick what to share.',
+  'callStage.share.soundContinue': 'Continue',
   // Tile stats (the prototype's): the own microphone's codec and rate, a screen's frame height and rate.
   'callStage.stat.codec': '{codec} {khz}k',
   // Fix round 1: another person's ping, as their own device publishes it.
@@ -94,6 +105,10 @@ export const stage = {
   // "Control music" role permission is wave C), worded like the /play refusal.
   'music.error.operation-unavailable': "{bot} couldn't do that right now. Try again.",
   'music.error.unavailable': "{bot} couldn't load that track. Try again or try another link.",
+  'music.error.conflict': 'The player changed. Try again.',
+  'music.error.unconfirmed': "The track didn't start. Try again.",
+  'music.error.transport': "Couldn't reach {bot}. Check your connection and try again.",
+  'music.error.stale': 'The player is out of date. Try again in a moment.',
   // The dock's row while the Bot is in the call but its player could not be read (Jonas 2026-12-04): pause and skip stay.
   'music.unavailable': '{bot}’s player is not available right now',
   'music.region': 'Music player',

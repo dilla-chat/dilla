@@ -208,10 +208,16 @@ impl Tree {
     /// SC 2.5.8's spacing exception (axe `target-size`): a 24 px circle centred on the undersized target `n` meets no
     /// other target, nor the circle of another undersized one. Targets that contain one another (a button in a
     /// clickable row) are not neighbours.
+    ///
+    /// SC 2.5.8's inline exception: a link inside a message's text (a `Link` under an `Article`) is sized by the line
+    /// it sits in and is exempt, as a link in a sentence is.
     fn spaced(&self, n: &Node) -> bool {
         let Some(a) = Self::target(n) else {
             return true;
         };
+        if self.inline_link(n) {
+            return true;
+        }
         let centre = |b: [f64; 4]| (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
         let (cx, cy) = centre(a);
         let r = TARGET_MIN / 2.0;
@@ -237,6 +243,11 @@ impl Tree {
                 (dx * dx + dy * dy).sqrt() + 0.01 >= r
             }
         })
+    }
+
+    /// A link in running text: a `Link` inside a message (`Article`), such as a link in a message body.
+    fn inline_link(&self, n: &Node) -> bool {
+        n.role == "Link" && self.ancestors(n.id).iter().any(|a| a.role == "Article")
     }
 
     /// Every node under `id`.
@@ -306,5 +317,37 @@ impl Tree {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: u64, role: &str, children: &[u64], bounds: Option<[f64; 4]>) -> String {
+        let interactive = bounds.is_some();
+        let bounds = bounds.map_or("null".to_owned(), |b| format!("{b:?}"));
+        format!(
+            r#"{{"id":{id},"role":"{role}","label":"n{id}","value":null,"description":null,"placeholder":null,"children":{children:?},"bounds":{bounds},"click":{interactive},"focus":{interactive},"modal":false,"live":null,"toggled":null,"selected":null,"expanded":null,"disabled":false}}"#
+        )
+    }
+
+    /// Two 17px-high links one line apart: inside a message (an `Article`) they are links in running text and exempt
+    /// from SC 2.5.8; the same links outside text are undersized neighbours.
+    #[test]
+    fn an_inline_link_in_a_message_is_exempt_from_target_size() {
+        let tree = |parent: &str| {
+            Tree::parse(&format!(
+                r#"{{"root":1,"focus":1,"nodes":[{},{},{},{}]}}"#,
+                node(1, "Window", &[2], None),
+                node(2, parent, &[3, 4], None),
+                node(3, "Link", &[], Some([10.0, 10.0, 120.0, 17.0])),
+                node(4, "Link", &[], Some([10.0, 27.0, 120.0, 17.0])),
+            ))
+            .expect("the tree parses")
+        };
+        let size = |t: &Tree| t.lint().iter().filter(|v| v.rule == "target-size").count();
+        assert_eq!(size(&tree("Article")), 0, "inline links in a message");
+        assert_eq!(size(&tree("Group")), 2, "the same links outside text");
     }
 }

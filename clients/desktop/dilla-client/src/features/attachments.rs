@@ -573,7 +573,7 @@ pub async fn fetch(
         return Err(AttachmentError::TooLarge);
     }
     let stored = routes
-        .get(channel, d.blob_id, d.size + TAG_LEN as u64)
+        .get_shared(channel, d.blob_id, d.size + TAG_LEN as u64)
         .await
         .map_err(|e| {
             if e.code == "E_BODY_TOO_LARGE" {
@@ -584,7 +584,7 @@ pub async fn fetch(
                 AttachmentError::from(e)
             }
         })?;
-    open_stored(d, stored.as_deref())
+    open_stored(d, stored.as_ref().map(|s| s.as_slice()))
 }
 
 /// download.ts after the fetch: a stored object longer than `size + 16` is refused before it is hashed or opened
@@ -636,6 +636,15 @@ pub trait BlobRoutes: Send + Sync {
     ) -> Result<Option<Vec<u8>>, ApiError>;
     async fn delete(&self, channel: ChannelId, blob: [u8; 32]) -> Result<(), ApiError>;
     async fn confirm(&self, channel: ChannelId, blob: [u8; 32]) -> Result<(), ApiError>;
+    /// [`get`](Self::get) with the bytes shared: a cache answers a hit with the kept object itself, no copy.
+    async fn get_shared(
+        &self,
+        channel: ChannelId,
+        blob: [u8; 32],
+        cap: u64,
+    ) -> Result<Option<Arc<Vec<u8>>>, ApiError> {
+        Ok(self.get(channel, blob, cap).await?.map(Arc::new))
+    }
 }
 
 /// What [`BlobCache`] keeps at most, in stored bytes; the least recently opened go first.
@@ -644,7 +653,10 @@ pub const BLOB_CACHE_BYTES: u64 = 64 * 1024 * 1024;
 pub const BLOB_CACHE_ITEM_MAX: u64 = 16 * 1024 * 1024;
 
 type BlobKey = (ChannelId, [u8; 32]);
-type Fetching = Arc<tokio::sync::OnceCell<Option<Arc<Vec<u8>>>>>;
+/// What an open in flight settles to, for every open waiting on it (`None` is a 404).
+type Outcome = Result<Option<Arc<Vec<u8>>>, ApiError>;
+/// An open in flight: its opener sends the outcome once. Dropping the last sender unsent means the opener was abandoned.
+type Flight = Arc<tokio::sync::watch::Sender<Option<Outcome>>>;
 
 /// The stored (sealed) objects this session fetched (one per client, gone with it): a playing GIF's whole picture is
 /// let go whenever its card leaves the screen and opened again when it is back, and each open went to the instance anew
@@ -663,7 +675,7 @@ struct BlobCacheState {
     /// The keys of `kept`, least recently opened first.
     order: std::collections::VecDeque<BlobKey>,
     bytes: u64,
-    fetching: HashMap<BlobKey, Fetching>,
+    fetching: HashMap<BlobKey, Flight>,
 }
 
 impl BlobCache {
@@ -671,8 +683,8 @@ impl BlobCache {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn take_kept(&self, key: BlobKey) -> Option<Arc<Vec<u8>>> {
-        let mut s = self.state();
+    /// A kept object, now the most recently opened.
+    fn touch(s: &mut BlobCacheState, key: BlobKey) -> Option<Arc<Vec<u8>>> {
         let hit = s.kept.get(&key).cloned()?;
         if let Some(at) = s.order.iter().position(|k| *k == key) {
             s.order.remove(at);
@@ -709,34 +721,78 @@ impl BlobCache {
         }
     }
 
-    /// The stored object `key`: kept, or fetched through `routes` once for every open waiting on it.
+    /// The stored object `key`: kept, or fetched through `routes` once for every open waiting on it. Every waiter gets
+    /// the opener's outcome, a failure too (which is not kept: the next open asks again). If the opener is dropped
+    /// mid-flight it leaves no entry, and a waiter takes over as the opener.
     async fn get(
         &self,
         routes: &dyn BlobRoutes,
         key: BlobKey,
         cap: u64,
     ) -> Result<Option<Arc<Vec<u8>>>, ApiError> {
-        if let Some(hit) = self.take_kept(key) {
-            return Ok(Some(hit));
-        }
-        let cell = self.state().fetching.entry(key).or_default().clone();
-        let fetched = cell
-            .get_or_try_init(|| async {
-                let stored = routes.get(key.0, key.1, cap).await?;
-                Ok::<_, ApiError>(stored.map(Arc::new))
-            })
-            .await
-            .cloned();
-        {
-            let mut s = self.state();
-            if s.fetching.get(&key).is_some_and(|c| Arc::ptr_eq(c, &cell)) {
-                s.fetching.remove(&key);
+        loop {
+            let flight = {
+                let mut s = self.state();
+                if let Some(hit) = Self::touch(&mut s, key) {
+                    return Ok(Some(hit));
+                }
+                match s.fetching.get(&key) {
+                    Some(f) => Err(f.subscribe()),
+                    None => {
+                        let (tx, _) = tokio::sync::watch::channel(None);
+                        let tx = Arc::new(tx);
+                        s.fetching.insert(key, tx.clone());
+                        Ok(tx)
+                    }
+                }
+            };
+            match flight {
+                Err(mut waiting) => {
+                    if let Ok(done) = waiting.wait_for(|v| v.is_some()).await {
+                        return done.clone().expect("waited for a set outcome");
+                    }
+                    // The opener was dropped before it finished: ask again.
+                }
+                Ok(tx) => {
+                    let entry = FlightEntry {
+                        cache: self,
+                        key,
+                        flight: &tx,
+                    };
+                    let outcome = routes
+                        .get(key.0, key.1, cap)
+                        .await
+                        .map(|stored| stored.map(Arc::new));
+                    if let Ok(Some(stored)) = &outcome {
+                        self.keep(key, stored);
+                    }
+                    // The entry goes before the outcome is out: an open from then on finds the object kept, or (a
+                    // failure or a 404) asks afresh, never the finished flight's outcome (final fix wave B3).
+                    drop(entry);
+                    tx.send_replace(Some(outcome.clone()));
+                    return outcome;
+                }
             }
         }
-        if let Ok(Some(stored)) = &fetched {
-            self.keep(key, stored);
+    }
+}
+
+/// Removes an open's in-flight entry however its opener ends, a drop mid-flight included.
+struct FlightEntry<'a> {
+    cache: &'a BlobCache,
+    key: BlobKey,
+    flight: &'a Flight,
+}
+
+impl Drop for FlightEntry<'_> {
+    fn drop(&mut self) {
+        let mut s = self.cache.state();
+        if s.fetching
+            .get(&self.key)
+            .is_some_and(|f| Arc::ptr_eq(f, self.flight))
+        {
+            s.fetching.remove(&self.key);
         }
-        fetched
     }
 }
 
@@ -769,8 +825,16 @@ impl BlobRoutes for CachedBlobs {
         blob: [u8; 32],
         cap: u64,
     ) -> Result<Option<Vec<u8>>, ApiError> {
-        let stored = self.cache.get(&*self.routes, (channel, blob), cap).await?;
+        let stored = self.get_shared(channel, blob, cap).await?;
         Ok(stored.map(|s| s.as_ref().clone()))
+    }
+    async fn get_shared(
+        &self,
+        channel: ChannelId,
+        blob: [u8; 32],
+        cap: u64,
+    ) -> Result<Option<Arc<Vec<u8>>>, ApiError> {
+        self.cache.get(&*self.routes, (channel, blob), cap).await
     }
     async fn delete(&self, channel: ChannelId, blob: [u8; 32]) -> Result<(), ApiError> {
         self.cache.forget((channel, blob));
@@ -1853,6 +1917,239 @@ mod tests {
         assert_eq!(fake.caps.lock().unwrap().len(), 3);
         fetch(&*routes, ChannelId([7; 16]), &d).await.unwrap();
         assert_eq!(fake.caps.lock().unwrap().len(), 3, "kept once it landed");
+    }
+
+    /// A fake whose `get` waits at a gate until the test opens it, then answers the next queued outcome.
+    struct GatedBlobs {
+        gate: tokio::sync::Semaphore,
+        answers: StdMutex<std::collections::VecDeque<Result<Option<Vec<u8>>, ApiError>>>,
+        gets: StdMutex<usize>,
+    }
+
+    impl GatedBlobs {
+        fn new() -> Self {
+            Self {
+                gate: tokio::sync::Semaphore::new(0),
+                answers: StdMutex::default(),
+                gets: StdMutex::default(),
+            }
+        }
+        fn open_gate(&self) {
+            self.gate.add_permits(1000);
+        }
+        fn gets(&self) -> usize {
+            *self.gets.lock().unwrap()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl BlobRoutes for GatedBlobs {
+        async fn put(&self, _: ChannelId, _: [u8; 32], _: Vec<u8>) -> Result<(), ApiError> {
+            unreachable!()
+        }
+        async fn get(
+            &self,
+            _: ChannelId,
+            _: [u8; 32],
+            _: u64,
+        ) -> Result<Option<Vec<u8>>, ApiError> {
+            *self.gets.lock().unwrap() += 1;
+            self.gate.acquire().await.unwrap().forget();
+            self.answers.lock().unwrap().pop_front().expect("an answer")
+        }
+        async fn delete(&self, _: ChannelId, _: [u8; 32]) -> Result<(), ApiError> {
+            unreachable!()
+        }
+        async fn confirm(&self, _: ChannelId, _: [u8; 32]) -> Result<(), ApiError> {
+            unreachable!()
+        }
+    }
+
+    /// Review focus 4: two opens of one object at once, the shared request fails: both get the failure (the waiter
+    /// does not fetch on its own), and the next open asks again.
+    #[tokio::test]
+    async fn a_failed_open_reaches_every_waiter() {
+        use futures_util::FutureExt;
+        let fake = Arc::new(GatedBlobs::new());
+        let cache = Arc::new(BlobCache::default());
+        let routes = cached(fake.clone(), &cache);
+        let (d, stored) = descriptor(b"flaky");
+        let channel = ChannelId([7; 16]);
+        fake.answers
+            .lock()
+            .unwrap()
+            .push_back(Err(ApiError::local(503, "E_UNAVAILABLE", "")));
+        let mut opener = Box::pin(fetch(&*routes, channel, &d));
+        let mut waiter = Box::pin(fetch(&*routes, channel, &d));
+        assert!((&mut opener).now_or_never().is_none(), "held at the gate");
+        assert!(
+            (&mut waiter).now_or_never().is_none(),
+            "waits on the opener"
+        );
+        fake.open_gate();
+        let (a, b) = (opener.await, waiter.await);
+        assert_eq!(a.err().map(|e| e.code()), Some("E_UNAVAILABLE".to_owned()));
+        assert_eq!(b.err().map(|e| e.code()), Some("E_UNAVAILABLE".to_owned()));
+        assert_eq!(fake.gets(), 1, "the waiter shared the one request");
+        fake.answers.lock().unwrap().push_back(Ok(Some(stored)));
+        assert_eq!(&**fetch(&*routes, channel, &d).await.unwrap(), b"flaky");
+        assert_eq!(fake.gets(), 2, "the failure was not kept");
+    }
+
+    /// An opener dropped mid-flight (its card left the screen) leaves no entry: the next open fetches fresh, and a
+    /// waiter on the dropped opener takes over instead of waiting forever.
+    #[tokio::test]
+    async fn an_abandoned_open_leaves_no_entry() {
+        use futures_util::FutureExt;
+        let fake = Arc::new(GatedBlobs::new());
+        let cache = Arc::new(BlobCache::default());
+        let routes = cached(fake.clone(), &cache);
+        let (d, stored) = descriptor(b"abandoned");
+        let channel = ChannelId([7; 16]);
+        let mut opener = Box::pin(fetch(&*routes, channel, &d));
+        let mut waiter = Box::pin(fetch(&*routes, channel, &d));
+        assert!((&mut opener).now_or_never().is_none());
+        assert!((&mut waiter).now_or_never().is_none());
+        assert_eq!(cache.state().fetching.len(), 1);
+        drop(opener);
+        assert!(cache.state().fetching.is_empty(), "no entry left behind");
+        // The waiter takes over and fetches.
+        fake.answers
+            .lock()
+            .unwrap()
+            .push_back(Ok(Some(stored.clone())));
+        fake.open_gate();
+        assert_eq!(&**waiter.await.unwrap(), b"abandoned");
+        assert_eq!(fake.gets(), 2);
+        // A later open after another abandoned one starts fresh too.
+        let (d2, stored2) = descriptor(b"second");
+        let mut lost = Box::pin(fetch(&*routes, channel, &d2));
+        fake.gate.forget_permits(1000);
+        assert!((&mut lost).now_or_never().is_none());
+        drop(lost);
+        assert!(cache.state().fetching.is_empty());
+        fake.answers.lock().unwrap().push_back(Ok(Some(stored2)));
+        fake.open_gate();
+        assert_eq!(&**fetch(&*routes, channel, &d2).await.unwrap(), b"second");
+        assert_eq!(fake.gets(), 4);
+    }
+
+    /// Records, when it is woken, whether the cache still listed the open in flight: a waiter woken by the opener's
+    /// outcome sees the state an open arriving at that moment would.
+    struct FlightProbe {
+        cache: Arc<BlobCache>,
+        key: BlobKey,
+        listed_at_wake: StdMutex<Option<bool>>,
+    }
+
+    impl std::task::Wake for FlightProbe {
+        fn wake(self: Arc<Self>) {
+            let listed = self.cache.state().fetching.contains_key(&self.key);
+            self.listed_at_wake.lock().unwrap().get_or_insert(listed);
+        }
+    }
+
+    /// Final fix wave B3: the opener lets go of its in-flight entry before it hands out the outcome. An open that
+    /// arrives once the outcome is out finds no entry and asks afresh, instead of subscribing to the finished flight and
+    /// receiving its failure.
+    #[tokio::test]
+    async fn an_open_after_the_outcome_is_out_starts_fresh() {
+        use futures_util::FutureExt;
+        use std::future::Future;
+        let fake = Arc::new(GatedBlobs::new());
+        let cache = Arc::new(BlobCache::default());
+        let routes = cached(fake.clone(), &cache);
+        let (d, _) = descriptor(b"failing");
+        let channel = ChannelId([7; 16]);
+        let key = (channel, d.blob_id);
+        fake.answers
+            .lock()
+            .unwrap()
+            .push_back(Err(ApiError::local(503, "E_UNAVAILABLE", "")));
+        let mut opener = Box::pin(fetch(&*routes, channel, &d));
+        assert!((&mut opener).now_or_never().is_none(), "held at the gate");
+        let mut outcome = cache.state().fetching[&key].subscribe();
+        let probe = Arc::new(FlightProbe {
+            cache: cache.clone(),
+            key,
+            listed_at_wake: StdMutex::default(),
+        });
+        let waker = std::task::Waker::from(probe.clone());
+        let mut changed = Box::pin(outcome.changed());
+        assert!(
+            changed
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(&waker))
+                .is_pending()
+        );
+        fake.open_gate();
+        assert!(opener.await.is_err());
+        assert_eq!(
+            *probe.listed_at_wake.lock().unwrap(),
+            Some(false),
+            "the finished flight was still listed when its outcome went out"
+        );
+    }
+
+    /// Final fix wave B3: the production open path (`fetch`) asks `get_shared`, the cache's no-copy answer, never `get`.
+    #[tokio::test]
+    async fn fetch_asks_get_shared() {
+        struct SharedOnly(Vec<u8>);
+        #[async_trait::async_trait]
+        impl BlobRoutes for SharedOnly {
+            async fn put(&self, _: ChannelId, _: [u8; 32], _: Vec<u8>) -> Result<(), ApiError> {
+                unreachable!()
+            }
+            async fn get(
+                &self,
+                _: ChannelId,
+                _: [u8; 32],
+                _: u64,
+            ) -> Result<Option<Vec<u8>>, ApiError> {
+                panic!("fetch asked get, which copies a cached object")
+            }
+            async fn get_shared(
+                &self,
+                _: ChannelId,
+                _: [u8; 32],
+                _: u64,
+            ) -> Result<Option<Arc<Vec<u8>>>, ApiError> {
+                Ok(Some(Arc::new(self.0.clone())))
+            }
+            async fn delete(&self, _: ChannelId, _: [u8; 32]) -> Result<(), ApiError> {
+                unreachable!()
+            }
+            async fn confirm(&self, _: ChannelId, _: [u8; 32]) -> Result<(), ApiError> {
+                unreachable!()
+            }
+        }
+        let (d, stored) = descriptor(b"shared path");
+        let routes = SharedOnly(stored);
+        assert_eq!(
+            &**fetch(&routes, ChannelId([7; 16]), &d).await.unwrap(),
+            b"shared path"
+        );
+    }
+
+    /// A hit hands out the kept object itself, not a copy of up to 16 MiB.
+    #[tokio::test]
+    async fn a_cache_hit_does_not_copy_the_object() {
+        let fake = Arc::new(FakeBlobs::default());
+        let (d, stored) = descriptor(b"shared bytes");
+        fake.stored.lock().unwrap().insert(d.blob_id, stored);
+        let cache = Arc::new(BlobCache::default());
+        let routes = cached(fake.clone(), &cache);
+        let channel = ChannelId([7; 16]);
+        let first = routes.get_shared(channel, d.blob_id, 1 << 20).await;
+        let first = first.unwrap().unwrap();
+        let again = routes.get_shared(channel, d.blob_id, 1 << 20).await;
+        let again = again.unwrap().unwrap();
+        assert!(Arc::ptr_eq(&first, &again), "a hit shares the kept bytes");
+        assert_eq!(fake.caps.lock().unwrap().len(), 1);
+        assert_eq!(
+            &**fetch(&*routes, channel, &d).await.unwrap(),
+            b"shared bytes"
+        );
     }
 
     #[derive(Default)]

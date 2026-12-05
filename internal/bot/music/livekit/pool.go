@@ -25,34 +25,46 @@ import (
 var (
 	// ErrPoolCallEnded, ErrPoolDead, ErrPoolIdle and ErrRoomLifetime are the connection ending under a track, not the
 	// track failing: they match music.ErrConnectionEnded, so the track stays in the queue, paused (v0.1.0-bot2.2).
-	ErrPoolCallEnded error = &connectionEnded{text: "music livekit: server call ended"}
+	ErrPoolCallEnded error = &namedConnectionEnd{connectionEnded{text: "music livekit: server call ended"}, "call_ended"}
 	ErrPoolClosed          = errors.New("music livekit: publisher pool is closed")
-	ErrPoolDead      error = &connectionEnded{text: "music livekit: publisher room ended; explicit reset required"}
+	ErrPoolDead      error = &namedConnectionEnd{connectionEnded{text: "music livekit: publisher room ended; explicit reset required"}, "pool_dead"}
 	ErrPoolBusy            = errors.New("music livekit: publisher track is already active")
 	// ErrCallCatchUpTerminal marks a catch-up failure no retry can mend (the group is gone or needs a resync): the
 	// track stops at once.
-	ErrCallCatchUpTerminal error = &callCheckFailed{text: "music livekit: the call group cannot be caught up"}
+	ErrCallCatchUpTerminal error = &callCheckFailed{text: "music livekit: the call group cannot be caught up", class: "call_catch_up"}
 	// ErrCallBehind stops a track whose call group could not be caught up: its media might not be under the call's
 	// current epoch (fail closed).
-	ErrCallBehind error = &callCheckFailed{text: "music livekit: the call group is behind its current epoch"}
+	ErrCallBehind error = &callCheckFailed{text: "music livekit: the call group is behind its current epoch", class: "call_behind"}
 )
 
 // callCheckFailed is a failed call-group check under a playing track (music.ErrCallCheckFailed): the track is removed
-// unless the Bot was not admitted, whatever transient dillad error caused it (ruling R7d).
-type callCheckFailed struct{ text string }
+// unless the Bot was not admitted, whatever transient dillad error caused it (ruling R7d). Its class names the check
+// in both classifiers (live bugs 2026-12-04), never the catch-all "invalid".
+type callCheckFailed struct{ text, class string }
 
 func (e *callCheckFailed) Error() string        { return e.text }
 func (e *callCheckFailed) Is(target error) bool { return target == music.ErrCallCheckFailed }
+func (e *callCheckFailed) FailureClass() string { return e.class }
 
 // ErrRoomLifetime ends a track whose room reached its absolute connection lifetime (protocol/10: a transient
 // "connection lifetime expiry"). The track's error also keeps context.DeadlineExceeded.
-var ErrRoomLifetime error = &connectionEnded{text: "music livekit: room connection lifetime expired"}
+var ErrRoomLifetime error = &namedConnectionEnd{connectionEnded{text: "music livekit: room connection lifetime expired"}, "lifetime"}
 
 // connectionEnded is a connection end that is not the track's failure (music.ErrConnectionEnded).
 type connectionEnded struct{ text string }
 
 func (e *connectionEnded) Error() string        { return e.text }
 func (e *connectionEnded) Is(target error) bool { return target == music.ErrConnectionEnded }
+
+// namedConnectionEnd is a connection end with a fixed class for both classifiers (live bugs 2026-12-04): a server call
+// end logs call_ended, not the catch-all "invalid". A failed room connection (ErrRoomConnection) has none, so its
+// transport class (tls, ice, dns, ...) still decides.
+type namedConnectionEnd struct {
+	connectionEnded
+	class string
+}
+
+func (e *namedConnectionEnd) FailureClass() string { return e.class }
 
 // maxCatchUpFailures is how many monitor ticks in a row may fail to catch the call group up before the track stops.
 const maxCatchUpFailures = 3
@@ -109,7 +121,8 @@ type poolRoom interface{ Disconnect() }
 
 type poolBackend interface {
 	connect(context.Context, client.Call, func()) (poolRoom, error)
-	publish(poolRoom, sourceLifecycle, *sframe.Sender) (func() error, error)
+	// publish publishes the feed of a stream (stream.go) as one encrypted music track under sender.
+	publish(poolRoom, *media.LiveOpusFeed, *sframe.Sender) (func() error, error)
 }
 
 type liveKitPoolBackend struct{}
@@ -127,13 +140,12 @@ func (liveKitPoolBackend) connect(ctx context.Context, call client.Call, disconn
 	return room, nil
 }
 
-func (liveKitPoolBackend) publish(room poolRoom, source sourceLifecycle, sender *sframe.Sender) (func() error, error) {
+func (liveKitPoolBackend) publish(room poolRoom, feed *media.LiveOpusFeed, sender *sframe.Sender) (func() error, error) {
 	liveRoom, ok := room.(*lksdk.Room)
-	runtimeSource, sourceOK := source.(*runtime.Session)
-	if !ok || !sourceOK || runtimeSource == nil || sender == nil {
+	if !ok || feed == nil || sender == nil {
 		return nil, ErrBinding
 	}
-	publication, err := media.PublishLiveOpus(liveRoom, runtimeSource.Provider(), sender)
+	publication, err := media.PublishLiveOpusFeed(liveRoom, feed, sender)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +190,8 @@ type Pool struct {
 	roomCancel  context.CancelFunc
 	connection  *poolConnection
 	active      *Session
-	draining    *Session // the track before active, playing its queued tail beside it (draining.go); at most one
+	draining    *Session    // the track before active, playing its queued tail beside it (draining.go); at most one
+	stream      *liveStream // the one publication every track of the room plays through (stream.go)
 	connectDone chan struct{}
 	startDone   chan struct{}
 	closeDone   chan struct{}
@@ -335,12 +348,22 @@ func (p *Pool) startSource(ctx context.Context, call client.Call, boundGroup id.
 		_ = source.Close()
 		return nil, startStage(ctx, "counter_reserve", ErrBinding)
 	}
-	// The block reserved while the last track played, when it is for this very epoch; else a fresh one (spare.go).
-	sender, err := p.senderForEpoch(ctx, state, boundGroup, initial)
-	if err = startStage(ctx, "counter_reserve", err); err != nil {
-		_ = source.Close()
-		return nil, err
+	// A track that joins a stream already under this epoch needs no block (stream.go). Otherwise the block reserved
+	// while the last track played, when it is for this very epoch; else a fresh one (spare.go).
+	var block *counter.Range
+	if !p.currentStreamKeyedFor(boundGroup, initial) {
+		reserved, err := p.reserveFor(ctx, state, boundGroup, initial)
+		if err != nil {
+			err = fmt.Errorf("music livekit: sender counter reservation failed: %w", err)
+		}
+		if err = startStage(ctx, "counter_reserve", err); err != nil {
+			_ = source.Close()
+			return nil, err
+		}
+		block = &reserved
 	}
+	// Without a block the counter_reserve result waits for joinStream: the stream may have ended or moved meanwhile, and
+	// then the start reserves there. Every boundary still has exactly one result.
 	binding := bindingFor(call, boundGroup)
 	roomCtx, conn, generation, err := p.acquireRoom(ctx, call, binding)
 	if err == nil {
@@ -385,14 +408,20 @@ func (p *Pool) startSource(ctx context.Context, call client.Call, boundGroup id.
 	p.connecting = true // reserves the single publication slot during PublishTrack.
 	startDone := make(chan struct{})
 	p.startDone = startDone
-	// A track published while the one before it drains holds its first sample until that one played out.
-	if prev := p.draining; prev != nil {
-		if holder, ok := source.(sampleHolder); ok {
-			holder.HoldFirstSample(prev.playedOut())
-		}
+	// A track started while the one before it drains (or plays) joins its stream: the feed plays it right after that
+	// one's last sample, on the same publication and sender. The reference keeps the stream published until the track
+	// is attached or its start failed.
+	stream := p.stream
+	if stream != nil && stream.generation == generation {
+		stream.refs++
+	} else {
+		stream = nil
 	}
 	p.mu.Unlock()
 	if err := trackCtx.Err(); err != nil {
+		if stream != nil {
+			_ = p.releaseStream(stream, source)
+		}
 		stopParent()
 		trackCancel()
 		_ = source.Close()
@@ -401,15 +430,23 @@ func (p *Pool) startSource(ctx context.Context, call client.Call, boundGroup id.
 		return nil, startStage(ctx, "track_publish", terminal)
 	}
 
-	unpublish, err := p.backend.publish(conn.room, source, sender)
+	stream, err = p.joinStream(ctx, conn.room, generation, stream, boundGroup, initial, block, state, source)
+	var reserveErr *reserveFailure
+	reserveFailed := errors.As(err, &reserveErr)
+	if block == nil && !reserveFailed {
+		_ = startStage(ctx, "counter_reserve", nil)
+	}
 	if err != nil {
 		stopParent()
 		trackCancel()
 		_ = source.Close()
-		p.markDead(generation, err)
 		p.finishStarting(generation, startDone)
+		if reserveFailed {
+			return nil, startStage(ctx, "counter_reserve", err)
+		}
 		return nil, startStage(ctx, "track_publish", err)
 	}
+	unpublish := func() error { return p.releaseStream(stream, source) }
 	if err := trackCtx.Err(); err != nil {
 		_ = unpublish()
 		stopParent()
@@ -422,7 +459,7 @@ func (p *Pool) startSource(ctx context.Context, call client.Call, boundGroup id.
 	}
 	s := &Session{
 		source: source, cancel: trackCancel, done: make(chan struct{}),
-		unpublish: unpublish, pool: p, generation: generation, sender: sender,
+		unpublish: unpublish, pool: p, generation: generation, sender: stream.sender, stream: stream,
 		stopParent: stopParent,
 	}
 	p.mu.Lock()
@@ -692,7 +729,7 @@ func (p *Pool) lifecycleError(fallback error) error {
 }
 
 // ErrPoolIdle is the reason a room was left because nothing played for the idle-leave time.
-var ErrPoolIdle error = &connectionEnded{text: "music room left after idle timeout"}
+var ErrPoolIdle error = &namedConnectionEnd{connectionEnded{text: "music room left after idle timeout"}, "idle"}
 
 // LeaveIdle disconnects a retained room that has no active or starting track (Task 10c: the
 // Music page's "Leave voice when idle"). The next explicit Start connects a fresh room; automatic
@@ -767,7 +804,7 @@ func (p *Pool) Reset() error {
 		if p.generation == gen && p.dead && p.connectDone == nil {
 			p.connection, p.roomCtx, p.roomCancel, p.bound = nil, nil, nil, nil
 			p.active, p.draining, p.connecting, p.dead, p.deadReason = nil, nil, false, false, nil
-			p.spare = nil
+			p.spare, p.stream = nil, nil
 			// Invalidate the old room's deadline watcher and disconnect callback.
 			p.generation++
 		}
@@ -924,6 +961,11 @@ func (s *Session) followEpoch(ctx context.Context, guards CallGuards, group id.I
 				return failed("admit", err)
 			}
 		}
+		// The epoch holds, so the queue still shares the stream's block, paused silence included: it is renewed when it
+		// runs low (final fix wave A1). A failed renewal is logged and retried on the next tick.
+		if state, ok := epochs.(counter.State); ok {
+			s.pool.renewStream(ctx, s.stream, s.generation, state, group, active)
+		}
 		return active, nil
 	} else if !errors.Is(err, ErrEpochChanged) {
 		return failed("media_epoch", epochFailureOf(err, false))
@@ -940,14 +982,20 @@ func (s *Session) followEpoch(ctx context.Context, guards CallGuards, group id.I
 		}
 	}
 	state, ok := epochs.(counter.State)
-	if !ok || s.sender == nil {
+	if !ok || s.stream == nil {
 		return failed("counter_reserve", ErrBinding)
 	}
-	reserved, err := s.pool.reserveFor(ctx, state, group, current)
-	if err != nil {
-		return failed("counter_reserve", fmt.Errorf("music livekit: sender counter reservation failed: %w", err))
-	}
-	if err := s.sender.RekeyRange(current.BaseKey, uint16(current.OwnLeaf), current.Epoch, reserved.Start, reserved.End); err != nil { //nolint:gosec // G115: validateSenderEpoch bounds OwnLeaf to uint16
+	// The stream's sender is shared by every track it plays: the first of them to see the new epoch moves it (with a
+	// fresh durable block), the others find it there already.
+	reserveFailed := false
+	if err := s.stream.keyTo(group, current, nil, func() (counter.Range, error) {
+		reserved, err := s.pool.reserveFor(ctx, state, group, current)
+		reserveFailed = err != nil
+		return reserved, err
+	}); err != nil {
+		if reserveFailed {
+			return failed("counter_reserve", err)
+		}
 		return failed("rekey", err)
 	}
 	// The spare reserved under the old epoch is stale: the next track's block is reserved under this one, for as long as

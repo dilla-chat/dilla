@@ -12,11 +12,12 @@ import (
 	"github.com/dilla-chat/dilla/internal/bot/native"
 )
 
-// gatedPlayback models the pool's draining slot (livekit/draining.go): each started track holds its first sample
-// until the playback started before it is done, then sends that sample at once, like the publisher's write loop does
-// when its HoldFirstSample gate opens. A stop ends the hold. Closing a playback returns only once the track started
-// after it has acted on the opened gate (sent its first sample, or seen its own stop), so a successor that is still
-// live when its predecessor closes always leaks its sample, deterministically.
+// gatedPlayback models the pool's one stream (livekit/stream.go, #214): each started track is attached to the stream's
+// feed behind the one started before it, and its first sample goes out as soon as that one is done (played out, or
+// detached by its close), like the feed moving to its next source in the same NextSample call. A stop detaches it.
+// Closing a playback returns only once the track started after it has acted on the move (sent its first sample, or
+// seen its own stop), so a successor that is still attached when its predecessor closes always leaks its sample,
+// deterministically. The pool-level counterpart against the real feed is livekit's TestStopDuringDrainEndsTheStream.
 type gatedPlayback struct {
 	starter                       *gatedStarter
 	index, samples, tail          int
@@ -162,7 +163,7 @@ func (s *gatedStarter) snapshot() (starts int, samples []gatedSample) {
 }
 
 // drainingFixture starts three 2 s tracks and returns 1.5 s in: the first track plays its queued tail in the draining
-// slot and the second is started, holding its first sample.
+// slot and the second is started, queued behind it on the stream.
 func drainingFixture(t *testing.T) (*music.Supervisor, *gatedStarter, uint64) {
 	t.Helper()
 	starter := &gatedStarter{}

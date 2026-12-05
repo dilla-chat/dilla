@@ -2,4 +2,6 @@
 export const mention = {
   'mention.role': '@{name}',
   'mention.role.secondary': 'role',
+  // A message preview names a person it cannot resolve this, never the id inside the mention markup.
+  'mention.unknownUser': '@unknown user',
 } as const;

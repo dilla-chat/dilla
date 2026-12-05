@@ -81,6 +81,39 @@ func TestPlayNeedsNoTextChannelAndPostsCardOnlyWithTarget(t *testing.T) {
 	}
 }
 
+// Final fix wave C1 (Jonas kept the Bot-channel rule): /play typed in an ordinary channel while the community has a
+// Bot channel elsewhere posts no card there and flags nothing: the admin page's "needs a Bot channel" is for a
+// community with none. The private reply says where the card shows.
+func TestACardOutsideABotChannelFlagsMusicOnlyWithNoBotChannel(t *testing.T) {
+	actor := id.New()
+	f := newMusicAnnounceFixture(actor, false)
+	elsewhere := id.New()
+	m := &marks{set: map[id.ID]bool{elsewhere: true}, known: true}
+	gateFor(t, f.community, m)
+	t.Cleanup(func() { ClearNeedsBotChannel(f.community, "music") })
+
+	result := f.run(t, actor)
+	if result.Status != interactionStatusUnavailable || f.sender.calls != 0 {
+		t.Fatalf("card to an unmarked channel: %+v sends=%d", result, f.sender.calls)
+	}
+	if flags := NeedsBotChannelFlags(f.community); len(flags) != 0 {
+		t.Fatalf("flags %+v with a Bot channel marked elsewhere, want none", flags)
+	}
+	if result.Note != "The music card is posted only when /play runs in a Bot channel." {
+		t.Fatalf("reply %q, want where the card shows", result.Note)
+	}
+
+	// With no Bot channel at all the feature is flagged, and the reply says one is needed.
+	delete(m.set, elsewhere)
+	result = f.run(t, actor)
+	if flags := NeedsBotChannelFlags(f.community); len(flags) != 1 || flags[0].Feature != "music" {
+		t.Fatalf("flags %+v with no Bot channel, want music", flags)
+	}
+	if result.Note != "The music card is posted only in a Bot channel, and this server has none yet." {
+		t.Fatalf("reply %q with no Bot channel", result.Note)
+	}
+}
+
 // stuckHints is a HintSender whose every send blocks until the test ends (a slow or reconnecting Bot socket).
 type stuckHints struct{ release chan struct{} }
 

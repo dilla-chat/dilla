@@ -33,6 +33,8 @@ struct State {
     next: u64,
     opened_inputs: usize,
     opened_outputs: usize,
+    /// Every speaker open asked for, whether or not it succeeded.
+    output_attempts: usize,
     /// Opening a device blocks while this is set (a device that hangs).
     hold_opens: bool,
 }
@@ -80,6 +82,7 @@ impl FakeHost {
             next: 1,
             opened_inputs: 0,
             opened_outputs: 0,
+            output_attempts: 0,
             hold_opens: false,
         })))
     }
@@ -149,6 +152,16 @@ impl FakeHost {
     /// How many speaker streams were ever opened.
     pub fn outputs_opened(&self) -> usize {
         self.lock().opened_outputs
+    }
+
+    /// How many speaker opens were asked for, failed ones included.
+    pub fn output_attempts(&self) -> usize {
+        self.lock().output_attempts
+    }
+
+    /// The machine has no default speaker any more.
+    pub fn remove_default_output(&self) {
+        self.lock().default_output.clear();
     }
 
     /// Pulls an input device out: it leaves the list and a stream on it fails.
@@ -234,6 +247,7 @@ impl AudioHost for FakeHost {
         _on_lost: OnLost,
     ) -> Result<Box<dyn Running>, MediaError> {
         let mut s = self.lock();
+        s.output_attempts += 1;
         let name = match device {
             Some(d) => s.outputs.iter().find(|o| *o == d.as_str()).cloned(),
             None => Some(s.default_output.clone()).filter(|d| !d.is_empty()),

@@ -307,6 +307,37 @@ pub fn assert_native_screen_of_fixture(
     )
 }
 
+/// [`assert_native_screen`] for a frame that shows a focused element: the focus `prepare` leaves is held for the shot
+/// (the plain run rests the pointer and clears the focus before its frame). `prepare` rests the pointer itself if it
+/// needs to ([`Driver::rest`] first, then the keys that move the focus).
+pub fn assert_native_screen_focused(
+    fixture: &Path,
+    golden: &str,
+    prepare: impl FnOnce(&mut Driver),
+) -> Result<ScreenReport, ParityFailure> {
+    let root = std::env::var_os(NATIVE_ROOT_VAR)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("references/linux/native"));
+    let bless = match std::env::var("DILLA_PARITY_BLESS") {
+        Err(_) => Bless::Off,
+        Ok(v) if v == "text" => Bless::TextOnly,
+        Ok(_) => Bless::All,
+    };
+    native_screen(
+        &root,
+        bless,
+        fixture,
+        golden,
+        Run {
+            env: &[],
+            tag: "",
+            rule: text_rule_of(Os::current()),
+            rest: false,
+        },
+        prepare,
+    )
+}
+
 /// [`assert_native_screen`] with environment variables for the app, against the same golden and never blessing it: the
 /// control that a frame does not depend on the host's fonts ([`one_system_font`]). Its frame is saved as
 /// `native-<golden>-<tag>-gpui-2x.png`, beside the plain run's.

@@ -119,36 +119,75 @@ pub fn sources() -> Result<Vec<AppSource>, AppAudioError> {
     }
 }
 
-/// The application whose sound a shared window plays: [`crate::sources::desktop::window_owner_pid`], then [`sources`],
-/// then [`app_of_window`] with this platform's parents:
+/// #37: why a shared window brings no sound. Logged by its [`NoWindowSound::code`] only: never a pid, a title or an
+/// application's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoWindowSound {
+    /// The system portal chose the source: Dilla never learns the window.
+    Portal,
+    /// The window's owner could not be read (or the source is a whole screen).
+    OwnerUnknown,
+    /// Neither the owner nor its descendants play anything, or the application list could not be read.
+    OwnerNotPlaying,
+}
+
+impl NoWindowSound {
+    /// The log code: `portal`, `owner_unknown` or `owner_not_playing`.
+    pub fn code(self) -> &'static str {
+        match self {
+            NoWindowSound::Portal => "portal",
+            NoWindowSound::OwnerUnknown => "owner_unknown",
+            NoWindowSound::OwnerNotPlaying => "owner_not_playing",
+        }
+    }
+}
+
+/// The application whose sound a shared window plays ([`window_sound`]); `None` for any reason.
+pub fn sound_of_window(source: &crate::sources::desktop::DesktopSource) -> Option<AppSource> {
+    window_sound(source).ok()
+}
+
+/// The application whose sound a shared window plays, or why there is none:
+/// [`crate::sources::desktop::window_owner_pid`], then [`sources`], then [`app_of_window`] with this platform's parents:
 /// - Linux: `linux::parent`, `/proc`.
 /// - Windows: one `windows::parents()` snapshot.
 /// - macOS: `macos::parent`.
 ///
-/// `None` on any failure. Blocking: off the UI thread.
-pub fn sound_of_window(source: &crate::sources::desktop::DesktopSource) -> Option<AppSource> {
+/// Blocking: off the UI thread.
+pub fn window_sound(
+    source: &crate::sources::desktop::DesktopSource,
+) -> Result<AppSource, NoWindowSound> {
     // A screen, the portal and an unreadable owner cost no audio-server round trip.
-    let owner = crate::sources::desktop::window_owner_pid(source)?;
+    if crate::sources::desktop::portal() {
+        return Err(NoWindowSound::Portal);
+    }
+    let owner =
+        crate::sources::desktop::window_owner_pid(source).ok_or(NoWindowSound::OwnerUnknown)?;
     let listed = match sources() {
         Ok(listed) => listed,
         Err(e) => {
             log::debug!("app audio: no application list for a shared window: {e}");
-            return None;
+            return Err(NoWindowSound::OwnerNotPlaying);
         }
     };
+    found_of_window(owner, &listed).ok_or(NoWindowSound::OwnerNotPlaying)
+}
+
+/// [`app_of_window`] for `owner` among `listed`, with this platform's parents.
+fn found_of_window(owner: u32, listed: &[AppSource]) -> Option<AppSource> {
     let own = std::process::id();
     #[cfg(target_os = "linux")]
     {
-        app_of_window(owner, own, &listed, linux::parent)
+        app_of_window(owner, own, listed, linux::parent)
     }
     #[cfg(target_os = "windows")]
     {
         let parents = windows::parents();
-        app_of_window(owner, own, &listed, |pid| parents.get(&pid).copied())
+        app_of_window(owner, own, listed, |pid| parents.get(&pid).copied())
     }
     #[cfg(target_os = "macos")]
     {
-        app_of_window(owner, own, &listed, macos::parent)
+        app_of_window(owner, own, listed, macos::parent)
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {

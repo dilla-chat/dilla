@@ -181,11 +181,17 @@ func (h MusicAnnouncements) announce(ctx context.Context, actor InteractionActor
 		return InteractionResult{Status: interactionStatusForbidden}, nil
 	}
 	// Bot v2 Task 17: the card goes only into a Bot channel. A target that is not one gets no card and no destination
-	// registration, and the feature is flagged needs_bot_channel; /play itself needs no text channel at all.
+	// registration; /play itself needs no text channel at all. The feature is flagged needs_bot_channel only when the
+	// community has no Bot channel at all (final fix wave C1): a /play typed in an ordinary channel while a Bot channel
+	// exists is the rule working, not a missing setup. The private reply says where the card shows.
 	if err := CheckBotChannel(h.CommunityID, text); err != nil {
 		if errors.Is(err, ErrNeedsBotChannel) {
+			if HasBotChannel(h.CommunityID) {
+				ClearNeedsBotChannel(h.CommunityID, "music")
+				return InteractionResult{Status: interactionStatusUnavailable, Note: "The music card is posted only when /play runs in a Bot channel."}, nil
+			}
 			FlagNeedsBotChannel(h.CommunityID, "music", text)
-			return InteractionResult{Status: interactionStatusUnavailable, Note: "The Bot posts only in Bot channels."}, nil
+			return InteractionResult{Status: interactionStatusUnavailable, Note: "The music card is posted only in a Bot channel, and this server has none yet."}, nil
 		}
 		return InteractionResult{Status: interactionStatusUnavailable}, nil
 	}

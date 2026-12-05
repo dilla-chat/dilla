@@ -33,11 +33,13 @@ fn reference_file(dir: &Path, image: &RgbaImage) -> PathBuf {
     path
 }
 
-/// What marks an automation build: the marker string and the module's symbol path in both manglings.
-const AUTOMATION_NEEDLES: [&str; 3] = [
+/// What marks an automation build: the marker string, the module's symbol path in both manglings, and the flag that
+/// enters it (scripts/check-desktop-release-binary.sh refuses a release binary holding any of them).
+const AUTOMATION_NEEDLES: [&str; 4] = [
     "dilla-automation-interface",
     "dilla_desktop::automation",
     "dilla_desktop10automation",
+    "--automation",
 ];
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -47,14 +49,9 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 #[test]
 #[ignore = "slow: run explicitly in CI (cargo test -p dilla-parity -- --ignored)"]
 fn release_build_has_no_automation() {
-    // Positive control: the needles below really are in an automation build, so their absence means something.
-    let status = nested_cargo()
-        .args(["build", "-p", "dilla-desktop", "--features", "automation"])
-        .current_dir(workspace_root())
-        .status()
-        .unwrap();
-    assert!(status.success(), "automation build failed");
-    let automation = std::fs::read(target_dir().join("debug/dilla-desktop")).unwrap();
+    // Positive control: the needles below really are in an automation build, so their absence means something. The
+    // driver's own copy of it, never the shared target/debug/dilla-desktop another build may have replaced.
+    let automation = std::fs::read(dilla_parity::automation_binary()).unwrap();
     assert!(
         contains(&automation, b"dilla-automation-interface"),
         "the marker is missing from the automation build"
@@ -82,10 +79,8 @@ fn symbol_needles_positive_control() {
     // The release test greps for these needles; this proves each one can be found in an automation build at all (a
     // needle that never matches would make that test pass for nothing).
     let _ = Driver::launch_harness();
-    // The binary the driver ran: `DILLA_AUTOMATION_BIN` when it overrides the build.
-    let binary = std::env::var_os("DILLA_AUTOMATION_BIN")
-        .map_or_else(|| target_dir().join("debug/dilla-desktop"), PathBuf::from);
-    let automation = std::fs::read(binary).unwrap();
+    // The binary the driver ran (`DILLA_AUTOMATION_BIN` when it overrides the build).
+    let automation = std::fs::read(dilla_parity::automation_binary()).unwrap();
     for needle in AUTOMATION_NEEDLES {
         assert!(
             contains(&automation, needle.as_bytes()),

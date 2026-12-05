@@ -1,0 +1,65 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+3
+Members
+Midgard Crew
+1 online
+·
+0 in voice
+ONLINE — 1
+general
+Mira
+MI
+idle
+AFK
+MC
+OFFLINE — 2
+Ada
+AD
+Welcome to #general
+offline
+This is the start of #general.
+Björn
+BJ
+offline
+TODAY
+Ada
+AD
+11:08
+see https://example.com/a now
+Open link
+Björn
+BJ
+11:08
+the l	aid-notes-for-saturday-night/raid-notes-for-saturday-night/raid-notes-for-saturda	y-night/raid-notes-for-saturday-night/raid-notes-for-saturday-night/raid-notes-fo	r-saturday-night/end
+Copy link
+https
+es-for-saturday-night/raid-notes-for-saturday-night/r
+Mira
+MI
+11:08
+[x](javascript:alert(1)) and https://user:pw@example.com/ stay text
+Ada
+AD
+11:08
+BASH
+1 line
+Copy
+1
+echo
+ hi
+Björn
+BJ
+11:08
+lookalike https://xn--exmple-4nf.com/ here
+›
+Message #general
+send ↵
+Mira
+MI
+⇧↵ new line
+idle

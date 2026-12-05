@@ -121,6 +121,51 @@ func TestReservedSenderRekeysWithTheNewEpochsRange(t *testing.T) {
 	}
 }
 
+// Final fix wave A1: a reserved sender renews its block within one epoch. The next frame takes the new block's first
+// counter, so the epoch's counters stay unique and only ever move forward; a range that starts below a counter already
+// spent in the epoch is refused (it would reuse a nonce under the same key). Remaining counts what the block has left.
+func TestReservedSenderRenewsItsBlockWithinAnEpoch(t *testing.T) {
+	s, err := NewSenderRange(testBase, 3, 5, 100, 103)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opus := []byte{0xfc, 1, 2}
+	for i := range 3 {
+		if _, err := s.Encrypt(Opus, Mic, 0, opus); err != nil {
+			t.Fatalf("frame %d: %v", i, err)
+		}
+		if got, want := s.Remaining(), uint64(2-i); got != want {
+			t.Fatalf("after frame %d Remaining = %d, want %d", i, got, want)
+		}
+	}
+	if _, err := s.Encrypt(Opus, Mic, 0, opus); !errors.Is(err, ErrCounterExhausted) {
+		t.Fatalf("past the block = %v, want ErrCounterExhausted", err)
+	}
+	if err := s.RekeyRange(testBase, 3, 5, 101, 200); !errors.Is(err, ErrCounterExhausted) {
+		t.Fatalf("a renewal below the spent counters = %v, want ErrCounterExhausted", err)
+	}
+	if err := s.RekeyRange(testBase, 3, 5, 1000, 1100); err != nil {
+		t.Fatalf("a renewal in the same epoch: %v", err)
+	}
+	if got := s.Remaining(); got != 100 {
+		t.Fatalf("after the renewal Remaining = %d, want 100", got)
+	}
+	frame, err := s.Encrypt(Opus, Mic, 0, opus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kid, ctr, _, _ := DecodeHeader(frame); kid != KID(3, 5) || ctr&MaxSeq != 1000 {
+		t.Fatalf("after the renewal kid=%d ctr=%d, want epoch 5's kid and counter 1000", kid, ctr&MaxSeq)
+	}
+	plain, err := NewSender(testBase, 3, 5, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := plain.Remaining(); got != 0 {
+		t.Fatalf("an unreserved sender's Remaining = %d, want 0", got)
+	}
+}
+
 // N1: a sender made after its device committed epoch min_epoch never encrypts below it.
 func TestTheSenderRefusesEpochsBelowItsFloor(t *testing.T) {
 	if _, err := NewSender(testBase, 1, 4, 5); !errors.Is(err, ErrStaleEpoch) {

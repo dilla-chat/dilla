@@ -106,6 +106,15 @@ type QueueStarter struct {
 	// OnRemoveFailed is told when a failed track's removal could not be saved (v0.1.0-bot2.2 final review I1); the
 	// music registry removes it again on the replacement helper. It runs under the supervisor's lock. Nil does nothing.
 	OnRemoveFailed func(ctx context.Context, item string, err error)
+	// RoomCallEnded reports that the call the retained room played in has ended (dillad deleted or closed the room)
+	// and no member's play has prepared a call since (live bugs 2026-12-04): the supervisor's automatic advance then
+	// fetches nothing. Nil never reports an end.
+	RoomCallEnded func() bool
+}
+
+// CallEnded implements music.CallEndWatcher.
+func (s QueueStarter) CallEnded() bool {
+	return s.RoomCallEnded != nil && s.RoomCallEnded()
 }
 
 // AbandonWarm implements music.CallWarmer's abandon.

@@ -155,6 +155,8 @@ pub struct ActionMenu {
     /// The popup opens above the trigger, this far from it (`data-placement="top"` plus the caller's margin).
     above: Option<Pixels>,
     look: MenuLook,
+    /// The popup's layer (`deferred` priority): 5 unless the menu opens over a higher layer.
+    priority: usize,
     on_open_change: Option<OpenHandler>,
     on_select: Option<SelectHandler>,
 }
@@ -182,6 +184,7 @@ impl ActionMenu {
             trigger_content: None,
             above: None,
             look: MenuLook::Context,
+            priority: 5,
             on_open_change: None,
             on_select: None,
         }
@@ -245,6 +248,12 @@ impl ActionMenu {
     pub fn no_trigger(mut self, return_focus: Option<&FocusHandle>) -> Self {
         self.no_trigger = true;
         self.return_focus = return_focus.cloned();
+        self
+    }
+
+    /// The popup's layer, for a menu that opens over a layer of 5 or more (the person menu over a full-screen tile).
+    pub fn priority(mut self, priority: usize) -> Self {
+        self.priority = priority;
         self
     }
 
@@ -586,7 +595,7 @@ impl RenderOnce for ActionMenu {
                 .child(popup)
                 .into_any_element(),
         };
-        root.child(deferred(popup).with_priority(5))
+        root.child(deferred(popup).with_priority(self.priority))
     }
 }
 

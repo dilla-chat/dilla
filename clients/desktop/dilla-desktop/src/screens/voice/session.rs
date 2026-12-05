@@ -67,7 +67,10 @@ impl Speaking {
 
 /// This device's own speaking (session.ts `ownSpeaking`, Task 5): the level of what its microphone sends
 /// ([`dilla_media::Call::local_audio_level`]) through the same `SpeakingDetector` as a remote device's, counted only while
-/// the microphone sends ([`own_gate`]).
+/// the microphone sends ([`own_gate`]). The level is measured after the voice-activity gate, so a closed gate reads 0 and
+/// the own tile agrees with what the others hear; it stays level-driven rather than following the gate's open state,
+/// because the others' tiles can only read the level of what reaches them (a lone click that opens the gate briefly
+/// lights no tile anywhere).
 pub struct OwnSpeaking {
     since: Instant,
     detector: SpeakingDetector,
@@ -116,20 +119,212 @@ pub fn speaking_set(
 }
 
 /// The call's microphone from Task 19's voice values: the chosen input, its noise choice (Automatic is the enhanced
-/// suppressor where it runs, Lightweight libwebrtc's), and echo cancellation and gain control as set.
+/// suppressor where it runs, Lightweight libwebrtc's), echo cancellation and gain control as set, and the input stage
+/// (the input volume and the sensitivity gate, which push to talk turns off).
 pub fn call_options(v: VoiceValues) -> CallOptions {
-    let noise = match v.noise {
-        NoisePreference::Off => NoiseMode::Off,
-        NoisePreference::Automatic => NoiseMode::Enhanced,
-        NoisePreference::Lightweight => NoiseMode::Standard,
-    };
+    let mic = MicSettings::of(&v);
     CallOptions {
-        mic: Mic::Device { id: v.input, noise },
-        apm_flags: ApmFlags {
-            echo: v.echo,
-            agc: v.agc,
+        mic: Mic::Device {
+            id: mic.input,
+            noise: mic.noise,
         },
+        apm_flags: mic.apm,
+        input: mic.stage,
         ..CallOptions::default()
+    }
+}
+
+/// What the call's microphone runs, from the voice values: read on every pass of the call's loop, so a change in
+/// Settings -> Voice reaches the call at once ([`MicSettings::changes`]), not at the next join.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MicSettings {
+    /// The chosen microphone (`None`: the system default).
+    pub input: Option<String>,
+    /// What the person chose, and the mode asked of the capture for it.
+    pub asked: NoisePreference,
+    pub noise: NoiseMode,
+    pub apm: ApmFlags,
+    pub mode: InputMode,
+    /// The input volume and the gate.
+    pub stage: dilla_media::gate::InputConfig,
+}
+
+/// Which parts of the call's microphone a settings change touches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MicChanges {
+    /// The device or the noise mode: the capture switches ([`Call::set_mic`]).
+    pub capture: bool,
+    /// Echo cancellation or gain control ([`Call::set_apm_flags`]).
+    pub apm: bool,
+    /// The input volume, the sensitivity or the mode ([`Call::set_input`]).
+    pub stage: bool,
+}
+
+impl MicChanges {
+    pub fn any(self) -> bool {
+        self.capture || self.apm || self.stage
+    }
+}
+
+impl MicSettings {
+    pub fn of(v: &VoiceValues) -> Self {
+        Self {
+            input: v.input.clone(),
+            asked: v.noise,
+            noise: match v.noise {
+                NoisePreference::Off => NoiseMode::Off,
+                NoisePreference::Automatic => NoiseMode::Enhanced,
+                NoisePreference::Lightweight => NoiseMode::Standard,
+            },
+            apm: ApmFlags {
+                echo: v.echo,
+                agc: v.agc,
+            },
+            mode: v.mode,
+            stage: crate::screens::voice_settings::mic_test::input_config(
+                v.input_volume,
+                v.mode,
+                v.sensitivity_auto,
+                v.sensitivity_db,
+            ),
+        }
+    }
+
+    /// What changed from `self` (applied) to `now`.
+    pub fn changes(&self, now: &MicSettings) -> MicChanges {
+        MicChanges {
+            capture: (&self.input, self.noise) != (&now.input, now.noise),
+            apm: self.apm != now.apm,
+            stage: self.stage != now.stage,
+        }
+    }
+
+    /// The info line at join and at each change: mode names and numbers only, never a device or any audio.
+    /// `running` is the noise mode the capture runs (`None`: no device microphone).
+    pub fn log_line(&self, running: Option<NoiseMode>) -> String {
+        format!(
+            "voice: mic chain: noise={} (asked {}) echo={} agc={} mode={} gate={} gain={}%",
+            running.map_or("none", noise_name),
+            self.asked.as_str(),
+            self.apm.echo,
+            self.apm.agc,
+            self.mode.as_str(),
+            self.stage.gate_label(),
+            self.stage.gain_percent(),
+        )
+    }
+}
+
+fn noise_name(mode: NoiseMode) -> &'static str {
+    match mode {
+        NoiseMode::Off => "off",
+        NoiseMode::Standard => "standard",
+        NoiseMode::Enhanced => "enhanced",
+    }
+}
+
+/// A capture switch as a task of its own.
+pub type MicSwitchTask = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<NoiseMode, dilla_media::MediaError>> + Send>,
+>;
+
+/// The microphone controls of a call the loop uses ([`Call`]'s; a fake in tests).
+pub trait CallMic {
+    fn set_muted(&self, muted: bool);
+    fn set_deafened(&self, on: bool);
+    fn set_apm_flags(&self, flags: ApmFlags);
+    fn set_input(&self, input: dilla_media::gate::InputConfig);
+    /// The noise mode the device microphone runs; `None` without one.
+    fn mic_mode(&self) -> Option<NoiseMode>;
+    /// The switch to `id` in `noise`, to run apart from the loop; `None` without a device microphone. The switch is
+    /// queued with the capture when this is called and the task only waits for it, so switches apply in the order the
+    /// loop asked for them, whichever task runs first (final fix wave C2).
+    fn switch_mic(&self, id: Option<String>, noise: NoiseMode) -> Option<MicSwitchTask>;
+}
+
+impl CallMic for Call {
+    fn set_muted(&self, muted: bool) {
+        Call::set_muted(self, muted);
+    }
+    fn set_deafened(&self, on: bool) {
+        Call::set_deafened(self, on);
+    }
+    fn set_apm_flags(&self, flags: ApmFlags) {
+        Call::set_apm_flags(self, flags);
+    }
+    fn set_input(&self, input: dilla_media::gate::InputConfig) {
+        Call::set_input(self, input);
+    }
+    fn mic_mode(&self) -> Option<NoiseMode> {
+        Call::mic_mode(self)
+    }
+    fn switch_mic(&self, id: Option<String>, noise: NoiseMode) -> Option<MicSwitchTask> {
+        let switch = self.mic_switch()?;
+        Some(Box::pin(switch.switch(id, noise)))
+    }
+}
+
+/// What the call's loop applied to the microphone: the mute and deafen, and the voice settings.
+pub struct MicApplied {
+    want: Option<(bool, bool)>,
+    settings: MicSettings,
+}
+
+impl MicApplied {
+    /// The settings the call joined with.
+    pub fn new(settings: MicSettings) -> Self {
+        Self {
+            want: None,
+            settings,
+        }
+    }
+
+    /// The settings applied last.
+    pub fn settings(&self) -> &MicSettings {
+        &self.settings
+    }
+
+    /// One pass of the loop: the mute and deafen `want` first, then whatever changed in `now`. A device or noise switch
+    /// waits for the device (and the enhanced model), so it runs as a task of its own and its outcome reaches `switched`:
+    /// the pass never waits for it, so a mute, a key, a leave never wait behind a device that is slow or hangs.
+    pub async fn pass(
+        &mut self,
+        call: &impl CallMic,
+        want: (bool, bool),
+        now: MicSettings,
+        switched: &mpsc::UnboundedSender<Result<NoiseMode, dilla_media::MediaError>>,
+    ) {
+        if self.want != Some(want) {
+            call.set_muted(want.0);
+            call.set_deafened(want.1);
+            self.want = Some(want);
+        }
+        let changes = self.settings.changes(&now);
+        if !changes.any() {
+            return;
+        }
+        if changes.apm {
+            call.set_apm_flags(now.apm);
+        }
+        if changes.stage {
+            call.set_input(now.stage);
+        }
+        // A listen-only call has no device microphone to switch. The line for a switch is logged once it is done.
+        let switch = if changes.capture {
+            call.switch_mic(now.input.clone(), now.noise)
+        } else {
+            None
+        };
+        match switch {
+            Some(task) => {
+                let switched = switched.clone();
+                tokio::spawn(async move {
+                    let _ = switched.send(task.await);
+                });
+            }
+            None => log::info!("{}", now.log_line(call.mic_mode())),
+        }
+        self.settings = now;
     }
 }
 
@@ -442,6 +637,9 @@ pub struct MediaSession {
     /// Test hook: while it holds, [`run`] waits before it takes up a call's media link ([`MediaSession::hold_pickup`]).
     #[cfg(feature = "test-hooks")]
     hold: watch::Sender<bool>,
+    /// Test hook: a recording session's commands, kept instead of run ([`MediaSession::recording`]).
+    #[cfg(feature = "test-hooks")]
+    recorded: Option<Mutex<mpsc::UnboundedReceiver<Command>>>,
 }
 
 /// What a share asks its [`SourceFactory`] for.
@@ -610,7 +808,48 @@ impl MediaSession {
             app_sound,
             #[cfg(feature = "test-hooks")]
             hold,
+            #[cfg(feature = "test-hooks")]
+            recorded: None,
         })
+    }
+
+    /// Test hook: a session with no runtime and no call that keeps every command it is sent, so a test sees what the UI
+    /// asked of its media ([`MediaSession::screen_starts`]) without a server.
+    #[cfg(feature = "test-hooks")]
+    pub fn recording() -> MediaSession {
+        let (commands, rx) = mpsc::unbounded_channel();
+        let (hold, _) = watch::channel(false);
+        MediaSession {
+            running: None,
+            commands: Some(commands),
+            closing: None,
+            live: Arc::new(MediaLive::default()),
+            room_closes: dilla_media::RoomCloses::default(),
+            videos: Arc::new(Mutex::new(RemoteVideos::new())),
+            local_videos: Arc::new(Mutex::new(LocalVideos::new())),
+            video_seq: Arc::new(AtomicU64::new(0)),
+            screen_sound: Arc::new(Mutex::new(BTreeSet::new())),
+            app_sound: Arc::new(Mutex::new(None)),
+            hold,
+            recorded: Some(Mutex::new(rx)),
+        }
+    }
+
+    /// Test hook: the screen share starts a recording session was sent since the last call, in order: whether each names
+    /// a source (`false`: the system's dialog chooses) and the sound it starts with.
+    #[cfg(feature = "test-hooks")]
+    pub fn screen_starts(&self) -> Vec<(bool, crate::screens::voice::ShareSound)> {
+        let Some(rx) = &self.recorded else {
+            return Vec::new();
+        };
+        let mut rx = rx.lock().unwrap_or_else(|p| p.into_inner());
+        let mut starts = Vec::new();
+        while let Ok(command) = rx.try_recv() {
+            if let Command::ShareScreen { source, sound, .. } = command {
+                starts.push((source.is_some(), sound));
+            }
+        }
+        starts
     }
 
     /// The window's call ended: no share start kept from before runs any more ([`Command::Forget`]).
@@ -1133,6 +1372,9 @@ async fn in_call(
     // for it to end. A dropped session cancels the join outright, as it cancels the call's loop: the join's guard ends
     // its media (the router is free) before this guard, declared first, goes.
     let live = ctx.live.begin();
+    // The microphone settings as they were before the join read them: one changed meanwhile is applied on the call
+    // loop's first pass (applying one again is harmless).
+    let mut mic_applied = MicApplied::new(MicSettings::of(&ctx.values()));
     let joined = tokio::select! {
         biased;
         () = session_closed(ctx.closed.clone()) => {
@@ -1183,6 +1425,7 @@ async fn in_call(
         Err(e) => return failed(ctx, links, link.call_id, feeder, &e),
     };
     let _ = slot.set(call.media());
+    log::info!("{}", mic_applied.settings().log_line(call.mic_mode()));
     // An epoch refused before the call existed: its keys go now.
     if link.epochs.borrow().is_none() {
         call.drop_keys();
@@ -1215,7 +1458,8 @@ async fn in_call(
     let mut last_link: Option<(Instant, dilla_media::LinkRead)> = None;
     let rtt = Arc::new(Mutex::new(RttReport::default()));
     let own = ctx.states.borrow().account.device_id;
-    let mut applied: Option<(bool, bool)> = None;
+    // The outcome of a microphone switch, which runs apart from this loop ([`MicApplied::pass`]).
+    let (switched_tx, mut switched) = mpsc::unbounded_channel();
     let mut regrant = Regrant::new(withheld);
     let mut opens = Opens::default();
     // The application sound asked for before the screen share is up: it starts with the share.
@@ -1232,12 +1476,13 @@ async fn in_call(
         loop {
             let s = states.borrow_and_update().clone();
             // The settings are read on every pass: a mode switch publishes the voice values, which wakes this loop.
+            // Settings -> Voice changed during the call (the device, noise suppression, echo and gain control, the
+            // input volume, the sensitivity, the mode): it applies now, not at the next join; a device switch runs
+            // apart, so this loop goes on.
             let want = mic_want(&ctx.prefs, &s);
-            if applied != Some(want) {
-                call.set_muted(want.0);
-                call.set_deafened(want.1);
-                applied = Some(want);
-            }
+            mic_applied
+                .pass(&call, want, MicSettings::of(&ctx.values()), &switched_tx)
+                .await;
             // A moderator's mute was lifted: the SFU unpublished the microphone with the grant, so it is published
             // again (the mute above is applied first: the new track starts as the person left it).
             // A republish that fails stays owed for the next pass; the last failure tells the person (T12).
@@ -1276,6 +1521,11 @@ async fn in_call(
                     }
                 }
                 r = states.changed() => if r.is_err() { break },
+                // A microphone switch finished: the chain that runs now, or why the old one stays.
+                Some(done) = switched.recv() => match done {
+                    Ok(_) => log::info!("{}", mic_applied.settings().log_line(call.mic_mode())),
+                    Err(e) => log::warn!("voice: the microphone could not switch: {e}"),
+                },
                 // session.ts `onRoomEnd` → `leave('lost')`: the room ended on its own (a newer device took voice over,
                 // the room closed, the connection gave up). The call ends, saying why, and the takeover notice shows.
                 r = room_end.changed() => {
@@ -3004,6 +3254,201 @@ mod tests {
                 noise: NoiseMode::Standard
             }
         ));
+    }
+
+    /// Task 7 (live bugs): the input volume, the sensitivity (automatic or a manual line) and the mode reach the call's
+    /// input stage; push to talk turns the gate off (docs/user/voice.md: the microphone sends while the voice is over the
+    /// line).
+    #[test]
+    fn call_options_carry_sensitivity_gain_and_mode() {
+        let d = call_options(VoiceValues::default());
+        assert_eq!(d.input.gain, 1.0);
+        assert!(
+            d.input.gate.enabled && d.input.gate.auto,
+            "voice activity, automatic line"
+        );
+        let v = VoiceValues {
+            input_volume: 150,
+            sensitivity_auto: false,
+            sensitivity_db: -40,
+            ..VoiceValues::default()
+        };
+        let o = call_options(v.clone());
+        assert_eq!(o.input.gain, 1.5);
+        assert!(o.input.gate.enabled && !o.input.gate.auto);
+        assert_eq!(o.input.gate.threshold_db, -40.0);
+        let ptt = call_options(VoiceValues {
+            mode: InputMode::Ptt,
+            ..v
+        });
+        assert!(!ptt.input.gate.enabled, "push to talk: no gate");
+        assert_eq!(ptt.input.gain, 1.5);
+    }
+
+    /// Task 7 (findings/mic-noise.md H4): a change in Settings -> Voice during a call reaches it on the loop's next pass,
+    /// each to its own place: the device and the noise mode to the capture, echo and gain control to the processing,
+    /// the input volume, the sensitivity and the mode to the input stage. The log line names modes and numbers only.
+    #[test]
+    fn changing_noise_or_sensitivity_in_a_call_applies_now() {
+        let joined = MicSettings::of(&VoiceValues::default());
+        assert!(!joined.changes(&joined.clone()).any(), "nothing to apply");
+        let noise = MicSettings::of(&VoiceValues {
+            noise: NoisePreference::Automatic,
+            ..VoiceValues::default()
+        });
+        assert_eq!(
+            joined.changes(&noise),
+            MicChanges {
+                capture: true,
+                ..MicChanges::default()
+            }
+        );
+        assert_eq!(noise.noise, NoiseMode::Enhanced);
+        let line = MicSettings::of(&VoiceValues {
+            sensitivity_auto: false,
+            sensitivity_db: -35,
+            ..VoiceValues::default()
+        });
+        assert_eq!(
+            joined.changes(&line),
+            MicChanges {
+                stage: true,
+                ..MicChanges::default()
+            }
+        );
+        let echo = MicSettings::of(&VoiceValues {
+            echo: false,
+            ..VoiceValues::default()
+        });
+        assert_eq!(
+            joined.changes(&echo),
+            MicChanges {
+                apm: true,
+                ..MicChanges::default()
+            }
+        );
+        let device = MicSettings::of(&VoiceValues {
+            input: Some("usb-mic".into()),
+            input_volume: 80,
+            ..VoiceValues::default()
+        });
+        assert_eq!(
+            joined.changes(&device),
+            MicChanges {
+                capture: true,
+                stage: true,
+                ..MicChanges::default()
+            }
+        );
+        assert_eq!(
+            device.log_line(Some(NoiseMode::Standard)),
+            "voice: mic chain: noise=standard (asked lightweight) echo=true agc=true mode=vad gate=auto gain=80%"
+        );
+        assert_eq!(
+            line.log_line(None),
+            "voice: mic chain: noise=none (asked lightweight) echo=true agc=true mode=vad gate=manual:-35dB gain=100%"
+        );
+    }
+
+    /// A call whose device switch never finishes (a device that hangs on open), recording what the loop applied.
+    #[derive(Default)]
+    struct HangingMic {
+        muted: Mutex<Vec<bool>>,
+        switches: AtomicU64,
+    }
+
+    impl CallMic for HangingMic {
+        fn set_muted(&self, muted: bool) {
+            self.muted.lock().unwrap().push(muted);
+        }
+        fn set_deafened(&self, _: bool) {}
+        fn set_apm_flags(&self, _: ApmFlags) {}
+        fn set_input(&self, _: dilla_media::gate::InputConfig) {}
+        fn mic_mode(&self) -> Option<NoiseMode> {
+            Some(NoiseMode::Standard)
+        }
+        fn switch_mic(&self, _: Option<String>, _: NoiseMode) -> Option<MicSwitchTask> {
+            self.switches.fetch_add(1, Ordering::SeqCst);
+            Some(Box::pin(std::future::pending()))
+        }
+    }
+
+    /// Task 7 fix round 1 (review I1): a device or noise switch runs apart from the call's loop. While one hangs, the
+    /// loop's next pass still applies a mute at once ("mute wins"), and leaving (the loop's state dropped) waits for
+    /// nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_pending_microphone_switch_never_holds_a_mute_or_a_leave() {
+        let call = HangingMic::default();
+        let (switched_tx, mut switched) = mpsc::unbounded_channel();
+        let mut mic = MicApplied::new(MicSettings::of(&VoiceValues::default()));
+        let enhanced = MicSettings::of(&VoiceValues {
+            noise: NoisePreference::Automatic,
+            ..VoiceValues::default()
+        });
+        let bound = std::time::Duration::from_secs(5);
+        tokio::time::timeout(
+            bound,
+            mic.pass(&call, (false, false), enhanced.clone(), &switched_tx),
+        )
+        .await
+        .expect("the pass does not wait for the switch");
+        assert_eq!(call.switches.load(Ordering::SeqCst), 1);
+        // The person mutes while the switch hangs: applied on the next pass, at once.
+        tokio::time::timeout(
+            bound,
+            mic.pass(&call, (true, false), enhanced, &switched_tx),
+        )
+        .await
+        .expect("the mute does not wait for the switch");
+        assert_eq!(*call.muted.lock().unwrap(), vec![false, true]);
+        assert!(switched.try_recv().is_err(), "the switch is still pending");
+        // The leave: the loop's microphone state goes without waiting for the switch.
+        drop(mic);
+    }
+
+    /// Records each switch as the loop asks for it; the switch's task never finishes.
+    #[derive(Default)]
+    struct OrderedMic {
+        asked: Mutex<Vec<Option<String>>>,
+    }
+
+    impl CallMic for OrderedMic {
+        fn set_muted(&self, _: bool) {}
+        fn set_deafened(&self, _: bool) {}
+        fn set_apm_flags(&self, _: ApmFlags) {}
+        fn set_input(&self, _: dilla_media::gate::InputConfig) {}
+        fn mic_mode(&self) -> Option<NoiseMode> {
+            Some(NoiseMode::Standard)
+        }
+        fn switch_mic(&self, id: Option<String>, _: NoiseMode) -> Option<MicSwitchTask> {
+            self.asked.lock().unwrap().push(id);
+            Some(Box::pin(std::future::pending()))
+        }
+    }
+
+    /// Final fix wave C2: two quick device switches, A then B, are asked of the call in that order within the loop's
+    /// passes (the switch is queued there, not in its task: dilla-media `two_quick_microphone_switches_end_on_the_second`),
+    /// and the applied settings say B.
+    #[tokio::test]
+    async fn two_quick_switches_are_asked_in_order_and_the_settings_say_the_last() {
+        let call = OrderedMic::default();
+        let (switched_tx, _switched) = mpsc::unbounded_channel();
+        let mut mic = MicApplied::new(MicSettings::of(&VoiceValues::default()));
+        let on = |device: &str| {
+            MicSettings::of(&VoiceValues {
+                input: Some(device.to_owned()),
+                ..VoiceValues::default()
+            })
+        };
+        mic.pass(&call, (false, false), on("usb"), &switched_tx)
+            .await;
+        mic.pass(&call, (false, false), on("builtin"), &switched_tx)
+            .await;
+        assert_eq!(
+            *call.asked.lock().unwrap(),
+            vec![Some("usb".to_owned()), Some("builtin".to_owned())]
+        );
+        assert_eq!(mic.settings().input.as_deref(), Some("builtin"));
     }
 
     /// Review I2 (session.ts `setMode` applies live): what the call's mic does is read from the settings on every pass

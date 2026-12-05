@@ -313,6 +313,16 @@ impl Mic {
         device: Option<DeviceId>,
         mode: NoiseMode,
     ) -> Result<NoiseMode, MediaError> {
+        self.request_switch(device, mode)?.wait()
+    }
+
+    /// Queues a switch with the worker now, without waiting for it: switches apply in the order they were requested
+    /// (final fix wave C2), however late their callers wait. [`SwitchReply::wait`] blocks until it is done.
+    pub fn request_switch(
+        &self,
+        device: Option<DeviceId>,
+        mode: NoiseMode,
+    ) -> Result<SwitchReply, MediaError> {
         let (tx, rx) = mpsc::sync_channel(1);
         self.ctl
             .send(Msg::Switch {
@@ -321,7 +331,17 @@ impl Mic {
                 reply: tx,
             })
             .map_err(|_| MediaError::Closed)?;
-        rx.recv().map_err(|_| MediaError::Closed)?
+        Ok(SwitchReply(rx))
+    }
+}
+
+/// A queued switch's answer ([`Mic::request_switch`]).
+pub struct SwitchReply(mpsc::Receiver<Result<NoiseMode, MediaError>>);
+
+impl SwitchReply {
+    /// Blocks until the worker switched; answers the mode that runs.
+    pub fn wait(self) -> Result<NoiseMode, MediaError> {
+        self.0.recv().map_err(|_| MediaError::Closed)?
     }
 }
 

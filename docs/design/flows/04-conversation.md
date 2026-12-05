@@ -271,6 +271,7 @@ When the focused control goes away, focus never falls to the page:
 ## What is not offered, and why
 
 - Threads, quote reply, forward, "mark unread", "save message", "copy link", a right-click menu: later cards (the toolbar's five actions only).
+  - Desktop (native GPUI client), Jonas 2026-12-04: a click on a link in a message opens it in the browser at once, and only an address the link parser gives back unchanged at the click (the one the link shows). A right-click on a link, or the menu key or Shift+F10 on it, opens **Open link** and **Copy link**. A code block's **Copy** copies the code and says "Copied" for a moment, read out to a screen reader. While focus is in the row, Tab reaches each link and the code block's Copy; Enter opens a link, and Enter or Space copies. A link's press is not the row's. Every rule of "Markdown in message bodies" above still holds.
 - Edit history: only the latest edit, marked `edited`.
 - A free emoji picker, custom emoji, emoji in the composer: the fixed 32 reactions. Message bodies show a small markdown subset (below), never raw HTML; there is no formatting toolbar, and `[text](url)` links are not links.
 - Byte progress for uploads: `fetch` reports none; the tray shows phases.

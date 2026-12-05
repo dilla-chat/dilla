@@ -124,7 +124,7 @@ fn self_roles_job(
         cx.update(|cx| {
             end_roles(w, cx);
             if let Err(e) = answer {
-                dilla_desktop_ui::components::toast::show_toast_in(
+                dilla_desktop_ui::components::toast::show_error_toast_in(
                     Some(w),
                     tf("roles.assign.error.other", &[("code", &e.code)]),
                     cx,

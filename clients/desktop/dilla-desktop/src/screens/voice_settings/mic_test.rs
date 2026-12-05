@@ -13,15 +13,13 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use dilla_client::features::voice_prefs::gate::{
-    FRAME_MS, SensitivityConfig, SensitivityGate, db_of,
-};
 use dilla_client::features::voice_prefs::{InputMode, NoisePreference, VoiceValues};
 use dilla_client::state::voice_prefs::{AudioNotice, Processor, ProcessorNote, ProcessorStatus};
 use dilla_media::MediaEvent;
 use dilla_media::apm::{Apm, ApmFlags};
 use dilla_media::capture::{CaptureConfig, Mic};
 use dilla_media::devices::{AudioHost, DeviceId};
+use dilla_media::gate::{InputConfig, InputStage, SensitivityConfig, Staged};
 use dilla_media::noise::{FRAME_SAMPLES, ModelLoader, NoiseMode, embedded_model};
 use dilla_media::playout::Speaker;
 
@@ -31,10 +29,25 @@ pub const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
 pub const LOOPBACK: Duration = Duration::from_secs(10);
 /// The level is reported every 5 frames (50 ms), the meter's refresh.
 const LEVEL_EVERY: u64 = 5;
-/// The gate's ramps (sensitivity.ts `attackRampMs` and `releaseRampMs`), in samples at 48 kHz.
-const ATTACK_SAMPLES: f32 = 48.0 * 5.0;
-const RELEASE_SAMPLES: f32 = 48.0 * 60.0;
 const SOURCE: &str = "mic-test";
+
+/// The input stage of Settings -> Voice, for the call and this test alike: the input volume (0..200 %) as a gain, and
+/// the gate (automatic or a manual line in dB), which push to talk turns off (the key governs the microphone instead).
+pub fn input_config(
+    input_volume: u32,
+    mode: InputMode,
+    sensitivity_auto: bool,
+    threshold_db: i32,
+) -> InputConfig {
+    InputConfig {
+        gain: input_volume.min(200) as f32 / 100.0,
+        gate: SensitivityConfig {
+            enabled: mode != InputMode::Ptt,
+            auto: sensitivity_auto,
+            threshold_db: threshold_db as f32,
+        },
+    }
+}
 
 /// What the test applies, as the call would (microphone-test.ts `LoopbackSettings`).
 #[derive(Clone, Debug, PartialEq)]
@@ -82,17 +95,14 @@ impl TestSettings {
             )
     }
 
-    fn gate(&self) -> SensitivityConfig {
-        SensitivityConfig {
-            enabled: self.mode != InputMode::Ptt,
-            auto: self.sensitivity_auto,
-            threshold_db: self.threshold_db as f32,
-        }
-    }
-
-    /// The input volume as a gain, 0..2.
-    fn gain(&self) -> f32 {
-        self.input_volume.min(200) as f32 / 100.0
+    /// The input stage the call would run (input volume, gate, mode).
+    fn input(&self) -> InputConfig {
+        input_config(
+            self.input_volume,
+            self.mode,
+            self.sensitivity_auto,
+            self.threshold_db,
+        )
     }
 
     /// microphone-test.ts `loopbackGain`: never louder than 100 %.
@@ -227,12 +237,10 @@ fn processor_of(mode: NoiseMode) -> Processor {
     }
 }
 
-/// The gate's output: the input after its ramp, one frame late so the frame that opened the gate is heard whole.
+/// The call's own input stage ([`InputStage`]: input volume, gate, ramp, one frame late) and the meter's level every
+/// 50 ms.
 struct Stage {
-    gate: SensitivityGate,
-    delayed: [f32; FRAME_SAMPLES],
-    env: f32,
-    target: f32,
+    input: InputStage,
     frames: u64,
     peak: f32,
 }
@@ -240,59 +248,42 @@ struct Stage {
 impl Stage {
     fn new(settings: &TestSettings) -> Self {
         Self {
-            gate: SensitivityGate::new(settings.gate()),
-            delayed: [0.0; FRAME_SAMPLES],
-            env: 0.0,
-            target: 0.0,
+            input: InputStage::new(settings.input()),
             frames: 0,
             peak: -100.0,
         }
     }
 
-    /// One 10 ms frame in, one out (the previous one, through the gate's envelope). `level` is set every 50 ms.
+    /// One 10 ms frame in, one out (the previous one, through the gate's envelope) at the loopback's volume. `level` is
+    /// set every 50 ms.
     fn process(
         &mut self,
         input: &[i16],
         settings: &TestSettings,
         level: &mut Option<TestEvent>,
     ) -> [i16; FRAME_SAMPLES] {
-        let gain = settings.gain();
-        let mut now = [0.0f32; FRAME_SAMPLES];
-        let mut sum = 0.0f32;
-        for (slot, s) in now.iter_mut().zip(input) {
-            *slot = (f32::from(*s) / 32768.0) * gain;
-            sum += *slot * *slot;
-        }
-        let db = db_of((sum / FRAME_SAMPLES as f32).sqrt());
+        let mut staged = [0.0f32; FRAME_SAMPLES];
+        let Staged { db, open } = self.input.process(input, &mut staged);
         self.frames += 1;
-        let open = self.gate.update(db, self.frames as f64 * FRAME_MS);
-        self.target = if open { 1.0 } else { 0.0 };
         self.peak = self.peak.max(db);
         if self.frames.is_multiple_of(LEVEL_EVERY) {
             *level = Some(TestEvent::Level {
                 db: self.peak,
-                threshold_db: self.gate.threshold(),
+                threshold_db: self.input.threshold(),
                 open,
             });
             self.peak = -100.0;
         }
         let out_gain = settings.loopback_gain();
         let mut out = [0i16; FRAME_SAMPLES];
-        for (i, slot) in out.iter_mut().enumerate() {
-            if self.env < self.target {
-                self.env = (self.env + 1.0 / ATTACK_SAMPLES).min(self.target);
-            } else if self.env > self.target {
-                self.env = (self.env - 1.0 / RELEASE_SAMPLES).max(self.target);
-            }
-            let sample = self.delayed[i] * self.env * out_gain;
-            *slot = (sample.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        for (slot, x) in out.iter_mut().zip(staged) {
+            *slot = ((x * out_gain).clamp(-1.0, 1.0) * 32767.0).round() as i16;
         }
-        self.delayed = now;
         out
     }
 
     fn configure(&mut self, settings: &TestSettings) {
-        self.gate.configure(settings.gate());
+        self.input.configure(settings.input());
     }
 }
 

@@ -55,6 +55,10 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
 - Author names take the colour of their highest coloured role. Names sort by your system's language (the DM picker, the
   member lists and the @-mention list).
 - The reply bar and the attachment tray sit over the message box. A direct message with something new has an unread dot.
+- A link in a message opens in your browser when you click it. It shows exactly the address it opens, so a lookalike
+  host is shown as `xn--...`. Right-click a link (or press the menu key or Shift+F10 on it) for **Open link** and
+  **Copy link**. From a message, Tab reaches its links and Enter opens one. A code block's **Copy** copies the code and
+  says **Copied** for a moment.
 - **Load earlier** at the top of a channel or a direct message fetches older messages (a long thread's pane has it too). A search result older
   than what is shown jumps to it.
 - A channel row's menu (right-click or Shift+F10) sets how it notifies you (default, all messages, mentions or nothing) and has
@@ -264,6 +268,7 @@ Control+/ stay Control there).
 | Page Up, Page Down | the same | Scrolls the message log |
 | Shift+Page Up | Shift+Page Up | Jumps to the first unread message |
 | Up, in an empty composer | the same | Edits your newest message |
+| Enter on a link; Shift+F10 or the menu key on a link | the same | Opens the link; opens its menu (Open link, Copy link) |
 | Enter, Shift+Enter | the same | Sends, starts a new line |
 | Tab, Shift+Tab | the same | Next and previous control; a dialog keeps them inside |
 | Escape | the same | Closes the open search, dialog, thread pane, lightbox or GIF picker |
@@ -279,7 +284,8 @@ What works the same on every system is described above. These are the places whe
 what the client still does not do.
 
 - **Tray and background:** the tray icon (its menu lists your open instances, "Start Dilla at login" and "Quit
-  Dilla"), close to tray, the unread count (the tray's tooltip; the dock badge on macOS; the launcher badge on KDE and
+  Dilla"), close to tray, the unread count (your @mentions and unread direct messages and group chats, added up over all your
+  instances, not plain channel messages; the tray's tooltip; the dock badge on macOS; the launcher badge on KDE and
   Ubuntu's dock) and start at login (in the tray, with no window) work. A start at login connects every instance, so
   rings and messages notify from the tray with no window open. It never asks for the keychain at login: an instance
   whose key cannot be read without a prompt (a locked keyring, or no Secret Service) connects when you open its
@@ -308,18 +314,16 @@ what the client still does not do.
   (quality and frame rate); Go live opens Dilla's picker with a thumbnail of every screen and window. On KDE Plasma
   (Wayland) the picker is Dilla's own too: Plasma 6.8 or newer needs nothing, and Plasma 6.0 to 6.7 needs the deb, rpm
   or AUR package installed (Plasma trusts the installed app; the AppImage and the tar.gz get the system's dialog there).
-  Elsewhere on Wayland (GNOME, and a Flatpak or Snap build) the system's own dialog chooses, every time; after you pick,
-  the share panel opens again so you can add an application's sound. On macOS the first share asks for Screen Recording
+  Elsewhere on Wayland (GNOME, and a Flatpak or Snap build) the system's own dialog chooses what to share, every time; before it opens, Dilla asks which application's sound to share, with "No sound" first. On macOS the first share asks for Screen Recording
   permission (System Settings → Privacy & Security → Screen Recording); after you allow it, quit and reopen Dilla. macOS
   15 and newer may ask again from time to time whether Dilla may keep recording the screen. A share can carry the sound
-  of one application (the share menu's sound section) on Linux, on Windows 10 version 2004 (build 19041) or newer, and
-  on macOS 14.2 or newer. On an older Windows or macOS the share has no application sound. Sharing a window brings that
-  window's application's sound by itself, and the sound section then reads "Sound from {app}". You can switch it off
-  there or choose another application, for that share only: every new share starts again from what it shares. Sharing a
-  whole screen brings no application's sound unless you choose one, and sound from outside the window's process tree is
-  not found automatically; your own tile and the sound row say "Sharing without sound" with Add sound. Nothing is chosen for you where the system's dialog
-  picks the window (Wayland outside KDE Plasma), when the window's application isn't playing, or for Windows Store apps.
-  The sound row is in the panel while you share, not before. Dilla's own sound is never shared. macOS may ask for
+  of one application on Linux, on Windows 10 version 2004 (build 19041) or newer, and on macOS 14.2 or newer. On an
+  older Windows or macOS the share has no application sound and the picker shows no Sound row. You choose the sound
+  before the share starts. Pick a screen and the picker's Sound row asks what others hear: "No sound" or one of the
+  applications that are playing sound now; Share waits until you choose. Pick a window and Dilla brings that window's
+  application's sound by itself (the row reads "Others hear this window's app, if it plays"); you can switch it off or
+  choose another application there. The choice is for that share only: every new share asks again. Dilla's own sound is
+  never shared. If a share has no sound, the share panel says so while you share. macOS may ask for
   permission to record system audio the first time. The camera works on Linux, Windows and macOS (the built-in camera,
   an external one, and Continuity Camera on macOS 14 or newer). Your own tiles show what you send: your share, and your
   camera mirrored as a mirror shows you (the others see it the right way round).

@@ -1204,7 +1204,7 @@ pub fn dm_gif_privacy(ctx: &SlotCx, _window: &mut Window, _cx: &mut App) -> Opti
                     .set_dm_consent(v.then_some("on"))
                     .is_err()
                 {
-                    dilla_desktop_ui::components::toast::show_toast_in(
+                    dilla_desktop_ui::components::toast::show_error_toast_in(
                         Some(window.window_handle().window_id()),
                         t("workspace.preference.error"),
                         cx,

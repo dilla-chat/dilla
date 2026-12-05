@@ -15,7 +15,9 @@
 //! (`E_UMK_CHANGED`), as the ring area publishes a trust refusal.
 
 use dilla_client::calls::CallPhase;
-use dilla_client::state::ring::{AfkSnapshot, BlockWhen, CallBlock, IncomingRing, Outgoing, RING};
+use dilla_client::state::ring::{
+    AfkSnapshot, Away, BlockWhen, CallBlock, IncomingRing, Outgoing, RING,
+};
 use dilla_client::state::voice::{OwnCall, VoiceParticipant, flags};
 use dilla_client::state::{AppState, ChannelId, DeviceId, UserId};
 use dilla_client::testing::spec::{ScreenFixture, WorldSpec};
@@ -26,18 +28,27 @@ const AFK_DEFAULT_TIMEOUT: u64 = 300;
 /// Maps the facet into `state`.
 pub(super) fn apply(world: &WorldSpec, viewer: &str, ids: super::Ids<'_>, state: &mut AppState) {
     // Each server's AFK snapshot, as the web client reads it: its built-in AFK channel (the system voice channel), the
-    // default timeout and nobody away.
+    // default timeout and the people the server lists away (`ServerSpec::away`), sorted by user id as a read is.
     for server in &world.servers {
         let Some(afk) = server.channels.iter().find(|c| c.system) else {
             continue;
         };
         let community = ids.community(&server.id);
         if state.communities.iter().any(|c| c.id == community) {
+            let mut away: Vec<Away> = server
+                .away
+                .iter()
+                .filter_map(|person| user_of(world, state, person))
+                // `since` is not drawn: any instant before the clock.
+                .map(|user| Away { user, since: 1 })
+                .collect();
+            away.sort_by_key(|a| a.user.0);
             state.ring.afk.insert(
                 community,
                 AfkSnapshot {
                     channel: Some(ids.channel(&format!("{}/{}", server.id, afk.id))),
                     timeout_seconds: AFK_DEFAULT_TIMEOUT,
+                    away,
                     ..AfkSnapshot::default()
                 },
             );

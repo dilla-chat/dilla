@@ -335,7 +335,7 @@ impl ShellView {
         });
         self.set_state(Arc::new(state), cx);
         if crate::screens::attachments::raises_over_cap_toast(&[bytes], in_tray) {
-            dilla_desktop_ui::components::toast::show_toast_in(
+            dilla_desktop_ui::components::toast::show_error_toast_in(
                 Some(window),
                 crate::strings::t("shell.tray.overLimitToast"),
                 cx,
@@ -1480,7 +1480,6 @@ impl Render for ShellView {
         // UserPanel.tsx: in a call the panel's line says where ("in {channel}"), else the presence.
         let in_room = crate::screens::voice::in_room(&state)
             .map(|room| crate::strings::tf("members.inChannel", &[("channel", &room)]));
-        let call_route = crate::screens::voice::call_route(&state);
         // The call's changes are read out as useCall.tsx announces them: joined, left, the microphone and the sound.
         let (muted_now, deaf_now) = self.mic_and_deaf();
         let call_now = CallHeard {
@@ -1698,14 +1697,9 @@ impl Render for ShellView {
                     community: self.community,
                     selected: self.channel,
                     online,
-                    // People in the server's voice calls (17).
+                    // People in the server's voice calls (17); the people away are not in voice.
                     in_voice: self.community.map_or(0, |community| {
-                        state
-                            .channels
-                            .iter()
-                            .filter(|c| c.community_id == community && c.kind == 1)
-                            .map(|c| crate::screens::voice::count(&state, c.id))
-                            .sum()
+                        crate::screens::voice::in_voice(&state, community)
                     }),
                     can_add: owner && !has_categories,
                     can_add_in_category: owner && has_categories,
@@ -1952,6 +1946,15 @@ impl Render for ShellView {
             self.window_id,
             Rc::new(move |id, cx| {
                 let _ = open.update(cx, |shell, cx| shell.select(id, cx));
+            }),
+            cx,
+        );
+        // The call panel's name opens the call (its voice channel, or its DM).
+        let to_call = shell.clone();
+        crate::screens::voice::set_open_route(
+            self.window_id,
+            Rc::new(move |route, cx| {
+                let _ = to_call.update(cx, |shell, cx| shell.navigate(route, cx));
             }),
             cx,
         );
@@ -2241,7 +2244,6 @@ impl Render for ShellView {
         let (reminders_due, reminders_open) =
             crate::screens::commands::reminders::bell_state(wid, &state, cx);
         let bell_focus = crate::screens::commands::reminders::bell_focus(wid, cx);
-        let to_call = shell.clone();
         let titlebar = titlebar::render(
             &titlebar::TitlebarModel {
                 controls: self.controls,
@@ -2249,7 +2251,6 @@ impl Render for ShellView {
                 reminders_due,
                 reminders_open,
                 bell_focus: Some(bell_focus),
-                voice: crate::screens::voice::window_chip(self.window_id, cx),
                 menu_open: titlebar::window_menu_open(window, cx),
                 instance: self
                     .client
@@ -2258,12 +2259,6 @@ impl Render for ShellView {
                     .unwrap_or_default(),
             },
             &titlebar::TitlebarHandlers {
-                // TopBar.tsx's voice chip opens the call.
-                on_voice: Rc::new(move |_, cx| {
-                    if let Some(route) = call_route.clone() {
-                        let _ = to_call.update(cx, |shell, cx| shell.navigate(route, cx));
-                    }
-                }),
                 on_settings: Rc::new(move |_, cx| {
                     let _ = weak.update(cx, |shell, cx| shell.navigate(Route::Settings(None), cx));
                 }),

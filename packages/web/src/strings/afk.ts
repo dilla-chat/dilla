@@ -9,6 +9,8 @@ export const afk = {
   'afk.channel.note': 'This is the server’s AFK channel. Nobody is connected here; people who are away are listed.',
   'afk.moved': 'Moved to {channel} for inactivity',
   'afk.away': 'away',
+  // Desktop (live bug T8): a person row under the AFK row, as a screen reader reads it.
+  'afk.awayPerson': '{name}, away',
   // Wave B task 4 (the prototype's AFK view, Jonas Q3): the page's title, its explainer and its two buttons.
   'afk.go': 'Go AFK',
   'afk.comeBack': 'Come back',

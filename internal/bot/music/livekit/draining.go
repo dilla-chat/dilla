@@ -3,19 +3,12 @@ package livekit
 import "context"
 
 // A track whose input ended still plays the tail its bounded queue holds (up to a second). The pool keeps that track
-// published, in a draining slot beside the active one, until the tail has played out; the next track is saved, started
-// and published meanwhile, and holds its first sample until the draining one played out, so the two never overlap.
-// Each track keeps its own publication and its own sender, with its own counter block, until it is unpublished: the
-// frame keying is per track as before.
+// in a draining slot beside the active one until the tail has played out; the next track is saved and started
+// meanwhile, and attached to the same stream behind it (stream.go): the stream's feed plays it right after the draining
+// one's last sample, so the two never overlap, on the same publication and sender (#214).
 
 // inputEnder is a source whose input can end before its audio does (runtime.Session).
 type inputEnder interface{ InputDone() <-chan struct{} }
-
-// drainer is a source that reports when its last queued sample was handed out (runtime.Session).
-type drainer interface{ Drained() <-chan struct{} }
-
-// sampleHolder is a source whose first sample can wait for a gate (runtime.Session).
-type sampleHolder interface{ HoldFirstSample(<-chan struct{}) }
 
 func inputEnded(source sourceLifecycle) bool {
 	ender, ok := source.(inputEnder)
@@ -66,22 +59,4 @@ func (p *Pool) waitSlotLocked(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-}
-
-// playedOut closes once the session's last queued sample was handed out or the session ended (a skip or stop ends a
-// draining track at once).
-func (s *Session) playedOut() <-chan struct{} {
-	d, ok := s.source.(drainer)
-	if !ok {
-		return s.done
-	}
-	out := make(chan struct{})
-	go func() {
-		select {
-		case <-d.Drained():
-		case <-s.done:
-		}
-		close(out)
-	}()
-	return out
 }

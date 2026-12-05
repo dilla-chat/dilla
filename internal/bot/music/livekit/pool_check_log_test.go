@@ -46,7 +46,7 @@ func checkSession(t *testing.T) (*Session, *movingEpochs, id.ID) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Session{sender: sender}, epochs, group
+	return streamSession(sender, group, epochs.epoch), epochs, group
 }
 
 const (
