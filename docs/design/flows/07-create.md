@@ -126,7 +126,7 @@ Every key below is one string of `packages/web/src/strings/en.ts`, byte for byte
 *New channel:*
 - `create.channel.title='New channel in {server}'`, `create.channel.kind='Kind'`, `create.channel.text='text'`, `create.channel.voice='voice'`
 - `create.channel.name='Channel name'`, `create.channel.hint='Up to 100 characters (fewer for some letters).'`
-- `create.channel.hintText='Shown as #{name}. Up to 100 characters (fewer for some letters).'`, `create.channel.hintVoice='Shown as {name}. Up to 100 characters (fewer for some letters).'`
+- `create.channel.hintText='Shown as #{name}. Lowercase letters, numbers, - and _. Spaces become -. Up to 100 characters (fewer for some letters).'`, `create.channel.hintVoice='Shown as {name}. Up to 100 characters (fewer for some letters).'`, `create.channel.hintSlug='Lowercase letters, numbers, - and _. Spaces become -.'`
 - `create.channel.submit='Create'`, `create.channel.busy='Creating…'`
 - `create.channel.error.empty='Give the channel a name.'`, `create.channel.error.long='That name is too long. A channel name is up to 100 characters (fewer for some letters).'`
 - `create.channel.error.forbidden='You cannot add channels to this server.'`, `create.channel.error.refused='That name was refused. Try another.'`

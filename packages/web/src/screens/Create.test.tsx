@@ -557,7 +557,7 @@ describe('CreateChannelFlow', () => {
     expect(screen.getByRole('dialog', { name: 'New channel in Midgard Crew' })).toBeInTheDocument();
     expect(nameField('Channel name')).toHaveAccessibleDescription('Up to 100 characters (fewer for some letters).');
     await user.type(nameField('Channel name'), 'Ship Talk');
-    expect(nameField('Channel name')).toHaveAccessibleDescription('Shown as #ship-talk. Up to 100 characters (fewer for some letters).');
+    expect(nameField('Channel name')).toHaveAccessibleDescription('Shown as #ship-talk. Lowercase letters, numbers, - and _. Spaces become -. Up to 100 characters (fewer for some letters).');
     await user.keyboard('{Enter}');
     await waitFor(() => expect(onDone).toHaveBeenCalledWith(TEXT, 'text'));
     expect(fake.calls).toEqual([{ m: 'createChannel', communityId: SERVER, kind: 'text', name: 'ship-talk' }]);
