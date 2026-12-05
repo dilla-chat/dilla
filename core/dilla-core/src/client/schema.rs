@@ -153,8 +153,9 @@ pub(super) const K_BACKUP: &str = "k_backup";
 /// - `app_sync_keys` (`ACCOUNT_RECORD_SCHEMA`): each synced entry with its clock stamp, per section
 ///   kind; a NULL value is a tombstone. For read markers, the highest marker synced per group or
 ///   thread, with `(last_read_seq, last_read_at)` in the stamp columns. Seeded once (meta
-///   `sync_keys_v1`); held to each section's budget, with the newest stamp pruned per kind in
-///   meta `sync_pruned_<kind>`.
+///   `sync_keys_v1`), and the synced preferences once by the client (meta
+///   `sync_settings_seeded_v1`); held to each section's budget, with the newest stamp pruned per
+///   kind in meta `sync_pruned_<kind>` (absent until a prune drops an entry).
 /// - `app_sync_dirty` (`ACCOUNT_RECORD_SCHEMA`): per kind, the local changes counted, those the
 ///   last confirmed upload covered, and the last seal (its stamp and the changes it covered).
 /// - `app_sync_applied` (`ACCOUNT_RECORD_SCHEMA`): the keys of synced settings that became

@@ -795,8 +795,9 @@ fn a_planted_stamp_at_the_skew_stalls_writes_only_until_its_wall() {
     );
 }
 
-/// Review fix round 2 (d): after an accepted merge, a thousand seals at later walls all succeed and
-/// all open on another reader.
+/// Review fix round 2 (d): after an accepted merge, a thousand seals all succeed and all open on
+/// another reader: the first half at the device's own time, below the merged wall (the counter
+/// ticks on the merged wall), the rest at later walls.
 #[test]
 fn a_merged_clock_keeps_sealing_and_every_section_opens_elsewhere() {
     let (mut a, mut b, key, _rk, b_dsk) = a_and_b();
@@ -806,18 +807,25 @@ fn a_merged_clock_keeps_sealing_and_every_section_opens_elsewhere() {
         .expect("open")
         .expect("accepted");
     assert_eq!(clock_row(&a), ((NOW_MS + 1000) as i64, 7));
+    let at = |v: u64| if v <= 500 { NOW_MS } else { NOW_MS + 2000 + v };
     let sealed: Vec<Vec<u8>> = (1..=1000u64)
         .map(|v| {
             a.core
-                .account_section_seal(SETTINGS, v, b"later", NOW_MS + 2000 + v)
+                .account_section_seal(SETTINGS, v, b"later", at(v))
                 .expect("A seals")
         })
         .collect();
+    let s = parts(&plaintext(&key, SETTINGS, &sealed[499]));
+    assert_eq!(
+        (s.wall, s.counter),
+        (NOW_MS + 1000, 7 + 500),
+        "a seal below the merged wall ticks the counter on it"
+    );
     for (i, stored) in sealed.iter().enumerate() {
         let v = i as u64 + 1;
         assert_eq!(
             b.core
-                .account_section_open(SETTINGS, stored, v, NOW_MS + 2000 + v)
+                .account_section_open(SETTINGS, stored, v, at(v))
                 .expect("B opens"),
             Some(b"later".to_vec()),
             "version {v}"
@@ -1809,10 +1817,9 @@ fn an_own_upload_raises_the_floor() {
         .expect("uploaded");
     assert_eq!(floor_version(&a, BLOCKS), Some(2));
     assert_eq!(
-        a.core
-            .account_section_apply(BLOCKS, &stale, 1, NOW_MS + 2)
-            .expect("apply"),
-        None
+        code(a.core.account_section_apply(BLOCKS, &stale, 1, NOW_MS + 2)),
+        "E_CORE_ROLLBACK",
+        "an older copy than its own is a rollback"
     );
     assert_eq!(
         a.core
@@ -2052,13 +2059,14 @@ fn held_read_markers_outrank_relayed_ones() {
             .expect("above the floor");
     }
     let rows = sync_key_count(&a, READ);
-    assert!(rows <= 7100, "the relayed markers stay bounded: {rows}");
+    // 192 KiB of 24-byte markers (a read time capped at the reader's seconds is 5 bytes).
+    assert!(rows <= 8200, "the relayed markers stay bounded: {rows}");
     let body = a.core.account_section_body(READ).expect("body");
     let (groups, _) = read_rows(&body);
     assert!(groups.contains(&(GROUP_A, 50, 10)), "the held marker stays");
     assert!(
-        groups.iter().all(|g| g.2 <= NOW_MS),
-        "no read time ahead of the reader's"
+        groups.iter().all(|g| g.2 <= NOW_MS / 1000),
+        "no read time ahead of the reader's (in seconds)"
     );
     assert_eq!(a.core.read_marker(&[0x81; 16]).expect("marker"), 0);
     a.core
@@ -2726,5 +2734,272 @@ fn a_mode_held_while_the_channel_was_left_is_applied_on_rejoin() {
         changed_settings(&a.core.account_sync_take_applied().expect("take")),
         vec![],
         "once"
+    );
+}
+
+// ---- Final review fix wave ----
+
+/// Final review C1 + I3: what a device held before sync (a block and a verification seeded when
+/// the store opened, a setting seeded when sync started) is stamped `(0, 0)`, and a device that
+/// holds none of it and never pruned takes all three.
+#[test]
+fn seeds_held_before_sync_reach_a_device_that_holds_none() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let k1 = Keys::new(0x31);
+    a.core.block_user(&PEER, NOW).expect("A blocks");
+    let contact = [0x7a; 16];
+    a.core
+        .ingest_device_list(&contact, &k1.push(contact), NOW)
+        .expect("contact pinned");
+    {
+        // A store from before account sync: the contact verified, nothing recorded.
+        let c = a.probe.lock().expect("lock");
+        c.execute(
+            "UPDATE app_trust_pins SET verified = 1 WHERE user_id = ?1",
+            [contact.as_slice()],
+        )
+        .expect("verified");
+        c.execute_batch(
+            "DELETE FROM app_sync_keys; DELETE FROM app_sync_dirty; \
+             DELETE FROM app_meta WHERE k = 'sync_keys_v1';",
+        )
+        .expect("a store from before account sync");
+    }
+    let mut a = a.reopen();
+    assert!(
+        a.core
+            .sync_settings_seed(&[("density".to_owned(), "compact".to_owned())], true)
+            .expect("seed"),
+        "seeded"
+    );
+    assert_eq!(
+        a.core.account_section_dirty().expect("dirty"),
+        vec![SETTINGS, BLOCKS, VERIFIED]
+    );
+
+    exchange(&mut a, &mut b, BLOCKS, 1, NOW_MS);
+    exchange(&mut a, &mut b, VERIFIED, 1, NOW_MS);
+    let body = a.core.account_section_body(SETTINGS).expect("body");
+    let changed = ship(&mut a, &mut b, SETTINGS, 1, &body, NOW_MS)
+        .expect("apply")
+        .expect("above the floor");
+
+    assert_eq!(
+        changed_settings(&changed),
+        vec![("density".to_owned(), Some("compact".to_owned()))],
+        "the seeded setting applies on B"
+    );
+    assert_eq!(
+        blocks_rows(&b.core.account_section_body(BLOCKS).expect("body")),
+        vec![(PEER, 0, 0, Some(NOW))],
+        "B holds the seeded block"
+    );
+    assert_eq!(blocked(&b), vec![PEER], "and it gates on B");
+    assert_eq!(
+        verified_rows(&b.core.account_section_body(VERIFIED).expect("body")),
+        vec![(contact, k1.umk(), 1, 0, 0)],
+        "B holds the seeded verification"
+    );
+    b.core
+        .ingest_device_list(&contact, &k1.push(contact), NOW + 1)
+        .expect("B pins the contact");
+    assert_eq!(pin(&b, &contact), (k1.umk(), 1, None), "verified on B");
+}
+
+/// Final review I3: a store seeds its synced preferences once; turning sync on seeds again, and
+/// neither ever replaces an entry.
+#[test]
+fn settings_are_seeded_once_per_store() {
+    let (mut a, _rk) = ready_core_with_key(0x42, "alice");
+    let rows = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    };
+    assert!(
+        a.core
+            .sync_settings_seed(
+                &rows(&[("density", "compact"), ("voice.input", "mic")]),
+                true
+            )
+            .expect("first start")
+    );
+    assert!(
+        !a.core
+            .sync_settings_seed(&rows(&[("reduceMotion", "on")]), true)
+            .expect("a later start")
+    );
+    let mut a = a.reopen();
+    assert!(
+        !a.core
+            .sync_settings_seed(&rows(&[("reduceMotion", "on")]), true)
+            .expect("after a reopen")
+    );
+    assert!(
+        a.core
+            .sync_settings_seed(
+                &rows(&[("density", "roomy"), ("notify.default", "nothing")]),
+                false
+            )
+            .expect("turning sync on")
+    );
+    assert_eq!(
+        settings_rows(&a.core.account_section_body(SETTINGS).expect("body")),
+        vec![
+            ("density".to_owned(), 0, 0, Some("compact".to_owned())),
+            (
+                "notify.default".to_owned(),
+                0,
+                0,
+                Some("nothing".to_owned())
+            ),
+        ],
+        "only synced keys, never over an entry"
+    );
+}
+
+/// Final review I1: a device that learns of a key change after the account verified the new key
+/// records nothing, so the verification stands on every device.
+#[test]
+fn a_late_discovery_of_a_verified_key_change_does_not_unverify() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let (k1, k2) = (Keys::new(0x31), Keys::new(0x32));
+    a.core
+        .ingest_device_list(&PEER, &k1.push(PEER), NOW)
+        .expect("K1 pinned");
+    let verified = vec![(PEER, k2.umk(), 1, NOW_MS + 10_000, 0)];
+    ship(
+        &mut b,
+        &mut a,
+        VERIFIED,
+        1,
+        &verified_body(&verified),
+        NOW_MS + 20_000,
+    )
+    .expect("apply")
+    .expect("above the floor");
+    assert_eq!(pin(&a, &PEER), (k1.umk(), 0, None), "stored only");
+    // A sees the change to K2 after the account verified K2.
+    a.core
+        .ingest_device_list(&PEER, &k2.push(PEER), NOW + 60)
+        .expect("K2 held");
+    assert_eq!(pin(&a, &PEER), (k1.umk(), 0, Some(k2.umk())));
+    assert_eq!(
+        verified_rows(&a.core.account_section_body(VERIFIED).expect("body")),
+        verified,
+        "the verification stands"
+    );
+    assert_eq!(
+        a.core.account_section_dirty().expect("dirty"),
+        Vec::<u8>::new(),
+        "nothing recorded"
+    );
+}
+
+/// Final review I2, ruling R28: a copy below the floor (a restored instance) is refused as a
+/// rollback with nothing merged or moved, and a seal stored at or below the floor leaves the kind
+/// dirty until one lands above it.
+#[test]
+fn a_rolled_back_section_is_refused_and_keeps_the_kind_dirty() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let old_body = blocks_body(&[([0x71; 16], NOW_MS, 0, Some(NOW))]);
+    let old = b
+        .core
+        .account_section_seal(BLOCKS, 3, &old_body, NOW_MS)
+        .expect("B seals v3");
+    let body = blocks_body(&[([0x72; 16], NOW_MS + 1, 0, Some(NOW))]);
+    ship(&mut b, &mut a, BLOCKS, 10, &body, NOW_MS + 2)
+        .expect("apply")
+        .expect("above the floor");
+    assert_eq!(
+        a.core.account_section_floor(BLOCKS).expect("floor"),
+        Some(10)
+    );
+    let before = (sync_rows(&a), blocked(&a));
+
+    assert_eq!(
+        code(a.core.account_section_apply(BLOCKS, &old, 3, NOW_MS + 3)),
+        "E_CORE_ROLLBACK"
+    );
+    assert_eq!(
+        (sync_rows(&a), blocked(&a)),
+        before,
+        "nothing merged or moved"
+    );
+
+    // A blocks someone, and the restored instance stores A's copy at v4: still below the floor.
+    a.core.block_user(&PEER, NOW + 5).expect("A blocks");
+    let body = a.core.account_section_body(BLOCKS).expect("body");
+    a.core
+        .account_section_seal(BLOCKS, 4, &body, NOW_MS + 6_000)
+        .expect("seal v4");
+    a.core
+        .account_section_uploaded(BLOCKS, 4)
+        .expect("uploaded v4");
+    assert_eq!(
+        a.core.account_section_dirty().expect("dirty"),
+        vec![BLOCKS],
+        "a copy below the floor uploads nothing"
+    );
+    assert_eq!(
+        a.core.account_section_floor(BLOCKS).expect("floor"),
+        Some(10)
+    );
+
+    let body = a.core.account_section_body(BLOCKS).expect("body");
+    a.core
+        .account_section_seal(BLOCKS, 11, &body, NOW_MS + 7_000)
+        .expect("seal v11");
+    a.core
+        .account_section_uploaded(BLOCKS, 11)
+        .expect("uploaded v11");
+    assert_eq!(
+        a.core.account_section_dirty().expect("dirty"),
+        Vec::<u8>::new(),
+        "above the floor, the change is uploaded"
+    );
+    assert_eq!(
+        a.core.account_section_floor(BLOCKS).expect("floor"),
+        Some(11)
+    );
+}
+
+/// Final review M1: a relayed read time is capped at the reader's own time in seconds (read times
+/// are Unix seconds).
+#[test]
+fn a_relayed_read_time_is_capped_at_the_readers_seconds() {
+    let (mut a, _rk) = ready_core_with_key(0x42, "alice");
+    a.core
+        .account_section_merge(READ, &read_body(&[(GROUP_A, 5, NOW_MS)], &[]), NOW_MS)
+        .expect("merge");
+    assert_eq!(
+        a.core.account_section_body(READ).expect("body"),
+        read_body(&[(GROUP_A, 5, NOW_MS / 1000)], &[]),
+    );
+}
+
+/// Final review M2: a queued setting whose entry is gone is not handed out (a missing entry is not
+/// a cleared setting); a tombstone is.
+#[test]
+fn a_queued_setting_without_an_entry_is_not_handed_out() {
+    let (mut a, _rk) = ready_core_with_key(0x42, "alice");
+    let (gone, cleared) = (mute_key(&[0x31; 16]), mute_key(&[0x32; 16]));
+    a.core
+        .sync_setting_record(&cleared, Some("1"), NOW_MS)
+        .expect("a mute");
+    a.core
+        .sync_setting_record(&cleared, None, NOW_MS + 1)
+        .expect("an unmute: a tombstone");
+    {
+        let c = a.probe.lock().expect("lock");
+        for k in [&gone, &cleared] {
+            c.execute("INSERT INTO app_sync_applied (k, v) VALUES (?1, NULL)", [k])
+                .expect("queued");
+        }
+    }
+    assert_eq!(
+        changed_settings(&a.core.account_sync_take_applied().expect("take")),
+        vec![(cleared, None)]
     );
 }

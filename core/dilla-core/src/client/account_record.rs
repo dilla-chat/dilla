@@ -5,7 +5,9 @@
 //! device accepted, and only when it is above this kind's rollback floor. Bodies, K_backup and the
 //! DSK never reach an error, a log or a `Debug` rendering.
 
-use super::error::{E_CORE_INPUT, E_CORE_MLS, E_CORE_STATE, E_CORE_STORAGE, E_CORE_WRITER_REVOKED};
+use super::error::{
+    E_CORE_INPUT, E_CORE_MLS, E_CORE_ROLLBACK, E_CORE_STATE, E_CORE_STORAGE, E_CORE_WRITER_REVOKED,
+};
 use super::identity::{
     IdentityRecord, Unsealed, decode_phase, load_phase, malformed, open_sealed, ready, seal,
 };
@@ -325,7 +327,7 @@ impl ClientCore {
         let s = self.unseal_section(kind, stored, served_version, now_ms)?;
         self.write(|_, u| {
             let rec = ready_record(u)?;
-            if !admit(u, &rec, kind, &s)? {
+            if admit(u, &rec, kind, &s)? != Admit::Above {
                 return Ok(None);
             }
             let mut s = s;
@@ -337,8 +339,11 @@ impl ClientCore {
     /// `account_section_open`, then the merge of `account_section_merge`, with the floor raise and
     /// the clock merge. A section whose body does not merge (malformed, or an entry stamp outside
     /// the clock bounds at `now_ms`) is `E_CORE_INPUT` and moves nothing, the floor included, so a
-    /// later fetch of the same version can still apply. `None` when the section is at or below
-    /// this kind's floor; otherwise what `account_section_merge` returns.
+    /// later fetch of the same version can still apply. `None` when the section is exactly at this
+    /// kind's floor (the copy this device last took or wrote, served again); `E_CORE_ROLLBACK`, with
+    /// nothing merged or moved, when it is below the floor: the instance serves an older copy than
+    /// one this device already took (a restored database, or a replay), whose entries never merge.
+    /// Otherwise what `account_section_merge` returns.
     pub fn account_section_apply(
         &mut self,
         kind: u8,
@@ -349,8 +354,15 @@ impl ClientCore {
         let s = self.unseal_section(kind, stored, served_version, now_ms)?;
         self.write(|_, u| {
             let rec = ready_record(u)?;
-            if !admit(u, &rec, kind, &s)? {
-                return Ok(None);
+            match admit(u, &rec, kind, &s)? {
+                Admit::Above => {}
+                Admit::AtFloor => return Ok(None),
+                Admit::BelowFloor => {
+                    return Err(ClientError::new(
+                        E_CORE_ROLLBACK,
+                        "the section is older than one this device took",
+                    ));
+                }
             }
             // Decoded after the floor check, inside the unit: a body that does not merge rolls the
             // floor raise back with it.
@@ -540,8 +552,45 @@ impl ClientCore {
         })
     }
 
+    /// Seeds the synced preferences this device holds, `rows` of `(key, value)`, as
+    /// `sync_setting_seed` does each, in one unit, and marks this store seeded (meta
+    /// `sync_settings_seeded_v1`). With `once`, a store already seeded changes nothing (a device
+    /// that holds K_backup seeds on its first engine start); without it (turning sync on) every row
+    /// is seeded again under any entry the account holds. A key that does not sync or a value over
+    /// its cap is skipped. Answers whether it seeded.
+    pub fn sync_settings_seed(
+        &mut self,
+        rows: &[(String, String)],
+        once: bool,
+    ) -> Result<bool, ClientError> {
+        self.write(|_, u| {
+            u.with_conn(|c| {
+                if once && schema::meta_get(c, SETTINGS_SEEDED)?.is_some() {
+                    return Ok(false);
+                }
+                let mut seeded = false;
+                for (key, value) in rows {
+                    if !synced_setting(key)
+                        || value.len() > MAX_SETTING_VALUE
+                        || entry(c, SETTINGS, key.as_bytes())?.is_some()
+                    {
+                        continue;
+                    }
+                    put_entry(c, SETTINGS, key.as_bytes(), 0, 0, Some(value.as_bytes()))?;
+                    seeded = true;
+                }
+                if seeded {
+                    bump_changes(c, SETTINGS)?;
+                }
+                schema::meta_put(c, SETTINGS_SEEDED, &[1])?;
+                Ok(true)
+            })
+            .map_err(Into::into)
+        })
+    }
+
     /// Synced settings that became applicable outside a merge, as `[[key, value|null]…]` in key
-    /// order, and clears them. A mute synced for a channel or community this device did not know
+    /// order (`null` a tombstone; a key with no entry left is skipped), and clears them. A mute synced for a channel or community this device did not know
     /// is kept, not handed out; when a group of that channel or community appears (or returns
     /// from left), its live mutes are queued here. The client drains this after group changes, as
     /// it applies what `account_section_apply` returns.
@@ -550,10 +599,11 @@ impl ClientCore {
             u.with_conn(|c| {
                 let rows: Vec<(String, Option<Vec<u8>>)> = {
                     // The value each entry holds now, not when it was queued: a newer change
-                    // since (a merge, a local unmute) is never reverted. A missing entry or a
-                    // tombstone is `null`.
+                    // since (a merge, a local unmute) is never reverted. A tombstone is `null`;
+                    // a key whose entry is gone (pruned since) is not handed out, so its local
+                    // effect stays.
                     let mut stmt = c.prepare(
-                        "SELECT a.k, s.value FROM app_sync_applied a LEFT JOIN app_sync_keys s \
+                        "SELECT a.k, s.value FROM app_sync_applied a JOIN app_sync_keys s \
                          ON s.kind = 4 AND s.key = CAST(a.k AS BLOB) ORDER BY a.k",
                     )?;
                     stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -597,11 +647,30 @@ impl ClientCore {
             .collect())
     }
 
+    /// The version of this kind's floor (the newest copy this device took or wrote), `None` before
+    /// any. A copy the instance serves at or below it never applies here: after a rollback the
+    /// client writes until a copy lands above it. `E_CORE_INPUT` for a kind outside 4..=7.
+    pub fn account_section_floor(&self, kind: u8) -> Result<Option<u64>, ClientError> {
+        check_kind(kind)?;
+        let row = self.read(|c| {
+            read_stamp(
+                c,
+                "SELECT version, hlc_wall_ms, hlc_counter FROM app_sync_floor WHERE kind = ?1",
+                [i64::from(kind)],
+            )
+        })?;
+        row.map(|r| unsigned(r, "app_sync_floor").map(|(v, ..)| v))
+            .transpose()
+    }
+
     /// The instance stored this device's last sealed section of `kind` at `version`. This kind's
     /// floor rises to that section's stamp, so an older copy the instance serves later is not
     /// applied below it; and when the seal carried this device's current body, the changes it
-    /// covered are no longer dirty. A repeat for a version at or below this kind's floor changes
-    /// nothing. Otherwise `E_CORE_INPUT` when the last seal of `kind` was not at `version`.
+    /// covered are no longer dirty. A seal at or below the floor (the instance rolled back below a
+    /// copy this device took) is stored where no device that took the newer copy applies it: the
+    /// kind stays dirty, so this device writes it again until a copy lands above the floor. A
+    /// repeat for a version at or below this kind's floor changes nothing. Otherwise
+    /// `E_CORE_INPUT` when the last seal of `kind` was not at `version`.
     pub fn account_section_uploaded(&mut self, kind: u8, version: u64) -> Result<(), ClientError> {
         check_kind(kind)?;
         if !fits(version) {
@@ -629,15 +698,19 @@ impl ClientCore {
                 if v != version as i64 {
                     return Ok(floored);
                 }
-                if floor.is_none_or(|f| (v, wall, counter) > f) {
+                let above = floor.is_none_or(|f| (v, wall, counter) > f);
+                if above {
                     put_floor(c, kind, v, wall, counter)?;
                 }
+                // Below the floor, the devices that took the newer copy refuse this one: nothing
+                // it covered counts as uploaded.
                 c.execute(
                     "UPDATE app_sync_dirty SET \
-                     uploaded = MAX(uploaded, COALESCE(sealed_changes, uploaded)), \
+                     uploaded = CASE WHEN ?2 THEN MAX(uploaded, COALESCE(sealed_changes, uploaded)) \
+                     ELSE uploaded END, \
                      sealed_changes = NULL, sealed_version = NULL, sealed_wall = NULL, \
                      sealed_counter = NULL WHERE kind = ?1",
-                    [i64::from(kind)],
+                    rusqlite::params![i64::from(kind), above],
                 )?;
                 Ok(true)
             })
@@ -680,14 +753,14 @@ fn put_floor(
 /// The in-unit checks of an unsealed section: its writer is listed in the newest own device list
 /// this device accepted and the signature verifies under that entry's DSK (else `E_CORE_INPUT`),
 /// and the entry is not revoked (else `E_CORE_WRITER_REVOKED`: a genuine section of a device since
-/// removed). False when its stamp is at or below this kind's floor; otherwise the floor rises to it
-/// and the clock merges with it, and true.
+/// removed). Nothing moves when its stamp is at or below this kind's floor; otherwise the floor
+/// rises to it and the clock merges with it.
 fn admit(
     u: &crate::mls::UnitScope<'_>,
     rec: &IdentityRecord,
     kind: u8,
     s: &Opened,
-) -> Result<bool, ClientError> {
+) -> Result<Admit, ClientError> {
     // The writer check reads the accepted list inside the unit that raises the floor.
     let accepted = DeviceList::decode(&rec.device_list).map_err(|_| malformed(schema::IDENTITY))?;
     let entry = accepted
@@ -718,10 +791,14 @@ fn admit(
             [i64::from(kind)],
         )
     })?;
-    if let Some(row) = floor
-        && stamp <= unsigned(row, "app_sync_floor")?
-    {
-        return Ok(false);
+    if let Some(row) = floor {
+        let floor = unsigned(row, "app_sync_floor")?;
+        if stamp == floor {
+            return Ok(Admit::AtFloor);
+        }
+        if stamp < floor {
+            return Ok(Admit::BelowFloor);
+        }
     }
     let (wall, counter) = clock(u)?;
     u.with_conn(|c| {
@@ -731,7 +808,18 @@ fn admit(
         }
         Ok(())
     })?;
-    Ok(true)
+    Ok(Admit::Above)
+}
+
+/// Where an opened section's stamp stands against its kind's floor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Admit {
+    /// Above it: the floor rose to it.
+    Above,
+    /// Exactly at it: the copy this device last took or wrote, served again.
+    AtFloor,
+    /// Below it: an older copy than one this device took (the instance rolled back).
+    BelowFloor,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -759,6 +847,8 @@ pub const SYNCED_SETTING_PREFIXES: &[&str] = &[
     "notify.community.",
     "notify.everyone.community.",
 ];
+/// The meta key marking a store whose synced preferences were seeded.
+const SETTINGS_SEEDED: &str = "sync_settings_seeded_v1";
 /// A setting key's and value's caps, as `app_settings`' (`settings.rs`).
 const MAX_SETTING_KEY: usize = 128;
 const MAX_SETTING_VALUE: usize = 1024;
@@ -1105,18 +1195,24 @@ fn mark_key(kind: u8) -> String {
     format!("sync_pruned_{kind}")
 }
 
-/// The newest stamp this device ever pruned for `kind`; `(0, 0)` before any.
-fn pruned_mark(c: &rusqlite::Connection, kind: u8) -> Result<(u64, u64), StorageError> {
+/// The newest stamp this device ever pruned for `kind`; `None` until a prune dropped an entry,
+/// so an entry stamped `(0, 0)` (a seed) is taken by a device that never pruned.
+fn pruned_mark(c: &rusqlite::Connection, kind: u8) -> Result<Option<(u64, u64)>, StorageError> {
     match schema::meta_get(c, &mark_key(kind))? {
-        None => Ok((0, 0)),
-        Some(v) if v.len() == 16 => Ok((
+        None => Ok(None),
+        Some(v) if v.len() == 16 => Ok(Some((
             u64::from_be_bytes(v[..8].try_into().expect("8 bytes")),
             u64::from_be_bytes(v[8..].try_into().expect("8 bytes")),
-        )),
+        ))),
         Some(_) => Err(StorageError::Codec(
             "the pruned watermark is malformed".into(),
         )),
     }
+}
+
+/// Whether `stamp` is at or below the pruned watermark `mark`: never before a prune ran.
+fn below(mark: Option<(u64, u64)>, stamp: (u64, u64)) -> bool {
+    mark.is_some_and(|m| stamp <= m)
 }
 
 /// Holds the store of `kind` to its body's budget: every stored entry outside it is dropped, live
@@ -1133,10 +1229,12 @@ fn prune(c: &rusqlite::Connection, kind: u8) -> Result<(), StorageError> {
             rusqlite::params![i64::from(kind), key],
         )?;
         if dropped > 0 && kind != READ {
-            mark = mark.max(rank);
+            mark = Some(mark.map_or(rank, |m| m.max(rank)));
         }
     }
-    if mark > before {
+    if let Some(mark) = mark
+        && Some(mark) != before
+    {
         let mut v = [0u8; 16];
         v[..8].copy_from_slice(&mark.0.to_be_bytes());
         v[8..].copy_from_slice(&mark.1.to_be_bytes());
@@ -1591,7 +1689,8 @@ fn merge_parsed(
                     continue;
                 }
                 // A read time is never ranked ahead of the reader's own time.
-                let at = (*at).min(now_ms);
+                // `at` is Unix seconds (`last_read_at`), the reader's time milliseconds.
+                let at = (*at).min(now_ms / 1000);
                 put_entry(c, READ, &key, *seq, at, Some(&read_value(*seq, at)))?;
                 // Only a group this device holds gets a local marker; any other marker is kept
                 // and relayed (and bounded by the body's budget).
@@ -1631,7 +1730,7 @@ fn merge_parsed(
                 let held = entry(c, BLOCKS, user)?;
                 // Nothing at or below the pruned watermark comes back for a key not held: it may
                 // be an entry this device dropped, and an older relay must not revive it.
-                if held.is_none() && (*wall, *counter) <= mark {
+                if held.is_none() && below(mark, (*wall, *counter)) {
                     continue;
                 }
                 if !remote_wins((*wall, *counter, value), held.as_ref()) {
@@ -1656,7 +1755,7 @@ fn merge_parsed(
                 }
                 let value_bytes = value.as_deref().map(str::as_bytes);
                 let held = entry(c, SETTINGS, key.as_bytes())?;
-                if held.is_none() && (*wall, *counter) <= mark {
+                if held.is_none() && below(mark, (*wall, *counter)) {
                     continue;
                 }
                 if !remote_wins((*wall, *counter, value_bytes), held.as_ref()) {
@@ -1681,7 +1780,7 @@ fn merge_parsed(
                 }
                 let held = entry(c, VERIFIED, user)?;
                 // A dropped unverify is never upgraded by an older verification.
-                if held.is_none() && (*wall, *counter) <= mark {
+                if held.is_none() && below(mark, (*wall, *counter)) {
                     continue;
                 }
                 // Only a strictly newer stamp is taken. At an equal stamp the stored entry stays:
@@ -1741,6 +1840,14 @@ fn merge_parsed(
     };
     // What this device stores of others' entries stays what its body would carry.
     prune(c, kind)?;
+    // A key the prune dropped is not handed out: a missing entry is not a cleared setting.
+    let mut kept = BTreeMap::new();
+    for (key, value) in changed {
+        if entry(c, SETTINGS, key.as_bytes())?.is_some() {
+            kept.insert(key, value);
+        }
+    }
+    let changed = kept;
     let mut e = Encoder::new();
     e.array(changed.len());
     for (key, value) in changed {

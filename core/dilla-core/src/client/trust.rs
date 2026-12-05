@@ -387,7 +387,9 @@ pub(super) fn synced_pins(c: &rusqlite::Connection) -> Result<Vec<SyncedPin>, St
 
 /// Records, for account sync, a pin write that started a key change: the new key unverified,
 /// stamped at Unix seconds `now`, so the change un-verifies on every device. The own account is
-/// never synced.
+/// never synced. Nothing is recorded when the stored entry already names the new key: the account
+/// knows of the change (another device recorded it, or verified that key since), and a later
+/// discovery here must not un-verify what was verified.
 fn record_key_change(
     c: &rusqlite::Connection,
     user: &[u8; 16],
@@ -398,6 +400,7 @@ fn record_key_change(
     if let Some(key) = pin.changed
         && prior.and_then(|p| p.changed) != Some(key)
         && own_user_key(c)?.is_none_or(|(own, _)| own != *user)
+        && super::account_record::stored_verification(c, user)?.is_none_or(|(umk, _)| umk != key)
     {
         super::account_record::record_verified(c, user, &key, false, now.max(0) as u64)?;
     }
