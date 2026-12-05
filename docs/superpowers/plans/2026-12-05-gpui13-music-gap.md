@@ -336,6 +336,37 @@ the call code while this device is in its call, and nothing otherwise. The AFK r
 - [ ] Implement, reusing the existing handlers for the voice row's join and leave, `edit` and `link`.
 - [ ] Commit `desktop: a voice channel's menu joins, leaves, edits and copies its link`.
 
+### Task 12: The AFK-move notice goes away (sonnet build, sonnet review)
+
+Jonas, live on 2026-12-05, with a screenshot asked "why is this still here?". The call stage shows an info line
+"You went AFK on another device." long after the event.
+
+**Cause:**
+- `RingState::afk_notice` is set when an AFK read announces a move (dilla-client features/ring.rs ~1638-1642). Only
+  `dismiss_afk_notice` (~1680) clears it, and **nothing calls it**.
+- So any move notice (reasons 2 "elsewhere", 3 "taken over", 4 "moderator moved", 5 "disconnected", and the default
+  "moved for inactivity") stays on the stage forever. The doc comment says "shows once".
+
+**Behaviour, controller's ruling, matching "shows once":**
+- The notice clears when this device joins any call, and when the person comes back from AFK.
+- It also clears when the person dismisses it (a close button on the line, keyboard reachable, with an accessible
+  name).
+- It also clears on its own after 10 s, using the app clock, not a sleep.
+- Find what the web app did (packages/web or packages/client: search `afkNotice` / `afk.elsewhere`) and match it if it
+  differs. Report what you found.
+
+**Files:** `dilla-client/src/features/ring.rs`, the voice stage notice (`dilla-desktop/src/screens/voice/mod.rs`
+~7480-7520, `stage_notice`), and `screens/ring/mod.rs` `afk_moved`.
+
+- [ ] Red tests:
+  - After a notice, joining a call clears it.
+  - Coming back clears it.
+  - The dismiss button clears it.
+  - It expires after 10 s on a test clock.
+  - A new move after a clear shows again, with its seq bumped.
+- [ ] Implement it with the existing clock (`self.clock` in the shell / client tick), with no sleeps.
+- [ ] Commit `desktop: an AFK move's notice clears on join, return, dismiss or after ten seconds`.
+
 ### Task 4: Release notes, user docs, ci:local, push (controller)
 
 - [ ] `docs/deploy/releases/v0.1.0-gpui13.md`, with no migration. The desktop is unchanged unless other work joins.
