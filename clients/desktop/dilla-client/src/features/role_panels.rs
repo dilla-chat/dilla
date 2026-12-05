@@ -680,6 +680,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: ChannelGroupState::default(),
+            private: false,
         });
         let mut t = Timeline {
             channel_id: GENERAL,

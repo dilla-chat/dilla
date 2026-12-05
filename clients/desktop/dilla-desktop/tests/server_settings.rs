@@ -202,6 +202,7 @@ fn managed_state(community: dilla_client::state::CommunityId) -> dilla_client::s
             slowmode: 0,
             text_group_id: None,
             group: ChannelGroupState::default(),
+            private: false,
         }],
         ..AppState::default()
     };
@@ -376,6 +377,96 @@ fn native_server_settings_channel_permissions_b() {
     .unwrap_or_else(|e| {
         panic!("server-settings/channel-permissions-b differs from its golden shot: {e}")
     });
+}
+
+/// The access rows of a private channel, @everyone open: a chevron down, View channels set to Deny, no `[ ]`.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_channel_permissions_private() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("channel-permissions-private"),
+        "server-settings-channel-permissions-private",
+        |app| {
+            app.click("edit-dev");
+            app.wait_idle();
+            let mut rows: Vec<_> = app
+                .elements()
+                .into_iter()
+                .filter(|e| e.id.starts_with("perm-entry-"))
+                .collect();
+            rows.sort_by(|a, b| a.y.total_cmp(&b.y));
+            let first = rows.first().expect("the @everyone row").id.clone();
+            app.click(&first);
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| {
+        panic!("server-settings/channel-permissions-private differs from its golden shot: {e}")
+    });
+}
+
+/// Jonas 2026-12-05: "Who has settings here" rows are disclosures: a chevron and `aria-expanded`, never the toggle's `[ ]`
+/// or `[x]` (which read as "everyone has access"). Opening a private channel's @everyone row shows View channel = Deny. A
+/// GPUI-only reference (`native/server-settings-channel-permissions-private`).
+#[test]
+#[cfg(feature = "automation")]
+fn access_rows_open_with_a_chevron_and_a_private_channels_everyone_denies_viewing() {
+    let mut app =
+        dilla_parity::Driver::launch_fixture(&fixture("channel-permissions-private"), None, &[]);
+    app.wait_idle();
+    app.click("edit-dev");
+    app.wait_idle();
+    let marks = |app: &mut dilla_parity::Driver| {
+        app.text_lines()
+            .into_iter()
+            .filter(|l| l.text == "[ ]" || l.text == "[x]")
+            .count()
+    };
+    assert_eq!(marks(&mut app), 0, "no toggle mark on an access row");
+    let tree = app.a11y_tree();
+    let everyone = dilla_desktop::strings::t("chperm.everyone");
+    let row = tree
+        .find("Button", everyone)
+        .expect("the @everyone row's button");
+    assert_eq!(row.expanded, Some(false), "closed: a right chevron");
+    assert!(row.toggled.is_none(), "a disclosure, not a toggle");
+    // @everyone is the first of the rows.
+    let mut rows: Vec<_> = app
+        .elements()
+        .into_iter()
+        .filter(|e| e.id.starts_with("perm-entry-"))
+        .collect();
+    rows.sort_by(|a, b| a.y.total_cmp(&b.y));
+    let id = rows.first().expect("the @everyone row").id.clone();
+    app.click(&id);
+    app.wait_idle();
+    assert_eq!(marks(&mut app), 0, "nor when open");
+    let tree = app.a11y_tree();
+    assert_eq!(
+        tree.find("Button", everyone).and_then(|n| n.expanded),
+        Some(true),
+        "open: a down chevron"
+    );
+    // The grid's first row is "View channels" (`PERM_GROUPS`): its three choices, in the grid's order.
+    let mut choices: Vec<_> = tree.by_role("RadioButton").collect();
+    choices.sort_by(|a, b| a.bounds.unwrap()[1].total_cmp(&b.bounds.unwrap()[1]));
+    let first: Vec<(&str, Option<&str>)> = choices
+        .iter()
+        .take(3)
+        .map(|n| (n.label.as_deref().unwrap_or(""), n.toggled.as_deref()))
+        .collect();
+    assert_eq!(
+        first,
+        vec![
+            (dilla_desktop::strings::t("perm.allow"), Some("False")),
+            (dilla_desktop::strings::t("perm.inherit"), Some("False")),
+            (dilla_desktop::strings::t("perm.deny"), Some("True")),
+        ],
+        "a private channel's @everyone row denies View channels"
+    );
 }
 
 /// A GPUI-only reference (`native/server-settings-bot-channel`, the docs' Bot channel switch): the owner edits #dev, one

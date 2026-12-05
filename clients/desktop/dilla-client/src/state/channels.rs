@@ -47,6 +47,9 @@ pub struct Channel {
     /// The channel's MLS text group as the instance knows it (`text_group_id`), `None` before anyone registered one.
     pub text_group_id: Option<GroupId>,
     pub group: ChannelGroupState,
+    /// `@everyone`'s overwrite denies viewing it (perm.ts `isPrivate`), as far as the overwrites this member may read say.
+    /// Read with the structure and kept current by every overwrite write.
+    pub private: bool,
 }
 
 impl Channel {
@@ -96,6 +99,7 @@ pub(crate) fn decode_channels(
                 slowmode: u32::try_from(u53(&a[8])?).unwrap_or(u32::MAX),
                 text_group_id: opt(&a[10], bin16)?.map(GroupId),
                 group: ChannelGroupState::None,
+                private: false,
             })
         })
         .collect()

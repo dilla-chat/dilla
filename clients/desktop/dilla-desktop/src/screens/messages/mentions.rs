@@ -680,6 +680,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: Default::default(),
+            private: false,
         });
         let mut ada = member(7, "ada", "Ada\u{202e}L");
         ada.role_ids = vec![[0xbb; 16]];

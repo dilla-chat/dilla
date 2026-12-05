@@ -241,6 +241,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: ChannelGroupState::Unsupported,
+            private: false,
         }
     }
 

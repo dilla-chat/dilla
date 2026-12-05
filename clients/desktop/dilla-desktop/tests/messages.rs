@@ -31,6 +31,7 @@ fn channel(mode: u8, slowmode: u32) -> Channel {
         slowmode,
         text_group_id: None,
         group: ChannelGroupState::Active,
+        private: false,
     }
 }
 

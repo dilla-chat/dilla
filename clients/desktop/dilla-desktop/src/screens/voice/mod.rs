@@ -7247,6 +7247,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: dilla_client::state::ChannelGroupState::Unsupported,
+            private: false,
         };
         let mut s = AppState::default();
         s.channels.push(ch.clone());

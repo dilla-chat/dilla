@@ -475,6 +475,7 @@ fn chan(id: ChannelId, kind: u8, name: &str, position: u32) -> dilla_client::sta
         slowmode: 0,
         text_group_id: None,
         group: dilla_client::state::ChannelGroupState::Active,
+        private: false,
     }
 }
 

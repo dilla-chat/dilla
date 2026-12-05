@@ -1495,6 +1495,7 @@ impl Render for ShellView {
                 slowmode: 0,
                 text_group_id: None,
                 group: Default::default(),
+                private: false,
             });
         let channel = if self.dm_view {
             dm_channel.as_ref()
@@ -2686,6 +2687,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: ChannelGroupState::Active,
+            private: false,
         }
     }
 

@@ -226,6 +226,19 @@ struct Loaded {
     communities: Vec<crate::state::Community>,
     channels: Vec<Channel>,
     members: HashMap<CommunityId, Vec<crate::state::Member>>,
+    /// The channels each community's `@everyone` overwrite hides, for a community whose roles and overwrites were read
+    /// (a refused or failed read leaves the community out: its channels keep what the list showed).
+    private: HashMap<CommunityId, HashSet<ChannelId>>,
+}
+
+/// Sets `private` on the loaded channels: from this read where it succeeded, else what `before` held for the channel.
+fn carry_private(before: &[Channel], loaded: &mut Loaded) {
+    for c in &mut loaded.channels {
+        c.private = match loaded.private.get(&c.community_id) {
+            Some(hidden) => hidden.contains(&c.id),
+            None => before.iter().any(|b| b.id == c.id && b.private),
+        };
+    }
 }
 
 /// The engine's hooks: each only queues an update for the publisher, or hands an area its frame.
@@ -1432,7 +1445,11 @@ async fn load_structure(api: &Api) -> Result<Loaded, ClientError> {
         .map_err(|e| ClientError::Sync(e.to_string()))?;
     let mut channels = Vec::new();
     let mut members = HashMap::new();
+    let mut private = HashMap::new();
     for c in &communities {
+        if let Some(hidden) = crate::features::roles::read_private(api, &c.id.0).await {
+            private.insert(c.id, hidden);
+        }
         let raw = api.list_channels(&c.id.0).await.map_err(net)?;
         let mut list = decode_channels(c.id, &raw).map_err(|e| ClientError::Sync(e.to_string()))?;
         list.sort_by_key(|ch| ch.position);
@@ -1447,6 +1464,7 @@ async fn load_structure(api: &Api) -> Result<Loaded, ClientError> {
         communities,
         channels,
         members,
+        private,
     })
 }
 
@@ -2491,7 +2509,8 @@ impl Publisher {
         }
     }
 
-    async fn on_loaded(&mut self, loaded: Loaded) {
+    async fn on_loaded(&mut self, mut loaded: Loaded) {
+        carry_private(&self.state.channels, &mut loaded);
         let policy = self.engine.instance().policy_version;
         let expected = loaded
             .channels

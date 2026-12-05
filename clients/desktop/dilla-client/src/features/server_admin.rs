@@ -738,6 +738,7 @@ fn put_overwrites(s: &mut crate::state::AppState, community: CommunityId, rows: 
             });
     }
     s.roles.overwrites.insert(community, by);
+    crate::features::roles::mark_private(s, community);
 }
 
 /// A written overwrite into the one overwrites slice: `[allow, deny]` for `(kind, target)` on `channel`, both 0 removing
@@ -765,6 +766,7 @@ fn put_overwrite(
             deny,
         });
     }
+    crate::features::roles::mark_private(s, community);
 }
 
 /// ChannelPermissions.tsx `save`'s masks for one entry: the entry as the one overwrites slice holds it now, with `bit`
@@ -1320,6 +1322,7 @@ impl ServerAdmin {
                     slowmode: 0,
                     text_group_id: None,
                     group: crate::state::ChannelGroupState::Unsupported,
+                    private: false,
                 });
             });
             Ok(id)
@@ -1952,6 +1955,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: ChannelGroupState::None,
+            private: false,
         }
     }
 

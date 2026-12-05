@@ -5,6 +5,8 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
+use crate::a11y::{Accessible, Role};
+
 use super::avatar::{Avatar, AvatarSize, Presence};
 use super::badge::{Badge, BadgeKind, capped};
 use super::button::ClickHandler;
@@ -56,6 +58,8 @@ pub struct Row {
     mentions: u32,
     muted: bool,
     private: bool,
+    /// The lock's accessible name ("private"); the ui crate has no strings, so the caller passes it in.
+    private_label: Option<SharedString>,
     /// Short notes after the name, in order ("Bot", "slow mode"; ChannelRow.tsx `badges`).
     badges: Vec<SharedString>,
     person: Option<Person>,
@@ -77,6 +81,7 @@ impl Row {
             mentions: 0,
             muted: false,
             private: false,
+            private_label: None,
             badges: Vec::new(),
             person: None,
             voice_count: 0,
@@ -127,6 +132,13 @@ impl Row {
 
     pub fn private(mut self, private: bool) -> Self {
         self.private = private;
+        self
+    }
+
+    /// A private row: the lock after the name, named `label` for a screen reader.
+    pub fn private_named(mut self, label: impl Into<SharedString>) -> Self {
+        self.private = true;
+        self.private_label = Some(label.into());
         self
     }
 
@@ -260,11 +272,17 @@ impl RenderOnce for Row {
             row = row.child(row_badge(badge));
         }
         if self.private {
-            row = row.child(
-                div()
-                    .flex_none()
-                    .child(Icon::new(IconName::Lock).size(px(12.0)).color(color::FG_3)),
-            );
+            let lock = Icon::new(IconName::Lock).size(px(12.0)).color(color::FG_3);
+            row = match self.private_label {
+                Some(label) => row.child(
+                    div()
+                        .id((id.clone(), "lock"))
+                        .a11y(Role::Image, label)
+                        .flex_none()
+                        .child(lock),
+                ),
+                None => row.child(div().flex_none().child(lock)),
+            };
         }
         row = row.child(div().flex_1());
         // A voice row's occupant count: 10.5px, `--fg-3` (`--fg-2` on the selected fill); it is never cut.

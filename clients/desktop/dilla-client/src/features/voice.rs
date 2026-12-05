@@ -1717,6 +1717,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: crate::state::ChannelGroupState::Unsupported,
+            private: false,
         });
         s
     }

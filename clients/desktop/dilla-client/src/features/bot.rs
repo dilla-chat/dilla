@@ -2166,6 +2166,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: ChannelGroupState::Active,
+            private: false,
         });
         let member = |user_id, username: &str| Member {
             user_id,

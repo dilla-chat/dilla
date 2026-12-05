@@ -73,6 +73,43 @@ fn parity_shell_row_menu() {
     .unwrap_or_else(|e| panic!("shell/row-menu differs from its golden shot: {e}"));
 }
 
+/// Jonas 2026-12-05: a private channel (`@everyone` denied viewing it) carries a 12px lock after its name in the channel list,
+/// named "private" for a screen reader, with no settings opened; a public channel carries none, and the header none. A
+/// GPUI-only reference (`native/shell-private-channel`): no web client draws it.
+#[test]
+fn a_private_channel_carries_a_lock_in_the_list_and_a_public_one_none() {
+    let mut app = launch("shell/private-channel");
+    app.wait_idle();
+    let tree = app.a11y_tree();
+    let locks: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter(|n| n.role == "Image" && n.label.as_deref() == Some("private"))
+        .collect();
+    assert_eq!(locks.len(), 1, "one lock, on the one private channel");
+    let row = rect(&mut app, "channel-vault");
+    let [x, y, w, h] = locks[0].bounds.expect("the lock's bounds");
+    assert_eq!((w.round(), h.round()), (12.0, 12.0), "a 12px lock");
+    assert!(
+        y >= f64::from(row.y) && y + h <= f64::from(row.y + row.height) && x > f64::from(row.x),
+        "the lock is inside the private row, after its glyph, and so not on the public row above"
+    );
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_shell_private_channel() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("shell/private-channel"),
+        "shell-private-channel",
+        |_| {},
+    )
+    .unwrap_or_else(|e| panic!("shell/private-channel differs from its golden shot: {e}"));
+}
+
 /// A GPUI-only reference (`native/shell-removed`, the docs' removal banner): Mira, removed from Midgard Crew, sees "You
 /// are no longer in Midgard Crew." with dismiss over her other server, Bridge Watch. The notice is the fixture loader's
 /// (`fixture/diagnostics.rs`), since the parity world has no removal to shoot.

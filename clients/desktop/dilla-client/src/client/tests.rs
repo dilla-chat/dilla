@@ -7,6 +7,46 @@ use std::time::Duration;
 use super::*;
 use crate::sync::api::ApiError;
 
+/// The channel list's lock survives a structure read whose roles or overwrites were refused (a failed read is not "public").
+#[test]
+fn a_structure_read_that_could_not_read_privacy_keeps_the_lock() {
+    use crate::state::channels::ChannelGroupState;
+    let (a, b) = (CommunityId([1; 16]), CommunityId([2; 16]));
+    let channel = |id: u8, community| Channel {
+        id: ChannelId([id; 16]),
+        community_id: community,
+        kind: 0,
+        mode: 0,
+        name: String::new(),
+        topic: String::new(),
+        parent_id: None,
+        position: 0,
+        slowmode: 0,
+        text_group_id: None,
+        group: ChannelGroupState::None,
+        private: false,
+    };
+    let mut was = channel(10, a);
+    was.private = true;
+    let mut also = channel(20, b);
+    also.private = true;
+    let before = vec![was, also];
+    let mut loaded = Loaded {
+        communities: Vec::new(),
+        channels: vec![channel(10, a), channel(11, a), channel(20, b)],
+        members: HashMap::new(),
+        // Community `a` was read: only 11 is private now. Community `b`'s read failed.
+        private: HashMap::from([(a, HashSet::from([ChannelId([11; 16])]))]),
+    };
+    carry_private(&before, &mut loaded);
+    let flags: Vec<bool> = loaded.channels.iter().map(|c| c.private).collect();
+    assert_eq!(
+        flags,
+        vec![false, true, true],
+        "a read replaces the flag; a failed read keeps it"
+    );
+}
+
 #[test]
 fn a_disconnect_during_a_renewal_keeps_the_connection_down() {
     // A refusal starts the one renewal; the app takes the connection down before it ends: the renewed session is kept
@@ -871,6 +911,7 @@ async fn a_stale_read_after_an_own_leave_tells_no_removal() {
         communities,
         channels: Vec::new(),
         members: HashMap::new(),
+        private: HashMap::new(),
     };
     // The server is listed; a read starts; the leave runs and ends; then the read lands.
     let first = p.structure.start();

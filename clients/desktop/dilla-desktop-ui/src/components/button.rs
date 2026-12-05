@@ -144,6 +144,7 @@ pub struct Button {
     size: ButtonSize,
     key_hint: Option<SharedString>,
     pressed: Option<bool>,
+    expanded: Option<bool>,
     disabled: bool,
     blocked: bool,
     on_click: Option<ClickHandler>,
@@ -160,6 +161,7 @@ impl Button {
             size: ButtonSize::Md,
             key_hint: None,
             pressed: None,
+            expanded: None,
             disabled: false,
             blocked: false,
             on_click: None,
@@ -208,6 +210,29 @@ impl Button {
         self
     }
 
+    /// Makes the button a disclosure (`aria-expanded`): a chevron before the label, right when closed and down when open,
+    /// and no `[ ]`/`[x]` mark, which belongs to a toggle.
+    pub fn expanded(mut self, expanded: bool) -> Self {
+        self.expanded = Some(expanded);
+        self
+    }
+
+    /// The mark a toggle draws before its label.
+    fn toggle_mark(&self) -> Option<&'static str> {
+        self.pressed.map(|on| if on { "[x]" } else { "[ ]" })
+    }
+
+    /// The chevron a disclosure draws before its label.
+    fn disclosure_chevron(&self) -> Option<IconName> {
+        self.expanded.map(|open| {
+            if open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            }
+        })
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -224,6 +249,7 @@ impl Button {
 
 impl RenderOnce for Button {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let (chevron, mark) = (self.disclosure_chevron(), self.toggle_mark());
         let mut p = palette(self.variant, self.pressed == Some(true), self.disabled);
         let dialog = self.size == ButtonSize::Dialog;
         if dialog {
@@ -289,12 +315,14 @@ impl RenderOnce for Button {
         if let Some(hint) = &self.key_hint {
             base = base.aria_keyshortcuts(hint.clone());
         }
-        if self.pressed.is_some() {
-            base = base.child(div().child(if self.pressed == Some(true) {
-                "[x]"
-            } else {
-                "[ ]"
-            }));
+        if let Some(open) = self.expanded {
+            base = base.aria_expanded(open);
+        }
+        if let Some(chevron) = chevron {
+            base = base.child(Icon::new(chevron).size(px(14.0)).color(p.fg));
+        }
+        if let Some(mark) = mark {
+            base = base.child(div().child(mark));
         }
         let weight = if (dialog
             && matches!(self.variant, ButtonVariant::Accent | ButtonVariant::Danger))
@@ -380,5 +408,18 @@ mod tests {
         let off = palette(ButtonVariant::Accent, false, true);
         assert_eq!((off.fg, off.border), (color::FG_3, color::HAIRLINE));
         assert_eq!(off.bg.a, 0.0);
+    }
+
+    #[test]
+    fn expanded_is_a_disclosure_with_a_chevron_and_never_a_toggle_mark() {
+        let toggle = Button::new("t", "T").pressed(true);
+        assert_eq!(toggle.toggle_mark(), Some("[x]"));
+        assert_eq!(toggle.disclosure_chevron(), None);
+        let open = Button::new("o", "O").expanded(true);
+        assert_eq!(open.toggle_mark(), None, "no [ ] or [x] on a disclosure");
+        assert_eq!(open.disclosure_chevron(), Some(IconName::ChevronDown));
+        let shut = Button::new("s", "S").expanded(false);
+        assert_eq!(shut.toggle_mark(), None);
+        assert_eq!(shut.disclosure_chevron(), Some(IconName::ChevronRight));
     }
 }

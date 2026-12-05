@@ -146,6 +146,7 @@ fn channel(n: u8, name: &str, kind: u8) -> Channel {
         slowmode: 0,
         text_group_id: None,
         group: ChannelGroupState::Active,
+        private: false,
     }
 }
 

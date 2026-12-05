@@ -804,7 +804,8 @@ impl Body {
                 .items_center()
                 .justify_between()
                 .gap(density.row_gap())
-                .child(
+                .child(crate::tracked_box(
+                    track_id(format!("perm-entry-{suffix}")),
                     Button::new(
                         SharedString::from(format!("perm-entry-{suffix}")),
                         if entry.kind == 1 {
@@ -814,7 +815,7 @@ impl Body {
                         },
                     )
                     .variant(ButtonVariant::Ghost)
-                    .pressed(shown)
+                    .expanded(shown)
                     .on_click(act_click(cx, move |this, _, cx| {
                         this.perm_open = if this.perm_open == Some(key) {
                             None
@@ -823,7 +824,7 @@ impl Body {
                         };
                         cx.notify();
                     })),
-                );
+                ));
             if !entry.is_everyone {
                 head = head.child(
                     Button::new(

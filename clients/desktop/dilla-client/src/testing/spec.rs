@@ -367,6 +367,10 @@ pub struct ChannelSpec {
     pub system: bool,
     #[serde(default)]
     pub slowmode: u32,
+    /// `@everyone` is denied viewing it (a GPUI-only fixture: the channel list draws its lock). The web's world makes
+    /// no channel private, so a fixture with this set has no web reference.
+    #[serde(default)]
+    pub private: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
