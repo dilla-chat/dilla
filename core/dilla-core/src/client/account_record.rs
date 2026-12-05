@@ -370,6 +370,11 @@ impl ClientCore {
             let parsed = parse_body(kind, &s.body, now_ms)?;
             let merged = u.with_conn(|c| merge_parsed(c, &rec.user_id, &parsed, now_ms, &sent))?;
             Ok(Some(merged))
+        });
+        let applied = applied.inspect_err(|e| {
+            if e.code == E_CORE_ROLLBACK {
+                self.forget_lacked(kind);
+            }
         })?;
         Ok(applied.map(|(changed, lacked)| {
             self.sync_lacked.insert(kind, lacked);
@@ -381,6 +386,14 @@ impl ClientCore {
     /// After a merge of the synced verifications: a key change this device learned that one of
     /// the account's own devices verified is accepted here too (Jonas, ruling R32). Best effort:
     /// the merge stands either way, and the next merge or ingest tries again.
+    /// Ruling R37: a rollback this device meets (a copy below its floor, or its own write stored at
+    /// or below it) forgets what earlier copies of `kind` lacked. Those entries may be lost with the
+    /// rolled-back versions, so a copy that lacks them now came from a writer that never saw them,
+    /// not one that cannot keep them, and they are sent again.
+    fn forget_lacked(&mut self, kind: u8) {
+        self.sync_lacked.remove(&kind);
+    }
+
     fn after_merge(&mut self, kind: u8, now_ms: u64) {
         if kind == VERIFIED {
             let _ = self.follow_synced_verifications(now_ms / 1000);
@@ -712,10 +725,10 @@ impl ClientCore {
                 )?;
                 let floored = floor.is_some_and(|f| f.0 >= version as i64);
                 let Some((Some(v), Some(wall), Some(counter))) = sealed else {
-                    return Ok(floored);
+                    return Ok((floored, false));
                 };
                 if v != version as i64 {
-                    return Ok(floored);
+                    return Ok((floored, false));
                 }
                 let above = floor.is_none_or(|f| (v, wall, counter) > f);
                 if above {
@@ -731,10 +744,14 @@ impl ClientCore {
                      sealed_counter = NULL WHERE kind = ?1",
                     rusqlite::params![i64::from(kind), above],
                 )?;
-                Ok(true)
+                Ok((true, !above))
             })
             .map_err(ClientError::from)
         })?;
+        let (done, below) = done;
+        if below {
+            self.forget_lacked(kind);
+        }
         if done {
             Ok(())
         } else {

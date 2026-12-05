@@ -268,7 +268,10 @@ send changes nothing. A device sends again only what the previous copy it merged
 a copy written after its answer still lacks the same entries (or some of them), the writer cannot
 keep them (over its body's budget, or below its pruned watermark), and only a newly lacking entry or
 a newer stamp is sent again. A device remembers this in memory: after a restart it answers once
-more. A write the instance answers with another version than the one sealed is not taken as
+more. A device that meets a rollback (a copy below its floor, or its own write stored at or below
+it) forgets it, since what it sent may be lost with the rolled-back versions. A device that never
+meets the rollback itself (another device climbed over it first) still holds back what it
+remembers, until its next upload of that kind or a restart. A write the instance answers with another version than the one sealed is not taken as
 uploaded.
 
 **Relaying.** Each upload is the writer's whole section and replaces the instance's copy, so a

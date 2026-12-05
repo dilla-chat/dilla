@@ -3172,3 +3172,82 @@ fn two_devices_refusing_each_others_entries_settle() {
         Vec::<u8>::new()
     );
 }
+
+// ---- Round 4 (ruling R37) ----
+
+/// A remembers that B's copy (version 1) lacked A's block X, then uploads X at version 2, which a
+/// restore of the instance loses. Returns B's copy at 1 (what the restored instance serves) and
+/// B's body.
+fn remembered_then_rolled_back(a: &mut Core, b: &mut Core) -> (Vec<u8>, Vec<u8>) {
+    a.core.block_user(&PEER, NOW).expect("A blocks X");
+    b.core.block_user(&[0x78; 16], NOW).expect("B blocks");
+    let body = b.core.account_section_body(BLOCKS).expect("B's body");
+    let stored = b
+        .core
+        .account_section_seal(BLOCKS, 1, &body, NOW_MS)
+        .expect("seal");
+    b.core
+        .account_section_uploaded(BLOCKS, 1)
+        .expect("uploaded");
+    a.core
+        .account_section_apply(BLOCKS, &stored, 1, NOW_MS)
+        .expect("apply")
+        .expect("above the floor");
+    let mine = a.core.account_section_body(BLOCKS).expect("A's body");
+    a.core
+        .account_section_seal(BLOCKS, 2, &mine, NOW_MS + 1)
+        .expect("seal");
+    a.core
+        .account_section_uploaded(BLOCKS, 2)
+        .expect("uploaded");
+    assert_eq!(
+        a.core.account_section_dirty().expect("dirty"),
+        Vec::<u8>::new()
+    );
+    (stored, body)
+}
+
+/// Ruling R37: a device that meets the rollback (the restored copy is below its floor) forgets what
+/// earlier copies lacked, so the copy B climbs to without X (B never saw A's) makes A send X again.
+#[test]
+fn after_a_rollback_seen_here_a_copy_lacking_x_sends_it_again() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let (restored, body) = remembered_then_rolled_back(&mut a, &mut b);
+    assert_eq!(
+        code(
+            a.core
+                .account_section_apply(BLOCKS, &restored, 1, NOW_MS + 2)
+        ),
+        "E_CORE_ROLLBACK"
+    );
+    ship(&mut b, &mut a, BLOCKS, 3, &body, NOW_MS + 3)
+        .expect("apply")
+        .expect("above the floor");
+    assert_eq!(
+        a.core.account_section_dirty().expect("dirty"),
+        vec![BLOCKS],
+        "A sends X again"
+    );
+}
+
+/// Ruling R37, the other way to meet the rollback: A's own climb write is stored below its floor.
+#[test]
+fn after_an_own_upload_below_the_floor_a_copy_lacking_x_sends_it_again() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let (_, body) = remembered_then_rolled_back(&mut a, &mut b);
+    let mine = a.core.account_section_body(BLOCKS).expect("A's body");
+    a.core
+        .account_section_seal(BLOCKS, 1, &mine, NOW_MS + 2)
+        .expect("seal");
+    a.core
+        .account_section_uploaded(BLOCKS, 1)
+        .expect("stored below the floor");
+    ship(&mut b, &mut a, BLOCKS, 3, &body, NOW_MS + 3)
+        .expect("apply")
+        .expect("above the floor");
+    assert_eq!(
+        a.core.account_section_dirty().expect("dirty"),
+        vec![BLOCKS],
+        "A sends X again"
+    );
+}
