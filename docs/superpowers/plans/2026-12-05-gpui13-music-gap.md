@@ -140,6 +140,26 @@ badge/count and the bold row stay.
   `CARGO_BUILD_JOBS=2`, then clippy.
 - [ ] Commit `desktop: opening a DM marks it read, and a list with no conversation open focuses none`.
 
+### Task 6: The slash-command argument field shows its caret (sonnet build, sonnet review)
+
+Jonas, live on 2026-12-05, with a screenshot: after `/play`, the `query-or-url` argument chip shows the typed text
+("asfda") but no input marker (caret).
+
+**Files:** `clients/desktop/dilla-desktop/src/screens/commands/chips.rs`. Compare how `screens/composer.rs` and
+`screens/messages/composing.rs` draw the caret.
+
+- [ ] Find why the active argument chip draws no caret. For example: the chip renders its text as a label rather than
+  a focused input, the caret is drawn only for the main composer, or the caret's colour matches the chip's background.
+- [ ] Red test: the active argument chip draws a caret at the end of its text, and at the cursor position after
+  left-arrow. Use the a11y/probe tree or a native golden of the `/play` chip with text, whichever the crate already
+  uses for the composer caret.
+- [ ] Fix:
+  - The caret blinks like the composer's.
+  - It uses the composer's caret colour, which contrasts with the chip (WCAG 1.4.11, 3:1).
+  - It respects reduced motion as the composer does.
+- [ ] Re-bless only the goldens this changes, and prove each diff is only the caret.
+- [ ] Commit `desktop: a command's argument chip shows its caret`.
+
 ### Task 4: Release notes, user docs, ci:local, push (controller)
 
 - [ ] `docs/deploy/releases/v0.1.0-gpui13.md`, with no migration. The desktop is unchanged unless other work joins.
