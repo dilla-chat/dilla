@@ -179,7 +179,8 @@ fn tolerance_file_ships_measured_linux_and_exact_placeholders() {
         (mac.colour_max_delta, mac.colour_radius, mac.colour_max_pct),
         (2, 2, 0.3)
     );
-    let profile = dilla_parity::tolerance_for_screen(Os::MacOs, "native/user-settings-profile").unwrap();
+    let profile =
+        dilla_parity::tolerance_for_screen(Os::MacOs, "native/user-settings-profile").unwrap();
     assert_eq!(
         profile,
         Tolerance {
