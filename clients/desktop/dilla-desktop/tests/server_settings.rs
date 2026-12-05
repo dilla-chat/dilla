@@ -419,6 +419,47 @@ fn a_tall_dialog_scrolls_its_body_and_keeps_its_footer() {
     );
 }
 
+/// Jonas 2026-12-05: New category showed two Cancel buttons (the dialog's own and a footer copy) and its hint ran past the
+/// dialog's right edge. One Cancel, and the hint wraps inside the panel.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "the automation build is driven on Linux and macOS"
+)]
+fn the_category_dialog_has_one_cancel_and_its_hint_wraps_inside_it() {
+    let mut app = dilla_parity::Driver::launch_fixture(&fixture("bot-channel"), None, &[]);
+    app.wait_for("new-category", std::time::Duration::from_secs(10));
+    app.click("new-category");
+    app.wait_idle();
+    let tree = app.a11y_tree();
+    let cancels = tree
+        .by_role("Button")
+        .filter(|n| n.name() == Some("Cancel"))
+        .count();
+    assert_eq!(cancels, 1, "one Cancel in the dialog");
+    let dialog = tree
+        .by_role("Dialog")
+        .next()
+        .and_then(|d| d.bounds)
+        .expect("the dialog is drawn");
+    let hints: Vec<[f64; 4]> = tree
+        .by_role("Paragraph")
+        .filter(|n| {
+            n.name()
+                .is_some_and(|l| l.starts_with("Up to 100 characters"))
+        })
+        .filter_map(|n| n.bounds)
+        .collect();
+    assert_eq!(hints.len(), 1, "the field's hint is drawn once");
+    let [x, _, w, _] = hints[0];
+    assert!(
+        x + w <= dialog[0] + dialog[2] + 0.5,
+        "the hint ends at {} past the dialog's edge {}",
+        x + w,
+        dialog[0] + dialog[2]
+    );
+}
+
 // ---- keyboard (S6) ----
 
 /// The nav is one tab stop whose arrows move between the sections the permissions allow, in the registry's order.

@@ -315,15 +315,16 @@ impl Body {
             div()
                 .flex()
                 .pb(layout::SECTION_GAP)
-                .child(
-                    Button::new("new-category", t("admin.channels.newCategory")).on_click(
+                .child(crate::tracked_box(
+                    "new-category",
+                    Button::new("new-category-button", t("admin.channels.newCategory")).on_click(
                         act_click(cx, |this, _, cx| {
                             this.dialogue = Dialogue::Category;
                             this.dialogue_error = None;
                             cx.notify();
                         }),
                     ),
-                )
+                ))
                 .into_any_element(),
         );
         if let Some(e) = &self.move_error {
@@ -411,7 +412,7 @@ impl Body {
         }
         out.push(self.edit_dialog(window, cx));
         out.push(self.delete_dialog(cx));
-        out.push(self.category_dialog(cx));
+        out.push(self.category_dialog(window, cx));
         out.push(self.private_dialog(cx));
         out
     }
@@ -1057,7 +1058,7 @@ impl Body {
         .into_any_element()
     }
 
-    fn category_dialog(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn category_dialog(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let server = self.server_name();
         let mut body = div().flex().flex_col().gap(layout::SECTION_GAP).child(
             TextField::new(
@@ -1066,6 +1067,7 @@ impl Body {
                 &self.category_name,
             )
             .hint(t("admin.category.hint"))
+            .hint_width(DialogKind::Form.body_width(f32::from(window.viewport_size().width)))
             .disabled(self.dialogue_busy),
         );
         if let Some(e) = &self.dialogue_error {
@@ -1079,17 +1081,6 @@ impl Body {
         .open(self.dialogue == Dialogue::Category)
         .kind(DialogKind::Form)
         .body(body)
-        .footer(
-            Button::new("category-cancel", t("admin.cancel"))
-                .size(ButtonSize::Dialog)
-                .on_click(act_click(cx, |this, _, cx| {
-                    if !this.dialogue_busy {
-                        this.dialogue = Dialogue::None;
-                        this.dialogue_error = None;
-                        cx.notify();
-                    }
-                })),
-        )
         .footer(
             Button::new(
                 "category-create",
@@ -1106,6 +1097,7 @@ impl Body {
                 this.create_category(window, cx)
             })),
         )
+        .can_close(!self.dialogue_busy)
         .on_close(self.close_dialogue(cx))
         .into_any_element()
     }

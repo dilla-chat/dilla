@@ -167,8 +167,9 @@ impl UserSettings {
     }
 
     /// The turn-on dialog: the shared recovery-key dialog, open while [`SettingsDialog::SyncKey`] is.
-    pub(super) fn sync_dialog(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn sync_dialog(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         self.recovery_key_dialog(
+            window,
             KeyDialog {
                 ids: [
                     "sync-key-dialog",
