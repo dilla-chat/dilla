@@ -671,11 +671,19 @@ type endedForOthers struct {
 	*runtime.Session
 	monitorDone chan struct{}
 	ended       chan struct{}
+	monitored   chan struct{} // closed once the monitor took its channel
 	calls       atomic.Int32
+}
+
+func newEndedForOthers(s *runtime.Session) *endedForOthers {
+	ended := make(chan struct{})
+	close(ended)
+	return &endedForOthers{Session: s, monitorDone: make(chan struct{}), ended: ended, monitored: make(chan struct{})}
 }
 
 func (s *endedForOthers) Done() <-chan struct{} {
 	if s.calls.Add(1) == 1 {
+		close(s.monitored)
 		return s.monitorDone
 	}
 	return s.ended
@@ -686,7 +694,9 @@ func (s *endedForOthers) Done() <-chan struct{} {
 func TestATrackClosedAfterItsOwnEndIsNotACut(t *testing.T) {
 	epochs := newPoolEpochs()
 	h := newHoldHarness(t, 133, 134)
-	first := h.start(t, epochs, &endedForOthers{Session: drainTrack(t, 2), monitorDone: make(chan struct{}), ended: closedChan()})
+	track := newEndedForOthers(drainTrack(t, 2))
+	first := h.start(t, epochs, track)
+	<-track.monitored // the pooled monitor holds the channel that never closes
 	feed := streamFeed(t, h.backend)
 	feedSample(t, feed)
 	feedSample(t, feed) // its last sample: its provider drained
@@ -704,10 +714,4 @@ func TestATrackClosedAfterItsOwnEndIsNotACut(t *testing.T) {
 	if n, _ := sw["old_samples"].(int64); n != 2 {
 		t.Fatalf("the ended track's switch logged old_samples %v, want its 2", sw["old_samples"])
 	}
-}
-
-func closedChan() chan struct{} {
-	c := make(chan struct{})
-	close(c)
-	return c
 }
