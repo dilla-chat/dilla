@@ -113,6 +113,9 @@ type Supervisor struct {
 	// advance or a skip, released once the next start returns, or by a stop, pause or close. At most one.
 	holder     StreamHolder
 	streamHold *heldStream
+	// pendingStarts counts starts on their way: scheduleStartLocked goroutines that have not taken the lock yet, and
+	// starts waiting for the one before them to end. A hold is kept while one is (settleStreamHoldLocked).
+	pendingStarts int
 }
 
 // heldStream is one hold of the room's stream (StreamHolder); its identity tells the start it was taken for.
@@ -491,6 +494,7 @@ func (s *Supervisor) ApplyImmediate(ctx context.Context, op Operation) (State, e
 }
 
 func (s *Supervisor) applyLocked(ctx context.Context, expected uint64, op Operation, async bool) (State, error) {
+	defer s.settleStreamHoldLocked()
 	var skipped []SkippedTrack
 	defer func() {
 		if len(skipped) > 0 {
@@ -600,7 +604,13 @@ func (s *Supervisor) applyPersistedSnapshot(ctx context.Context, committed State
 	cancelLoad()
 	s.mu.Lock()
 	var skipped []SkippedTrack
-	defer func() { s.mu.Unlock(); s.reportSkipped(skipped) }()
+	defer func() {
+		if !deferStart { // SchedulePersistedSnapshot settles once it scheduled its start, or did not
+			s.settleStreamHoldLocked()
+		}
+		s.mu.Unlock()
+		s.reportSkipped(skipped)
+	}()
 	if s.closed {
 		return s.revision, false, ErrSupervisorClosed
 	}
@@ -767,10 +777,16 @@ func (s *Supervisor) adoptLocked(state State, revision uint64) {
 func (s *Supervisor) SchedulePersistedSnapshot(ctx context.Context, state State, revision uint64, start bool) (uint64, error) {
 	adopted, owed, err := s.applyPersistedSnapshot(ctx, state, revision, false, start)
 	if err != nil || !start {
+		if start {
+			s.mu.Lock()
+			s.settleStreamHoldLocked()
+			s.mu.Unlock()
+		}
 		return adopted, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.settleStreamHoldLocked() // a hand-off that schedules no start lets the skip's hold go
 	if s.closed {
 		return s.revision, ErrSupervisorClosed
 	}
@@ -803,9 +819,13 @@ func (s *Supervisor) SchedulePersistedSnapshot(ctx context.Context, state State,
 func (s *Supervisor) scheduleStartLocked() {
 	s.startRequest++
 	request := s.startRequest
+	s.pendingStarts++
 	go func() {
 		s.mu.Lock()
+		s.pendingStarts--
 		if s.closed || request != s.startRequest || s.state.Paused || s.state.Current == nil {
+			// A newer request that is still scheduled or running keeps the hold; with none, it goes now.
+			s.settleStreamHoldLocked()
 			s.mu.Unlock()
 			return
 		}
@@ -863,14 +883,19 @@ func (s *Supervisor) reportSkipped(skips []SkippedTrack) {
 // startLocked returns with s.mu held, but provider startup runs without it.
 // State changes cancel the pending run; no stale result can publish into it.
 func (s *Supervisor) startLocked(ctx context.Context, explicit bool, budget *startBudget) ([]SkippedTrack, error) {
+	// Whatever way this start ends (played, failed, cancelled, or it found nothing to start), a hold that no other start
+	// is running or scheduled for is let go at once, not at the publisher's bound.
+	defer s.settleStreamHoldLocked()
 	for s.starting != nil {
 		pending := s.starting.done
+		s.pendingStarts++
 		s.mu.Unlock()
 		select {
 		case <-pending:
 		case <-ctx.Done():
 		}
 		s.mu.Lock()
+		s.pendingStarts--
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -1256,11 +1281,8 @@ func (s *Supervisor) advanceOnInputEnd(p Playback, budget *startBudget) bool {
 	s.playback, s.draining = nil, p
 	// The next start may be slower than p's tail: the hold keeps the stream published until it joins (gpui13).
 	s.holdStreamLocked()
-	held := s.streamHold
 	skipped := s.advanceLocked(budget, false)
-	if held != nil && s.streamHold == held {
-		s.releaseStreamHoldLocked() // nothing started (the queue ended, a save failed): the hold is not needed
-	}
+	s.settleStreamHoldLocked() // nothing started (the queue ended, a save failed): the hold is not needed
 	s.idleCheckLocked()
 	s.mu.Unlock()
 	s.reportSkipped(skipped)
@@ -1384,6 +1406,14 @@ func (s *Supervisor) holdStreamLocked() {
 	}
 	if old != nil {
 		old.release()
+	}
+}
+
+// settleStreamHoldLocked releases the hold when no start is running or scheduled to take it: an advance or skip whose
+// start bailed out, or that had nothing to start.
+func (s *Supervisor) settleStreamHoldLocked() {
+	if s.streamHold != nil && s.starting == nil && s.pendingStarts == 0 {
+		s.releaseStreamHoldLocked()
 	}
 }
 
