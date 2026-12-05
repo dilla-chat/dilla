@@ -3728,6 +3728,7 @@ mod gate_tests {
         let mut sent = Vec::new();
         for frame in &typing {
             let mut out = frame.clone();
+            // No probability given: the feeder's own detector takes it, as for an application's microphone.
             feeder.frame(&mut out, Voice::Unknown, false);
             sent.push(out);
         }
@@ -3822,6 +3823,7 @@ mod gate_tests {
         for frame in 0..200 {
             let mut samples = synth.keyboard(frame);
             assert!(!silent(&samples));
+            // No probability given: the feeder's own detector takes it, as for an application's microphone.
             if let Some(level) = feeder.frame(&mut samples, Voice::Unknown, false) {
                 levels.push(level);
             }

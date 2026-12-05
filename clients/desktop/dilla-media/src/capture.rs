@@ -3,8 +3,9 @@
 //! for `Standard`, the standard noise suppressor) and, for `Enhanced`, DeepFilterNet3 after it.
 //! The processed frames go to whoever feeds the call's `NativeAudioSource`
 //! ([`Mic::take_frames`]), each with RNNoise's voice probability for voice activity ([`crate::voice`]): of the processed
-//! frame for `Off` and `Standard`, of the frame ahead of DeepFilterNet3 for `Enhanced` (as the web client's
-//! deepfilter-worker.ts took it on the raw input).
+//! frame for `Off` and `Standard`, of the frame ahead of DeepFilterNet3 for `Enhanced`: after the audio processing
+//! module (echo cancellation, gain control, high-pass filter, no suppressor), as the web client's deepfilter-worker.ts
+//! took it on the browser's capture with its echo cancellation and gain control and without noise suppression.
 //!
 //! The device callback is real-time: it only writes the samples into a preallocated SPSC
 //! [`Ring`] (a full ring drops them: a stalled worker never blocks the callback). The worker
