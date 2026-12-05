@@ -185,8 +185,8 @@ verified (7) = [[user_id (bstr 16), umk_pub (bstr 32), verified (0 / 1), hlc_wal
 
 Each entry's stamp is the clock tick of the device that made the change, at that device's real time.
 A `null` value is a tombstone (a cleared setting, a lifted block). A device writes only the synced
-settings: `density`, `reduceMotion`, `notify.default`, `notify.sounds`, `keys.mute`, `keys.deafen`,
-`voice.pttChord`, and keys under `notify.mute.channel.` and `notify.mute.community.`. Per-device
+settings: `density`, `reduceMotion`, `notify.default`, `notify.sounds`, `notify.sound.voice`,
+`notify.sound.ring`, `keys.mute`, `keys.deafen`, `voice.pttChord`, and keys under `notify.mute.channel.` and `notify.mute.community.`. Per-device
 settings (other `voice.*`, `layout.*`, `keys.global*`, `notify.desktop`, `drafts.*`) are never
 written, stored or relayed. A key is at most 128 bytes and a value at most 1024.
 

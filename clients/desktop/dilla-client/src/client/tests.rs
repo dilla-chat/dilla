@@ -911,6 +911,7 @@ fn offline_client_on(rt: tokio::runtime::Runtime) -> (Client, tempfile::TempDir)
             upkeep: Upkeep::new(core, api, rt.handle().clone(), [1; 16], [2; 16]),
             self_removed: Arc::default(),
             blobs: Arc::default(),
+            sync_applier: crate::features::sync::Applier::default(),
             taps: Taps::default(),
         })
     };

@@ -78,6 +78,18 @@ impl Prefs {
             .and_then(|v| serde_json::from_value(v.clone()).ok())
     }
 
+    /// Every key that holds a text value, with it (account sync seeds the synced ones when it is turned on).
+    pub fn text_values(&self) -> Vec<(String, String)> {
+        let cache = self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache
+            .iter()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+            .collect()
+    }
+
     /// Writes `v` under `key`, keeping every other key in the file.
     pub fn set<T: Serialize>(&self, key: &str, v: &T) -> Result<(), PrefsError> {
         debug_assert!(

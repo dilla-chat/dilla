@@ -1211,6 +1211,9 @@ fn per_device_settings_are_refused() {
         "keys.mute",
         "voice.pttChord",
         "notify.mute.community.c1",
+        // The two sound switches that replaced `notify.sounds` (Task 8).
+        "notify.sound.voice",
+        "notify.sound.ring",
     ] {
         a.core
             .sync_setting_record(key, Some("1"), NOW_MS)
@@ -2543,5 +2546,40 @@ fn own_blocks_survive_a_flood() {
             .iter()
             .any(|r| r.0 == honest),
         "the own block stays in the body and the store"
+    );
+}
+
+/// Ruling R15: unblocking a synced-only block (a live synced entry for an unpinned user, no local
+/// row) lifts it here and records the tombstone, so the unblock reaches the other devices.
+#[test]
+fn unblocking_a_synced_only_block_records_the_tombstone() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    ship(
+        &mut b,
+        &mut a,
+        BLOCKS,
+        1,
+        &blocks_body(&[(PEER, NOW_MS, 0, Some(NOW))]),
+        NOW_MS + 1,
+    )
+    .expect("apply")
+    .expect("above the floor");
+    assert_eq!(blocked(&a), vec![PEER], "the synced block gates");
+    assert_eq!(local_blocks(&a), Vec::<[u8; 16]>::new(), "no local row");
+    a.core.unblock_user(&PEER, NOW + 5).expect("unblock");
+    assert_eq!(blocked(&a), Vec::<[u8; 16]>::new(), "the block is lifted");
+    assert_eq!(
+        blocks_rows(&a.core.account_section_body(BLOCKS).expect("body")),
+        vec![(PEER, NOW_MS + 5000, 0, None)],
+        "the body carries the tombstone"
+    );
+    // Unblocking someone blocked neither here nor by sync records nothing.
+    let stranger = [0x78; 16];
+    a.core.unblock_user(&stranger, NOW + 6).expect("unblock");
+    assert!(
+        blocks_rows(&a.core.account_section_body(BLOCKS).expect("body"))
+            .iter()
+            .all(|r| r.0 != stranger),
+        "no tombstone for a user who was not blocked"
     );
 }

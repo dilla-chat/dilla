@@ -29,6 +29,7 @@ pub mod roles;
 pub mod search;
 pub mod server_admin;
 pub mod signup;
+pub mod sync;
 pub mod threads;
 pub mod trust;
 pub mod utilities;

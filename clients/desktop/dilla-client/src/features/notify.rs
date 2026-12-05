@@ -999,6 +999,18 @@ impl Drop for NotifyTask {
 
 // ---- the handle -----------------------------------------------------------------------------------------------------
 
+/// Writes a notification preference (`None` removes it) and redraws: the setters' path, and the path a synced value
+/// takes ([`crate::features::sync`]), which records nothing.
+pub(crate) fn write_pref(inner: &Inner, key: &str, value: Option<&str>) -> Result<(), PrefsError> {
+    match value {
+        Some(v) => inner.prefs().set(key, &v.to_owned())?,
+        None => inner.prefs().remove(key)?,
+    }
+    // The screens redraw on a state change.
+    inner.publish(|s| s.notify.revision += 1);
+    Ok(())
+}
+
 /// The notify area's handle for notify: cheap to clone, no I/O on construction.
 #[derive(Clone)]
 pub struct Notify {
@@ -1030,13 +1042,10 @@ impl Notify {
         total_badge(&self.inner.snapshot(), self.inner.prefs())
     }
 
+    /// A setter's write: the preference, then (for a synced one) its record for the account.
     fn write(&self, key: &str, value: Option<&str>) -> Result<(), PrefsError> {
-        match value {
-            Some(v) => self.inner.prefs().set(key, &v.to_owned())?,
-            None => self.inner.prefs().remove(key)?,
-        }
-        // The screens redraw on a state change.
-        self.inner.publish(|s| s.notify.revision += 1);
+        write_pref(&self.inner, key, value)?;
+        crate::features::sync::record_pref(&self.inner, key);
         Ok(())
     }
 

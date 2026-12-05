@@ -213,6 +213,22 @@ impl Upkeep {
         }
     }
 
+    /// Sync was turned on with the recovery key (this device holds K_backup now): the engine starts, and its start
+    /// fetches the account's record at once. An engine already running fetches instead.
+    pub(crate) fn sync_turned_on(&self, sink: Arc<dyn SyncSink>) {
+        let mut slot = lock(&self.sync);
+        if let Some(engine) = slot.as_ref() {
+            engine.fetch();
+        } else if !self.stopped() {
+            *slot = Some(SyncEngine::start_reporting(
+                self.core.clone(),
+                Arc::new(self.live()),
+                sink,
+                self.sync_report.clone(),
+            ));
+        }
+    }
+
     /// The account record's sync status ([`SyncStatus::Off`] until a device that holds K_backup starts it).
     pub(crate) fn sync_status(&self) -> SyncStatus {
         self.sync_report.borrow().status.clone()

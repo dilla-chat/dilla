@@ -19,10 +19,14 @@ use dilla_client::account::backups::{
     BackupError, BackupPort, IndexRow, OwnList, ReadyPort, Sealed, Versioned,
 };
 use dilla_client::account::sync::{NoSink, SYNC_TICK, SyncEngine};
+use dilla_client::features::notify::{DefaultChoice, is_muted};
+use dilla_client::features::sync::SyncError;
+use dilla_client::features::voice_prefs::Setting;
 use dilla_client::http::routes::{self as r, NoBody};
 use dilla_client::http::{AuthToken, ReqwestHttp};
 use dilla_client::seams::Http;
 use dilla_client::state::account::{SyncReport, SyncStatus};
+use dilla_client::state::profile::DensitySetting;
 use dilla_client::state::{AppState, ChannelId, CommunityId, UserId};
 use dilla_client::sync::GroupRow;
 use dilla_client::sync::api::{ApiError, CoreHandle};
@@ -701,10 +705,8 @@ async fn two_devices_writing_at_once_both_keep_their_change() {
         .await
         .unwrap()
         .expect("a blocks bjorn");
-    // Task 8 wires the mute setter to the record; the core's own call stands in for it here.
-    lock(&b.core_handle())
-        .sync_setting_record(&mute, Some("1"), now_ms())
-        .unwrap();
+    b.notify().set_channel_muted(ch, true).unwrap();
+    b.sync().settled().await.unwrap();
     a.sync_tick_now();
     b.sync_tick_now();
 
@@ -948,6 +950,197 @@ async fn a_kind_last_written_by_a_revoked_device_is_rewritten() {
         Some(served + 1),
         "a wrote over the revoked device's copy at the served version + 1"
     );
+}
+
+// ---- Task 8: synced settings applied here, and turning sync on ----------------------------------------------------
+
+/// The instance prefs value of `key` on `client`.
+fn pref(client: &Client, key: &str) -> Option<String> {
+    client.prefs().get::<String>(key)
+}
+
+/// Deletes K_backup from `person`'s store: the device is one an older release enrolled, and sync is off on it.
+fn forget_k_backup(person: &Person) {
+    let conn = dilla_client::store::open_connection(&person.cfg, person.kc.as_ref()).unwrap();
+    lock(&conn)
+        .execute("DELETE FROM app_meta WHERE k = 'k_backup'", [])
+        .unwrap();
+}
+
+/// A mutes #general and uploads; B, on the op 13 nudge alone, has #general muted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_synced_mute_mutes_the_channel_here() {
+    let (host, mut ada, _bjorn, c) = people("sync-mute").await;
+    let (b, _root) = second_device(&host, &mut ada, "sync-mute").await;
+    let a = start(&ada).await;
+    let ch = general(&a, c).await;
+    general(&b, c).await;
+    a.open_channel(ch).await.unwrap().expect("a opens #general");
+    b.open_channel(ch).await.unwrap().expect("b opens #general");
+    for client in [&a, &b] {
+        tokio::time::timeout(WAIT, client.sync_reports().wait_for(|r| r.passes >= 1))
+            .await
+            .expect("the first fetch ran")
+            .unwrap();
+    }
+    let prefs = b.prefs();
+    assert!(!is_muted(&prefs, ch, Some(CommunityId(c))));
+
+    a.notify().set_channel_muted(ch, true).unwrap();
+    a.sync().settled().await.unwrap();
+    upload_now(&a).await;
+    wait_for(&b, WAIT, "b to have #general muted", |_| {
+        is_muted(&prefs, ch, Some(CommunityId(c)))
+    })
+    .await;
+}
+
+/// B applies A's synced settings without recording them again: B records nothing, and its settings section stays
+/// clean, while A recorded each change once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn applying_a_synced_setting_does_not_record_it_again() {
+    let (host, mut ada, _bjorn, c) = people("sync-echo").await;
+    let (b, _root) = second_device(&host, &mut ada, "sync-echo").await;
+    let a = start(&ada).await;
+    let ch = general(&a, c).await;
+    general(&b, c).await;
+    a.open_channel(ch).await.unwrap().expect("a opens #general");
+    b.open_channel(ch).await.unwrap().expect("b opens #general");
+    for client in [&a, &b] {
+        tokio::time::timeout(WAIT, client.sync_reports().wait_for(|r| r.passes >= 1))
+            .await
+            .expect("the first fetch ran")
+            .unwrap();
+    }
+
+    a.notify().set_channel_muted(ch, true).unwrap();
+    a.notify().set_default(DefaultChoice::Nothing).unwrap();
+    a.profile()
+        .set_density(DensitySetting::Compact)
+        .await
+        .unwrap()
+        .expect("a sets compact");
+    a.voice_prefs()
+        .set(Setting::PttChord(Some("ctrl-space".into())))
+        .unwrap();
+    a.sync().settled().await.unwrap();
+    assert_eq!(a.sync().setting_records(), 4, "a recorded each change once");
+    upload_now(&a).await;
+
+    let mute = format!("notify.mute.channel.{}", ch.hex());
+    let s = wait_for(&b, WAIT, "b to apply a's settings", |s| {
+        s.profile.density == DensitySetting::Compact
+            && pref(&b, &mute).as_deref() == Some("1")
+            && pref(&b, "notify.default").as_deref() == Some("nothing")
+            && pref(&b, "voice.pttChord").as_deref() == Some("ctrl-space")
+    })
+    .await;
+    assert_eq!(s.profile.density, DensitySetting::Compact);
+    b.sync().settled().await.unwrap();
+    assert_eq!(
+        b.sync().setting_records(),
+        0,
+        "b records nothing it applied"
+    );
+    assert!(
+        !dirty(&b.core_handle()).contains(&SETTINGS),
+        "b's settings section is not dirty"
+    );
+}
+
+/// A device an older release enrolled (no K_backup): a short key and a wrong key are refused with their codes, and
+/// sync stays off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn turning_sync_on_with_a_wrong_key_says_so_and_stays_off() {
+    let (_host, ada, bjorn, _c) = people("sync-wrong").await;
+    forget_k_backup(&ada);
+    let a = start(&ada).await;
+    tokio::time::timeout(WAIT, a.sync_reports().wait_for(|r| r.readies >= 1))
+        .await
+        .expect("the first ready's backup pass decided")
+        .unwrap();
+    assert_eq!(a.sync().status(), SyncStatus::Off);
+
+    assert_eq!(
+        a.sync().turn_on("ABCD-EFGH").await.unwrap(),
+        Err(SyncError::KeyLength)
+    );
+    // Björn's key is well formed, but it does not open Ada's state object.
+    assert_eq!(
+        a.sync().turn_on(&bjorn.recovery_key).await.unwrap(),
+        Err(SyncError::WrongKey)
+    );
+    assert_eq!(SyncError::WrongKey.to_string(), "E_RECOVERY_KEY");
+    assert_eq!(a.sync().status(), SyncStatus::Off);
+    assert!(
+        !lock(&a.core_handle()).k_backup_held().unwrap(),
+        "no key kept"
+    );
+    a.sync().sync_now();
+    assert_eq!(a.sync_reports().borrow().passes, 0, "no pass ever ran");
+}
+
+/// A device without K_backup turns sync on with the recovery key: the account's record is fetched at once (no nudge,
+/// no tick) and applied, the account's newer settings win over the ones this device held, and a setting only this
+/// device held joins the record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn turning_sync_on_pulls_the_record_at_once() {
+    let (host, mut ada, _bjorn, c) = people("sync-on").await;
+    let (b, _root) = second_device(&host, &mut ada, "sync-on").await;
+    let ch = general(&b, c).await;
+    b.open_channel(ch).await.unwrap().expect("b opens #general");
+    tokio::time::timeout(WAIT, b.sync_reports().wait_for(|r| r.passes >= 1))
+        .await
+        .expect("b's first fetch ran")
+        .unwrap();
+    b.notify().set_channel_muted(ch, true).unwrap();
+    b.notify().set_default(DefaultChoice::Nothing).unwrap();
+    b.sync().settled().await.unwrap();
+    upload_now(&b).await;
+
+    forget_k_backup(&ada);
+    let a = start(&ada).await;
+    general(&a, c).await;
+    a.open_channel(ch).await.unwrap().expect("a opens #general");
+    tokio::time::timeout(WAIT, a.sync_reports().wait_for(|r| r.readies >= 1))
+        .await
+        .expect("the first ready's backup pass decided")
+        .unwrap();
+    assert_eq!(a.sync().status(), SyncStatus::Off);
+    // Set while sync is off: the account's newer default must win over it; the push-to-talk key is this device's own.
+    a.notify().set_default(DefaultChoice::Everything).unwrap();
+    a.voice_prefs()
+        .set(Setting::PttChord(Some("ctrl-space".into())))
+        .unwrap();
+    a.sync().settled().await.unwrap();
+    assert_eq!(
+        a.sync().setting_records(),
+        0,
+        "nothing is recorded while off"
+    );
+
+    a.sync()
+        .turn_on(&ada.recovery_key.to_lowercase())
+        .await
+        .unwrap()
+        .expect("sync turns on");
+    let prefs = a.prefs();
+    wait_for(&a, WAIT, "a to apply the account's record", |_| {
+        is_muted(&prefs, ch, Some(CommunityId(c)))
+            && prefs.get::<String>("notify.default").as_deref() == Some("nothing")
+    })
+    .await;
+    assert_ne!(a.sync().status(), SyncStatus::Off);
+    assert_eq!(
+        setting(&a.core_handle(), "voice.pttChord"),
+        Some(Some("ctrl-space".into())),
+        "the device's own setting joins the record"
+    );
+    assert_eq!(pref(&a, "voice.pttChord").as_deref(), Some("ctrl-space"));
 }
 
 /// The version of the instance's copy of section `kind`, `None` when none is stored.

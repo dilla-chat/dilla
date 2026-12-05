@@ -721,6 +721,8 @@ pub const SYNCED_SETTINGS: &[&str] = &[
     "reduceMotion",
     "notify.default",
     "notify.sounds",
+    "notify.sound.voice",
+    "notify.sound.ring",
     "keys.mute",
     "keys.deafen",
     "voice.pttChord",
@@ -835,6 +837,15 @@ fn record_entry(
 /// A block entry's value: `since`, 8 bytes big-endian; `None` (an unblock) is a tombstone.
 fn block_value(since: Option<u64>) -> Option<[u8; 8]> {
     since.map(u64::to_be_bytes)
+}
+
+/// Whether the stored synced entry for `user` is a live block (a synced-only block gates through
+/// `synced_live_blocks` without a local row, so an unblock must tombstone it).
+pub(super) fn synced_block_live(
+    c: &rusqlite::Connection,
+    user: &[u8; 16],
+) -> Result<bool, StorageError> {
+    Ok(matches!(entry(c, BLOCKS, user)?, Some((_, _, Some(_)))))
 }
 
 /// Records a local block (`since`) or unblock (`None`) of `user` at Unix seconds `now`.

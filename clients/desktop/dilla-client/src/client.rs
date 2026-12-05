@@ -235,8 +235,9 @@ struct Hooks {
     inner: Arc<OnceLock<Weak<Inner>>>,
 }
 
-/// What the account record's sync ([`crate::account::sync::SyncEngine`]) tells the client a fetched section changed:
-/// read markers moved, so every group's badges are read again. Synced settings are applied by Task 8's sync feature.
+/// What the account record's sync ([`crate::account::sync::SyncEngine`]) tells the client a fetched section changed,
+/// handed to the sync area's worker ([`crate::features::sync::on_applied`]): synced settings are applied, and the
+/// badges, the block list or the trust slice are read again.
 pub(crate) struct AccountSyncSink {
     inner: Weak<Inner>,
 }
@@ -250,26 +251,20 @@ impl AccountSyncSink {
 }
 
 impl crate::account::sync::SyncSink for AccountSyncSink {
-    fn applied(&self, kind: u8, _changed: &[u8]) {
-        if kind != crate::account::sync::READ {
-            return;
+    fn applied(&self, kind: u8, changed: &[u8]) {
+        if let Some(inner) = self.inner.upgrade() {
+            crate::features::sync::on_applied(&inner, kind, changed.to_vec());
         }
-        let Some(inner) = self.inner.upgrade() else {
-            return;
-        };
-        let me = inner.clone();
-        drop(inner.spawn(async move {
-            for row in me.engine.groups().await {
-                me.reread(row.group_id);
-            }
-            Ok(())
-        }));
     }
 }
 
 impl SyncHooks for Hooks {
     fn group_changed(&self, group: [u8; 16]) {
         let _ = self.tx.send(Update::Group(group));
+        // A group seen for the first time may be the channel a synced mute waits for.
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            crate::features::sync::group_seen(&inner, group);
+        }
     }
     fn account_changed(&self) {
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
@@ -278,6 +273,12 @@ impl SyncHooks for Hooks {
     }
     fn membership(&self, group: [u8; 16], status: Membership) {
         let _ = self.tx.send(Update::Membership(group, status));
+        // A group this device is in again (a rejoin) gets the synced mutes the core kept for it.
+        if status == Membership::Member
+            && let Some(inner) = self.inner.get().and_then(Weak::upgrade)
+        {
+            crate::features::sync::group_joined(&inner);
+        }
     }
     fn trust_changed(&self) {}
     fn connection(&self, event: ConnectionEvent) {
@@ -392,6 +393,8 @@ pub(crate) struct Inner {
     self_removed: Arc<Mutex<SelfRemoved>>,
     /// The stored attachment objects this session fetched (`features::attachments::BlobCache`).
     blobs: Arc<crate::features::attachments::BlobCache>,
+    /// The account record's settings: recorded and applied in order (`features::sync`).
+    sync_applier: crate::features::sync::Applier,
     #[cfg_attr(
         not(feature = "testing"),
         allow(
@@ -622,6 +625,7 @@ impl Client {
             upkeep: upkeep.clone(),
             self_removed: self_removed.clone(),
             blobs: Arc::default(),
+            sync_applier: crate::features::sync::Applier::default(),
             taps: taps.clone(),
         });
         let _ = area_inner.set(Arc::downgrade(&inner));
@@ -1187,6 +1191,10 @@ impl Inner {
 
     pub(crate) fn upkeep(&self) -> &Arc<Upkeep> {
         &self.upkeep
+    }
+
+    pub(crate) fn sync_applier(&self) -> &crate::features::sync::Applier {
+        &self.sync_applier
     }
 
     /// The channel's text group, opened.

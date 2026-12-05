@@ -814,7 +814,8 @@ impl ClientCore {
     }
 
     /// Lifts a block at Unix seconds `now`; unblocking a user who is not blocked is a no-op. A
-    /// lifted block is recorded for account sync (protocol/06 § Account record).
+    /// lifted block is recorded for account sync (protocol/06 § Account record), a synced-only
+    /// block (a live synced entry and no local row) included: its tombstone is what lifts it.
     pub fn unblock_user(&mut self, user: &[u8; 16], now: u64) -> Result<(), ClientError> {
         self.own()?;
         let now = checked("now", now)?;
@@ -824,7 +825,7 @@ impl ClientCore {
                     "DELETE FROM app_blocked_users WHERE user_id = ?1",
                     [user.as_slice()],
                 )?;
-                if removed > 0 {
+                if removed > 0 || account_record::synced_block_live(c, user)? {
                     account_record::record_block(c, user, None, now as u64)?;
                 }
                 Ok(())

@@ -609,6 +609,16 @@ pub(crate) async fn publish_trust(inner: &Arc<Inner>) -> Result<(), ClientError>
     Ok(())
 }
 
+/// An account sync merge of the verifications section changed what the core holds verified (a verification made on
+/// another device, or a key change that un-verified): the trust slice and the open timelines are read again, as after
+/// [`Trust::verify`].
+pub(crate) async fn after_merge(inner: &Arc<Inner>) {
+    if let Err(e) = publish_trust(inner).await {
+        log::warn!("sync: the trust slice was not read again: {e}");
+    }
+    republish_timelines(inner).await;
+}
+
 /// After a verification the core released what the user's leaves held: every timeline this device shows is read again
 /// from the core (controller.ts reads every open timeline again when the trust generation moved).
 async fn republish_timelines(inner: &Arc<Inner>) {

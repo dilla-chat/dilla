@@ -314,14 +314,46 @@ impl Profile {
     ) -> oneshot::Receiver<Result<(), ClientError>> {
         let inner = self.inner.clone();
         self.inner.spawn(async move {
-            try_core(inner.engine().core(), move |c| c.setting_put(key, value))
-                .await
-                .map_err(|_| ClientError::Sync("E_CORE_POISONED".into()))?
-                .map_err(|e| ClientError::Sync(e.code.to_owned()))?;
+            // Kept and, on a device that syncs, recorded for the account in one core call.
+            let recorded = try_core(inner.engine().core(), move |c| {
+                c.setting_put(key, value)?;
+                crate::features::sync::record_in(c, key, value)
+            })
+            .await
+            .map_err(|_| ClientError::Sync("E_CORE_POISONED".into()))?
+            .map_err(|e| ClientError::Sync(e.code.to_owned()))?;
+            if recorded {
+                crate::features::sync::noted_record(&inner);
+            }
             inner.publish(apply);
             Ok(())
         })
     }
+}
+
+/// A synced appearance setting (`density`, `reduceMotion`) applied here: kept in the store as its setter keeps it
+/// (`None` back to the default), never recorded again, and the slice published from what the store then holds.
+pub(crate) async fn apply_synced(
+    inner: &Arc<Inner>,
+    key: &'static str,
+    value: Option<&'static str>,
+) -> Result<(), ClientError> {
+    let raw = try_core(inner.engine().core(), move |c| {
+        match value {
+            Some(v) => c.setting_put(key, v)?,
+            None => c.setting_delete(key)?,
+        }
+        c.settings()
+    })
+    .await
+    .map_err(|_| ClientError::Sync("E_CORE_POISONED".into()))?
+    .map_err(|e| ClientError::Sync(e.code.to_owned()))?;
+    let (density, motion) = appearance_of(&raw);
+    inner.publish(move |s| {
+        s.profile.density = density;
+        s.profile.reduce_motion = motion;
+    });
+    Ok(())
 }
 
 #[cfg(test)]
