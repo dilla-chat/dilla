@@ -162,8 +162,10 @@ impl Upkeep {
         let pass = backups::after_ready(&port, &self.confirmed_root).await;
         if matches!(pass.outcome, Ok(AfterReady::Listed { .. })) {
             self.sync_after_ready(sink).await;
+            // Counted only once this ready decided whether the device syncs: a ready whose own-list refresh failed
+            // decided nothing, and must not read as "sync is off" (the prompt to turn it on).
+            self.sync_report.send_modify(|r| r.readies += 1);
         }
-        self.sync_report.send_modify(|r| r.readies += 1);
         match &pass.ensured {
             Ok(()) => self.root_mismatch.store(false, Ordering::Release),
             Err(BackupError::RootMismatch) => self.root_mismatch.store(true, Ordering::Release),
@@ -187,7 +189,9 @@ impl Upkeep {
     }
 
     /// The account record's sync after a ready pass that found this device listed: started on its first, nudged to
-    /// fetch on every later one. Only a device that holds K_backup syncs; any other stays [`SyncStatus::Off`].
+    /// fetch on every later one. Only a device that holds K_backup syncs; any other stays [`SyncStatus::Off`]. Before
+    /// the engine first starts, the sink seeds the synced preferences this device holds, once per store
+    /// ([`SyncSink::seed`]): a device that kept K_backup at signup or recovery never went through turning sync on.
     async fn sync_after_ready(&self, sink: Arc<dyn SyncSink>) {
         if let Some(engine) = lock(&self.sync).as_ref() {
             engine.fetch();
@@ -199,6 +203,14 @@ impl Upkeep {
         );
         if !held {
             return;
+        }
+        // Before the engine's first fetch, so the account's entries never shadow what this device held.
+        let seeding = sink.clone();
+        if let Err(code) = try_core(&self.core, move |c| seeding.seed(c))
+            .await
+            .unwrap_or_else(|_| Err("E_CORE_POISONED".to_owned()))
+        {
+            log::warn!("sync: the device's settings were not all seeded: {code}");
         }
         let mut slot = lock(&self.sync);
         // Checked under the slot's lock: `stop` marks the upkeep stopped before it takes the slot, so an engine is
@@ -246,7 +258,15 @@ impl Upkeep {
         }
     }
 
-    /// An upload pass now, as the tick would run it (nothing when sync is off).
+    /// The person's "Sync now": a fetch, then an upload pass, at once (nothing when sync is off).
+    pub(crate) fn sync_now(&self) {
+        if let Some(engine) = lock(&self.sync).as_ref() {
+            engine.sync_now();
+        }
+    }
+
+    /// Feature `testing`: an upload pass now, as the tick would run it (nothing when sync is off).
+    #[cfg(feature = "testing")]
     pub(crate) fn sync_tick_now(&self) {
         if let Some(engine) = lock(&self.sync).as_ref() {
             engine.tick_now();

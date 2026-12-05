@@ -639,6 +639,89 @@ async fn a_newer_copy_that_does_not_open_is_never_written_over() {
     .await;
 }
 
+/// Final review I2, ruling R28: the instance is restored to an older copy (below the floor this device took). The copy
+/// is refused, never merged, and the status says so (`Failed`, not `Idle`); this device's change made meanwhile stays
+/// dirty, and the next tick writes the kind until a copy lands above the floor: empty bodies at or below it, then this
+/// device's state, which the other device opens.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_rolled_back_instance_is_written_over_above_the_floor() {
+    let (_host, _ada, _bjorn, core, _group, _seqs, other) =
+        halted_core("sync-rollback", 1, true).await;
+    let other_core = other.unwrap();
+    let fake = Arc::new(Fake::default());
+    on_paused_clock(move || async move {
+        let (engine, start) = flushed(&core, &fake).await;
+        let base = fake.version(BLOCKS).unwrap_or(0);
+        // The other device's copies at base + 1 (kept, as a backup holds it) and base + 4 (stored).
+        let seal = |version: u64| {
+            let mut c = lock(&other_core);
+            c.block_user(&[0x40 + version as u8; 16], now_s()).unwrap();
+            let body = c.account_section_body(BLOCKS).unwrap();
+            c.account_section_seal(BLOCKS, version, &body, now_ms())
+                .unwrap()
+        };
+        let old = seal(base + 1);
+        let newer = seal(base + 4);
+        fake.store(BLOCKS, newer, base + 4);
+        let before = engine.report().borrow().passes;
+        engine.fetch();
+        passed(&engine, before).await;
+        assert_eq!(
+            lock(&core).account_section_floor(BLOCKS).unwrap(),
+            Some(base + 4)
+        );
+
+        // The instance is restored: it serves the older copy again.
+        fake.store(BLOCKS, old, base + 1);
+        lock(&core).block_user(&[9; 16], now_s()).unwrap();
+        let before = engine.report().borrow().passes;
+        engine.fetch();
+        let report = passed(&engine, before).await;
+        assert_eq!(
+            report.status,
+            SyncStatus::Failed("E_CORE_ROLLBACK".into()),
+            "a rollback is never silent"
+        );
+        assert_eq!(
+            dirty(&core),
+            vec![BLOCKS],
+            "the change made meanwhile waits"
+        );
+        fake.take_log();
+        let puts_before = lock(&fake.puts).len();
+
+        let report = tick(&engine, start).await;
+        assert!(
+            matches!(report.status, SyncStatus::Idle { .. }),
+            "{report:?}"
+        );
+        assert_eq!(
+            fake_puts(&fake.take_log(), BLOCKS),
+            vec![200; 4],
+            "base + 2 to base + 4 below the floor, then base + 5 above it"
+        );
+        let sizes: Vec<usize> = lock(&fake.puts)[puts_before..]
+            .iter()
+            .map(|(_, o, _)| sealed_len(o))
+            .collect();
+        assert_eq!(sizes.len(), 4);
+        assert_eq!(&sizes[..3], &[4096; 3], "the climb carries empty bodies");
+        assert!(dirty(&core).is_empty(), "uploaded once above the floor");
+        assert_eq!(fake.version(BLOCKS), Some(base + 5));
+        let (object, version) = lock(&fake.sections).get(&BLOCKS).cloned().unwrap();
+        lock(&other_core)
+            .account_section_apply(BLOCKS, &object, version, now_ms())
+            .unwrap()
+            .expect("above the other device's floor");
+        assert!(
+            holds_user(&lock(&other_core).blocked_users().unwrap(), &[9; 16]),
+            "the other device takes this device's change"
+        );
+    })
+    .await;
+}
+
 // ---- real instance tests -------------------------------------------------------------------------------------------
 
 /// Waits (at most [`WAIT`]) until `pred` holds after one of `client`'s sync passes.
@@ -683,11 +766,13 @@ fn blocks(core: &CoreHandle, user: &[u8; 16]) -> bool {
     holds_user(&lock(core).blocked_users().unwrap(), user)
 }
 
-/// Review Focus 5: A blocks Björn and B mutes #general in the same tick; both end with both.
+/// Review Focus 5 (final review Minor 11): A mutes #general and B changes the notification default in the same tick,
+/// both in the settings section. B writes without having fetched A's copy, so the instance's compare-and-swap refuses
+/// it (a real 409); B merges A's copy and writes again, and both end with both changes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn two_devices_writing_at_once_both_keep_their_change() {
-    let (host, mut ada, bjorn, c) = people("sync-both").await;
+    let (host, mut ada, _bjorn, c) = people("sync-both").await;
     let (b, _root) = second_device(&host, &mut ada, "sync-both").await;
     let a = start(&ada).await;
     let ch = general(&a, c).await;
@@ -698,25 +783,168 @@ async fn two_devices_writing_at_once_both_keep_their_change() {
             .expect("the first fetch ran")
             .unwrap();
     }
+    let http = ReqwestHttp::new(
+        url::Url::parse(&host.public).unwrap(),
+        AuthToken::new(ada.token.as_str()),
+    )
+    .unwrap();
+    assert_eq!(section_version(&http, SETTINGS).await, None);
+    b.sync_hold_nudges(true);
 
     let mute = format!("notify.mute.channel.{}", ch.hex());
-    a.blocks()
-        .block(UserId(bjorn.user_id))
-        .await
-        .unwrap()
-        .expect("a blocks bjorn");
-    b.notify().set_channel_muted(ch, true).unwrap();
-    b.sync().settled().await.unwrap();
-    a.sync_tick_now();
-    b.sync_tick_now();
+    a.notify().set_channel_muted(ch, true).unwrap();
+    b.notify().set_default(DefaultChoice::Nothing).unwrap();
+    for client in [&a, &b] {
+        client.sync().settled().await.unwrap();
+    }
+    upload_now(&a).await;
+    assert_eq!(
+        section_version(&http, SETTINGS).await,
+        Some(1),
+        "a wrote first"
+    );
+    // B has not fetched A's copy: it writes with If-None-Match *, is refused, merges A's copy and writes again.
+    upload_now(&b).await;
+    assert_eq!(
+        section_version(&http, SETTINGS).await,
+        Some(2),
+        "b wrote over a's copy after the 409"
+    );
 
+    b.sync_hold_nudges(false);
     let (ca, cb) = (a.core_handle(), b.core_handle());
     for (who, client, core) in [("a", &a, &ca), ("b", &b, &cb)] {
         after_passes(client, &format!("{who} to hold both changes"), || {
-            blocks(core, &bjorn.user_id) && setting(core, &mute) == Some(Some("1".into()))
+            setting(core, &mute) == Some(Some("1".into()))
+                && setting(core, "notify.default") == Some(Some("nothing".into()))
         })
         .await;
     }
+}
+
+/// Final review C1 + I3: a device upgraded from a release before account sync, which kept K_backup (signup or recovery
+/// since alpha.11), holds a block, a verification and a channel mute from before sync. When its engine first starts,
+/// they are seeded and reach the other device, and its own pre-existing mute joins the account's record instead of
+/// being replaced by it (the other device's earlier change stays too).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn what_a_device_held_before_sync_reaches_the_other_device() {
+    let (host, mut ada, bjorn, c) = people("sync-seed").await;
+    let (b, _root) = second_device(&host, &mut ada, "sync-seed").await;
+    let bjorn_id = UserId(bjorn.user_id);
+
+    // A runs as an older release did: no sync (K_backup set aside), nothing recorded for the account.
+    let k_backup: Vec<u8> = {
+        let conn = dilla_client::store::open_connection(&ada.cfg, ada.kc.as_ref()).unwrap();
+        let c = lock(&conn);
+        let v = c
+            .query_row("SELECT v FROM app_meta WHERE k = 'k_backup'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        c.execute("DELETE FROM app_meta WHERE k = 'k_backup'", [])
+            .unwrap();
+        v
+    };
+    let a = start(&ada).await;
+    let ch = general(&a, c).await;
+    general(&b, c).await;
+    a.open_channel(ch).await.unwrap().expect("a opens #general");
+    b.open_channel(ch).await.unwrap().expect("b opens #general");
+    a.trust().start();
+    b.trust().start();
+    // Björn posts, so both devices pin his key.
+    let poster = start(&bjorn).await;
+    general(&poster, c).await;
+    poster
+        .open_channel(ch)
+        .await
+        .unwrap()
+        .expect("bjorn opens #general");
+    let hello = ["hello".to_owned()];
+    posts(&a, &poster, ch, &hello).await;
+    wait_for(&b, WAIT, "b to pin bjorn", |s| {
+        seq_of(s, ch, "hello").is_some() && s.trust.contact(bjorn_id).is_some()
+    })
+    .await;
+    let s = wait_for(&a, WAIT, "a to pin bjorn", |s| {
+        s.trust.contact(bjorn_id).is_some()
+    })
+    .await;
+    let umk = s.trust.contact(bjorn_id).unwrap().umk.clone();
+    a.trust()
+        .verify(bjorn_id, umk)
+        .await
+        .unwrap()
+        .expect("a verifies bjorn");
+    a.blocks()
+        .block(bjorn_id)
+        .await
+        .unwrap()
+        .expect("a blocks bjorn");
+    a.notify().set_channel_muted(ch, true).unwrap();
+    a.sync().settled().await.unwrap();
+    assert_eq!(a.sync().setting_records(), 0, "nothing recorded while off");
+    a.halt();
+    drop(a);
+
+    // Meanwhile B changes a setting of the account's.
+    tokio::time::timeout(WAIT, b.sync_reports().wait_for(|r| r.passes >= 1))
+        .await
+        .expect("b's first fetch ran")
+        .unwrap();
+    b.notify().set_default(DefaultChoice::Nothing).unwrap();
+    b.sync().settled().await.unwrap();
+    upload_now(&b).await;
+
+    // The upgrade: the store holds no account entry (as a release before sync left it), and K_backup again.
+    {
+        let conn = dilla_client::store::open_connection(&ada.cfg, ada.kc.as_ref()).unwrap();
+        let c = lock(&conn);
+        c.execute_batch(
+            "DELETE FROM app_sync_keys; DELETE FROM app_sync_dirty; \
+             DELETE FROM app_meta WHERE k IN ('sync_keys_v1', 'sync_settings_seeded_v1');",
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO app_meta (k, v) VALUES ('k_backup', ?1)",
+            [&k_backup],
+        )
+        .unwrap();
+    }
+    let a = start(&ada).await;
+    general(&a, c).await;
+    let prefs = a.prefs();
+    wait_for(&a, WAIT, "a to take b's earlier change", |_| {
+        prefs.get::<String>("notify.default").as_deref() == Some("nothing")
+    })
+    .await;
+    upload_now(&a).await;
+
+    let (mute, cb) = (format!("notify.mute.channel.{}", ch.hex()), b.core_handle());
+    let b_prefs = b.prefs();
+    wait_for(
+        &b,
+        WAIT,
+        "b to hold a's block, verification and mute",
+        |s| {
+            blocks(&cb, &bjorn.user_id)
+                && s.trust.contact(bjorn_id).is_some_and(|t| t.verified)
+                && is_muted(&b_prefs, ch, Some(CommunityId(c)))
+        },
+    )
+    .await;
+    assert_eq!(
+        setting(&a.core_handle(), &mute),
+        Some(Some("1".into())),
+        "a's own mute is in its record"
+    );
+    assert!(is_muted(&prefs, ch, Some(CommunityId(c))), "and still on a");
+    assert_eq!(
+        prefs.get::<String>("notify.default").as_deref(),
+        Some("nothing"),
+        "b's change stays"
+    );
 }
 
 /// A reads #general; after A's tick, B's unread for it is 0, on the op 13 nudge alone.
@@ -851,12 +1079,13 @@ async fn two_devices_changing_one_section_at_once_both_keep_their_change() {
     .await;
 }
 
-/// Runs an upload pass of `client` now and waits for it to end.
+/// Runs an upload pass of `client` now and waits for that upload pass to end (a fetch pass that ends first, a ready's or
+/// a nudge's, does not count).
 async fn upload_now(client: &Client) {
     let mut reports = client.sync_reports();
-    let passes = reports.borrow_and_update().passes;
+    let uploads = reports.borrow_and_update().uploads;
     client.sync_tick_now();
-    tokio::time::timeout(WAIT, reports.wait_for(|r| r.passes > passes))
+    tokio::time::timeout(WAIT, reports.wait_for(|r| r.uploads > uploads))
         .await
         .expect("the upload pass ended")
         .unwrap();

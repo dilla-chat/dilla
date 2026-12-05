@@ -95,9 +95,10 @@ impl Sync {
         rx
     }
 
-    /// An upload pass now, as the next tick would run it (nothing while sync is off).
+    /// The "Sync now" button: checks for other devices' changes (a fetch) and uploads this device's (an upload pass),
+    /// at once (nothing while sync is off).
     pub fn sync_now(&self) {
-        self.inner.upkeep().sync_tick_now();
+        self.inner.upkeep().sync_now();
     }
 
     /// The desktop set the app's mute or deafen key ([`VoiceKeys::apply`] on the device's prefs; `None`: its default):
@@ -191,8 +192,8 @@ async fn turn_on(inner: &Arc<Inner>, typed: Zeroizing<String>) -> Result<(), Syn
             }
         })?;
         drop(key);
-        // The key is kept: sync is on from here, and a seed that fails only leaves that setting out.
-        Ok(seed(c, &prefs, device.as_ref()))
+        // The key is kept: sync is on from here, and a seed that fails only leaves these settings out.
+        Ok(seed(c, &prefs, device.as_ref(), false))
     })
     .await
     .map_err(|_| SyncError::Core("E_CORE_POISONED".into()))??;
@@ -209,8 +210,14 @@ async fn turn_on(inner: &Arc<Inner>, typed: Zeroizing<String>) -> Result<(), Syn
 
 /// Seeds the synced settings this device holds under every value of the account (turning sync on never overwrites the
 /// account's settings): appearance from the store, the rest from the instance's prefs, the mute and deafen keys from
-/// the device's (`<root>/desktop.json`).
-fn seed(c: &mut ClientCore, prefs: &Prefs, device: Option<&Prefs>) -> Result<(), String> {
+/// the device's (`<root>/desktop.json`). With `once`, a store seeded before changes nothing (the engine's first start on
+/// a device that already held K_backup); turning sync on seeds again.
+fn seed(
+    c: &mut ClientCore,
+    prefs: &Prefs,
+    device: Option<&Prefs>,
+    once: bool,
+) -> Result<(), String> {
     let held = c.settings().map_err(|e| e.code.to_owned())?;
     let mut local = prefs.text_values();
     if let Some(device) = device {
@@ -220,16 +227,17 @@ fn seed(c: &mut ClientCore, prefs: &Prefs, device: Option<&Prefs>) -> Result<(),
                 .filter_map(|k| Some((k.to_owned(), device.get::<String>(k)?))),
         );
     }
-    let mut failed = None;
-    for (k, v) in seeds(&text_rows(&held), &local) {
-        match c.sync_setting_seed(&k, &v) {
-            Ok(()) => {}
-            // A value past the cap stays on this device.
-            Err(e) if e.code == "E_CORE_INPUT" => {}
-            Err(e) => failed = failed.or(Some(e.code.to_owned())),
-        }
-    }
-    failed.map_or(Ok(()), Err)
+    c.sync_settings_seed(&seeds(&text_rows(&held), &local), once)
+        .map(|_| ())
+        .map_err(|e| e.code.to_owned())
+}
+
+/// The engine's first start on this device ([`crate::account::sync::SyncSink::seed`]): the synced settings this device
+/// holds are seeded once per store, as turning sync on seeds them. Runs under the core, off the UI thread.
+pub(crate) fn seed_once(inner: &Inner, c: &mut ClientCore) -> Result<(), String> {
+    let prefs = inner.prefs().clone();
+    let device = device_prefs(&prefs);
+    seed(c, &prefs, device.as_ref(), true)
 }
 
 /// The app's prefs (`<root>/desktop.json`) of the instance whose prefs are `instance` (`<root>/instances/<n>/prefs.json`),
@@ -771,6 +779,14 @@ fn apply_key(inner: &Arc<Inner>, key: &str) -> Result<(), String> {
         .core()
         .lock()
         .map_err(|_| "E_CORE_POISONED".to_owned())?;
+    // A key whose entry is gone (pruned since it was queued) is not a cleared setting: its local effect stays.
+    if core
+        .sync_setting_wall(key)
+        .map_err(|e| e.code.to_owned())?
+        .is_none()
+    {
+        return Ok(());
+    }
     let value = core
         .sync_setting_value(key)
         .map_err(|e| e.code.to_owned())?;

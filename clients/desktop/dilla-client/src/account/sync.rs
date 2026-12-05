@@ -14,6 +14,13 @@
 //!   tick is one PUT): each section the core calls dirty is sealed at `served + 1` and written with
 //!   `If-Match: "<served>"` (`If-None-Match: *` when none is stored). On a 409 the newer copy is fetched and applied,
 //!   then the section is sealed again and retried, at most [`ROUNDS`] times per tick; the rest waits for the next tick.
+//! - **Sync now** ([`SyncEngine::sync_now`]): a fetch, then an upload pass, at once.
+//!
+//! After a rollback of the instance (a restored database: a served copy below this kind's floor, which the core refuses
+//! as `E_CORE_ROLLBACK` and never merges), the kind is written until a copy lands above the floor: the versions at or
+//! below it carry an empty body (no device that took the newer copy applies them, and an empty body changes nothing on
+//! one that did not), at most [`CLIMB`] a tick; the first above it carries this device's state. The changes made
+//! meanwhile stay dirty, and the status is [`SyncStatus::Failed`] (`E_CORE_ROLLBACK`) until then.
 //!
 //! What it never does:
 //!
@@ -50,6 +57,8 @@ pub const ROUNDS: usize = 3;
 pub const SECTION_KINDS: [u8; 4] = [4, 5, 6, 7];
 /// The read-marker section.
 pub const READ: u8 = 5;
+/// Writes one section gets per tick to climb back above its floor after a rollback of the instance.
+pub const CLIMB: usize = 128;
 /// How long a 429 without a `retry_after_ms` holds its section back.
 const DEFAULT_RETRY_AFTER: Duration = SYNC_TICK;
 
@@ -59,6 +68,12 @@ pub trait SyncSink: Send + Sync {
     /// whose value changed, `[[key, value|null]…]`; an empty array for the other kinds, whose effect is already in the
     /// store (a read marker moved, a block or a verification taken).
     fn applied(&self, kind: u8, changed: &[u8]);
+
+    /// Seeds the synced preferences this device holds into `core`, before the engine first starts on this device
+    /// (once per store: the core keeps the mark). Answers a stable code on a failure. Nothing by default.
+    fn seed(&self, _core: &mut dilla_core::client::ClientCore) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// A sink that is told nothing (a test's, or before the client wires its own).
@@ -71,6 +86,8 @@ impl SyncSink for NoSink {
 enum Cmd {
     Fetch,
     Tick,
+    /// A fetch, then an upload pass (the person's "Sync now").
+    Now,
 }
 
 /// The engine of one device. Dropping it (or [`SyncEngine::stop`]) ends its task.
@@ -80,11 +97,13 @@ pub struct SyncEngine {
     /// Set by [`SyncEngine::stop`] before it reports `Off`: a pass that ends after it writes nothing.
     stopped: Arc<AtomicBool>,
     /// Test hook ([`SyncEngine::hold_nudges`]): fetches asked while set wait until it is cleared.
+    #[cfg(any(test, feature = "testing"))]
     held: std::sync::Mutex<Hold>,
     task: tokio::task::AbortHandle,
 }
 
 /// Nudges held back by [`SyncEngine::hold_nudges`].
+#[cfg(any(test, feature = "testing"))]
 #[derive(Default)]
 struct Hold {
     on: bool,
@@ -127,12 +146,14 @@ impl SyncEngine {
             kinds: BTreeMap::new(),
             index_failed: None,
             dirty_failed: None,
+            synced_at: SystemTime::now(),
         };
         let task = tokio::spawn(worker.run(rx, ticks)).abort_handle();
         Self {
             cmds,
             report,
             stopped,
+            #[cfg(any(test, feature = "testing"))]
             held: std::sync::Mutex::default(),
             task,
         }
@@ -140,13 +161,16 @@ impl SyncEngine {
 
     /// Reads the index and applies every section newer than this device's (a ready, an op 13 nudge).
     pub fn fetch(&self) {
-        let mut held = self
-            .held
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if held.on {
-            held.fetch_waiting = true;
-            return;
+        #[cfg(any(test, feature = "testing"))]
+        {
+            let mut held = self
+                .held
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if held.on {
+                held.fetch_waiting = true;
+                return;
+            }
         }
         let _ = self.cmds.send(Cmd::Fetch);
     }
@@ -171,6 +195,12 @@ impl SyncEngine {
     /// Runs an upload pass now, as the tick would (the next tick stays where it was).
     pub fn tick_now(&self) {
         let _ = self.cmds.send(Cmd::Tick);
+    }
+
+    /// The person's "Sync now": checks for other devices' changes (a fetch), then uploads this device's (an upload
+    /// pass), at once; the next tick stays where it was.
+    pub fn sync_now(&self) {
+        let _ = self.cmds.send(Cmd::Now);
     }
 
     pub fn status(&self) -> SyncStatus {
@@ -207,6 +237,9 @@ struct KindState {
     /// The copy at `applied` was written by a device since revoked: no listed device will open it, so this device
     /// writes its own section over it on the next tick, changed here or not.
     rewrite: bool,
+    /// The instance served a copy below this kind's floor (it rolled back): this device writes the kind until a copy
+    /// lands above the floor, changed here or not. Failed, not pending, while it lasts.
+    rollback: bool,
     /// A 429 holds this kind back until then (pending, not failed).
     retry_at: Option<Instant>,
     /// Every round of the last tick was lost to other devices (pending).
@@ -235,6 +268,8 @@ struct Worker {
     index_failed: Option<Undone>,
     /// The last read of the dirty kinds failed (cleared by the next that succeeds).
     dirty_failed: Option<Undone>,
+    /// When this engine last applied or wrote something (its start before either): the `Idle` status's time.
+    synced_at: SystemTime,
 }
 
 fn now_ms() -> u64 {
@@ -260,6 +295,19 @@ fn list_related(code: &str) -> bool {
 const E_CORE_INPUT: &str = "E_CORE_INPUT";
 /// The core's refusal of a section its writer signed but the accepted own device list revokes (protocol/06).
 const E_CORE_WRITER_REVOKED: &str = "E_CORE_WRITER_REVOKED";
+/// The core's refusal of a section below this kind's floor: the instance serves an older copy than one this device
+/// took (protocol/06).
+const E_CORE_ROLLBACK: &str = "E_CORE_ROLLBACK";
+
+/// The section body that carries no entry: what a write below the floor carries while the kind climbs back above it.
+fn empty_body(kind: u8) -> &'static [u8] {
+    // READ is `[[groups…], [threads…]]`; the others are one array.
+    if kind == READ {
+        &[0x82, 0x80, 0x80]
+    } else {
+        &[0x80]
+    }
+}
 
 /// A core call: its code on a refusal, `E_CORE_POISONED` when the core cannot be used.
 async fn core<T: Send + 'static>(
@@ -283,22 +331,22 @@ impl Worker {
     ) {
         self.pass(false).await;
         loop {
-            let tick = tokio::select! {
+            let (mut fetch, mut upload) = tokio::select! {
                 biased;
                 cmd = cmds.recv() => match cmd {
                     None => return,
-                    Some(Cmd::Fetch) => false,
-                    Some(Cmd::Tick) => true,
+                    Some(Cmd::Fetch) => (true, false),
+                    Some(Cmd::Tick) => (false, true),
+                    Some(Cmd::Now) => (true, true),
                 },
-                _ = ticks.tick() => true,
+                _ = ticks.tick() => (false, true),
             };
-            // Nudges that queued meanwhile are one fetch; a queued forced tick still runs.
-            let mut fetch = !tick;
-            let mut upload = tick;
+            // Nudges that queued meanwhile are one fetch; a queued forced tick still runs. A fetch runs first.
             while let Ok(cmd) = cmds.try_recv() {
                 match cmd {
                     Cmd::Fetch => fetch = true,
                     Cmd::Tick => upload = true,
+                    Cmd::Now => (fetch, upload) = (true, true),
                 }
             }
             if fetch {
@@ -310,18 +358,22 @@ impl Worker {
         }
     }
 
-    /// One pass, fetch or upload, then the status of the whole engine (not of this pass alone).
+    /// One pass, fetch or upload, then the status of the whole engine (not of this pass alone). An upload pass shows
+    /// `Syncing` only once it has something to write, so a tick with nothing to do changes nothing on screen.
     async fn pass(&mut self, upload: bool) {
-        self.publish(|r| r.status = SyncStatus::Syncing);
         if upload {
             self.upload_pending().await;
         } else {
+            self.publish(|r| r.status = SyncStatus::Syncing);
             self.fetch().await;
         }
         let status = self.status();
         self.publish(|r| {
             r.status = status;
             r.passes += 1;
+            if upload {
+                r.uploads += 1;
+            }
         });
     }
 
@@ -336,8 +388,9 @@ impl Worker {
         });
     }
 
-    /// `Failed` while something will not clear by waiting (a copy this device cannot open, a failed read or write);
-    /// `Syncing` while a kind waits (a 429's `retry_after_ms`, a lost race, a rewrite due); else `Idle`.
+    /// `Failed` while something will not clear by waiting (a copy this device cannot open, a failed read or write, a
+    /// rollback of the instance not yet climbed back over); `Syncing` while a kind waits (a 429's `retry_after_ms`, a
+    /// lost race, a rewrite due); else `Idle` since this engine last applied or wrote something.
     fn status(&self) -> SyncStatus {
         let failure = self
             .index_failed
@@ -349,6 +402,7 @@ impl Worker {
                         .as_ref()
                         .map(|(_, code)| code.clone())
                         .or_else(|| k.failed.clone())
+                        .or_else(|| k.rollback.then(|| E_CORE_ROLLBACK.to_owned()))
                 })
             });
         if let Some(code) = failure {
@@ -357,7 +411,7 @@ impl Worker {
             SyncStatus::Syncing
         } else {
             SyncStatus::Idle {
-                last: SystemTime::now(),
+                last: self.synced_at,
             }
         }
     }
@@ -389,7 +443,9 @@ impl Worker {
                     state.stalled = None;
                     state.rewrite = false;
                 }
-                Some(v) if state.applied.is_some_and(|a| a >= v) => {}
+                // An older version than the one applied here is fetched too: the instance rolled back, which the core
+                // tells apart.
+                Some(v) if state.applied == Some(v) => {}
                 Some(_) => {
                     let _ = self.pull(kind).await;
                 }
@@ -401,7 +457,9 @@ impl Worker {
     ///
     /// A refusal that a fresher own device list could change is tried once more after reading that list (once per
     /// served version). A copy signed by a writer this device's accepted own device list revokes is taken as known:
-    /// this device rewrites it from its own state at the next tick. Any other refused copy stalls the kind (never written over); a missing one is forgotten.
+    /// this device rewrites it from its own state at the next tick. A copy below this kind's floor (the instance rolled
+    /// back) is taken as known too, never merged: this device writes the kind until a copy lands above the floor. Any
+    /// other refused copy stalls the kind (never written over); a missing one is forgotten.
     async fn pull(&mut self, kind: u8) -> Result<(), Undone> {
         let served = match self.port.get_versioned(kind).await {
             Ok(served) => served,
@@ -438,12 +496,24 @@ impl Worker {
                 state.applied = Some(version);
                 state.stalled = None;
                 state.rewrite = false;
+                state.rollback = false;
                 state.failed = None;
                 log::debug!("account sync: kind {kind} v{version} ({size} bytes) applied");
-                // `None`: at or below this kind's floor (this device's own upload, or an older copy).
+                // `None`: exactly at this kind's floor (this device's own upload, or a copy it took already).
                 if let Some(changed) = changed {
+                    self.synced_at = SystemTime::now();
                     self.sink.applied(kind, &Zeroizing::new(changed));
                 }
+                Ok(())
+            }
+            Err(code) if code == E_CORE_ROLLBACK => {
+                state.applied = Some(version);
+                state.stalled = None;
+                state.rollback = true;
+                state.failed = None;
+                log::warn!(
+                    "account sync: kind {kind} v{version} is older than a copy this device took; it is written again above it"
+                );
                 Ok(())
             }
             Err(code) if code == E_CORE_WRITER_REVOKED => {
@@ -490,15 +560,26 @@ impl Worker {
                 return;
             }
         };
-        for kind in SECTION_KINDS {
-            let due = self.kinds.get(&kind).is_some_and(|k| k.rewrite);
-            if dirty.contains(&kind) || due {
-                self.upload(kind, dirty.contains(&kind)).await;
-            }
+        let work: Vec<u8> = SECTION_KINDS
+            .into_iter()
+            .filter(|kind| {
+                dirty.contains(kind)
+                    || self
+                        .kinds
+                        .get(kind)
+                        .is_some_and(|k| k.rewrite || k.rollback)
+            })
+            .collect();
+        if !work.is_empty() {
+            self.publish(|r| r.status = SyncStatus::Syncing);
+        }
+        for kind in work {
+            self.upload(kind, dirty.contains(&kind)).await;
         }
     }
 
-    /// Seals and writes `kind`; `dirty`: this device changed it (else it is only due a rewrite).
+    /// Seals and writes `kind`; `dirty`: this device changed it (else it is only due a rewrite, or a climb back above
+    /// its floor after a rollback).
     async fn upload(&mut self, kind: u8, dirty: bool) {
         let state = self.kinds.entry(kind).or_default();
         if state.retry_at.is_some_and(|at| Instant::now() < at) {
@@ -510,11 +591,30 @@ impl Worker {
         if state.stalled.is_some() && self.pull(kind).await.is_err() {
             return;
         }
-        for _ in 0..ROUNDS {
+        let (mut lost, mut climbed) = (0, 0);
+        while lost < ROUNDS {
+            let floor = match core(&self.core, move |c| c.account_section_floor(kind)).await {
+                Ok(floor) => floor,
+                Err(code) => {
+                    self.kinds.entry(kind).or_default().failed = Some(code);
+                    return;
+                }
+            };
             let expected = self.kinds.entry(kind).or_default().applied;
             let version = expected.unwrap_or(0).saturating_add(1);
+            // At or below the floor the instance rolled back: no device that took the newer copy applies this one.
+            let below = floor.is_some_and(|f| version <= f);
+            if below && climbed == CLIMB {
+                // The next tick climbs on.
+                self.kinds.entry(kind).or_default().rollback = true;
+                return;
+            }
             let sealed = core(&self.core, move |c| {
-                let body = Zeroizing::new(c.account_section_body(kind)?);
+                let body = if below {
+                    Zeroizing::new(empty_body(kind).to_vec())
+                } else {
+                    Zeroizing::new(c.account_section_body(kind)?)
+                };
                 c.account_section_seal(kind, version, &body, now_ms())
             })
             .await;
@@ -537,8 +637,15 @@ impl Worker {
                     .await;
                     let state = self.kinds.entry(kind).or_default();
                     state.applied = Some(stored_version);
-                    state.rewrite = false;
                     state.failed = done.err();
+                    if below {
+                        state.rollback = true;
+                        climbed += 1;
+                        continue;
+                    }
+                    state.rewrite = false;
+                    state.rollback = false;
+                    self.synced_at = SystemTime::now();
                     return;
                 }
                 Err(e) if e.status == 409 => {
@@ -548,10 +655,13 @@ impl Worker {
                     if self.pull(kind).await.is_err() {
                         return;
                     }
-                    // A kind sent only to rewrite a revoked writer's copy: another device has written over it already.
-                    if !dirty && !self.kinds.entry(kind).or_default().rewrite {
+                    // A kind sent only to rewrite a revoked writer's copy, or to climb above its floor: another device has
+                    // written over it already.
+                    let state = self.kinds.entry(kind).or_default();
+                    if !dirty && !state.rewrite && !state.rollback {
                         return;
                     }
+                    lost += 1;
                 }
                 Err(e) if e.status == 429 => {
                     let wait = e
@@ -649,6 +759,7 @@ mod tests {
             kinds: BTreeMap::new(),
             index_failed: None,
             dirty_failed: Some("E_CORE_STORAGE".into()),
+            synced_at: SystemTime::now(),
         };
         assert_eq!(worker.status(), SyncStatus::Failed("E_CORE_STORAGE".into()));
         worker.upload_pending().await;
@@ -659,6 +770,78 @@ mod tests {
             worker.status()
         );
         assert!(worker.kinds.values().all(|k| k.failed.is_none()));
+    }
+
+    /// A port that holds no section and counts its index reads.
+    #[derive(Default)]
+    struct Empty {
+        indexes: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl BackupPort for Empty {
+        async fn list(&self) -> Result<Vec<u8>, ApiError> {
+            unreachable!()
+        }
+        async fn get(&self, _: u8) -> Result<Option<Vec<u8>>, ApiError> {
+            unreachable!()
+        }
+        async fn put(&self, _: u8, _: &[u8]) -> Result<(), ApiError> {
+            unreachable!()
+        }
+        async fn sealed(&self) -> Result<Sealed, BackupError> {
+            unreachable!()
+        }
+        async fn state_current(&self) -> Result<bool, BackupError> {
+            unreachable!()
+        }
+        async fn mark_uploaded(&self) -> Result<(), BackupError> {
+            unreachable!()
+        }
+        async fn index(&self) -> Result<Vec<IndexRow>, ApiError> {
+            self.indexes.fetch_add(1, Ordering::AcqRel);
+            Ok(Vec::new())
+        }
+        async fn get_versioned(&self, _: u8) -> Result<Option<Versioned>, ApiError> {
+            unreachable!("nothing is stored")
+        }
+        async fn put_cas(&self, _: u8, _: &[u8], _: Option<u64>) -> Result<u64, ApiError> {
+            unreachable!("nothing is dirty")
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ReadyPort for Empty {
+        async fn refresh_own_list(&self) -> Result<OwnList, BackupError> {
+            unreachable!()
+        }
+        async fn identity_ready(&self) -> bool {
+            true
+        }
+    }
+
+    /// Ruling R27: "Sync now" checks for other devices' changes (a fetch: the index is read) as well as uploading (an
+    /// upload pass), at once, off the tick.
+    #[tokio::test]
+    async fn sync_now_fetches_and_uploads() {
+        let port = Arc::new(Empty::default());
+        let engine = SyncEngine::start(memory_core(), port.clone(), Arc::new(NoSink));
+        let mut reports = engine.report();
+        reports.wait_for(|r| r.passes >= 1).await.unwrap();
+        assert_eq!(port.indexes.load(Ordering::Acquire), 1, "the start's fetch");
+
+        engine.sync_now();
+        let report = reports.wait_for(|r| r.passes >= 3).await.unwrap().clone();
+        assert_eq!(report.uploads, 1, "an upload pass");
+        assert_eq!(
+            port.indexes.load(Ordering::Acquire),
+            2,
+            "and a fetch, before the tick"
+        );
+        assert!(
+            matches!(report.status, SyncStatus::Idle { .. }),
+            "{report:?}"
+        );
     }
 
     /// Review Minor 3: stopping reports `Off`, and a pass that ends after the stop (its last write races the abort)
@@ -680,6 +863,7 @@ mod tests {
             kinds: BTreeMap::new(),
             index_failed: None,
             dirty_failed: None,
+            synced_at: SystemTime::now(),
         };
         late.publish(|r| {
             r.status = SyncStatus::Idle {

@@ -256,6 +256,13 @@ impl crate::account::sync::SyncSink for AccountSyncSink {
             crate::features::sync::on_applied(&inner, kind, changed.to_vec());
         }
     }
+
+    fn seed(&self, core: &mut dilla_core::client::ClientCore) -> Result<(), String> {
+        match self.inner.upgrade() {
+            Some(inner) => crate::features::sync::seed_once(&inner, core),
+            None => Ok(()),
+        }
+    }
 }
 
 impl SyncHooks for Hooks {
