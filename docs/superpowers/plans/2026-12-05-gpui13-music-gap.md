@@ -306,6 +306,36 @@ create-channel flow (`create.channel.*`) and the edit dialog (screens/server_set
   - Never log names.
 - [ ] Commit `desktop: text-channel names are lowercase slugs, as you type`.
 
+### Task 11: A voice channel's right-click menu has the channel's actions (sonnet build, sonnet review)
+
+Jonas, live on 2026-12-05, with a screenshot: "right clicking a voice channel doesnt give the context menu to change
+stuff?" Right-clicking Stark's Pond, while he is in its call, shows only "call code".
+
+**Cause:** `menu_items` (screens/shell.rs ~1130-1140) is copied from the web `rowMenu`. A voice row (kind 1) gets only
+the call code while this device is in its call, and nothing otherwise. The AFK row and categories get nothing.
+
+**Ruling (controller):** mirror the text row's layout.
+- **Voice row** (all of these only when the item applies):
+  1. Join call, or Leave call.
+  2. Call code, when in the call.
+  3. Separator, then Mute and the notify modes, if the client keeps notify settings for voice channels (skip if it
+     doesn't).
+  4. Separator, then Edit channel for managers (`can_manage_channels`) and Copy link.
+- **AFK row:** Edit channel for managers (only its name is editable, as the server enforces).
+- **Category row:** Edit category for managers, if the edit dialog supports categories; otherwise none.
+- A row whose menu would be empty opens none, as today.
+
+**Files:** `screens/shell.rs` (`menu_items`, `choose`), and the shell tests near ~3369.
+
+- [ ] Red tests:
+  - A manager's voice row outside its call lists Join call, Edit channel and Copy link.
+  - Inside the call it lists Leave call and Call code first.
+  - A non-manager's list has no Edit.
+  - The AFK row lists Edit channel for a manager.
+  - Choosing Edit opens the same edit dialog the text row opens.
+- [ ] Implement, reusing the existing handlers for the voice row's join and leave, `edit` and `link`.
+- [ ] Commit `desktop: a voice channel's menu joins, leaves, edits and copies its link`.
+
 ### Task 4: Release notes, user docs, ci:local, push (controller)
 
 - [ ] `docs/deploy/releases/v0.1.0-gpui13.md`, with no migration. The desktop is unchanged unless other work joins.
