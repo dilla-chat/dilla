@@ -348,7 +348,8 @@ that group, and may receive only that group's Welcome and handshakes. Any other 
 
 1. The new device generates its DSK, opens a DS session with its provisional credential, and shows
    the pairing QR payload (or the fingerprint).
-2. The authorising device (which holds `SSK_priv`) creates the pairing group with
+2. The authorising device (which holds `SSK_priv` only transiently, after a one-shot recovery-key entry; no
+   device keeps it, see "Custody by tier") creates the pairing group with
    `dilla_binding.kind = 2` and `target_id = new device_id`, and adds the new device's KeyPackage.
    It MUST refuse to continue unless the tree has exactly two leaves and the peer's leaf signature
    key hashes to the scanned fingerprint.
@@ -357,7 +358,8 @@ that group, and may receive only that group's Welcome and handshakes. Any other 
 4. The authorising device sends exactly one application message in the pairing group, the
    **pairing payload**: deterministic CBOR `[v = 1, credential (bstr: the SSK-signed identity CBOR
    of the new device), ssk_priv (bstr 32 or null), k_backup (bstr 32 or null), pins (array of
-   [user_id, umk_pub, first_seen, verified] or null)]`. For a `browser` device, `ssk_priv` and
+   [user_id, umk_pub, first_seen, verified] or null)]`. `ssk_priv` is null unless the authorising device holds it at that moment
+   ("Custody by tier"). For a `browser` device, `ssk_priv` and
    `pins` are null, and `k_backup` is null too unless the user opted in to "history in browser
    sessions".
 5. The authorising device publishes a new signed device list including the new device, then both
