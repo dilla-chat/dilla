@@ -236,6 +236,47 @@ buttons, and its hint ("Up to 100 characters … A category groups ch…") runs 
 - [ ] Re-bless the affected goldens only, proving each diff is the removed button or the wrapped hint.
 - [ ] Commit `desktop: dialogs show one Cancel, and a field's hint wraps inside the dialog`.
 
+### Task 9: Private channels carry a lock in the list; access rows open with a chevron (sonnet build, opus review)
+
+Jonas, live on 2026-12-05, sent screenshots. `#jimbo's-guns` is private but looks like `#general` in the list. Its
+"Who has settings here" rows (@everyone, op, randy) draw `[ ]` boxes, which reads as "everyone has access".
+
+Investigated: there is **no leak**. Private means an @everyone overwrite denying view_channel, and the server enforces
+it (internal/api/perm.go:166-214, channels.go:1056-1069, 1219-1243). The faults are desktop UI only.
+
+Jonas's decisions:
+- a lock in the **channel list only**, not the header;
+- rows with a **chevron only**.
+
+**Cause and files:**
+- The rows use `.pressed(shown)` (screens/server_settings/body/draw.rs ~816). That is the toggle API, and
+  `dilla-desktop-ui/src/components/button.rs:292-297` always draws `[ ]`/`[x]`.
+  - Web (`packages/web/src/screens/admin/ChannelPermissions.tsx:222`) used `aria-expanded` with no mark.
+  - `select.rs:172` shows the expanded pattern already in the UI crate.
+- The list has no private state:
+  - `dilla-client/src/state/channels.rs:36-50` has no field, and `screens/channel_list.rs` ignores overwrites.
+  - `is_private` exists in `features/server_admin.rs:110`.
+  - Overwrites load only in settings (`server_admin.rs:1442`), but the server lets any member read the overwrites of
+    channels they can see (`roles.go:361`).
+
+- [ ] Red tests:
+  - A Button with a new expanded state sets the a11y expanded flag and draws no `[ ]`/`[x]`.
+  - The permission rows contain no `[ ]`/`[x]`, show a chevron (right when collapsed, down when open), and opening
+    @everyone shows View channel = Deny.
+  - A channel whose @everyone overwrite denies view draws a 12 px lock after its name in the channel list, with the
+    accessible name "private". A public channel draws none.
+  - The lock appears without opening settings: from a fresh login, and after another admin makes a channel private.
+- [ ] Implement:
+  - `Button::expanded(bool)`: chevron, a11y expanded, no mark. Use it at draw.rs ~816.
+  - A `private: bool` on the client `Channel` state, derived with `is_private` from the overwrites. Load them when a
+    server opens and keep them current on the overwrite events the client already receives (find them; if none
+    exist, refresh on channel update events).
+  - The lock goes in `channel_list.rs`, using the icon set's lock (`dilla-icons` lock glyph), in muted colour.
+  - It is not added to the header.
+  - Never log channel names or ids.
+- [ ] Re-bless only the affected goldens, proving each diff is the lock or the chevron.
+- [ ] Commit `desktop: a private channel shows a lock, and access rows open with a chevron`.
+
 ### Task 4: Release notes, user docs, ci:local, push (controller)
 
 - [ ] `docs/deploy/releases/v0.1.0-gpui13.md`, with no migration. The desktop is unchanged unless other work joins.
