@@ -145,6 +145,55 @@ pub fn nearest_offset(offset: f32, item: (f32, f32), port: (f32, f32)) -> Option
     }
 }
 
+/// A canvas over a nav row that scrolls the side column the least that shows the row whole (`scrollIntoView({ block:
+/// 'nearest' })`), once for `id` as `state` tracks it.
+fn into_view(state: gpui::Entity<ScrolledTo>, id: SharedString) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            // One frame per try, while the layout still moves: a column that cannot show the item (no size, no room to
+            // scroll) stops asking once its layout is stable; at most MAX_FRAMES.
+            if !state.update(cx, |s, _| s.try_for(&id)) {
+                return;
+            }
+            let Some(side) = cx
+                .try_global::<SideScroll>()
+                .and_then(|s| s.0.get(&window.window_handle().window_id()))
+                .cloned()
+            else {
+                return;
+            };
+            let port = side.bounds();
+            let seen = [
+                f32::from(port.top()),
+                f32::from(port.bottom()),
+                f32::from(bounds.top()),
+                f32::from(bounds.bottom()),
+            ];
+            state.update(cx, |s, _| s.observe(seen));
+            if port.size.height <= px(0.0) {
+                // The column is not laid out yet (its first frame): try again on the next one.
+                redraw(window, cx);
+                return;
+            }
+            let offset = side.offset();
+            if let Some(y) = nearest_offset(
+                f32::from(offset.y),
+                (f32::from(bounds.top()), f32::from(bounds.bottom())),
+                (f32::from(port.top()), f32::from(port.bottom())),
+            ) {
+                // The offset lands on a later frame; this item counts as scrolled to once a frame finds it in view.
+                side.set_offset(point(offset.x, px(y)));
+                redraw(window, cx);
+            } else {
+                state.update(cx, |s, _| s.done = true);
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// The side column's inner width less a heading's 10px sides (`.d-settings-frame__side` 240px, 14px padding, 1px edge).
 fn heading_width() -> f32 {
     240.0 - 2.0 * 14.0 - 1.0 - 2.0 * 10.0
@@ -203,6 +252,14 @@ impl RenderOnce for SettingsNav {
         let scrolled_to = window.use_keyed_state((self.id.clone(), "scrolled-to"), cx, |_, _| {
             ScrolledTo::default()
         });
+        // The item the keyboard focus last brought into view; it starts again whenever the focus leaves the nav.
+        let focused_to = window.use_keyed_state((self.id.clone(), "focused-to"), cx, |_, _| {
+            ScrolledTo::default()
+        });
+        let focused = handles.iter().position(|h| h.is_focused(window));
+        if focused.is_none() && focused_to.read(cx).id.is_some() {
+            focused_to.update(cx, |s, _| *s = ScrolledTo::default());
+        }
         let mut list = div()
             .id(self.id.clone())
             .landmark(Role::Navigation, self.label.clone())
@@ -270,54 +327,12 @@ impl RenderOnce for SettingsNav {
             if current {
                 // When it becomes current, scrolls the side column the least that shows this item whole
                 // (`scrollIntoView({ block: 'nearest' })` on the route change); afterwards the column is the person's.
-                let (scrolled_to, current_id) = (scrolled_to.clone(), item.id.clone());
-                row = row.child(
-                    canvas(
-                        move |bounds, window, cx| {
-                            // One frame per try, while the layout still moves: a column that cannot show the item (no
-                            // size, no room to scroll) stops asking once its layout is stable; at most MAX_FRAMES.
-                            if !scrolled_to.update(cx, |s, _| s.try_for(&current_id)) {
-                                return;
-                            }
-                            let Some(side) = cx
-                                .try_global::<SideScroll>()
-                                .and_then(|s| s.0.get(&window.window_handle().window_id()))
-                                .cloned()
-                            else {
-                                return;
-                            };
-                            let port = side.bounds();
-                            let seen = [
-                                f32::from(port.top()),
-                                f32::from(port.bottom()),
-                                f32::from(bounds.top()),
-                                f32::from(bounds.bottom()),
-                            ];
-                            scrolled_to.update(cx, |s, _| s.observe(seen));
-                            if port.size.height <= px(0.0) {
-                                // The column is not laid out yet (its first frame): try again on the next one.
-                                redraw(window, cx);
-                                return;
-                            }
-                            let offset = side.offset();
-                            if let Some(y) = nearest_offset(
-                                f32::from(offset.y),
-                                (f32::from(bounds.top()), f32::from(bounds.bottom())),
-                                (f32::from(port.top()), f32::from(port.bottom())),
-                            ) {
-                                // The offset lands on a later frame; this item counts as scrolled to once a frame
-                                // finds it in view.
-                                side.set_offset(point(offset.x, px(y)));
-                                redraw(window, cx);
-                            } else {
-                                scrolled_to.update(cx, |s, _| s.done = true);
-                            }
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .inset_0(),
-                );
+                row = row.child(into_view(scrolled_to.clone(), item.id.clone()));
+            }
+            if focused == Some(i) {
+                // Ruling R25 (WCAG 2.4.11): an item the keyboard focuses is brought into view the same way, once per
+                // focus, so a focus ring below the window's edge is never hidden; the wheel then has the column again.
+                row = row.child(into_view(focused_to.clone(), item.id.clone()));
                 // The channel row's bar: 2px at the left edge, 8px in from the top and bottom.
                 row = row.child(
                     div()
