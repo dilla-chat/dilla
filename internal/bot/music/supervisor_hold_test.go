@@ -24,6 +24,10 @@ type holdLog struct {
 	events []string
 	live   map[int]bool
 	next   int
+	// gated is the context of the last start that waited at a gate; cancelledAt marks the holds taken once it was
+	// cancelled.
+	gated       context.Context
+	cancelledAt map[int]bool
 }
 
 func (l *holdLog) add(e string) {
@@ -69,6 +73,12 @@ func (p *holdPlayback) HoldStream() (func(), bool) {
 	l.next++
 	n := l.next
 	l.live[n] = true
+	if l.gated != nil && l.gated.Err() != nil {
+		if l.cancelledAt == nil {
+			l.cancelledAt = map[int]bool{}
+		}
+		l.cancelledAt[n] = true
+	}
 	l.events = append(l.events, "hold "+itoa(n))
 	l.mu.Unlock()
 	var once sync.Once
@@ -103,6 +113,9 @@ func (s *holdStarter) Start(ctx context.Context, track music.Track) (music.Playb
 	gate, fail := s.gates[track.ID], s.fails[track.ID]
 	s.mu.Unlock()
 	if gate != nil {
+		s.log.mu.Lock()
+		s.log.gated = ctx
+		s.log.mu.Unlock()
 		select {
 		case <-gate:
 		case <-ctx.Done():
@@ -316,14 +329,45 @@ func TestSkipThenSkipHoldsOnce(t *testing.T) {
 			t.Fatalf("live holds once c plays = %d, want 0 (events %q)", live, events)
 		}
 		// The new hold is taken before the old one goes; b's cancelled start releases nothing (its playback is closed);
-		// c's start releases the second hold once it returns.
-		wantEvents(t, events, "start a", "started a", "hold 1", "close a", "start b",
-			"hold 2", "release 1", "started b", "close b", "start c", "started c", "release 2")
+		// c's start releases the second hold once it returns. b's start is cancelled before the second hold is taken,
+		// so its fake's "started b" runs on its own goroutine alongside the hold: only that it comes before b's close
+		// is fixed.
+		at := slices.Index(events, "started b")
+		if at < 0 || at > slices.Index(events, "close b") {
+			t.Fatalf("events = %q, want b's cancelled start returned before b's close", events)
+		}
+		wantEvents(t, slices.Delete(slices.Clone(events), at, at+1), "start a", "started a", "hold 1", "close a",
+			"start b", "hold 2", "release 1", "close b", "start c", "started c", "release 2")
 		if starter.liveWhenStarted("c") != 1 {
 			t.Fatal("c's start began without the stream held")
 		}
 		if cur := s.State().Current; cur == nil || cur.ID != "c" {
 			t.Fatal("c is not current after two skips")
+		}
+	})
+}
+
+// Final-review fix wave (Minor 2): the second skip of skip, skip cancels the first skip's start before it takes its
+// own hold. The pool's start adopts a hold only while its context is live (livekit startSource), so a start cancelled
+// first can never adopt the new hold and then let go of it.
+func TestSkipThenSkipCancelsTheStartBeforeItsHold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		starter := newHoldStarter()
+		starter.gates["b"] = make(chan struct{})
+		s := newHoldSupervisor(t, starter, "a", "b", "c")
+		if _, err := s.ApplyImmediate(t.Context(), music.Operation{Kind: music.OpSkip}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait() // b's start waits
+		if _, err := s.ApplyImmediate(t.Context(), music.Operation{Kind: music.OpSkip}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		starter.log.mu.Lock()
+		cancelled := starter.log.cancelledAt[2]
+		starter.log.mu.Unlock()
+		if !cancelled {
+			t.Fatal("the second skip took its hold while b's start was still live")
 		}
 	})
 }

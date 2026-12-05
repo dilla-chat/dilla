@@ -1380,13 +1380,18 @@ func (s *Supervisor) RoomOccupied() {
 	}
 }
 
-func (s *Supervisor) closePlaybackLocked() {
-	s.cancelPauseLocked()
-	s.startRequest++
+// interruptStartLocked cancels the start still running, if any; its result is discarded when it returns.
+func (s *Supervisor) interruptStartLocked() {
 	if s.starting != nil {
 		s.starting.interrupted = true
 		s.starting.cancel()
 	}
+}
+
+func (s *Supervisor) closePlaybackLocked() {
+	s.cancelPauseLocked()
+	s.startRequest++
+	s.interruptStartLocked()
 	// The playback closes before the draining tail: the tail's end opens the playback's first-sample gate, so the
 	// other order could publish one sample of the next track after a stop or skip.
 	if s.playback != nil {
@@ -1399,8 +1404,11 @@ func (s *Supervisor) closePlaybackLocked() {
 }
 
 // closeForNextLocked closes the playing and draining tracks for a skip whose next track starts: the stream they play
-// through is held first, so it stays published until the next start joins it (gpui13, ruling R2).
+// through is held first, so it stays published until the next start joins it (gpui13, ruling R2). A start still running
+// (skip, then skip) is cancelled before the hold is taken: the pool's start adopts a hold only while its context is
+// live, so the cancelled start can never adopt this hold and then let go of it.
 func (s *Supervisor) closeForNextLocked() {
+	s.interruptStartLocked()
 	s.holdStreamLocked()
 	held := s.streamHold
 	s.streamHold = nil
