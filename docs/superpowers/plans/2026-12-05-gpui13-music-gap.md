@@ -111,6 +111,35 @@ through one stream"), whose intent is the spec: queued tracks play through one s
   `check:ci-workflow` script.
 - [ ] Commit each separately.
 
+### Task 5: Opening a DM marks it read (sonnet build, sonnet review)
+
+Jonas, live on 2026-12-05: "reading PMs dont mark them as read". After he opens and reads a DM, both the unread
+badge/count and the bold row stay.
+
+**Root cause** (desktop only, since #173):
+- `focus_dm` (clients/desktop/dilla-desktop/src/screens/shell.rs ~713-729) never calls `client.focus(Some(dm))`, unlike
+  `focus_channel` (~702). So `Update::Focus` → `read_focused` → `read_to_head` → `core.mark_read` never runs for a DM.
+- `Route::Dms` and `Route::Dm` never call `focus(None)` / refocus either. The server channel opened last stays focused,
+  so its new messages are marked read without being seen.
+
+**Files:** `clients/desktop/dilla-desktop/src/screens/shell.rs`; tests in `clients/desktop/dilla-desktop/tests/` (the
+`notify.rs` / `dms.rs` automation style).
+
+- [ ] Red tests:
+  - Opening a DM (`navigate(Route::Dm(dm))`) clears its unread: `unread_of(dm) == 0` and the home DM badge count is 0.
+  - With the DM open, a new message from the peer stays at 0 unread.
+  - On the DM list (`Route::Dms`), and after leaving a server channel for a DM, a new message in that previously open
+    channel counts as 1 unread.
+  - Drive these through the shell's real navigation, not by calling `client.focus` / `mark_read` from the test.
+- [ ] Fix:
+  - `focus_dm` calls `client.focus(Some(dm))` the way `focus_channel` does.
+  - Every route that shows no conversation (`Route::Dms`, and any other such route) calls `client.focus(None)`, as
+    `Route::Activity` already does.
+  - Prefer one place where every route change sets focus.
+- [ ] Run the new tests and the desktop shell/notify/dms suites (`--features automation`), with narrow cargo targets and
+  `CARGO_BUILD_JOBS=2`, then clippy.
+- [ ] Commit `desktop: opening a DM marks it read, and a list with no conversation open focuses none`.
+
 ### Task 4: Release notes, user docs, ci:local, push (controller)
 
 - [ ] `docs/deploy/releases/v0.1.0-gpui13.md`, with no migration. The desktop is unchanged unless other work joins.
