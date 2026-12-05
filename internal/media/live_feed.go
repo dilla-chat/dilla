@@ -134,17 +134,22 @@ func playedOut(p *LiveOpusProvider) bool {
 }
 
 // Close ends the feed: the writer's next NextSample is io.EOF, and nothing can be attached any more. The attached
-// providers are left as they are (their owners close them).
+// providers are left as they are (their owners close them). A played-out track's last sample that the writer's call
+// already took (Detach) still goes out first: that call returns it, the next one io.EOF. Its stream closes the feed
+// when that track held its last reference, so the track's final audio is not lost to the close.
 func (f *LiveOpusFeed) Close() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.closeLocked()
+	return nil
+}
+
+func (f *LiveOpusFeed) closeLocked() {
 	f.closed = true
-	f.sources = nil
-	f.playedOut = nil
+	f.sources = nil // a played-out in-flight head stays in playedOut: its call hands out the sample it took
 	if f.cancel != nil {
 		f.cancel()
 	}
-	return nil
 }
 
 func (f *LiveOpusFeed) NextSample(ctx context.Context) (media.Sample, error) {
@@ -172,7 +177,7 @@ func (f *LiveOpusFeed) NextSample(ctx context.Context) (media.Sample, error) {
 		f.mu.Lock()
 		f.inflight, f.cancel = nil, nil
 		attached := !f.closed && len(f.sources) > 0 && f.sources[0] == head
-		lastOfPlayedOut := !f.closed && f.playedOut == head
+		lastOfPlayedOut := f.playedOut == head // even once closed: its last sample goes out before the EOF
 		if f.playedOut == head {
 			f.playedOut = nil
 		}

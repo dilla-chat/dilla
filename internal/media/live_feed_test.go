@@ -322,3 +322,45 @@ func TestACutDrainedTrackIsACut(t *testing.T) {
 		}
 	})
 }
+
+// The played-out track holding the stream's last reference: its owner detaches it and the stream closes the feed
+// while the writer's call still carries the track's last sample. That sample goes out, then the feed ends (gpui13
+// round 4).
+func TestClosingAfterAPlayedOutDetachKeepsItsLastSample(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := NewLiveOpusFeed()
+		p, err := NewLiveOpusProvider(2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Attach(p); err != nil {
+			t.Fatal(err)
+		}
+		type result struct {
+			data []byte
+			err  error
+		}
+		got := make(chan result, 1)
+		go func() {
+			s, err := f.NextSample(context.Background())
+			got <- result{s.Data, err}
+		}()
+		synctest.Wait() // the writer waits in the head's NextSample
+		f.mu.Lock()
+		if err := p.WriteSample(context.Background(), []byte{0xfc, 1, 9}); err != nil {
+			f.mu.Unlock()
+			t.Fatal(err)
+		}
+		_ = p.CloseInput()
+		<-p.Drained()
+		f.detachLocked(p)
+		f.closeLocked()
+		f.mu.Unlock()
+		if r := <-got; r.err != nil || len(r.data) < 3 || r.data[2] != 9 {
+			t.Fatalf("the writer's call gave %v, %v; want the played-out track's last sample", r.data, r.err)
+		}
+		if _, err := f.NextSample(context.Background()); !errors.Is(err, io.EOF) {
+			t.Fatalf("after the last sample NextSample = %v, want io.EOF", err)
+		}
+	})
+}

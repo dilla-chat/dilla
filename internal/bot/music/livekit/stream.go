@@ -255,8 +255,9 @@ func detachSource(feed *media.LiveOpusFeed, source sourceLifecycle, played bool)
 
 // releaseStream detaches source from stream and, when it was the stream's last track (or hold), unpublishes the stream.
 // played is a track that ended on its own (detachSource). Once it returns no sample of source is handed out any more,
-// except, for a played track, the last sample its provider already handed to the writer: the track's own final audio.
-// A hold's release passes a nil source.
+// except, for a played track, the last sample its provider already handed to the writer: the track's own final audio,
+// which the writer's call returns even when this release closes the feed (media.LiveOpusFeed.Close); its next call is
+// io.EOF. A hold's release passes a nil source.
 func (p *Pool) releaseStream(stream *liveStream, source sourceLifecycle, played bool) error {
 	detachSource(stream.feed, source, played)
 	p.mu.Lock()
