@@ -383,6 +383,8 @@ pub struct VoiceUi {
     afk: afk::AfkTracker,
     /// Task 12: the AFK move's notice, followed so it clears on a join, a return or after [`afk::NOTICE_SHOWN`].
     notice_life: afk::NoticeLife,
+    /// The window has the focus, as last told ([`window_active`]): the notice's clock runs only then.
+    active: bool,
 }
 
 /// A simulated call's media (the automation command `voice-sim`): the GPUI-only references of speaking, camera and screen
@@ -985,7 +987,7 @@ fn notice_strip(n: StageNotice) -> AnyElement {
                 "voice-notice-dismiss",
                 dilla_desktop_ui::components::Button::new(
                     "voice-notice-dismiss-b",
-                    t("dialog.close"),
+                    t("voice.notice.dismiss"),
                 )
                 .on_click(|_, window, cx| dismiss_afk_notice(window, cx)),
             );
@@ -1445,7 +1447,8 @@ fn follow_notice(window: WindowId, cx: &mut App) {
         return;
     };
     let state = ui.state.clone();
-    match ui.notice_life.follow(&state) {
+    let active = ui.active;
+    match ui.notice_life.follow(&state, active) {
         afk::NoticeStep::Keep => {}
         afk::NoticeStep::Clear => client.ring().dismiss_afk_notice(),
         afk::NoticeStep::Arm(key) => {
@@ -1464,6 +1467,16 @@ fn follow_notice(window: WindowId, cx: &mut App) {
     }
 }
 
+/// Task 12: `window` has (or no longer has) the focus. A move that landed while it had none starts its ten seconds now.
+/// Told by the window's frames ([`crate::screens::ring::effects::sync`]) and its activation observer; a repeat is free.
+pub fn window_active(window: WindowId, active: bool, cx: &mut App) {
+    if ui_of(window, cx).is_none_or(|ui| ui.active == active) {
+        return;
+    }
+    ui_mut(window, cx).active = active;
+    follow_notice(window, cx);
+}
+
 /// The notice's close button.
 fn dismiss_afk_notice(window: &Window, cx: &mut App) {
     if let Some(client) = ui_of(wid(window), cx).and_then(|ui| ui.client.clone()) {
@@ -1471,7 +1484,7 @@ fn dismiss_afk_notice(window: &Window, cx: &mut App) {
     }
 }
 
-/// Task 10(Shell.tsx's AFK activity): `window`'s call reports once when it joins a channel that reports (asking for
+/// Task 10 (Shell.tsx's AFK activity): `window`'s call reports once when it joins a channel that reports (asking for
 /// its community's AFK snapshot first when it is not read), and while this device speaks ([`afk`]). A report is
 /// fire-and-forget.
 fn follow_afk(window: WindowId, cx: &mut App) {

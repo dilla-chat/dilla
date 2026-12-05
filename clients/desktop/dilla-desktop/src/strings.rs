@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2338] = [
+pub static STRINGS: [(&str, &str); 2339] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -2219,6 +2219,7 @@ pub static STRINGS: [(&str, &str); 2338] = [
     ("voice.micFailed", "The microphone could not be connected. You can listen."),
     ("voice.micMissing", "No microphone found. You can listen."),
     ("voice.mute", "mute"),
+    ("voice.notice.dismiss", "Dismiss notice"),
     ("voice.open", "voice {name}"),
     ("voice.otherTab", "Voice is open in another Dilla window."),
     ("voice.outputFailed", "The output device did not change. Call sound plays where it did before."),

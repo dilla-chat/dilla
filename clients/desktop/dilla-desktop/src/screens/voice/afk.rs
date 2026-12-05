@@ -144,13 +144,23 @@ pub fn expired(state: &AppState, key: NoticeKey) -> bool {
 pub struct NoticeLife {
     seen: Option<NoticeKey>,
     was_away: bool,
+    /// The last state had this device in a call: only a join after that (not a call the move landed in) clears.
+    was_in_call: bool,
+    /// The seen move's clock was started.
+    armed: bool,
 }
 
 impl NoticeLife {
-    pub fn follow(&mut self, state: &AppState) -> NoticeStep {
+    /// `active`: the window has the focus. The clock starts only then, so a move that lands while the app is in the
+    /// background is still up when the person comes back.
+    pub fn follow(&mut self, state: &AppState, active: bool) -> NoticeStep {
+        let in_call = state.voice.in_call();
+        let joined = in_call && !self.was_in_call;
+        self.was_in_call = in_call;
         let Some(n) = state.ring.afk_notice.as_ref() else {
             self.seen = None;
             self.was_away = false;
+            self.armed = false;
             return NoticeStep::Keep;
         };
         let away = state
@@ -161,16 +171,17 @@ impl NoticeLife {
         if self.seen != Some(key) {
             self.seen = Some(key);
             self.was_away = away;
-            return if state.voice.in_call() {
-                NoticeStep::Clear
-            } else {
-                NoticeStep::Arm(key)
-            };
+            self.armed = false;
+        } else {
+            if joined || (self.was_away && !away) {
+                return NoticeStep::Clear;
+            }
+            self.was_away |= away;
         }
-        if state.voice.in_call() || (self.was_away && !away) {
-            return NoticeStep::Clear;
+        if active && !self.armed {
+            self.armed = true;
+            return NoticeStep::Arm(key);
         }
-        self.was_away |= away;
         NoticeStep::Keep
     }
 }
@@ -385,10 +396,14 @@ mod tests {
     #[test]
     fn a_move_arms_its_ten_second_clock_once() {
         let mut life = NoticeLife::default();
-        assert_eq!(life.follow(&AppState::default()), NoticeStep::Keep);
+        assert_eq!(life.follow(&AppState::default(), true), NoticeStep::Keep);
         let s = moved(3, true);
-        assert_eq!(life.follow(&s), NoticeStep::Arm((COMMUNITY, 3)));
-        assert_eq!(life.follow(&s), NoticeStep::Keep, "the same move again");
+        assert_eq!(life.follow(&s, true), NoticeStep::Arm((COMMUNITY, 3)));
+        assert_eq!(
+            life.follow(&s, true),
+            NoticeStep::Keep,
+            "the same move again"
+        );
         assert_eq!(NOTICE_SHOWN, Duration::from_secs(10));
         // The clock's tick clears the move it was armed for, and no other.
         assert!(expired(&s, (COMMUNITY, 3)));
@@ -403,53 +418,101 @@ mod tests {
     fn joining_a_call_clears_the_notice() {
         let mut life = NoticeLife::default();
         let mut s = moved(1, false);
-        assert_eq!(life.follow(&s), NoticeStep::Arm((COMMUNITY, 1)));
+        assert_eq!(life.follow(&s, true), NoticeStep::Arm((COMMUNITY, 1)));
         s.voice.call.phase = CallPhase::Joining;
-        assert_eq!(life.follow(&s), NoticeStep::Clear);
+        assert_eq!(life.follow(&s, true), NoticeStep::Clear);
+    }
+
+    #[test]
+    fn a_notice_that_lands_in_a_call_stays_until_a_fresh_join() {
+        let mut life = NoticeLife::default();
+        let mut s = moved(1, false);
+        s.voice.call.phase = CallPhase::In;
+        assert_eq!(life.follow(&AppState::default(), true), NoticeStep::Keep);
+        assert_eq!(
+            life.follow(&s, true),
+            NoticeStep::Arm((COMMUNITY, 1)),
+            "a moderator's move that rejoins a call is still said"
+        );
+        assert_eq!(life.follow(&s, true), NoticeStep::Keep, "still in the call");
+        s.voice.call.phase = CallPhase::Idle;
+        assert_eq!(
+            life.follow(&s, true),
+            NoticeStep::Keep,
+            "the call tore down"
+        );
+        s.voice.call.phase = CallPhase::Joining;
+        assert_eq!(life.follow(&s, true), NoticeStep::Clear, "a fresh join");
+    }
+
+    #[test]
+    fn the_clock_starts_only_while_the_window_is_active() {
+        let mut life = NoticeLife::default();
+        let s = moved(1, true);
+        assert_eq!(
+            life.follow(&s, false),
+            NoticeStep::Keep,
+            "in the background"
+        );
+        assert_eq!(life.follow(&s, false), NoticeStep::Keep);
+        assert_eq!(life.follow(&s, true), NoticeStep::Arm((COMMUNITY, 1)));
+        assert_eq!(life.follow(&s, true), NoticeStep::Keep, "armed once");
+        // A return still clears it while the window is in the background.
+        let mut life = NoticeLife::default();
+        assert_eq!(life.follow(&moved(2, true), false), NoticeStep::Keep);
+        assert_eq!(life.follow(&moved(2, false), false), NoticeStep::Clear);
     }
 
     #[test]
     fn coming_back_clears_the_notice() {
         let mut life = NoticeLife::default();
         assert_eq!(
-            life.follow(&moved(1, true)),
+            life.follow(&moved(1, true), true),
             NoticeStep::Arm((COMMUNITY, 1))
         );
-        assert_eq!(life.follow(&moved(1, true)), NoticeStep::Keep, "still away");
-        assert_eq!(life.follow(&moved(1, false)), NoticeStep::Clear, "back");
+        assert_eq!(
+            life.follow(&moved(1, true), true),
+            NoticeStep::Keep,
+            "still away"
+        );
+        assert_eq!(
+            life.follow(&moved(1, false), true),
+            NoticeStep::Clear,
+            "back"
+        );
         // A move that never put the person away (a moderator's) is not cleared by their not being away.
         let mut life = NoticeLife::default();
         assert_eq!(
-            life.follow(&moved(2, false)),
+            life.follow(&moved(2, false), true),
             NoticeStep::Arm((COMMUNITY, 2))
         );
-        assert_eq!(life.follow(&moved(2, false)), NoticeStep::Keep);
+        assert_eq!(life.follow(&moved(2, false), true), NoticeStep::Keep);
     }
 
     #[test]
     fn a_new_move_after_a_clear_shows_again() {
         let mut life = NoticeLife::default();
         assert_eq!(
-            life.follow(&moved(1, true)),
+            life.follow(&moved(1, true), true),
             NoticeStep::Arm((COMMUNITY, 1))
         );
         assert_eq!(
-            life.follow(&AppState::default()),
+            life.follow(&AppState::default(), true),
             NoticeStep::Keep,
             "cleared"
         );
         assert_eq!(
-            life.follow(&moved(2, true)),
+            life.follow(&moved(2, true), true),
             NoticeStep::Arm((COMMUNITY, 2))
         );
         // Even while the first was still up, a newer seq re-arms.
         let mut life = NoticeLife::default();
         assert_eq!(
-            life.follow(&moved(1, true)),
+            life.follow(&moved(1, true), true),
             NoticeStep::Arm((COMMUNITY, 1))
         );
         assert_eq!(
-            life.follow(&moved(2, true)),
+            life.follow(&moved(2, true), true),
             NoticeStep::Arm((COMMUNITY, 2))
         );
     }
