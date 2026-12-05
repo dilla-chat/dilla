@@ -148,6 +148,8 @@ pub struct NoticeLife {
     was_in_call: bool,
     /// The seen move's clock was started.
     armed: bool,
+    /// No join has followed the seen move yet: one into its destination is the move's own.
+    move_join_open: bool,
 }
 
 impl NoticeLife {
@@ -172,8 +174,23 @@ impl NoticeLife {
             self.seen = Some(key);
             self.was_away = away;
             self.armed = false;
+            self.move_join_open = true;
         } else {
-            if joined || (self.was_away && !away) {
+            // The first join into where the move put this device (the client follows a moderator's move into the room)
+            // is part of the move; any other join is the person's.
+            let own_join = joined && {
+                let part_of_move = self.move_join_open
+                    && state.voice.call.channel.is_some_and(|c| {
+                        state
+                            .ring
+                            .afk
+                            .get(&n.community)
+                            .is_some_and(|s| s.moved_to == Some(c) || s.channel == Some(c))
+                    });
+                self.move_join_open = false;
+                !part_of_move
+            };
+            if own_join || (self.was_away && !away) {
                 return NoticeStep::Clear;
             }
             self.was_away |= away;
@@ -443,6 +460,39 @@ mod tests {
         );
         s.voice.call.phase = CallPhase::Joining;
         assert_eq!(life.follow(&s, true), NoticeStep::Clear, "a fresh join");
+    }
+
+    #[test]
+    fn the_join_a_moderator_s_move_makes_is_part_of_the_move() {
+        const ROOM: ChannelId = ChannelId([6; 16]);
+        let mut life = NoticeLife::default();
+        let mut s = moved(1, false);
+        s.ring.afk.get_mut(&COMMUNITY).unwrap().moved_to = Some(ROOM);
+        assert_eq!(life.follow(&s, true), NoticeStep::Arm((COMMUNITY, 1)));
+        // The client follows the move: the call ended, the read landed, and it joins the room.
+        s.voice.call.phase = CallPhase::Joining;
+        s.voice.call.channel = Some(ROOM);
+        assert_eq!(
+            life.follow(&s, true),
+            NoticeStep::Keep,
+            "the move's own join"
+        );
+        s.voice.call.phase = CallPhase::In;
+        assert_eq!(life.follow(&s, true), NoticeStep::Keep);
+        // The person's own later join clears it, even into that same room.
+        s.voice.call = Default::default();
+        assert_eq!(life.follow(&s, true), NoticeStep::Keep);
+        s.voice.call.phase = CallPhase::Joining;
+        s.voice.call.channel = Some(ROOM);
+        assert_eq!(life.follow(&s, true), NoticeStep::Clear);
+        // A join elsewhere clears at once.
+        let mut life = NoticeLife::default();
+        let mut s = moved(2, false);
+        s.ring.afk.get_mut(&COMMUNITY).unwrap().moved_to = Some(ROOM);
+        assert_eq!(life.follow(&s, true), NoticeStep::Arm((COMMUNITY, 2)));
+        s.voice.call.phase = CallPhase::Joining;
+        s.voice.call.channel = Some(OTHER);
+        assert_eq!(life.follow(&s, true), NoticeStep::Clear);
     }
 
     #[test]
