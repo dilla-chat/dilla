@@ -15,8 +15,9 @@ use std::time::Duration;
 
 use dilla_client::features::ring::{
     AFK_RETRY, AfkBook, AfkRead, DEFERRED_MAX, DMS_REREAD, DeferredRings, Expiry, RingBook,
-    RingDeps, away_patched, changed_user, decode_afk, decode_changed, dms_read_due, dms_read_wait,
-    is_builtin_afk, outgoing_declined, outgoing_shrink, outgoing_start,
+    RingDeps, afk_notice_after, away_patched, changed_user, decode_afk, decode_changed,
+    dms_read_due, dms_read_wait, is_builtin_afk, outgoing_declined, outgoing_shrink,
+    outgoing_start,
 };
 use dilla_client::gateway::frames::{AfkAwayFrame, CallRingFrame};
 use dilla_client::state::ring::{AFK_AWAY_MAX, AfkSnapshot, Away, RING, RINGS_MAX};
@@ -2037,4 +2038,50 @@ async fn the_block_list_survives_a_restart() {
     );
     tokio::task::spawn_blocking(move || b.stop()).await.unwrap();
     drop((host, pa));
+}
+
+/// Live bug T8 fix round 1: a list read again after a reconnect that says the same pending move as the held one does
+/// not announce it again (the instance keeps a pending cut through any number of reads); a new move does.
+#[test]
+fn a_re_read_does_not_announce_a_held_move_again() {
+    let c = CommunityId([5; 16]);
+    let moved = AfkSnapshot {
+        channel: Some(ChannelId([7; 16])),
+        pending: true,
+        pending_reason: 1,
+        seq: 1,
+        ..AfkSnapshot::default()
+    };
+    assert!(
+        afk_notice_after(None, c, &moved).is_some(),
+        "a first read announces"
+    );
+    let again = AfkSnapshot {
+        seq: 2,
+        ..moved.clone()
+    };
+    assert_eq!(
+        afk_notice_after(Some(&moved), c, &again),
+        None,
+        "the same move, read again"
+    );
+    let other = AfkSnapshot {
+        pending_reason: 4,
+        moved_to: Some(ChannelId([8; 16])),
+        seq: 3,
+        ..moved.clone()
+    };
+    assert!(
+        afk_notice_after(Some(&moved), c, &other).is_some(),
+        "another move"
+    );
+    let calm = AfkSnapshot {
+        pending: false,
+        pending_reason: 0,
+        ..moved.clone()
+    };
+    assert!(
+        afk_notice_after(Some(&calm), c, &again).is_some(),
+        "a move while held calm"
+    );
 }

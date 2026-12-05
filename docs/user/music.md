@@ -42,7 +42,7 @@ The page also lists **Last 20 music starts**: how long each took from the comman
 example "640 ms". A start that needed a first lookup of the track says "1180 ms, first lookup". A track that is
 queued next, or one you played a moment ago, starts faster.
 
-Each track plays to its very end, and the next queued track follows with no gap. Starting `/play` again and again stays
+Each track plays to its very end, and the next queued track follows right after it: queued tracks play through one stream. Starting `/play` again and again stays
 fast, and `/stop` goes through the first time.
 
 New installations start at volume 50 and 15 minutes. An instance that already saved its settings keeps them.
@@ -96,3 +96,6 @@ remain silently in the voice channel so the next track does not disconnect and
 rejoin, for the **Leave voice when idle** time at most. This connection lasts at most
 30 minutes and ends when the Bot is disabled or the channel is removed. A server disconnect stops playback; use a new playback
 command to request a fresh connection.
+
+When a call ends while a track is playing, the Bot leaves that track paused where it was and does not start the next
+one by itself. Play it again when you want it.

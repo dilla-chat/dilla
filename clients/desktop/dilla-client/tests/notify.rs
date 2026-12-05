@@ -93,7 +93,7 @@ fn text() -> Text {
             "activity.dm" => "Direct message",
             "activity.newCount" => "{n} new",
             "shell.message.mentionRole" => "a role",
-            "shell.message.mentionUnknown" => "@{id}",
+            "mention.unknownUser" => "@unknown user",
             other => panic!("no string for {other}"),
         };
         vars.iter().fold(src.to_owned(), |s, (k, v)| {
@@ -141,7 +141,8 @@ async fn unopened_channels_badge_open_reads_mute_hides_count() {
     })
     .await;
     assert_eq!(row_counts(&s, &prefs, three), (1, 1));
-    assert_eq!(a.notify().total_badge(), 2);
+    // The dock badge counts mentions and direct messages only (Task 13): two's plain unread no longer adds.
+    assert_eq!(a.notify().total_badge(), 1);
     let community = s.channel(two).unwrap().community_id;
     assert_eq!(
         dilla_client::features::notify::rail_counts(&s, &prefs, community),

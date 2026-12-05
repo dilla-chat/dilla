@@ -21,8 +21,13 @@ const SELF_MUTE: u8 = 2;
 const SELF_DEAF: u8 = 4;
 const SCREEN: u8 = 16;
 
-/// Every call of a fixture can be seeded: a DM's needs the DM (the dms facet refuses what it cannot make).
-pub(super) fn unseedable(_f: &ScreenFixture, _out: &mut Vec<String>) {}
+/// Every call of a fixture can be seeded: a DM's needs the DM (the dms facet refuses what it cannot make). A server's
+/// away list (`ServerSpec::away`) cannot: the GPUI fixture seeds it, this world makes nobody away.
+pub(super) fn unseedable(f: &ScreenFixture, out: &mut Vec<String>) {
+    if f.world.servers.iter().any(|s| !s.away.is_empty()) {
+        out.push("people away under a server's AFK channel".to_owned());
+    }
+}
 
 /// Whether the viewer is in one of the fixture's calls: the browser joins it, through the host's LiveKit.
 pub(super) fn needs_sfu(f: &ScreenFixture) -> bool {

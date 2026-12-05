@@ -1284,7 +1284,7 @@ const drSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
  */
 export const GPUI_PINNED_STEPS = {
   // The macOS CI plan, Task 3: the parity screens and the video player through Metal on the gpui job's macOS leg.
-  macParity: ['# The macOS CI plan, Task 3 (decision D-A): every parity screen and the video player through Metal, against the', '# Linux web references under the [macos] tolerances measured on macos-15 (parity/TOLERANCES.md). The plain run', '# above builds dilla-desktop\'s test files without the automation interface, so they hold no test there.', '- name: Run the parity screens (macOS)', '  if: runner.os == \'macOS\' && env.TIER != \'pr\' && !cancelled()', '  shell: bash', '  run: |', '    cargo test -p dilla-desktop --features automation --locked --no-fail-fast parity_', '    cargo test -p dilla-desktop --features automation --locked --test video_player_shot'].join('\n'),
+  macParity: ['# The macOS CI plan, Task 3 (decision D-A): every parity screen and the video player through Metal, against the', '# Linux web references under the [macos] tolerances measured on macos-15 (parity/TOLERANCES.md). The plain', '# `cargo test $GPUI_CRATES` above already runs, on macOS too, every parity_ and native_ test built without the', '# automation interface (the voice shots, the diagnostics screens); this step adds the screens and the video player', '# shot that exist only with it.', '- name: Run the parity screens (macOS)', '  if: runner.os == \'macOS\' && env.TIER != \'pr\' && !cancelled()', '  shell: bash', '  run: |', '    cargo test -p dilla-desktop --features automation --locked --no-fail-fast parity_', '    cargo test -p dilla-desktop --features automation --locked --test video_player_shot'].join('\n'),
   // The macOS CI plan's addendum: the nightly and release VideoToolbox decode check (its decode bugs are fixed, core/vendor/README.md).
   macVideoToolbox: ['# VideoToolbox (webrtc-sys `dilla-video-toolbox`, off by default) lost the last pictures of a file and mis-converted', '# full-range NV12; both are fixed in the glue (cause and fix: core/vendor/README.md). Nightly and release tiers only.', '- name: Decode with VideoToolbox (macOS)', '  if: runner.os == \'macOS\' && env.TIER != \'pr\' && !cancelled()', '  shell: bash', '  run: cargo test -p dilla-desktop --features webrtc-sys/dilla-video-toolbox --locked --lib -- --exact screens::attachments::video::tests::every_inline_format_decodes_its_frames_in_presentation_order'].join('\n'),
   tokens: '- run: node --test scripts/gen-gpui-tokens.test.mjs',
@@ -1315,6 +1315,40 @@ export const GPUI_PINNED_STEPS = {
     '  run: |',
     '    go build -tags dilla_testhost -o target/dillabot ./cmd/dillabot',
     '    cargo build -p dilla-bot-core --release --locked',
+  ].join('\n'),
+  // Live bugs #37: the application-audio tests (dilla-media app_audio.rs, dilla-desktop share.rs) capture a real pw-play, so
+  // the desktop and media shards start a real PipeWire session, and DILLA_REQUIRE_PIPEWIRE=1 (in GITHUB_ENV for the later
+  // steps) makes those tests fail without one instead of passing unmeasured.
+  pipewire: [
+    '- name: A PipeWire session for the application-audio tests (Linux)',
+    "  if: (matrix.shard == 'desktop' || matrix.shard == 'media') && !cancelled()",
+    '  shell: bash',
+    '  env:',
+    "    DILLA_APT_FETCH_TIMEOUT: '600'",
+    '  run: |',
+    "    node scripts/retry-on.mjs --attempts 5 --wait 10 --pattern 'Temporary failure resolving|Could not resolve|Failed to fetch|Unable to fetch' -- bash scripts/ci-apt-install.sh pipewire pipewire-bin pipewire-pulse wireplumber pulseaudio-utils dbus-daemon",
+    '    export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-$RUNNER_TEMP/xdg-runtime}"',
+    '    mkdir -p "$XDG_RUNTIME_DIR"',
+    '    chmod 700 "$XDG_RUNTIME_DIR"',
+    '    export DBUS_SESSION_BUS_ADDRESS="unix:path=$RUNNER_TEMP/pipewire-bus"',
+    '    dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --fork --nopidfile',
+    '    (pipewire >"$RUNNER_TEMP/pipewire.log" 2>&1 &)',
+    '    (wireplumber >"$RUNNER_TEMP/wireplumber.log" 2>&1 &)',
+    '    (pipewire-pulse >"$RUNNER_TEMP/pipewire-pulse.log" 2>&1 &)',
+    '    deadline=$((SECONDS + 30))',
+    '    until pw-cli info 0 >/dev/null 2>&1 && pactl info >/dev/null 2>&1; do',
+    '      if [ "$SECONDS" -ge "$deadline" ]; then',
+    '        tail -n 40 "$RUNNER_TEMP/pipewire.log" "$RUNNER_TEMP/wireplumber.log" "$RUNNER_TEMP/pipewire-pulse.log"',
+    '        echo "::error::no PipeWire session 30 s after starting it"',
+    '        exit 1',
+    '      fi',
+    '      sleep 1',
+    '    done',
+    '    pactl info',
+    '    {',
+    '      echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"',
+    '      echo "DILLA_REQUIRE_PIPEWIRE=1"',
+    '    } >> "$GITHUB_ENV"',
   ].join('\n'),
   // The real-server tests run in the gpui-linux job's four shards (client, Bot, desktop, media), one step each.
   ignored: [
@@ -1443,7 +1477,6 @@ export const GPUI_PINNED_STEPS = {
   macCalls: [
     '- name: Run the call tests (macOS)',
     "  if: runner.os == 'macOS' && env.TIER != 'pr' && !cancelled()",
-    '  continue-on-error: true',
     '  shell: bash',
     '  run: |',
     '    cargo test -p dilla-client --test gateway --test http_sign_in --test calls --locked -- --ignored',

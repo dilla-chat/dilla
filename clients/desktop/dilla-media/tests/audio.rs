@@ -598,6 +598,35 @@ fn enhanced_keeps_speech_while_noise_drops() {
     );
 }
 
+/// Final fix wave C2: two quick microphone switches, A then B, each run as a task of its own (the call's loop spawns
+/// them), apply in the order they were asked for, whichever task the scheduler runs first: the capture ends on B. The
+/// switch is queued with the capture worker when it is asked for, not when its task first runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_quick_microphone_switches_end_on_the_second() {
+    let host = Fake::new();
+    let mut mic = Mic::open_with(
+        config(&host, Apm::default(), embedded()),
+        None,
+        NoiseMode::Off,
+    )
+    .unwrap();
+    let _frames = mic.take_frames().unwrap();
+    assert_eq!(host.capturing_from().as_deref(), Some("builtin"));
+    let mic = Arc::new(mic); // held to the end: the capture stops with its last handle
+    let switch = dilla_media::MicSwitch::of(mic.clone());
+    let a = switch.clone().switch(Some("usb".into()), NoiseMode::Off);
+    let b = switch.switch(Some("builtin".into()), NoiseMode::Off);
+    // The scheduler runs B's task before A's.
+    b.await.unwrap();
+    a.await.unwrap();
+    assert_eq!(
+        host.capturing_from().as_deref(),
+        Some("builtin"),
+        "the capture ends on the switch asked for last"
+    );
+    drop(mic);
+}
+
 #[test]
 fn a_stalled_consumer_never_blocks_the_capture_callback() {
     let host = Fake::new();
@@ -1137,4 +1166,14 @@ fn the_system_host_lists_without_opening() {
     let _ = dilla_media::devices::outputs().unwrap();
     let _ = dilla_media::devices::default_input();
     let _ = dilla_media::devices::default_output();
+}
+
+/// Settings' meter rests on the gate's own automatic line before any room was measured (dilla-client keeps a copy of the
+/// constant: it does not link the media).
+#[test]
+fn the_meter_s_resting_line_is_the_gate_s() {
+    assert_eq!(
+        dilla_client::state::voice_prefs::AUTO_START_DB,
+        dilla_media::gate::AUTO_START_DB
+    );
 }

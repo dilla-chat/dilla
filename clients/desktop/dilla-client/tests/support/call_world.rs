@@ -94,13 +94,20 @@ impl Drop for Host {
 
 /// dilla-testhost with production's ACL and its in-process LiveKit.
 pub fn start_host(tag: &str) -> Host {
-    start_host_with(tag, false, false)
+    start_host_with(tag, false, false, None)
+}
+
+/// [`start_host`] whose in-process LiveKit closes an empty room `secs` after its last participant leaves
+/// (`-sfu-departure-timeout`; the instance default is 20 s): a test that needs a call to outlast an empty room says so
+/// by keeping someone in it, and this host makes a test that forgets fail at once rather than on a slow runner.
+pub fn start_host_departing(tag: &str, secs: u32) -> Host {
+    start_host_with(tag, false, false, Some(secs))
 }
 
 /// [`start_host`] whose call starts name its own listener as the LiveKit URL (`ws://127.0.0.1:<port>`, dilla-testhost's
 /// `-web-root` rule), so a client's own media layer (the desktop's media session) reaches the SFU unchanged.
 pub fn start_host_reachable(tag: &str) -> Host {
-    start_host_with(tag, true, false)
+    start_host_with(tag, true, false, None)
 }
 
 /// [`start_host_reachable`] whose call starts name a TLS listener of the host as the LiveKit URL
@@ -110,7 +117,7 @@ pub fn start_host_reachable(tag: &str) -> Host {
 /// CA `ca.der`, which this process and its children trust through `SSL_CERT_FILE` ([`trust_test_ca`]).
 pub fn start_host_wss(tag: &str) -> Host {
     trust_test_ca();
-    start_host_with(tag, true, true)
+    start_host_with(tag, true, true, None)
 }
 
 /// `tests/fixtures/tls/<name>` (DER) as PEM `label`.
@@ -162,7 +169,7 @@ pub fn trust_test_ca() {
     });
 }
 
-fn start_host_with(tag: &str, reachable: bool, wss: bool) -> Host {
+fn start_host_with(tag: &str, reachable: bool, wss: bool, departure: Option<u32>) -> Host {
     let root = repo_root();
     let bin = std::env::var_os("DILLA_TESTHOST")
         .map_or_else(|| root.join("target/dilla-testhost"), PathBuf::from);
@@ -213,6 +220,9 @@ fn start_host_with(tag: &str, reachable: bool, wss: bool) -> Host {
             .arg(&cert)
             .arg("-rtc-tls-key")
             .arg(&key);
+    }
+    if let Some(secs) = departure {
+        cmd.args(["-sfu-departure-timeout", &secs.to_string()]);
     }
     let mut child = cmd
         .args(["-listen", listen, "-control", "127.0.0.1:0"])

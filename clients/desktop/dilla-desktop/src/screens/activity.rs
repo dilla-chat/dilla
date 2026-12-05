@@ -92,7 +92,13 @@ pub fn row_text(state: &AppState, row: &MentionRow) -> RowText {
         }
         None => t("activity.dm").to_owned(),
     };
-    let excerpt = row.excerpt.trim();
+    let preview = crate::screens::messages::mentions::preview_text(
+        state,
+        Some(row.channel),
+        row.community,
+        &row.excerpt,
+    );
+    let excerpt = preview.trim();
     let what = if excerpt.is_empty() {
         t("activity.mentionEmpty").to_owned()
     } else {
@@ -260,6 +266,25 @@ mod tests {
             unread,
             excerpt: excerpt.to_owned(),
         }
+    }
+
+    /// The reported case: the excerpt carries `<@id>` markup; the row shows the person's name, not the id.
+    #[test]
+    fn the_activity_row_shows_a_mention_as_a_name() {
+        let mut s = AppState::default();
+        let me = UserId([0x25; 16]);
+        s.account.user_id = Some(me);
+        s.account.username = "thim".into();
+        let r = row(
+            1,
+            true,
+            &format!("man syns inte i afk kanalen <@{}>", me.hex()),
+        );
+        assert_eq!(
+            row_text(&s, &r).what,
+            "mentioned you: man syns inte i afk kanalen @thim"
+        );
+        assert!(!row_text(&s, &r).label().contains("<@"));
     }
 
     #[test]

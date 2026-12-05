@@ -46,4 +46,9 @@ export const batch4 = {
   'shell.dms.chosen': '{n} chosen',
   'shell.dms.groupLimit': 'A group holds up to {max} people, you included.',
   'shell.dms.groupMore': '{names} +{n}',
+  // Native desktop only (live bug T11, Jonas 2026-12-04): a message link's right-click menu. The web's link is the
+  // browser's own anchor, with the browser's menu.
+  'messages.link.open': 'Open link',
+  'messages.link.copy': 'Copy link',
+  'messages.link.menu': 'Link menu',
 } as const;

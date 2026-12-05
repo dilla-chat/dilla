@@ -32,8 +32,14 @@ use crate::state::{AppState, ChannelId, CommunityId, TimelineItemState, UserId, 
 pub const KEY_DEFAULT: &str = "notify.default";
 /// `SETTINGS.notifyDesktop` (`on` | `off`): notifications on this device. Absent is on.
 pub const KEY_DESKTOP: &str = "notify.desktop";
-/// The join, leave and ring sounds (`on` | `off`), which Task 19's `sounds` read through [`Settings::sounds_on`].
+/// The one switch for the join, leave and ring sounds that came before the two below (`on` | `off`). It is no longer
+/// written; a device that holds it keeps its choice for both switches until each is set ([`Settings::voice_sounds_on`],
+/// [`Settings::ring_sound_on`]).
 pub const KEY_SOUNDS: &str = "notify.sounds";
+/// "Join and leave sounds" (`on` | `off`, the web's `sound.voice`): the ticks when someone else joins or leaves the call.
+pub const KEY_SOUND_VOICE: &str = "notify.sound.voice";
+/// "Ring for calls" (`on` | `off`, the web's `sound.ring`): the ring's sound.
+pub const KEY_SOUND_RING: &str = "notify.sound.ring";
 
 /// `SETTINGS.notifyChannel`: `all` | `mentions` | `nothing`.
 pub fn key_channel_mode(channel: ChannelId) -> String {
@@ -191,10 +197,23 @@ impl Settings<'_> {
         self.0.get(KEY_DESKTOP).as_deref() != Some("off")
     }
 
-    /// `notify.sounds` is not `off` (the web keeps two keys, `sound.voice` and `sound.ring`, and the Notifications row
-    /// writes both; one key here).
-    pub fn sounds_on(&self) -> bool {
-        self.0.get(KEY_SOUNDS).as_deref() != Some("off")
+    /// "Join and leave sounds" is on.
+    pub fn voice_sounds_on(&self) -> bool {
+        self.switch(KEY_SOUND_VOICE)
+    }
+
+    /// "Ring for calls" is on.
+    pub fn ring_sound_on(&self) -> bool {
+        self.switch(KEY_SOUND_RING)
+    }
+
+    /// A sound switch: its own value once set, before that the old single switch's ([`KEY_SOUNDS`]); on by default.
+    fn switch(&self, key: &str) -> bool {
+        self.0
+            .get(key)
+            .or_else(|| self.0.get(KEY_SOUNDS))
+            .as_deref()
+            != Some("off")
     }
 
     pub fn default_choice(&self) -> DefaultChoice {
@@ -203,6 +222,11 @@ impl Settings<'_> {
             .and_then(|v| DefaultChoice::parse(&v))
             .unwrap_or(DefaultChoice::DmsMentions)
     }
+}
+
+/// A sound switch's stored value.
+pub fn on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
 }
 
 /// Settings → Notifications' "Notify me for" value while the server has none of its own: the device default as the
@@ -258,17 +282,23 @@ pub fn dm_counts(state: &AppState, src: &dyn SettingsSource) -> (u32, u32) {
         })
 }
 
-/// The total the tray and dock icon show: every channel's and DM's unread count, a muted one's mentions only.
+/// The total the tray and dock icon show, as Discord counts it: every @mention in a known channel (a muted channel's
+/// mentions count, as `rail_counts` does) plus every unread message in a known DM or group DM (a muted DM's mentions
+/// only). A plain unread channel message never adds to it, and an entry that is neither a known channel nor a known DM
+/// counts nothing.
 pub fn total_badge(state: &AppState, src: &dyn SettingsSource) -> u32 {
     state
         .unread
         .keys()
         .map(|id| {
             let (unread, mentions) = row_counts(state, src, *id);
-            if is_muted(src, *id, state.channel(*id).map(|c| c.community_id)) {
+            if state.channel(*id).is_some() {
                 mentions
+            } else if state.dms.get(*id).is_some() {
+                // A DM's mentions are among its unread messages: the larger of the two, never their sum.
+                unread.max(mentions)
             } else {
-                unread
+                0
             }
         })
         .fold(0u32, u32::saturating_add)
@@ -578,7 +608,9 @@ pub fn notice_title(
 }
 
 /// `plainBody`: the body with `<@id>` tokens as the names the timeline shows. A name the state does not know reads as
-/// `shell.message.mentionUnknown`; a role as `shell.message.mentionRole`.
+/// `mention.unknownUser`, never as the id inside the markup; a role as `shell.message.mentionRole`. Bidi and other control
+/// characters are removed (a line break stays), and a token cut off at the end of an excerpt is dropped. The one place a
+/// message preview turns mention markup into text: the notification, the inbox, the reply quote, a search hit.
 pub fn plain_body(
     body: &str,
     state: &AppState,
@@ -625,7 +657,7 @@ pub fn plain_body_with(
         if is_role {
             text("shell.message.mentionRole", &[])
         } else {
-            text("shell.message.mentionUnknown", &[("id", &id[..8])])
+            text("mention.unknownUser", &[])
         }
     };
     let mut out = String::with_capacity(body.len());
@@ -642,6 +674,10 @@ pub fn plain_body_with(
             Some("everyone") => out.push_str("@everyone"),
             Some("here") => out.push_str("@here"),
             Some(id) => out.push_str(&known(id)),
+            None if cut_token(after) => {
+                rest = "";
+                break;
+            }
             None => {
                 out.push_str("<@");
                 rest = after;
@@ -651,7 +687,28 @@ pub fn plain_body_with(
         rest = &after[token.map_or(0, str::len) + 1..];
     }
     out.push_str(rest);
+    out.retain(|c| !preview_hostile(c));
     out
+}
+
+/// What follows a `<@` that ends the text without its `>`: the start of an id (or `everyone`, `here`) an excerpt cut.
+fn cut_token(after: &str) -> bool {
+    (after.len() < 32
+        && after
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        || ["everyone", "here"]
+            .iter()
+            .any(|w| w.starts_with(after) && !after.is_empty())
+}
+
+/// Bidi controls and the other control characters a preview never shows (a line break and a tab are the caller's).
+fn preview_hostile(c: char) -> bool {
+    (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        || matches!(
+            c as u32,
+            0x61c | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2064 | 0x2066..=0x206f | 0xfeff
+        )
 }
 
 /// The notification a notice raises, or `None` when [`should_notify`] says no.
@@ -1040,9 +1097,14 @@ impl Notify {
         Ok(())
     }
 
-    /// The join, leave and ring sounds.
-    pub fn set_sounds(&self, on: bool) -> Result<(), PrefsError> {
-        self.write(KEY_SOUNDS, (!on).then_some("off"))
+    /// "Join and leave sounds". The value is written either way, so it no longer follows the old single switch.
+    pub fn set_voice_sounds(&self, on: bool) -> Result<(), PrefsError> {
+        self.write(KEY_SOUND_VOICE, Some(on_off(on)))
+    }
+
+    /// "Ring for calls". The value is written either way, so it no longer follows the old single switch.
+    pub fn set_ring_sound(&self, on: bool) -> Result<(), PrefsError> {
+        self.write(KEY_SOUND_RING, Some(on_off(on)))
     }
 
     /// `askPermission`: the in-app notifier needs no OS permission, so it is granted. The OS delivery of the next plan asks
@@ -1104,6 +1166,38 @@ mod tests {
         TimelineItem,
     };
 
+    /// Live bug T9: the one old switch (`notify.sounds`) became two. A device that switched it off keeps both off, and
+    /// each switch set since then wins for itself alone.
+    #[test]
+    fn the_old_sounds_setting_carries_over_to_both_switches() {
+        let read = |pairs: &[(&str, &str)]| {
+            let src: HashMap<String, String> = pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            let s = Settings(&src);
+            (s.voice_sounds_on(), s.ring_sound_on())
+        };
+        assert_eq!(read(&[]), (true, true), "on by default");
+        assert_eq!(
+            read(&[(KEY_SOUNDS, "off")]),
+            (false, false),
+            "the old off holds for both"
+        );
+        assert_eq!(read(&[(KEY_SOUNDS, "on")]), (true, true));
+        assert_eq!(
+            read(&[(KEY_SOUNDS, "off"), (KEY_SOUND_VOICE, on_off(true))]),
+            (true, false),
+            "join and leave switched on again; the ring keeps the old off"
+        );
+        assert_eq!(
+            read(&[(KEY_SOUNDS, "off"), (KEY_SOUND_RING, on_off(true))]),
+            (false, true)
+        );
+        assert_eq!(read(&[(KEY_SOUND_RING, on_off(false))]), (true, false));
+        assert_eq!(read(&[(KEY_SOUND_VOICE, on_off(false))]), (false, true));
+    }
+
     /// Integration 3, re-review minor: the in-app notifier keeps the newest `RECORDED_MAX` notifications (oldest first,
     /// the oldest dropped), and a release forgets them all (their titles and bodies name people and messages).
     #[test]
@@ -1140,7 +1234,7 @@ mod tests {
                 "activity.newCount" => "{n} new",
                 "shell.message.mentionRole" => "@role",
                 "mention.role" => "@{name}",
-                "shell.message.mentionUnknown" => "@{id}",
+                "mention.unknownUser" => "@unknown user",
                 other => panic!("no string {other}"),
             };
             vars.iter().fold(src.to_owned(), |s, (k, v)| {
@@ -1607,12 +1701,34 @@ mod tests {
             "@Ada L look, @bob and @everyone"
         );
         let dm = format!("ping <@{}> <@{}>", ME.hex(), "ee".repeat(16));
-        assert_eq!(plain_body(&dm, &state, None, &t), "ping @Ada L @eeeeeeee");
+        assert_eq!(
+            plain_body(&dm, &state, None, &t),
+            "ping @Ada L @unknown user"
+        );
         let role = format!("<@{}>", hex(&ROLE));
         assert_eq!(plain_body(&role, &state, Some(COMMUNITY), &t), "@role");
         assert_eq!(
             plain_body("a <@ b <@nothing> c", &state, None, &t),
             "a <@ b <@nothing> c"
+        );
+    }
+
+    #[test]
+    fn an_unknown_mention_never_shows_its_id() {
+        let state = world();
+        let t = text();
+        let id = "ee".repeat(16);
+        let shown = plain_body(&format!("hi <@{id}>!"), &state, None, &t);
+        assert_eq!(shown, "hi @unknown user!");
+        assert!(!shown.contains("eeee"));
+        // An excerpt cut inside the token drops the stub, and bidi controls never reach a preview.
+        assert_eq!(
+            plain_body(&format!("hi <@{}", &id[..12]), &state, None, &t),
+            "hi "
+        );
+        assert_eq!(
+            plain_body("a\u{202e}b\u{2066}c\u{7}d\ne", &state, None, &t),
+            "abcd\ne"
         );
     }
 
@@ -1997,6 +2113,20 @@ mod tests {
         assert_eq!(shown[0].notification.body, "two");
     }
 
+    fn with_dm(state: &AppState, id: ChannelId, kind: u8) -> AppState {
+        let mut s = state.clone();
+        let mut list = s.dms.list.take().unwrap_or_default();
+        list.push(crate::state::dms::DmSummary {
+            id,
+            kind,
+            members: vec![],
+            name: "dm".into(),
+            group: crate::state::ChannelGroupState::Active,
+        });
+        s.dms.list = Some(list);
+        s
+    }
+
     fn with_badges(state: &AppState, pairs: &[(ChannelId, u32, u32)]) -> AppState {
         let mut s = state.clone();
         for (c, unread, mentions) in pairs {
@@ -2015,11 +2145,12 @@ mod tests {
     #[test]
     fn a_mute_hides_the_count_but_not_the_mention_and_the_totals_follow() {
         let state = with_badges(&world(), &[(GENERAL, 0, 0), (RANDOM, 1, 0), (DM, 2, 1)]);
+        let state = with_dm(&state, DM, 3);
         let none = settings(&[]);
         assert_eq!(row_counts(&state, &none, RANDOM), (1, 0));
         assert_eq!(rail_counts(&state, &none, COMMUNITY), (1, 0));
         assert_eq!(dm_counts(&state, &none), (2, 1));
-        assert_eq!(total_badge(&state, &none), 3);
+        assert_eq!(total_badge(&state, &none), 2);
         let loot = ChannelId([0xe5; 16]);
         let mut state = state;
         state.channels.push(channel(loot, "loot"));
@@ -2034,10 +2165,40 @@ mod tests {
         let muted = settings(&[(&key_channel_mute(loot), "1")]);
         assert_eq!(row_counts(&state, &muted, loot), (0, 1));
         assert_eq!(rail_counts(&state, &muted, COMMUNITY), (1, 1));
-        assert_eq!(total_badge(&state, &muted), 1 + 2 + 1);
+        assert_eq!(total_badge(&state, &muted), 1 + 2);
         let muted_server = settings(&[(&key_community_mute(COMMUNITY), "1")]);
         assert_eq!(row_counts(&state, &muted_server, RANDOM), (0, 0));
-        assert_eq!(total_badge(&state, &muted_server), 2 + 1);
+        assert_eq!(total_badge(&state, &muted_server), 1 + 2);
+    }
+
+    #[test]
+    fn the_badge_ignores_plain_channel_unread() {
+        let state = with_badges(&world(), &[(GENERAL, 5, 0), (RANDOM, 7, 0)]);
+        assert_eq!(total_badge(&state, &settings(&[])), 0);
+    }
+
+    #[test]
+    fn the_badge_counts_mentions_and_dm_unread() {
+        let group = ChannelId([0x9b; 16]);
+        let state = with_badges(
+            &world(),
+            &[(GENERAL, 4, 2), (RANDOM, 6, 0), (DM, 3, 1), (group, 2, 0)],
+        );
+        let state = with_dm(&with_dm(&state, DM, 3), group, 4);
+        assert_eq!(total_badge(&state, &settings(&[])), 2 + 3 + 2);
+        // A muted channel keeps its mentions; a muted DM keeps its mentions only.
+        let muted = settings(&[
+            (&key_channel_mute(GENERAL), "1"),
+            (&key_channel_mute(DM), "1"),
+        ]);
+        assert_eq!(total_badge(&state, &muted), 2 + 1 + 2);
+    }
+
+    #[test]
+    fn an_unknown_channel_never_counts() {
+        let stray = ChannelId([0xee; 16]);
+        let state = with_badges(&world(), &[(stray, 3, 3)]);
+        assert_eq!(total_badge(&state, &settings(&[])), 0);
     }
 
     #[test]

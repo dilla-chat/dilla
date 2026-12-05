@@ -7,7 +7,8 @@
 //!   one is opened only as screen audio.
 //!
 //! The live test needs dilla-testhost, the WASI core and a PipeWire session with `pw-play` and `pactl`
-//! (`cargo test -p dilla-media --test app_audio -- --ignored`); without PipeWire it says so and passes.
+//! (`cargo test -p dilla-media --test app_audio -- --ignored`); without PipeWire it says so and passes, unless
+//! `DILLA_REQUIRE_PIPEWIRE=1` is set (the Linux CI job starts a PipeWire session and sets it): then it fails.
 //!
 //! - Windows only (WASAPI process loopback): `captures_a_tone_from_a_child_process`, ignored, for a manual run on a
 //!   Windows machine with an audio endpoint.
@@ -22,10 +23,15 @@ mod client_support;
 
 mod support {
     pub mod live;
+    pub mod tone;
 }
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(target_os = "macos")]
+use std::path::Path;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+use std::process::Command;
+#[cfg(target_os = "macos")]
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use client_support::{CALL, call_raw_bob};
@@ -33,105 +39,8 @@ use dilla_core::sframe::{Codec, KeyRing, NK, Slot};
 use dilla_media::transform::{CallMedia, Router};
 use serde_json::Value;
 use support::live::*;
+use support::tone::*;
 use webrtc_sys::dilla_transform_testing as testing;
-
-/// A 16-bit stereo WAV of a `hz` sine, `secs` long, at 48 kHz.
-fn sine_wav(path: &Path, hz: f64, secs: u32) {
-    let rate = 48_000u32;
-    let frames = rate * secs;
-    let mut data = Vec::with_capacity(frames as usize * 4);
-    for n in 0..frames {
-        let v = ((n as f64 / f64::from(rate) * hz * std::f64::consts::TAU).sin() * 12_000.0) as i16;
-        data.extend_from_slice(&v.to_le_bytes());
-        data.extend_from_slice(&v.to_le_bytes());
-    }
-    let mut wav = Vec::new();
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&2u16.to_le_bytes());
-    wav.extend_from_slice(&rate.to_le_bytes());
-    wav.extend_from_slice(&(rate * 4).to_le_bytes());
-    wav.extend_from_slice(&4u16.to_le_bytes());
-    wav.extend_from_slice(&16u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    wav.extend_from_slice(&data);
-    std::fs::write(path, wav).unwrap();
-}
-
-/// A null sink the players play into, unloaded when dropped.
-struct NullSink {
-    module: String,
-    name: String,
-}
-
-impl NullSink {
-    fn load() -> Option<NullSink> {
-        let name = format!("dilla_test_null_{}", std::process::id());
-        let out = Command::new("pactl")
-            .args([
-                "load-module",
-                "module-null-sink",
-                &format!("sink_name={name}"),
-            ])
-            .output()
-            .ok()?;
-        out.status.success().then(|| NullSink {
-            module: String::from_utf8_lossy(&out.stdout).trim().to_owned(),
-            name,
-        })
-    }
-}
-
-impl Drop for NullSink {
-    fn drop(&mut self) {
-        let _ = Command::new("pactl")
-            .args(["unload-module", &self.module])
-            .status();
-    }
-}
-
-/// A `pw-play` process outside this process's tree (a shell starts it in the background and exits, so it is
-/// reparented): this test process stands in for Dilla, whose whole tree the list leaves out.
-struct Player(u32);
-
-impl Player {
-    fn start(sink: &str, file: &Path) -> Player {
-        let out = Command::new("sh")
-            .arg("-c")
-            .arg("pw-play --target \"$1\" \"$2\" >/dev/null 2>&1 & echo $!")
-            .args(["sh", sink])
-            .arg(file)
-            .stderr(Stdio::null())
-            .output()
-            .expect("sh");
-        Player(
-            String::from_utf8_lossy(&out.stdout)
-                .trim()
-                .parse()
-                .expect("a pid"),
-        )
-    }
-
-    fn id(&self) -> u32 {
-        self.0
-    }
-}
-
-impl Drop for Player {
-    fn drop(&mut self) {
-        let _ = Command::new("kill").arg(self.0.to_string()).status();
-    }
-}
-
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("dilla-app-audio-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir.join(name)
-}
 
 /// application-audio.spec.ts "selected application reaches an encrypted listener while other applications and Dilla call
 /// audio stay excluded": alice (listen only, no microphone) shares the sound of the 440 Hz player while a 1000 Hz player
@@ -141,13 +50,16 @@ fn scratch(name: &str) -> PathBuf {
 #[ignore = "needs dilla-testhost (Go), the WASI core and a PipeWire session (pw-play, pactl)"]
 fn only_the_chosen_app_reaches_the_listener_encrypted() {
     if dilla_media::app_audio::sources().is_err() {
-        eprintln!("no PipeWire session here: application audio is not measured");
+        pipewire_missing("no PipeWire session here");
         return;
     }
     let Some(sink) = NullSink::load() else {
-        eprintln!("no pactl / null sink here: application audio is not measured");
+        pipewire_missing("no pactl / null sink here");
         return;
     };
+    // The call-peer example is built before the players start: their sound lasts 60 s, and a stale example's rebuild
+    // must not spend it (final fix wave B2).
+    call_peer();
     let (low, high) = (scratch("440.wav"), scratch("1000.wav"));
     sine_wav(&low, 440.0, 60);
     sine_wav(&high, 1000.0, 60);
@@ -209,6 +121,85 @@ fn only_the_chosen_app_reaches_the_listener_encrypted() {
     drop(other);
     drop(chosen);
     let _ = std::fs::remove_dir_all(low.parent().unwrap());
+}
+
+/// Task 7 fix round 1: the microphone sends its silence with DTX, an application's sound never does (a pause in a film
+/// or a game is part of it, and a stream that drops in and out reads as broken). An application that plays digital
+/// silence is still sent at Opus's 50 frames a second, every one sealed: DTX would leave about 5 (tests/call.rs
+/// `a_closed_gate_sends_no_audio_and_speech_resumes`). This catches an SFU or a livekit bump that reads the publish's
+/// DTX choice another way (livekit 0.11 sends it as the deprecated `AddTrackRequest.disable_dtx`).
+#[test]
+#[ignore = "needs dilla-testhost (Go), the WASI core and a PipeWire session (pw-play, pactl)"]
+fn an_app_s_silence_is_sent_whole_without_dtx() {
+    if dilla_media::app_audio::sources().is_err() {
+        pipewire_missing("no PipeWire session here");
+        return;
+    }
+    let Some(sink) = NullSink::load() else {
+        pipewire_missing("no pactl / null sink here");
+        return;
+    };
+    call_peer(); // before the player's 60 s start (B2)
+    let quiet = scratch("silence.wav");
+    silent_wav(&quiet, 60);
+    let player = Player::start(&sink.name, &quiet);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !dilla_media::app_audio::sources()
+        .unwrap()
+        .iter()
+        .any(|s| s.pid == player.id())
+    {
+        assert!(Instant::now() < deadline, "the player never appeared");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let host = start_host();
+    let (_call, alice, bob, _) = call_raw_bob();
+    let (a_dev, b_dev) = (hex(&alice.device), hex(&bob.device));
+    let room = hex(&CALL);
+    let (url, a_token) = token(&host.control, &room, &a_dev);
+    let (_, b_token) = token(&host.control, &room, &b_dev);
+    // Alice publishes no microphone: every frame she seals is the application's.
+    let mut a = Peer::listening(&url, &a_token);
+    let mut b = Peer::listening(&url, &b_token);
+    let e = alice_epoch(&alice);
+    a.epoch(&e);
+    b.epoch(&bob_epoch(&bob));
+    a.next("connected", Duration::from_secs(30));
+    b.next("connected", Duration::from_secs(30));
+    a.send(&format!("appaudio {}", player.id()));
+    let shared = a.next("appaudio", Duration::from_secs(15));
+    assert_eq!(shared["error"], Value::Null, "{shared}");
+    let a_kid = format!("{:x}", (e.own_leaf << 8) | (e.epoch & 0xff));
+    let sealed = |a: &mut Peer| {
+        a.stats()["media"]["encrypted"][&a_kid]
+            .as_u64()
+            .unwrap_or(0)
+    };
+    // The sound flows; then 2 s of it, read from Alice's own count.
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while sealed(&mut a) == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the application's sound never flowed"
+        );
+    }
+    let (from, at) = (sealed(&mut a), Instant::now());
+    let mut sent = from;
+    while at.elapsed() < Duration::from_secs(2) {
+        sent = sealed(&mut a);
+    }
+    let rate = (sent - from) as f64 / at.elapsed().as_secs_f64();
+    eprintln!("an application's silence: {rate:.1} sealed frames a second");
+    assert!(
+        rate >= 40.0,
+        "{rate:.1} frames a second: the application's silence went out with DTX"
+    );
+    let s = b.stats();
+    assert_eq!(failed(&s), 0, "{s}");
+    a.send("unappaudio");
+    a.next("unappaudio", Duration::from_secs(5));
+    drop(player);
+    let _ = std::fs::remove_dir_all(quiet.parent().unwrap());
 }
 
 /// application-audio.spec.ts "native application audio without an authenticated source slot cannot fall back to

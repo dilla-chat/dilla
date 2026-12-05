@@ -8,6 +8,7 @@
 //! newest remote frames.
 
 pub mod afk;
+pub mod cues;
 pub mod keys;
 pub mod menu;
 pub mod session;
@@ -23,7 +24,7 @@ use dilla_client::calls::CallPhase;
 #[cfg(any(test, feature = "test-hooks"))]
 use dilla_client::state::voice::SfuRemote;
 use dilla_client::state::voice::{STRANGER_USER, VoiceNotice, VoiceParticipant};
-use dilla_client::state::{AppState, Channel, ChannelId, DeviceId, UserId};
+use dilla_client::state::{AppState, Channel, ChannelId, CommunityId, DeviceId, UserId};
 use dilla_media::{
     LocalVideos, RemoteFrame, RemoteVideos, ShareKind, ShareOptions, ShareResolution, StreamKey,
 };
@@ -36,7 +37,7 @@ use gpui::{
 use dilla_desktop_ui::a11y::{Accessible, Role};
 use dilla_desktop_ui::components::icon_button::{IconButton, IconButtonSize};
 use dilla_desktop_ui::components::{Avatar, AvatarShape, AvatarSize};
-use dilla_desktop_ui::metrics::focus_ring;
+use dilla_desktop_ui::metrics::{OPACITY_MUTED, focus_ring};
 use dilla_desktop_ui::text::{Face, chromium_baseline, line, line_height};
 use dilla_desktop_ui::tokens::{color, font, layout, radius, text};
 use dilla_desktop_ui::{Icon, IconName};
@@ -210,8 +211,9 @@ mod m {
 }
 
 /// What the screen share's sound is, and who chose it (Task 44, D21). It belongs to one share (Jonas 2026-11-25): every
-/// share starts `Unset`, so a window brings its own application's sound and a screen none, and a choice in the live
-/// panel holds until that share (or the call) ends.
+/// share starts `Unset`, so a window brings its own application's sound, and a choice in the live panel holds until that
+/// share (or the call) ends. #37 (Jonas 2026-12-04): a whole screen, and a portal share, start from the person's choice
+/// made before the share (`Person`); a window may start from one too.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ShareSound {
     /// Nothing chosen: a shared window brings its application's sound.
@@ -357,6 +359,10 @@ pub struct VoiceUi {
     pub menu: menu::MenuState,
     /// The shell's way to open a voice channel (Move to), set as it draws ([`set_open_voice`]).
     open_voice: Option<OpenVoice>,
+    /// The shell's way to a route (the call panel's name opens the call), set as it draws ([`set_open_route`]).
+    open_route: Option<OpenRoute>,
+    /// The call panel's name's focus: a Tab stop, a button that opens the call.
+    dock_name_focus: Option<FocusHandle>,
     /// The DM box's call code disclosure is open (CallStage.tsx's `<details>`), and its summary's focus.
     pub code_open: bool,
     code_focus: Option<FocusHandle>,
@@ -700,6 +706,25 @@ pub fn set_open_voice(window: WindowId, open: OpenVoice, cx: &mut App) {
     ui_mut(window, cx).open_voice = Some(open);
 }
 
+/// How a window's shell goes to a route.
+pub type OpenRoute = Rc<dyn Fn(crate::router::Route, &mut App)>;
+
+/// `window`'s shell's way to a route, set on each render of the shell.
+pub fn set_open_route(window: WindowId, open: OpenRoute, cx: &mut App) {
+    ui_mut(window, cx).open_route = Some(open);
+}
+
+/// Opens this device's call in `window` (the call panel's name, Jonas 2026-12-04: the top bar's chip is gone): the voice
+/// channel's stage, or the DM of a DM call.
+pub fn open_call(window: WindowId, cx: &mut App) {
+    let Some((route, open)) =
+        ui_of(window, cx).and_then(|u| Some((call_route(&u.state)?, u.open_route.clone()?)))
+    else {
+        return;
+    };
+    open(route, cx);
+}
+
 /// Opens `channel`'s stage in `window` (the person menu's Move to), through its shell.
 pub fn open_voice(window: WindowId, channel: ChannelId, cx: &mut App) {
     if let Some(open) = ui_of(window, cx).and_then(|u| u.open_voice.clone()) {
@@ -985,6 +1010,13 @@ fn compare_changed(user: UserId, window: &mut Window, cx: &mut App) {
 }
 
 impl VoiceUi {
+    /// A screen share whose source the system portal's dialog chooses was started and is not live yet (#37: it starts
+    /// only after the sound pre-step's choice; tests).
+    #[cfg(feature = "test-hooks")]
+    pub fn awaits_portal_pick(&self) -> bool {
+        self.share_panel_after.is_some()
+    }
+
     /// `next` becomes the state the stage draws from: the person's own choice of focus goes when the call does, and a new
     /// remote share takes the focus ([`auto_focus`]).
     fn take_state(&mut self, next: Arc<AppState>) {
@@ -1647,6 +1679,11 @@ pub struct Person {
     /// A moderator's server mute or deafen on this person in the channel's community
     /// ([`dilla_client::state::voice::moderation`] bits; 0 none), distinct from `muted` and `deafened` (their own).
     pub moderated: u8,
+    /// Listed on the AFK row's away roster: no voice connection, drawn dimmed with the word "away".
+    pub away: bool,
+    /// The person's first device in the call, whose person menu the row opens; `None` for an away person, who has no
+    /// voice connection and so no menu.
+    pub device: Option<DeviceId>,
 }
 
 /// The marker a moderator's server mute or deafen draws, for the `bits` of [`Person::moderated`]: the glyph (the
@@ -1687,8 +1724,60 @@ fn moderator_marker_element(id: String, bits: u8) -> Option<AnyElement> {
     )
 }
 
-/// The people of `channel`'s call, in the roster's order, each user once.
+/// The people listed away under `channel` when it is its server's AFK channel, by the AFK snapshot's channel id (a
+/// renamed AFK channel is still found), in the snapshot's order; `None` for any other channel, and while the snapshot
+/// is not read. Someone in a call of the same server is left out: the voice state wins over an op 55 still on its way.
+pub fn away_roster(state: &AppState, channel: ChannelId) -> Option<Vec<UserId>> {
+    let (community, snapshot) = state
+        .ring
+        .afk
+        .iter()
+        .find(|(_, s)| s.channel == Some(channel))?;
+    let in_a_call = |user: UserId| {
+        state
+            .channels
+            .iter()
+            .filter(|c| c.community_id == *community && c.kind == 1 && c.id != channel)
+            .any(|c| {
+                state
+                    .voice
+                    .participants(c.id)
+                    .iter()
+                    .any(|p| p.user_id == user)
+            })
+    };
+    Some(
+        snapshot
+            .away
+            .iter()
+            .map(|a| a.user)
+            .filter(|u| !in_a_call(*u))
+            .collect(),
+    )
+}
+
+/// The people listed under `channel`'s row: the AFK channel's away roster (AFK is a status, not a room, so its call is
+/// always empty; the viewer is listed too while away), else the people of its call in the roster's order, each user
+/// once.
 pub fn people(state: &AppState, channel: &Channel) -> Vec<Person> {
+    if let Some(away) = away_roster(state, channel.id) {
+        return away
+            .into_iter()
+            .map(|user| Person {
+                user,
+                name: name_of(state, Some(channel), user),
+                bot: is_bot(state, Some(channel), user),
+                muted: false,
+                deafened: false,
+                video: false,
+                screen: false,
+                speaking: false,
+                moderated: 0,
+                away: true,
+                device: None,
+            })
+            .collect();
+    }
     let mut out: Vec<(UserId, Vec<&VoiceParticipant>)> = Vec::new();
     for p in state.voice.participants(channel.id) {
         match out.iter_mut().find(|(u, _)| *u == p.user_id) {
@@ -1713,12 +1802,35 @@ pub fn people(state: &AppState, channel: &Channel) -> Vec<Person> {
                 channel.community_id,
                 user,
             ),
+            away: false,
+            // This device first on your own row (another of your devices may be listed before it): the row opens your
+            // own menu, never another person's.
+            device: devices
+                .iter()
+                .find(|d| d.own)
+                .or(devices.first())
+                .map(|d| d.device_id),
         })
         .collect()
 }
 
-/// How many people are in `channel`'s call (the voice row's count, Task 8's `in_voice`).
+/// The server whose AFK snapshot a voice row of `channel` asks for: its own, while not read (the AFK row lists the away
+/// roster from it, and op 55 only patches a snapshot that is held) or held from before the gateway's last ready (the
+/// frames sent meanwhile are lost). `Ring::load_afk` reads once at a time.
+pub fn afk_to_read(state: &AppState, channel: &Channel) -> Option<CommunityId> {
+    let community = channel.community_id;
+    (channel.kind == 1
+        && (!state.ring.afk.contains_key(&community) || state.ring.afk_stale.contains(&community)))
+    .then_some(community)
+}
+
+/// The voice row's number: the AFK channel's away people, else how many people are in `channel`'s call.
 pub fn count(state: &AppState, channel: ChannelId) -> usize {
+    away_roster(state, channel).map_or_else(|| in_call(state, channel), |away| away.len())
+}
+
+/// How many people are in `channel`'s call.
+fn in_call(state: &AppState, channel: ChannelId) -> usize {
     let mut users: Vec<UserId> = state
         .voice
         .participants(channel)
@@ -1729,6 +1841,44 @@ pub fn count(state: &AppState, channel: ChannelId) -> usize {
     users.sort_unstable();
     users.dedup();
     users.len()
+}
+
+/// The sidebar's "{n} in voice": the people in `community`'s voice calls. Away people have no voice connection and are
+/// not counted (the AFK row counts them).
+pub fn in_voice(state: &AppState, community: CommunityId) -> usize {
+    state
+        .channels
+        .iter()
+        .filter(|c| c.community_id == community && c.kind == 1)
+        .filter(|c| away_roster(state, c.id).is_none())
+        .map(|c| in_call(state, c.id))
+        .sum()
+}
+
+/// A person row's name: its colour and opacity. An away person's steps back to `--fg-2` alone (VoiceChannelRow.css
+/// `[data-away]`), never dimmed further: it keeps 4.5:1 on the sidebar.
+pub fn person_name_style(p: &Person) -> (gpui::Hsla, f32) {
+    if p.away {
+        (color::FG_2, 1.0)
+    } else {
+        (color::FG_STRONG, 1.0)
+    }
+}
+
+/// What a screen reader reads for a person row: an away person's name with the word (`afk.awayPerson`, "Ada, away"),
+/// else the name.
+pub fn person_label(p: &Person) -> String {
+    if p.away {
+        tf("afk.awayPerson", &[("name", &p.name)])
+    } else {
+        p.name.clone()
+    }
+}
+
+/// Whether a person row's avatar is dimmed: an away person's (Jonas, 2026-12-04; the name steps back by its colour,
+/// [`person_name_style`]).
+pub fn person_dimmed(p: &Person) -> bool {
+    p.away
 }
 
 /// Whether this device is in `channel`'s call (the voice row's green glyph).
@@ -2233,7 +2383,7 @@ fn join_failed(window: WindowId, cx: &mut App) {
 
 /// Shows the join notice `key` in `window`.
 fn join_notice(window: WindowId, key: &'static str, cx: &mut App) {
-    dilla_desktop_ui::components::toast::show_toast_in(Some(window), t(key), cx);
+    dilla_desktop_ui::components::toast::show_error_toast_in(Some(window), t(key), cx);
 }
 
 /// Joins `channel`'s call through `window`'s own client (the voice row's join, the stage's join), once a call another
@@ -2338,7 +2488,7 @@ pub fn speaker_word(deafened: bool, moderator_deafened: bool) -> &'static str {
 /// Says why a locked control did nothing: a toast of `voiceMod.mutedMarker` (the microphone) or `voiceMod.deafenedMarker`
 /// (the speaker).
 pub fn say_locked(window: WindowId, speaker: bool, cx: &mut App) {
-    dilla_desktop_ui::components::toast::show_toast_in(
+    dilla_desktop_ui::components::toast::show_error_toast_in(
         Some(window),
         t(if speaker {
             "voiceMod.deafenedMarker"
@@ -2391,6 +2541,8 @@ pub fn toggle_share(kind: ShareKind, window: &mut Window, cx: &mut App) {
         ShareKind::Screen => !ui.state.voice.share.screen,
     };
     let (options, session) = (ui.share_options, ui.session.clone());
+    // Without the window's media session (it could not start, and does not come later) nothing can be shared: no picker
+    // or sound pre-step opens whose choice would start nothing.
     let Some(session) = session else { return };
     // The call the press is for: the session runs a start in that call only (once it has taken the call up). A stop
     // applies to whatever share runs, call or no call.
@@ -2400,26 +2552,63 @@ pub fn toggle_share(kind: ShareKind, window: &mut Window, cx: &mut App) {
         return;
     }
     // A start needs the press on the focused window, in a live call of this window.
-    if !window.is_window_active() || ui.state.voice.call.phase != CallPhase::In {
+    if !window.is_window_active() || ui.state.voice.call.phase != CallPhase::In || call.is_none() {
         return;
     }
-    let Some(call) = call else { return };
     if kind == ShareKind::Screen && !crate::screens::share_picker::portal(cx) {
         crate::screens::share_picker::open(options, window, cx);
         return;
     }
     if kind == ShareKind::Screen {
-        // The system's own dialog chooses and Dilla never learns the window: nothing is looked up. The share starts with
-        // the person's choice or none, in the same command.
-        // Once the pick is live, the share panel opens by itself with the sound row (the pre-share panel asks none).
-        let ui = ui_mut(w, cx);
-        ui.share_seq += 1;
-        ui.share_panel_after = Some(ui.share_seq);
-        ui.share_sound = std::mem::take(&mut ui.share_sound).on_share();
-        session.share_screen(None, options, ui.share_seq, ui.share_sound.clone(), call);
+        // #37 (Jonas 2026-12-04): the system's own dialog chooses and Dilla never learns the window, so the sound is
+        // chosen first, in a pre-step (an application that plays, or No sound); its choice starts the share
+        // ([`share_portal`]). Where application audio does not exist there is nothing to choose.
+        if crate::screens::share_picker::apps::available(cx) {
+            crate::screens::share_picker::apps::open_before_share(options, window, cx);
+        } else {
+            share_portal(w, options, None, cx);
+        }
         return;
     }
-    session.share(kind, true, options, Some(call));
+    session.share(kind, true, options, call);
+}
+
+/// #37: the portal pre-step's choice: `window`'s call starts a screen share at `options` whose source the system's own
+/// dialog chooses, with the sound `chosen` (an application, or `None`: No sound) from the start. Nothing is looked up:
+/// Dilla never learns the window. Once the pick is live, the share panel opens by itself with the sound row.
+pub fn share_portal(
+    window: WindowId,
+    options: ShareOptions,
+    chosen: Option<dilla_media::app_audio::AppSource>,
+    cx: &mut App,
+) {
+    let Some(ui) = ui_of(window, cx) else { return };
+    // The call the pre-step was opened for may have ended meanwhile: nothing starts outside a live call.
+    if ui.state.voice.call.phase != CallPhase::In {
+        return;
+    }
+    let Some(call) = ui.state.voice.call.call_id else {
+        return;
+    };
+    // No media session: nothing starts, and nothing of a share is recorded.
+    let Some(session) = ui.session.clone() else {
+        return;
+    };
+    // The system's dialog chooses: the shared window's own sound can never be looked up here.
+    sound_code(dilla_media::app_audio::NoWindowSound::Portal.code());
+    let sound = if crate::screens::share_picker::apps::available(cx) {
+        ShareSound::Person(chosen)
+    } else {
+        ShareSound::Unset
+    };
+    if sound == ShareSound::Person(None) {
+        sound_code("no_sound_chosen");
+    }
+    let ui = ui_mut(window, cx);
+    ui.share_seq += 1;
+    ui.share_panel_after = Some(ui.share_seq);
+    ui.share_sound = sound;
+    session.share_screen(None, options, ui.share_seq, ui.share_sound.clone(), call);
 }
 
 /// The application sound of `window`'s running screen share (parity plan Package 3): the application the person chose
@@ -2462,11 +2651,14 @@ pub fn set_share_app(
     }
 }
 
-/// The picker's choice: `window`'s call shares `source` at `options` (only that window's media session).
+/// The picker's choice: `window`'s call shares `source` at `options` (only that window's media session). `chosen` is
+/// the picker's sound row (#37): `Some` is the person's choice (an application, or `None`: No sound), which the share
+/// carries from its start and no window lookup replaces; `None` (nothing chosen: a window) brings the window's own sound.
 pub fn share_source(
     window: WindowId,
     source: dilla_media::sources::desktop::DesktopSource,
     options: ShareOptions,
+    chosen: Option<Option<dilla_media::app_audio::AppSource>>,
     cx: &mut App,
 ) {
     let Some(ui) = ui_of(window, cx) else { return };
@@ -2474,24 +2666,31 @@ pub fn share_source(
     if ui.state.voice.call.phase != CallPhase::In {
         return;
     }
-    let session = ui.session.clone();
     let Some(call) = ui.state.voice.call.call_id else {
+        return;
+    };
+    // No media session: nothing starts, and nothing of a share is recorded.
+    let Some(session) = ui.session.clone() else {
         return;
     };
     let ui = ui_mut(window, cx);
     ui.share_seq += 1;
     let seq = ui.share_seq;
-    ui.share_sound = std::mem::take(&mut ui.share_sound).on_share();
+    ui.share_sound = match chosen {
+        Some(chosen) => ShareSound::Person(chosen),
+        None => std::mem::take(&mut ui.share_sound).on_share(),
+    };
+    if ui.share_sound == ShareSound::Person(None) {
+        sound_code("no_sound_chosen");
+    }
     let ui_sound = ui.share_sound.clone();
     let look_up = (source.kind == dilla_media::sources::desktop::SourceKind::Window
         && ui.share_sound == ShareSound::Unset)
         .then(|| crate::screens::share_picker::apps::window_sound(cx))
         .flatten();
-    if let Some(s) = &session {
-        // The start carries its sound (the sound section's choice, or none until the window's is found): the session
-        // gives the new share exactly that once it is up, and the running share keeps its own until then.
-        s.share_screen(Some(source.clone()), options, seq, ui_sound, call);
-    }
+    // The start carries its sound (the sound section's choice, or none until the window's is found): the session gives
+    // the new share exactly that once it is up, and the running share keeps its own until then.
+    session.share_screen(Some(source.clone()), options, seq, ui_sound, call);
     // A shared window brings its application's sound (D21): found off the UI thread, applied only to this share. #37: an
     // application that starts playing a little later is found too: while nothing is found and nothing chosen, the
     // lookup runs again every `SOUND_RETRY` up to `SOUND_RETRY_FOR`, and stops with this share or the call.
@@ -2512,7 +2711,16 @@ pub fn share_source(
                 .background_executor()
                 .spawn(async move { find(&source) })
                 .await;
-            let Some(app) = found else { continue };
+            let app = match found {
+                Ok(app) => app,
+                Err(why) => {
+                    // The last try says why the share goes without sound (its code only).
+                    if attempt == tries {
+                        sound_code(why.code());
+                    }
+                    continue;
+                }
+            };
             cx.update(|cx| {
                 let Some(ui) = ui_of(window, cx) else { return };
                 if !looking(ui, seq) {
@@ -2535,6 +2743,16 @@ pub fn share_source(
     .detach();
 }
 
+/// The prefix of [`sound_code`]'s log line (tests read it).
+pub const SOUND_CODE_LOG: &str = "app audio: no window sound: ";
+
+/// #37: says at info why a share brings no window's sound, by its code only: `portal` (the system's dialog chose, so the
+/// window cannot be known), `owner_unknown`, `owner_not_playing` (the lookup gave up), `no_sound_chosen` (the person
+/// chose No sound). Never a pid, a title or an application's name.
+fn sound_code(code: &'static str) {
+    log::info!("{SOUND_CODE_LOG}{code}");
+}
+
 /// The window share `seq` still wants its application looked up: it is the running (or starting) share of a live call,
 /// and neither a lookup nor the person chose its sound.
 fn looking(ui: &VoiceUi, seq: u64) -> bool {
@@ -2546,17 +2764,59 @@ fn looking(ui: &VoiceUi, seq: u64) -> bool {
 // ---- the voice row's people ---------------------------------------------------------------------------------------
 
 /// The people in a voice channel, nested under its row (`slots::channel_row_extras`): 26px rows, 30px in, the avatar
-/// ringed while they speak, then the name, the camera and LIVE, and the muted or deafened glyph at the right.
+/// ringed while they speak, then the name, the camera and LIVE, and the muted or deafened glyph at the right. Under the
+/// AFK row, the people away: dimmed, with the word "away" at the right. A server whose AFK snapshot is not read yet is
+/// asked for it here, so the AFK row fills (and op 55 keeps it current) without the AFK page being opened.
 pub fn channel_people(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    let state = ui_of(wid(window), cx)?.state.clone();
+    let ui = ui_of(wid(window), cx)?;
+    let state = ui.state.clone();
     if channel.kind != 1 {
         return None;
     }
+    if let (Some(community), Some(client)) = (afk_to_read(&state, channel), &ui.client) {
+        drop(client.ring().load_afk(community));
+    }
     let people = people(&state, channel);
+    let w = wid(window);
+    // Live bug T12: a person in the call is a keyboard stop (outside the Tab order, VoiceChannelRow.tsx fix round 2) that
+    // opens their person menu; an away person has no voice connection and no menu.
+    let listed: Vec<UserId> = people
+        .iter()
+        .filter(|p| p.device.is_some())
+        .map(|p| p.user)
+        .collect();
+    menu::keep_rows(w, channel, &listed, &state, cx);
     if people.is_empty() {
         return None;
     }
-    let rows = people.into_iter().map(|p| person_row(&p));
+    let handles: Rc<Vec<FocusHandle>> = Rc::new(
+        listed
+            .iter()
+            .filter_map(|u| menu::row_focus_of(w, channel.id, *u, cx))
+            .collect(),
+    );
+    let bounds = ui_of(w, cx)?.menu.row_bounds.clone();
+    let rows: Vec<_> = people
+        .iter()
+        .map(|p| {
+            let nav = p.device.and_then(|device| {
+                let index = listed.iter().position(|u| *u == p.user)?;
+                Some(RowNav {
+                    key: TileKey {
+                        user: p.user,
+                        device,
+                        screen: false,
+                    },
+                    channel: channel.id,
+                    people: handles.clone(),
+                    index,
+                    bounds: bounds.clone(),
+                })
+            });
+            person_row(p, nav)
+        })
+        .collect();
+    let popup = menu::person_menu(w, channel, menu::Origin::Sidebar, cx);
     Some(
         div()
             .flex()
@@ -2567,11 +2827,107 @@ pub fn channel_people(channel: &Channel, window: &mut Window, cx: &mut App) -> O
             .pr(px(m::PEOPLE_END))
             .debug_selector(|| "voice-people".to_owned())
             .children(rows)
+            .children(popup)
             .into_any_element(),
     )
 }
 
-fn person_row(p: &Person) -> Div {
+/// What makes a sidebar person row a keyboard stop that opens its person menu.
+struct RowNav {
+    /// The menu's person: their first device.
+    key: TileKey,
+    channel: ChannelId,
+    /// The focus of the row's people who have a menu, in order (Up and Down move between them).
+    people: Rc<Vec<FocusHandle>>,
+    index: usize,
+    bounds: menu::RowBounds,
+}
+
+/// The row's keys: Shift+F10 or the Menu key opens the person menu under the row; Up and Down move to the previous and
+/// next person (and stop at the ends). Left is the channel list's (back to the voice row).
+fn person_row_nav(row: gpui::Stateful<Div>, nav: RowNav) -> gpui::Stateful<Div> {
+    let RowNav {
+        key,
+        channel,
+        people,
+        index,
+        bounds,
+    } = nav;
+    let focus = people[index].clone();
+    let (menu_key, record_key) = (key.clone(), (channel, key.user));
+    row.relative()
+        .rounded(radius::ROW)
+        .track_focus(&focus)
+        .focus_visible(|s| s.shadow(focus_ring()))
+        .on_mouse_down(gpui::MouseButton::Right, move |e, window, cx| {
+            cx.stop_propagation();
+            menu::open(
+                wid(window),
+                menu_key.clone(),
+                e.position,
+                (channel, menu::Origin::Sidebar),
+                cx,
+            );
+            window.refresh();
+        })
+        .on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
+            let k = &e.keystroke;
+            if dilla_desktop_ui::components::action_menu::opens_context_menu(k) {
+                cx.stop_propagation();
+                menu::open_from_row_key(wid(window), key.clone(), channel, cx);
+                window.refresh();
+            } else if let Some(next) =
+                dilla_desktop_ui::roving::Roving::List.next(k, index, people.len())
+            {
+                // Up on the first person and Down on the last stay here too (the list's `next` clamps): they must not
+                // reach the channel list, which would move its own focus.
+                cx.stop_propagation();
+                window.focus(&people[next], cx);
+            }
+        })
+        .child(
+            gpui::canvas(
+                move |b, _, _| {
+                    bounds.borrow_mut().insert(record_key, b);
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+}
+
+/// Whether a person row under `channel`'s row has the focus (Left goes back to the voice row only from one).
+pub fn person_row_focused(channel: ChannelId, window: &Window, cx: &App) -> bool {
+    menu::rows_of(wid(window), channel, cx)
+        .iter()
+        .any(|h| h.is_focused(window))
+}
+
+/// Focuses the first person with a menu under `channel`'s row (Right on the voice row, VoiceChannelRow.tsx fix round 2);
+/// `false` when there is none.
+pub fn focus_first_person(channel: ChannelId, window: &mut Window, cx: &mut App) -> bool {
+    let w = wid(window);
+    let Some(first) = ui_of(w, cx).and_then(|u| {
+        people(&u.state, u.state.channel(channel)?)
+            .into_iter()
+            .find(|p| p.device.is_some())
+            .map(|p| p.user)
+    }) else {
+        return false;
+    };
+    match menu::row_focus(w, channel, first, cx) {
+        Some(h) => {
+            window.focus(&h, cx);
+            true
+        }
+        None => false,
+    }
+}
+
+fn person_row(p: &Person, nav: Option<RowNav>) -> gpui::Stateful<Div> {
     let avatar = Avatar::new(
         ElementId::Name(format!("voice-person-{}", p.user.hex()).into()),
         p.name.clone(),
@@ -2619,19 +2975,33 @@ fn person_row(p: &Person) -> Div {
     } else {
         None
     };
-    div()
+    // An away person (the AFK row): the avatar dimmed, the name in `--fg-2`, and the word "away" where the glyphs go.
+    let dim = if person_dimmed(p) { OPACITY_MUTED } else { 1.0 };
+    let (name_colour, name_opacity) = person_name_style(p);
+    let row = div()
+        .id(ElementId::Name(
+            format!("voice-person-row-{}", p.user.hex()).into(),
+        ))
         .flex()
         .items_center()
         .gap(px(m::PERSON_GAP))
         .h(layout::ROW_H_SUB)
         .min_w_0()
-        .child(ring)
-        .child(div().flex_initial().min_w_0().overflow_hidden().child(line(
-            p.name.clone(),
-            text::UI,
-            15.0,
-            color::FG_STRONG,
-        )))
+        .debug_selector({
+            let selector = format!("voice-person-row-{}", p.user.hex());
+            move || selector.clone()
+        })
+        .child(div().flex_none().opacity(dim).child(ring))
+        .child(
+            div()
+                .flex_initial()
+                .min_w_0()
+                .overflow_hidden()
+                .opacity(name_opacity)
+                .child(line(p.name.clone(), text::UI, 15.0, name_colour)),
+        )
+        // The away row is read as one: its name and the word.
+        .when(p.away, |d| d.a11y(Role::Group, person_label(p)))
         // VoiceChannelRow.tsx: a bot's row says "playback only" after the name (its rounded-square avatar marks it).
         .when(p.bot, |d| {
             d.child(
@@ -2657,6 +3027,36 @@ fn person_row(p: &Person) -> Div {
             d.child(Icon::new(g).size(px(m::GLYPH)).color(color::DANGER))
         })
         .children(marker)
+        // VoiceChannelRow.css `.d-voice-row__state[data-state="away"]`: `--fg-2`, beside the dimmed name.
+        .when(p.away, |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .debug_selector({
+                        let selector = format!("voice-person-away-{}", p.user.hex());
+                        move || selector.clone()
+                    })
+                    .child(line(t("afk.away"), text::UI, 15.0, color::FG_2)),
+            )
+        });
+    match nav {
+        Some(nav) => {
+            #[cfg(feature = "automation")]
+            let row = {
+                use crate::screens::channel_list::probe_id;
+                row.child(crate::automation::bounds_probe(probe_id(
+                    "voice-person",
+                    &p.name,
+                )))
+                .child(crate::automation::focus_probe(
+                    probe_id("focus-voice-person", &p.name),
+                    &nav.people[nav.index],
+                ))
+            };
+            person_row_nav(row.a11y(Role::Button, p.name.clone()), nav)
+        }
+        None => row,
+    }
 }
 
 fn live_tag() -> Div {
@@ -2690,37 +3090,6 @@ pub fn link_text(ms: Option<u32>, rate: Option<(u32, u32)>) -> String {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ")
-}
-
-/// The top bar's voice chip (Signal §5.2): where the call is, its ping once one is read while the call is in, and whether
-/// the call is paused (`OwnCall::paused`: the chip's warn colours, its bars still).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VoiceChip {
-    pub room: String,
-    /// Where the call is as the dock says it ([`call_place`]: a DM's call is "the call with {name}"): the paused chip's
-    /// accessible name.
-    pub place: String,
-    pub ping: Option<String>,
-    pub paused: bool,
-}
-
-/// The chip of this device's call while it is joining or in one ([`call_room`]); `None` outside a call.
-pub fn call_chip(state: &AppState) -> Option<VoiceChip> {
-    let call = &state.voice.call;
-    Some(VoiceChip {
-        room: call_room(state)?,
-        place: call_place(state)?,
-        ping: (call.phase == CallPhase::In)
-            .then(|| ping_text(call.ping_ms))
-            .flatten(),
-        paused: call.paused(),
-    })
-}
-
-/// The chip of `window`'s call, read from the voice area's own state as the dock reads it (the shell's state with the
-/// automation's `voice-sim` steps over it).
-pub fn window_chip(window: WindowId, cx: &App) -> Option<VoiceChip> {
-    call_chip(&ui_of(window, cx)?.state)
 }
 
 /// Signal §5.4, desktop polish 1: the dock is drawn while the call is not idle and the route is not the call's own stage
@@ -2855,15 +3224,46 @@ pub fn dock(
                 .danger(true)
                 .on_click(|_, window, cx| leave(wid(window), cx)),
         ));
+    // Jonas (2026-12-04): the call's name is a button that opens the call (the top bar's chip that did is gone).
+    if ui_of(w, cx)?.dock_name_focus.is_none() {
+        let handle = cx.focus_handle().tab_stop(true);
+        ui_mut(w, cx).dock_name_focus = Some(handle);
+    }
+    let name_focus = ui_of(w, cx)?.dock_name_focus.clone()?;
+    // "open the call in {where}": the room (a DM's name), not the panel's "the call with {name}".
+    let open_label = tf(
+        "nav.call.open",
+        &[("where", &call_room(&state).unwrap_or_default())],
+    );
+    let name_button = div()
+        .id("voice-dock-name")
+        .debug_selector(|| "voice-dock-name".into())
+        .a11y(Role::Button, open_label)
+        .track_focus(&name_focus)
+        .flex()
+        .min_w_0()
+        .rounded(radius::MD)
+        .cursor_pointer()
+        .focus_visible(|s| s.shadow(focus_ring()))
+        .on_click(|_, window, cx| open_call(wid(window), cx))
+        // Enter and Space press it (handled here, so the key-up does not press it again).
+        .on_key_down(|e: &gpui::KeyDownEvent, window, cx| {
+            let k = &e.keystroke;
+            if matches!(k.key.as_str(), "enter" | "space") && !k.modifiers.modified() {
+                cx.stop_propagation();
+                open_call(wid(window), cx);
+            }
+        })
+        .child(
+            line(name, text::UI, line_height(text::UI, 1.3), color::OK_TEXT)
+                .weight(font::WEIGHT_LABEL),
+        );
     let status = div()
         .flex()
         .flex_col()
         .flex_1()
         .min_w_0()
-        .child(
-            line(name, text::UI, line_height(text::UI, 1.3), color::OK_TEXT)
-                .weight(font::WEIGHT_LABEL),
-        )
+        .child(name_button)
         .child(stats);
     // VoiceDock.tsx: `role="region" aria-label="voice controls"`.
     let card = div()
@@ -3469,7 +3869,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
             .and_then(|u| u.add_sound_focus.as_ref())
             .map(|(tile, _)| tile.clone()),
     );
-    let person_menu = menu::person_menu(w, channel, cx);
+    let person_menu = menu::person_menu(w, channel, menu::Origin::Stage, cx);
     let profile_card = menu::profile_card(w, channel, window, cx);
     let values = client_of(w, cx).map(|c| c.voice_prefs().values());
     // A tile shown full screen whose stream is gone (or a stage that is not the call's) goes back, and the window with it.
@@ -4380,6 +4780,7 @@ fn tile(
     let probe: Option<Div> = None;
     let key = k.clone();
     let menu_key = k.clone();
+    let menu_channel = channel.id;
     let bounds_key = k.clone();
     let bounds = bounds.clone();
     div()
@@ -4400,7 +4801,13 @@ fn tile(
         .border_color(edge_color)
         .cursor_pointer()
         .on_mouse_down(gpui::MouseButton::Right, move |e, window, cx| {
-            menu::open(wid(window), menu_key.clone(), e.position, cx);
+            menu::open(
+                wid(window),
+                menu_key.clone(),
+                e.position,
+                (menu_channel, menu::Origin::Stage),
+                cx,
+            );
             window.refresh();
         })
         .child(
@@ -5972,6 +6379,19 @@ fn share_menu(ui: &VoiceUi, viewport_w: gpui::Pixels) -> Option<AnyElement> {
     )
 }
 
+/// Tests: [`own_sound_hint`], what `window`'s own share tile says of its sound.
+#[cfg(feature = "test-hooks")]
+pub fn own_share_hint(window: WindowId, cx: &App) -> Option<SoundHint> {
+    own_sound_hint(window, cx)
+}
+
+/// Tests: `window`'s media session becomes `session` (a recording one, [`MediaSession::recording`]), as if its client's
+/// had started.
+#[cfg(feature = "test-hooks")]
+pub fn set_test_session(window: WindowId, session: Rc<MediaSession>, cx: &mut App) {
+    ui_mut(window, cx).session = Some(session);
+}
+
 /// #37: the hint of `window`'s own live share ([`sound_hint`]): the running session's application sound, where
 /// application audio exists.
 fn own_sound_hint(window: WindowId, cx: &App) -> Option<SoundHint> {
@@ -6675,8 +7095,8 @@ mod tests {
         );
     }
 
-    /// Design, Voice: while `OwnCall::paused()` the dock's line says "paused in {where}" (drawn in `--warn`), and the top
-    /// bar's chip is the paused one.
+    /// Design, Voice: while `OwnCall::paused()` the dock's line says "paused in {where}" (drawn in `--warn`), and the call
+    /// is paused.
     #[test]
     fn a_paused_call_says_paused() {
         let mut s = own_call_in(LOUNGE);
@@ -6684,59 +7104,8 @@ mod tests {
         s.voice.call.error = Some("E_UMK_CHANGED".into());
         assert!(s.voice.call.paused());
         assert_eq!(dock_line(&s.voice.call, "Lounge"), "paused in Lounge");
-        assert_eq!(
-            call_chip(&s),
-            Some(VoiceChip {
-                room: "Lounge".into(),
-                place: "Lounge".into(),
-                ping: Some("24 ms".into()),
-                paused: true,
-            })
-        );
         s.voice.call.error = None;
         assert_eq!(dock_line(&s.voice.call, "Lounge"), "24 ms");
-        assert!(!call_chip(&s).expect("in a call").paused);
-    }
-
-    /// The chip holds the room and the ping once one is read; none outside a call, no ping before one is read or while
-    /// the call is joining.
-    #[test]
-    fn the_chip_names_the_room_and_its_ping() {
-        let (idle, _) = state_with(&[]);
-        assert_eq!(call_chip(&idle), None);
-        let mut s = own_call_in(LOUNGE);
-        assert_eq!(
-            call_chip(&s),
-            Some(VoiceChip {
-                room: "Lounge".into(),
-                place: "Lounge".into(),
-                ping: None,
-                paused: false,
-            })
-        );
-        s.voice.call.ping_ms = Some(24);
-        assert_eq!(call_chip(&s).and_then(|c| c.ping).as_deref(), Some("24 ms"));
-        s.voice.call.phase = CallPhase::Joining;
-        assert_eq!(call_chip(&s).and_then(|c| c.ping), None, "joining");
-    }
-
-    /// Fix round 1: a DM call's chip carries the dock's place ("the call with Mira") for its paused name.
-    #[test]
-    fn a_dm_call_s_chip_carries_the_dock_s_place() {
-        let dm = ChannelId([0xd4; 16]);
-        let mut s = own_call_in(dm);
-        s.dms.list = Some(vec![dilla_client::state::dms::DmSummary {
-            id: dm,
-            kind: dilla_client::state::dms::DM_KIND_PAIR,
-            members: vec![UserId([1; 16]), UserId([2; 16])],
-            name: "Mira".into(),
-            group: dilla_client::state::ChannelGroupState::Unsupported,
-        }]);
-        let chip = call_chip(&s).expect("in a DM call");
-        assert_eq!(
-            (chip.room.as_str(), chip.place.as_str()),
-            ("Mira", "the call with Mira")
-        );
     }
 
     fn state_with(people: &[(u8, u8, u8)]) -> (AppState, Channel) {

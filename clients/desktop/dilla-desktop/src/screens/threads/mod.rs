@@ -48,6 +48,19 @@ pub fn excerpt(body: &str) -> String {
         .collect()
 }
 
+/// The line a reply quote or the reply bar shows for a message's text: mention markup as names, then the excerpt (the
+/// names first, so a cut never lands inside a token).
+fn reply_quote(
+    state: &AppState,
+    channel: Option<ChannelId>,
+    community: Option<CommunityId>,
+    body: &str,
+) -> String {
+    excerpt(&super::messages::mentions::preview_text(
+        state, channel, community, body,
+    ))
+}
+
 /// One window's part of the area: its shell's view, its thread pane and the original a reply line in it asked for.
 /// Keyed by window, so with two instances open a thread reply typed in one window is never sent through the other's
 /// client or into its thread.
@@ -379,7 +392,7 @@ pub fn reply_chip(
     };
     let author = name_of(&ctx.state, ctx.community, reply.sender_user);
     let text = match state {
-        ReplyState::Ok => excerpt(&reply.excerpt),
+        ReplyState::Ok => reply_quote(&ctx.state, ctx.channel, ctx.community, &reply.excerpt),
         ReplyState::Missing => t("shell.message.replyMissing").to_owned(),
         ReplyState::Deleted => t("shell.message.replyDeleted").to_owned(),
     };
@@ -460,7 +473,10 @@ pub fn message_actions(item: &TimelineItem, ctx: &SlotCx) -> Vec<MessageAction> 
     ) else {
         return Vec::new();
     };
-    let target = (item.sender_user, excerpt(&item.body));
+    let target = (
+        item.sender_user,
+        reply_quote(&ctx.state, ctx.channel, ctx.community, &item.body),
+    );
     let reply = MessageAction {
         id: "reply".into(),
         label: "shell.message.reply",
@@ -554,6 +570,19 @@ mod tests {
     use dilla_client::state::{Channel, ChannelGroupState, DeviceId, Member};
     use gpui::TestAppContext;
     use std::sync::Arc;
+
+    /// The reply quote and the reply bar show a mention as a name, an unknown one as "@unknown user".
+    #[test]
+    fn a_reply_quote_shows_a_mention_as_a_name() {
+        let mut s = AppState::default();
+        s.account.user_id = Some(UserId([0x25; 16]));
+        s.account.username = "thim".into();
+        let body = format!("<@{}> and <@{}>", UserId([0x25; 16]).hex(), "ee".repeat(16));
+        assert_eq!(
+            reply_quote(&s, None, None, &body),
+            "@thim and @unknown user"
+        );
+    }
 
     #[test]
     fn an_excerpt_is_one_line_of_at_most_120_characters() {

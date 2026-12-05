@@ -41,6 +41,8 @@ pub enum SettingsEvent {
     OpenUser(UserSection),
     /// A success to say aloud.
     Announce(String),
+    /// A failure or a partial result to say aloud (the error toast).
+    AnnounceError(String),
 }
 
 impl EventEmitter<SettingsEvent> for ServerSettingsView {}
@@ -210,6 +212,9 @@ impl ServerSettingsView {
             window,
             |this: &mut Self, _, event: &BodyEvent, _window, cx| match event {
                 BodyEvent::Announce(message) => cx.emit(SettingsEvent::Announce(message.clone())),
+                BodyEvent::AnnounceError(message) => {
+                    cx.emit(SettingsEvent::AnnounceError(message.clone()))
+                }
                 BodyEvent::Gone => {
                     this.workspace.clear();
                     cx.emit(SettingsEvent::Close);

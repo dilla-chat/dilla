@@ -1137,7 +1137,7 @@ pub fn attach(
     let owner = owner_of(&client);
     let sizes: Vec<u64> = files.iter().map(|f| f.size).collect();
     if super::raises_over_cap_toast(&sizes, tray.entries().len()) {
-        dilla_desktop_ui::components::toast::show_toast_in(
+        dilla_desktop_ui::components::toast::show_error_toast_in(
             shown_in,
             t("shell.tray.overLimitToast"),
             cx,
@@ -1159,7 +1159,7 @@ pub fn attach(
             } else {
                 tf("shell.banner.commandError", &[("code", &e.code())])
             };
-            dilla_desktop_ui::components::toast::show_toast_in(shown_in, text, cx);
+            dilla_desktop_ui::components::toast::show_error_toast_in(shown_in, text, cx);
             false
         }
     };
@@ -2114,7 +2114,7 @@ pub fn open_dm_gifs(
                 return;
             }
             match found {
-                None => dilla_desktop_ui::components::toast::show_toast_in(
+                None => dilla_desktop_ui::components::toast::show_error_toast_in(
                     Some(owner),
                     t("gif.unavailable"),
                     cx,
@@ -2159,7 +2159,7 @@ pub fn accept_dm_notice(window: WindowId, cx: &mut App) {
         .set_dm_consent(Some(&n.community.hex()))
         .is_err()
     {
-        dilla_desktop_ui::components::toast::show_toast_in(
+        dilla_desktop_ui::components::toast::show_error_toast_in(
             Some(n.owner),
             t("workspace.preference.error"),
             cx,
@@ -2306,7 +2306,7 @@ pub fn pick_gif_with(
                     if let Some(g) = ui(cx).gif.as_mut() {
                         g.picking = None;
                     }
-                    dilla_desktop_ui::components::toast::show_toast_in(
+                    dilla_desktop_ui::components::toast::show_error_toast_in(
                         shown_in,
                         t("gif.pickFailed"),
                         cx,
@@ -2394,7 +2394,7 @@ pub fn send_gif(to: Target, name: String, bytes: Vec<u8>, cx: &mut App) {
                     );
                     // "it's in your attachments" only when it is: a refusal keeps the tray's own toast.
                     if landed {
-                        dilla_desktop_ui::components::toast::show_toast_in(
+                        dilla_desktop_ui::components::toast::show_error_toast_in(
                             shown_in,
                             t("gif.notSent"),
                             cx,

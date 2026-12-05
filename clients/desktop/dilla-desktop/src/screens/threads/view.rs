@@ -920,7 +920,7 @@ impl Render for PaneView {
                                         cx.notify();
                                     });
                                     if let Some(code) = failed {
-                                        dilla_desktop_ui::components::toast::show_toast_in(
+                                        dilla_desktop_ui::components::toast::show_error_toast_in(
                                             Some(window_id),
                                             tf("shell.banner.commandError", &[("code", &code)]),
                                             cx,

@@ -54,6 +54,22 @@ fn parity_notify_settings_b() {
     parity("settings-b");
 }
 
+/// Live bug T9: the section in a call, a GPUI-only golden. "Sounds" holds "Join and leave sounds" and "Ring for calls",
+/// and the close button sits in the "Return to call" bar, clear of its divider.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_notify_sounds_in_call() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("sounds-in-call"),
+        "notify-sounds-in-call",
+        |_| {},
+    )
+    .unwrap_or_else(|e| panic!("notify/sounds-in-call differs from its golden shot: {e}"));
+}
+
 #[test]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos")),
@@ -144,8 +160,8 @@ fn press(cx: &mut gpui::VisualTestContext, key: &'static str) {
     cx.run_until_parked();
 }
 
-/// Tab goes server mode (the checked option holds the tab stop), @everyone, desktop notifications, sounds; the arrows move
-/// the mode, Space flips a switch, and each reports exactly the change the web's control writes.
+/// Tab goes server mode (the checked option holds the tab stop), @everyone, desktop notifications, join and leave sounds,
+/// the ring; the arrows move the mode, Space flips a switch, and each reports exactly the change its control writes.
 #[gpui::test]
 fn keyboard_notify_focus_order(cx: &mut TestAppContext) {
     cx.update(dilla_desktop::install);
@@ -174,7 +190,8 @@ fn keyboard_notify_focus_order(cx: &mut TestAppContext) {
     for (stop, want) in [
         ("@everyone", Change::EveryoneNotifies(SERVER, false)),
         ("desktop notifications", Change::Desktop(false)),
-        ("sounds", Change::Sounds(false)),
+        ("join and leave sounds", Change::VoiceSounds(false)),
+        ("ring", Change::RingSound(false)),
     ] {
         cx.simulate_keystrokes("tab");
         press(cx, "space");
@@ -185,7 +202,7 @@ fn keyboard_notify_focus_order(cx: &mut TestAppContext) {
         );
         changes.borrow_mut().clear();
     }
-    cx.simulate_keystrokes("shift-tab shift-tab");
+    cx.simulate_keystrokes("shift-tab shift-tab shift-tab");
     press(cx, "space");
     assert_eq!(
         changes.borrow().as_slice(),

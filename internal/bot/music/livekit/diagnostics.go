@@ -199,6 +199,8 @@ func logRoomEnded(ctx context.Context, cause error) {
 	}
 	reason := failureClass(cause)
 	switch {
+	case errors.Is(cause, ErrPoolCallEnded):
+		reason = "call_ended"
 	case errors.Is(cause, ErrPoolDead):
 		reason = "disconnect"
 	case errors.Is(cause, ErrPoolIdle):
@@ -209,7 +211,8 @@ func logRoomEnded(ctx context.Context, cause error) {
 		reason = "epoch"
 	}
 	logger := music.PlaybackLogger(ctx)
-	if errors.Is(cause, ErrPoolIdle) {
+	// An idle leave and a server call end are the room's ordinary, final ends (live bugs 2026-12-04).
+	if errors.Is(cause, ErrPoolIdle) || errors.Is(cause, ErrPoolCallEnded) {
 		logger.InfoContext(ctx, "bot music room ended", "reason", reason, "class", failureClass(cause))
 	} else {
 		logger.WarnContext(ctx, "bot music room ended", "reason", reason, "class", failureClass(cause))

@@ -3,7 +3,7 @@
 //!
 //! Nothing here holds key material: ids, names, codes and timestamps only.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use super::{ChannelId, CommunityId, UserId};
@@ -117,6 +117,9 @@ pub struct RingState {
     pub in_call: Option<String>,
     /// `afk:<community>`: absent until read.
     pub afk: HashMap<CommunityId, AfkSnapshot>,
+    /// The AFK snapshots held from before the gateway's last ready: still drawn, and read again (op 55 frames sent
+    /// while this client was offline are lost), until a new read of the community lands.
+    pub afk_stale: HashSet<CommunityId>,
     /// The newest move to announce, until the person moves on.
     pub afk_notice: Option<AfkNotice>,
 }

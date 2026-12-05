@@ -107,8 +107,21 @@ pub fn target_dir() -> PathBuf {
     )
 }
 
-/// Builds (once per process) and returns the automation binary. `DILLA_AUTOMATION_BIN` overrides it.
-fn automation_binary() -> &'static Path {
+/// The prefix of the marker an automation build answers `--automation-marker` with
+/// (`dilla_desktop::automation::AUTOMATION_MARKER`; this crate has no dependency on the app).
+const MARKER_PREFIX: &str = "dilla-automation-interface/";
+
+/// Builds (once per process) and returns the automation binary the driver launches. `DILLA_AUTOMATION_BIN` overrides
+/// it.
+///
+/// Final fix wave C5 (the a11y "automation app exited" flake): `target/debug/dilla-desktop` is the path of whichever
+/// build of the app ran last in this target directory. Another `cargo build` or `cargo test -p dilla-desktop` without
+/// `--features automation` (a parallel run, another session) replaced it with a plain build in the middle of a test,
+/// and a plain build launched with the driver's arguments handed the launch to the running Dilla (the single-instance
+/// lock) and exited without a word. So the automation build is hard-linked to a path of its own right after it is
+/// built (the inode stays when cargo relinks the shared path), checked to be one (`--automation-marker`), and every
+/// launch uses that path.
+pub fn automation_binary() -> &'static Path {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
         if let Some(path) = std::env::var_os("DILLA_AUTOMATION_BIN") {
@@ -123,8 +136,41 @@ fn automation_binary() -> &'static Path {
             status.success(),
             "building dilla-desktop with automation failed"
         );
-        let name = format!("dilla-desktop{}", std::env::consts::EXE_SUFFIX);
-        target_dir().join("debug").join(name)
+        let suffix = std::env::consts::EXE_SUFFIX;
+        let debug = target_dir().join("debug");
+        let built = debug.join(format!("dilla-desktop{suffix}"));
+        let own = debug.join(format!("dilla-desktop-automation{suffix}"));
+        // A link under a name of this process first, then renamed over the shared one: another test process doing the
+        // same never sees a half-made path.
+        let staged = debug.join(format!(
+            "dilla-desktop-automation-{}{suffix}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&staged);
+        std::fs::hard_link(&built, &staged)
+            .or_else(|_| std::fs::copy(&built, &staged).map(|_| ()))
+            .expect("the automation build is linked to its own path");
+        // On Windows a running executable cannot be replaced (another test process may be running the shared
+        // name): this process then launches its own staged name, which stays on disk (one per such process).
+        let own = match std::fs::rename(&staged, &own) {
+            Ok(()) => own,
+            Err(_) => staged,
+        };
+        let probe = Command::new(&own)
+            .arg("--automation-marker")
+            .stdin(Stdio::null())
+            .output()
+            .expect("the automation binary starts");
+        let answer = String::from_utf8_lossy(&probe.stdout);
+        assert!(
+            probe.status.success() && answer.trim().starts_with(MARKER_PREFIX),
+            "{} is not an automation build (status {}, stderr {}): another cargo build without \
+             `--features automation` replaced target/debug/dilla-desktop while this test built it",
+            built.display(),
+            probe.status,
+            String::from_utf8_lossy(&probe.stderr).trim()
+        );
+        own
     })
 }
 
@@ -270,6 +316,11 @@ impl Driver {
     /// file over the cap gets): the `attach` step's GPUI side.
     pub fn attach(&mut self, name: &str, bytes: u64) {
         self.expect_ok(&format!("attach {name} {bytes}"));
+    }
+
+    /// Shows a toast: `error` for the refusal one (alert icon), else the success one (check).
+    pub fn toast(&mut self, error: bool) {
+        self.expect_ok(if error { "toast error" } else { "toast ok" });
     }
 
     /// Moves the pointer to the centre of the element with GPUI element id `id`.

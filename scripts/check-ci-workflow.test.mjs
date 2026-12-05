@@ -2391,6 +2391,8 @@ test('the desktop-gpui macOS call tests are pinned: the app voice suite, the mac
     ['the two-client voice line', '          cargo test -p dilla-client --test voice --test ring --locked -- --ignored\n', ''],
     ['the macOS guard', "      - name: Run the call tests (macOS)\n        if: runner.os == 'macOS' && env.TIER != 'pr' && !cancelled()", '      - name: Run the call tests (macOS)\n        if: ${{ !cancelled() }}'],
     ['the tier guard', "      - name: Run the call tests (macOS)\n        if: runner.os == 'macOS' && env.TIER != 'pr' && !cancelled()", "      - name: Run the call tests (macOS)\n        if: runner.os == 'macOS' && !cancelled()"],
+    // #178: blocking since a week green on macOS (32 of 32 runs from 2026-11-21); report-only again is reported.
+    ['blocking', "      - name: Run the call tests (macOS)\n        if: runner.os == 'macOS' && env.TIER != 'pr' && !cancelled()\n", "      - name: Run the call tests (macOS)\n        if: runner.os == 'macOS' && env.TIER != 'pr' && !cancelled()\n        continue-on-error: true\n"],
     ['the BlackHole hash', 'BLACKHOLE_SHA256: 57b540f27a3e29c37e310e01bee0fdfab76733087e47f997ef9dccf851400dcf', 'BLACKHOLE_SHA256: 0000'],
   ]) {
     const problems = gpuiProblems((text) => { assert.ok(text.includes(from), what); return text.replace(from, to); });

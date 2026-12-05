@@ -38,6 +38,8 @@ use crate::strings::{t, tf};
 pub enum BodyEvent {
     /// A success to say aloud (the shell's polite announcer).
     Announce(String),
+    /// A failure or a partial result to say (the error toast).
+    AnnounceError(String),
     /// The server was left, deleted or taken away: the settings close.
     Gone,
     /// A section asks the host to open another (Welcome's "Open Bot settings").
@@ -745,6 +747,11 @@ impl Body {
         cx.emit(BodyEvent::Announce(message));
     }
 
+    /// A failure or a partial result, said as the error toast.
+    fn say_error(&mut self, message: String, cx: &mut Context<Self>) {
+        cx.emit(BodyEvent::AnnounceError(message));
+    }
+
     /// Sends the Overview's save (the footer's Save): the name first, then the timeout; a partial save retries only what
     /// failed (OverviewSection.tsx `save`).
     pub fn flush_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -840,7 +847,7 @@ impl Body {
                 }
                 drop(d);
                 if partial {
-                    this.say(t("workspace.overview.partial").to_owned(), cx);
+                    this.say_error(t("workspace.overview.partial").to_owned(), cx);
                 }
                 cx.notify();
             });

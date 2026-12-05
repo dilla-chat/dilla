@@ -169,9 +169,16 @@ pub fn row_mode_items(settings: &dyn SettingsSource, channel: ChannelId) -> Vec<
         .collect()
 }
 
-/// Whether `c` is the server's AFK channel (the built-in voice channel; the slice's state does not mark it).
-pub fn is_afk(c: &Channel) -> bool {
-    c.kind == 1 && c.name == "AFK"
+/// Whether `c` is the server's AFK channel (the built-in voice channel; the channel itself does not mark it): the one
+/// the server's AFK snapshot names, so a renamed AFK channel is still last and still the AFK row. Before the snapshot is
+/// read (or when it names none), the channel at the reserved position (afk.ts `isBuiltinAFK`) or named "AFK".
+pub fn is_afk(state: &AppState, c: &Channel) -> bool {
+    if c.kind != 1 {
+        return false;
+    }
+    let named = state.ring.afk.get(&c.community_id).and_then(|s| s.channel);
+    dilla_client::features::ring::is_builtin_afk(c.id, u64::from(c.position), named)
+        || (named.is_none() && c.name == "AFK")
 }
 
 /// The channels of `community` in the web's order (shell-model.ts `orderChannels`): the rows outside categories by
@@ -192,7 +199,7 @@ pub fn ordered(state: &AppState, community: CommunityId) -> Vec<&Channel> {
         .filter(|c| c.kind != 2 && !is_cat(c.parent_id))
         .collect();
     top.sort_by(by_position);
-    let mut out: Vec<&Channel> = top.iter().copied().filter(|c| !is_afk(c)).collect();
+    let mut out: Vec<&Channel> = top.iter().copied().filter(|c| !is_afk(state, c)).collect();
     for cat in &cats {
         out.push(cat);
         let mut kids: Vec<&Channel> = in_server
@@ -201,9 +208,9 @@ pub fn ordered(state: &AppState, community: CommunityId) -> Vec<&Channel> {
             .filter(|c| c.kind != 2 && c.parent_id == Some(cat.id))
             .collect();
         kids.sort_by(by_position);
-        out.extend(kids.into_iter().filter(|c| !is_afk(c)));
+        out.extend(kids.into_iter().filter(|c| !is_afk(state, c)));
     }
-    out.extend(in_server.iter().copied().filter(|c| is_afk(c)));
+    out.extend(in_server.iter().copied().filter(|c| is_afk(state, c)));
     out
 }
 
@@ -252,7 +259,7 @@ pub fn items<'a>(
             out.push(Item::Category { channel: c, folded });
             continue;
         }
-        let in_folded = folded && c.parent_id == parent && !is_afk(c);
+        let in_folded = folded && c.parent_id == parent && !is_afk(state, c);
         let busy = state
             .unread
             .get(&c.id)
@@ -265,9 +272,9 @@ pub fn items<'a>(
     out
 }
 
-fn kind_of(c: &Channel) -> RowKind {
+fn kind_of(state: &AppState, c: &Channel) -> RowKind {
     match c.kind {
-        1 if c.name == "AFK" => RowKind::Afk,
+        1 if is_afk(state, c) => RowKind::Afk,
         1 => RowKind::Voice,
         _ => RowKind::Text,
     }
@@ -383,6 +390,7 @@ pub fn row_label(name: &str, unread: u32, mentions: u32, muted: bool, joined: bo
 #[allow(clippy::too_many_arguments)]
 fn row(
     c: &Channel,
+    kind: RowKind,
     index: usize,
     roves: &Rc<Roves>,
     stop: usize,
@@ -405,7 +413,7 @@ fn row(
         .chain(badges.iter().copied())
         .collect::<Vec<_>>()
         .join(", ");
-    let row = Row::new(row_id(&c.name), c.name.clone(), kind_of(c))
+    let row = Row::new(row_id(&c.name), c.name.clone(), kind)
         .badges(badges.iter().copied())
         .voice(voice.0, voice.1)
         .active(active)
@@ -509,6 +517,31 @@ fn row(
                     }),
                 ),
         );
+    }
+    // Live bug T12 (VoiceChannelRow.tsx fix round 2): Right on a voice row enters its people (each opens its person menu
+    // from the keyboard), Left on one of them goes back to the row.
+    if c.kind == 1 {
+        let row_focus = focus.clone();
+        item = item.on_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
+            let k = &e.keystroke;
+            if k.modifiers.modified() {
+                return;
+            }
+            match k.key.as_str() {
+                "right" if row_focus.is_focused(window) => {
+                    if crate::screens::voice::focus_first_person(id, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }
+                // Only from one of its people: a key from the open person menu (drawn deferred, under this item for
+                // dispatch) is the menu's.
+                "left" if crate::screens::voice::person_row_focused(id, window, cx) => {
+                    cx.stop_propagation();
+                    window.focus(&row_focus, cx);
+                }
+                _ => {}
+            }
+        });
     }
     let item = item.child(crate::slots::channel_row_extras(c, window, cx));
     #[cfg(feature = "automation")]
@@ -829,6 +862,7 @@ pub fn render(
             ),
             Item::Channel(ch) => row(
                 ch,
+                kind_of(state, ch),
                 i,
                 &roves,
                 stop,

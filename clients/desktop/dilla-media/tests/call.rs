@@ -404,6 +404,14 @@ const COLD_RUNS: usize = 10;
 // (CI: nine starts 257-342 ms and one 585 ms, measured alone) failed the budget; of 20 it is the 19th.
 const REPEAT_RUNS: usize = 20;
 const GAP_RUNS: usize = 3;
+/// The fixtures' lengths (`SHORT` is 5 s, `LONG` 30 s), in ms.
+const SHORT_MS: f64 = 5_000.0;
+const LONG_MS: f64 = 30_000.0;
+/// How long the gap test keeps recording after the 30 s track took over.
+const TAKEOVER_TAIL_MS: f64 = 2_000.0;
+/// When the gap test stops waiting for the takeover: both 5 s tracks, then half the 30 s one. The takeover belongs at
+/// about 10 s; past this the 30 s track would be half over and the run has failed for a reason other than timing.
+const TAKEOVER_DEADLINE_MS: f64 = 2.0 * SHORT_MS + LONG_MS / 2.0;
 
 /// bot-music.spec.ts `seatBoth`: Ada and Bea (each a started device) in `room`, muted, listening only.
 async fn seat_both(w: &mut World, room: dilla_client::state::ChannelId) -> (Seat, Seat) {
@@ -461,9 +469,12 @@ async fn bot_play_from_enter_to_first_audio_frame_meets_g3() {
 
 /// e2e/voice/bot-music.spec.ts "next queued track gap is under 150 ms": the 5 s track, then a second 5 s one and the 30 s
 /// one queued behind it; once both short ones must have ended (with a second to spare), the gap is the receiver's longest
-/// quiet span since the first track started. A receiver that is quiet at the end never heard the next track start. The
-/// second 5 s track starts by an advance, with the listener already subscribed, and the 30 s one behind it delimits its
-/// end: its audible span is the whole fixture (the first, cold one loses its start to the listener's subscription).
+/// quiet span since the first track started. A receiver that is quiet at the end never heard the next track start.
+/// #214: the queued tracks play through the Bot's one stream (one publication, one sender), so the receiver hears both
+/// switches on the stream it first heard: no new stream, decoder or replay window per track, and neither 5 s track is cut
+/// short (the 30 s one leads the receiver's audio no earlier than 9.9 s in). A run over the limit names
+/// its legs: the receiver's quiet and audible edges around the gap with each stream's edges near it, and the window's
+/// evidence for the receiver (`call-peer`), the host with its SFU, and the Bot.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs dillad with its Bot and SFU: target/dilla-testhost, target/dillabot, dilla-bot-core, the wasi core and ffmpeg"]
 async fn bot_next_queued_track_gap_is_under_150_ms() {
@@ -474,8 +485,8 @@ async fn bot_next_queued_track_gap_is_under_150_ms() {
         seat_both(&mut w, room).await
     };
     let mut gaps = Vec::new();
-    let mut spans = Vec::new();
     let mut evidence = Vec::new();
+    let mut legs = Vec::new();
     for i in 0..GAP_RUNS {
         run(
             &ada.client,
@@ -493,7 +504,7 @@ async fn bot_next_queued_track_gap_is_under_150_ms() {
             .iter()
             .rfind(|e| e.audible)
             .map_or(0.0, |e| e.t);
-        let window = support::stall::Window::begin();
+        let window = support::stall::Window::begin(&support::stall::media_path_pids());
         for track in [SHORT, LONG] {
             let queued = run(
                 &ada.client,
@@ -505,8 +516,30 @@ async fn bot_next_queued_track_gap_is_under_150_ms() {
             .await;
             assert!(queued.contains("Track added"), "{queued}");
         }
-        while music::wall_ms() - started <= 11_000.0 {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        // The 30 s track (440 Hz) is the loudest of the receiver's last second only once both 5 s tracks (660 Hz)
+        // played out: its first reading here bounds when it started.
+        // Only after a 660 Hz reading: right after a /stop the receiver's last second can still hold the run before's 30 s
+        // track.
+        // The window runs until TAKEOVER_TAIL_MS after the 440 Hz takeover, so the switch's edges are all recorded
+        // whenever it lands. It ends without one only at TAKEOVER_DEADLINE_MS, which the queue's own lengths set: a
+        // loaded machine that hears the takeover late is measured, not failed as "not heard yet" (final fix wave B1).
+        let (mut short_heard, mut long_from) = (false, None);
+        loop {
+            let elapsed = music::wall_ms() - started;
+            match long_from {
+                Some(from) if elapsed >= from + TAKEOVER_TAIL_MS => break,
+                None if elapsed > TAKEOVER_DEADLINE_MS => break,
+                Some(_) => {}
+                None => {
+                    let hz = bea.peak_hz().await;
+                    if (hz - 660.0).abs() <= 20.0 {
+                        short_heard = true;
+                    } else if short_heard && (hz - 440.0).abs() <= 20.0 {
+                        long_from = Some(music::wall_ms() - started);
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         evidence.push(window.finish());
         let after: Vec<_> = bea
@@ -519,11 +552,7 @@ async fn bot_next_queued_track_gap_is_under_150_ms() {
             .iter()
             .map(|e| ((e.t - started) as i64, e.audible))
             .collect();
-        let gap = after
-            .windows(2)
-            .filter(|p| !p[0].audible)
-            .map(|p| p[1].t - p[0].t)
-            .fold(0.0, f64::max);
+        let gap = longest_quiet(&after).map_or(0.0, |(quiet, audible)| audible - quiet);
         if after.last().is_some_and(|e| !e.audible) {
             let (_, streams) = bea.edges_raw().await;
             panic!("the next track never started: edges {shown:?}; each stream's: {streams:?}");
@@ -534,60 +563,192 @@ async fn bot_next_queued_track_gap_is_under_150_ms() {
             (hz - 440.0).abs() <= 20.0,
             "the next track is not what plays: {hz} Hz, edges {shown:?}"
         );
-        // The queued 5 s track plays to its end: its own stream stays audible for the whole fixture, not cut off with
-        // the Bot's queued last second (the Bot unpublishes a track only once its queue drained).
+        // Both switches play through the stream the first track started on.
         let (_, streams) = bea.edges_raw().await;
-        let span = queued_track_span(&streams, started);
+        let heard = streams_audible_after(&streams, started);
         eprintln!(
-            "G3 gap run {i}: {gap:.0} ms ({hz} Hz now), queued track span {span:?} ms, edges {shown:?}"
+            "G3 gap run {i}: {gap:.0} ms ({hz} Hz now, 440 Hz from {long_from:?} ms), streams {heard:?}, edges {shown:?}"
         );
-        let Some(span) = span else {
-            panic!(
-                "the queued track's stream has no audible span after {started}: each stream's: {streams:?}"
-            );
-        };
+        // Neither 5 s track was cut short: the 30 s one leads the receiver's audio only after two whole 5 s tracks
+        // (10 s from the first one's audible start, less what the cold first track lost to the subscription, plus about
+        // half the 1 s window the peak is taken over). A queued track whose last queued second was dropped leads at
+        // about 9.5 s.
+        let long_from = long_from.expect("440 Hz was heard by the end of the window");
         assert!(
-            span >= 4_900.0,
-            "the queued (5 s) track was audible for only {span:.0} ms: each stream's: {streams:?}"
+            long_from >= 9_900.0,
+            "the 30 s track led the receiver's audio {long_from:.0} ms after the first track started: a 5 s track was \
+             cut short; edges {shown:?}"
         );
+        assert!(
+            heard.len() == 1,
+            "the queued tracks did not play through one stream: {heard:?}; each stream's: {streams:?}"
+        );
+        legs.push(receiver_leg(&after, &streams, started));
         gaps.push(gap.max(0.0));
-        spans.push(span);
     }
     record("next-track-gap", &gaps);
-    record("queued-track-span", &spans);
     for (run, gap) in gaps.iter().enumerate() {
         assert!(
             *gap < 150.0,
-            "{}",
-            support::stall::gap_failure_message(run, *gap, &gaps, &evidence[run])
+            "{}; {}",
+            support::stall::gap_failure_message(run, *gap, &gaps, &evidence[run]),
+            legs[run]
         );
     }
 }
 
-/// The audible span, in ms, of the second track: the first stream to turn audible after the one that turned audible at
-/// `started` (the call audio's audible edge), from its audible edge to its first quiet edge, or `None` when it has no
-/// such pair.
-fn queued_track_span(streams: &[serde_json::Value], started: f64) -> Option<f64> {
-    let t = |e: &serde_json::Value| e["t"].as_f64();
-    let audible = |e: &serde_json::Value| e["audible"].as_bool();
-    let first =
-        streams.iter().find(|e| {
-            audible(e) == Some(true) && t(e).is_some_and(|t| (t - started).abs() < 0.5)
-        })?["stream"]
-            .as_str()?;
-    let on = streams.iter().find(|e| {
-        audible(e) == Some(true)
-            && e["stream"].as_str().is_some_and(|s| s != first)
-            && t(e).is_some_and(|t| t > started)
-    })?;
-    let stream = on["stream"].as_str()?;
-    let began = t(on)?;
-    let ended = streams.iter().find(|e| {
-        e["stream"].as_str() == Some(stream)
-            && audible(e) == Some(false)
-            && t(e).is_some_and(|t| t > began)
-    })?;
-    Some(t(ended)? - began)
+/// The longest quiet span of `edges`: its quiet edge and the audible edge that ends it (wall ms).
+fn longest_quiet(edges: &[music::Edge]) -> Option<(f64, f64)> {
+    edges
+        .windows(2)
+        .filter(|p| !p[0].audible)
+        .map(|p| (p[0].t, p[1].t))
+        .max_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0)))
+}
+
+/// The streams that turned audible at or after `started` (the call audio's audible edge, give or take half a ms).
+fn streams_audible_after(streams: &[serde_json::Value], started: f64) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in streams {
+        let at = e["t"].as_f64().unwrap_or(0.0);
+        if e["audible"].as_bool() == Some(true) && at >= started - 0.5 {
+            let s = e["stream"].as_str().unwrap_or_default().to_owned();
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+/// The receiver's leg of the longest quiet span after `started`, on the wall clock: its quiet edge and the audible edge
+/// that ends it, and each stream's edges within 500 ms of it.
+fn receiver_leg(after: &[music::Edge], streams: &[serde_json::Value], started: f64) -> String {
+    let Some((quiet, audible)) = longest_quiet(after) else {
+        return "receiver leg: no quiet span".to_owned();
+    };
+    let near: Vec<String> = streams
+        .iter()
+        .filter_map(|e| {
+            let t = e["t"].as_f64()?;
+            (t >= quiet - 500.0 && t <= audible + 500.0).then(|| {
+                let state = if e["audible"].as_bool() == Some(true) {
+                    "audible"
+                } else {
+                    "quiet"
+                };
+                format!("{} {state} at {t:.0}", e["stream"].as_str().unwrap_or("?"))
+            })
+        })
+        .collect();
+    format!(
+        "receiver leg: quiet at {quiet:.0} (+{:.0} ms), audible again at {audible:.0} (+{:.0} ms); each stream's near it: [{}]",
+        quiet - started,
+        audible - started,
+        near.join(", ")
+    )
+}
+
+/// Review Focus 3 (#214): a listener who joins right after a queued-track switch hears the next track, on the Bot's
+/// one stream, without a gap. The 5 s track plays with the 30 s one queued. The Bot's advance saves the queue as soon
+/// as the 5 s track's input ends, while its last queued second still plays: the newcomer starts joining at that moment
+/// (the first `/queue` that names the 30 s track as playing), so its join's commit (a new epoch, which the Bot re-keys
+/// its one sender to in place) lands after the next track attached to the stream, not during the switch itself. The
+/// newcomer hears the 30 s track (440 Hz) and, from its first audible frame on, no quiet span of 150 ms; the first
+/// listener keeps hearing the one stream.
+///
+/// The keying of a join that lands during the switch (before or after the next track attaches) is covered
+/// deterministically by the Bot's Go test `TestAListenerJoiningMidSwitchHearsTheNextTrack`
+/// (internal/bot/music/livekit/stream_test.go); this test is the end-to-end leg through the SFU.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad with its Bot and SFU: target/dilla-testhost, target/dillabot, dilla-bot-core, the wasi core and ffmpeg"]
+async fn a_listener_joining_after_a_switch_hears_the_next_track() {
+    let _one = MUSIC.lock().await;
+    let mut w = World::new("g3-switch-join", &["switch-room"]).await;
+    let room = w.rooms[0];
+    let (c, here) = (w.community, w.general);
+    // Bea's device signs in first, outside the call, so it joins during the switch.
+    let mut late = Seat::new(w.device(&w.bea).await);
+    let mut first = Seat::new(w.ada_client.take().unwrap());
+    first.join(room).await;
+    first.quiet().await;
+    timed_play(&first.client, c, here, &first, SHORT).await;
+    let started = first
+        .edges()
+        .await
+        .iter()
+        .rfind(|e| e.audible)
+        .map_or(0.0, |e| e.t);
+    run(
+        &first.client,
+        c,
+        here,
+        &music::play(LONG),
+        "Track added to the music queue.",
+    )
+    .await;
+    // The advance: once the 5 s track's input ended, the queue names the 30 s one as playing (each `/queue` waits for
+    // its answer; no fixed pause).
+    let deadline = std::time::Instant::now() + music::WAIT;
+    loop {
+        let queue = run(&first.client, c, here, "/queue", "Now playing: ").await;
+        if queue
+            .lines()
+            .any(|l| l.starts_with("Now playing: ") && l.contains(LONG))
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the Bot never advanced to the queued track: {queue}"
+        );
+    }
+    let joined_at = music::wall_ms();
+    late.join(room).await;
+    let heard = late.first_audio(joined_at).await;
+    eprintln!(
+        "G3 after-switch joiner heard the Bot {:.0} ms after starting to join, {:.0} ms into the first track",
+        heard - joined_at,
+        joined_at - started
+    );
+    // The newcomer hears the next track: the 30 s one at 440 Hz.
+    let deadline = std::time::Instant::now() + music::WAIT;
+    loop {
+        let hz = late.peak_hz().await;
+        if (hz - 440.0).abs() <= 20.0 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the newcomer never heard the next track: {hz} Hz"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    // Two seconds of the next track: from its first audible frame on, the newcomer heard no quiet span over the limit.
+    while music::wall_ms() - heard <= 2_000.0 {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    let after: Vec<_> = late
+        .edges()
+        .await
+        .into_iter()
+        .filter(|e| e.t >= heard)
+        .collect();
+    let gap = longest_quiet(&after).map_or(0.0, |(quiet, audible)| audible - quiet);
+    let (_, streams) = late.edges_raw().await;
+    assert!(
+        after.last().is_some_and(|e| e.audible) && gap < 150.0,
+        "the newcomer's audio has a {gap:.0} ms gap or ended: edges {after:?}; {}",
+        receiver_leg(&after, &streams, heard)
+    );
+    // The first listener still hears the one stream the first track started on.
+    first.audible().await;
+    let (_, streams) = first.edges_raw().await;
+    let heard_streams = streams_audible_after(&streams, started);
+    assert!(
+        heard_streams.len() == 1,
+        "the first listener heard more than the one stream: {heard_streams:?}; each stream's: {streams:?}"
+    );
 }
 
 /// e2e/voice/bot-music.spec.ts "a repeated track starts within 500 ms at p95": the session's first `/play` joins the
@@ -971,6 +1132,30 @@ fn seat_alice_with_bob_sending(
     room_closes: dilla_media::RoomCloses,
     alice_tone: Option<f64>,
 ) -> (dilla_media::Call, support::live::Peer, support::live::Host) {
+    seat_alice_with_bob_from(
+        rt,
+        room_closes,
+        dilla_media::gate::InputConfig::OPEN,
+        move |n| match alice_tone {
+            Some(hz) => (0..FRAME_SAMPLES)
+                .map(|i| {
+                    let t = (n * FRAME_SAMPLES + i) as f64 / f64::from(RATE);
+                    ((t * hz * std::f64::consts::TAU).sin() * 8000.0) as i16
+                })
+                .collect(),
+            None => vec![0; FRAME_SAMPLES],
+        },
+    )
+}
+
+/// [`seat_alice_with_bob_closing`] whose Alice's microphone sends frame `n` of `source` at the `n`th 10 ms tick, through
+/// the input stage `input`.
+fn seat_alice_with_bob_from(
+    rt: &tokio::runtime::Runtime,
+    room_closes: dilla_media::RoomCloses,
+    input: dilla_media::gate::InputConfig,
+    mut source: impl FnMut(usize) -> Vec<i16> + Send + 'static,
+) -> (dilla_media::Call, support::live::Peer, support::live::Host) {
     let host = support::live::start_host();
     let (_group, alice, bob, _) = call_raw_bob();
     let (a_dev, b_dev) = (hex(&alice.device), hex(&bob.device));
@@ -986,18 +1171,13 @@ fn seat_alice_with_bob_sending(
         let (tx, frames) = tokio::sync::mpsc::channel::<Vec<i16>>(50);
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(10));
+            // A late tick is not made up in a burst: the microphone never runs ahead of real time into the channel, so
+            // the frame count is what the encoder is given, give or take a frame.
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut n = 0usize;
             loop {
                 tick.tick().await;
-                let frame = match alice_tone {
-                    Some(hz) => (0..FRAME_SAMPLES)
-                        .map(|i| {
-                            let t = (n * FRAME_SAMPLES + i) as f64 / f64::from(RATE);
-                            ((t * hz * std::f64::consts::TAU).sin() * 8000.0) as i16
-                        })
-                        .collect(),
-                    None => vec![0; FRAME_SAMPLES],
-                };
+                let frame = source(n);
                 n += 1;
                 if tx.send(frame).await.is_err() {
                     break;
@@ -1019,6 +1199,7 @@ fn seat_alice_with_bob_sending(
                 playout: false,
                 key_timeout: Duration::from_secs(30),
                 room_closes,
+                input,
                 ..dilla_media::CallOptions::default()
             },
         )
@@ -1185,6 +1366,104 @@ fn leaving_while_the_publisher_renegotiates_releases_every_frame_transformer() {
             "{live} frame transformers still alive 5 s after a leave during the publisher's renegotiation"
         );
     }
+}
+
+/// Task 7 (live bugs; Jonas: "Why send at all?"): a keyboard in a quiet room stays under the gate's line, the gate sends
+/// silence, and the Opus encoder's DTX sends that silence as zero-byte frames, which leave no packet: in 3 s only the
+/// sealed comfort-noise frames (Chromium's DTX measured 4.7 a second, docs/spikes/2026-10-opus-sdp.md; the
+/// bound is 10 a second, against 50 without DTX). Speech then goes out at once at the full rate, and Bob, whose receive
+/// path is the one alpha.9 to alpha.11 ship, hears it after the gap with no frame refused. Counters only, never audio.
+#[test]
+#[ignore = "needs dillad with its SFU: target/dilla-testhost and the wasi core"]
+fn a_closed_gate_sends_no_audio_and_speech_resumes() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let _serial = serial();
+    let rt = call_runtime();
+    let speaking = Arc::new(AtomicBool::new(false));
+    let (count_tx, mut count) = tokio::sync::watch::channel(0usize);
+    let source = {
+        let speaking = speaking.clone();
+        let mut seed = 0x9e37_79b9u32;
+        // White noise at `db` dBFS RMS.
+        let mut noise = move |db: f32| -> Vec<i16> {
+            let peak = 10f32.powf(db / 20.0) * 3f32.sqrt() * 32767.0;
+            (0..FRAME_SAMPLES)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    ((seed as f32 / u32::MAX as f32 * 2.0 - 1.0) * peak) as i16
+                })
+                .collect()
+        };
+        move |n: usize| {
+            count_tx.send_replace(n);
+            if speaking.load(Ordering::SeqCst) {
+                (0..FRAME_SAMPLES)
+                    .map(|i| {
+                        let t = (n * FRAME_SAMPLES + i) as f64 / f64::from(RATE);
+                        ((t * 440.0 * std::f64::consts::TAU).sin() * 8000.0) as i16
+                    })
+                    .collect()
+            } else if n % 15 == 7 {
+                // A key click: 10 ms at -50 dB, under the line the room sets (-45 dB).
+                noise(-50.0)
+            } else {
+                noise(-60.0)
+            }
+        }
+    };
+    let vad = dilla_media::gate::InputConfig {
+        gain: 1.0,
+        gate: dilla_media::gate::SensitivityConfig::default(),
+    };
+    let (call, mut bob, _host) =
+        seat_alice_with_bob_from(&rt, dilla_media::RoomCloses::default(), vad, source);
+    let a_dev = call.identity();
+    // Waits until Alice's microphone has given `frames` more frames (10 ms each, at its own pace).
+    let mut wait = |frames: usize| {
+        let at = *count.borrow() + frames;
+        rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(30), count.wait_for(|n| *n >= at))
+                .await
+                .expect("the microphone gives frames")
+                .expect("the microphone runs");
+        });
+    };
+    let sealed = |call: &dilla_media::Call| call.stats().encrypted.values().sum::<u64>();
+
+    // The gate has closed and the encoder settled into DTX; then 3 s of keyboard.
+    wait(100);
+    let (before, empty_before) = (sealed(&call), call.stats().empty_send);
+    wait(300);
+    let quiet = sealed(&call) - before;
+    let empty = call.stats().empty_send - empty_before;
+    assert!(
+        quiet <= 30,
+        "{quiet} audio frames sent in 3 s of a closed gate"
+    );
+    assert!(empty >= 100, "the encoder's zero-byte DTX frames: {empty}");
+
+    // Speech: sent at the full rate from the switch on, and Bob hears it after the gap. In 2 s of speech the encoder
+    // sees all of it but what is still on its way: the source's 100 ms queue, the gate's 10 ms lookahead and one 20 ms
+    // Opus frame, so at least (2000 - 130) / 20 frames are sealed.
+    speaking.store(true, Ordering::SeqCst);
+    let before = sealed(&call);
+    wait(200);
+    let speech = sealed(&call) - before;
+    eprintln!(
+        "sealed audio frames: {quiet} in 3 s of keyboard ({empty} zero-byte), {speech} in 2 s of speech"
+    );
+    assert!(speech >= 93, "{speech} audio frames sent in 2 s of speech");
+    support::live::hears(&mut bob, &a_dev, 440.0, Duration::from_secs(10));
+    let stats = bob.stats();
+    assert_eq!(
+        support::live::failed(&stats),
+        0,
+        "Bob refused a frame: {stats}"
+    );
+    rt.block_on(call.leave());
 }
 
 /// The own tile's self-view (session.ts `localCamera` / `localScreen`): while a share is published, `local_videos` holds

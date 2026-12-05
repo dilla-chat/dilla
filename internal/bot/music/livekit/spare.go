@@ -4,12 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
-	"fmt"
 
 	"github.com/dilla-chat/dilla/internal/bot/music/counter"
 	"github.com/dilla-chat/dilla/internal/bot/native"
 	"github.com/dilla-chat/dilla/internal/id"
-	"github.com/dilla-chat/dilla/internal/sframe"
 )
 
 // The next track's frame-counter block is reserved while the current track plays, so the only durable write left
@@ -146,23 +144,4 @@ func (p *Pool) roomContext(generation uint64) context.Context {
 		return nil
 	}
 	return p.roomCtx
-}
-
-// senderForEpoch is senderForReservedEpoch through the pool: its block is the spare when it fits, else a fresh one.
-func (p *Pool) senderForEpoch(ctx context.Context, state counter.State, group id.ID, epoch native.CallMediaEpoch) (*sframe.Sender, error) {
-	if ctx == nil || state == nil || group.IsZero() {
-		return nil, ErrBinding
-	}
-	if err := validateSenderEpoch(epoch); err != nil {
-		return nil, err
-	}
-	block, err := p.reserveFor(ctx, state, group, epoch)
-	if err != nil {
-		return nil, fmt.Errorf("music livekit: sender counter reservation failed: %w", err)
-	}
-	sender, err := sframe.NewSenderRange(epoch.BaseKey, uint16(epoch.OwnLeaf), epoch.Epoch, block.Start, block.End) //nolint:gosec // G115: validateSenderEpoch bounds OwnLeaf to uint16
-	if err != nil {
-		return nil, fmt.Errorf("music livekit: sender range initialization failed: %w", err)
-	}
-	return sender, nil
 }

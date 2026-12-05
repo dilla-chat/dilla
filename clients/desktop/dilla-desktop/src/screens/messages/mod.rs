@@ -12,6 +12,7 @@ pub mod dialogs;
 pub mod editor;
 pub mod highlight;
 pub mod keys;
+pub mod links;
 pub mod markdown;
 pub mod mentions;
 pub mod moderation;

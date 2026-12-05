@@ -18,7 +18,7 @@ use gpui::{
 
 use crate::a11y::{Accessible, Role};
 use crate::components::avatar::{Avatar, AvatarShape, AvatarSize};
-use crate::components::toast::show_toast_in;
+use crate::components::toast::show_error_toast_in;
 use crate::icon::Icon;
 use crate::icon_names::IconName;
 use crate::metrics::focus_ring;
@@ -73,6 +73,10 @@ pub enum NowPlayingVariant {
 }
 
 type Action = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// What a press does when the player says you may not control it: gets the control that was pressed. See
+/// [`NowPlaying::on_refused`].
+type Refused = Rc<dyn Fn(Option<Action>, &mut Window, &mut App)>;
 type Toggle = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 /// `m:ss`, as the prototype prints a position and a duration.
@@ -113,6 +117,7 @@ pub struct NowPlaying {
     on_skip: Option<Action>,
     on_stop: Option<Action>,
     on_queue: Option<Toggle>,
+    on_refused: Option<Refused>,
     /// The compact row's line while the Bot's player cannot be read ([`Self::unavailable`]).
     unavailable: Option<SharedString>,
 }
@@ -141,6 +146,7 @@ impl NowPlaying {
             on_skip: None,
             on_stop: None,
             on_queue: None,
+            on_refused: None,
             unavailable: None,
         }
     }
@@ -214,6 +220,16 @@ impl NowPlaying {
         self
     }
 
+    /// A press while `can_control` is false calls this with the control that was pressed, instead of toasting `blocked`: the
+    /// player's snapshot may be stale, so the caller reads it again and either runs the control or says `blocked` itself.
+    pub fn on_refused(
+        mut self,
+        f: impl Fn(Option<Rc<dyn Fn(&mut Window, &mut App)>>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_refused = Some(Rc::new(f));
+        self
+    }
+
     pub fn on_queue_toggle(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_queue = Some(Rc::new(f));
         self
@@ -231,6 +247,7 @@ impl NowPlaying {
     ) -> AnyElement {
         let disabled = self.track.is_none() && self.unavailable.is_none();
         let (can, blocked) = (self.can_control, self.blocked.clone());
+        let refused = self.on_refused.clone();
         let compact = self.variant == NowPlayingVariant::Compact;
         let (fg, bg) = match (toggle && !compact, disabled) {
             (true, _) => (color::ACCENT_INK, color::ACCENT),
@@ -279,8 +296,10 @@ impl NowPlaying {
                     if let Some(run) = &run {
                         run(window, cx);
                     }
+                } else if let Some(refused) = &refused {
+                    refused(run.clone(), window, cx);
                 } else if !blocked.is_empty() {
-                    show_toast_in(
+                    show_error_toast_in(
                         Some(window.window_handle().window_id()),
                         blocked.clone(),
                         cx,
@@ -823,10 +842,11 @@ impl NowPlaying {
             .child(progress_row)
             .child(controls);
         // Space on the card itself (not on a control inside it) plays and pauses.
-        let (on_toggle, can, blocked) = (
+        let (on_toggle, can, blocked, refused) = (
             self.on_toggle.clone(),
             self.can_control,
             self.blocked.clone(),
+            self.on_refused.clone(),
         );
         let has_track = self.track.is_some();
         let own = handle.clone();
@@ -838,8 +858,10 @@ impl NowPlaying {
                 if let Some(f) = &on_toggle {
                     f(window, cx);
                 }
+            } else if let Some(refused) = &refused {
+                refused(on_toggle.clone(), window, cx);
             } else if !blocked.is_empty() {
-                show_toast_in(
+                show_error_toast_in(
                     Some(window.window_handle().window_id()),
                     blocked.clone(),
                     cx,

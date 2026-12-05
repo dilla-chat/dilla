@@ -108,9 +108,6 @@ func (s *Session) InputErr() error {
 // Drained is the provider's Drained.
 func (s *Session) Drained() <-chan struct{} { return s.provider.Drained() }
 
-// HoldFirstSample is the provider's HoldFirstSample.
-func (s *Session) HoldFirstSample(gate <-chan struct{}) { s.provider.HoldFirstSample(gate) }
-
 // Wait waits for Done and returns the encoder's terminal error. It may be
 // called repeatedly, including concurrently.
 func (s *Session) Wait() error {

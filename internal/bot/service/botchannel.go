@@ -123,6 +123,29 @@ func CheckBotChannel(community, channel id.ID) error {
 	return nil
 }
 
+// HasBotChannel reports whether the community has at least one marked Bot channel, as its registered gate last knew.
+// An unknown gate or unknown marks answer false.
+func HasBotChannel(community id.ID) bool {
+	value, ok := postGates.Load(community)
+	if !ok {
+		return false
+	}
+	marks, _ := value.(BotChannelMarks)
+	if marks == nil {
+		return false
+	}
+	marked, known := marks.Marked()
+	if !known {
+		return false
+	}
+	for _, on := range marked {
+		if on {
+			return true
+		}
+	}
+	return false
+}
+
 // NeedsBotChannelFlag is one feature the Bot could not post for because its channel is not a Bot channel.
 type NeedsBotChannelFlag struct {
 	Feature string

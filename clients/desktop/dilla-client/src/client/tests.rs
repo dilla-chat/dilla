@@ -883,12 +883,18 @@ async fn a_stale_read_after_an_own_leave_tells_no_removal() {
 /// A client on the offline parts, on a runtime of its own (dropped with it), and its data directory: one of its own per
 /// test, removed when the returned guard drops.
 fn offline_client() -> (Client, tempfile::TempDir) {
+    offline_client_on(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap(),
+    )
+}
+
+/// [`offline_client`] on `rt`.
+fn offline_client_on(rt: tokio::runtime::Runtime) -> (Client, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
     let inner = {
         let _entered = rt.enter();
         let (tx, _rx) = mpsc::unbounded_channel();
@@ -942,4 +948,72 @@ fn waited_reaches_the_spawned_task() {
         waited(|| panic!("a submit that unwinds"))
     }));
     assert!(!seen(inner()), "cleared after an unwinding start");
+}
+
+/// A `ready` with nothing in it.
+fn bare_ready() -> crate::gateway::ReadyInfo {
+    crate::gateway::ReadyInfo {
+        n: 1,
+        device_id: [2; 16],
+        user_id: [1; 16],
+        generation: 1,
+        resume_token: [0; 32],
+        wire: 2,
+        e2ee: 1,
+        media: 1,
+        keypackages_remaining: 100,
+        groups: Vec::new(),
+        boot_id: [3; 16],
+    }
+}
+
+/// Live bug T8 fix round 1: the op 55 frames sent while the gateway was down are lost (the instance clears a member's
+/// away after 30 s with no connection), so every held AFK list is read again after a ready; it stays drawn meanwhile.
+#[tokio::test]
+async fn a_ready_marks_the_held_afk_lists_to_be_read_again() {
+    use crate::state::ring::{AfkSnapshot, Away};
+    let (mut publisher, _rx, _state_rx, _core, _engine) = offline_publisher();
+    let held = crate::state::CommunityId([5; 16]);
+    publisher.state.ring.afk.insert(
+        held,
+        AfkSnapshot {
+            channel: Some(crate::state::ChannelId([7; 16])),
+            away: vec![Away {
+                user: crate::state::UserId([9; 16]),
+                since: 3,
+            }],
+            ..AfkSnapshot::default()
+        },
+    );
+    assert!(publisher.state.ring.afk_stale.is_empty());
+    publisher.on_connection(ConnectionEvent::Ready(Box::new(bare_ready())));
+    assert_eq!(
+        publisher.state.ring.afk_stale,
+        [held].into_iter().collect(),
+        "the held list is read again"
+    );
+    assert_eq!(
+        publisher.state.ring.afk[&held].away.len(),
+        1,
+        "and still drawn meanwhile"
+    );
+}
+
+/// Live bug T8 fix round 1 (minor 2): a view asks for the AFK list on every frame; a read refused by the book (one in
+/// flight) answers at once and spawns nothing. The runtime here is never driven: a spawned answer would never come.
+#[test]
+fn a_refused_afk_read_spawns_nothing() {
+    let (client, _dir) = offline_client_on(
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap(),
+    );
+    let community = crate::state::CommunityId([5; 16]);
+    let _in_flight = client.ring().load_afk(community);
+    let mut refused = client.ring().load_afk(community);
+    assert!(
+        matches!(refused.try_recv(), Ok(Ok(()))),
+        "the refused read answers at once"
+    );
 }

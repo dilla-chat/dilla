@@ -1,7 +1,8 @@
 //! The synthesised call sounds (packages/web/src/call/sounds.ts `Sounds`), played through dilla-media's `Speaker`
-//! (Task 19). The voice area (17) plays the join and leave ticks, the ring area (18) the ring. Whether a sound may play
-//! at all (the settings, deafened, one's own join or leave, busy or quiet rings) is the caller's decision, as on the
-//! web (screens/voice/useSounds.tsx): this module only plays.
+//! (Task 19). The instance's state observer (`ring::effects::watch_instance`) plays the join and leave ticks
+//! (`screens::voice::cues` decides them) and the ring. Whether a sound may play at all (the settings, deafened, one's
+//! own join or leave, busy or quiet rings, Do Not Disturb) is the caller's decision, as on the web
+//! (screens/voice/useSounds.tsx): this module only plays.
 //!
 //! No sound file ships: each sound is a few triangle tones, every one under 300 ms, shaped by a 5 ms attack and release
 //! so none clicks. [`TICK`], [`RING`] and [`PEAK`] are the table of sounds.ts; [`synth_tick`] and [`synth_ping`] make the
@@ -265,6 +266,10 @@ fn run(host: Arc<dyn AudioHost>, mut output: Option<String>, rx: std::sync::mpsc
     let mut mixer = Mixer::new();
     let mut speaker: Option<(Speaker, PlayoutSink)> = None;
     let mut quiet_for = Duration::ZERO;
+    // Whether the current speaker choice's failure was logged already (reset when the choice changes).
+    let mut warned = false;
+    // After a round where no speaker opened at all, no new round before this (the next sound, LINGER later).
+    let mut retry_at: Option<std::time::Instant> = None;
     let frame_every = Duration::from_millis(10);
     let mut next = std::time::Instant::now();
     loop {
@@ -290,6 +295,8 @@ fn run(host: Arc<dyn AudioHost>, mut output: Option<String>, rx: std::sync::mpsc
                 Cmd::Output(device) => {
                     output = device;
                     speaker = None;
+                    warned = false;
+                    retry_at = None;
                 }
             }
             if speaker.is_none() && !mixer.idle() {
@@ -307,20 +314,40 @@ fn run(host: Arc<dyn AudioHost>, mut output: Option<String>, rx: std::sync::mpsc
         match mixer.next_frame() {
             Some(frame) => {
                 quiet_for = Duration::ZERO;
-                if speaker.is_none() {
-                    let device = output.clone().map(DeviceId);
-                    match Speaker::open_with(
-                        host.clone(),
-                        dilla_media::apm::Apm::default(),
-                        None,
-                        device,
-                    ) {
+                if speaker.is_none() && retry_at.is_none_or(|at| now >= at) {
+                    let open = |device: Option<DeviceId>| {
+                        Speaker::open_with(
+                            host.clone(),
+                            dilla_media::apm::Apm::default(),
+                            None,
+                            device,
+                        )
+                    };
+                    // The saved speaker may be gone (unplugged since it was chosen): the system default plays instead
+                    // (final fix wave C3). Each failure is logged once per speaker choice, not every 10 ms frame.
+                    let mut fell_back = false;
+                    let opened = match open(output.clone().map(DeviceId)) {
+                        Err(e) if output.is_some() => {
+                            fell_back = true;
+                            if !warned {
+                                log::warn!(
+                                    "dilla: the sounds' speaker is missing ({e}); playing on the system default"
+                                );
+                            }
+                            open(None)
+                        }
+                        other => other,
+                    };
+                    match opened {
                         Ok(s) => {
                             let sink = s.sink();
                             speaker = Some((s, sink));
                         }
-                        Err(e) => log::warn!("dilla: the sounds have no speaker: {e}"),
+                        Err(e) if !warned => log::warn!("dilla: the sounds have no speaker: {e}"),
+                        Err(_) => {}
                     }
+                    warned = speaker.is_none() || fell_back;
+                    retry_at = speaker.is_none().then(|| now + LINGER);
                 }
                 if let Some((_, sink)) = &speaker {
                     sink.push("sounds", &frame);
@@ -352,7 +379,8 @@ pub fn set_host(host: Arc<dyn AudioHost>) {
     *lock(&PLAYER) = None;
 }
 
-/// The output device the sounds play on (the `voice.output` setting; `None`: the system default).
+/// The output device the sounds play on (the `voice.output` setting; `None`: the system default). App-wide: the last
+/// instance to set it wins.
 pub fn set_output_device(output: Option<String>) {
     *lock(&OUTPUT) = output.clone();
     if let Some(player) = lock(&PLAYER).as_ref() {
@@ -523,6 +551,56 @@ mod tests {
         m.stop_ring();
         assert!(!m.ringing() && m.idle());
         assert!(m.next_frame().is_none());
+    }
+
+    /// Final fix wave C3: the saved speaker is gone (unplugged since it was chosen): the sounds play on the system
+    /// default instead of not at all.
+    #[test]
+    fn a_missing_saved_speaker_plays_on_the_system_default() {
+        let host = crate::screens::voice_settings::testing::FakeHost::new();
+        let player = Player::start(Arc::new(host.clone()), Some("gone-headset".to_owned()));
+        player.play(SoundKind::Join);
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        let mut loud = 0;
+        while std::time::Instant::now() < end && loud <= 2000 {
+            loud += host
+                .pull(dilla_media::noise::FRAME_SAMPLES)
+                .iter()
+                .filter(|s| s.abs() > 1000)
+                .count();
+            // The player feeds the speaker in real time, a frame every 10 ms.
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(loud > 2000, "the tick is heard: {loud} loud samples");
+        assert_eq!(host.playing_on().as_deref(), Some("speakers"));
+        assert_eq!(
+            host.outputs_opened(),
+            1,
+            "one fallback open, not one per frame"
+        );
+    }
+
+    /// Final fix wave part 4: with no speaker at all (the saved one gone and no default), a sound does not try two
+    /// opens every 10 ms frame: after one failed round it waits LINGER before trying again.
+    #[test]
+    fn no_speaker_at_all_is_not_retried_every_frame() {
+        let host = crate::screens::voice_settings::testing::FakeHost::new();
+        host.remove_default_output();
+        let _player = {
+            let p = Player::start(Arc::new(host.clone()), Some("gone-headset".to_owned()));
+            p.play(SoundKind::Join);
+            p
+        };
+        // The tick lasts 220 ms (22 frames); watch a little longer, stopping early once a second round is tried.
+        let end = std::time::Instant::now() + Duration::from_millis(400);
+        while std::time::Instant::now() < end && host.output_attempts() <= 2 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            host.output_attempts(),
+            2,
+            "one round: the saved speaker, then the default"
+        );
     }
 
     #[test]

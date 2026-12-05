@@ -733,6 +733,14 @@ impl AppView {
                         );
                         return;
                     }
+                    ServerEvent::AnnounceError(message) => {
+                        dilla_desktop_ui::components::toast::show_error_toast_in(
+                            Some(window.window_handle().window_id()),
+                            message.clone(),
+                            cx,
+                        );
+                        return;
+                    }
                     ServerEvent::Close | ServerEvent::OpenUser(_) => {}
                 }
                 if let Screen::ServerSettings {

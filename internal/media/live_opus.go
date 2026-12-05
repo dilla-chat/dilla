@@ -40,8 +40,6 @@ type LiveOpusProvider struct {
 	// drained closes once the input is closed and the last queued sample was handed out (Drained).
 	drained     chan struct{}
 	drainedOnce sync.Once
-	// hold, when set, keeps the first sample back until it closes (HoldFirstSample).
-	hold <-chan struct{}
 }
 
 var _ lksdk.SampleProvider = (*LiveOpusProvider)(nil)
@@ -113,9 +111,6 @@ func (p *LiveOpusProvider) NextSample(ctx context.Context) (media.Sample, error)
 	if ctx == nil {
 		return media.Sample{}, errors.New("media: nil context")
 	}
-	if err := p.waitHold(ctx); err != nil {
-		return media.Sample{}, err
-	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return media.Sample{}, err
@@ -159,51 +154,6 @@ func (p *LiveOpusProvider) drainedLocked() {
 	if p.closed && p.size == 0 {
 		p.drainedOnce.Do(func() { close(p.drained) })
 	}
-}
-
-// HoldFirstSample keeps the first sample back until gate closes, so a track published while the one before it still
-// drains starts right after that one's last sample and never overlaps it. Call it before the provider is published:
-// PublishLiveOpus then starts LiveKit's writer only once the gate opened (startGate), because the writer paces from
-// its first call and would send audio it waited for in a burst the receiver's jitter buffer throws away.
-func (p *LiveOpusProvider) HoldFirstSample(gate <-chan struct{}) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.hold = gate
-}
-
-// startGate is the gate HoldFirstSample set and that is still closed, or nil.
-func (p *LiveOpusProvider) startGate() <-chan struct{} {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.hold == nil {
-		return nil
-	}
-	select {
-	case <-p.hold:
-		return nil
-	default:
-		return p.hold
-	}
-}
-
-func (p *LiveOpusProvider) waitHold(ctx context.Context) error {
-	p.mu.Lock()
-	gate := p.hold
-	p.mu.Unlock()
-	if gate == nil {
-		return nil
-	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-gate:
-	}
-	p.mu.Lock()
-	if p.hold == gate {
-		p.hold = nil
-	}
-	p.mu.Unlock()
-	return nil
 }
 
 func (p *LiveOpusProvider) OnBind() error { return nil }

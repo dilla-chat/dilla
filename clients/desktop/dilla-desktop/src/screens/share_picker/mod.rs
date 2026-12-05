@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use dilla_desktop_ui::components::share_picker::TileKind;
 use dilla_media::ShareOptions;
+use dilla_media::app_audio::AppSource;
 use dilla_media::sources::desktop::{self, DesktopSource, SourceKind};
 use gpui::{App, Global, RenderImage, SharedString, Window, WindowId};
 
@@ -115,6 +116,13 @@ pub struct Picker {
     pub denied: bool,
     /// The stream quality the share starts at.
     pub options: ShareOptions,
+    /// #37: the sound row's choice: `None` while nothing is chosen, `Some(None)` for No sound, `Some(Some(app))` for an
+    /// application that plays. A whole screen shares only once it is chosen ([`sound_required`]); a window without one
+    /// brings its own application's sound.
+    pub sound: Option<Option<AppSource>>,
+    /// The applications that play now, Dilla's own process tree left out (the sound row's choices), as of the latest
+    /// listing; `None` until the first one lands.
+    pub playing: Option<Vec<AppSource>>,
     opened: Instant,
     generation: u64,
     enumerating: bool,
@@ -134,6 +142,9 @@ pub struct SharePickers {
     open: HashMap<WindowId, Picker>,
     next: u64,
     lister: Option<Lister>,
+    /// Tests: the system portal chooses, as on GNOME ([`set_portal`]).
+    #[cfg(feature = "test-hooks")]
+    portal: bool,
 }
 
 impl Global for SharePickers {}
@@ -147,9 +158,18 @@ pub fn set_lister(lister: Lister, cx: &mut App) {
 /// Whether the system portal chooses the source instead of the picker (Linux on Wayland without KWin's protocols, and
 /// no test list).
 pub fn portal(cx: &App) -> bool {
-    cx.try_global::<SharePickers>()
-        .is_none_or(|p| p.lister.is_none())
-        && desktop::portal()
+    let pickers = cx.try_global::<SharePickers>();
+    #[cfg(feature = "test-hooks")]
+    if pickers.is_some_and(|p| p.portal) {
+        return true;
+    }
+    pickers.is_none_or(|p| p.lister.is_none()) && desktop::portal()
+}
+
+/// Tests: the system portal chooses the source (GNOME and the other non-KDE Wayland desktops), whatever the session.
+#[cfg(feature = "test-hooks")]
+pub fn set_portal(on: bool, cx: &mut App) {
+    cx.default_global::<SharePickers>().portal = on;
 }
 
 /// The stop of `window`'s open picker's listings (tests: a pick or a cancel sets it).
@@ -187,6 +207,8 @@ pub fn open(options: ShareOptions, window: &mut Window, cx: &mut App) -> bool {
             tiles: None,
             denied: false,
             options,
+            sound: None,
+            playing: None,
             opened: Instant::now(),
             generation,
             enumerating: false,
@@ -229,8 +251,9 @@ fn drop_images(window: WindowId, tiles: Vec<Tile>, cx: &mut App) {
 }
 
 /// The person chose `key`: the picker closes and, when `key` is one of the latest enumeration's sources, that source's
-/// share starts in `window`'s own call. A key the latest enumeration does not hold (its window closed) is refused and the
-/// picker stays.
+/// share starts in `window`'s own call with the sound row's choice. A key the latest enumeration does not hold (its
+/// window closed) is refused and the picker stays. #37 (Jonas 2026-12-04, D21 kept): a whole screen whose sound is not
+/// chosen yet is refused too; it becomes the selection, so the sound row asks.
 pub fn share(window: WindowId, key: &SharedString, cx: &mut App) -> bool {
     let Some(picker) = picker_of(window, cx) else {
         return false;
@@ -244,11 +267,63 @@ pub fn share(window: WindowId, key: &SharedString, cx: &mut App) -> bool {
     else {
         return false;
     };
-    let options = picker.options;
+    let (options, sound) = (picker.options, picker.sound.clone());
+    if asks_sound(source.kind, cx) && sound.is_none() {
+        select(window, key.clone(), cx);
+        return false;
+    }
     close(window, cx);
-    crate::screens::voice::share_source(window, source, options, cx);
+    crate::screens::voice::share_source(window, source, options, sound, cx);
     refresh(window, cx);
     true
+}
+
+/// Whether a source of `kind` waits for the sound row's choice before it is shared: a whole screen, where application
+/// audio exists (elsewhere there is nothing to choose).
+fn asks_sound(kind: SourceKind, cx: &App) -> bool {
+    kind == SourceKind::Screen && apps::available(cx)
+}
+
+/// The selected tile of `window`'s picker, when the open tab shows it.
+fn selected_tile(window: WindowId, cx: &App) -> Option<&Tile> {
+    let p = picker_of(window, cx)?;
+    let key = p.selected.as_ref()?;
+    p.tiles
+        .iter()
+        .flatten()
+        .find(|t| &t.key == key && tab_of(t.source.kind) == p.tab)
+}
+
+fn tab_of(kind: SourceKind) -> TileKind {
+    match kind {
+        SourceKind::Screen => TileKind::Screen,
+        SourceKind::Window => TileKind::Window,
+    }
+}
+
+/// Whether the sound row shows in `window`'s picker: a tile is selected and application audio exists here.
+pub fn shows_sound(window: WindowId, cx: &App) -> bool {
+    selected_tile(window, cx).is_some() && apps::available(cx)
+}
+
+/// Whether the selected tile waits for the sound row's choice (a whole screen with nothing chosen yet).
+pub fn sound_required(window: WindowId, cx: &App) -> bool {
+    selected_tile(window, cx).is_some_and(|t| asks_sound(t.source.kind, cx))
+}
+
+/// Whether Share would start the selected tile's share now (what the Share button's state says; tests).
+#[cfg(feature = "test-hooks")]
+pub fn can_share(window: WindowId, cx: &App) -> bool {
+    selected_tile(window, cx).is_some()
+        && !(sound_required(window, cx) && picker_of(window, cx).is_some_and(|p| p.sound.is_none()))
+}
+
+/// The sound row's choice: an application that plays, or No sound (`None`).
+pub fn choose_sound(window: WindowId, sound: Option<AppSource>, cx: &mut App) {
+    if let Some(p) = cx.default_global::<SharePickers>().open.get_mut(&window) {
+        p.sound = Some(sound);
+    }
+    refresh(window, cx);
 }
 
 pub fn select(window: WindowId, key: SharedString, cx: &mut App) {
@@ -270,8 +345,114 @@ pub fn set_tab(window: WindowId, tab: TileKind, cx: &mut App) {
     {
         p.tab = tab;
         p.selected = None;
+        // The other kind starts from nothing chosen: a window brings its own sound unless the person picks one there.
+        p.sound = None;
     }
     refresh(window, cx);
+}
+
+/// Automation (`share-sim <state>`, parity shots of #37): `window` shows the picker, or the portal's sound pre-step, in a
+/// fixed state, with made-up screens, windows and playing applications and no listing behind it:
+/// - `screen-quiet`: the Screens tab, the first screen selected, nothing plays.
+/// - `screen-apps`: the same with three applications playing, nothing chosen; `screen-none`: No sound chosen;
+///   `screen-app`: Spotify chosen; `screen-long`: many applications with long names.
+/// - `window`: the Windows tab, Valheim's window selected, three applications playing.
+/// - `portal-apps`, `portal-chosen`, `portal-empty`, `portal-loading`: the portal's pre-step with three applications
+///   (and Valheim chosen), with none, and while its list is read.
+#[cfg(feature = "test-hooks")]
+pub fn simulate(window: WindowId, what: &str, cx: &mut App) -> Result<(), String> {
+    let app = |pid: u32, label: &str| AppSource {
+        serial: u64::from(pid) * 10,
+        pid,
+        label: label.to_owned(),
+    };
+    let three = vec![
+        app(4101, "Valheim"),
+        app(4102, "Firefox"),
+        app(4103, "Spotify"),
+    ];
+    let long = vec![
+        app(4201, "Valheim"),
+        app(4202, "Firefox Developer Edition — dilla.chat release notes"),
+        app(4203, "Spotify"),
+        app(4204, "OBS Studio (virtual camera and replay buffer)"),
+        app(4205, "Discord"),
+        app(
+            4206,
+            "mpv — Some Very Long Video File Name 2026-12-04 1080p.mkv",
+        ),
+        app(4207, "Chromium"),
+        app(4208, "Steam"),
+        // A name as long as a list entry may be (512 characters): its toggle cuts it.
+        app(
+            4209,
+            &"An application that names itself at great length ".repeat(10),
+        ),
+    ];
+    if let Some((list, chosen)) = match what {
+        "portal-apps" => Some((Some(three.clone()), None)),
+        "portal-chosen" => Some((Some(three.clone()), Some(Some(three[0].clone())))),
+        "portal-empty" => Some((Some(Vec::new()), None)),
+        "portal-loading" => Some((None, None)),
+        _ => None,
+    } {
+        apps::show_before_share(window, list, chosen, cx);
+        refresh(window, cx);
+        return Ok(());
+    }
+    let (tab, selected, playing, sound) = match what {
+        "screen-quiet" => (TileKind::Screen, "screen:1", Vec::new(), None),
+        "screen-apps" => (TileKind::Screen, "screen:1", three, None),
+        "screen-none" => (TileKind::Screen, "screen:1", three, Some(None)),
+        "screen-app" => {
+            let spotify = three[2].clone();
+            (TileKind::Screen, "screen:1", three, Some(Some(spotify)))
+        }
+        "screen-long" => (TileKind::Screen, "screen:1", long, None),
+        "window" => (TileKind::Window, "window:11", three, None),
+        other => return Err(format!("unknown share-sim state {other}")),
+    };
+    let source = |kind, id, title: &str| DesktopSource {
+        kind,
+        id,
+        title: title.to_owned(),
+        owner: None,
+    };
+    let tiles = [
+        source(SourceKind::Screen, 1, "Built-in display"),
+        source(SourceKind::Screen, 2, "DELL U2720Q"),
+        source(SourceKind::Window, 11, "Valheim"),
+        source(SourceKind::Window, 12, "Firefox — dilla.chat"),
+        source(SourceKind::Window, 13, "Terminal"),
+    ]
+    .into_iter()
+    .map(|source| Tile {
+        key: key_of(&source),
+        source,
+        image: None,
+    })
+    .collect();
+    let pickers = cx.default_global::<SharePickers>();
+    pickers.next += 1;
+    let generation = pickers.next;
+    pickers.open.insert(
+        window,
+        Picker {
+            tab,
+            selected: Some(selected.into()),
+            tiles: Some(tiles),
+            denied: false,
+            options: ShareOptions::default(),
+            sound,
+            playing: Some(playing),
+            opened: Instant::now(),
+            generation,
+            enumerating: false,
+            cancel: Cancel::default(),
+        },
+    );
+    refresh(window, cx);
+    Ok(())
 }
 
 /// A window that closes takes its picker with it.
@@ -302,6 +483,8 @@ fn refresh_loop(window: WindowId, generation: u64, cx: &mut App) {
         loop {
             let lister = cx.update(|cx| {
                 let alive = cx.windows().iter().any(|w| w.window_id() == window);
+                // #37: the sound row's applications are listed with the sources, where application audio exists.
+                let playing = apps::available(cx).then(|| apps::lister(cx));
                 let pickers = cx.default_global::<SharePickers>();
                 let current = pickers
                     .open
@@ -328,14 +511,14 @@ fn refresh_loop(window: WindowId, generation: u64, cx: &mut App) {
                     return Some(None);
                 }
                 p.enumerating = true;
-                Some(Some((lister, p.cancel.clone())))
+                Some(Some((lister, p.cancel.clone(), playing)))
             });
             match lister {
                 None => {
                     cx.update(|cx| refresh(window, cx));
                     return;
                 }
-                Some(Some((lister, cancel))) => {
+                Some(Some((lister, cancel, playing))) => {
                     let ask = std::mem::take(&mut first);
                     // Review m7: where thumbnails are slow (KDE: one KWin stream each), the first open shows the
                     // tiles by name at once and their thumbnails when the listing has them.
@@ -362,6 +545,12 @@ fn refresh_loop(window: WindowId, generation: u64, cx: &mut App) {
                             }
                         })
                         .await;
+                    let playing = match playing {
+                        Some(list) => {
+                            Some(cx.background_executor().spawn(async move { list() }).await)
+                        }
+                        None => None,
+                    };
                     cx.update(|cx| {
                         let denied = listing.denied;
                         let mut tiles: Vec<Tile> = listing.found.into_iter().map(tile).collect();
@@ -378,6 +567,18 @@ fn refresh_loop(window: WindowId, generation: u64, cx: &mut App) {
                                 .is_some_and(|k| !tiles.iter().any(|t| &t.key == k))
                             {
                                 p.selected = None;
+                            }
+                            if let Some(playing) = playing {
+                                // The chosen application is the newly listed entry of its process (its first stream,
+                                // and so its key, may have changed); one that stopped playing (or quit) is no longer a
+                                // choice: the row asks again.
+                                if let Some(Some(app)) = &p.sound {
+                                    p.sound = playing
+                                        .iter()
+                                        .find(|a| a.pid == app.pid)
+                                        .map(|a| Some(a.clone()));
+                                }
+                                p.playing = Some(playing);
                             }
                             old = p
                                 .tiles

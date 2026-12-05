@@ -1799,20 +1799,25 @@ impl OkOrStatus for Result<&(), &RouteError> {
 /// call once it is committed" (the task-10 fix round's wait itself): alice drops out of the call (her media leaves the
 /// room, so the instance proposes the Remove of her leaf), her client forgets the group as a reloaded page's sweep
 /// does, and she rejoins at once. The member that would commit the Remove is the testkit's native peer, which holds a
-/// leaf of the call group, never enters the room and commits only when told. Her join waits
-/// (`CallPhase::WaitingForRemove`), lands in the same call group once the peer commits the Remove, and the roster holds
-/// exactly one leaf of her device.
+/// leaf of the call group, sits in the room listening (as the member who commits does in a real reload) and commits only
+/// when told. Her join waits (`CallPhase::WaitingForRemove`), lands in the same call group once the peer commits the
+/// Remove, and the roster holds exactly one leaf of her device.
+///
+/// #178: with nobody left in the room, LiveKit closed it `departure_timeout` (20 s) after alice's media left, the
+/// instance ended the call and closed its group, and the rejoin started a fresh call (`created: true`) on a slow macOS
+/// runner. The peer in the room keeps the call alive whatever the wait takes; the host closes an empty room after 1 s,
+/// so a test that loses its listener fails at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn rejoin_waits_for_pending_remove() {
-    use dilla_client::calls::CallTarget;
+    use dilla_client::calls::{CallTarget, MediaEpoch};
     use serde_json::json;
     use world::{Driver, MediaPeer, hex};
 
     // Built before the call starts (MediaPeer::build): a cold build between alice's join and her media is minutes in
     // the call with no room presence, which the instance acts on before the rejoin this test is about.
     tokio::task::spawn_blocking(MediaPeer::build).await.unwrap();
-    let host = tokio::task::spawn_blocking(|| world::start_host("rejoin"))
+    let host = tokio::task::spawn_blocking(|| world::start_host_departing("rejoin", 1))
         .await
         .unwrap();
     let (host, mut peer, setup) = tokio::task::spawn_blocking(move || {
@@ -1877,6 +1882,34 @@ async fn rejoin_waits_for_pending_remove() {
     );
     media.epoch(&joined.media);
     media.next("connected", Duration::from_secs(30));
+
+    // The peer enters the room too, listening only, on a raw SFU token (it never joins through the client's media
+    // layer): the room is never empty, so LiveKit never closes it and the call outlasts the wait.
+    let (status, raw) = world::control_post(
+        &host.control,
+        "/debug/sfu/token",
+        &json!({"room": world::room_of(&joined.started.token), "identity": peer_device}),
+    );
+    assert_eq!(status, 200, "a raw SFU token for the peer");
+    let mut peer_media =
+        MediaPeer::listen(raw["url"].as_str().unwrap(), raw["token"].as_str().unwrap());
+    // A member's keys for the epoch alice joined at: the same epoch secret, at the peer's own leaf.
+    let peer_leaf = joined
+        .media
+        .roster
+        .iter()
+        .find(|(_, d, _)| hex(d) == peer_device)
+        .expect("the peer holds a leaf of the call group")
+        .0;
+    peer_media.epoch(&MediaEpoch {
+        epoch: joined.media.epoch,
+        base_key: joined.media.base_key.clone(),
+        own_leaf: peer_leaf,
+        roster: joined.media.roster.clone(),
+        code: joined.media.code.clone(),
+    });
+    peer_media.next("connected", Duration::from_secs(30));
+
     let read_channel = voice_hex.clone();
     let read = move |peer: &mut Driver| {
         peer.request(
@@ -1884,19 +1917,23 @@ async fn rejoin_waits_for_pending_remove() {
             json!({"actor": "peer", "channel": read_channel}),
         )
     };
+    let in_room = |r: &serde_json::Value, dev: &str| {
+        r["participants"]
+            .as_array()
+            .is_some_and(|p| p.iter().any(|p| p["device"] == dev))
+    };
+    let call_hex = hex(&joined.started.call_id);
+    let peer_in_room = peer_device.clone();
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut peer = tokio::task::spawn_blocking(move || {
         loop {
             let r = read(&mut peer);
-            if r["participants"]
-                .as_array()
-                .is_some_and(|p| p.iter().any(|p| p["device"] == a_dev.as_str()))
-            {
+            if in_room(&r, &a_dev) && in_room(&r, &peer_in_room) {
                 break;
             }
             assert!(
                 Instant::now() < deadline,
-                "alice never reached the room: {r}"
+                "alice and the peer never were both in the room: {r}"
             );
             std::thread::sleep(Duration::from_millis(250));
         }
@@ -1906,10 +1943,19 @@ async fn rejoin_waits_for_pending_remove() {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let r = read(&mut peer);
-            if r["participants"].as_array().is_some_and(Vec::is_empty) {
+            // An ended call reads with no participants too: alice's absence counts only while the call is live.
+            assert_eq!(
+                r["call"].as_str(),
+                Some(call_hex.as_str()),
+                "the call ended while alice left: {r}"
+            );
+            if !in_room(&r, &a_dev) && in_room(&r, &peer_in_room) {
                 break;
             }
-            assert!(Instant::now() < deadline, "alice never left the room: {r}");
+            assert!(
+                Instant::now() < deadline,
+                "alice never left the room, or the peer left with her: {r}"
+            );
             std::thread::sleep(Duration::from_millis(250));
         }
         peer
@@ -1991,6 +2037,7 @@ async fn rejoin_waits_for_pending_remove() {
     let mut expected = vec![hex(&alice.device_id), peer_device];
     expected.sort();
     assert_eq!(members["devices"], json!(expected));
+    drop(peer_media);
     drop(client);
     drop(host);
 }

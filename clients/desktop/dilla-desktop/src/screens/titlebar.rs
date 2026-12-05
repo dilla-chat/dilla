@@ -16,9 +16,8 @@ use dilla_desktop_ui::text::{line, line_height};
 use dilla_desktop_ui::tokens::{color, font, layout, radius, text};
 use dilla_desktop_ui::{Icon, IconName};
 
-pub use crate::screens::voice::VoiceChip;
 use crate::screens::{LABEL_TRACKING_WIDE, centred};
-use crate::strings::{t, tf};
+use crate::strings::t;
 
 /// TopBar.css.
 mod css {
@@ -31,8 +30,6 @@ mod css {
     pub const SEARCH_SLOT: f32 = 420.0;
     /// `.d-topbar__search { width: 100%; max-width: 360px }`.
     pub const SEARCH_W: f32 = 360.0;
-    /// The voice chip's widest: a long room name ellipsizes rather than pushing the search aside.
-    pub const VOICE_MAX_W: f32 = 200.0;
     pub const SEARCH_H: f32 = 28.0;
     pub const SEARCH_LEFT: f32 = 10.0;
     pub const SEARCH_RIGHT: f32 = 8.0;
@@ -42,17 +39,6 @@ mod css {
     pub const END_GAP: f32 = 8.0;
     pub const BUTTON: f32 = 28.0;
     pub const BUTTON_GLYPH: f32 = 15.0;
-    /// `.d-topbar__voice`: 28px, 10px in.
-    pub const VOICE_H: f32 = 28.0;
-    pub const VOICE_PAD_X: f32 = 10.0;
-    /// Signal §5.2 (prototype line 97): `gap: 8px` between the meter and the room, and the three meter bars, 2x12px
-    /// and 2px apart, each `sBar` over 600ms, the second 200ms and the third 400ms late.
-    pub const VOICE_GAP: f32 = 8.0;
-    pub const VOICE_BAR_W: f32 = 2.0;
-    pub const VOICE_BAR_H: f32 = 12.0;
-    pub const VOICE_BAR_GAP: f32 = 2.0;
-    pub const VOICE_BEAT: std::time::Duration = std::time::Duration::from_millis(600);
-    pub const VOICE_BAR_LAG: std::time::Duration = std::time::Duration::from_millis(200);
     /// DesktopTitlebar.css: the window buttons are 28px with a 14px glyph; the menu button the same.
     pub const WINDOW_GLYPH: f32 = 14.0;
     /// DesktopTitlebar.css `html[data-desktop] .d-topbar { padding-left: 46px }`: the menu button (6px in, 32px wide)
@@ -303,8 +289,6 @@ pub struct TitlebarModel {
     pub reminders_open: bool,
     /// The bell's focus (the popover's Escape gives it back).
     pub bell_focus: Option<FocusHandle>,
-    /// The voice chip: where this device's call is, while it is joining or in one (`voice::call_chip`).
-    pub voice: Option<VoiceChip>,
     /// The title-bar menu is open ([`window_menu_open`]).
     pub menu_open: bool,
     /// The window's instance, the menu button's tooltip (beta.5 `info.instance`).
@@ -313,8 +297,6 @@ pub struct TitlebarModel {
 
 #[derive(Clone)]
 pub struct TitlebarHandlers {
-    /// The voice chip was pressed: the call's channel or DM opens.
-    pub on_voice: super::shell::Action,
     /// The settings button was pressed.
     pub on_settings: super::shell::Action,
     /// The search field was pressed: the search palette opens (Task 23).
@@ -484,77 +466,6 @@ pub(crate) fn window_button(
         )
 }
 
-/// The voice chip's words (prototype line 97, "harbour · 24 ms"): the room, then the ping once one is read.
-pub fn chip_text(chip: &VoiceChip) -> String {
-    match &chip.ping {
-        Some(ping) => format!("{} · {ping}", chip.room),
-        None => chip.room.clone(),
-    }
-}
-
-/// The voice chip's fill, border and ink (text and still bars): Signal §5.2's green chip, or while the call is paused
-/// the warn one (desktop polish 1: `--warn` text and border).
-pub fn chip_colours(paused: bool) -> (gpui::Hsla, gpui::Hsla, gpui::Hsla) {
-    if paused {
-        (color::WARN_FAINT, color::WARN, color::WARN)
-    } else {
-        (color::OK_TINT, color::OK_BORDER, color::OK_TEXT)
-    }
-}
-
-/// The voice chip's accessible name: the room, or while paused the dock's line ("paused in {where}", where a DM's call
-/// is "the call with {name}").
-pub fn chip_name(chip: &VoiceChip) -> String {
-    if chip.paused {
-        tf("voice.dock.paused", &[("where", &chip.place)])
-    } else {
-        chip.room.clone()
-    }
-}
-
-/// The voice chip's meter (prototype line 97, `sBar`): three 2x12px bars in `ink`, bouncing from their bottom while
-/// `moving`, each a third of the beat after the one before (the motion module's equaliser curve, [`bar_scale`]).
-/// Still bars, under reduced motion or for a paused call, stand at full height.
-///
-/// [`bar_scale`]: dilla_desktop_ui::motion::bar_scale
-fn voice_bars(ink: gpui::Hsla, moving: bool, cx: &App) -> gpui::AnyElement {
-    use gpui::{Animation, AnimationExt as _};
-    let bars = move |scale: [f32; 3]| {
-        div()
-            .flex()
-            .flex_none()
-            .items_end()
-            .gap(Pixels::from(css::VOICE_BAR_GAP))
-            .h(Pixels::from(css::VOICE_BAR_H))
-            .children([0, 1, 2].map(|i| {
-                div()
-                    .debug_selector(move || format!("topbar-voice-bar-{i}"))
-                    .w(Pixels::from(css::VOICE_BAR_W))
-                    .h(Pixels::from(css::VOICE_BAR_H * scale[i]))
-                    .bg(ink)
-            }))
-    };
-    if !moving || cx.reduce_motion() {
-        return bars([1.0; 3]).into_any_element();
-    }
-    let beat = css::VOICE_BEAT;
-    bars([1.0; 3])
-        .with_animation(
-            "topbar-voice-bars",
-            Animation::new(beat)
-                .repeat()
-                .with_max_fps(dilla_desktop_ui::motion::EQUALISER_FPS),
-            move |_, delta| {
-                // Bar i lags i x 200ms: its phase is the first bar's, a beat later less its lag (never negative).
-                bars([0u32, 1, 2].map(|i| {
-                    let at = beat.mul_f32(delta) + beat - css::VOICE_BAR_LAG * i;
-                    dilla_desktop_ui::motion::bar_scale(at, beat, 0)
-                }))
-            },
-        )
-        .into_any_element()
-}
-
 pub fn render(
     model: &TitlebarModel,
     handlers: &TitlebarHandlers,
@@ -661,60 +572,6 @@ pub fn render(
         .child(crate::automation::bounds_probe("topbar-search-field"));
     let search = search.child(field);
     let on_settings = handlers.on_settings.clone();
-    let on_voice = handlers.on_voice.clone();
-    // TopBar.tsx's voice chip, only while in a call (Signal §5.2): the meter bars, then the room and the link's ping once
-    // the client reads one. A paused call's chip is drawn in the warn colours, its bars still.
-    let voice = model.voice.clone().map(|chip_model| {
-        let (fill, edge, ink) = chip_colours(chip_model.paused);
-        let name = chip_name(&chip_model);
-        let chip = interactive(div().id("topbar-voice"))
-            .a11y(Role::Button, name)
-            .tab_index(0)
-            .cursor_pointer()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(Pixels::from(css::VOICE_GAP))
-            .h(Pixels::from(css::VOICE_H))
-            .max_w(Pixels::from(css::VOICE_MAX_W))
-            .px(Pixels::from(css::VOICE_PAD_X))
-            .bg(fill)
-            .border_1()
-            .border_color(edge)
-            .rounded(radius::MD)
-            .focus_visible(|s| s.shadow(focus_ring()))
-            .on_click(move |_: &ClickEvent, window, cx| on_voice(window, cx));
-        #[cfg(feature = "automation")]
-        let chip = chip
-            .relative()
-            .child(crate::automation::bounds_probe("topbar-voice"));
-        let chip = chip
-            .child(voice_bars(
-                if chip_model.paused { ink } else { color::OK },
-                !chip_model.paused,
-                cx,
-            ))
-            .child(
-                div().min_w_0().flex().overflow_hidden().child(
-                    line(
-                        chip_text(&chip_model),
-                        text::BTN,
-                        dilla_desktop_ui::text::root_line_height(text::BTN),
-                        ink,
-                    )
-                    .ellipsis(),
-                ),
-            );
-        // TopBar.css:30: the chip enters with `d-up` over `--duration-slow` on `--ease-out`.
-        dilla_desktop_ui::motion::up_in(
-            chip,
-            "topbar-voice-enter",
-            std::time::Duration::ZERO,
-            dilla_desktop_ui::tokens::motion::SLOW,
-            dilla_desktop_ui::tokens::motion::EASE_OUT,
-            cx,
-        )
-    });
     // Its items are flex_none: the group keeps its content width, and the search is what gives way.
     let mut end = div()
         .flex_1()
@@ -722,7 +579,6 @@ pub fn render(
         .items_center()
         .justify_end()
         .gap(Pixels::from(css::END_GAP))
-        .children(voice)
         .child(bell(model, handlers.on_reminders.clone(), reminders, cx))
         .child(
             interactive(div().id("topbar-settings"))
@@ -946,7 +802,6 @@ mod tests {
     /// Draws the top bar, counting its renders.
     struct BarHost {
         renders: usize,
-        voice: Option<VoiceChip>,
         controls: bool,
     }
 
@@ -961,12 +816,10 @@ mod tests {
                     reminders_due: 0,
                     reminders_open: false,
                     bell_focus: None,
-                    voice: self.voice.clone(),
                     menu_open: false,
                     instance: String::new(),
                 },
                 &TitlebarHandlers {
-                    on_voice: noop.clone(),
                     on_settings: noop.clone(),
                     on_search: noop.clone(),
                     on_reminders: noop,
@@ -986,7 +839,6 @@ mod tests {
         cx.update(|cx| cx.set_reduce_motion(false));
         let (host, vcx) = cx.add_window_view(|_, _| BarHost {
             renders: 0,
-            voice: None,
             controls: false,
         });
         vcx.run_until_parked();
@@ -1007,29 +859,17 @@ mod tests {
 
     /// TopBar.css:4-28 (jonas 2026-11-26, a ~890px window): the search slot is `flex: 0 1 420px` and its field
     /// `width: 100%; max-width: 360px`, so a narrow window shrinks the search instead of letting the end group (the
-    /// voice chip, bell, settings and window buttons) slide over it. Drawn in a test window through the automation
-    /// build's bounds probes, with the window's own buttons and a call with a long room name.
+    /// bell, settings and window buttons) slide over it. Drawn in a test window through the automation
+    /// build's bounds probes, with the window's own buttons.
     #[cfg(feature = "automation")]
     #[gpui::test]
     fn the_search_shrinks_before_the_end_group_overlaps_it(cx: &mut gpui::TestAppContext) {
         cx.update(crate::install);
-        let long = "Stark's Pond, the long room name of a very large call";
-        let (host, vcx) = cx.add_window_view(|_, _| BarHost {
+        let (_, vcx) = cx.add_window_view(|_, _| BarHost {
             renders: 0,
-            voice: Some(chip(long)),
             controls: true,
         });
-        for (width, room) in [
-            (1280.0_f32, long),
-            (890.0, long),
-            (890.0, "Stark's Pond"),
-            (760.0, long),
-            (640.0, long),
-        ] {
-            host.update(vcx, |h, cx| {
-                h.voice = Some(chip(room));
-                cx.notify();
-            });
+        for width in [1280.0_f32, 890.0, 760.0, 640.0] {
             vcx.simulate_resize(gpui::size(Pixels::from(width), Pixels::from(600.0)));
             vcx.run_until_parked();
             vcx.update(|window, cx| window.simulate_next_frame(cx));
@@ -1039,9 +879,8 @@ mod tests {
             let slot = probed("topbar-search-slot").expect("slot");
             let field = probed("topbar-search-field").expect("field");
             let end = probed("topbar-end").expect("end");
-            let chip = probed("topbar-voice").expect("chip");
             let brand = probed("topbar-brand-box").expect("brand");
-            let at = format!("at {width}px ({room})");
+            let at = format!("at {width}px");
             assert!(
                 brand.right() <= slot.left() + Pixels::from(0.5),
                 "the brand ({brand:?}) reaches into the search slot ({slot:?}) {at}"
@@ -1052,10 +891,6 @@ mod tests {
                 end.left(),
                 slot.right()
             );
-            assert!(
-                chip.left() >= field.right() - Pixels::from(0.5),
-                "the voice chip ({chip:?}) overlaps the search field ({field:?}) {at}"
-            );
             // The probe records the field's content box, inside its 1px borders.
             let want = f32::from(slot.size.width).min(css::SEARCH_W) - 2.0;
             assert!(
@@ -1064,91 +899,6 @@ mod tests {
                 field.size.width,
                 slot.size.width
             );
-        }
-    }
-
-    fn chip(room: &str) -> VoiceChip {
-        VoiceChip {
-            room: room.into(),
-            place: room.into(),
-            ping: Some("24 ms".into()),
-            paused: false,
-        }
-    }
-
-    /// Fix round 1 (the brief: "Paused uses `WARN` text and border"): the paused chip's border is the solid `--warn`
-    /// token, its text and bars `--warn`; the live chip keeps §5.2's green. A paused DM call is named as the dock says it.
-    #[test]
-    fn the_paused_chip_has_a_warn_border_and_the_dock_s_name() {
-        assert_eq!(
-            chip_colours(true),
-            (color::WARN_FAINT, color::WARN, color::WARN),
-            "paused: fill, border, ink"
-        );
-        assert_eq!(
-            chip_colours(false),
-            (color::OK_TINT, color::OK_BORDER, color::OK_TEXT),
-            "live: fill, border, ink"
-        );
-        let paused = VoiceChip {
-            room: "Mira".into(),
-            place: "the call with Mira".into(),
-            ping: None,
-            paused: true,
-        };
-        assert_eq!(chip_name(&paused), "paused in the call with Mira");
-        assert_eq!(
-            chip_name(&VoiceChip {
-                paused: false,
-                ..paused
-            }),
-            "Mira"
-        );
-    }
-
-    /// Signal §5.2 (prototype line 97): the voice chip draws three 2x12px meter bars, then "{room} · {ms} ms"; with no
-    /// ping read yet, the room alone. A paused call's chip keeps its bars, still.
-    #[gpui::test]
-    fn the_chip_shows_bars_and_ping(cx: &mut gpui::TestAppContext) {
-        cx.update(crate::install);
-        assert_eq!(chip_text(&chip("harbour")), "harbour · 24 ms");
-        assert_eq!(
-            chip_text(&VoiceChip {
-                ping: None,
-                ..chip("harbour")
-            }),
-            "harbour"
-        );
-        for paused in [false, true] {
-            let (_, vcx) = cx.add_window_view(|_, _| BarHost {
-                renders: 0,
-                voice: Some(VoiceChip {
-                    paused,
-                    ..chip("harbour")
-                }),
-                controls: false,
-            });
-            vcx.run_until_parked();
-            for (i, id) in [
-                "topbar-voice-bar-0",
-                "topbar-voice-bar-1",
-                "topbar-voice-bar-2",
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let bar = vcx
-                    .debug_bounds(id)
-                    .unwrap_or_else(|| panic!("bar {i} (paused {paused})"));
-                assert_eq!(f32::from(bar.size.width), 2.0, "bar {i} width");
-                if paused {
-                    assert_eq!(
-                        f32::from(bar.size.height),
-                        12.0,
-                        "a paused bar stands still"
-                    );
-                }
-            }
         }
     }
 

@@ -178,10 +178,12 @@ func newMusicQueueStarter(deps musicRuntimeDeps) (session.QueueStarter, error) {
 		pool.SetCallGuards(guards)
 		publisher = session.RetainedLiveKitPublisher{Pool: pool}
 		// A room that ended, was reset after dying, was left idle or closed forgets the call it was prepared for (I2).
-		pool.SetRoomEndedReporter(prep.forget)
+		// The room-ended report (the server ended the call, or the room was left idle) also marks the call ended, so
+		// the automatic advance fetches nothing until a member's play prepares a call again (live bugs 2026-12-04).
+		pool.SetRoomEndedReporter(prep.roomEnded)
 		setCallEnded = func(report func()) {
 			pool.SetRoomEndedReporter(func() {
-				prep.forget()
+				prep.roomEnded()
 				if report != nil {
 					report()
 				}
@@ -204,10 +206,18 @@ func newMusicQueueStarter(deps musicRuntimeDeps) (session.QueueStarter, error) {
 		if deps.JoinCallGroup != nil {
 			joinErr = deps.JoinCallGroup(ctx)
 		}
-		if err := music.StartStage(ctx, "call_group_join", joinErr); err != nil {
-			return client.Call{}, err
+		if joinErr != nil {
+			return client.Call{}, music.StartStage(ctx, "call_group_join", joinErr)
 		}
 		call, err := deps.Calls.StartCall(ctx, deps.Channel)
+		// The join's line names the call group the call token is for (live bugs 2026-12-04). A warm logs none: the
+		// start that takes the call it prepared logs the start's one line.
+		if err == nil && !call.GroupID.IsZero() {
+			ctx = music.WithPlaybackGroup(ctx, call.GroupID)
+		}
+		if !warmPreparation(ctx) {
+			_ = music.StartStage(ctx, "call_group_join", nil)
+		}
 		if err = music.StartStage(ctx, "call_token", err); err != nil {
 			return client.Call{}, err
 		}
@@ -233,7 +243,15 @@ func newMusicQueueStarter(deps musicRuntimeDeps) (session.QueueStarter, error) {
 		}, nil
 	}
 	return session.QueueStarter{SetCallEnded: setCallEnded, OptionsFor: options, ResetConnection: resetConnection, CloseConnection: closeConnection, LeaveConnection: leaveConnection,
-		Warm: prep.warm, OnStartFailed: func(error) { prep.forget() }, Abandon: prep.abandon}, nil
+		Warm: prep.warm, OnStartFailed: func(error) { prep.forget() }, Abandon: prep.abandon, RoomCallEnded: prep.callEnded}, nil
+}
+
+type warmPreparationKey struct{}
+
+// warmPreparation reports a preparation run by a warm (an opened /play), not by a start.
+func warmPreparation(ctx context.Context) bool {
+	warm, _ := ctx.Value(warmPreparationKey{}).(bool)
+	return warm
 }
 
 // musicCallPrepFresh is how long a call prepared by an opened /play waits for its start: the /play's resolve is far
@@ -274,6 +292,8 @@ type musicCallPrep struct {
 	// joined is when the call group of last was joined by a preparation of this room (its own commit accepted).
 	joinedGroup id.ID
 	joinedAt    time.Time
+	// ended is the room's call ending (the pool's room-ended report) with no preparation since.
+	ended bool
 }
 
 // musicJoinFresh is how long after its own join the Bot's call group is taken as current without a catch-up.
@@ -296,6 +316,7 @@ func (p *musicCallPrep) joinedRecently(group id.ID) bool {
 func (p *musicCallPrep) preparedLocked(call client.Call) {
 	p.last = withoutToken(call)
 	p.joinedGroup, p.joinedAt = call.GroupID, time.Now()
+	p.ended = false
 }
 
 type preparedMusicCall struct {
@@ -318,6 +339,22 @@ func (p *musicCallPrep) forget() {
 	p.mu.Lock()
 	p.ready, p.last, p.joinedGroup = nil, nil, id.ID{}
 	p.mu.Unlock()
+}
+
+// roomEnded is the pool's room-ended report: the room's call ended (or the room was left idle). The calls are
+// forgotten, and the call is ended until a member's play prepares one again.
+func (p *musicCallPrep) roomEnded() {
+	p.mu.Lock()
+	p.ready, p.last, p.joinedGroup = nil, nil, id.ID{}
+	p.ended = true
+	p.mu.Unlock()
+}
+
+// callEnded reports whether the room's call ended with no preparation since (QueueStarter.RoomCallEnded).
+func (p *musicCallPrep) callEnded() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.ended
 }
 
 // abandon is a /play that ended without starting (refused, failed to resolve, or only queued): a call its warm
@@ -375,7 +412,7 @@ func (p *musicCallPrep) warm(ctx context.Context) {
 	p.inflight = done
 	p.mu.Unlock()
 	go func() {
-		warmCtx, cancel := context.WithTimeout(client.WithImmediateControl(ctx), musicCallPrepTimeout)
+		warmCtx, cancel := context.WithTimeout(context.WithValue(client.WithImmediateControl(ctx), warmPreparationKey{}, true), musicCallPrepTimeout)
 		defer cancel()
 		call, err := p.prepare(warmCtx)
 		connected := false
@@ -424,7 +461,7 @@ func (p *musicCallPrep) take(ctx context.Context) (client.Call, error) {
 		if last == nil {
 			return client.Call{}, music.StartStage(ctx, "call_group_join", errMusicNeedsPlay)
 		}
-		_ = music.StartStage(ctx, "call_group_join", nil)
+		_ = music.StartStage(music.WithPlaybackGroup(ctx, last.GroupID), "call_group_join", nil)
 		return *last, nil
 	}
 	for {
@@ -442,7 +479,7 @@ func (p *musicCallPrep) take(ctx context.Context) (client.Call, error) {
 		p.ready = nil
 		if ready != nil && time.Since(ready.at) < musicCallPrepFresh && (ready.call.Token != "" || p.holds == nil || p.holds(ready.call)) {
 			p.mu.Unlock()
-			_ = music.StartStage(ctx, "call_group_join", nil)
+			_ = music.StartStage(music.WithPlaybackGroup(ctx, ready.call.GroupID), "call_group_join", nil)
 			return ready.call, nil
 		}
 		done := make(chan struct{})

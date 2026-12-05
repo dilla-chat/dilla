@@ -64,10 +64,10 @@ tile, never over the face. Your own tile has no volume.
 
 The call panel, and the compact Now playing card when music plays, show while you read anything but the call's own
 stage: a text channel, another voice channel, the direct messages. On the call's own stage they step aside, and the
-stage's toolbar and its own Now playing take their place. The top bar's voice chip shows meter bars and the ping.
+stage's toolbar and its own Now playing take their place. The call panel shows your ping; the top bar has no call indicator.
 
 At the bottom left, above your user panel, the call panel shows the channel name (hover it for the server) over your ping and data rates, like "24 ms · ↑48 ↓96 kb/s" (or "connecting", "reconnecting" or "paused
-in {where}" in place of the rates when that is so; before the first reading the ping is left out, with no "— ms"). The figures change colour with the connection: the normal text colour under 150 ms, amber from 150 to 300 ms, and red above 300 ms or with more than 5 % of packets lost. The colour is never the only signal: a screen reader can read the quality ("good", "poor" or "bad") along with the ping and rates, and the numbers are not announced as they change. ↑ is what this device sends (voice, and camera or screen when they are on) and ↓ is what it receives, in kb/s, read every two seconds on your own device and never sent to the server. On the right of the panel is one icon button, **leave**. Camera and share screen are on the stage's toolbar. Press the channel name to open Settings → Diagnostics, which shows the connection. The
+in {where}" in place of the rates when that is so; before the first reading the ping is left out, with no "— ms"). The figures change colour with the connection: the normal text colour under 150 ms, amber from 150 to 300 ms, and red above 300 ms or with more than 5 % of packets lost. The colour is never the only signal: a screen reader can read the quality ("good", "poor" or "bad") along with the ping and rates, and the numbers are not announced as they change. ↑ is what this device sends (voice, and camera or screen when they are on) and ↓ is what it receives, in kb/s, read every two seconds on your own device and never sent to the server. On the right of the panel is one icon button, **leave**. Camera and share screen are on the stage's toolbar. Press the channel name (or Tab to it and press Enter) to go back to the call: the voice channel's stage, or the direct message of a DM call. Settings → Diagnostics shows the connection. The
 panel has no microphone meter: the level of your microphone is in Settings → Voice. It has no mute or deafen either:
 those are in the user panel under it, which is always there ([the user panel](getting-started.md#the-user-panel)). It
 stays on screen while you read other channels, so you can leave from anywhere. Point at an icon, or reach it with Tab and the arrow keys, and its name shows above it; Escape hides the name
@@ -210,7 +210,8 @@ Settings → Voice has four groups:
   the threshold in dB beside it. With **Set sensitivity automatically** on (the default), dilla puts the line 15 dB over
   your room's noise (between −70 and −30 dB) and keeps it there as the room changes, never raising it into your voice.
   Turn it off to drag the line yourself, or move it with the arrow keys (1 dB) and Page Up and Page Down (10 dB). A
-  voice under the line is not sent: the others receive silence, encrypted like everything else. The gate opens on the
+  voice under the line is not sent at all: while the gate is closed (and while you are muted) nothing leaves your
+  device but a small encrypted keep-alive now and then, and the others hear silence. The gate opens on the
   first word at once (10 ms of look-ahead, so the word's start is kept) and stays open 300 ms after you stop. Settings
   never opens the microphone except during Let’s check, and Let’s check is not available during a call.
 - **Input mode**: **Voice activity** or **Push to talk** (above). Push to talk turns the sensitivity gate off: the key
@@ -232,7 +233,9 @@ opens the share picker above it:
 
 - **Resolution**: 720p, 1080p, 1440p or Source ≤4K: your screen's or window's own size, and a larger one, like a
   Retina or 5K display, scaled down to fit 4K. **Frame rate**: 15, 30 or 60.
-- **Also share system audio**, where the system can share sound from the picked source (see below).
+- **Sound**, where the system can share an application's sound: with a screen selected, choose **No sound** or one of the
+  applications playing sound now before you press Share (the Share button waits for your choice). With a window
+  selected the window's own application is used unless you choose otherwise (see below).
 - The estimate, like "≈ 4.5 Mb/s up": what the stream will send. It is never above the server's share cap (8 Mb/s
   unless the server's operator changed it; a share also sends a small lower-quality copy on top). Above 9 Mb/s, which
   only Source and 1440p at 60 fps can ask for, and only a server whose cap its operator raised can send, it turns amber
@@ -244,15 +247,20 @@ opens the share picker above it:
 
 In the desktop app on macOS, Windows and Linux with X11, **Go live** opens a picker of your own: thumbnails of your
 windows and screens, one tile each, under **Windows** and **Screens** tabs; it opens on **Windows**. Choose a tile with the pointer or the arrow keys, then press
-Enter or **Share**. Escape or **Cancel** closes it without starting a share. On Linux with Wayland the desktop app keeps the system's own picker.
+Enter or **Share**. Escape or **Cancel** closes it without starting a share. On Linux with Wayland the desktop app keeps the system's own picker for what to share; before it opens, a short step titled "Sound for your share" asks which application's sound to share, with **No sound** first and **Continue** to go on. Cancelling it shares nothing.
+
+![The share picker with a screen selected: the Sound row offers No sound and the applications playing sound now](screenshots/share-sound-choice.png)
+
+![The same picker after an application is chosen](screenshots/share-sound-chosen.png)
+
+![The sound step before the system's dialog opens, with an application chosen](screenshots/share-sound-portal.png)
 
 In a DM call, **share screen** starts at once with your last choices. Pressed again it ends the share. A share is its own tile, "{name}’s screen",
 beside the person's own tile, so with the camera and a share both on, a person has two tiles
 ([The stage](#the-stage)). A share carries sound where the system allows it. Your own share tile and the sound row say "Sharing without sound",
 with **Add sound**, when it has none. A window share looks for its application's sound for 20 seconds; a whole-screen
 share has sound only from an application you choose, and sound from outside the window's process tree is not found
-automatically. Tick "Also share system audio" in the share picker, or choose an
-application under "sound from" to share only its sound. dilla leaves the call's own sound out of a shared screen. If a
+automatically. Choose "No sound" or an application in the picker's Sound row before you share. dilla leaves the call's own sound out of a shared screen. If a
 share has no sound, dilla tells the person sharing and shows "no sound" on the screen tile for everyone watching. Each
 person's stream also gets its own volume and mute. dilla never sends your microphone or another audio input as a
 stream's sound.
@@ -302,7 +310,11 @@ with each person (Settings → privacy) is still how you know who they are.
 
 ### Your voice menu
 
-Open your own tile or voice row’s menu with right-click, a long press or Shift+F10. It offers **Mute**, **Deafen**
+Open your own tile or voice row’s menu with right-click, Shift+F10 or the Menu key. In the channel list, the people
+under a voice channel open the same menus, even while you read a text channel: right-click a person, or press Arrow
+Right on the voice channel to reach its people (Arrow Up and Down move between them, Arrow Left goes back) and press
+Shift+F10 or the Menu key. There, Profile is left out (it opens from a tile on the stage), and a person listed away under
+AFK has no menu. The menu offers **Mute**, **Deafen**
 (with their keyboard shortcuts), **Profile**, **Move to** with channel counts, and **Leave voice**. Mute and Deafen
 change to their undo actions while active. A row for yourself connected from another device offers Profile only.
 Other people’s menus offer Profile, Message, Mention, Copy username and Edit roles when permitted, along with
@@ -373,8 +385,10 @@ not to calls in direct messages.
 
 dilla makes three short sounds of its own: a tick when someone else joins the call you are in, another when someone
 leaves it, and the ring (a short double ping every 2 seconds while a ring lasts). They are on by default. They never
-play for your own join, leave, mute or deafen, nor while you are deafened, and a muted direct message rings without
-sound.
+play for your own join, leave, mute or deafen, nor for your other devices or the people already in a call when you
+join it, nor while you are deafened. A muted direct message rings without sound, and so does every ring while your
+status is do not disturb. The Bot's join and leave tick like anyone's. The sounds play on the speaker chosen in
+Settings → Voice; if that speaker is no longer there, they play on the system's default speaker.
 
 To turn them off, open **Settings → notifications** and, under "sounds", switch off "join and leave sounds", "ring
 for calls", or both.

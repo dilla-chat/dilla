@@ -49,7 +49,7 @@ use crate::screens::messages::body::{self, Laid};
 use crate::screens::messages::css::len;
 use crate::screens::messages::markdown::{self, Body, Pill};
 use crate::screens::messages::ui::{self, MessageUi};
-use crate::screens::messages::{editor, toolbar};
+use crate::screens::messages::{editor, links, toolbar};
 use crate::screens::shell::Clock;
 use crate::slots::{self, SlotCx};
 use crate::strings::{t, tf};
@@ -287,8 +287,14 @@ impl Plan {
         }
     }
 
-    /// The elements, laid out in `width`.
-    fn laid(self, width: f32, y0: f32, code_age: Option<std::time::Duration>) -> Laid {
+    /// The elements, laid out in `width`; the text's links and code cards act through `acts`.
+    fn laid(
+        self,
+        width: f32,
+        y0: f32,
+        code_age: Option<std::time::Duration>,
+        acts: Option<(&links::Acts, &App)>,
+    ) -> Laid {
         match self {
             Self::Editor(l) => l,
             Self::Text {
@@ -296,7 +302,7 @@ impl Plan {
                 color,
                 height,
             } => {
-                let mut laid = body::layout_entering(&parts, width, color, y0, code_age);
+                let mut laid = body::layout_entering(&parts, width, color, y0, code_age, acts);
                 laid.height = height;
                 laid
             }
@@ -1433,9 +1439,36 @@ fn draw_row(
         Plan::Text { parts, .. } => Some(parts.clone()),
         Plan::Editor(_) => None,
     };
-    let laid = shown
-        .body
-        .laid(cx_row.width - CONTENT_X - ROW_RIGHT, frac, code_age);
+    // The keyboard (Conversation.tsx `rowKey`, MessageRow.css): the active row is the log's one tab stop; Up and Down
+    // step to the row above and below, Home and End to the first and the newest, Escape goes to the composer. A row
+    // that holds the focus, or a control in it, shows its toolbar and the inset focus outline.
+    let key = item.key.clone();
+    let handle = ui.update(cx, |u, cx| {
+        u.row_focus
+            .entry(key.clone())
+            .or_insert_with(|| cx.focus_handle())
+            .clone()
+    });
+    let stop = cx_row.active.as_deref() == Some(key.as_str());
+    let focused_in = handle.contains_focused(window, cx);
+    if focused_in && !stop {
+        // The pointer (or a jump) put the focus on another row: it becomes the active one.
+        let k = key.clone();
+        ui.update(cx, |u, _| u.active = Some(k));
+    }
+    // Live bug T11: the body's links open, copy and take Tab (while the focus is in the row); its code cards copy.
+    let acts = parts
+        .as_ref()
+        .map(|p| links::Acts::of(ui, &item.key, p, focused_in, window, cx));
+    if parts.is_none() {
+        ui.update(cx, |u, _| u.links.no_body(&item.key));
+    }
+    let laid = shown.body.laid(
+        cx_row.width - CONTENT_X - ROW_RIGHT,
+        frac,
+        code_age,
+        acts.as_ref().map(|a| (a, &*cx)),
+    );
     let collapsed = shown.collapsed;
     let height = if collapsed {
         collapsed_height()
@@ -1619,23 +1652,6 @@ fn draw_row(
             parts.as_deref().map(Vec::as_slice),
         )
     };
-    // The keyboard (Conversation.tsx `rowKey`, MessageRow.css): the active row is the log's one tab stop; Up and Down
-    // step to the row above and below, Home and End to the first and the newest, Escape goes to the composer. A row
-    // that holds the focus, or a control in it, shows its toolbar and the inset focus outline.
-    let key = item.key.clone();
-    let handle = ui.update(cx, |u, cx| {
-        u.row_focus
-            .entry(key.clone())
-            .or_insert_with(|| cx.focus_handle())
-            .clone()
-    });
-    let stop = cx_row.active.as_deref() == Some(key.as_str());
-    let focused_in = handle.contains_focused(window, cx);
-    if focused_in && !stop {
-        // The pointer (or a jump) put the focus on another row: it becomes the active one.
-        let k = key.clone();
-        ui.update(cx, |u, _| u.active = Some(k));
-    }
     let keys = {
         let (order, ui, own) = (cx_row.order.clone(), ui.clone(), handle.clone());
         move |event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App| {
@@ -1778,6 +1794,10 @@ fn draw_row(
             toolbar::toolbar(item, shown.index, &group, focused_in, ctx, ui, window, cx)
     {
         row = row.child(bar);
+    }
+    // A link's menu (right-click, or the context-menu key on it) floats from its row.
+    if let Some(menu) = links::menu(ui, &item.key, cx) {
+        row = row.child(menu);
     }
     row.children(placer.out).into_any_element()
 }
@@ -2156,6 +2176,7 @@ pub fn render(
         std::rc::Rc::new(shown.iter().map(|s| s.item.key.clone()).collect());
     let active = ui.update(cx, |u, _| {
         u.row_focus.retain(|k, _| order.contains(k));
+        u.links.retain(&order);
         u.active
             .clone()
             .filter(|k| order.contains(k))
