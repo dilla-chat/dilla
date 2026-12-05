@@ -207,6 +207,35 @@ before alpha.12.
   (or the repo's licence check) for the new crate.
 - [ ] Commit `media: voice activity gates on speech, as the web app did, so key clicks and the room are not sent`.
 
+### Task 8: Dialogs show one Cancel, and their hints wrap (sonnet build, sonnet review)
+
+Jonas, live on 2026-12-05, with a screenshot of Server settings → Channels → New category. The dialog has two Cancel
+buttons, and its hint ("Up to 100 characters … A category groups ch…") runs past the dialog's right edge.
+
+**Cause, read at HEAD:**
+- `category_dialog` (screens/server_settings/body/draw.rs ~1060-1111) passes `t("admin.cancel")` to `Dialog::new` as
+  its built-in first footer button (dialog.rs ~97, 431-456), and *also* adds its own `category-cancel` footer button.
+- Its `TextField` has `.hint(...)` but no `.hint_width(...)`. text_field.rs ~217 says a dialog body must pass the
+  field's width so the hint and note wrap.
+
+**Files:** `screens/server_settings/body/draw.rs`, plus any other dialog call site with the same faults.
+
+- [ ] Audit all `Dialog::new` call sites (about 46 in `dilla-desktop/src`) for:
+  - (a) an extra Cancel/close footer button that duplicates the built-in one;
+  - (b) a `TextField`/textarea with a hint or note but no `hint_width` inside a dialog body.
+  - List them in the report.
+- [ ] Red tests:
+  - The category dialog has exactly one button labelled Cancel (a11y/probe tree).
+  - Its hint's bounds lie inside the dialog panel, so it wraps: use `debug_bounds`, as dialog.rs's tall-dialog test
+    does.
+  - Add the same for any other dialog the audit finds.
+- [ ] Fix:
+  - Remove the duplicate buttons. Keep the built-in one, and give it the busy guard the custom one had (closing is
+    refused while busy), if the built-in one lacks it.
+  - Pass `hint_width` from the dialog's body width.
+- [ ] Re-bless the affected goldens only, proving each diff is the removed button or the wrapped hint.
+- [ ] Commit `desktop: dialogs show one Cancel, and a field's hint wraps inside the dialog`.
+
 ### Task 4: Release notes, user docs, ci:local, push (controller)
 
 - [ ] `docs/deploy/releases/v0.1.0-gpui13.md`, with no migration. The desktop is unchanged unless other work joins.
