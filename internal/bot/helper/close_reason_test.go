@@ -90,7 +90,7 @@ func TestClosedLogLevel(t *testing.T) {
 			}
 			line := out.String()
 			if !strings.Contains(line, tc.level) || !strings.Contains(line, `msg="bot native helper closed"`) ||
-				!strings.Contains(line, "reason="+tc.reason) || !(strings.Contains(line, `exit="`+tc.status+`"`) || strings.Contains(line, "exit="+tc.status+"\n")) {
+				!strings.Contains(line, "reason="+tc.reason) || (!strings.Contains(line, `exit="`+tc.status+`"`) && !strings.Contains(line, "exit="+tc.status+"\n")) {
 				t.Fatalf("want %s with reason and exit attrs, got %q", tc.level, line)
 			}
 		})
