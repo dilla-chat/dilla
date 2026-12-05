@@ -610,3 +610,34 @@ func TestCallEndDuringAHoldPublishesNothingMore(t *testing.T) {
 		t.Fatal("a dead room's stream could be held")
 	}
 }
+
+// Round 2 (item 1): production's Watch registers its watcher before its subscribe to dillad returns, so a hint can be
+// delivered while Watch is still running, before the hold knows its stop. That hint still ends the hold, and the
+// watch is stopped once Watch returns.
+func TestAHintDuringTheHoldsWatchSetupEndsTheHold(t *testing.T) {
+	epochs := newPoolEpochs()
+	h := newHoldHarness(t, 129, 130)
+	first := h.start(t, epochs, drainTrack(t, 50))
+	h.waitWatch(t) // the first track's monitor
+	stops := make(chan struct{}, 1)
+	guards := h.p.guards()
+	guards.Watch = func(_ id.ID, nudge func()) func() {
+		nudge() // the hint arrived during the subscribe
+		return func() { stops <- struct{}{} }
+	}
+	h.p.SetCallGuards(guards)
+	feed := streamFeed(t, h.backend)
+	feedSample(t, feed)
+	release := h.hold(t, first)
+	defer release()
+	select {
+	case <-stops:
+	case <-time.After(time.Second):
+		t.Fatal("the hold's watch was not stopped after its hint ended the hold")
+	}
+	_ = first.Close()
+	if n := h.backend.unpublishes(); n != 1 {
+		t.Fatalf("unpublishes once the hinted hold's track closed = %d, want 1 (the hold ended)", n)
+	}
+	wantNoStream(t, h.p)
+}
