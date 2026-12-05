@@ -645,6 +645,7 @@ export const en = {
   'voice.afk.leave': 'Leave AFK',
   'call.start': 'call',
   'call.join': 'join call',
+  'call.leave': 'leave call',
   'voice.dock.region': 'voice controls',
   'voice.dock.connecting': 'connecting',
   'voice.dock.reconnecting': 'reconnecting',
