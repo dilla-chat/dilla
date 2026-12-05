@@ -5471,11 +5471,17 @@ fn card(
                     .ellipsis(),
             ),
         )
-        .children(
-            glyphs
-                .into_iter()
-                .map(|(icon, tone)| Icon::new(icon).size(px(m::GLYPH)).color(tone)),
-        )
+        // The mute and deafen glyphs are named images, as on a channel tile and in the sidebar (ruling R37).
+        .children(glyphs.into_iter().map(|(icon, tone)| {
+            if matches!(icon, IconName::MicOff | IconName::HeadphoneOff) {
+                state_glyph(format!("dm-tile-{}-{}", icon.name(), k.device.hex()), icon)
+            } else {
+                Icon::new(icon)
+                    .size(px(m::GLYPH))
+                    .color(tone)
+                    .into_any_element()
+            }
+        }))
         .children(state_word(
             format!("dm-tile-state-{}", k.device.hex()),
             tile_state,

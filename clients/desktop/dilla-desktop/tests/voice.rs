@@ -1560,6 +1560,58 @@ fn a_dm_call_box_keeps_compact_tiles_when_the_other_person_shares_their_screen(
     );
 }
 
+/// Ruling R37: a DM call tile's mute and deafen glyphs are named images in the accessibility tree, as a channel tile's and
+/// the sidebar's are. Alice deafens (a deafen mutes too): the tree has "muted" and "deafened"; before, it has neither.
+#[gpui::test]
+fn a_dm_call_tiles_mute_and_deafen_glyphs_are_named(cx: &mut TestAppContext) {
+    fn images(cx: &mut VisualTestContext) -> Vec<String> {
+        cx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window
+                .a11y_tree_update()
+                .expect("a frame with accessibility on")
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == gpui::accesskit::Role::Image)
+                .filter_map(|(_, n)| n.label().map(str::to_owned))
+                .collect()
+        })
+    }
+    cx.update(dilla_desktop::install);
+    let (_, cx) = cx.add_window_view(|_, _| DmHost);
+    cx.update(|window, cx| {
+        voice::sync(voice::wid(window), dm_state(), None, cx);
+        window.refresh();
+    });
+    cx.run_until_parked();
+    let before = images(cx);
+    assert!(
+        !before.iter().any(|l| l == "muted" || l == "deafened"),
+        "nobody is muted yet: {before:?}"
+    );
+    let mut s = (*dm_state()).clone();
+    s.voice.self_deaf = true;
+    cx.update(|window, cx| {
+        voice::sync(voice::wid(window), Arc::new(s), None, cx);
+        window.refresh();
+    });
+    cx.run_until_parked();
+    let after = images(cx);
+    for word in ["muted", "deafened"] {
+        assert!(
+            after.iter().any(|l| l == word),
+            "the tile names `{word}`: {after:?}"
+        );
+    }
+}
+
 /// Wave 2 review, lane G minor: in a narrow conversation (360x700, one column of cards) the DM call box stays compact:
 /// the box and each card are at most 40 % of the conversation's height.
 #[gpui::test]
