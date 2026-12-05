@@ -53,6 +53,9 @@ pub struct SyncReport {
     /// Upload passes the engine finished (ticks, forced ones included), so a test waits for an upload and not for a
     /// fetch that ended first.
     pub uploads: u64,
+    /// Upload passes the engine started. Passes run one at a time, so the upload pass numbered `n` (counted here when
+    /// it starts) has ended once `uploads >= n`.
+    pub uploads_started: u64,
     /// Readies whose backup pass decided whether this device syncs (the engine started or nudged, or sync is off).
     pub readies: u64,
 }

@@ -182,6 +182,8 @@ enum Next {
     RateLimited(u64),
     /// Another device writes first: the object it stores at `current + 1`, then `409 E_BACKUP_CONFLICT`.
     Conflict(Box<dyn FnOnce(u64) -> Vec<u8> + Send>),
+    /// The write is stored, but answered with a version this many above the one stored (a hostile or broken instance).
+    Misreport(u64),
 }
 
 /// An in-memory instance of the four account sections, with compare-and-swap, logging every request as
@@ -289,7 +291,7 @@ impl BackupPort for Fake {
                 lock(&self.log).push(("PUT", kind, 409));
                 return Err(refused(409, "E_BACKUP_CONFLICT"));
             }
-            None => {}
+            Some(Next::Misreport(_)) | None => {}
         }
         let current = self.version(kind);
         if current != expected {
@@ -299,7 +301,10 @@ impl BackupPort for Fake {
         let version = current.unwrap_or(0) + 1;
         self.store(kind, object.to_vec(), version);
         lock(&self.log).push(("PUT", kind, 200));
-        Ok(version)
+        match next {
+            Some(Next::Misreport(by)) => Ok(version + by),
+            _ => Ok(version),
+        }
     }
 }
 
@@ -722,6 +727,134 @@ async fn a_rolled_back_instance_is_written_over_above_the_floor() {
     .await;
 }
 
+/// Runs a fetch pass of `engine` now and waits for it.
+async fn fetch_pass(engine: &SyncEngine) -> SyncReport {
+    let before = engine.report().borrow().passes;
+    engine.fetch();
+    passed(engine, before).await
+}
+
+/// Runs an upload pass of `engine` now and waits for one that started after this call.
+async fn upload_pass(engine: &SyncEngine) -> SyncReport {
+    let started = engine.report().borrow().uploads_started;
+    engine.tick_now();
+    engine
+        .report()
+        .wait_for(|r| r.uploads > started)
+        .await
+        .unwrap()
+        .clone()
+}
+
+/// Seals `other`'s blocks section at `version`, after a block of its own (so each copy differs).
+fn other_copy(other: &CoreHandle, version: u64) -> Vec<u8> {
+    let mut c = lock(other);
+    c.block_user(&[0x40 + version as u8; 16], now_s()).unwrap();
+    let body = c.account_section_body(BLOCKS).unwrap();
+    c.account_section_seal(BLOCKS, version, &body, now_ms())
+        .unwrap()
+}
+
+/// Re-review ruling R33: the devices' floors differ after a restore (instance back to base+1, A's floor base+4, B's
+/// base+6). A climbs and writes its change above its own floor, which B refuses (below B's); B climbs and writes its
+/// own section above, without A's change. Merging B's copy leaves A holding more than it, so A sends the kind again,
+/// and both end with A's change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_change_survives_a_rollback_when_the_floors_differ() {
+    let (_host, _ada, _bjorn, core, _group, _seqs, other) =
+        halted_core("sync-floors", 1, true).await;
+    let b_core = other.unwrap();
+    let fake = Arc::new(Fake::default());
+    on_paused_clock(move || async move {
+        let (a, _start) = flushed(&core, &fake).await;
+        let base = fake.version(BLOCKS).unwrap_or(0);
+        let old = other_copy(&b_core, base + 1);
+        fake.store(BLOCKS, other_copy(&b_core, base + 4), base + 4);
+        fetch_pass(&a).await;
+        // B wrote base+6 (its floor); then the instance is restored to base+1.
+        other_copy(&b_core, base + 6);
+        lock(&b_core)
+            .account_section_uploaded(BLOCKS, base + 6)
+            .unwrap();
+        fake.store(BLOCKS, old, base + 1);
+        lock(&core).block_user(&[9; 16], now_s()).unwrap();
+        let b = SyncEngine::start(b_core.clone(), fake.clone(), Arc::new(NoSink));
+        passed(&b, 0).await;
+
+        fetch_pass(&a).await;
+        upload_pass(&a).await;
+        assert_eq!(
+            fake.version(BLOCKS),
+            Some(base + 5),
+            "a climbed over its floor"
+        );
+        assert!(dirty(&core).is_empty());
+        assert_eq!(
+            fetch_pass(&b).await.status,
+            SyncStatus::Failed("E_CORE_ROLLBACK".into()),
+            "b refuses a's copy, below b's floor"
+        );
+        upload_pass(&b).await;
+        assert_eq!(
+            fake.version(BLOCKS),
+            Some(base + 7),
+            "b climbed over its own"
+        );
+
+        fetch_pass(&a).await;
+        assert_eq!(dirty(&core), vec![BLOCKS], "b's copy lacks a's change");
+        upload_pass(&a).await;
+        fetch_pass(&b).await;
+        for (who, c) in [("a", &core), ("b", &b_core)] {
+            let blocked = lock(c).blocked_users().unwrap();
+            assert!(holds_user(&blocked, &[9; 16]), "{who} holds a's change");
+            assert!(
+                holds_user(&blocked, &[0x40 + (base + 6) as u8; 16]),
+                "{who} holds b's"
+            );
+        }
+    })
+    .await;
+}
+
+/// Re-review ruling R34: a write the instance answers with another version than the one sealed is not taken as
+/// uploaded (the kind stays dirty, the status failed); a rollback deeper than MAX_ROLLBACK is not climbed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_misreported_write_and_a_deep_rollback_stay_failed() {
+    let (_host, _ada, _bjorn, core, _group, _seqs, other) =
+        halted_core("sync-hostile", 1, true).await;
+    let b_core = other.unwrap();
+    let fake = Arc::new(Fake::default());
+    on_paused_clock(move || async move {
+        let (a, _start) = flushed(&core, &fake).await;
+        fake.script(BLOCKS, Next::Misreport(5));
+        lock(&core).block_user(&[9; 16], now_s()).unwrap();
+        let report = upload_pass(&a).await;
+        assert_eq!(report.status, SyncStatus::Failed("E_SYNC_VERSION".into()));
+        assert_eq!(dirty(&core), vec![BLOCKS], "not taken as written");
+
+        let base = fake.version(BLOCKS).unwrap_or(0);
+        let old = other_copy(&b_core, base + 1);
+        let deep = base + 2 + dilla_client::account::sync::MAX_ROLLBACK;
+        fake.store(BLOCKS, other_copy(&b_core, deep), deep);
+        fetch_pass(&a).await;
+        fake.store(BLOCKS, old, base + 1);
+        fetch_pass(&a).await;
+        fake.take_log();
+        let report = upload_pass(&a).await;
+        assert_eq!(report.status, SyncStatus::Failed("E_CORE_ROLLBACK".into()));
+        assert_eq!(
+            fake_puts(&fake.take_log(), BLOCKS),
+            Vec::<u16>::new(),
+            "not climbed"
+        );
+        assert_eq!(dirty(&core), vec![BLOCKS]);
+    })
+    .await;
+}
+
 // ---- real instance tests -------------------------------------------------------------------------------------------
 
 /// Waits (at most [`WAIT`]) until `pred` holds after one of `client`'s sync passes.
@@ -1079,13 +1212,13 @@ async fn two_devices_changing_one_section_at_once_both_keep_their_change() {
     .await;
 }
 
-/// Runs an upload pass of `client` now and waits for that upload pass to end (a fetch pass that ends first, a ready's or
-/// a nudge's, does not count).
+/// Runs an upload pass of `client` now and waits for an upload pass that started after this call to end (a fetch pass,
+/// or an upload pass already under way, does not count).
 async fn upload_now(client: &Client) {
     let mut reports = client.sync_reports();
-    let uploads = reports.borrow_and_update().uploads;
+    let started = reports.borrow_and_update().uploads_started;
     client.sync_tick_now();
-    tokio::time::timeout(WAIT, reports.wait_for(|r| r.uploads > uploads))
+    tokio::time::timeout(WAIT, reports.wait_for(|r| r.uploads > started))
         .await
         .expect("the upload pass ended")
         .unwrap();

@@ -258,9 +258,14 @@ its devices hold, and its next version numbers are below them too: a copy stored
 by every device that took the newer one. A device that meets one (`E_CORE_ROLLBACK`, or its own
 upload stored at or below its floor) keeps its changes dirty, shows sync as failed, and writes the
 kind until a copy lands above its floor: the versions at or below the floor carry an empty body (a
-device that applies one changes nothing), at most 128 a tick, and the first above it carries the
-device's whole section. Each device whose changes the restore lost writes them again the same way,
-and the merges above the floor bring them together.
+device that applies one changes nothing), at most 32 a tick, and the first above it carries the
+device's whole section. A rollback deeper than 1024 versions is not climbed: the kind stays failed.
+Devices' floors can differ, so a copy one device wrote above its own floor can be refused by
+another, which then climbs and writes without it. Merging a copy that lacks something the merging
+device holds (an entry it has newer, or at all) therefore makes that kind dirty again, so every
+device's changes reach the others above all floors; a copy that holds everything the device would
+send changes nothing. A write the instance answers with another version than the one sealed is not
+taken as uploaded.
 
 **Relaying.** Each upload is the writer's whole section and replaces the instance's copy, so a
 device keeps every well-formed entry it merges, last writer wins, whether or not the entry takes

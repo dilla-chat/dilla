@@ -1856,6 +1856,13 @@ fn merge_parsed(
     };
     // What this device stores of others' entries stays what its body would carry.
     prune(c, kind)?;
+    // Ruling R33: a copy that lacks something this device holds (an entry it has newer, or not at
+    // all) left this device's state behind on the instance, as after a rollback that another
+    // device climbed over without it: the kind is sent again on the next tick. A copy that holds
+    // everything this device would send changes nothing, so the steady state never re-sends.
+    if holds_more(c, kind, parsed)? {
+        bump_changes(c, kind)?;
+    }
     // A key the prune dropped is not handed out: a missing entry is not a cleared setting.
     let mut kept = BTreeMap::new();
     for (key, value) in changed {
@@ -1874,6 +1881,43 @@ fn merge_parsed(
         };
     }
     Ok(e.into_vec())
+}
+
+/// Each key of a parsed body with its rank: a read marker's sequence number, an entry's stamp.
+fn ranks(parsed: &Parsed) -> BTreeMap<Vec<u8>, (u64, u64)> {
+    match parsed {
+        Parsed::Read(rows) => rows
+            .iter()
+            .map(|(g, r, seq, _)| (read_key(g, r.as_ref()), (*seq, 0)))
+            .collect(),
+        Parsed::Blocks(rows) => rows
+            .iter()
+            .map(|(u, w, n, _)| (u.to_vec(), (*w, *n)))
+            .collect(),
+        Parsed::Settings(rows) => rows
+            .iter()
+            .map(|(k, w, n, _)| (k.as_bytes().to_vec(), (*w, *n)))
+            .collect(),
+        Parsed::Verified(rows) => rows
+            .iter()
+            .map(|(u, _, _, w, n)| (u.to_vec(), (*w, *n)))
+            .collect(),
+    }
+}
+
+/// Whether the body this device would send for `kind` holds an entry the merged copy `parsed`
+/// does not: a key it lacks, or a strictly higher stamp (a read marker: a higher sequence number).
+/// An equal stamp never counts, so two devices that hold the same entries never answer each
+/// other.
+fn holds_more(c: &rusqlite::Connection, kind: u8, parsed: &Parsed) -> Result<bool, StorageError> {
+    let own = build_body(c, kind)?;
+    // This device's own body: its stamps are within the absolute caps.
+    let own = parse_body(kind, &own, HLC_WALL_MAX)
+        .map_err(|_| StorageError::Codec("app_sync_keys is malformed".into()))?;
+    let theirs = ranks(parsed);
+    Ok(ranks(&own)
+        .iter()
+        .any(|(key, rank)| theirs.get(key).is_none_or(|t| rank > t)))
 }
 
 /// Applies a block (`since`) or an unblock (`None`) to this device's block list; a block already

@@ -20,7 +20,10 @@
 //! as `E_CORE_ROLLBACK` and never merges), the kind is written until a copy lands above the floor: the versions at or
 //! below it carry an empty body (no device that took the newer copy applies them, and an empty body changes nothing on
 //! one that did not), at most [`CLIMB`] a tick; the first above it carries this device's state. The changes made
-//! meanwhile stay dirty, and the status is [`SyncStatus::Failed`] (`E_CORE_ROLLBACK`) until then.
+//! meanwhile stay dirty, and the status is [`SyncStatus::Failed`] (`E_CORE_ROLLBACK`) until then. A rollback deeper
+//! than [`MAX_ROLLBACK`] versions is not climbed (an instance replaying a very old copy, or a hostile one): the kind
+//! stays failed. A write the instance answers with any other version than the one sealed is not taken as uploaded
+//! (`E_SYNC_VERSION`).
 //!
 //! What it never does:
 //!
@@ -58,7 +61,11 @@ pub const SECTION_KINDS: [u8; 4] = [4, 5, 6, 7];
 /// The read-marker section.
 pub const READ: u8 = 5;
 /// Writes one section gets per tick to climb back above its floor after a rollback of the instance.
-pub const CLIMB: usize = 128;
+pub const CLIMB: usize = 32;
+/// The deepest rollback (versions between the served copy and this kind's floor) this device climbs over.
+pub const MAX_ROLLBACK: u64 = 1024;
+/// The instance answered a write with another version than the one sealed.
+const E_SYNC_VERSION: &str = "E_SYNC_VERSION";
 /// How long a 429 without a `retry_after_ms` holds its section back.
 const DEFAULT_RETRY_AFTER: Duration = SYNC_TICK;
 
@@ -363,6 +370,7 @@ impl Worker {
     /// `Syncing` only once it has something to write, so a tick with nothing to do changes nothing on screen.
     async fn pass(&mut self, upload: bool) {
         if upload {
+            self.publish(|r| r.uploads_started += 1);
             self.upload_pending().await;
         } else {
             self.publish(|r| r.status = SyncStatus::Syncing);
@@ -611,8 +619,10 @@ impl Worker {
             let version = expected.unwrap_or(0).saturating_add(1);
             // At or below the floor the instance rolled back: no device that took the newer copy applies this one.
             let below = floor.is_some_and(|f| version <= f);
-            if below && climbed == CLIMB {
-                // The next tick climbs on.
+            if below
+                && (climbed == CLIMB || floor.unwrap_or(0) - expected.unwrap_or(0) > MAX_ROLLBACK)
+            {
+                // The next tick climbs on; a rollback too deep to climb stays failed.
                 self.kinds.entry(kind).or_default().rollback = true;
                 return;
             }
@@ -633,6 +643,15 @@ impl Worker {
                 }
             };
             match self.port.put_cas(kind, &stored, expected).await {
+                Ok(stored_version) if stored_version != version => {
+                    // Compare-and-swap stores at the version after the one named: any other answer is not this
+                    // device's copy where it sealed it. Not taken as uploaded; the kind stays dirty.
+                    log::warn!(
+                        "account sync: kind {kind} v{version} was answered as v{stored_version}; not taken as written"
+                    );
+                    self.kinds.entry(kind).or_default().failed = Some(E_SYNC_VERSION.to_owned());
+                    return;
+                }
                 Ok(stored_version) => {
                     log::debug!(
                         "account sync: kind {kind} v{stored_version} ({} bytes) written",

@@ -3003,3 +3003,67 @@ fn a_queued_setting_without_an_entry_is_not_handed_out() {
         vec![(cleared, None)]
     );
 }
+
+// ---- Re-review round (ruling R33) ----
+
+/// Ruling R33: a merged copy that lacks an entry this device holds (here A's block, which a
+/// rolled-back instance lost and B's copy never had) makes the kind dirty again, so A sends it on
+/// its next tick.
+#[test]
+fn a_merged_copy_lacking_an_entry_held_here_sends_the_kind_again() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    a.core.block_user(&PEER, NOW).expect("A blocks");
+    let body = a.core.account_section_body(BLOCKS).expect("body");
+    a.core
+        .account_section_seal(BLOCKS, 1, &body, NOW_MS)
+        .expect("seal");
+    a.core
+        .account_section_uploaded(BLOCKS, 1)
+        .expect("uploaded");
+    assert_eq!(
+        a.core.account_section_dirty().expect("dirty"),
+        Vec::<u8>::new()
+    );
+    b.core.block_user(&[0x78; 16], NOW).expect("B blocks");
+    let body = b.core.account_section_body(BLOCKS).expect("B's body");
+    ship(&mut b, &mut a, BLOCKS, 2, &body, NOW_MS + 1)
+        .expect("apply")
+        .expect("above the floor");
+    assert_eq!(
+        a.core.account_section_dirty().expect("dirty"),
+        vec![BLOCKS],
+        "A holds a block B's copy lacks"
+    );
+}
+
+/// Ruling R33, steady state: a merged copy that holds everything this device would send leaves it
+/// clean (no upload answers an upload).
+#[test]
+fn a_merged_copy_holding_everything_here_sends_nothing() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    hold(&a, &GROUP_A);
+    hold(&b, &GROUP_A);
+    a.core.block_user(&PEER, NOW).expect("A blocks");
+    a.core.mark_read(&GROUP_A, 5, NOW).expect("A reads");
+    a.core
+        .sync_setting_record("density", Some("compact"), NOW_MS)
+        .expect("A records");
+    for kind in [SETTINGS, READ, BLOCKS] {
+        exchange(&mut a, &mut b, kind, 1, NOW_MS + 1);
+    }
+    assert_eq!(
+        b.core.account_section_dirty().expect("dirty"),
+        Vec::<u8>::new(),
+        "B held nothing more"
+    );
+    b.core.block_user(&[0x78; 16], NOW + 1).expect("B blocks");
+    exchange(&mut b, &mut a, BLOCKS, 2, NOW_MS + 2);
+    for kind in [SETTINGS, READ] {
+        exchange(&mut b, &mut a, kind, 2, NOW_MS + 2);
+    }
+    assert_eq!(
+        a.core.account_section_dirty().expect("dirty"),
+        Vec::<u8>::new(),
+        "B's copies hold all of A's: nothing is sent again"
+    );
+}
