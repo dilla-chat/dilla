@@ -500,10 +500,11 @@ mod tests {
     /// Asgard's sections as a plain member's.
     #[test]
     fn the_roles_facet_pairs_servers_by_name_under_a_shots_ids() {
-        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../parity");
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"));
+        // The retired web frame's sidecar, kept as test data: it holds a real shot's ids.
         let f = Fixture::load(
-            &base.join("fixtures/user-settings/appearance-b.json"),
-            Some(&base.join("references/linux/user-settings/appearance-b.shot.json")),
+            &base.join("../parity/fixtures/user-settings/appearance-b.json"),
+            Some(&base.join("tests/data/roles-facet-appearance-b.shot.json")),
         )
         .unwrap();
         for c in &f.state.communities {
