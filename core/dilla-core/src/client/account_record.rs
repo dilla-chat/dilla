@@ -383,9 +383,6 @@ impl ClientCore {
         }))
     }
 
-    /// After a merge of the synced verifications: a key change this device learned that one of
-    /// the account's own devices verified is accepted here too (Jonas, ruling R32). Best effort:
-    /// the merge stands either way, and the next merge or ingest tries again.
     /// Ruling R37: a rollback this device meets (a copy below its floor, or its own write stored at
     /// or below it) forgets what earlier copies of `kind` lacked. Those entries may be lost with the
     /// rolled-back versions, so a copy that lacks them now came from a writer that never saw them,
@@ -394,6 +391,9 @@ impl ClientCore {
         self.sync_lacked.remove(&kind);
     }
 
+    /// After a merge of the synced verifications: a key change this device learned that one of
+    /// the account's own devices verified is accepted here too (Jonas, ruling R32). Best effort:
+    /// the merge stands either way, and the next merge or ingest tries again.
     fn after_merge(&mut self, kind: u8, now_ms: u64) {
         if kind == VERIFIED {
             let _ = self.follow_synced_verifications(now_ms / 1000);
