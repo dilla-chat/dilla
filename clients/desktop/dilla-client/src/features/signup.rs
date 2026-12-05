@@ -20,6 +20,7 @@
 use std::sync::{Arc, Mutex};
 
 use dilla_core::client::ClientCore;
+use unicode_normalization::UnicodeNormalization as _;
 use zeroize::Zeroizing;
 
 use crate::auth::AuthToken;
@@ -273,12 +274,19 @@ pub fn slug_channel_name(raw: &str) -> String {
 /// is not taken back before the next word.
 pub fn slug_while_typing(raw: &str) -> String {
     let mut slug = String::new();
-    for c in raw.chars().flat_map(char::to_lowercase) {
+    // NFC first, so a decomposed "café" is the same name as a composed one; marks that remain (the vowel signs of
+    // Devanagari, Thai and Arabic) are part of the word and stay.
+    for c in raw.nfc().flat_map(char::to_lowercase) {
         if c.is_whitespace() || c == '-' {
             if !slug.is_empty() && !slug.ends_with('-') {
                 slug.push('-');
             }
-        } else if c.is_alphanumeric() || c == '_' {
+        } else if c.is_alphanumeric()
+            || c == '_'
+            || (!slug.is_empty()
+                && !slug.ends_with('-')
+                && unicode_normalization::char::is_combining_mark(c))
+        {
             slug.push(c);
         }
     }
@@ -1770,6 +1778,10 @@ mod tests {
         assert_eq!(slug_channel_name("a - - b"), "a-b");
         assert_eq!(slug_channel_name("Café_2"), "café_2");
         assert_eq!(slug_channel_name("😀🎉"), "");
+        // Marks stay: a decomposed "café" is the composed one, and vowel signs are part of their word.
+        assert_eq!(slug_channel_name("cafe\u{301} Bar"), "caf\u{e9}-bar");
+        assert_eq!(slug_channel_name("नमस्ते दुनिया"), "नमस्ते-दुनिया");
+        assert_eq!(slug_channel_name("สวัสดี"), "สวัสดี");
         // Typing keeps the hyphen a space just made, and a leading one never starts.
         assert_eq!(slug_while_typing("jimbo "), "jimbo-");
         assert_eq!(slug_while_typing(" -a"), "a");

@@ -846,7 +846,7 @@ export const en = {
   'create.channel.name': 'Channel name',
   'create.channel.hint': 'Up to 100 characters (fewer for some letters).',
   'create.channel.hintSlug': 'Lowercase letters, numbers, - and _. Spaces become -.',
-  'create.channel.hintText': 'Shown as #{name}. Up to 100 characters (fewer for some letters).',
+  'create.channel.hintText': 'Shown as #{name}. Lowercase letters, numbers, - and _. Spaces become -. Up to 100 characters (fewer for some letters).',
   'create.channel.hintVoice': 'Shown as {name}. Up to 100 characters (fewer for some letters).',
   'create.channel.submit': 'Create',
   'create.channel.busy': 'Creating…',
