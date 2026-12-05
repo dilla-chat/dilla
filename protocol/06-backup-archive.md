@@ -143,9 +143,10 @@ version the instance served, whose writer is not listed and unrevoked, or whose 
 verify.
 
 **The floor.** Each device keeps, per kind, the newest `(version, hlc_wall_ms, hlc_counter)` it
-opened, compared in that order. A section at or below it is ignored, so an instance that serves an
-older copy cannot roll a section back. Opening a newer section raises the floor in the same
-transaction.
+opened, compared in that order. A section exactly at it (the copy the device last took or wrote,
+served again) is ignored; one below it is refused, `E_CORE_ROLLBACK`, and never merged, so an
+instance that serves an older copy cannot roll a section back. Opening a newer section raises the
+floor in the same transaction.
 
 **The clock.** Each device keeps one hybrid logical clock `(wall_ms, counter)`. Writing a section
 ticks it: a wall time above the clock's takes that time with counter 0; otherwise the clock keeps
@@ -214,7 +215,7 @@ stays applied on the device). A marker or entry left out deletes nothing elsewhe
 only rise, and the entry's writer still holds it.
 
 **The pruned watermark.** For settings, blocks and verifications each device keeps the newest
-stamp it ever dropped. A merge takes no entry for a key the device holds no entry for when its
+stamp it ever dropped; a device that never dropped one has no watermark. A merge takes no entry for a key the device holds no entry for when its
 stamp is at or below that watermark: it may be an entry the device dropped (an unblock, an
 unmute, an unverify), and an older relay must never bring the earlier state back, nor a stale
 verification upgrade trust. After a flood the watermark can be high, up to the reader's time plus
@@ -252,6 +253,15 @@ fetch. When a device's own upload of a section succeeds, its floor for that kind
 uploaded section's stamp, so a stale copy the instance serves later is not applied; confirming an
 upload again for a version at or below the floor changes nothing.
 
+**After a rollback.** An instance restored from an older database serves copies below the floors
+its devices hold, and its next version numbers are below them too: a copy stored there is refused
+by every device that took the newer one. A device that meets one (`E_CORE_ROLLBACK`, or its own
+upload stored at or below its floor) keeps its changes dirty, shows sync as failed, and writes the
+kind until a copy lands above its floor: the versions at or below the floor carry an empty body (a
+device that applies one changes nothing), at most 128 a tick, and the first above it carries the
+device's whole section. Each device whose changes the restore lost writes them again the same way,
+and the merges above the floor bring them together.
+
 **Relaying.** Each upload is the writer's whole section and replaces the instance's copy, so a
 device keeps every well-formed entry it merges, last writer wins, whether or not the entry takes
 effect on it: a verification for a contact it has not pinned, a setting key its release does not
@@ -288,9 +298,11 @@ the clock up to the newest stamp it stored, so a later local change orders after
 - Entries naming the own account are skipped.
 
 Blocks and verifications a device held before account sync are seeded once at stamp `(0, 0)`, so
-any change made since on any device orders after them. Turning sync on seeds the device's synced
-settings the same way, and only for keys the account holds no entry for, so it never overwrites
-the account's settings.
+any change made since on any device orders after them. The device's synced settings are seeded the
+same way, once per store before its sync first starts (a device that kept `K_backup` at signup or
+recovery) and again when sync is turned on, and only for keys the device holds no entry for, so it
+never overwrites the account's settings; two seeds of one key settle by value, as any equal stamps
+do.
 
 ## Archive
 
