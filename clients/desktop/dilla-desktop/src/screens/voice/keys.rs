@@ -272,6 +272,101 @@ pub fn set_key(action: VoiceAction, chord: Option<&str>, cx: &mut App) -> Result
     Ok(())
 }
 
+/// A mute or deafen key another device of the account set (account sync, ruling R20; `None`: its default), bound here
+/// as [`set_key`] binds one, written to the device's prefs and never recorded again. It passes the same D6 check as a key
+/// set here ([`check_chord`], against the keys bound now and this instance's push-to-talk key `ptt`): a refused chord is
+/// not bound, and the device keeps its key.
+pub fn apply_synced(
+    action: VoiceAction,
+    chord: Option<&str>,
+    ptt: Option<String>,
+    cx: &mut App,
+) -> Result<(), Refusal> {
+    if action == VoiceAction::PushToTalk {
+        return Ok(());
+    }
+    let now = VoiceKeys { ptt, ..bound(cx) };
+    let next = now.with(action, chord).map_err(|_| Refusal::TypesText)?;
+    let key = next.get(action).unwrap_or_default().to_owned();
+    check_chord(&key, &now, action, cx)?;
+    if bound(cx).get(action) == Some(key.as_str()) {
+        return Ok(());
+    }
+    if let Some(device) = device(cx)
+        && let Err(e) = VoiceKeys::apply(&device, action, chord)
+    {
+        log::warn!("keyboard: a synced voice key was not saved: {e}");
+    }
+    sync(next, cx);
+    Ok(())
+}
+
+/// The synced keys each client applied, by [`Client::serial`](dilla_client::Client::serial): its last
+/// [`SyncedKeys::revision`](dilla_client::state::voice_prefs::SyncedKeys) bound.
+#[derive(Default)]
+struct SyncedSeen(std::collections::HashMap<u64, u64>);
+impl Global for SyncedSeen {}
+
+/// A client's state carries synced mute and deafen keys newer than the ones bound from it: each is bound
+/// ([`apply_synced`]) once per revision, whatever window shows the state. Nothing is done on a publish that brings none.
+pub fn follow_synced(
+    client: u64,
+    keys: &dilla_client::state::voice_prefs::SyncedKeys,
+    ptt: Option<String>,
+    cx: &mut App,
+) {
+    let seen = cx
+        .default_global::<SyncedSeen>()
+        .0
+        .entry(client)
+        .or_default();
+    if keys.revision <= *seen {
+        return;
+    }
+    *seen = keys.revision;
+    for (action, chord) in [
+        (VoiceAction::Mute, &keys.mute),
+        (VoiceAction::Deafen, &keys.deafen),
+    ] {
+        if let Some(chord) = chord
+            && apply_synced(action, chord.as_deref(), ptt.clone(), cx).is_err()
+        {
+            // D6: the device keeps its own key; no chord is logged.
+            log::warn!("keyboard: a synced voice key was not bound: it is in use here");
+        }
+    }
+}
+
+/// The push-to-talk check verdicts: the chord, the mute and deafen keys and the keymap's version it was judged against.
+#[derive(Default)]
+struct PttChecked(Option<((String, String, String, gpui::KeymapVersion), bool)>);
+impl Global for PttChecked {}
+
+/// Whether push to talk may listen on `chord` here (D6, as for a key set here): a push-to-talk key another device
+/// synced must not double-bind this device's mute or deafen key, a fixed shortcut or a text field's keys. Judged again
+/// only when the chord, the bound keys or the keymap changed.
+pub fn ptt_allowed(chord: &str, cx: &mut App) -> bool {
+    let bound_now = bound(cx);
+    let version = cx.key_bindings().borrow().version();
+    let key = (
+        chord.to_owned(),
+        bound_now.mute.clone(),
+        bound_now.deafen.clone(),
+        version,
+    );
+    if let Some((k, ok)) = &cx.default_global::<PttChecked>().0
+        && *k == key
+    {
+        return *ok;
+    }
+    let ok = check_chord(chord, &bound_now, VoiceAction::PushToTalk, cx).is_ok();
+    if !ok {
+        log::warn!("keyboard: the push-to-talk key is in use here and does not listen");
+    }
+    cx.set_global(PttChecked(Some((key, ok))));
+    ok
+}
+
 /// Push to talk's chord, from a stored `voice.pttChord` (an older build's `Insert` reads as `insert`).
 pub fn ptt_key(chord: &str) -> Option<Chord> {
     dilla_client::features::voice_prefs::ptt::stored_chord(Some(chord))
@@ -612,5 +707,81 @@ mod tests {
         for dir in [root, a_dir, b_dir] {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    /// Ruling R20: a mute key synced from another device of the account is bound here and kept in the device's prefs,
+    /// once per revision of the client's synced keys.
+    #[gpui::test]
+    fn a_synced_mute_key_rebinds_here(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let root = scratch("synced");
+        let device = Prefs::app(&root);
+        cx.update(|cx| use_device(device.clone(), cx));
+        let mut synced = dilla_client::state::voice_prefs::SyncedKeys {
+            revision: 1,
+            mute: Some(Some("ctrl-alt-f9".into())),
+            deafen: None,
+        };
+        cx.update(|cx| follow_synced(7, &synced, None, cx));
+        assert_eq!(cx.update(|cx| bound(cx)).mute, "ctrl-alt-f9");
+        assert_eq!(actions_on("ctrl-alt-f9", cx), ["dilla_voice::ToggleMute"]);
+        assert!(
+            actions_on("ctrl-shift-m", cx).is_empty(),
+            "the old key is gone"
+        );
+        let mute = dilla_client::features::voice_prefs::values::MUTE_CHORD;
+        assert_eq!(device.get::<String>(mute).as_deref(), Some("ctrl-alt-f9"));
+        // The same revision again binds nothing; a key set here since stays.
+        cx.update(|cx| set_key(VoiceAction::Mute, Some("ctrl-alt-f7"), cx))
+            .unwrap();
+        cx.update(|cx| follow_synced(7, &synced, None, cx));
+        assert_eq!(cx.update(|cx| bound(cx)).mute, "ctrl-alt-f7");
+        // A newer revision clearing it brings the default back.
+        synced.revision = 2;
+        synced.mute = Some(None);
+        cx.update(|cx| follow_synced(7, &synced, None, cx));
+        assert_eq!(cx.update(|cx| bound(cx)).mute, VoiceKeys::DEFAULT_MUTE);
+        assert_eq!(device.get::<String>(mute), None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// D6 for synced keys: a synced chord another shortcut, the other voice key or this instance's push-to-talk key uses
+    /// is not bound, and the device keeps its own; a synced push-to-talk key on this device's mute key does not listen.
+    #[gpui::test]
+    fn a_conflicting_synced_key_is_refused_as_a_key_set_here(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let refused = |action, chord: &str, ptt: Option<&str>, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| apply_synced(action, Some(chord), ptt.map(Into::into), cx))
+        };
+        assert_eq!(
+            refused(VoiceAction::Mute, "ctrl-k", None, cx),
+            Err(Refusal::UsedBy("signalSettings.keyboard.search"))
+        );
+        assert_eq!(
+            refused(VoiceAction::Deafen, "ctrl-shift-m", None, cx),
+            Err(Refusal::UsedBy("signalSettings.keyboard.mute"))
+        );
+        assert_eq!(
+            refused(VoiceAction::Mute, "f5", Some("f5"), cx),
+            Err(Refusal::UsedBy("signalSettings.keyboard.ptt"))
+        );
+        assert_eq!(
+            refused(VoiceAction::Mute, "m", None, cx),
+            Err(Refusal::TypesText)
+        );
+        assert_eq!(
+            cx.update(|cx| bound(cx)),
+            VoiceKeys::default(),
+            "nothing bound"
+        );
+        assert_eq!(actions_on("ctrl-shift-m", cx), ["dilla_voice::ToggleMute"]);
+        // Push to talk: a chord on this device's mute key, or a fixed shortcut, does not listen; a free one does.
+        assert!(!cx.update(|cx| ptt_allowed("ctrl-shift-m", cx)));
+        assert!(!cx.update(|cx| ptt_allowed("ctrl-k", cx)));
+        assert!(cx.update(|cx| ptt_allowed("f5", cx)));
+        // Judged again once the bound keys change.
+        cx.update(|cx| set_key(VoiceAction::Mute, Some("f5"), cx))
+            .unwrap();
+        assert!(!cx.update(|cx| ptt_allowed("f5", cx)));
     }
 }

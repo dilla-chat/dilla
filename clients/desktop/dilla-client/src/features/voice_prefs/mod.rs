@@ -51,11 +51,15 @@ impl VoicePrefs {
     /// Writes one setting (checked) and publishes the values after it. The push-to-talk key is recorded for the account
     /// (it syncs); every other voice setting stays on this device.
     pub fn set(&self, setting: Setting) -> Result<VoiceValues, VoiceError> {
-        let values = write(&self.inner, &setting)?;
-        if matches!(setting, Setting::PttChord(_)) {
-            crate::features::sync::record_pref(&self.inner, values::PTT_CHORD);
+        if !matches!(setting, Setting::PttChord(_)) {
+            return write(&self.inner, &setting);
         }
-        Ok(values)
+        let mut values = None;
+        crate::features::sync::write_recorded(&self.inner, values::PTT_CHORD, || {
+            values = Some(write(&self.inner, &setting)?);
+            Ok::<(), VoiceError>(())
+        })?;
+        Ok(values.unwrap_or_else(|| self.values()))
     }
 
     fn publish_values(&self, values: VoiceValues) {

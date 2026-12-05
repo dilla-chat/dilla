@@ -2583,3 +2583,91 @@ fn unblocking_a_synced_only_block_records_the_tombstone() {
         "no tombstone for a user who was not blocked"
     );
 }
+
+// ---- Task 8 review fix round 1 (ruling R19): notification modes sync ----
+
+/// A notification mode for a channel and a server this device does not know yet (the channel's
+/// mode, the server's mode, the server's @everyone switch) is kept, not handed out; when a group of
+/// that channel in that server appears, each is handed to the client once. For a known channel
+/// and server the merge hands them out at once.
+#[test]
+fn a_mode_for_an_unknown_channel_is_held_then_applied() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let channel = [0x6c; 16];
+    let community = [0x6e; 16];
+    let modes = vec![
+        (
+            format!("notify.channel.{}", hex(&channel)),
+            NOW_MS,
+            "mentions",
+        ),
+        (
+            format!("notify.community.{}", hex(&community)),
+            NOW_MS,
+            "nothing",
+        ),
+        (
+            format!("notify.everyone.community.{}", hex(&community)),
+            NOW_MS,
+            "1",
+        ),
+    ];
+    let body: Vec<(String, u64, &str)> = modes.clone();
+    let changed = ship(
+        &mut b,
+        &mut a,
+        SETTINGS,
+        1,
+        &settings_body(&body),
+        NOW_MS + 1,
+    )
+    .expect("apply")
+    .expect("above the floor");
+    assert_eq!(changed_settings(&changed), vec![], "not yet: both unknown");
+    a.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_groups (group_id, kind, target_id, community_id, state, next_seq) \
+             VALUES (?1, 1, ?2, ?3, 2, 101)",
+            rusqlite::params![
+                [0x6du8; 16].as_slice(),
+                channel.as_slice(),
+                community.as_slice()
+            ],
+        )
+        .expect("a held group");
+    let mut want: Vec<(String, Option<String>)> = modes
+        .iter()
+        .map(|(k, _, v)| (k.clone(), Some((*v).to_owned())))
+        .collect();
+    want.sort();
+    assert_eq!(
+        changed_settings(&a.core.account_sync_take_applied().expect("take")),
+        want,
+        "delivered when the channel and its server appear"
+    );
+    // Known now: a newer mode is handed out by the merge itself.
+    let newer = vec![(
+        format!("notify.channel.{}", hex(&channel)),
+        NOW_MS + 5,
+        "all",
+    )];
+    let changed = ship(
+        &mut b,
+        &mut a,
+        SETTINGS,
+        2,
+        &settings_body(&newer),
+        NOW_MS + 6,
+    )
+    .expect("apply")
+    .expect("above the floor");
+    assert_eq!(
+        changed_settings(&changed),
+        vec![(
+            format!("notify.channel.{}", hex(&channel)),
+            Some("all".to_owned())
+        )]
+    );
+}

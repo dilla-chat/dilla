@@ -96,4 +96,16 @@ pub struct VoicePrefsState {
     pub test: MicTestState,
     /// Notices still showing, oldest first, each once.
     pub notices: Vec<AudioNotice>,
+    /// The mute and deafen keys account sync brought (Part C wave 2, ruling R20).
+    pub synced_keys: SyncedKeys,
+}
+
+/// The mute and deafen keys another device of the account set, as account sync applied them here. They are the app's
+/// (`<root>/desktop.json`), which the client does not write: the desktop binds each that passes its D6 check, whenever
+/// `revision` moves. A value is the chord, or `None` for the action's default; `None` outside it: nothing synced yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncedKeys {
+    pub revision: u64,
+    pub mute: Option<Option<String>>,
+    pub deafen: Option<Option<String>>,
 }

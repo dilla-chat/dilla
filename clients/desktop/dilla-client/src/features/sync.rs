@@ -1,15 +1,19 @@
 //! Area **sync** (Part C wave 2, Task 8): the account record's settings applied on this device, and turning sync on.
 //!
-//! - **Recording.** A setter of a synced preference (protocol/06 § Account record: appearance, the notification default
-//!   and sounds, mutes, the voice keys) writes its preference, then records it ([`record_pref`]): one ordered worker
-//!   per client reads the value the preference holds then and hands it to the core's `sync_setting_record`, on a device
-//!   that syncs (holds K_backup) only. A device that does not sync records nothing; turning sync on seeds what it holds
-//!   instead ([`Sync::turn_on`]).
-//! - **Applying.** What the engine ([`crate::account::sync::SyncEngine`]) merged reaches the same worker
-//!   ([`on_applied`]): changed settings are checked ([`plan`]) and written through the setters' own write path, never
-//!   recorded again (no echo); a blocks merge publishes the block list again, a read-marker merge the badges, a
-//!   verification merge the trust slice. Mutes the core kept for a channel this device did not know yet are drained
-//!   (`account_sync_take_applied`) when a group appears.
+//! - **Recording.** A setter of a synced preference (protocol/06 § Account record: appearance, the notification
+//!   default, sounds, modes and mutes, the voice keys) writes its preference and records it in the same step
+//!   ([`write_recorded`], [`record_in`], [`Sync::record_key`]): the core's `sync_setting_record`, on a device that syncs
+//!   (holds K_backup) only, and only for a value the entry does not hold already. A device that does not sync records
+//!   nothing; turning sync on seeds what it holds instead ([`Sync::turn_on`]).
+//! - **Applying.** What the engine ([`crate::account::sync::SyncEngine`]) merged reaches one ordered worker per client
+//!   ([`on_applied`]). Each changed setting is applied with the value its entry holds **when it is written** (never the
+//!   merge's older copy, so a change made since is not reverted), checked ([`change_of`]) and written through the
+//!   setters' own write path without being recorded again (no echo). The setters and the applies take one lock
+//!   (`Applier::order`, then the core), so a setting's preference and its entry never disagree. The mute and deafen
+//!   keys are the app's: they are published ([`crate::state::voice_prefs::SyncedKeys`]) for the desktop to bind. A
+//!   blocks merge publishes the block list again, a read-marker merge the badges, a verification merge the trust slice.
+//!   Settings the core kept for a channel or server this device did not know yet are drained
+//!   (`account_sync_take_applied`) when a group of it is first seen or rejoined.
 //!
 //! Nothing here logs a setting's value, a key, a user or a group: a failure is a stable code.
 
@@ -22,12 +26,14 @@ use zeroize::Zeroizing;
 
 use crate::client::{Client, Inner};
 use crate::features::devices::RECOVERY_KEY_LENGTH;
-use crate::features::notify::{self, DefaultChoice};
-use crate::features::voice_prefs::{Setting, values as voice};
+use crate::features::notify::{self, DefaultChoice, NotifyMode};
+use crate::features::voice_prefs::{Setting, VoiceAction, VoiceKeys, values as voice};
 use crate::gateway::frames::Value;
+use crate::prefs::Prefs;
 use crate::state::account::SyncStatus;
 use crate::state::profile::{DensitySetting, KEY_DENSITY, KEY_REDUCE_MOTION, MotionSetting};
 use crate::sync::api::try_core;
+use dilla_core::client::{ClientCore, ClientError};
 
 /// Why turning sync on did not finish. Each carries a stable code only, never the key typed.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -72,6 +78,10 @@ impl Sync {
     /// account, and the engine started, which fetches the account's record at once. A key typed while sync is already
     /// on is checked the same way and changes nothing.
     ///
+    /// Once the key is kept, sync is on whatever follows: a seed that fails is logged by its code (that setting of this
+    /// device's does not join the record until it is changed again) and the engine starts anyway, so a device never
+    /// holds the key with sync stopped.
+    ///
     /// The key lives only in `Zeroizing` buffers and never reaches an error or a log.
     pub fn turn_on(&self, typed_key: &str) -> oneshot::Receiver<Result<(), SyncError>> {
         let typed = Zeroizing::new(typed_key.to_owned());
@@ -89,7 +99,25 @@ impl Sync {
         self.inner.upkeep().sync_tick_now();
     }
 
-    /// Feature `testing`: answers once every recording and applying asked for before it is done.
+    /// The desktop set the app's mute or deafen key ([`VoiceKeys::apply`] on the device's prefs; `None`: its default):
+    /// recorded for the account on a device that syncs. Push to talk is the instance's and records through its own
+    /// setter, so it is ignored here, as is a chord that names no key.
+    pub fn record_key(&self, action: VoiceAction, chord: Option<&str>) {
+        if action == VoiceAction::PushToTalk {
+            return;
+        }
+        let Ok(keys) = VoiceKeys::default().with(action, chord) else {
+            return;
+        };
+        let value = keys
+            .get(action)
+            .filter(|c| Some(*c) != VoiceKeys::default_of(action))
+            .map(str::to_owned);
+        let _order = lock(&self.inner.sync_applier().order);
+        record_locked(&self.inner, VoiceKeys::pref_key(action), value.as_deref());
+    }
+
+    /// Feature `testing`: answers once every apply asked for before it is done.
     #[cfg(feature = "testing")]
     pub fn settled(&self) -> oneshot::Receiver<()> {
         let (tx, rx) = oneshot::channel();
@@ -97,7 +125,8 @@ impl Sync {
         rx
     }
 
-    /// Feature `testing`: how many synced preference changes this client recorded.
+    /// Feature `testing`: how many synced preference changes this client recorded (a value the entry held already is
+    /// not one).
     #[cfg(feature = "testing")]
     pub fn setting_records(&self) -> u64 {
         self.inner.sync_applier().records.load(Ordering::Acquire)
@@ -118,7 +147,8 @@ async fn turn_on(inner: &Arc<Inner>, typed: Zeroizing<String>) -> Result<(), Syn
         Err(e) => return Err(SyncError::Core(e.code)),
     };
     let prefs = inner.prefs().clone();
-    try_core(inner.engine().core(), move |c| {
+    let device = device_prefs(&prefs);
+    let seeded = try_core(inner.engine().core(), move |c| {
         c.k_backup_enable(&key, &state).map_err(|e| {
             if e.code == "E_RECOVERY_KEY" {
                 SyncError::WrongKey
@@ -127,28 +157,55 @@ async fn turn_on(inner: &Arc<Inner>, typed: Zeroizing<String>) -> Result<(), Syn
             }
         })?;
         drop(key);
-        // Seeded under every value of the account: turning sync on never overwrites the account's settings.
-        let held = c
-            .settings()
-            .map_err(|e| SyncError::Core(e.code.to_owned()))?;
-        for (k, v) in seeds(&text_rows(&held), &prefs.text_values()) {
-            match c.sync_setting_seed(&k, &v) {
-                Ok(()) => {}
-                // A value past the cap stays on this device.
-                Err(e) if e.code == "E_CORE_INPUT" => {}
-                Err(e) => return Err(SyncError::Core(e.code.to_owned())),
-            }
-        }
-        Ok(())
+        // The key is kept: sync is on from here, and a seed that fails only leaves that setting out.
+        Ok(seed(c, &prefs, device.as_ref()))
     })
     .await
     .map_err(|_| SyncError::Core("E_CORE_POISONED".into()))??;
+    if let Err(code) = seeded {
+        log::warn!("sync: the device's settings were not all seeded: {code}");
+    }
     inner
         .upkeep()
         .sync_turned_on(Arc::new(crate::client::AccountSyncSink::new(inner)));
-    // Mutes kept for channels this device knows now.
+    // Settings kept for channels this device knows now.
     queue_drain(inner);
     Ok(())
+}
+
+/// Seeds the synced settings this device holds under every value of the account (turning sync on never overwrites the
+/// account's settings): appearance from the store, the rest from the instance's prefs, the mute and deafen keys from
+/// the device's (`<root>/desktop.json`).
+fn seed(c: &mut ClientCore, prefs: &Prefs, device: Option<&Prefs>) -> Result<(), String> {
+    let held = c.settings().map_err(|e| e.code.to_owned())?;
+    let mut local = prefs.text_values();
+    if let Some(device) = device {
+        local.extend(
+            [voice::MUTE_CHORD, voice::DEAFEN_CHORD]
+                .into_iter()
+                .filter_map(|k| Some((k.to_owned(), device.get::<String>(k)?))),
+        );
+    }
+    let mut failed = None;
+    for (k, v) in seeds(&text_rows(&held), &local) {
+        match c.sync_setting_seed(&k, &v) {
+            Ok(()) => {}
+            // A value past the cap stays on this device.
+            Err(e) if e.code == "E_CORE_INPUT" => {}
+            Err(e) => failed = failed.or(Some(e.code.to_owned())),
+        }
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+/// The app's prefs (`<root>/desktop.json`) of the instance whose prefs are `instance` (`<root>/instances/<n>/prefs.json`),
+/// where the desktop keeps the mute and deafen keys; `None` for a store outside that layout (a test's).
+fn device_prefs(instance: &Prefs) -> Option<Prefs> {
+    let instances = instance.path().parent()?.parent()?;
+    if instances.file_name()? != "instances" {
+        return None;
+    }
+    Some(Prefs::app(instances.parent()?))
 }
 
 /// The `[[key, value]…]` text rows of the core's `settings()`; anything else is skipped.
@@ -164,16 +221,14 @@ fn text_rows(raw: &[u8]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Whether the account record carries preference `key` (the core's list; every other key stays on this device).
+/// Whether the account record carries preference `key`: the core's own predicate (every other key stays on this
+/// device).
 pub(crate) fn is_synced(key: &str) -> bool {
-    dilla_core::client::SYNCED_SETTINGS.contains(&key)
-        || dilla_core::client::SYNCED_SETTING_PREFIXES
-            .iter()
-            .any(|p| key.len() > p.len() && key.starts_with(p))
+    dilla_core::client::synced_setting(key)
 }
 
 /// What turning sync on seeds: the synced settings this device holds, from the store's `app_settings` (appearance)
-/// and the instance's prefs (the rest), each only if it would apply here (a value [`plan`] refuses is not sent).
+/// and its prefs (the rest), each only if it would apply here (a value [`change_of`] refuses is not sent).
 pub(crate) fn seeds(
     store: &[(String, String)],
     prefs: &[(String, String)],
@@ -205,13 +260,27 @@ pub(crate) enum Change {
     },
     /// The push-to-talk key.
     PttChord(Option<String>),
+    /// The app's mute or deafen key, for the desktop to bind.
+    DeviceKey(VoiceAction, Option<String>),
 }
 
 /// A synced setting `key` at `value` as this device applies it; `None` when it does not apply here: a key this build
-/// does not know, a value its key does not admit, or a key kept on the device (`keys.mute` and `keys.deafen` are the
-/// app's, not the instance's: the desktop binds them).
+/// does not know, or a value its key does not admit.
 pub(crate) fn change_of(key: &str, value: Option<&str>) -> Option<Change> {
-    let checked = |ok: bool| ok.then(|| value.map(str::to_owned));
+    let notify = |ok: bool| {
+        ok.then(|| Change::Notify {
+            key: key.to_owned(),
+            value: value.map(str::to_owned),
+        })
+    };
+    let chord = || -> Option<Option<String>> {
+        match value {
+            None => Some(None),
+            Some(v) => Some(Some(crate::features::voice_prefs::ptt::stored_chord(
+                Some(v),
+            )?)),
+        }
+    };
     match key {
         KEY_DENSITY => Some(Change::Density(match value {
             None => None,
@@ -221,61 +290,62 @@ pub(crate) fn change_of(key: &str, value: Option<&str>) -> Option<Change> {
             None => None,
             Some(v) => Some(MotionSetting::from_id(v)?),
         })),
-        notify::KEY_DEFAULT => checked(value.is_none_or(|v| DefaultChoice::parse(v).is_some()))
-            .map(|value| Change::Notify {
-                key: key.to_owned(),
-                value,
-            }),
+        notify::KEY_DEFAULT => notify(value.is_none_or(|v| DefaultChoice::parse(v).is_some())),
         notify::KEY_SOUNDS | notify::KEY_SOUND_VOICE | notify::KEY_SOUND_RING => {
-            checked(value.is_none_or(|v| v == "on" || v == "off")).map(|value| Change::Notify {
-                key: key.to_owned(),
-                value,
-            })
+            notify(value.is_none_or(|v| v == "on" || v == "off"))
         }
-        voice::PTT_CHORD => Some(Change::PttChord(match value {
-            None => None,
-            Some(v) => Some(crate::features::voice_prefs::ptt::stored_chord(Some(v))?),
-        })),
-        _ if is_mute_key(key) => {
-            checked(value.is_none_or(|v| v == "1")).map(|value| Change::Notify {
-                key: key.to_owned(),
-                value,
-            })
-        }
-        _ => None,
+        voice::PTT_CHORD => Some(Change::PttChord(chord()?)),
+        voice::MUTE_CHORD => Some(Change::DeviceKey(VoiceAction::Mute, chord()?)),
+        voice::DEAFEN_CHORD => Some(Change::DeviceKey(VoiceAction::Deafen, chord()?)),
+        _ => match scoped_kind(key)? {
+            Scoped::Switch => notify(value.is_none_or(|v| v == "1")),
+            Scoped::Mode => notify(value.is_none_or(|v| NotifyMode::parse(v).is_some())),
+        },
     }
 }
 
-/// `notify.mute.channel.<id>` or `notify.mute.community.<id>`, the id as [`crate::state::hex`] writes it.
-fn is_mute_key(key: &str) -> bool {
-    ["notify.mute.channel.", "notify.mute.community."]
-        .iter()
-        .any(|p| {
-            key.strip_prefix(p).is_some_and(|id| {
-                id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-            })
-        })
+/// What a per-channel or per-server notification key holds.
+enum Scoped {
+    /// A mute, or the server's @everyone switch: `1` or cleared.
+    Switch,
+    /// A channel's or a server's mode: `all`, `mentions` or `nothing`, or cleared.
+    Mode,
 }
 
-/// The changes a merge (or the core's queue of settings that became applicable) answered, `[[key, value|null]…]`,
-/// as this device applies them, in order. Rows it cannot read or apply are skipped.
-pub(crate) fn plan(changed: &[u8]) -> Vec<Change> {
+/// The kind of a key under a synced prefix, `notify.<…>.<id>` with the id as [`crate::state::hex`] writes it (32
+/// lowercase hex digits); `None` for any other key.
+fn scoped_kind(key: &str) -> Option<Scoped> {
+    const SCOPED: [(&str, Scoped); 5] = [
+        ("notify.mute.channel.", Scoped::Switch),
+        ("notify.mute.community.", Scoped::Switch),
+        ("notify.everyone.community.", Scoped::Switch),
+        ("notify.channel.", Scoped::Mode),
+        ("notify.community.", Scoped::Mode),
+    ];
+    SCOPED.into_iter().find_map(|(prefix, kind)| {
+        let id = key.strip_prefix(prefix)?;
+        (id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+            .then_some(kind)
+    })
+}
+
+/// The keys of the changes a merge (or the core's queue of settings that became applicable) answered,
+/// `[[key, value|null]…]`, in order. Each is applied with the value its entry holds when it is written; a row it
+/// cannot read is skipped.
+fn keys_of(changed: &[u8]) -> Vec<String> {
     let Ok(Value::Array(rows)) = Value::decode(changed) else {
         return Vec::new();
     };
     rows.iter()
         .filter_map(|r| match r.as_array()? {
-            [Value::Text(k), Value::Null] => change_of(k, None),
-            [Value::Text(k), Value::Text(v)] => change_of(k, Some(v)),
+            [Value::Text(k), Value::Null | Value::Text(_)] => Some(k.clone()),
             _ => None,
         })
         .collect()
 }
 
-/// The ordered work of one client: recordings and applies run one at a time, in the order asked.
+/// The ordered work of one client: applies run one at a time, in the order asked.
 enum Job {
-    /// Record preference `key` as the instance's prefs hold it now.
-    Record(String),
     /// The engine applied a section of `kind`; `changed` is its answer.
     Applied(u8, Vec<u8>),
     /// Apply the settings the core queued (a group appeared).
@@ -288,6 +358,9 @@ enum Job {
 #[derive(Default)]
 pub(crate) struct Applier {
     tx: Mutex<Option<mpsc::UnboundedSender<Job>>>,
+    /// Taken (before the core) by a setter around its write and record, and by an apply around its read of the entry
+    /// and its write: a synced preference and its entry never disagree.
+    order: Mutex<()>,
     /// Groups whose first sight asked for a drain.
     seen: Mutex<HashSet<[u8; 16]>>,
     /// A drain is queued and not begun: a burst of new groups (a session's first readies) asks for one drain.
@@ -327,7 +400,6 @@ async fn work(inner: Weak<Inner>, mut rx: mpsc::UnboundedReceiver<Job>) {
             return;
         };
         match job {
-            Job::Record(key) => record_now(&inner, key).await,
             Job::Applied(kind, changed) => applied(&inner, kind, &changed).await,
             Job::Drain => {
                 // Cleared before the read: a group that appears during it queues another drain.
@@ -351,49 +423,56 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// A setter changed preference `key` in the instance's prefs: it is recorded for the account, when it syncs and this
-/// device syncs. The value is read when the record runs, so the newest of quick changes is the one recorded.
-pub(crate) fn record_pref(inner: &Arc<Inner>, key: &str) {
+/// A setter's write of preference `key` in the instance's prefs, and its record for the account, in one step under
+/// the apply order: the value recorded is the one `write` left. A key that does not sync is only written.
+pub(crate) fn write_recorded<E>(
+    inner: &Arc<Inner>,
+    key: &str,
+    write: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
+    let _order = lock(&inner.sync_applier().order);
+    write()?;
     if is_synced(key) {
-        enqueue(inner, Job::Record(key.to_owned()));
+        let value = inner.prefs().get::<String>(key);
+        record_locked(inner, key, value.as_deref());
     }
+    Ok(())
 }
 
-async fn record_now(inner: &Arc<Inner>, key: String) {
-    let prefs = inner.prefs().clone();
-    let recorded = try_core(inner.engine().core(), move |c| {
-        if !c.k_backup_held()? {
-            return Ok(false);
+/// Records `key` at `value` on the core, the caller holding the apply order. A failure is logged by its code: the
+/// preference stays written on this device.
+fn record_locked(inner: &Inner, key: &str, value: Option<&str>) {
+    let recorded = match inner.engine().core().lock() {
+        Ok(mut c) => record_in(&mut c, key, value),
+        Err(_) => {
+            log::warn!("sync: a setting change was not recorded: E_CORE_POISONED");
+            return;
         }
-        let value = prefs.get::<String>(&key);
-        c.sync_setting_record(&key, value.as_deref(), now_ms())
-            .map(|()| true)
-    })
-    .await;
+    };
     match recorded {
-        Ok(Ok(true)) => noted_record(inner),
-        Ok(Ok(false)) => {}
-        Ok(Err(e)) => log::warn!("sync: a setting change was not recorded: {}", e.code),
-        Err(_) => log::warn!("sync: a setting change was not recorded: E_CORE_POISONED"),
+        Ok(true) => noted_record(inner),
+        Ok(false) => {}
+        Err(e) => log::warn!("sync: a setting change was not recorded: {}", e.code),
     }
 }
 
-/// Counts one recorded synced preference change (the appearance setters record in their own core call).
+/// Counts one recorded synced preference change.
 pub(crate) fn noted_record(inner: &Inner) {
     inner.sync_applier().records.fetch_add(1, Ordering::AcqRel);
 }
 
-/// Records `key` at `value` in the core `c` when this device syncs, at the time now: the appearance setters' half of
-/// [`record_pref`], run in the same core call as their write. Whether it was recorded.
+/// Records `key` at `value` in the core `c` at the time now, when it syncs, this device syncs and the entry does not
+/// hold that value already (no entry reads as cleared). Whether it was recorded. The appearance setters run it in the
+/// core call that writes their setting.
 pub(crate) fn record_in(
-    c: &mut dilla_core::client::ClientCore,
+    c: &mut ClientCore,
     key: &str,
-    value: &str,
-) -> Result<bool, dilla_core::client::ClientError> {
-    if !is_synced(key) || !c.k_backup_held()? {
+    value: Option<&str>,
+) -> Result<bool, ClientError> {
+    if !is_synced(key) || !c.k_backup_held()? || c.sync_setting_value(key)?.as_deref() == value {
         return Ok(false);
     }
-    c.sync_setting_record(key, Some(value), now_ms())?;
+    c.sync_setting_record(key, value, now_ms())?;
     Ok(true)
 }
 
@@ -402,11 +481,9 @@ pub(crate) fn on_applied(inner: &Arc<Inner>, kind: u8, changed: Vec<u8>) {
     enqueue(inner, Job::Applied(kind, changed));
 }
 
-/// A group changed: the first sight of one, on a device that syncs, drains the settings the core kept for it.
+/// A group changed: the first sight of one drains the settings the core kept for its channel or server. It runs
+/// whether or not the engine runs yet (a merge before a restart may have kept some), and costs one read per group.
 pub(crate) fn group_seen(inner: &Arc<Inner>, group: [u8; 16]) {
-    if inner.upkeep().sync_status() == SyncStatus::Off {
-        return;
-    }
     if lock(&inner.sync_applier().seen).insert(group) {
         queue_drain(inner);
     }
@@ -414,9 +491,7 @@ pub(crate) fn group_seen(inner: &Arc<Inner>, group: [u8; 16]) {
 
 /// A group became this device's again (a join, a rejoin): the settings the core kept for it are applied.
 pub(crate) fn group_joined(inner: &Arc<Inner>) {
-    if inner.upkeep().sync_status() != SyncStatus::Off {
-        queue_drain(inner);
-    }
+    queue_drain(inner);
 }
 
 /// Queues a drain of the core's applicable settings, unless one is queued and not begun.
@@ -436,7 +511,7 @@ const VERIFIED: u8 = 7;
 
 async fn applied(inner: &Arc<Inner>, kind: u8, changed: &[u8]) {
     match kind {
-        SETTINGS => apply(inner, plan(changed)).await,
+        SETTINGS => apply(inner, keys_of(changed)).await,
         crate::account::sync::READ => {
             // Read markers moved: every group's badges, the tracked threads and the inbox are read again.
             for row in inner.engine().groups().await {
@@ -457,135 +532,209 @@ async fn applied(inner: &Arc<Inner>, kind: u8, changed: &[u8]) {
 
 async fn drain(inner: &Arc<Inner>) {
     match try_core(inner.engine().core(), |c| c.account_sync_take_applied()).await {
-        Ok(Ok(changed)) => apply(inner, plan(&changed)).await,
+        Ok(Ok(changed)) => apply(inner, keys_of(&changed)).await,
         Ok(Err(e)) => log::warn!("sync: the queued settings were not read: {}", e.code),
         Err(_) => log::warn!("sync: the queued settings were not read: E_CORE_POISONED"),
     }
 }
 
-/// Applies synced changes through the setters' own write paths, recording none of them.
-async fn apply(inner: &Arc<Inner>, changes: Vec<Change>) {
-    for change in changes {
-        let outcome = match change {
-            Change::Density(v) => crate::features::profile::apply_synced(
-                inner,
-                KEY_DENSITY,
-                v.map(DensitySetting::id),
-            )
-            .await
-            .map_err(|e| e.to_string()),
-            Change::Motion(v) => crate::features::profile::apply_synced(
-                inner,
-                KEY_REDUCE_MOTION,
-                v.map(MotionSetting::id),
-            )
-            .await
-            .map_err(|e| e.to_string()),
-            Change::Notify { key, value } => {
-                notify::write_pref(inner, &key, value.as_deref()).map_err(|_| "E_PREFS".into())
-            }
-            Change::PttChord(chord) => {
-                crate::features::voice_prefs::write(inner, &Setting::PttChord(chord))
-                    .map(drop)
-                    .map_err(|_| "E_PREFS".into())
-            }
-        };
-        if let Err(code) = outcome {
-            log::warn!("sync: a synced setting was not applied: {code}");
-        }
+/// Applies synced settings `keys` off the async workers (the order and core locks are blocking).
+async fn apply(inner: &Arc<Inner>, keys: Vec<String>) {
+    if keys.is_empty() {
+        return;
     }
+    let inner = inner.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        for key in keys {
+            if let Err(code) = apply_key(&inner, &key) {
+                log::warn!("sync: a synced setting was not applied: {code}");
+            }
+        }
+    })
+    .await;
+}
+
+/// Applies the synced setting `key` with the value its entry holds now, through the setters' own write path, recording
+/// nothing: under the apply order, so no setter's write and record runs between the read and the write.
+fn apply_key(inner: &Arc<Inner>, key: &str) -> Result<(), String> {
+    let _order = lock(&inner.sync_applier().order);
+    let mut core = inner
+        .engine()
+        .core()
+        .lock()
+        .map_err(|_| "E_CORE_POISONED".to_owned())?;
+    let value = core
+        .sync_setting_value(key)
+        .map_err(|e| e.code.to_owned())?;
+    let Some(change) = change_of(key, value.as_deref()) else {
+        return Ok(());
+    };
+    let appearance = |c: &mut ClientCore, k: &'static str, v: Option<&'static str>| {
+        match v {
+            Some(v) => c.setting_put(k, v),
+            None => c.setting_delete(k),
+        }
+        .and_then(|()| c.settings())
+        .map_err(|e| e.code.to_owned())
+    };
+    let raw = match change {
+        Change::Density(v) => Some(appearance(
+            &mut core,
+            KEY_DENSITY,
+            v.map(DensitySetting::id),
+        )?),
+        Change::Motion(v) => Some(appearance(
+            &mut core,
+            KEY_REDUCE_MOTION,
+            v.map(MotionSetting::id),
+        )?),
+        Change::Notify { key, value } => {
+            drop(core);
+            notify::write_pref(inner, &key, value.as_deref()).map_err(|_| "E_PREFS".to_owned())?;
+            None
+        }
+        Change::PttChord(chord) => {
+            drop(core);
+            crate::features::voice_prefs::write(inner, &Setting::PttChord(chord))
+                .map_err(|_| "E_PREFS".to_owned())?;
+            None
+        }
+        Change::DeviceKey(action, chord) => {
+            drop(core);
+            inner.publish(move |s| {
+                let keys = &mut s.voice_prefs.synced_keys;
+                keys.revision += 1;
+                match action {
+                    VoiceAction::Mute => keys.mute = Some(chord),
+                    VoiceAction::Deafen => keys.deafen = Some(chord),
+                    VoiceAction::PushToTalk => {}
+                }
+            });
+            None
+        }
+    };
+    if let Some(raw) = raw {
+        let (density, motion) = crate::features::profile::appearance_of(&raw);
+        inner.publish(move |s| {
+            s.profile.density = density;
+            s.profile.reduce_motion = motion;
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn rows(rows: &[(&str, Option<&str>)]) -> Vec<u8> {
-        Value::Array(
-            rows.iter()
-                .map(|(k, v)| {
-                    Value::Array(vec![
-                        Value::Text((*k).into()),
-                        v.map_or(Value::Null, |v| Value::Text(v.into())),
-                    ])
-                })
-                .collect(),
-        )
-        .encode()
-    }
-
     const CH: &str = "notify.mute.channel.00112233445566778899aabbccddeeff";
+    const ID: &str = "00112233445566778899aabbccddeeff";
+
+    fn notify(key: &str, value: Option<&str>) -> Option<Change> {
+        Some(Change::Notify {
+            key: key.into(),
+            value: value.map(Into::into),
+        })
+    }
 
     #[test]
-    fn a_merge_answer_plans_the_changes_it_can_apply() {
-        let got = plan(&rows(&[
-            ("density", Some("compact")),
-            ("reduceMotion", None),
-            ("notify.default", Some("nothing")),
-            ("notify.sound.ring", Some("off")),
-            (CH, Some("1")),
+    fn each_synced_setting_applies_as_its_key_admits() {
+        let community_mode = format!("notify.community.{ID}");
+        let channel_mode = format!("notify.channel.{ID}");
+        let everyone = format!("notify.everyone.community.{ID}");
+        let community_mute = format!("notify.mute.community.{ID}");
+        let cases: Vec<(&str, Option<&str>, Option<Change>)> = vec![
             (
-                "notify.mute.community.00112233445566778899aabbccddeeff",
-                None,
+                "density",
+                Some("compact"),
+                Some(Change::Density(Some(DensitySetting::Compact))),
             ),
-            ("voice.pttChord", Some("ctrl-space")),
-        ]));
-        assert_eq!(
-            got,
-            vec![
-                Change::Density(Some(DensitySetting::Compact)),
-                Change::Motion(None),
-                Change::Notify {
-                    key: "notify.default".into(),
-                    value: Some("nothing".into())
-                },
-                Change::Notify {
-                    key: "notify.sound.ring".into(),
-                    value: Some("off".into())
-                },
-                Change::Notify {
-                    key: CH.into(),
-                    value: Some("1".into())
-                },
-                Change::Notify {
-                    key: "notify.mute.community.00112233445566778899aabbccddeeff".into(),
-                    value: None
-                },
-                Change::PttChord(Some("ctrl-space".into())),
-            ]
-        );
+            ("reduceMotion", None, Some(Change::Motion(None))),
+            (
+                "notify.default",
+                Some("nothing"),
+                notify("notify.default", Some("nothing")),
+            ),
+            (
+                "notify.sound.ring",
+                Some("off"),
+                notify("notify.sound.ring", Some("off")),
+            ),
+            (CH, Some("1"), notify(CH, Some("1"))),
+            (&community_mute, None, notify(&community_mute, None)),
+            (
+                &channel_mode,
+                Some("mentions"),
+                notify(&channel_mode, Some("mentions")),
+            ),
+            (&community_mode, None, notify(&community_mode, None)),
+            (&everyone, Some("1"), notify(&everyone, Some("1"))),
+            (
+                "voice.pttChord",
+                Some("ctrl-space"),
+                Some(Change::PttChord(Some("ctrl-space".into()))),
+            ),
+            (
+                "keys.mute",
+                Some("ctrl-alt-f9"),
+                Some(Change::DeviceKey(
+                    VoiceAction::Mute,
+                    Some("ctrl-alt-f9".into()),
+                )),
+            ),
+            (
+                "keys.deafen",
+                None,
+                Some(Change::DeviceKey(VoiceAction::Deafen, None)),
+            ),
+        ];
+        for (key, value, want) in cases {
+            assert_eq!(change_of(key, value), want, "{key}");
+        }
     }
 
-    /// A value its key does not admit, a malformed mute id, a per-device key, the app's own voice keys and an
-    /// unreadable row never apply.
+    /// A value its key does not admit, a malformed id, a per-device key and an unknown key never apply.
     #[test]
     fn values_a_key_does_not_admit_are_skipped() {
-        let got = plan(&rows(&[
-            ("density", Some("huge")),
-            ("reduceMotion", Some("")),
-            ("notify.default", Some("loud")),
-            ("notify.sounds", Some("1")),
-            (CH, Some("0")),
-            ("notify.mute.channel.XYZ", Some("1")),
-            (
-                "notify.mute.channel.00112233445566778899AABBCCDDEEFF",
-                Some("1"),
-            ),
-            ("notify.desktop", Some("off")),
-            ("voice.input", Some("mic")),
-            ("keys.mute", Some("ctrl-shift-m")),
-            ("voice.pttChord", Some("a")),
-            ("layout.sidebarWidth", Some("1")),
-        ]));
-        assert_eq!(got, vec![]);
-        let odd = Value::Array(vec![
-            Value::Array(vec![Value::Text("density".into())]),
+        let channel_mode = format!("notify.channel.{ID}");
+        let everyone = format!("notify.everyone.community.{ID}");
+        for (key, value) in [
+            ("density", "huge"),
+            ("reduceMotion", ""),
+            ("notify.default", "loud"),
+            ("notify.sounds", "1"),
+            (CH, "0"),
+            ("notify.mute.channel.XYZ", "1"),
+            ("notify.mute.channel.00112233445566778899AABBCCDDEEFF", "1"),
+            (channel_mode.as_str(), "some"),
+            ("notify.channel.0011", "all"),
+            (everyone.as_str(), "0"),
+            ("notify.desktop", "off"),
+            ("voice.input", "mic"),
+            ("keys.mute", "m"),
+            ("keys.globalMute", "ctrl-f1"),
+            ("voice.pttChord", "a"),
+            ("layout.sidebarWidth", "1"),
+        ] {
+            assert_eq!(change_of(key, Some(value)), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_merge_answer_names_its_keys_in_order() {
+        let rows = Value::Array(vec![
+            Value::Array(vec![
+                Value::Text("density".into()),
+                Value::Text("compact".into()),
+            ]),
+            Value::Array(vec![Value::Text("reduceMotion".into()), Value::Null]),
+            Value::Array(vec![Value::Text("odd".into())]),
             Value::Uint(4),
             Value::Array(vec![Value::Uint(1), Value::Text("compact".into())]),
         ])
         .encode();
-        assert_eq!(plan(&odd), vec![]);
-        assert_eq!(plan(b"\xff"), vec![]);
+        assert_eq!(keys_of(&rows), vec!["density", "reduceMotion"]);
+        assert_eq!(keys_of(b"\xff"), Vec::<String>::new());
     }
 
     /// Turning sync on seeds only the synced settings this device holds, and only values that would apply.
@@ -611,6 +760,8 @@ mod tests {
             ("notify.sound.voice", "maybe"),
             ("drafts.x", "hello"),
             ("density", "regular"),
+            ("keys.mute", "ctrl-alt-f9"),
+            ("keys.globalMute", "ctrl-f1"),
         ]);
         assert_eq!(
             seeds(&store, &prefs),
@@ -620,8 +771,21 @@ mod tests {
                 ("notify.default", "everything"),
                 ("voice.pttChord", "ctrl-space"),
                 (CH, "1"),
+                ("keys.mute", "ctrl-alt-f9"),
             ])
         );
+    }
+
+    /// The device's prefs are found beside the instances (`<root>/desktop.json`), and nowhere else.
+    #[test]
+    fn the_device_prefs_are_the_roots() {
+        let root = std::path::Path::new("/data/Dilla");
+        let instance = Prefs::instance(&root.join("instances").join("3"));
+        assert_eq!(
+            device_prefs(&instance).map(|p| p.path().to_path_buf()),
+            Some(root.join("desktop.json"))
+        );
+        assert!(device_prefs(&Prefs::instance(std::path::Path::new("/tmp/x/3"))).is_none());
     }
 
     #[test]
@@ -643,6 +807,7 @@ mod tests {
             "voice.pttChord",
             "keys.mute",
             CH,
+            "notify.channel.x",
         ] {
             assert!(is_synced(key), "{key}");
         }
@@ -651,6 +816,7 @@ mod tests {
             "voice.input",
             "notify.mute.channel.",
             "layout.x",
+            "keys.globalMute",
         ] {
             assert!(!is_synced(key), "{key}");
         }

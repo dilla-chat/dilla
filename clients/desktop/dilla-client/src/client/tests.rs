@@ -119,9 +119,17 @@ async fn a_refused_command_is_recorded_once() {
 
 /// An in-memory core, an API on an address nothing answers, and an engine whose hooks send to `tx`.
 fn offline_parts(tx: mpsc::UnboundedSender<Update>) -> (CoreHandle, Arc<Api>, Arc<Engine>) {
-    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+    offline_parts_on(conn, tx)
+}
+
+/// [`offline_parts`] on the store `conn` (a test that writes the store under the core keeps it).
+fn offline_parts_on(
+    conn: Arc<Mutex<rusqlite::Connection>>,
+    tx: mpsc::UnboundedSender<Update>,
+) -> (CoreHandle, Arc<Api>, Arc<Engine>) {
     let core: CoreHandle = Arc::new(Mutex::new(
-        dilla_core::client::ClientCore::open(Arc::new(Mutex::new(conn))).unwrap(),
+        dilla_core::client::ClientCore::open(conn).unwrap(),
     ));
     let auth = AuthToken::new("token");
     let http =
@@ -894,11 +902,20 @@ fn offline_client() -> (Client, tempfile::TempDir) {
 
 /// [`offline_client`] on `rt`.
 fn offline_client_on(rt: tokio::runtime::Runtime) -> (Client, tempfile::TempDir) {
+    let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+    offline_client_with(rt, conn)
+}
+
+/// [`offline_client_on`] on the store `conn`.
+fn offline_client_with(
+    rt: tokio::runtime::Runtime,
+    conn: Arc<Mutex<rusqlite::Connection>>,
+) -> (Client, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let inner = {
         let _entered = rt.enter();
         let (tx, _rx) = mpsc::unbounded_channel();
-        let (core, api, engine) = offline_parts(tx.clone());
+        let (core, api, engine) = offline_parts_on(conn, tx.clone());
         let (_state_tx, state_rx) = watch::channel(Arc::new(AppState::default()));
         Arc::new(Inner {
             link: offline_link(engine.clone(), tx.clone()),
@@ -1017,4 +1034,115 @@ fn a_refused_afk_read_spawns_nothing() {
         matches!(refused.try_recv(), Ok(Ok(()))),
         "the refused read answers at once"
     );
+}
+
+// ---- Part C wave 2, Task 8 fix round 1: synced settings the core kept for a group not known yet ----
+
+/// An offline client and its store, holding the synced settings entries `rows` (`(key, value)`, stamped (1, 0)) as a
+/// merge leaves an entry for a channel this device does not know: stored, not handed out.
+fn client_holding(
+    rows: &[(&str, &str)],
+) -> (Client, tempfile::TempDir, Arc<Mutex<rusqlite::Connection>>) {
+    let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, dir) = offline_client_with(rt, conn.clone());
+    for (k, v) in rows {
+        conn.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO app_sync_keys (kind, key, hlc_wall_ms, hlc_counter, value, local) \
+                 VALUES (4, CAST(?1 AS BLOB), 1, 0, CAST(?2 AS BLOB), 0)",
+                rusqlite::params![k, v],
+            )
+            .unwrap();
+    }
+    (client, dir, conn)
+}
+
+/// A group of `channel` (in `community`) appears in the store, as a join writes it.
+fn group_appears(
+    conn: &Mutex<rusqlite::Connection>,
+    group: [u8; 16],
+    channel: [u8; 16],
+    community: [u8; 16],
+) {
+    conn.lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO app_groups (group_id, kind, target_id, community_id, state, next_seq) \
+             VALUES (?1, 1, ?2, ?3, 2, 1)",
+            rusqlite::params![group.as_slice(), channel.as_slice(), community.as_slice()],
+        )
+        .unwrap();
+}
+
+/// Review I3/I4: a synced mute held for a channel this device did not know is applied when a group of that channel is
+/// first seen, also while sync's status is still `Off` (the engine not started yet).
+#[test]
+fn a_held_mute_applies_when_its_channel_is_first_seen() {
+    let channel = ChannelId([0x6c; 16]);
+    let key = format!("notify.mute.channel.{}", channel.hex());
+    let (client, _dir, conn) = client_holding(&[(&key, "1")]);
+    assert_eq!(
+        client.sync().status(),
+        crate::state::account::SyncStatus::Off
+    );
+    group_appears(&conn, [0x6d; 16], channel.0, [0x6e; 16]);
+    crate::features::sync::group_seen(&client.inner, [0x6d; 16]);
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(client.prefs().get::<String>(&key).as_deref(), Some("1"));
+    assert_eq!(client.sync().setting_records(), 0, "applied, not recorded");
+}
+
+/// Ruling R19: a synced notification mode for a channel and its server, held until the channel is known, applies here.
+#[test]
+fn a_synced_channel_mode_applies_here() {
+    let channel = ChannelId([0x6c; 16]);
+    let community = CommunityId([0x6e; 16]);
+    let ch_mode = format!("notify.channel.{}", channel.hex());
+    let server_mode = format!("notify.community.{}", community.hex());
+    let everyone = format!("notify.everyone.community.{}", community.hex());
+    let (client, _dir, conn) = client_holding(&[
+        (&ch_mode, "mentions"),
+        (&server_mode, "nothing"),
+        (&everyone, "1"),
+    ]);
+    group_appears(&conn, [0x6d; 16], channel.0, community.0);
+    // Sync is on here: the drain does not wait for the first sight's gate.
+    crate::features::sync::group_joined(&client.inner);
+    crate::features::sync::group_seen(&client.inner, [0x6d; 16]);
+    client.sync().settled().blocking_recv().unwrap();
+    let prefs = client.prefs();
+    assert_eq!(prefs.get::<String>(&ch_mode).as_deref(), Some("mentions"));
+    assert_eq!(
+        prefs.get::<String>(&server_mode).as_deref(),
+        Some("nothing")
+    );
+    assert!(crate::features::notify::suppresses_everyone(
+        &prefs, community
+    ));
+}
+
+/// Review minor 2: a merged setting is applied with the value its entry holds when it is written, not the merge's
+/// copy, so a change recorded since (here: the entry moved on to `everything`) is never reverted.
+#[test]
+fn a_merged_setting_is_applied_with_the_value_its_entry_holds_now() {
+    use crate::gateway::frames::Value;
+    let (client, _dir, _conn) = client_holding(&[("notify.default", "everything")]);
+    let changed = Value::Array(vec![Value::Array(vec![
+        Value::Text("notify.default".into()),
+        Value::Text("nothing".into()),
+    ])])
+    .encode();
+    crate::features::sync::on_applied(&client.inner, 4, changed);
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(
+        client.prefs().get::<String>("notify.default").as_deref(),
+        Some("everything")
+    );
+    assert_eq!(client.sync().setting_records(), 0);
 }

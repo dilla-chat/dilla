@@ -159,9 +159,10 @@ pub(super) const K_BACKUP: &str = "k_backup";
 ///   last confirmed upload covered, and the last seal (its stamp and the changes it covered).
 /// - `app_sync_applied` (`ACCOUNT_RECORD_SCHEMA`): the keys of synced settings that became
 ///   applicable outside a merge, drained by `account_sync_take_applied` with the value each holds
-///   then. The `app_groups_known_*_v1` triggers (dropped and created again at every open, so a
-///   later body takes effect on existing stores) fill it when a group row appears or returns from
-///   left (its channel's and community's stored live mutes), and seed the group's and its
+///   then. The `app_groups_known_*_v2` triggers (dropped and created again at every open, so a
+///   later body takes effect on existing stores; v2 replaced v1 to add the notification modes)
+///   fill it when a group row appears or returns from left (its channel's and community's stored
+///   live mutes and notification modes), and seed the group's and its
 ///   threads' read markers from the stored ones.
 /// - `app_blocked_effective` (view, created again at every open): the local block table and
 ///   every live synced block; every block gate reads it.
@@ -617,15 +618,21 @@ DROP TRIGGER IF EXISTS app_sync_group_known_insert;
 DROP TRIGGER IF EXISTS app_sync_group_known_update;
 DROP TRIGGER IF EXISTS app_groups_known_ins_v1;
 DROP TRIGGER IF EXISTS app_groups_known_upd_v1;
-CREATE TRIGGER app_groups_known_ins_v1 AFTER INSERT ON app_groups
+DROP TRIGGER IF EXISTS app_groups_known_ins_v2;
+DROP TRIGGER IF EXISTS app_groups_known_upd_v2;
+CREATE TRIGGER app_groups_known_ins_v2 AFTER INSERT ON app_groups
   WHEN NEW.state <> 4
   BEGIN
     INSERT INTO app_sync_applied (k, v)
       SELECT CAST(key AS TEXT), NULL FROM app_sync_keys
       WHERE kind = 4 AND value IS NOT NULL
-        AND (key = CAST('notify.mute.channel.' || lower(hex(NEW.target_id)) AS BLOB)
+        AND (key IN (CAST('notify.mute.channel.' || lower(hex(NEW.target_id)) AS BLOB),
+                     CAST('notify.channel.' || lower(hex(NEW.target_id)) AS BLOB))
           OR (NEW.community_id IS NOT NULL
-              AND key = CAST('notify.mute.community.' || lower(hex(NEW.community_id)) AS BLOB)))
+              AND key IN (CAST('notify.mute.community.' || lower(hex(NEW.community_id)) AS BLOB),
+                          CAST('notify.community.' || lower(hex(NEW.community_id)) AS BLOB),
+                          CAST('notify.everyone.community.' || lower(hex(NEW.community_id))
+                            AS BLOB))))
       ON CONFLICT (k) DO NOTHING;
     INSERT INTO app_read_state (group_id, last_read_seq, last_read_at)
       SELECT NEW.group_id, hlc_wall_ms, hlc_counter FROM app_sync_keys
@@ -642,15 +649,19 @@ CREATE TRIGGER app_groups_known_ins_v1 AFTER INSERT ON app_groups
           THEN excluded.last_read_at ELSE last_read_at END,
         last_read_seq = MAX(last_read_seq, excluded.last_read_seq);
   END;
-CREATE TRIGGER app_groups_known_upd_v1 AFTER UPDATE OF state ON app_groups
+CREATE TRIGGER app_groups_known_upd_v2 AFTER UPDATE OF state ON app_groups
   WHEN OLD.state = 4 AND NEW.state <> 4
   BEGIN
     INSERT INTO app_sync_applied (k, v)
       SELECT CAST(key AS TEXT), NULL FROM app_sync_keys
       WHERE kind = 4 AND value IS NOT NULL
-        AND (key = CAST('notify.mute.channel.' || lower(hex(NEW.target_id)) AS BLOB)
+        AND (key IN (CAST('notify.mute.channel.' || lower(hex(NEW.target_id)) AS BLOB),
+                     CAST('notify.channel.' || lower(hex(NEW.target_id)) AS BLOB))
           OR (NEW.community_id IS NOT NULL
-              AND key = CAST('notify.mute.community.' || lower(hex(NEW.community_id)) AS BLOB)))
+              AND key IN (CAST('notify.mute.community.' || lower(hex(NEW.community_id)) AS BLOB),
+                          CAST('notify.community.' || lower(hex(NEW.community_id)) AS BLOB),
+                          CAST('notify.everyone.community.' || lower(hex(NEW.community_id))
+                            AS BLOB))))
       ON CONFLICT (k) DO NOTHING;
     INSERT INTO app_read_state (group_id, last_read_seq, last_read_at)
       SELECT NEW.group_id, hlc_wall_ms, hlc_counter FROM app_sync_keys

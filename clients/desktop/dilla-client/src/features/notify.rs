@@ -1042,11 +1042,11 @@ impl Notify {
         total_badge(&self.inner.snapshot(), self.inner.prefs())
     }
 
-    /// A setter's write: the preference, then (for a synced one) its record for the account.
+    /// A setter's write: the preference and (for a synced one) its record for the account, in one step.
     fn write(&self, key: &str, value: Option<&str>) -> Result<(), PrefsError> {
-        write_pref(&self.inner, key, value)?;
-        crate::features::sync::record_pref(&self.inner, key);
-        Ok(())
+        crate::features::sync::write_recorded(&self.inner, key, || {
+            write_pref(&self.inner, key, value)
+        })
     }
 
     /// The device-wide default (the DM list head's menu, `signalSettings.menu.*`).

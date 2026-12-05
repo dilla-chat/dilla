@@ -495,6 +495,19 @@ impl ClientCore {
         })
     }
 
+    /// The value the synced settings entry `key` holds now: `None` for a tombstone or no entry.
+    /// The client applies a merged or queued setting with the value its entry holds when it
+    /// writes it, so a change recorded since is never reverted.
+    pub fn sync_setting_value(&self, key: &str) -> Result<Option<String>, ClientError> {
+        let held = self.read(|c| entry(c, SETTINGS, key.as_bytes()))?;
+        match held.and_then(|(_, _, v)| v) {
+            None => Ok(None),
+            Some(v) => String::from_utf8(v)
+                .map(Some)
+                .map_err(|_| ClientError::new(E_CORE_STORAGE, "app_sync_keys is malformed")),
+        }
+    }
+
     /// Seeds a synced preference this device held before sync was turned on: stored at stamp
     /// `(0, 0)` only when the account has no entry for `key`, so any value set on any device wins
     /// over it; `SETTINGS` becomes dirty. Turning sync on never overwrites the account's settings.
@@ -728,15 +741,23 @@ pub const SYNCED_SETTINGS: &[&str] = &[
     "voice.pttChord",
 ];
 /// Key prefixes that sync: a key is the prefix and at least one more byte.
-pub const SYNCED_SETTING_PREFIXES: &[&str] = &["notify.mute.channel.", "notify.mute.community."];
+/// Each names a channel (`notify.mute.channel.`, `notify.channel.`) or a community (the others) by
+/// the lowercase hex of its 16-byte id; ruling R19 adds the notification modes.
+pub const SYNCED_SETTING_PREFIXES: &[&str] = &[
+    "notify.mute.channel.",
+    "notify.mute.community.",
+    "notify.channel.",
+    "notify.community.",
+    "notify.everyone.community.",
+];
 /// A setting key's and value's caps, as `app_settings`' (`settings.rs`).
 const MAX_SETTING_KEY: usize = 128;
 const MAX_SETTING_VALUE: usize = 1024;
 
 /// Whether `key` is a synced preference. Every other key, the per-device ones among them
 /// (`voice.*` but `pttChord`, `layout.*`, `keys.global*`, `notify.desktop`, `drafts.*`), never
-/// leaves the device.
-fn synced_setting(key: &str) -> bool {
+/// leaves the device. The client records and seeds through this predicate.
+pub fn synced_setting(key: &str) -> bool {
     key.len() <= MAX_SETTING_KEY
         && (SYNCED_SETTINGS.contains(&key)
             || SYNCED_SETTING_PREFIXES
@@ -1121,15 +1142,24 @@ type Pruned = (Vec<u8>, (u64, u64));
 /// A body and the stored keys outside its budget.
 type Selected = (Zeroizing<Vec<u8>>, Vec<Pruned>);
 
-/// Whether a synced-prefix setting names a channel or community this device knows (a group whose
-/// target or community it is); its id is the lowercase hex of 16 bytes.
+/// Whether a synced-prefix setting (a mute or a notification mode) names a channel or community
+/// this device knows (a group whose target or community it is); its id is the lowercase hex of 16
+/// bytes.
 fn known_mute(c: &rusqlite::Connection, key: &str) -> Result<bool, StorageError> {
-    let (column, hex) = if let Some(h) = key.strip_prefix("notify.mute.channel.") {
-        ("target_id", h)
-    } else if let Some(h) = key.strip_prefix("notify.mute.community.") {
-        ("community_id", h)
-    } else {
-        return Ok(false);
+    let channel = ["notify.mute.channel.", "notify.channel."]
+        .iter()
+        .find_map(|p| key.strip_prefix(p));
+    let community = [
+        "notify.mute.community.",
+        "notify.community.",
+        "notify.everyone.community.",
+    ]
+    .iter()
+    .find_map(|p| key.strip_prefix(p));
+    let (column, hex) = match (channel, community) {
+        (Some(h), _) => ("target_id", h),
+        (None, Some(h)) => ("community_id", h),
+        (None, None) => return Ok(false),
     };
     let lower = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
     if hex.len() != 32 || !hex.bytes().all(lower) {

@@ -403,7 +403,12 @@ impl KeyboardSection {
                 }
             }
         } else {
-            voice_keys::set_key(action, chord, cx)
+            // The app's key; recorded for the account (ruling R20) once it is set here.
+            voice_keys::set_key(action, chord, cx).inspect(|()| {
+                if let Some(client) = &self.client {
+                    client.sync().record_key(action, chord);
+                }
+            })
         };
         if let Err(e) = saved {
             log::warn!("keyboard: the voice key was not saved: {e}");

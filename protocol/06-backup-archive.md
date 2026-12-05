@@ -186,7 +186,10 @@ verified (7) = [[user_id (bstr 16), umk_pub (bstr 32), verified (0 / 1), hlc_wal
 Each entry's stamp is the clock tick of the device that made the change, at that device's real time.
 A `null` value is a tombstone (a cleared setting, a lifted block). A device writes only the synced
 settings: `density`, `reduceMotion`, `notify.default`, `notify.sounds`, `notify.sound.voice`,
-`notify.sound.ring`, `keys.mute`, `keys.deafen`, `voice.pttChord`, and keys under `notify.mute.channel.` and `notify.mute.community.`. Per-device
+`notify.sound.ring`, `keys.mute`, `keys.deafen`, `voice.pttChord`, and keys under
+`notify.mute.channel.`, `notify.mute.community.`, `notify.channel.`, `notify.community.` and
+`notify.everyone.community.` (each followed by the lowercase hex of a channel's or community's
+id). Per-device
 settings (other `voice.*`, `layout.*`, `keys.global*`, `notify.desktop`, `drafts.*`) are never
 written, stored or relayed. A key is at most 128 bytes and a value at most 1024.
 
@@ -198,9 +201,9 @@ their encoded sizes fit, emitted in key order, and is deterministic for the same
 tiers, first kept first:
 
 - read markers: groups and threads of groups the device holds; then the others;
-- settings: the exact synced keys; mute keys naming a channel or community the device knows (a
-  group of that channel or community); everything else, including mutes of channels or
-  communities it does not know;
+- settings: the exact synced keys; mute and notification-mode keys naming a channel or community
+  the device knows (a group of that channel or community); everything else, including those of
+  channels or communities it does not know;
 - blocks: the device's own explicit blocks and unblocks; users it has pinned; then the others;
 - verifications: contacts the device has pinned (a pending change included); then the others.
 
@@ -232,9 +235,9 @@ the device's own lists:
   local-only mark on the stored entry, never sent; a newer entry from elsewhere clears it).
 - A verification takes effect as described under Merging, and one for a contact not yet pinned
   when they are pinned.
-- A mute is handed to the client only for a channel or community the device knows (a group of
-  it that it has not left); any other waits at the lowest tier. When such a group appears or
-  returns, its stored live mutes are queued by key, and the client takes them with
+- A mute or notification mode is handed to the client only for a channel or community the device
+  knows (a group of it that it has not left); any other waits at the lowest tier. When such a
+  group appears or returns, its stored live mutes and modes are queued by key, and the client takes them with
   `account_sync_take_applied` after group changes, as it applies what a merge returns; each is
   handed out with the value its entry holds at that moment (`null` once unmuted), so a newer
   change made since is never reverted.

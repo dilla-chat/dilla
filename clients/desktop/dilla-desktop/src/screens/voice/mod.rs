@@ -1345,11 +1345,23 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
         tell_ring(window, &state, client, cx);
         let prefs = client.prefs();
         let v = dilla_client::features::voice_prefs::values::VoiceValues::read(&prefs);
-        let key = v.ptt_chord.map(|chord| (chord, v.ptt_release_ms));
+        // A key synced from another device listens only if it passes D6 here, as one set here does.
+        let key = v
+            .ptt_chord
+            .clone()
+            .filter(|chord| keys::ptt_allowed(chord, cx))
+            .map(|chord| (chord, v.ptt_release_ms));
         set_ptt_key(window, key, cx);
         // Mute and deafen are the device's: an earlier build's keys in this instance's prefs are adopted once (no keymap work on
         // later publishes).
         keys::adopt_from(&prefs, cx);
+        // Mute and deafen keys another device of the account set (ruling R20), bound once per revision.
+        keys::follow_synced(
+            client.serial(),
+            &state.voice_prefs.synced_keys,
+            v.ptt_chord,
+            cx,
+        );
     }
     if ui_mut(window, cx).state.voice.call.phase != CallPhase::Idle
         && state.voice.call.phase == CallPhase::Idle

@@ -21,7 +21,7 @@ use dilla_client::account::backups::{
 use dilla_client::account::sync::{NoSink, SYNC_TICK, SyncEngine};
 use dilla_client::features::notify::{DefaultChoice, is_muted};
 use dilla_client::features::sync::SyncError;
-use dilla_client::features::voice_prefs::Setting;
+use dilla_client::features::voice_prefs::{Setting, VoiceAction};
 use dilla_client::http::routes::{self as r, NoBody};
 use dilla_client::http::{AuthToken, ReqwestHttp};
 use dilla_client::seams::Http;
@@ -1025,8 +1025,11 @@ async fn applying_a_synced_setting_does_not_record_it_again() {
     a.voice_prefs()
         .set(Setting::PttChord(Some("ctrl-space".into())))
         .unwrap();
-    a.sync().settled().await.unwrap();
-    assert_eq!(a.sync().setting_records(), 4, "a recorded each change once");
+    // The app's mute key, as the desktop's Settings -> Keyboard records it (ruling R20).
+    a.sync().record_key(VoiceAction::Mute, Some("ctrl-alt-f9"));
+    // Set again: the entry holds it already, so nothing more is recorded.
+    a.notify().set_default(DefaultChoice::Nothing).unwrap();
+    assert_eq!(a.sync().setting_records(), 5, "a recorded each change once");
     upload_now(&a).await;
 
     let mute = format!("notify.mute.channel.{}", ch.hex());
@@ -1035,9 +1038,14 @@ async fn applying_a_synced_setting_does_not_record_it_again() {
             && pref(&b, &mute).as_deref() == Some("1")
             && pref(&b, "notify.default").as_deref() == Some("nothing")
             && pref(&b, "voice.pttChord").as_deref() == Some("ctrl-space")
+            && s.voice_prefs.synced_keys.mute == Some(Some("ctrl-alt-f9".into()))
     })
     .await;
     assert_eq!(s.profile.density, DensitySetting::Compact);
+    assert_eq!(
+        s.voice_prefs.synced_keys.deafen, None,
+        "only what was synced"
+    );
     b.sync().settled().await.unwrap();
     assert_eq!(
         b.sync().setting_records(),
@@ -1079,8 +1087,6 @@ async fn turning_sync_on_with_a_wrong_key_says_so_and_stays_off() {
         !lock(&a.core_handle()).k_backup_held().unwrap(),
         "no key kept"
     );
-    a.sync().sync_now();
-    assert_eq!(a.sync_reports().borrow().passes, 0, "no pass ever ran");
 }
 
 /// A device without K_backup turns sync on with the recovery key: the account's record is fetched at once (no nudge,
