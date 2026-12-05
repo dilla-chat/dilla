@@ -44,7 +44,7 @@ fn each_suite_reports_the_expected_number_of_cases() {
     // (op 62), `bot_state_changed` (op 63) and `bot_command` (op 64), task 12's `bot_event` (op 65)
     // and task 13's `bot_webhook` and `bot_webhook_ack` (ops 66, 67). Pinned exactly, for the
     // same reason the reject suite is.
-    assert_eq!(run_frames().cases.len(), 44);
+    assert_eq!(run_frames().cases.len(), 45);
     // protocol/04 § Attachments (web-2b task 1): four cases, `stored`, `blob_id` and `open` each,
     // plus `thumb` and `thumb_open` for the one with a thumbnail: 3 + 3 + 5 + 3
     assert_eq!(run_attachment().cases.len(), 14);

@@ -27,6 +27,7 @@ envelope	reaction add in a thread	length
 envelope	text message with a reply and one attachment	cbor
 envelope	text message with a reply and one attachment	commitment
 envelope	text message with a reply and one attachment	length
+frames	account_changed	frame
 frames	afk_away	frame
 frames	afk_away cleared	frame
 frames	bot_catalog	frame

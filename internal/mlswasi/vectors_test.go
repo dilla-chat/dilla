@@ -79,19 +79,20 @@ const envelopeVectors = "../../protocol/vectors/envelope.json"
 // frames 38 -> 41, total 366 -> 369.
 // Bot v2 task 12 adds the bot_event (op 65) frame case and task 13 the bot_webhook and bot_webhook_ack (ops 66/67)
 // frame cases: frames 41 -> 44, total 369 -> 372.
+// Part C sync adds the account_changed (op 13) frame case: frames 44 -> 45, total 372 -> 373.
 var wantSuiteCases = map[string]int{
 	"envelope":   15,
 	"franking":   4,
 	"sframe":     176,
 	"identity":   17,
-	"frames":     44,
+	"frames":     45,
 	"attachment": 14,
 	"rejects":    102,
 }
 
 // wantTotalCases is the sum of the table above: the whole cross-target
 // conformance surface in one number.
-const wantTotalCases = 372
+const wantTotalCases = 373
 
 // The four case names run_identity emits, one per sub-object of identity.json.
 var wantIdentityCases = []string{"account_kind", "credential_identity", "recovery_key", "safety_number", "sas"}
