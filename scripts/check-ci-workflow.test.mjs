@@ -373,7 +373,7 @@ ${goShardMatrix('go')}    steps:
           name: dilla-core-wasi
           path: internal/mlswasi/testdata
       - run: go mod verify
-      - run: go vet $(node scripts/go-shard.mjs roots)
+      - run: roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && go vet $roots
       - run: CGO_ENABLED=0 go build -tags dillapins ./internal/deps
       - run: go test -race github.com/pion/turn/v5/internal/allocation -run '^TestAddPermissionPublishesInitializedTimer$' -count=20
       - run: ${NON_RACE_STEP}
@@ -495,12 +495,12 @@ ${goShardMatrix('go-harness')}    steps:
     runs-on: ubuntu-latest
     steps:
       - run: bash scripts/install-ci-tool.sh golangci-lint
-      - run: golangci-lint run $(node scripts/go-shard.mjs roots)
+      - run: roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && golangci-lint run $roots
 
   go-vuln:
     runs-on: ubuntu-latest
     steps:
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 $(node scripts/go-shard.mjs roots)
+      - run: roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 $roots
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 -scan package -tags dillapins ./internal/deps
 
   go-sqlc:
@@ -1063,7 +1063,9 @@ for (const [job, needle] of [
   ['rust-wasm-node', 'npm run check:schema -w @dilla/media'],
   ['go-harness', goShardCommand('go-harness')],
   ['go-harness', 'name: dilla-testkit'],
-  ['go-lint', 'golangci-lint run $(node scripts/go-shard.mjs roots)'],
+  ['go-lint', 'roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && golangci-lint run $roots'],
+  ['go-checks', 'roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && go vet $roots'],
+  ['go-vuln', 'roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 $roots'],
   ['go-vuln', '-scan package -tags dillapins ./internal/deps'],
   ['go-sqlc', 'sqlc diff'],
   ['go-postgres', 'postgres:18.6-alpine3.24'],
