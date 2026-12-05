@@ -7,34 +7,35 @@ Sign-in
 role number 13
 Devices
 role number 12
-Notifications
+Sync
 role number 11
 role number 10
-Voice
+Notifications
 role number 09
-Keyboard
+Voice
 role number 08
-Appearance
+Keyboard
 role number 07
-Privacy
+Appearance
 role number 06
-Diagnostics
+Privacy
 role number 05
-THE LONG FELLOWSHIP OF THE	NORTHERN HARBOUR
+Diagnostics
 role number 04
 role number 03
-Roles
+THE LONG FELLOWSHIP OF THE	NORTHERN HARBOUR
 role number 02
-Invites
+Roles
 role number 01
-Members
+Invites
 Publish a role panel
-Self-service roles
+Members
 Enter a reaction emoji beside each approved role to include. Leave a role blank to skip	it. The ready bot posts a message in the selected channel.
+Self-service roles
 Bans
-Ownership / Leave
 Text channel
 Choose a channel
+Ownership / Leave
 Publish role panel
 A ready bot installation with the Roles capability is required to publish a panel.
 No roles are self-service yet. Choose them below.

@@ -7,18 +7,19 @@ Sign-in
 crew
 Devices
 Publish a role panel
-Notifications
+Sync
 Enter a reaction emoji beside each approved role to include. Leave a role blank to skip	it. The ready bot posts a message in the selected channel.
+Notifications
 Voice
-Keyboard
 Text channel
 Choose a channel
-Appearance
+Keyboard
 Publish role panel
-Privacy
+Appearance
 A ready bot installation with the Roles capability is required to publish a panel.
-Diagnostics
+Privacy
 No roles are self-service yet. Choose them below.
+Diagnostics
 MIDGARD CREW
 Overview
 Roles
@@ -29,4 +30,3 @@ Channels
 GIFs
 Members
 Self-service roles
-Welcome messages
