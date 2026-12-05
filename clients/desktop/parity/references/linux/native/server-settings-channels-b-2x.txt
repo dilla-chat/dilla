@@ -6,33 +6,33 @@ New category
 Sign-in
 Devices
 No category
-Notifications
+Sync
 #announcements-and-release-notes-for-the-whole-crew-of-the-northern-lights
-Voice
+Notifications
 #general
-Keyboard
-Appearance
-AFK
-Privacy
-Diagnostics
-Text channels for the long winter nights
-MIDGARD CREW OF THE	NORTHERN LIGHTS AND THE	VERY LONG WINTER NIGHTS	SOCIETY
-#dev
-#design
-Overview
-#qa
-Roles
-Invites
 Voice
+Keyboard
+AFK
+Appearance
+Privacy
+Text channels for the long winter nights
+Diagnostics
+#dev
+MIDGARD CREW OF THE	NORTHERN LIGHTS AND THE	VERY LONG WINTER NIGHTS	SOCIETY
+#design
+#qa
+Overview
+Roles
+Voice
+Invites
 Bot
-Music
 Lounge
-Channels
+Music
 Daily standup
+Channels
 GIFs
-Members
 Archive
+Members
 Self-service roles
 Welcome messages
 Join roles
-Moderation log

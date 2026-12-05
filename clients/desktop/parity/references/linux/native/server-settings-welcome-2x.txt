@@ -1,12 +1,13 @@
-Welcome messages
 YOU
-ESC
+Welcome messages
 Profile
-Open Bot settings
+ESC
 Sign-in
-Choose a text channel and the message the bot posts when a member joins.
+Open Bot settings
 Devices
+Choose a text channel and the message the bot posts when a member joins.
 Enable the welcome messages capability on a ready bot installation first.
+Sync
 Create a text channel before configuring welcome messages.
 Notifications
 Load welcome settings

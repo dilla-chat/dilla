@@ -11,15 +11,15 @@ BJ
 with Björn
 Verifi
 Mira · Safety number changed
-Notifications
+Sync
 Open Privacy on both devices. Read the 12 blocks of five digits	to each other in person or on a call you started yourself.
 Lin
 LI
 s with Lin
 Not co
-Voice
+Notifications
 Public key
-Keyboard
+Voice
 Mira
 MI
 with Mira
@@ -30,7 +30,7 @@ Safety
 80982
 01572
 58174
-Appearance
+Keyboard
 21062
 78209
 49289
@@ -38,18 +38,19 @@ Appearance
 99634
 93441
 BLOCKED PEOPLE
-Privacy
+Appearance
 Blocked people
 Copy number
 Show QR code
 Yes, all 12 blocks match
 They are not told. This list is kept on this
-Diagnostics
+Privacy
 device only.
 You haven’t b
-MIDGARD CREW
+Diagnostics
 Close
 Mark as verified
+MIDGARD CREW
 Overview
 Roles
 Invites
@@ -59,4 +60,3 @@ Channels
 GIFs
 Members
 Self-service roles
-Welcome messages

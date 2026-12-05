@@ -1,0 +1,60 @@
+Voice
+YOU
+ESC
+Input, output and processing.
+Profile
+Sign-in
+DEVICES
+Devices
+Input device
+Output device
+Sync
+System default
+System default
+Notifications
+Volume
+100%
+Volume
+100%
+Voice
+Keyboard
+MIC TEST
+Let’s check
+Appearance
+Talk normally. The bar is your level; the white line is where Dilla starts sending your voice. Your	voice plays back so you hear what others hear, so wear headphones.
+Privacy
+Echo cancellation is off: use headphones, or your speakers will feed back into the mic.
+Diagnostics
+-48 dB
+MIDGARD CREW
+-100 dB
+-50
+0 dB
+Overview
+Not testing
+level —
+threshold -48 dB
+Roles
+Invites
+Set sensitivity automatically
+Dilla picks the threshold from your room noise. Turn off to drag the line yourself.
+Bot
+Music
+INPUT MODE
+Channels
+Voice activity
+Push to talk
+GIFs
+Members
+PROCESSING
+Self-service roles
+Noise suppression
+Automatic
+Lightweight
+Off
+Picks the best processor this device can run. Falls back to	RNNoise.
+Welcome messages
+Join roles
+Echo cancellation
+Stops your speakers from feeding back into the mic
+Moderation log

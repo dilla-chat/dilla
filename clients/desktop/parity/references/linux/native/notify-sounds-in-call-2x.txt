@@ -6,28 +6,29 @@ Sign-in
 Notifications
 Devices
 What reaches you, and how.
-Notifications
+Sync
 Midgard Crew
 All
 Mentions
 Nothing
-Voice
+Notifications
 Notify me for
-Keyboard
+Voice
 @everyone and @here
 Notify when someone allowed to use them
-Appearance
+Keyboard
 Desktop notifications
-Privacy
+Appearance
 Blocked by the system. Allow notifications for Dilla in the	system settings.
+Privacy
 Diagnostics
 SOUNDS
-MIDGARD CREW
 Join and leave sounds
-Invites
+MIDGARD CREW
 A short tick when someone else joins or leaves your call
-Members
+Invites
 Ring for calls
-Self-service roles
+Members
 Silent while your status is do not disturb
+Self-service roles
 Ownership / Leave

@@ -75,3 +75,35 @@ members/profile-card
 reactions/emoji-grid
 notify/settings
 notify/settings-b
+# Part C wave 2 (ruling R24, 2026-12-05): the settings nav gained Sync (after Devices), which the retired web client's
+# frame never shows; each settings frame below failed its web gate on the nav column (task-10-report.md, "Golden rebless").
+bot-admin/health-channels
+bot-admin/health-channels-b
+bot-admin/music
+bot-admin/music-b
+diagnostics/section
+diagnostics/section-b
+server-settings/afk
+server-settings/afk-b
+server-settings/channels
+server-settings/danger-b
+server-settings/gifs
+server-settings/gifs-b
+server-settings/invites
+server-settings/invites-b
+server-settings/join-roles-b
+server-settings/overview
+server-settings/overview-b
+user-settings/appearance
+user-settings/appearance-b
+user-settings/devices
+user-settings/devices-b
+user-settings/profile
+user-settings/profile-b
+user-settings/profile-short-wide
+user-settings/profile-short-wide-b
+voice-settings/enhanced-unavailable
+voice-settings/enhanced-unavailable-b
+voice-settings/mic-test-running
+voice-settings/mic-test-running-b
+voice-settings/section

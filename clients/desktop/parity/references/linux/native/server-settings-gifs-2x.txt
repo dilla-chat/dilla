@@ -1,0 +1,30 @@
+GIFs
+YOU
+ESC
+Profile
+GIFs (Giphy)
+Sign-in
+Members can search and send GIFs in this server’s channels.	The key stays on this instance, is never shown again and is	used only to ask Giphy for GIFs. Direct-message GIFs use a	shared server only after a privacy notice and consent.
+Devices
+Sync
+get a key at developers.giphy.com
+Notifications
+giphy api key
+Voice
+Keyboard
+save
+Appearance
+Privacy
+rating
+Diagnostics
+pg-13
+MIDGARD CREW
+Overview
+Roles
+Invites
+Bot
+Music
+Channels
+GIFs
+Members
+Self-service roles

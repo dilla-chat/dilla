@@ -1,23 +1,24 @@
-Welcome messages
 YOU
-ESC
+Welcome messages
 Profile
-Choose a text channel and the message the bot posts when a member joins.
+ESC
 Sign-in
+Choose a text channel and the message the bot posts when a member joins.
+Devices
 Welcome channel
 general
-Devices
-Notifications
+Sync
 Welcome message
+Notifications
 Voice
 Welcome {member} to {server}!
 Keyboard
 Appearance
 Privacy
-Diagnostics
 Available placeholders: {member}, {server}, {channel}.
-MIDGARD CREW
+Diagnostics
 Reload settings
+MIDGARD CREW
 Overview
 Roles
 Invites
@@ -27,7 +28,7 @@ Channels
 GIFs
 Members
 Self-service roles
-Welcome messages
 Not saved yet
 Reset
 Save
+Welcome messages

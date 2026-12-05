@@ -1,0 +1,50 @@
+Invites
+YOU
+ESC
+Anyone with a link can join Midgard Crew.
+Profile
+Sign-in
+Expires after
+Uses
+Devices
+1 hour
+1 day
+7 days
+never
+1
+10
+∞
+Sync
+Make invite link
+Notifications
+Voice
+ACTIVE LINKS — 3
+Keyboard
+expires in 1	hour
+127.0.0.1:45525/i/••••
+10 / 64 uses
+Revoke
+Appearance
+expires in 7	days
+Privacy
+127.0.0.1:45525/i/••••
+0 / 10 uses
+Revoke
+Diagnostics
+expires in 1	hour
+127.0.0.1:45525/i/••••
+0 / 1 uses
+Revoke
+MIDGARD CREW
+Overview
+Roles
+Invites
+Bot
+Music
+Channels
+GIFs
+Members
+Self-service roles
+Welcome messages
+Join roles
+Moderation log

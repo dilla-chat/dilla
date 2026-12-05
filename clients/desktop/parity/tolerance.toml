@@ -45,13 +45,14 @@ colour_max_pct = 0.0
 # card-b 0.1370 -> 0.1340, profile 0.0954 -> 0.0930, profile-b 0.0927 -> 0.0907, short-wide 0.0927 -> 0.0898, short-wide-b
 # 0.1137 -> 0.1101), rounded down. The wedges are a few thousandths of a percent of the frame, under any limit with a
 # margin: `the_profile_card_s_corner_shows_no_band` (members.rs) is what fails on their return.
-[macos_screens."user-settings/profile"]
+# Keyed `native/<golden>` since Part C wave 2 retired their web frames (ruling R24, the Sync nav item); values unchanged.
+[macos_screens."native/user-settings-profile"]
 colour_max_pct = 0.91
-[macos_screens."user-settings/profile-b"]
+[macos_screens."native/user-settings-profile-b"]
 colour_max_pct = 0.72
-[macos_screens."user-settings/profile-short-wide"]
+[macos_screens."native/user-settings-profile-short-wide"]
 colour_max_pct = 1.10
-[macos_screens."user-settings/profile-short-wide-b"]
+[macos_screens."native/user-settings-profile-short-wide-b"]
 colour_max_pct = 1.35
 # The profile card's two screens were retired from their web frames (batch 4, TOLERANCES.md "Retired web frames"): they are
 # compared with their GPUI goldens now, under `native/<golden>`, and these are the limits the release macOS run (47173835760)

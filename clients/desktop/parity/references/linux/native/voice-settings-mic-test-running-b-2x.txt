@@ -1,0 +1,61 @@
+Voice
+YOU
+ESC
+Input, output and processing.
+Profile
+Sign-in
+DEVICES
+Devices
+Input device
+Output device
+Sync
+System default
+System default
+Notifications
+Volume
+100%
+Volume
+100%
+Voice
+Keyboard
+MIC TEST
+Stop testing
+Appearance
+Talk normally. The bar is your level; the white line is where Dilla starts sending your voice. Your	voice plays back so you hear what others hear, so wear headphones.
+Privacy
+-50 dB
+Diagnostics
+-100 dB
+-50
+0 dB
+MIDGARD CREW
+Too quiet to send
+level -100 dB
+threshold -50 dB
+Overview
+Roles
+Set sensitivity automatically
+Drag the white line on the meter to set the threshold.
+Invites
+Bot
+INPUT MODE
+Music
+Voice activity
+Push to talk
+Channels
+GIFs
+PROCESSING
+Members
+Noise suppression
+Automatic
+Lightweight
+Off
+Self-service roles
+Lower CPU, removes less
+Welcome messages
+Echo cancellation
+Stops your speakers from feeding back into the mic
+Join roles
+Automatic gain control
+Moderation log
+Evens out loud and quiet speech

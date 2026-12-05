@@ -8,8 +8,9 @@ Choose a text channel and the message the bot posts when a member joins.
 Devices
 Enable the welcome messages capability on a ready bot installation first.
 Create a text channel before configuring welcome messages.
-Notifications
+Sync
 Load welcome settings
+Notifications
 Voice
 Keyboard
 Appearance
@@ -27,4 +28,3 @@ Members
 Self-service roles
 Welcome messages
 Join roles
-Moderation log

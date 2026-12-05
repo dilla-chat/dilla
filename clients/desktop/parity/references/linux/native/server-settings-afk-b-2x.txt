@@ -1,0 +1,40 @@
+Overview
+YOU
+ESC
+Valhalla Late Night Voice Hangout
+Profile
+Sign-in
+Server name
+Valhalla Late Night Voic
+Up to 255 characters (fewer for some letters). Everyone in	the server, and the host, can read it.
+Devices
+Sync
+Inactive timeout
+1m
+5m
+15m
+30m
+1h
+Idle computers in voice move to AFK after
+Notifications
+Leave server
+Voice
+Leave
+You can rejoin with a new invite
+Keyboard
+Appearance
+Privacy
+Diagnostics
+VALHALLA LATE NIGHT VOICE	HANGOUT
+Overview
+Roles
+Invites
+Bot
+Music
+Channels
+GIFs
+Members
+Self-service roles
+Welcome messages
+Join roles
+Moderation log
