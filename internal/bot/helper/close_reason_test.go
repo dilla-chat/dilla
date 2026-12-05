@@ -59,6 +59,44 @@ func TestPlainCloseLogsShutdown(t *testing.T) {
 	}
 }
 
+// exitExchange is an okExchange that reports a chosen exit.
+type exitExchange struct {
+	okExchange
+	status string
+}
+
+func (e *exitExchange) exit() string { return e.status }
+
+// Only a clean shutdown (reason shutdown and a zero exit) is routine; every other close stays an error.
+func TestClosedLogLevel(t *testing.T) {
+	cases := []struct {
+		name, status, reason, level string
+	}{
+		{"clean shutdown", "exit status 0", ReasonShutdown, "level=INFO"},
+		{"shutdown nonzero exit", "exit status 101", ReasonShutdown, "level=ERROR"},
+		{"shutdown signal exit", "signal: killed", ReasonShutdown, "level=ERROR"},
+		{"shutdown exit unknown", "unknown", ReasonShutdown, "level=ERROR"},
+		{"shutdown still running", "running", ReasonShutdown, "level=ERROR"},
+		{"other reason clean exit", "exit status 0", ReasonPassUnready, "level=ERROR"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			c := newLoggedClient(&out, &exitExchange{status: tc.status}, time.Second)
+			if tc.reason == ReasonShutdown {
+				_ = c.Close()
+			} else {
+				_ = c.CloseWithReason(tc.reason)
+			}
+			line := out.String()
+			if !strings.Contains(line, tc.level) || !strings.Contains(line, `msg="bot native helper closed"`) ||
+				!strings.Contains(line, "reason="+tc.reason) || !(strings.Contains(line, `exit="`+tc.status+`"`) || strings.Contains(line, "exit="+tc.status+"\n")) {
+				t.Fatalf("want %s with reason and exit attrs, got %q", tc.level, line)
+			}
+		})
+	}
+}
+
 func TestTransferInvalidLogsClose(t *testing.T) {
 	var out bytes.Buffer
 	x := &okExchange{handler: func(protocol.HelperOperation) (protocol.HelperResponse, error) {
