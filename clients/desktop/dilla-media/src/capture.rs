@@ -162,20 +162,26 @@ impl Worker {
         effective
     }
 
-    /// Empties the ring, processes every whole 10 ms frame.
-    fn drain(&mut self) {
+    /// Processes every whole 10 ms frame of what the ring held when it was called; answers whether more is waiting.
+    /// Only that much: a device that delivers faster than the chain processes (ALSA's null device never paces; a slow
+    /// machine falls behind real time) never empties the ring, and an unbounded drain then never returned to read the
+    /// control messages, so a [`Msg::Stop`] went unread and the microphone's drop waited on this thread for good.
+    fn drain(&mut self) -> bool {
         if let Some(stream) = &self.stream {
             self.config.apm.set_capture_latency_ms(stream.latency_ms());
         }
         let mut chunk = [0i16; FRAME_SAMPLES];
-        loop {
-            let n = self.ring.pop(&mut chunk);
+        let mut left = self.ring.len();
+        while left > 0 {
+            let n = self.ring.pop(&mut chunk[..left.min(FRAME_SAMPLES)]);
             if n == 0 {
                 break;
             }
+            left -= n;
             self.pending.extend_from_slice(&chunk[..n]);
             self.frames_out();
         }
+        !self.ring.is_empty()
     }
 
     fn frames_out(&mut self) {
@@ -220,8 +226,18 @@ impl Worker {
     }
 
     fn run(mut self, rx: mpsc::Receiver<Msg>) {
+        let mut behind = false;
         loop {
-            match rx.recv_timeout(TICK) {
+            // Behind (samples left after a drain): the control messages are read without waiting, and the drain goes on.
+            let msg = if behind {
+                rx.try_recv().map_err(|e| match e {
+                    mpsc::TryRecvError::Empty => mpsc::RecvTimeoutError::Timeout,
+                    mpsc::TryRecvError::Disconnected => mpsc::RecvTimeoutError::Disconnected,
+                })
+            } else {
+                rx.recv_timeout(TICK)
+            };
+            match msg {
                 Ok(Msg::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Ok(Msg::Lost(g))
@@ -253,7 +269,7 @@ impl Worker {
                     let _ = reply.send(result);
                 }
             }
-            self.drain();
+            behind = self.drain();
         }
     }
 }

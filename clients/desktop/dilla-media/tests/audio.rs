@@ -664,6 +664,50 @@ fn a_stalled_consumer_never_blocks_the_capture_callback() {
     assert_eq!(switching.join().unwrap().unwrap(), NoiseMode::Enhanced);
 }
 
+/// PR #230's CI flake: a device that delivers faster than the chain processes (ALSA's null device on the CI runner
+/// never paces; a slow machine running behind real time) kept the worker in its drain for good, so it never read the
+/// stop and the microphone's drop (a call's leave) waited on it forever. The worker still stops at once.
+#[test]
+fn a_microphone_faster_than_its_chain_still_stops() {
+    let _cpu = CPU_HEAVY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let host = Fake::new();
+    let mut mic = Mic::open_with(
+        config(&host, Apm::default(), embedded()),
+        None,
+        NoiseMode::Standard,
+    )
+    .unwrap();
+    let mut frames = mic.take_frames().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let pusher = {
+        let (host, stop) = (host.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let frame = Noise(9).frame(500.0);
+            while !stop.load(Ordering::SeqCst) {
+                host.push(&frame);
+            }
+        })
+    };
+    assert!(
+        !collect(&mut frames, 10 * FRAME_SAMPLES).is_empty(),
+        "the chain runs"
+    );
+    let (dropped_tx, dropped) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(mic);
+        let _ = dropped_tx.send(());
+    });
+    let stopped = dropped.recv_timeout(Duration::from_secs(3)).is_ok();
+    stop.store(true, Ordering::SeqCst);
+    pusher.join().unwrap();
+    assert!(
+        stopped,
+        "the microphone's drop waited on a worker that never left its drain"
+    );
+}
+
 #[test]
 fn the_playout_callback_never_waits_for_a_pusher() {
     let _cpu = CPU_HEAVY
