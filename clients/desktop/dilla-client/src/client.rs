@@ -137,6 +137,8 @@ enum Update {
     Structure,
     /// `community_changed` (op 54) named this community: the structure is read again, and only this community's privacy.
     StructureOf(CommunityId),
+    /// A structure read failed: the privacy it was to read (`None`: every community's) is owed again.
+    StructureFailed(Option<HashSet<CommunityId>>),
     /// A leave or delete of this community went through ([`Inner::list_written`]).
     ListWritten(CommunityId),
     /// A structure read ended: its start's number ([`StructureOrder::start`]) and what it read.
@@ -231,6 +233,9 @@ struct Loaded {
     /// The channels each community's `@everyone` overwrite hides, for a community whose roles and overwrites were read
     /// (a refused or failed read leaves the community out: its channels keep what the list showed).
     private: HashMap<CommunityId, HashSet<ChannelId>>,
+    /// The communities this read was asked to read privacy for (`None`: every one), so a read that does not land can
+    /// give them back ([`Publisher::privacy_unread`]).
+    due: Option<HashSet<CommunityId>>,
 }
 
 /// Sets `private` on the loaded channels: from this read where it succeeded, else what `before` held for the channel.
@@ -1476,6 +1481,7 @@ async fn load_structure(
         channels,
         members,
         private,
+        due: privacy.cloned(),
     })
 }
 
@@ -2074,19 +2080,19 @@ impl Publisher {
                     }
                     Update::Structure => {
                         structure = true;
-                        // A read nothing scoped asks for: every community's privacy is read again.
-                        self.privacy_due = None;
+                        self.note_structure(None);
                     }
                     Update::StructureOf(community) => {
                         structure = true;
-                        if let Some(due) = &mut self.privacy_due {
-                            due.insert(community);
-                        }
+                        self.note_structure(Some(community));
+                    }
+                    Update::StructureFailed(due) => {
+                        self.privacy_unread(due);
                     }
                     Update::ListWritten(c) => self.list_written(c),
                     Update::Loaded(seq, loaded) => {
-                        if self.structure.lands(seq) {
-                            self.on_loaded(*loaded).await;
+                        if self.on_structure_read(seq, *loaded).await {
+                            structure = true;
                         }
                     }
                     Update::Focus(channel) => {
@@ -2291,6 +2297,8 @@ impl Publisher {
                 self.state.ring.afk_stale = self.state.ring.afk.keys().copied().collect();
                 self.after_ready(&info);
                 self.removals_due = true;
+                // A change made while the connection was down, and a community first seen now, owe their lock.
+                self.note_structure(None);
                 true
             }
             ConnectionEvent::Down => {
@@ -2494,8 +2502,13 @@ impl Publisher {
             }
             #[cfg(feature = "testing")]
             structure_faults::held(device).await;
-            if let Ok(loaded) = load_structure(&api, due.as_ref()).await {
-                let _ = updates.send(Update::Loaded(seq, Box::new(loaded)));
+            match load_structure(&api, due.as_ref()).await {
+                Ok(loaded) => {
+                    let _ = updates.send(Update::Loaded(seq, Box::new(loaded)));
+                }
+                Err(_) => {
+                    let _ = updates.send(Update::StructureFailed(due));
+                }
             }
         });
     }
@@ -2533,6 +2546,43 @@ impl Publisher {
         self.structure.written();
         if let Some(listed) = &mut self.listed {
             listed.remove(&community);
+        }
+    }
+
+    /// A structure change to read: `None` is nothing scoped (every community's privacy is owed), `Some` one community
+    /// an op 54 named (owed on top of what already is).
+    fn note_structure(&mut self, scope: Option<CommunityId>) {
+        match scope {
+            None => self.privacy_due = None,
+            Some(community) => {
+                if let Some(due) = &mut self.privacy_due {
+                    due.insert(community);
+                }
+            }
+        }
+    }
+
+    /// The privacy of a read that did not land (or failed) is owed again: its set joins the one owed, a full read's
+    /// makes every community owed. Answers whether anything is owed.
+    fn privacy_unread(&mut self, due: Option<HashSet<CommunityId>>) -> bool {
+        match (due, &mut self.privacy_due) {
+            (None, owed) => *owed = None,
+            (Some(set), Some(owed)) => owed.extend(set),
+            (Some(_), None) => {}
+        }
+        self.privacy_due
+            .as_ref()
+            .is_none_or(|owed| !owed.is_empty())
+    }
+
+    /// A structure read ended: it lands unless a newer one has. Answers whether the structure is to be read again (a
+    /// read that did not land owes its privacy).
+    async fn on_structure_read(&mut self, seq: u64, loaded: Loaded) -> bool {
+        if self.structure.lands(seq) {
+            self.on_loaded(loaded).await;
+            false
+        } else {
+            self.privacy_unread(loaded.due)
         }
     }
 

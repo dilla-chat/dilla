@@ -37,6 +37,7 @@ fn a_structure_read_that_could_not_read_privacy_keeps_the_lock() {
         members: HashMap::new(),
         // Community `a` was read: only 11 is private now. Community `b`'s read failed.
         private: HashMap::from([(a, HashSet::from([ChannelId([11; 16])]))]),
+        due: None,
     };
     carry_private(&before, &mut loaded);
     let flags: Vec<bool> = loaded.channels.iter().map(|c| c.private).collect();
@@ -390,6 +391,84 @@ async fn a_structure_read_fetches_privacy_only_for_the_communities_named() {
     );
     assert_eq!(read(Some(&named)).await.len(), 1, "the named one is read");
     assert_eq!(read(None).await.len(), 1, "a ready reads every community");
+}
+
+fn named(ids: &[u8]) -> Option<HashSet<CommunityId>> {
+    Some(ids.iter().map(|i| CommunityId([*i; 16])).collect())
+}
+
+/// A ready reads every community's privacy again: a change made while the connection was down, and a community first
+/// seen on the ready, would otherwise keep a wrong or missing lock.
+#[tokio::test]
+async fn a_ready_owes_every_communitys_privacy() {
+    let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher();
+    p.privacy_due = named(&[]);
+    p.note_structure(Some(CommunityId([1; 16])));
+    assert_eq!(p.privacy_due, named(&[1]), "an op 54 names one community");
+    assert!(p.on_connection(ConnectionEvent::Ready(Box::new(bare_ready()))));
+    assert_eq!(p.privacy_due, None, "a ready owes every community");
+}
+
+/// An unscoped change owes every community; op 54s coalesce into one set, and name nothing once all are owed.
+#[tokio::test]
+async fn structure_changes_coalesce_into_what_privacy_is_owed() {
+    let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher();
+    assert_eq!(p.privacy_due, None, "the first read reads every community");
+    p.privacy_due = named(&[]);
+    p.note_structure(Some(CommunityId([1; 16])));
+    p.note_structure(Some(CommunityId([2; 16])));
+    p.note_structure(Some(CommunityId([1; 16])));
+    assert_eq!(p.privacy_due, named(&[1, 2]));
+    p.note_structure(None);
+    assert_eq!(p.privacy_due, None, "an unscoped change owes them all");
+    p.note_structure(Some(CommunityId([3; 16])));
+    assert_eq!(p.privacy_due, None, "naming one adds nothing to all");
+}
+
+fn loaded_due(due: Option<HashSet<CommunityId>>) -> Loaded {
+    Loaded {
+        communities: Vec::new(),
+        channels: Vec::new(),
+        members: HashMap::new(),
+        private: HashMap::new(),
+        due,
+    }
+}
+
+/// A read that does not land (a newer one landed first, or this account's own leave bumped the order) gives its privacy
+/// back, and asks for a read again; one that lands does not.
+#[tokio::test]
+async fn a_rejected_read_owes_its_privacy_again() {
+    let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher();
+    p.privacy_due = named(&[]);
+    let (old, new) = (p.structure.start(), p.structure.start());
+    assert!(!p.on_structure_read(new, loaded_due(named(&[]))).await);
+    assert!(
+        p.on_structure_read(old, loaded_due(named(&[7]))).await,
+        "the older read was rejected: its community is owed, so read again"
+    );
+    assert_eq!(p.privacy_due, named(&[7]));
+    // An own leave bumps the order: the read in flight is rejected too.
+    let started = p.structure.start();
+    p.list_written(CommunityId([9; 16]));
+    assert!(p.on_structure_read(started, loaded_due(None)).await);
+    assert_eq!(
+        p.privacy_due, None,
+        "a rejected full read owes every community"
+    );
+}
+
+/// A read that fails gives its set back too; a full one owes every community.
+#[tokio::test]
+async fn a_failed_read_owes_its_privacy_again() {
+    let (mut p, _rx, _state_rx, _core, _engine) = offline_publisher();
+    p.privacy_due = named(&[4]);
+    assert!(p.privacy_unread(named(&[5])));
+    assert_eq!(p.privacy_due, named(&[4, 5]), "its set joins what is owed");
+    assert!(p.privacy_unread(None));
+    assert_eq!(p.privacy_due, None, "a failed full read owes all");
+    p.privacy_due = named(&[]);
+    assert!(!p.privacy_unread(named(&[])), "nothing named, nothing owed");
 }
 
 fn offline_link(engine: Arc<Engine>, updates: mpsc::UnboundedSender<Update>) -> Arc<Link> {
@@ -1112,6 +1191,7 @@ async fn a_stale_read_after_an_own_leave_tells_no_removal() {
         channels: Vec::new(),
         members: HashMap::new(),
         private: HashMap::new(),
+        due: None,
     };
     // The server is listed; a read starts; the leave runs and ends; then the read lands.
     let first = p.structure.start();
