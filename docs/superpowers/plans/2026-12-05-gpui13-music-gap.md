@@ -160,6 +160,53 @@ Jonas, live on 2026-12-05, with a screenshot: after `/play`, the `query-or-url` 
 - [ ] Re-bless only the goldens this changes, and prove each diff is only the caret.
 - [ ] Commit `desktop: a command's argument chip shows its caret`.
 
+### Task 7: Voice activity sends nothing between words, as the web app did (opus build, opus review)
+
+Jonas, live on 2026-12-05: "we hear noise from the keyboards without the other person lighting up as sending. We
+shouldnt send all the time … We need to fix it properly. It worked before in the web version."
+
+Both people run alpha.12 in voice activity mode. Keyboard clicks and constant background get through, unchanged since
+before alpha.12.
+
+**Root cause** (investigated at the tag `desktop-gpui-v0.2.0-alpha.12`):
+- alpha.12 ported only the web client's *level* gate (`dilla-media/src/gate.rs`), whose auto line is floor + 15 dB,
+  holding 300 ms. Real key clicks are over that line, and typing faster than every 300 ms keeps it open, so the room
+  goes out between clicks too.
+- The web client's primary gate was **RNNoise's voice probability**: `packages/media/src/audio/gate.ts` `VoiceGate`
+  opens at ≥ 0.6, stays while ≥ 0.3, and closes after 300 ms under 0.3. It runs on every frame with a 20 ms onset delay
+  (`rnnoise-worklet.ts:141-164`, `onset-gate.ts`), with the level gate in series after it (`DillaInputStage`).
+  - It ran in voice activity whatever the noise setting, and failed closed until the model loaded.
+  - For Enhanced it used `lookahead-gate.ts`.
+- The desktop has no counterpart.
+- T7's tests used clicks 5 dB *under* the line (room.rs ~3530, tests/call.rs ~1410), so they could not see this.
+
+**Files:**
+- `clients/desktop/dilla-media/src/gate.rs`, `noise.rs`, `capture.rs` and `room.rs` (`InputStage`).
+- `Cargo.toml` / `Cargo.lock`: add `nnnoiseless`, the pure-Rust RNNoise port (BSD-3), for the per-frame voice
+  probability.
+- Tests in `dilla-media/src/` (gate tests) and `dilla-media/tests/call.rs`.
+
+- [ ] Red tests, through the production path (`call_options(VoiceValues::default())`, `Mic::Pcm` through the same
+  `Feeder`/`InputStage` as a device):
+  - Room noise at −60 dB, plus key clicks every 120 ms: 2-3 ms impulses peaking near −10 dBFS, i.e. **over** the level
+    line. The receiver gets ≥ 95 % empty/DTX frames and no decoded audio with content.
+  - Then a voiced speech recording (a short test fixture, not a sine): it is sent, and resumes within the onset delay
+    plus one frame.
+  - A unit test of the same clicks through `Feeder::frame`.
+  - Fail closed: before the voice model is ready, voice activity sends nothing.
+  - Push to talk still bypasses every gate.
+- [ ] Implement the web `VoiceGate` (0.6 / 0.3 / 300 ms, 20 ms onset delay) ahead of the existing level gate, in
+  series, with the same values as `gate.ts` / `onset-gate.ts`, cited in comments. The voice probability runs in voice
+  activity for every noise setting:
+  - **Lightweight/Off:** after the libwebrtc suppressor.
+  - **Enhanced (DeepFilterNet):** on the raw frame with the lookahead behaviour of `lookahead-gate.ts`.
+  - Resample to RNNoise's 48 kHz/480-sample frames as needed. No allocation per frame on the audio thread.
+- [ ] The own speaking indicator stays as it is unless a test shows it lit while the gate is closed. Never log audio
+  content.
+- [ ] Run the dilla-media tests and the call e2e (narrow targets, `CARGO_BUILD_JOBS=2`), then clippy and `cargo deny`
+  (or the repo's licence check) for the new crate.
+- [ ] Commit `media: voice activity gates on speech, as the web app did, so key clicks and the room are not sent`.
+
 ### Task 4: Release notes, user docs, ci:local, push (controller)
 
 - [ ] `docs/deploy/releases/v0.1.0-gpui13.md`, with no migration. The desktop is unchanged unless other work joins.
