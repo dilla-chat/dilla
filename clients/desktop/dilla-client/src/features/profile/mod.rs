@@ -322,6 +322,7 @@ impl Profile {
                     key,
                     Some(value),
                     crate::features::sync::now_ms(),
+                    None,
                 )
                 .map(|r| r == crate::features::sync::Recorded::Yes)
             })

@@ -1447,3 +1447,92 @@ fn a_refused_record_is_tried_again_on_the_next_drain() {
     drain();
     assert_eq!(client.sync().setting_records(), 1, "nothing more recorded");
 }
+
+/// Sets the device clock `ahead_ms` past now (a merge from a device slightly ahead) and answers that wall.
+fn clock_ahead(conn: &Mutex<rusqlite::Connection>, ahead_ms: u64) -> u64 {
+    let wall = wall_ms() + ahead_ms;
+    conn.lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO app_sync_clock (k, wall_ms, counter) VALUES ('hlc', ?1, 0) \
+             ON CONFLICT (k) DO UPDATE SET wall_ms = excluded.wall_ms, counter = 0",
+            [i64::try_from(wall).unwrap()],
+        )
+        .unwrap();
+    wall
+}
+
+/// Review round 5 (minor 1): this device's own record, stamped by a clock a merge raised slightly ahead, is not
+/// another device's later change: the next change of the key, made before that stamp and recorded after it, is
+/// recorded and kept.
+#[test]
+fn an_own_record_stamped_ahead_does_not_supersede_the_next_change() {
+    let (client, _dir, conn) = syncing_client_holding(&[]);
+    let ahead = clock_ahead(&conn, 50);
+    client
+        .notify()
+        .set_default(crate::features::notify::DefaultChoice::Everything)
+        .unwrap();
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(client.sync().setting_records(), 1);
+    // The next change is made before the first record's stamp; its record runs once that stamp is past.
+    let core = client.inner.engine().core().clone();
+    let held = core.lock().unwrap();
+    let notify = client.notify();
+    assert!(returns_soon(move || {
+        notify
+            .set_default(crate::features::notify::DefaultChoice::Nothing)
+            .unwrap();
+    }));
+    while wall_ms() <= ahead {
+        std::hint::spin_loop();
+    }
+    drop(held);
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(client.sync().setting_records(), 2, "recorded");
+    assert_eq!(
+        entry_value(&client, "notify.default").as_deref(),
+        Some("nothing")
+    );
+    assert_eq!(
+        client.prefs().get::<String>("notify.default").as_deref(),
+        Some("nothing"),
+        "kept"
+    );
+}
+
+/// Review round 5 (minor 2): a setter whose preference write fails does not count as a newer change: an earlier
+/// change of the key, waiting for a retry, is still recorded.
+#[test]
+fn a_failed_write_does_not_supersede_a_waiting_record() {
+    let (client, _dir, conn) = syncing_client_holding(&[]);
+    let rename = |from: &str, to: &str| {
+        conn.lock()
+            .unwrap()
+            .execute(&format!("ALTER TABLE {from} RENAME TO {to}"), [])
+            .unwrap();
+    };
+    rename("app_sync_keys", "app_sync_keys_away");
+    client
+        .notify()
+        .set_default(crate::features::notify::DefaultChoice::Everything)
+        .unwrap();
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(client.inner.sync_applier().retries_waiting(), 1);
+    assert_eq!(
+        crate::features::sync::write_recorded(
+            &client.inner,
+            "notify.default",
+            || Err::<(), ()>(())
+        ),
+        Err(())
+    );
+    rename("app_sync_keys_away", "app_sync_keys");
+    crate::features::sync::group_joined(&client.inner);
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(
+        entry_value(&client, "notify.default").as_deref(),
+        Some("everything"),
+        "the waiting change is recorded"
+    );
+}

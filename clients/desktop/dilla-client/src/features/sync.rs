@@ -122,6 +122,7 @@ impl Sync {
         let key = VoiceKeys::pref_key(action);
         let set_ms = now_ms();
         let seq = mark_pending(&self.inner, key);
+        made(&self.inner, key, seq);
         // After the mark: an apply that passed its pending check published its key before this (it publishes under the
         // pending lock), so the desktop sees this local set as the newer.
         self.inner.publish(move |s| {
@@ -434,12 +435,14 @@ impl Applier {
     }
 }
 
-/// [`Applier::pending`]: the newest mark per key still waiting for its record, the newest mark per key ever (never
-/// cleared: one per synced key this device changed), and the last mark handed out.
+/// [`Applier::pending`]: the newest mark per key still waiting for its record, the newest mark per key of a change
+/// actually made (its write succeeded), the wall of this device's own last record per key (both never cleared: one per
+/// synced key this device changed), and the last mark handed out.
 #[derive(Default)]
 struct PendingRecords {
     keys: std::collections::HashMap<String, u64>,
     newest: std::collections::HashMap<String, u64>,
+    own_wall: std::collections::HashMap<String, u64>,
     last: u64,
 }
 
@@ -449,8 +452,22 @@ fn mark_pending(inner: &Inner, key: &str) -> u64 {
     pending.last += 1;
     let seq = pending.last;
     pending.keys.insert(key.to_owned(), seq);
-    pending.newest.insert(key.to_owned(), seq);
     seq
+}
+
+/// The change marked `seq` of `key` was made (its write succeeded): an earlier change of the key is superseded by it.
+fn made(inner: &Inner, key: &str, seq: u64) {
+    let mut pending = lock(&inner.sync_applier().pending);
+    let newest = pending.newest.entry(key.to_owned()).or_default();
+    *newest = (*newest).max(seq);
+}
+
+/// The wall of this device's own last record of `key`, if it recorded one.
+fn own_wall(inner: &Inner, key: &str) -> Option<u64> {
+    lock(&inner.sync_applier().pending)
+        .own_wall
+        .get(key)
+        .copied()
 }
 
 /// Whether a newer change of `key` than the one marked `order` was made here since.
@@ -549,6 +566,7 @@ pub(crate) fn write_recorded<E>(
     };
     match written {
         Ok(value) => {
+            made(inner, key, seq);
             enqueue(
                 inner,
                 Job::Record(Record {
@@ -585,7 +603,18 @@ async fn record(inner: &Arc<Inner>, r: Record) {
         let recorded = if changed_since(&me, &job.key, job.order) {
             Ok(Recorded::No)
         } else {
-            record_in(c, &job.key, job.value.as_deref(), job.set_ms)
+            let own = own_wall(&me, &job.key);
+            record_in(c, &job.key, job.value.as_deref(), job.set_ms, own).and_then(|r| {
+                // The stamp of this device's own record, which never supersedes this device's next change.
+                if r == Recorded::Yes
+                    && let Some(wall) = c.sync_setting_wall(&job.key)?
+                {
+                    lock(&me.sync_applier().pending)
+                        .own_wall
+                        .insert(job.key.clone(), wall);
+                }
+                Ok(r)
+            })
         };
         // Cleared while the core is held: an apply reads the entry under it, so it sees the record or the mark.
         if let Some(seq) = job.seq {
@@ -631,20 +660,23 @@ pub(crate) enum Recorded {
 /// does not hold that value already (no entry reads as cleared). An entry stamped after `set_ms` but no later than now
 /// is another device's later change, merged meanwhile: it wins ([`Recorded::Superseded`]). An entry stamped beyond now
 /// is a skewed clock's (at most the 24 h the merge admits), not a later change: the change is recorded and wins (the
-/// device clock ticks above that stamp, ruling R13), so a skewed device never reverts this one's changes. The
-/// appearance setters run it in the core call that writes their setting.
+/// device clock ticks above that stamp, ruling R13), so a skewed device never reverts this one's changes. Nor does
+/// this device's own last record of the key (its wall `own_wall`), stamped by a clock a merge raised ahead: that is an
+/// earlier change of this device, not another device's later one. The appearance setters run it in the core call that
+/// writes their setting.
 pub(crate) fn record_in(
     c: &mut ClientCore,
     key: &str,
     value: Option<&str>,
     set_ms: u64,
+    own_wall: Option<u64>,
 ) -> Result<Recorded, ClientError> {
     if !is_synced(key) || !c.k_backup_held()? || c.sync_setting_value(key)?.as_deref() == value {
         return Ok(Recorded::No);
     }
     let now = now_ms();
     if c.sync_setting_wall(key)?
-        .is_some_and(|wall| set_ms < wall && wall <= now)
+        .is_some_and(|wall| set_ms < wall && wall <= now && Some(wall) != own_wall)
     {
         return Ok(Recorded::Superseded);
     }
