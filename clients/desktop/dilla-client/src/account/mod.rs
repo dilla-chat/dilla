@@ -10,6 +10,7 @@
 
 pub mod backups;
 pub mod keypackages;
+pub mod sync;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -18,10 +19,12 @@ use std::time::Duration;
 use tokio::task::AbortHandle;
 
 use crate::client::Inner;
-use crate::sync::api::{Api, CoreHandle};
+use crate::state::account::{SyncReport, SyncStatus};
+use crate::sync::api::{Api, CoreHandle, try_core};
 
 use backups::{AfterReady, BackupError, Live};
 use keypackages::Limits;
+use sync::{SyncEngine, SyncSink};
 
 /// controller.ts `DiagnosticsState['keyPackages']`: what Diagnostics shows of the last publish.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -81,6 +84,11 @@ pub(crate) struct Upkeep {
     /// A ready was seen: a later one is a reconnect, whose key-package count is read from the server (controller.ts
     /// `keyPackagesRecheck`).
     seen_ready: AtomicBool,
+    /// The account record's sync engine (Part C wave 2), started by the first ready pass of a device that holds
+    /// K_backup; `None` on a device without it (sync off).
+    sync: Mutex<Option<SyncEngine>>,
+    /// The engine's status and counters, kept across engines (a stop, a later start).
+    sync_report: tokio::sync::watch::Sender<SyncReport>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -115,6 +123,8 @@ impl Upkeep {
             confirmed_root: Mutex::default(),
             root_mismatch: AtomicBool::new(false),
             seen_ready: AtomicBool::new(false),
+            sync: Mutex::default(),
+            sync_report: tokio::sync::watch::channel(SyncReport::default()).0,
             #[cfg(test)]
             panic_next: AtomicBool::new(false),
         })
@@ -131,6 +141,10 @@ impl Upkeep {
         if let Some(t) = lock(&self.kp).retry.take() {
             t.abort();
         }
+        if let Some(engine) = lock(&self.sync).take() {
+            // Reports `Off`; a pass that ends after it writes nothing.
+            engine.stop();
+        }
     }
 
     fn stopped(&self) -> bool {
@@ -140,17 +154,18 @@ impl Upkeep {
     /// controller.ts `onReady`'s backup steps ([`backups::after_ready`]: ensure, refresh the own device list, repair
     /// only a listed device). A root mismatch is recorded (a later success clears it), and every failure is kept in
     /// [`BackupStatus`] for the UI, never dropped; the next ready tries again.
-    async fn ready_pass(&self) -> Result<AfterReady, BackupError> {
+    async fn ready_pass(&self, sink: Arc<dyn SyncSink>) -> Result<AfterReady, BackupError> {
         if self.stopped() {
             return Err(BackupError::Core("E_SYNC_STOPPED".into()));
         }
-        let port = Live {
-            core: &self.core,
-            api: &self.api,
-            user: self.user,
-            device: self.device,
-        };
+        let port = self.live();
         let pass = backups::after_ready(&port, &self.confirmed_root).await;
+        if matches!(pass.outcome, Ok(AfterReady::Listed { .. })) {
+            self.sync_after_ready(sink).await;
+            // Counted only once this ready decided whether the device syncs: a ready whose own-list refresh failed
+            // decided nothing, and must not read as "sync is off" (the prompt to turn it on).
+            self.sync_report.send_modify(|r| r.readies += 1);
+        }
         match &pass.ensured {
             Ok(()) => self.root_mismatch.store(false, Ordering::Release),
             Err(BackupError::RootMismatch) => self.root_mismatch.store(true, Ordering::Release),
@@ -162,6 +177,108 @@ impl Upkeep {
             refresh_error: pass.outcome.as_ref().err().map(ToString::to_string),
         };
         pass.outcome
+    }
+
+    fn live(&self) -> Live {
+        Live {
+            core: self.core.clone(),
+            api: self.api.clone(),
+            user: self.user,
+            device: self.device,
+        }
+    }
+
+    /// The account record's sync after a ready pass that found this device listed: started on its first, nudged to
+    /// fetch on every later one. Only a device that holds K_backup syncs; any other stays [`SyncStatus::Off`]. Before
+    /// the engine first starts, the sink seeds the synced preferences this device holds, once per store
+    /// ([`SyncSink::seed`]): a device that kept K_backup at signup or recovery never went through turning sync on.
+    async fn sync_after_ready(&self, sink: Arc<dyn SyncSink>) {
+        if let Some(engine) = lock(&self.sync).as_ref() {
+            engine.fetch();
+            return;
+        }
+        let held = matches!(
+            try_core(&self.core, |c| c.k_backup_held()).await,
+            Ok(Ok(true))
+        );
+        if !held {
+            return;
+        }
+        // Before the engine's first fetch, so the account's entries never shadow what this device held.
+        let seeding = sink.clone();
+        if let Err(code) = try_core(&self.core, move |c| seeding.seed(c))
+            .await
+            .unwrap_or_else(|_| Err("E_CORE_POISONED".to_owned()))
+        {
+            log::warn!("sync: the device's settings were not all seeded: {code}");
+        }
+        let mut slot = lock(&self.sync);
+        // Checked under the slot's lock: `stop` marks the upkeep stopped before it takes the slot, so an engine is
+        // either never started or taken and stopped.
+        if slot.is_none() && !self.stopped() {
+            *slot = Some(SyncEngine::start_reporting(
+                self.core.clone(),
+                Arc::new(self.live()),
+                sink,
+                self.sync_report.clone(),
+            ));
+        }
+    }
+
+    /// Sync was turned on with the recovery key (this device holds K_backup now): the engine starts, and its start
+    /// fetches the account's record at once. An engine already running fetches instead.
+    pub(crate) fn sync_turned_on(&self, sink: Arc<dyn SyncSink>) {
+        let mut slot = lock(&self.sync);
+        if let Some(engine) = slot.as_ref() {
+            engine.fetch();
+        } else if !self.stopped() {
+            *slot = Some(SyncEngine::start_reporting(
+                self.core.clone(),
+                Arc::new(self.live()),
+                sink,
+                self.sync_report.clone(),
+            ));
+        }
+    }
+
+    /// The account record's sync status ([`SyncStatus::Off`] until a device that holds K_backup starts it).
+    pub(crate) fn sync_status(&self) -> SyncStatus {
+        self.sync_report.borrow().status.clone()
+    }
+
+    /// The engine's status and counters, as they change.
+    pub(crate) fn sync_reports(&self) -> tokio::sync::watch::Receiver<SyncReport> {
+        self.sync_report.subscribe()
+    }
+
+    /// op 13 `account_changed`: another device of the account wrote a section; the engine fetches.
+    pub(crate) fn sync_fetch(&self) {
+        if let Some(engine) = lock(&self.sync).as_ref() {
+            engine.fetch();
+        }
+    }
+
+    /// The person's "Sync now": a fetch, then an upload pass, at once (nothing when sync is off).
+    pub(crate) fn sync_now(&self) {
+        if let Some(engine) = lock(&self.sync).as_ref() {
+            engine.sync_now();
+        }
+    }
+
+    /// Feature `testing`: an upload pass now, as the tick would run it (nothing when sync is off).
+    #[cfg(feature = "testing")]
+    pub(crate) fn sync_tick_now(&self) {
+        if let Some(engine) = lock(&self.sync).as_ref() {
+            engine.tick_now();
+        }
+    }
+
+    /// Feature `testing`: holds the engine's fetches back while `on` ([`SyncEngine::hold_nudges`]).
+    #[cfg(feature = "testing")]
+    pub(crate) fn sync_hold_nudges(&self, on: bool) {
+        if let Some(engine) = lock(&self.sync).as_ref() {
+            engine.hold_nudges(on);
+        }
     }
 
     pub(crate) fn backup_status(&self) -> BackupStatus {
@@ -300,14 +417,67 @@ pub(crate) fn refill_key_packages(inner: &Inner, remaining: u32) {
 /// The screens plan's backup entry point (Task 2), run on every ready in controller.ts' order: `ensure_backups`, then the
 /// own device list refreshed, then `repair_backup_state` only for a device the list still names. Answers
 /// [`AfterReady::Unlisted`] for a device the newest own list leaves out (the caller signs it out); a failed refresh is
-/// the error, and nothing was repaired.
-pub(crate) async fn backups_after_ready(inner: &Inner) -> Result<AfterReady, BackupError> {
-    inner.upkeep().ready_pass().await
+/// the error, and nothing was repaired. A listed device that holds K_backup then starts (or nudges) the account record's
+/// sync ([`sync::SyncEngine`]).
+pub(crate) async fn backups_after_ready(inner: &Arc<Inner>) -> Result<AfterReady, BackupError> {
+    let sink = Arc::new(crate::client::AccountSyncSink::new(inner));
+    inner.upkeep().ready_pass(sink).await
+}
+
+/// Ruling R22: hands `publish` what the app state carries of the sync engine's report ([`SyncState::of`]) now and on
+/// every change of it (a report that moves only a counter is not one), until the upkeep's report ends.
+pub(crate) async fn publish_sync(
+    mut reports: tokio::sync::watch::Receiver<SyncReport>,
+    publish: impl Fn(crate::state::account::SyncState),
+) {
+    let mut last = None;
+    loop {
+        let now = crate::state::account::SyncState::of(&reports.borrow_and_update());
+        if last.as_ref() != Some(&now) {
+            last = Some(now.clone());
+            publish(now);
+        }
+        if reports.changed().await.is_err() {
+            return;
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ruling R22: every change of the sync engine's report that changes what the app state carries is published (the
+    /// section and the banner draw from the state, never by polling); a report that changes only a counter is not, and
+    /// the forwarding ends with the upkeep's report.
+    #[tokio::test]
+    async fn the_sync_status_is_published_on_every_change() {
+        use crate::state::account::SyncState;
+        let (tx, rx) = tokio::sync::watch::channel(SyncReport::default());
+        let (out_tx, mut out) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(publish_sync(rx, move |s: SyncState| {
+            let _ = out_tx.send(s);
+        }));
+        let slice = |status: SyncStatus, checked: bool| Some(SyncState { status, checked });
+        assert_eq!(out.recv().await, slice(SyncStatus::Off, false));
+        tx.send_modify(|r| r.readies += 1);
+        assert_eq!(out.recv().await, slice(SyncStatus::Off, true));
+        tx.send_modify(|r| r.passes += 1);
+        tx.send_modify(|r| r.status = SyncStatus::Syncing);
+        assert_eq!(
+            out.recv().await,
+            slice(SyncStatus::Syncing, true),
+            "a counter alone publishes nothing"
+        );
+        tx.send_modify(|r| r.status = SyncStatus::Failed("E_NETWORK".into()));
+        assert_eq!(
+            out.recv().await,
+            slice(SyncStatus::Failed("E_NETWORK".into()), true)
+        );
+        drop(tx);
+        task.await.unwrap();
+        assert_eq!(out.recv().await, None, "nothing after the report ends");
+    }
 
     /// A panic inside a refill attempt resets `busy` (and is recorded and retried), so later publishes still run.
     #[tokio::test]

@@ -19,6 +19,7 @@ pub mod keyboard;
 pub mod keys;
 pub mod profile;
 pub mod section;
+pub mod sync;
 
 use gpui::{AnyElement, App, IntoElement, Window};
 
@@ -42,6 +43,7 @@ pub fn settings_section(
         which,
         UserSection::Profile
             | UserSection::Devices
+            | UserSection::Sync
             | UserSection::Appearance
             | UserSection::Keyboard
     ) {

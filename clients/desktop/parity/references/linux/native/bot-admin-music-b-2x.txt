@@ -1,0 +1,45 @@
+Music
+YOU
+ESC
+Playback, sources and how long Glenn stays in voice. Who can DJ is a role permission.
+Profile
+Sign-in
+Open Bot settings
+Devices
+Who can DJ
+Edit in Roles
+Sync
+No role has Control music yet. Owners and admins always can.
+Notifications
+YouTube
+Check again
+Provider status is unavailable. The bot may be offline or may need an update.
+Voice
+Default volume
+Keyboard
+25
+50
+75
+100
+For new sessions
+Appearance
+Leave voice when idle
+5m
+15m
+30m
+After Stop, Glenn stays silent at most 30 minutes
+Privacy
+Diagnostics
+NORTHERN LIGHTS	PHOTOGRAPHY COLLECTIVE
+Overview
+Roles
+Invites
+Bot
+Music
+Channels
+GIFs
+Members
+Self-service roles
+Welcome messages
+Join roles
+Moderation log

@@ -1,0 +1,53 @@
+Roles
+YOU
+ESC
+Members get the permissions of every role they hold.
+Profile
+Sign-in
+Role name
+@everyone
+3
+Colour
+crew
+Devices
+crew
+1
+Sync
+New role
+GENERAL
+Notifications
+View channels
+See text and voice channels
+Voice
+Keyboard
+Send messages
+Post in text channels
+Appearance
+Pin messages
+Privacy
+Pin for everyone in a conversation
+Diagnostics
+Mention @everyone and @here
+Notifies the whole server
+MIDGARD CREW
+Attach files
+Overview
+Send images and files.
+Roles
+Add reactions
+Invites
+Has no effect in channels the host cannot read in this version.
+Bot
+Read message history
+Open the files sent in a channel. Messages sent before someone	joins a channel are never shown to them, whatever their roles.
+Music
+Create invites
+Channels
+Make invite links to the server.
+GIFs
+MODERATION
+Members
+Manage channels
+Create, edit and move channels
+Self-service roles
+Kick members

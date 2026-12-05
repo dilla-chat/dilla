@@ -151,9 +151,14 @@ type Deps struct {
 	// StateMeter is the per-DEVICE daily byte budget PUT /v1/backups/1/0 spends (the state object;
 	// branch review BACKUPS-RECOVERY-01 as amended): StateBytesPerDevicePerDay, keyed by the
 	// session's device, so a thief exhausting its own budget or the user's upload meter cannot
-	// block the owner's device. Register builds it when it is nil. The account sections (kinds 4 to
-	// 7, Part C) spend it too.
+	// block the owner's device. Register builds it when it is nil. Nothing else spends it.
 	StateMeter *UploadMeter
+
+	// SectionMeter is the per-DEVICE daily byte budget the account sections (PUT /v1/backups/4..7,
+	// Part C) spend: blobs.section_bytes_per_device_per_day, keyed by the session's device, apart
+	// from StateMeter (ruling R11) so a device's sync loop cannot spend the budget its state PUT
+	// needs. Register builds it when it is nil.
+	SectionMeter *UploadMeter
 
 	// AccountChanged carries op 13 account_changed (Part C) to the user's other devices after a
 	// committed PUT of backup kinds 3 to 7. Nil sends nothing: a device then learns of the change
@@ -262,6 +267,13 @@ func Register(m *server.Mux, d Deps) {
 	}
 	if d.StateMeter == nil {
 		d.StateMeter = NewStateMeter(d.Clock, StateBytesPerDevicePerDay)
+	}
+	if d.SectionMeter == nil {
+		budget := config.Default().Blobs.SectionBytesPerDevicePerDay
+		if d.Config != nil {
+			budget = d.Config.Blobs.SectionBytesPerDevicePerDay
+		}
+		d.SectionMeter = NewSectionMeter(d.Clock, budget)
 	}
 	if d.StepUps == nil {
 		d.StepUps = NewStepUps(d.Clock, StepUpTTL)

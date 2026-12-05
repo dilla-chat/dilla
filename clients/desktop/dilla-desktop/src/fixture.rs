@@ -46,6 +46,7 @@ pub mod pre_account;
 mod reactions;
 mod roles;
 mod server_admin;
+mod sync;
 mod threads;
 
 /// What a fixture's route and phase draw.
@@ -334,6 +335,7 @@ pub fn build_state(
             user_id: Some(ids.user(viewer)),
             device_id: None,
             username,
+            sync: Default::default(),
         },
         connection: ConnectionState {
             status: ConnectionStatus::Online,
@@ -380,6 +382,7 @@ pub fn build_state(
     factors::apply(&fixture.name, fixture.clock + shift, &mut state);
     gifs::apply(&fixture.name, &mut state);
     invites::apply(&fixture.name, fixture.clock + shift, &mut state);
+    sync::apply(&fixture.name, fixture.clock + shift, &mut state);
     threads::apply(world, viewer, &mut state);
     state
 }
@@ -497,10 +500,11 @@ mod tests {
     /// Asgard's sections as a plain member's.
     #[test]
     fn the_roles_facet_pairs_servers_by_name_under_a_shots_ids() {
-        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../parity");
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"));
+        // The retired web frame's sidecar, kept as test data: it holds a real shot's ids.
         let f = Fixture::load(
-            &base.join("fixtures/user-settings/appearance-b.json"),
-            Some(&base.join("references/linux/user-settings/appearance-b.shot.json")),
+            &base.join("../parity/fixtures/user-settings/appearance-b.json"),
+            Some(&base.join("tests/data/roles-facet-appearance-b.shot.json")),
         )
         .unwrap();
         for c in &f.state.communities {

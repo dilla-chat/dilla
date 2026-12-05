@@ -8,40 +8,40 @@ Edit #dev
 Devices
 No category
 Channel name
-Notifications
+Sync
 dev
 Lounge
-Voice
+Notifications
 Up to 100 characters (fewer for some letters).
 #general
-Keyboard
+Voice
 Topic
-Appearance
+Keyboard
 #dev
-Privacy
+Appearance
 Shown under the channel name. Up to 1024 characters (fewer for	some letters). The host can read it.
 AFK
-Diagnostics
+Privacy
 Category
-MIDGARD CREW
+Diagnostics
 No category
-Overview
+MIDGARD CREW
 Slow mode
-Roles
+Overview
 Off
-Invites
+Roles
 How long each person waits between messages. People who may	bypass slow mode do not wait.
+Invites
 Bot
-Music
 Bot channel
 The Bot joins this channel and can post here.
-Channels
+Music
 Permissions
-GIFs
+Channels
 private channel
-Members
+GIFs
 Only the roles and people you add can see it, with the owner
-Self-service roles
+Members
 Cancel
 Save
-Welcome messages
+Self-service roles

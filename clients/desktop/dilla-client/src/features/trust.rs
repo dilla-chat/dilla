@@ -159,10 +159,12 @@ impl Trust {
                 return Err(ClientError::Sync("E_CORE_NOT_FOUND".into()));
             }
             let core = inner.engine().core().clone();
-            try_core(&core, move |c| c.trust_verify(&user.0, &key))
-                .await
-                .map_err(sync_err)?
-                .map_err(|e| core_code(&e))?;
+            try_core(&core, move |c| {
+                c.trust_verify(&user.0, &key, crate::client::now_s())
+            })
+            .await
+            .map_err(sync_err)?
+            .map_err(|e| core_code(&e))?;
             crate::sync::trust::forget_user(inner.engine(), &user.0).await;
             publish_trust(&inner).await?;
             republish_timelines(&inner).await;
@@ -605,6 +607,16 @@ pub(crate) async fn publish_trust(inner: &Arc<Inner>) -> Result<(), ClientError>
         }
     });
     Ok(())
+}
+
+/// An account sync merge of the verifications section changed what the core holds verified (a verification made on
+/// another device, or a key change that un-verified): the trust slice and the open timelines are read again, as after
+/// [`Trust::verify`].
+pub(crate) async fn after_merge(inner: &Arc<Inner>) {
+    if let Err(e) = publish_trust(inner).await {
+        log::warn!("sync: the trust slice was not read again: {e}");
+    }
+    republish_timelines(inner).await;
 }
 
 /// After a verification the core released what the user's leaves held: every timeline this device shows is read again

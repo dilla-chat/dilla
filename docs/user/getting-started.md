@@ -1047,8 +1047,8 @@ A channel with unread messages shows how many are new ("1 new"), and mentions ha
 the rail shows a count only for mentions. A direct message with unread messages has a dot in the direct-message list
 ([Home and direct messages](#home-and-direct-messages)). The **@** tile carries the number of unread mentions across
 all your servers and direct messages. Opening a channel or a
-direct message marks it read. Your own messages, from any of your devices, never count as unread. Read state is kept on
-each device: reading on one does not read on another.
+direct message marks it read. Your own messages, from any of your devices, never count as unread. With
+[sync](#sync) on, reading on one device marks it read on your others too; without it, read state stays on each device.
 
 ### Catching up
 
@@ -1396,8 +1396,8 @@ Settings → **Privacy**, under "Blocked people".
   with their messages collapsed as "Blocked message — show".
 - In a voice channel you share, you still hear them. Their tile is marked "Blocked", and its menu has a one-click
   **Mute for me**. Unblocking does not undo that mute: unmute them yourself if you want to hear them.
-- They are not told, and nothing is sent to the server. The list is kept on this device only: another device of yours
-  has its own.
+- They are not told. With [sync](#sync) on, your other devices block them too, and the server cannot read who is on the
+  list; without sync, the list stays on this device and another device of yours has its own.
 
 ![Settings → Privacy with the Blocked people list](screenshots/user-settings-privacy-blocked.png)
 
@@ -1422,10 +1422,47 @@ message result shows the #channel (or the person, in a direct message), the auth
 message is no longer available" when the message was deleted or its conversation is gone. The "Search or jump
 to…" field in the top bar opens it too.
 
+### Sync
+
+![Settings → Sync: "Synced 5 minutes ago" with Sync now, and the note that audio devices, window layout and system-wide shortcuts stay on this device](screenshots/user-settings-sync-on.png)
+
+Sync keeps the small things that make the app yours the same on every device you use. It is off until you turn it on,
+and the server cannot read any of it: it only keeps what your devices put there, in a form it cannot open.
+
+**What follows you:**
+
+- what you have read, in channels and in threads;
+- the people you have blocked;
+- the safety-number checks you have done ("Verified"). A check only ever carries over when it is still safe: if
+  their safety number changes, the check is cleared everywhere. Once you check the new safety number on one device,
+  your other devices take that check too when they see the same new number, and ask again for any other;
+- notification settings: the mode for each server and channel, mutes, the @everyone switch, and the join, leave and ring
+  sounds;
+- appearance: density and motion;
+- the keys for push to talk, mute and deafen. If a key from another device is already used for something else here, the
+  app says so and this device keeps its own.
+
+**What stays on each device:** your microphone, speaker and camera, the window layout, the "Shortcuts work in other apps"
+switch, how the app starts and shows notifications on this device, drafts, and the theme.
+
+**Turn it on.** Open **Settings → Sync** and press **Turn on sync**. "Enter your recovery key once to turn on sync on
+this device." The app does not store your recovery key. A wrong key is refused in the dialog and sync stays off. A device you set up before this feature, or that
+signed in without the key, asks for it once; every device you want in sync needs turning on this way. The first time you
+open the app after updating, a one-time line (once per account on each device) says "Turn on sync to keep your settings the same on every device." with
+**Not now**; **Not now** hides it on this device only.
+
+**While it is on,** the row says "Synced {when}" and **Sync now** checks straight away. Changes reach your other devices
+within about a minute. If a sync cannot finish, the row says "Sync didn’t finish. It’ll try again." and the app tries
+again by itself. When you turn it on, what a device already has is added to your account without replacing what the
+account has; a block or a mute you set on one device never undoes what you set later on another.
+
+If you remove a device in **Settings → Devices**, it can no longer change your synced settings.
+
 ### Appearance
 
 **Settings → Appearance** sets the theme: "System", "Signal" (the dark default), "Light" or "High contrast". The
-choice applies at once and this device keeps it.
+choice applies at once and this device keeps it. Density and motion follow you to your other devices when
+[sync](#sync) is on; the theme stays per device.
 
 ### Keyboard
 
@@ -1488,13 +1525,13 @@ second copy, so two copies never fight over one conversation.
 - Messages from before this device joined a channel are not shown.
 - The first key seen for a person is trusted as first seen until you compare numbers, and an instance can hold back
   a newer device list at that moment. Numbers are compared by reading them aloud (the QR code is shown for reading, nothing scans it), and there is no number for
-  someone you share no conversation with. Privacy shows no date for a verification. Verifications belong to the
-  app that made them: your other devices start again at "Not compared yet".
+  someone you share no conversation with. Privacy shows no date for a verification. With [sync](#sync) on, a verification follows you to
+  your other devices; without it, it belongs to the device that made it and the others start again at "Not compared yet".
 - If your account's identity key changes on another device, a device still on the old key shows the "different
   identity" warning in your conversations and must sign in again (section 6); it cannot be compared.
 - After a restart, Privacy forgets that a changed contact left a conversation (the contact still shows as changed
   until you compare).
-- No server-readable channels, and no settings shared between your devices (each keeps its own).
+- No server-readable channels. Sync covers only what [Sync](#sync) lists; audio devices, the window layout and the theme stay on each device, and sync is off until you turn it on.
 - If the app is restarted while the account is being created, the account is finished but the server the
   invite named is not joined; paste the invite into **Join a server**.
 

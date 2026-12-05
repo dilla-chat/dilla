@@ -1306,11 +1306,14 @@ func TestDeletingAnotherUsersChunkIsNotFound(t *testing.T) {
 		http.StatusNotFound, "E_NOT_FOUND")
 }
 
-// Kinds 4 to 7 spend the writing device's daily state budget (StateMeter); kinds 2 and 3 spend the
-// user's upload budget, as the root does.
+// Kinds 4 to 7 spend the writing device's daily section budget (SectionMeter,
+// blobs.section_bytes_per_device_per_day; ruling R11); kinds 2 and 3 spend the user's upload
+// budget, as the root does.
 func TestSectionsSpendTheDeviceBudgetAndTheArchiveTheUploadBudget(t *testing.T) {
-	_, d, _ := newSyncAPI(t, func(c *config.Config) { c.Blobs.UploadBytesPerDay = 2000 })
-	d.StateMeter = api.NewStateMeter(d.Clock, 1000)
+	_, d, _ := newSyncAPI(t, func(c *config.Config) {
+		c.Blobs.UploadBytesPerDay = 2000
+		c.Blobs.SectionBytesPerDevicePerDay = 1000
+	})
 	m := server.NewMux()
 	api.Register(m, d)
 	s := backupSessions(t, d)

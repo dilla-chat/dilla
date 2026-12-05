@@ -55,11 +55,12 @@ pub enum SettingsEvent {
 }
 
 /// The section's nav glyph (SETTINGS_ICONS).
-fn icon(section: UserSection) -> IconName {
+pub fn icon(section: UserSection) -> IconName {
     match section {
         UserSection::Profile => IconName::User,
         UserSection::Signin => IconName::Lock,
         UserSection::Devices => IconName::MonitorSmartphone,
+        UserSection::Sync => IconName::Repeat,
         UserSection::Notifications => IconName::Bell,
         UserSection::Voice => IconName::Mic,
         UserSection::Keyboard => IconName::Keyboard,
@@ -75,6 +76,7 @@ pub fn label(section: UserSection) -> &'static str {
         UserSection::Profile => t("workspace.profile"),
         UserSection::Signin => t("workspace.signin"),
         UserSection::Devices => t("workspace.devices"),
+        UserSection::Sync => t("sync.section"),
         UserSection::Notifications => t("workspace.notifications"),
         UserSection::Voice => t("workspace.voice"),
         UserSection::Keyboard => t("workspace.keyboard"),

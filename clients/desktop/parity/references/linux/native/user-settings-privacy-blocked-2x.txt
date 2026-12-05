@@ -7,14 +7,15 @@ Sign-in
 Devices
 BLOCKED PEOPLE
 Blocked people can’t ring you, and their messages don’t notify you or count as unread. They are not told. This list is kept on this	device only.
+Sync
 Notifications
-Voice
 Lin
 Unblock
+Voice
 Keyboard
-Appearance
 Mira
 Unblock
+Appearance
 Privacy
 Diagnostics
 MIDGARD CREW
@@ -27,4 +28,3 @@ Channels
 GIFs
 Members
 Self-service roles
-Welcome messages

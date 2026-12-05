@@ -41,6 +41,8 @@ sections!(
         Profile = "profile",
         Signin = "signin",
         Devices = "devices",
+        // Part C wave 2 (account sync): the desktop's own; the retired web client has no Sync section.
+        Sync = "sync",
         Notifications = "notifications",
         Voice = "voice",
         Keyboard = "keyboard",
@@ -396,6 +398,10 @@ mod tests {
                 Route::Settings(Some(UserSection::Devices)),
             ),
             (
+                "/settings/sync".into(),
+                Route::Settings(Some(UserSection::Sync)),
+            ),
+            (
                 "/settings/notifications".into(),
                 Route::Settings(Some(UserSection::Notifications)),
             ),
@@ -567,7 +573,16 @@ mod tests {
             }
         }
         let ids = |all: Vec<&'static str>| all.into_iter().map(str::to_owned).collect::<Vec<_>>();
-        assert_eq!(user, ids(UserSection::ALL.iter().map(|s| s.id()).collect()));
+        // The desktop's own sections, which the retired web client never gained.
+        let desktop_only = [UserSection::Sync];
+        assert_eq!(
+            user,
+            ids(UserSection::ALL
+                .iter()
+                .filter(|s| !desktop_only.contains(s))
+                .map(|s| s.id())
+                .collect())
+        );
         assert_eq!(
             server,
             ids(ServerSection::ALL.iter().map(|s| s.id()).collect())

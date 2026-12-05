@@ -198,13 +198,14 @@ impl KeyEntry {
         true
     }
 
-    /// A refusal: a wrong key is a field error with the text kept; any other is the banner by its code.
+    /// A refusal: a wrong key (or one of the wrong length) is a field error with the text kept; any other is the banner
+    /// by its code.
     pub fn refused(&mut self, code: &str) {
         self.busy = false;
-        if code == "E_RECOVERY_KEY" {
-            self.field_error = Some("devices.error.wrongKey");
-        } else {
-            self.banner = Some(refusal_line(code));
+        match code {
+            "E_RECOVERY_KEY" => self.field_error = Some("devices.error.wrongKey"),
+            "E_KEY_LENGTH" => self.field_error = Some("signin.error.keyLength"),
+            _ => self.banner = Some(refusal_line(code)),
         }
     }
 

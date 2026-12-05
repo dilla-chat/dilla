@@ -94,6 +94,228 @@ raises `E_ROOT_MISMATCH` with an alert. The server does not prevent this first-w
 An operator can repair that account by deleting its kind-0 backup row after verifying ownership;
 there is no wire-1 DELETE route for the owner to do so.
 
+## Account record
+
+The account record is the personal state that follows the user between devices. Each section is
+one backup kind, written by compare-and-swap (`09` § Backups): settings (4), read markers (5),
+blocks (6) and verifications (7). Only devices that keep `K_backup` read or write them. Per-device
+settings never leave the device.
+
+```
+plaintext = CBOR [
+  v,              ; uint, = 1
+  kind,           ; uint: the section, 4..7, the backup kind it is stored under
+  version,        ; uint: the compare-and-swap version it is written at
+  writer_device,  ; bstr 16: the writing device
+  hlc_wall_ms,    ; uint: the writer's hybrid logical clock, wall time in ms
+  hlc_counter,    ; uint: and its counter
+  body,           ; bstr: the section's content
+  pad,            ; bstr: zeros
+  sig             ; bstr 64
+]
+sig = Ed25519(DSK_priv of writer_device,
+              "dilla account v1" || CBOR [v, kind, version, writer_device, hlc_wall_ms, hlc_counter, body])
+stored = CBOR [ v = 1, nonce (bstr 12), ciphertext (bstr) ]
+          ; ciphertext = AES-256-GCM(K_backup, nonce, plaintext, aad = "dilla account v1" || kind (1 byte))
+```
+
+**Padding.** `pad` fills the plaintext to exactly the smallest bucket of 4, 16, 64 or 256 KiB that it
+can fill, so the instance learns only the bucket. The pad's own CBOR head grows with its length, so a
+few totals cannot be met exactly; such a plaintext takes the next bucket. A body that fits no bucket
+is refused (`E_CORE_INPUT`). A reader refuses a plaintext of any other length, or a pad that is not
+zeros.
+
+**Signing.** The writing device signs with its own device key (DSK); no device holds `SSK_priv` for
+this. A reader verifies `sig` under the `dsk_pub` that the newest own device list it accepted
+(`03-identity.md` § Device list) gives `writer_device`, and only when that entry is not revoked. A
+device the user removed may still hold `K_backup` (a known gap until the account key rotates), but
+its sections are refused once the reader has accepted the list that revokes it. A section that
+opens and verifies under the `dsk_pub` of an entry the list marks revoked is refused with its own
+code, `E_CORE_WRITER_REVOKED` (nothing changed); every other refusal of the writer or signature,
+including an unlisted writer, stays `E_CORE_INPUT`. No listed device will ever open that copy, so a
+device whose accepted own device list revokes the writer writes its own section over it at the
+served version + 1, under the usual compare-and-swap, instead of waiting for a copy that never
+comes.
+
+**Opening.** The reader refuses, with nothing changed, an object that does not open under `K_backup`
+and the kind it was served under, whose inner `kind` differs, whose inner `version` is not the
+version the instance served, whose writer is not listed and unrevoked, or whose signature does not
+verify.
+
+**The floor.** Each device keeps, per kind, the newest `(version, hlc_wall_ms, hlc_counter)` it
+opened, compared in that order. A section exactly at it (the copy the device last took or wrote,
+served again) is ignored; one below it is refused, `E_CORE_ROLLBACK`, and never merged, so an
+instance that serves an older copy cannot roll a section back. Opening a newer section raises the
+floor in the same transaction.
+
+**The clock.** Each device keeps one hybrid logical clock `(wall_ms, counter)`. Writing a section
+ticks it: a wall time above the clock's takes that time with counter 0; otherwise the clock keeps
+its wall time and raises its counter, so it never goes backwards when the system clock does. Opening
+a section whose stamp is ahead of the clock moves the clock up to it, so this device's next write
+orders after it. Merging section contents (last writer wins per key, maximum for read markers)
+uses these stamps.
+
+**Clock bounds.** A reader opening a section at its own time `now` refuses it (`E_CORE_INPUT`,
+nothing changed) when its stamp is outside these bounds, however validly signed:
+
+- `hlc_wall_ms` at most `now` + 24 hours (the skew rule), and never above 2^53;
+- `hlc_counter` at most 2^32 − 1.
+
+A writer keeps to the same caps: it does not write a wall time above 2^53, and when its counter
+reaches 2^32 − 1 at one wall time it writes nothing (`E_CORE_STATE`) until its real time passes that
+wall and the counter starts again at 0. So a writer never produces a stamp its readers refuse.
+
+The bound on the wall is relative because any fixed pair of caps can be planted: a device that
+merged a stamp at both caps could never write a later stamp. Since the floor does not move on a
+refusal, a section from a device whose clock runs fast opens on a later fetch, once the reader's
+time is within 24 hours of it.
+
+Residual: one listed device, even one revoked later, can plant a stamp 24 hours ahead with the
+largest counter. Each device that opens it can then write no section until its real time passes the
+planted wall, for at most 24 hours. The same bounds apply to every stamp inside a section's body.
+
+**Section bodies.** Each body is CBOR, its entries in key order:
+
+```
+settings (4) = [[key (tstr), hlc_wall_ms, hlc_counter, value (tstr) / null]…]
+read (5)     = [ [[group_id (bstr 16), last_read_seq, last_read_at]…],
+                 [[group_id (bstr 16), root (bstr 16), last_read_seq, last_read_at]…] ]
+blocks (6)   = [[user_id (bstr 16), hlc_wall_ms, hlc_counter, since / null]…]
+verified (7) = [[user_id (bstr 16), umk_pub (bstr 32), verified (0 / 1), hlc_wall_ms, hlc_counter]…]
+```
+
+Each entry's stamp is the clock tick of the device that made the change, at that device's real time.
+A `null` value is a tombstone (a cleared setting, a lifted block). A device writes only the synced
+settings: `density`, `reduceMotion`, `notify.default`, `notify.sounds`, `notify.sound.voice`,
+`notify.sound.ring`, `keys.mute`, `keys.deafen`, `voice.pttChord`, and keys under
+`notify.mute.channel.`, `notify.mute.community.`, `notify.channel.`, `notify.community.` and
+`notify.everyone.community.` (each followed by the lowercase hex of a channel's or community's
+id). Per-device
+settings (other `voice.*`, `layout.*`, `keys.global*`, `notify.desktop`, `drafts.*`) are never
+written, stored or relayed. A key is at most 128 bytes and a value at most 1024.
+
+**Bodies and stores are bounded.** Every body holds at most 192 KiB of entries, so it always fits
+the largest bucket. Entries are ranked by tier, then within a tier by stamp (read markers: by
+read time) descending, then key ascending, with live entries and tombstones in one ranking, so a
+newer unblock or unmute outranks an older block or mute. The body holds the leading entries while
+their encoded sizes fit, emitted in key order, and is deterministic for the same state. The
+tiers, first kept first:
+
+- read markers: groups and threads of groups the device holds; then the others;
+- settings: the exact synced keys; mute and notification-mode keys naming a channel or community
+  the device knows (a group of that channel or community); everything else, including those of
+  channels or communities it does not know;
+- blocks: the device's own explicit blocks and unblocks; users it has pinned; then the others;
+- verifications: contacts the device has pinned (a pending change included); then the others.
+
+The store is held to the same budget: after each merge, every stored entry outside it is dropped,
+live ones included, so a listed device that floods a section cannot grow another device's store
+or make its body unsealable. Dropping an entry does not undo its local effect (a block or a mute
+stays applied on the device). A marker or entry left out deletes nothing elsewhere: read markers
+only rise, and the entry's writer still holds it.
+
+**The pruned watermark.** For settings, blocks and verifications each device keeps the newest
+stamp it ever dropped; a device that never dropped one has no watermark. A merge takes no entry for a key the device holds no entry for when its
+stamp is at or below that watermark: it may be an entry the device dropped (an unblock, an
+unmute, an unverify), and an older relay must never bring the earlier state back, nor a stale
+verification upgrade trust. After a flood the watermark can be high, up to the reader's time plus
+the 24-hour skew. Entries written since stay above it on this device, since merging raises the
+local clock to the newest stored stamp and local changes tick above it, and on other devices once
+they have merged the flood; older entries for keys the device never held are not taken until they
+are written again.
+
+**Effects wait until the device knows their subject.** A synced entry is always kept and relayed,
+but takes effect on the device only once it knows what the entry names, so a flood cannot grow
+the device's own lists:
+
+- A block gates at once: the effective block list is the device's own block table together with
+  every live block entry it stores (which the budget bounds). Only for a pinned user is it also
+  written to the device's own table; for anyone else that waits, and happens in the same
+  transaction that pins them. An unblock only shrinks the list and always applies. The device's
+  own blocks and unblocks rank first in its body and are never displaced by a flood (a
+  local-only mark on the stored entry, never sent; a newer entry from elsewhere clears it).
+- A verification takes effect as described under Merging, and one for a contact not yet pinned
+  when they are pinned.
+- A mute or notification mode is handed to the client only for a channel or community the device
+  knows (a group of it that it has not left); any other waits at the lowest tier. When such a
+  group appears or returns, its stored live mutes and modes are queued by key, and the client takes them with
+  `account_sync_take_applied` after group changes, as it applies what a merge returns; each is
+  handed out with the value its entry holds at that moment (`null` once unmuted), so a newer
+  change made since is never reverted.
+- A read marker becomes a local marker only for a group the device holds; when the group
+  appears, the stored markers for it and its threads become its local markers (the higher one
+  wins). A read time from sync is taken as at most the reader's own time.
+
+**Applying.** A fetched section is opened and merged in one transaction with the floor raise: a
+body that is malformed, repeats a key, or holds any entry stamp outside the clock bounds is refused
+whole (`E_CORE_INPUT`), and the floor does not move, so the same version can apply on a later
+fetch. When a device's own upload of a section succeeds, its floor for that kind rises to the
+uploaded section's stamp, so a stale copy the instance serves later is not applied; confirming an
+upload again for a version at or below the floor changes nothing.
+
+**After a rollback.** An instance restored from an older database serves copies below the floors
+its devices hold, and its next version numbers are below them too: a copy stored there is refused
+by every device that took the newer one. A device that meets one (`E_CORE_ROLLBACK`, or its own
+upload stored at or below its floor) keeps its changes dirty, shows sync as failed, and writes the
+kind until a copy lands above its floor: the versions at or below the floor carry an empty body (a
+device that applies one changes nothing), at most 32 a tick, and the first above it carries the
+device's whole section. A rollback deeper than 1024 versions is not climbed: the kind stays failed.
+Devices' floors can differ, so a copy one device wrote above its own floor can be refused by
+another, which then climbs and writes without it. Merging a copy that lacks something the merging
+device holds (an entry it has newer, or at all) therefore makes that kind dirty again, so every
+device's changes reach the others above all floors; a copy that holds everything the device would
+send changes nothing. A device sends again only what the previous copy it merged did not lack: when
+a copy written after its answer still lacks the same entries (or some of them), the writer cannot
+keep them (over its body's budget, or below its pruned watermark), and only a newly lacking entry or
+a newer stamp is sent again. A device remembers this in memory: after a restart it answers once
+more. A device that meets a rollback (a copy below its floor, or its own write stored at or below
+it) forgets it, since what it sent may be lost with the rolled-back versions. A device that never
+meets the rollback itself (another device climbed over it first) still holds back what it
+remembers, until its next upload of that kind or a restart. A write the instance answers with another version than the one sealed is not taken as
+uploaded.
+
+**Relaying.** Each upload is the writer's whole section and replaces the instance's copy, so a
+device keeps every well-formed entry it merges, last writer wins, whether or not the entry takes
+effect on it: a verification for a contact it has not pinned, a setting key its release does not
+know. Only the local effect is gated, and the entries travel on in its next upload. Merging moves
+the clock up to the newest stamp it stored, so a later local change orders after it.
+
+**Merging.**
+
+- Read markers take the maximum per group and per thread. A marker never moves back through sync,
+  and a local move back ("Mark unread") is not synced: a device syncs a marker only above the
+  highest marker it has synced for that group or thread, and a synced marker moves the local one
+  only when it is above that highest synced marker.
+- Settings and blocks: last writer wins per key by `(hlc_wall_ms, hlc_counter)`; at an equal stamp,
+  by the value (a tombstone lowest, then the value's bytes), so every device settles on the same
+  entry. Equal stamps arise from two devices' ticks in the same millisecond, or from a counter
+  saturated at 2^32 − 1 (a local change is never refused for the clock; while the counter is at
+  its cap, each change takes the same stamp and the value order settles it). The changed synced
+  settings are handed to the client to apply.
+- Verifications move only in the safe direction (security-monotone trust). A remote entry is taken
+  only when its stamp is strictly newer than the stored one; at an equal stamp the stored entry
+  stays, since a value order must never turn a verification on.
+  - Un-verifying is always safe: a newer `verified = 0`, for any key, clears the local flag.
+  - A newer `verified = 1` takes effect only when its `umk_pub` is the pinned one and no key
+    change is pending. One for a contact not yet pinned takes effect when the contact is pinned
+    under exactly that key with no change pending.
+  - A local key change writes `verified = 0` for the new key with a fresh stamp, and so un-verifies
+    on every device. While it is pending, a newer `verified = 1` for any other key never crosses
+    it: the device writes its `verified = 0` for the pending key again, stamped above that entry.
+    Every `verified = 0`, and a `verified = 1` for the pending key itself (another device's
+    decision), is kept and relayed unchanged, with no local effect while the change is pending.
+    Since a re-assertion answers only a `verified = 1` and only ever writes a `verified = 0`, two
+    devices with different pending keys settle on the newer unverify instead of answering each
+    other.
+- Entries naming the own account are skipped.
+
+Blocks and verifications a device held before account sync are seeded once at stamp `(0, 0)`, so
+any change made since on any device orders after them. The device's synced settings are seeded the
+same way, once per store before its sync first starts (a device that kept `K_backup` at signup or
+recovery) and again when sync is turned on, and only for keys the device holds no entry for, so it
+never overwrites the account's settings; two seeds of one key settle by value, as any equal stamps
+do.
+
 ## Archive
 
 Decrypted message history, not MLS keys: restoring MLS group state would clone a leaf (sender

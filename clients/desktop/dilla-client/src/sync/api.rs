@@ -399,17 +399,37 @@ impl Api {
     where
         R::Request: Clone,
     {
-        self.http_call_bounded::<R>(args, req, idempotent, None)
+        self.http_call_bounded::<R>(args, req, idempotent, None, &[], true)
             .await
     }
 
-    /// [`Self::http_call`] with an optional per-call success body bound (client.ts `maxBodyBytes`).
+    /// [`Self::http_call`] with request headers of the caller's, and with a 429 handed back at once (with its
+    /// `retry_after_ms`) instead of waited out: an account section's compare-and-swap PUT, whose own daily budget the
+    /// sync engine waits out on its tick (protocol/09 § Backups), never in a retry loop here.
+    pub(crate) async fn http_call_with_headers<R: Route>(
+        &self,
+        args: &[&str],
+        req: R::Request,
+        idempotent: bool,
+        headers: &[(&'static str, String)],
+    ) -> Result<R::Response, ApiError>
+    where
+        R::Request: Clone,
+    {
+        self.http_call_bounded::<R>(args, req, idempotent, None, headers, false)
+            .await
+    }
+
+    /// [`Self::http_call`] with an optional per-call success body bound (client.ts `maxBodyBytes`), request headers, and
+    /// whether a 429 is waited out (`retry429`).
     async fn http_call_bounded<R: Route>(
         &self,
         args: &[&str],
         req: R::Request,
         idempotent: bool,
         cap: Option<u64>,
+        headers: &[(&'static str, String)],
+        retry429: bool,
     ) -> Result<R::Response, ApiError>
     where
         R::Request: Clone,
@@ -419,7 +439,12 @@ impl Api {
         for attempt in 1..=RETRY_MAX_ATTEMPTS {
             let answer = match cap {
                 Some(cap) => self.http.call_capped::<R>(args, req.clone(), cap).await,
-                None => self.http.call::<R>(args, req.clone()).await,
+                None if headers.is_empty() => self.http.call::<R>(args, req.clone()).await,
+                None => {
+                    self.http
+                        .call_with_headers::<R>(args, req.clone(), headers)
+                        .await
+                }
             };
             let error = match answer {
                 Ok(v) => return Ok(v),
@@ -440,7 +465,9 @@ impl Api {
                     }
                 }
             }
-            if (error.status == 429 || error.status == 503) && attempt < RETRY_MAX_ATTEMPTS {
+            if ((error.status == 429 && retry429) || error.status == 503)
+                && attempt < RETRY_MAX_ATTEMPTS
+            {
                 tokio::time::sleep(Duration::from_millis(1000)).await;
                 continue;
             }
@@ -488,7 +515,7 @@ impl Api {
     where
         R::Request: Clone,
     {
-        self.http_call_bounded::<R>(args, req, idempotent, Some(cap))
+        self.http_call_bounded::<R>(args, req, idempotent, Some(cap), &[], true)
             .await
     }
 

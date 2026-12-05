@@ -321,6 +321,119 @@ fn write_pin(c: &rusqlite::Connection, user: &[u8; 16], pin: &Pin) -> Result<(),
     Ok(())
 }
 
+/// A pin as account sync sees it: `(umk, verified, changed)`.
+pub(super) type SyncPin = ([u8; 32], bool, Option<[u8; 32]>);
+/// A seeded verification: `(user, umk, verified)`.
+pub(super) type SyncedPin = ([u8; 16], [u8; 32], bool);
+
+/// Account sync (protocol/06 § Account record): a pin as the verifications section sees it,
+/// `(umk, verified, changed)`.
+pub(super) fn sync_pin(
+    c: &rusqlite::Connection,
+    user: &[u8; 16],
+) -> Result<Option<SyncPin>, StorageError> {
+    Ok(read_pin(c, user)?.map(|p| (p.umk, p.verified, p.changed)))
+}
+
+/// Sets a pin's verified flag from a synced verification (the merge has checked that it is for
+/// the pinned key with no change pending) and raises the trust generation when it changed.
+pub(super) fn sync_set_verified(
+    c: &rusqlite::Connection,
+    user: &[u8; 16],
+    verified: bool,
+) -> Result<(), StorageError> {
+    if let Some(pin) = read_pin(c, user)?
+        && pin.verified != verified
+    {
+        write_pin(c, user, &Pin { verified, ..pin })?;
+        bump_generation(c)?;
+    }
+    Ok(())
+}
+
+/// The verifications held before account sync, for its one-time seed: each other user's pending
+/// key change as unverified, and each verified pin. The own account is never synced.
+pub(super) fn synced_pins(c: &rusqlite::Connection) -> Result<Vec<SyncedPin>, StorageError> {
+    // A store from before the pins table holds no verifications.
+    let pinned: bool = c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_trust_pins')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !pinned {
+        return Ok(Vec::new());
+    }
+    let own = own_user_key(c)?.map(|(user, _)| user);
+    let mut stmt = c.prepare("SELECT user_id FROM app_trust_pins ORDER BY user_id")?;
+    let users: Vec<[u8; 16]> = stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut out = Vec::new();
+    for user in users.into_iter().filter(|u| Some(*u) != own) {
+        match read_pin(c, &user)? {
+            Some(Pin {
+                changed: Some(key), ..
+            }) => out.push((user, key, false)),
+            Some(Pin {
+                umk,
+                verified: true,
+                ..
+            }) => out.push((user, umk, true)),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Records, for account sync, a pin write that started a key change: the new key unverified,
+/// stamped at Unix seconds `now`, so the change un-verifies on every device. The own account is
+/// never synced. Nothing is recorded when the stored entry already names the new key: the account
+/// knows of the change (another device recorded it, or verified that key since), and a later
+/// discovery here must not un-verify what was verified.
+fn record_key_change(
+    c: &rusqlite::Connection,
+    user: &[u8; 16],
+    prior: Option<Pin>,
+    pin: &Pin,
+    now: i64,
+) -> Result<(), StorageError> {
+    if let Some(key) = pin.changed
+        && prior.and_then(|p| p.changed) != Some(key)
+        && own_user_key(c)?.is_none_or(|(own, _)| own != *user)
+        && super::account_record::stored_verification(c, user)?.is_none_or(|(umk, _)| umk != key)
+    {
+        super::account_record::record_verified(c, user, &key, false, now.max(0) as u64)?;
+    }
+    Ok(())
+}
+
+/// After a pin write (first sight, or a pending change ending), applies a synced verification
+/// this device kept before it could: only `verified = 1` for exactly the pinned key with no change
+/// pending (the safe direction, as the merge's). Raises the trust generation when it applies.
+fn apply_stored_verification(
+    c: &rusqlite::Connection,
+    user: &[u8; 16],
+    pin: &Pin,
+) -> Result<(), StorageError> {
+    if pin.changed.is_none()
+        && !pin.verified
+        && let Some((umk, true)) = super::account_record::stored_verification(c, user)?
+        && umk == pin.umk
+        && own_user_key(c)?.is_none_or(|(own, _)| own != *user)
+    {
+        write_pin(
+            c,
+            user,
+            &Pin {
+                verified: true,
+                ..*pin
+            },
+        )?;
+        bump_generation(c)?;
+    }
+    Ok(())
+}
+
 /// The own account's pin: this device's own credential's UMK, verified, with no pending change.
 /// The client holds the ground truth for itself, so the own key is never taken on first use
 /// from what the instance serves. Written at signup, at enrolment and at every open.
@@ -362,6 +475,15 @@ pub(super) fn seed_own_pin(c: &rusqlite::Connection) -> Result<(), StorageError>
         return Ok(());
     };
     pin_own(c, &user, &umk, 0)
+}
+
+/// Who accepts a key (`ClientCore::accept_key`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Approval {
+    /// The person compared safety numbers here.
+    Person,
+    /// One of the account's own devices verified the key this device learned (ruling R32).
+    Synced,
 }
 
 /// A visitor of each active group (one non-generic body for the three walkers: wasm size).
@@ -408,9 +530,13 @@ fn repin(
     user: &[u8; 16],
     prior: Option<Pin>,
     next: Option<Pin>,
+    now: i64,
 ) -> Result<(), StorageError> {
     if let Some(pin) = next.filter(|p| prior != Some(*p)) {
         write_pin(c, user, &pin)?;
+        record_key_change(c, user, prior, &pin, now)?;
+        apply_stored_verification(c, user, &pin)?;
+        super::account_record::apply_stored_block(c, user)?;
         if prior.is_some() {
             bump_generation(c)?;
         }
@@ -1781,7 +1907,12 @@ impl ClientCore {
     ) -> Result<Vec<u8>, ClientError> {
         // An unknown group is refused before parsing the untrusted history.
         let first = self.current_leaf(group_id, leaf_index)?;
-        self.ingest_leaf(first, requested_user, history_body, head_list, now, true)
+        let verdict =
+            self.ingest_leaf(first, requested_user, history_body, head_list, now, true)?;
+        // A key change learned here that the account already verified is accepted (ruling R32).
+        // Best effort: the ingest stands either way, and a later ingest or merge tries again.
+        let _ = self.follow_synced_verification(requested_user, now);
+        Ok(verdict)
     }
 
     /// Bot v2 (task 8): ingests a device-list push (`bot::device_list_push::DeviceListPush`) for
@@ -1928,7 +2059,7 @@ impl ClientCore {
                         ],
                     )?;
                     if n == 1 {
-                        repin(c, user, prior, next)?;
+                        repin(c, user, prior, next, now)?;
                         super::bot_command::clear_reached_behind(c, user)?;
                     }
                     Ok(n == 1)
@@ -1963,7 +2094,7 @@ impl ClientCore {
                 if current.map_or(0, |v| u64::try_from(v).unwrap_or(0)) != cached_version {
                     return Err(StorageError::Codec("device list changed during ingest".into()));
                 }
-                repin(c, user, prior, Some(next))?;
+                repin(c, user, prior, Some(next), now)?;
                 if cache {
                     c.execute(
                         "INSERT INTO app_device_lists(user_id,version,list,umk_pub,ssk_pub,credential) \
@@ -2257,6 +2388,9 @@ impl ClientCore {
                     return Ok((false, 0));
                 };
                 write_pin(c, requested_user, &pin)?;
+                record_key_change(c, requested_user, prior, &pin, now)?;
+                apply_stored_verification(c, requested_user, &pin)?;
+                super::account_record::apply_stored_block(c, requested_user)?;
                 c.execute("INSERT INTO app_device_lists(user_id,version,list,umk_pub,ssk_pub,credential) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(user_id) DO UPDATE SET version=excluded.version,list=excluded.list,umk_pub=excluded.umk_pub,ssk_pub=excluded.ssk_pub,credential=excluded.credential",params![validated.user_id.as_slice(),validated.version as i64,head_list,validated.umk_pub.as_slice(),validated.ssk_pub.as_slice(),validated.credential])?;
                 // Re-review M-A (task 20b): a leaf ingest that reaches a Bot's marked head clears the mark.
                 super::bot_command::clear_reached_behind(c, requested_user)?;
@@ -2342,11 +2476,84 @@ impl ClientCore {
         Ok(e.into_vec())
     }
 
-    /// Approve only the exact key validated from the cached signed list.
+    /// Approve only the exact key validated from the cached signed list. The approval is recorded
+    /// for account sync, stamped at Unix seconds `now` (protocol/06 § Account record).
     pub fn trust_verify(
         &mut self,
         user_id: &[u8; 16],
         expected_umk: &[u8; 32],
+        now: u64,
+    ) -> Result<(), ClientError> {
+        self.accept_key(user_id, expected_umk, now, Approval::Person)
+    }
+
+    /// Jonas, "follow the other device" (ruling R32): a key change of `user` this device learned
+    /// itself (its pending key, from the contact's own validated signed list) is accepted as
+    /// verified when the synced verifications already hold exactly that key verified, written by
+    /// one of the account's own devices. Nothing else is ever accepted: a synced entry naming
+    /// another key, or a key this device has not learned, leaves the pin as it is. Answers whether
+    /// it accepted; a refusal leaves the change pending, as before.
+    pub(super) fn follow_synced_verification(
+        &mut self,
+        user: &[u8; 16],
+        now: u64,
+    ) -> Result<bool, ClientError> {
+        let due = self.read(|c| {
+            let Some(key) = read_pin(c, user)?.and_then(|p| p.changed) else {
+                return Ok(None);
+            };
+            if own_user_key(c)?.is_some_and(|(own, _)| own == *user) {
+                return Ok(None);
+            }
+            Ok(
+                (super::account_record::stored_verification(c, user)? == Some((key, true)))
+                    .then_some(key),
+            )
+        })?;
+        let Some(key) = due else {
+            return Ok(false);
+        };
+        match self.accept_key(user, &key, now, Approval::Synced) {
+            Ok(()) => Ok(true),
+            // The cached list no longer names that key: the change stays pending.
+            Err(e) if e.code == E_DEVICE_LIST_STALE || e.code == E_CREDENTIAL => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `follow_synced_verification` for every contact with a key change pending (after a merge of
+    /// the synced verifications).
+    pub(super) fn follow_synced_verifications(&mut self, now: u64) -> Result<(), ClientError> {
+        let users: Vec<[u8; 16]> = self.read(|c| {
+            let mut stmt = c.prepare(
+                "SELECT user_id FROM app_trust_pins WHERE changed_umk IS NOT NULL ORDER BY user_id",
+            )?;
+            stmt.query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()
+                .map_err(Into::into)
+        })?;
+        // One contact's failure does not keep the others from following; the first is answered.
+        let mut first = Ok(());
+        for user in users {
+            if let Err(e) = self.follow_synced_verification(&user, now)
+                && first.is_ok()
+            {
+                first = Err(e);
+            }
+        }
+        first
+    }
+
+    /// Accepts `expected_umk` for `user_id` as verified: the pending changed key or the pinned one,
+    /// and only while the cached signed list (validated by this device) is under it. A person's
+    /// approval also needs a current leaf of that key named by the list, and is recorded for
+    /// account sync; a synced one is already in the record.
+    fn accept_key(
+        &mut self,
+        user_id: &[u8; 16],
+        expected_umk: &[u8; 32],
+        now: u64,
+        approval: Approval,
     ) -> Result<(), ClientError> {
         let cached: Option<([u8; 32], [u8; 32], Vec<u8>)> = self.read(|c| {
             c.query_row(
@@ -2381,17 +2588,20 @@ impl ClientCore {
                     && leaf.credential.verify_signatures(&leaf.dsk_pub).is_ok()
             })
             .collect();
-        // The verified key must still hold a current leaf that its signed list names.
-        if !endorsed.iter().any(|leaf| {
-            leaf.credential.ssk_pub == ssk
-                && list
-                    .check_leaf(
-                        &leaf.credential.device_id,
-                        &leaf.dsk_pub,
-                        leaf.credential.tier,
-                    )
-                    .is_ok()
-        }) {
+        // The verified key must still hold a current leaf that its signed list names (a person's
+        // comparison was of that leaf's key).
+        if approval == Approval::Person
+            && !endorsed.iter().any(|leaf| {
+                leaf.credential.ssk_pub == ssk
+                    && list
+                        .check_leaf(
+                            &leaf.credential.device_id,
+                            &leaf.dsk_pub,
+                            leaf.credential.tier,
+                        )
+                        .is_ok()
+            })
+        {
             return Err(failure(E_DEVICE_LIST_STALE));
         }
         // Blocks this verification ends: every leaf of the verified key, current or named by its
@@ -2417,6 +2627,11 @@ impl ClientCore {
                         changed: None,
                     },
                 )?;
+                if approval == Approval::Person
+                    && own_user_key(c)?.is_none_or(|(own, _)| own != *user_id)
+                {
+                    super::account_record::record_verified(c, user_id, expected_umk, true, now)?;
+                }
                 for key in &released {
                     c.execute("DELETE FROM app_quarantine WHERE user_id=?1 AND signature_key=?2 AND code='E_UMK_CHANGED'",params![user_id.as_slice(),key.as_slice()])?;
                 }
@@ -3163,10 +3378,12 @@ mod tests {
             signer: None,
             groups: Default::default(),
             interaction_groups_removed: 0,
+            sync_lacked: Default::default(),
         };
         core.trust_verify(
             owner.credential.user_id.as_bytes().try_into().unwrap(),
             &owner.credential.umk_pub,
+            1,
         )
         .expect("unrelated malformed leaf cannot prevent exact-key verification");
     }

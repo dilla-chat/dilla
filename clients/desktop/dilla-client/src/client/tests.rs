@@ -119,9 +119,17 @@ async fn a_refused_command_is_recorded_once() {
 
 /// An in-memory core, an API on an address nothing answers, and an engine whose hooks send to `tx`.
 fn offline_parts(tx: mpsc::UnboundedSender<Update>) -> (CoreHandle, Arc<Api>, Arc<Engine>) {
-    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+    offline_parts_on(conn, tx)
+}
+
+/// [`offline_parts`] on the store `conn` (a test that writes the store under the core keeps it).
+fn offline_parts_on(
+    conn: Arc<Mutex<rusqlite::Connection>>,
+    tx: mpsc::UnboundedSender<Update>,
+) -> (CoreHandle, Arc<Api>, Arc<Engine>) {
     let core: CoreHandle = Arc::new(Mutex::new(
-        dilla_core::client::ClientCore::open(Arc::new(Mutex::new(conn))).unwrap(),
+        dilla_core::client::ClientCore::open(conn).unwrap(),
     ));
     let auth = AuthToken::new("token");
     let http =
@@ -894,11 +902,20 @@ fn offline_client() -> (Client, tempfile::TempDir) {
 
 /// [`offline_client`] on `rt`.
 fn offline_client_on(rt: tokio::runtime::Runtime) -> (Client, tempfile::TempDir) {
+    let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+    offline_client_with(rt, conn)
+}
+
+/// [`offline_client_on`] on the store `conn`.
+fn offline_client_with(
+    rt: tokio::runtime::Runtime,
+    conn: Arc<Mutex<rusqlite::Connection>>,
+) -> (Client, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let inner = {
         let _entered = rt.enter();
         let (tx, _rx) = mpsc::unbounded_channel();
-        let (core, api, engine) = offline_parts(tx.clone());
+        let (core, api, engine) = offline_parts_on(conn, tx.clone());
         let (_state_tx, state_rx) = watch::channel(Arc::new(AppState::default()));
         Arc::new(Inner {
             link: offline_link(engine.clone(), tx.clone()),
@@ -911,6 +928,7 @@ fn offline_client_on(rt: tokio::runtime::Runtime) -> (Client, tempfile::TempDir)
             upkeep: Upkeep::new(core, api, rt.handle().clone(), [1; 16], [2; 16]),
             self_removed: Arc::default(),
             blobs: Arc::default(),
+            sync_applier: crate::features::sync::Applier::default(),
             taps: Taps::default(),
         })
     };
@@ -1015,5 +1033,506 @@ fn a_refused_afk_read_spawns_nothing() {
     assert!(
         matches!(refused.try_recv(), Ok(Ok(()))),
         "the refused read answers at once"
+    );
+}
+
+// ---- Part C wave 2, Task 8 fix round 1: synced settings the core kept for a group not known yet ----
+
+/// An offline client and its store, holding the synced settings entries `rows` (`(key, value)`, stamped (1, 0)) as a
+/// merge leaves an entry for a channel this device does not know: stored, not handed out.
+fn client_holding(
+    rows: &[(&str, &str)],
+) -> (Client, tempfile::TempDir, Arc<Mutex<rusqlite::Connection>>) {
+    let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, dir) = offline_client_with(rt, conn.clone());
+    for (k, v) in rows {
+        conn.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO app_sync_keys (kind, key, hlc_wall_ms, hlc_counter, value, local) \
+                 VALUES (4, CAST(?1 AS BLOB), 1, 0, CAST(?2 AS BLOB), 0)",
+                rusqlite::params![k, v],
+            )
+            .unwrap();
+    }
+    (client, dir, conn)
+}
+
+/// A group of `channel` (in `community`) appears in the store, as a join writes it.
+fn group_appears(
+    conn: &Mutex<rusqlite::Connection>,
+    group: [u8; 16],
+    channel: [u8; 16],
+    community: [u8; 16],
+) {
+    conn.lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO app_groups (group_id, kind, target_id, community_id, state, next_seq) \
+             VALUES (?1, 1, ?2, ?3, 2, 1)",
+            rusqlite::params![group.as_slice(), channel.as_slice(), community.as_slice()],
+        )
+        .unwrap();
+}
+
+/// Review I3/I4: a synced mute held for a channel this device did not know is applied when a group of that channel is
+/// first seen, also while sync's status is still `Off` (the engine not started yet).
+#[test]
+fn a_held_mute_applies_when_its_channel_is_first_seen() {
+    let channel = ChannelId([0x6c; 16]);
+    let key = format!("notify.mute.channel.{}", channel.hex());
+    let (client, _dir, conn) = client_holding(&[(&key, "1")]);
+    assert_eq!(
+        client.sync().status(),
+        crate::state::account::SyncStatus::Off
+    );
+    group_appears(&conn, [0x6d; 16], channel.0, [0x6e; 16]);
+    crate::features::sync::group_seen(&client.inner, [0x6d; 16]);
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(client.prefs().get::<String>(&key).as_deref(), Some("1"));
+    assert_eq!(client.sync().setting_records(), 0, "applied, not recorded");
+}
+
+/// Ruling R19: a synced notification mode for a channel and its server, held until the channel is known, applies here.
+#[test]
+fn a_synced_channel_mode_applies_here() {
+    let channel = ChannelId([0x6c; 16]);
+    let community = CommunityId([0x6e; 16]);
+    let ch_mode = format!("notify.channel.{}", channel.hex());
+    let server_mode = format!("notify.community.{}", community.hex());
+    let everyone = format!("notify.everyone.community.{}", community.hex());
+    let (client, _dir, conn) = client_holding(&[
+        (&ch_mode, "mentions"),
+        (&server_mode, "nothing"),
+        (&everyone, "1"),
+    ]);
+    group_appears(&conn, [0x6d; 16], channel.0, community.0);
+    // Sync is on here: the drain does not wait for the first sight's gate.
+    crate::features::sync::group_joined(&client.inner);
+    crate::features::sync::group_seen(&client.inner, [0x6d; 16]);
+    client.sync().settled().blocking_recv().unwrap();
+    let prefs = client.prefs();
+    assert_eq!(prefs.get::<String>(&ch_mode).as_deref(), Some("mentions"));
+    assert_eq!(
+        prefs.get::<String>(&server_mode).as_deref(),
+        Some("nothing")
+    );
+    assert!(crate::features::notify::suppresses_everyone(
+        &prefs, community
+    ));
+}
+
+/// Review minor 2: a merged setting is applied with the value its entry holds when it is written, not the merge's
+/// copy, so a change recorded since (here: the entry moved on to `everything`) is never reverted.
+#[test]
+fn a_merged_setting_is_applied_with_the_value_its_entry_holds_now() {
+    use crate::gateway::frames::Value;
+    let (client, _dir, _conn) = client_holding(&[("notify.default", "everything")]);
+    let changed = Value::Array(vec![Value::Array(vec![
+        Value::Text("notify.default".into()),
+        Value::Text("nothing".into()),
+    ])])
+    .encode();
+    crate::features::sync::on_applied(&client.inner, 4, changed);
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(
+        client.prefs().get::<String>("notify.default").as_deref(),
+        Some("everything")
+    );
+    assert_eq!(client.sync().setting_records(), 0);
+}
+
+/// Runs `f` on a thread of its own and answers whether it returned within 10 s: a setter that waited for the core lock
+/// the test holds would not (the bound fails the test instead of hanging it).
+fn returns_soon(f: impl FnOnce() + Send + 'static) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        f();
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(Duration::from_secs(10)).is_ok()
+}
+
+/// Fix round 2 (I1): a synced setter on the UI thread never waits for the core: with the core lock held elsewhere (a
+/// merge, an MLS ingest), the notification, push-to-talk and app key setters all return, and their records follow once
+/// the core is free.
+#[test]
+fn a_synced_setter_returns_while_the_core_is_busy() {
+    let (client, _dir, _conn) = client_holding(&[]);
+    let core = client.inner.engine().core().clone();
+    let held = core.lock().unwrap();
+    let (notify, voice, sync) = (client.notify(), client.voice_prefs(), client.sync());
+    assert!(
+        returns_soon(move || {
+            notify
+                .set_default(crate::features::notify::DefaultChoice::Everything)
+                .unwrap();
+            voice
+                .set(crate::features::voice_prefs::Setting::PttChord(Some(
+                    "ctrl-space".into(),
+                )))
+                .unwrap();
+            sync.record_key(
+                crate::features::voice_prefs::VoiceAction::Mute,
+                Some("ctrl-alt-f9"),
+            );
+        }),
+        "the setters returned with the core busy"
+    );
+    drop(held);
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(
+        client.prefs().get::<String>("notify.default").as_deref(),
+        Some("everything")
+    );
+}
+
+/// Fix round 2 (I1): a merged setting whose key has a local change still waiting to be recorded is not applied: the
+/// local value stays (its record carries a newer stamp and wins anyway).
+#[test]
+fn an_applied_setting_with_a_pending_local_record_keeps_the_local_value() {
+    use crate::gateway::frames::Value;
+    let (client, _dir, _conn) = client_holding(&[("notify.default", "nothing")]);
+    let core = client.inner.engine().core().clone();
+    let held = core.lock().unwrap();
+    // The merge's apply waits for the core; the person's change comes meanwhile.
+    let changed = Value::Array(vec![Value::Array(vec![
+        Value::Text("notify.default".into()),
+        Value::Text("nothing".into()),
+    ])])
+    .encode();
+    crate::features::sync::on_applied(&client.inner, 4, changed);
+    let notify = client.notify();
+    assert!(returns_soon(move || {
+        notify
+            .set_default(crate::features::notify::DefaultChoice::Everything)
+            .unwrap();
+    }));
+    drop(held);
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(
+        client.prefs().get::<String>("notify.default").as_deref(),
+        Some("everything"),
+        "the local change is not reverted"
+    );
+}
+
+/// [`client_holding`] on a device that syncs (its store holds K_backup).
+fn syncing_client_holding(
+    rows: &[(&str, &str)],
+) -> (Client, tempfile::TempDir, Arc<Mutex<rusqlite::Connection>>) {
+    let (client, dir, conn) = client_holding(rows);
+    conn.lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO app_meta (k, v) VALUES ('k_backup', ?1)",
+            [[7u8; 32].as_slice()],
+        )
+        .unwrap();
+    (client, dir, conn)
+}
+
+fn wall_ms() -> u64 {
+    u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
+
+/// Merges another device's entry for `key` at `value`, stamped `wall`, into the store (as a merge leaves it).
+fn merged_entry(conn: &Mutex<rusqlite::Connection>, key: &str, value: &str, wall: u64) {
+    conn.lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO app_sync_keys (kind, key, hlc_wall_ms, hlc_counter, value, local) \
+             VALUES (4, CAST(?1 AS BLOB), ?2, 0, CAST(?3 AS BLOB), 0) \
+             ON CONFLICT (kind, key) DO UPDATE SET hlc_wall_ms = excluded.hlc_wall_ms, \
+             hlc_counter = 0, value = excluded.value",
+            rusqlite::params![key, i64::try_from(wall).unwrap(), value],
+        )
+        .unwrap();
+}
+
+/// The value the core's synced settings entry `key` holds.
+fn entry_value(client: &Client, key: &str) -> Option<String> {
+    client
+        .inner
+        .engine()
+        .core()
+        .lock()
+        .unwrap()
+        .sync_setting_value(key)
+        .unwrap()
+}
+
+/// Review round 3 (minor 2), round 4: a change made here is recorded as of when it was made. Another device's change
+/// made after it (stamped between the set and now), merged before the queued record ran, wins: nothing is recorded,
+/// and its value is applied here.
+#[test]
+fn a_newer_merged_change_wins_over_a_queued_record() {
+    let (client, _dir, conn) = syncing_client_holding(&[]);
+    let core = client.inner.engine().core().clone();
+    let held = core.lock().unwrap();
+    let notify = client.notify();
+    assert!(returns_soon(move || {
+        notify
+            .set_default(crate::features::notify::DefaultChoice::Everything)
+            .unwrap();
+    }));
+    // Merged meanwhile: another device's change, made after this one (a later millisecond, not past now).
+    let set_by = wall_ms();
+    while wall_ms() <= set_by {
+        std::hint::spin_loop();
+    }
+    merged_entry(&conn, "notify.default", "nothing", wall_ms());
+    drop(held);
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(client.sync().setting_records(), 0, "nothing recorded");
+    assert_eq!(
+        client.prefs().get::<String>("notify.default").as_deref(),
+        Some("nothing"),
+        "the newer change is applied here"
+    );
+}
+
+/// Review round 4: an entry stamped in the future (a listed device's skewed clock, within the 24 h the merge admits)
+/// is not a later change: the change made here is recorded and wins, so a skewed device never reverts it.
+#[test]
+fn a_future_stamped_entry_does_not_revert_a_change_made_here() {
+    let (client, _dir, conn) = syncing_client_holding(&[]);
+    merged_entry(&conn, "notify.default", "nothing", wall_ms() + 60_000);
+    client
+        .notify()
+        .set_default(crate::features::notify::DefaultChoice::Everything)
+        .unwrap();
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(client.sync().setting_records(), 1, "recorded");
+    assert_eq!(
+        client.prefs().get::<String>("notify.default").as_deref(),
+        Some("everything")
+    );
+    assert_eq!(
+        entry_value(&client, "notify.default").as_deref(),
+        Some("everything"),
+        "the change wins in the record"
+    );
+    // The next change of the key too (the device clock now runs ahead with the skewed stamp).
+    client
+        .notify()
+        .set_default(crate::features::notify::DefaultChoice::DmsMentions)
+        .unwrap();
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(client.sync().setting_records(), 2);
+    assert_eq!(
+        entry_value(&client, "notify.default").as_deref(),
+        Some("dms-mentions")
+    );
+}
+
+/// Review round 4: a refused record retried after a newer change of the same key was recorded (under a clock a skewed
+/// stamp raised) never writes over that newer change.
+#[test]
+fn a_retried_record_never_overrides_a_newer_change() {
+    let (client, _dir, conn) = syncing_client_holding(&[]);
+    let rename = |from: &str, to: &str| {
+        conn.lock()
+            .unwrap()
+            .execute(&format!("ALTER TABLE {from} RENAME TO {to}"), [])
+            .unwrap();
+    };
+    rename("app_sync_keys", "app_sync_keys_away");
+    client
+        .notify()
+        .set_default(crate::features::notify::DefaultChoice::Everything)
+        .unwrap();
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(client.inner.sync_applier().retries_waiting(), 1);
+    rename("app_sync_keys_away", "app_sync_keys");
+    // A skewed device's entry, merged: the device clock runs ahead with it, so the newer change is stamped in the
+    // future too.
+    let ahead = wall_ms() + 60_000;
+    merged_entry(&conn, "notify.default", "dms-mentions", ahead);
+    conn.lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO app_sync_clock (k, wall_ms, counter) VALUES ('hlc', ?1, 0) \
+             ON CONFLICT (k) DO UPDATE SET wall_ms = excluded.wall_ms, counter = 0",
+            [i64::try_from(ahead).unwrap()],
+        )
+        .unwrap();
+    client
+        .notify()
+        .set_default(crate::features::notify::DefaultChoice::Nothing)
+        .unwrap();
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(
+        entry_value(&client, "notify.default").as_deref(),
+        Some("nothing")
+    );
+    crate::features::sync::group_joined(&client.inner);
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(client.inner.sync_applier().retries_waiting(), 0);
+    assert_eq!(
+        entry_value(&client, "notify.default").as_deref(),
+        Some("nothing"),
+        "the older retried change does not win"
+    );
+    assert_eq!(
+        client.prefs().get::<String>("notify.default").as_deref(),
+        Some("nothing")
+    );
+}
+
+/// Review round 3 (minor 3): a record the core refuses is not lost: it is tried again on the next drain, and recorded
+/// once the core takes it; one it keeps refusing is dropped after three tries in all.
+#[test]
+fn a_refused_record_is_tried_again_on_the_next_drain() {
+    let (client, _dir, conn) = syncing_client_holding(&[]);
+    let break_store = |on: bool| {
+        let (from, to) = if on {
+            ("app_sync_keys", "app_sync_keys_away")
+        } else {
+            ("app_sync_keys_away", "app_sync_keys")
+        };
+        conn.lock()
+            .unwrap()
+            .execute(&format!("ALTER TABLE {from} RENAME TO {to}"), [])
+            .unwrap();
+    };
+    let drain = || {
+        crate::features::sync::group_joined(&client.inner);
+        client.sync().settled().blocking_recv().unwrap();
+    };
+    break_store(true);
+    client
+        .notify()
+        .set_default(crate::features::notify::DefaultChoice::Everything)
+        .unwrap();
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(client.sync().setting_records(), 0, "refused");
+    assert_eq!(client.inner.sync_applier().retries_waiting(), 1);
+    break_store(false);
+    drain();
+    assert_eq!(client.sync().setting_records(), 1, "recorded on the retry");
+    assert_eq!(client.inner.sync_applier().retries_waiting(), 0);
+
+    // Refused on every try: dropped after the third.
+    break_store(true);
+    client
+        .notify()
+        .set_default(crate::features::notify::DefaultChoice::Nothing)
+        .unwrap();
+    client.sync().settled().blocking_recv().unwrap();
+    drain();
+    assert_eq!(
+        client.inner.sync_applier().retries_waiting(),
+        1,
+        "second try refused"
+    );
+    drain();
+    assert_eq!(
+        client.inner.sync_applier().retries_waiting(),
+        0,
+        "dropped after three"
+    );
+    break_store(false);
+    drain();
+    assert_eq!(client.sync().setting_records(), 1, "nothing more recorded");
+}
+
+/// Sets the device clock `ahead_ms` past now (a merge from a device slightly ahead) and answers that wall.
+fn clock_ahead(conn: &Mutex<rusqlite::Connection>, ahead_ms: u64) -> u64 {
+    let wall = wall_ms() + ahead_ms;
+    conn.lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO app_sync_clock (k, wall_ms, counter) VALUES ('hlc', ?1, 0) \
+             ON CONFLICT (k) DO UPDATE SET wall_ms = excluded.wall_ms, counter = 0",
+            [i64::try_from(wall).unwrap()],
+        )
+        .unwrap();
+    wall
+}
+
+/// Review round 5 (minor 1): this device's own record, stamped by a clock a merge raised slightly ahead, is not
+/// another device's later change: the next change of the key, made before that stamp and recorded after it, is
+/// recorded and kept.
+#[test]
+fn an_own_record_stamped_ahead_does_not_supersede_the_next_change() {
+    let (client, _dir, conn) = syncing_client_holding(&[]);
+    let ahead = clock_ahead(&conn, 50);
+    client
+        .notify()
+        .set_default(crate::features::notify::DefaultChoice::Everything)
+        .unwrap();
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(client.sync().setting_records(), 1);
+    // The next change is made before the first record's stamp; its record runs once that stamp is past.
+    let core = client.inner.engine().core().clone();
+    let held = core.lock().unwrap();
+    let notify = client.notify();
+    assert!(returns_soon(move || {
+        notify
+            .set_default(crate::features::notify::DefaultChoice::Nothing)
+            .unwrap();
+    }));
+    while wall_ms() <= ahead {
+        std::hint::spin_loop();
+    }
+    drop(held);
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(client.sync().setting_records(), 2, "recorded");
+    assert_eq!(
+        entry_value(&client, "notify.default").as_deref(),
+        Some("nothing")
+    );
+    assert_eq!(
+        client.prefs().get::<String>("notify.default").as_deref(),
+        Some("nothing"),
+        "kept"
+    );
+}
+
+/// Review round 5 (minor 2): a setter whose preference write fails does not count as a newer change: an earlier
+/// change of the key, waiting for a retry, is still recorded.
+#[test]
+fn a_failed_write_does_not_supersede_a_waiting_record() {
+    let (client, _dir, conn) = syncing_client_holding(&[]);
+    let rename = |from: &str, to: &str| {
+        conn.lock()
+            .unwrap()
+            .execute(&format!("ALTER TABLE {from} RENAME TO {to}"), [])
+            .unwrap();
+    };
+    rename("app_sync_keys", "app_sync_keys_away");
+    client
+        .notify()
+        .set_default(crate::features::notify::DefaultChoice::Everything)
+        .unwrap();
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(client.inner.sync_applier().retries_waiting(), 1);
+    assert_eq!(
+        crate::features::sync::write_recorded(
+            &client.inner,
+            "notify.default",
+            || Err::<(), ()>(())
+        ),
+        Err(())
+    );
+    rename("app_sync_keys_away", "app_sync_keys");
+    crate::features::sync::group_joined(&client.inner);
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(
+        entry_value(&client, "notify.default").as_deref(),
+        Some("everything"),
+        "the waiting change is recorded"
     );
 }

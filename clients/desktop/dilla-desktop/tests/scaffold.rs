@@ -117,6 +117,7 @@ fn settings_registry_covers_every_section_once() {
         (SectionId::User(UserSection::Profile), Area::UserSettings),
         (SectionId::User(UserSection::Signin), Area::Factors),
         (SectionId::User(UserSection::Devices), Area::UserSettings),
+        (SectionId::User(UserSection::Sync), Area::UserSettings),
         (SectionId::User(UserSection::Notifications), Area::Notify),
         (SectionId::User(UserSection::Voice), Area::VoiceSettings),
         (SectionId::User(UserSection::Keyboard), Area::UserSettings),

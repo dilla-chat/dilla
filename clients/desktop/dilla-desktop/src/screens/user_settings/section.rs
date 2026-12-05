@@ -45,9 +45,9 @@ const KEY_FIELD: Frame = Frame {
     line: 0.0,
 };
 
-/// The dialog open over Settings -> Devices.
+/// The dialog open over Settings -> Devices or Settings -> Sync.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DeviceDialog {
+pub enum SettingsDialog {
     Rename(DeviceId),
     /// A device the signed list names: removed with the recovery key.
     Revoke(DeviceId),
@@ -55,6 +55,22 @@ pub enum DeviceDialog {
     RemoveUnlisted(DeviceId),
     /// This device: sign out and remove it (with the recovery key).
     SignOut,
+    /// Settings -> Sync: the recovery key, typed once to turn sync on on this device ([`super::sync`]).
+    SyncKey,
+}
+
+/// What one recovery-key dialog says and does ([`UserSettings::recovery_key_dialog`]): Devices' remove and sign-out
+/// dialogs, and Sync's turn-on dialog.
+pub(super) struct KeyDialog {
+    /// The element ids: the dialog, its key field, its refusal banner and its confirm button.
+    pub ids: [&'static str; 4],
+    pub open: bool,
+    /// The line over the body (the device a removal names); none for the rest.
+    pub subject: Option<AnyElement>,
+    pub title: &'static str,
+    pub body: &'static str,
+    pub confirm: &'static str,
+    pub variant: ButtonVariant,
 }
 
 pub struct UserSettings {
@@ -71,10 +87,11 @@ pub struct UserSettings {
     sync_inputs: bool,
     autosave: u64,
     // Devices
-    pub(super) dialog: Option<DeviceDialog>,
+    pub(super) dialog: Option<SettingsDialog>,
     rename: Entity<InputState>,
-    key: Entity<InputState>,
-    key_entry: KeyEntry,
+    /// The recovery-key field of whichever key dialog is open (Devices' or Sync's): emptied whenever a dialog closes.
+    pub(super) key: Entity<InputState>,
+    pub(super) key_entry: KeyEntry,
     rename_error: Option<String>,
     rename_busy: bool,
     plain_busy: bool,
@@ -412,11 +429,16 @@ impl UserSettings {
 
     // ---- Devices ----
 
-    fn open_dialog(&mut self, dialog: DeviceDialog, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_dialog(
+        &mut self,
+        dialog: SettingsDialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.plain_error = None;
         self.rename_error = None;
         self.key_entry = KeyEntry::default();
-        if let DeviceDialog::Rename(id) = &dialog {
+        if let SettingsDialog::Rename(id) = &dialog {
             let start = self
                 .ctx
                 .state
@@ -434,7 +456,7 @@ impl UserSettings {
     }
 
     /// Closing drops the key text and every error with it (a closed dialog keeps none).
-    fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.key_entry.busy || self.rename_busy || self.plain_busy {
             return;
         }
@@ -471,7 +493,11 @@ impl UserSettings {
         let Some(dialog) = self.dialog.clone() else {
             return;
         };
-        if !matches!(dialog, DeviceDialog::Revoke(_) | DeviceDialog::SignOut) {
+        if dialog == SettingsDialog::SyncKey {
+            self.confirm_sync_key(window, cx);
+            return;
+        }
+        if !matches!(dialog, SettingsDialog::Revoke(_) | SettingsDialog::SignOut) {
             return;
         }
         if !self.key_entry.submit() {
@@ -485,7 +511,7 @@ impl UserSettings {
         };
         let key = Zeroizing::new(self.key.read(cx).value().to_string());
         let (rx, name) = match &dialog {
-            DeviceDialog::Revoke(id) => (
+            SettingsDialog::Revoke(id) => (
                 dilla_client::waited(|| client.devices().revoke(*id, Some(key))),
                 Some(self.name_of(*id)),
             ),
@@ -558,7 +584,7 @@ impl UserSettings {
     }
 
     fn save_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(DeviceDialog::Rename(id)) = self.dialog.clone() else {
+        let Some(SettingsDialog::Rename(id)) = self.dialog.clone() else {
             return;
         };
         if self.rename_busy {
@@ -662,9 +688,9 @@ impl UserSettings {
                 row = row.action(label, danger, move |_, window, cx| {
                     this.update(cx, |v, cx| {
                         let dialog = match action {
-                            RowAction::SignOut => DeviceDialog::SignOut,
-                            RowAction::Revoke => DeviceDialog::Revoke(id),
-                            RowAction::RemoveUnlisted => DeviceDialog::RemoveUnlisted(id),
+                            RowAction::SignOut => SettingsDialog::SignOut,
+                            RowAction::Revoke => SettingsDialog::Revoke(id),
+                            RowAction::RemoveUnlisted => SettingsDialog::RemoveUnlisted(id),
                         };
                         v.open_dialog(dialog, window, cx);
                     });
@@ -683,7 +709,7 @@ impl UserSettings {
                     vec![MenuItem::new("rename", t("devices.rename"))],
                     move |_, window, cx| {
                         this.update(cx, |v, cx| {
-                            v.open_dialog(DeviceDialog::Rename(id), window, cx);
+                            v.open_dialog(SettingsDialog::Rename(id), window, cx);
                         });
                     },
                 );
@@ -745,7 +771,7 @@ impl UserSettings {
         let mut out: Vec<AnyElement> = Vec::new();
 
         // The name dialog.
-        let renaming = matches!(self.dialog, Some(DeviceDialog::Rename(_)));
+        let renaming = matches!(self.dialog, Some(SettingsDialog::Rename(_)));
         let mut field = TextField::new(
             "devices-rename-name",
             t("devices.renameLabel"),
@@ -788,14 +814,14 @@ impl UserSettings {
 
         // The two key dialogs.
         let (open_key, subject_id, title, body, confirm) = match &self.dialog {
-            Some(DeviceDialog::Revoke(id)) => (
+            Some(SettingsDialog::Revoke(id)) => (
                 true,
                 Some(*id),
                 t("devices.revokeTitle"),
                 t("devices.revokeBody"),
                 t("devices.confirmRevoke"),
             ),
-            Some(DeviceDialog::SignOut) => (
+            Some(SettingsDialog::SignOut) => (
                 true,
                 None,
                 t("devices.signOutTitle"),
@@ -810,68 +836,28 @@ impl UserSettings {
                 t("devices.confirmRevoke"),
             ),
         };
-        // KeyDialog.tsx: a form dialog (Close in its footer beside the danger action, which is aria-disabled while the key
-        // is not whole), its body the subject, the warning, a refusal and the recovery-key field with its length count.
-        let mut key_field = TextField::new("devices-key", t("devices.keyLabel"), &self.key)
-            .frame(KEY_FIELD)
-            .hint(self.key_entry.hint());
-        if let Some(e) = self.key_entry.field_error {
-            key_field = key_field.error(t(e));
-        }
-        let body_line = |s: String| {
-            flow_paragraph(
-                s,
-                text::UI,
-                dilla_desktop_ui::text::root_line_height(text::UI),
-                color::FG_2,
-            )
-        };
-        let mut fields = div()
-            .flex()
-            .flex_col()
-            .child(self.subject(subject_id))
-            .child(body_line(body.to_owned()));
-        if let Some(banner) = &self.key_entry.banner {
-            fields = fields.child(Banner::new(
-                "devices-key-banner",
-                BannerTone::Danger,
-                banner.clone(),
-            ));
-        }
-        // 12px of air over the label, and one length helper: the field's own count ("n of 52"), not a second line.
-        fields = fields.child(div().mt(gpui::px(FIELD_AIR)).child(key_field));
-        let first = self.key.read(cx).focus_handle(cx);
-        let confirm_button = {
-            let this = this.clone();
-            Button::new(
-                "devices-key-confirm",
-                if self.key_entry.busy {
-                    t("devices.working")
-                } else {
-                    confirm
-                },
-            )
-            .variant(ButtonVariant::Danger)
-            .size(ButtonSize::Dialog)
-            .blocked(self.key_entry.short() || self.key_entry.busy)
-            .on_click(move |_, window, cx| {
-                this.update(cx, |v, cx| v.confirm_key(window, cx));
-            })
-        };
-        out.push(
-            Dialog::new("devices-key-dialog", title, t("dialog.close"))
-                .open(open_key)
-                .can_close(!self.key_entry.busy)
-                .initial_focus(InitialFocus::Handle(first))
-                .body(fields)
-                .footer(confirm_button)
-                .on_close(close.clone())
-                .into_any_element(),
-        );
+        let subject = self.subject(subject_id);
+        out.push(self.recovery_key_dialog(
+            KeyDialog {
+                ids: [
+                    "devices-key-dialog",
+                    "devices-key",
+                    "devices-key-banner",
+                    "devices-key-confirm",
+                ],
+                open: open_key,
+                subject: Some(subject),
+                title,
+                body,
+                confirm,
+                variant: ButtonVariant::Danger,
+            },
+            cx,
+        ));
 
         // The plain removal of a device no signed list names.
         let unlisted = match &self.dialog {
-            Some(DeviceDialog::RemoveUnlisted(id)) => Some(*id),
+            Some(SettingsDialog::RemoveUnlisted(id)) => Some(*id),
             _ => None,
         };
         out.push(
@@ -901,6 +887,63 @@ impl UserSettings {
         );
         out
     }
+
+    /// KeyDialog.tsx: a form dialog (Close in its footer beside the confirm action, which is aria-disabled while the key is
+    /// not whole), its body the subject, the text, a refusal and the recovery-key field with its length count. The typed
+    /// key is read only when the action is confirmed, into `Zeroizing`; closing empties the field.
+    pub(super) fn recovery_key_dialog(&self, d: KeyDialog, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity();
+        let [dialog_id, field_id, banner_id, confirm_id] = d.ids;
+        let mut key_field = TextField::new(field_id, t("devices.keyLabel"), &self.key)
+            .frame(KEY_FIELD)
+            .hint(self.key_entry.hint());
+        if let Some(e) = self.key_entry.field_error {
+            key_field = key_field.error(t(e));
+        }
+        let mut fields = div().flex().flex_col();
+        if let Some(subject) = d.subject {
+            fields = fields.child(subject);
+        }
+        fields = fields.child(flow_paragraph(
+            d.body.to_owned(),
+            text::UI,
+            dilla_desktop_ui::text::root_line_height(text::UI),
+            color::FG_2,
+        ));
+        if let Some(banner) = &self.key_entry.banner {
+            fields = fields.child(Banner::new(banner_id, BannerTone::Danger, banner.clone()));
+        }
+        // 12px of air over the label, and one length helper: the field's own count ("n of 52"), not a second line.
+        fields = fields.child(div().mt(gpui::px(FIELD_AIR)).child(key_field));
+        let first = self.key.read(cx).focus_handle(cx);
+        let confirm_button = {
+            let this = this.clone();
+            Button::new(
+                confirm_id,
+                if self.key_entry.busy {
+                    t("devices.working")
+                } else {
+                    d.confirm
+                },
+            )
+            .variant(d.variant)
+            .size(ButtonSize::Dialog)
+            .blocked(self.key_entry.short() || self.key_entry.busy)
+            .on_click(move |_, window, cx| {
+                this.update(cx, |v, cx| v.confirm_key(window, cx));
+            })
+        };
+        Dialog::new(dialog_id, d.title, t("dialog.close"))
+            .open(d.open)
+            .can_close(!self.key_entry.busy)
+            .initial_focus(InitialFocus::Handle(first))
+            .body(fields)
+            .footer(confirm_button)
+            .on_close(move |window, cx| {
+                this.update(cx, |v, cx| v.close_dialog(window, cx));
+            })
+            .into_any_element()
+    }
 }
 
 impl Render for UserSettings {
@@ -917,12 +960,13 @@ impl Render for UserSettings {
             UserSection::Profile => self.profile_view(cx),
             UserSection::Devices => self.devices_view(cx),
             UserSection::Appearance => self.appearance_view(cx),
+            UserSection::Sync => self.sync_view(cx),
             _ => div().into_any_element(),
         };
-        let dialogs = if self.which == UserSection::Devices {
-            self.dialogs(cx)
-        } else {
-            Vec::new()
+        let dialogs = match self.which {
+            UserSection::Devices => self.dialogs(cx),
+            UserSection::Sync => vec![self.sync_dialog(cx)],
+            _ => Vec::new(),
         };
         div()
             .flex()

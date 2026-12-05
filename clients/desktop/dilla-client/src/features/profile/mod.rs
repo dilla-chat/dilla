@@ -314,10 +314,24 @@ impl Profile {
     ) -> oneshot::Receiver<Result<(), ClientError>> {
         let inner = self.inner.clone();
         self.inner.spawn(async move {
-            try_core(inner.engine().core(), move |c| c.setting_put(key, value))
-                .await
-                .map_err(|_| ClientError::Sync("E_CORE_POISONED".into()))?
-                .map_err(|e| ClientError::Sync(e.code.to_owned()))?;
+            // Kept and, on a device that syncs, recorded for the account in one core call.
+            let recorded = try_core(inner.engine().core(), move |c| {
+                c.setting_put(key, value)?;
+                crate::features::sync::record_in(
+                    c,
+                    key,
+                    Some(value),
+                    crate::features::sync::now_ms(),
+                    None,
+                )
+                .map(|r| r == crate::features::sync::Recorded::Yes)
+            })
+            .await
+            .map_err(|_| ClientError::Sync("E_CORE_POISONED".into()))?
+            .map_err(|e| ClientError::Sync(e.code.to_owned()))?;
+            if recorded {
+                crate::features::sync::noted_record(&inner);
+            }
             inner.publish(apply);
             Ok(())
         })

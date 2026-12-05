@@ -10,19 +10,20 @@ Sign out
 active
 Devices
 This device is removed from your account and its data here is	cleared. You can sign in again later with your password and	recovery key. Enter the key to confirm.
-Notifications
+Sync
 Unnam
 Remove
 5048c3
-Voice
+Notifications
 Recovery key
+Voice
 Keyboard
-Appearance
 0 of 52 characters
+Appearance
 Privacy
-Diagnostics
 Close
 Sign out
+Diagnostics
 MIDGARD CREW
 Overview
 Roles
@@ -36,4 +37,3 @@ Self-service roles
 Welcome messages
 Join roles
 Moderation log
-Bans

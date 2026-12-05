@@ -278,26 +278,22 @@ fn a_reference_shot_from_another_fixture_is_refused() {
     // The sidecar records the digest of the fixture file the shot was made from.
     let dir = tempfile::tempdir().unwrap();
     let copy = dir.path().join("parity");
-    for rel in ["fixtures/diagnostics", "references/linux/diagnostics"] {
+    for rel in ["fixtures/create", "references/linux/create"] {
         std::fs::create_dir_all(copy.join(rel)).unwrap();
     }
-    let text = std::fs::read_to_string(fixture_path("diagnostics/section")).unwrap();
-    std::fs::write(
-        copy.join("fixtures/diagnostics/section.json"),
-        format!("{text} "),
+    let text = std::fs::read_to_string(fixture_path("create/join")).unwrap();
+    std::fs::write(copy.join("fixtures/create/join.json"), format!("{text} ")).unwrap();
+    std::fs::copy(
+        reference("create/join"),
+        copy.join("references/linux/create/join-2x.png"),
     )
     .unwrap();
     std::fs::copy(
-        reference("diagnostics/section"),
-        copy.join("references/linux/diagnostics/section-2x.png"),
+        parity().join("references/linux/create/join.shot.json"),
+        copy.join("references/linux/create/join.shot.json"),
     )
     .unwrap();
-    std::fs::copy(
-        parity().join("references/linux/diagnostics/section.shot.json"),
-        copy.join("references/linux/diagnostics/section.shot.json"),
-    )
-    .unwrap();
-    match assert_screen(&copy.join("fixtures/diagnostics/section.json")) {
+    match assert_screen(&copy.join("fixtures/create/join.json")) {
         Err(ParityFailure::Reference { reason, .. }) => {
             assert!(
                 reason.contains("another version of this fixture"),
@@ -316,20 +312,20 @@ fn a_reference_shot_from_another_fixture_is_refused() {
 fn a_missing_sidecar_is_a_reference_failure() {
     let dir = tempfile::tempdir().unwrap();
     let copy = dir.path().join("parity");
-    for rel in ["fixtures/diagnostics", "references/linux/diagnostics"] {
+    for rel in ["fixtures/create", "references/linux/create"] {
         std::fs::create_dir_all(copy.join(rel)).unwrap();
     }
     std::fs::copy(
-        fixture_path("diagnostics/section"),
-        copy.join("fixtures/diagnostics/section.json"),
+        fixture_path("create/join"),
+        copy.join("fixtures/create/join.json"),
     )
     .unwrap();
     std::fs::copy(
-        reference("diagnostics/section"),
-        copy.join("references/linux/diagnostics/section-2x.png"),
+        reference("create/join"),
+        copy.join("references/linux/create/join-2x.png"),
     )
     .unwrap();
-    match assert_screen(&copy.join("fixtures/diagnostics/section.json")) {
+    match assert_screen(&copy.join("fixtures/create/join.json")) {
         Err(ParityFailure::Reference { reason, .. }) => {
             assert!(reason.contains("no sidecar"), "{reason}");
         }

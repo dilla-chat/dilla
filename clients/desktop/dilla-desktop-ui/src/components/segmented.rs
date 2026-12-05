@@ -164,7 +164,7 @@ impl RenderOnce for Segmented {
                 .min_h(px(if self.tall { 28.0 } else { 26.0 }))
                 .px(px(if self.tall { 12.0 } else { 10.0 }))
                 // The web's label sits one pixel above the box's middle (the font's ascent rounds up in the browser, the
-                // frame in `parity/references/linux/user-settings/appearance-b-2x.png`): 3px above and 5px below keeps the
+                // frame in `parity/references/linux/native/user-settings-appearance-b-2x.png`, the native golden of the frame the web drew): 3px above and 5px below keeps the
                 // 26px box and lifts the label.
                 .pt(px(if self.tall { 0.0 } else { 3.0 }))
                 .pb(px(if self.tall { 0.0 } else { 5.0 }))

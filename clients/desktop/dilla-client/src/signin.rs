@@ -328,14 +328,14 @@ pub fn chain_row(head: &[u8]) -> Vec<u8> {
 }
 
 /// A recovery key as typed: spaces and dashes dropped, upper-cased (client-core `normaliseRecoveryKey`).
+/// The buffer is sized to the typed text up front (the result is never longer), so no partly filled copy of the key is
+/// freed unwiped by a reallocation.
 pub fn normalise_recovery_key(typed: &str) -> Zeroizing<String> {
-    Zeroizing::new(
-        typed
-            .chars()
-            .filter(|c| !c.is_whitespace() && *c != '-')
-            .map(|c| c.to_ascii_uppercase())
-            .collect(),
-    )
+    let mut key = Zeroizing::new(String::with_capacity(typed.len()));
+    for c in typed.chars().filter(|c| !c.is_whitespace() && *c != '-') {
+        key.push(c.to_ascii_uppercase());
+    }
+    key
 }
 
 impl SignIn {

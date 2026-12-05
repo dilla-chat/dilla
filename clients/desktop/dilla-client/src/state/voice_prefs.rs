@@ -96,4 +96,37 @@ pub struct VoicePrefsState {
     pub test: MicTestState,
     /// Notices still showing, oldest first, each once.
     pub notices: Vec<AudioNotice>,
+    /// The mute and deafen keys account sync brought (Part C wave 2, ruling R20).
+    pub synced_keys: SyncedKeys,
+}
+
+/// The mute and deafen keys another device of the account set, as account sync applied them here. They are the app's
+/// (`<root>/desktop.json`), which the client does not write: the desktop binds each that passes its D6 check.
+///
+/// Each action has its own slot ([`SyncedKey`]): the value synced last (`None` outside it: nothing synced yet; inside,
+/// `None` is the action's default), the revision at which that value came, and the revision at which this device last
+/// recorded a key set here. The desktop binds a slot only when its value came after both what it bound last and the
+/// newest local set, so a slot another action's change republishes never binds again, and an older synced key never
+/// overrides a key set here.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncedKeys {
+    /// Moves on every change of either slot.
+    pub revision: u64,
+    pub mute: SyncedKey,
+    pub deafen: SyncedKey,
+}
+
+/// One action's slot of [`SyncedKeys`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncedKey {
+    /// The chord synced last (`Some(None)`: the default).
+    pub value: Option<Option<String>>,
+    /// The [`SyncedKeys::revision`] at which `value` came.
+    pub synced_at: u64,
+    /// The [`SyncedKeys::revision`] at which a key set here was last recorded (published after any synced value that
+    /// could have raced it).
+    pub set_here_at: u64,
+    /// The mark ([`crate::features::sync::Sync::record_key`]'s answer) of the newest key set here whose record was
+    /// published: the desktop holds this action's synced keys back until it reaches the mark of a key it set.
+    pub set_here_seq: u64,
 }

@@ -148,6 +148,26 @@ pub(super) const K_BACKUP: &str = "k_backup";
 /// - `app_blocked_users` (`BLOCKED_USERS_SCHEMA`): the device-local block list, per account; a
 ///   blocked sender's rows count in no unread, mention or thread badge and are not in the inbox.
 /// - `app_settings`: device-local settings.
+/// - `app_sync_floor` and `app_sync_clock` (`ACCOUNT_RECORD_SCHEMA`): the account-record rollback
+///   floor per section kind and the hybrid logical clock (protocol/06 § Account record).
+/// - `app_sync_keys` (`ACCOUNT_RECORD_SCHEMA`): each synced entry with its clock stamp, per section
+///   kind; a NULL value is a tombstone. For read markers, the highest marker synced per group or
+///   thread, with `(last_read_seq, last_read_at)` in the stamp columns. Seeded once (meta
+///   `sync_keys_v1`), and the synced preferences once by the client (meta
+///   `sync_settings_seeded_v1`); held to each section's budget, with the newest stamp pruned per
+///   kind in meta `sync_pruned_<kind>` (absent until a prune drops an entry).
+/// - `app_sync_dirty` (`ACCOUNT_RECORD_SCHEMA`): per kind, the local changes counted, those the
+///   last confirmed upload covered, and the last seal (its stamp and the changes it covered).
+/// - `app_sync_applied` (`ACCOUNT_RECORD_SCHEMA`): the keys of synced settings that became
+///   applicable outside a merge, drained by `account_sync_take_applied` with the value each holds
+///   then. The `app_groups_known_*_v2` triggers (dropped and created again at every open, so a
+///   later body takes effect on existing stores; v2 replaced v1 to add the notification modes)
+///   fill it when a group row appears or returns from left (its channel's and community's stored
+///   live mutes and notification modes), and seed the group's and its
+///   threads' read markers from the stored ones.
+/// - `app_blocked_effective` (view, created again at every open): the local block table and
+///   every live synced block; every block gate reads it.
+/// - `app_sync_keys.local`: this device's own explicit blocks (local-only, never sent).
 ///
 /// `APP_SCHEMA` runs on v1 and v2 stores before their migrations, so indexes naming migrated
 /// columns are created by `APP_INDEXES_V3` afterwards.
@@ -554,6 +574,113 @@ CREATE TABLE IF NOT EXISTS app_blocked_users (
 ) WITHOUT ROWID;
 ";
 
+/// The sync tables (protocol/06 § Account record): each kind's rollback floor, the newest
+/// `(version, hlc_wall_ms, hlc_counter)` this device opened or uploaded; the device's hybrid
+/// logical clock; the synced entries; and the dirty marks. Additive: an older client ignores them.
+pub(super) const ACCOUNT_RECORD_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS app_sync_floor (
+  kind        INTEGER PRIMARY KEY CHECK (kind BETWEEN 4 AND 7),
+  version     INTEGER NOT NULL CHECK (version >= 0),
+  hlc_wall_ms INTEGER NOT NULL CHECK (hlc_wall_ms >= 0),
+  hlc_counter INTEGER NOT NULL CHECK (hlc_counter >= 0)
+);
+CREATE TABLE IF NOT EXISTS app_sync_clock (
+  k       TEXT    PRIMARY KEY CHECK (k = 'hlc'),
+  wall_ms INTEGER NOT NULL CHECK (wall_ms >= 0),
+  counter INTEGER NOT NULL CHECK (counter >= 0)
+);
+CREATE TABLE IF NOT EXISTS app_sync_keys (
+  kind        INTEGER NOT NULL CHECK (kind BETWEEN 4 AND 7),
+  key         BLOB    NOT NULL,
+  hlc_wall_ms INTEGER NOT NULL CHECK (hlc_wall_ms >= 0),
+  hlc_counter INTEGER NOT NULL CHECK (hlc_counter >= 0),
+  value       BLOB,
+  PRIMARY KEY (kind, key)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS app_sync_dirty (
+  kind           INTEGER PRIMARY KEY CHECK (kind BETWEEN 4 AND 7),
+  changes        INTEGER NOT NULL DEFAULT 0 CHECK (changes >= 0),
+  uploaded       INTEGER NOT NULL DEFAULT 0 CHECK (uploaded >= 0),
+  sealed_changes INTEGER,
+  sealed_version INTEGER,
+  sealed_wall    INTEGER,
+  sealed_counter INTEGER
+);
+CREATE TABLE IF NOT EXISTS app_sync_applied (
+  k TEXT PRIMARY KEY,
+  v BLOB
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS app_groups_by_community ON app_groups (community_id) WHERE state <> 4;
+DROP VIEW IF EXISTS app_blocked_effective;
+CREATE VIEW app_blocked_effective AS
+  SELECT user_id FROM app_blocked_users
+  UNION SELECT key FROM app_sync_keys WHERE kind = 6 AND value IS NOT NULL;
+DROP TRIGGER IF EXISTS app_sync_group_known_insert;
+DROP TRIGGER IF EXISTS app_sync_group_known_update;
+DROP TRIGGER IF EXISTS app_groups_known_ins_v1;
+DROP TRIGGER IF EXISTS app_groups_known_upd_v1;
+DROP TRIGGER IF EXISTS app_groups_known_ins_v2;
+DROP TRIGGER IF EXISTS app_groups_known_upd_v2;
+CREATE TRIGGER app_groups_known_ins_v2 AFTER INSERT ON app_groups
+  WHEN NEW.state <> 4
+  BEGIN
+    INSERT INTO app_sync_applied (k, v)
+      SELECT CAST(key AS TEXT), NULL FROM app_sync_keys
+      WHERE kind = 4 AND value IS NOT NULL
+        AND (key IN (CAST('notify.mute.channel.' || lower(hex(NEW.target_id)) AS BLOB),
+                     CAST('notify.channel.' || lower(hex(NEW.target_id)) AS BLOB))
+          OR (NEW.community_id IS NOT NULL
+              AND key IN (CAST('notify.mute.community.' || lower(hex(NEW.community_id)) AS BLOB),
+                          CAST('notify.community.' || lower(hex(NEW.community_id)) AS BLOB),
+                          CAST('notify.everyone.community.' || lower(hex(NEW.community_id))
+                            AS BLOB))))
+      ON CONFLICT (k) DO NOTHING;
+    INSERT INTO app_read_state (group_id, last_read_seq, last_read_at)
+      SELECT NEW.group_id, hlc_wall_ms, hlc_counter FROM app_sync_keys
+      WHERE kind = 5 AND key = NEW.group_id
+      ON CONFLICT (group_id) DO UPDATE SET
+        last_read_at = CASE WHEN excluded.last_read_seq > last_read_seq
+          THEN excluded.last_read_at ELSE last_read_at END,
+        last_read_seq = MAX(last_read_seq, excluded.last_read_seq);
+    INSERT INTO app_thread_read_state (group_id, root, last_read_seq, last_read_at)
+      SELECT NEW.group_id, substr(key, 17, 16), hlc_wall_ms, hlc_counter FROM app_sync_keys
+      WHERE kind = 5 AND length(key) = 32 AND substr(key, 1, 16) = NEW.group_id
+      ON CONFLICT (group_id, root) DO UPDATE SET
+        last_read_at = CASE WHEN excluded.last_read_seq > last_read_seq
+          THEN excluded.last_read_at ELSE last_read_at END,
+        last_read_seq = MAX(last_read_seq, excluded.last_read_seq);
+  END;
+CREATE TRIGGER app_groups_known_upd_v2 AFTER UPDATE OF state ON app_groups
+  WHEN OLD.state = 4 AND NEW.state <> 4
+  BEGIN
+    INSERT INTO app_sync_applied (k, v)
+      SELECT CAST(key AS TEXT), NULL FROM app_sync_keys
+      WHERE kind = 4 AND value IS NOT NULL
+        AND (key IN (CAST('notify.mute.channel.' || lower(hex(NEW.target_id)) AS BLOB),
+                     CAST('notify.channel.' || lower(hex(NEW.target_id)) AS BLOB))
+          OR (NEW.community_id IS NOT NULL
+              AND key IN (CAST('notify.mute.community.' || lower(hex(NEW.community_id)) AS BLOB),
+                          CAST('notify.community.' || lower(hex(NEW.community_id)) AS BLOB),
+                          CAST('notify.everyone.community.' || lower(hex(NEW.community_id))
+                            AS BLOB))))
+      ON CONFLICT (k) DO NOTHING;
+    INSERT INTO app_read_state (group_id, last_read_seq, last_read_at)
+      SELECT NEW.group_id, hlc_wall_ms, hlc_counter FROM app_sync_keys
+      WHERE kind = 5 AND key = NEW.group_id
+      ON CONFLICT (group_id) DO UPDATE SET
+        last_read_at = CASE WHEN excluded.last_read_seq > last_read_seq
+          THEN excluded.last_read_at ELSE last_read_at END,
+        last_read_seq = MAX(last_read_seq, excluded.last_read_seq);
+    INSERT INTO app_thread_read_state (group_id, root, last_read_seq, last_read_at)
+      SELECT NEW.group_id, substr(key, 17, 16), hlc_wall_ms, hlc_counter FROM app_sync_keys
+      WHERE kind = 5 AND length(key) = 32 AND substr(key, 1, 16) = NEW.group_id
+      ON CONFLICT (group_id, root) DO UPDATE SET
+        last_read_at = CASE WHEN excluded.last_read_seq > last_read_seq
+          THEN excluded.last_read_at ELSE last_read_at END,
+        last_read_seq = MAX(last_read_seq, excluded.last_read_seq);
+  END;
+";
+
 /// The rows that mention this account, by group and by arrival (batch 4 final wave, I7/T3): `activity()`'s thread
 /// mention count seeks a group's mentions instead of reading every row of the group, and the mentions inbox pages by
 /// `(recv_ts, group_id, seq)` instead of reading every row of the store. Partial, so they hold only mention rows; the
@@ -686,6 +813,12 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     // An unreleased schema-13 build (S1 fix rounds 2-3) staged attestations in a table that fix
     // round 4 removed; a development store that ran it drops the orphan (Task 11).
     c.execute_batch("DROP TABLE IF EXISTS app_account_kind_staged;")?;
+    // Part C wave 2: the account-record sync floor, clock, entries and dirty marks
+    // (`account_record`). Additive, with no schema bump: an older client ignores them. The entries
+    // are seeded once from the blocks and verifications this device already held.
+    c.execute_batch(ACCOUNT_RECORD_SCHEMA)?;
+    super::account_record::ensure_own_mark(c)?;
+    super::account_record::seed_sync_keys(c)?;
     if found < 13 {
         meta_put(c, SCHEMA, &[13])?;
     }

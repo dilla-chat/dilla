@@ -996,6 +996,7 @@ impl Conn {
                 | Op::VOICE_STATE
                 | Op::CALL_RING
                 | Op::COMMUNITY_CHANGED
+                | Op::ACCOUNT_CHANGED
                 | Op::AFK_AWAY
                 | Op::BOT_CATALOG
                 | Op::BOT_REPLY

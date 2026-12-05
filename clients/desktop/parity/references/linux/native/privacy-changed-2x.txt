@@ -9,23 +9,24 @@ Devices
 BJ
 Compare safety numbers with Björn
 Verified
-Notifications
+Sync
 Lin
 LI
 Compare safety numbers with Lin
 Not compared yet
+Notifications
 Voice
-Keyboard
 Mira
 MI
 Compare safety numbers with Mira
 Safety number changed
-Appearance
+Keyboard
 BLOCKED PEOPLE
-Privacy
+Appearance
 Blocked people can’t ring you, and their messages don’t notify you or count as unread. They are not told. This list is kept on this	device only.
-Diagnostics
+Privacy
 You haven’t blocked anyone.
+Diagnostics
 MIDGARD CREW
 Overview
 Roles
@@ -36,4 +37,3 @@ Channels
 GIFs
 Members
 Self-service roles
-Welcome messages

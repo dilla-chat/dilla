@@ -50,6 +50,8 @@ pub struct Banner {
     tone: BannerTone,
     text: SharedString,
     action: Option<(SharedString, ClickHandler)>,
+    /// A second action before the first (a prompt's "Not now"), drawn as a ghost button.
+    secondary: Option<(SharedString, ClickHandler)>,
     /// The density to step by; the window's ([`Density::of`]) when none is given.
     density: Option<Density>,
 }
@@ -61,6 +63,7 @@ impl Banner {
             tone,
             text: text.into(),
             action: None,
+            secondary: None,
             density: None,
         }
     }
@@ -71,6 +74,16 @@ impl Banner {
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.action = Some((label.into(), Box::new(on_click)));
+        self
+    }
+
+    /// A second action, drawn before [`Banner::action`] as a ghost button (the tab order follows: it comes first).
+    pub fn secondary_action(
+        mut self,
+        label: impl Into<SharedString>,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.secondary = Some((label.into(), Box::new(on_click)));
         self
     }
 
@@ -121,9 +134,26 @@ impl RenderOnce for Banner {
                 .w(px(3.0))
                 .bg(accent),
         );
-        if let Some((label, handler)) = self.action {
+        // Tests find each action as `<id>-secondary` and `<id>-action`.
+        let name = id.to_string();
+        if let Some((label, handler)) = self.secondary {
+            let selector = format!("{name}-secondary");
             root = root.child(
                 div()
+                    .debug_selector(move || selector.clone())
+                    .flex_none()
+                    .child(
+                        Button::new((id.clone(), "secondary"), label)
+                            .variant(super::button::ButtonVariant::Ghost)
+                            .on_click(handler),
+                    ),
+            );
+        }
+        if let Some((label, handler)) = self.action {
+            let selector = format!("{name}-action");
+            root = root.child(
+                div()
+                    .debug_selector(move || selector.clone())
                     .flex_none()
                     .child(Button::new((id, "action"), label).on_click(handler)),
             );

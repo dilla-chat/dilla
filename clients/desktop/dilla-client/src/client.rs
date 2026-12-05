@@ -235,12 +235,57 @@ struct Hooks {
     inner: Arc<OnceLock<Weak<Inner>>>,
 }
 
+/// What the account record's sync ([`crate::account::sync::SyncEngine`]) tells the client a fetched section changed,
+/// handed to the sync area's worker ([`crate::features::sync::on_applied`]): synced settings are applied, and the
+/// badges, the block list or the trust slice are read again.
+pub(crate) struct AccountSyncSink {
+    inner: Weak<Inner>,
+}
+
+impl AccountSyncSink {
+    pub(crate) fn new(inner: &Arc<Inner>) -> Self {
+        Self {
+            inner: Arc::downgrade(inner),
+        }
+    }
+}
+
+impl crate::account::sync::SyncSink for AccountSyncSink {
+    fn applied(&self, kind: u8, changed: &[u8]) {
+        if let Some(inner) = self.inner.upgrade() {
+            crate::features::sync::on_applied(&inner, kind, changed.to_vec());
+        }
+    }
+
+    fn seed(&self, core: &mut dilla_core::client::ClientCore) -> Result<(), String> {
+        match self.inner.upgrade() {
+            Some(inner) => crate::features::sync::seed_once(&inner, core),
+            None => Ok(()),
+        }
+    }
+}
+
 impl SyncHooks for Hooks {
     fn group_changed(&self, group: [u8; 16]) {
         let _ = self.tx.send(Update::Group(group));
+        // A group seen for the first time may be the channel a synced mute waits for.
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            crate::features::sync::group_seen(&inner, group);
+        }
+    }
+    fn account_changed(&self) {
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            inner.upkeep.sync_fetch();
+        }
     }
     fn membership(&self, group: [u8; 16], status: Membership) {
         let _ = self.tx.send(Update::Membership(group, status));
+        // A group this device is in again (a rejoin) gets the synced mutes the core kept for it.
+        if status == Membership::Member
+            && let Some(inner) = self.inner.get().and_then(Weak::upgrade)
+        {
+            crate::features::sync::group_joined(&inner);
+        }
     }
     fn trust_changed(&self) {}
     fn connection(&self, event: ConnectionEvent) {
@@ -355,6 +400,8 @@ pub(crate) struct Inner {
     self_removed: Arc<Mutex<SelfRemoved>>,
     /// The stored attachment objects this session fetched (`features::attachments::BlobCache`).
     blobs: Arc<crate::features::attachments::BlobCache>,
+    /// The account record's settings: recorded and applied in order (`features::sync`).
+    sync_applier: crate::features::sync::Applier,
     #[cfg_attr(
         not(feature = "testing"),
         allow(
@@ -554,6 +601,7 @@ impl Client {
                 user_id: Some(UserId(user_id)),
                 device_id: Some(DeviceId(device_id)),
                 username: identity.username.clone(),
+                sync: crate::state::account::SyncState::default(),
             },
             blocked,
             blocked_unreadable,
@@ -585,6 +633,7 @@ impl Client {
             upkeep: upkeep.clone(),
             self_removed: self_removed.clone(),
             blobs: Arc::default(),
+            sync_applier: crate::features::sync::Applier::default(),
             taps: taps.clone(),
         });
         let _ = area_inner.set(Arc::downgrade(&inner));
@@ -644,6 +693,16 @@ impl Client {
             publisher.updates.clone(),
         ));
         runtime.spawn(publisher.run(updates_rx));
+        // The sync engine's status in the app state (ruling R22), on every change of it, while the client lives.
+        let synced = Arc::downgrade(&inner);
+        runtime.spawn(crate::account::publish_sync(
+            inner.upkeep.sync_reports(),
+            move |sync| {
+                if let Some(inner) = synced.upgrade() {
+                    inner.publish(move |s| s.account.sync = sync);
+                }
+            },
+        ));
         if !owed {
             let _enter = runtime.enter();
             link.connect();
@@ -880,6 +939,37 @@ impl Client {
     /// The last ready's backup pass: what failed in it, if anything (a failed own-list refresh skips the repair).
     pub fn backups(&self) -> crate::account::BackupStatus {
         self.inner.upkeep.backup_status()
+    }
+
+    /// The account record's sync (Part C wave 2): [`crate::state::account::SyncStatus::Off`] on a device without
+    /// K_backup, else how its last pass went.
+    pub fn sync_status(&self) -> crate::state::account::SyncStatus {
+        self.inner.upkeep.sync_status()
+    }
+
+    /// Feature `testing`: the sync engine's status and pass counters, as they change.
+    #[cfg(feature = "testing")]
+    pub fn sync_reports(&self) -> watch::Receiver<crate::state::account::SyncReport> {
+        self.inner.upkeep.sync_reports()
+    }
+
+    /// Feature `testing`: an upload pass of the account record now, as the tick would run it.
+    #[cfg(feature = "testing")]
+    pub fn sync_tick_now(&self) {
+        self.inner.upkeep.sync_tick_now();
+    }
+
+    /// Feature `testing`: while `on`, the sync engine's fetches (op 13 nudges, readies) wait; clearing it runs one if
+    /// any was asked.
+    #[cfg(feature = "testing")]
+    pub fn sync_hold_nudges(&self, on: bool) {
+        self.inner.upkeep.sync_hold_nudges(on);
+    }
+
+    /// Feature `testing`: this client's core, for a test that records or reads what the UI does not reach yet.
+    #[cfg(feature = "testing")]
+    pub fn core_handle(&self) -> crate::sync::api::CoreHandle {
+        self.inner.engine.core().clone()
     }
 
     /// The instance holds a backup root this device did not seal (enrol.ts `E_ROOT_MISMATCH`, BACKUPS-RECOVERY-04): every
@@ -1119,6 +1209,10 @@ impl Inner {
 
     pub(crate) fn upkeep(&self) -> &Arc<Upkeep> {
         &self.upkeep
+    }
+
+    pub(crate) fn sync_applier(&self) -> &crate::features::sync::Applier {
+        &self.sync_applier
     }
 
     /// The channel's text group, opened.

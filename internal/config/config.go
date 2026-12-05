@@ -212,6 +212,11 @@ type Blobs struct {
 	UploadTimeout     Duration `toml:"upload_timeout"`
 	UploadsPerMinute  int      `toml:"uploads_per_minute"`
 	UploadBytesPerDay int64    `toml:"upload_bytes_per_day"`
+	// SectionBytesPerDevicePerDay is the daily byte budget of one device's account-section PUTs
+	// (backup kinds 4 to 7, protocol/09 § Backups), a meter of its own so a device's sync loop can
+	// never spend the budget its state-object PUT (kind 1, the revocation path) needs. The floor is
+	// 1 MiB.
+	SectionBytesPerDevicePerDay int64 `toml:"section_bytes_per_device_per_day"`
 }
 
 type Limits struct {

@@ -7,6 +7,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
+pub mod account;
 pub mod attachments;
 pub mod bot;
 pub mod bot_admin;
@@ -156,6 +157,8 @@ pub struct AccountState {
     pub user_id: Option<UserId>,
     pub device_id: Option<DeviceId>,
     pub username: String,
+    /// The account record's sync on this device ([`account::SyncState`]).
+    pub sync: account::SyncState,
 }
 
 /// The whole observable state. Every value is immutable; the client replaces the snapshot on each change.

@@ -166,6 +166,8 @@ enum Slot {
     Count,
     /// `kindOf()`: 0 or 1.
     Kind,
+    /// An account section's backup kind (Part C wave 2): 4 to 7, a positive count routes.ts checks as one.
+    Section,
     /// A GIF id: 1 to 64 letters and digits.
     Gif,
     /// Anything else (an invite code): one non-empty segment.
@@ -177,6 +179,7 @@ fn slot_of(name: &str) -> Slot {
         "blob_id" | "avatar_id" => Slot::Digest,
         "seq" | "message_seq" | "welcome_id" => Slot::Count,
         "kind" => Slot::Kind,
+        "section" => Slot::Section,
         "gif_id" => Slot::Gif,
         "code" => Slot::Free,
         n if n.ends_with("_id") => Slot::Id,
@@ -193,6 +196,8 @@ pub fn slot_check(name: &str) -> &'static str {
         Slot::Digest => "digest",
         Slot::Count => "count",
         Slot::Kind => "kind",
+        // routes.ts builds it with count(); this check is the stricter one (4 to 7 only).
+        Slot::Section => "count",
         Slot::Gif => "gif",
         Slot::Free => "free",
     }
@@ -217,6 +222,7 @@ fn check_segment(name: &str, arg: &str) -> Result<(), HttpError> {
                     && arg.bytes().all(|b| b.is_ascii_digit())
             }
             Slot::Kind => matches!(arg, "0" | "1"),
+            Slot::Section => matches!(arg, "4" | "5" | "6" | "7"),
             Slot::Gif => {
                 (1..=64).contains(&arg.len()) && arg.bytes().all(|b| b.is_ascii_alphanumeric())
             }
@@ -344,7 +350,19 @@ impl ReqwestHttp {
         req: R::Request,
         cap: u64,
     ) -> Result<R::Response, HttpError> {
-        self.call_bounded::<R>(path_args, req, Some(cap)).await
+        self.call_bounded::<R>(path_args, req, Some(cap), &[]).await
+    }
+
+    /// [`Http::call`] with request headers of the caller's: an account section's compare-and-swap precondition
+    /// (`If-Match: "<version>"` or `If-None-Match: *`, protocol/09 § Backups). A value that cannot be a header is a
+    /// transport error, never a request sent without it.
+    pub async fn call_with_headers<R: Route>(
+        &self,
+        path_args: &[&str],
+        req: R::Request,
+        headers: &[(&'static str, String)],
+    ) -> Result<R::Response, HttpError> {
+        self.call_bounded::<R>(path_args, req, None, headers).await
     }
 
     async fn call_bounded<R: Route>(
@@ -352,6 +370,7 @@ impl ReqwestHttp {
         path_args: &[&str],
         req: R::Request,
         cap: Option<u64>,
+        headers: &[(&'static str, String)],
     ) -> Result<R::Response, HttpError> {
         let entry = routes::lookup(&R::METHOD, R::PATH).ok_or_else(|| {
             HttpError::Transport(format!(
@@ -387,6 +406,12 @@ impl ReqwestHttp {
         }
         if entry.path.starts_with("/i/") {
             request = request.header(reqwest::header::ACCEPT, "application/cbor");
+        }
+        for (name, value) in headers {
+            let value = reqwest::header::HeaderValue::from_str(value).map_err(|_| {
+                HttpError::Transport(format!("the {name} header is not a valid header value"))
+            })?;
+            request = request.header(*name, value);
         }
         // A blob transfer may outlast any bound on a slow link.
         if !entry.path.contains("/blobs/") {
@@ -435,7 +460,7 @@ impl Http for ReqwestHttp {
         path_args: &[&str],
         req: R::Request,
     ) -> Result<R::Response, HttpError> {
-        self.call_bounded::<R>(path_args, req, None).await
+        self.call_bounded::<R>(path_args, req, None, &[]).await
     }
 }
 

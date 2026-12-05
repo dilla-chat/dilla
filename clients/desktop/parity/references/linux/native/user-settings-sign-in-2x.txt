@@ -8,23 +8,24 @@ Devices
 Password
 Change
 Changed Sep 28, 2026, 11:08
-Notifications
+Sync
 Authenticator app
 Remove
-Voice
+Notifications
 Added Oct 13, 2026
-Keyboard
+Voice
 Passkeys
 Add passkey
-Appearance
+Keyboard
 Work laptop
 Remove
-Privacy
+Appearance
 Oct 31, 2026
-Diagnostics
+Privacy
 Backup codes
 New codes
 8 of 10 left
+Diagnostics
 MIDGARD CREW
 Overview
 Roles
@@ -35,4 +36,3 @@ Channels
 GIFs
 Members
 Self-service roles
-Welcome messages

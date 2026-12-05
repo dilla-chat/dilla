@@ -10,10 +10,11 @@ THIS DEVICE
 Sign out
 active now · a6f2d8
 Devices
-Notifications
+Sync
 Ada's laptop
 Remove
 5048c3
+Notifications
 Voice
 Keyboard
 Appearance
@@ -29,4 +30,3 @@ Channels
 GIFs
 Members
 Self-service roles
-Welcome messages

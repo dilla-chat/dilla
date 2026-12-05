@@ -1,0 +1,29 @@
+Join role
+YOU
+ESC
+Profile
+Open Bot settings
+Sign-in
+Join role
+Devices
+A ready bot assigns this role on future joins. Existing members are unchanged.
+Sync
+A ready bot installation is required to configure this setting.
+Notifications
+Voice
+Keyboard
+Appearance
+Privacy
+Diagnostics
+MIDGARD CREW OF THE	NORTHERN LIGHTS AND THE	VERY LONG WINTER NIGHTS	SOCIETY
+Overview
+Roles
+Invites
+Bot
+Music
+Channels
+GIFs
+Members
+Self-service roles
+Welcome messages
+Join roles

@@ -9,12 +9,13 @@ Devices
 Density
 Regular
 Compact
+Sync
 Notifications
-Voice
 Reduced motion
 Use system setting
 On
 Off
+Voice
 Keyboard
 Appearance
 Privacy
@@ -29,4 +30,3 @@ Channels
 GIFs
 Members
 Self-service roles
-Welcome messages

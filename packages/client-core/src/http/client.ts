@@ -20,6 +20,8 @@ export interface HttpRequest {
   signal?: AbortSignal;
   /** The per-attempt timeout; null opts out (a blob transfer, which may outlast it on a slow link). */
   timeoutMs?: number | null;
+  /** Request headers of the route's own (an account section's If-Match or If-None-Match); HTTP only. */
+  headers?: Readonly<Record<string, string>>;
   /** Bot v2: the idempotency key a socket route's request frame carries, kept by every retry of this call. Required for
    *  every method but GET on a socket route (E_IDEMPOTENCY_REQUIRED); Routes sets it on every mutation. */
   idem?: Uint8Array;
@@ -77,6 +79,7 @@ export class HttpClient {
       if (token !== null) headers.set('Authorization', `Bearer ${token}`);
       if (r.body !== undefined) headers.set('Content-Type', r.contentType ?? 'application/cbor');
       if (r.accept !== undefined) headers.set('Accept', r.accept);
+      for (const [name, value] of Object.entries(r.headers ?? {})) headers.set(name, value);
       // Routes supplies ArrayBuffer-backed octets; a 25 MiB upload must not be copied here.
       const body = r.contentType === 'application/octet-stream' ? (r.body as Uint8Array<ArrayBuffer>) : r.body?.slice();
       const timeoutMs = r.timeoutMs === undefined ? (this.deps.attemptTimeoutMs ?? HTTP_ATTEMPT_TIMEOUT_MS) : r.timeoutMs;

@@ -5,7 +5,7 @@ use super::error::{
 };
 use super::fold::{self, FoldTrigger};
 use super::groups::{STATE_ACTIVE, STATE_GONE, checked, group_row};
-use super::{ClientCore, ClientError, Own, wire};
+use super::{ClientCore, ClientError, Own, account_record, wire};
 use crate::cbor::{Encoder, decode_strict};
 use crate::envelope::{Envelope, EnvelopeType};
 use crate::ids::MsgId;
@@ -648,7 +648,7 @@ impl ClientCore {
                      last_read_at = excluded.last_read_at",
                     params![id.as_slice(), target, now],
                 )?;
-                Ok(())
+                account_record::record_read(c, id, None, target, now)
             })?;
             Ok(())
         })
@@ -670,7 +670,8 @@ impl ClientCore {
                      last_read_at = excluded.last_read_at",
                     params![id.as_slice(), target, now],
                 )?;
-                Ok(())
+                // A move back ("Mark unread") stays on this device; a move forward syncs.
+                account_record::record_read(c, id, None, target, now)
             })?;
             Ok(())
         })
@@ -711,7 +712,7 @@ impl ClientCore {
         self.write(|_, u| {
             u.with_conn(|c| {
                 c.execute(sql, params![id.as_slice(), root.as_slice(), target, now])?;
-                Ok(())
+                account_record::record_read(c, id, Some(root), target, now)
             })?;
             Ok(())
         })
@@ -799,45 +800,63 @@ impl ClientCore {
         let now = checked("now", now)?;
         self.write(|_, u| {
             u.with_conn(|c| {
-                c.execute(
+                let added = c.execute(
                     "INSERT OR IGNORE INTO app_blocked_users (user_id, since) VALUES (?1, ?2)",
                     params![user.as_slice(), now],
                 )?;
+                if added == 1 {
+                    account_record::record_block(c, user, Some(now as u64), now as u64)?;
+                }
                 Ok(())
             })?;
             Ok(())
         })
     }
 
-    /// Lifts a block; unblocking a user who is not blocked is a no-op.
-    pub fn unblock_user(&mut self, user: &[u8; 16]) -> Result<(), ClientError> {
+    /// Lifts a block at Unix seconds `now`; unblocking a user who is not blocked is a no-op. A
+    /// lifted block is recorded for account sync (protocol/06 § Account record), a synced-only
+    /// block (a live synced entry and no local row) included: its tombstone is what lifts it.
+    pub fn unblock_user(&mut self, user: &[u8; 16], now: u64) -> Result<(), ClientError> {
         self.own()?;
+        let now = checked("now", now)?;
         self.write(|_, u| {
             u.with_conn(|c| {
-                c.execute(
+                let removed = c.execute(
                     "DELETE FROM app_blocked_users WHERE user_id = ?1",
                     [user.as_slice()],
                 )?;
+                if removed > 0 || account_record::synced_block_live(c, user)? {
+                    account_record::record_block(c, user, None, now as u64)?;
+                }
                 Ok(())
             })?;
             Ok(())
         })
     }
 
-    /// The block list: CBOR `[[user_id, since]…]`, ordered by user id.
+    /// The effective block list: CBOR `[[user_id, since]…]`, ordered by user id. It is this
+    /// device's block table together with every live synced block (protocol/06 § Account record,
+    /// "Effects wait until the device knows their subject"): a synced block gates at once, pinned
+    /// or not, while the local table only grows for pinned users. A user in both keeps the local
+    /// `since`.
     pub fn blocked_users(&self) -> Result<Vec<u8>, ClientError> {
         self.own()?;
-        let rows: Vec<([u8; 16], i64)> = self.read(|c| {
-            let mut stmt =
-                c.prepare("SELECT user_id, since FROM app_blocked_users ORDER BY user_id")?;
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(Into::into)
+        let rows: std::collections::BTreeMap<[u8; 16], u64> = self.read(|c| {
+            let mut rows: std::collections::BTreeMap<[u8; 16], u64> =
+                account_record::synced_live_blocks(c)?.into_iter().collect();
+            let mut stmt = c.prepare("SELECT user_id, since FROM app_blocked_users")?;
+            let local =
+                stmt.query_map([], |r| Ok((r.get::<_, [u8; 16]>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in local {
+                let (user, since) = row?;
+                rows.insert(user, since.max(0) as u64);
+            }
+            Ok(rows)
         })?;
         let mut e = Encoder::new();
         e.array(rows.len());
         for (user, since) in rows {
-            e.array(2).bytes(&user).uint(since as u64);
+            e.array(2).bytes(&user).uint(since);
         }
         Ok(e.into_vec())
     }
@@ -922,7 +941,7 @@ impl ClientCore {
                  COALESCE((SELECT t.last_read_seq FROM app_thread_read_state t \
                            WHERE t.group_id = m.group_id AND t.root = m.thread_id), 0) AS lr \
                  FROM app_messages m WHERE m.group_id = ?1 AND m.status = 0 AND m.type = 0 AND {thread} \
-                 AND m.sender_user <> ?2 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.seq > lr GROUP BY m.thread_id ORDER BY m.thread_id"
+                 AND m.sender_user <> ?2 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > lr GROUP BY m.thread_id ORDER BY m.thread_id"
             ))?;
             stmt.query_map(params![id.as_slice(), own.user_id.as_slice()], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
@@ -2661,16 +2680,16 @@ pub(super) fn activity_sql() -> String {
     format!(
         "SELECT g.group_id, \
                  (SELECT COUNT(*) FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
-                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.seq > COALESCE(r.last_read_seq, 0)), \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > COALESCE(r.last_read_seq, 0)), \
                  (SELECT COUNT(*) FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
-                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.seq > COALESCE(r.last_read_seq, 0) AND m.mention = 1) \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > COALESCE(r.last_read_seq, 0) AND m.mention = 1) \
                  + (SELECT COUNT(*) FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {thread} \
-                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.mention = 1 AND m.seq > COALESCE((SELECT t.last_read_seq \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.mention = 1 AND m.seq > COALESCE((SELECT t.last_read_seq \
                     FROM app_thread_read_state t WHERE t.group_id = m.group_id AND t.root = m.thread_id), 0)), \
                  COALESCE((SELECT m.seq FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
-                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.seq > COALESCE(r.last_read_seq, 0) ORDER BY m.seq DESC LIMIT 1), 0), \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > COALESCE(r.last_read_seq, 0) ORDER BY m.seq DESC LIMIT 1), 0), \
                  COALESCE((SELECT m.recv_ts FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
-                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) AND m.seq > COALESCE(r.last_read_seq, 0) ORDER BY m.seq DESC LIMIT 1), 0), \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > COALESCE(r.last_read_seq, 0) ORDER BY m.seq DESC LIMIT 1), 0), \
                  COALESCE(r.last_read_seq, 0) \
                  FROM app_groups g LEFT JOIN app_read_state r ON r.group_id = g.group_id \
                  WHERE g.state IN (2, 3) ORDER BY g.group_id"
@@ -2689,7 +2708,7 @@ pub(super) fn mentions_sql() -> String {
                     CASE WHEN m.thread_id IS NOT NULL AND {HELD_ROOT} THEN m.thread_id END AS root \
                     FROM app_messages m JOIN app_groups g ON g.group_id = m.group_id \
                     WHERE g.state IN (2, 3) AND m.status = 0 AND m.type = 0 AND m.mention = 1 \
-                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_users) \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) \
                     AND (?2 = 0 OR (m.recv_ts, m.group_id, m.seq) < (?2, ?3, ?4))) x \
                  ORDER BY x.recv_ts DESC, x.group_id DESC, x.seq DESC LIMIT ?5"
     )

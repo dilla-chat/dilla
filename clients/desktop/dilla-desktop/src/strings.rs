@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2323] = [
+pub static STRINGS: [(&str, &str); 2338] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -2110,6 +2110,21 @@ pub static STRINGS: [(&str, &str); 2323] = [
     ("slow.wait", "Slow mode is on. You can send again in {time}."),
     ("stage.fullscreen", "full screen"),
     ("stage.screen", "{name}’s screen"),
+    ("sync.banner", "Turn on sync to keep your settings the same on every device."),
+    ("sync.bannerDismiss", "Not now"),
+    ("sync.deafenKeyRefused", "Your deafen key from another device is already used here, so this device keeps its own."),
+    ("sync.failed", "Sync didn’t finish. It’ll try again."),
+    ("sync.intro", "Your settings, read positions, blocks and verifications follow you to your other devices."),
+    ("sync.keyPrompt", "Enter your recovery key once to turn on sync on this device."),
+    ("sync.keysRefused", "Your mute and deafen keys from another device are already used here, so this device keeps its own."),
+    ("sync.muteKeyRefused", "Your mute key from another device is already used here, so this device keeps its own."),
+    ("sync.now", "Sync now"),
+    ("sync.off", "Sync is off on this device."),
+    ("sync.on", "Synced {when}"),
+    ("sync.perDevice", "Audio devices, window layout and system-wide shortcuts stay on this device."),
+    ("sync.section", "Sync"),
+    ("sync.syncing", "Syncing…"),
+    ("sync.turnOn", "Turn on sync"),
     ("tabs.failed", "Close the other tab, then try again."),
     ("tabs.paused", "This tab is paused"),
     ("tabs.pausedDetail", "dilla moved to another tab. This tab takes over when that one closes, or you can use it here now."),

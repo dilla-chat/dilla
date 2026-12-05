@@ -1284,7 +1284,7 @@ impl CoreHandle {
     pub fn trust_verify(&self, user_id: &[u8], expected_umk: &[u8]) -> Result<(), JsError> {
         let user_id = js_fixed_arg::<16>("user_id", user_id)?;
         let expected_umk = js_fixed_arg::<32>("expected_umk", expected_umk)?;
-        self.with_core(|c| c.trust_verify(&user_id, &expected_umk))
+        self.with_core(|c| c.trust_verify(&user_id, &expected_umk, now_secs()))
     }
     /// Pairwise twelve-group decimal comparison number for exactly the key `trust_verify` will be
     /// given (`E_DEVICE_LIST_STALE` when it is not the current comparison key).

@@ -238,6 +238,9 @@ pub trait SyncHooks: Send + Sync {
     fn connection(&self, event: ConnectionEvent);
     /// `community.changed` (op 54): the community's structure changed; the model reads it again.
     fn community_changed(&self, community: Gid);
+    /// `account_changed` (op 13, Part C wave 2): another device of this account wrote an account section; the account
+    /// record's sync fetches it.
+    fn account_changed(&self) {}
     /// A frame the engine does not consume, for the area [`route::route`] names (presence, typing, voice state, rings,
     /// AFK, the app build, the Bot's frames). The client hands it to that area's feature.
     fn area_frame(&self, _area: crate::features::Area, _frame: Frame) {}
@@ -758,6 +761,12 @@ impl Engine {
         if f.op == Op::COMMUNITY_CHANGED {
             if let Ok(c) = frames::community_changed_of(&f) {
                 self.hooks.community_changed(c);
+            }
+            return;
+        }
+        if f.op == Op::ACCOUNT_CHANGED {
+            if frames::account_changed_of(&f).is_ok() {
+                self.hooks.account_changed();
             }
             return;
         }

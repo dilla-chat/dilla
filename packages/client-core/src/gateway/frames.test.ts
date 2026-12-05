@@ -59,8 +59,8 @@ function verdict(bytes: Uint8Array): string | null {
 }
 
 describe('frames.json', () => {
-  it('holds the 44 cases and 22 rejects this codec was written against', () => {
-    expect(vectors.cases).toHaveLength(44);
+  it('holds the 45 cases and 22 rejects this codec was written against', () => {
+    expect(vectors.cases).toHaveLength(45);
     expect(vectors.rejects).toHaveLength(22);
     expect(Object.keys(CLIENT_VERDICT).sort()).toEqual(vectors.rejects.map((r) => r.name).sort());
   });

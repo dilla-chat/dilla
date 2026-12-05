@@ -403,7 +403,15 @@ impl KeyboardSection {
                 }
             }
         } else {
-            voice_keys::set_key(action, chord, cx)
+            // The app's key; recorded for the account (ruling R20) once it is set here.
+            voice_keys::set_key(action, chord, cx).inspect(|()| {
+                if let Some(client) = &self.client
+                    && let Some(mark) = client.sync().record_key(action, chord)
+                {
+                    // Synced keys of this action wait until the state carries this record.
+                    voice_keys::set_locally(client.serial(), action, mark, cx);
+                }
+            })
         };
         if let Err(e) = saved {
             log::warn!("keyboard: the voice key was not saved: {e}");

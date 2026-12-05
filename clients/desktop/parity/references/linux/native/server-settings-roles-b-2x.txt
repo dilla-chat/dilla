@@ -1,0 +1,79 @@
+Roles
+YOU
+ESC
+Members get the permissions of every role they hold.
+Profile
+Sign-in
+Role name
+@everyone
+12
+Colour
+harbour masters of the northern fleet
+Devices
+harbour masters of the northern fleet
+1
+Sync
+role number 14
+GENERAL
+Notifications
+role number 13
+View channels
+1
+See text and voice channels
+Voice
+role number 12
+1
+Keyboard
+Send messages
+role number 11
+Post in text channels
+1
+Appearance
+role number 10
+Pin messages
+1
+Privacy
+Pin for everyone in a conversation
+role number 09
+1
+Diagnostics
+Mention @everyone and @here
+role number 08
+Notifies the whole server
+1
+THE LONG FELLOWSHIP OF THE	NORTHERN HARBOUR
+role number 07
+1
+Attach files
+Roles
+Send images and files.
+role number 06
+1
+Invites
+Add reactions
+role number 05
+1
+Has no effect in channels the host cannot read in this version.
+Members
+role number 04
+1
+Read message history
+Self-service roles
+Open the files sent in a channel. Messages sent before someone	joins a channel are never shown to them, whatever their roles.
+role number 03
+1
+Bans
+Create invites
+role number 02
+1
+Make invite links to the server.
+Ownership / Leave
+role number 01
+MODERATION
+New role
+Manage channels
+Create, edit and move channels
+Kick members
+Remove members whose highest role is below theirs. They can come	back with an invite.
+Ban members
+Remove members whose highest role is below theirs, and keep them	out.

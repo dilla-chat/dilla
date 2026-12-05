@@ -35,7 +35,8 @@ can take up to 30 seconds." Leaving puts focus back on the voice channel's row i
 
 On a tile, and on a person's line under the channel in the list, what they are doing is shown by small icons on one
 line after the name, in this order: muted (a crossed-out microphone), deafened (crossed-out headphones), camera,
-screen and speaking (a green dot). None has a visible word: each has its name, such as "muted", "deafened", "camera on",
+screen and speaking (a green dot). Someone who is deafened is muted too, so they show both crossed-out icons side by
+side. None has a visible word: each has its name, such as "muted", "deafened", "camera on",
 "sharing screen" or "speaking", as a tooltip when you point at it and for a screen reader. A person with none of them
 is quiet and unmuted. Under a channel in the list, a person's icons sit at the right, with a small gap between two and their right edge in line with the channel row's count.
 
@@ -327,7 +328,8 @@ Every server has a channel called "AFK". It is made with the server, and a serve
 channels can rename it and move it into a category (it always stays the very last row of the whole channel list, below every category, and folding a category never hides it), but nobody can delete it.
 
 Being in the AFK channel means having no voice connection. Nobody joins a call there: it uses no microphone, no
-camera and no media server, and nobody hears anything. The channel instead lists the people who are **away**.
+camera and no media server, and nobody hears anything. The channel instead lists the people who are **away**. Its
+row has no join icon when you point at it.
 
 ![The AFK channel of Midgard Crew open: "Nobody is away", the idle timeout and Go AFK](screenshots/ring-afk.png)
 

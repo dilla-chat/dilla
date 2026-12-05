@@ -3,6 +3,7 @@
 //! change runs inside exactly one `DillaStorage::unit`.
 
 mod account_kind;
+mod account_record;
 mod bot_command;
 mod bot_events;
 mod bot_identity;
@@ -25,6 +26,9 @@ mod sync;
 mod trust;
 mod wire;
 
+pub use account_record::{
+    SECTION_BUCKETS, SYNCED_SETTING_PREFIXES, SYNCED_SETTINGS, synced_setting,
+};
 pub use error::ClientError;
 pub use identity::{recovery_key_check, session_preimage};
 pub use messages::{mentions_me, mentions_me_with_roles};
@@ -51,6 +55,9 @@ pub struct ClientCore {
     groups: BTreeMap<[u8; 16], DillaGroup>,
     /// The kind-3 groups `open` removed (Bot v2 Task 23); the native Bot helper logs it once.
     interaction_groups_removed: u64,
+    /// Per account record kind, what the last merged copy lacked of this device's body (ruling
+    /// R35). Memory only: after a restart a copy that still lacks it is answered once more.
+    sync_lacked: BTreeMap<u8, account_record::Lacked>,
 }
 
 struct Ctx<'a> {
@@ -265,6 +272,7 @@ impl ClientCore {
             signer,
             groups: BTreeMap::new(),
             interaction_groups_removed,
+            sync_lacked: BTreeMap::new(),
         })
     }
 

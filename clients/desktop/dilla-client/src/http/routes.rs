@@ -554,6 +554,7 @@ routes! {
     GetPermissions { "get_permissions", GET, "/v1/communities/{community_id}/permissions", None, Body, true, [], None, Socket, NoBody => Raw }
     GetPresenceSnapshot { "get_presence_snapshot", GET, "/v1/communities/{community_id}/presence", None, Body, true, [], None, Socket, NoBody => Raw }
     GetProposals { "get_proposals", GET, "/v1/groups/{group_id}/proposals", None, Body, true, [], None, Socket, NoBody => Raw }
+    GetSection { "get_section", GET, "/v1/backups/{section}/0", None, Status, true, [200, 404], None, Http, NoBody => Reply }
     GetVoiceModeration { "get_voice_moderation", GET, "/v1/communities/{community_id}/voice-moderation", None, Body, true, [], None, Socket, NoBody => Raw }
     GetWebhookAvatar { "get_webhook_avatar", GET, "/v1/communities/{community_id}/bot/webhook-avatars/{avatar_id}", None, Status, true, [200, 404], Some(1048576), Http, NoBody => Reply }
     GetWelcomes { "get_welcomes", GET, "/v1/welcomes?after={after}&limit=64", None, Body, true, [], None, Socket, NoBody => Raw }
@@ -567,6 +568,7 @@ routes! {
     JoinCommunity { "join_community", POST, "/v1/communities/{community_id}/join", Cbor, None, true, [], None, Socket, Raw => () }
     KickMember { "kick_member", DELETE, "/v1/communities/{community_id}/members/{user_id}", None, None, true, [], None, Socket, NoBody => () }
     LeaveCommunity { "leave_community", POST, "/v1/communities/{community_id}/leave", Cbor, None, true, [], None, Socket, Raw => () }
+    ListBackupIndex { "list_backup_index", GET, "/v1/backups/index?after_kind={after_kind}&after_device={after_device}&after_seq={after_seq}", None, Body, true, [], Some(65536), Socket, NoBody => Raw }
     ListBackups { "list_backups", GET, "/v1/backups", None, Body, true, [], None, Http, NoBody => Raw }
     ListBans { "list_bans", GET, "/v1/communities/{community_id}/bans", None, Body, true, [], None, Socket, NoBody => Raw }
     ListBotWebhooks { "list_bot_webhooks", GET, "/v1/communities/{community_id}/bot/webhooks", None, Body, true, [], Some(65536), Socket, NoBody => Raw }
@@ -617,6 +619,7 @@ routes! {
     PutDeviceList { "put_device_list", PUT, "/v1/users/{user_id}/device-list", Cbor, None, true, [], None, Http, Raw => () }
     PutMemberTimeout { "put_member_timeout", PUT, "/v1/communities/{community_id}/members/{user_id}/timeout", Cbor, Body, true, [], None, Socket, Raw => Raw }
     PutOverwrite { "put_overwrite", PUT, "/v1/channels/{channel_id}/overwrites/{kind}/{target_id}", Cbor, None, true, [], None, Socket, Raw => () }
+    PutSection { "put_section", PUT, "/v1/backups/{section}/0", Cbor, Body, true, [], None, Http, Raw => Raw }
     PutVoiceModeration { "put_voice_moderation", PUT, "/v1/communities/{community_id}/voice-moderation/{user_id}", Cbor, None, true, [204], None, Socket, Raw => () }
     ReAddBot { "re_add_bot", POST, "/v1/communities/{community_id}/channels/{channel_id}/bot-channel/re-add", None, Body, true, [], Some(64), Socket, NoBody => Raw }
     RecoveryVerify { "recovery_verify", POST, "/v1/auth/recovery/verify", Cbor, Body, false, [], None, Http, Secret => Raw }

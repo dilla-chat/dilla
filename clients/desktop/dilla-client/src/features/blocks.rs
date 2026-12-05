@@ -76,6 +76,15 @@ fn now_s() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// The block list read again and published after an account sync merge of the blocks section (`blocked_users` holds
+/// the synced blocks with the local ones): a ring of a newly blocked caller ends, and every badge is read again.
+pub(crate) fn reload(inner: &Arc<Inner>) -> Done<()> {
+    Blocks {
+        inner: inner.clone(),
+    }
+    .apply(Change::Read)
+}
+
 /// What a change writes to the core.
 #[derive(Clone, Copy)]
 enum Change {
@@ -110,7 +119,7 @@ impl Blocks {
                 match change {
                     Change::Read => {}
                     Change::Block(u) => c.block_user(&u.0, now)?,
-                    Change::Unblock(u) => c.unblock_user(&u.0)?,
+                    Change::Unblock(u) => c.unblock_user(&u.0, now)?,
                 }
                 c.blocked_users()
             })
@@ -119,7 +128,11 @@ impl Blocks {
             .map_err(|e| ClientError::Sync(e.code.to_owned()))?;
             let blocked = decode_blocked(&raw)
                 .map_err(|e| ClientError::Sync(format!("E_CORE_DECODE: {e}")))?;
-            let changed = inner.snapshot().blocked != blocked;
+            let before = inner.snapshot().blocked.clone();
+            let changed = before != blocked;
+            // Whoever is blocked now and was not: this change's user, or (a read after an account sync merge) a block
+            // made on another device.
+            let added: Vec<UserId> = blocked.difference(&before).copied().collect();
             inner
                 .publish_settled(move |s| {
                     s.blocked = blocked;
@@ -127,7 +140,7 @@ impl Blocks {
                 })
                 .await?;
             if changed {
-                if let Change::Block(user) = change {
+                for user in added {
                     crate::features::ring::drop_rings_of(&inner, user);
                 }
                 // Every badge: the core's counts leave a blocked sender's messages out.

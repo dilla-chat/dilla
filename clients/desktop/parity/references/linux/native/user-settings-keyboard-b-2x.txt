@@ -8,53 +8,53 @@ Search
 Ctrl
 K
 Devices
-Notifications
+Sync
 Mute
 Ctrl
 ⇧
 M
 Change
-Voice
+Notifications
 Deafen
 Ctrl
 ⇧
 D
 Change
+Voice
 Keyboard
-Appearance
 Push to talk
 No key set
 Change
-Privacy
+Appearance
 Close a window
 Esc
+Privacy
 Diagnostics
-MIDGARD CREW
 Jump to present
 Ctrl
 End
-Overview
+MIDGARD CREW
 Open search
 Ctrl
 /
+Overview
 Roles
-Invites
 Call the open direct message
 Ctrl
 ⇧
 Enter
+Invites
 Bot
-Music
 Jump to the first unread message
 Shift
 Page Up
-Channels
+Music
 Shortcuts work in other apps
-GIFs
+Channels
 System-wide shortcuts aren’t available here
+GIFs
 Members
 Self-service roles
 Welcome messages
 Join roles
 Moderation log
-Bans

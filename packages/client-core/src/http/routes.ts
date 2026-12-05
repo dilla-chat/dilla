@@ -42,6 +42,13 @@ export interface PasswordLogin { assertion: string; needs: 0 | 1 | 2; passkey: b
 export interface BackupItem { kind: 0 | 1; chunkSeq: number; size: number; created: bigint; }
 export interface BackupObject { object: Uint8Array; created: bigint; }
 export interface BackupStored { blobId: Uint8Array; size: number; created: boolean; }
+/** One row of GET /v1/backups/index (Part C): an archive chunk (kinds 2, 3) or an account section (kinds 4 to 7). */
+export interface BackupIndexRow { kind: number; deviceId: Uint8Array; chunkSeq: bigint; size: bigint; created: bigint; version: bigint; }
+/** A cursor of the index: the last row's key, or null on the last page. */
+export interface BackupIndexCursor { kind: number; deviceId: Uint8Array; chunkSeq: bigint; }
+export interface BackupIndexPage { rows: BackupIndexRow[]; next: BackupIndexCursor | null; }
+/** An account section (kinds 4 to 7) as stored, with its compare-and-swap version. */
+export interface SectionObject { object: Uint8Array; created: bigint; version: bigint; }
 export interface DeviceRow { id: Uint8Array; tier: 0 | 1; signerTier: 0 | 1; verifiedAt: bigint | null; revokedAt: bigint | null; lastSeen: bigint;
   /** The owner's name for the device; null when unnamed, and for a row from an instance before device names. */ label: string | null; }
 export interface DeviceListHistory { raw: Uint8Array; count: number; lastVersion: bigint | null; }
@@ -209,6 +216,11 @@ function blobPath(channelId: Uint8Array, blobId: Uint8Array): string {
 function count(name: string, v: bigint): string {
   if (v < 0n) throw new RangeError('E_ROUTE_INPUT: ' + name + ' must not be negative');
   return String(v);
+}
+/** An account section's backup kind (Part C): 4 to 7. */
+function sectionKind(kind: number): bigint {
+  if (!Number.isInteger(kind) || kind < 4 || kind > 7) throw new RangeError('E_ROUTE_INPUT: section must be 4..7');
+  return BigInt(kind);
 }
 function kindOf(kind: number): string {
   if (kind !== 0 && kind !== 1) throw new RangeError('E_ROUTE_INPUT: kind must be 0 or 1');
@@ -427,7 +439,7 @@ export class Routes {
   }
 
   private async body(method: HttpRequest['method'], path: string, bucket: Bucket, idempotent: boolean,
-    options: Pick<HttpRequest, 'body' | 'auth' | 'accept' | 'ok' | 'retry429' | 'contentType' | 'maxBodyBytes' | 'signal' | 'idem'> = {}): Promise<Uint8Array> {
+    options: Pick<HttpRequest, 'body' | 'auth' | 'accept' | 'ok' | 'retry429' | 'contentType' | 'maxBodyBytes' | 'signal' | 'idem' | 'timeoutMs' | 'headers'> = {}): Promise<Uint8Array> {
     return (await this.send({ method, path, bucket, idempotent, ...options })).body;
   }
 
@@ -1116,6 +1128,38 @@ export class Routes {
       idempotent: true, body: encode([object]), timeoutMs: BACKUP_TIMEOUT_MS });
     const a = atLeast(decode(response.body), 2);
     return { blobId: bin(a[0], 32), size: u53(a[1]), created: response.status === 201 };
+  }
+  /** GET /v1/backups/index (a socket route, Part C): at most 1,000 rows strictly after `after`; read until next is null. */
+  async listBackupIndex(after: BackupIndexCursor | null): Promise<BackupIndexPage> {
+    const raw = await this.body('GET', '/v1/backups/index' + (after ? `?after_kind=${count('afterKind', BigInt(after.kind))}&after_device=${id('afterDevice', after.deviceId)}&after_seq=${count('afterSeq', after.chunkSeq)}` : ''),
+      'read', true, { maxBodyBytes: 65536 });
+    const page = atLeast(decode(raw), 2);
+    const rows = arr(page[0]).map((value) => {
+      const a = atLeast(value, 6);
+      return { kind: u53(a[0]), deviceId: bin(a[1], 16), chunkSeq: u64(a[2]), size: u64(a[3]), created: u64(a[4]), version: u64(a[5]) };
+    });
+    const next = opt(page[1], (value) => {
+      const c = atLeast(value, 3);
+      return { kind: u53(c[0]), deviceId: bin(c[1], 16), chunkSeq: u64(c[2]) };
+    });
+    return { rows, next };
+  }
+  /** GET /v1/backups/{kind}/0 of an account section (Part C): the object and its version; null when none is stored. */
+  async getSection(kind: number): Promise<SectionObject | null> {
+    const response = await this.send({ method: 'GET', path: `/v1/backups/${count('section', sectionKind(kind))}/0`, bucket: 'read',
+      idempotent: true, ok: [200, 404], timeoutMs: BACKUP_TIMEOUT_MS });
+    if (response.status === 404) return null;
+    const a = atLeast(decode(response.body), 3);
+    return { object: bin(a[0]), created: u64(a[1]), version: u64(a[2]) };
+  }
+  /** PUT /v1/backups/{kind}/0 of an account section with its compare-and-swap precondition (If-Match: "<expected>", or
+   *  If-None-Match: * when none is stored): the version stored. A 409 (another device wrote first) and a 429 (the
+   *  sections' budget) reach the caller unretried. */
+  async putSection(kind: number, object: Uint8Array, expected: bigint | null): Promise<bigint> {
+    const raw = await this.body('PUT', `/v1/backups/${count('section', sectionKind(kind))}/0`, 'write', true,
+      { body: encode([object]), retry429: false, timeoutMs: BACKUP_TIMEOUT_MS,
+        headers: expected === null ? { 'If-None-Match': '*' } : { 'If-Match': `"${count('expected', expected)}"` } });
+    return u64(atLeast(decode(raw), 3)[2]);
   }
   async listDevices(): Promise<DeviceRow[]> {
     return arr(decode(await this.body('GET', '/v1/devices', 'read', true))).map((value) => {

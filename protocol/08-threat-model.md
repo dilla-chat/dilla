@@ -182,6 +182,31 @@ Stated plainly in the product's documentation and onboarding:
   The attestation states the account's kind, not a key's (it binds the instance and the account
   only), so it holds for every key the account presents; trust in each key stays with the pins and
   the person's verification.
+- **Account sync** (`06-backup-archive.md` § Account record). The settings, read markers, blocks and verifications of
+  an account are stored by the instance as sealed objects (backup kinds 4 to 7) under `K_backup`:
+  - The instance reads none of their content. It sees that a device wrote a section of one of four padded sizes (4,
+    16, 64 or 256 KiB), the version, and when. A device uploads a changed section on a one-minute tick, or at once when the person presses Sync now, so the write times do not follow
+    activity closely.
+  - A revoked device that kept `K_backup` can still open those objects. This is the known gap of the key's custody
+    (`03` § Custody by tier): `K_backup` does not rotate yet, so revoking a device ends its place in groups and its
+    writes, not its ability to read what the instance stored before and after. Rotating the account key is a
+    follow-up.
+  - A revoked device cannot change the record: a section is accepted only when it verifies under the device key of an
+    unrevoked device of the newest device list the reader accepted, so writes from a removed device are refused and a
+    device whose list revokes the writer writes its own copy over it.
+  - A synced verification only confirms a contact's key change this device learned itself from the contact's own
+    signed device list (the key the list names is the one verified): it never introduces, pins or accepts a key the
+    device has not seen, and a verification of any other key leaves the change pending here.
+  - The instance cannot roll a section back: each device keeps, per kind, the newest version and clock stamp it opened
+    and ignores anything at or below it. It can withhold a section, so a device then keeps its local state.
+  - A listed device whose clock runs up to 24 hours ahead can stall sync writes. Readers refuse a stamp more than 24
+    hours past their own clock, but accept one just inside it, and a device that merges it cannot write a later stamp
+    until its own time passes it. A local change always wins on the device that made it, and the stall ends on its
+    own after at most 24 hours; a device that is still listed can repeat it until it is revoked.
+  - The typed recovery key (on every recovery-key entry on the desktop app, including the one that turns sync on) passes through
+    the desktop's text-input widget, which keeps a plain copy of the text until the dialog clears it. That copy is
+    not zeroised and can remain in freed memory afterwards. The key is parsed in the core, which zeroises its own
+    copies; the widget's copy is a known limit, and it lives in this process's memory only.
 
 ## Out of scope
 

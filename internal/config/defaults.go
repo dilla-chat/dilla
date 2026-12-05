@@ -45,6 +45,7 @@ func Default() *Config {
 		MaxBlobBytes: 104857600, QuotaBytesPerUser: 10737418240,
 		PendingTTL: "24h", GCGrace: "24h", GCInterval: "1h", UploadTimeout: "15m",
 		UploadsPerMinute: 20, UploadBytesPerDay: 5368709120,
+		SectionBytesPerDevicePerDay: 268435456,
 	}
 	c.Limits = Limits{
 		MaxCiphertextBytes: 196608, MaxAttachmentBytes: 104857600,

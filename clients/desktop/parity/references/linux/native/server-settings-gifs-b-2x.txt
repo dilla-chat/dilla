@@ -1,0 +1,33 @@
+GIFs
+YOU
+ESC
+Profile
+GIFs (Giphy)
+Sign-in
+Members can search and send GIFs in this server’s channels.	The key stays on this instance, is never shown again and is	used only to ask Giphy for GIFs. Direct-message GIFs use a	shared server only after a privacy notice and consent.
+Devices
+Sync
+get a key at developers.giphy.com
+Notifications
+a giphy key is set
+replace
+remove
+Voice
+Keyboard
+rating
+Appearance
+r
+Privacy
+Diagnostics
+MIDGARD CREW OF THE	NORTHERN LIGHTS AND THE	VERY LONG WINTER NIGHTS	SOCIETY
+Overview
+Roles
+Invites
+Bot
+Music
+Channels
+GIFs
+Members
+Self-service roles
+Welcome messages
+Join roles

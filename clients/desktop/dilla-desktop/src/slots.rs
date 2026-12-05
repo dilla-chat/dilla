@@ -331,6 +331,7 @@ pub fn settings_sections() -> Vec<SettingsSection> {
         let (area, view): (Area, SectionView) = match section {
             UserSection::Profile
             | UserSection::Devices
+            | UserSection::Sync
             | UserSection::Appearance
             | UserSection::Keyboard => (Area::UserSettings, user_settings::settings_section),
             UserSection::Signin => (Area::Factors, factor::settings_section),

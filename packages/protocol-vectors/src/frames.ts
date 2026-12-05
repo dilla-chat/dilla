@@ -55,6 +55,8 @@ export function frameVectors() {
     frame('unsubscribe', 11, 5, null, [[GROUP]]),
     // The one group-scoped client opcode: invariant 7's acknowledgement.
     frame('commit_ack', 12, 6, GROUP, [1]),
+    // Part C sync: an unsequenced, group-less hint that the account changed: [kind, version].
+    frame('account_changed', 13, 0, null, [4, 7]),
     frame('mls.handshake', 16, 6, GROUP, [4127, 41, 1, 3, new Uint8Array([0xde, 0xad])]),
     frame('mls.handshake from the instance', 16, 7, GROUP, [4128, 41, 0, null, new Uint8Array([0xbe])]),
     frame('mls.commit_needed', 17, 0, GROUP, [41, [new Uint8Array(32).fill(0x0c)], 2000, 1]),

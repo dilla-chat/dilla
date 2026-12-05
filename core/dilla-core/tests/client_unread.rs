@@ -366,7 +366,7 @@ fn a_blocked_senders_messages_count_nowhere() {
     assert_eq!(thread_activity(&me), vec![]);
     assert_eq!(mentions(&me, None, 50), vec![]);
 
-    me.core.unblock_user(&peer.user).expect("unblock");
+    me.core.unblock_user(&peer.user, NOW).expect("unblock");
     assert_eq!(mine(&me), before);
     assert_eq!(thread_activity(&me), vec![(ROOT, 1, 1, 0)]);
     assert_eq!(mentions(&me, None, 50).len(), 3);

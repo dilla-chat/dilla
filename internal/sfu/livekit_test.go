@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/build"
 	"io"
 	"log/slog"
 	"net"
@@ -272,11 +273,23 @@ func TestNothingInTheModuleImportsTheCgoMediaPackage(t *testing.T) {
 	// very file, so the plain form reports neither the SDK nor anything it would
 	// pull in — the check would pass vacuously. With -test the set covers every
 	// package dillad compiles, tests included.
-	cmd := exec.CommandContext(t.Context(), goTool, "list", "-deps", "-test", "./...")
-	cmd.Dir = "../.." // the module root
+	//
+	// The pattern is every package directory found by walking the module, not "./...":
+	// the repo root also holds Rust build output (target/) that other tests create and
+	// delete while this one runs, and `go list ./...` walks it and fails when an entry
+	// vanishes mid-walk.
+	root := "../.."
+	dirs := goPackageDirs(t, root)
+	for _, want := range []string{"./cmd/", "./internal/"} {
+		if !slices.ContainsFunc(dirs, func(d string) bool { return strings.HasPrefix(d, want) }) {
+			t.Fatalf("no Go package under %s found walking %s; the check would pass vacuously", want, root)
+		}
+	}
+	cmd := exec.CommandContext(t.Context(), goTool, append([]string{"list", "-deps", "-test"}, dirs...)...)
+	cmd.Dir = root
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("go list -deps -test ./...: %v\n%s", err, out)
+		t.Fatalf("go list -deps -test over %d package directories: %v\n%s", len(dirs), err, out)
 	}
 	forbidden := []string{
 		"github.com/livekit/server-sdk-go/v2/pkg/media",
@@ -298,6 +311,60 @@ func TestNothingInTheModuleImportsTheCgoMediaPackage(t *testing.T) {
 		t.Error("go list -deps -test ./... does not mention server-sdk-go/v2 at all; the check " +
 			"passed vacuously, so the package list or the working directory is wrong")
 	}
+}
+
+// goPackageDirs lists every directory under root that holds a buildable .go file, as
+// "./rel/dir" patterns for the go tool, skipping what the go tool itself skips (dot and
+// underscore directories, testdata, nested modules) plus the non-Go trees target/ and
+// node_modules/. Entries that vanish during the walk are ignored: that is the race this
+// replaces `./...` to avoid.
+func goPackageDirs(t *testing.T, root string) []string {
+	t.Helper()
+	var dirs []string
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if path != root {
+			if name == "target" || name == "node_modules" || name == "testdata" ||
+				strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+				return filepath.SkipDir
+			}
+			if _, statErr := os.Stat(filepath.Join(path, "go.mod")); statErr == nil {
+				return filepath.SkipDir // a nested module is not part of this one
+			}
+		}
+		// ImportDir applies build constraints the way `./...` does, so a directory whose
+		// files are all excluded (internal/deps, behind the dillapins tag) is skipped
+		// instead of making `go list` fail on it.
+		if _, impErr := build.Default.ImportDir(path, 0); impErr != nil {
+			var noGo *build.NoGoError
+			if errors.As(impErr, &noGo) || errors.Is(impErr, os.ErrNotExist) {
+				return nil
+			}
+			var multi *build.MultiplePackageError
+			if !errors.As(impErr, &multi) {
+				return impErr
+			}
+		}
+		rel, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			return relErr
+		}
+		dirs = append(dirs, "./"+filepath.ToSlash(rel))
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walking %s for Go packages: %v", root, err)
+	}
+	return dirs
 }
 
 // The release binary never holds frame keys or imports the media adapters.

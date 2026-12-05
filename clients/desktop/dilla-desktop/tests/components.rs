@@ -525,6 +525,70 @@ fn the_nav_column_scrolls_to_the_current_item_once(cx: &mut TestAppContext) {
     );
 }
 
+/// Ruling R25 (WCAG 2.4.7, 2.4.11): a nav item below the window's edge that the keyboard focuses is scrolled into view, so
+/// the focus ring is never hidden; the longer nav (the Sync section) pushes the last server sections below 800 px. Then the
+/// focused item scrolls back into view when focus moves up again.
+#[gpui::test]
+fn a_nav_item_the_keyboard_focuses_is_scrolled_into_view(cx: &mut TestAppContext) {
+    install(cx);
+    let (_host, cx) = cx.add_window_view(|_, _| NavHost { active: "s0" });
+    cx.simulate_resize(gpui::size(px(1280.0), px(500.0)));
+    cx.run_until_parked();
+    let height = f32::from(cx.update(|window, _| window.viewport_size().height));
+    let first = cx.debug_bounds("nav-item-s0").expect("the first item");
+    cx.simulate_click(first.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let last = cx.debug_bounds("nav-item-s29").expect("the last item");
+    assert!(
+        f32::from(last.top()) > height,
+        "below the fold at first: {last:?}"
+    );
+    // End moves the focus to the last item (without selecting it): it comes into view.
+    cx.simulate_keystrokes("end");
+    cx.run_until_parked();
+    let last = cx.debug_bounds("nav-item-s29").expect("the last item");
+    assert!(
+        f32::from(last.bottom()) <= height + 0.5 && f32::from(last.top()) >= 0.0,
+        "the focused item is scrolled into view: {last:?}"
+    );
+    // Home: the first item comes back into view, its top at the column's top edge (the column starts where the
+    // unscrolled first item's 28px padding began; the frame overhangs a window this short by a few pixels).
+    let column_top = f32::from(first.top()) - 28.0;
+    cx.simulate_keystrokes("home");
+    cx.run_until_parked();
+    let back = cx.debug_bounds("nav-item-s0").expect("the first item");
+    assert!(
+        f32::from(back.top()) >= column_top - 0.5 && f32::from(back.bottom()) <= height,
+        "the focused first item is in view again: {back:?} (column top {column_top})"
+    );
+}
+
+/// T10 review fix 1: the accent bar marks the current section only (it matches `aria-current`), whether or not the focus is
+/// in the nav; a non-current item the keyboard focuses gets the focus ring, never the bar.
+#[gpui::test]
+fn the_nav_bar_marks_the_current_item_not_the_focused_one(cx: &mut TestAppContext) {
+    install(cx);
+    let (_host, cx) = cx.add_window_view(|_, _| NavHost { active: "s0" });
+    cx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("nav-bar-s0").is_some(),
+        "the current item has its bar with the focus elsewhere"
+    );
+    let first = cx.debug_bounds("nav-item-s0").expect("the first item");
+    cx.simulate_click(first.center(), gpui::Modifiers::none());
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("nav-bar-s1").is_none(),
+        "a focused item that is not current has no bar"
+    );
+    assert!(
+        cx.debug_bounds("nav-bar-s0").is_some(),
+        "the current item keeps its bar"
+    );
+}
+
 /// A dialog whose body is taller than the window allows it.
 struct TallDialog;
 
