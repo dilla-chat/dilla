@@ -628,6 +628,10 @@ impl ShellView {
             Route::Dm(dm) => self.focus_dm(*dm, cx),
             Route::Dms => {
                 self.show(None);
+                // The list opens no conversation: the channel left must not go on reading itself.
+                if let Some(client) = &self.client {
+                    client.focus(None);
+                }
                 self.settle_selection(cx);
             }
             Route::Channel { community, channel } => {
@@ -719,6 +723,8 @@ impl ShellView {
         // The composer's slots and its "Message {name}".
         self.settle_selection(cx);
         if let Some(client) = &self.client {
+            // Shown, so read (and read on as messages come in), as a channel is.
+            client.focus(Some(dm));
             let opened = client.dms().open(dm);
             cx.background_spawn(async move {
                 let _ = opened.await;

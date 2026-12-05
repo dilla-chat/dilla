@@ -490,6 +490,84 @@ fn a_clicked_mention_leaves_its_channel_read(cx: &mut TestAppContext) {
     bjorn.stop();
 }
 
+/// gpui13 Task 5: opening a DM through the shell's route reads it, and keeps reading what arrives while it is open; a
+/// route that shows no conversation (the DM list, or a DM after a server channel) focuses none, so a message in the
+/// channel left counts as unread. Ada's shell is driven by `navigate`; Björn writes from a headless client.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn opening_a_dm_reads_it_and_a_list_focuses_none(cx: &mut TestAppContext) {
+    use dilla_client::state::UserId;
+    let w = world("t5-dm-read", 1);
+    let ada = Rc::new(w.start(&w.ada));
+    let bjorn = w.start(&w.bjorn);
+    let general = w.general(&ada);
+    w.general(&bjorn);
+    w.open(&ada, general);
+    w.open(&bjorn, general);
+    ada.dms().start();
+    bjorn.dms().start();
+    let dm =
+        w.rt.block_on(bjorn.dms().open_dm(UserId(w.ada.user_id)))
+            .unwrap()
+            .expect("the DM opens");
+    w.rt.block_on(bjorn.dms().open(dm))
+        .unwrap()
+        .expect("Björn registers the DM's group");
+    w.wait(&ada, "Ada joins the DM", |s| {
+        s.dms
+            .get(dm)
+            .is_some_and(|d| d.group == dilla_client::state::ChannelGroupState::Active)
+    });
+    let (app, vcx) = window_on(cx, &w.ada, &ada);
+    until(vcx, "the shell", |vcx| {
+        app.read_with(vcx, |a, _| a.shell().is_some())
+    });
+    let shell = shell_of(&app, vcx);
+    let dm_send = |body: &str| {
+        w.rt.block_on(bjorn.dms().send_text(dm, body.to_owned()))
+            .unwrap()
+            .expect("queued");
+    };
+    let unread = |c: ChannelId| ada.state().borrow().unread_of(c);
+    let settle = |vcx: &mut VisualTestContext| {
+        for _ in 0..20 {
+            pump(vcx);
+        }
+    };
+    let holds = |c: ChannelId, body: &str| {
+        ada.state()
+            .borrow()
+            .timelines
+            .get(&c)
+            .is_some_and(|t| t.items.iter().any(|i| i.body == body))
+    };
+
+    // Ada reads #general, then goes to a DM that holds one unread message.
+    go_to(&app, vcx, w.community, general);
+    dm_send("one");
+    until(vcx, "the DM's unread", |_| unread(dm) == 1);
+    shell.update(vcx, |s, cx| s.navigate(Route::Dm(dm), cx));
+    until(vcx, "the DM read", |_| {
+        unread(dm) == 0
+            && dilla_client::features::dms::home_counts(&ada.state().borrow()).unread == 0
+    });
+    // The DM is open, #general is not: its new message is unread, the DM's own stays read.
+    w.send(&bjorn, general, "left behind");
+    until(vcx, "#general unread", |_| unread(general) == 1);
+    dm_send("two");
+    until(vcx, "the DM's second message", |_| holds(dm, "two"));
+    settle(vcx);
+    assert_eq!(unread(dm), 0, "a message in the open DM is read");
+    assert_eq!(unread(general), 1);
+    // The DM list shows no conversation: a message in the DM left is unread.
+    shell.update(vcx, |s, cx| s.navigate(Route::Dms, cx));
+    pump(vcx);
+    dm_send("three");
+    until(vcx, "the DM's unread on the list", |_| unread(dm) == 1);
+    drop(app);
+    bjorn.stop();
+}
+
 /// e2e/web/threads.spec.ts, "a thread opens from the pin of a reply": Björn (the server's owner, who may pin) pins the
 /// reply; the pins dialog lists it, and its Jump closes the dialog and opens the reply's thread in the aside.
 #[gpui::test]
