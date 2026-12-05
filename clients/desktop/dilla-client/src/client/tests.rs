@@ -1146,3 +1146,78 @@ fn a_merged_setting_is_applied_with_the_value_its_entry_holds_now() {
     );
     assert_eq!(client.sync().setting_records(), 0);
 }
+
+/// Runs `f` on a thread of its own and answers whether it returned within 10 s: a setter that waited for the core lock
+/// the test holds would not (the bound fails the test instead of hanging it).
+fn returns_soon(f: impl FnOnce() + Send + 'static) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        f();
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(Duration::from_secs(10)).is_ok()
+}
+
+/// Fix round 2 (I1): a synced setter on the UI thread never waits for the core: with the core lock held elsewhere (a
+/// merge, an MLS ingest), the notification, push-to-talk and app key setters all return, and their records follow once
+/// the core is free.
+#[test]
+fn a_synced_setter_returns_while_the_core_is_busy() {
+    let (client, _dir, _conn) = client_holding(&[]);
+    let core = client.inner.engine().core().clone();
+    let held = core.lock().unwrap();
+    let (notify, voice, sync) = (client.notify(), client.voice_prefs(), client.sync());
+    assert!(
+        returns_soon(move || {
+            notify
+                .set_default(crate::features::notify::DefaultChoice::Everything)
+                .unwrap();
+            voice
+                .set(crate::features::voice_prefs::Setting::PttChord(Some(
+                    "ctrl-space".into(),
+                )))
+                .unwrap();
+            sync.record_key(
+                crate::features::voice_prefs::VoiceAction::Mute,
+                Some("ctrl-alt-f9"),
+            );
+        }),
+        "the setters returned with the core busy"
+    );
+    drop(held);
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(
+        client.prefs().get::<String>("notify.default").as_deref(),
+        Some("everything")
+    );
+}
+
+/// Fix round 2 (I1): a merged setting whose key has a local change still waiting to be recorded is not applied: the
+/// local value stays (its record carries a newer stamp and wins anyway).
+#[test]
+fn an_applied_setting_with_a_pending_local_record_keeps_the_local_value() {
+    use crate::gateway::frames::Value;
+    let (client, _dir, _conn) = client_holding(&[("notify.default", "nothing")]);
+    let core = client.inner.engine().core().clone();
+    let held = core.lock().unwrap();
+    // The merge's apply waits for the core; the person's change comes meanwhile.
+    let changed = Value::Array(vec![Value::Array(vec![
+        Value::Text("notify.default".into()),
+        Value::Text("nothing".into()),
+    ])])
+    .encode();
+    crate::features::sync::on_applied(&client.inner, 4, changed);
+    let notify = client.notify();
+    assert!(returns_soon(move || {
+        notify
+            .set_default(crate::features::notify::DefaultChoice::Everything)
+            .unwrap();
+    }));
+    drop(held);
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(
+        client.prefs().get::<String>("notify.default").as_deref(),
+        Some("everything"),
+        "the local change is not reverted"
+    );
+}

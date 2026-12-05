@@ -407,6 +407,9 @@ impl KeyboardSection {
             voice_keys::set_key(action, chord, cx).inspect(|()| {
                 if let Some(client) = &self.client {
                     client.sync().record_key(action, chord);
+                    // A synced key this client published before is older than this one: never bound over it.
+                    let revision = client.state().borrow().voice_prefs.synced_keys.revision;
+                    voice_keys::set_locally(client.serial(), revision, cx);
                 }
             })
         };

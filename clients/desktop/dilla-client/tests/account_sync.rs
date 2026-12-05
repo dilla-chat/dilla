@@ -1029,6 +1029,8 @@ async fn applying_a_synced_setting_does_not_record_it_again() {
     a.sync().record_key(VoiceAction::Mute, Some("ctrl-alt-f9"));
     // Set again: the entry holds it already, so nothing more is recorded.
     a.notify().set_default(DefaultChoice::Nothing).unwrap();
+    // The records are queued: wait for them before counting and uploading.
+    a.sync().settled().await.unwrap();
     assert_eq!(a.sync().setting_records(), 5, "a recorded each change once");
     upload_now(&a).await;
 

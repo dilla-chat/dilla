@@ -324,6 +324,7 @@ pub fn follow_synced(
         return;
     }
     *seen = keys.revision;
+    // A key set here since the newest revision this client published was seen ([`set_locally`]) is the newer one.
     for (action, chord) in [
         (VoiceAction::Mute, &keys.mute),
         (VoiceAction::Deafen, &keys.deafen),
@@ -337,9 +338,25 @@ pub fn follow_synced(
     }
 }
 
-/// The push-to-talk check verdicts: the chord, the mute and deafen keys and the keymap's version it was judged against.
+/// A mute or deafen key was set here (Settings -> Keyboard) while `client`'s state carried synced keys up to
+/// `revision`: those are older than the key set here and are never bound over it (review round 2, minor 2). A newer
+/// revision can only come from a merge after this device's record, whose entry then holds the key set here.
+pub fn set_locally(client: u64, revision: u64, cx: &mut App) {
+    let seen = cx
+        .default_global::<SyncedSeen>()
+        .0
+        .entry(client)
+        .or_default();
+    *seen = (*seen).max(revision);
+}
+
+/// The push-to-talk check verdicts per chord, against the mute and deafen keys and the keymap's version they were
+/// judged with (two instances with different chords each keep theirs, and a refusal is logged once per chord).
 #[derive(Default)]
-struct PttChecked(Option<((String, String, String, gpui::KeymapVersion), bool)>);
+struct PttChecked {
+    against: Option<(String, String, gpui::KeymapVersion)>,
+    verdicts: std::collections::HashMap<String, bool>,
+}
 impl Global for PttChecked {}
 
 /// Whether push to talk may listen on `chord` here (D6, as for a key set here): a push-to-talk key another device
@@ -348,22 +365,22 @@ impl Global for PttChecked {}
 pub fn ptt_allowed(chord: &str, cx: &mut App) -> bool {
     let bound_now = bound(cx);
     let version = cx.key_bindings().borrow().version();
-    let key = (
-        chord.to_owned(),
-        bound_now.mute.clone(),
-        bound_now.deafen.clone(),
-        version,
-    );
-    if let Some((k, ok)) = &cx.default_global::<PttChecked>().0
-        && *k == key
-    {
+    let against = (bound_now.mute.clone(), bound_now.deafen.clone(), version);
+    let checked = cx.default_global::<PttChecked>();
+    if checked.against.as_ref() != Some(&against) {
+        checked.against = Some(against);
+        checked.verdicts.clear();
+    }
+    if let Some(ok) = checked.verdicts.get(chord) {
         return *ok;
     }
     let ok = check_chord(chord, &bound_now, VoiceAction::PushToTalk, cx).is_ok();
     if !ok {
         log::warn!("keyboard: the push-to-talk key is in use here and does not listen");
     }
-    cx.set_global(PttChecked(Some((key, ok))));
+    cx.default_global::<PttChecked>()
+        .verdicts
+        .insert(chord.to_owned(), ok);
     ok
 }
 
@@ -742,6 +759,22 @@ mod tests {
         cx.update(|cx| follow_synced(7, &synced, None, cx));
         assert_eq!(cx.update(|cx| bound(cx)).mute, VoiceKeys::DEFAULT_MUTE);
         assert_eq!(device.get::<String>(mute), None);
+        // Review round 2, minor 2: a key set here while the client's state carried revision 3 wins over revision 3,
+        // which this window had not bound yet; a later revision binds.
+        cx.update(|cx| set_key(VoiceAction::Mute, Some("ctrl-alt-f6"), cx))
+            .unwrap();
+        cx.update(|cx| set_locally(7, 3, cx));
+        synced.revision = 3;
+        synced.mute = Some(Some("ctrl-alt-f5".into()));
+        cx.update(|cx| follow_synced(7, &synced, None, cx));
+        assert_eq!(
+            cx.update(|cx| bound(cx)).mute,
+            "ctrl-alt-f6",
+            "the local set wins"
+        );
+        synced.revision = 4;
+        cx.update(|cx| follow_synced(7, &synced, None, cx));
+        assert_eq!(cx.update(|cx| bound(cx)).mute, "ctrl-alt-f5");
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -779,6 +812,9 @@ mod tests {
         assert!(!cx.update(|cx| ptt_allowed("ctrl-shift-m", cx)));
         assert!(!cx.update(|cx| ptt_allowed("ctrl-k", cx)));
         assert!(cx.update(|cx| ptt_allowed("f5", cx)));
+        // Two instances on different chords each keep their verdict (one judgement, and one log, per chord).
+        assert!(!cx.update(|cx| ptt_allowed("ctrl-shift-m", cx)));
+        assert_eq!(cx.update(|cx| cx.global::<PttChecked>().verdicts.len()), 3);
         // Judged again once the bound keys change.
         cx.update(|cx| set_key(VoiceAction::Mute, Some("f5"), cx))
             .unwrap();

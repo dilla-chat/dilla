@@ -1,19 +1,20 @@
 //! Area **sync** (Part C wave 2, Task 8): the account record's settings applied on this device, and turning sync on.
 //!
 //! - **Recording.** A setter of a synced preference (protocol/06 § Account record: appearance, the notification
-//!   default, sounds, modes and mutes, the voice keys) writes its preference and records it in the same step
-//!   ([`write_recorded`], [`record_in`], [`Sync::record_key`]): the core's `sync_setting_record`, on a device that syncs
-//!   (holds K_backup) only, and only for a value the entry does not hold already. A device that does not sync records
-//!   nothing; turning sync on seeds what it holds instead ([`Sync::turn_on`]).
-//! - **Applying.** What the engine ([`crate::account::sync::SyncEngine`]) merged reaches one ordered worker per client
+//!   default, sounds, modes and mutes, the voice keys) writes its preference at once and queues its record
+//!   ([`write_recorded`], [`Sync::record_key`]; the appearance setters record in their own core call, [`record_in`]): a
+//!   setter on the UI thread never waits for the core. The worker hands it to the core's `sync_setting_record`, on a
+//!   device that syncs (holds K_backup) only, and only for a value the entry does not hold already. A device that does
+//!   not sync records nothing; turning sync on seeds what it holds instead ([`Sync::turn_on`]).
+//! - **Applying.** What the engine ([`crate::account::sync::SyncEngine`]) merged reaches the same ordered worker
 //!   ([`on_applied`]). Each changed setting is applied with the value its entry holds **when it is written** (never the
-//!   merge's older copy, so a change made since is not reverted), checked ([`change_of`]) and written through the
-//!   setters' own write path without being recorded again (no echo). The setters and the applies take one lock
-//!   (`Applier::order`, then the core), so a setting's preference and its entry never disagree. The mute and deafen
-//!   keys are the app's: they are published ([`crate::state::voice_prefs::SyncedKeys`]) for the desktop to bind. A
-//!   blocks merge publishes the block list again, a read-marker merge the badges, a verification merge the trust slice.
-//!   Settings the core kept for a channel or server this device did not know yet are drained
-//!   (`account_sync_take_applied`) when a group of it is first seen or rejoined.
+//!   merge's older copy), checked ([`change_of`]) and written through the setters' own write path without being
+//!   recorded again (no echo). A key with a local change whose record has not run yet is left alone
+//!   (`Applier::pending`): that record carries the newer stamp. The mute and deafen keys are the app's: they are
+//!   published ([`crate::state::voice_prefs::SyncedKeys`]) for the desktop to bind. A blocks merge publishes the block
+//!   list again, a read-marker merge the badges, a verification merge the trust slice. Settings the core kept for a
+//!   channel or server this device did not know yet are drained (`account_sync_take_applied`) when a group of it is
+//!   first seen or rejoined.
 //!
 //! Nothing here logs a setting's value, a key, a user or a group: a failure is a stable code.
 
@@ -113,8 +114,17 @@ impl Sync {
             .get(action)
             .filter(|c| Some(*c) != VoiceKeys::default_of(action))
             .map(str::to_owned);
-        let _order = lock(&self.inner.sync_applier().order);
-        record_locked(&self.inner, VoiceKeys::pref_key(action), value.as_deref());
+        // The desktop wrote the device's prefs already; only the record is this client's.
+        let key = VoiceKeys::pref_key(action);
+        let seq = mark_pending(&self.inner, key);
+        enqueue(
+            &self.inner,
+            Job::Record {
+                key: key.to_owned(),
+                value,
+                seq,
+            },
+        );
     }
 
     /// Feature `testing`: answers once every apply asked for before it is done.
@@ -344,8 +354,14 @@ fn keys_of(changed: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// The ordered work of one client: applies run one at a time, in the order asked.
+/// The ordered work of one client: records and applies run one at a time, in the order asked.
 enum Job {
+    /// Record synced preference `key` at `value`, the value a setter wrote; `seq` is its mark in `Applier::pending`.
+    Record {
+        key: String,
+        value: Option<String>,
+        seq: u64,
+    },
     /// The engine applied a section of `kind`; `changed` is its answer.
     Applied(u8, Vec<u8>),
     /// Apply the settings the core queued (a group appeared).
@@ -358,15 +374,41 @@ enum Job {
 #[derive(Default)]
 pub(crate) struct Applier {
     tx: Mutex<Option<mpsc::UnboundedSender<Job>>>,
-    /// Taken (before the core) by a setter around its write and record, and by an apply around its read of the entry
-    /// and its write: a synced preference and its entry never disagree.
-    order: Mutex<()>,
+    /// The synced keys a setter wrote whose record has not run yet, each with the mark of its newest change. Held only
+    /// around a mark, a check and a preference write, never around core work: a setter on the UI thread never waits
+    /// for the core. A setter marks its key before it writes; an apply, after reading the entry (under the core),
+    /// skips a marked key and writes the others under this lock, so it never writes over a change made since.
+    pending: Mutex<PendingRecords>,
     /// Groups whose first sight asked for a drain.
     seen: Mutex<HashSet<[u8; 16]>>,
     /// A drain is queued and not begun: a burst of new groups (a session's first readies) asks for one drain.
     drain_queued: AtomicBool,
     /// Synced preference changes recorded.
     records: AtomicU64,
+}
+
+/// [`Applier::pending`]: the newest mark per key, and the last mark handed out.
+#[derive(Default)]
+struct PendingRecords {
+    keys: std::collections::HashMap<String, u64>,
+    last: u64,
+}
+
+/// Marks a local change of `key` waiting for its record and answers its mark.
+fn mark_pending(inner: &Inner, key: &str) -> u64 {
+    let mut pending = lock(&inner.sync_applier().pending);
+    pending.last += 1;
+    let seq = pending.last;
+    pending.keys.insert(key.to_owned(), seq);
+    seq
+}
+
+/// The record marked `seq` ran (or its change was not made): `key` is no longer pending unless a newer change marked it.
+fn clear_pending(inner: &Inner, key: &str, seq: u64) {
+    let mut pending = lock(&inner.sync_applier().pending);
+    if pending.keys.get(key) == Some(&seq) {
+        pending.keys.remove(key);
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -400,6 +442,7 @@ async fn work(inner: Weak<Inner>, mut rx: mpsc::UnboundedReceiver<Job>) {
             return;
         };
         match job {
+            Job::Record { key, value, seq } => record(&inner, key, value, seq).await,
             Job::Applied(kind, changed) => applied(&inner, kind, &changed).await,
             Job::Drain => {
                 // Cleared before the read: a group that appears during it queues another drain.
@@ -423,36 +466,58 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// A setter's write of preference `key` in the instance's prefs, and its record for the account, in one step under
-/// the apply order: the value recorded is the one `write` left. A key that does not sync is only written.
+/// A setter's write of preference `key` in the instance's prefs, then its record for the account, queued: the write is
+/// file I/O only, so a setter on the UI thread never waits for the core. The key is marked pending first, so no apply
+/// writes over it before its record (which carries the newer stamp) has run. A key that does not sync is only written.
 pub(crate) fn write_recorded<E>(
     inner: &Arc<Inner>,
     key: &str,
     write: impl FnOnce() -> Result<(), E>,
 ) -> Result<(), E> {
-    let _order = lock(&inner.sync_applier().order);
-    write()?;
-    if is_synced(key) {
-        let value = inner.prefs().get::<String>(key);
-        record_locked(inner, key, value.as_deref());
+    if !is_synced(key) {
+        return write();
     }
-    Ok(())
+    let seq = mark_pending(inner, key);
+    let written = {
+        // Under the lock an apply writes under: the value captured is the one this write left.
+        let _pending = lock(&inner.sync_applier().pending);
+        write().map(|()| inner.prefs().get::<String>(key))
+    };
+    match written {
+        Ok(value) => {
+            enqueue(
+                inner,
+                Job::Record {
+                    key: key.to_owned(),
+                    value,
+                    seq,
+                },
+            );
+            Ok(())
+        }
+        Err(e) => {
+            clear_pending(inner, key, seq);
+            Err(e)
+        }
+    }
 }
 
-/// Records `key` at `value` on the core, the caller holding the apply order. A failure is logged by its code: the
-/// preference stays written on this device.
-fn record_locked(inner: &Inner, key: &str, value: Option<&str>) {
-    let recorded = match inner.engine().core().lock() {
-        Ok(mut c) => record_in(&mut c, key, value),
-        Err(_) => {
-            log::warn!("sync: a setting change was not recorded: E_CORE_POISONED");
-            return;
-        }
-    };
+/// Records `key` at `value` on the core, off the async workers, and clears its pending mark. A failure is logged by its
+/// code: the preference stays written on this device.
+async fn record(inner: &Arc<Inner>, key: String, value: Option<String>, seq: u64) {
+    let me = inner.clone();
+    let recorded = try_core(inner.engine().core(), move |c| {
+        let recorded = record_in(c, &key, value.as_deref());
+        // Cleared while the core is held: an apply reads the entry under it, so it sees the record or the mark.
+        clear_pending(&me, &key, seq);
+        recorded
+    })
+    .await;
     match recorded {
-        Ok(true) => noted_record(inner),
-        Ok(false) => {}
-        Err(e) => log::warn!("sync: a setting change was not recorded: {}", e.code),
+        Ok(Ok(true)) => noted_record(inner),
+        Ok(Ok(false)) => {}
+        Ok(Err(e)) => log::warn!("sync: a setting change was not recorded: {}", e.code),
+        Err(_) => log::warn!("sync: a setting change was not recorded: E_CORE_POISONED"),
     }
 }
 
@@ -538,7 +603,7 @@ async fn drain(inner: &Arc<Inner>) {
     }
 }
 
-/// Applies synced settings `keys` off the async workers (the order and core locks are blocking).
+/// Applies synced settings `keys` off the async workers (the core lock is blocking).
 async fn apply(inner: &Arc<Inner>, keys: Vec<String>) {
     if keys.is_empty() {
         return;
@@ -555,9 +620,9 @@ async fn apply(inner: &Arc<Inner>, keys: Vec<String>) {
 }
 
 /// Applies the synced setting `key` with the value its entry holds now, through the setters' own write path, recording
-/// nothing: under the apply order, so no setter's write and record runs between the read and the write.
+/// nothing. A key with a local change still waiting for its record is left as it is: that record carries the newer
+/// stamp. The check and the preference write run under the pending lock, so no setter's change lands between them.
 fn apply_key(inner: &Arc<Inner>, key: &str) -> Result<(), String> {
-    let _order = lock(&inner.sync_applier().order);
     let mut core = inner
         .engine()
         .core()
@@ -569,6 +634,10 @@ fn apply_key(inner: &Arc<Inner>, key: &str) -> Result<(), String> {
     let Some(change) = change_of(key, value.as_deref()) else {
         return Ok(());
     };
+    let pending = lock(&inner.sync_applier().pending);
+    if pending.keys.contains_key(key) {
+        return Ok(());
+    }
     let appearance = |c: &mut ClientCore, k: &'static str, v: Option<&'static str>| {
         match v {
             Some(v) => c.setting_put(k, v),
@@ -578,29 +647,39 @@ fn apply_key(inner: &Arc<Inner>, key: &str) -> Result<(), String> {
         .map_err(|e| e.code.to_owned())
     };
     let raw = match change {
-        Change::Density(v) => Some(appearance(
-            &mut core,
-            KEY_DENSITY,
-            v.map(DensitySetting::id),
-        )?),
-        Change::Motion(v) => Some(appearance(
-            &mut core,
-            KEY_REDUCE_MOTION,
-            v.map(MotionSetting::id),
-        )?),
+        // The appearance setters record in their own core call, which this one excludes; no lock is held over it.
+        Change::Density(v) => {
+            drop(pending);
+            Some(appearance(
+                &mut core,
+                KEY_DENSITY,
+                v.map(DensitySetting::id),
+            )?)
+        }
+        Change::Motion(v) => {
+            drop(pending);
+            Some(appearance(
+                &mut core,
+                KEY_REDUCE_MOTION,
+                v.map(MotionSetting::id),
+            )?)
+        }
         Change::Notify { key, value } => {
             drop(core);
+            let _pending = pending;
             notify::write_pref(inner, &key, value.as_deref()).map_err(|_| "E_PREFS".to_owned())?;
             None
         }
         Change::PttChord(chord) => {
             drop(core);
+            let _pending = pending;
             crate::features::voice_prefs::write(inner, &Setting::PttChord(chord))
                 .map_err(|_| "E_PREFS".to_owned())?;
             None
         }
         Change::DeviceKey(action, chord) => {
             drop(core);
+            drop(pending);
             inner.publish(move |s| {
                 let keys = &mut s.voice_prefs.synced_keys;
                 keys.revision += 1;

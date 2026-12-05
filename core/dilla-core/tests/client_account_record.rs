@@ -2671,3 +2671,60 @@ fn a_mode_for_an_unknown_channel_is_held_then_applied() {
         )]
     );
 }
+
+/// Task 8 review round 2 (minor 4): the update trigger. A mode synced while this device had left the channel's only
+/// group (state 4) is held, and is handed to the client once when the group is active again (a rejoin).
+#[test]
+fn a_mode_held_while_the_channel_was_left_is_applied_on_rejoin() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    let channel = [0x6cu8; 16];
+    let community = [0x6eu8; 16];
+    let group = [0x6du8; 16];
+    a.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_groups (group_id, kind, target_id, community_id, state, next_seq) \
+             VALUES (?1, 1, ?2, ?3, 4, 101)",
+            rusqlite::params![group.as_slice(), channel.as_slice(), community.as_slice()],
+        )
+        .expect("a left group");
+    let mode = format!("notify.community.{}", hex(&community));
+    let changed = ship(
+        &mut b,
+        &mut a,
+        SETTINGS,
+        1,
+        &settings_body(&[(mode.clone(), NOW_MS, "mentions")]),
+        NOW_MS + 1,
+    )
+    .expect("apply")
+    .expect("above the floor");
+    assert_eq!(
+        changed_settings(&changed),
+        vec![],
+        "held: only a left group"
+    );
+    assert_eq!(
+        changed_settings(&a.core.account_sync_take_applied().expect("take")),
+        vec![]
+    );
+    a.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "UPDATE app_groups SET state = 2 WHERE group_id = ?1",
+            [group.as_slice()],
+        )
+        .expect("rejoined");
+    assert_eq!(
+        changed_settings(&a.core.account_sync_take_applied().expect("take")),
+        vec![(mode, Some("mentions".to_owned()))],
+        "delivered on rejoin"
+    );
+    assert_eq!(
+        changed_settings(&a.core.account_sync_take_applied().expect("take")),
+        vec![],
+        "once"
+    );
+}
