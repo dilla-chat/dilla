@@ -272,3 +272,53 @@ func TestASkippedTrackIsStillACut(t *testing.T) {
 		t.Fatalf("switch %+v, want a cut", s)
 	}
 }
+
+// Round 3: a skip or stop cuts even a track whose queue ran dry and whose input closed (its encoder was stopped first,
+// or starved): Cut never takes it for a played-out track. Its in-flight call is cancelled and nothing of it is handed
+// out after Cut returns.
+func TestACutDrainedTrackIsACut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := NewLiveOpusFeed()
+		switches := make(chan FeedSwitch, 2)
+		f.OnSwitch(func(s FeedSwitch) { switches <- s })
+		first, err := NewLiveOpusProvider(2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := first.WriteSample(context.Background(), []byte{0xfc, 1, 0}); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []*LiveOpusProvider{first, feedTrack(t, 2, 1)} {
+			if err := f.Attach(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		feedNext(t, f)
+		got := make(chan []byte, 1)
+		go func() {
+			s, err := f.NextSample(context.Background())
+			if err != nil {
+				t.Error(err)
+			}
+			got <- s.Data
+		}()
+		synctest.Wait() // the writer waits in the head's NextSample
+		f.mu.Lock()
+		// The stop closes the encoder, which writes one last packet and closes its input; the writer takes it.
+		if err := first.WriteSample(context.Background(), []byte{0xfc, 1, 1}); err != nil {
+			f.mu.Unlock()
+			t.Fatal(err)
+		}
+		_ = first.CloseInput()
+		<-first.Drained()
+		f.cutLocked(first)
+		f.mu.Unlock()
+		if b := <-got; b[1] != 2 {
+			t.Fatalf("after the cut the feed gave %v, want the next track's first (nothing of the cut track)", b)
+		}
+		synctest.Wait()
+		if s := <-switches; !s.Detached {
+			t.Fatalf("switch %+v, want a cut", s)
+		}
+	})
+}

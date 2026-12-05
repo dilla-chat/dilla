@@ -11,6 +11,7 @@ import (
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
 	"github.com/dilla-chat/dilla/internal/bot/music"
+	"github.com/dilla-chat/dilla/internal/bot/music/runtime"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/media"
 	"github.com/dilla-chat/dilla/internal/sframe"
@@ -630,4 +631,34 @@ func TestAHintDuringTheHoldsWatchSetupEndsTheHold(t *testing.T) {
 		t.Fatalf("unpublishes once the hinted hold's track closed = %d, want 1 (the hold ended)", n)
 	}
 	wantNoStream(t, h.p)
+}
+
+// endsWhenTold is a track whose own end the pool sees only once the test closes done: a skip can land after its queue
+// ran dry but before its monitor saw it end.
+type endsWhenTold struct {
+	*runtime.Session
+	done chan struct{}
+}
+
+func (s *endsWhenTold) Done() <-chan struct{} { return s.done }
+
+// Round 3: a skip (Close) is a cut even when the skipped track's queue ran dry and its input closed: the feed is told
+// it is cut, never left to take it for a track that played out.
+func TestASkipOfATrackWhoseQueueRanDryIsACut(t *testing.T) {
+	epochs := newPoolEpochs()
+	h := newHoldHarness(t, 131, 132)
+	first := h.start(t, epochs, &endsWhenTold{Session: drainTrack(t, 2), done: make(chan struct{})})
+	feed := streamFeed(t, h.backend)
+	feedSample(t, feed)
+	feedSample(t, feed) // its last sample: its provider drained, its EOF not read yet
+	release := h.hold(t, first)
+	defer release()
+	_ = first.Close() // the skip
+	h.start(t, epochs, drainTrack(t, 3))
+	if got := sampleIndex(t, feedSample(t, feed)); got != 0 {
+		t.Fatalf("after the skip the stream gave packet %d, want the next track's first", got)
+	}
+	if cut, _ := h.waitSwitch(t)["cut"].(bool); !cut {
+		t.Fatal("the skip's switch did not log cut=true")
+	}
 }

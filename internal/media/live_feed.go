@@ -77,20 +77,34 @@ func (f *LiveOpusFeed) Attach(p *LiveOpusProvider) error {
 	return nil
 }
 
-// Detach removes p at once: once it returns, no sample of p is handed out any more, and a head blocked waiting for its
-// encoder is woken so the next source takes over. Detaching a source that is not attached does nothing.
+// Detach removes p, a source whose owner saw it end on its own, at once; a head blocked waiting for its encoder is woken
+// so the next source takes over. Detaching a source that is not attached does nothing.
 //
-// A source that played to its end (its provider drained: input closed, last sample taken) is not cut by its detach:
-// its owner detaches it once it drained, which can come before the writer has booked its last sample or read its EOF.
-// That last sample, already taken from the provider, is still handed out, and the switch is not reported as a cut.
+// When p played to its end (its provider drained: input closed, last sample taken), the detach is not a cut: its owner
+// detaches it once it drained, which can come before the writer has booked its last sample or read its EOF. That last
+// sample, already taken from the provider, is still handed out after Detach returns, and the switch is not reported
+// as a cut. Otherwise (p did not play out) Detach is Cut: once it returns no sample of p is handed out any more.
 func (f *LiveOpusFeed) Detach(p *LiveOpusProvider) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.detachLocked(p)
 }
 
-func (f *LiveOpusFeed) detachLocked(p *LiveOpusProvider) {
-	ended := playedOut(p)
+// Cut removes p at once as a cut (a skip, stop or pause of a draining track), whatever its provider holds: once it
+// returns no sample of p is handed out any more, and the switch is reported as a cut. A provider whose input a stop
+// closed first can look played out; Cut never takes it for one.
+func (f *LiveOpusFeed) Cut(p *LiveOpusProvider) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cutLocked(p)
+}
+
+func (f *LiveOpusFeed) detachLocked(p *LiveOpusProvider) { f.removeLocked(p, playedOut(p)) }
+
+func (f *LiveOpusFeed) cutLocked(p *LiveOpusProvider) { f.removeLocked(p, false) }
+
+// removeLocked removes p; ended keeps its in-flight last sample and reports no cut.
+func (f *LiveOpusFeed) removeLocked(p *LiveOpusProvider, ended bool) {
 	if f.last == p && slices.Contains(f.sources, p) && !ended {
 		f.detached = true // cut before its end
 	}
@@ -98,8 +112,13 @@ func (f *LiveOpusFeed) detachLocked(p *LiveOpusProvider) {
 	if f.inflight == p {
 		if ended {
 			f.playedOut = p // its call returns at once: the last sample, or its EOF
-		} else if f.cancel != nil {
-			f.cancel()
+		} else {
+			if f.playedOut == p {
+				f.playedOut = nil
+			}
+			if f.cancel != nil {
+				f.cancel()
+			}
 		}
 	}
 }

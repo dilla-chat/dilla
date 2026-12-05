@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	lksdk "github.com/livekit/server-sdk-go/v2"
@@ -93,9 +94,12 @@ type Session struct {
 	generation uint64
 	sender     *sframe.Sender
 	stream     *liveStream // a pooled track's stream (stream.go); sender is its sender
-	mu         sync.RWMutex
-	err        error
-	once       sync.Once
+	// endedOnItsOwn marks a pooled track whose source ended by itself (monitorPooled): its unpublish lets it off the
+	// stream as played out rather than cut. Set before finish; a skip, stop or failure never sets it.
+	endedOnItsOwn atomic.Bool
+	mu            sync.RWMutex
+	err           error
+	once          sync.Once
 }
 
 // Start validates the call/group binding, obtains the current MLS sender,

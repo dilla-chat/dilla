@@ -197,7 +197,7 @@ func (p *Pool) joinStream(ctx context.Context, room poolRoom, generation uint64,
 			err = attachSource(stream.feed, source)
 		}
 		if err != nil {
-			_ = p.releaseStream(stream, source)
+			_ = p.releaseStream(stream, source, false)
 			return nil, err
 		}
 		return stream, nil
@@ -241,16 +241,24 @@ func attachSource(feed *media.LiveOpusFeed, source sourceLifecycle) error {
 	return nil
 }
 
-func detachSource(feed *media.LiveOpusFeed, source sourceLifecycle) {
+// detachSource takes source off feed: played (the track ended on its own) lets a played-out track's in-flight last
+// sample out and logs no cut (media.LiveOpusFeed.Detach); otherwise it is a cut (a skip, stop, failure or room end).
+func detachSource(feed *media.LiveOpusFeed, source sourceLifecycle, played bool) {
 	if ps, ok := source.(providerSource); ok && ps.Provider() != nil {
-		feed.Detach(ps.Provider())
+		if played {
+			feed.Detach(ps.Provider())
+		} else {
+			feed.Cut(ps.Provider())
+		}
 	}
 }
 
 // releaseStream detaches source from stream and, when it was the stream's last track (or hold), unpublishes the stream.
-// Once it returns no sample of source is handed out any more. A hold's release passes a nil source.
-func (p *Pool) releaseStream(stream *liveStream, source sourceLifecycle) error {
-	detachSource(stream.feed, source)
+// played is a track that ended on its own (detachSource). Once it returns no sample of source is handed out any more,
+// except, for a played track, the last sample its provider already handed to the writer: the track's own final audio.
+// A hold's release passes a nil source.
+func (p *Pool) releaseStream(stream *liveStream, source sourceLifecycle, played bool) error {
+	detachSource(stream.feed, source, played)
 	p.mu.Lock()
 	stream.refs--
 	last := stream.refs == 0

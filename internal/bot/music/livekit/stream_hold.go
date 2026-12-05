@@ -126,7 +126,7 @@ func (p *Pool) endHoldLocked(h *streamHold) func() {
 		if stop != nil {
 			stop()
 		}
-		if err := p.releaseStream(h.stream, nil); err != nil {
+		if err := p.releaseStream(h.stream, nil, false); err != nil {
 			p.markDead(h.stream.generation, errors.New("music livekit: track unpublication failed"))
 		}
 	}

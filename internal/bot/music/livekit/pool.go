@@ -433,7 +433,7 @@ func (p *Pool) startSource(ctx context.Context, call client.Call, boundGroup id.
 	}
 	if err := trackCtx.Err(); err != nil {
 		if stream != nil {
-			_ = p.releaseStream(stream, source)
+			_ = p.releaseStream(stream, source, false)
 		}
 		stopParent()
 		trackCancel()
@@ -459,9 +459,8 @@ func (p *Pool) startSource(ctx context.Context, call client.Call, boundGroup id.
 		}
 		return nil, startStage(ctx, "track_publish", err)
 	}
-	unpublish := func() error { return p.releaseStream(stream, source) }
 	if err := trackCtx.Err(); err != nil {
-		_ = unpublish()
+		_ = p.releaseStream(stream, source, false)
 		stopParent()
 		trackCancel()
 		_ = source.Close()
@@ -472,9 +471,12 @@ func (p *Pool) startSource(ctx context.Context, call client.Call, boundGroup id.
 	}
 	s := &Session{
 		source: source, cancel: trackCancel, done: make(chan struct{}),
-		unpublish: unpublish, pool: p, generation: generation, sender: stream.sender, stream: stream,
+		pool: p, generation: generation, sender: stream.sender, stream: stream,
 		stopParent: stopParent,
 	}
+	// Only a track that ended on its own is let off the stream as played out; a skip, stop, failure or room end cuts it
+	// (stream.go detachSource), whatever its provider holds by then.
+	s.unpublish = func() error { return p.releaseStream(stream, source, s.endedOnItsOwn.Load()) }
 	p.mu.Lock()
 	if p.closed || p.dead || p.generation != generation || p.connection != conn {
 		p.mu.Unlock()
@@ -923,6 +925,7 @@ func (s *Session) monitorPooled(ctx context.Context, groupID id.ID, epochs Epoch
 				sourceDone = nil
 				continue
 			}
+			s.endedOnItsOwn.Store(true)
 			s.finish(s.source.Wait())
 			return
 		case <-ticker.C:
