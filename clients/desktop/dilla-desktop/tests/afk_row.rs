@@ -414,6 +414,73 @@ fn the_afk_row_golden() {
     .unwrap_or_else(|e| panic!("native/afk-row differs from its golden shot: {e}"));
 }
 
+/// The channel list of [`viewer_away`]'s server.
+struct List(Arc<AppState>);
+
+impl Render for List {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use std::rc::Rc;
+        let settings = std::collections::HashMap::<String, String>::new();
+        let collapsed = std::collections::HashSet::new();
+        let handlers = channel_list::ListHandlers {
+            on_select: Rc::new(|_, _, _| {}),
+            on_toggle: Rc::new(|_, _, _| {}),
+            on_add: Rc::new(|_, _, _| {}),
+            on_menu: Rc::new(|_, _, _, _| {}),
+            on_server_settings: Rc::new(|_, _| {}),
+            on_server_menu_open: Rc::new(|_, _, _| {}),
+            on_server_menu_pick: Rc::new(|_, _, _| {}),
+        };
+        div().size_full().child(channel_list::render(
+            &channel_list::ListModel {
+                state: &self.0,
+                community: Some(COMMUNITY),
+                selected: None,
+                online: 0,
+                in_voice: 0,
+                can_add: false,
+                can_add_in_category: false,
+                collapsed: &collapsed,
+                settings: &settings,
+                server_menu_open: false,
+            },
+            &handlers,
+            window,
+            cx,
+        ))
+    }
+}
+
+/// Jonas: the AFK row offers no join icon on hover (it lists who is away; nobody joins it from the list); a voice row the
+/// viewer is not in still does.
+#[gpui::test]
+fn the_afk_row_offers_no_join(cx: &mut TestAppContext) {
+    let mut s = viewer_away(vec![away(ADA, 10)]);
+    s.communities.push(dilla_client::state::Community {
+        id: COMMUNITY,
+        name: "Home".into(),
+        owner: ME,
+        policy_version: 1,
+    });
+    let s = Arc::new(s);
+    cx.update(dilla_desktop::install);
+    let (_, cx) = cx.add_window_view(|_, _| List(s.clone()));
+    cx.update(|window, cx| {
+        voice::sync(voice::wid(window), s, None, cx);
+        window.refresh();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("channel-row-AFK").is_some(), "the AFK row");
+    assert!(
+        cx.debug_bounds("voice-join-Lounge").is_some(),
+        "Lounge offers its join icon"
+    );
+    assert!(
+        cx.debug_bounds("voice-join-AFK").is_none(),
+        "the AFK row offers none"
+    );
+}
+
 /// Fix round 1 (review I1): after a reconnect the held list is read again (op 55 frames sent while offline are lost),
 /// and drawn until the new read lands.
 #[test]

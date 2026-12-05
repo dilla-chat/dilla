@@ -327,7 +327,8 @@ Every server has a channel called "AFK". It is made with the server, and a serve
 channels can rename it and move it into a category (it always stays the very last row of the whole channel list, below every category, and folding a category never hides it), but nobody can delete it.
 
 Being in the AFK channel means having no voice connection. Nobody joins a call there: it uses no microphone, no
-camera and no media server, and nobody hears anything. The channel instead lists the people who are **away**.
+camera and no media server, and nobody hears anything. The channel instead lists the people who are **away**. Its
+row has no join icon when you point at it.
 
 ![The AFK channel of Midgard Crew open: "Nobody is away", the idle timeout and Go AFK](screenshots/ring-afk.png)
 

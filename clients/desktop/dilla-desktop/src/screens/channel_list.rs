@@ -493,10 +493,15 @@ fn row(
     };
     let mut item = div().relative().group(group.clone()).mt(gap).child(wrapper);
     // A voice row the device is not in offers its join icon over the row's slot while hovered (VoiceChannelRow.css
-    // `.d-voice-row__join`); its click joins (17) and never opens the row.
-    if c.kind == 1 && !voice.1 {
+    // `.d-voice-row__join`); its click joins (17) and never opens the row. The AFK row offers none (Jonas): it lists who
+    // is away, and nobody joins it from the list.
+    if c.kind == 1 && kind != RowKind::Afk && !voice.1 {
         item = item.child(
             div()
+                .debug_selector({
+                    let selector = format!("voice-join-{}", c.name);
+                    move || selector.clone()
+                })
                 .absolute()
                 .top_0()
                 .right(Pixels::from(css::JOIN_RIGHT))
