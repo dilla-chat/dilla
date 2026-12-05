@@ -277,6 +277,35 @@ Jonas's decisions:
 - [ ] Re-bless only the affected goldens, proving each diff is the lock or the chevron.
 - [ ] Commit `desktop: a private channel shows a lock, and access rows open with a chevron`.
 
+### Task 10: Text-channel names are slugs (sonnet build, sonnet review)
+
+Jonas, live on 2026-12-05, asked "should channel names really have ' in them?" He chose **slug text channels**.
+
+**Rule:**
+- A text channel's name is lowercased, and runs of whitespace become `-`.
+- Only Unicode letters, digits, `-` and `_` are kept; everything else is dropped. So "Jimbo's Guns" becomes
+  `jimbos-guns`.
+- Leading and trailing `-` are trimmed, and repeated `-` collapse to one.
+- The name is applied **live while typing** in the create and rename fields, so the person sees what they will get.
+- Voice channels and categories stay free text.
+- Existing names are left as they are; a rename of an old channel slugs the new name.
+
+**Scope:** desktop client only (create channel, rename/edit channel); the server is unchanged.
+
+**Files:** a pure `slug_channel_name(&str) -> String` in dilla-client (next to the other channel helpers), used by the
+create-channel flow (`create.channel.*`) and the edit dialog (screens/server_settings/body/draw.rs and its state).
+
+- [ ] Red tests:
+  - Unit: "Jimbo's Guns" → `jimbos-guns`; "  a  b  " → `a-b`; "--x--" → `x`; "Café_2" → `café_2`; an emoji-only name
+    → empty, which is refused with the existing empty-name error.
+  - Create and rename of a text channel send the slug.
+  - A voice channel or category keeps "Jimbo's Pond".
+- [ ] Implement:
+  - Apply the slug to the field's value on input, so the caret stays at the end.
+  - The name hint says what happens, e.g. "Lowercase letters, numbers, - and _. Spaces become -." (strings.rs).
+  - Never log names.
+- [ ] Commit `desktop: text-channel names are lowercase slugs, as you type`.
+
 ### Task 4: Release notes, user docs, ci:local, push (controller)
 
 - [ ] `docs/deploy/releases/v0.1.0-gpui13.md`, with no migration. The desktop is unchanged unless other work joins.
