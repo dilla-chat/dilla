@@ -135,6 +135,10 @@ enum Update {
     /// A re-establishment of a refused session ended.
     Renewed(Renewal),
     Structure,
+    /// `community_changed` (op 54) named this community: the structure is read again, and only this community's privacy.
+    StructureOf(CommunityId),
+    /// A structure read failed: the privacy it was to read (`None`: every community's) is owed again.
+    StructureFailed(Option<HashSet<CommunityId>>),
     /// A leave or delete of this community went through ([`Inner::list_written`]).
     ListWritten(CommunityId),
     /// A structure read ended: its start's number ([`StructureOrder::start`]) and what it read.
@@ -226,6 +230,22 @@ struct Loaded {
     communities: Vec<crate::state::Community>,
     channels: Vec<Channel>,
     members: HashMap<CommunityId, Vec<crate::state::Member>>,
+    /// The channels each community's `@everyone` overwrite hides, for a community whose roles and overwrites were read
+    /// (a refused or failed read leaves the community out: its channels keep what the list showed).
+    private: HashMap<CommunityId, HashSet<ChannelId>>,
+    /// The communities this read was asked to read privacy for (`None`: every one), so a read that does not land can
+    /// give them back ([`Publisher::privacy_unread`]).
+    due: Option<HashSet<CommunityId>>,
+}
+
+/// Sets `private` on the loaded channels: from this read where it succeeded, else what `before` held for the channel.
+fn carry_private(before: &[Channel], loaded: &mut Loaded) {
+    for c in &mut loaded.channels {
+        c.private = match loaded.private.get(&c.community_id) {
+            Some(hidden) => hidden.contains(&c.id),
+            None => before.iter().any(|b| b.id == c.id && b.private),
+        };
+    }
 }
 
 /// The engine's hooks: each only queues an update for the publisher, or hands an area its frame.
@@ -300,7 +320,7 @@ impl SyncHooks for Hooks {
         let _ = self.tx.send(Update::Connection(event));
     }
     fn community_changed(&self, community: [u8; 16]) {
-        let _ = self.tx.send(Update::Structure);
+        let _ = self.tx.send(Update::StructureOf(CommunityId(community)));
         // Batch 4: a moderator's mute or deafen nudges the community (op 54); the moderation list is read again
         // (R9: never from op 50's bits).
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
@@ -676,6 +696,7 @@ impl Client {
             settling: None,
             pages: HashMap::new(),
             not_member: HashSet::new(),
+            privacy_due: None,
             resyncing: HashSet::new(),
             listed: None,
             self_removed,
@@ -1222,7 +1243,8 @@ impl Inner {
             Some(c) => c,
             None => {
                 // Not listed yet (created a moment ago): read the structure once.
-                let loaded = load_structure(&self.api).await?;
+                // Only the channel is wanted: no community's privacy is read.
+                let loaded = load_structure(&self.api, Some(&HashSet::new())).await?;
                 loaded
                     .channels
                     .into_iter()
@@ -1426,13 +1448,24 @@ pub mod read_faults {
     }
 }
 
-async fn load_structure(api: &Api) -> Result<Loaded, ClientError> {
+/// Reads the structure. `privacy` names the communities whose roles and overwrites are read too (`None`: every one); the
+/// others are left out of `Loaded::private` and carry their flags ([`carry_private`]).
+async fn load_structure(
+    api: &Api,
+    privacy: Option<&HashSet<CommunityId>>,
+) -> Result<Loaded, ClientError> {
     let net = |e: crate::sync::api::ApiError| ClientError::Sync(e.code);
     let communities = decode_communities(&api.list_communities().await.map_err(net)?)
         .map_err(|e| ClientError::Sync(e.to_string()))?;
     let mut channels = Vec::new();
     let mut members = HashMap::new();
+    let mut private = HashMap::new();
     for c in &communities {
+        if privacy.is_none_or(|due| due.contains(&c.id))
+            && let Some(hidden) = crate::features::roles::read_private(api, &c.id.0).await
+        {
+            private.insert(c.id, hidden);
+        }
         let raw = api.list_channels(&c.id.0).await.map_err(net)?;
         let mut list = decode_channels(c.id, &raw).map_err(|e| ClientError::Sync(e.to_string()))?;
         list.sort_by_key(|ch| ch.position);
@@ -1447,6 +1480,8 @@ async fn load_structure(api: &Api) -> Result<Loaded, ClientError> {
         communities,
         channels,
         members,
+        private,
+        due: privacy.cloned(),
     })
 }
 
@@ -1824,6 +1859,10 @@ struct Publisher {
     /// page.
     pages: HashMap<ChannelId, OpenPage>,
     not_member: HashSet<GroupId>,
+    /// The communities whose roles and overwrites the next structure read fetches (the lock in the channel list): `None`
+    /// is every community (the first read, a ready, a refresh), `Some` the ones an op 54 named since the last read. Every
+    /// other community keeps its flags ([`carry_private`]), so a re-read costs two requests, not two per community.
+    privacy_due: Option<HashSet<CommunityId>>,
     resyncing: HashSet<GroupId>,
     /// The communities the last structure load listed, with their names (`None` before the first): one listed again
     /// after a load left it out (a kick, a lifted ban or a leave, then a join) is the engine's [`Engine::rejoined`],
@@ -2039,11 +2078,21 @@ impl Publisher {
                             AfterRenewal::FactorSetup => self.factor_required(),
                         }
                     }
-                    Update::Structure => structure = true,
+                    Update::Structure => {
+                        structure = true;
+                        self.note_structure(None);
+                    }
+                    Update::StructureOf(community) => {
+                        structure = true;
+                        self.note_structure(Some(community));
+                    }
+                    Update::StructureFailed(due) => {
+                        self.privacy_unread(due);
+                    }
                     Update::ListWritten(c) => self.list_written(c),
                     Update::Loaded(seq, loaded) => {
-                        if self.structure.lands(seq) {
-                            self.on_loaded(*loaded).await;
+                        if self.on_structure_read(seq, *loaded).await {
+                            structure = true;
                         }
                     }
                     Update::Focus(channel) => {
@@ -2248,6 +2297,8 @@ impl Publisher {
                 self.state.ring.afk_stale = self.state.ring.afk.keys().copied().collect();
                 self.after_ready(&info);
                 self.removals_due = true;
+                // A change made while the connection was down, and a community first seen now, owe their lock.
+                self.note_structure(None);
                 true
             }
             ConnectionEvent::Down => {
@@ -2436,6 +2487,8 @@ impl Publisher {
         // group changed first): the store may still hold a message removed while this device was away.
         let generation = removals.as_ref().map(|_| self.removals.start());
         let seq = self.structure.start();
+        // The privacy this read fetches: every community's, or the ones named since the last read (then none are owed).
+        let due = self.privacy_due.replace(HashSet::new());
         #[cfg(feature = "testing")]
         let device = self.own_device;
         tokio::spawn(async move {
@@ -2449,8 +2502,13 @@ impl Publisher {
             }
             #[cfg(feature = "testing")]
             structure_faults::held(device).await;
-            if let Ok(loaded) = load_structure(&api).await {
-                let _ = updates.send(Update::Loaded(seq, Box::new(loaded)));
+            match load_structure(&api, due.as_ref()).await {
+                Ok(loaded) => {
+                    let _ = updates.send(Update::Loaded(seq, Box::new(loaded)));
+                }
+                Err(_) => {
+                    let _ = updates.send(Update::StructureFailed(due));
+                }
             }
         });
     }
@@ -2491,7 +2549,45 @@ impl Publisher {
         }
     }
 
-    async fn on_loaded(&mut self, loaded: Loaded) {
+    /// A structure change to read: `None` is nothing scoped (every community's privacy is owed), `Some` one community
+    /// an op 54 named (owed on top of what already is).
+    fn note_structure(&mut self, scope: Option<CommunityId>) {
+        match scope {
+            None => self.privacy_due = None,
+            Some(community) => {
+                if let Some(due) = &mut self.privacy_due {
+                    due.insert(community);
+                }
+            }
+        }
+    }
+
+    /// The privacy of a read that did not land (or failed) is owed again: its set joins the one owed, a full read's
+    /// makes every community owed. Answers whether anything is owed.
+    fn privacy_unread(&mut self, due: Option<HashSet<CommunityId>>) -> bool {
+        match (due, &mut self.privacy_due) {
+            (None, owed) => *owed = None,
+            (Some(set), Some(owed)) => owed.extend(set),
+            (Some(_), None) => {}
+        }
+        self.privacy_due
+            .as_ref()
+            .is_none_or(|owed| !owed.is_empty())
+    }
+
+    /// A structure read ended: it lands unless a newer one has. Answers whether the structure is to be read again (a
+    /// read that did not land owes its privacy).
+    async fn on_structure_read(&mut self, seq: u64, loaded: Loaded) -> bool {
+        if self.structure.lands(seq) {
+            self.on_loaded(loaded).await;
+            false
+        } else {
+            self.privacy_unread(loaded.due)
+        }
+    }
+
+    async fn on_loaded(&mut self, mut loaded: Loaded) {
+        carry_private(&self.state.channels, &mut loaded);
         let policy = self.engine.instance().policy_version;
         let expected = loaded
             .channels

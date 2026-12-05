@@ -210,6 +210,11 @@ type Pool struct {
 	// track's block, reserved while the current one plays. Both guarded by mu.
 	reserveSem chan struct{}
 	spare      *spareBlock
+
+	// hold keeps stream published across an advance or a skip (stream_hold.go); at most one, guarded by mu. holdAfter is
+	// the clock that bounds it (nil: time.AfterFunc).
+	hold      *streamHold
+	holdAfter func(time.Duration, func()) music.Timer
 }
 
 // RTTStep is how far the room's RTT must move before it is reported again.
@@ -410,17 +415,37 @@ func (p *Pool) startSource(ctx context.Context, call client.Call, boundGroup id.
 	p.startDone = startDone
 	// A track started while the one before it drains (or plays) joins its stream: the feed plays it right after that
 	// one's last sample, on the same publication and sender. The reference keeps the stream published until the track
-	// is attached or its start failed.
+	// is attached or its start failed. A held stream (stream_hold.go) hands this start the hold's reference: the stream
+	// stayed published, sending silence, while the start ran its stages, however long the tail before it was.
+	//
+	// A cancelled start takes nothing: waitSlotLocked returns at once with a free slot, so a skip that cancelled this
+	// start after its last context-checking stage is only seen here, under p.mu. That skip's own hold must stay for its
+	// own start; adopting it and then letting it go could drop the stream's last reference. trackCtx follows ctx only
+	// through an AfterFunc goroutine, so ctx is checked too.
+	cancelled := ctx.Err()
+	if cancelled == nil {
+		cancelled = trackCtx.Err()
+	}
 	stream := p.stream
-	if stream != nil && stream.generation == generation {
-		stream.refs++
+	var stopHold func()
+	if cancelled == nil && stream != nil && stream.generation == generation {
+		var adopted bool
+		if stopHold, adopted = p.adoptHoldLocked(stream); !adopted {
+			stream.refs++
+		}
 	} else {
 		stream = nil
 	}
 	p.mu.Unlock()
-	if err := trackCtx.Err(); err != nil {
+	if stopHold != nil {
+		stopHold()
+	}
+	if cancelled == nil {
+		cancelled = trackCtx.Err()
+	}
+	if err := cancelled; err != nil {
 		if stream != nil {
-			_ = p.releaseStream(stream, source)
+			_ = p.releaseStream(stream, source, false)
 		}
 		stopParent()
 		trackCancel()
@@ -446,9 +471,8 @@ func (p *Pool) startSource(ctx context.Context, call client.Call, boundGroup id.
 		}
 		return nil, startStage(ctx, "track_publish", err)
 	}
-	unpublish := func() error { return p.releaseStream(stream, source) }
 	if err := trackCtx.Err(); err != nil {
-		_ = unpublish()
+		_ = p.releaseStream(stream, source, false)
 		stopParent()
 		trackCancel()
 		_ = source.Close()
@@ -459,9 +483,12 @@ func (p *Pool) startSource(ctx context.Context, call client.Call, boundGroup id.
 	}
 	s := &Session{
 		source: source, cancel: trackCancel, done: make(chan struct{}),
-		unpublish: unpublish, pool: p, generation: generation, sender: stream.sender, stream: stream,
+		pool: p, generation: generation, sender: stream.sender, stream: stream,
 		stopParent: stopParent,
 	}
+	// Only a track that ended on its own is let off the stream as played out; a skip, stop, failure or room end cuts it
+	// (stream.go detachSource), whatever its provider holds by then.
+	s.unpublish = func() error { return p.releaseStream(stream, source, s.endedOnItsOwn.Load()) }
 	p.mu.Lock()
 	if p.closed || p.dead || p.generation != generation || p.connection != conn {
 		p.mu.Unlock()
@@ -671,7 +698,7 @@ func (p *Pool) markDead(generation uint64, cause error) {
 			}
 		}
 	}
-	conn, cancel, report := p.markDeadLocked(cause)
+	conn, cancel, report, endHold := p.markDeadLocked(cause)
 	ctx := p.roomCtx
 	p.mu.Unlock()
 	logRoomEnded(ctx, cause)
@@ -679,19 +706,21 @@ func (p *Pool) markDead(generation uint64, cause error) {
 		report()
 	}
 	teardown(conn, cancel)
+	if endHold != nil {
+		endHold()
+	}
 }
 
 // markDeadLocked marks the pool dead and hands back what the caller must tear down once it has
-// released p.mu.
-func (p *Pool) markDeadLocked(cause error) (*poolConnection, context.CancelFunc, func()) {
+// released p.mu. A stream hold ends with the room (endHold): nothing more is published into it.
+func (p *Pool) markDeadLocked(cause error) (conn *poolConnection, cancel context.CancelFunc, report, endHold func()) {
 	p.dead = true
 	p.deadReason = cause
 	p.spare = nil
-	var report func()
 	if errors.Is(cause, ErrPoolIdle) || errors.Is(cause, ErrPoolCallEnded) {
 		report = p.roomEnded
 	}
-	return p.connection, p.roomCancel, report
+	return p.connection, p.roomCancel, report, p.endHoldLocked(p.hold)
 }
 
 func teardown(conn *poolConnection, cancel context.CancelFunc) {
@@ -741,14 +770,14 @@ func (p *Pool) LeaveIdle() error {
 		p.mu.Unlock()
 		return ErrPoolClosed
 	}
-	if p.dead || p.connection == nil || p.active != nil || p.draining != nil || p.connecting || p.connectDone != nil || p.startDone != nil {
+	if p.dead || p.connection == nil || p.active != nil || p.draining != nil || p.hold != nil || p.connecting || p.connectDone != nil || p.startDone != nil {
 		p.mu.Unlock()
 		return nil
 	}
 	// Fix round 1 (I4): the idle check and the dead mark share one critical section, so a Start
 	// that begins after the check finds the pool dead and waits for Reset rather than racing a
 	// disconnect of the room it just reused. The disconnect itself runs outside the lock.
-	conn, cancel, report := p.markDeadLocked(ErrPoolIdle)
+	conn, cancel, report, _ := p.markDeadLocked(ErrPoolIdle) // no hold: checked above
 	ctx := p.roomCtx
 	p.mu.Unlock()
 	logRoomEnded(ctx, ErrPoolIdle)
@@ -825,10 +854,14 @@ func (p *Pool) Close() error {
 	}
 	p.closed, p.dead = true, true
 	p.spare = nil
+	endHold := p.endHoldLocked(p.hold)
 	active, draining, cancel, connectDone, startDone := p.active, p.draining, p.roomCancel, p.connectDone, p.startDone
 	p.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if endHold != nil {
+		endHold()
 	}
 	if draining != nil {
 		_ = draining.Close()
@@ -904,6 +937,7 @@ func (s *Session) monitorPooled(ctx context.Context, groupID id.ID, epochs Epoch
 				sourceDone = nil
 				continue
 			}
+			s.endedOnItsOwn.Store(true)
 			s.finish(s.source.Wait())
 			return
 		case <-ticker.C:

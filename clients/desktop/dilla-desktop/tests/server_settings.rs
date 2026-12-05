@@ -202,6 +202,7 @@ fn managed_state(community: dilla_client::state::CommunityId) -> dilla_client::s
             slowmode: 0,
             text_group_id: None,
             group: ChannelGroupState::default(),
+            private: false,
         }],
         ..AppState::default()
     };
@@ -300,6 +301,32 @@ fn the_server_name_field_is_not_capped_like_the_template(cx: &mut gpui::TestAppC
     );
 }
 
+/// A text channel's name is a slug as it is typed in the edit dialog; a name it already has stays as it was until edited.
+#[gpui::test]
+fn a_renamed_text_channel_is_slugged_as_it_is_typed(cx: &mut gpui::TestAppContext) {
+    let (body, cx) = body_in(cx, ServerSection::Channels);
+    let general = dilla_client::state::ChannelId([7; 16]);
+    cx.update(|window, cx| {
+        body.update(cx, |b, cx| b.open_edit(general, window, cx));
+    });
+    cx.run_until_parked();
+    let field = body.read_with(cx, |b, _| b.edit_name.clone());
+    assert_eq!(
+        field.read_with(cx, |s, _| s.value().to_string()),
+        "general",
+        "the name it has is shown as it is"
+    );
+    cx.update(|window, cx| {
+        field.update(cx, |s, cx| s.set_value("", window, cx));
+    });
+    paste_into(cx, &field, "Jimbo's Guns");
+    assert_eq!(
+        field.read_with(cx, |s, _| s.value().to_string()),
+        "jimbos-guns",
+        "typed into the field, the name takes the slug's form"
+    );
+}
+
 /// The loaded form as the app draws it (a GPUI-only reference: Jonas's "design, not pixels", ruling R34; the web's frame
 /// of this state needs a Bot whose clock agrees with the shooter's frozen one).
 #[test]
@@ -378,6 +405,93 @@ fn native_server_settings_channel_permissions_b() {
     });
 }
 
+/// The access rows of a private channel, closed: @everyone and the one role it admits, each a right chevron and no `[ ]`.
+/// (An open row, its down chevron and View channels = Deny, are the next test's.)
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_channel_permissions_private() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("channel-permissions-private"),
+        "server-settings-channel-permissions-private",
+        |app| {
+            app.click("edit-dev");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| {
+        panic!("server-settings/channel-permissions-private differs from its golden shot: {e}")
+    });
+}
+
+/// Jonas 2026-12-05: "Who has settings here" rows are disclosures: a chevron and `aria-expanded`, never the toggle's `[ ]`
+/// or `[x]` (which read as "everyone has access"). Opening a private channel's @everyone row shows View channel = Deny. A
+/// GPUI-only reference (`native/server-settings-channel-permissions-private`).
+#[test]
+#[cfg(feature = "automation")]
+fn access_rows_open_with_a_chevron_and_a_private_channels_everyone_denies_viewing() {
+    let mut app =
+        dilla_parity::Driver::launch_fixture(&fixture("channel-permissions-private"), None, &[]);
+    app.wait_idle();
+    app.click("edit-dev");
+    app.wait_idle();
+    let marks = |app: &mut dilla_parity::Driver| {
+        app.text_lines()
+            .into_iter()
+            .filter(|l| l.text == "[ ]" || l.text == "[x]")
+            .count()
+    };
+    assert_eq!(marks(&mut app), 0, "no toggle mark on an access row");
+    let tree = app.a11y_tree();
+    let everyone = dilla_desktop::strings::t("chperm.everyone");
+    let row = tree
+        .find("Button", everyone)
+        .expect("the @everyone row's button");
+    assert_eq!(row.expanded, Some(false), "closed: a right chevron");
+    assert!(row.toggled.is_none(), "a disclosure, not a toggle");
+    // @everyone is the first of the rows.
+    let mut rows: Vec<_> = app
+        .elements()
+        .into_iter()
+        .filter(|e| e.id.starts_with("perm-entry-"))
+        .collect();
+    rows.sort_by(|a, b| a.y.total_cmp(&b.y));
+    let id = rows.first().expect("the @everyone row").id.clone();
+    app.click(&id);
+    app.wait_idle();
+    assert_eq!(marks(&mut app), 0, "nor when open");
+    let tree = app.a11y_tree();
+    assert_eq!(
+        tree.find("Button", everyone).and_then(|n| n.expanded),
+        Some(true),
+        "open: a down chevron"
+    );
+    assert_eq!(
+        tree.find("Button", "crew").and_then(|n| n.expanded),
+        Some(false),
+        "a role's row stays closed under it: a right chevron"
+    );
+    // The grid's first row is "View channels" (`PERM_GROUPS`): its three choices, in the grid's order.
+    let mut choices: Vec<_> = tree.by_role("RadioButton").collect();
+    choices.sort_by(|a, b| a.bounds.unwrap()[1].total_cmp(&b.bounds.unwrap()[1]));
+    let first: Vec<(&str, Option<&str>)> = choices
+        .iter()
+        .take(3)
+        .map(|n| (n.label.as_deref().unwrap_or(""), n.toggled.as_deref()))
+        .collect();
+    assert_eq!(
+        first,
+        vec![
+            (dilla_desktop::strings::t("perm.allow"), Some("False")),
+            (dilla_desktop::strings::t("perm.inherit"), Some("False")),
+            (dilla_desktop::strings::t("perm.deny"), Some("True")),
+        ],
+        "a private channel's @everyone row denies View channels"
+    );
+}
+
 /// A GPUI-only reference (`native/server-settings-bot-channel`, the docs' Bot channel switch): the owner edits #dev, one
 /// of the Bot's channels, and its editor shows the Bot channel switch on.
 #[test]
@@ -417,6 +531,51 @@ fn a_tall_dialog_scrolls_its_body_and_keeps_its_footer() {
         save.y,
         save.y + save.height
     );
+}
+
+/// Jonas 2026-12-05: New category showed two Cancel buttons (the dialog's own and a footer copy) and its hint ran past the
+/// dialog's right edge. One Cancel, and the hint wraps inside the panel.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "the automation build is driven on Linux and macOS"
+)]
+fn the_category_dialog_has_one_cancel_and_its_hint_wraps_inside_it() {
+    let mut app = dilla_parity::Driver::launch_fixture(&fixture("bot-channel"), None, &[]);
+    app.wait_for("new-category", std::time::Duration::from_secs(10));
+    app.click("new-category");
+    app.wait_idle();
+    let tree = app.a11y_tree();
+    let cancels = tree
+        .by_role("Button")
+        .filter(|n| n.name() == Some("Cancel"))
+        .count();
+    assert_eq!(cancels, 1, "one Cancel in the dialog");
+    let dialog = tree
+        .by_role("Dialog")
+        .next()
+        .and_then(|d| d.bounds)
+        .expect("the dialog is drawn");
+    // The painted line boxes of the hint (a node's own bounds are its layout box, which a long line does not widen).
+    let hint_lines: Vec<_> = app
+        .text_lines()
+        .into_iter()
+        .filter(|l| l.text.contains("characters (fewer") || l.text.contains("holds no messages"))
+        .collect();
+    assert!(
+        hint_lines.len() >= 2,
+        "the hint wraps onto lines: {:?}",
+        hint_lines.iter().map(|l| &l.text).collect::<Vec<_>>()
+    );
+    for l in &hint_lines {
+        let right = f64::from(l.bounds.x + l.bounds.width);
+        assert!(
+            right <= dialog[0] + dialog[2] + 0.5,
+            "hint line {:?} ends at {right} past the dialog's edge {}",
+            l.text,
+            dialog[0] + dialog[2]
+        );
+    }
 }
 
 // ---- keyboard (S6) ----

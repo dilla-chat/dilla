@@ -246,11 +246,10 @@ impl AppView {
                 );
             }),
             _activation: cx.observe_window_activation(window, |_, window, cx| {
+                let w = crate::screens::voice::wid(window);
+                crate::screens::voice::window_active(w, window.is_window_active(), cx);
                 if !window.is_window_active() {
-                    crate::screens::voice::window_deactivated(
-                        crate::screens::voice::wid(window),
-                        cx,
-                    );
+                    crate::screens::voice::window_deactivated(w, cx);
                 }
             }),
             _subscriptions: Vec::new(),

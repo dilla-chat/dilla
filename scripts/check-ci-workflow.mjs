@@ -332,7 +332,8 @@ const REQUIRED_STEPS = {
     'path: internal/mlswasi/testdata',
     'name: dilla-core-wasi',
     'go mod verify',
-    'go vet ./...',
+    // Final-review fix wave (Minor 5): a failed or empty roots walk fails the step, never vets only `.`.
+    'roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && go vet $roots',
     'CGO_ENABLED=0 go build -tags dillapins ./internal/deps',
     "go test -race github.com/pion/turn/v5/internal/allocation -run '^TestAddPermissionPublishesInitializedTimer$' -count=20",
     NON_RACE_STEP,
@@ -374,10 +375,10 @@ const REQUIRED_STEPS = {
   'go-fts5-arm64': ['runs-on: ubuntu-24.04-arm', 'go test ./internal/store/sqlite/...'],
   // The five W2-W5 gates. Each entry is a string the job carries and no other step of that job
   // already contains, so a silently gutted job is caught.
-  'go-lint': ['bash scripts/install-ci-tool.sh golangci-lint', 'golangci-lint run ./...'],
+  'go-lint': ['bash scripts/install-ci-tool.sh golangci-lint', 'roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && golangci-lint run $roots'],
   deny: ['bash scripts/install-ci-tool.sh cargo-deny', 'cargo deny --all-features check advisories bans licenses sources'],
   'go-vuln': [
-    'golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...',
+    'roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 $roots',
     '-scan package -tags dillapins ./internal/deps',
   ],
   'go-sqlc': ['bash scripts/install-ci-tool.sh sqlc', 'sqlc diff', 'git diff --exit-code'],

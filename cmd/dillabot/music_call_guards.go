@@ -235,18 +235,21 @@ func (r *botGatewayRuntime) musicAuthz(installation, community id.ID) *intake.Au
 }
 
 // newMusicCallGuards builds a voice room's guards. subscribe asks dillad for the call group's handshake and epoch
-// hints, which nudge the playing track to catch up at once (the monitor tick covers a lost hint).
+// hints, which nudge the playing track to catch up at once (the monitor tick covers a lost hint). The watcher is
+// registered before the subscribe goes out (gpui13 round 2): a hint that arrives while the subscribe is on its way
+// is delivered, once, rather than lost. A stream hold has no tick behind its watch.
 func newMusicCallGuards(installation id.ID, catchUp musicCallCatchUp, admission musicAdmission, subscribe func(context.Context, []id.ID)) livekit.CallGuards {
 	return livekit.CallGuards{
 		CatchUp: catchUp.run,
 		Admit:   admission.admit,
 		Watch: func(group id.ID, nudge func()) func() {
+			stop := musicSignals.watchCallGroup(installation, group, nudge)
 			if subscribe != nil {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				subscribe(ctx, []id.ID{group})
 				cancel()
 			}
-			return musicSignals.watchCallGroup(installation, group, nudge)
+			return stop
 		},
 	}
 }

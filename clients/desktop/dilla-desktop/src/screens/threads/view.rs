@@ -1807,6 +1807,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: dilla_client::state::ChannelGroupState::Active,
+            private: false,
         });
         crate::slots::SlotCx {
             state: std::sync::Arc::new(state),

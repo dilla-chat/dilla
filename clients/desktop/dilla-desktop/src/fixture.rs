@@ -413,6 +413,7 @@ fn channel_of(
         } else {
             ChannelGroupState::Unsupported
         },
+        private: c.private,
     }
 }
 

@@ -261,6 +261,7 @@ mod os {
                 slowmode: 0,
                 text_group_id: None,
                 group: ChannelGroupState::Active,
+                private: false,
             })
             .collect();
         s

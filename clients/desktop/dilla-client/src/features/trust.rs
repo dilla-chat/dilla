@@ -325,6 +325,7 @@ pub(crate) fn dm_group_state(channel: ChannelId, groups: &[GroupRow]) -> Channel
         slowmode: 0,
         text_group_id: None,
         group: ChannelGroupState::None,
+        private: false,
     };
     channel_group_state(&pseudo, groups, &|_| false, &|_| false)
 }

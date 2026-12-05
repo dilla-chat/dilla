@@ -41,7 +41,9 @@ type liveStream struct {
 	feed       *media.LiveOpusFeed
 	sender     *sframe.Sender
 	unpublish  func() error
-	refs       int // tracks attached or attaching; guarded by Pool.mu
+	refs       int // tracks attached or attaching, and a hold (stream_hold.go); guarded by Pool.mu
+	// logHoldEnded logs why a hold of the stream ended on its own (its bound, an epoch hint): the reason only.
+	logHoldEnded func(reason string)
 
 	// keyed names the epoch the sender is under (group, epoch, leaf and the key's hash). The lock is never taken while
 	// holding Pool.mu.
@@ -172,7 +174,8 @@ func (p *Pool) newStream(ctx context.Context, room poolRoom, generation uint64, 
 		p.markDead(generation, err)
 		return nil, err
 	}
-	return &liveStream{generation: generation, feed: feed, sender: sender, unpublish: unpublish, refs: 1, keyed: streamKey(group, epoch)}, nil
+	return &liveStream{generation: generation, feed: feed, sender: sender, unpublish: unpublish, refs: 1, keyed: streamKey(group, epoch),
+		logHoldEnded: holdLogger(ctx, group)}, nil
 }
 
 // joinStream attaches source to stream (the caller holds one of its references) once the stream's sender is under
@@ -194,7 +197,7 @@ func (p *Pool) joinStream(ctx context.Context, room poolRoom, generation uint64,
 			err = attachSource(stream.feed, source)
 		}
 		if err != nil {
-			_ = p.releaseStream(stream, source)
+			_ = p.releaseStream(stream, source, false)
 			return nil, err
 		}
 		return stream, nil
@@ -238,16 +241,25 @@ func attachSource(feed *media.LiveOpusFeed, source sourceLifecycle) error {
 	return nil
 }
 
-func detachSource(feed *media.LiveOpusFeed, source sourceLifecycle) {
+// detachSource takes source off feed: played (the track ended on its own) lets a played-out track's in-flight last
+// sample out and logs no cut (media.LiveOpusFeed.Detach); otherwise it is a cut (a skip, stop, failure or room end).
+func detachSource(feed *media.LiveOpusFeed, source sourceLifecycle, played bool) {
 	if ps, ok := source.(providerSource); ok && ps.Provider() != nil {
-		feed.Detach(ps.Provider())
+		if played {
+			feed.Detach(ps.Provider())
+		} else {
+			feed.Cut(ps.Provider())
+		}
 	}
 }
 
-// releaseStream detaches source from stream and, when it was the stream's last track, unpublishes the stream. Once it
-// returns no sample of source is handed out any more.
-func (p *Pool) releaseStream(stream *liveStream, source sourceLifecycle) error {
-	detachSource(stream.feed, source)
+// releaseStream detaches source from stream and, when it was the stream's last track (or hold), unpublishes the stream.
+// played is a track that ended on its own (detachSource). Once it returns no sample of source is handed out any more,
+// except, for a played track, the last sample its provider already handed to the writer: the track's own final audio,
+// which the writer's call returns even when this release closes the feed (media.LiveOpusFeed.Close); its next call is
+// io.EOF. A hold's release passes a nil source.
+func (p *Pool) releaseStream(stream *liveStream, source sourceLifecycle, played bool) error {
+	detachSource(stream.feed, source, played)
 	p.mu.Lock()
 	stream.refs--
 	last := stream.refs == 0
@@ -260,6 +272,15 @@ func (p *Pool) releaseStream(stream *liveStream, source sourceLifecycle) error {
 	}
 	_ = stream.feed.Close()
 	return stream.unpublish()
+}
+
+// holdLogger logs a stream hold that ended without the next track joining (stream_hold.go): the reason (bound,
+// epoch_hint) and the call group, no names or item ids.
+func holdLogger(ctx context.Context, group id.ID) func(string) {
+	logger, ctx := music.PlaybackLogger(ctx), context.WithoutCancel(ctx)
+	return func(reason string) {
+		logger.InfoContext(ctx, "bot music stream hold ended", "group_id", group.String(), "reason", reason)
+	}
 }
 
 // switchLogger logs each switch of the stream's feed: when the old track's last sample and the next one's first were

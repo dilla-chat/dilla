@@ -195,7 +195,47 @@ pub(super) fn apply(world: &WorldSpec, viewer: &str, state: &mut AppState) {
             .collect();
         state.roles.roles.insert(community, rows);
         state.roles.access.insert(community, access);
-        state.roles.overwrites.insert(community, HashMap::new());
+        // A private channel of the spec (GPUI-only) is one `@everyone` is denied viewing: its overwrite, as the server lists it.
+        let mut private: HashMap<_, _> = state
+            .channels
+            .iter()
+            .filter(|c| c.community_id == community && c.private)
+            .map(|c| {
+                (
+                    c.id,
+                    vec![dilla_client::state::roles::OverwriteSummary {
+                        kind: 0,
+                        target_id: everyone,
+                        allow: 0,
+                        deny: perm::VIEW_CHANNEL,
+                    }],
+                )
+            })
+            .collect();
+        // The roles a private channel admits (`allow_roles`): each its own overwrite allowing the channel to be viewed.
+        for spec in server.channels.iter().filter(|c| c.private) {
+            let Some(channel) = state
+                .channels
+                .iter()
+                .find(|c| c.community_id == community && c.name == spec.name)
+                .map(|c| c.id)
+            else {
+                continue;
+            };
+            for admitted in &spec.allow_roles {
+                if let Some(i) = server.roles.iter().position(|r| &r.id == admitted) {
+                    private.entry(channel).or_default().push(
+                        dilla_client::state::roles::OverwriteSummary {
+                            kind: 0,
+                            target_id: role_id(i),
+                            allow: perm::VIEW_CHANNEL,
+                            deny: 0,
+                        },
+                    );
+                }
+            }
+        }
+        state.roles.overwrites.insert(community, private);
         state.roles.self_roles.insert(community, approved);
     }
 }

@@ -156,7 +156,7 @@ Every key below is one string of `packages/web/src/strings/en.ts`, byte for byte
 - `admin.category.submit='Create'`, `admin.category.busy='Creating…'`, `admin.category.error.empty='Give the category a name.'`
 - `admin.category.error.other='Could not add the category ({code}). Try again.'`
 - `admin.channel.open='edit channel'`, `admin.channel.titleText='Edit #{name}'`, `admin.channel.titleVoice='Edit {name}'`
-- `admin.channel.titleCategory='Edit category {name}'`, `admin.channel.name='Channel name'`, `admin.channel.nameHint='Up to 100 characters (fewer for some letters).'`
+- `admin.channel.titleCategory='Edit category {name}'`, `admin.channel.name='Channel name'`, `admin.channel.nameHint='Up to 100 characters (fewer for some letters).'`, `admin.channel.nameHintSlug='Lowercase letters, numbers, - and _. Spaces become -.'`
 - `admin.channel.topic='Topic'`
 - `admin.channel.topicHint='Shown under the channel name. Up to 1024 characters (fewer for some letters). The host can read it.'`
 - `admin.channel.category='Category'`, `admin.channel.save='Save'`, `admin.channel.saving='Saving…'`

@@ -425,6 +425,12 @@ fn row(
         .mentions(badge.1)
         .muted(muted)
         .on_click(move |_: &ClickEvent, window, cx| on_click(id, window, cx));
+    // A lock after the name for a channel `@everyone` may not view (named "private" for a screen reader; not in the header).
+    let row = if c.private {
+        row.private_named(t("chperm.privateTag"))
+    } else {
+        row
+    };
     // The item is a block: the row, then what other areas draw under it (an empty slot takes no height).
     let focus = roves.handles[index].clone().tab_stop(index == stop);
     let (on_menu, on_menu_key) = (handlers.on_menu.clone(), handlers.on_menu.clone());
@@ -938,6 +944,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: ChannelGroupState::Active,
+            private: false,
         }
     }
 

@@ -98,6 +98,7 @@ fn voice_channel() -> Channel {
         slowmode: 0,
         text_group_id: None,
         group: ChannelGroupState::default(),
+        private: false,
     }
 }
 

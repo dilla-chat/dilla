@@ -1,7 +1,16 @@
-//! The microphone's input stage: the input volume, then the voice-activity gate on the input level in dB
-//! (packages/media/src/audio/sensitivity.ts `SensitivityGate`, README §5.9 Input sensitivity), then the gate's ramp
-//! (input-stage-worklet.ts). It runs per 10 ms frame. The call's feeder ([`crate::room`]) and Settings' microphone test
-//! both run this one [`InputStage`], so the meter's line shows the threshold the call uses.
+//! The microphone's input stage: the input volume, then two gates in series, both of which must be open for a frame to
+//! be sent: the gate on the input level in dB (packages/media/src/audio/sensitivity.ts `SensitivityGate`, README §5.9
+//! Input sensitivity) and voice activity's gate on the voice ([`crate::voice`]: RNNoise's voice probability, gate.ts
+//! `VoiceGate`, gpui13 Task 7); then the gate's ramp (input-stage-worklet.ts). A key click or a steady room over the
+//! line is not a voice, and a soft sound RNNoise takes for one stays under the line. It runs per 10 ms frame.
+//!
+//! One deviation from the web client, which ran the level gate on the voice gate's output (rnnoise-worklet.ts, then
+//! `DillaInputStage`): the level gate measures the frame as it comes, so its automatic line is the room's floor plus
+//! 15 dB rather than the voice gate's silence (-100 dB, a line pinned at -70 dB), and it still keeps out what RNNoise
+//! mistakes for a voice (white noise with soft bursts, `room_noise_alone_is_sent_as_silence`).
+//!
+//! The call's feeder ([`crate::room`]) and Settings' microphone test both run this one [`InputStage`], so the meter's
+//! line shows the threshold the call uses.
 //!
 //! A closed gate gives zeros. The call's microphone is encoded with Opus DTX, so that silence leaves as no packets at
 //! all, bar the encoder's sealed comfort-noise frames, about 5 a second (protocol/05: only a zero-byte audio frame
@@ -10,6 +19,7 @@
 use std::collections::VecDeque;
 
 use crate::noise::FRAME_SAMPLES;
+use crate::voice::{Voice, VoiceStage};
 
 /// The automatic line before any room noise was measured (the prototype's resting -48 dB).
 pub const AUTO_START_DB: f32 = -48.0;
@@ -116,6 +126,11 @@ impl SensitivityGate {
 
     pub fn configure(&mut self, cfg: SensitivityConfig) {
         self.cfg = cfg.sanitized();
+    }
+
+    /// Whether the gates run at all: false under push to talk.
+    pub fn enabled(&self) -> bool {
+        self.cfg.enabled
     }
 
     /// The threshold in force: the manual one, or the automatic one from the measured floor.
@@ -249,12 +264,14 @@ pub struct Staged {
     pub open: bool,
 }
 
-/// The input stage (input-stage-worklet.ts `DillaInputStage`): per 10 ms frame the input volume, the frame's level, the
-/// gate's decision, and the ramp of the envelope toward open (5 ms) or closed (60 ms). The audio leaves one frame late,
-/// so the frame that opened the gate is sent whole (no clipped word start). With the gate off (push to talk) the
-/// envelope stays open.
+/// The input stage (input-stage-worklet.ts `DillaInputStage`): per 10 ms frame the input volume, the frame's level and
+/// the level gate's decision, the voice gate ([`VoiceStage`]: a frame it does not let through is silenced at once), and
+/// the ramp of the envelope toward open (5 ms, both gates open) or closed (60 ms). The audio leaves one frame late, so
+/// the frame that opened the gate is sent whole (no clipped word start). With the gate off (push to talk) neither gate
+/// runs and the envelope stays open.
 #[derive(Clone, Debug)]
 pub struct InputStage {
+    voice: VoiceStage,
     gate: SensitivityGate,
     gain: f32,
     delayed: [f32; FRAME_SAMPLES],
@@ -266,6 +283,7 @@ pub struct InputStage {
 impl InputStage {
     pub fn new(cfg: InputConfig) -> Self {
         Self {
+            voice: VoiceStage::default(),
             gate: SensitivityGate::new(cfg.gate),
             gain: cfg.sanitized_gain(),
             delayed: [0.0; FRAME_SAMPLES],
@@ -277,7 +295,12 @@ impl InputStage {
 
     /// New settings, from the next frame on; the measured room is kept.
     pub fn configure(&mut self, cfg: InputConfig) {
+        let was = self.gate.enabled();
         self.gate.configure(cfg.gate);
+        if self.gate.enabled() != was {
+            // Into or out of push to talk: the voice gate starts closed, with nothing buffered.
+            self.voice.reset();
+        }
         self.gain = cfg.sanitized_gain();
     }
 
@@ -286,18 +309,28 @@ impl InputStage {
         self.gate.threshold()
     }
 
-    /// One 10 ms frame in; the previous one out through the envelope, in -1..1 before any clamp. `input` and `out` are
-    /// [`FRAME_SAMPLES`] long.
-    pub fn process(&mut self, input: &[i16], out: &mut [f32]) -> Staged {
+    /// One 10 ms frame in, with its voice probability; the previous one out through the envelope, in -1..1 before any
+    /// clamp. `input` and `out` are [`FRAME_SAMPLES`] long. Under voice activity a frame without a probability
+    /// ([`Voice::Unknown`]) is not sent.
+    pub fn process(&mut self, input: &[i16], voice: Voice, out: &mut [f32]) -> Staged {
         let mut now = [0.0f32; FRAME_SAMPLES];
-        let mut sum = 0.0f32;
         for (slot, s) in now.iter_mut().zip(input) {
             *slot = (f32::from(*s) / 32768.0) * self.gain;
-            sum += *slot * *slot;
         }
-        let db = db_of((sum / FRAME_SAMPLES as f32).sqrt());
         self.frames += 1;
-        let open = self.gate.update(db, self.frames as f64 * FRAME_MS);
+        let now_ms = self.frames as f64 * FRAME_MS;
+        // The level gate on the frame as it comes, so its line stays the room's floor plus 15 dB (not the voice gate's
+        // silence): a soft sound RNNoise takes for a voice stays under it.
+        let sum: f32 = now.iter().map(|x| x * x).sum();
+        let db = db_of((sum / FRAME_SAMPLES as f32).sqrt());
+        let level = self.gate.update(db, now_ms);
+        // The voice gate; `now` becomes the frame it releases (20 ms late for a frame's own probability).
+        let voiced = !self.gate.enabled() || self.voice.process(&mut now, voice, now_ms);
+        let open = level && voiced;
+        if !voiced {
+            // A closed voice gate cuts at once (onset-gate.ts fills zeros).
+            now.fill(0.0);
+        }
         self.target = if open { 1.0 } else { 0.0 };
         for (slot, delayed) in out.iter_mut().zip(self.delayed) {
             if self.env < self.target {
@@ -313,18 +346,19 @@ impl InputStage {
 
     /// [`process`](Self::process) in place on 16-bit samples, clamped: what the call sends. A closed gate whose ramp is
     /// down writes exact zeros.
-    pub fn process_samples(&mut self, samples: &mut [i16]) -> Staged {
+    pub fn process_samples(&mut self, samples: &mut [i16], voice: Voice) -> Staged {
         let mut out = [0.0f32; FRAME_SAMPLES];
-        let staged = self.process(samples, &mut out);
+        let staged = self.process(samples, voice, &mut out);
         for (s, x) in samples.iter_mut().zip(out) {
             *s = (x.clamp(-1.0, 1.0) * 32767.0).round() as i16;
         }
         staged
     }
 
-    /// A mute (input-stage-worklet.ts `clear`): nothing captured before it is sent after it. The delay line and the
-    /// envelope start over and the gate closes; the measured room is kept.
+    /// A mute (input-stage-worklet.ts `clear`): nothing captured before it is sent after it. The delay line, the voice
+    /// gate's onset buffer and the envelope start over and both gates close; the measured room is kept.
     pub fn clear(&mut self) {
+        self.voice.reset();
         self.delayed = [0.0; FRAME_SAMPLES];
         self.env = 0.0;
         self.target = 0.0;

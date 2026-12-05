@@ -186,6 +186,7 @@ export const admin = {
   'admin.channel.titleVoice': 'Edit {name}',
   'admin.channel.titleCategory': 'Edit category {name}',
   'admin.channel.name': 'Channel name',
+  'admin.channel.nameHintSlug': 'Lowercase letters, numbers, - and _. Spaces become -.',
   'admin.channel.nameHint': 'Up to 100 characters (fewer for some letters).',
   'admin.channel.topic': 'Topic',
   'admin.channel.topicHint': 'Shown under the channel name. Up to 1024 characters (fewer for some letters). The host can read it.',

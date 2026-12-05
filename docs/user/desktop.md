@@ -54,7 +54,8 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
   down. Toasts (for example "Files over 25 MB can’t be sent") now show.
 - Author names take the colour of their highest coloured role. Names sort by your system's language (the DM picker, the
   member lists and the @-mention list).
-- The reply bar and the attachment tray sit over the message box. A direct message with something new has an unread dot.
+- The reply bar and the attachment tray sit over the message box. A direct message with something new has an unread dot, and opening it clears the dot, the bold row and the count.
+  A private channel shows a lock after its name in the channel list.
 - A link in a message opens in your browser when you click it. It shows exactly the address it opens, so a lookalike
   host is shown as `xn--...`. Right-click a link (or press the menu key or Shift+F10 on it) for **Open link** and
   **Copy link**. From a message, Tab reaches its links and Enter opens one. A code block's **Copy** copies the code and
@@ -62,7 +63,9 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
 - **Load earlier** at the top of a channel or a direct message fetches older messages (a long thread's pane has it too). A search result older
   than what is shown jumps to it.
 - A channel row's menu (right-click or Shift+F10) sets how it notifies you (default, all messages, mentions or nothing) and has
-  **Edit channel**.
+  **Edit channel**. A voice channel's menu also has join or leave call, the call code and **Copy link** ([Voice](voice.md#a-voice-channels-menu)).
+- A dialog has one **Cancel**, and a field's hint wraps inside the dialog. The command picker's fields show a blinking
+  cursor (a steady one with reduced motion).
 - The call dock shows the link quality (the ping and the data rate, coloured when it is poor).
 - Two banners explain a stopped state: "You are no longer in {server}." after you were removed, and "This server needs an
   update before this app can connect. Ask its admin." when the server is too old for the app.

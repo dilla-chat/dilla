@@ -212,8 +212,10 @@ Settings → Voice has four groups:
   your room's noise (between −70 and −30 dB) and keeps it there as the room changes, never raising it into your voice.
   Turn it off to drag the line yourself, or move it with the arrow keys (1 dB) and Page Up and Page Down (10 dB). A
   voice under the line is not sent at all: while the gate is closed (and while you are muted) nothing leaves your
-  device but a small encrypted keep-alive now and then, and the others hear silence. The gate opens on the
-  first word at once (10 ms of look-ahead, so the word's start is kept) and stays open 300 ms after you stop. Settings
+  device but a small keep-alive now and then, and the others hear silence. Keyboard clicks, fans and other noise are not
+  sent while you are not speaking: dilla listens for a voice (on your device; nothing leaves it) as well as for
+  loudness. The gate opens on the first word (a short look-ahead keeps the word's start, which now begins about 20 ms later
+  than before) and stays open 300 ms after you stop. The test plays you back the same way a call sends. Settings
   never opens the microphone except during Let’s check, and Let’s check is not available during a call.
 - **Input mode**: **Voice activity** or **Push to talk** (above). Push to talk turns the sensitivity gate off: the key
   decides.
@@ -309,6 +311,12 @@ leaves. Read it aloud: if every screen shows the same code, everyone is hearing 
 Space opens and closes it, Escape closes it. It is the one thing to compare during a call; comparing safety numbers
 with each person (Settings → privacy) is still how you know who they are.
 
+### A voice channel's menu
+
+Right-click a voice channel in the list (or press Shift+F10 or the Menu key on it) for its menu. It has **Join call**
+or, while you are in it, **Leave call** and the call code, then **Edit channel** for people who manage channels and
+**Copy link**. The AFK channel's menu has **Edit channel** and **Copy link** only.
+
 ### Your voice menu
 
 Open your own tile or voice row’s menu with right-click, Shift+F10 or the Menu key. In the channel list, the people
@@ -338,7 +346,9 @@ row has no join icon when you point at it.
 - **Go AFK.** Click the AFK row to open it, then press **Go AFK**. You leave your call and are listed as
   away. It then says “You are away” and explains the server’s idle timeout.
 - **After the inactive timeout**, a computer that has sat in a voice channel with no keyboard, pointer, touch or
-  speech is disconnected from the call and listed as away, and the screen announces "Moved to AFK for inactivity".
+  speech is disconnected from the call and listed as away, and the screen announces "Moved to AFK for inactivity". The notice goes away when you join a call, come back, press its
+  close button, or after 10 seconds with the window in front. If a moderator moved you, it stays up through the join the
+  move makes.
   Quiet listening counts as idle, and activity on another of your devices does not count. The desktop app reports call
   activity, so a live conversation is not moved to AFK. The owner or a manager sets
   the timeout (1, 5, 15, 30 minutes or 1 hour) in server settings → overview

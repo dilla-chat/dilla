@@ -1491,7 +1491,83 @@ pub(crate) async fn load_access(
             s.roles.overwrites.insert(community, by);
         }
     });
+    // The channel list's locks follow what was just read (the roles and overwrites the caller may see).
+    inner.publish(move |s| mark_private(s, community));
     Ok(Some(answer))
+}
+
+/// The `@everyone` role's id: the role at position 0.
+fn everyone_of(roles: &[RoleSummary]) -> Option<RoleId> {
+    roles.iter().find(|r| r.position == 0).map(|r| r.id)
+}
+
+/// The channels whose `@everyone` overwrite (the role at position 0) denies viewing, from what this member may read.
+/// Only overwrites the server already gave this member count; nothing is guessed about channels they cannot see.
+pub(crate) fn private_ids(
+    everyone: RoleId,
+    overwrites: &[(ChannelId, OverwriteSummary)],
+) -> std::collections::HashSet<ChannelId> {
+    // Each channel's overwrites go through the one predicate (`perm::is_private`).
+    let mut by: HashMap<ChannelId, Vec<perm::PermOverwrite>> = HashMap::new();
+    for (channel, o) in overwrites {
+        by.entry(*channel).or_default().push(perm::PermOverwrite {
+            kind: o.kind,
+            target_id: o.target_id,
+            allow: o.allow,
+            deny: o.deny,
+        });
+    }
+    by.into_iter()
+        .filter(|(_, rows)| perm::is_private(rows, everyone))
+        .map(|(channel, _)| channel)
+        .collect()
+}
+
+/// Sets `private` on `community`'s channels from the roles and overwrites slices, when both were read; nothing
+/// otherwise (an unknown is never called public, nor private).
+pub(crate) fn mark_private(s: &mut crate::state::AppState, community: CommunityId) {
+    // @everyone's id: the access read's, else the roles read's position-0 role.
+    let everyone = s
+        .roles
+        .access
+        .get(&community)
+        .and_then(|a| a.everyone_id)
+        .or_else(|| everyone_of(s.roles.roles_of(community)));
+    let (Some(everyone), Some(by)) = (everyone, s.roles.overwrites.get(&community)) else {
+        return;
+    };
+    let flat: Vec<(ChannelId, OverwriteSummary)> = by
+        .iter()
+        .flat_map(|(c, rows)| rows.iter().map(|o| (*c, o.clone())))
+        .collect();
+    let hidden = private_ids(everyone, &flat);
+    for c in s
+        .channels
+        .iter_mut()
+        .filter(|c| c.community_id == community)
+    {
+        c.private = hidden.contains(&c.id);
+    }
+}
+
+/// The privacy of `community`'s channels as the structure read found it: `None` when either read was refused or failed,
+/// which keeps what the list showed before. A plain member may read both (internal/api/roles.go: "Any member may read it").
+pub(crate) async fn read_private(
+    api: &crate::sync::api::Api,
+    community: &[u8; 16],
+) -> Option<std::collections::HashSet<ChannelId>> {
+    let c = hex(community);
+    let roles = api
+        .socket_call::<r::ListRoles>(&[&c], None, None, true)
+        .await
+        .ok()?;
+    let overwrites = api
+        .socket_call::<r::ListOverwrites>(&[&c], None, None, true)
+        .await
+        .ok()?;
+    let roles = decode_roles(&roles.body).ok()?;
+    let overwrites = decode_overwrites(&overwrites.body).ok()?;
+    Some(private_ids(everyone_of(&roles)?, &overwrites))
 }
 
 /// The members of `community` sorted by user id: the shape [`authority::authority_for`] takes.
@@ -1569,6 +1645,8 @@ pub fn viewer_channel_bits(state: &crate::state::AppState, channel: ChannelId) -
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
+
+    use super::perm;
 
     use crate::gateway::frames::{self, Frame, Op, Value};
     use crate::http::routes as r;
@@ -1685,6 +1763,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: ChannelGroupState::Active,
+            private: false,
         });
         s.members.insert(
             community,
@@ -1741,5 +1820,99 @@ mod tests {
             "the overwrite denies send"
         );
         assert_ne!(shut & u64::from(perm::VIEW_CHANNEL), 0);
+    }
+
+    fn role(id: u8, position: u32) -> crate::state::roles::RoleSummary {
+        crate::state::roles::RoleSummary {
+            id: [id; 16],
+            name: String::new(),
+            color: 0,
+            position,
+            hoist: false,
+            mentionable: false,
+            allow: 0,
+            deny: 0,
+            members: 0,
+        }
+    }
+
+    fn overwrite(kind: u8, target: u8, deny: u32) -> crate::state::roles::OverwriteSummary {
+        crate::state::roles::OverwriteSummary {
+            kind,
+            target_id: [target; 16],
+            allow: 0,
+            deny,
+        }
+    }
+
+    #[test]
+    fn a_channel_is_private_only_when_everyones_overwrite_denies_viewing() {
+        use crate::state::ChannelId;
+        let roles = [role(1, 0), role(2, 1)];
+        let (hidden, open, other_role, member, other_bit) = (
+            ChannelId([10; 16]),
+            ChannelId([11; 16]),
+            ChannelId([12; 16]),
+            ChannelId([13; 16]),
+            ChannelId([14; 16]),
+        );
+        let rows = [
+            (hidden, overwrite(0, 1, perm::VIEW_CHANNEL)),
+            (other_role, overwrite(0, 2, perm::VIEW_CHANNEL)),
+            (member, overwrite(1, 1, perm::VIEW_CHANNEL)),
+            (other_bit, overwrite(0, 1, perm::SEND_MESSAGES)),
+        ];
+        let set = super::private_ids(super::everyone_of(&roles).expect("@everyone"), &rows);
+        assert!(set.contains(&hidden));
+        assert!(!set.contains(&open) && !set.contains(&other_role));
+        assert!(!set.contains(&member) && !set.contains(&other_bit));
+        assert!(
+            super::private_ids([99; 16], &rows).is_empty(),
+            "another role's id is not @everyone"
+        );
+    }
+
+    #[test]
+    fn the_lock_follows_the_slices_without_opening_settings() {
+        use crate::state::channels::{Channel, ChannelGroupState, Community};
+        use crate::state::{AppState, ChannelId, CommunityId, UserId};
+        let (community, vault) = (CommunityId([1; 16]), ChannelId([10; 16]));
+        let mut s = AppState::default();
+        s.communities.push(Community {
+            id: community,
+            name: "c".into(),
+            owner: UserId([9; 16]),
+            policy_version: 0,
+        });
+        s.channels.push(Channel {
+            id: vault,
+            community_id: community,
+            kind: 0,
+            mode: 0,
+            name: "vault".into(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            slowmode: 0,
+            text_group_id: None,
+            group: ChannelGroupState::Active,
+            private: false,
+        });
+        s.roles.roles.insert(community, vec![role(1, 0)]);
+        s.roles
+            .overwrites
+            .insert(community, std::collections::HashMap::new());
+        super::mark_private(&mut s, community);
+        assert!(!s.channels[0].private, "no overwrite, no lock");
+        s.roles
+            .overwrites
+            .entry(community)
+            .or_default()
+            .insert(vault, vec![overwrite(0, 1, perm::VIEW_CHANNEL)]);
+        super::mark_private(&mut s, community);
+        assert!(s.channels[0].private, "another admin made it private");
+        s.roles.overwrites.remove(&community);
+        super::mark_private(&mut s, community);
+        assert!(s.channels[0].private, "unread overwrites change nothing");
     }
 }

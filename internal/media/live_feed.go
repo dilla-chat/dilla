@@ -27,6 +27,9 @@ type LiveOpusFeed struct {
 	// inflight is the head whose NextSample is running; cancel ends that call (a detach or Close).
 	inflight *LiveOpusProvider
 	cancel   context.CancelFunc
+	// playedOut is the in-flight head that was detached after it played to its end (its provider drained): the last
+	// sample its call took is still handed out (gpui13 round 2).
+	playedOut *LiveOpusProvider
 
 	// last is the source that handed out the previous sample, at lastAt, after handed samples of its own.
 	last     *LiveOpusProvider
@@ -74,31 +77,79 @@ func (f *LiveOpusFeed) Attach(p *LiveOpusProvider) error {
 	return nil
 }
 
-// Detach removes p at once: once it returns, no sample of p is handed out any more, and a head blocked waiting for its
-// encoder is woken so the next source takes over. Detaching a source that is not attached does nothing.
+// Detach removes p, a source whose owner saw it end on its own, at once; a head blocked waiting for its encoder is woken
+// so the next source takes over. Detaching a source that is not attached does nothing.
+//
+// When p played to its end (its provider drained: input closed, last sample taken), the detach is not a cut: its owner
+// detaches it once it drained, which can come before the writer has booked its last sample or read its EOF. That last
+// sample, already taken from the provider, is still handed out after Detach returns, and the switch is not reported
+// as a cut. Otherwise (p did not play out) Detach is Cut: once it returns no sample of p is handed out any more.
 func (f *LiveOpusFeed) Detach(p *LiveOpusProvider) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.last == p && slices.Contains(f.sources, p) {
-		f.detached = true // cut before its end (a source that played to its end was already removed)
+	f.detachLocked(p)
+}
+
+// Cut removes p at once as a cut (a skip, stop or pause of a draining track), whatever its provider holds: once it
+// returns no sample of p is handed out any more, and the switch is reported as a cut. A provider whose input a stop
+// closed first can look played out; Cut never takes it for one.
+func (f *LiveOpusFeed) Cut(p *LiveOpusProvider) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cutLocked(p)
+}
+
+func (f *LiveOpusFeed) detachLocked(p *LiveOpusProvider) { f.removeLocked(p, playedOut(p)) }
+
+func (f *LiveOpusFeed) cutLocked(p *LiveOpusProvider) { f.removeLocked(p, false) }
+
+// removeLocked removes p; ended keeps its in-flight last sample and reports no cut.
+func (f *LiveOpusFeed) removeLocked(p *LiveOpusProvider, ended bool) {
+	if f.last == p && slices.Contains(f.sources, p) && !ended {
+		f.detached = true // cut before its end
 	}
 	f.sources = slices.DeleteFunc(f.sources, func(s *LiveOpusProvider) bool { return s == p })
-	if f.inflight == p && f.cancel != nil {
-		f.cancel()
+	if f.inflight == p {
+		if ended {
+			f.playedOut = p // its call returns at once: the last sample, or its EOF
+		} else {
+			if f.playedOut == p {
+				f.playedOut = nil
+			}
+			if f.cancel != nil {
+				f.cancel()
+			}
+		}
+	}
+}
+
+// playedOut reports a provider whose input closed and whose last sample was taken.
+func playedOut(p *LiveOpusProvider) bool {
+	select {
+	case <-p.Drained():
+		return true
+	default:
+		return false
 	}
 }
 
 // Close ends the feed: the writer's next NextSample is io.EOF, and nothing can be attached any more. The attached
-// providers are left as they are (their owners close them).
+// providers are left as they are (their owners close them). A played-out track's last sample that the writer's call
+// already took (Detach) still goes out first: that call returns it, the next one io.EOF. Its stream closes the feed
+// when that track held its last reference, so the track's final audio is not lost to the close.
 func (f *LiveOpusFeed) Close() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.closeLocked()
+	return nil
+}
+
+func (f *LiveOpusFeed) closeLocked() {
 	f.closed = true
-	f.sources = nil
+	f.sources = nil // a played-out in-flight head stays in playedOut: its call hands out the sample it took
 	if f.cancel != nil {
 		f.cancel()
 	}
-	return nil
 }
 
 func (f *LiveOpusFeed) NextSample(ctx context.Context) (media.Sample, error) {
@@ -126,8 +177,12 @@ func (f *LiveOpusFeed) NextSample(ctx context.Context) (media.Sample, error) {
 		f.mu.Lock()
 		f.inflight, f.cancel = nil, nil
 		attached := !f.closed && len(f.sources) > 0 && f.sources[0] == head
+		lastOfPlayedOut := f.playedOut == head // even once closed: its last sample goes out before the EOF
+		if f.playedOut == head {
+			f.playedOut = nil
+		}
 		switch {
-		case attached && err == nil:
+		case (attached || lastOfPlayedOut) && err == nil:
 			report := f.handOutLocked(head)
 			f.mu.Unlock()
 			if report != nil {
@@ -139,7 +194,7 @@ func (f *LiveOpusFeed) NextSample(ctx context.Context) (media.Sample, error) {
 			f.sources = f.sources[1:]
 		}
 		f.mu.Unlock()
-		// A detached head (its sample, if any, is dropped) or an ended one: try the next source.
+		// A cut head (its sample, if any, is dropped) or an ended one: try the next source.
 	}
 }
 

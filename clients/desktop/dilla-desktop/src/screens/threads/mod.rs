@@ -665,6 +665,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: ChannelGroupState::Active,
+            private: false,
         });
         let ctx = SlotCx {
             state: Arc::new(state),
@@ -710,6 +711,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: ChannelGroupState::Active,
+            private: false,
         });
         if let Some(bits) = bits {
             state.threads.channel_bits.insert(channel, bits);
@@ -1118,6 +1120,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: ChannelGroupState::Active,
+            private: false,
         }];
         s.account.user_id = Some(me);
         let reply = |key: &str, msg: u8, seq: u64, own: bool| {
@@ -1290,6 +1293,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: ChannelGroupState::Active,
+            private: false,
         };
         s.channels = vec![channel(text, 0, "general"), channel(voice, 1, "lounge")];
         s.account.user_id = Some(me);

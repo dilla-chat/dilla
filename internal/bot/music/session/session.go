@@ -447,6 +447,17 @@ func (s *Session) InputErr() error {
 
 var _ music.DrainingPlayback = (*Session)(nil)
 
+// HoldStream holds the stream the track's publisher plays through (music.StreamHolder), when the publisher can: a
+// retained room's pooled track can, a standalone publication cannot.
+func (s *Session) HoldStream() (release func(), ok bool) {
+	if holder, can := s.publisher.(music.StreamHolder); can {
+		return holder.HoldStream()
+	}
+	return nil, false
+}
+
+var _ music.StreamHolder = (*Session)(nil)
+
 func (s *Session) Close() error {
 	s.finish(context.Canceled)
 	<-s.done

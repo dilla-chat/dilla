@@ -12,6 +12,8 @@
 //!   (libwebrtc's audio processing module, the render side fed by the speaker), and the enhanced
 //!   noise mode on the device microphone.
 //! - [`noise`]: the microphone's noise suppression modes (off, standard, enhanced).
+//! - [`gate`], [`voice`]: the microphone's input stage: voice activity on RNNoise's voice probability, then the level
+//!   gate.
 //!
 //! Fail closed everywhere: no PeerConnection exists without the hook, a frame that cannot be sealed
 //! is dropped, a frame that does not authenticate is never decoded.
@@ -30,6 +32,7 @@ pub mod room;
 pub mod sources;
 pub mod tls;
 pub mod transform;
+pub mod voice;
 
 pub use capture_source::{
     CaptureSource, Frame, PixelFormat, Pull, ShareKind, ShareOptions, ShareResolution, TestPattern,

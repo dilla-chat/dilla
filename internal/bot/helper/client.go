@@ -483,6 +483,11 @@ func (c *Client) logClosed(reason string, operation *protocol.HelperOperation, e
 		}
 		attrs = append(attrs, "exit", exit)
 		attrs = append(attrs, extra...)
+		// A Bot stop is routine: only that exact clean case is not an error, so error-count alerting stays meaningful.
+		if reason == ReasonShutdown && exit == "exit status 0" {
+			c.log.Info("bot native helper closed", attrs...)
+			return
+		}
 		c.log.Error("bot native helper closed", attrs...)
 	})
 }

@@ -20,6 +20,7 @@
 use std::sync::{Arc, Mutex};
 
 use dilla_core::client::ClientCore;
+use unicode_normalization::UnicodeNormalization as _;
 use zeroize::Zeroizing;
 
 use crate::auth::AuthToken;
@@ -252,13 +253,44 @@ impl NewChannelKind {
 /// Create.tsx `channelName`: how a typed name is stored. Text and announcement channels as a lower-case slug, the
 /// others as typed, trimmed, with runs of white space as one space.
 pub fn channel_name(kind: NewChannelKind, raw: &str) -> String {
-    let sep = if kind.slugged() { "-" } else { " " };
-    let spaced = raw.split_whitespace().collect::<Vec<_>>().join(sep);
     if kind.slugged() {
-        spaced.to_lowercase()
+        slug_channel_name(raw)
     } else {
-        spaced
+        raw.split_whitespace().collect::<Vec<_>>().join(" ")
     }
+}
+
+/// A text channel's name: lower case, runs of white space as one `-`, only letters, digits, `-` and `_` kept, no
+/// leading or trailing `-` and no repeated one ("Jimbo's Guns" is `jimbos-guns`).
+pub fn slug_channel_name(raw: &str) -> String {
+    let mut slug = slug_while_typing(raw);
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    slug
+}
+
+/// [`slug_channel_name`] for a field being typed in: the same, but one trailing `-` stays so that a space just typed
+/// is not taken back before the next word.
+pub fn slug_while_typing(raw: &str) -> String {
+    let mut slug = String::new();
+    // NFC first, so a decomposed "café" is the same name as a composed one; marks that remain (the vowel signs of
+    // Devanagari, Thai and Arabic) are part of the word and stay.
+    for c in raw.nfc().flat_map(char::to_lowercase) {
+        if c.is_whitespace() || c == '-' {
+            if !slug.is_empty() && !slug.ends_with('-') {
+                slug.push('-');
+            }
+        } else if c.is_alphanumeric()
+            || c == '_'
+            || (!slug.is_empty()
+                && !slug.ends_with('-')
+                && unicode_normalization::char::is_combining_mark(c))
+        {
+            slug.push(c);
+        }
+    }
+    slug
 }
 
 /// admin/controller.ts `nextPosition`: one past the highest position below the AFK reservation.
@@ -1735,6 +1767,36 @@ mod tests {
         assert_eq!(
             channel_name(NewChannelKind::Category, " Text Channels "),
             "Text Channels"
+        );
+    }
+
+    #[test]
+    fn text_channel_names_are_slugs() {
+        assert_eq!(slug_channel_name("Jimbo's Guns"), "jimbos-guns");
+        assert_eq!(slug_channel_name("  a  b  "), "a-b");
+        assert_eq!(slug_channel_name("--x--"), "x");
+        assert_eq!(slug_channel_name("a - - b"), "a-b");
+        assert_eq!(slug_channel_name("Café_2"), "café_2");
+        assert_eq!(slug_channel_name("😀🎉"), "");
+        // Marks stay: a decomposed "café" is the composed one, and vowel signs are part of their word.
+        assert_eq!(slug_channel_name("cafe\u{301} Bar"), "caf\u{e9}-bar");
+        assert_eq!(slug_channel_name("नमस्ते दुनिया"), "नमस्ते-दुनिया");
+        assert_eq!(slug_channel_name("สวัสดี"), "สวัสดี");
+        // Typing keeps the hyphen a space just made, and a leading one never starts.
+        assert_eq!(slug_while_typing("jimbo "), "jimbo-");
+        assert_eq!(slug_while_typing(" -a"), "a");
+        // The stored form of the empty slug is refused as an empty name.
+        assert_eq!(
+            name_problem(&channel_name(NewChannelKind::Text, "😀"), 100),
+            Some(NameProblem::Empty)
+        );
+        assert_eq!(
+            channel_name(NewChannelKind::Voice, "Jimbo's Pond"),
+            "Jimbo's Pond"
+        );
+        assert_eq!(
+            channel_name(NewChannelKind::Category, "Jimbo's Pond"),
+            "Jimbo's Pond"
         );
     }
 

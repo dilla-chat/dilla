@@ -48,7 +48,7 @@ use dilla_desktop_ui::components::avatar::{Avatar, AvatarSize, Presence, colour_
 use dilla_desktop_ui::components::button::{Button, ButtonSize};
 use dilla_desktop_ui::components::check_list::{CheckList, CheckListItem};
 use dilla_desktop_ui::components::confirm_dialog::ConfirmDialog;
-use dilla_desktop_ui::components::dialog::Dialog;
+use dilla_desktop_ui::components::dialog::{Dialog, DialogKind};
 use dilla_desktop_ui::components::members::{
     CardAction, GroupKind, ListGroup, ListMember, MemberList, ProfileCard, space,
 };
@@ -1358,6 +1358,10 @@ fn dialog_overlay(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<Any
                     .child(
                         TextField::new("mod-ban-reason", t("mod.ban.reason"), &reason)
                             .hint(tf("mod.ban.reasonHint", &[("name", &d.name)]))
+                            .hint_width(
+                                DialogKind::Confirm
+                                    .body_width(f32::from(window.viewport_size().width)),
+                            )
                             .disabled(is_busy),
                     )
                     .child(

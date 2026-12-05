@@ -85,6 +85,7 @@ pub fn sync(ctx: &SlotCx, window: &mut Window, cx: &mut App) {
     crate::native::notifier::attach(ctx, window, cx);
     crate::native::badge::attach(ctx, window, cx);
     let id = window.window_handle().window_id();
+    crate::screens::voice::window_active(id, window.is_window_active(), cx);
     if let Owner::Instance(instance) = Owner::of_window(id, cx) {
         window_focus(instance, window.is_window_active(), cx);
     }

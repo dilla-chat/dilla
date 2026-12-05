@@ -605,9 +605,23 @@ test('lock directory: a symlink, a group- or world-writable directory, a foreign
 });
 
 test('the go jobs that walk ./... run on a clean tree, so the walk never enters the Rust target/ of the worktree', () => {
-  assert.deepEqual(JOB_MAP.server['go-checks'].cleanTree, ['go vet ./...']);
-  assert.deepEqual(JOB_MAP.server['go-lint'].cleanTree, ['golangci-lint run ./...']);
-  assert.deepEqual(JOB_MAP.server['go-vuln'].cleanTree, ['go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...']);
+  assert.deepEqual(JOB_MAP.server['go-checks'].cleanTree, ['roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && go vet $roots']);
+  assert.deepEqual(JOB_MAP.server['go-lint'].cleanTree, ['roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && golangci-lint run $roots']);
+  assert.deepEqual(JOB_MAP.server['go-vuln'].cleanTree, ['roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 $roots']);
+});
+
+// Final-review fix wave (Minor 5): a roots walk that fails or prints nothing fails its step. A bare `$(...)` argument
+// would leave the tool checking only `.`, and bash -e does not stop on a failed substitution inside an argument.
+test('the roots walk fails its step loudly when go-shard fails or prints nothing', () => {
+  const roots = ['go-checks', 'go-lint', 'go-vuln'].map((job) => JOB_MAP.server[job].cleanTree[0]);
+  for (const [stub, why] of [['exit 3', 'go-shard failed'], ['true', 'go-shard printed nothing']]) {
+    for (const step of roots) {
+      const script = `node() { ${stub}; }\ngo() { echo ran; }\ngolangci-lint() { echo ran; }\n${step}\n`;
+      const r = spawnSync('bash', ['-eo', 'pipefail', '-c', script], { encoding: 'utf8' });
+      assert.notEqual(r.status, 0, `${why}: ${step} succeeded`);
+      assert.doesNotMatch(r.stdout, /ran/, `${why}: ${step} still ran its tool`);
+    }
+  }
 });
 
 test('inconclusive_markers_are_read_one_per_line', () => {
