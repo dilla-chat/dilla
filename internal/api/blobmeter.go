@@ -63,8 +63,13 @@ func NewStateMeter(clk clock.Clock, bytesPerDay int64) *UploadMeter {
 // a byte bucket of bytesPerDay (blobs.section_bytes_per_device_per_day) that refills continuously,
 // keyed by device id, with no request bucket. It is a meter of its own, never StateMeter: every
 // device's sync loop uploads its dirty sections on a fixed tick, and on the state object's meter a
-// busy loop could spend the budget the device's state PUT (the revocation path) needs.
+// busy loop could spend the budget the device's state PUT (the revocation path) needs. A budget of
+// zero or less (a Config built by hand, which Validate never saw) takes the default: the sections
+// are always metered.
 func NewSectionMeter(clk clock.Clock, bytesPerDay int64) *UploadMeter {
+	if bytesPerDay <= 0 {
+		bytesPerDay = config.Default().Blobs.SectionBytesPerDevicePerDay
+	}
 	return newBlobMeter(clk, 0, bytesPerDay)
 }
 
