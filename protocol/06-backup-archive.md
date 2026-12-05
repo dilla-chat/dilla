@@ -264,8 +264,12 @@ Devices' floors can differ, so a copy one device wrote above its own floor can b
 another, which then climbs and writes without it. Merging a copy that lacks something the merging
 device holds (an entry it has newer, or at all) therefore makes that kind dirty again, so every
 device's changes reach the others above all floors; a copy that holds everything the device would
-send changes nothing. A write the instance answers with another version than the one sealed is not
-taken as uploaded.
+send changes nothing. A device sends again only what the previous copy it merged did not lack: when
+a copy written after its answer still lacks the same entries (or some of them), the writer cannot
+keep them (over its body's budget, or below its pruned watermark), and only a newly lacking entry or
+a newer stamp is sent again. A device remembers this in memory: after a restart it answers once
+more. A write the instance answers with another version than the one sealed is not taken as
+uploaded.
 
 **Relaying.** Each upload is the writer's whole section and replaces the instance's copy, so a
 device keeps every well-formed entry it merges, last writer wins, whether or not the entry takes

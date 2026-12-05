@@ -2525,16 +2525,23 @@ impl ClientCore {
     /// the synced verifications).
     pub(super) fn follow_synced_verifications(&mut self, now: u64) -> Result<(), ClientError> {
         let users: Vec<[u8; 16]> = self.read(|c| {
-            let mut stmt =
-                c.prepare("SELECT user_id FROM app_trust_pins WHERE changed_umk IS NOT NULL")?;
+            let mut stmt = c.prepare(
+                "SELECT user_id FROM app_trust_pins WHERE changed_umk IS NOT NULL ORDER BY user_id",
+            )?;
             stmt.query_map([], |r| r.get(0))?
                 .collect::<Result<_, _>>()
                 .map_err(Into::into)
         })?;
+        // One contact's failure does not keep the others from following; the first is answered.
+        let mut first = Ok(());
         for user in users {
-            self.follow_synced_verification(&user, now)?;
+            if let Err(e) = self.follow_synced_verification(&user, now)
+                && first.is_ok()
+            {
+                first = Err(e);
+            }
         }
-        Ok(())
+        first
     }
 
     /// Accepts `expected_umk` for `user_id` as verified: the pending changed key or the pinned one,
@@ -3371,6 +3378,7 @@ mod tests {
             signer: None,
             groups: Default::default(),
             interaction_groups_removed: 0,
+            sync_lacked: Default::default(),
         };
         core.trust_verify(
             owner.credential.user_id.as_bytes().try_into().unwrap(),

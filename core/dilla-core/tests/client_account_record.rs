@@ -3067,3 +3067,108 @@ fn a_merged_copy_holding_everything_here_sends_nothing() {
         "B's copies hold all of A's: nothing is sent again"
     );
 }
+
+// ---- Round 3 (ruling R35) ----
+
+/// Two devices take turns as an engine would: each uploads `kind` while it is dirty and the other
+/// applies it. Returns the number of uploads over `rounds` turns each way, versions from
+/// `version + 1` up.
+fn settle(a: &mut Core, b: &mut Core, kind: u8, version: &mut u64, rounds: usize) -> usize {
+    let mut uploads = 0;
+    let mut turn = |from: &mut Core, to: &mut Core| {
+        if from
+            .core
+            .account_section_dirty()
+            .expect("dirty")
+            .contains(&kind)
+        {
+            *version += 1;
+            exchange(from, to, kind, *version, NOW_MS + 1);
+            uploads += 1;
+        }
+    };
+    for _ in 0..rounds {
+        turn(a, b);
+        turn(b, a);
+    }
+    uploads
+}
+
+/// Gives `core` `n` held groups tagged `tag`, each read to sequence number 3 at `NOW`.
+fn hold_read(core: &Core, tag: u8, n: u64) {
+    let mut c = core.probe.lock().expect("lock");
+    let tx = c.transaction().expect("tx");
+    for i in 0..n {
+        let g = id(tag, i);
+        tx.execute(
+            "INSERT INTO app_groups (group_id, kind, target_id, state, next_seq) \
+             VALUES (?1, 1, ?2, 2, 101)",
+            rusqlite::params![g.as_slice(), id(tag ^ 0x5a, i).as_slice()],
+        )
+        .expect("a held group");
+        tx.execute(
+            "INSERT INTO app_read_state (group_id, last_read_seq, last_read_at) \
+             VALUES (?1, 3, ?2)",
+            rusqlite::params![g.as_slice(), NOW as i64],
+        )
+        .expect("a marker");
+    }
+    tx.commit().expect("commit");
+}
+
+/// Ruling R35 (a): two devices over the READ budget, each holding groups the other does not, each
+/// prune the other's markers. Each sends what the other's copy lacks once; a next copy that still
+/// lacks the same markers (its writer cannot keep them) is not answered again.
+#[test]
+fn two_devices_over_the_budget_with_different_groups_settle() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    hold_read(&a, 0xa1, 5000);
+    hold_read(&b, 0xb1, 5000);
+    let mut version = 1;
+    exchange(&mut a, &mut b, READ, version, NOW_MS);
+    let uploads = settle(&mut a, &mut b, READ, &mut version, 6);
+    assert!(uploads <= 2, "settled after two more uploads: {uploads}");
+    assert_eq!(
+        a.core.account_section_dirty().expect("dirty"),
+        Vec::<u8>::new()
+    );
+    assert_eq!(
+        b.core.account_section_dirty().expect("dirty"),
+        Vec::<u8>::new()
+    );
+    // A newer marker is still sent, once.
+    b.core
+        .mark_read(&id(0xb1, 4999), 9, NOW + 1)
+        .expect("B reads");
+    assert_eq!(settle(&mut a, &mut b, READ, &mut version, 6), 1);
+}
+
+/// Ruling R35 (b): A holds a block at or below B's pruned watermark and B one at or below A's, so
+/// each refuses the other's. Each sends once more, and then they settle.
+#[test]
+fn two_devices_refusing_each_others_entries_settle() {
+    let (mut a, mut b, _key, _rk, _b_dsk) = a_and_b();
+    a.core.block_user(&PEER, NOW).expect("A blocks");
+    b.core.block_user(&[0x78; 16], NOW).expect("B blocks");
+    for core in [&a, &b] {
+        core.probe
+            .lock()
+            .expect("lock")
+            .execute(
+                "INSERT OR REPLACE INTO app_meta (k, v) VALUES (?1, ?2)",
+                rusqlite::params![format!("sync_pruned_{BLOCKS}"), [0xffu8; 16].as_slice()],
+            )
+            .expect("a pruned watermark above every stamp");
+    }
+    let mut version = 0;
+    let uploads = settle(&mut a, &mut b, BLOCKS, &mut version, 6);
+    assert!(uploads <= 3, "each sent, and one answer: {uploads}");
+    assert_eq!(
+        a.core.account_section_dirty().expect("dirty"),
+        Vec::<u8>::new()
+    );
+    assert_eq!(
+        b.core.account_section_dirty().expect("dirty"),
+        Vec::<u8>::new()
+    );
+}

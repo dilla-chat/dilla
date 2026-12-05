@@ -736,6 +736,42 @@ fn a_synced_verification_of_another_key_leaves_the_change_pending() {
     );
 }
 
+/// One contact whose pin does not read does not keep the others from following: Bob's change is
+/// still accepted after it.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_contact_that_fails_does_not_stop_the_others_following() {
+    let (mut call, mut alice, bob, v1) = call_raw_bob();
+    let (new_key, _) = rotate(&mut call, &mut alice, &bob, &[&v1], 0xd4, 0xd5);
+    let broken = [0x01u8; 16];
+    assert!(broken < bob.user, "the broken contact is followed first");
+    alice
+        .probe
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO app_trust_pins (user_id, umk_pub, first_seen, verified, changed_umk) \
+             VALUES (?1, ?2, 'not a time', 0, ?2)",
+            rusqlite::params![broken.as_slice(), new_key.as_slice()],
+        )
+        .unwrap();
+    merge_verified(
+        &mut alice,
+        &synced_verification(&bob.user, &new_key, true, MERGE_MS - 1000),
+    );
+    // `trust_state` refuses the broken pin too.
+    alice
+        .probe
+        .lock()
+        .unwrap()
+        .execute(
+            "DELETE FROM app_trust_pins WHERE user_id = ?1",
+            [broken.as_slice()],
+        )
+        .unwrap();
+    assert_eq!(pin_of(&alice, &bob.user), Some((new_key, 1, None)));
+}
+
 /// After following the account to K2, a later change to K3 un-verifies again.
 #[cfg(feature = "test-hooks")]
 #[test]

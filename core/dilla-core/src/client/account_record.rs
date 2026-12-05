@@ -352,6 +352,7 @@ impl ClientCore {
         now_ms: u64,
     ) -> Result<Option<Vec<u8>>, ClientError> {
         let s = self.unseal_section(kind, stored, served_version, now_ms)?;
+        let sent = self.sync_lacked.get(&kind).cloned().unwrap_or_default();
         let applied = self.write(|_, u| {
             let rec = ready_record(u)?;
             match admit(u, &rec, kind, &s)? {
@@ -367,13 +368,14 @@ impl ClientCore {
             // Decoded after the floor check, inside the unit: a body that does not merge rolls the
             // floor raise back with it.
             let parsed = parse_body(kind, &s.body, now_ms)?;
-            let changed = u.with_conn(|c| merge_parsed(c, &rec.user_id, &parsed, now_ms))?;
-            Ok(Some(changed))
+            let merged = u.with_conn(|c| merge_parsed(c, &rec.user_id, &parsed, now_ms, &sent))?;
+            Ok(Some(merged))
         })?;
-        if applied.is_some() {
+        Ok(applied.map(|(changed, lacked)| {
+            self.sync_lacked.insert(kind, lacked);
             self.after_merge(kind, now_ms);
-        }
-        Ok(applied)
+            changed
+        }))
     }
 
     /// After a merge of the synced verifications: a key change this device learned that one of
@@ -483,11 +485,13 @@ impl ClientCore {
     ) -> Result<Vec<u8>, ClientError> {
         check_kind(kind)?;
         let parsed = parse_body(kind, body, now_ms)?;
-        let changed = self.write(|_, u| {
+        let sent = self.sync_lacked.get(&kind).cloned().unwrap_or_default();
+        let (changed, lacked) = self.write(|_, u| {
             let rec = ready_record(u)?;
-            u.with_conn(|c| merge_parsed(c, &rec.user_id, &parsed, now_ms))
+            u.with_conn(|c| merge_parsed(c, &rec.user_id, &parsed, now_ms, &sent))
                 .map_err(Into::into)
         })?;
+        self.sync_lacked.insert(kind, lacked);
         self.after_merge(kind, now_ms);
         Ok(changed)
     }
@@ -1688,12 +1692,16 @@ fn raise_clock(c: &rusqlite::Connection, wall: u64, counter: u64) -> Result<(), 
 /// apply: a verification for a contact it has not pinned, a setting key it does not know. Only the
 /// local effect is gated. Entries naming this account and per-device setting keys are skipped.
 /// The clock rises to the newest stamp stored, so a later local change orders after it.
+///
+/// `sent` is what the previous merged copy of this kind lacked (ruling R35); also returned is what
+/// this copy lacks, for the next merge.
 fn merge_parsed(
     c: &rusqlite::Connection,
     own_user: &[u8; 16],
     parsed: &Parsed,
     now_ms: u64,
-) -> Result<Vec<u8>, StorageError> {
+    sent: &Lacked,
+) -> Result<(Vec<u8>, Lacked), StorageError> {
     let mut changed: BTreeMap<&str, Option<&str>> = BTreeMap::new();
     let mut newest = (0u64, 0u64);
     match parsed {
@@ -1860,7 +1868,14 @@ fn merge_parsed(
     // all) left this device's state behind on the instance, as after a rollback that another
     // device climbed over without it: the kind is sent again on the next tick. A copy that holds
     // everything this device would send changes nothing, so the steady state never re-sends.
-    if holds_more(c, kind, parsed)? {
+    //
+    // Ruling R35: a copy merged after this device sent what the previous one lacked, and that
+    // still lacks nothing beyond it, was written by a device that cannot keep it (over its budget,
+    // or below its pruned watermark): sending it again would only answer an answer, every tick.
+    // Only an entry the previous copy held, or a newer stamp, is sent again. While the kind is
+    // dirty the pending upload carries all of it.
+    let lacked = lacking(c, kind, parsed)?;
+    if !lacked.is_empty() && !lacked.is_subset(sent) && !dirty(c, kind)? {
         bump_changes(c, kind)?;
     }
     // A key the prune dropped is not handed out: a missing entry is not a cleared setting.
@@ -1880,7 +1895,19 @@ fn merge_parsed(
             None => e.null(),
         };
     }
-    Ok(e.into_vec())
+    Ok((e.into_vec(), lacked))
+}
+
+/// The entries of this device's body that a merged copy lacks: each key with its rank.
+pub(super) type Lacked = BTreeSet<(Vec<u8>, (u64, u64))>;
+
+/// Whether `kind` has a local change no upload has covered yet.
+fn dirty(c: &rusqlite::Connection, kind: u8) -> Result<bool, StorageError> {
+    Ok(c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM app_sync_dirty WHERE kind = ?1 AND changes > uploaded)",
+        [i64::from(kind)],
+        |r| r.get(0),
+    )?)
 }
 
 /// Each key of a parsed body with its rank: a read marker's sequence number, an entry's stamp.
@@ -1905,19 +1932,20 @@ fn ranks(parsed: &Parsed) -> BTreeMap<Vec<u8>, (u64, u64)> {
     }
 }
 
-/// Whether the body this device would send for `kind` holds an entry the merged copy `parsed`
-/// does not: a key it lacks, or a strictly higher stamp (a read marker: a higher sequence number).
-/// An equal stamp never counts, so two devices that hold the same entries never answer each
-/// other.
-fn holds_more(c: &rusqlite::Connection, kind: u8, parsed: &Parsed) -> Result<bool, StorageError> {
+/// The entries of the body this device would send for `kind` that the merged copy `parsed` lacks:
+/// a key it does not hold, or one it holds at a lower stamp (a read marker: a lower sequence
+/// number). An equal stamp never counts, so two devices that hold the same entries never answer
+/// each other.
+fn lacking(c: &rusqlite::Connection, kind: u8, parsed: &Parsed) -> Result<Lacked, StorageError> {
     let own = build_body(c, kind)?;
     // This device's own body: its stamps are within the absolute caps.
     let own = parse_body(kind, &own, HLC_WALL_MAX)
         .map_err(|_| StorageError::Codec("app_sync_keys is malformed".into()))?;
     let theirs = ranks(parsed);
     Ok(ranks(&own)
-        .iter()
-        .any(|(key, rank)| theirs.get(key).is_none_or(|t| rank > t)))
+        .into_iter()
+        .filter(|(key, rank)| theirs.get(key).is_none_or(|t| rank > t))
+        .collect())
 }
 
 /// Applies a block (`since`) or an unblock (`None`) to this device's block list; a block already

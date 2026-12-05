@@ -55,6 +55,9 @@ pub struct ClientCore {
     groups: BTreeMap<[u8; 16], DillaGroup>,
     /// The kind-3 groups `open` removed (Bot v2 Task 23); the native Bot helper logs it once.
     interaction_groups_removed: u64,
+    /// Per account record kind, what the last merged copy lacked of this device's body (ruling
+    /// R35). Memory only: after a restart a copy that still lacks it is answered once more.
+    sync_lacked: BTreeMap<u8, account_record::Lacked>,
 }
 
 struct Ctx<'a> {
@@ -269,6 +272,7 @@ impl ClientCore {
             signer,
             groups: BTreeMap::new(),
             interaction_groups_removed,
+            sync_lacked: BTreeMap::new(),
         })
     }
 
