@@ -1,0 +1,121 @@
+# gpui13: gapless Bot music between tracks, plus Homelab follow-ups
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development. Steps use checkbox (`- [ ]`)
+> syntax.
+
+**Goal:** When one queued track ends, or a person skips it, the next track continues on the same stream. Today the Bot
+publishes a new stream, which leaves about 1.7 s of silence plus a re-subscribe. The batch also clears the small
+follow-ups from the gpui12 deploy.
+
+**Architecture:** The Bot's music Pool (`internal/bot/music/livekit`) holds the live stream from the moment an advance or
+skip begins until the next track joins or fails, bounded in time. The next track joins with `keyTo` and the stream's
+feed switches, so `bot music track switch` is logged.
+
+**Tech Stack:** Go (dillad Bot runtime), LiveKit server SDK, SFrame (E2EE), POSIX sh installer docs.
+
+**Spec:** none written. This is a bug fix to the shipped #214 design (commit 05c6400c0, "bot: queued tracks play
+through one stream"), whose intent is the spec: queued tracks play through one stream. Root cause was investigated on
+2026-12-05 from live CT 144 evidence; findings are summarised in Task 1.
+
+## Global Constraints
+
+- Flakes are bugs: no sleeps, retries or raised timeouts in tests. Use fake clocks and explicit synchronisation.
+- E2EE:
+  - SFrame counters never repeat.
+  - A held stream's silent frames go out under the current epoch only.
+  - An epoch change or a member removal during a hold ends the hold or rekeys before any further frame.
+  - Never log item ids, titles, URLs, queries, names or keys.
+- Commit with `git commit --only <paths>`, never `git add -A`. One cargo or go build at a time.
+- Before pushing, run `npm run ci:local -- --changed --keep-going`.
+- User docs and release notes are part of the batch.
+
+## Review Focus
+
+1. A hold that never ends (the next start hangs or panics) leaves an empty publication. It must time out (bound: 3 s)
+   and unpublish.
+2. Epoch change during a hold: silent frames under a stale epoch after a member is removed.
+3. Skip during a hold, and stop/leave during a hold: no double unpublish, no leaked reference, no counter reuse.
+4. Two advances in quick succession (skip, skip): at most one hold, refs balanced.
+5. The Bot is alone, or the call ends during a hold: the hold ends with the call, with no publish into a dead room.
+
+---
+
+### Task 1: The Pool holds the live stream across an advance or skip (opus build, opus review)
+
+**Root cause** (file:line from the investigation at e067159fc):
+- `supervisor.advanceOnInputEnd` (supervisor.go:1198-1221) starts the next track while the old one's queued tail plays.
+  The tail is at most 1 s (provider queue of 50 × 20 ms samples, music_runtime.go:529).
+- The next start takes its stream reference only at `pool.go:414-417`. By then it has already run call_token,
+  call_fields, provider_check, provider_pcm and encoder (session.go:277-334), and call_catch_up, media_epoch,
+  counter_reserve, room_connect and waitSlot (pool.go:323-375). That took 1.74 s live.
+- Meanwhile the tail drains, and `monitorPooled` → `finish` → `unpublish` → `releaseStream` drops the references to 0
+  and unpublishes (stream.go:249-263). `joinStream` then finds no stream and calls `newStream`.
+- Skip (supervisor.go:532-541, `closePlaybackLocked` 1301-1316) closes the old playback before starting the next, so
+  every skip republishes too.
+
+**Files:**
+- Modify: `internal/bot/music/livekit/pool.go`, `internal/bot/music/livekit/stream.go`,
+  `internal/bot/music/supervisor.go`
+- Test: `internal/bot/music/livekit/pool_drain_test.go`, `internal/bot/music/supervisor_drain_test.go`
+
+**Interfaces:**
+- Produces: on the Pool, a hold the supervisor takes before `advanceLocked` and before a skip's close, released when
+  the next start joins the stream, fails, or times out after 3 s, or when the call or epoch ends. The builder picks the
+  exact name and signature; record it in the report.
+- While a hold is live, `releaseStream` keeps the stream published. The empty feed sends encrypted silent frames, as
+  05c6400c0 already does between tracks.
+
+- [ ] **Step 1: Red tests**
+  - `TestNextTrackSlowerThanTheTailKeepsOneStream`: track A's feed drains fully (A's `Done()` closes) before B's start
+    returns. Make B's start slow with a blocking `OptionsFor` or `CatchUp`. Assert `publishCount() == 1`, 0
+    unpublishes before B attaches, exactly one `bot music track switch` line, and SFrame counters strictly increasing
+    across A's last frame, the silent frames and B's first frame.
+  - `TestSkipKeepsTheStream`: skip with a next track queued. One publication, one switch line with `cut=true`.
+  - `TestAHoldWhoseStartNeverJoinsUnpublishesAfterItsBound`: fake clock; B's start blocks past 3 s. The stream
+    unpublishes, refs return to 0, and no frame is sent after the unpublish.
+  - `TestAnEpochChangeDuringAHoldSendsNothingUnderTheOldEpoch`: an epoch watch event during a hold ends the hold, or
+    rekeys before the next silent frame. Assert no frame under the old epoch after the change.
+  - `TestAFailedStartReleasesTheHold`: B's start errors, then the stream unpublishes and refs return to 0.
+  - Review Focus 3 to 5: skip then skip, stop during a hold, call end during a hold. Refs balance and nothing is
+    published into a dead room.
+- [ ] **Step 2: Run** `go test ./internal/bot/music/... -run 'Hold|Tail|Skip|Epoch|FailedStart' -race -count=3`.
+  Expected: the new tests FAIL, with 2 publications and no switch line.
+- [ ] **Step 3: Implement the hold.** Take it at the start of the advance or skip. Release it on join, failure, the 3 s
+  bound, call end or epoch end. The joining start's `keyTo` keeps rekeying before it attaches.
+- [ ] **Step 4: Run** the Step 2 command, then `go test -race ./internal/bot/...` and `go vet ./internal/bot/...`.
+  Expected: PASS.
+- [ ] **Step 5: Update the Rust e2e.** `bot_next_queued_track_gap_is_under_150_ms` (dilla-media/tests/call.rs:480)
+  gets a slow-start variant if its harness allows one. If not, say so in the report.
+- [ ] **Step 6: Commit** `bot: a queued or skipped track continues on the same stream when its start is slower than the
+  tail`.
+
+### Task 2: A clean helper shutdown is not an error (sonnet build, sonnet review)
+
+**Files:** `internal/bot/helper/client.go:486`, `internal/bot/helper/close_reason_test.go`.
+
+- [ ] Red test: a close with reason `shutdown` and exit status 0 logs `bot native helper closed` at INFO. Every other
+  reason or non-zero exit still logs at ERROR.
+- [ ] Implement the level choice. Run `go test -race ./internal/bot/helper/`.
+- [ ] Commit `bot: a clean helper shutdown logs at info`.
+
+### Task 3: Docs and CI follow-ups (sonnet build, sonnet review)
+
+- [ ] `docs/deploy/releases/v0.1.0-gpui12.md`: `dilla-bot-core` and `dilla_core_wasi.wasm` change bytes in gpui12,
+  even though the Bot's source is unchanged, so their `.prev` files are real rollbacks again.
+- [ ] Deploy docs: the database copy is taken only before a migration (`<db.path>.pre-migration-<unix time>`); an
+  upgrade with no migration takes none. Find and correct any line that implies a fresh backup always precedes the
+  running version (grep `docs/deploy` for backup).
+- [ ] ci:local: the `go vet`, `golangci-lint` and `govulncheck` lanes use `scripts/go-shard.mjs` `moduleRoots()`, not
+  `./...` (scripts/ci-local-plan.mjs:49, 55, 56). Make the same change in `.github/workflows/server.yml` lines 298,
+  501 and 515, and keep `scripts/check-ci-workflow.mjs` consistent. Run `node --test scripts/` and the
+  `check:ci-workflow` script.
+- [ ] Commit each separately.
+
+### Task 4: Release notes, user docs, ci:local, push (controller)
+
+- [ ] `docs/deploy/releases/v0.1.0-gpui13.md`, with no migration. The desktop is unchanged unless other work joins.
+- [ ] `docs/user` on the Bot: songs play back to back with no gap, including on skip.
+- [ ] Whole-branch review (opus) with Review Focus 1 to 5, then one fix wave.
+- [ ] ci:local, push, PR, merge, tag `v0.1.0-gpui13`, release, tell Homelab.
+- [ ] **Needs Jonas:** queue two YouTube tracks with the Bot and listen across the change. Expect no gap, and skip with
+  no gap.
