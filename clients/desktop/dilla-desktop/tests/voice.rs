@@ -4166,6 +4166,66 @@ fn a_tile_that_is_not_heard_says_why(cx: &mut TestAppContext) {
     assert!(word(cx, 4), "unverified stream");
 }
 
+/// Jonas, "show both icons": a person muted and deafened shows mic-off then headphones-off, side by side, in the sidebar
+/// row and on their tile; a person muted only shows mic-off alone. The row's name says both states.
+#[gpui::test]
+fn muted_and_deafened_shows_both_glyphs(cx: &mut TestAppContext) {
+    let mut s = (*state(4)).clone();
+    let both = flags::IN_CALL | flags::SELF_MUTE | flags::SELF_DEAF;
+    let only = flags::IN_CALL | flags::SELF_MUTE;
+    s.voice.place(
+        VOICE,
+        Some(VOICE.0),
+        (0..4u8)
+            .map(|i| VoiceParticipant {
+                user_id: UserId([i; 16]),
+                device_id: DeviceId([100 + i; 16]),
+                flags: match i {
+                    2 => both,
+                    3 => only,
+                    _ => flags::IN_CALL,
+                },
+                own: i == 0,
+            })
+            .collect(),
+    );
+    let people = voice::people(&s, &channel());
+    let by = |i: u8| {
+        people
+            .iter()
+            .find(|p| p.user == UserId([i; 16]))
+            .expect("listed")
+    };
+    assert!(voice::person_state_label(by(2)).ends_with(", muted, deafened"));
+    assert!(voice::person_state_label(by(3)).ends_with(", muted"));
+    let cx = host(cx, Arc::new(s));
+    type Id = fn(u8) -> String;
+    let places: [(&str, Id); 2] = [
+        ("person", |i| UserId([i; 16]).hex()),
+        ("tile", |i| DeviceId([100 + i; 16]).hex()),
+    ];
+    for (place, id) in places {
+        let glyph = |cx: &mut VisualTestContext, name: &str, i: u8| {
+            cx.debug_bounds(selector(format!("voice-{place}-{name}-{}", id(i))))
+        };
+        let mic = glyph(cx, "mic-off", 2).unwrap_or_else(|| panic!("{place}: mic-off"));
+        let ears = glyph(cx, "headphone-off", 2).unwrap_or_else(|| panic!("{place}: headphones"));
+        assert!(
+            mic.right() <= ears.left(),
+            "{place}: mic-off, then headphones-off"
+        );
+        assert!(
+            (mic.center().y - ears.center().y).abs() < gpui::px(1.0),
+            "{place}: side by side"
+        );
+        assert!(glyph(cx, "mic-off", 3).is_some(), "{place}: muted only");
+        assert!(
+            glyph(cx, "headphone-off", 3).is_none(),
+            "{place}: muted only shows one"
+        );
+    }
+}
+
 /// `silentByChoice`: a person who says they are muted and sends no camera or screen is not expected to send a frame, so
 /// their not-heard tile shows the muted glyph alone; an unverified stream keeps its word whoever the person is; a stranger's
 /// stream (an identity that is no device id) has a tile with the unverified word and no name.

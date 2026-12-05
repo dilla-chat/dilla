@@ -1716,6 +1716,52 @@ pub fn moderator_marker(bits: u8) -> Option<(IconName, &'static str)> {
     }
 }
 
+/// A person's own state glyphs, in the danger colour (Jonas, "show both icons"): mic-off when muted, then headphones-off
+/// when deafened, so someone both muted and deafened shows the two side by side in every view.
+pub fn person_glyphs(muted: bool, deafened: bool) -> Vec<IconName> {
+    [
+        (muted, IconName::MicOff),
+        (deafened, IconName::HeadphoneOff),
+    ]
+    .into_iter()
+    .filter_map(|(on, icon)| on.then_some(icon))
+    .collect()
+}
+
+/// The words of a person's own state glyph: "muted" or "deafened".
+fn glyph_words(icon: IconName) -> &'static str {
+    t(if icon == IconName::HeadphoneOff {
+        "voice.state.deafened"
+    } else {
+        "voice.state.muted"
+    })
+}
+
+/// A sidebar person row's accessible name: the name, then each own state its glyphs show ("Ada, muted, deafened"). A
+/// moderator's marker carries its own words in place of the glyphs.
+pub fn person_state_label(p: &Person) -> String {
+    let mut label = person_label(p);
+    if p.moderated == 0 {
+        for icon in person_glyphs(p.muted, p.deafened) {
+            label.push_str(", ");
+            label.push_str(glyph_words(icon));
+        }
+    }
+    label
+}
+
+/// A person's own state glyph (`id` its selector), named with its words.
+fn state_glyph(id: String, icon: IconName) -> AnyElement {
+    div()
+        .id(ElementId::Name(id.clone().into()))
+        .debug_selector(move || id.clone())
+        .a11y(Role::Image, glyph_words(icon))
+        .flex_none()
+        .flex()
+        .child(Icon::new(icon).size(px(m::GLYPH)).color(color::DANGER))
+        .into_any_element()
+}
+
 /// The marker drawn: the glyph in the danger colour, named and tipped with its words so it reads apart from a person's
 /// own mute.
 fn moderator_marker_element(id: String, bits: u8) -> Option<AnyElement> {
@@ -2982,14 +3028,10 @@ fn person_row(p: &Person, nav: Option<RowNav>) -> gpui::Stateful<Div> {
         format!("voice-person-moderated-{}", p.user.hex()),
         p.moderated,
     );
-    let glyph = if marker.is_some() {
-        None
-    } else if p.deafened {
-        Some(IconName::HeadphoneOff)
-    } else if p.muted {
-        Some(IconName::MicOff)
+    let glyphs = if marker.is_some() {
+        Vec::new()
     } else {
-        None
+        person_glyphs(p.muted, p.deafened)
     };
     // An away person (the AFK row): the avatar dimmed, the name in `--fg-2`, and the word "away" where the glyphs go.
     let dim = if person_dimmed(p) { OPACITY_MUTED } else { 1.0 };
@@ -3039,9 +3081,11 @@ fn person_row(p: &Person, nav: Option<RowNav>) -> gpui::Stateful<Div> {
             )
         })
         .when_some(p.screen.then_some(()), |d, ()| d.child(live_tag()))
-        .when_some(glyph, |d, g| {
-            d.child(Icon::new(g).size(px(m::GLYPH)).color(color::DANGER))
-        })
+        .children(
+            glyphs
+                .into_iter()
+                .map(|g| state_glyph(format!("voice-person-{}-{}", g.name(), p.user.hex()), g)),
+        )
         .children(marker)
         // VoiceChannelRow.css `.d-voice-row__state[data-state="away"]`: `--fg-2`, beside the dimmed name.
         .when(p.away, |d| {
@@ -3069,7 +3113,7 @@ fn person_row(p: &Person, nav: Option<RowNav>) -> gpui::Stateful<Div> {
                     &nav.people[nav.index],
                 ))
             };
-            person_row_nav(row.a11y(Role::Button, p.name.clone()), nav)
+            person_row_nav(row.a11y(Role::Button, person_state_label(p)), nav)
         }
         None => row,
     }
@@ -4678,24 +4722,15 @@ fn tile(
         .flex()
         .items_center()
         .gap(px(m::CAPTION_GAP))
-        // CallTile.tsx's stage caption: a share's LIVE tag (the prototype's, §5.6), the mute glyph, the name, then the
-        // three-bar live meter (drawn while speaking; it holds its room otherwise).
+        // CallTile.tsx's stage caption: a share's LIVE tag (the prototype's, §5.6), the mute and deafen glyphs (both when
+        // both, Jonas), the name, then the three-bar live meter (drawn while speaking; it holds its room otherwise).
         .when(live, |d| d.child(live_tag()))
         .children(mod_marker)
-        .when(glyph_deafened, |d| {
-            d.child(
-                Icon::new(IconName::HeadphoneOff)
-                    .size(px(m::GLYPH))
-                    .color(color::DANGER),
-            )
-        })
-        .when(glyph_muted && !glyph_deafened, |d| {
-            d.child(
-                Icon::new(IconName::MicOff)
-                    .size(px(m::GLYPH))
-                    .color(color::DANGER),
-            )
-        })
+        .children(
+            person_glyphs(glyph_muted, glyph_deafened)
+                .into_iter()
+                .map(|g| state_glyph(format!("voice-tile-{}-{}", g.name(), k.device.hex()), g)),
+        )
         // CallTile.tsx `noSound`: a remote screen that carries no sound says so (`--fg-2`, 12px).
         .when(silent, |d| {
             d.child(
@@ -5383,13 +5418,17 @@ fn card(
         .cloned()
         .filter(|_| channel.is_some_and(|c| shows_media(state, c, tile_state)));
     let (muted, deafened) = if own {
-        (state.voice.self_mute, state.voice.self_deaf)
+        (
+            state.voice.self_mute || state.voice.self_deaf,
+            state.voice.self_deaf,
+        )
     } else {
         (
-            p.is_some_and(VoiceParticipant::muted),
+            p.is_some_and(|p| p.muted() || p.deafened()),
             p.is_some_and(VoiceParticipant::deafened),
         )
     };
+    // A deafened person is muted too (they send the mute with it): both glyphs, as everywhere (Jonas).
     // A screen's caption carries no person states, only a remote share's no-sound mark (CallTile.tsx `noSound`).
     let glyphs: Vec<(IconName, gpui::Hsla)> = if k.screen {
         silent

@@ -35,7 +35,8 @@ can take up to 30 seconds." Leaving puts focus back on the voice channel's row i
 
 On a tile, and on a person's line under the channel in the list, what they are doing is shown by small icons on one
 line after the name, in this order: muted (a crossed-out microphone), deafened (crossed-out headphones), camera,
-screen and speaking (a green dot). None has a visible word: each has its name, such as "muted", "deafened", "camera on",
+screen and speaking (a green dot). Someone who is deafened is muted too, so they show both crossed-out icons side by
+side. None has a visible word: each has its name, such as "muted", "deafened", "camera on",
 "sharing screen" or "speaking", as a tooltip when you point at it and for a screen reader. A person with none of them
 is quiet and unmuted. Under a channel in the list, a person's icons sit at the right, with a small gap between two and their right edge in line with the channel row's count.
 
