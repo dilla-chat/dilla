@@ -116,14 +116,29 @@ impl Sync {
             .map(str::to_owned);
         // The desktop wrote the device's prefs already; only the record is this client's.
         let key = VoiceKeys::pref_key(action);
+        let set_ms = now_ms();
         let seq = mark_pending(&self.inner, key);
+        // After the mark: an apply that passed its pending check published its key before this (it publishes under the
+        // pending lock), so the desktop sees this local set as the newer.
+        self.inner.publish(move |s| {
+            let keys = &mut s.voice_prefs.synced_keys;
+            keys.revision += 1;
+            let revision = keys.revision;
+            match action {
+                VoiceAction::Mute => keys.mute.set_here_at = revision,
+                VoiceAction::Deafen => keys.deafen.set_here_at = revision,
+                VoiceAction::PushToTalk => {}
+            }
+        });
         enqueue(
             &self.inner,
-            Job::Record {
+            Job::Record(Record {
                 key: key.to_owned(),
                 value,
-                seq,
-            },
+                set_ms,
+                seq: Some(seq),
+                attempt: 1,
+            }),
         );
     }
 
@@ -356,12 +371,8 @@ fn keys_of(changed: &[u8]) -> Vec<String> {
 
 /// The ordered work of one client: records and applies run one at a time, in the order asked.
 enum Job {
-    /// Record synced preference `key` at `value`, the value a setter wrote; `seq` is its mark in `Applier::pending`.
-    Record {
-        key: String,
-        value: Option<String>,
-        seq: u64,
-    },
+    /// Record a synced preference a setter wrote.
+    Record(Record),
     /// The engine applied a section of `kind`; `changed` is its answer.
     Applied(u8, Vec<u8>),
     /// Apply the settings the core queued (a group appeared).
@@ -385,6 +396,32 @@ pub(crate) struct Applier {
     drain_queued: AtomicBool,
     /// Synced preference changes recorded.
     records: AtomicU64,
+    /// Records the core refused, tried again on the next drain (at most [`RECORD_ATTEMPTS`] tries in all).
+    retry: Mutex<Vec<Record>>,
+}
+
+/// A setter's change of synced preference `key` to `value`, waiting for its record.
+#[derive(Clone)]
+struct Record {
+    key: String,
+    value: Option<String>,
+    /// When the person made it (ms): an entry stamped after it, merged meanwhile, is the newer change and wins.
+    set_ms: u64,
+    /// Its mark in [`Applier::pending`]; `None` for a retry, which marks nothing (a key never stays held back).
+    seq: Option<u64>,
+    /// 1 for the first try.
+    attempt: u32,
+}
+
+/// How many times a record that the core refused is tried (the first try and the retries on later drains).
+const RECORD_ATTEMPTS: u32 = 3;
+
+#[cfg(test)]
+impl Applier {
+    /// The refused records waiting for a drain.
+    pub(crate) fn retries_waiting(&self) -> usize {
+        lock(&self.retry).len()
+    }
 }
 
 /// [`Applier::pending`]: the newest mark per key, and the last mark handed out.
@@ -442,7 +479,7 @@ async fn work(inner: Weak<Inner>, mut rx: mpsc::UnboundedReceiver<Job>) {
             return;
         };
         match job {
-            Job::Record { key, value, seq } => record(&inner, key, value, seq).await,
+            Job::Record(r) => record(&inner, r).await,
             Job::Applied(kind, changed) => applied(&inner, kind, &changed).await,
             Job::Drain => {
                 // Cleared before the read: a group that appears during it queues another drain.
@@ -450,6 +487,11 @@ async fn work(inner: Weak<Inner>, mut rx: mpsc::UnboundedReceiver<Job>) {
                     .sync_applier()
                     .drain_queued
                     .store(false, Ordering::Release);
+                // Records the core refused earlier are tried again first.
+                let retries = std::mem::take(&mut *lock(&inner.sync_applier().retry));
+                for r in retries {
+                    record(&inner, r).await;
+                }
                 drain(&inner).await;
             }
             #[cfg(feature = "testing")]
@@ -460,7 +502,7 @@ async fn work(inner: Weak<Inner>, mut rx: mpsc::UnboundedReceiver<Job>) {
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
@@ -477,6 +519,7 @@ pub(crate) fn write_recorded<E>(
     if !is_synced(key) {
         return write();
     }
+    let set_ms = now_ms();
     let seq = mark_pending(inner, key);
     let written = {
         // Under the lock an apply writes under: the value captured is the one this write left.
@@ -487,11 +530,13 @@ pub(crate) fn write_recorded<E>(
         Ok(value) => {
             enqueue(
                 inner,
-                Job::Record {
+                Job::Record(Record {
                     key: key.to_owned(),
                     value,
-                    seq,
-                },
+                    set_ms,
+                    seq: Some(seq),
+                    attempt: 1,
+                }),
             );
             Ok(())
         }
@@ -502,20 +547,37 @@ pub(crate) fn write_recorded<E>(
     }
 }
 
-/// Records `key` at `value` on the core, off the async workers, and clears its pending mark. A failure is logged by its
-/// code: the preference stays written on this device.
-async fn record(inner: &Arc<Inner>, key: String, value: Option<String>, seq: u64) {
+/// Records a setter's change on the core, off the async workers, and clears its pending mark.
+///
+/// - An entry stamped after the change was made (another device's newer change, merged meanwhile) wins: nothing is
+///   recorded, and that entry's value is applied here instead.
+/// - A refusal by the core is kept and tried again on a later drain, at most [`RECORD_ATTEMPTS`] tries in all; after
+///   the last it is logged by its code once and dropped (the preference stays written here; its next change records
+///   again).
+async fn record(inner: &Arc<Inner>, r: Record) {
     let me = inner.clone();
+    let job = r.clone();
     let recorded = try_core(inner.engine().core(), move |c| {
-        let recorded = record_in(c, &key, value.as_deref());
+        let recorded = record_in(c, &job.key, job.value.as_deref(), job.set_ms);
         // Cleared while the core is held: an apply reads the entry under it, so it sees the record or the mark.
-        clear_pending(&me, &key, seq);
+        if let Some(seq) = job.seq {
+            clear_pending(&me, &job.key, seq);
+        }
         recorded
     })
     .await;
     match recorded {
-        Ok(Ok(true)) => noted_record(inner),
-        Ok(Ok(false)) => {}
+        Ok(Ok(Recorded::Yes)) => noted_record(inner),
+        Ok(Ok(Recorded::No)) => {}
+        Ok(Ok(Recorded::Superseded)) => apply(inner, vec![r.key]).await,
+        // Waits for the next drain (a group seen or joined, sync turned on); nothing loops on it.
+        Ok(Err(_)) if r.attempt < RECORD_ATTEMPTS => {
+            lock(&inner.sync_applier().retry).push(Record {
+                seq: None,
+                attempt: r.attempt + 1,
+                ..r
+            });
+        }
         Ok(Err(e)) => log::warn!("sync: a setting change was not recorded: {}", e.code),
         Err(_) => log::warn!("sync: a setting change was not recorded: E_CORE_POISONED"),
     }
@@ -526,19 +588,33 @@ pub(crate) fn noted_record(inner: &Inner) {
     inner.sync_applier().records.fetch_add(1, Ordering::AcqRel);
 }
 
-/// Records `key` at `value` in the core `c` at the time now, when it syncs, this device syncs and the entry does not
-/// hold that value already (no entry reads as cleared). Whether it was recorded. The appearance setters run it in the
-/// core call that writes their setting.
+/// What [`record_in`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Recorded {
+    Yes,
+    /// Nothing to record: the key does not sync, this device does not sync, or the entry holds the value already.
+    No,
+    /// The entry was stamped after the change was made (another device's newer change): it stays.
+    Superseded,
+}
+
+/// Records `key` at `value`, a change made at `set_ms`, in the core `c`, when it syncs, this device syncs, the entry
+/// does not hold that value already (no entry reads as cleared) and no entry stamped after `set_ms` arrived meanwhile.
+/// The appearance setters run it in the core call that writes their setting.
 pub(crate) fn record_in(
     c: &mut ClientCore,
     key: &str,
     value: Option<&str>,
-) -> Result<bool, ClientError> {
+    set_ms: u64,
+) -> Result<Recorded, ClientError> {
     if !is_synced(key) || !c.k_backup_held()? || c.sync_setting_value(key)?.as_deref() == value {
-        return Ok(false);
+        return Ok(Recorded::No);
     }
-    c.sync_setting_record(key, value, now_ms())?;
-    Ok(true)
+    if c.sync_setting_wall(key)?.is_some_and(|wall| wall > set_ms) {
+        return Ok(Recorded::Superseded);
+    }
+    c.sync_setting_record(key, value, set_ms)?;
+    Ok(Recorded::Yes)
 }
 
 /// What the engine applied (`account_section_apply`'s answer for section `kind`) reaches this client's worker.
@@ -679,16 +755,20 @@ fn apply_key(inner: &Arc<Inner>, key: &str) -> Result<(), String> {
         }
         Change::DeviceKey(action, chord) => {
             drop(core);
-            drop(pending);
+            // Published under the pending lock: a key set here marks its key after this, so its publish comes later.
             inner.publish(move |s| {
                 let keys = &mut s.voice_prefs.synced_keys;
                 keys.revision += 1;
-                match action {
-                    VoiceAction::Mute => keys.mute = Some(chord),
-                    VoiceAction::Deafen => keys.deafen = Some(chord),
-                    VoiceAction::PushToTalk => {}
-                }
+                let revision = keys.revision;
+                let slot = match action {
+                    VoiceAction::Mute => &mut keys.mute,
+                    VoiceAction::Deafen => &mut keys.deafen,
+                    VoiceAction::PushToTalk => return,
+                };
+                slot.value = Some(chord);
+                slot.synced_at = revision;
             });
+            drop(pending);
             None
         }
     };

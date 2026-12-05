@@ -508,6 +508,15 @@ impl ClientCore {
         }
     }
 
+    /// The wall-clock part (ms) of the stamp the synced settings entry `key` holds now; `None`
+    /// with no entry. The client records a change made at a known time only when no entry
+    /// stamped after that time arrived meanwhile.
+    pub fn sync_setting_wall(&self, key: &str) -> Result<Option<u64>, ClientError> {
+        Ok(self
+            .read(|c| entry(c, SETTINGS, key.as_bytes()))?
+            .map(|(wall, _, _)| wall))
+    }
+
     /// Seeds a synced preference this device held before sync was turned on: stored at stamp
     /// `(0, 0)` only when the account has no entry for `key`, so any value set on any device wins
     /// over it; `SETTINGS` becomes dirty. Turning sync on never overwrites the account's settings.

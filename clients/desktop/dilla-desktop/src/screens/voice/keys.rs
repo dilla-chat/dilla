@@ -301,35 +301,50 @@ pub fn apply_synced(
     Ok(())
 }
 
-/// The synced keys each client applied, by [`Client::serial`](dilla_client::Client::serial): its last
-/// [`SyncedKeys::revision`](dilla_client::state::voice_prefs::SyncedKeys) bound.
+/// Per client ([`Client::serial`](dilla_client::Client::serial)) and action, what [`follow_synced`] did with its synced
+/// key slot.
+#[derive(Clone, Copy, Default)]
+struct SlotSeen {
+    /// The slot's `synced_at` bound last.
+    bound: u64,
+    /// A key was set here and the client has not published its record yet: the slot's `set_here_at` then.
+    awaiting: Option<u64>,
+}
+
 #[derive(Default)]
-struct SyncedSeen(std::collections::HashMap<u64, u64>);
+struct SyncedSeen(std::collections::HashMap<(u64, VoiceAction), SlotSeen>);
 impl Global for SyncedSeen {}
 
-/// A client's state carries synced mute and deafen keys newer than the ones bound from it: each is bound
-/// ([`apply_synced`]) once per revision, whatever window shows the state. Nothing is done on a publish that brings none.
+/// Binds the synced mute and deafen keys of a client's state ([`apply_synced`]): each slot only when its value came
+/// after the one bound from it and after the newest key set here (`set_here_at`), so a slot another action's change
+/// republishes never binds again and an older synced key never overrides a key set here. While a key set here waits
+/// for its record to be published ([`set_locally`]), its slot is left alone.
 pub fn follow_synced(
     client: u64,
     keys: &dilla_client::state::voice_prefs::SyncedKeys,
     ptt: Option<String>,
     cx: &mut App,
 ) {
-    let seen = cx
-        .default_global::<SyncedSeen>()
-        .0
-        .entry(client)
-        .or_default();
-    if keys.revision <= *seen {
-        return;
-    }
-    *seen = keys.revision;
-    // A key set here since the newest revision this client published was seen ([`set_locally`]) is the newer one.
-    for (action, chord) in [
+    for (action, slot) in [
         (VoiceAction::Mute, &keys.mute),
         (VoiceAction::Deafen, &keys.deafen),
     ] {
-        if let Some(chord) = chord
+        let seen = cx
+            .default_global::<SyncedSeen>()
+            .0
+            .entry((client, action))
+            .or_default();
+        if let Some(before) = seen.awaiting {
+            if slot.set_here_at <= before {
+                continue;
+            }
+            seen.awaiting = None;
+        }
+        if slot.synced_at <= seen.bound.max(slot.set_here_at) {
+            continue;
+        }
+        seen.bound = slot.synced_at;
+        if let Some(chord) = &slot.value
             && apply_synced(action, chord.as_deref(), ptt.clone(), cx).is_err()
         {
             // D6: the device keeps its own key; no chord is logged.
@@ -338,16 +353,16 @@ pub fn follow_synced(
     }
 }
 
-/// A mute or deafen key was set here (Settings -> Keyboard) while `client`'s state carried synced keys up to
-/// `revision`: those are older than the key set here and are never bound over it (review round 2, minor 2). A newer
-/// revision can only come from a merge after this device's record, whose entry then holds the key set here.
-pub fn set_locally(client: u64, revision: u64, cx: &mut App) {
-    let seen = cx
-        .default_global::<SyncedSeen>()
+/// `action`'s key was set here (Settings -> Keyboard) and recorded through `client`, whose state's slot carried
+/// `set_here_at` then: no synced value of that slot is bound until the client publishes this record (a newer
+/// `set_here_at`), and none older than it after (review round 3: a synced value published just before the record must
+/// not replace the key set here).
+pub fn set_locally(client: u64, action: VoiceAction, set_here_at: u64, cx: &mut App) {
+    cx.default_global::<SyncedSeen>()
         .0
-        .entry(client)
-        .or_default();
-    *seen = (*seen).max(revision);
+        .entry((client, action))
+        .or_default()
+        .awaiting = Some(set_here_at);
 }
 
 /// The push-to-talk check verdicts per chord, against the mute and deafen keys and the keymap's version they were
@@ -726,8 +741,21 @@ mod tests {
         }
     }
 
+    /// A synced key slot at `value`, synced at `synced_at`, last set here at `set_here_at`.
+    fn slot(
+        value: Option<Option<&str>>,
+        synced_at: u64,
+        set_here_at: u64,
+    ) -> dilla_client::state::voice_prefs::SyncedKey {
+        dilla_client::state::voice_prefs::SyncedKey {
+            value: value.map(|v| v.map(Into::into)),
+            synced_at,
+            set_here_at,
+        }
+    }
+
     /// Ruling R20: a mute key synced from another device of the account is bound here and kept in the device's prefs,
-    /// once per revision of the client's synced keys.
+    /// once per value of its slot.
     #[gpui::test]
     fn a_synced_mute_key_rebinds_here(cx: &mut gpui::TestAppContext) {
         cx.update(crate::install);
@@ -736,8 +764,8 @@ mod tests {
         cx.update(|cx| use_device(device.clone(), cx));
         let mut synced = dilla_client::state::voice_prefs::SyncedKeys {
             revision: 1,
-            mute: Some(Some("ctrl-alt-f9".into())),
-            deafen: None,
+            mute: slot(Some(Some("ctrl-alt-f9")), 1, 0),
+            deafen: slot(None, 0, 0),
         };
         cx.update(|cx| follow_synced(7, &synced, None, cx));
         assert_eq!(cx.update(|cx| bound(cx)).mute, "ctrl-alt-f9");
@@ -748,34 +776,74 @@ mod tests {
         );
         let mute = dilla_client::features::voice_prefs::values::MUTE_CHORD;
         assert_eq!(device.get::<String>(mute).as_deref(), Some("ctrl-alt-f9"));
-        // The same revision again binds nothing; a key set here since stays.
+        // The same slot again binds nothing.
         cx.update(|cx| set_key(VoiceAction::Mute, Some("ctrl-alt-f7"), cx))
             .unwrap();
         cx.update(|cx| follow_synced(7, &synced, None, cx));
         assert_eq!(cx.update(|cx| bound(cx)).mute, "ctrl-alt-f7");
-        // A newer revision clearing it brings the default back.
+        // A newer synced value clearing it brings the default back.
         synced.revision = 2;
-        synced.mute = Some(None);
+        synced.mute = slot(Some(None), 2, 0);
         cx.update(|cx| follow_synced(7, &synced, None, cx));
         assert_eq!(cx.update(|cx| bound(cx)).mute, VoiceKeys::DEFAULT_MUTE);
         assert_eq!(device.get::<String>(mute), None);
-        // Review round 2, minor 2: a key set here while the client's state carried revision 3 wins over revision 3,
-        // which this window had not bound yet; a later revision binds.
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Review round 3: a mute key set here is never replaced by an older synced one: neither when another device later
+    /// changes only deafen (the mute slot is republished unchanged), nor by a synced mute published just before this
+    /// device's record of the key set here; a synced mute newer than that record binds.
+    #[gpui::test]
+    fn a_later_deafen_change_leaves_a_locally_set_mute_alone(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let mut synced = dilla_client::state::voice_prefs::SyncedKeys {
+            revision: 3,
+            mute: slot(Some(Some("ctrl-alt-f5")), 3, 0),
+            deafen: slot(None, 0, 0),
+        };
+        cx.update(|cx| follow_synced(7, &synced, None, cx));
+        assert_eq!(cx.update(|cx| bound(cx)).mute, "ctrl-alt-f5");
+        // Mute set here; the client's record (set_here_at 4) is published.
         cx.update(|cx| set_key(VoiceAction::Mute, Some("ctrl-alt-f6"), cx))
             .unwrap();
-        cx.update(|cx| set_locally(7, 3, cx));
-        synced.revision = 3;
-        synced.mute = Some(Some("ctrl-alt-f5".into()));
+        cx.update(|cx| set_locally(7, VoiceAction::Mute, 0, cx));
+        synced.revision = 4;
+        synced.mute.set_here_at = 4;
+        cx.update(|cx| follow_synced(7, &synced, None, cx));
+        // Another device changes only deafen: the mute slot comes again, unchanged.
+        synced.revision = 5;
+        synced.deafen = slot(Some(Some("ctrl-alt-f4")), 5, 0);
+        cx.update(|cx| follow_synced(7, &synced, None, cx));
+        let keys = cx.update(|cx| bound(cx));
+        assert_eq!(keys.mute, "ctrl-alt-f6", "the mute set here stays");
+        assert_eq!(keys.deafen, "ctrl-alt-f4");
+
+        // The narrow race: a synced mute published just before the record of a key set here (synced_at 6, the record
+        // not published yet) is not bound; once the record is published (set_here_at 7), it is older and stays unbound.
+        cx.update(|cx| set_key(VoiceAction::Mute, Some("ctrl-alt-f3"), cx))
+            .unwrap();
+        cx.update(|cx| set_locally(7, VoiceAction::Mute, 4, cx));
+        synced.revision = 6;
+        synced.mute = slot(Some(Some("ctrl-alt-f2")), 6, 4);
         cx.update(|cx| follow_synced(7, &synced, None, cx));
         assert_eq!(
             cx.update(|cx| bound(cx)).mute,
-            "ctrl-alt-f6",
-            "the local set wins"
+            "ctrl-alt-f3",
+            "awaiting the record"
         );
-        synced.revision = 4;
+        synced.revision = 7;
+        synced.mute.set_here_at = 7;
         cx.update(|cx| follow_synced(7, &synced, None, cx));
-        assert_eq!(cx.update(|cx| bound(cx)).mute, "ctrl-alt-f5");
-        let _ = std::fs::remove_dir_all(root);
+        assert_eq!(
+            cx.update(|cx| bound(cx)).mute,
+            "ctrl-alt-f3",
+            "older than the record"
+        );
+        // A synced mute after the record binds.
+        synced.revision = 8;
+        synced.mute = slot(Some(Some("ctrl-alt-f1")), 8, 7);
+        cx.update(|cx| follow_synced(7, &synced, None, cx));
+        assert_eq!(cx.update(|cx| bound(cx)).mute, "ctrl-alt-f1");
     }
 
     /// D6 for synced keys: a synced chord another shortcut, the other voice key or this instance's push-to-talk key uses

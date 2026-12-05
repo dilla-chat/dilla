@@ -1221,3 +1221,117 @@ fn an_applied_setting_with_a_pending_local_record_keeps_the_local_value() {
         "the local change is not reverted"
     );
 }
+
+/// [`client_holding`] on a device that syncs (its store holds K_backup).
+fn syncing_client_holding(
+    rows: &[(&str, &str)],
+) -> (Client, tempfile::TempDir, Arc<Mutex<rusqlite::Connection>>) {
+    let (client, dir, conn) = client_holding(rows);
+    conn.lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO app_meta (k, v) VALUES ('k_backup', ?1)",
+            [[7u8; 32].as_slice()],
+        )
+        .unwrap();
+    (client, dir, conn)
+}
+
+fn wall_ms() -> u64 {
+    u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
+
+/// Review round 3 (minor 2): a change made here is recorded as of when it was made. Another device's change stamped
+/// after it, merged before the queued record ran, wins: nothing is recorded, and its value is applied here.
+#[test]
+fn a_newer_merged_change_wins_over_a_queued_record() {
+    let (client, _dir, conn) = syncing_client_holding(&[]);
+    let core = client.inner.engine().core().clone();
+    let held = core.lock().unwrap();
+    let notify = client.notify();
+    assert!(returns_soon(move || {
+        notify
+            .set_default(crate::features::notify::DefaultChoice::Everything)
+            .unwrap();
+    }));
+    // Merged meanwhile: another device's change, made after this one.
+    conn.lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO app_sync_keys (kind, key, hlc_wall_ms, hlc_counter, value, local) \
+             VALUES (4, CAST('notify.default' AS BLOB), ?1, 0, CAST('nothing' AS BLOB), 0)",
+            [i64::try_from(wall_ms() + 60_000).unwrap()],
+        )
+        .unwrap();
+    drop(held);
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(client.sync().setting_records(), 0, "nothing recorded");
+    assert_eq!(
+        client.prefs().get::<String>("notify.default").as_deref(),
+        Some("nothing"),
+        "the newer change is applied here"
+    );
+}
+
+/// Review round 3 (minor 3): a record the core refuses is not lost: it is tried again on the next drain, and recorded
+/// once the core takes it; one it keeps refusing is dropped after three tries in all.
+#[test]
+fn a_refused_record_is_tried_again_on_the_next_drain() {
+    let (client, _dir, conn) = syncing_client_holding(&[]);
+    let break_store = |on: bool| {
+        let (from, to) = if on {
+            ("app_sync_keys", "app_sync_keys_away")
+        } else {
+            ("app_sync_keys_away", "app_sync_keys")
+        };
+        conn.lock()
+            .unwrap()
+            .execute(&format!("ALTER TABLE {from} RENAME TO {to}"), [])
+            .unwrap();
+    };
+    let drain = || {
+        crate::features::sync::group_joined(&client.inner);
+        client.sync().settled().blocking_recv().unwrap();
+    };
+    break_store(true);
+    client
+        .notify()
+        .set_default(crate::features::notify::DefaultChoice::Everything)
+        .unwrap();
+    client.sync().settled().blocking_recv().unwrap();
+    assert_eq!(client.sync().setting_records(), 0, "refused");
+    assert_eq!(client.inner.sync_applier().retries_waiting(), 1);
+    break_store(false);
+    drain();
+    assert_eq!(client.sync().setting_records(), 1, "recorded on the retry");
+    assert_eq!(client.inner.sync_applier().retries_waiting(), 0);
+
+    // Refused on every try: dropped after the third.
+    break_store(true);
+    client
+        .notify()
+        .set_default(crate::features::notify::DefaultChoice::Nothing)
+        .unwrap();
+    client.sync().settled().blocking_recv().unwrap();
+    drain();
+    assert_eq!(
+        client.inner.sync_applier().retries_waiting(),
+        1,
+        "second try refused"
+    );
+    drain();
+    assert_eq!(
+        client.inner.sync_applier().retries_waiting(),
+        0,
+        "dropped after three"
+    );
+    break_store(false);
+    drain();
+    assert_eq!(client.sync().setting_records(), 1, "nothing more recorded");
+}

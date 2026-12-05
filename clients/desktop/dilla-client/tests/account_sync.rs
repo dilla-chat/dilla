@@ -1040,12 +1040,12 @@ async fn applying_a_synced_setting_does_not_record_it_again() {
             && pref(&b, &mute).as_deref() == Some("1")
             && pref(&b, "notify.default").as_deref() == Some("nothing")
             && pref(&b, "voice.pttChord").as_deref() == Some("ctrl-space")
-            && s.voice_prefs.synced_keys.mute == Some(Some("ctrl-alt-f9".into()))
+            && s.voice_prefs.synced_keys.mute.value == Some(Some("ctrl-alt-f9".into()))
     })
     .await;
     assert_eq!(s.profile.density, DensitySetting::Compact);
     assert_eq!(
-        s.voice_prefs.synced_keys.deafen, None,
+        s.voice_prefs.synced_keys.deafen.value, None,
         "only what was synced"
     );
     b.sync().settled().await.unwrap();
