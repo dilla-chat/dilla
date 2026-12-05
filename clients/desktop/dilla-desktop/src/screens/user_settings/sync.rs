@@ -92,12 +92,30 @@ pub type OpenSync = Rc<dyn Fn(&mut Window, &mut App)>;
 /// The prompt over the shell ([`banner_shown`]): **Turn on sync** runs `open` (the shell opens Settings -> Sync), **Not
 /// now** dismisses it here for good and hands the focus back to the composer.
 pub fn banner(ctx: &SlotCx, open: OpenSync) -> Option<AnyElement> {
-    let prefs = ctx.client.as_ref().map(|c| c.prefs());
-    if !banner_shown(&ctx.state.account.sync, prefs.as_ref()) {
+    banner_for(
+        &ctx.state.account.sync,
+        ctx.client.as_ref().map(|c| c.prefs()),
+        ctx.composer.clone(),
+        open,
+    )
+}
+
+/// Where the prompt's Turn on sync takes the person: Settings -> Sync.
+pub fn open_route() -> crate::router::Route {
+    crate::router::Route::Settings(Some(crate::router::UserSection::Sync))
+}
+
+/// [`banner`] for this device's sync state and instance prefs (`None`: no client) and the composer to hand the focus to.
+pub fn banner_for(
+    sync: &SyncState,
+    prefs: Option<Prefs>,
+    composer: Option<gpui::FocusHandle>,
+    open: OpenSync,
+) -> Option<AnyElement> {
+    if !banner_shown(sync, prefs.as_ref()) {
         return None;
     }
     let prefs = prefs?;
-    let composer = ctx.composer.clone();
     Some(
         tracked_box(
             "banner-sync",
@@ -336,5 +354,78 @@ mod tests {
             "stays dismissed after a restart"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The dismissal is this device's: the core never seeds or records it as a synced setting (its allow-list).
+    #[test]
+    fn the_dismissal_never_syncs() {
+        assert!(!dilla_core::client::synced_setting(BANNER_DISMISSED));
+    }
+
+    /// A window drawing the prompt for `sync` and `prefs`, `open` its Turn on sync.
+    struct BannerHost {
+        sync: SyncState,
+        prefs: Prefs,
+        open: OpenSync,
+    }
+
+    impl gpui::Render for BannerHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use gpui::Styled;
+            gpui::div().size_full().children(banner_for(
+                &self.sync,
+                Some(self.prefs.clone()),
+                None,
+                self.open.clone(),
+            ))
+        }
+    }
+
+    /// T10 review fix 3: the prompt's wiring. Turn on sync runs the shell's opener, which goes to `/settings/sync`; Not now
+    /// keeps the dismissal in this device's prefs and the prompt is gone; a device that syncs never shows it.
+    #[gpui::test]
+    fn the_banner_opens_sync_and_not_now_dismisses_it(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+        cx.update(crate::install);
+        let dir = scratch("banner-wiring");
+        let prefs = Prefs::instance(&dir);
+        let opened = Rc::new(Cell::new(0));
+        let open: OpenSync = {
+            let opened = opened.clone();
+            Rc::new(move |_, _| opened.set(opened.get() + 1))
+        };
+        let (host, vcx) = cx.add_window_view(|_, _| BannerHost {
+            sync: state(SyncStatus::Off),
+            prefs: prefs.clone(),
+            open,
+        });
+        vcx.run_until_parked();
+        assert_eq!(open_route().path(), "/settings/sync");
+        let turn_on = vcx
+            .debug_bounds("banner-sync-line-action")
+            .expect("Turn on sync");
+        vcx.simulate_click(turn_on.center(), gpui::Modifiers::none());
+        assert_eq!(opened.get(), 1, "Turn on sync opens Settings -> Sync");
+        let not_now = vcx
+            .debug_bounds("banner-sync-line-secondary")
+            .expect("Not now");
+        vcx.simulate_click(not_now.center(), gpui::Modifiers::none());
+        vcx.run_until_parked();
+        assert_eq!(prefs.get::<bool>(BANNER_DISMISSED), Some(true));
+        assert!(
+            vcx.debug_bounds("banner-sync").is_none(),
+            "the prompt is gone"
+        );
+        // On a device that syncs (and has not dismissed it) the prompt never shows.
+        let fresh = scratch("banner-on");
+        host.update(vcx, |h, cx| {
+            h.prefs = Prefs::instance(&fresh);
+            h.sync = state(SyncStatus::Idle { last: UNIX_EPOCH });
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("banner-sync").is_none(), "sync is on");
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(fresh);
     }
 }

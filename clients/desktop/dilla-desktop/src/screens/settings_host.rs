@@ -55,7 +55,7 @@ pub enum SettingsEvent {
 }
 
 /// The section's nav glyph (SETTINGS_ICONS).
-fn icon(section: UserSection) -> IconName {
+pub fn icon(section: UserSection) -> IconName {
     match section {
         UserSection::Profile => IconName::User,
         UserSection::Signin => IconName::Lock,

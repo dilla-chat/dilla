@@ -134,18 +134,26 @@ impl RenderOnce for Banner {
                 .w(px(3.0))
                 .bg(accent),
         );
+        // Tests find each action as `<id>-secondary` and `<id>-action`.
+        let name = id.to_string();
         if let Some((label, handler)) = self.secondary {
+            let selector = format!("{name}-secondary");
             root = root.child(
-                div().flex_none().child(
-                    Button::new((id.clone(), "secondary"), label)
-                        .variant(super::button::ButtonVariant::Ghost)
-                        .on_click(handler),
-                ),
+                div()
+                    .debug_selector(move || selector.clone())
+                    .flex_none()
+                    .child(
+                        Button::new((id.clone(), "secondary"), label)
+                            .variant(super::button::ButtonVariant::Ghost)
+                            .on_click(handler),
+                    ),
             );
         }
         if let Some((label, handler)) = self.action {
+            let selector = format!("{name}-action");
             root = root.child(
                 div()
+                    .debug_selector(move || selector.clone())
                     .flex_none()
                     .child(Button::new((id, "action"), label).on_click(handler)),
             );

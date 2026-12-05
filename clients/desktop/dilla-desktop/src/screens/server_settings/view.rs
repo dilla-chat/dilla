@@ -16,7 +16,6 @@ use gpui::{
     IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div,
 };
 
-use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::components::button::{Button, ButtonVariant};
 use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::settings::footer::SettingsFooter;
@@ -161,22 +160,6 @@ pub fn access_change(
 impl gpui::Focusable for ServerSettingsView {
     fn focus_handle(&self, _cx: &App) -> gpui::FocusHandle {
         self.focus.clone()
-    }
-}
-
-/// settings/registry.ts `SETTINGS_ICONS` for the person's own sections.
-fn user_icon(section: UserSection) -> IconName {
-    match section {
-        UserSection::Profile => IconName::User,
-        UserSection::Signin => IconName::Lock,
-        UserSection::Devices => IconName::MonitorSmartphone,
-        UserSection::Sync => IconName::Repeat,
-        UserSection::Appearance => IconName::Palette,
-        UserSection::Notifications => IconName::Bell,
-        UserSection::Voice => IconName::Mic,
-        UserSection::Keyboard => IconName::Keyboard,
-        UserSection::Privacy => IconName::Fingerprint,
-        UserSection::Diagnostics => IconName::Activity,
     }
 }
 
@@ -347,7 +330,7 @@ impl ServerSettingsView {
             .into_iter()
             .map(|s| {
                 NavItem::new(s.id(), crate::screens::settings_host::label(s))
-                    .icon(user_icon(s))
+                    .icon(crate::screens::settings_host::icon(s))
                     .group(t("workspace.group.you"))
             })
             .collect();

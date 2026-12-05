@@ -1828,7 +1828,7 @@ impl Render for ShellView {
             &ctx,
             Rc::new(move |_, cx| {
                 let _ = to_sync.update(cx, |shell, cx| {
-                    shell.navigate(Route::Settings(Some(UserSection::Sync)), cx)
+                    shell.navigate(crate::screens::user_settings::sync::open_route(), cx)
                 });
             }),
         ));
