@@ -24,6 +24,8 @@ server process with the voice calls; they are short-lived and never contain medi
   AFK channel".
 - A phone is never cut. A client on a phone or a coarse pointer reports itself exempt when it
   joins a call, and the server then stops counting that device.
+- The managed Bot is never moved to AFK and never listed as away: it sends no activity reports, so
+  the server never tracks its devices and never marks its account away.
 
 ## How a member becomes away
 

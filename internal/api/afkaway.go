@@ -717,6 +717,9 @@ func (h *Calls) eachUserParticipant(ctx context.Context, devices map[string]bool
 // the boot grace decides.
 func (h *Calls) markAway(ctx context.Context, cid, user id.ID, decided uint64, needConn bool) (bool, error) {
 	ctx = context.WithoutCancel(ctx)
+	if h.isManagedBot(ctx, user) {
+		return false, nil // a managed Bot is never away
+	}
 	h.awayMu.Lock()
 	// The index entry goes in BEFORE the checks: a clear whose lock-free lookup comes after this
 	// point waits for the mark on awayMu and then clears; one whose lookup came before it saw its

@@ -11,6 +11,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
+	botaccess "github.com/dilla-chat/dilla/internal/bot/access"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/clock"
 	"github.com/dilla-chat/dilla/internal/id"
@@ -468,6 +469,14 @@ func (h *Calls) inAFK(ctx context.Context, row store.VoiceSessionRow) bool {
 	return cfg.ChannelID != nil && *cfg.ChannelID == ch.ID
 }
 
+// isManagedBot reports whether user is a managed Bot account. A Bot never sends AFK activity reports,
+// so it is never tracked, swept, moved or marked away. A lookup error counts as not a Bot: the
+// caller keeps the ordinary AFK behaviour. It takes no lock; callers must not hold afkMu.
+func (h *Calls) isManagedBot(ctx context.Context, user id.ID) bool {
+	bot, err := botaccess.IsBotUser(ctx, h.repo, user)
+	return err == nil && bot
+}
+
 // An SFU admission starts the device's timer even if its browser never gets to send
 // the first activity report. A signalling resume keeps the original timer. The AFK channel's own
 // calls are never tracked, and neither is a device that reported itself exempt for this room (R5).
@@ -479,6 +488,9 @@ func (h *Calls) trackAFKAdmission(ctx context.Context, row store.VoiceSessionRow
 	afk := h.inAFK(ctx, row)
 	dv, err := h.repo.GetDevice(ctx, dev)
 	if err != nil {
+		return
+	}
+	if h.isManagedBot(ctx, dv.UserID) {
 		return
 	}
 	h.afkMu.Lock()
