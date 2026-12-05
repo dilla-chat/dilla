@@ -33,6 +33,15 @@ type DrainingPlayback interface {
 	InputErr() error
 }
 
+// StreamHolder is a playback whose publication can be held for the next track (gpui13): HoldStream keeps the stream it
+// plays through published, sending encrypted silence, until the next start joins it, release is called or the
+// publisher's bound passes. ok is false when there is no live stream to hold. release is idempotent. Any started
+// playback of a voice room's publisher holds that room's stream, so a skip while the next track starts can hold it
+// through the track before.
+type StreamHolder interface {
+	HoldStream() (release func(), ok bool)
+}
+
 // TrackStarter composes provider PCM, the bounded Opus encoder, call credentials,
 // MLS epoch source and encrypted LiveKit publisher for one track.
 type TrackStarter interface {
@@ -100,7 +109,14 @@ type Supervisor struct {
 	// replaces or clears it, so a committed pause, stop or skip after R wins. It never starts audio by itself: only R's
 	// hand-off with startPlayback consults it.
 	resumeOwed uint64
+	// holder is the last started playback that can hold its stream (StreamHolder); streamHold is the hold taken for an
+	// advance or a skip, released once the next start returns, or by a stop, pause or close. At most one.
+	holder     StreamHolder
+	streamHold *heldStream
 }
+
+// heldStream is one hold of the room's stream (StreamHolder); its identity tells the start it was taken for.
+type heldStream struct{ release func() }
 
 // TrackRemovedError is an explicit start whose track failed and was removed from the queue and from persistence
 // (v0.1.0-bot2.2): the waiting command answers that it was removed, so no channel notice is sent for it. Playing is
@@ -529,8 +545,14 @@ func (s *Supervisor) applyLocked(ctx context.Context, expected uint64, op Operat
 	switch op.Kind {
 	case OpPause:
 		s.pausePlaybackLocked()
-	case OpStop, OpClear, OpSkip:
+	case OpStop, OpClear:
 		s.closePlaybackLocked()
+	case OpSkip:
+		if !s.state.Paused && s.state.Current != nil {
+			s.closeForNextLocked()
+		} else {
+			s.closePlaybackLocked()
+		}
 	case OpResume:
 		s.resumePlaybackLocked()
 	}
@@ -644,7 +666,12 @@ func (s *Supervisor) applyPersistedSnapshot(ctx context.Context, committed State
 		}
 	}
 	if state.Current == nil || s.state.Current == nil || state.Current.ID != s.state.Current.ID {
-		s.closePlaybackLocked()
+		if (startPlayback || deferStart) && !state.Paused && state.Current != nil && s.state.Current != nil {
+			// A committed skip: the next track starts on the stream the skipped one played through.
+			s.closeForNextLocked()
+		} else {
+			s.closePlaybackLocked()
+		}
 	}
 	s.state, s.revision = cloneState(state), revision
 	s.resumeOwed = 0
@@ -905,6 +932,7 @@ func (s *Supervisor) startLocked(ctx context.Context, explicit bool, budget *sta
 		track := *s.state.Current
 		startCtx, startTimer := withStartTimer(WithPlaybackItem(WithStartAtMS(runCtx, s.state.PositionMS), track.ID, s.restored[track.ID]))
 		startBegan := time.Now()
+		held := s.streamHold
 		s.mu.Unlock()
 		var p Playback
 		var err error
@@ -916,6 +944,11 @@ func (s *Supervisor) startLocked(ctx context.Context, explicit bool, budget *sta
 			p, err = s.starter.Start(startCtx, track)
 		}
 		s.mu.Lock()
+		if held != nil && s.streamHold == held {
+			// The start joined the held stream (the hold's reference went to its track), or it failed, was cancelled
+			// or returned nothing: the hold has done its work either way. A skip during the start took a new one.
+			s.releaseStreamHoldLocked()
+		}
 		if run.interrupted || s.closed || s.state.Paused || s.state.Current == nil || s.state.Current.ID != track.ID {
 			if p != nil {
 				s.mu.Unlock()
@@ -968,6 +1001,9 @@ func (s *Supervisor) startLocked(ctx context.Context, explicit bool, budget *sta
 		go func() { <-p.Done(); cancel() }()
 		s.playback = p
 		s.playingItem = track.ID
+		if holder, ok := p.(StreamHolder); ok {
+			s.holder = holder
+		}
 		s.state.PositionAtMS = time.Now().UnixMilli()
 		go s.monitor(p, budget)
 		return skips, nil
@@ -1218,7 +1254,13 @@ func (s *Supervisor) advanceOnInputEnd(p Playback, budget *startBudget) bool {
 	}
 	logger = logger.With("item_id", s.playingItem, "restored", s.restored[s.playingItem])
 	s.playback, s.draining = nil, p
+	// The next start may be slower than p's tail: the hold keeps the stream published until it joins (gpui13).
+	s.holdStreamLocked()
+	held := s.streamHold
 	skipped := s.advanceLocked(budget, false)
+	if held != nil && s.streamHold == held {
+		s.releaseStreamHoldLocked() // nothing started (the queue ended, a save failed): the hold is not needed
+	}
 	s.idleCheckLocked()
 	s.mu.Unlock()
 	s.reportSkipped(skipped)
@@ -1313,6 +1355,43 @@ func (s *Supervisor) closePlaybackLocked() {
 		_ = p.Close()
 	}
 	s.closeDrainingLocked()
+	s.releaseStreamHoldLocked()
+}
+
+// closeForNextLocked closes the playing and draining tracks for a skip whose next track starts: the stream they play
+// through is held first, so it stays published until the next start joins it (gpui13, ruling R2).
+func (s *Supervisor) closeForNextLocked() {
+	s.holdStreamLocked()
+	held := s.streamHold
+	s.streamHold = nil
+	s.closePlaybackLocked()
+	s.streamHold = held
+}
+
+// holdStreamLocked takes a new hold of the room's stream through the last started playback, replacing the one held
+// (a skip while the next track starts): the publisher takes the new reference before it lets go of the old one. When
+// nothing can be held, the old hold is released.
+func (s *Supervisor) holdStreamLocked() {
+	var release func()
+	ok := false
+	if s.holder != nil {
+		release, ok = s.holder.HoldStream()
+	}
+	old := s.streamHold
+	s.streamHold = nil
+	if ok {
+		s.streamHold = &heldStream{release: release}
+	}
+	if old != nil {
+		old.release()
+	}
+}
+
+func (s *Supervisor) releaseStreamHoldLocked() {
+	if h := s.streamHold; h != nil {
+		s.streamHold = nil
+		h.release()
+	}
 }
 
 // closeDrainingLocked ends the draining track's tail at once (a stop, skip, pause or leave). Close or pause the

@@ -210,6 +210,11 @@ type Pool struct {
 	// track's block, reserved while the current one plays. Both guarded by mu.
 	reserveSem chan struct{}
 	spare      *spareBlock
+
+	// hold keeps stream published across an advance or a skip (stream_hold.go); at most one, guarded by mu. holdAfter is
+	// the clock that bounds it (nil: time.AfterFunc).
+	hold      *streamHold
+	holdAfter func(time.Duration, func()) music.Timer
 }
 
 // RTTStep is how far the room's RTT must move before it is reported again.
@@ -410,14 +415,22 @@ func (p *Pool) startSource(ctx context.Context, call client.Call, boundGroup id.
 	p.startDone = startDone
 	// A track started while the one before it drains (or plays) joins its stream: the feed plays it right after that
 	// one's last sample, on the same publication and sender. The reference keeps the stream published until the track
-	// is attached or its start failed.
+	// is attached or its start failed. A held stream (stream_hold.go) hands this start the hold's reference: the stream
+	// stayed published, sending silence, while the start ran its stages, however long the tail before it was.
 	stream := p.stream
+	var stopHold func()
 	if stream != nil && stream.generation == generation {
-		stream.refs++
+		var adopted bool
+		if stopHold, adopted = p.adoptHoldLocked(stream); !adopted {
+			stream.refs++
+		}
 	} else {
 		stream = nil
 	}
 	p.mu.Unlock()
+	if stopHold != nil {
+		stopHold()
+	}
 	if err := trackCtx.Err(); err != nil {
 		if stream != nil {
 			_ = p.releaseStream(stream, source)
@@ -671,7 +684,7 @@ func (p *Pool) markDead(generation uint64, cause error) {
 			}
 		}
 	}
-	conn, cancel, report := p.markDeadLocked(cause)
+	conn, cancel, report, endHold := p.markDeadLocked(cause)
 	ctx := p.roomCtx
 	p.mu.Unlock()
 	logRoomEnded(ctx, cause)
@@ -679,19 +692,21 @@ func (p *Pool) markDead(generation uint64, cause error) {
 		report()
 	}
 	teardown(conn, cancel)
+	if endHold != nil {
+		endHold()
+	}
 }
 
 // markDeadLocked marks the pool dead and hands back what the caller must tear down once it has
-// released p.mu.
-func (p *Pool) markDeadLocked(cause error) (*poolConnection, context.CancelFunc, func()) {
+// released p.mu. A stream hold ends with the room (endHold): nothing more is published into it.
+func (p *Pool) markDeadLocked(cause error) (conn *poolConnection, cancel context.CancelFunc, report, endHold func()) {
 	p.dead = true
 	p.deadReason = cause
 	p.spare = nil
-	var report func()
 	if errors.Is(cause, ErrPoolIdle) || errors.Is(cause, ErrPoolCallEnded) {
 		report = p.roomEnded
 	}
-	return p.connection, p.roomCancel, report
+	return p.connection, p.roomCancel, report, p.endHoldLocked(p.hold)
 }
 
 func teardown(conn *poolConnection, cancel context.CancelFunc) {
@@ -741,14 +756,14 @@ func (p *Pool) LeaveIdle() error {
 		p.mu.Unlock()
 		return ErrPoolClosed
 	}
-	if p.dead || p.connection == nil || p.active != nil || p.draining != nil || p.connecting || p.connectDone != nil || p.startDone != nil {
+	if p.dead || p.connection == nil || p.active != nil || p.draining != nil || p.hold != nil || p.connecting || p.connectDone != nil || p.startDone != nil {
 		p.mu.Unlock()
 		return nil
 	}
 	// Fix round 1 (I4): the idle check and the dead mark share one critical section, so a Start
 	// that begins after the check finds the pool dead and waits for Reset rather than racing a
 	// disconnect of the room it just reused. The disconnect itself runs outside the lock.
-	conn, cancel, report := p.markDeadLocked(ErrPoolIdle)
+	conn, cancel, report, _ := p.markDeadLocked(ErrPoolIdle) // no hold: checked above
 	ctx := p.roomCtx
 	p.mu.Unlock()
 	logRoomEnded(ctx, ErrPoolIdle)
@@ -825,10 +840,14 @@ func (p *Pool) Close() error {
 	}
 	p.closed, p.dead = true, true
 	p.spare = nil
+	endHold := p.endHoldLocked(p.hold)
 	active, draining, cancel, connectDone, startDone := p.active, p.draining, p.roomCancel, p.connectDone, p.startDone
 	p.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if endHold != nil {
+		endHold()
 	}
 	if draining != nil {
 		_ = draining.Close()
