@@ -957,6 +957,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: ChannelGroupState::default(),
+            private: false,
         };
         let mut state = AppState {
             communities: vec![Community {

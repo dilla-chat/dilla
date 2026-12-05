@@ -1,0 +1,4 @@
+speech.wav: a person saying "Front Center", 1.43 s, 48 kHz mono 16-bit.
+Unchanged copy of alsa-utils' speaker-test sample `Front_Center.wav` (https://github.com/alsa-project/alsa-utils,
+speaker-test/samples), licensed GPL-2.0-or-later like alsa-utils. Used only by dilla-media's tests as a real voiced
+recording for the voice-activity gate (gpui13 Task 7); it is not part of any shipped binary.

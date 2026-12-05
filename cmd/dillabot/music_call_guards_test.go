@@ -134,3 +134,38 @@ func TestCatchUpReadRenewsOnlyAHintedHead(t *testing.T) {
 		t.Fatalf("a renewed head still read: reads=%d", r.remoteReads)
 	}
 }
+
+// gpui13 round 2: a hint that arrives while Watch's subscribe is still on its way to dillad is delivered (the watcher
+// is registered first), exactly once, and nothing is delivered once Watch's stop ran. A stream hold has no tick behind
+// its watch: a lost hint would leave its silence under an epoch a removed member still holds.
+func TestWatchDeliversAHintThatArrivesDuringItsSubscribe(t *testing.T) {
+	installation, group := id.New(), id.New()
+	subscribing, subscribed := make(chan struct{}), make(chan struct{})
+	guards := newMusicCallGuards(installation, musicCallCatchUp{}, musicAdmission{}, func(context.Context, []id.ID) {
+		close(subscribing)
+		<-subscribed
+	})
+	nudges := make(chan struct{}, 4)
+	stopped := make(chan func(), 1)
+	go func() { stopped <- guards.Watch(group, func() { nudges <- struct{}{} }) }()
+	<-subscribing
+	musicSignals.callGroupChanged(installation, group) // the hint lands before the subscribe returned
+	select {
+	case <-nudges:
+	case <-time.After(time.Second):
+		t.Fatal("a hint during the subscribe was lost")
+	}
+	close(subscribed)
+	stop := <-stopped
+	musicSignals.callGroupChanged(installation, group)
+	select {
+	case <-nudges:
+	case <-time.After(time.Second):
+		t.Fatal("a hint after the subscribe was lost")
+	}
+	stop()
+	musicSignals.callGroupChanged(installation, group)
+	if n := len(nudges); n != 0 {
+		t.Fatalf("nudges doubled or after stop = %d, want 0", n)
+	}
+}

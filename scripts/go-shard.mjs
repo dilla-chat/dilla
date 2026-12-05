@@ -352,7 +352,11 @@ async function main(argv) {
     const failed = await runAll(commands, sideBySide);
     return failed === 0 ? 0 : 1;
   }
-  throw new Error('usage: go-shard.mjs plan [SET...] | go-shard.mjs run SET SHARD [--dry-run] -- GO_TEST_FLAGS');
+  if (command === 'roots') {
+    process.stdout.write(`${moduleRoots(ROOT).join(' ')}\n`);
+    return 0;
+  }
+  throw new Error('usage: go-shard.mjs plan [SET...] | go-shard.mjs run SET SHARD [--dry-run] -- GO_TEST_FLAGS | go-shard.mjs roots');
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

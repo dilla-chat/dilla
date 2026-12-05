@@ -175,6 +175,33 @@ fn escape_backs_out_of_create_dialogs(cx: &mut TestAppContext) {
     }
 }
 
+/// A text channel's name is a slug as it is typed into the create dialog.
+#[gpui::test]
+fn the_create_channel_field_slugs_the_name_as_it_is_typed(cx: &mut TestAppContext) {
+    install(cx);
+    let (host, cx) = cx.add_window_view(|_, _| OverlayHost);
+    let community = dilla_client::state::CommunityId([7; 16]);
+    cx.update(|window, cx| {
+        window.activate_window();
+        create::open(
+            Open::CreateChannel {
+                community,
+                parent: None,
+            },
+            cx,
+        );
+    });
+    host.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    cx.simulate_input("Jimbo's Guns");
+    cx.run_until_parked();
+    let typed = cx.update(|window, cx| {
+        let flows = create::flows(window, cx).expect("the create flows");
+        flows.read(cx).channel_name_value(cx)
+    });
+    assert_eq!(typed, "jimbos-guns");
+}
+
 /// Keyboard: a choice of the add-server dialog, taken with Enter, opens its flow in the same overlay.
 #[gpui::test]
 fn add_server_choices_open_their_flows(cx: &mut TestAppContext) {

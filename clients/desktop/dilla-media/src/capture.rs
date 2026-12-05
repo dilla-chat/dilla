@@ -2,7 +2,10 @@
 //! module (echo cancellation against what the speaker plays, gain control, high-pass filter and,
 //! for `Standard`, the standard noise suppressor) and, for `Enhanced`, DeepFilterNet3 after it.
 //! The processed frames go to whoever feeds the call's `NativeAudioSource`
-//! ([`Mic::take_frames`]).
+//! ([`Mic::take_frames`]), each with RNNoise's voice probability for voice activity ([`crate::voice`]): of the processed
+//! frame for `Off` and `Standard`, of the frame ahead of DeepFilterNet3 for `Enhanced`: after the audio processing
+//! module (echo cancellation, gain control, high-pass filter, no suppressor), as the web client's deepfilter-worker.ts
+//! took it on the browser's capture with its echo cancellation and gain control and without noise suppression.
 //!
 //! The device callback is real-time: it only writes the samples into a preallocated SPSC
 //! [`Ring`] (a full ring drops them: a stalled worker never blocks the callback). The worker
@@ -29,6 +32,7 @@ use crate::apm::{Apm, ApmFlags};
 use crate::devices::{self, AudioHost, DeviceId, Running};
 use crate::noise::{FRAME_SAMPLES, ModelLoader, NoiseMode, NoiseProcessor, embedded_model};
 use crate::ring::Ring;
+use crate::voice::{MicFrame, Voice, VoiceDetector};
 
 /// Capacity of the device-to-worker ring: 1 s. Beyond it new samples are dropped (the worker fell
 /// behind) rather than the delay growing.
@@ -72,7 +76,7 @@ enum Msg {
 
 pub struct Mic {
     ctl: mpsc::Sender<Msg>,
-    frames: Option<Receiver<Vec<i16>>>,
+    frames: Option<Receiver<MicFrame>>,
     events: Option<UnboundedReceiver<MediaEvent>>,
     mode: Arc<Mutex<NoiseMode>>,
     worker: Option<JoinHandle<()>>,
@@ -81,7 +85,7 @@ pub struct Mic {
 struct Worker {
     config: CaptureConfig,
     ctl: mpsc::Sender<Msg>,
-    frames: tokio::sync::mpsc::Sender<Vec<i16>>,
+    frames: tokio::sync::mpsc::Sender<MicFrame>,
     events: UnboundedSender<MediaEvent>,
     mode: Arc<Mutex<NoiseMode>>,
     generation: u64,
@@ -91,6 +95,7 @@ struct Worker {
     dfn: Option<NoiseProcessor>,
     dfn_failed: bool,
     pending: Vec<i16>,
+    voice: VoiceDetector,
 }
 
 impl Worker {
@@ -177,10 +182,16 @@ impl Worker {
         while self.pending.len() >= FRAME_SAMPLES {
             let mut frame: Vec<i16> = self.pending.drain(..FRAME_SAMPLES).collect();
             // A frame that cannot be processed is silenced: never the raw microphone.
-            if let Err(e) = self.config.apm.process_capture(&mut frame) {
+            let processed = self.config.apm.process_capture(&mut frame);
+            if let Err(e) = &processed {
                 log::warn!("dilla-media: capture processing: {e}");
                 frame.fill(0);
-            } else if let Some(dfn) = &mut self.dfn
+            }
+            // Enhanced: the voice probability of the frame ahead of DeepFilterNet3, whose own delay is the lookahead
+            // (lookahead-gate.ts).
+            let ahead = self.dfn.is_some().then(|| self.voice.probability(&frame));
+            if processed.is_ok()
+                && let Some(dfn) = &mut self.dfn
                 && let Err(e) = dfn.process(&mut frame)
             {
                 // `process` silenced the frame.
@@ -190,7 +201,19 @@ impl Worker {
                     self.event(MediaEvent::EnhancedFailed);
                 }
             }
-            if self.frames.try_send(frame).is_err() {
+            let voice = match ahead {
+                Some(p) => Voice::Ahead(p),
+                // Off and Standard: the probability of the frame that is sent (rnnoise-worklet.ts).
+                None => Voice::Frame(self.voice.probability(&frame)),
+            };
+            if self
+                .frames
+                .try_send(MicFrame {
+                    samples: frame,
+                    voice,
+                })
+                .is_err()
+            {
                 log::debug!("dilla-media: a microphone frame dropped (consumer behind)");
             }
         }
@@ -269,6 +292,7 @@ impl Mic {
                     dfn: None,
                     dfn_failed: false,
                     pending: Vec::with_capacity(2 * FRAME_SAMPLES),
+                    voice: VoiceDetector::new(),
                 };
                 let opened = worker.open(device.as_ref()).map(|()| worker.set_mode(mode));
                 let failed = opened.is_err();
@@ -295,8 +319,8 @@ impl Mic {
         *self.mode.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// The processed 10 ms frames (48 kHz mono), once.
-    pub fn take_frames(&mut self) -> Option<Receiver<Vec<i16>>> {
+    /// The processed 10 ms frames (48 kHz mono) with their voice probability, once.
+    pub fn take_frames(&mut self) -> Option<Receiver<MicFrame>> {
         self.frames.take()
     }
 

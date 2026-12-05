@@ -2,7 +2,7 @@
 
 Use the command composer to run a built-in or managed bot action. In a community
 channel, type `/` at the start of the message box to open the command picker. Pick
-an entry, then fill its inline chips. The list groups commands as Built-in and Bot,
+an entry, then fill its inline chips; a field you are typing in shows a blinking cursor (a steady one with reduced motion). The list groups commands as Built-in and Bot,
 with an icon and description for every available command. Required fields and permissions are checked
 before you send. Start typing to filter entries; use Up/Down to move, Enter or Tab
 to select, and Escape to close the list or leave command mode while keeping your

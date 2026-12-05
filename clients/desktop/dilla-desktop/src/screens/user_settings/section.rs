@@ -19,7 +19,7 @@ use dilla_desktop_ui::components::action_menu::MenuItem;
 use dilla_desktop_ui::components::banner::{Banner, BannerTone};
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
-use dilla_desktop_ui::components::dialog::{Dialog, InitialFocus};
+use dilla_desktop_ui::components::dialog::{Dialog, DialogKind, InitialFocus};
 use dilla_desktop_ui::components::settings::frame::section_header;
 use dilla_desktop_ui::components::settings::frame::{FIELD_AIR, SECTION_GAP};
 use dilla_desktop_ui::components::settings::row::GroupPosition;
@@ -760,7 +760,7 @@ impl UserSettings {
             .into_any_element()
     }
 
-    fn dialogs(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn dialogs(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let this = cx.entity();
         let close = {
             let this = this.clone();
@@ -778,7 +778,8 @@ impl UserSettings {
             &self.rename,
         )
         .hint(t("devices.renameBody"))
-        .note(t("devices.renameServerReads"));
+        .note(t("devices.renameServerReads"))
+        .hint_width(DialogKind::Confirm.body_width(f32::from(window.viewport_size().width)));
         if let Some(error) = &self.rename_error {
             field = field.error(error.clone());
         }
@@ -838,6 +839,7 @@ impl UserSettings {
         };
         let subject = self.subject(subject_id);
         out.push(self.recovery_key_dialog(
+            window,
             KeyDialog {
                 ids: [
                     "devices-key-dialog",
@@ -891,12 +893,18 @@ impl UserSettings {
     /// KeyDialog.tsx: a form dialog (Close in its footer beside the confirm action, which is aria-disabled while the key is
     /// not whole), its body the subject, the text, a refusal and the recovery-key field with its length count. The typed
     /// key is read only when the action is confirmed, into `Zeroizing`; closing empties the field.
-    pub(super) fn recovery_key_dialog(&self, d: KeyDialog, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn recovery_key_dialog(
+        &self,
+        window: &Window,
+        d: KeyDialog,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let this = cx.entity();
         let [dialog_id, field_id, banner_id, confirm_id] = d.ids;
         let mut key_field = TextField::new(field_id, t("devices.keyLabel"), &self.key)
             .frame(KEY_FIELD)
-            .hint(self.key_entry.hint());
+            .hint(self.key_entry.hint())
+            .hint_width(DialogKind::Confirm.body_width(f32::from(window.viewport_size().width)));
         if let Some(e) = self.key_entry.field_error {
             key_field = key_field.error(t(e));
         }
@@ -964,8 +972,8 @@ impl Render for UserSettings {
             _ => div().into_any_element(),
         };
         let dialogs = match self.which {
-            UserSection::Devices => self.dialogs(cx),
-            UserSection::Sync => vec![self.sync_dialog(cx)],
+            UserSection::Devices => self.dialogs(window, cx),
+            UserSection::Sync => vec![self.sync_dialog(window, cx)],
             _ => Vec::new(),
         };
         div()

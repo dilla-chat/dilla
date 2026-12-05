@@ -2451,6 +2451,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: ChannelGroupState::Active,
+            private: false,
         };
         s.channels = vec![
             channel(1, 0, 0, "general"),

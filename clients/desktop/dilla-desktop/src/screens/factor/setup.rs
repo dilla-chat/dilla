@@ -28,7 +28,7 @@ use dilla_desktop_ui::components::banner::BannerTone;
 use dilla_desktop_ui::components::button::{Button, ButtonVariant};
 use dilla_desktop_ui::components::check_list::check_box;
 use dilla_desktop_ui::components::choice_cards::{ChoiceCardOption, ChoiceCards};
-use dilla_desktop_ui::components::dialog::Dialog;
+use dilla_desktop_ui::components::dialog::{Dialog, DialogKind};
 use dilla_desktop_ui::components::factor::{CodeList, code_list_columns, copy_text};
 use dilla_desktop_ui::components::onboarding::frame::{BodyParagraph, Part};
 use dilla_desktop_ui::components::qr_code::QrCode;
@@ -832,6 +832,7 @@ impl FactorSetupView {
     fn body(
         &mut self,
         density: Density,
+        dialog_width: f32,
         cx: &mut Context<Self>,
     ) -> (Vec<Part>, Option<Action>, Vec<AnyElement>) {
         let instance = self.instance.name.clone();
@@ -1047,6 +1048,9 @@ impl FactorSetupView {
                 let mut field =
                     TextField::new("factor-passkey-name", t("factor.passkey.name"), &self.name)
                         .hint(t("factor.passkey.nameHint"));
+                if embedded {
+                    field = field.hint_width(dialog_width);
+                }
                 if let Some(e) = self.name_error {
                     field = field.error(t(e));
                 }
@@ -1136,7 +1140,11 @@ fn push_part(body: &mut Vec<Part>, part: impl IntoElement + 'static) {
 impl Render for FactorSetupView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = self.title();
-        let (body, action, below) = self.body(Density::of(window, cx), cx);
+        let (body, action, below) = self.body(
+            Density::of(window, cx),
+            DialogKind::Form.body_width(f32::from(window.viewport_size().width)),
+            cx,
+        );
         let banner = self.problem.clone().map(|p| (BannerTone::Danger, p));
         if self.embedded() {
             let close_label = if self.step == Step::Codes {

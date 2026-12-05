@@ -1136,6 +1136,7 @@ fn seat_alice_with_bob_sending(
         rt,
         room_closes,
         dilla_media::gate::InputConfig::OPEN,
+        NoiseMode::Off,
         move |n| match alice_tone {
             Some(hz) => (0..FRAME_SAMPLES)
                 .map(|i| {
@@ -1154,6 +1155,7 @@ fn seat_alice_with_bob_from(
     rt: &tokio::runtime::Runtime,
     room_closes: dilla_media::RoomCloses,
     input: dilla_media::gate::InputConfig,
+    noise: NoiseMode,
     mut source: impl FnMut(usize) -> Vec<i16> + Send + 'static,
 ) -> (dilla_media::Call, support::live::Peer, support::live::Host) {
     let host = support::live::start_host();
@@ -1192,10 +1194,7 @@ fn seat_alice_with_bob_from(
             },
             feed as std::sync::Arc<dyn EpochKeys>,
             dilla_media::CallOptions {
-                mic: dilla_media::Mic::Pcm {
-                    frames,
-                    noise: NoiseMode::Off,
-                },
+                mic: dilla_media::Mic::Pcm { frames, noise },
                 playout: false,
                 key_timeout: Duration::from_secs(30),
                 room_closes,
@@ -1368,11 +1367,33 @@ fn leaving_while_the_publisher_renegotiates_releases_every_frame_transformer() {
     }
 }
 
-/// Task 7 (live bugs; Jonas: "Why send at all?"): a keyboard in a quiet room stays under the gate's line, the gate sends
-/// silence, and the Opus encoder's DTX sends that silence as zero-byte frames, which leave no packet: in 3 s only the
-/// sealed comfort-noise frames (Chromium's DTX measured 4.7 a second, docs/spikes/2026-10-opus-sdp.md; the
-/// bound is 10 a second, against 50 without DTX). Speech then goes out at once at the full rate, and Bob, whose receive
-/// path is the one alpha.9 to alpha.11 ship, hears it after the gap with no frame refused. Counters only, never audio.
+/// The voice in tests/data/speech.wav (a person saying "Front Center", 48 kHz mono 16-bit; its licence beside it), as
+/// 10 ms frames.
+fn speech_frames() -> Vec<Vec<i16>> {
+    let wav = include_bytes!("data/speech.wav");
+    assert_eq!(&wav[36..40], b"data", "a plain 44-byte WAV header");
+    let samples: Vec<i16> = wav[44..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
+        .collect();
+    samples
+        .as_chunks::<FRAME_SAMPLES>()
+        .0
+        .iter()
+        .map(|f| f.to_vec())
+        .collect()
+}
+
+/// gpui13 Task 7 (Jonas, live on 2026-12-05: "we hear noise from the keyboards without the other person lighting up as
+/// sending. We shouldnt send all the time"), and before it Task 7 of the live bugs ("Why send at all?"): with Settings ->
+/// Voice's defaults (voice activity, the automatic line, 100 %, Lightweight: `call_options(VoiceValues::default())`)
+/// typing in a quiet room is not sent, though each key click is far over the level line and they come faster than its
+/// hold. Only a voice opens the microphone, as RNNoise's voice probability did in the web client. The silence leaves
+/// as the Opus encoder's DTX: zero-byte frames, which carry no packet, and its sealed comfort-noise frames (Chromium's
+/// DTX measured 4.7 a second, docs/spikes/2026-10-opus-sdp.md), which Bob decodes to nothing audible. Then a real voice
+/// is sent and Bob hears it, with no frame refused. Counters and levels only, never audio.
 #[test]
 #[ignore = "needs dillad with its SFU: target/dilla-testhost and the wasi core"]
 fn a_closed_gate_sends_no_audio_and_speech_resumes() {
@@ -1382,44 +1403,53 @@ fn a_closed_gate_sends_no_audio_and_speech_resumes() {
     let rt = call_runtime();
     let speaking = Arc::new(AtomicBool::new(false));
     let (count_tx, mut count) = tokio::sync::watch::channel(0usize);
+    let speech = speech_frames();
     let source = {
         let speaking = speaking.clone();
         let mut seed = 0x9e37_79b9u32;
-        // White noise at `db` dBFS RMS.
-        let mut noise = move |db: f32| -> Vec<i16> {
-            let peak = 10f32.powf(db / 20.0) * 3f32.sqrt() * 32767.0;
-            (0..FRAME_SAMPLES)
-                .map(|_| {
-                    seed ^= seed << 13;
-                    seed ^= seed >> 17;
-                    seed ^= seed << 5;
-                    ((seed as f32 / u32::MAX as f32 * 2.0 - 1.0) * peak) as i16
-                })
-                .collect()
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32 * 2.0 - 1.0
         };
+        let mut spoken = 0usize;
         move |n: usize| {
             count_tx.send_replace(n);
             if speaking.load(Ordering::SeqCst) {
-                (0..FRAME_SAMPLES)
-                    .map(|i| {
-                        let t = (n * FRAME_SAMPLES + i) as f64 / f64::from(RATE);
-                        ((t * 440.0 * std::f64::consts::TAU).sin() * 8000.0) as i16
-                    })
-                    .collect()
-            } else if n % 15 == 7 {
-                // A key click: 10 ms at -50 dB, under the line the room sets (-45 dB).
-                noise(-50.0)
-            } else {
-                noise(-60.0)
+                let frame = speech[spoken % speech.len()].clone();
+                spoken += 1;
+                return frame;
             }
+            // The room: white noise at -60 dBFS RMS.
+            let room = 10f32.powf(-60.0 / 20.0) * 3f32.sqrt() * 32767.0;
+            let mut frame: Vec<f32> = (0..FRAME_SAMPLES).map(|_| next() * room).collect();
+            // Every 120 ms a key click: 2.5 ms peaking near -10 dBFS, dying away.
+            if n % 12 == 5 {
+                let peak = 10f32.powf(-10.0 / 20.0) * 32767.0;
+                for (i, s) in frame.iter_mut().skip(144).take(120).enumerate() {
+                    let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+                    *s += sign * (0.5 + 0.5 * next().abs()) * peak * (-(i as f32) / 40.0).exp();
+                }
+            }
+            frame
+                .into_iter()
+                .map(|x| x.clamp(-32768.0, 32767.0) as i16)
+                .collect()
         }
     };
-    let vad = dilla_media::gate::InputConfig {
+    // `call_options(VoiceValues::default())`: voice activity on the automatic line at 100 %, Lightweight noise.
+    let defaults = dilla_media::gate::InputConfig {
         gain: 1.0,
         gate: dilla_media::gate::SensitivityConfig::default(),
     };
-    let (call, mut bob, _host) =
-        seat_alice_with_bob_from(&rt, dilla_media::RoomCloses::default(), vad, source);
+    let (call, mut bob, _host) = seat_alice_with_bob_from(
+        &rt,
+        dilla_media::RoomCloses::default(),
+        defaults,
+        NoiseMode::Standard,
+        source,
+    );
     let a_dev = call.identity();
     // Waits until Alice's microphone has given `frames` more frames (10 ms each, at its own pace).
     let mut wait = |frames: usize| {
@@ -1432,31 +1462,60 @@ fn a_closed_gate_sends_no_audio_and_speech_resumes() {
         });
     };
     let sealed = |call: &dilla_media::Call| call.stats().encrypted.values().sum::<u64>();
+    let received = |bob: &mut support::live::Peer| {
+        let s = bob.stats();
+        s["media"]["opened"].as_object().map_or(0, |o| {
+            o.values()
+                .filter_map(serde_json::Value::as_u64)
+                .sum::<u64>()
+        })
+    };
+    let audible = |bob: &mut support::live::Peer| {
+        bob.send("edges");
+        let e = bob.next("edges", Duration::from_secs(5));
+        e["edges"].as_array().map_or(0, |a| {
+            a.iter()
+                .filter(|e| e["device"] == a_dev.as_str() && e["audible"] == true)
+                .count()
+        })
+    };
 
-    // The gate has closed and the encoder settled into DTX; then 3 s of keyboard.
+    // The room measured and the encoder settled; then 3 s of typing.
     wait(100);
+    bob.send("listen");
+    bob.next("listening", Duration::from_secs(5));
     let (before, empty_before) = (sealed(&call), call.stats().empty_send);
+    let opened_before = received(&mut bob);
     wait(300);
-    let quiet = sealed(&call) - before;
+    let typed = sealed(&call) - before;
     let empty = call.stats().empty_send - empty_before;
-    assert!(
-        quiet <= 30,
-        "{quiet} audio frames sent in 3 s of a closed gate"
+    let opened = received(&mut bob) - opened_before;
+    let heard_typing = audible(&mut bob);
+    eprintln!(
+        "typing, 3 s: Alice sealed {typed} and sent {empty} zero-byte frames; Bob opened {opened}, {heard_typing} audible"
     );
-    assert!(empty >= 100, "the encoder's zero-byte DTX frames: {empty}");
+    // Every frame is DTX: a zero-byte frame (no packet: Bob never sees it) or a comfort-noise frame, which Bob decodes
+    // to nothing audible. At most 10 comfort-noise frames a second, so at least 80 % of the 150 Opus frames carry no
+    // packet at all.
+    assert!(
+        typed <= 30,
+        "{typed} audio frames sealed in 3 s of typing: more than DTX's comfort noise"
+    );
+    assert!(empty >= 120, "{empty} zero-byte frames in 3 s of typing");
+    assert!(
+        opened <= 30,
+        "Bob received {opened} frames in 3 s of typing"
+    );
+    assert_eq!(heard_typing, 0, "Bob decoded typing with content");
 
-    // Speech: sent at the full rate from the switch on, and Bob hears it after the gap. In 2 s of speech the encoder
-    // sees all of it but what is still on its way: the source's 100 ms queue, the gate's 10 ms lookahead and one 20 ms
-    // Opus frame, so at least (2000 - 130) / 20 frames are sealed.
+    // A voice: sent, and Bob hears it with no frame refused.
     speaking.store(true, Ordering::SeqCst);
     let before = sealed(&call);
-    wait(200);
-    let speech = sealed(&call) - before;
-    eprintln!(
-        "sealed audio frames: {quiet} in 3 s of keyboard ({empty} zero-byte), {speech} in 2 s of speech"
-    );
-    assert!(speech >= 93, "{speech} audio frames sent in 2 s of speech");
-    support::live::hears(&mut bob, &a_dev, 440.0, Duration::from_secs(10));
+    wait(300);
+    let spoken = sealed(&call) - before;
+    eprintln!("speech, 3 s: Alice sealed {spoken}");
+    assert!(spoken >= 45, "{spoken} audio frames sent in 3 s of speech");
+    assert!(audible(&mut bob) > 0, "Bob heard no voice");
     let stats = bob.stats();
     assert_eq!(
         support::live::failed(&stats),

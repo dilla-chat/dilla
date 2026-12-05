@@ -2877,6 +2877,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: Default::default(),
+            private: false,
         });
         let member = |user: u8, name: &str, kind: u8| Member {
             user_id: UserId([user; 16]),
@@ -3463,6 +3464,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: Default::default(),
+            private: false,
         });
         s.members
             .insert(community, vec![person(1, "Ada"), person(2, "Bo")]);
@@ -3702,6 +3704,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: Default::default(),
+            private: false,
         };
         let state = Arc::new(s);
         let built = book_builds();

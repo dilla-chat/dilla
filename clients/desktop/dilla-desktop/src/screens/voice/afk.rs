@@ -112,6 +112,97 @@ impl AfkTracker {
     }
 }
 
+/// How long an AFK move's notice stays on the stage when nothing else clears it.
+pub const NOTICE_SHOWN: Duration = Duration::from_secs(10);
+
+/// A move's notice, as the client keys it: its community and the seq of the read that announced it.
+pub type NoticeKey = (CommunityId, u64);
+
+/// What the voice area does with the move's notice after a state ([`NoticeLife::follow`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeStep {
+    /// Nothing: no notice, or one already seen and still live.
+    Keep,
+    /// A new move: its [`NOTICE_SHOWN`] clock starts, and [`expired`] ends it.
+    Arm(NoticeKey),
+    /// This device joined a call, or came back from AFK: the notice is over.
+    Clear,
+}
+
+/// Whether the notice is still `key`'s: the tick of its clock then clears it (a newer move has its own clock).
+pub fn expired(state: &AppState, key: NoticeKey) -> bool {
+    state
+        .ring
+        .afk_notice
+        .as_ref()
+        .is_some_and(|n| (n.community, n.seq) == key)
+}
+
+/// One window's view of the move's notice: which move it has seen, and whether the person was away then, so that a
+/// return is told from a move that never put them away.
+#[derive(Debug, Default)]
+pub struct NoticeLife {
+    seen: Option<NoticeKey>,
+    was_away: bool,
+    /// The last state had this device in a call: only a join after that (not a call the move landed in) clears.
+    was_in_call: bool,
+    /// The seen move's clock was started.
+    armed: bool,
+    /// No join has followed the seen move yet: one into its destination is the move's own.
+    move_join_open: bool,
+}
+
+impl NoticeLife {
+    /// `active`: the window has the focus. The clock starts only then, so a move that lands while the app is in the
+    /// background is still up when the person comes back.
+    pub fn follow(&mut self, state: &AppState, active: bool) -> NoticeStep {
+        let in_call = state.voice.in_call();
+        let joined = in_call && !self.was_in_call;
+        self.was_in_call = in_call;
+        let Some(n) = state.ring.afk_notice.as_ref() else {
+            self.seen = None;
+            self.was_away = false;
+            self.armed = false;
+            return NoticeStep::Keep;
+        };
+        let away = state
+            .account
+            .user_id
+            .is_some_and(|u| state.ring.is_away(n.community, u));
+        let key = (n.community, n.seq);
+        if self.seen != Some(key) {
+            self.seen = Some(key);
+            self.was_away = away;
+            self.armed = false;
+            self.move_join_open = true;
+        } else {
+            // The first join into where the move put this device (the client follows a moderator's move into the room)
+            // is part of the move; any other join is the person's.
+            let own_join = joined && {
+                let part_of_move = self.move_join_open
+                    && state.voice.call.channel.is_some_and(|c| {
+                        state
+                            .ring
+                            .afk
+                            .get(&n.community)
+                            .is_some_and(|s| s.moved_to == Some(c) || s.channel == Some(c))
+                    });
+                self.move_join_open = false;
+                !part_of_move
+            };
+            if own_join || (self.was_away && !away) {
+                return NoticeStep::Clear;
+            }
+            self.was_away |= away;
+        }
+        if active && !self.armed {
+            self.armed = true;
+            return NoticeStep::Arm(key);
+        }
+        NoticeStep::Keep
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,6 +241,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: ChannelGroupState::Unsupported,
+            private: false,
         }
     }
 
@@ -284,5 +376,195 @@ mod tests {
         assert_eq!(k.follow(None, at(t0, 3)), None);
         assert_eq!(k.input(true, at(t0, 3)), None, "no call, no report");
         assert_eq!(k.follow(Some(t(OTHER)), at(t0, 4)), Some(t(OTHER)));
+    }
+
+    // ---- the AFK move's notice shows once (Task 12) ----
+
+    const USER: dilla_client::state::UserId = dilla_client::state::UserId([55; 16]);
+
+    /// A state that says this device was moved: a notice of `seq`, this user away in the community or not.
+    fn moved(seq: u64, away: bool) -> AppState {
+        use dilla_client::state::ring::{AfkNotice, Away};
+        let mut s = AppState::default();
+        s.account.user_id = Some(USER);
+        s.ring.afk.insert(
+            COMMUNITY,
+            AfkSnapshot {
+                channel: Some(AFK),
+                away: if away {
+                    vec![Away {
+                        user: USER,
+                        since: 1,
+                    }]
+                } else {
+                    Vec::new()
+                },
+                ..AfkSnapshot::default()
+            },
+        );
+        s.ring.afk_notice = Some(AfkNotice {
+            community: COMMUNITY,
+            channel: Some(AFK),
+            reason: 1,
+            seq,
+        });
+        s
+    }
+
+    #[test]
+    fn a_move_arms_its_ten_second_clock_once() {
+        let mut life = NoticeLife::default();
+        assert_eq!(life.follow(&AppState::default(), true), NoticeStep::Keep);
+        let s = moved(3, true);
+        assert_eq!(life.follow(&s, true), NoticeStep::Arm((COMMUNITY, 3)));
+        assert_eq!(
+            life.follow(&s, true),
+            NoticeStep::Keep,
+            "the same move again"
+        );
+        assert_eq!(NOTICE_SHOWN, Duration::from_secs(10));
+        // The clock's tick clears the move it was armed for, and no other.
+        assert!(expired(&s, (COMMUNITY, 3)));
+        assert!(!expired(&s, (COMMUNITY, 2)), "an older move's clock");
+        assert!(
+            !expired(&AppState::default(), (COMMUNITY, 3)),
+            "already gone"
+        );
+    }
+
+    #[test]
+    fn joining_a_call_clears_the_notice() {
+        let mut life = NoticeLife::default();
+        let mut s = moved(1, false);
+        assert_eq!(life.follow(&s, true), NoticeStep::Arm((COMMUNITY, 1)));
+        s.voice.call.phase = CallPhase::Joining;
+        assert_eq!(life.follow(&s, true), NoticeStep::Clear);
+    }
+
+    #[test]
+    fn a_notice_that_lands_in_a_call_stays_until_a_fresh_join() {
+        let mut life = NoticeLife::default();
+        let mut s = moved(1, false);
+        s.voice.call.phase = CallPhase::In;
+        assert_eq!(life.follow(&AppState::default(), true), NoticeStep::Keep);
+        assert_eq!(
+            life.follow(&s, true),
+            NoticeStep::Arm((COMMUNITY, 1)),
+            "a moderator's move that rejoins a call is still said"
+        );
+        assert_eq!(life.follow(&s, true), NoticeStep::Keep, "still in the call");
+        s.voice.call.phase = CallPhase::Idle;
+        assert_eq!(
+            life.follow(&s, true),
+            NoticeStep::Keep,
+            "the call tore down"
+        );
+        s.voice.call.phase = CallPhase::Joining;
+        assert_eq!(life.follow(&s, true), NoticeStep::Clear, "a fresh join");
+    }
+
+    #[test]
+    fn the_join_a_moderator_s_move_makes_is_part_of_the_move() {
+        const ROOM: ChannelId = ChannelId([6; 16]);
+        let mut life = NoticeLife::default();
+        let mut s = moved(1, false);
+        s.ring.afk.get_mut(&COMMUNITY).unwrap().moved_to = Some(ROOM);
+        assert_eq!(life.follow(&s, true), NoticeStep::Arm((COMMUNITY, 1)));
+        // The client follows the move: the call ended, the read landed, and it joins the room.
+        s.voice.call.phase = CallPhase::Joining;
+        s.voice.call.channel = Some(ROOM);
+        assert_eq!(
+            life.follow(&s, true),
+            NoticeStep::Keep,
+            "the move's own join"
+        );
+        s.voice.call.phase = CallPhase::In;
+        assert_eq!(life.follow(&s, true), NoticeStep::Keep);
+        // The person's own later join clears it, even into that same room.
+        s.voice.call = Default::default();
+        assert_eq!(life.follow(&s, true), NoticeStep::Keep);
+        s.voice.call.phase = CallPhase::Joining;
+        s.voice.call.channel = Some(ROOM);
+        assert_eq!(life.follow(&s, true), NoticeStep::Clear);
+        // A join elsewhere clears at once.
+        let mut life = NoticeLife::default();
+        let mut s = moved(2, false);
+        s.ring.afk.get_mut(&COMMUNITY).unwrap().moved_to = Some(ROOM);
+        assert_eq!(life.follow(&s, true), NoticeStep::Arm((COMMUNITY, 2)));
+        s.voice.call.phase = CallPhase::Joining;
+        s.voice.call.channel = Some(OTHER);
+        assert_eq!(life.follow(&s, true), NoticeStep::Clear);
+    }
+
+    #[test]
+    fn the_clock_starts_only_while_the_window_is_active() {
+        let mut life = NoticeLife::default();
+        let s = moved(1, true);
+        assert_eq!(
+            life.follow(&s, false),
+            NoticeStep::Keep,
+            "in the background"
+        );
+        assert_eq!(life.follow(&s, false), NoticeStep::Keep);
+        assert_eq!(life.follow(&s, true), NoticeStep::Arm((COMMUNITY, 1)));
+        assert_eq!(life.follow(&s, true), NoticeStep::Keep, "armed once");
+        // A return still clears it while the window is in the background.
+        let mut life = NoticeLife::default();
+        assert_eq!(life.follow(&moved(2, true), false), NoticeStep::Keep);
+        assert_eq!(life.follow(&moved(2, false), false), NoticeStep::Clear);
+    }
+
+    #[test]
+    fn coming_back_clears_the_notice() {
+        let mut life = NoticeLife::default();
+        assert_eq!(
+            life.follow(&moved(1, true), true),
+            NoticeStep::Arm((COMMUNITY, 1))
+        );
+        assert_eq!(
+            life.follow(&moved(1, true), true),
+            NoticeStep::Keep,
+            "still away"
+        );
+        assert_eq!(
+            life.follow(&moved(1, false), true),
+            NoticeStep::Clear,
+            "back"
+        );
+        // A move that never put the person away (a moderator's) is not cleared by their not being away.
+        let mut life = NoticeLife::default();
+        assert_eq!(
+            life.follow(&moved(2, false), true),
+            NoticeStep::Arm((COMMUNITY, 2))
+        );
+        assert_eq!(life.follow(&moved(2, false), true), NoticeStep::Keep);
+    }
+
+    #[test]
+    fn a_new_move_after_a_clear_shows_again() {
+        let mut life = NoticeLife::default();
+        assert_eq!(
+            life.follow(&moved(1, true), true),
+            NoticeStep::Arm((COMMUNITY, 1))
+        );
+        assert_eq!(
+            life.follow(&AppState::default(), true),
+            NoticeStep::Keep,
+            "cleared"
+        );
+        assert_eq!(
+            life.follow(&moved(2, true), true),
+            NoticeStep::Arm((COMMUNITY, 2))
+        );
+        // Even while the first was still up, a newer seq re-arms.
+        let mut life = NoticeLife::default();
+        assert_eq!(
+            life.follow(&moved(1, true), true),
+            NoticeStep::Arm((COMMUNITY, 1))
+        );
+        assert_eq!(
+            life.follow(&moved(2, true), true),
+            NoticeStep::Arm((COMMUNITY, 2))
+        );
     }
 }

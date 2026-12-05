@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2338] = [
+pub static STRINGS: [(&str, &str); 2342] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -191,6 +191,7 @@ pub static STRINGS: [(&str, &str); 2338] = [
     ("admin.channel.error.topicLong", "That topic is too long. A topic is up to 1024 characters (fewer for some letters)."),
     ("admin.channel.name", "Channel name"),
     ("admin.channel.nameHint", "Up to 100 characters (fewer for some letters)."),
+    ("admin.channel.nameHintSlug", "Lowercase letters, numbers, - and _. Spaces become -."),
     ("admin.channel.open", "Edit channel"),
     ("admin.channel.save", "Save"),
     ("admin.channel.saving", "Saving…"),
@@ -452,6 +453,7 @@ pub static STRINGS: [(&str, &str); 2338] = [
     ("botCommand.weekday.5", "Friday"),
     ("botCommand.weekday.6", "Saturday"),
     ("call.join", "join call"),
+    ("call.leave", "leave call"),
     ("call.outgoing.declined", "{name} declined."),
     ("call.outgoing.noAnswer", "No answer."),
     ("call.outgoing.notRung", "{names} not rung: called too recently."),
@@ -603,7 +605,8 @@ pub static STRINGS: [(&str, &str); 2338] = [
     ("create.channel.error.takenText", "There is already a text channel called #{name}. Try another."),
     ("create.channel.error.takenVoice", "There is already a voice channel called {name}. Try another."),
     ("create.channel.hint", "Up to 100 characters (fewer for some letters)."),
-    ("create.channel.hintText", "Shown as #{name}. Up to 100 characters (fewer for some letters)."),
+    ("create.channel.hintSlug", "Lowercase letters, numbers, - and _. Spaces become -."),
+    ("create.channel.hintText", "Shown as #{name}. Lowercase letters, numbers, - and _. Spaces become -. Up to 100 characters (fewer for some letters)."),
     ("create.channel.hintVoice", "Shown as {name}. Up to 100 characters (fewer for some letters)."),
     ("create.channel.kind", "Kind"),
     ("create.channel.name", "Channel name"),
@@ -2219,6 +2222,7 @@ pub static STRINGS: [(&str, &str); 2338] = [
     ("voice.micFailed", "The microphone could not be connected. You can listen."),
     ("voice.micMissing", "No microphone found. You can listen."),
     ("voice.mute", "mute"),
+    ("voice.notice.dismiss", "Dismiss notice"),
     ("voice.open", "voice {name}"),
     ("voice.otherTab", "Voice is open in another Dilla window."),
     ("voice.outputFailed", "The output device did not change. Call sound plays where it did before."),

@@ -271,9 +271,10 @@ func TestQueuedTracksShareOnePublication(t *testing.T) {
 	sender := backend.senders[0]
 	var counters []uint64
 	var kid uint64
-	play := func(track int) {
+	// playSamples plays samples [from, to) of track.
+	playSamples := func(track, from, to int) {
 		t.Helper()
-		for i := range lengths[track] {
+		for i := from; i < to; i++ {
 			data := feedSample(t, feed)
 			if got := sampleIndex(t, data); got != i {
 				t.Fatalf("track %d sample %d = packet %d", track, i, got)
@@ -295,16 +296,15 @@ func TestQueuedTracksShareOnePublication(t *testing.T) {
 			counters = append(counters, ctr)
 		}
 	}
+	play := func(track int) { t.Helper(); playSamples(track, 0, lengths[track]) }
 	play(0)
 	<-sessions[0].Done()
 	start(2) // the second track is active and drains; the third joins behind it
 	play(1)
-	play(2)
-	for i := 1; i < len(counters); i++ {
-		if counters[i] != counters[i-1]+1 {
-			t.Fatalf("counters %v: a switch started a new block (a new replay window)", counters)
-		}
-	}
+	// All of the third track but its last sample: it is still playing (its provider cannot drain, so it cannot end on
+	// its own), so the stream must still be published. Its last sample is played once these checks are done.
+	last := lengths[2] - 1
+	playSamples(2, 0, last)
 	if n := backend.publishCount(); n != 1 {
 		t.Fatalf("publications = %d, want one for the three tracks", n)
 	}
@@ -328,7 +328,20 @@ func TestQueuedTracksShareOnePublication(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("the second track did not end once it played out")
 	}
-	_ = sessions[2].Close()
+	if n := backend.unpublishes(); n != 0 {
+		t.Fatalf("unpublishes with the third track still playing = %d, want 0", n)
+	}
+	playSamples(2, last, lengths[2])
+	for i := 1; i < len(counters); i++ {
+		if counters[i] != counters[i-1]+1 {
+			t.Fatalf("counters %v: a switch started a new block (a new replay window)", counters)
+		}
+	}
+	select {
+	case <-sessions[2].Done(): // the queue's last track played out
+	case <-time.After(time.Second):
+		t.Fatal("the third track did not end once it played out")
+	}
 	if n := backend.unpublishes(); n != 1 {
 		t.Fatalf("unpublishes after the queue ended = %d, want the stream's 1", n)
 	}

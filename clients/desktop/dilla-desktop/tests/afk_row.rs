@@ -44,6 +44,7 @@ fn voice_channel(id: ChannelId, name: &str, position: u32) -> Channel {
         slowmode: 0,
         text_group_id: None,
         group: ChannelGroupState::Unsupported,
+        private: false,
     }
 }
 

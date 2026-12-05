@@ -118,8 +118,10 @@ Create](screenshots/create-channel-private.png)
    arrow keys move between them. **private channel** keeps the channel to the owner, administrators and the roles you
    tick ([Private channels](#private-channels)).
 2. Type a name under "Channel name". The line under the field shows how it will look: "Shown as #{name}. Up to 100
-   characters (fewer for some letters)." for a text channel. A text channel's name is kept in lower case, with spaces turned into hyphens:
-   "Fika på Fredag" becomes `#fika-på-fredag`. A voice channel keeps the name as you typed it.
+   characters (fewer for some letters)." for a text channel. A text or announcement channel's name is a slug, made as you type: lower-case letters (any alphabet),
+   numbers, `-` and `_`, with spaces turned into `-`. "Fika på Fredag" becomes `#fika-på-fredag`, and "Jimbo's Guns"
+   becomes `#jimbos-guns`. A voice channel or a category keeps the name as you typed it. A channel made before keeps its
+   name until someone renames it.
 3. Press **Create** or Enter ("Creating…"). A new text channel opens with the cursor in its message field and says
    "nothing here yet."; a new voice channel is listed among the others, in the server's order.
 
@@ -173,7 +175,7 @@ up**, **move down** and **delete**; the screen announces "{name} moved." after a
 - **new category** asks for a "Category name" ("Up to 100 characters (fewer for some letters). A category groups channels in the list; it holds no
   messages.") and **Create**.
 - **edit** opens "Edit #{name}" (or "Edit {name}" for a voice channel, "Edit category {name}" for a category). You
-  can change the "Channel name" ("Up to 100 characters (fewer for some letters)."), the "Topic" of a text channel ("Shown under the channel name.
+  can change the "Channel name" ("Up to 100 characters (fewer for some letters)."; a text channel's name becomes a slug as you type, as in [Add a channel](#add-a-channel)), the "Topic" of a text channel ("Shown under the channel name.
   Up to 1024 characters (fewer for some letters). The host can read it.") and its "Category". A category has only a name. The channel's row menu in the channel list has the same
   **edit channel** for whoever may manage channels; it opens this dialog for that channel.
 - The **AFK** channel is in the list too. It has **edit** (its name and category only, with "This is the server’s AFK
@@ -371,7 +373,7 @@ knows who is in it.
   it on asks "Make #{name} private?": "People who are not given access leave the channel now. They keep the messages
   they already have." Turning it off asks "Open #{name} to everyone?": "Everyone in {server} joins the channel. They
   see only messages sent after they join." Both confirms start on **Cancel**. In server settings, under **channels**, a
-  private channel carries the tag "private"; the sidebar channel list does not show it.
+  private channel carries the tag "private". In the sidebar channel list it shows a lock after its name.
 - **A change that would hide the channel from you** is refused unless you are the owner or an administrator: "That
   change would hide the channel from you. Give access to a role you hold first."
 
@@ -385,7 +387,7 @@ which it was.
 "Permissions" in a channel's settings has "Who has settings here": the entries that change what the channel's
 defaults allow, each a role (or "@everyone") or a person ("member"). **add a role or person** ("Role or person")
 adds an entry; **remove** drops it ("No role or person has settings of their own here yet."). For each permission an
-entry chooses **allow**, **default** or **deny**. It saves with "Saving…", then "Permissions of #{name} saved." A
+entry chooses **allow**, **default** or **deny**. Each role or person row opens with a chevron. It saves with "Saving…", then "Permissions of #{name} saved." A
 refusal shows in the section: "You cannot change this. The role or person is at or above your highest role, or the
 change names a permission you do not hold here.", "This channel no longer exists." or "Could not read who can see
 this channel. Close this and open it again."
@@ -1047,7 +1049,7 @@ A channel with unread messages shows how many are new ("1 new"), and mentions ha
 the rail shows a count only for mentions. A direct message with unread messages has a dot in the direct-message list
 ([Home and direct messages](#home-and-direct-messages)). The **@** tile carries the number of unread mentions across
 all your servers and direct messages. Opening a channel or a
-direct message marks it read. Your own messages, from any of your devices, never count as unread. With
+direct message marks it read, and the bold row and the unread count clear. Your own messages, from any of your devices, never count as unread. With
 [sync](#sync) on, reading on one device marks it read on your others too; without it, read state stays on each device.
 
 ### Catching up

@@ -475,6 +475,7 @@ fn chan(id: ChannelId, kind: u8, name: &str, position: u32) -> dilla_client::sta
         slowmode: 0,
         text_group_id: None,
         group: dilla_client::state::ChannelGroupState::Active,
+        private: false,
     }
 }
 
@@ -655,6 +656,26 @@ fn an_afk_move_is_said_on_the_stage(cx: &mut TestAppContext) {
     });
     let (_, vcx) = shell_on(s, lounge(), cx);
     assert!(vcx.debug_bounds("voice-afk-moved").is_some());
+    // Task 12: the line can be closed, from the keyboard too (a Button takes focus).
+    assert!(
+        vcx.debug_bounds("voice-notice-dismiss").is_some(),
+        "a close button on the move's line"
+    );
+}
+
+/// Task 12: only the move's line closes; a block's notice does not (it clears with its cause).
+#[gpui::test]
+fn only_an_afk_moves_notice_has_a_close_button(cx: &mut TestAppContext) {
+    let mut s = server();
+    s.ring.blocked = Some(CallBlock {
+        channel: LOUNGE,
+        code: "E_DEVICE_UNLISTED".into(),
+        changed_user: None,
+        when: BlockWhen::BeforeJoin,
+    });
+    let (_, vcx) = shell_on(s, lounge(), cx);
+    assert!(vcx.debug_bounds("voice-blocked").is_some());
+    assert!(vcx.debug_bounds("voice-notice-dismiss").is_none());
 }
 
 /// The DM row's menu: a right-click on the list's row of `DM` (Home lists the DMs), as ChannelList.tsx's `onContextMenu`.

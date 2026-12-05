@@ -22,7 +22,7 @@ use zeroize::Zeroizing;
 use dilla_desktop_ui::components::banner::{Banner, BannerTone};
 use dilla_desktop_ui::components::button::{Button, ButtonVariant};
 use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
-use dilla_desktop_ui::components::dialog::Dialog;
+use dilla_desktop_ui::components::dialog::{Dialog, DialogKind};
 use dilla_desktop_ui::components::factor::{CodeList, code_list_columns, copy_text};
 use dilla_desktop_ui::components::settings::frame::section_header;
 use dilla_desktop_ui::components::settings::row::{GroupPosition, SettingsRow};
@@ -652,7 +652,7 @@ impl SignInSection {
         out
     }
 
-    fn modal(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn modal(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let this = cx.entity().downgrade();
         match self.modal.clone() {
             Modal::None => None,
@@ -763,7 +763,11 @@ impl SignInSection {
                 fields = fields
                     .child(
                         TextField::new("password-new", t("settings.password.new"), &self.new)
-                            .hint(t("settings.password.newHint")),
+                            .hint(t("settings.password.newHint"))
+                            .hint_width(
+                                DialogKind::Confirm
+                                    .body_width(f32::from(window.viewport_size().width)),
+                            ),
                     )
                     .child(TextField::new(
                         "password-again",
@@ -809,9 +813,9 @@ impl SignInSection {
 }
 
 impl Render for SignInSection {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.rows(cx);
-        let modal = self.modal(cx);
+        let modal = self.modal(window, cx);
         let retry = cx.listener(|this, _: &ClickEvent, window, cx| this.refresh(window, cx));
         div()
             .id("signin-section")

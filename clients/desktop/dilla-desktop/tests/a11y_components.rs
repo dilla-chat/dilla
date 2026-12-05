@@ -7,6 +7,7 @@ use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::a11y::{Live, announce};
 use dilla_desktop_ui::components::dialog::Dialog;
 use dilla_desktop_ui::components::icon_button::IconButton;
+use dilla_desktop_ui::components::row::{Row, RowKind};
 use dilla_desktop_ui::components::toggle::Toggle;
 use dilla_desktop_ui::components::{Button, ButtonVariant};
 use dilla_parity::a11y::{Node, Tree};
@@ -99,6 +100,14 @@ impl Render for Host {
             )
             .child(Button::new("off", "Archive").disabled(true))
             .child(
+                Row::new("locked-row", "vault", RowKind::Text)
+                    .private_named("private")
+                    .on_click(|_, _, _| {}),
+            )
+            .child(Row::new("open-chan", "lobby", RowKind::Text).on_click(|_, _, _| {}))
+            .child(Button::new("open-row", "Everyone").expanded(true))
+            .child(Button::new("shut-row", "Operators").expanded(false))
+            .child(
                 IconButton::new("mute", IconName::MicOff, "Mute")
                     .pressed(true)
                     .on_click(|_, _, _| {}),
@@ -128,6 +137,21 @@ fn components_have_their_roles_names_and_states(cx: &mut TestAppContext) {
     assert!(save.click && save.focus, "Save is clickable and focusable");
     let archive = tree.find("Button", "Archive").expect("the disabled button");
     assert!(archive.disabled, "a disabled button says so");
+    let open = tree
+        .find("Button", "Everyone")
+        .expect("the open disclosure");
+    assert_eq!(
+        tree.nodes
+            .iter()
+            .filter(|n| n.role == "Image" && n.label.as_deref() == Some("private"))
+            .count(),
+        1,
+        "the locked row has one lock named private and the open row none"
+    );
+    let shut = tree.find("Button", "Operators").expect("the closed one");
+    assert_eq!(open.expanded, Some(true), "a disclosure says it is open");
+    assert_eq!(shut.expanded, Some(false), "and when it is closed");
+    assert!(open.toggled.is_none(), "a disclosure is not a toggle");
     let mute = tree
         .find("Button", "Mute")
         .expect("the icon button, named by its label");

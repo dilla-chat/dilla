@@ -21,10 +21,17 @@ use dilla_media::noise::{FRAME_SAMPLES, ModelLoader, embedded_model};
 
 // ---- helpers --------------------------------------------------------------------------------------
 
-/// A steady 1 kHz tone of amplitude 0.5 (about -9 dBFS rms, the fake microphone of the web's e2e specs).
+/// What the fake microphone hears, 10 ms at a time.
+trait Source {
+    fn frame(&mut self) -> Vec<i16>;
+}
+
+/// A steady 1 kHz tone of amplitude 0.5 (about -9 dBFS rms, the fake microphone of the web's e2e specs). Whether
+/// RNNoise takes a pure tone for a voice is not something a test relies on: a test of what voice activity sends speaks
+/// ([`Speech`]), and the others use push to talk or look at the level only.
 struct Tone(f64);
 
-impl Tone {
+impl Source for Tone {
     fn frame(&mut self) -> Vec<i16> {
         (0..FRAME_SAMPLES)
             .map(|_| {
@@ -33,6 +40,48 @@ impl Tone {
             })
             .collect()
     }
+}
+
+/// A real voice on a loop: dilla-media's tests/data/speech.wav (a person saying "Front Center", 1.43 s, its licence
+/// beside it), so voice activity (RNNoise's voice probability, gpui13 Task 7) opens as it does for a person.
+struct Speech {
+    samples: Vec<i16>,
+    at: usize,
+}
+
+impl Speech {
+    fn new() -> Self {
+        let wav = include_bytes!("../../dilla-media/tests/data/speech.wav");
+        assert_eq!(&wav[36..40], b"data", "a plain 44-byte WAV header");
+        let samples = wav[44..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b))
+            .collect();
+        Self { samples, at: 0 }
+    }
+}
+
+impl Source for Speech {
+    fn frame(&mut self) -> Vec<i16> {
+        (0..FRAME_SAMPLES)
+            .map(|_| {
+                let s = self.samples[self.at];
+                self.at = (self.at + 1) % self.samples.len();
+                s
+            })
+            .collect()
+    }
+}
+
+/// What a loopback of [`Speech`] at least plays over one loop of it (the recording's own rms is about 2400; a shut gate
+/// plays under 50).
+const TAIL_SPOKEN: f64 = 500.0;
+
+/// The last 1.43 s played: one whole loop of [`Speech`], both words whatever the phase.
+fn last_loop(played: &[i16]) -> &[i16] {
+    &played[played.len().saturating_sub(143 * FRAME_SAMPLES)..]
 }
 
 fn rms(x: &[i16]) -> f64 {
@@ -110,7 +159,7 @@ impl Events {
 
 /// Runs the fake machine for `ms` as a sound card would: a tone into the microphone every 10 ms, the speaker pulled every
 /// 10 ms. Returns what the speaker played.
-fn run(host: &FakeHost, tone: &mut Tone, ms: u64) -> Vec<i16> {
+fn run(host: &FakeHost, tone: &mut impl Source, ms: u64) -> Vec<i16> {
     let mut played = Vec::new();
     let end = Instant::now() + Duration::from_millis(ms);
     let mut next = Instant::now();
@@ -159,17 +208,17 @@ fn lets_check_plays_back_shows_level_releases_mic() {
     wait_until("the devices to open", || {
         host.inputs_open() == 1 && host.outputs_open() == 1
     });
-    let played = run(&host, &mut Tone(0.0), 1500);
-    // The pill's "heard": the level is the tone's (about -9 dB) and the gate is open.
+    let played = run(&host, &mut Speech::new(), 2000);
+    // The pill's "heard": the level is the voice's and the gate is open.
     let levels = events.levels();
     assert!(!levels.is_empty(), "the meter follows the level");
     assert!(
-        levels.iter().any(|(db, _, open)| *db > -20.0 && *open),
+        levels.iter().any(|(db, _, open)| *db > -30.0 && *open),
         "{levels:?}"
     );
-    // Played back live, through the speaker's sink: the loopback is the tone, not silence.
-    let tail = rms(&played[played.len() / 2..]);
-    assert!(tail > 2000.0, "the second half's rms: {tail}");
+    // Played back live, through the speaker's sink: the loopback is the voice, not silence.
+    let tail = rms(last_loop(&played));
+    assert!(tail > TAIL_SPOKEN, "the last loop's rms: {tail}");
     assert_eq!(events.started().map(|s| s.effective), Some(Processor::Off));
 
     // Stop testing: the microphone and the speaker are released, and the test says it ended.
@@ -211,10 +260,10 @@ fn under_threshold_not_sent_threshold_persists() {
     manual.echo = false;
     let test = start(&host, manual.clone(), loader, &events);
     wait_until("the microphone", || host.inputs_open() == 1);
-    let mut tone = Tone(0.0);
+    let mut tone = Speech::new();
     let played = run(&host, &mut tone, 1200);
-    // The meter sees the tone, the gate stays shut: nothing is heard.
-    assert!(events.levels().iter().any(|(db, _, _)| *db > -20.0));
+    // The meter sees the voice, the gate stays shut: nothing is heard.
+    assert!(events.levels().iter().any(|(db, _, _)| *db > -30.0));
     assert!(
         events
             .levels()
@@ -227,9 +276,9 @@ fn under_threshold_not_sent_threshold_persists() {
     let mut open = manual.clone();
     open.threshold_db = -100;
     test.update(open);
-    let played = run(&host, &mut tone, 1200);
-    let tail = rms(&played[played.len() / 2..]);
-    assert!(tail > 2000.0, "the second half's rms: {tail}");
+    let played = run(&host, &mut tone, 2000);
+    let tail = rms(last_loop(&played));
+    assert!(tail > TAIL_SPOKEN, "the last loop's rms: {tail}");
     test.stop();
 
     // The threshold and the levels persist across a restart: -100 dB, 150 %.
@@ -879,6 +928,8 @@ fn the_loopback_is_capped_at_100_percent() {
     let mut normal = settings();
     normal.agc = false;
     normal.echo = false;
+    // The gates are not under test: push to talk turns them off, so every frame of the tone is played.
+    normal.mode = InputMode::Ptt;
     normal.output_volume = 100;
     let mut loud = normal.clone();
     loud.output_volume = 200;

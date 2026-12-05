@@ -19,6 +19,7 @@ use dilla_media::devices::{
 };
 use dilla_media::noise::{FRAME_SAMPLES, ModelLoader, NoiseMode, RATE, embedded_model};
 use dilla_media::playout::Speaker;
+use dilla_media::voice::{MicFrame, Voice};
 use tokio::sync::mpsc::{Receiver, UnboundedReceiver};
 
 // ---- a fake host ---------------------------------------------------------------------------------
@@ -317,21 +318,21 @@ impl Noise {
 }
 
 /// Drains every frame the microphone has produced so far.
-fn drain(rx: &mut Receiver<Vec<i16>>) -> Vec<i16> {
+fn drain(rx: &mut Receiver<MicFrame>) -> Vec<i16> {
     let mut out = Vec::new();
     while let Ok(f) = rx.try_recv() {
-        out.extend(f);
+        out.extend(f.samples);
     }
     out
 }
 
 /// Waits (up to 5 s) until `n` samples have come out; returns them.
-fn collect(rx: &mut Receiver<Vec<i16>>, n: usize) -> Vec<i16> {
+fn collect(rx: &mut Receiver<MicFrame>, n: usize) -> Vec<i16> {
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut out = Vec::new();
     while out.len() < n && Instant::now() < deadline {
         match rx.try_recv() {
-            Ok(f) => out.extend(f),
+            Ok(f) => out.extend(f.samples),
             Err(_) => std::thread::sleep(Duration::from_millis(2)),
         }
     }
@@ -494,7 +495,7 @@ fn run_frames(mode: NoiseMode, input: &[Vec<i16>]) -> Vec<Vec<i16>> {
         std::thread::spawn(move || {
             while let Some(o) = rx.blocking_recv() {
                 let mut out = out.lock().unwrap();
-                out.push(o);
+                out.push(o.samples);
                 if out.len() == want {
                     break;
                 }
@@ -1033,7 +1034,7 @@ fn enhanced_within_80ms_budget() {
         tick += Duration::from_millis(10);
         std::thread::sleep(tick.saturating_duration_since(Instant::now()));
         while let Ok(f) = rx.try_recv() {
-            if heard_at.is_none() && sent_at.is_some() && dbfs(&f) > -50.0 {
+            if heard_at.is_none() && sent_at.is_some() && dbfs(&f.samples) > -50.0 {
                 heard_at = Some(Instant::now());
             }
         }
@@ -1176,4 +1177,38 @@ fn the_meter_s_resting_line_is_the_gate_s() {
         dilla_client::state::voice_prefs::AUTO_START_DB,
         dilla_media::gate::AUTO_START_DB
     );
+}
+
+/// gpui13 Task 7: every frame of a device microphone carries RNNoise's voice probability, taken where its noise mode
+/// needs it: of the processed frame for Off and Standard (rnnoise-worklet.ts), of the frame ahead of DeepFilterNet3 for
+/// Enhanced (deepfilter-worker.ts, lookahead-gate.ts). Silence is not a voice.
+#[test]
+fn device_frames_carry_their_voice_probability() {
+    let _cpu = CPU_HEAVY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let host = Fake::new();
+    for mode in [NoiseMode::Off, NoiseMode::Standard, NoiseMode::Enhanced] {
+        let mut mic =
+            Mic::open_with(config(&host, Apm::default(), embedded()), None, mode).unwrap();
+        assert_eq!(mic.mode(), mode);
+        let mut rx = mic.take_frames().unwrap();
+        host.push(&[0; FRAME_SAMPLES]);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let frame = loop {
+            match rx.try_recv() {
+                Ok(f) => break f,
+                Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(2)),
+                Err(e) => panic!("no frame from {mode:?}: {e}"),
+            }
+        };
+        assert_eq!(frame.samples.len(), FRAME_SAMPLES);
+        match (mode, frame.voice) {
+            (NoiseMode::Enhanced, Voice::Ahead(p))
+            | (NoiseMode::Off | NoiseMode::Standard, Voice::Frame(p)) => {
+                assert!(p < 0.3, "{mode:?}: silence heard as a voice ({p})");
+            }
+            (mode, voice) => panic!("{mode:?} gave {voice:?}"),
+        }
+    }
 }

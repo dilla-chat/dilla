@@ -34,6 +34,9 @@ zeroize = "1"
 # crate: the weights are licensed like the code since upstream 7b14b89), on tract, pure Rust.
 deep-filter-rt = "=0.2.0"
 ndarray = "0.17"
+# Voice activity's voice probability (gpui13 Task 7): RNNoise as the web client ran it (rnnoise-worklet.ts), through
+# its pure-Rust port (BSD-3-Clause, model embedded, 48 kHz 480-sample frames). Without its command-line features.
+nnnoiseless = { version = "=0.5.2", default-features = false }
 # Task 4 (plan R1, declared by Task 1 so Cargo.lock is settled once): device capture and playout. The cpal rodio uses
 # (dilla-desktop), so the lock holds one.
 cpal = "0.18.2"

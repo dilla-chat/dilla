@@ -616,8 +616,6 @@ impl ShellView {
             Route::Activity => {
                 self.show(None);
                 if let Some(client) = &self.client {
-                    // Nothing is shown, so nothing reads itself: the channel left stays unread as messages come in.
-                    client.focus(None);
                     let loaded = client.mentions().load();
                     cx.background_spawn(async move {
                         let _ = loaded.await;
@@ -628,6 +626,7 @@ impl ShellView {
             Route::Dm(dm) => self.focus_dm(*dm, cx),
             Route::Dms => {
                 self.show(None);
+                // The list opens no conversation: the channel left must not go on reading itself.
                 self.settle_selection(cx);
             }
             Route::Channel { community, channel } => {
@@ -676,6 +675,9 @@ impl ShellView {
             }
             if let Some(next) = next {
                 client.open_page(next);
+            } else {
+                // Nothing is shown, so nothing reads itself: the conversation left stays unread as messages come in.
+                client.focus(None);
             }
         }
         self.channel = next;
@@ -719,6 +721,8 @@ impl ShellView {
         // The composer's slots and its "Message {name}".
         self.settle_selection(cx);
         if let Some(client) = &self.client {
+            // Shown, so read (and read on as messages come in), as a channel is.
+            client.focus(Some(dm));
             let opened = client.dms().open(dm);
             cx.background_spawn(async move {
                 let _ = opened.await;
@@ -1090,7 +1094,7 @@ impl ShellView {
     }
 
     fn open_menu(&mut self, channel: ChannelId, at: Point<Pixels>, cx: &mut Context<Self>) {
-        // A row with no items opens no menu (a voice row outside its call, the AFK row).
+        // A row with no items opens no menu (a category head).
         if self.menu_items(channel).is_empty() {
             return;
         }
@@ -1123,16 +1127,40 @@ impl ShellView {
                 .chain(self.row_modes(channel))
                 .collect();
         }
-        // Shell.tsx `rowMenu`: a voice row's menu holds the call code while this device is in its call, otherwise nothing
-        // (the stage has no code of its own); a category has none either.
         let Some(kind) = self.state.channel(channel).map(|c| c.kind) else {
             return Vec::new();
         };
+        // A voice row: Join or Leave call (and the call code in the call), then Edit channel for managers and Copy link.
+        // A voice channel has no timeline, unread or notifications, so no Mute or notify modes. The AFK row has no join
+        // (Go AFK and Come back are its entries): Edit channel for managers and Copy link only.
         if kind == 1 {
-            return call_code_of(&self.state, channel)
-                .map(|_| MenuItem::new("code", t("voice.code")))
-                .into_iter()
-                .collect();
+            let Some(c) = self.state.channel(channel) else {
+                return Vec::new();
+            };
+            let mut items = Vec::new();
+            if !channel_list::is_afk(&self.state, c) {
+                if crate::screens::voice::joined(&self.state, channel) {
+                    items.push(MenuItem::new("leave", t("call.leave")));
+                    if call_code_of(&self.state, channel).is_some() {
+                        items.push(MenuItem::new("code", t("voice.code")));
+                    }
+                } else if !crate::screens::ring::join_held(&self.state, channel) {
+                    items.push(MenuItem::new("join", t("call.join")));
+                }
+            }
+            let mut last = Vec::new();
+            if can_manage_channels(&self.state, c.community_id) {
+                last.push(MenuItem::new("edit", t("admin.channel.open")));
+            }
+            last.push(MenuItem::new("link", t("invite.copy")));
+            let mut last = last.into_iter();
+            if items.is_empty() {
+                items.extend(last.next());
+            } else {
+                items.extend(last.next().map(MenuItem::sep));
+            }
+            items.extend(last);
+            return items;
         }
         if kind != 0 {
             return Vec::new();
@@ -1237,6 +1265,8 @@ impl ShellView {
             }
             // Shell.tsx `edit`: ChannelEditFlow opens over the conversation.
             "edit" => self.open_channel_edit(channel, window, cx),
+            "join" => crate::screens::voice::join(channel, crate::screens::voice::wid(window), cx),
+            "leave" => crate::screens::voice::leave(crate::screens::voice::wid(window), cx),
             // Shell.tsx `code`: the call's code in a dialog.
             "code" => self.code_for = Some(channel),
             "link" => {
@@ -1465,6 +1495,7 @@ impl Render for ShellView {
                 slowmode: 0,
                 text_group_id: None,
                 group: Default::default(),
+                private: false,
             });
         let channel = if self.dm_view {
             dm_channel.as_ref()
@@ -2656,6 +2687,7 @@ mod tests {
             slowmode: 0,
             text_group_id: None,
             group: ChannelGroupState::Active,
+            private: false,
         }
     }
 
@@ -3319,11 +3351,13 @@ mod tests {
         });
     }
 
-    /// Shell.tsx `rowMenu`: a voice row's menu holds only the call code while this device is in its call; outside it, and
-    /// on the AFK row, the row has no items and opens no menu. Choosing the code shows it until the call ends.
+    /// Live bug (2026-12-05): a voice row's menu has the channel's actions: Join call, or Leave call then the call code;
+    /// a rule; Edit channel for a manager and Copy link. No Mute or notify modes (a voice channel has no notifications).
+    /// The AFK row has no join: Edit channel for a manager and Copy link. Choosing Edit opens the text row's dialog.
     #[gpui::test]
-    fn a_voice_row_menu_is_the_call_code_while_in_the_call(cx: &mut gpui::TestAppContext) {
+    fn a_voice_row_menu_has_the_channels_actions(cx: &mut gpui::TestAppContext) {
         use dilla_client::calls::CallPhase;
+        use dilla_client::state::ring::{BlockWhen, CallBlock};
         cx.update(crate::install);
         let (voice, afk) = (ChannelId([6; 16]), ChannelId([7; 16]));
         let mut world = (*world()).clone();
@@ -3333,6 +3367,8 @@ mod tests {
                 ..channel(n, name, 5)
             });
         }
+        let mut manager = world.clone();
+        manager.account.user_id = Some(UserId([9; 16]));
         let (shell, vcx) = cx.add_window_view({
             let state = Arc::new(world.clone());
             move |window, cx| {
@@ -3346,31 +3382,58 @@ mod tests {
                 )
             }
         });
+        let ids = |s: &ShellView, c| -> Vec<String> {
+            s.menu_items(c).iter().map(|i| i.id.to_string()).collect()
+        };
+        let rules = |s: &ShellView, c| -> Vec<usize> {
+            let items = s.menu_items(c);
+            (0..items.len()).filter(|n| items[*n].sep).collect()
+        };
         shell.update_in(vcx, |s, window, cx| {
-            assert!(s.menu_items(voice).is_empty(), "no menu outside the call");
-            assert!(s.menu_items(afk).is_empty(), "the AFK row has none");
+            // A member outside the call: join, a rule, the link; no edit.
+            assert_eq!(ids(s, voice), ["join", "link"]);
+            assert_eq!(rules(s, voice), [1]);
             s.open_menu(voice, Point::default(), cx);
-            assert!(s.menu.is_none(), "an empty menu is not opened");
-            let mut joined = world.clone();
+            assert!(s.menu.is_some(), "a voice row opens its menu");
+            s.menu = None;
+
+            // A manager outside the call: join | edit, link; no mute or modes.
+            s.set_state(Arc::new(manager.clone()), cx);
+            assert_eq!(ids(s, voice), ["join", "edit", "link"]);
+            assert_eq!(rules(s, voice), [1], "a rule before edit");
+            assert_eq!(s.menu_items(voice)[0].label.as_ref(), t("call.join"));
+
+            // A join the ring area holds is not offered.
+            let mut held = manager.clone();
+            held.ring.blocked = Some(CallBlock {
+                channel: voice,
+                code: "E_UMK_CHANGED".into(),
+                changed_user: None,
+                when: BlockWhen::BeforeJoin,
+            });
+            s.set_state(Arc::new(held), cx);
+            assert_eq!(ids(s, voice), ["edit", "link"]);
+            assert!(rules(s, voice).is_empty());
+
+            // Inside the call: Leave call and the code first.
+            let mut joined = manager.clone();
             joined.voice.call.channel = Some(voice);
             joined.voice.call.phase = CallPhase::In;
             joined.voice.call.code = Some("0".repeat(30));
             s.set_state(Arc::new(joined), cx);
-            let ids: Vec<_> = s
-                .menu_items(voice)
-                .iter()
-                .map(|i| i.id.to_string())
-                .collect();
-            assert_eq!(ids, ["code"]);
-            assert_eq!(s.menu_items(voice)[0].label.as_ref(), t("voice.code"));
-            assert!(
-                s.menu_items(afk).is_empty(),
-                "another voice row stays empty"
-            );
-            s.open_menu(voice, Point::default(), cx);
-            assert!(s.menu.is_some());
+            assert_eq!(ids(s, voice), ["leave", "code", "edit", "link"]);
+            assert_eq!(rules(s, voice), [2]);
             s.choose(voice, "code", window, cx);
             assert_eq!(s.code_for, Some(voice));
+
+            // The AFK row: no join; Edit channel for a manager, the link for a member.
+            s.set_state(Arc::new(manager.clone()), cx);
+            assert_eq!(ids(s, afk), ["edit", "link"]);
+            assert!(rules(s, afk).is_empty());
+            s.choose(afk, "edit", window, cx);
+            assert!(s.channel_edit.is_some(), "Edit opens the channel dialog");
+            s.set_state(Arc::new(world.clone()), cx);
+            assert_eq!(ids(s, afk), ["link"]);
         });
     }
 

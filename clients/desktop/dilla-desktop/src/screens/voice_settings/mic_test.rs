@@ -22,6 +22,7 @@ use dilla_media::devices::{AudioHost, DeviceId};
 use dilla_media::gate::{InputConfig, InputStage, SensitivityConfig, Staged};
 use dilla_media::noise::{FRAME_SAMPLES, ModelLoader, NoiseMode, embedded_model};
 use dilla_media::playout::Speaker;
+use dilla_media::voice::Voice;
 
 /// microphone-test.ts `SETUP_TIMEOUT_MS`: how long the microphone and the speaker may take to open.
 pub const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -237,8 +238,8 @@ fn processor_of(mode: NoiseMode) -> Processor {
     }
 }
 
-/// The call's own input stage ([`InputStage`]: input volume, gate, ramp, one frame late) and the meter's level every
-/// 50 ms.
+/// The call's own input stage ([`InputStage`]: input volume, voice gate, level gate, ramp, one frame late) and the
+/// meter's level every 50 ms.
 struct Stage {
     input: InputStage,
     frames: u64,
@@ -254,16 +255,17 @@ impl Stage {
         }
     }
 
-    /// One 10 ms frame in, one out (the previous one, through the gate's envelope) at the loopback's volume. `level` is
-    /// set every 50 ms.
+    /// One 10 ms frame in with its voice probability (the capture's, as the call takes it), one out (the previous one,
+    /// through the gates' envelope) at the loopback's volume. `level` is set every 50 ms.
     fn process(
         &mut self,
         input: &[i16],
+        voice: Voice,
         settings: &TestSettings,
         level: &mut Option<TestEvent>,
     ) -> [i16; FRAME_SAMPLES] {
         let mut staged = [0.0f32; FRAME_SAMPLES];
-        let Staged { db, open } = self.input.process(input, &mut staged);
+        let Staged { db, open } = self.input.process(input, voice, &mut staged);
         self.frames += 1;
         self.peak = self.peak.max(db);
         if self.frames.is_multiple_of(LEVEL_EVERY) {
@@ -438,7 +440,7 @@ fn run(
         match frames.try_recv() {
             Ok(frame) => {
                 let mut level = None;
-                let out = stage.process(&frame, &settings, &mut level);
+                let out = stage.process(&frame.samples, frame.voice, &settings, &mut level);
                 sink.push(SOURCE, &out);
                 if let Some(level) = level {
                     on_event(level);
