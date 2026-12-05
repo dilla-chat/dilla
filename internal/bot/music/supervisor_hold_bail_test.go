@@ -33,7 +33,7 @@ func (m *memQueueStore) Save(_ context.Context, _ id.ID, expected uint64, state 
 	if expected != m.revision {
 		return 0, ErrRevisionConflict
 	}
-	m.state, m.revision = cloneState(state), m.revision+1
+	m.state, m.revision = cloneState(state), state.Revision // the store's revision is the state's, as the helper's
 	return m.revision, nil
 }
 

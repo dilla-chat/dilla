@@ -605,7 +605,12 @@ func (s *Supervisor) applyPersistedSnapshot(ctx context.Context, committed State
 	s.mu.Lock()
 	var skipped []SkippedTrack
 	defer func() {
-		if !deferStart { // SchedulePersistedSnapshot settles once it scheduled its start, or did not
+		if deferStart {
+			// SchedulePersistedSnapshot's start is on its way: the hold this hand-off took (a committed skip) stays
+			// until its second half took the lock again and scheduled the start, or settled (scheduleAfterHandOff).
+			// A start that ends while the lock is free between the halves leaves it alone.
+			s.pendingStarts++
+		} else {
 			s.settleStreamHoldLocked()
 		}
 		s.mu.Unlock()
@@ -775,10 +780,22 @@ func (s *Supervisor) adoptLocked(state State, revision uint64) {
 // SchedulePersistedSnapshot adopts first, then schedules provider work off the
 // interaction drain. A later pause/skip invalidates the scheduled start.
 func (s *Supervisor) SchedulePersistedSnapshot(ctx context.Context, state State, revision uint64, start bool) (uint64, error) {
+	if ctx == nil {
+		return 0, errors.New("nil persisted music snapshot context")
+	}
 	adopted, owed, err := s.applyPersistedSnapshot(ctx, state, revision, false, start)
+	return s.scheduleAfterHandOff(state, revision, start, adopted, owed, err)
+}
+
+// scheduleAfterHandOff is SchedulePersistedSnapshot's second half, once applyPersistedSnapshot released the lock: it
+// schedules the committed start, or settles the hold when there is none to schedule. With start, the first half
+// counted the hand-off as a pending start (applyPersistedSnapshot with deferStart); it is uncounted here, under the
+// lock, before anything settles.
+func (s *Supervisor) scheduleAfterHandOff(state State, revision uint64, start bool, adopted uint64, owed bool, err error) (uint64, error) {
 	if err != nil || !start {
 		if start {
 			s.mu.Lock()
+			s.pendingStarts--
 			s.settleStreamHoldLocked()
 			s.mu.Unlock()
 		}
@@ -786,6 +803,7 @@ func (s *Supervisor) SchedulePersistedSnapshot(ctx context.Context, state State,
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.pendingStarts--
 	defer s.settleStreamHoldLocked() // a hand-off that schedules no start lets the skip's hold go
 	if s.closed {
 		return s.revision, ErrSupervisorClosed
