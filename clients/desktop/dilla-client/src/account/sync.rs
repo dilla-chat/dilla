@@ -268,7 +268,8 @@ struct Worker {
     index_failed: Option<Undone>,
     /// The last read of the dirty kinds failed (cleared by the next that succeeds).
     dirty_failed: Option<Undone>,
-    /// When this engine last applied or wrote something (its start before either): the `Idle` status's time.
+    /// When an upload pass last left nothing of this device's waiting (the engine's start before one): the `Idle`
+    /// status's time, never restamped while a change made here waits.
     synced_at: SystemTime,
 }
 
@@ -390,7 +391,7 @@ impl Worker {
 
     /// `Failed` while something will not clear by waiting (a copy this device cannot open, a failed read or write, a
     /// rollback of the instance not yet climbed back over); `Syncing` while a kind waits (a 429's `retry_after_ms`, a
-    /// lost race, a rewrite due); else `Idle` since this engine last applied or wrote something.
+    /// lost race, a rewrite due); else `Idle` since an upload pass last left nothing waiting.
     fn status(&self) -> SyncStatus {
         let failure = self
             .index_failed
@@ -501,7 +502,6 @@ impl Worker {
                 log::debug!("account sync: kind {kind} v{version} ({size} bytes) applied");
                 // `None`: exactly at this kind's floor (this device's own upload, or a copy it took already).
                 if let Some(changed) = changed {
-                    self.synced_at = SystemTime::now();
                     self.sink.applied(kind, &Zeroizing::new(changed));
                 }
                 Ok(())
@@ -572,10 +572,17 @@ impl Worker {
             .collect();
         if !work.is_empty() {
             self.publish(|r| r.status = SyncStatus::Syncing);
+            for kind in work {
+                self.upload(kind, dirty.contains(&kind)).await;
+            }
+            let left = core(&self.core, |c| c.account_section_dirty()).await;
+            let due = self.kinds.values().any(|k| k.rewrite || k.rollback);
+            if due || !left.is_ok_and(|d| d.is_empty()) {
+                return;
+            }
         }
-        for kind in work {
-            self.upload(kind, dirty.contains(&kind)).await;
-        }
+        // Everything this device changed is on the instance: synced as of now.
+        self.synced_at = SystemTime::now();
     }
 
     /// Seals and writes `kind`; `dirty`: this device changed it (else it is only due a rewrite, or a climb back above
@@ -645,7 +652,6 @@ impl Worker {
                     }
                     state.rewrite = false;
                     state.rollback = false;
-                    self.synced_at = SystemTime::now();
                     return;
                 }
                 Err(e) if e.status == 409 => {
@@ -842,6 +848,36 @@ mod tests {
             matches!(report.status, SyncStatus::Idle { .. }),
             "{report:?}"
         );
+    }
+
+    /// Final review Minor 5: the `Idle` time moves when an upload pass leaves nothing of this device's waiting, and not
+    /// while a change made here waits.
+    #[tokio::test]
+    async fn the_idle_time_moves_only_when_nothing_here_waits() {
+        let core = memory_core();
+        let (report, _) = watch::channel(SyncReport::default());
+        let mut worker = Worker {
+            core: core.clone(),
+            port: Arc::new(Empty::default()),
+            sink: Arc::new(NoSink),
+            report,
+            stopped: Arc::new(AtomicBool::new(false)),
+            kinds: BTreeMap::new(),
+            index_failed: None,
+            dirty_failed: None,
+            synced_at: SystemTime::UNIX_EPOCH,
+        };
+        worker.upload_pending().await;
+        let synced = worker.synced_at;
+        assert!(synced > SystemTime::UNIX_EPOCH, "nothing waits: synced now");
+
+        core.lock()
+            .unwrap()
+            .sync_setting_record("density", Some("compact"), now_ms())
+            .unwrap();
+        // This store holds no identity, so the seal fails and the change stays waiting.
+        worker.upload_pending().await;
+        assert_eq!(worker.synced_at, synced, "a change made here waits");
     }
 
     /// Review Minor 3: stopping reports `Off`, and a pass that ends after the stop (its last write races the abort)
