@@ -45,9 +45,9 @@ const KEY_FIELD: Frame = Frame {
     line: 0.0,
 };
 
-/// The dialog open over Settings -> Devices.
+/// The dialog open over Settings -> Devices or Settings -> Sync.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DeviceDialog {
+pub enum SettingsDialog {
     Rename(DeviceId),
     /// A device the signed list names: removed with the recovery key.
     Revoke(DeviceId),
@@ -87,7 +87,7 @@ pub struct UserSettings {
     sync_inputs: bool,
     autosave: u64,
     // Devices
-    pub(super) dialog: Option<DeviceDialog>,
+    pub(super) dialog: Option<SettingsDialog>,
     rename: Entity<InputState>,
     /// The recovery-key field of whichever key dialog is open (Devices' or Sync's): emptied whenever a dialog closes.
     pub(super) key: Entity<InputState>,
@@ -431,14 +431,14 @@ impl UserSettings {
 
     pub(super) fn open_dialog(
         &mut self,
-        dialog: DeviceDialog,
+        dialog: SettingsDialog,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.plain_error = None;
         self.rename_error = None;
         self.key_entry = KeyEntry::default();
-        if let DeviceDialog::Rename(id) = &dialog {
+        if let SettingsDialog::Rename(id) = &dialog {
             let start = self
                 .ctx
                 .state
@@ -493,11 +493,11 @@ impl UserSettings {
         let Some(dialog) = self.dialog.clone() else {
             return;
         };
-        if dialog == DeviceDialog::SyncKey {
+        if dialog == SettingsDialog::SyncKey {
             self.confirm_sync_key(window, cx);
             return;
         }
-        if !matches!(dialog, DeviceDialog::Revoke(_) | DeviceDialog::SignOut) {
+        if !matches!(dialog, SettingsDialog::Revoke(_) | SettingsDialog::SignOut) {
             return;
         }
         if !self.key_entry.submit() {
@@ -511,7 +511,7 @@ impl UserSettings {
         };
         let key = Zeroizing::new(self.key.read(cx).value().to_string());
         let (rx, name) = match &dialog {
-            DeviceDialog::Revoke(id) => (
+            SettingsDialog::Revoke(id) => (
                 dilla_client::waited(|| client.devices().revoke(*id, Some(key))),
                 Some(self.name_of(*id)),
             ),
@@ -584,7 +584,7 @@ impl UserSettings {
     }
 
     fn save_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(DeviceDialog::Rename(id)) = self.dialog.clone() else {
+        let Some(SettingsDialog::Rename(id)) = self.dialog.clone() else {
             return;
         };
         if self.rename_busy {
@@ -688,9 +688,9 @@ impl UserSettings {
                 row = row.action(label, danger, move |_, window, cx| {
                     this.update(cx, |v, cx| {
                         let dialog = match action {
-                            RowAction::SignOut => DeviceDialog::SignOut,
-                            RowAction::Revoke => DeviceDialog::Revoke(id),
-                            RowAction::RemoveUnlisted => DeviceDialog::RemoveUnlisted(id),
+                            RowAction::SignOut => SettingsDialog::SignOut,
+                            RowAction::Revoke => SettingsDialog::Revoke(id),
+                            RowAction::RemoveUnlisted => SettingsDialog::RemoveUnlisted(id),
                         };
                         v.open_dialog(dialog, window, cx);
                     });
@@ -709,7 +709,7 @@ impl UserSettings {
                     vec![MenuItem::new("rename", t("devices.rename"))],
                     move |_, window, cx| {
                         this.update(cx, |v, cx| {
-                            v.open_dialog(DeviceDialog::Rename(id), window, cx);
+                            v.open_dialog(SettingsDialog::Rename(id), window, cx);
                         });
                     },
                 );
@@ -771,7 +771,7 @@ impl UserSettings {
         let mut out: Vec<AnyElement> = Vec::new();
 
         // The name dialog.
-        let renaming = matches!(self.dialog, Some(DeviceDialog::Rename(_)));
+        let renaming = matches!(self.dialog, Some(SettingsDialog::Rename(_)));
         let mut field = TextField::new(
             "devices-rename-name",
             t("devices.renameLabel"),
@@ -814,14 +814,14 @@ impl UserSettings {
 
         // The two key dialogs.
         let (open_key, subject_id, title, body, confirm) = match &self.dialog {
-            Some(DeviceDialog::Revoke(id)) => (
+            Some(SettingsDialog::Revoke(id)) => (
                 true,
                 Some(*id),
                 t("devices.revokeTitle"),
                 t("devices.revokeBody"),
                 t("devices.confirmRevoke"),
             ),
-            Some(DeviceDialog::SignOut) => (
+            Some(SettingsDialog::SignOut) => (
                 true,
                 None,
                 t("devices.signOutTitle"),
@@ -857,7 +857,7 @@ impl UserSettings {
 
         // The plain removal of a device no signed list names.
         let unlisted = match &self.dialog {
-            Some(DeviceDialog::RemoveUnlisted(id)) => Some(*id),
+            Some(SettingsDialog::RemoveUnlisted(id)) => Some(*id),
             _ => None,
         };
         out.push(

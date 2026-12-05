@@ -31,7 +31,7 @@ use dilla_desktop_ui::text::flow_paragraph;
 use dilla_desktop_ui::tokens::{color, text};
 
 use super::devices::time_ago;
-use super::section::{DeviceDialog, KeyDialog, UserSettings};
+use super::section::{KeyDialog, SettingsDialog, UserSettings};
 use crate::slots::SlotCx;
 use crate::strings::{t, tf};
 use crate::tracked_box;
@@ -123,7 +123,9 @@ impl UserSettings {
             SyncAction::TurnOn => Button::new("sync-turn-on", t("sync.turnOn"))
                 .variant(ButtonVariant::Accent)
                 .on_click(move |_, window, cx| {
-                    this.update(cx, |v, cx| v.open_dialog(DeviceDialog::SyncKey, window, cx));
+                    this.update(cx, |v, cx| {
+                        v.open_dialog(SettingsDialog::SyncKey, window, cx)
+                    });
                 }),
             SyncAction::SyncNow { busy } => Button::new("sync-now", t("sync.now"))
                 .blocked(busy)
@@ -146,7 +148,7 @@ impl UserSettings {
             .into_any_element()
     }
 
-    /// The turn-on dialog: the shared recovery-key dialog, open while [`DeviceDialog::SyncKey`] is.
+    /// The turn-on dialog: the shared recovery-key dialog, open while [`SettingsDialog::SyncKey`] is.
     pub(super) fn sync_dialog(&mut self, cx: &mut Context<Self>) -> AnyElement {
         self.recovery_key_dialog(
             KeyDialog {
@@ -156,7 +158,7 @@ impl UserSettings {
                     "sync-key-banner",
                     "sync-key-confirm",
                 ],
-                open: self.dialog == Some(DeviceDialog::SyncKey),
+                open: self.dialog == Some(SettingsDialog::SyncKey),
                 subject: None,
                 title: t("sync.turnOn"),
                 body: t("sync.keyPrompt"),
@@ -265,7 +267,7 @@ mod tests {
             v
         });
         view.update_in(vcx, |v, window, cx| {
-            v.open_dialog(DeviceDialog::SyncKey, window, cx);
+            v.open_dialog(SettingsDialog::SyncKey, window, cx);
             v.key
                 .update(cx, |s, cx| s.set_value("A".repeat(52), window, cx));
             v.key_entry.typed(&"A".repeat(52));
@@ -273,7 +275,7 @@ mod tests {
             v.sync_turned_on(Ok(Err(SyncError::WrongKey)), window, cx);
         });
         view.read_with(vcx, |v, _| {
-            assert_eq!(v.dialog, Some(DeviceDialog::SyncKey), "still open");
+            assert_eq!(v.dialog, Some(SettingsDialog::SyncKey), "still open");
             assert!(!v.key_entry.busy);
             assert_eq!(v.key_entry.field_error, Some("devices.error.wrongKey"));
             assert_eq!(

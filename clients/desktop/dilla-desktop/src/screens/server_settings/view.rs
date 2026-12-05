@@ -346,7 +346,7 @@ impl ServerSettingsView {
         let mut items: Vec<NavItem> = user_sections()
             .into_iter()
             .map(|s| {
-                NavItem::new(s.id(), t(&format!("workspace.{}", s.id())))
+                NavItem::new(s.id(), crate::screens::settings_host::label(s))
                     .icon(user_icon(s))
                     .group(t("workspace.group.you"))
             })
