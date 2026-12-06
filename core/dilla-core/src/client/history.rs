@@ -642,8 +642,9 @@ impl ClientCore {
     ///
     /// `parts` is `[stored…]`, the downloaded parts in order; they must be exactly the parts of a
     /// type 7 this device holds (accepted) that answers `request_id` for this device in the group
-    /// it names, sent by `sharer_user`: another member's re-sent copy is skipped (`E_CORE_INPUT`
-    /// when only such copies are held, `E_CORE_NOT_FOUND` when none is).
+    /// it names, the earliest such held type 7 sent by `sharer_user`: a re-sent copy comes later
+    /// and never makes its sender the sharer (`E_CORE_INPUT` when the earliest envelope with these
+    /// parts has another sender, `E_CORE_NOT_FOUND` when none is held).
     /// `fingerprints` is `[[group_id, [[seq, epoch, uploader_user, uploader_device, C, T,
     /// recv_ts]…]]…]`, the
     /// instance's fingerprint rows for the request (`09` § History), each group once, seqs
@@ -1009,10 +1010,13 @@ enum Found {
     Nothing,
 }
 
-/// The newest accepted type 7 (status ok) sent by `sharer` that answers `request_id` for
-/// `own_device`, names the group it came in, and lists exactly the parts `ids`, in order. A
-/// replacement claimant's type 7 names other parts, so each bundle finds its own envelope; a
-/// matching copy another member re-sent is skipped, so it cannot block the sharer's import.
+/// The earliest accepted type 7 (status ok) that answers `request_id` for `own_device`, names the
+/// group it came in, and lists exactly the parts `ids`, in order; it must have been sent by
+/// `sharer`. A replacement claimant's type 7 names other parts, so each bundle finds its own
+/// envelope. Every member decrypts a type 7 and can re-send it, but a copy always comes after
+/// the original: a later copy cannot block the original sender's import, and the copier can never
+/// be named the sharer (Task 26 review I2, the earliest-sender ruling), even when the instance
+/// names the copier as the request's claimant (`OtherSender`).
 fn find_held(
     c: &rusqlite::Connection,
     request_id: &[u8; 16],
@@ -1020,11 +1024,10 @@ fn find_held(
     sharer: &[u8; 16],
     ids: &[[u8; 32]],
 ) -> Result<Found, StorageError> {
-    let mut other = false;
     let hex: String = request_id.iter().map(|b| format!("{b:02x}")).collect();
     let mut stmt = c.prepare(
         "SELECT group_id, sender_user, envelope FROM app_messages WHERE type = 7 AND status = 0 \
-         AND envelope IS NOT NULL AND substr(body, 4, 32) = ?1 ORDER BY seq DESC",
+         AND envelope IS NOT NULL AND substr(body, 4, 32) = ?1 ORDER BY seq ASC",
     )?;
     let mut rows = stmt.query([hex])?;
     while let Some(r) = rows.next()? {
@@ -1054,8 +1057,9 @@ fn find_held(
                 .collect()
         });
         wipe(&mut env);
+        // The earliest envelope with these parts decides: its sender is the bundle's sharer.
         match parts {
-            Some(_) if sender_user != *sharer => other = true,
+            Some(_) if sender_user != *sharer => return Ok(Found::OtherSender),
             Some(parts) => {
                 return Ok(Found::Held(Held {
                     group_id,
@@ -1066,11 +1070,7 @@ fn find_held(
             None => {}
         }
     }
-    Ok(if other {
-        Found::OtherSender
-    } else {
-        Found::Nothing
-    })
+    Ok(Found::Nothing)
 }
 
 /// Opens every part (`04` § Attachments) into one plaintext of `len` bytes, allocated once so no

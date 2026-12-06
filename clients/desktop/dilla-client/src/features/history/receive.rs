@@ -16,8 +16,15 @@
 //!
 //! Any failure before step 4 imports nothing; the core's import is one write unit per bundle. A step that may succeed
 //! later (the request or a part not readable, a claim that lapsed) parks the envelope: it is tried again when a newer
-//! envelope of the same request arrives (a replacement claimant's, which supersedes it) or after the next ready. A
-//! refusal (oversized, a bundle the core refused) and an import are final for that envelope.
+//! envelope of the same request arrives (a replacement claimant's, which supersedes it) or after the next ready, at
+//! most [`MAX_ATTEMPTS`] times a session. A refusal (oversized, a re-sent copy, a bundle the core refused) and an
+//! import are final for that envelope, and an import finishes every other envelope of its request. The core's
+//! `history_held` says which envelopes already imported, so after a restart the rest of their requests never run
+//! again and nothing overwrites the completed import (Task 26 fix round 1, I1).
+//!
+//! The sharer is the earliest sender of the bundle's parts (fix round 1, I2): an envelope re-sending the parts of an
+//! earlier envelope of its request from another sender is refused (`NOT_ORIGINAL`), even when the instance names its
+//! sender the claimant, and the core's import refuses it too.
 //!
 //! Only outcome codes and counts leave this module ([`crate::state::diagnostics::DiagnosticsState::history_imports`],
 //! [`crate::state::AppState::shared_imports`]): never an id, a name, a key or content.
@@ -57,6 +64,9 @@ pub enum Outcome {
     OfferUnread,
     /// The bundle is larger than any honest sharer builds: refused before any download.
     Oversized,
+    /// The envelope re-sends the parts of an earlier envelope of its request from another sender: a copy, whose sender
+    /// is never the sharer (the earliest-sender ruling), refused before any download.
+    NotOriginal,
     /// A part was not downloaded whole.
     DownloadFailed,
     /// The fingerprint rows could not be read.
@@ -74,6 +84,7 @@ impl Outcome {
             Self::RequestUnread => "REQUEST_UNREAD",
             Self::OfferUnread => "OFFER_UNREAD",
             Self::Oversized => "OVERSIZED",
+            Self::NotOriginal => "NOT_ORIGINAL",
             Self::DownloadFailed => "DOWNLOAD_FAILED",
             Self::FingerprintsFailed => "FINGERPRINTS_FAILED",
             Self::ImportRefused => "IMPORT_REFUSED",
@@ -84,7 +95,11 @@ impl Outcome {
     fn is_final(self) -> bool {
         matches!(
             self,
-            Self::Imported | Self::OfferUnread | Self::Oversized | Self::ImportRefused
+            Self::Imported
+                | Self::OfferUnread
+                | Self::Oversized
+                | Self::NotOriginal
+                | Self::ImportRefused
         )
     }
 }
@@ -258,6 +273,33 @@ pub(crate) fn decode_imported(raw: &[u8]) -> Result<(u64, u64, u32), ()> {
     ))
 }
 
+/// Whether `offer` carries exactly the parts of an earlier held envelope of its request from another sender: it is a
+/// re-sent copy, and its sender is never the bundle's sharer (the earliest-sender ruling; the core refuses it too).
+pub(crate) fn copies_earlier(offer: &Offer, earlier: &[Offer]) -> bool {
+    earlier.iter().any(|e| {
+        e.parts == offer.parts
+            && (e.sender_user, e.sender_device) != (offer.sender_user, offer.sender_device)
+    })
+}
+
+/// The most times one envelope is tried in a session (Task 26 review I1): a step that keeps failing stops costing
+/// requests and downloads on every ready.
+const MAX_ATTEMPTS: u32 = 3;
+
+/// Feature `testing`: the receiver's bookkeeping after each scan.
+#[cfg(feature = "testing")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReceiverStats {
+    /// Scans that ended.
+    pub scans: u64,
+    /// Envelopes done with for this session.
+    pub finished: usize,
+    /// Envelopes waiting for a newer envelope of their request or the next ready.
+    pub parked: usize,
+    /// `GET …/requests/{id}` reads (step 1).
+    pub requests: u64,
+}
+
 /// The joiner's memory: which held type 7s were handled, and the one queue every import goes through.
 #[derive(Default)]
 pub(crate) struct Receiver {
@@ -270,18 +312,103 @@ pub(crate) struct Receiver {
     /// Feature `testing`: the parts downloaded so far.
     #[cfg(feature = "testing")]
     pub(crate) fetched: std::sync::atomic::AtomicU64,
+    /// Feature `testing`: [`ReceiverStats`], as each scan ends.
+    #[cfg(feature = "testing")]
+    pub(crate) stats: tokio::sync::watch::Sender<ReceiverStats>,
 }
 
 #[derive(Default)]
-struct RxState {
+pub(crate) struct RxState {
     /// The groups whose held type 7s are to be looked at.
     dirty: BTreeSet<[u8; 16]>,
     /// The worker is running: requests are taken one at a time.
     running: bool,
-    /// Envelopes `(group, seq)` done with for good.
+    /// Envelopes `(group, seq)` done with for this session.
     finished: HashSet<([u8; 16], u64)>,
     /// Envelopes that may succeed later, with their request.
     parked: HashMap<([u8; 16], u64), [u8; 16]>,
+    /// How often each envelope was tried this session (at most [`MAX_ATTEMPTS`]).
+    attempts: HashMap<([u8; 16], u64), u32>,
+    /// Requests one of whose envelopes imported (in this session, or before: the core's `imported`): every other
+    /// envelope of theirs is superseded and never runs (one import per request).
+    done: HashSet<[u8; 16]>,
+}
+
+impl RxState {
+    /// The envelopes of `held` (one group's, by seq) to run now, after settling what the core and this session already
+    /// know: an envelope of a request that imported is finished unrun, a parked envelope runs again only when its
+    /// request has an envelope not seen before, and an envelope tried [`MAX_ATTEMPTS`] times is finished.
+    pub(crate) fn plan(&mut self, g: [u8; 16], held: &[Held]) -> Vec<Held> {
+        self.done
+            .extend(held.iter().filter(|h| h.imported).map(|h| h.request_id));
+        let fresh: HashSet<[u8; 16]> = held
+            .iter()
+            .filter(|h| {
+                let key = (g, h.seq);
+                !self.finished.contains(&key) && !self.parked.contains_key(&key)
+            })
+            .map(|h| h.request_id)
+            .collect();
+        let mut run = Vec::new();
+        for h in held {
+            let key = (g, h.seq);
+            if self.done.contains(&h.request_id)
+                || self.attempts.get(&key).copied().unwrap_or(0) >= MAX_ATTEMPTS
+            {
+                self.parked.remove(&key);
+                self.finished.insert(key);
+                continue;
+            }
+            if self.finished.contains(&key)
+                || self.parked.contains_key(&key) && !fresh.contains(&h.request_id)
+            {
+                continue;
+            }
+            run.push(*h);
+        }
+        run
+    }
+
+    /// Whether `h` is still to run: an envelope of its request may have imported meanwhile.
+    pub(crate) fn begin(&mut self, g: [u8; 16], h: &Held) -> bool {
+        let key = (g, h.seq);
+        if self.done.contains(&h.request_id) {
+            self.parked.remove(&key);
+            self.finished.insert(key);
+            return false;
+        }
+        *self.attempts.entry(key).or_default() += 1;
+        true
+    }
+
+    /// Records how `h` ended. An import finishes every envelope of its request, older and newer alike.
+    pub(crate) fn ended(&mut self, g: [u8; 16], h: &Held, outcome: Outcome) {
+        let key = (g, h.seq);
+        if outcome.is_final() {
+            self.parked.remove(&key);
+            self.finished.insert(key);
+        } else {
+            self.parked.insert(key, h.request_id);
+        }
+        if outcome == Outcome::Imported {
+            self.done.insert(h.request_id);
+            let superseded: Vec<_> = self
+                .parked
+                .iter()
+                .filter(|(_, r)| **r == h.request_id)
+                .map(|(k, _)| *k)
+                .collect();
+            for k in superseded {
+                self.parked.remove(&k);
+                self.finished.insert(k);
+            }
+        }
+    }
+
+    /// After a ready: the parked envelopes may run again (each within its attempts).
+    fn unpark(&mut self) {
+        self.parked.clear();
+    }
 }
 
 impl Receiver {
@@ -317,21 +444,30 @@ pub(crate) fn on_group_changed(inner: &Arc<Inner>, group: [u8; 16]) {
     }
 }
 
-/// After a ready: every parked envelope is tried again.
+/// After a ready: every text group is looked at (a type 7 held before a restart included), and every parked envelope
+/// may run again, within its attempts. The look itself is local; only an envelope that runs reads the instance.
 pub(crate) fn on_ready(inner: &Arc<Inner>) {
-    let start = {
-        let mut st = inner.receiver().lock();
-        let groups: Vec<[u8; 16]> = st.parked.keys().map(|(g, _)| *g).collect();
-        st.parked.clear();
-        if groups.is_empty() {
-            return;
+    let inner2 = inner.clone();
+    drop(inner.spawn(async move {
+        let groups: Vec<[u8; 16]> = inner2
+            .engine()
+            .groups()
+            .await
+            .into_iter()
+            .filter(|g| g.kind == 0)
+            .map(|g| g.group_id)
+            .collect();
+        let start = {
+            let mut st = inner2.receiver().lock();
+            st.unpark();
+            st.dirty.extend(groups);
+            !st.dirty.is_empty() && !std::mem::replace(&mut st.running, true)
+        };
+        if start {
+            spawn_worker(&inner2);
         }
-        st.dirty.extend(groups);
-        !std::mem::replace(&mut st.running, true)
-    };
-    if start {
-        spawn_worker(inner);
-    }
+        Ok::<(), crate::ClientError>(())
+    }));
 }
 
 fn spawn_worker(inner: &Arc<Inner>) {
@@ -356,65 +492,40 @@ fn spawn_worker(inner: &Arc<Inner>) {
 
 /// The held type 7s of `g` not handled yet, oldest first.
 async fn scan(inner: &Arc<Inner>, g: [u8; 16]) {
-    let Ok(held) = with_core(inner.engine().core(), move |c| c.history_held(&g))
+    let receiver = inner.receiver().clone();
+    let held = with_core(inner.engine().core(), move |c| c.history_held(&g))
         .await
         .map_err(|_| ())
         .and_then(|raw| decode_held(&raw))
-    else {
-        return;
-    };
-    if held.is_empty() {
-        return;
-    }
-    let receiver = inner.receiver().clone();
-    // A request with an envelope not seen before (a replacement claimant's) has its parked envelopes tried again.
-    let fresh: HashSet<[u8; 16]> = {
-        let st = receiver.lock();
-        held.iter()
-            .filter(|h| {
-                let key = (g, h.seq);
-                !st.finished.contains(&key) && !st.parked.contains_key(&key)
-            })
-            .map(|h| h.request_id)
-            .collect()
-    };
-    for h in held {
-        let key = (g, h.seq);
-        {
-            let mut st = receiver.lock();
-            if st.finished.contains(&key)
-                || st.parked.contains_key(&key) && !fresh.contains(&h.request_id)
-            {
-                continue;
-            }
-            if h.imported {
-                st.finished.insert(key);
-                st.parked.remove(&key);
-                continue;
-            }
+        .unwrap_or_default();
+    // What the core says already imported supersedes the rest of its request, unrun and unpublished: a restart never
+    // runs a superseded envelope again, so a completed import is never shown as failed.
+    let run = receiver.lock().plan(g, &held);
+    for h in run {
+        if !receiver.lock().begin(g, &h) {
+            continue;
         }
-        let outcome = receive(inner, &receiver, g, &h).await;
+        // The earlier envelopes of the request, to tell an original from a re-sent copy (the earliest-sender ruling).
+        let earlier: Vec<Held> = held
+            .iter()
+            .filter(|e| e.request_id == h.request_id && e.seq < h.seq)
+            .copied()
+            .collect();
+        let outcome = receive(inner, &receiver, g, &h, &earlier).await;
         record(inner, outcome);
-        let mut st = receiver.lock();
-        if outcome.is_final() {
-            st.parked.remove(&key);
-            st.finished.insert(key);
-        } else {
-            st.parked.insert(key, h.request_id);
-        }
-        if outcome == Outcome::Imported {
-            // The imports merge by seq: an older envelope of the request still parked is superseded.
-            let older: Vec<_> = st
-                .parked
-                .iter()
-                .filter(|((pg, seq), r)| *pg == g && *seq < h.seq && **r == h.request_id)
-                .map(|(k, _)| *k)
-                .collect();
-            for k in older {
-                st.parked.remove(&k);
-                st.finished.insert(k);
-            }
-        }
+        receiver.lock().ended(g, &h, outcome);
+    }
+    #[cfg(feature = "testing")]
+    {
+        let (finished, parked) = {
+            let st = receiver.lock();
+            (st.finished.len(), st.parked.len())
+        };
+        receiver.stats.send_modify(|s| {
+            s.scans += 1;
+            s.finished = finished;
+            s.parked = parked;
+        });
     }
 }
 
@@ -443,14 +554,20 @@ fn progress(inner: &Inner, channel: ChannelId, state: SharedImport) {
 }
 
 /// One held type 7, the brief's four steps in order.
-async fn receive(inner: &Arc<Inner>, receiver: &Receiver, g: [u8; 16], h: &Held) -> Outcome {
+async fn receive(
+    inner: &Arc<Inner>,
+    receiver: &Receiver,
+    g: [u8; 16],
+    h: &Held,
+    earlier: &[Held],
+) -> Outcome {
     #[cfg(feature = "testing")]
     receiver.hold.wait().await;
     let Some(row) = inner.engine().row(g).await.filter(|r| r.kind == 0) else {
         return Outcome::OfferUnread;
     };
     let channel = ChannelId(row.target_id);
-    let outcome = steps(inner, receiver, g, channel, h).await;
+    let outcome = steps(inner, receiver, g, channel, h, earlier).await;
     match outcome {
         Ok((imported, gaps)) => {
             progress(inner, channel, SharedImport::Done { imported, gaps });
@@ -469,8 +586,11 @@ async fn steps(
     g: [u8; 16],
     channel: ChannelId,
     h: &Held,
+    earlier: &[Held],
 ) -> Result<(u64, u32), Outcome> {
     // 1. The request: its claimant must be the envelope's MLS sender.
+    #[cfg(feature = "testing")]
+    receiver.stats.send_modify(|s| s.requests += 1);
     let claimant = match super::share::socket(
         inner,
         "GET",
@@ -503,6 +623,22 @@ async fn steps(
     }
     if !fits(&offer, receiver.limit()) {
         return Err(Outcome::Oversized);
+    }
+    // The earliest sender of these parts is their sharer: a copy another member re-sent is refused here, before any
+    // download, even when the instance names its sender the claimant (the core refuses it too).
+    let mut before = Vec::with_capacity(earlier.len());
+    for e in earlier {
+        let seq = e.seq;
+        if let Ok(o) = with_core(inner.engine().core(), move |c| c.history_offer(&g, seq))
+            .await
+            .map_err(|_| ())
+            .and_then(|raw| decode_offer(&raw))
+        {
+            before.push(o);
+        }
+    }
+    if copies_earlier(&offer, &before) {
+        return Err(Outcome::NotOriginal);
     }
 
     // 3. The parts, then the fingerprint rows.
@@ -719,12 +855,97 @@ mod tests {
         assert!(decode_held(&row(2)).is_err());
     }
 
+    fn held(seq: u64, request: u8, imported: bool) -> Held {
+        Held {
+            seq,
+            request_id: [request; 16],
+            sender_user: [seq as u8; 16],
+            sender_device: [seq as u8; 16],
+            imported,
+        }
+    }
+
+    const G: [u8; 16] = [9; 16];
+
+    /// Review I1, after a restart: the core says the replacement's envelope imported, so the superseded envelope of
+    /// the same request is finished without running, and nothing is left parked for a ready to retry.
+    #[test]
+    fn an_imported_request_finishes_its_superseded_envelopes_unrun() {
+        let mut st = RxState::default();
+        let held = [held(4, 1, false), held(9, 1, true), held(12, 2, false)];
+        let run = st.plan(G, &held);
+        assert_eq!(run.iter().map(|h| h.seq).collect::<Vec<_>>(), vec![12]);
+        assert!(st.finished.contains(&(G, 4)) && st.finished.contains(&(G, 9)));
+        st.unpark();
+        assert_eq!(st.plan(G, &held).len(), 1, "only request 2 is still open");
+    }
+
+    /// Review I1, within a session: the replacement's import finishes the older parked envelope and any newer one of
+    /// the request (one import per request).
+    #[test]
+    fn an_import_finishes_older_and_newer_envelopes_of_its_request() {
+        let mut st = RxState::default();
+        let old = held(4, 1, false);
+        let new = held(9, 1, false);
+        assert!(st.begin(G, &old));
+        st.ended(G, &old, Outcome::NotClaimant);
+        assert!(st.parked.contains_key(&(G, 4)));
+        assert!(st.begin(G, &new));
+        st.ended(G, &new, Outcome::Imported);
+        assert!(st.parked.is_empty());
+        assert!(st.finished.contains(&(G, 4)));
+        let newer = held(15, 1, false);
+        assert!(st.plan(G, &[old, new, newer]).is_empty());
+        assert!(!st.begin(G, &newer));
+    }
+
+    /// Review I1/M3: a parked envelope runs again only within its attempts, then is finished for the session.
+    #[test]
+    fn a_parked_envelope_runs_at_most_max_attempts_times() {
+        let mut st = RxState::default();
+        let h = held(4, 1, false);
+        let mut runs = 0;
+        for _ in 0..10 {
+            st.unpark();
+            for h in st.plan(G, &[h]) {
+                assert!(st.begin(G, &h));
+                st.ended(G, &h, Outcome::NotClaimant);
+                runs += 1;
+            }
+        }
+        assert_eq!(runs, MAX_ATTEMPTS);
+        assert!(st.finished.contains(&(G, 4)) && st.parked.is_empty());
+    }
+
+    /// Review I2: an envelope carrying an earlier envelope's parts from another sender is a copy; the same sender, or
+    /// other parts (a replacement claimant's own bundle), is not.
+    #[test]
+    fn a_re_sent_copy_is_told_from_an_original() {
+        let original = offer(100, 1);
+        let mut copy = original.clone();
+        copy.sender_user = [7; 16];
+        copy.sender_device = [8; 16];
+        assert!(copies_earlier(&copy, std::slice::from_ref(&original)));
+        let mut device_only = original.clone();
+        device_only.sender_device = [8; 16];
+        assert!(copies_earlier(
+            &device_only,
+            std::slice::from_ref(&original)
+        ));
+        assert!(!copies_earlier(&original, std::slice::from_ref(&original)));
+        let mut replacement = copy.clone();
+        replacement.parts = vec![([5; 32], 1)];
+        assert!(!copies_earlier(&replacement, &[original]));
+        assert!(!copies_earlier(&copy, &[]));
+    }
+
     /// Only an import and a refusal are final; a step that may pass later parks the envelope.
     #[test]
     fn only_imports_and_refusals_are_final() {
         assert!(Outcome::Imported.is_final());
         assert!(Outcome::Oversized.is_final());
         assert!(Outcome::ImportRefused.is_final());
+        assert!(Outcome::NotOriginal.is_final());
         assert!(!Outcome::NotClaimant.is_final());
         assert!(!Outcome::RequestUnread.is_final());
         assert!(!Outcome::DownloadFailed.is_final());

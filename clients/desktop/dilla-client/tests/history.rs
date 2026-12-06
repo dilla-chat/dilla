@@ -1066,17 +1066,7 @@ async fn an_envelope_from_a_non_claimant_is_ignored() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
 async fn a_replacement_claimants_bundle_completes_the_import() {
-    let (g, done) = lapsed_share("t26-replacement").await;
-    let d = start(&g.pd).await;
-    d.dms().start();
-    // Dag's ready reads the open requests (Ada's lapsed claim is open again).
-    let counts = outcome(&d, "SHARED").await;
-    assert_eq!(counts, BTreeMap::from([("SHARED".to_owned(), 1)]));
-    let dag = UserId(g.pd.user_id);
-    wait_for(&g.e, WAIT, "the history Dag shared", |s| {
-        shared_by(s, g.dm, "said in the group") == Some(dag)
-    })
-    .await;
+    let (g, done, _d) = replaced("t26-replacement").await;
     let counts = import_outcome(&g.e, "IMPORTED").await;
     assert_eq!(counts.get("IMPORTED"), Some(&1), "{counts:?}");
     assert!(
@@ -1091,4 +1081,68 @@ async fn a_replacement_claimants_bundle_completes_the_import() {
     ));
     done.release();
     outcome(&g.a, "DONE_FAILED").await;
+}
+
+/// [`lapsed_share`], then Dag comes online, claims the open request (Ada's lapsed claim is open again) and shares, and
+/// Eir imports his bundle. Answers the group DM, Ada's done hold and Dag.
+async fn replaced(
+    tag: &str,
+) -> (
+    GroupDm,
+    dilla_client::features::history::share::Hold,
+    Client,
+) {
+    let (g, done) = lapsed_share(tag).await;
+    let d = start(&g.pd).await;
+    d.dms().start();
+    let counts = outcome(&d, "SHARED").await;
+    assert_eq!(counts, BTreeMap::from([("SHARED".to_owned(), 1)]));
+    let dag = UserId(g.pd.user_id);
+    wait_for(&g.e, WAIT, "the history Dag shared", |s| {
+        shared_by(s, g.dm, "said in the group") == Some(dag)
+    })
+    .await;
+    (g, done, d)
+}
+
+/// Review I1: Eir restarts after Dag's bundle superseded Ada's envelope. The core says Dag's import ran, so Ada's
+/// envelope is finished without running: nothing is parked, no request is read (on the start's ready or on another),
+/// nothing is counted, and no failure is published over the completed import.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_restart_after_a_superseded_import_reads_nothing_again() {
+    let (g, done, _d) = replaced("t26-restart").await;
+    done.release();
+    let GroupDm { e, pe, dm, .. } = g;
+    drop(e);
+    let e = start(&pe).await;
+    let mut stats = e.history().receiver_stats();
+    let settled = tokio::time::timeout(WAIT, stats.wait_for(|s| s.finished + s.parked >= 2))
+        .await
+        .map(|s| s.map(|s| *s));
+    let Ok(Ok(settled)) = settled else {
+        panic!("Eir never looked at both envelopes: {:?}", *stats.borrow());
+    };
+    assert_eq!(
+        (settled.parked, settled.requests),
+        (0, 0),
+        "superseded, not retried: {settled:?}"
+    );
+    let scans = settled.scans;
+    ready_again(&e);
+    let after = tokio::time::timeout(WAIT, stats.wait_for(|s| s.scans > scans))
+        .await
+        .map(|s| s.map(|s| *s));
+    let Ok(Ok(after)) = after else {
+        panic!("no scan after the ready: {:?}", *stats.borrow());
+    };
+    assert_eq!((after.parked, after.requests), (0, 0), "{after:?}");
+    assert!(imports(&e).is_empty(), "{:?}", imports(&e));
+    assert!(
+        !matches!(
+            e.state().borrow().shared_imports.get(&dm),
+            Some(SharedImport::Failed(_))
+        ),
+        "no failure over the completed import"
+    );
 }

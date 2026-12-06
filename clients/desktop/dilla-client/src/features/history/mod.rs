@@ -71,6 +71,12 @@ impl History {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(bytes);
     }
 
+    /// Feature `testing`: the receiver's bookkeeping, published as each scan ends.
+    #[cfg(feature = "testing")]
+    pub fn receiver_stats(&self) -> tokio::sync::watch::Receiver<receive::ReceiverStats> {
+        self.inner.receiver().stats.subscribe()
+    }
+
     /// Feature `testing`: the bundle parts this device downloaded so far.
     #[cfg(feature = "testing")]
     pub fn parts_fetched(&self) -> u64 {

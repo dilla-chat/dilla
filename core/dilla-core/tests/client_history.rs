@@ -2319,8 +2319,9 @@ fn resend(s: &mut Share, from: &mut RawPeer, h: u64) -> u64 {
 
 /// Ruling R78: a sharer whose own signed list names another user's device id, and who attributes
 /// that user's real message to herself, gets the entry dropped: the instance's fingerprint row
-/// names the user who uploaded it. Mallory re-sends the type 7, so she is its MLS-authenticated
-/// sharer.
+/// names the user who uploaded it. Mallory sends the type 7 as her own, so she is its
+/// MLS-authenticated sharer: she re-sends it, and the joiner holds no earlier copy (the original
+/// row is taken out of its store, as if Mallory had sealed the bundle herself).
 #[test]
 fn a_sharer_listing_another_users_device_cannot_take_its_message() {
     let mut s = joined(3);
@@ -2330,6 +2331,15 @@ fn a_sharer_listing_another_users_device_cannot_take_its_message() {
     let b = s.build(&[GROUP]);
     let h = s.send(&b);
     resend(&mut s, &mut m, h);
+    s.joiner
+        .probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "DELETE FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+            rusqlite::params![GROUP.as_slice(), h as i64],
+        )
+        .expect("only Mallory's envelope is held");
     let prints = s.prints(&s.posts);
     let out = s
         .joiner
@@ -2363,6 +2373,32 @@ fn a_re_sent_history_envelope_cannot_block_the_import() {
     let copy = resend(&mut s, &mut m, h);
     assert!(copy > h, "the copy is newer");
     let prints = s.prints(&s.posts);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 0, vec![]));
+    let by = Some(s.sharer.user);
+    assert!(s.shown().iter().all(|r| r.3 == by));
+}
+
+/// Task 26 review I2 (the earliest-sender ruling): Mallory re-sends the sharer's type 7, and a
+/// colluding instance names her the request's claimant, so a client would pass her as the sharer.
+/// The earliest envelope with these parts is the sharer's: the import under Mallory is refused
+/// whole, nothing is stored, and the sharer's own import still labels every row with the sharer.
+#[test]
+fn a_re_sent_copy_never_takes_the_sharers_label() {
+    let mut s = joined(2);
+    let mut m = mallory(&mut s, false);
+    let b = s.build(&[GROUP]);
+    let h = s.send(&b);
+    resend(&mut s, &mut m, h);
+    let prints = s.prints(&s.posts);
+    let copier = m.user;
+    let refused = s.joiner.core.history_import(
+        &REQUEST,
+        &copier,
+        &parts_of(&b),
+        &fingerprints(&[(GROUP, prints.clone())]),
+    );
+    assert_eq!(code(refused), "E_CORE_INPUT");
+    assert!(s.shown().is_empty(), "nothing is stored");
     assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 0, vec![]));
     let by = Some(s.sharer.user);
     assert!(s.shown().iter().all(|r| r.3 == by));
@@ -2406,6 +2442,16 @@ fn an_entry_outside_the_type_sevens_range_is_dropped() {
     body.lo_seq = s.posts[1];
     env.body = body.to_body();
     env.msg_id = MsgId::from_bytes([0x6f; 16]);
+    // The narrower type 7 is the only one held (the earliest envelope with these parts decides).
+    s.joiner
+        .probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "DELETE FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+            rusqlite::params![GROUP.as_slice(), h as i64],
+        )
+        .expect("the wide type 7 taken out");
     s.joiner
         .probe
         .lock()
