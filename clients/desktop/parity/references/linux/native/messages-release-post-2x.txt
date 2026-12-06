@@ -7,41 +7,40 @@ Threads
 4
 Members
 Midgard Crew
-•
-Deleted stays deleted. A message you or a moderator deleted, and a removed	message, is not brought back by an
+notification. Screen readers read "From your archive" on restored messages; a	visible marker comes later.
 1 online
 ·
 0 in voice
 ONLINE — 1
+•
+Gaps are said once. A piece of the backup that cannot be read or is missing is	reported once, in a toast: "Some of your history couldn’t be restored.". The	rest still comes back.
 general
-  older copy in the backup.
 BOT
 Ada
 AD
 idle
-•
-Settings → Sync has a History backup row, shown when Sync is on. It says "Your	messages are backed up, encrypted, so a new device can
 AFK
 MC
 BOTS — 1
-  restore them." Once your instance has told the device its limit, it adds	"{used} of {quota} used".
+•
+Deleted stays deleted. A message you or a moderator deleted, and a removed	message, is not brought back by an older copy in the backup.
 Dilla Bot
 BOT
 DB
 idle
 •
-When it backs up. Only a device with Sync on backs up; one signed in without	the recovery key does not. It uploads
+Settings → Sync has a History backup row, shown when Sync is on. It says "Your	messages are backed up, encrypted, so a new device can restore them." Once your	instance has told the device its limit, it adds "{used} of {quota} used".
 OFFLINE — 2
 Björn
+•
+When it backs up. Only a device with Sync on backs up; one signed in without	the recovery key does not. It uploads when 1 MiB of new messages is waiting, or	at a fixed daily time of its own once a day has passed since new messages	arrived, and only on its regular sync check (about a minute). A quiet device	can be up to a day behind.
 BJ
-  when 1 MiB of new messages is waiting, or at a fixed daily time of its own once	a day has passed since new messages	  arrived, and only on its regular sync check (about a minute). A quiet device	can be up to a day behind.
 offline
 Mira
 MI
 offline
 •
-Parked: the "From your archive" label is not drawn on screen yet (it needs a	design, to be settled with the history
-  work for 1.0), and a person whose archive is full gets no message about it yet.
+Parked: the "From your archive" label is not drawn on screen yet (it needs a	design, to be settled with the history work for 1.0), and a person whose	archive is full gets no message about it yet.
 Protocol
 Wire 6, e2ee 1 and media 1 do not change. [protocol	06](../../../protocol/06-backup-archive.md) § Archive and § Restore	specify the chunks, the manifest and the restore; [protocol	09](../../../protocol/09-http-api.md) § Backups has the quota	and the 507 shape; [protocol 08](../../../protocol/08-threat-model.md) states	what the instance sees and the known	limits (a revoked device reads the backup up to its revocation, and can make the	manifest unreadable until a current	device writes; the instance can withhold chunks, which a restore reports as gaps,	or roll the manifest back within a	bound).
 ›

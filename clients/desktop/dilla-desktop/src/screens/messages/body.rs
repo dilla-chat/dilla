@@ -605,8 +605,10 @@ struct Draw<'a> {
     acts: Option<&'a Acts>,
     links: usize,
     cards: usize,
-    /// The number the next table takes (its scroll box's id).
+    /// The number the next table takes (its scroll box's id and focus stop).
     tables: usize,
+    /// The number the next heading's node takes.
+    headings: usize,
 }
 
 impl<'a> Draw<'a> {
@@ -616,6 +618,7 @@ impl<'a> Draw<'a> {
             links: 0,
             cards: 0,
             tables: 0,
+            headings: 0,
         }
     }
 }
@@ -761,7 +764,20 @@ fn layout_heading(
         ..Style::base(fg)
     };
     add_inline(&mut flow, children, base);
-    layout_inline(out, &flow, 0.0, top, avail, d)
+    let height = layout_inline(out, &flow, 0.0, top, avail, d);
+    if let Some(acts) = d.acts {
+        // The heading is a node a reader can jump to, at its level.
+        out.push(acts.heading(
+            d.headings,
+            level.clamp(1, 3),
+            spoken(children),
+            top,
+            avail,
+            height,
+        ));
+        d.headings += 1;
+    }
+    height
 }
 
 /// A list at `x`: each item's marker (a bullet, or its number) in a gutter, its text hanging beside it, and a nested list
@@ -870,6 +886,10 @@ fn layout_table(
     d: &mut Draw<'_>,
 ) -> f32 {
     let b = table_box(head, rows, avail);
+    let k = d.tables;
+    if let Some(acts) = d.acts {
+        acts.in_table(Some(k));
+    }
     let mut kids: Vec<AnyElement> = Vec::new();
     let fill = |x: f32, y: f32, w: f32, h: f32, c: Hsla| {
         div()
@@ -921,6 +941,9 @@ fn layout_table(
             left += w;
         }
     }
+    if let Some(acts) = d.acts {
+        acts.in_table(None);
+    }
     let content = div()
         .relative()
         .flex_none()
@@ -933,17 +956,18 @@ fn layout_table(
         .top(px(top.round()))
         .w(px(b.view))
         .h(px(b.height));
-    out.push(if b.width > avail {
-        d.tables += 1;
-        boxed
-            .id(gpui::ElementId::Name(
-                format!("message-table-{}", d.tables).into(),
-            ))
+    d.tables += 1;
+    out.push(match d.acts {
+        Some(acts) if b.width > avail => {
+            let heads: Vec<String> = head.iter().map(|c| spoken(c)).collect();
+            acts.table_box(k, boxed, heads.join(", "), content)
+        }
+        _ if b.width > avail => boxed
+            .id(gpui::ElementId::Name(format!("message-table-{k}").into()))
             .overflow_x_scroll()
             .child(content)
-            .into_any_element()
-    } else {
-        boxed.child(content).into_any_element()
+            .into_any_element(),
+        _ => boxed.child(content).into_any_element(),
     });
     b.height
 }
@@ -1645,6 +1669,14 @@ mod tests {
         assert_eq!(
             spoken_of("- a\n  - b\n  - c"),
             "list, 1 item: a list, 2 items: b; c"
+        );
+    }
+
+    #[test]
+    fn a_hard_wrapped_list_is_read_as_one_list() {
+        assert_eq!(
+            spoken_of("- a\n  b\n- c\n  d\n- e\n  f"),
+            "list, 3 items: a b; c d; e f"
         );
     }
 

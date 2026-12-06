@@ -775,19 +775,56 @@ fn list_marker(line: &[Item]) -> Option<Marker<'_>> {
     })
 }
 
+/// Whether `line` continues the list item above it: a non-blank line that is no list line and starts no other block. An
+/// indented line always continues; an unindented (lazy) one does not when it holds a pipe (it may open a table).
+fn continues_item(line: &[Item]) -> bool {
+    let lead = line
+        .iter()
+        .take_while(|i| i.ch().is_some_and(js_space))
+        .count();
+    let Some(first) = line.get(lead).and_then(Item::ch) else {
+        return false;
+    };
+    if "#>`".contains(first) || list_marker(line).is_some() {
+        return false;
+    }
+    lead >= 2 || !line.iter().any(|i| i.is('|'))
+}
+
 /// A run of list lines from `n`: the list and the line after it. A blank or other line ends it, and so does a top-level
-/// item of the other kind.
+/// item of the other kind. A line that continues an item (a hard-wrapped one) joins that item's text after a space.
 fn list_at(ls: &[Vec<Item>], n: usize) -> Option<(Tree, usize)> {
     let first = list_marker(&ls[n])?;
     let (ordered, start) = (first.ordered, first.start);
-    let mut items: Vec<ListItem> = Vec::new();
+    // Each item's marker facts and its whole text, as the lines give it.
+    let mut entries: Vec<(usize, bool, u32, Vec<Item>)> = Vec::new();
     let mut m = n;
-    while let Some(mk) = ls.get(m).and_then(|l| list_marker(l)) {
+    while let Some(line) = ls.get(m) {
+        if let Some(mk) = list_marker(line) {
+            if !(mk.indent >= 2 && !entries.is_empty()) && m > n && mk.ordered != ordered {
+                break;
+            }
+            bump(mk.text.len());
+            entries.push((mk.indent, mk.ordered, mk.start, mk.text.to_vec()));
+        } else if !entries.is_empty() && continues_item(line) {
+            let text = trim_items(line);
+            bump(text.len() + 1);
+            if let Some(last) = entries.last_mut() {
+                last.3.push(Item::C(' '));
+                last.3.extend_from_slice(text);
+            }
+        } else {
+            break;
+        }
+        m += 1;
+    }
+    let mut items: Vec<ListItem> = Vec::new();
+    for (indent, o, st, text) in entries {
         let li = ListItem {
-            children: inline(mk.text, 0),
+            children: inline(&text, 0),
             nested: None,
         };
-        if mk.indent >= 2
+        if indent >= 2
             && let Some(last) = items.last_mut()
         {
             // One level only: deeper items fold into the list nested under the last top-level item.
@@ -795,19 +832,15 @@ fn list_at(ls: &[Vec<Item>], n: usize) -> Option<(Tree, usize)> {
                 Some(Tree::List { items: sub, .. }) => sub.push(li),
                 _ => {
                     last.nested = Some(Box::new(Tree::List {
-                        ordered: mk.ordered,
-                        start: mk.start,
+                        ordered: o,
+                        start: st,
                         items: vec![li],
                     }));
                 }
             }
         } else {
-            if m > n && mk.ordered != ordered {
-                break;
-            }
             items.push(li);
         }
-        m += 1;
     }
     Some((
         Tree::List {
@@ -2008,8 +2041,10 @@ mod tests {
         for _ in 0..1500 {
             let len = rand(200);
             let input: String = (0..len).map(|_| alphabet[rand(alphabet.len())]).collect();
-            let seen = visible(&parse(&input).tree);
-            let chars: Vec<char> = input.chars().collect();
+            // A hard-wrapped list item's line break is read as a space (both are markers).
+            let space = |c: char| if c == '\n' { ' ' } else { c };
+            let seen: String = visible(&parse(&input).tree).chars().map(space).collect();
+            let chars: Vec<char> = input.chars().map(space).collect();
             let mut at = 0usize;
             let mut bad = "";
             'outer: for ch in seen.chars() {
@@ -2164,6 +2199,28 @@ mod tests {
                 }]
             )]
         );
+    }
+
+    /// Hard-wrapped items (indented and lazy continuation lines) stay one item each, in one list.
+    #[test]
+    fn a_hard_wrapped_list_item_stays_one_item() {
+        assert_eq!(
+            tree("- one\n  wrapped\n- two\nlazy\n- three\n  also\n  more"),
+            vec![list(
+                false,
+                1,
+                vec![
+                    item(vec![t("one wrapped")]),
+                    item(vec![t("two lazy")]),
+                    item(vec![t("three also more")]),
+                ]
+            )]
+        );
+        // A heading, a quote and a lazy line with a pipe are not continuations.
+        for rest in ["# h", "> q", "a | b"] {
+            let got = tree(&format!("- a\n{rest}"));
+            assert_eq!(got.len(), 2, "{rest:?}: {got:?}");
+        }
     }
 
     #[test]
@@ -2407,15 +2464,19 @@ mod tests {
                 "{input:?} -> {p:?}"
             );
         }
-        // Text between blocks stays.
+        // Text between blocks stays; a line right under a list item continues it.
         assert_eq!(
-            tree("# h\ntext\n- a\ntext"),
+            tree("# h\ntext\n- a\n\ntext"),
             vec![
                 heading(1, vec![t("h")]),
                 t("text"),
                 list(false, 1, vec![item(vec![t("a")])]),
-                t("text")
+                t("\ntext")
             ]
+        );
+        assert_eq!(
+            tree("- a\ntext"),
+            vec![list(false, 1, vec![item(vec![t("a text")])])]
         );
         // Blocks inside a code fence stay code.
         assert_eq!(
