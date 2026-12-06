@@ -1811,7 +1811,10 @@ fn a_bundle_whose_every_fingerprint_matches_is_imported_as_shared() {
     assert_eq!((a.unread, a.mentions), (0, 0), "history, not news");
 }
 
-fn held(core: &Core) -> Vec<(u64, [u8; 16], [u8; 16], [u8; 16], u64)> {
+/// One held type 7: seq, request id, sender user, sender device, imported.
+type Held = (u64, [u8; 16], [u8; 16], [u8; 16], u64);
+
+fn held(core: &Core) -> Vec<Held> {
     let raw = core.core.history_held(&GROUP).expect("history_held");
     decode_strict(&raw, |d| {
         let n = d.array_len()?;

@@ -576,7 +576,7 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
     let groups = group_list(&held);
     match build(inner, w.request_id, &groups, depth, max_part).await {
         Ok(_) => {}
-        Err(code) if code == "E_CORE_NOT_FOUND" => return Outcome::NoRows,
+        Err("E_CORE_NOT_FOUND") => return Outcome::NoRows,
         Err(_) => return Outcome::BuildFailed,
     }
 
@@ -588,7 +588,7 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
     // Build. From here on any failure leaves the claim to lapse.
     let built = match build(inner, w.request_id, &groups, depth, max_part).await {
         Ok(built) => built,
-        Err(code) if code == "E_CORE_NOT_FOUND" => return Outcome::NoRows,
+        Err("E_CORE_NOT_FOUND") => return Outcome::NoRows,
         Err(_) => return Outcome::BuildFailed,
     };
     // Every part is stored before the type 7 exists: the drain may send it at once.

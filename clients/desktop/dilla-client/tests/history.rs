@@ -392,7 +392,7 @@ async fn a_moderator_shares_thirty_days_with_a_newcomer() {
     assert_eq!(offer.sender_user, pa.user_id);
     assert_eq!(offer.sender_device, pa.device_id);
     assert!(
-        offer.parts >= 1 && offer.lo >= 1 && offer.hi >= offer.lo + 1,
+        offer.parts >= 1 && offer.lo >= 1 && offer.hi > offer.lo,
         "{offer:?}"
     );
 }
@@ -772,13 +772,13 @@ async fn a_withdrawn_opt_in_stops_an_unsent_share() {
             .unwrap();
         panic!(
             "the share never reached the hold: {:?}; open list {} {}",
-            shares(&a),
+            shares(a),
             open.0,
             hex(&open.1)
         );
     }
     // Claimed and uploaded, nothing counted yet.
-    assert!(shares(&a).is_empty(), "{:?}", shares(&a));
+    assert!(shares(a).is_empty(), "{:?}", shares(a));
 
     a.dms()
         .set_history_opt_in(dm, false)
@@ -786,7 +786,7 @@ async fn a_withdrawn_opt_in_stops_an_unsent_share() {
         .unwrap()
         .expect("opted out");
     let me = UserId(pa.user_id);
-    wait_for(&a, WAIT, "the sharer's opt-in off", |s| {
+    wait_for(a, WAIT, "the sharer's opt-in off", |s| {
         s.dms
             .opt_ins
             .get(&dm)
@@ -794,7 +794,7 @@ async fn a_withdrawn_opt_in_stops_an_unsent_share() {
     })
     .await;
     hold.release();
-    let counts = outcome(&a, "OPT_IN_WITHDRAWN").await;
+    let counts = outcome(a, "OPT_IN_WITHDRAWN").await;
     assert_eq!(
         counts,
         BTreeMap::from([("OPT_IN_WITHDRAWN".to_owned(), 1)]),
