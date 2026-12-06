@@ -62,6 +62,27 @@ there are any, or when "Add exception" is used:
 
 *(my call: so the picker can show every state a channel can be in today, and nothing is hidden.)*
 
+### Rules that keep the picker honest (my calls, after the builder check)
+
+1. **Counts are real.** A chip's count, and its hover list, come from the client's resolver (`resolve::channel`), not
+   from the raw overwrite. They count the people who actually see the channel through that chip. If some of a chip's
+   members can't see the channel, because a server-wide role denies it, a higher role denies it, or the member is
+   denied, the chip says "crew · 4, 1 can't see" and the hover names them with the reason.
+2. **No state is lost.**
+   - The Except row takes **roles and people**, in public and in private channels.
+   - In a public channel, the access row can also hold roles or people beside Everyone. Those are allows that cancel a
+     lower deny.
+   - Every `view_channel` overwrite that can exist today has a place.
+3. **Draft, then Save.** Chip changes are a draft until the edit view's existing Save. Save writes adds before removes,
+   so a manager without Owner or Administrator rights never trips `E_WOULD_HIDE`. If saving would still hide the
+   channel from the manager, the picker says so before Save. The create dialog sends one request as today, and gains
+   people as well as roles; the server already accepts members at create.
+4. **Locked chips.** A chip for a role or member at or above the manager's highest role is shown locked, with no remove,
+   and a hover saying why.
+5. **Removing a chip** clears only `view_channel` on that overwrite. The overwrite is deleted only when no bits are left,
+   so Advanced settings survive.
+6. **The AFK channel** shows a fixed `Everyone · always` and no Add, because it accepts no overwrites.
+
 ### The rest of the permissions
 
 - The Allow / Default / Deny grid moves under a collapsed **Advanced permissions** heading, unchanged except for one
