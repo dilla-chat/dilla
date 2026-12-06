@@ -407,8 +407,17 @@ one below it is a rollback (`E_CORE_ROLLBACK`) and is never used.
 
 **Writing.** A writer appends only its own chunks and keeps every other device's entries exactly as
 the manifest it holds lists them; it writes at the served version + 1 under compare-and-swap, and on
-`409` fetches, opens and merges again. A manifest whose sealed object exceeds the kind-3 cap is not
-written (`E_CORE_LIMIT`).
+`409` fetches, opens and merges again. A device that holds no manifest writes only version 1
+(`If-None-Match: *`); any other version names a manifest it never took, so it opens that one
+first. A manifest whose sealed object exceeds the kind-3 cap is not written (`E_CORE_LIMIT`). A
+write is confirmed by its version and the SHA-256 of the exact object uploaded, because a seal, a
+restage and a revocation share one pending copy.
+
+**On `409`.** The client fetches the newer manifest and opens it first. It merges and writes again
+when that open succeeds. It reseals the chunk list it holds at the served version + 1 only when
+the open is refused because the writer was revoked (`E_CORE_WRITER_REVOKED`) or because the copy
+is below its floor (`E_CORE_ROLLBACK`); never for any other refusal. A reseal goes at most one
+rollback episode (1024 versions) past the version it holds.
 
 **Climbing back.** After the instance rolls the manifest back below a device's floor, the device
 still writes at the served version + 1. A confirmed write at or below the floor moves nothing,
@@ -421,8 +430,10 @@ version + 1.
 same pass: the same chunk list, the revoked device's chunks included, at the held version + 1,
 signed by its own DSK, for upload under compare-and-swap. The revoked device's chunks up to then
 stay vouched for by a current device; a manifest the revoked device writes is refused. With no
-manifest held, a revocation writes none; a held record that cannot be read is dropped and never
-stops the revocation.
+manifest held, a revocation writes none. Removing a device never fails because of the archive: a
+held record that does not decode is dropped, and one whose rewrite would pass the cap, or whose
+version has no successor, is kept and nothing is written. A storage fault reading the record fails
+the revocation and changes nothing.
 
 A device uploads a chunk when it has 1 MiB of new entries or after 24 hours, whichever is first.
 

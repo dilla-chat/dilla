@@ -8,12 +8,28 @@
 use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use dilla_core::cbor::{Encoder, decode_strict};
-use dilla_core::identity::{k_backup, recovery_key_from_base32};
+use dilla_core::client::{ClientCore, ClientError};
+use dilla_core::identity::{k_backup, recovery_key_from_base32, sha256};
 use dilla_core::ids::DeviceId;
 use ed25519_dalek::{Signature, VerifyingKey};
 
 mod client_support;
 use client_support::{Core, NOW, code, enrolled_core, list_of, ready_core_with_key};
+
+/// SHA-256 of the staged manifest's stored bytes: what a client hashes over the object it PUT.
+fn staged_digest(core: &ClientCore) -> [u8; 32] {
+    let staged = core
+        .archive_manifest_staged()
+        .expect("staged")
+        .expect("a staged manifest");
+    let stored = decode_strict(&staged, |d| {
+        d.array(2)?;
+        d.uint()?;
+        Ok(d.bytes()?.to_vec())
+    })
+    .expect("[version, stored]");
+    sha256(&stored)
+}
 
 const CHUNK_DOMAIN: &[u8] = b"dilla archive v2";
 const MANIFEST_DOMAIN: &[u8] = b"dilla manifest v2";
@@ -470,6 +486,7 @@ fn an_older_manifest_is_refused_by_the_floor() {
         .core
         .archive_manifest_seal(&chunk_list(&[(a.device, 1, [1; 32])]), 1)
         .expect("v1");
+    assert!(a.core.archive_manifest_open(&v1, 1).expect("v1").is_some());
     let list2 = chunk_list(&[(a.device, 1, [1; 32]), (a.device, 2, [2; 32])]);
     let v2 = a.core.archive_manifest_seal(&list2, 2).expect("v2");
     assert_eq!(
@@ -585,9 +602,9 @@ fn revoking_a_device_rewrites_the_manifest_keeping_its_chunks() {
         .own_device_list_update(&history(&put_v2))
         .expect("A adopts v2");
     let list = chunk_list(&[(b.device, 1, [7; 32]), (b.device, 2, [8; 32])]);
-    let by_b = b.core.archive_manifest_seal(&list, 4).expect("B seals");
+    let by_b = b.core.archive_manifest_seal(&list, 1).expect("B seals");
     assert_eq!(
-        a.core.archive_manifest_open(&by_b, 4).expect("open"),
+        a.core.archive_manifest_open(&by_b, 1).expect("open"),
         Some(list.clone())
     );
     assert_eq!(a.core.archive_manifest_staged().expect("staged"), None);
@@ -604,14 +621,14 @@ fn revoking_a_device_rewrites_the_manifest_keeping_its_chunks() {
             .expect("staged")
             .expect("the revoke staged a rewrite"),
     );
-    assert_eq!(version, 5, "the held version + 1");
+    assert_eq!(version, 2, "the held version + 1");
     // B's own manifest is now refused, and A's rewrite, keeping B's chunks, is accepted.
     assert_eq!(
-        code(a.core.archive_manifest_open(&by_b, 4)),
+        code(a.core.archive_manifest_open(&by_b, 1)),
         "E_CORE_WRITER_REVOKED"
     );
     assert_eq!(
-        a.core.archive_manifest_open(&stored, 5).expect("open"),
+        a.core.archive_manifest_open(&stored, 2).expect("open"),
         Some(list),
         "the revoked device's chunks stay, vouched for by A"
     );
@@ -653,13 +670,22 @@ fn an_uploaded_staged_manifest_becomes_the_held_one() {
         .device_list_revoke(&rk, &root, &state, &put_v2, &b.device, NOW + 120)
         .expect("A revokes B");
     let (version, stored) = staged(&a.core.archive_manifest_staged().unwrap().unwrap());
+    let digest = sha256(&stored);
     assert_eq!(
-        code(a.core.archive_manifest_staged_uploaded(version + 1)),
-        "E_CORE_INPUT"
+        code(
+            a.core
+                .archive_manifest_staged_uploaded(version + 1, &digest)
+        ),
+        "E_CORE_STATE"
     );
     a.core
-        .archive_manifest_staged_uploaded(version)
+        .archive_manifest_staged_uploaded(version, &digest)
         .expect("uploaded");
+    assert_eq!(
+        code(a.core.archive_manifest_staged_uploaded(version, &digest)),
+        "E_CORE_INPUT",
+        "nothing staged any more"
+    );
     assert_eq!(a.core.archive_manifest_staged().expect("staged"), None);
     assert_eq!(
         a.core
@@ -695,6 +721,8 @@ fn held_of(core: &Core) -> Option<(u64, Vec<u8>)> {
 fn a_rolled_back_server_is_climbed_back() {
     let (mut a, _rk) = ready_core_with_key(0x42, "alice");
     let list = chunk_list(&[(a.device, 1, [1; 32])]);
+    let v1 = a.core.archive_manifest_seal(&list, 1).expect("v1");
+    a.core.archive_manifest_open(&v1, 1).expect("v1");
     let v2 = a.core.archive_manifest_seal(&list, 2).expect("v2");
     let v5 = a.core.archive_manifest_seal(&list, 5).expect("v5");
     assert_eq!(
@@ -712,7 +740,7 @@ fn a_rolled_back_server_is_climbed_back() {
         .archive_manifest_seal(&more, 3)
         .expect("a seal at served + 1");
     a.core
-        .archive_manifest_staged_uploaded(3)
+        .archive_manifest_staged_uploaded(3, &staged_digest(&a.core))
         .expect("confirmed");
     assert_eq!(
         held_of(&a),
@@ -727,12 +755,12 @@ fn a_rolled_back_server_is_climbed_back() {
     // Writes go on until one lands above the floor.
     a.core.archive_manifest_seal(&more, 4).expect("v4");
     a.core
-        .archive_manifest_staged_uploaded(4)
+        .archive_manifest_staged_uploaded(4, &staged_digest(&a.core))
         .expect("v4 stored");
     assert_eq!(held_of(&a).map(|h| h.0), Some(5));
     let v6 = a.core.archive_manifest_seal(&more, 6).expect("v6");
     a.core
-        .archive_manifest_staged_uploaded(6)
+        .archive_manifest_staged_uploaded(6, &staged_digest(&a.core))
         .expect("v6 stored");
     assert_eq!(held_of(&a), Some((6, more)));
     assert_eq!(
@@ -760,6 +788,7 @@ fn the_held_list_is_readable_and_restaged_over_a_revoked_writer() {
         .expect("A adopts v2");
     let list = chunk_list(&[(b.device, 1, [7; 32])]);
     let v1 = b.core.archive_manifest_seal(&list, 1).expect("B seals v1");
+    b.core.archive_manifest_open(&v1, 1).expect("B takes v1");
     a.core.archive_manifest_open(&v1, 1).expect("A takes v1");
     assert_eq!(held_of(&a), Some((1, list.clone())));
     let (root, state) = sealed_objects(&b);
@@ -859,10 +888,16 @@ fn a_built_chunk_is_confirmed_after_a_restart() {
     );
     let Core { core, probe, .. } = a;
     drop(core);
-    let mut reopened = dilla_core::client::ClientCore::open(probe.clone()).expect("reopen");
+    let mut reopened = ClientCore::open(probe.clone()).expect("reopen");
+    assert_eq!(
+        reopened.archive_chunk_pending().expect("pending"),
+        Some(seq),
+        "the pending chunk is found after a restart"
+    );
     reopened
         .archive_chunk_uploaded(seq)
         .expect("confirmed after a restart");
+    assert_eq!(reopened.archive_chunk_pending().expect("pending"), None);
     assert_eq!(reopened.archive_chunk_build(4 << 20).expect("build"), None);
 }
 
@@ -905,4 +940,180 @@ fn a_manifest_past_the_cap_is_a_limit() {
     a.core
         .archive_manifest_seal(&chunk_list(&fewer), 1)
         .expect("under the cap");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fix round 2 (ruling R48 and the re-review).
+
+/// A: with no manifest held, only the first write (version 1, `If-None-Match: *`) is sealed. A
+/// higher version names a manifest this device never took, whose other entries it would drop.
+#[test]
+fn a_device_holding_nothing_cannot_replace_an_existing_manifest() {
+    let (mut a, _rk) = ready_core_with_key(0x42, "alice");
+    let list = chunk_list(&[(a.device, 1, [1; 32])]);
+    assert_eq!(code(a.core.archive_manifest_seal(&list, 2)), "E_CORE_STATE");
+    assert_eq!(a.core.archive_manifest_staged().expect("staged"), None);
+    a.core
+        .archive_manifest_seal(&list, 1)
+        .expect("the first write");
+}
+
+fn put_meta(core: &Core, key: &str, value: rusqlite::types::Value) {
+    core.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_meta (k, v) VALUES (?1, ?2) ON CONFLICT (k) DO UPDATE SET v = excluded.v",
+            rusqlite::params![key, value],
+        )
+        .expect("meta row");
+}
+
+fn meta_value(core: &Core, key: &str) -> Option<rusqlite::types::Value> {
+    use rusqlite::OptionalExtension;
+    core.probe
+        .lock()
+        .expect("lock")
+        .query_row("SELECT v FROM app_meta WHERE k = ?1", [key], |r| r.get(0))
+        .optional()
+        .expect("meta")
+}
+
+/// `[version, chunks]`, the held record's encoding.
+fn held_record(version: u64, chunks: &[u8]) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.array(2).uint(version).raw(chunks);
+    e.into_vec()
+}
+
+/// A, B and B's list adopted by A, for the revocation tests: `(a, b, rk, put_v2)`.
+fn pair() -> (Core, Core, String, Vec<u8>) {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    let b = enrolled_core(&a, &rk, NOW + 60);
+    let put_v2 = b.core.device_list_body().expect("B's list");
+    a.core
+        .own_device_list_update(&history(&put_v2))
+        .expect("A adopts v2");
+    (a, b, rk, put_v2)
+}
+
+fn revoke(a: &mut Core, b: &Core, rk: &str, put_v2: &[u8]) -> Result<Vec<u8>, ClientError> {
+    let (root, state) = sealed_objects(b);
+    a.core
+        .device_list_revoke(rk, &root, &state, put_v2, &b.device, NOW + 120)
+}
+
+/// B (ruling R48): a held list whose rewrite at version + 1 passes the instance's cap never stops a
+/// revocation. Version 23 seals to exactly the cap; version 24 needs one byte more.
+#[test]
+fn a_held_list_at_the_cap_edge_still_revokes() {
+    let (mut a, b, rk, put_v2) = pair();
+    // Stored = 36 + plaintext; plaintext = 102 + the version's length + the chunk list. Chunk entries
+    // are 54 bytes with a 2-byte chunk_seq (24..=255) and 55 with a 3-byte one; the list's head is 3.
+    let mut entries: Vec<_> = (24..=45u64).map(|s| (a.device, s, [5; 32])).collect();
+    entries.extend((256..256 + 19_042u64).map(|s| (a.device, s, [5; 32])));
+    let list = chunk_list(&entries);
+    assert_eq!(list.len(), (1 << 20) + 64 - 36 - 102 - 1);
+    put_meta(
+        &a,
+        "archive_manifest",
+        rusqlite::types::Value::Blob(held_record(23, &list)),
+    );
+    revoke(&mut a, &b, &rk, &put_v2).expect("the revoke commits");
+    assert_eq!(a.core.archive_manifest_staged().expect("staged"), None);
+    assert_eq!(held_of(&a), Some((23, list.clone())), "the floor is kept");
+    assert_eq!(
+        code(a.core.archive_manifest_seal(&list, 24)),
+        "E_CORE_LIMIT",
+        "version 24 passes the cap"
+    );
+    a.core
+        .archive_manifest_seal(&list, 23)
+        .expect("version 23 fits exactly");
+}
+
+/// B and C (ruling R48): a held version with no successor keeps the record and stages nothing.
+#[test]
+fn a_held_version_with_no_successor_still_revokes_and_is_kept() {
+    let (mut a, b, rk, put_v2) = pair();
+    let list = chunk_list(&[(a.device, 1, [1; 32])]);
+    let record = held_record(i64::MAX as u64, &list);
+    put_meta(
+        &a,
+        "archive_manifest",
+        rusqlite::types::Value::Blob(record.clone()),
+    );
+    revoke(&mut a, &b, &rk, &put_v2).expect("the revoke commits");
+    assert_eq!(a.core.archive_manifest_staged().expect("staged"), None);
+    assert_eq!(
+        meta_value(&a, "archive_manifest"),
+        Some(rusqlite::types::Value::Blob(record))
+    );
+}
+
+/// C (ruling R48): a storage fault reading the held record fails the revocation and deletes
+/// nothing. The fault is a held value of the wrong SQL type, which the BLOB read refuses.
+#[test]
+fn a_storage_fault_reading_the_held_manifest_never_deletes_it() {
+    let (mut a, b, rk, put_v2) = pair();
+    put_meta(&a, "archive_manifest", rusqlite::types::Value::Integer(5));
+    assert_eq!(code(revoke(&mut a, &b, &rk, &put_v2)), "E_CORE_STORAGE");
+    assert_eq!(
+        meta_value(&a, "archive_manifest"),
+        Some(rusqlite::types::Value::Integer(5))
+    );
+}
+
+/// C (ruling R48): a restage goes at most one rollback episode (1024 versions) past the held
+/// version, and never to a version with no successor.
+#[test]
+fn a_restage_is_bounded_by_one_rollback_episode() {
+    let (mut a, _rk) = ready_core_with_key(0x42, "alice");
+    let list = chunk_list(&[(a.device, 1, [1; 32])]);
+    let v1 = a.core.archive_manifest_seal(&list, 1).expect("v1");
+    a.core.archive_manifest_open(&v1, 1).expect("v1");
+    assert_eq!(
+        code(a.core.archive_manifest_restage(1 + 1025)),
+        "E_CORE_LIMIT"
+    );
+    assert_eq!(
+        code(a.core.archive_manifest_restage(i64::MAX as u64)),
+        "E_CORE_LIMIT"
+    );
+    let (version, _) = staged(&a.core.archive_manifest_restage(1 + 1024).expect("within"));
+    assert_eq!(version, 1026);
+}
+
+/// D: one staged slot serves the seal and the revocation, so a confirmation names the exact object
+/// uploaded. A seal at v2 carrying chunk X, then a revocation restaging v2 without X: confirming the
+/// seal's bytes is refused and leaves the revocation's copy staged.
+#[test]
+fn a_confirmation_names_the_exact_staged_object() {
+    let (mut a, b, rk, put_v2) = pair();
+    let base = chunk_list(&[(a.device, 1, [1; 32])]);
+    let v1 = a.core.archive_manifest_seal(&base, 1).expect("v1");
+    a.core.archive_manifest_open(&v1, 1).expect("v1");
+    let with_x = chunk_list(&[(a.device, 1, [1; 32]), (a.device, 2, [2; 32])]);
+    let sealed = a
+        .core
+        .archive_manifest_seal(&with_x, 2)
+        .expect("seal v2 with X");
+    revoke(&mut a, &b, &rk, &put_v2).expect("revoke");
+    let (version, restaged) = staged(&a.core.archive_manifest_staged().unwrap().unwrap());
+    assert_eq!(version, 2);
+    assert_ne!(restaged, sealed);
+    assert_eq!(
+        code(a.core.archive_manifest_staged_uploaded(2, &sha256(&sealed))),
+        "E_CORE_STATE"
+    );
+    assert_eq!(held_of(&a).map(|h| h.0), Some(1), "nothing moved");
+    assert_eq!(
+        staged(&a.core.archive_manifest_staged().unwrap().unwrap()),
+        (2, restaged.clone()),
+        "the revocation's copy stays staged"
+    );
+    a.core
+        .archive_manifest_staged_uploaded(2, &sha256(&restaged))
+        .expect("the uploaded copy");
+    assert_eq!(held_of(&a), Some((2, base)));
 }
