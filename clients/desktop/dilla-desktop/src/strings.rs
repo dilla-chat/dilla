@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2367] = [
+pub static STRINGS: [(&str, &str); 2375] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1911,9 +1911,17 @@ pub static STRINGS: [(&str, &str); 2367] = [
     ("shell.message.pin", "Pin"),
     ("shell.message.pinned", "pinned"),
     ("shell.message.react", "react"),
+    ("shell.message.reactedWith", "{who} reacted with {emoji}"),
     ("shell.message.reaction", "{name}, {count}"),
     ("shell.message.reactionAdd", "add a reaction"),
+    ("shell.message.reactionWho.n", "{name}, {count} reactions, {who}"),
+    ("shell.message.reactionWho.one", "{name}, 1 reaction, {who}"),
     ("shell.message.reactions", "reactions"),
+    ("shell.message.reactorYou", "You"),
+    ("shell.message.reactors.many", "{a}, {b} and {n} others"),
+    ("shell.message.reactors.one", "{a}"),
+    ("shell.message.reactors.three", "{a}, {b} and {c}"),
+    ("shell.message.reactors.two", "{a} and {b}"),
     ("shell.message.reply", "reply"),
     ("shell.message.replyDeleted", "the original message was deleted"),
     ("shell.message.replyJump", "go to the original message"),

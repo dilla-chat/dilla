@@ -95,7 +95,8 @@ describe('the copy rules', () => {
     // GUI-gaps Task 13 (Jonas 2026-11-19): shell.channels.markRead, the desktop row menu's "Mark as read" (the web has no such item).
     // Desktop polish 2 (Jonas-approved copy): shell.banner.unreachable, the banner for a server that cannot be reached.
     // Batch 4 (Task 8) adds shell.message.markUnread and the four shell.dms.* group keys.
-    expect(Object.keys(en).filter(k => k.startsWith('shell.'))).toHaveLength(228);
+    // Releases/reactions Task 2 adds the eight shell.message.reactors/reactedWith/reactorYou/reactionWho keys.
+    expect(Object.keys(en).filter(k => k.startsWith('shell.'))).toHaveLength(236);
   });
   it('holds the conversation copy of L-COPY-03: chrome lower case, dialogs and refusals sentence case', () => {
     expect(Object.keys(en).filter(k => k.startsWith('shell.emoji.'))).toHaveLength(33);
