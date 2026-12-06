@@ -486,11 +486,6 @@ fn an_older_manifest_is_refused_by_the_floor() {
         None,
         "at the floor: nothing new"
     );
-    assert_eq!(
-        code(a.core.archive_manifest_seal(&chunk_list(&[]), 2)),
-        "E_CORE_INPUT",
-        "a seal at or below the held version"
-    );
 }
 
 #[test]
@@ -522,6 +517,20 @@ fn a_writer_keeps_everyone_elses_entries() {
         ),
         "E_CORE_INPUT",
         "dropping B's chunk"
+    );
+    let mut altered = vec![(a.device, 1, [1; 32]), (b.device, 1, [6; 32])];
+    altered.sort();
+    assert_eq!(
+        code(a.core.archive_manifest_seal(&chunk_list(&altered), 2)),
+        "E_CORE_INPUT",
+        "B's chunk with another blob_id"
+    );
+    let mut moved = vec![(a.device, 1, [1; 32]), (b.device, 2, [7; 32])];
+    moved.sort();
+    assert_eq!(
+        code(a.core.archive_manifest_seal(&chunk_list(&moved), 2)),
+        "E_CORE_INPUT",
+        "B's chunk under another chunk_seq"
     );
     let mut both = vec![(a.device, 1, [1; 32]), (b.device, 1, [7; 32])];
     both.sort();
@@ -659,4 +668,241 @@ fn an_uploaded_staged_manifest_becomes_the_held_one() {
         None,
         "the uploaded copy is the floor"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fix round 1 (rulings R44-R46 and the review's minors).
+
+/// `[version, chunks]` of `archive_manifest_held`, the chunks as their CBOR bytes.
+fn held_of(core: &Core) -> Option<(u64, Vec<u8>)> {
+    let bytes = core.core.archive_manifest_held().expect("held")?;
+    Some(
+        decode_strict(&bytes, |d| {
+            d.array(2)?;
+            let version = d.uint()?;
+            let start = d.position();
+            d.skip()?;
+            Ok((version, bytes[start..d.position()].to_vec()))
+        })
+        .expect("[version, chunks]"),
+    )
+}
+
+/// Ruling R44: after the instance rolls the manifest back below this device's floor, a seal at the
+/// served version + 1 still goes out, its confirmation moves nothing, and the floor moves only once
+/// a write lands above it.
+#[test]
+fn a_rolled_back_server_is_climbed_back() {
+    let (mut a, _rk) = ready_core_with_key(0x42, "alice");
+    let list = chunk_list(&[(a.device, 1, [1; 32])]);
+    let v2 = a.core.archive_manifest_seal(&list, 2).expect("v2");
+    let v5 = a.core.archive_manifest_seal(&list, 5).expect("v5");
+    assert_eq!(
+        a.core.archive_manifest_open(&v5, 5).expect("v5"),
+        Some(list.clone())
+    );
+    // The instance now serves v2.
+    assert_eq!(
+        code(a.core.archive_manifest_open(&v2, 2)),
+        "E_CORE_ROLLBACK"
+    );
+    let more = chunk_list(&[(a.device, 1, [1; 32]), (a.device, 2, [2; 32])]);
+    let v3 = a
+        .core
+        .archive_manifest_seal(&more, 3)
+        .expect("a seal at served + 1");
+    a.core
+        .archive_manifest_staged_uploaded(3)
+        .expect("confirmed");
+    assert_eq!(
+        held_of(&a),
+        Some((5, list)),
+        "below the floor: nothing moves"
+    );
+    assert_eq!(a.core.archive_manifest_staged().expect("staged"), None);
+    assert_eq!(
+        code(a.core.archive_manifest_open(&v3, 3)),
+        "E_CORE_ROLLBACK"
+    );
+    // Writes go on until one lands above the floor.
+    a.core.archive_manifest_seal(&more, 4).expect("v4");
+    a.core
+        .archive_manifest_staged_uploaded(4)
+        .expect("v4 stored");
+    assert_eq!(held_of(&a).map(|h| h.0), Some(5));
+    let v6 = a.core.archive_manifest_seal(&more, 6).expect("v6");
+    a.core
+        .archive_manifest_staged_uploaded(6)
+        .expect("v6 stored");
+    assert_eq!(held_of(&a), Some((6, more)));
+    assert_eq!(
+        a.core.archive_manifest_open(&v6, 6).expect("v6"),
+        None,
+        "at the floor"
+    );
+}
+
+/// Ruling R45: the held list is readable, and a manifest its revoked writer left on the instance is
+/// replaced by restaging the held list at the served version + 1.
+#[test]
+fn the_held_list_is_readable_and_restaged_over_a_revoked_writer() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    let mut b = enrolled_core(&a, &rk, NOW + 60);
+    assert_eq!(held_of(&a), None);
+    assert_eq!(
+        code(a.core.archive_manifest_restage(1)),
+        "E_CORE_STATE",
+        "nothing held"
+    );
+    let put_v2 = b.core.device_list_body().expect("B's list");
+    a.core
+        .own_device_list_update(&history(&put_v2))
+        .expect("A adopts v2");
+    let list = chunk_list(&[(b.device, 1, [7; 32])]);
+    let v1 = b.core.archive_manifest_seal(&list, 1).expect("B seals v1");
+    a.core.archive_manifest_open(&v1, 1).expect("A takes v1");
+    assert_eq!(held_of(&a), Some((1, list.clone())));
+    let (root, state) = sealed_objects(&b);
+    a.core
+        .device_list_revoke(&rk, &root, &state, &put_v2, &b.device, NOW + 120)
+        .expect("A revokes B");
+    a.core.device_list_published().expect("published");
+    // B, revoked, writes v2 before A's rewrite lands.
+    let by_b = b.core.archive_manifest_seal(&list, 2).expect("B seals v2");
+    assert_eq!(
+        code(a.core.archive_manifest_open(&by_b, 2)),
+        "E_CORE_WRITER_REVOKED"
+    );
+    let (version, stored) = staged(&a.core.archive_manifest_restage(2).expect("restage"));
+    assert_eq!(version, 3);
+    assert_eq!(
+        staged(
+            &a.core
+                .archive_manifest_staged()
+                .expect("staged")
+                .expect("staged")
+        ),
+        (version, stored.clone())
+    );
+    assert_eq!(
+        a.core.archive_manifest_open(&stored, 3).expect("open"),
+        Some(list),
+        "A's restaged copy, keeping B's chunks, is accepted"
+    );
+    assert_eq!(a.core.archive_manifest_staged().expect("staged"), None);
+}
+
+/// Envelope lengths that put a chunk's plaintext, less its pad element, 25 bytes short of 4 MiB,
+/// where no pad of any CBOR head length fits exactly. A one-entry chunk holds 87 bytes besides
+/// its entry; a two-entry chunk with a 10-byte first envelope (an 87-byte entry) holds 174. Each
+/// entry with a 5-byte envelope head holds 81 bytes besides its envelope.
+const GAP_ALONE: usize = (4 << 20) - 25 - 87 - 81;
+const GAP_SECOND: usize = (4 << 20) - 25 - 174 - 81;
+
+/// Review M1: a selection whose total has no exact pad leaves its last row for the next chunk,
+/// which then fills the 4 MiB bucket.
+#[test]
+fn a_chunk_in_a_pad_gap_waits_and_fills_the_4_mib_bucket() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    let key = kb(&rk);
+    add_group(&a);
+    add_row(&a, 1, 10, 0, None);
+    add_row(&a, 2, GAP_SECOND, 0, None);
+    let bytes = a
+        .core
+        .archive_chunk_build(4 << 20)
+        .expect("build")
+        .expect("chunk");
+    let (chunk, len) = chunk_of(&a, &key, &bytes);
+    assert_eq!(
+        chunk.entries.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        vec![1]
+    );
+    assert_eq!(len, 64 * KIB);
+    a.core
+        .archive_chunk_uploaded(built(&bytes).0)
+        .expect("uploaded");
+    let bytes = a
+        .core
+        .archive_chunk_build(4 << 20)
+        .expect("build")
+        .expect("chunk");
+    let (chunk, len) = chunk_of(&a, &key, &bytes);
+    assert_eq!(
+        chunk.entries.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        vec![2]
+    );
+    assert_eq!(len, 4 << 20);
+}
+
+/// Review M1: a single row with no exact pad in any bucket is a limit, not an empty archive.
+#[test]
+fn a_single_row_with_no_exact_pad_is_a_limit() {
+    let (mut a, _rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    add_row(&a, 1, GAP_ALONE, 0, None);
+    assert_eq!(code(a.core.archive_chunk_build(4 << 20)), "E_CORE_LIMIT");
+}
+
+/// Review M3 (ruling R46): the rows of a built chunk are kept in the store, so its confirmation
+/// marks them after a restart.
+#[test]
+fn a_built_chunk_is_confirmed_after_a_restart() {
+    let (mut a, _rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    add_row(&a, 1, 10, 0, None);
+    let (seq, _) = built(
+        &a.core
+            .archive_chunk_build(4 << 20)
+            .expect("build")
+            .expect("chunk"),
+    );
+    let Core { core, probe, .. } = a;
+    drop(core);
+    let mut reopened = dilla_core::client::ClientCore::open(probe.clone()).expect("reopen");
+    reopened
+        .archive_chunk_uploaded(seq)
+        .expect("confirmed after a restart");
+    assert_eq!(reopened.archive_chunk_build(4 << 20).expect("build"), None);
+}
+
+/// Review M4: a malformed held manifest never blocks a revocation: it is dropped and nothing is
+/// staged.
+#[test]
+fn a_malformed_held_manifest_never_blocks_a_revoke() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    let b = enrolled_core(&a, &rk, NOW + 60);
+    let put_v2 = b.core.device_list_body().expect("B's list");
+    a.core
+        .own_device_list_update(&history(&put_v2))
+        .expect("A adopts v2");
+    a.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_meta (k, v) VALUES ('archive_manifest', x'ff')",
+            [],
+        )
+        .expect("a malformed record");
+    let (root, state) = sealed_objects(&b);
+    a.core
+        .device_list_revoke(&rk, &root, &state, &put_v2, &b.device, NOW + 120)
+        .expect("the revoke succeeds");
+    assert_eq!(a.core.archive_manifest_staged().expect("staged"), None);
+    assert_eq!(held_of(&a), None, "the malformed record is dropped");
+}
+
+/// Review M6: a manifest past the kind-3 cap is refused before it is uploaded.
+#[test]
+fn a_manifest_past_the_cap_is_a_limit() {
+    let (mut a, _rk) = ready_core_with_key(0x42, "alice");
+    let entries: Vec<_> = (1..=20_000u64).map(|s| (a.device, s, [3; 32])).collect();
+    assert_eq!(
+        code(a.core.archive_manifest_seal(&chunk_list(&entries), 1)),
+        "E_CORE_LIMIT"
+    );
+    let fewer: Vec<_> = (1..=1_000u64).map(|s| (a.device, s, [3; 32])).collect();
+    a.core
+        .archive_manifest_seal(&chunk_list(&fewer), 1)
+        .expect("under the cap");
 }

@@ -38,7 +38,7 @@ pub const CHUNK_BUCKETS: &[usize] = &BUCKETS;
 const MAX_MANIFEST_STORED: usize = (1 << 20) + 64;
 /// The most a chunk plaintext holds besides its entries and its pad's content: the array head, v,
 /// the device id, a 9-byte chunk_seq, the entries' and the pad's 5-byte heads, and the signature.
-const CHUNK_FRAME: usize = 1 + 1 + 17 + 9 + 5 + 5 + 65;
+const CHUNK_FRAME: usize = 1 + 1 + 17 + 9 + 5 + 5 + 66;
 
 /// `app_meta`: the manifest this device holds, `[version, chunks]`: the newest one it accepted or
 /// whose upload it confirmed. Its version is the manifest floor: one at or below it never opens.
@@ -143,7 +143,33 @@ fn seal_manifest(
     e.array(6).uint(2).bytes(&rec.user_id).uint(version);
     encode_chunks(&mut e, list);
     e.bytes(&rec.device_id).bytes(&sig);
-    seal(provider, key, MANIFEST_DOMAIN, e.as_slice())
+    let stored = seal(provider, key, MANIFEST_DOMAIN, e.as_slice())?;
+    if stored.len() > MAX_MANIFEST_STORED {
+        return Err(ClientError::new(
+            E_CORE_LIMIT,
+            "the manifest does not fit the instance's cap",
+        ));
+    }
+    Ok(stored)
+}
+
+/// Seals `list` at `version` as this device's manifest and stages it for upload, replacing any
+/// staged copy: `[version, stored, chunks]`. Returns `stored`.
+fn stage(
+    u: &UnitScope<'_>,
+    provider: &DillaProvider,
+    signer: Option<&SignatureKeyPair>,
+    key: &[u8; 32],
+    rec: &IdentityRecord,
+    version: u64,
+    list: &[ChunkRef],
+) -> Result<Vec<u8>, ClientError> {
+    let stored = seal_manifest(provider, key, signer, rec, version, list)?;
+    let mut e = Encoder::with_capacity(stored.len() * 2 + 32);
+    e.array(3).uint(version).bytes(&stored);
+    encode_chunks(&mut e, list);
+    u.with_conn(|c| schema::meta_put(c, STAGED, e.as_slice()))?;
+    Ok(stored)
 }
 
 fn ready_record(u: &UnitScope<'_>) -> Result<IdentityRecord, ClientError> {
@@ -224,7 +250,9 @@ fn check_writer(
 /// A revocation with the recovery key rewrites the held manifest in its own unit (spec decision
 /// 10, the vouching rule): the held chunk list, the revoked device's chunks included, resealed at
 /// the held version + 1 and signed by this device, staged for upload (`archive_manifest_staged`).
-/// With no manifest held, nothing is staged.
+/// With no manifest held, nothing is staged. A held record that is malformed (or whose version
+/// has no successor) never blocks the revocation: it is dropped and nothing is staged; the next
+/// manifest this device opens is held again.
 pub(super) fn restage_on_revoke(
     u: &UnitScope<'_>,
     provider: &DillaProvider,
@@ -232,17 +260,17 @@ pub(super) fn restage_on_revoke(
     key: &[u8; 32],
     rec: &IdentityRecord,
 ) -> Result<(), ClientError> {
-    let Some((version, list)) = u.with_conn(|c| Ok(held(c)))?? else {
+    let found = u.with_conn(|c| Ok(held(c)))?;
+    let next = match &found {
+        Ok(None) => return Ok(()),
+        Ok(Some((version, _))) => version.checked_add(1).filter(|v| fits(*v)),
+        Err(_) => None,
+    };
+    let (Some(next), Ok(Some((_, list)))) = (next, found) else {
+        u.with_conn(|c| schema::meta_del(c, HELD))?;
         return Ok(());
     };
-    let next = version.checked_add(1).filter(|v| fits(*v)).ok_or_else(|| {
-        ClientError::new(E_CORE_STORAGE, "the held manifest version is at its end")
-    })?;
-    let stored = seal_manifest(provider, key, signer, rec, next, &list)?;
-    let mut e = Encoder::new();
-    e.array(3).uint(next).bytes(&stored);
-    encode_chunks(&mut e, &list);
-    u.with_conn(|c| schema::meta_put(c, STAGED, e.as_slice()))?;
+    stage(u, provider, signer, key, rec, next, &list)?;
     Ok(())
 }
 
@@ -398,7 +426,8 @@ impl ClientCore {
     /// `max_plain` below a bucket. Each build takes a fresh `chunk_seq`, because the instance keeps
     /// the first bytes stored under one; the rows are marked only by `archive_chunk_uploaded` with
     /// the last build's `chunk_seq`. Sync off is `E_CORE_STATE`; a single row too large for the
-    /// largest bucket is `E_CORE_LIMIT`.
+    /// largest bucket, or alone in a total no bucket pads exactly, is `E_CORE_LIMIT`. The pending
+    /// rows are kept in `app_meta`, so the confirmation survives a restart.
     pub fn archive_chunk_build(
         &mut self,
         max_plain: usize,
@@ -415,14 +444,21 @@ impl ClientCore {
                 .ok_or_else(|| ClientError::new(E_CORE_STATE, "the chunk sequence is exhausted"))?;
             // A few totals have no exact pad in any bucket (the pad's own head grows with it):
             // the last row then waits for the next chunk.
+            if rows.is_empty() {
+                return Ok(None);
+            }
             let plaintext = loop {
-                if rows.is_empty() {
-                    return Ok(None);
-                }
                 if let Some(p) = chunk_plaintext(ctx.signer, &rec.device_id, chunk_seq, &rows)? {
                     break p;
                 }
                 rows.pop();
+                if rows.is_empty() {
+                    // A single row whose total has no exact pad in any bucket.
+                    return Err(ClientError::new(
+                        E_CORE_LIMIT,
+                        "a message does not fit an archive chunk bucket exactly",
+                    ));
+                }
             };
             let stored = seal(
                 ctx.provider,
@@ -568,8 +604,11 @@ impl ClientCore {
     ///
     /// A writer appends only its own chunks and keeps everyone else's: the entries of other devices
     /// must be exactly those of the manifest this device holds (none when it holds none), else
-    /// `E_CORE_INPUT`. A version at or below the held one is `E_CORE_INPUT`. Nothing is stored: the
-    /// written manifest is held once this device opens it from the instance.
+    /// `E_CORE_INPUT`. Any version is sealed, at or below the held one too (ruling R44): after the
+    /// instance rolled the manifest back, the device writes at the served version + 1 until a
+    /// write lands above its floor. A manifest past the instance's kind-3 cap is `E_CORE_LIMIT`.
+    /// The sealed copy is staged (`archive_manifest_staged`), replacing any staged one; its
+    /// confirmation is `archive_manifest_staged_uploaded`.
     pub fn archive_manifest_seal(
         &mut self,
         chunks: &[u8],
@@ -584,9 +623,6 @@ impl ClientCore {
         self.write(|ctx, u| {
             let rec = ready_record(u)?;
             let held = u.with_conn(|c| Ok(held(c)))??;
-            if held.as_ref().is_some_and(|(v, _)| version <= *v) {
-                return Err(input("the version is not above the held manifest"));
-            }
             let others = |l: &[ChunkRef]| -> Vec<ChunkRef> {
                 l.iter().filter(|c| c.0 != rec.device_id).copied().collect()
             };
@@ -596,13 +632,51 @@ impl ClientCore {
                     "the chunk list must keep every other device's chunks and add only this device's",
                 ));
             }
-            seal_manifest(ctx.provider, &key, ctx.signer, &rec, version, &list)
+            stage(u, ctx.provider, ctx.signer, &key, &rec, version, &list)
         })
     }
 
-    /// The manifest a revocation staged for upload, `[version, stored]`: `PUT /v1/backups/3/0` with
-    /// `If-Match: version - 1`. `None` when none waits (none was staged, its upload was confirmed,
-    /// or this device has since accepted a newer manifest).
+    /// The manifest this device holds, `[version, [[device_id, chunk_seq, blob_id]…]]`: the newest
+    /// it accepted or whose upload it confirmed. Its version is the floor. `None` before any.
+    pub fn archive_manifest_held(&self) -> Result<Option<Vec<u8>>, ClientError> {
+        let held = self.read(|c| Ok(held(c)))??;
+        Ok(held.map(|(version, list)| {
+            let mut e = Encoder::new();
+            e.array(2).uint(version);
+            encode_chunks(&mut e, &list);
+            e.into_vec()
+        }))
+    }
+
+    /// Reseals the held chunk list at `served_version + 1`, signed by this device's DSK, and stages
+    /// it (ruling R45); returns `[version, stored]`. For a manifest on the instance that this device
+    /// cannot take (its writer was revoked) and for a `409` on a staged upload: the held list keeps
+    /// every chunk this device vouches for. No held manifest is `E_CORE_STATE`.
+    pub fn archive_manifest_restage(
+        &mut self,
+        served_version: u64,
+    ) -> Result<Vec<u8>, ClientError> {
+        let version = served_version
+            .checked_add(1)
+            .filter(|v| fits(*v))
+            .ok_or_else(|| input("version is out of range"))?;
+        let key = self.k_backup()?;
+        self.write(|ctx, u| {
+            let rec = ready_record(u)?;
+            let Some((_, list)) = u.with_conn(|c| Ok(held(c)))?? else {
+                return Err(ClientError::new(E_CORE_STATE, "no manifest is held"));
+            };
+            let stored = stage(u, ctx.provider, ctx.signer, &key, &rec, version, &list)?;
+            let mut out = Encoder::with_capacity(stored.len() + 16);
+            out.array(2).uint(version).bytes(&stored);
+            Ok(out.into_vec())
+        })
+    }
+
+    /// The manifest waiting for upload, `[version, stored]`: `PUT /v1/backups/3/0` with
+    /// `If-Match: version - 1`. A seal, a restage or a revocation stages it. `None` when none waits
+    /// (none was staged, its upload was confirmed, or this device has since accepted a newer
+    /// manifest).
     pub fn archive_manifest_staged(&self) -> Result<Option<Vec<u8>>, ClientError> {
         let staged = self.read(|c| Ok(staged(c)))??;
         Ok(staged.map(|(version, stored, _)| {
@@ -612,8 +686,12 @@ impl ClientCore {
         }))
     }
 
-    /// The instance stored the staged manifest at `version`: this device holds it from now on and
-    /// the staged copy goes. `E_CORE_INPUT` when no manifest is staged at `version`.
+    /// The instance stored the staged manifest at `version`: the staged copy goes, and this device
+    /// holds it from now on when `version` is above its floor. One at or below the floor (written
+    /// after the instance rolled back) moves nothing: devices that took the newer copy refuse it,
+    /// so the writer keeps writing at the served version + 1 until a write lands above the floor
+    /// (`archive_manifest_held` gives the floor). `E_CORE_INPUT` when no manifest is staged at
+    /// `version`.
     pub fn archive_manifest_staged_uploaded(&mut self, version: u64) -> Result<(), ClientError> {
         self.write(|_, u| {
             let Some((staged_version, _, list)) = u.with_conn(|c| Ok(staged(c)))?? else {

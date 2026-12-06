@@ -376,7 +376,12 @@ its aad. The chunk layout has no `msg_id_range` field: each entry's `envelope` c
 uploaded chunk of its own carries yet, whose provenance is live or shared, up to its plaintext budget
 (at most 4 MiB). A row restored from the archive is never archived again. Each chunk takes a fresh
 `chunk_seq`, even when an earlier chunk's upload went unconfirmed, because the instance keeps the
-first bytes stored under one; its rows count as archived once the instance confirms that chunk.
+first bytes stored under one; its rows count as archived once a manifest listing that chunk is
+accepted. The device keeps the last chunk's rows in its store, so that confirmation survives a
+restart; a chunk built again before it (after a crash) may repeat rows, which a restore merges.
+A row with no `sender_user` (stored by a legacy release) is never archived. A row whose stored
+values are malformed stops archiving (fail closed) until it is repaired, and so does a single row
+that fits no bucket exactly.
 
 **Padding.** `pad` fills the chunk plaintext to exactly the smallest bucket of 64 KiB, 256 KiB,
 1 MiB or 4 MiB that it can fill, so the instance learns only the bucket. The pad's own CBOR head
@@ -402,13 +407,22 @@ one below it is a rollback (`E_CORE_ROLLBACK`) and is never used.
 
 **Writing.** A writer appends only its own chunks and keeps every other device's entries exactly as
 the manifest it holds lists them; it writes at the served version + 1 under compare-and-swap, and on
-`409` fetches, opens and merges again.
+`409` fetches, opens and merges again. A manifest whose sealed object exceeds the kind-3 cap is not
+written (`E_CORE_LIMIT`).
+
+**Climbing back.** After the instance rolls the manifest back below a device's floor, the device
+still writes at the served version + 1. A confirmed write at or below the floor moves nothing,
+because the devices that took the newer copy refuse it; the device keeps writing until one lands
+above its floor, which then rises to it. When the served manifest cannot be taken (its writer was
+revoked) or a staged upload meets `409`, the device reseals the chunk list it holds at the served
+version + 1.
 
 **Vouching.** A device revoking another with the recovery key rewrites the manifest it holds in the
 same pass: the same chunk list, the revoked device's chunks included, at the held version + 1,
 signed by its own DSK, for upload under compare-and-swap. The revoked device's chunks up to then
 stay vouched for by a current device; a manifest the revoked device writes is refused. With no
-manifest held, a revocation writes none.
+manifest held, a revocation writes none; a held record that cannot be read is dropped and never
+stops the revocation.
 
 A device uploads a chunk when it has 1 MiB of new entries or after 24 hours, whichever is first.
 
