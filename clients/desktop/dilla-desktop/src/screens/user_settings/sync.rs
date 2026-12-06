@@ -183,7 +183,9 @@ impl UserSettings {
                 ),
             );
         section
-            .paragraph(flow_paragraph(
+            // A block, not a flush `paragraph`: the footnote sits the section's gap under the History backup card, as
+            // that card sits under the status row.
+            .block(flow_paragraph(
                 t("sync.perDevice").to_owned(),
                 text::UI,
                 dilla_desktop_ui::text::root_line_height(text::UI),
