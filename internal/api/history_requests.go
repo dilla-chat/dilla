@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	botaccess "github.com/dilla-chat/dilla/internal/bot/access"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/clock"
 	"github.com/dilla-chat/dilla/internal/gateway"
@@ -143,15 +144,13 @@ func requestHistoryClaim(ctx context.Context, tx store.Repository, ch store.Chan
 }
 
 // maySendHistory is nil when userID may send ch's history at now: ch is history-capable, the user
-// is not under a timeout in its community, and may answer its requests (mayShare).
+// passes sharerGate, and may answer its requests (mayShare).
 func maySendHistory(ctx context.Context, tx store.Repository, ch store.ChannelRow, userID id.ID, now int64) error {
 	if !historyCapable(ch) {
 		return errNoHistoryClaim()
 	}
-	if ch.CommunityID != nil {
-		if err := requireNotTimedOut(ctx, tx, *ch.CommunityID, userID, now); err != nil {
-			return err
-		}
+	if err := sharerGate(ctx, tx, ch, userID, now); err != nil {
+		return err
 	}
 	bits, err := NewResolver(tx).Resolve(ctx, userID, ch)
 	if err != nil {
@@ -159,6 +158,27 @@ func maySendHistory(ctx context.Context, tx store.Repository, ch store.ChannelRo
 	}
 	if !mayShare(ch, bits) {
 		return errNoHistoryClaim()
+	}
+	return nil
+}
+
+// sharerGate is the one check of who may act as a sharer that every history-sharing path runs on
+// top of mayShare: the claim and done (sharerRequest), the history blob and the history envelope
+// (maySendHistory). A managed Bot never shares history (R74): share_history is clamped off its
+// community bits, but a DM's participants answer by participation alone, and a Bot session is kept
+// off these routes only by the session middleware. A member under a timeout in the channel's
+// community shares nothing until it ends: the resolved bits do not carry the timeout. Both refusals
+// are 403 E_FORBIDDEN, as the sibling post policy answers.
+func sharerGate(ctx context.Context, tx store.Repository, ch store.ChannelRow, userID id.ID, now int64) error {
+	bot, err := botaccess.IsBotUser(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+	if bot {
+		return server.Errorf(server.CodeForbidden, "missing permission")
+	}
+	if ch.CommunityID != nil {
+		return requireNotTimedOut(ctx, tx, *ch.CommunityID, userID, now)
 	}
 	return nil
 }
@@ -651,8 +671,8 @@ func (h *HistoryRequests) list(w http.ResponseWriter, r *http.Request) {
 }
 
 // sharerRequest reads the request the path names for a sharer: 404 when it is unknown or its
-// channel is gone or hidden from the caller, 403 to the joiner and to a caller who may not answer
-// it (mayShare).
+// channel is gone or hidden from the caller, 403 to the joiner, to a caller who may not answer it
+// (mayShare) and to one sharerGate refuses (a Bot, a member under a timeout).
 func (h *HistoryRequests) sharerRequest(r *http.Request) (store.HistoryRequestRow, store.ChannelRow, error) {
 	s, err := enrolledSession(r)
 	if err != nil {
@@ -686,7 +706,7 @@ func (h *HistoryRequests) sharerRequest(r *http.Request) (store.HistoryRequestRo
 	if !mayShare(ch, bits) {
 		return req, ch, server.Errorf(server.CodeForbidden, "missing permission")
 	}
-	return req, ch, nil
+	return req, ch, sharerGate(r.Context(), h.repo, ch, s.UserID, h.clk.Now().Unix())
 }
 
 // joinerHolds answers whether the request's joiner still holds the channel under the membership
