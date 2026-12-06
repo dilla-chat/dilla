@@ -13,8 +13,8 @@ use super::error::{
 };
 use super::groups::{STATE_ACTIVE, checked, group_row};
 use super::{ClientCore, ClientError};
-use crate::attachment::{TAG_LEN, blob_id, seal_blob};
-use crate::cbor::{Encoder, decode_strict};
+use crate::attachment::{TAG_LEN, blob_id, open_blob, seal_blob};
+use crate::cbor::{CborError, Decoder, Encoder, decode_strict};
 use crate::envelope::{
     Attachment, Envelope, EnvelopeType, HISTORY_MIME, HistoryBody, MAX_ATTACHMENTS,
 };
@@ -24,7 +24,7 @@ use crate::mls::StorageError;
 use openmls_traits::OpenMlsProvider;
 use openmls_traits::random::OpenMlsRand;
 use rusqlite::{params, params_from_iter};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// The most entries a bundle carries (spec decision 1).
 pub const BUNDLE_MAX_ENTRIES: usize = 10_000;
@@ -187,10 +187,11 @@ fn decode_groups(bytes: &[u8]) -> Result<Vec<[u8; 16]>, ClientError> {
     Ok(groups)
 }
 
-/// One part of a built bundle, as `history_bundle_build` answers it.
-struct BuiltPart {
+/// One part of a built bundle, as `history_bundle_build` answers it; its stored bytes borrowed.
+struct BuiltPart<'a> {
+    stored: &'a [u8],
     blob_id: [u8; 32],
-    key: [u8; 32],
+    key: Zeroizing<[u8; 32]>,
     nonce: [u8; 12],
     size: u64,
 }
@@ -198,37 +199,104 @@ struct BuiltPart {
 /// The strict inverse of `history_bundle_build`'s answer: 1 to 10 parts, each a stored part at
 /// least a tag long whose SHA-256 is its blob id and whose size is its plaintext's, then
 /// `lo <= hi` and at least one entry.
-fn decode_built(bytes: &[u8]) -> Result<(Vec<BuiltPart>, u64, u64, u64), ClientError> {
+fn decode_built(bytes: &[u8]) -> Result<(Vec<BuiltPart<'_>>, u64, u64, u64), ClientError> {
     let bad = || input("built is not a history bundle");
-    let (parts, lo, hi, entries) = decode_strict(bytes, |d| {
+    // `decode_strict` by hand: the parts borrow their stored bytes from `bytes`.
+    let mut d = Decoder::new(bytes);
+    let (parts, lo, hi, entries) = (|| -> Result<_, CborError> {
         d.array(4)?;
         let n = d.array_len()?;
         let mut parts = Vec::with_capacity(n.min(MAX_ATTACHMENTS));
         for _ in 0..n {
             d.array(5)?;
-            let stored = d.bytes()?;
-            let part = BuiltPart {
+            parts.push(BuiltPart {
+                stored: d.bytes()?,
                 blob_id: d.bytes_exact()?,
-                key: d.bytes_exact()?,
+                key: Zeroizing::new(d.bytes_exact()?),
                 nonce: d.bytes_exact()?,
                 size: d.uint()?,
-            };
-            parts.push((stored.len(), sha256(stored), part));
+            });
         }
-        Ok((parts, d.uint()?, d.uint()?, d.uint()?))
-    })
+        let tail = (d.uint()?, d.uint()?, d.uint()?);
+        Ok((parts, tail.0, tail.1, tail.2))
+    })()
     .map_err(|_| bad())?;
+    d.finish().map_err(|_| bad())?;
     if parts.is_empty() || parts.len() > MAX_ATTACHMENTS || lo > hi || lo == 0 || entries == 0 {
         return Err(bad());
     }
-    let mut out = Vec::with_capacity(parts.len());
-    for (len, digest, part) in parts {
-        if len < TAG_LEN || digest != part.blob_id || part.size != (len - TAG_LEN) as u64 {
+    for p in &parts {
+        let len = p.stored.len();
+        if len < TAG_LEN || sha256(p.stored) != p.blob_id || p.size != (len - TAG_LEN) as u64 {
             return Err(bad());
         }
-        out.push(part);
     }
-    Ok((out, lo, hi, entries))
+    Ok((parts, lo, hi, entries))
+}
+
+/// Opens the leading parts of a built bundle until its header `[v = 1, request_id, channel_id,
+/// entries-head]` (at most `FRAME` bytes) is read, and requires it to name `request_id`,
+/// `channel_id` and `entries` entries; else `E_CORE_INPUT` (review Important 1: every member of
+/// the group the type 7 goes to receives the part keys, so a bundle never goes to another
+/// channel's group or answers another request). The opened bytes are zeroized.
+fn check_header(
+    parts: &[BuiltPart<'_>],
+    request_id: &[u8; 16],
+    channel_id: &[u8],
+    entries: u64,
+) -> Result<(), ClientError> {
+    let bad = || input("the bundle is not for this request and channel");
+    let mut head: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(FRAME + 64));
+    for p in parts {
+        if head.len() >= FRAME {
+            break;
+        }
+        let plain = Zeroizing::new(
+            open_blob(&p.key, &p.nonce, &p.blob_id, p.size, p.stored).map_err(|_| bad())?,
+        );
+        let take = plain.len().min(FRAME - head.len());
+        head.extend_from_slice(&plain[..take]);
+    }
+    let mut d = Decoder::new(&head);
+    let ok =
+        (|| -> Result<bool, CborError> {
+            d.array(4)?;
+            let v = d.uint()?;
+            let (req, chan) = (d.bytes_exact::<16>()?, d.bytes_exact::<16>()?);
+            // The entries' head alone: the input ends inside the entries, so the count is read from
+            // the head without the decoder's remaining-bytes bound.
+            let count = entries_head(&head[d.position()..])?;
+            Ok(v == BUNDLE_V
+                && req == *request_id
+                && chan.as_slice() == channel_id
+                && count == entries)
+        })()
+        .map_err(|_| bad())?;
+    if !ok {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+/// The element count of a CBOR array head at the start of `b` (major 4, a definite length).
+fn entries_head(b: &[u8]) -> Result<u64, CborError> {
+    let first = *b.first().ok_or(CborError::Truncated)?;
+    if first >> 5 != 4 {
+        return Err(CborError::TypeMismatch {
+            expected: "array",
+            offset: 0,
+        });
+    }
+    let width = match first & 0x1f {
+        n @ 0..=23 => return Ok(u64::from(n)),
+        24 => 1,
+        25 => 2,
+        26 => 4,
+        27 => 8,
+        _ => return Err(CborError::Truncated),
+    };
+    let bytes = b.get(1..1 + width).ok_or(CborError::Truncated)?;
+    Ok(bytes.iter().fold(0u64, |n, x| (n << 8) | u64::from(*x)))
 }
 
 impl ClientCore {
@@ -345,7 +413,9 @@ impl ClientCore {
     /// (`mime = "application/vnd.dilla.history"`, `name = ""`, no `w`, `h` or `thumb`) and the
     /// body names `request_id`, `joiner_device`, `group_id` and the bundle's `lo`, `hi` and entry
     /// count. The group must be a held text group (`E_CORE_NOT_FOUND`, `E_CORE_INPUT`), active
-    /// (`E_CORE_STATE`) and not send-blocked. `send_encrypt` uploads the row as class 2 and
+    /// (`E_CORE_STATE`) and not send-blocked. The bundle's sealed header must name `request_id`,
+    /// the group's channel and the entry count (`check_header`, else `E_CORE_INPUT`): every
+    /// member of the group receives the part keys. `send_encrypt` uploads the row as class 2 and
     /// `send_confirm` stores it out of sight like any type 7; `send_prepare` still refuses type 7.
     /// The row is queued after the group's queued rows: its `created` is the newest of theirs.
     pub fn history_envelope(
@@ -372,8 +442,10 @@ impl ClientCore {
         if let Some(code) = self.send_block_code(group_id)? {
             return Err(ClientError::new(code, ""));
         }
+        check_header(&parts, request_id, &row.target_id, entries)?;
         let msg_id = random::<16>(self)?;
-        let env = Envelope {
+        let k_f = random::<32>(self)?;
+        let mut env = Envelope {
             v: 1,
             msg_id: MsgId::from_bytes(msg_id),
             kind: EnvelopeType::History,
@@ -389,10 +461,10 @@ impl ClientCore {
             }
             .to_body(),
             attachments: parts
-                .into_iter()
+                .iter()
                 .map(|p| Attachment {
                     blob_id: p.blob_id,
-                    key: p.key,
+                    key: *p.key,
                     nonce: p.nonce,
                     size: p.size,
                     mime: HISTORY_MIME.to_owned(),
@@ -403,11 +475,18 @@ impl ClientCore {
                 })
                 .collect(),
             previews: Vec::new(),
-            k_f: random::<32>(self)?,
+            k_f,
         };
-        env.validate()?;
-        let bytes = Zeroizing::new(env.encode()?);
+        drop(parts);
+        let encoded = env.validate().and_then(|()| env.encode());
+        // The part keys' and `k_f`'s copies in the envelope are wiped whether or not it encoded;
+        // only the stored envelope (`bytes`, itself zeroized on drop) keeps them.
+        for a in &mut env.attachments {
+            a.key.zeroize();
+        }
+        env.k_f.zeroize();
         drop(env);
+        let bytes = Zeroizing::new(encoded?);
         self.write(|_, u| {
             u.with_conn(|c| {
                 c.execute(

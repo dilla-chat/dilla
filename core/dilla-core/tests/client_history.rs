@@ -882,6 +882,8 @@ fn a_bundle_stops_at_sixty_four_mebibytes() {
     let n = b.entries as usize;
     assert!(n < 70, "capped by size: {n}");
     assert!(plain.len() <= 64 * MIB, "{}", plain.len());
+    // The average entry stands for the next one only because every seeded entry is the same size
+    // (`seed(s, MIB)`): seeding entries of differing sizes would make this check vacuous.
     assert!(
         plain.len() + plain.len() / n > 64 * MIB,
         "one more entry would not fit"
@@ -1182,6 +1184,64 @@ fn the_bundle_reads_only_named_groups_of_one_channel() {
         "trailing bytes"
     );
     assert_eq!(seqs(&build(&mut me, -1, 1 << 20)), vec![1]);
+}
+
+/// The start fixture (me holds GROUP, a group of CHANNEL) with three peer posts synced.
+fn sharing() -> (Instance, Relay, Core, RawPeer) {
+    let (i, mut relay, mut me, mut peer) = start();
+    for m in 0..3u8 {
+        let env = fold_envelope([0x61 + m; 16], EnvelopeType::Message, None, "hi");
+        post(&mut peer, &mut relay, &env, 0);
+    }
+    me.sync(&relay);
+    (i, relay, me, peer)
+}
+
+/// Review Important 1: every member of the group a type 7 goes to receives the part keys, so a
+/// bundle sealed for one channel is refused in another channel's group, and nothing is queued.
+#[test]
+fn a_bundle_offered_to_another_channels_group_is_refused() {
+    let (_i, _relay, mut me, _peer) = sharing();
+    me.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_groups (group_id, kind, target_id, state) VALUES (?1, 0, ?2, 2)",
+            rusqlite::params![B_GROUP.as_slice(), B_CHANNEL.as_slice()],
+        )
+        .expect("group row");
+    plant(&me, &[seed(1, 16)]);
+    let other = try_build(&mut me, &[B_GROUP], -1, 1 << 20).expect("a B_CHANNEL bundle");
+    assert_eq!(
+        code(
+            me.core
+                .history_envelope(&GROUP, &REQUEST, &JOINER, &other.raw)
+        ),
+        "E_CORE_INPUT"
+    );
+    assert!(me.outbox(&GROUP).is_empty(), "nothing is queued");
+
+    // The same channel's bundle goes.
+    let own = try_build(&mut me, &[GROUP], -1, 1 << 20).expect("a CHANNEL bundle");
+    me.core
+        .history_envelope(&GROUP, &REQUEST, &JOINER, &own.raw)
+        .expect("history_envelope");
+    assert_eq!(me.outbox(&GROUP).len(), 1);
+}
+
+/// Review Important 1: a bundle built for one request is never sent as the answer to another.
+#[test]
+fn a_bundle_offered_with_another_request_id_is_refused() {
+    let (_i, _relay, mut me, _peer) = sharing();
+    let b = try_build(&mut me, &[GROUP], -1, 1 << 20).expect("history_bundle_build");
+    assert_eq!(
+        code(
+            me.core
+                .history_envelope(&GROUP, &[0x0b; 16], &JOINER, &b.raw)
+        ),
+        "E_CORE_INPUT"
+    );
+    assert!(me.outbox(&GROUP).is_empty(), "nothing is queued");
 }
 
 /// `history_envelope` queues a type 7 naming the request, the joiner and the bundle's range, with
