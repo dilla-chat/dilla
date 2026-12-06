@@ -335,7 +335,41 @@ struct Row {
     entry: Zeroizing<Vec<u8>>,
 }
 
-fn blob16(v: Option<Vec<u8>>) -> Result<Option<[u8; 16]>, ()> {
+/// The fields of one entry of the `protocol/06` § Archive layout, which the history bundle
+/// (`history.rs`, protocol/06 § History bundle) carries too.
+pub(super) struct EntryFields<'a> {
+    pub group_id: &'a [u8; 16],
+    pub channel_id: &'a [u8; 16],
+    pub epoch: u64,
+    pub seq: u64,
+    pub sender_user: Option<&'a [u8; 16]>,
+    pub sender_device: &'a [u8; 16],
+    pub recv_ts: u64,
+    /// The envelope, or `None` on a deletion entry (the archive's alone).
+    pub envelope: Option<&'a [u8]>,
+    pub provenance: u64,
+    pub shared_by: Option<&'a [u8; 16]>,
+}
+
+/// `[group_id, channel_id, epoch, seq, sender_user, sender_device, recv_ts, envelope, provenance,
+/// shared_by]`: the one entry encoder of the archive chunk and the history bundle.
+pub(super) fn encode_entry(f: &EntryFields<'_>) -> Zeroizing<Vec<u8>> {
+    let mut e = Encoder::with_capacity(f.envelope.map_or(0, <[u8]>::len) + 128);
+    e.array(10)
+        .bytes(f.group_id)
+        .bytes(f.channel_id)
+        .uint(f.epoch)
+        .uint(f.seq)
+        .opt_bytes(f.sender_user.map(<[u8; 16]>::as_slice))
+        .bytes(f.sender_device)
+        .uint(f.recv_ts)
+        .opt_bytes(f.envelope)
+        .uint(f.provenance)
+        .opt_bytes(f.shared_by.map(<[u8; 16]>::as_slice));
+    Zeroizing::new(e.into_vec())
+}
+
+pub(super) fn blob16(v: Option<Vec<u8>>) -> Result<Option<[u8; 16]>, ()> {
     v.map(|b| <[u8; 16]>::try_from(b.as_slice()).map_err(|_| ()))
         .transpose()
 }
@@ -389,19 +423,18 @@ fn take_rows(c: &rusqlite::Connection, limit: usize) -> Result<Vec<Row>, ClientE
         if (provenance == 2) != shared_by.is_some() {
             return Err(broken());
         }
-        let mut e = Encoder::with_capacity(envelope.as_ref().map_or(0, |v| v.len()) + 128);
-        e.array(10)
-            .bytes(&group_id)
-            .bytes(&channel_id)
-            .uint(epoch)
-            .uint(seq)
-            .opt_bytes(sender_user.as_ref().map(<[u8; 16]>::as_slice))
-            .bytes(&sender_device)
-            .uint(recv_ts)
-            .opt_bytes(envelope.as_ref().map(|v| v.as_slice()))
-            .uint(provenance)
-            .opt_bytes(shared_by.as_ref().map(<[u8; 16]>::as_slice));
-        let entry = Zeroizing::new(e.into_vec());
+        let entry = encode_entry(&EntryFields {
+            group_id: &group_id,
+            channel_id: &channel_id,
+            epoch,
+            seq,
+            sender_user: sender_user.as_ref(),
+            sender_device: &sender_device,
+            recv_ts,
+            envelope: envelope.as_ref().map(|v| v.as_slice()),
+            provenance,
+            shared_by: shared_by.as_ref(),
+        });
         // A first entry past a small budget still goes, alone.
         if used + entry.len() > limit && !out.is_empty() {
             break;

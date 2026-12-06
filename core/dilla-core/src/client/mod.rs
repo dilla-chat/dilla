@@ -16,6 +16,7 @@ mod error;
 mod fold;
 mod groups;
 mod heal;
+mod history;
 mod identity;
 mod messages;
 mod moderation;
@@ -32,6 +33,7 @@ pub use account_record::{
 };
 pub use archive::CHUNK_BUCKETS;
 pub use error::ClientError;
+pub use history::{BUNDLE_MAX_ENTRIES, BUNDLE_MAX_PLAINTEXT};
 pub use identity::{recovery_key_check, session_preimage};
 pub use messages::{mentions_me, mentions_me_with_roles};
 pub use moderation::{ManualRemovalEvidence, ManualWarningEvidence};
