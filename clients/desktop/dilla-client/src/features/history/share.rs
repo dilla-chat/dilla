@@ -12,12 +12,15 @@
 //!    keeps the last list it accepted;
 //! 3. the joiner's trust state is neither pending (never pinned, or a failed leaf) nor a changed key;
 //! 4. the channel's policy depth is not 0 (off), and is one this client knows;
-//! 5. in a DM or group DM only, every current member but the joiner (the participants and every user holding a leaf of
-//!    the group) has a history opt-in that is on (`history_opt_ins`, which fails closed);
+//! 5. in a DM or group DM only, every current member (the participants and every user holding a leaf of the group) has
+//!    a history opt-in that is on (`history_opt_ins`, which fails closed). The joiner is exempt only when the core saw
+//!    a commit add their device at the join epoch, the joiner holding no earlier leaf (`history_joined_at`): the
+//!    instance names the joiner, and could otherwise name an existing member who opted out (`JOINER_NOT_NEW`);
 //! 6. this device holds rows inside the depth (the bundle builds).
 //!
-//! Then, in order: claim, build, `PUT` every part as a history blob, read the opt-ins again (5: a withdrawal stops a
-//! share not yet sent), queue the type 7 at or after the joiner's join epoch, wait until the instance stored it, and
+//! Then, in order: claim, build, `PUT` every part as a history blob, read the group up to the joiner's join epoch, read
+//! the opt-ins again as the last step (5: a withdrawal stops a share not yet sent), queue the type 7, wait until the
+//! instance stored it, and
 //! report the request done. A 429 anywhere (the claim, a part, the type 7) drops the request until the next signal or
 //! ready pass: nothing sleeps and nothing retries. Any failure past the claim leaves the claim to lapse, and a share
 //! whose parts were not all stored never queues a type 7.
@@ -79,6 +82,10 @@ pub enum Outcome {
     PolicyUnknown,
     /// Check 5: a current member has no history opt-in that is on.
     OptInMissing,
+    /// Check 5: a member's opt-in is not on, and the joiner the instance named is not one this device saw a commit add
+    /// at the join epoch (an existing member, or a join from before this device recorded leaves): the joiner stayed
+    /// among the members whose opt-in is needed.
+    JoinerNotNew,
     /// Check 6: this device holds no row inside the depth.
     NoRows,
     /// The claim was refused: another device holds it, or the request is done or expired.
@@ -122,6 +129,7 @@ impl Outcome {
             Self::PolicyOff => "POLICY_OFF",
             Self::PolicyUnknown => "POLICY_UNKNOWN",
             Self::OptInMissing => "OPT_IN_MISSING",
+            Self::JoinerNotNew => "JOINER_NOT_NEW",
             Self::NoRows => "NO_ROWS",
             Self::ClaimConflict => "CLAIM_CONFLICT",
             Self::ClaimForbidden => "CLAIM_FORBIDDEN",
@@ -232,6 +240,9 @@ pub(crate) struct Facts<'a> {
     pub trust: Option<&'a TrustRow>,
     /// The channel's depth (`-1` all, `0` off, a day count); `None` when unknown.
     pub depth: Option<i64>,
+    /// A DM or group DM: the core saw a commit add the joiner's device at the join epoch, the joiner holding no earlier
+    /// leaf (`history_joined_at`). Only then is the joiner left out of `required`.
+    pub joiner_new: bool,
     /// A DM or group DM: the users whose opt-in must be on.
     pub required: &'a BTreeSet<[u8; 16]>,
     pub opt_ins: &'a [OptIn],
@@ -289,7 +300,13 @@ pub(crate) fn eligible(f: &Facts<'_>) -> Result<i64, Outcome> {
     };
     // 5. Every current member opted in (DMs and group DMs only).
     if f.dm && !all_opted_in(f.required, f.opt_ins) {
-        return Err(Outcome::OptInMissing);
+        // A joiner the core never saw join is kept among the required members: when that leaves the set short of an
+        // opt-in, the instance named someone who is not new (or this device cannot tell), and nothing is shared.
+        return Err(if f.joiner_new {
+            Outcome::OptInMissing
+        } else {
+            Outcome::JoinerNotNew
+        });
     }
     Ok(depth)
 }
@@ -496,12 +513,17 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
     };
     // What the refresh just learnt of the joiner's served list (the core keeps the last list it accepted).
     let memory = crate::sync::trust::annotations_of(&engine).await;
-    let facts = read_facts(inner, g, w.joiner_user, dm).await;
-    let Ok((list, trust, opt_ins, leaf_users)) = facts else {
+    let Ok(facts) = read_facts(inner, g, w, dm).await else {
         return Outcome::JoinerUntrusted;
     };
     let required = if dm {
-        required_members(inner, channel, &leaf_users, w.joiner_user)
+        required_members(
+            inner,
+            channel,
+            &facts.leaf_users,
+            w.joiner_user,
+            facts.joiner_new,
+        )
     } else {
         BTreeSet::new()
     };
@@ -510,13 +532,14 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
         bits,
         participant,
         joiner_device: w.joiner_device,
-        list: list.as_ref(),
+        list: facts.list.as_ref(),
         list_refused: memory.unlisted.contains(&w.joiner_user),
         list_pending: memory.pending.contains(&w.joiner_user),
-        trust: trust.as_ref(),
+        trust: facts.trust.as_ref(),
         depth,
+        joiner_new: facts.joiner_new,
         required: &required,
-        opt_ins: &opt_ins,
+        opt_ins: &facts.opt_ins,
     }) {
         Ok(depth) => depth,
         Err(no) => return no,
@@ -554,20 +577,26 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
     #[cfg(feature = "testing")]
     sharer.wait_if_held().await;
 
-    // Check 5 again, right before the type 7 is queued: a member who withdrew stops a share not yet sent.
-    if dm {
-        let Ok((_, _, opt_ins, leaf_users)) = read_facts(inner, g, w.joiner_user, true).await
-        else {
-            return Outcome::OptInWithdrawn;
-        };
-        let required = required_members(inner, channel, &leaf_users, w.joiner_user);
-        if !all_opted_in(&required, &opt_ins) {
-            return Outcome::OptInWithdrawn;
-        }
-    }
-    // The joiner holds the group from its join epoch on: the type 7 is sealed at or after it.
+    // The joiner holds the group from its join epoch on: the type 7 is sealed at or after it. This may read the group
+    // on, applying newer opt-ins, so it runs before the last opt-in read.
     if !reached(&engine, g, w.join_epoch).await {
         return Outcome::EpochBehind;
+    }
+    // Check 5 again, the last step before the type 7 is queued: a member who withdrew stops a share not yet sent.
+    if dm {
+        let Ok(again) = read_facts(inner, g, w, true).await else {
+            return Outcome::OptInWithdrawn;
+        };
+        let required = required_members(
+            inner,
+            channel,
+            &again.leaf_users,
+            w.joiner_user,
+            again.joiner_new,
+        );
+        if !all_opted_in(&required, &again.opt_ins) {
+            return Outcome::OptInWithdrawn;
+        }
     }
     let msg = match engine
         .queue_history(g, w.request_id, w.joiner_device, built)
@@ -659,30 +688,36 @@ async fn reached(engine: &Arc<crate::sync::Engine>, g: [u8; 16], epoch: u64) -> 
     at(engine.row(g).await)
 }
 
-type FactsRead = (
-    Option<DeviceList>,
-    Option<TrustRow>,
-    Vec<OptIn>,
-    Vec<[u8; 16]>,
-);
+/// What [`read_facts`] answers: the joiner's trusted list and trust row, and for a DM the group's opt-ins, the users
+/// holding its leaves and whether the core saw a commit add the joiner at the join epoch (a newcomer).
+struct FactsRead {
+    list: Option<DeviceList>,
+    trust: Option<TrustRow>,
+    opt_ins: Vec<OptIn>,
+    leaf_users: Vec<[u8; 16]>,
+    joiner_new: bool,
+}
 
-/// The core's word on the joiner (their trusted list and trust row) and, for a DM, the group's opt-ins and the users
-/// holding its leaves. `Err` when any of them does not read: the caller fails closed.
-async fn read_facts(
-    inner: &Inner,
-    g: [u8; 16],
-    joiner: [u8; 16],
-    dm: bool,
-) -> Result<FactsRead, ()> {
-    let (list, trust, opt_ins, leaves) = with_core(inner.engine().core(), move |c| {
+/// The core's word on the joiner (their trusted list and trust row) and, for a DM, the group's opt-ins, the users
+/// holding its leaves and the joiner's proof of newness (`history_joined_at`: `[1, 0]`, a commit this device applied
+/// at the join epoch added the joiner's device, the joiner holding no earlier leaf). `Err` when any of them does not
+/// read: the caller fails closed.
+async fn read_facts(inner: &Inner, g: [u8; 16], w: &Wanted, dm: bool) -> Result<FactsRead, ()> {
+    let (joiner, device, epoch) = (w.joiner_user, w.joiner_device, w.join_epoch);
+    let (list, trust, opt_ins, leaves, joined) = with_core(inner.engine().core(), move |c| {
         (
             c.trusted_device_list(&joiner),
             c.trust_state(),
             dm.then(|| c.history_opt_ins(&g)),
             dm.then(|| c.pending_leaves()),
+            dm.then(|| c.history_joined_at(&g, &joiner, &device, epoch)),
         )
     })
     .await;
+    let joiner_new = match joined {
+        Some(raw) => joined_new(&raw.map_err(|_| ())?)?,
+        None => false,
+    };
     let list = list.map_err(|_| ())?;
     let trust = trust_row(&trust.map_err(|_| ())?, &joiner)?;
     let opt_ins = match opt_ins {
@@ -693,7 +728,29 @@ async fn read_facts(
         Some(raw) => leaf_users(&raw.map_err(|_| ())?, &g)?,
         None => Vec::new(),
     };
-    Ok((list, trust, opt_ins, leaves))
+    Ok(FactsRead {
+        list,
+        trust,
+        opt_ins,
+        leaf_users: leaves,
+        joiner_new,
+    })
+}
+
+/// The core's `history_joined_at` answer `[added_at_epoch, held_before, joined_after]`: the joiner is new only on
+/// `[1, 0, 0]` (a commit added them at the join epoch, they held no earlier leaf, and nobody joined after them).
+fn joined_new(raw: &[u8]) -> Result<bool, ()> {
+    match Value::decode(raw).map_err(|_| ())? {
+        Value::Array(a) => match a.as_slice() {
+            [Value::Uint(added), Value::Uint(before), Value::Uint(after)]
+                if *added <= 1 && *before <= 1 && *after <= 1 =>
+            {
+                Ok(*added == 1 && *before == 0 && *after == 0)
+            }
+            _ => Err(()),
+        },
+        _ => Err(()),
+    }
 }
 
 /// The users holding a current leaf of `g`, from the core's `pending_leaves` (`[[group, leaf, user, version, reason]]`,
@@ -710,20 +767,34 @@ fn leaf_users(raw: &[u8], g: &[u8; 16]) -> Result<Vec<[u8; 16]>, ()> {
     Ok(out)
 }
 
-/// The DM's current members but the joiner: its participants as the instance lists them and every user holding a leaf
-/// of its group (either alone could leave someone out; both must have opted in).
+/// The DM's current members whose opt-in must be on: its participants as the instance lists them and every user holding
+/// a leaf of its group (either alone could leave someone out). The joiner is left out only when the core proved them
+/// new (`joiner_new`): the joiner is named by the instance, and a server naming an existing member who opted out would
+/// otherwise share that member's history against their opt-out.
 fn required_members(
     inner: &Inner,
     channel: ChannelId,
     leaf_users: &[[u8; 16]],
     joiner: [u8; 16],
+    joiner_new: bool,
 ) -> BTreeSet<[u8; 16]> {
     let s = inner.snapshot();
+    let dm = s.dms.get(channel).map(|d| d.members.as_slice());
+    required_of(leaf_users, dm.unwrap_or_default(), joiner, joiner_new)
+}
+
+/// [`required_members`] on what it read.
+fn required_of(
+    leaf_users: &[[u8; 16]],
+    participants: &[crate::state::UserId],
+    joiner: [u8; 16],
+    joiner_new: bool,
+) -> BTreeSet<[u8; 16]> {
     let mut users: BTreeSet<[u8; 16]> = leaf_users.iter().copied().collect();
-    if let Some(dm) = s.dms.get(channel) {
-        users.extend(dm.members.iter().map(|u| u.0));
+    users.extend(participants.iter().map(|u| u.0));
+    if joiner_new {
+        users.remove(&joiner);
     }
-    users.remove(&joiner);
     users
 }
 
@@ -940,6 +1011,7 @@ mod tests {
             list_pending: false,
             trust,
             depth,
+            joiner_new: true,
             required,
             opt_ins,
         })
@@ -987,6 +1059,7 @@ mod tests {
                 list_pending: false,
                 trust: Some(&clean),
                 depth: Some(30),
+                joiner_new: true,
                 required: &none,
                 opt_ins: &[],
             }),
@@ -1009,6 +1082,7 @@ mod tests {
                     list_pending: pending,
                     trust: Some(&clean),
                     depth: Some(30),
+                    joiner_new: true,
                     required: &none,
                     opt_ins: &[],
                 }),
@@ -1152,6 +1226,61 @@ mod tests {
             ),
             Ok(7)
         );
+    }
+
+    /// Fix round 1 (I1): the instance names the joiner, so the joiner leaves the required members only on the core's
+    /// proof that a commit added them at the join epoch. A server naming an existing member who opted out gets nothing.
+    #[test]
+    fn a_joiner_the_core_never_saw_join_stays_required() {
+        let good = list(vec![entry(DEVICE, None)]);
+        let clean = TrustRow {
+            changed: false,
+            blocked: None,
+        };
+        let (a, b, d) = ([1; 16], [2; 16], [4; 16]);
+        let participants = [UserId(a), UserId(b), UserId(d)];
+        // Bea (b) opted out; the server names her as the joiner.
+        let opt_ins = [on(a, true), on(b, false), on(d, true)];
+        let forged = required_of(&[a, b, d], &participants, b, false);
+        assert!(forged.contains(&b));
+        let facts = |required: &BTreeSet<[u8; 16]>, joiner_new: bool| {
+            eligible(&Facts {
+                dm: true,
+                bits: None,
+                participant: true,
+                joiner_device: DEVICE,
+                list: Some(&good),
+                list_refused: false,
+                list_pending: false,
+                trust: Some(&clean),
+                depth: Some(30),
+                joiner_new,
+                required,
+                opt_ins: &opt_ins,
+            })
+        };
+        assert_eq!(facts(&forged, false), Err(Outcome::JoinerNotNew));
+        // A newcomer the core saw join (Eir, e) is exempt and needs no opt-in of her own; every other member does.
+        let e = [5; 16];
+        let with_eir = [UserId(a), UserId(d), UserId(e)];
+        let honest = required_of(&[a, d, e], &with_eir, e, true);
+        assert_eq!(honest, [a, d].into_iter().collect());
+        assert_eq!(facts(&honest, true), Ok(30));
+        // The same newcomer unproven stays required, and without her opt-in nothing is shared.
+        let unproven = required_of(&[a, d, e], &with_eir, e, false);
+        assert_eq!(facts(&unproven, false), Err(Outcome::JoinerNotNew));
+        // The core's answer reads strictly: only [1, 0, 0] is new.
+        let answer = |x: u64, y: u64, z: u64| {
+            Value::Array(vec![Value::Uint(x), Value::Uint(y), Value::Uint(z)]).encode()
+        };
+        assert_eq!(joined_new(&answer(1, 0, 0)), Ok(true));
+        for (x, y, z) in [(0, 0, 0), (1, 1, 0), (0, 1, 0), (1, 0, 1)] {
+            assert_eq!(joined_new(&answer(x, y, z)), Ok(false));
+        }
+        assert!(joined_new(&answer(2, 0, 0)).is_err());
+        let two = Value::Array(vec![Value::Uint(1), Value::Uint(0)]).encode();
+        assert!(joined_new(&two).is_err());
+        assert!(joined_new(&Value::Uint(1).encode()).is_err());
     }
 
     #[test]

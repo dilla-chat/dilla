@@ -40,6 +40,13 @@ impl History {
         self.inner.sharer().hold()
     }
 
+    /// Feature `testing`: answers `wanted` as if op 22 had named it: a test plays a server that names whom it likes as
+    /// the joiner, which an honest instance never does.
+    #[cfg(feature = "testing")]
+    pub fn inject_wanted(&self, wanted: crate::gateway::frames::HistoryWantedFrame) {
+        share::on_wanted(&self.inner, wanted);
+    }
+
     /// Feature `testing`: one socket request on this client's session (no 429 retry), answering its status and body: a
     /// test reads a request's state as the joiner, or adds a group DM participant, through the app's own connection.
     #[cfg(feature = "testing")]

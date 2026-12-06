@@ -672,6 +672,110 @@ impl ClientCore {
             Ok(u.with_conn(|c| import_entries(c, &imp, &own_list, &raw))?)
         })
     }
+
+    /// Whether this device saw `(user, device)` join `group_id` at `join_epoch` (Task 25 fix round 1):
+    /// `[added_at_epoch, held_before, joined_after]`, each 0 or 1. `added_at_epoch` is 1 when a
+    /// commit this device applied at `join_epoch` added a leaf of that user and device, the user
+    /// holding no leaf of the group before it (`app_leaf_seen`, `observed`). `held_before` is 1 when
+    /// any leaf of the user was in the group before `join_epoch`, or was first met at or before it
+    /// in a Welcome, a join or an earlier tree. `joined_after` is 1 when a leaf of another user was
+    /// first seen after `join_epoch`: a type 7 sent now would also reach them, so the request is
+    /// not one newcomer's any more (a founding member named at their own epoch, after others
+    /// joined). A request's joiner is new only when the answer is `[1, 0, 0]`; a leaf from before
+    /// the table existed has no row and proves nothing.
+    pub fn history_joined_at(
+        &self,
+        group_id: &[u8; 16],
+        user: &[u8; 16],
+        device: &[u8; 16],
+        join_epoch: u64,
+    ) -> Result<Vec<u8>, ClientError> {
+        self.own()?;
+        let epoch = checked("join_epoch", join_epoch)?;
+        let (added, before, after) = self.read(|c| joined_at(c, group_id, user, device, epoch))?;
+        let mut e = Encoder::new();
+        e.array(3)
+            .uint(u64::from(added))
+            .uint(u64::from(before))
+            .uint(u64::from(after));
+        Ok(e.into_vec())
+    }
+}
+
+/// A leaf as `app_leaf_seen` keys it: user, device, signature key.
+pub(super) type SeenLeaf = ([u8; 16], [u8; 16], [u8; 32]);
+
+/// Records the leaves of a group's tree at `epoch` in `app_leaf_seen`, keeping the first sighting of
+/// each. `before` is the tree the commit just applied started from, `None` for a tree this device met
+/// whole (a Welcome, an external join). A leaf of `after` is `observed` only when `before` is known,
+/// lacks it, and holds no leaf of its user: a replaced leaf of a member (a new signature key) is never
+/// an add. The leaves of `before` are recorded at the epoch before, unobserved, so a member whose rows
+/// predate the table is never taken for a newcomer by a later commit.
+pub(super) fn record_leaves(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    epoch: u64,
+    before: Option<&[SeenLeaf]>,
+    after: &[SeenLeaf],
+) -> Result<(), StorageError> {
+    let epoch = i64::try_from(epoch).map_err(|_| StorageError::Codec("epoch overflow".into()))?;
+    let mut insert = c.prepare_cached(
+        "INSERT OR IGNORE INTO app_leaf_seen \
+         (group_id,user_id,device_id,signature_key,first_epoch,observed) VALUES(?1,?2,?3,?4,?5,?6)",
+    )?;
+    if let Some(before) = before {
+        for (user, device, sig) in before {
+            insert.execute(params![
+                group_id.as_slice(),
+                user.as_slice(),
+                device.as_slice(),
+                sig.as_slice(),
+                (epoch - 1).max(0),
+                0
+            ])?;
+        }
+    }
+    for leaf in after {
+        let (user, device, sig) = leaf;
+        let observed = before.is_some_and(|b| !b.contains(leaf) && !b.iter().any(|l| l.0 == *user));
+        insert.execute(params![
+            group_id.as_slice(),
+            user.as_slice(),
+            device.as_slice(),
+            sig.as_slice(),
+            epoch,
+            i64::from(observed)
+        ])?;
+    }
+    Ok(())
+}
+
+/// [`ClientCore::history_joined_at`] on a connection: `(added_at_epoch, held_before, joined_after)`.
+pub(super) fn joined_at(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    user: &[u8; 16],
+    device: &[u8; 16],
+    epoch: i64,
+) -> Result<(bool, bool, bool), StorageError> {
+    let after: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_leaf_seen WHERE group_id=?1 AND user_id<>?2 AND first_epoch>?3)",
+        params![group_id.as_slice(), user.as_slice(), epoch],
+        |r| r.get(0),
+    )?;
+    let added: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_leaf_seen WHERE group_id=?1 AND user_id=?2 AND device_id=?3 \
+         AND first_epoch=?4 AND observed=1)",
+        params![group_id.as_slice(), user.as_slice(), device.as_slice(), epoch],
+        |r| r.get(0),
+    )?;
+    let before: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_leaf_seen WHERE group_id=?1 AND user_id=?2 \
+         AND (first_epoch<?3 OR (observed=0 AND first_epoch<=?3)))",
+        params![group_id.as_slice(), user.as_slice(), epoch],
+        |r| r.get(0),
+    )?;
+    Ok((added, before, after))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1268,4 +1372,77 @@ pub(super) fn gap_views(
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const G: [u8; 16] = [1; 16];
+
+    fn conn() -> rusqlite::Connection {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(schema::LEAF_SEEN_SCHEMA).unwrap();
+        c
+    }
+
+    fn leaf(user: u8, device: u8, sig: u8) -> SeenLeaf {
+        ([user; 16], [device; 16], [sig; 32])
+    }
+
+    fn proof(c: &rusqlite::Connection, user: u8, device: u8, epoch: i64) -> (bool, bool, bool) {
+        joined_at(c, &G, &[user; 16], &[device; 16], epoch).unwrap()
+    }
+
+    /// Only a leaf a commit added, of a user with no earlier leaf, proves a join, and only at that epoch.
+    #[test]
+    fn only_a_leaf_a_commit_added_proves_a_join_at_its_epoch() {
+        let c = conn();
+        let (a, b, e) = (leaf(1, 1, 1), leaf(2, 2, 2), leaf(5, 5, 5));
+        // The tree as this device met it (a Welcome at epoch 3): nobody in it is new.
+        record_leaves(&c, &G, 3, None, &[a, b]).unwrap();
+        assert_eq!(proof(&c, 2, 2, 3), (false, true, false));
+        // A commit at 4 adds E.
+        record_leaves(&c, &G, 4, Some(&[a, b]), &[a, b, e]).unwrap();
+        assert_eq!(proof(&c, 5, 5, 4), (true, false, false));
+        // The same E at another epoch, an old member at E's epoch, and another device of E: no proof.
+        assert_eq!(proof(&c, 5, 5, 5), (false, true, false));
+        assert_eq!(proof(&c, 2, 2, 4), (false, true, false));
+        assert_eq!(proof(&c, 5, 6, 4), (false, false, false));
+        // A later commit leaves E's first sighting as it was.
+        record_leaves(&c, &G, 5, Some(&[a, b, e]), &[a, b, e]).unwrap();
+        assert_eq!(proof(&c, 5, 5, 4), (true, false, false));
+    }
+
+    /// A member a commit added is no newcomer once someone else joined after them: a type 7 sent now would reach the
+    /// later joiner too (a server naming a founding member at their own epoch).
+    #[test]
+    fn a_later_joiner_ends_an_earlier_one_being_new() {
+        let c = conn();
+        let (a, b, d, e) = (leaf(1, 1, 1), leaf(2, 2, 2), leaf(4, 4, 4), leaf(5, 5, 5));
+        // The creator's group gains Bea and Dag at 1, then Eir at 2.
+        record_leaves(&c, &G, 0, None, &[a]).unwrap();
+        record_leaves(&c, &G, 1, Some(&[a]), &[a, b, d]).unwrap();
+        assert_eq!(proof(&c, 2, 2, 1), (true, false, false));
+        record_leaves(&c, &G, 2, Some(&[a, b, d]), &[a, b, d, e]).unwrap();
+        assert_eq!(proof(&c, 2, 2, 1), (true, false, true));
+        assert_eq!(proof(&c, 5, 5, 2), (true, false, false));
+    }
+
+    /// A member's replaced leaf (a new signature key) is never an add, and a member whose rows predate the table is
+    /// recorded from the first commit this device applies, so neither is ever taken for a newcomer.
+    #[test]
+    fn a_replaced_leaf_or_an_unrecorded_member_is_never_new() {
+        let c = conn();
+        let (a, b, b2) = (leaf(1, 1, 1), leaf(2, 2, 2), leaf(2, 2, 9));
+        // No rows at all (a store from before the table): nothing is proven.
+        assert_eq!(proof(&c, 2, 2, 7), (false, false, false));
+        // A commit at 7 swaps B's leaf for one under a new key.
+        record_leaves(&c, &G, 7, Some(&[a, b]), &[a, b2]).unwrap();
+        assert_eq!(proof(&c, 2, 2, 7), (false, true, false));
+        // A user who left and comes back is not new either.
+        record_leaves(&c, &G, 8, Some(&[a, b2]), &[a]).unwrap();
+        record_leaves(&c, &G, 9, Some(&[a]), &[a, b2]).unwrap();
+        assert_eq!(proof(&c, 2, 2, 9), (false, true, false));
+    }
 }

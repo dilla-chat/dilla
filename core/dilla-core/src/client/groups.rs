@@ -675,6 +675,8 @@ impl ClientCore {
                 tree,
                 &bind,
             )?;
+            let met = g.epoch();
+            u.with_conn(|c| super::history::record_leaves(c,id,met,None,&super::trust::member_devices(&g)))?;
             u.with_conn(|c| super::trust::audit_tree(c,&g,id,&own.user_id,&own.device_id,None,None))?;
             if kind == GroupKind::Call {
                 // Ruling RV-1: a pending leaf is settled by `call_join_check` before the worker
@@ -941,6 +943,8 @@ impl ClientCore {
                                         tree_hash: item.tree_hash.as_slice(),
                                     },
                                 )?;
+                                let met = g.epoch();
+                                u.with_conn(|c| super::history::record_leaves(c,id,met,None,&super::trust::member_devices(&g)))?;
                                 u.with_conn(|c| super::trust::audit_tree(c,&g,id,&own.user_id,&own.device_id,None,None))?;
                                 // With the epoch the server's (checked above): over an
                                 // existing row, a Welcome

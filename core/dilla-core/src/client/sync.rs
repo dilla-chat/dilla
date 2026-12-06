@@ -599,7 +599,19 @@ impl ClientCore {
             let result = this.write(|ctx, u| {
                 let had_pending_commit = group.has_pending_commit();
                 if had_pending_commit {
+                    let old_devices = super::trust::member_devices(&group);
                     group.merge_pending_commit(ctx.provider)?;
+                    let current_devices = super::trust::member_devices(&group);
+                    let merged = group.epoch();
+                    u.with_conn(|c| {
+                        super::history::record_leaves(
+                            c,
+                            id,
+                            merged,
+                            Some(&old_devices),
+                            &current_devices,
+                        )
+                    })?;
                 }
                 let held = checked("epoch", group.epoch())?;
                 u.with_conn(|c| {
@@ -877,7 +889,9 @@ impl ClientCore {
                                         let old_leaves = super::trust::member_fingerprints(&group);
                                         group.merge_staged_commit(ctx.provider, *commit)?;
                                         let current_devices = super::trust::member_devices(&group);
+                                        let merged = group.epoch();
                                         u.with_conn(|c| {
+                                            super::history::record_leaves(c,id,merged,Some(&old_devices),&current_devices)?;
                                             super::trust::audit_tree(c,&group,id,&own.user_id,&own.device_id,Some((&author.0,&author.1)),Some(&old_leaves))?;
                                             super::trust::clear_removed_blocks(c,id,&old_devices,&current_devices)?;
                                             Ok(())
@@ -888,7 +902,11 @@ impl ClientCore {
                                     }
                                     DillaProcessed::OwnPendingCommit => {
                                         let old_leaves = super::trust::member_fingerprints(&group);
+                                        let old_devices = super::trust::member_devices(&group);
                                         group.merge_pending_commit(ctx.provider)?;
+                                        let current_devices = super::trust::member_devices(&group);
+                                        let merged = group.epoch();
+                                        u.with_conn(|c| super::history::record_leaves(c,id,merged,Some(&old_devices),&current_devices))?;
                                         u.with_conn(|c| super::trust::audit_tree(c,&group,id,&own.user_id,&own.device_id,Some((&own.user_id,&own.device_id)),Some(&old_leaves)))?;
                                         let held = checked("epoch", group.epoch())?;
                                         u.with_conn(|c| { c.execute("DELETE FROM app_proposals WHERE group_id=?1", [id.as_slice()])?; raise_floor(c, id, held)?; set_mls(c, id, held, false) })?;
