@@ -334,6 +334,50 @@ fn a_chunk_is_padded_to_its_bucket() {
     );
 }
 
+/// Ruling R59: the writer uploads once 1 MiB of entries waits. `archive_pending_bytes` is the encoded size of every
+/// entry the next chunks would carry (content and deletion entries, without the list head), and nothing once archived.
+#[test]
+fn pending_bytes_are_the_entries_a_chunk_would_carry() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    let key = kb(&rk);
+    add_group(&a);
+    assert_eq!(a.core.archive_pending_bytes().expect("pending"), 0);
+    add_row(&a, 1, 10, 0, None);
+    add_row(&a, 2, 300, 2, Some(SHARER));
+    add_row(&a, 3, 70_000, 0, None);
+    add_row(&a, 4, 10, 0, None);
+    a.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "UPDATE app_messages SET status = 2, envelope = NULL WHERE seq = 4",
+            [],
+        )
+        .expect("a deletion");
+    let pending = a.core.archive_pending_bytes().expect("pending");
+    let built_bytes = a
+        .core
+        .archive_chunk_build(4 << 20)
+        .expect("build")
+        .expect("chunk");
+    let (chunk, _) = chunk_of(&a, &key, &built_bytes);
+    assert_eq!(chunk.entries.len(), 4);
+    assert_eq!(
+        pending,
+        chunk.entries_raw.len() as u64 - 1,
+        "the entries, less the list head"
+    );
+    assert_eq!(
+        a.core.archive_pending_bytes().expect("pending"),
+        pending,
+        "built is not archived"
+    );
+    a.core
+        .archive_chunk_uploaded(chunk.chunk_seq)
+        .expect("uploaded");
+    assert_eq!(a.core.archive_pending_bytes().expect("pending"), 0);
+}
+
 #[test]
 fn archived_rows_are_not_archived_again() {
     let (mut a, rk) = ready_core_with_key(0x42, "alice");

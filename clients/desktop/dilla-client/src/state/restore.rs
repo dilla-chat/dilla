@@ -40,10 +40,13 @@ pub struct ArchiveReport {
     pub conflicts: u64,
     /// This device's oldest chunks dropped from the manifest and deleted to make room under the quota.
     pub dropped: u64,
+    /// This device's orphaned chunks (stored, listed by no manifest, not in hand) deleted.
+    pub swept: u64,
     /// The latest storage the instance reported.
     pub usage: Option<ArchiveUsage>,
     /// The last pass's failure (a stable code), cleared by a pass that finishes its work.
     pub failed: Option<String>,
-    /// Archiving stopped until the next start (`E_CORE_LIMIT`: a message fits no chunk bucket).
+    /// Archiving stopped until the next start, with the code (`E_CORE_LIMIT`, `E_CORE_STATE`, `E_CORE_ROLLBACK`,
+    /// `E_STORAGE_FULL`; see [`crate::account::archive`]).
     pub stopped: Option<String>,
 }

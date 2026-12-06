@@ -474,6 +474,17 @@ fn chunk_plaintext(
     Ok(Some(plaintext))
 }
 
+/// The length of a CBOR head carrying `n` (a uint, or a byte string's length).
+fn uint_len(n: u64) -> u64 {
+    match n {
+        0..=23 => 1,
+        24..=0xff => 2,
+        0x100..=0xffff => 3,
+        0x1_0000..=0xffff_ffff => 5,
+        _ => 9,
+    }
+}
+
 /// `"dilla archive v2" || device_id || chunk_seq (8 bytes, big-endian)`.
 fn chunk_aad(device: &[u8; 16], chunk_seq: u64) -> [u8; 40] {
     let mut a = [0u8; 40];
@@ -988,6 +999,55 @@ impl ClientCore {
             let mut out = Encoder::with_capacity(stored.len() + 16);
             out.array(2).uint(chunk_seq).bytes(&stored);
             Ok(Some(out.into_vec()))
+        })
+    }
+
+    /// The encoded size, in bytes, of every entry the next chunks would carry (ruling R59: a device
+    /// uploads a chunk once 1 MiB of new entries waits, or after 24 hours): the un-archived rows
+    /// `archive_chunk_build` takes, content and deletion entries alike, each counted as its entry
+    /// encodes, without the list head or the chunk's frame and pad. A row a build took stays counted
+    /// until `archive_chunk_uploaded` confirms it. Reads only lengths, never an envelope.
+    pub fn archive_pending_bytes(&self) -> Result<u64, ClientError> {
+        self.read(|c| {
+            let mut stmt = c.prepare(
+                "SELECT m.epoch, m.seq, m.sender_user IS NOT NULL, m.recv_ts, length(m.envelope), \
+                 m.shared_by IS NOT NULL FROM app_messages m \
+                 JOIN app_groups g ON g.group_id = m.group_id \
+                 WHERE m.archived = 0 AND m.status = 0 AND m.envelope IS NOT NULL \
+                 AND m.provenance IN (0, 2) AND m.sender_user IS NOT NULL \
+                 UNION ALL \
+                 SELECT m.epoch, m.seq, m.sender_user IS NOT NULL, m.recv_ts, NULL, \
+                 m.provenance = 2 AND m.shared_by IS NOT NULL FROM app_messages m \
+                 JOIN app_groups g ON g.group_id = m.group_id \
+                 WHERE m.archived = 0 AND m.status = 2",
+            )?;
+            let mut rows = stmt.query([])?;
+            let mut total: u64 = 0;
+            while let Some(r) = rows.next()? {
+                let int = |i: usize| -> Result<u64, StorageError> {
+                    Ok(u64::try_from(r.get::<_, i64>(i)?).unwrap_or(0))
+                };
+                let opt16 = |present: bool| if present { 17 } else { 1 };
+                let envelope = r.get::<_, Option<i64>>(4)?.map_or(1, |n| {
+                    let n = u64::try_from(n).unwrap_or(0);
+                    uint_len(n) + n
+                });
+                // `[group_id, channel_id, epoch, seq, sender_user|null, sender_device, recv_ts,
+                // envelope|null, provenance, shared_by|null]` (take_rows).
+                let entry = 1
+                    + 17
+                    + 17
+                    + uint_len(int(0)?)
+                    + uint_len(int(1)?)
+                    + opt16(r.get::<_, bool>(2)?)
+                    + 17
+                    + uint_len(int(3)?)
+                    + envelope
+                    + 1
+                    + opt16(r.get::<_, bool>(5)?);
+                total = total.saturating_add(entry);
+            }
+            Ok(total)
         })
     }
 

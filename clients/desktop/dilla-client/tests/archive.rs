@@ -59,8 +59,10 @@ fn shows(s: &AppState, channel: ChannelId, author: [u8; 16], body: &str) -> bool
     })
 }
 
-/// The device's sync engine has started (it holds K_backup and a ready found it listed): its tick can be driven.
+/// The device's sync engine has started (it holds K_backup and a ready found it listed): its tick can be driven. Its
+/// archive writer uploads on every tick with a new entry (the cadence, 1 MiB or a day, is the unit tests').
 async fn syncing(client: &Client) {
+    client.archive_flush_every_tick(true);
     tokio::time::timeout(WAIT, client.sync_reports().wait_for(|r| r.passes >= 1))
         .await
         .expect("the sync engine started")
@@ -320,4 +322,159 @@ async fn a_missing_chunk_is_reported_as_a_gap() {
     b.halt();
     drop(b);
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// Fix round 1 (2): a restore fails closed. The archive's manifest was written by a device the account has since
+/// revoked (and the revoking device never wrote its rewrite): a new device signed in with the recovery key cannot take
+/// it, so its restore ends the attempt as `Idle`, never `Done`, and still owes the restore.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_restore_against_a_revoked_writer_s_manifest_does_not_finish() {
+    let tag = "archive-revoked";
+    let (host, mut ada, c) = ada_alone(host(tag).await, tag).await;
+    let a = start(&ada).await;
+    syncing(&a).await;
+    let general = channel(&a, c, "general").await;
+    post(&a, ada.user_id, general, &["before the revocation"]).await;
+    assert_eq!(tick(&a).await.chunks, 1);
+    let a_id = a.state().borrow().account.device_id.unwrap();
+    a.halt();
+    drop(a);
+
+    let (b, b_root) = second_device(&host, &mut ada, "archive-revoked-b").await;
+    assert_eq!(restored(&b).await, Vec::new(), "b takes a's manifest");
+    b.devices()
+        .revoke(
+            a_id,
+            Some(zeroize::Zeroizing::new(ada.recovery_key.clone())),
+        )
+        .await
+        .expect("the client answers")
+        .expect("b revokes a");
+    // B goes before its writer uploads the rewrite the revocation staged: the served manifest stays a's.
+    b.halt();
+    drop(b);
+
+    let (d, d_root) = second_device(&host, &mut ada, "archive-revoked-d").await;
+    tokio::time::timeout(WAIT, d.restore_runs().wait_for(|n| *n >= 1))
+        .await
+        .expect("an attempt ended")
+        .unwrap();
+    assert_eq!(d.state().borrow().restore, RestoreState::Idle, "never Done");
+    assert!(d.restore_owed(), "the restore is still owed");
+    d.halt();
+    drop(d);
+    let _ = std::fs::remove_dir_all(b_root);
+    let _ = std::fs::remove_dir_all(d_root);
+}
+
+/// Ruling R60: a chunk past the quota drops, in one manifest write, as many of this device's oldest chunks as make
+/// room for it (two small ones here for one larger one), and the next tick uploads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn an_upload_past_the_quota_drops_the_room_it_needs_at_once() {
+    let tag = "archive-room";
+    // Two 64 KiB chunks (about 65.6 KB sealed each) fit; a 256 KiB one (about 262 KB) needs both gone.
+    const QUOTA: u64 = 300_000;
+    let quota_host = tokio::task::spawn_blocking(move || start_host_with_archive_quota(tag, QUOTA))
+        .await
+        .unwrap();
+    let (_host, ada, c) = ada_alone(quota_host, tag).await;
+    let a = start(&ada).await;
+    syncing(&a).await;
+    let general = channel(&a, c, "general").await;
+    for (round, body) in ["one", "two"].into_iter().enumerate() {
+        post(&a, ada.user_id, general, &[body]).await;
+        assert_eq!(tick(&a).await.chunks, round as u64 + 1);
+    }
+    let bodies: Vec<String> = (0..30)
+        .map(|i| format!("{i:02} {}", "x".repeat(3_000)))
+        .collect();
+    let refs: Vec<&str> = bodies.iter().map(String::as_str).collect();
+    post(&a, ada.user_id, general, &refs).await;
+    let full = tick(&a).await;
+    assert_eq!(
+        (full.failed.as_deref(), full.dropped, full.stopped.clone()),
+        (Some("E_STORAGE_FULL"), 2, None),
+        "both old chunks at once: {full:?}"
+    );
+    let retried = tick(&a).await;
+    assert_eq!(
+        (retried.chunks, retried.failed.clone()),
+        (3, None),
+        "{retried:?}"
+    );
+    let me = a.state().borrow().account.device_id.unwrap().0;
+    let own: Vec<u64> = held_chunks(&a.core_handle())
+        .into_iter()
+        .filter(|c| c.0 == me)
+        .map(|c| c.1)
+        .collect();
+    assert_eq!(own, vec![3]);
+    a.halt();
+}
+
+/// Fix round 1 (5): a chunk of this device that no manifest lists (here put straight on the instance, as a crash
+/// between a chunk's upload and its manifest leaves one) is deleted by the next start's sweep; the listed one stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn an_orphaned_chunk_is_swept_at_the_next_start() {
+    let tag = "archive-orphan";
+    let (host, ada, c) = ada_alone(host(tag).await, tag).await;
+    let a = start(&ada).await;
+    syncing(&a).await;
+    let general = channel(&a, c, "general").await;
+    post(&a, ada.user_id, general, &["listed"]).await;
+    assert_eq!(tick(&a).await.chunks, 1);
+    let me = a.state().borrow().account.device_id.unwrap().0;
+    a.halt();
+    drop(a);
+    let http = ReqwestHttp::new(
+        url::Url::parse(&host.public).unwrap(),
+        AuthToken::new(ada.token.as_str()),
+    )
+    .unwrap();
+    // The listed chunk's object again under another chunk_seq: a well-formed chunk no manifest lists.
+    let listed = http
+        .call::<r::GetArchiveChunk>(&["1", &hex(&me)], NoBody)
+        .await
+        .expect("the listed chunk");
+    let object = dilla_core::cbor::decode_strict(&listed.body, |d| {
+        let n = d.array_len()?;
+        let object = d.bytes()?.to_vec();
+        for _ in 1..n {
+            d.skip()?;
+        }
+        Ok(object)
+    })
+    .expect("[object, …]");
+    let body = dilla_client::gateway::frames::Value::Array(vec![
+        dilla_client::gateway::frames::Value::Bytes(object),
+    ])
+    .encode();
+    http.call::<r::PutArchiveChunk>(&["50"], r::Raw(body))
+        .await
+        .expect("an orphan is stored");
+
+    let a = start(&ada).await;
+    syncing(&a).await;
+    let report = tick(&a).await;
+    assert_eq!(
+        (report.swept, report.failed.clone()),
+        (1, None),
+        "{report:?}"
+    );
+    let status = |seq: &'static str| {
+        let http = &http;
+        let me = hex(&me);
+        async move {
+            http.call::<r::GetArchiveChunk>(&[seq, &me], NoBody)
+                .await
+                .expect("the chunk route")
+                .status
+        }
+    };
+    assert_eq!(status("50").await, 404, "the orphan is gone");
+    assert_eq!(status("1").await, 200, "the listed chunk stays");
+    a.halt();
 }

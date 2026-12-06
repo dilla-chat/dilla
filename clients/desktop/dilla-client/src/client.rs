@@ -329,6 +329,12 @@ impl crate::account::archive::RestoreSink for RestoreTo {
             inner.publish(move |s| s.restore = state);
         }
     }
+
+    fn ended(&self) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.upkeep.restore_ran();
+        }
+    }
 }
 
 impl SyncHooks for Hooks {
@@ -1048,6 +1054,31 @@ impl Client {
     #[cfg(feature = "testing")]
     pub fn archive_reports(&self) -> watch::Receiver<crate::state::restore::ArchiveReport> {
         self.inner.upkeep.archive_reports()
+    }
+
+    /// Feature `testing`: every upload tick with a new entry uploads an archive chunk (`true`), or the writer follows
+    /// its cadence, 1 MiB or 24 hours (`false`, the default).
+    #[cfg(feature = "testing")]
+    pub fn archive_flush_every_tick(&self, on: bool) {
+        self.inner.upkeep.archive_cadence().set_flush(on);
+    }
+
+    /// Feature `testing`: the archive writer's clock runs `secs` further ahead.
+    #[cfg(feature = "testing")]
+    pub fn archive_clock_skip(&self, secs: u64) {
+        self.inner.upkeep.archive_cadence().skip(secs);
+    }
+
+    /// Feature `testing`: attempts at a whole history restore that ended, finished or failed, as they do.
+    #[cfg(feature = "testing")]
+    pub fn restore_runs(&self) -> watch::Receiver<u64> {
+        self.inner.upkeep.restore_runs()
+    }
+
+    /// Feature `testing`: whether this device still owes a history restore.
+    #[cfg(feature = "testing")]
+    pub fn restore_owed(&self) -> bool {
+        self.inner.upkeep.restore_owed()
     }
 
     /// Feature `testing`: an upload pass of the account record now, as the tick would run it.

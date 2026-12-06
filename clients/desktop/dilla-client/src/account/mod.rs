@@ -97,6 +97,10 @@ pub(crate) struct Upkeep {
     restore: Mutex<Option<(tokio::sync::mpsc::UnboundedSender<()>, AbortHandle)>>,
     /// The instance's data directory, where an owed restore's marker lives (`None`: a client's own tests).
     data_dir: Mutex<Option<std::path::PathBuf>>,
+    /// The archive writer's clock (and its test hooks), shared by every writer this upkeep starts.
+    archive_cadence: Arc<archive::Cadence>,
+    /// Attempts at a whole restore that ended, finished or failed (tests wait on it).
+    restore_runs: tokio::sync::watch::Sender<u64>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -136,6 +140,8 @@ impl Upkeep {
             archive_report: tokio::sync::watch::channel(ArchiveReport::default()).0,
             restore: Mutex::default(),
             data_dir: Mutex::default(),
+            archive_cadence: Arc::default(),
+            restore_runs: tokio::sync::watch::channel(0).0,
             #[cfg(test)]
             panic_next: AtomicBool::new(false),
         })
@@ -173,7 +179,34 @@ impl Upkeep {
             Arc::new(self.live()),
             self.device,
             self.archive_report.clone(),
+            self.archive_cadence.clone(),
+            lock(&self.data_dir).as_deref(),
         )
+    }
+
+    /// The archive writer's clock and its test hooks.
+    #[cfg(feature = "testing")]
+    pub(crate) fn archive_cadence(&self) -> &archive::Cadence {
+        &self.archive_cadence
+    }
+
+    /// An attempt at a whole restore ended.
+    pub(crate) fn restore_ran(&self) {
+        self.restore_runs.send_modify(|n| *n += 1);
+    }
+
+    /// Attempts at a whole restore that ended, as they do.
+    #[cfg(feature = "testing")]
+    pub(crate) fn restore_runs(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.restore_runs.subscribe()
+    }
+
+    /// Whether this device still owes a restore (its marker is in the data directory).
+    #[cfg(feature = "testing")]
+    pub(crate) fn restore_owed(&self) -> bool {
+        lock(&self.data_dir)
+            .as_deref()
+            .is_some_and(archive::restore_owed)
     }
 
     /// The archive writer's counters and the archive's usage, as they change.
