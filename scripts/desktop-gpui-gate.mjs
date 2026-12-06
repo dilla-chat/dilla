@@ -6,7 +6,8 @@
 // untrusted hint: its head_branch names a tag and its id names a run, nothing more. This gate re-derives everything
 // from the API and git, and refuses unless all of it holds:
 //   1. it runs as main's desktop-gpui-sign.yml workflow_run, on its first attempt (a partial re-run would reuse this
-//      gate's outputs without re-running it), and no other desktop-gpui-sign run is queued or in progress;
+//      gate's outputs without re-running it), and no other desktop-gpui-sign release run is queued or in progress
+//      (a releases-only run, the workflow_dispatch release.yml starts, releases nothing and is not counted);
 //   2. the hint is a desktop-gpui-v<X.Y.Z>-alpha.<N> tag; the API resolves it to its commit;
 //   3. the triggering run is desktop-gpui-release.yml of this repository, for exactly that tag and commit, and green;
 //   4. the commit is an ancestor of origin/main, and dilla-desktop's Cargo version there is the tag's;
@@ -129,7 +130,9 @@ export async function runGate({ env, api, git, gh, downloadDir, greenRun = green
   for (const status of ACTIVE_STATUSES) {
     const result = await api(`/repos/${repo}/actions/workflows/desktop-gpui-sign.yml/runs?status=${status}&per_page=100`);
     if (!Array.isArray(result?.workflow_runs)) throw new Error('malformed workflow run list');
-    const other = result.workflow_runs.find((r) => String(r?.id) !== env.GITHUB_RUN_ID);
+    // A releases-only run (event workflow_dispatch) only re-signs releases.json and deploys Pages, in the feed job's
+    // concurrency group. Anything else, an unknown event included, blocks.
+    const other = result.workflow_runs.find((r) => String(r?.id) !== env.GITHUB_RUN_ID && r?.event !== 'workflow_dispatch');
     if (other) throw new Error(`another desktop-gpui-sign run (${other.id}) is ${status}; one release at a time`);
   }
 

@@ -1,0 +1,252 @@
+#!/usr/bin/env node
+// The signed releases feed (releases channel plan, Task 13; spec docs/superpowers/specs/2026-12-06-releases-channel-design.md).
+// dillad polls it (internal/releasefeed, Task 14) and the Bot posts dilla's release notes from it.
+//
+// The document is format 1 of its own channel, "releases":
+//   { format: 1, channel: "releases", publishedAt, expiresAt (publishedAt + 90 days),
+//     releases: [{ tag, kind, version, title, publishedAt, body }] }
+// `releases` holds the newest 20 published releases of dilla-chat/dilla, newest first (by publishedAt, then tag):
+//   - kind "server"  for a tag v<X.Y.Z>[-<pre>]             (release.yml), version = the tag without "v";
+//   - kind "desktop" for a tag desktop-gpui-v<X.Y.Z>[-<pre>] (desktop-gpui-release.yml), version = the tag without the prefix;
+//   - every other tag (beta.5's desktop-v*, anything else) and every draft is skipped.
+// `title` is the release's name (its tag when it has none) and `body` its notes exactly as GitHub holds them (the REST
+// `body`, which is what `gh release view --json body` prints; none is ""). A body over 64 KiB of UTF-8 is cut at a
+// character and ends in "\n\n…" (cutBody): Task 14's verifier refuses a longer one, because a post must fit the
+// gateway's frame.
+//
+// Canonical bytes, signature and keys are desktop-gpui-feed.mjs's: `JSON.stringify(doc) + "\n"`, a detached Ed25519
+// signature (base64 + "\n") in `<feed>.sig`, by DESKTOP_METADATA_KEY_A (key slot A), verified under the keys pinned in
+// clients/desktop/release-trust.json. Domain separation: the channel is "releases", which no desktop feed carries
+// (internal/desktopdownload.Verify reads only "beta" and "alpha"), and the fields differ, so a desktop feed never
+// verifies as this one and this one never as a desktop feed.
+//
+// It is published at https://dilla-chat.github.io/dilla/releases/releases.json (+ .sig), a folder of its own, so the
+// beta/ and gpui-alpha/ files keep their bytes (desktop-gpui-pages.mjs). Only desktop-gpui-sign.yml's releases-sign job
+// signs it.
+//
+// Usage:
+//   DESKTOP_METADATA_KEY_A=... GH_TOKEN=... GITHUB_REPOSITORY=owner/name releases-feed.mjs build <outDir>
+//       reads the releases through `gh api` and writes <outDir>/releases.json and .json.sig
+//   releases-feed.mjs verify <json> <sig>
+//       checks a feed under the pinned keys
+// The key is never printed or written; nothing here prints the feed's address.
+import { execFile } from 'node:child_process';
+import { createPublicKey, KeyObject, sign, verify as ed25519Verify } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { FEED_BASE, canonical, loadTrust, privateKeyFrom } from './desktop-gpui-feed.mjs';
+
+export const CHANNEL = 'releases';
+export const FEED_NAME = 'releases.json';
+/** The feed's paths on the Pages site. */
+export const FEED_FILES = Object.freeze([`releases/${FEED_NAME}`, `releases/${FEED_NAME}.sig`]);
+export const FEED_URL = `${FEED_BASE}/${FEED_FILES[0]}`;
+export const MAX_RELEASES = 20;
+export const MAX_BODY_BYTES = 64 * 1024;
+export const MAX_FEED_BYTES = 4 << 20; // internal/releasefeed.MaxFeedBytes
+export const VALIDITY_MS = 90 * 86400000;
+const MAX_VALIDITY_MS = 93 * 86400000;
+const CLOCK_SKEW_MS = 5 * 60000;
+const MAX_SIGNATURE_BYTES = 128;
+const MAX_PAGES = 20;
+const CUT_MARK = '\n\n\u2026';
+
+const SIGNATURE = /^[A-Za-z0-9+/]{86}==$/;
+const UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$/;
+// X.Y.Z without leading zeros, then an optional prerelease of dot-separated [0-9A-Za-z-] identifiers.
+const VERSION = '(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?';
+const KINDS = Object.freeze({ server: new RegExp(`^v(${VERSION})$`), desktop: new RegExp(`^desktop-gpui-v(${VERSION})$`) });
+const DOC_KEYS = ['format', 'channel', 'publishedAt', 'expiresAt', 'releases'];
+const ENTRY_KEYS = ['tag', 'kind', 'version', 'title', 'publishedAt', 'body'];
+
+/** `{ kind, version }` of a release tag, or null for a tag the feed does not list. */
+export function kindOf(tag) {
+  if (typeof tag !== 'string') return null;
+  for (const [kind, pattern] of Object.entries(KINDS)) {
+    const match = pattern.exec(tag);
+    if (match) return { kind, version: match[1] };
+  }
+  return null;
+}
+
+/** A body of at most MAX_BODY_BYTES of UTF-8: as it is when it fits, else cut at a character and marked. */
+export function cutBody(body) {
+  const text = body.toWellFormed();
+  if (Buffer.byteLength(text) <= MAX_BODY_BYTES) return text;
+  const room = MAX_BODY_BYTES - Buffer.byteLength(CUT_MARK);
+  let bytes = 0;
+  let end = 0;
+  for (const char of text) {
+    const size = Buffer.byteLength(char);
+    if (bytes + size > room) break;
+    bytes += size;
+    end += char.length;
+  }
+  return text.slice(0, end) + CUT_MARK;
+}
+
+const byNewest = (a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt) || (a.tag < b.tag ? 1 : a.tag > b.tag ? -1 : 0);
+
+/** The feed's entries from GitHub REST release objects: published server and desktop releases, newest 20 first. */
+export function entriesFrom(releases) {
+  if (!Array.isArray(releases)) throw new Error('the release list is not a list');
+  const entries = [];
+  const seen = new Set();
+  for (const release of releases) {
+    if (!release || typeof release !== 'object') throw new Error('a release is not an object');
+    if (release.draft !== false) continue;
+    if (release.published_at === null) continue;
+    const kind = kindOf(release.tag_name);
+    if (!kind) continue;
+    const tag = release.tag_name;
+    if (typeof release.published_at !== 'string' || !UTC.test(release.published_at) || !Number.isFinite(Date.parse(release.published_at))) {
+      throw new Error(`release ${tag} has no valid publication time`);
+    }
+    if (seen.has(tag)) throw new Error(`release ${tag} is listed twice`);
+    seen.add(tag);
+    if (release.body !== null && release.body !== undefined && typeof release.body !== 'string') throw new Error(`release ${tag} has a body that is not text`);
+    if (release.name !== null && release.name !== undefined && typeof release.name !== 'string') throw new Error(`release ${tag} has a name that is not text`);
+    entries.push({
+      tag,
+      kind: kind.kind,
+      version: kind.version,
+      title: release.name ? release.name.toWellFormed() : tag,
+      publishedAt: release.published_at,
+      body: cutBody(release.body ?? ''),
+    });
+  }
+  return entries.sort(byNewest).slice(0, MAX_RELEASES);
+}
+
+function checkSigner(privateKey, trust) {
+  if (!(privateKey instanceof KeyObject) || privateKey.type !== 'private' || privateKey.asymmetricKeyType !== 'ed25519') throw new Error('the signer is not an Ed25519 private key');
+  if (!trust || !Array.isArray(trust.keys) || trust.keys.length === 0) throw new Error('no pinned metadata key');
+  const spki = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
+  if (!trust.keys.some((key) => key.export({ type: 'spki', format: 'der' }).equals(spki))) throw new Error('the signer is not a pinned metadata key');
+}
+
+/**
+ * Builds and signs the feed from GitHub REST release objects. `privateKey` is an Ed25519 private KeyObject whose public
+ * key `trust` pins. Returns `{ json, sig }` as Buffers, after verifying them as dillad would.
+ */
+export function build(releases, { privateKey, trust, now = new Date() }) {
+  checkSigner(privateKey, trust);
+  const entries = entriesFrom(releases);
+  if (entries.length === 0) throw new Error('no release to list (no published v* or desktop-gpui-v* release)');
+  const doc = {
+    format: 1,
+    channel: CHANNEL,
+    publishedAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + VALIDITY_MS).toISOString(),
+    releases: entries,
+  };
+  const json = canonical(doc);
+  const sig = Buffer.from(sign(null, json, privateKey).toString('base64') + '\n');
+  verify(json, sig, trust, { now });
+  return { json, sig };
+}
+
+const validDate = (text) => typeof text === 'string' && UTC.test(text) && Number.isFinite(Date.parse(text));
+
+/**
+ * Verifies a releases feed the way dillad must: the detached signature over the exact bytes under a pinned key,
+ * before any parsing; then the canonical format-1 document of channel "releases", its dates, and every entry.
+ * Returns the document.
+ */
+export function verify(json, sig, trust, { now = new Date() } = {}) {
+  if (!trust || !Array.isArray(trust.keys) || trust.keys.length === 0) throw new Error('no pinned metadata key');
+  const bytes = Buffer.isBuffer(json) ? json : Buffer.from(json);
+  const sigBytes = Buffer.isBuffer(sig) ? sig : Buffer.from(sig);
+  if (bytes.length === 0 || bytes.length > MAX_FEED_BYTES) throw new Error('feed size out of bounds');
+  if (sigBytes.length > MAX_SIGNATURE_BYTES) throw new Error('malformed feed signature');
+  const sigText = sigBytes.toString('latin1').replace(/\n$/, '');
+  if (!SIGNATURE.test(sigText)) throw new Error('malformed feed signature');
+  const raw = Buffer.from(sigText, 'base64');
+  if (!trust.keys.some((key) => ed25519Verify(null, bytes, key, raw))) throw new Error('feed signature does not verify under the pinned keys');
+
+  const doc = JSON.parse(bytes.toString('utf8'));
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc) || Object.keys(doc).join() !== DOC_KEYS.join()) throw new Error('feed document does not have the releases format-1 fields');
+  if (!canonical(doc).equals(bytes)) throw new Error('feed document is not canonical');
+  if (doc.format !== 1) throw new Error('feed format is not 1');
+  if (doc.channel !== CHANNEL) throw new Error(`feed channel ${JSON.stringify(doc.channel)} is not ${CHANNEL}`);
+  if (!validDate(doc.publishedAt) || !validDate(doc.expiresAt)) throw new Error('feed date is not a UTC timestamp');
+  const published = Date.parse(doc.publishedAt);
+  const expires = Date.parse(doc.expiresAt);
+  const at = now.getTime();
+  if (published > at + CLOCK_SKEW_MS || expires <= at || expires <= published || expires - published > MAX_VALIDITY_MS) {
+    throw new Error('feed is expired or its dates are invalid');
+  }
+  if (!Array.isArray(doc.releases)) throw new Error('feed releases are not a list');
+  if (doc.releases.length > MAX_RELEASES) throw new Error(`feed lists more than ${MAX_RELEASES} releases`);
+  const tags = new Set();
+  doc.releases.forEach((entry, i) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || Object.keys(entry).join() !== ENTRY_KEYS.join()) throw new Error(`feed entry ${i} does not have the entry fields`);
+    const kind = kindOf(entry.tag);
+    if (!kind || kind.kind !== entry.kind) throw new Error(`feed entry ${i}: tag ${JSON.stringify(entry.tag)} is not a ${entry.kind} release`);
+    if (entry.version !== kind.version) throw new Error(`feed entry ${i}: version is not its tag's`);
+    if (tags.has(entry.tag)) throw new Error(`feed lists ${entry.tag} twice`);
+    tags.add(entry.tag);
+    if (typeof entry.title !== 'string' || entry.title.length === 0 || !entry.title.isWellFormed()) throw new Error(`feed entry ${i}: invalid title`);
+    if (!validDate(entry.publishedAt)) throw new Error(`feed entry ${i}: publishedAt is not a UTC timestamp`);
+    if (typeof entry.body !== 'string' || !entry.body.isWellFormed()) throw new Error(`feed entry ${i}: invalid body`);
+    if (Buffer.byteLength(entry.body) > MAX_BODY_BYTES) throw new Error(`feed entry ${i}: body is over 64 KiB`);
+    if (i > 0 && byNewest(doc.releases[i - 1], entry) > 0) throw new Error('feed releases are not newest first');
+  });
+  return doc;
+}
+
+const execGh = promisify(execFile);
+/** `gh <args>`'s stdout. GH_TOKEN comes from the environment. */
+async function runGh(args) {
+  const { stdout } = await execGh('gh', args, { maxBuffer: 64 << 20 });
+  return stdout;
+}
+
+/** Every release of `repo` (owner/name), page by page through `gh api`. */
+export async function fetchReleases({ repo, gh = runGh }) {
+  if (typeof repo !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('GITHUB_REPOSITORY must be owner/name');
+  const releases = [];
+  for (let page = 1; ; page++) {
+    if (page > MAX_PAGES) throw new Error(`more than ${MAX_PAGES} pages of releases`);
+    const list = JSON.parse(await gh(['api', '-H', 'Accept: application/vnd.github+json', `repos/${repo}/releases?per_page=100&page=${page}`]));
+    if (!Array.isArray(list)) throw new Error('the release list is not a list');
+    releases.push(...list);
+    if (list.length < 100) return releases;
+  }
+}
+
+/** CLI build: reads the releases, signs with DESKTOP_METADATA_KEY_A under the pinned trust, writes the feed. */
+export async function buildCommand(outDir, { env = process.env, trust, now, gh } = {}) {
+  const pins = trust ?? (await loadTrust());
+  const privateKey = privateKeyFrom(env.DESKTOP_METADATA_KEY_A);
+  const releases = await fetchReleases({ repo: env.GITHUB_REPOSITORY, gh });
+  const { json, sig } = build(releases, { privateKey, trust: pins, now });
+  await mkdir(outDir, { recursive: true });
+  const file = join(resolve(outDir), FEED_NAME);
+  await writeFile(file, json, { flag: 'wx' });
+  await writeFile(file + '.sig', sig, { flag: 'wx' });
+  const doc = JSON.parse(json.toString('utf8'));
+  return { file, count: doc.releases.length, newest: doc.releases[0].tag };
+}
+
+// Run directly, on every OS: a Windows path (D:\a\...) or one with a space never equals `file://` + argv[1].
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  const [command, ...args] = process.argv.slice(2);
+  try {
+    if (command === 'build' && args.length === 1) {
+      const { count, newest } = await buildCommand(args[0]);
+      console.log(`signed ${FEED_NAME} (+ .sig): ${count} releases, newest ${newest}`);
+    } else if (command === 'verify' && args.length === 2) {
+      const doc = verify(await readFile(args[0]), await readFile(args[1]), await loadTrust());
+      console.log(`the releases feed verifies under the pinned key: ${doc.releases.length} releases, newest ${doc.releases[0]?.tag ?? 'none'} (expires ${doc.expiresAt})`);
+    } else {
+      console.error('usage: releases-feed.mjs build OUT_DIR | verify FEED_JSON FEED_SIG');
+      process.exit(2);
+    }
+  } catch (error) {
+    console.error(`releases-feed: ${error.message}`);
+    process.exit(1);
+  }
+}
