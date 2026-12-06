@@ -846,7 +846,8 @@ pub struct PermContext<'a> {
     pub members: &'a [crate::state::Member],
 }
 
-fn shown_name(m: &crate::state::Member) -> String {
+/// A member's name as the settings show it: the display name, else the username.
+pub(crate) fn shown_name(m: &crate::state::Member) -> String {
     if m.display.is_empty() {
         m.username.clone()
     } else {
@@ -1000,9 +1001,10 @@ pub fn my_channel_bits(channel_overwrites: &[Overwrite], ctx: &PermContext<'_>) 
     Some(resolve::channel(&input, channel_overwrites, ctx.me.0))
 }
 
-/// The bits a channel's grid offers: every right a channel overwrite can neither grant nor remove is left out.
+/// The bits a channel's grid offers: every right a channel overwrite can neither grant nor remove is left out, and so is
+/// viewing, which only the access picker sets (`features::channel_access`), so the two never disagree.
 pub fn channel_grid_bits(bit: u32) -> bool {
-    bit & perm::COMMUNITY_BITS == 0
+    bit & (perm::COMMUNITY_BITS | perm::VIEW_CHANNEL) == 0
 }
 
 // ---- a channel's history policy (Part C wave 4, protocol/09 § Channels) ----
@@ -2799,6 +2801,8 @@ mod tests {
         // Community-scoped bits are not on offer in a channel's grid.
         assert!(!channel_grid_bits(perm::KICK_MEMBERS));
         assert!(channel_grid_bits(perm::SEND_MESSAGES));
+        // Only the access picker sets viewing (channel_access); the grid leaves it out.
+        assert!(!channel_grid_bits(perm::VIEW_CHANNEL));
     }
 
     #[test]
