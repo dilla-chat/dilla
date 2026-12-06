@@ -20,7 +20,8 @@ const TAG_DOMAIN = utf8('dilla frank tag v1');
 function assertLen(b: Uint8Array, n: number, what: string) { if (b.length !== n) throw new Error(`${what}: expected ${n} bytes, got ${b.length}`); }
 
 // Limits (04-envelope-and-franking.md, "Envelope").
-const MAX_BODY_LONG = 4000; // type 0/1, UTF-8 bytes
+const MAX_BODY_LONG = 4000; // type 1, and type 0 from anyone but a Bot (senderAllows), UTF-8 bytes
+const MAX_BODY_BOT = 16000; // type 0 from a Bot: the envelope admits this much (04 § Envelope, the sender rule)
 const MAX_BODY_SHORT = 32; // type 3/4, UTF-8 bytes
 const MAX_BODY_NONE = 0; // type 2/5/6: a tombstone, pin or unpin carries no body at all
 const MAX_BODY_HISTORY = 160; // type 7, ASCII: "v1 <request_id> <joiner_device> <group_id> <lo_seq> <hi_seq> <entries>"
@@ -35,6 +36,27 @@ const MAX_NAME = 255; // attachment name, UTF-8 bytes
 const MAX_URL = 2048;
 const MAX_TITLE = 256;
 const MAX_DESCRIPTION = 1024;
+
+/**
+ * 04 § Envelope, the sender rule: whether a sender of `kind` (0 a member, 1 a Bot, as the receiver
+ * trusts it) may send a type-`type` body of `bodyLen` UTF-8 bytes. A type-0 body over 4 000 bytes
+ * is the Bot's alone, up to 16 000; every other body is bounded by its type alone.
+ */
+export function senderAllows(type: EnvelopeType, bodyLen: number, kind: number): boolean {
+  const limits: Record<number, number> = {
+    [EnvelopeType.Message]: kind === 1 ? MAX_BODY_BOT : MAX_BODY_LONG,
+    [EnvelopeType.Edit]: MAX_BODY_LONG,
+    [EnvelopeType.Delete]: MAX_BODY_NONE,
+    [EnvelopeType.ReactionAdd]: MAX_BODY_SHORT,
+    [EnvelopeType.ReactionRemove]: MAX_BODY_SHORT,
+    [EnvelopeType.Pin]: MAX_BODY_NONE,
+    [EnvelopeType.Unpin]: MAX_BODY_NONE,
+    [EnvelopeType.History]: MAX_BODY_HISTORY,
+    [EnvelopeType.HistoryOptIn]: MAX_BODY_OPT_IN,
+  };
+  const limit = limits[type];
+  return limit !== undefined && bodyLen <= limit;
+}
 
 function assertLimit(cond: boolean, what: string) { if (!cond) throw new Error(`envelope: limit exceeded: ${what}`); }
 
@@ -80,7 +102,8 @@ export function decodeEnvelope(bytes: Uint8Array): Envelope {
   assertLen(msgId, 16, 'msg_id'); assertLen(kf, 32, 'k_f');
 
   const bodyLen = utf8(body).length;
-  if (type === EnvelopeType.Message || type === EnvelopeType.Edit) assertLimit(bodyLen <= MAX_BODY_LONG, 'body over 4000 bytes for type 0/1');
+  if (type === EnvelopeType.Message) assertLimit(bodyLen <= MAX_BODY_BOT, 'body over 16000 bytes for type 0');
+  if (type === EnvelopeType.Edit) assertLimit(bodyLen <= MAX_BODY_LONG, 'body over 4000 bytes for type 1');
   if (type === EnvelopeType.ReactionAdd || type === EnvelopeType.ReactionRemove) assertLimit(bodyLen <= MAX_BODY_SHORT, 'body over 32 bytes for type 3/4');
   // A delete, pin or unpin is contentless: any body there is unrenderable by a conforming client
   // and is a covert channel, so the limit is 0 and the envelope is rejected rather than trimmed.

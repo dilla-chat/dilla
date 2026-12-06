@@ -235,3 +235,19 @@ fn a_member_claiming_bot_kind_without_attestation_is_refused() {
         (1, "E_ENVELOPE_LIMIT", "")
     );
 }
+
+/// The other half of the rule: an account the instance attests as a Bot, posting from a device
+/// whose credential says member, never shows a long body. The credential check, which compares
+/// the leaf's kind with the attestation, refuses the row before the sender rule (whose
+/// `claimed` arm stays as defence in depth).
+#[test]
+fn an_attested_bot_sending_with_a_member_credential_is_refused_over_4000() {
+    let (_instance, mut relay, mut alice, mut peer) = alice_and(RawPeer::new(0xe5, 0xe6), Some(1));
+    let over = peer.send(&mut relay, &body(4_001));
+    alice.sync(&relay);
+    let over = alice.row_at(&GROUP, over);
+    assert_eq!(
+        (over.status, over.reason.as_str(), over.body.as_str()),
+        (1, "E_CREDENTIAL", "")
+    );
+}

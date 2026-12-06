@@ -83,9 +83,10 @@ const envelopeVectors = "../../protocol/vectors/envelope.json"
 // Part C wave 4 (Task 22) adds envelope.json's history envelope and opt-in cases (3 fields each) and its two
 // history rejects: envelope 15 -> 21, rejects 102 -> 104, total 373 -> 381.
 // Releases Task 12 adds envelope.json's five sender_limits rows (one `accepted` field each) and its
-// message body one byte over 16000 reject: envelope 21 -> 26, rejects 104 -> 105, total 381 -> 387.
+// message body one byte over 16000 reject: envelope 21 -> 26, rejects 104 -> 105, total 381 -> 387;
+// its fix round adds the type 0 of 16000 bytes case (3 fields): envelope 26 -> 29, total 387 -> 390.
 var wantSuiteCases = map[string]int{
-	"envelope":   26,
+	"envelope":   29,
 	"franking":   4,
 	"sframe":     176,
 	"identity":   17,
@@ -96,7 +97,7 @@ var wantSuiteCases = map[string]int{
 
 // wantTotalCases is the sum of the table above: the whole cross-target
 // conformance surface in one number.
-const wantTotalCases = 387
+const wantTotalCases = 390
 
 // The four case names run_identity emits, one per sub-object of identity.json.
 var wantIdentityCases = []string{"account_kind", "credential_identity", "recovery_key", "safety_number", "sas"}
@@ -196,6 +197,7 @@ func TestSuiteCaseCountsMatchTheNativeAndNodeRuns(t *testing.T) {
 		Cases []struct {
 			Name string `json:"name"`
 		} `json:"cases"`
+		SenderLimits [][4]uint64 `json:"sender_limits"`
 	}
 	if err := json.Unmarshal(raw, &file); err != nil {
 		t.Fatalf("%s: %v", envelopeVectors, err)
@@ -211,6 +213,11 @@ func TestSuiteCaseCountsMatchTheNativeAndNodeRuns(t *testing.T) {
 				envelopeVectors)
 		}
 		wantEnvelope = append(wantEnvelope, c.Name)
+	}
+	// run_envelope names each sender_limits row (Releases Task 12) by its values.
+	for _, r := range file.SenderLimits {
+		wantEnvelope = append(wantEnvelope,
+			fmt.Sprintf("sender limit: kind %d type %d %d bytes", r[0], r[1], r[2]))
 	}
 	slices.Sort(wantEnvelope)
 	if !slices.Equal(names["envelope"], wantEnvelope) {

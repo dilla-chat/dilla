@@ -48,7 +48,111 @@ CREATE TABLE IF NOT EXISTS app_account_kinds (
   instance_key BLOB NOT NULL CHECK(length(instance_key)=32),
   instance_id BLOB NOT NULL CHECK(length(instance_id)=16)
 );
+CREATE TABLE IF NOT EXISTS app_awaiting_kind (
+  origin INTEGER NOT NULL CHECK(origin IN (1,2)),
+  group_id BLOB NOT NULL CHECK(length(group_id)=16),
+  seq INTEGER NOT NULL,
+  user_id BLOB NOT NULL CHECK(length(user_id)=16),
+  entry BLOB NOT NULL,
+  sharer BLOB CHECK(sharer IS NULL OR length(sharer)=16),
+  tag BLOB CHECK(tag IS NULL OR length(tag)=32),
+  PRIMARY KEY(origin, group_id, seq)
+);
+CREATE INDEX IF NOT EXISTS app_awaiting_kind_by_user ON app_awaiting_kind(user_id);
 ";
+
+/// `app_awaiting_kind.origin` of a restored archive entry (`archive.rs`).
+pub(super) const AWAITING_RESTORED: i64 = 1;
+/// `app_awaiting_kind.origin` of a verified shared-history entry (`history.rs`).
+pub(super) const AWAITING_SHARED: i64 = 2;
+
+/// What a stored entry's sender may send, judged from the instance's attestation alone (a shared
+/// or restored entry carries no credential).
+pub(super) enum StoredBody {
+    /// Within the member's limit, or the attested Bot's.
+    Allowed,
+    /// The sender is attested as an account that may not send this body: dropped for good.
+    Refused,
+    /// A body only a Bot may send, and no attestation for the sender is held yet: the entry waits
+    /// in `app_awaiting_kind`, never shown, until `account_kind_ingest` settles it.
+    Unknown,
+}
+
+/// The sender rule of protocol/04 § Envelope limits for a shared or restored entry (ruling C6:
+/// never shown on a claim; refused only on the instance's word).
+pub(super) fn stored_body_verdict(
+    c: &rusqlite::Connection,
+    ty: crate::envelope::EnvelopeType,
+    len: usize,
+    user: &[u8; 16],
+) -> Result<StoredBody, StorageError> {
+    if sender_allows(ty, len, Kind::User) {
+        return Ok(StoredBody::Allowed);
+    }
+    Ok(match attested_kind(c, user)? {
+        None => StoredBody::Unknown,
+        Some(k) if k == Kind::Bot.as_u8() && sender_allows(ty, len, Kind::Bot) => {
+            StoredBody::Allowed
+        }
+        Some(_) => StoredBody::Refused,
+    })
+}
+
+/// Keeps one entry whose sender's kind is not known yet (`StoredBody::Unknown`); a later copy of
+/// the same `(origin, group, seq)` replaces it.
+#[allow(clippy::too_many_arguments)] // One row of `app_awaiting_kind`, column by column.
+pub(super) fn await_kind(
+    c: &rusqlite::Connection,
+    origin: i64,
+    group: &[u8; 16],
+    seq: u64,
+    user: &[u8; 16],
+    entry: &[u8],
+    sharer: Option<&[u8; 16]>,
+    tag: Option<&[u8; 32]>,
+) -> Result<(), StorageError> {
+    c.execute(
+        "INSERT OR REPLACE INTO app_awaiting_kind(origin,group_id,seq,user_id,entry,sharer,tag) \
+         VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        params![
+            origin,
+            group.as_slice(),
+            i64::try_from(seq).unwrap_or(i64::MAX),
+            user.as_slice(),
+            entry,
+            sharer.map(<[u8; 16]>::as_slice),
+            tag.map(<[u8; 32]>::as_slice)
+        ],
+    )?;
+    Ok(())
+}
+
+/// One waiting entry: origin, encoded entry, sharer, tag.
+pub(super) type AwaitingRow = (i64, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
+
+/// Takes every entry waiting for `user`'s kind out of `app_awaiting_kind`.
+fn take_awaiting(
+    c: &rusqlite::Connection,
+    user: &[u8; 16],
+) -> Result<Vec<AwaitingRow>, StorageError> {
+    let rows: Vec<AwaitingRow> = {
+        let mut q = c.prepare(
+            "SELECT origin,entry,sharer,tag FROM app_awaiting_kind WHERE user_id=?1 \
+             ORDER BY origin,group_id,seq",
+        )?;
+        q.query_map([user.as_slice()], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<Result<_, _>>()?
+    };
+    if !rows.is_empty() {
+        c.execute(
+            "DELETE FROM app_awaiting_kind WHERE user_id=?1",
+            [user.as_slice()],
+        )?;
+    }
+    Ok(rows)
+}
 
 /// The pinned instance key and the store's instance id.
 type PinnedInstance = ([u8; 32], [u8; 16]);
@@ -190,7 +294,8 @@ impl ClientCore {
     /// against the pinned instance key, this store's instance id and the user id; one that does
     /// not verify, or is malformed, is refused (`E_CORE_INPUT`) and stored nowhere, and it never
     /// replaces a verified one. A verified one sets the "attestation seen" flag; an identical one
-    /// is no write (no trust-generation bump).
+    /// is no write (no trust-generation bump). Shared or restored entries that waited for this
+    /// user's kind (`app_awaiting_kind`) are then stored (a Bot) or dropped (any other kind).
     pub fn account_kind_ingest(
         &mut self,
         user_id: &[u8; 16],
@@ -261,6 +366,22 @@ impl ClientCore {
                 }
                 Ok(())
             })?;
+            // The entries that waited for this account's kind (protocol/04 § Envelope, the sender
+            // rule) are settled now: shown from a Bot, dropped from anyone else.
+            let waiting = u.with_conn(|c| take_awaiting(c, user_id))?;
+            if !waiting.is_empty() {
+                let (restored, shared): (Vec<_>, Vec<_>) = waiting
+                    .into_iter()
+                    .partition(|row| row.0 == AWAITING_RESTORED);
+                if !restored.is_empty() {
+                    let entries: Vec<Vec<u8>> = restored.into_iter().map(|row| row.1).collect();
+                    super::archive::release_restored(u, &entries)?;
+                }
+                if !shared.is_empty() {
+                    u.with_conn(|c| super::history::release_shared(c, &shared))?;
+                }
+                u.with_conn(super::trust::bump_generation)?;
+            }
             Ok(())
         })
     }

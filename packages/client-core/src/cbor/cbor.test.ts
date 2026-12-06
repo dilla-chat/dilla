@@ -86,7 +86,8 @@ describe('protocol/vectors/frames.json', () => {
 describe('protocol/vectors/envelope.json', () => {
   it('round-trips every case at its stated length', () => {
     // Part C wave 4 adds a type-7 history envelope and a type-8 opt-in: 5 -> 7.
-    expect(envelopes.cases).toHaveLength(7);
+    // Task 12 adds a type 0 at the Bot's 16000 bytes: 7 -> 8.
+    expect(envelopes.cases).toHaveLength(8);
     for (const c of envelopes.cases) {
       expect(fromHex(c.cbor).length, c.name).toBe(c.length);
       expect(roundTrip(c.cbor), c.name).toBe(c.cbor);

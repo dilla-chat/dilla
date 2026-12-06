@@ -48,8 +48,11 @@ stays at 4 000 bytes from every sender. Who counts as the Bot:
   `E_ENVELOPE_LIMIT`; it is final. A row held for its sender's signed list is judged by the same
   rule when it is released.
 - **A shared history entry or a restored archive entry** (06): it carries no credential, so the
-  receiver's attestation for the entry's sender user decides. Without one that says Bot the entry is
-  dropped (a shared entry) or skipped (a restored entry), as a failed check is.
+  receiver's attestation for the entry's sender user decides. One that says Bot stores it; one that
+  says anything else drops it (a shared entry) or skips it (a restored entry), as a failed check
+  is, for good. With no attestation held yet the entry, once every other check has passed, waits
+  unseen (a shared entry's seq stays a gap) until the receiver holds one for that user, and is then
+  stored or dropped by the same rule.
 - A sender whose kind is unknown is a member.
 
 A sender refuses to queue a type-0 body over 4 000 bytes unless its own account is a Bot
@@ -91,7 +94,9 @@ envelope in the clear and keys each message by the channel's own `seq`, not by `
 envelope's `reply_to` and `thread_id` carry the target's channel `seq` as a big-endian uint64 in the
 low eight bytes, with the high eight bytes zero; in an end-to-end encrypted group they carry the
 target's `msg_id` unchanged, because there the server has no key to resolve. The element's shape
-(a 16-byte `bstr` or null) is the same in both.
+(a 16-byte `bstr` or null) is the same in both. A server-readable channel keeps a type-0 `body` at
+4 000 bytes from every sender (`E_ENVELOPE_LIMIT`): the Bot's 16 000 is for its end-to-end
+encrypted posts.
 
 ## Attachments
 
@@ -317,8 +322,9 @@ instance ever reading content and without the reporter being able to forge it.
 
 ## Vectors
 
-`vectors/envelope.json` (seven envelopes: CBOR bytes, length, commitment; the sixth a type-7
-history envelope with two parts and the seventh a type-8 opt-in, Part C wave 4), `vectors/franking.json`
+`vectors/envelope.json` (eight envelopes: CBOR bytes, length, commitment; the sixth a type-7
+history envelope with two parts, the seventh a type-8 opt-in (Part C wave 4) and the eighth a
+type 0 with a body of 16 000 bytes, which every decoder accepts), `vectors/franking.json`
 (three tags under a fixed instance key) and `vectors/attachment.json` (four attachments: the stored
 bytes, `blob_id`, and for one the sealed thumbnail). An implementation conforms when it reproduces
 `cbor`, `commitment` and `tag` for every case and `stored`, `blob_id`, `thumb` and both openings for

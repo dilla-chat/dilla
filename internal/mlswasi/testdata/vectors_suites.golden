@@ -12,6 +12,9 @@ attachment	empty file	stored
 attachment	one byte	blob_id
 attachment	one byte	open
 attachment	one byte	stored
+envelope	a message body of 16000 bytes	cbor
+envelope	a message body of 16000 bytes	commitment
+envelope	a message body of 16000 bytes	length
 envelope	delete tombstone	cbor
 envelope	delete tombstone	commitment
 envelope	delete tombstone	length

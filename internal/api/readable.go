@@ -213,7 +213,14 @@ func (h *Readable) post(w http.ResponseWriter, r *http.Request) {
 	}
 	switch env.Type {
 	case EnvMessage:
-		// The ordinary append below.
+		// The ordinary append below. A readable channel keeps the member's 4 000
+		// bytes (protocol/04 § Envelope): the Bot's 16 000 is for its end-to-end
+		// encrypted posts.
+		if len(env.Body) > maxBodyMessage {
+			h.fail(w, r, "post readable message",
+				limitErr("body is %d bytes, at most %d", len(env.Body), maxBodyMessage))
+			return
+		}
 	case EnvEdit, EnvDelete:
 		// The ALIAS path. The canonical spelling is PATCH or DELETE
 		// /v1/channels/{id}/messages/{seq}, which take the target from the path;

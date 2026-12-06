@@ -734,8 +734,9 @@ mod tests {
         let cases = doc["cases"].as_array().expect("cases");
         assert_eq!(
             cases.len(),
-            7,
-            "envelope.json carries five cases, and Part C wave 4's history envelope and opt-in"
+            8,
+            "envelope.json carries five cases, Part C wave 4's history envelope and opt-in, and \
+             the Releases channel's type 0 of 16000 bytes"
         );
         for case in cases {
             let name = case["name"].as_str().expect("name");

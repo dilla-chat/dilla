@@ -54,6 +54,11 @@ export async function envelopeVectors() {
     { name: 'history opt-in on', envelope: {
       v: 1, msgId: fill(16, 0x61), type: EnvelopeType.HistoryOptIn, threadId: null, replyTo: null,
       body: 'on', attachments: [], previews: [], kf: fill(32, 0x66) } },
+    // Releases channel (Task 12): a type 0 at the Bot's 16 000 bytes is a valid envelope; any
+    // decoder still at 4 000 refuses it. Who may send it is the sender rule (sender_limits).
+    { name: 'a message body of 16000 bytes', envelope: {
+      v: 1, msgId: fill(16, 0x71), type: EnvelopeType.Message, threadId: null, replyTo: null,
+      body: 'r'.repeat(16000), attachments: [], previews: [], kf: fill(32, 0x76) } },
   ];
   const out = [];
   for (const c of cases) {

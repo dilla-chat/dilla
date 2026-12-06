@@ -85,7 +85,10 @@ func TestEveryTightenedLimitIsEnforced(t *testing.T) {
 		{"description 1025 is refused", env9(0, "hi", nil, []api.Preview{prev("u", "t", big(1025), 0)}), "E_ENVELOPE_LIMIT"},
 		{"preview image 16385 is refused", env9(0, "hi", nil, []api.Preview{prev("u", "t", "d", 16385)}), "E_ENVELOPE_LIMIT"},
 		{"body 4000 for type 0 is allowed", env9(0, big(4000), nil, nil), ""},
-		{"body 4001 for type 0 is refused", env9(0, big(4001), nil, nil), "E_ENVELOPE_LIMIT"},
+		{"body 16000 for type 0 is allowed", env9(0, big(16000), nil, nil), ""},
+		{"body 16001 for type 0 is refused", env9(0, big(16001), nil, nil), "E_ENVELOPE_LIMIT"},
+		{"body 4000 for an edit is allowed", envRef(1, big(4000), 1), ""},
+		{"body 4001 for an edit is refused", envRef(1, big(4001), 1), "E_ENVELOPE_LIMIT"},
 		{"body 32 for a reaction is allowed", envRef(3, big(32), 1), ""},
 		{"body 33 for a reaction is refused", env9(3, big(33), nil, nil), "E_ENVELOPE_LIMIT"},
 		{"a delete with a body is refused", env9(2, "x", nil, nil), "E_ENVELOPE_LIMIT"},
@@ -609,8 +612,9 @@ func TestTheEnvelopeVectorCasesParse(t *testing.T) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("parse %s: %v", path, err)
 	}
-	if len(doc.Cases) != 7 {
-		t.Fatalf("cases = %d, want 7 (protocol/04 § Vectors)", len(doc.Cases))
+	// Eight since Releases Task 12 added a type 0 at the Bot's 16 000 bytes.
+	if len(doc.Cases) != 8 {
+		t.Fatalf("cases = %d, want 8 (protocol/04 § Vectors)", len(doc.Cases))
 	}
 	types := map[uint8]bool{}
 	for _, c := range doc.Cases {
@@ -627,6 +631,45 @@ func TestTheEnvelopeVectorCasesParse(t *testing.T) {
 	if !types[api.EnvHistory] || !types[api.EnvHistoryOptIn] {
 		t.Fatalf("the vectors' types = %v, want a type 7 and a type 8 among them", types)
 	}
+}
+
+// protocol/04 § Envelope, the sender rule: envelope.json's `sender_limits` rows,
+// [sender_kind, type, body_len, accepted], answered by api.SenderAllows. The core
+// (vectors::run_envelope) and the TS reference (senderAllows) run the same rows.
+func TestTheSenderLimitVectorsHold(t *testing.T) {
+	path := filepath.Join(repoRoot(t), "protocol", "vectors", "envelope.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var doc struct {
+		SenderLimits [][4]uint64 `json:"sender_limits"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	if len(doc.SenderLimits) != 5 {
+		t.Fatalf("sender_limits = %d rows, want 5", len(doc.SenderLimits))
+	}
+	for _, row := range doc.SenderLimits {
+		kind, typ, n, accepted := row[0], row[1], row[2], row[3] == 1
+		if got := api.SenderAllows(uint8(typ), int(n), uint8(kind)); got != accepted {
+			t.Fatalf("kind %d type %d %d bytes: allowed = %v, want %v", kind, typ, n, got, accepted)
+		}
+	}
+}
+
+// A server-readable channel keeps the member's 4 000 bytes for a type 0
+// (protocol/04 § Envelope): the Bot's 16 000 is for its end-to-end encrypted posts.
+func TestTheReadablePostRefusesABodyOver4000(t *testing.T) {
+	e, cid, ownerTok := readableEnv(t)
+	ch := readableChannel(t, e, cid, ownerTok)
+	status, body := e.Do(http.MethodPost, "/v1/channels/"+ch.String()+"/messages", ownerTok,
+		[]any{env9(0, strings.Repeat("a", 4001), nil, nil)})
+	if status != http.StatusBadRequest || e.ErrCode(body) != "E_ENVELOPE_LIMIT" {
+		t.Fatalf("POST = %d %s, want 400 E_ENVELOPE_LIMIT", status, e.ErrCode(body))
+	}
+	postReadable(t, e, ch, ownerTok, env9(0, strings.Repeat("a", 4000), nil, nil))
 }
 
 // A readable channel's instance stores what it can show; a history envelope or

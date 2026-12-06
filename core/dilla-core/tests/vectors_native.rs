@@ -31,8 +31,9 @@ fn each_suite_reports_the_expected_number_of_cases() {
     // signature each, Task S1 part 2) and fix round 1's 2 re-encode checks and 3 shape rejects;
     // the reject corpus.
     // Five envelopes, and Part C wave 4's history envelope and opt-in: cbor, length and
-    // commitment each; and Task 12's five `sender_limits` rows, `accepted` each.
-    assert_eq!(run_envelope().cases.len(), 26);
+    // commitment each; and Task 12's five `sender_limits` rows, `accepted` each, and its type 0
+    // of 16000 bytes (cbor, length and commitment).
+    assert_eq!(run_envelope().cases.len(), 29);
     assert_eq!(run_franking().cases.len(), 4);
     assert_eq!(run_sframe().cases.len(), 176);
     assert_eq!(run_identity().cases.len(), 17);

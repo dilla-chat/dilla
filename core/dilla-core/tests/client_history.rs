@@ -2558,15 +2558,28 @@ fn an_entry_outside_the_type_sevens_range_is_dropped() {
     assert_eq!(s.shown_seqs(), vec![s.posts[1], s.posts[2]]);
 }
 
-/// Releases channel (Task 12, protocol/04 § Envelope limits): a shared entry carries no
-/// credential, so a type-0 body over 4 000 bytes is imported only from an account the instance
-/// attests as a Bot. A member's long post, which the sharer's own core refused on receipt and a
-/// sharer that skips the check put in its bundle anyway, is dropped as a failed check is.
-#[test]
-fn a_shared_history_entry_over_4000_from_a_member_is_dropped() {
+// ---- Releases channel (Task 12, protocol/04 § Envelope limits) ----
+//
+// A shared entry carries no credential, so a type-0 body over 4 000 bytes is shown only from an
+// account the instance attests as a Bot. Without an attestation the verified entry waits, never
+// shown and still a gap, until the sender's kind is known: then it is stored as shared history (a
+// Bot) or dropped (anyone else).
+
+/// Entries waiting for their sender's attested kind.
+fn awaiting(me: &Core) -> i64 {
+    me.probe
+        .lock()
+        .expect("lock")
+        .query_row("SELECT COUNT(*) FROM app_awaiting_kind", [], |r| r.get(0))
+        .expect("count")
+}
+
+/// A member's long post, which the sharer's own core refused on receipt and a sharer that skips
+/// the check put in its bundle anyway (the stored row tampered back to readable).
+fn member_long_post(peer_kind: Option<u8>) -> (Share, Built) {
     let long = "a".repeat(4_001);
     let bodies = [said(0), long.clone(), said(2)];
-    let mut s = joined_with(RawPeer::new(0xe5, 0xe6), &bodies, None);
+    let mut s = joined_with(RawPeer::new(0xe5, 0xe6), &bodies, peer_kind);
     assert_eq!(
         stored(&s.sharer, s.posts[1]),
         (1, "E_ENVELOPE_LIMIT".to_owned(), None),
@@ -2581,12 +2594,40 @@ fn a_shared_history_entry_over_4000_from_a_member_is_dropped() {
     s.tamper(s.posts[1], "envelope", &sent);
     let b = s.build(&[GROUP]);
     s.send(&b);
+    (s, b)
+}
+
+#[test]
+fn a_shared_history_entry_over_4000_from_a_member_is_dropped() {
+    let (mut s, b) = member_long_post(Some(0));
     let prints = s.prints(&s.posts);
     assert_eq!(
         s.import(&b, &[(GROUP, prints)]),
         (2, 1, vec![(GROUP, s.posts[1], s.posts[1])])
     );
     assert_eq!(s.shown_seqs(), vec![s.posts[0], s.posts[2]]);
+    assert_eq!(awaiting(&s.joiner), 0, "refused for good, nothing waits");
+}
+
+/// Unattested at the import, then attested as a person: it waited unseen, and is dropped.
+#[test]
+fn a_shared_long_post_from_a_member_waits_then_is_dropped() {
+    let (mut s, b) = member_long_post(None);
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (2, 0, vec![(GROUP, s.posts[1], s.posts[1])]),
+        "neither stored nor dropped yet"
+    );
+    assert_eq!(awaiting(&s.joiner), 1);
+    let peer = s.peer.user;
+    s.joiner
+        .core
+        .account_kind_ingest(&peer, &account_kind_attestation(&peer, 0))
+        .expect("attested");
+    assert_eq!(s.shown_seqs(), vec![s.posts[0], s.posts[2]]);
+    assert_eq!(s.gap_seqs(&GROUP), vec![s.posts[1]], "still a gap");
+    assert_eq!(awaiting(&s.joiner), 0);
 }
 
 /// The Bot's long post, attested as the Bot's at the joiner, is imported whole.
@@ -2602,4 +2643,50 @@ fn a_shared_history_entry_of_16000_from_the_bot_is_imported() {
     let shown = s.shown();
     assert_eq!(shown.len(), 2);
     assert_eq!(shown[1].1, long);
+}
+
+/// A joiner that holds no attestation for the Bot yet keeps its verified long post waiting, then
+/// shows it as shared history once the attestation arrives, and the gap closes.
+#[test]
+fn a_shared_bot_post_waits_for_the_attestation_then_shows() {
+    let long = "a".repeat(16_000);
+    let bodies = [said(0), long.clone()];
+    let mut s = joined_with(RawPeer::new_bot(0xe5, 0xe6), &bodies, Some(1));
+    let peer = s.peer.user;
+    s.joiner
+        .probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "DELETE FROM app_account_kinds WHERE user_id = ?1",
+            [peer.as_slice()],
+        )
+        .expect("the joiner has not met the Bot's attestation yet");
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (1, 0, vec![(GROUP, s.posts[1], s.posts[1])])
+    );
+    assert_eq!(
+        s.shown_seqs(),
+        vec![s.posts[0]],
+        "never shown while unattested"
+    );
+    assert_eq!(awaiting(&s.joiner), 1);
+    s.joiner
+        .core
+        .account_kind_ingest(&peer, &account_kind_attestation(&peer, 1))
+        .expect("attested");
+    let by = Some(s.sharer.user);
+    assert_eq!(
+        s.shown(),
+        vec![
+            (s.posts[0], said(0), 2, by),
+            (s.posts[1], long.clone(), 2, by)
+        ]
+    );
+    assert!(s.gap_seqs(&GROUP).is_empty(), "the gap closed");
+    assert_eq!(awaiting(&s.joiner), 0);
 }

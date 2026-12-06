@@ -2458,44 +2458,95 @@ fn a_live_row_replacing_a_shared_copy_during_the_upload_is_archived() {
     assert_eq!((row.status, row.provenance, row.archived), (0, 0, 1));
 }
 
-/// Releases channel (Task 12, protocol/04 § Envelope limits): a restored entry carries no
-/// credential, so a type-0 body over 4 000 bytes is restored only from an account the instance
-/// attests as a Bot; otherwise it is skipped, as a failed check is.
-#[test]
-fn a_restored_entry_over_4000_from_a_member_is_dropped() {
-    let (mut a, rk) = ready_core_with_key(0x42, "alice");
-    add_group(&a);
-    let sender = (PEER, PEER_DEVICE);
-    let short = env(1, EnvelopeType::Message, None, "short comet");
-    let long = env(2, EnvelopeType::Message, None, &"a".repeat(4_001));
-    put_message(&a, &GROUP, 1, sender, &short, 0, None);
-    put_message(&a, &GROUP, 2, sender, &long, 0, None);
-    let mut w = Writer::new();
-    let (stored, blob) = w.chunk(&mut a);
-    let mut b = restorer(&a, &rk, &w);
-    assert_eq!(import(&mut b, &stored, &blob), (1, 1, 0, None));
-    assert!(held_row(&b, &GROUP, 1).is_some());
-    assert_eq!(held_row(&b, &GROUP, 2), None, "never stored");
-}
+// ---- Releases channel (Task 12, protocol/04 § Envelope limits) ----
+//
+// A restored entry carries no credential, so a type-0 body over 4 000 bytes is shown only from an
+// account the instance attests as a Bot. Without an attestation the entry waits, never shown,
+// until the sender's kind is known: then it is restored (a Bot) or dropped (anyone else).
 
-/// The Bot's long post, attested as the Bot's at the restoring device, is restored whole.
-#[test]
-fn a_restored_entry_of_16000_from_the_bot_is_imported() {
+/// The restoring device with the instance key pinned, as an enrolled device pins it from its
+/// authenticated session, and `posts` restored from one chunk: `(import outcome, device)`.
+fn restored_from(posts: &[(u64, &str)], attest: Option<u8>) -> (Outcome, Core) {
     let (mut a, rk) = ready_core_with_key(0x42, "alice");
     add_group(&a);
-    let long = "a".repeat(16_000);
-    let post = env(1, EnvelopeType::Message, None, &long);
-    put_message(&a, &GROUP, 1, (PEER, PEER_DEVICE), &post, 0, None);
+    for (seq, body) in posts {
+        let post = env(*seq as u8, EnvelopeType::Message, None, body);
+        put_message(&a, &GROUP, *seq, (PEER, PEER_DEVICE), &post, 0, None);
+    }
     let mut w = Writer::new();
     let (stored, blob) = w.chunk(&mut a);
     let mut b = restorer(&a, &rk, &w);
-    // An enrolled device pins the instance key from its authenticated session.
     b.core
         .instance_signer_key_pin(&INSTANCE, &INSTANCE_SIGNER_PUB)
         .expect("pinned");
+    if let Some(kind) = attest {
+        attest_peer(&mut b, kind);
+    }
+    (import(&mut b, &stored, &blob), b)
+}
+
+fn attest_peer(b: &mut Core, kind: u8) {
     b.core
-        .account_kind_ingest(&PEER, &account_kind_attestation(&PEER, 1))
-        .expect("the Bot attested");
-    assert_eq!(import(&mut b, &stored, &blob), (1, 0, 0, None));
+        .account_kind_ingest(&PEER, &account_kind_attestation(&PEER, kind))
+        .expect("attested");
+}
+
+/// Entries waiting for their sender's attested kind.
+fn awaiting(core: &Core) -> i64 {
+    core.probe
+        .lock()
+        .expect("lock")
+        .query_row("SELECT COUNT(*) FROM app_awaiting_kind", [], |r| r.get(0))
+        .expect("count")
+}
+
+#[test]
+fn a_restored_bot_post_waits_for_the_attestation_then_shows() {
+    let long = "a".repeat(16_000);
+    let (outcome, mut b) = restored_from(&[(1, "short comet"), (2, &long)], None);
+    assert_eq!(
+        outcome,
+        (1, 1, 0, None),
+        "the long post is not restored yet"
+    );
+    assert_eq!(
+        held_row(&b, &GROUP, 2),
+        None,
+        "never shown while unattested"
+    );
+    assert_eq!(awaiting(&b), 1, "it waits for its sender's kind");
+    attest_peer(&mut b, 1);
+    let row = held_row(&b, &GROUP, 2).expect("restored once attested");
+    assert_eq!(
+        (row.status, row.body.as_str(), row.provenance, row.archived),
+        (0, long.as_str(), 1, 1)
+    );
+    assert_eq!(awaiting(&b), 0);
+}
+
+#[test]
+fn a_restored_long_post_from_an_attested_member_is_dropped() {
+    let long = "a".repeat(4_001);
+    let (outcome, b) = restored_from(&[(1, "short comet"), (2, &long)], Some(0));
+    assert_eq!(outcome, (1, 1, 0, None));
+    assert_eq!(held_row(&b, &GROUP, 2), None, "never stored");
+    assert_eq!(awaiting(&b), 0, "refused for good, nothing waits");
+
+    // Unattested at the restore, then attested as a person: it waited, and is dropped for good.
+    let (outcome, mut b) = restored_from(&[(1, "short comet"), (2, &long)], None);
+    assert_eq!(outcome, (1, 1, 0, None));
+    assert_eq!(awaiting(&b), 1);
+    attest_peer(&mut b, 0);
+    assert_eq!(held_row(&b, &GROUP, 2), None, "never shown");
+    assert_eq!(awaiting(&b), 0, "dropped once the kind is known");
+}
+
+/// The Bot's long post, attested as the Bot's at the restoring device, is restored at once.
+#[test]
+fn a_restored_entry_of_16000_from_the_bot_is_imported() {
+    let long = "a".repeat(16_000);
+    let (outcome, b) = restored_from(&[(1, &long)], Some(1));
+    assert_eq!(outcome, (1, 0, 0, None));
     assert_eq!(held_row(&b, &GROUP, 1).expect("restored").body, long);
+    assert_eq!(awaiting(&b), 0);
 }
