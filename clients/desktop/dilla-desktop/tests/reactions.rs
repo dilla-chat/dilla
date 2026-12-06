@@ -790,9 +790,53 @@ fn the_message_grid_near_the_bottom_stays_in_the_window() {
 fn the_message_grid_stays_in_the_smallest_window() {
     let (w, h) = dilla_desktop::screens::shell::window::WORKSPACE_MIN;
     bar_grid_fits((w as u32, h as u32));
-    // The toolbar at the smallest height (at the smallest width the last row's toolbar lies under the members pane, so a
-    // press there never reaches it).
-    toolbar_grid_fits((1280, h as u32));
+    toolbar_grid_fits((w as u32, h as u32));
+}
+
+/// The smallest window with the members pane open (narrower than the 64rem from which the aside counts as a column):
+/// the log narrows beside the pane, so its rows wrap inside it and the last row's toolbar sits inside it, where a press
+/// reaches it (Jonas 2026-12-06: the text ran under the pane and the toolbar could not be pressed).
+#[test]
+fn the_log_narrows_beside_the_members_pane_in_the_smallest_window() {
+    let (w, h) = dilla_desktop::screens::shell::window::WORKSPACE_MIN;
+    let mut app = Driver::launch_fixture(
+        &resized_fixture("emoji-grid", (w as u32, h as u32)),
+        None,
+        &[],
+    );
+    app.wait_for("composer-emoji", Duration::from_secs(60));
+    app.wait_idle();
+    let main = app.element("shell-main").expect("the main column");
+    let edge = main.x + main.width;
+    assert!(
+        edge < w - 100.0,
+        "the members pane is open beside main ({main:?})"
+    );
+    // The text the window shows is what the clip leaves: a body run under the pane is cut. Each body's end shows.
+    let shown: Vec<String> = app.text_lines().into_iter().map(|l| l.text).collect();
+    let shown = shown.join("\n");
+    for end in ["green again", "three platforms?", "still running"] {
+        assert!(
+            shown.contains(end),
+            "a body ending {end:?} wraps inside the log (edge {edge}); shown:\n{shown}"
+        );
+    }
+    let last = app
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.id.strip_prefix("message-row-")?.parse::<usize>().ok())
+        .max()
+        .expect("a message row");
+    app.hover(&format!("message-row-{last}"));
+    app.wait_idle();
+    let react = app.wait_for(
+        &format!("message-action-react-{last}"),
+        Duration::from_secs(30),
+    );
+    assert!(
+        react.x + react.width <= edge,
+        "the toolbar's react ({react:?}) is inside the log, whose edge is {edge}"
+    );
 }
 
 /// The composer's grid in the smallest window: it opens above the composer and stays in the window, its top row too.
