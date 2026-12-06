@@ -1465,18 +1465,17 @@ If you remove a device in **Settings → Devices**, it can no longer change your
 
 ![Sign-in done with "Restoring your history" and the count "3 of 10" under it, beside Open dilla](screenshots/onboarding-restoring.png)
 
-Your devices keep your message history in an encrypted backup on your instance, so a new device can bring it back. You
-do not set anything up. The instance cannot read the backup; only your recovery key opens it.
+Your devices keep your message history in an encrypted backup on your instance, so a new device can bring it back. A
+device backs up when Sync is on ([Sync](#sync)). The instance cannot read the backup; only your recovery key opens it.
 
 **What gets backed up.** The messages your device has received, in the channels and direct messages you are in. Each of
-your devices backs up its own messages. A device sends new messages to the backup once about 1 MiB has built up, or
-once 24 hours have passed since the first new message after its last backup, whichever comes first. A quiet device can
-therefore be up to a day behind. The backup runs on its own and only checks on the app's regular sync rhythm of about a minute.
+your devices with Sync on backs up its own messages. A device signed in without your recovery key, and so with Sync off,
+does not back up. The backup runs in the background, about once a day or sooner when there is a lot.
 
 **On a new device.** Sign in with your recovery key. When the sign-in is done the app shows "Restoring your history"
 with a count ("3 of 10"), and you can use the app meanwhile: newest messages come back first. Restored messages are
-history, not news: they never count as unread, never count as a mention and never make a notification. Message details
-say "From your archive" on them for screen readers. The label is not shown on screen yet.
+history, not news: they never count as unread, never count as a mention and never make a notification. Screen readers
+read "From your archive" on restored messages. A visible marker comes later.
 
 **If some of it cannot come back.** A piece of the backup can be missing or unreadable, for example when another device
 never finished uploading it. The app says so once, in a message: "Some of your history couldn’t be restored." The rest
@@ -1486,7 +1485,7 @@ still comes back.
 backup.
 
 **How much it can hold.** Your backup has a size limit on your instance, 2 GiB by default (the person who runs the
-instance can change it). **Settings → Sync** has a **History backup** row that tells you what your messages are doing:
+instance can change it). **Settings → Sync** has a **History backup** row, shown when Sync is on:
 "Your messages are backed up, encrypted, so a new device can restore them." Once the instance has told your device its
 limit, the row also shows "{used} of {quota} used". When your backup reaches the limit, your device removes just
 enough of its own oldest backed-up messages from the backup to make room (they stay on the device) and tries once more.
