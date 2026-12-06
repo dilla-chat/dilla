@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2366] = [
+pub static STRINGS: [(&str, &str); 2367] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -901,6 +901,7 @@ pub static STRINGS: [(&str, &str); 2366] = [
     ("gif.settings.title", "GIFs (Giphy)"),
     ("gif.unavailable", "GIFs aren't available here"),
     ("gif.untitled", "gif"),
+    ("history.attachmentExpired", "This file is no longer available. Shared files are kept for a limited time."),
     ("history.dmOptIn", "Share this conversation’s history with people added later"),
     ("history.dmOptIn.hint", "History is shared only if everyone here turns this on."),
     ("history.gap", "Some earlier messages weren’t shared"),

@@ -1020,9 +1020,7 @@ pub fn arrival(
 /// A follow-up whose head shows a mark (a webhook's "via", edited, pinned, the send state) keeps a head line of its marks
 /// (MessageRow.css: a grouped head leaves the flow only when everything in it is for a screen reader).
 fn marks_head(state: &AppState, community: CommunityId, item: &TimelineItem) -> bool {
-    !head_marks(item).is_empty()
-        || via_mark(state, community, item).is_some()
-        || item.shared_by().is_some()
+    !head_marks(item).is_empty() || via_mark(state, community, item).is_some() || is_shared(item)
 }
 
 /// Where a row's body starts, below the row's top: a follow-up's at its padding, under its marks' line when it keeps one.
@@ -1346,10 +1344,23 @@ pub(crate) fn shared_mark(
     members: &[Member],
     item: &TimelineItem,
 ) -> Option<String> {
-    let by = item.shared_by()?;
-    let name =
-        named_user(state, members, by).unwrap_or_else(|| t("admin.member.former").to_owned());
+    if !is_shared(item) {
+        return None;
+    }
+    let name = item
+        .shared_by()
+        .and_then(|by| named_user(state, members, by))
+        .unwrap_or_else(|| t("admin.member.former").to_owned());
     Some(tf("history.sharedBy", &[("name", &name)]))
+}
+
+/// Whether `item` is a row another member shared: any provenance-2 row but the gap marker. A row whose store recorded no
+/// sharer is still shared (it reads "a former member").
+fn is_shared(item: &TimelineItem) -> bool {
+    matches!(
+        item.provenance,
+        dilla_client::state::Provenance::Shared { .. }
+    ) && !item.is_history_gap()
 }
 
 /// Whether the log draws `item` as one short line and nothing else: a blocked person's collapsed message
@@ -2755,18 +2766,31 @@ mod tests {
         );
     }
 
-    /// A live row and an archive row have no caption (the archive's is the screen reader's, R56), and a shared row whose
-    /// store recorded no sharer has nobody to name.
+    /// A shared row whose store recorded no sharer is still a shared row: the caption and the announcement say "Shared by
+    /// a former member", the existing string, never an id.
+    #[test]
+    fn a_shared_row_with_no_recorded_sharer_says_a_former_member() {
+        let state = AppState::default();
+        let members = [mira()];
+        let row = shared_row(7, 10, None);
+        let caption = tf("history.sharedBy", &[("name", t("admin.member.former"))]);
+        assert_eq!(
+            shared_mark(&state, &members, &row).as_deref(),
+            Some(caption.as_str())
+        );
+        assert!(marks_head(&state, CommunityId([1; 16]), &row));
+        let clock = Clock::Fixed { now: 30, utc: true };
+        let said = spoken_item(&state, &members, CommunityId([1; 16]), &row, clock, false);
+        assert!(said.contains(&format!("({caption})")), "{said}");
+    }
+
+    /// A live row and an archive row have no caption (the archive's is the screen reader's, R56).
     #[test]
     fn a_live_row_has_no_label() {
         use dilla_client::state::Provenance;
         let state = AppState::default();
         let members = [mira()];
-        for p in [
-            Provenance::Live,
-            Provenance::Archive,
-            Provenance::Shared { by: None },
-        ] {
+        for p in [Provenance::Live, Provenance::Archive] {
             let mut row = item(7, 10);
             row.provenance = p;
             assert_eq!(shared_mark(&state, &members, &row), None, "{p:?}");
