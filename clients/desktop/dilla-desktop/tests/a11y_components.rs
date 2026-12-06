@@ -13,7 +13,7 @@ use dilla_desktop_ui::components::{Button, ButtonVariant};
 use dilla_parity::a11y::{Node, Tree};
 use gpui::accesskit::{Action, TreeUpdate};
 use gpui::{
-    Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Styled,
     TestAppContext, VisualTestContext, Window, div,
 };
 
@@ -245,4 +245,234 @@ fn each_announcement_is_a_new_polite_live_node(cx: &mut TestAppContext) {
         a.id, b.id,
         "a repeat is a new node, so the reader says it again"
     );
+}
+
+// ---- AccessPicker (Task 7) ----
+
+use dilla_desktop_ui::components::access_picker::{AccessPicker, PickerChip, PickerOption};
+use dilla_desktop_ui::components::tooltip::SHOW_DELAY;
+
+fn chip(key: &str, name: &str, removable: bool, hover: &[&str]) -> PickerChip {
+    PickerChip {
+        key: key.to_owned().into(),
+        label: key.to_owned().into(),
+        detail: "2 members".into(),
+        name: name.to_owned().into(),
+        removable,
+        hover: hover.iter().map(|h| (*h).to_owned().into()).collect(),
+    }
+}
+
+fn option(key: &str, person: bool) -> PickerOption {
+    PickerOption {
+        key: key.to_owned().into(),
+        label: key.to_owned().into(),
+        person,
+    }
+}
+
+struct PickerHost {
+    root: FocusHandle,
+    removed: Vec<String>,
+    added: Vec<(String, bool)>,
+}
+
+impl Render for PickerHost {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (remove, add) = (cx.entity(), cx.entity());
+        div()
+            .id("picker-host")
+            .track_focus(&self.root)
+            .on_action(|_: &dilla_desktop::screens::FocusNext, window, cx| window.focus_next(cx))
+            .size_full()
+            .child(
+                AccessPicker::new(
+                    "picker",
+                    "Who can access #lobby".into(),
+                    chip("fixed", "Owner and admins, always", false, &["Ada", "Bo"]),
+                )
+                .access(vec![
+                    chip("mods", "mods, 2 members, remove", true, &["Cy", "Di"]),
+                    chip("crew", "crew, 3 members, remove", true, &[]),
+                ])
+                .except(Some(vec![chip("eve", "eve, 1 member, remove", true, &[])]))
+                .options(
+                    vec![
+                        option("ana", true),
+                        option("staff", false),
+                        option("bo", true),
+                        option("admins", false),
+                    ],
+                    "Add".into(),
+                    "Except".into(),
+                )
+                .on_remove(move |key, _, cx| {
+                    remove.update(cx, |h, _| h.removed.push(key.to_string()));
+                })
+                .on_add(move |key, except, _, cx| {
+                    add.update(cx, |h, _| h.added.push((key.to_string(), except)));
+                }),
+            )
+    }
+}
+
+fn picker_host(cx: &mut TestAppContext) -> (Entity<PickerHost>, &mut VisualTestContext) {
+    install(cx);
+    let (host, cx) = cx.add_window_view(|_, cx| PickerHost {
+        root: cx.focus_handle(),
+        removed: Vec::new(),
+        added: Vec::new(),
+    });
+    let root = host.read_with(cx, |h, _| h.root.clone());
+    cx.update(|window, cx| root.focus(window, cx));
+    (host, cx)
+}
+
+#[gpui::test]
+fn access_picker_chips_are_a_list_of_named_buttons(cx: &mut TestAppContext) {
+    let (_host, cx) = picker_host(cx);
+    let tree = draw(cx);
+    assert!(
+        tree.find("List", "Who can access #lobby").is_some(),
+        "the chips are a list named by the title"
+    );
+    for name in [
+        "Owner and admins, always",
+        "mods, 2 members, remove",
+        "crew, 3 members, remove",
+        "eve, 1 member, remove",
+    ] {
+        let chip = tree.find("Button", name).expect(name);
+        assert!(chip.focus, "{name} is reachable");
+        assert_eq!(
+            chip.click,
+            name.ends_with("remove"),
+            "{name}: only a removable chip can be activated (to remove it)"
+        );
+        assert_eq!(chip.description.as_deref(), Some("2 members"), "{name}");
+        assert!(
+            tree.inside(chip.id, "List", Some("Who can access #lobby")),
+            "{name} is in the list"
+        );
+    }
+    let adds: Vec<_> = tree.by_role("ComboBox").collect();
+    assert_eq!(adds.len(), 2, "one Add per row");
+    assert!(tree.find("ComboBox", "Add").is_some());
+    assert!(tree.find("ComboBox", "Add, Except").is_some());
+    assert!(adds.iter().all(|a| a.expanded == Some(false) && a.focus));
+    assert_eq!(tree.lint(), Vec::new());
+}
+
+#[gpui::test]
+fn backspace_on_a_chip_removes_it(cx: &mut TestAppContext) {
+    let (host, cx) = picker_host(cx);
+    cx.simulate_keystrokes("tab tab");
+    let tree = draw(cx);
+    assert_eq!(
+        tree.focused().and_then(Node::name),
+        Some("mods, 2 members, remove")
+    );
+    cx.simulate_keystrokes("backspace");
+    cx.simulate_keystrokes("tab delete");
+    assert_eq!(
+        host.read_with(cx, |h, _| h.removed.clone()),
+        ["mods", "crew"],
+        "Backspace and Delete both remove"
+    );
+}
+
+#[gpui::test]
+fn delete_on_the_fixed_chip_does_nothing(cx: &mut TestAppContext) {
+    let (host, cx) = picker_host(cx);
+    cx.simulate_keystrokes("tab");
+    let tree = draw(cx);
+    assert_eq!(
+        tree.focused().and_then(Node::name),
+        Some("Owner and admins, always")
+    );
+    cx.simulate_keystrokes("delete backspace");
+    assert!(host.read_with(cx, |h, _| h.removed.is_empty()));
+}
+
+#[gpui::test]
+fn enter_on_add_opens_the_search_and_escape_returns_focus(cx: &mut TestAppContext) {
+    let (host, cx) = picker_host(cx);
+    // fixed, mods, crew, then the access row's Add.
+    cx.simulate_keystrokes("tab tab tab tab");
+    let tree = draw(cx);
+    let add = tree.focused().expect("a focus");
+    assert_eq!((add.role.as_str(), add.name()), ("ComboBox", Some("Add")));
+    assert_eq!(add.expanded, Some(false));
+    cx.simulate_keystrokes("enter");
+    let tree = draw(cx);
+    assert_eq!(tree.find("ComboBox", "Add").unwrap().expanded, Some(true));
+    assert!(tree.find("ListBox", "Add").is_some(), "the options open");
+    cx.simulate_keystrokes("escape");
+    let tree = draw(cx);
+    assert!(tree.find("ListBox", "Add").is_none(), "Escape closes it");
+    let focus = tree.focused().expect("a focus");
+    assert_eq!(
+        (focus.role.as_str(), focus.name()),
+        ("ComboBox", Some("Add")),
+        "and the focus is back on Add"
+    );
+    // Picking: open, down, Enter (roles come first: staff, then admins).
+    cx.simulate_keystrokes("enter down enter");
+    assert_eq!(
+        host.read_with(cx, |h, _| h.added.clone()),
+        [("admins".to_owned(), false)]
+    );
+}
+
+#[gpui::test]
+fn the_add_search_lists_roles_before_people(cx: &mut TestAppContext) {
+    let (host, cx) = picker_host(cx);
+    cx.simulate_keystrokes("tab tab tab tab enter");
+    let tree = draw(cx);
+    let list = tree.find("ListBox", "Add").expect("the open list");
+    let names: Vec<_> = list
+        .children
+        .iter()
+        .filter_map(|id| tree.node(*id).and_then(Node::name))
+        .collect();
+    assert_eq!(names, ["staff", "admins", "ana", "bo"]);
+    // Typing filters by substring.
+    cx.simulate_keystrokes("a d");
+    let tree = draw(cx);
+    let names: Vec<_> = tree
+        .by_role("ListBoxOption")
+        .filter_map(Node::name)
+        .collect();
+    assert_eq!(names, ["admins"]);
+    // The Except row's own Add says except.
+    cx.simulate_keystrokes("escape tab tab enter enter");
+    assert_eq!(
+        host.read_with(cx, |h, _| h.added.clone()),
+        [("staff".to_owned(), true)]
+    );
+}
+
+#[gpui::test]
+fn focusing_a_chip_shows_its_member_list(cx: &mut TestAppContext) {
+    let (_host, cx) = picker_host(cx);
+    cx.simulate_keystrokes("tab tab");
+    draw(cx);
+    assert!(
+        cx.debug_bounds("access-tip-mods").is_none(),
+        "not before the show delay"
+    );
+    cx.executor().advance_clock(SHOW_DELAY);
+    draw(cx);
+    assert!(
+        cx.debug_bounds("access-tip-mods").is_some(),
+        "the focused chip lists its members"
+    );
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(cx.debug_bounds("access-tip-mods").is_none(), "Escape hides");
+    // A chip with no members to list shows none.
+    cx.simulate_keystrokes("tab");
+    cx.executor().advance_clock(SHOW_DELAY);
+    draw(cx);
+    assert!(cx.debug_bounds("access-tip-crew").is_none());
 }

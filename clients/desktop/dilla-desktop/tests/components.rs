@@ -626,3 +626,68 @@ fn a_dialog_taller_than_the_window_scrolls_to_its_footer(cx: &mut TestAppContext
         "the footer scrolls into the window: {save:?}"
     );
 }
+
+/// An access picker with an Except row, in a window wide enough for each row to sit on one line.
+struct PickerLayout;
+
+impl Render for PickerLayout {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        use dilla_desktop_ui::components::access_picker::{AccessPicker, PickerChip, PickerOption};
+        let chip = |key: &str, removable: bool| PickerChip {
+            key: key.to_owned().into(),
+            label: key.to_owned().into(),
+            detail: "1 member".into(),
+            name: key.to_owned().into(),
+            removable,
+            hover: Vec::new(),
+        };
+        div().size_full().p(px(20.0)).child(
+            AccessPicker::new("layout", "Who can access".into(), chip("fixed", false))
+                .access(vec![chip("mods", true), chip("crew", true)])
+                .except(Some(vec![chip("eve", true)]))
+                .options(
+                    vec![PickerOption {
+                        key: "a".into(),
+                        label: "a".into(),
+                        person: true,
+                    }],
+                    "Add".into(),
+                    "Except".into(),
+                ),
+        )
+    }
+}
+
+/// The plan's layout: chips 24px high with 8px between them, the Except row on its own line, each row ending in its Add.
+#[gpui::test]
+fn the_access_picker_lays_chips_out_in_rows_of_24_with_8_between(cx: &mut TestAppContext) {
+    install(cx);
+    let (_host, cx) = cx.add_window_view(|_, _| PickerLayout);
+    cx.run_until_parked();
+    fn bounds(cx: &mut VisualTestContext, sel: &'static str) -> gpui::Bounds<gpui::Pixels> {
+        cx.debug_bounds(sel).unwrap_or_else(|| panic!("{sel}"))
+    }
+    let (fixed, mods, crew, add) = (
+        bounds(cx, "access-chip-fixed"),
+        bounds(cx, "access-chip-mods"),
+        bounds(cx, "access-chip-crew"),
+        bounds(cx, "access-add-access"),
+    );
+    for b in [fixed, mods, crew, add] {
+        assert_eq!(f32::from(b.size.height), 24.0, "{b:?}");
+    }
+    assert_eq!(f32::from(mods.left() - fixed.right()), 8.0);
+    assert_eq!(f32::from(crew.left() - mods.right()), 8.0);
+    assert_eq!(f32::from(add.left() - crew.right()), 8.0, "Add is last");
+    let (eve, add_except) = (
+        bounds(cx, "access-chip-eve"),
+        bounds(cx, "access-add-except"),
+    );
+    assert_eq!(
+        f32::from(eve.top() - fixed.bottom()),
+        8.0,
+        "the Except row starts on its own line"
+    );
+    assert!(eve.left() > fixed.left(), "after the row's label");
+    assert!(add_except.left() > eve.right(), "its Add is last");
+}

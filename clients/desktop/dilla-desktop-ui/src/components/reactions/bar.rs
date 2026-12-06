@@ -104,10 +104,10 @@ pub type FocusTip = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyView>;
 
 /// Whether one chip's focus tooltip is waiting, shown or dismissed. It lives while the chip holds the focus.
 #[derive(Default)]
-struct FocusTipState {
+pub(crate) struct FocusTipState {
     /// The chip has held the focus since it last lost it: one tooltip per focus, so Escape keeps it dismissed.
-    armed: bool,
-    shown: bool,
+    pub(crate) armed: bool,
+    pub(crate) shown: bool,
     timer: Option<Task<()>>,
 }
 
@@ -203,7 +203,7 @@ impl ReactionBar {
 
 /// Moves one chip's focus tooltip along with the chip's focus and says whether it is shown. Focus the keyboard brought
 /// starts the [`SHOW_DELAY`] timer; focus lost resets everything. One tooltip per focus: once dismissed it stays so.
-fn track_focus_tip(
+pub(crate) fn track_focus_tip(
     state: &Entity<FocusTipState>,
     focused: bool,
     window: &Window,

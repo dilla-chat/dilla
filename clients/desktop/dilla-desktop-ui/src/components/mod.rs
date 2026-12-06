@@ -4,6 +4,7 @@
 //! automation and tests. Components are `RenderOnce` and hold no state.
 
 // The shared components (Task 5's base set; Task 6's).
+pub mod access_picker;
 pub mod action_menu;
 pub mod audio_meter;
 pub mod avatar;
