@@ -260,24 +260,41 @@ export async function build(signedDir, outSite, { trust, fetchImpl = fetch, now 
  * the pending one, so a run's deploy can lack a feed another run signed: a stale gpui-alpha (a desktop release's feed
  * job was cancelled) or a short releases list (a releases-only feed job was cancelled). That fails here, naming the
  * recovery (clients/desktop/RELEASING.md), instead of passing silently.
+ *
+ * A release published after the deployed list was signed (its publishedAt) is not a failure but a warning: a release
+ * that lands mid-run has its own feed job queued after this one, and a feed job that cancels that one runs this same
+ * check. Every other mismatch fails.
  */
-export async function verify(signedDir, { siteDir, trust, fetchImpl = fetch, attempts = 20, sleep = () => delay(15000), sparkleKey = BETA5_SPARKLE_KEY, now, truth } = {}) {
+export async function verify(signedDir, { siteDir, trust, fetchImpl = fetch, attempts = 20, sleep = () => delay(15000), sparkleKey = BETA5_SPARKLE_KEY, now, truth, warn = (line) => console.log(`::warning::${line}`) } = {}) {
   const served = await verifyServed(signedDir, { siteDir, trust, fetchImpl, attempts, sleep, sparkleKey, now });
-  if (truth) checkTruth(served, await truth());
+  if (truth) checkTruth(served, await truth(), warn);
   return served.report;
 }
 
-/** The deployed site against the API: the newest vetted desktop version in gpui-alpha, the newest vetted releases listed. */
-export function checkTruth({ gpuiVersion, releaseTags }, { releaseTags: want, desktopVersion }) {
+/**
+ * The deployed site against the API: the newest vetted desktop version in gpui-alpha, the newest vetted releases listed.
+ * `truth.publishedAt` maps a tag to its publication time; releases published after `signedAt` (the deployed list's
+ * publishedAt) only warn. The deployed list may then end in as many older entries as such releases pushed out.
+ */
+export function checkTruth({ gpuiVersion, releaseTags, signedAt }, { releaseTags: want, desktopVersion, desktopTag, publishedAt = {} }, warn = () => {}) {
+  const signed = Date.parse(signedAt);
+  const after = (tag) => typeof tag === 'string' && Date.parse(publishedAt[tag]) > signed;
   if (desktopVersion !== null && gpuiVersion !== desktopVersion) {
-    throw new Error(`gpui-alpha serves ${gpuiVersion}, but the newest vetted desktop release is ${desktopVersion}: its feed was not deployed; re-run the cancelled feed job of that release's desktop-gpui-sign run (clients/desktop/RELEASING.md)`);
+    if (!after(desktopTag)) {
+      throw new Error(`gpui-alpha serves ${gpuiVersion}, but the newest vetted desktop release is ${desktopVersion}: its feed was not deployed; re-run the cancelled feed job of that release's desktop-gpui-sign run (clients/desktop/RELEASING.md)`);
+    }
+    warn(`desktop release ${desktopVersion} was published after this run signed its releases list; its own feed job deploys and checks it`);
   }
-  if (JSON.stringify(releaseTags) !== JSON.stringify(want)) {
-    const missing = want.filter((tag) => !releaseTags.includes(tag));
+  const newer = want.filter(after);
+  const expected = want.filter((tag) => !after(tag));
+  const pushedOut = releaseTags.length - expected.length;
+  if (JSON.stringify(releaseTags.slice(0, expected.length)) !== JSON.stringify(expected) || pushedOut < 0 || pushedOut > newer.length) {
+    const missing = expected.filter((tag) => !releaseTags.includes(tag));
     const extra = releaseTags.filter((tag) => !want.includes(tag));
     const diff = [missing.length ? `missing ${missing.join(', ')}` : '', extra.length ? `not vetted or no longer newest: ${extra.join(', ')}` : ''].filter(Boolean).join('; ') || 'order differs';
     throw new Error(`releases.json does not list the newest vetted releases (${diff}): dispatch desktop-gpui-sign.yml on main with releases_only=true (clients/desktop/RELEASING.md)`);
   }
+  for (const tag of newer) warn(`${tag} was published after this run signed its releases list; the feed job queued after this one checks it`);
 }
 
 async function verifyServed(signedDir, { siteDir, trust, fetchImpl, attempts, sleep, sparkleKey, now }) {
@@ -301,7 +318,7 @@ async function verifyServed(signedDir, { siteDir, trust, fetchImpl, attempts, sl
       if (stale.length === 0) {
         const { version: gpuiVersion } = checkLiveGpui(live, pins, at);
         const releases = verifyReleases(live.get(RELEASES_FILES[0]), live.get(RELEASES_FILES[1]), pins, { now: new Date(at) });
-        return { report, gpuiVersion, releaseTags: releases.releases.map((entry) => entry.tag) };
+        return { report, gpuiVersion, releaseTags: releases.releases.map((entry) => entry.tag), signedAt: releases.publishedAt };
       }
       problem = `the live site does not serve the built ${stale.join(', ')}`;
     } catch (error) {

@@ -295,12 +295,18 @@ export async function fetchReleases({ repo, api }) {
 
 /**
  * What the live site must serve, from the API now: the tags of the newest 20 vetted releases and the newest vetted
- * desktop version (null when none of the 20 is a desktop release). desktop-gpui-pages.mjs verify checks the deploy
+ * desktop version and tag (null when none of the 20 is a desktop release), and each tag's publishedAt. desktop-gpui-pages.mjs verify checks the deploy
  * against it, so a feed a cancelled deploy dropped fails loudly.
  */
 export async function sourceOfTruth({ repo, api, warn }) {
   const entries = await vetReleases(await fetchReleases({ repo, api }), { repo, api, warn });
-  return { releaseTags: entries.map((e) => e.tag), desktopVersion: entries.find((e) => e.kind === 'desktop')?.version ?? null };
+  const desktop = entries.find((e) => e.kind === 'desktop');
+  return {
+    releaseTags: entries.map((e) => e.tag),
+    desktopVersion: desktop?.version ?? null,
+    desktopTag: desktop?.tag ?? null,
+    publishedAt: Object.fromEntries(entries.map((e) => [e.tag, e.publishedAt])),
+  };
 }
 
 /** CLI fetch (keyless): the newest 20 vetted entries, written to `listFile` as JSON. Needs no key and never reads one. */

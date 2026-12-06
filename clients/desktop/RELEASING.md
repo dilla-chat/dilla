@@ -165,8 +165,12 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
     `desktop-gpui-release.yml` run).
 
   A separate step that has only the key, and no network, then signs that list.
-- **Accepted trust assumption.** Anyone with write access can still edit a vetted release's notes after publication, and
-  the next signing run lists the edit.
+- **Accepted trust assumptions**, both at the trust level of write access:
+  - Anyone with write access can still edit a vetted release's notes after publication, and the next signing run lists
+    the edit.
+  - A maintainer who publishes a bot-made draft by hand gets it listed. One example is a desktop draft whose sign run
+    failed. The draft was made by `github-actions[bot]` from a commit on `main` with a green release run, so the
+    vetting cannot tell a hand publication apart.
 - **Dispatching it by hand.** Any time, run
   `gh workflow run desktop-gpui-sign.yml --ref main -f releases_only=true`. That re-signs the list from the API and
   changes nothing else.
@@ -180,9 +184,11 @@ it deploys, and fails loudly, naming the recovery:
 - **"gpui-alpha serves X, but the newest vetted desktop release is Y".** The cancelled job was the desktop release's
   `feed`. Re-run that run's `feed` job (Actions → that run → `feed` → Re-run) within 3 days, while its signed-feed
   artifact still exists. After 3 days the only fix is the next desktop release.
-- **"releases.json does not list the newest vetted releases".** A releases-only `feed` was cancelled, or a release was
-  published after this run signed its list. If no other run of this workflow is queued, dispatch a releases-only run as
-  above.
+- **"releases.json does not list the newest vetted releases".** A releases-only `feed` was cancelled. Dispatch a
+  releases-only run as above.
+
+A release published after the run signed its list (one that landed mid-run) is only a warning, never a failure. Its
+own feed job is queued after this one, and if a newer feed job cancels that one, the newer job runs the same check.
 
 ### When the sign run fails
 

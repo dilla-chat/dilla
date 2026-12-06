@@ -302,8 +302,11 @@ test('build refuses a missing or tampered signed releases feed', async () => {
   await refuses(betaFiles(), /lacks releases.json/, { signed: only });
 });
 
-test('verify fails loudly when a cancelled deploy dropped a feed', async () => {
-  // The site as a releases-only run built it: the live gpui-alpha 0.2.0-alpha.1 kept, releases listing v0.1.0-gpui15.
+/**
+ * The site as a releases-only run built and deployed it: the live gpui-alpha 0.2.0-alpha.1 kept, releases listing
+ * v0.1.0-gpui15 (published 2026-11-15), signed at NOW. `check(truth)` verifies it against that API answer.
+ */
+async function deployedReleasesOnly() {
   const live = await liveSite();
   const signed = await signedDir({ releasesOnly: true, releases: releasesFeed({ tag: 'v0.1.0-gpui15' }) });
   const site = join(await tempDir(), 'site');
@@ -311,7 +314,41 @@ test('verify fails loudly when a cancelled deploy dropped a feed', async () => {
   const deployed = new Map(live);
   deployed.set(RELEASES_FILES[0], signed.releases.json);
   deployed.set(RELEASES_FILES[1], signed.releases.sig);
-  const check = (truth) => verify(signed.dir, { siteDir: site, trust, sparkleKey, now: NOW, fetchImpl: fakeSite(deployed).fetchImpl, sleep: async () => {}, truth: async () => truth });
+  const warnings = [];
+  const check = (truth) => verify(signed.dir, { siteDir: site, trust, sparkleKey, now: NOW, fetchImpl: fakeSite(deployed).fetchImpl, sleep: async () => {}, truth: async () => truth, warn: (line) => warnings.push(line) });
+  return { signed, site, deployed, check, warnings };
+}
+
+test('a_release_published_after_the_signed_list_warns_not_fails', async () => {
+  const { check, warnings } = await deployedReleasesOnly();
+  const AFTER = new Date(NOW + 60000).toISOString(); // published after this run signed its list (NOW)
+  const OLD = '2026-11-15T00:00:00Z';
+  // A server release landed mid-run: its own releases-only feed job follows and checks again.
+  await check({ releaseTags: ['v0.1.0-gpui16', 'v0.1.0-gpui15'], desktopVersion: null, publishedAt: { 'v0.1.0-gpui16': AFTER, 'v0.1.0-gpui15': OLD } });
+  // A desktop release landed mid-run: its own feed job deploys its gpui-alpha and checks again.
+  await check({ releaseTags: ['desktop-gpui-v0.2.0-alpha.2', 'v0.1.0-gpui15'], desktopVersion: '0.2.0-alpha.2', desktopTag: 'desktop-gpui-v0.2.0-alpha.2', publishedAt: { 'desktop-gpui-v0.2.0-alpha.2': AFTER, 'v0.1.0-gpui15': OLD } });
+  assert.deepEqual(warnings, [
+    'v0.1.0-gpui16 was published after this run signed its releases list; the feed job queued after this one checks it',
+    'desktop release 0.2.0-alpha.2 was published after this run signed its releases list; its own feed job deploys and checks it',
+    'desktop-gpui-v0.2.0-alpha.2 was published after this run signed its releases list; the feed job queued after this one checks it',
+  ]);
+});
+
+test('a stale older entry still fails the deploy check', async () => {
+  const { check } = await deployedReleasesOnly();
+  const AFTER = new Date(NOW + 60000).toISOString();
+  const BEFORE = '2026-11-15T12:00:00Z'; // published before this run signed its list, yet missing from it
+  await assert.rejects(check({ releaseTags: ['v0.1.0-gpui16', 'v0.1.0-gpui15'], desktopVersion: null, publishedAt: { 'v0.1.0-gpui16': BEFORE, 'v0.1.0-gpui15': '2026-11-15T00:00:00Z' } }), /missing v0\.1\.0-gpui16/);
+  // A newer release does not excuse an older one missing.
+  await assert.rejects(check({ releaseTags: ['v0.1.0-gpui17', 'v0.1.0-gpui16', 'v0.1.0-gpui15'], desktopVersion: null, publishedAt: { 'v0.1.0-gpui17': AFTER, 'v0.1.0-gpui16': BEFORE, 'v0.1.0-gpui15': '2026-11-15T00:00:00Z' } }), /missing v0\.1\.0-gpui16/);
+  // A desktop release published before the list was signed, but not served: its feed was dropped.
+  await assert.rejects(check({ releaseTags: ['v0.1.0-gpui15'], desktopVersion: '0.2.0-alpha.2', desktopTag: 'desktop-gpui-v0.2.0-alpha.2', publishedAt: { 'desktop-gpui-v0.2.0-alpha.2': BEFORE } }), /re-run the cancelled feed job/);
+  // An entry the API no longer lists as vetted still fails.
+  await assert.rejects(check({ releaseTags: [], desktopVersion: null, publishedAt: {} }), /not vetted or no longer newest: v0\.1\.0-gpui15/);
+});
+
+test('verify fails loudly when a cancelled deploy dropped a feed', async () => {
+  const { signed, site, deployed, check } = await deployedReleasesOnly();
 
   // The API agrees: it passes.
   await check({ releaseTags: ['v0.1.0-gpui15'], desktopVersion: '0.2.0-alpha.1' });

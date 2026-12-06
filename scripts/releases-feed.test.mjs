@@ -361,8 +361,9 @@ test('fetch needs no key and build needs no network: the key and the API never m
 test('the source of truth is the newest 20 vetted tags and the newest vetted desktop version', async () => {
   const releases = [release('v0.1.0-gpui15', 5), release('desktop-gpui-v0.2.0-alpha.15', 4, { author: { login: 'x', type: 'User' } }), release('desktop-gpui-v0.2.0-alpha.14', 3), release('v0.1.0-gpui14', 2)];
   assert.deepEqual(await sourceOfTruth({ repo: REPO, api: fakeApi(releases).api }), {
-    releaseTags: ['v0.1.0-gpui15', 'desktop-gpui-v0.2.0-alpha.14', 'v0.1.0-gpui14'], desktopVersion: '0.2.0-alpha.14',
+    releaseTags: ['v0.1.0-gpui15', 'desktop-gpui-v0.2.0-alpha.14', 'v0.1.0-gpui14'], desktopVersion: '0.2.0-alpha.14', desktopTag: 'desktop-gpui-v0.2.0-alpha.14',
+    publishedAt: { 'v0.1.0-gpui15': '2026-12-01T00:05:00Z', 'desktop-gpui-v0.2.0-alpha.14': '2026-12-01T00:03:00Z', 'v0.1.0-gpui14': '2026-12-01T00:02:00Z' },
   });
-  assert.deepEqual(await sourceOfTruth({ repo: REPO, api: fakeApi([release('v0.1.0', 1)]).api }), { releaseTags: ['v0.1.0'], desktopVersion: null });
+  assert.deepEqual(await sourceOfTruth({ repo: REPO, api: fakeApi([release('v0.1.0', 1)]).api }), { releaseTags: ['v0.1.0'], desktopVersion: null, desktopTag: null, publishedAt: { 'v0.1.0': '2026-12-01T00:01:00Z' } });
 });
 
