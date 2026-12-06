@@ -152,7 +152,23 @@ pub fn hrefs(parts: &[Body]) -> Vec<SharedString> {
         for p in parts {
             match p {
                 Body::Link { href } => out.push(href.clone().into()),
+                Body::NamedLink { href, .. } => out.push(href.clone().into()),
                 Body::Strong(c) | Body::Em(c) | Body::Strike(c) | Body::Quote(c) => walk(c, out),
+                Body::Heading { children, .. } => walk(children, out),
+                Body::List { items, .. } => {
+                    for item in items {
+                        walk(&item.children, out);
+                        walk(
+                            item.nested.as_deref().map_or(&[], std::slice::from_ref),
+                            out,
+                        );
+                    }
+                }
+                Body::Table { head, rows } => {
+                    for cell in head.iter().chain(rows.iter().flatten()) {
+                        walk(cell, out);
+                    }
+                }
                 _ => {}
             }
         }

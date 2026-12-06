@@ -212,9 +212,90 @@ fn add_inline(flow: &mut Flow, parts: &[Body], base: Style) {
                 flow.text(&pill.label, st);
                 flow.cells.push(Cell::Pad(MENTION_PAD, st));
             }
+            Body::NamedLink { href, text, host } => {
+                let link = (flow.first_link + flow.hrefs.len()) as u16;
+                flow.hrefs.push(href.clone().into());
+                let st = Style {
+                    underline: true,
+                    link: Some(link),
+                    ..base
+                };
+                add_inline(flow, text, st);
+                // The real destination is always in view, whatever the text says.
+                let host_st = flow.style(base);
+                flow.text(&format!(" ({host})"), host_st);
+            }
+            // Until the block drawing lands these are drawn as their plain text, a line each.
+            Body::Heading { children, .. } => {
+                line_break(flow);
+                add_inline(
+                    flow,
+                    children,
+                    Style {
+                        weight: font::WEIGHT_DISPLAY,
+                        ..base
+                    },
+                );
+                flow.cells.push(Cell::Break);
+            }
+            Body::List {
+                ordered,
+                start,
+                items,
+            } => add_list(flow, *ordered, *start, items, "", base),
+            Body::Table { head, rows } => {
+                for row in std::iter::once(head).chain(rows) {
+                    line_break(flow);
+                    for (k, cell) in row.iter().enumerate() {
+                        if k > 0 {
+                            let st = flow.style(base);
+                            flow.text(" | ", st);
+                        }
+                        add_inline(flow, cell, base);
+                    }
+                }
+                flow.cells.push(Cell::Break);
+            }
             Body::Quote(_) | Body::CodeBlock { .. } => {}
         }
     }
+}
+
+/// Starts a new line unless the flow is empty or already at the start of one.
+fn line_break(flow: &mut Flow) {
+    if !matches!(flow.cells.last(), None | Some(Cell::Break)) {
+        flow.cells.push(Cell::Break);
+    }
+}
+
+fn add_list(
+    flow: &mut Flow,
+    ordered: bool,
+    start: u32,
+    items: &[super::markdown::BodyItem],
+    indent: &str,
+    base: Style,
+) {
+    for (k, item) in items.iter().enumerate() {
+        line_break(flow);
+        let marker = if ordered {
+            format!("{indent}{}. ", u64::from(start) + k as u64)
+        } else {
+            format!("{indent}- ")
+        };
+        let st = flow.style(base);
+        flow.text(&marker, st);
+        add_inline(flow, &item.children, base);
+        if let Some(Body::List {
+            ordered,
+            start,
+            items,
+        }) = item.nested.as_deref()
+        {
+            add_list(flow, *ordered, *start, items, "  ", base);
+        }
+    }
+    flow.cells.push(Cell::Break);
 }
 
 /// `.d-mention`: mine is the mention fill and ink (600); a broadcast is outlined (700 when mine); anyone else is quiet.
@@ -763,6 +844,48 @@ fn content_key(parts: &[Body], out: &mut String) {
                 text('l', lang.as_deref().unwrap_or(""), out);
             }
             Body::Link { href } => text('h', href, out),
+            Body::Heading { level, children } => {
+                let _ = write!(out, "H{level}{}(", children.len());
+                content_key(children, out);
+                out.push(')');
+            }
+            Body::List {
+                ordered,
+                start,
+                items,
+            } => {
+                let _ = write!(out, "L{}{start}:{}(", u8::from(*ordered), items.len());
+                for item in items {
+                    let _ = write!(out, "i{}(", item.children.len());
+                    content_key(&item.children, out);
+                    out.push(')');
+                    content_key(
+                        item.nested.as_deref().map_or(&[], std::slice::from_ref),
+                        out,
+                    );
+                }
+                out.push(')');
+            }
+            Body::Table { head, rows } => {
+                let _ = write!(out, "T{}:{}(", head.len(), rows.len());
+                for cell in head.iter().chain(rows.iter().flatten()) {
+                    let _ = write!(out, "c{}(", cell.len());
+                    content_key(cell, out);
+                    out.push(')');
+                }
+                out.push(')');
+            }
+            Body::NamedLink {
+                href,
+                text: t,
+                host,
+            } => {
+                text('n', href, out);
+                text('o', host, out);
+                let _ = write!(out, "{}(", t.len());
+                content_key(t, out);
+                out.push(')');
+            }
         }
     }
 }

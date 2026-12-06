@@ -34,6 +34,36 @@ pub enum Tree {
         href: String,
         text: String,
     },
+    /// `# `, `## ` or `### ` at the start of a line (deeper is 3).
+    Heading {
+        level: u8,
+        children: Vec<Tree>,
+    },
+    List {
+        ordered: bool,
+        start: u32,
+        items: Vec<ListItem>,
+    },
+    /// A pipe table: the header cells, then rows padded or cut to the header's width. Cells are inline.
+    Table {
+        head: Vec<Vec<Tree>>,
+        rows: Vec<Vec<Vec<Tree>>>,
+    },
+    /// `[text](address)`: `href` is `safe_link`'s normalised address and `host` is always `link_host(href)`, so a text
+    /// that looks like another address never hides where the link goes.
+    NamedLink {
+        href: String,
+        text: Vec<Tree>,
+        host: String,
+    },
+}
+
+/// One list item: its inline text and, for a top-level item, the list nested under it (a `Tree::List` with no nesting
+/// of its own).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListItem {
+    pub children: Vec<Tree>,
+    pub nested: Option<Box<Tree>>,
 }
 
 impl std::fmt::Debug for Tree {
@@ -57,6 +87,32 @@ impl std::fmt::Debug for Tree {
                 .debug_struct("Link")
                 .field("href", &Redacted(href))
                 .field("text", &Redacted(text))
+                .finish(),
+            Self::Heading { level, children } => f
+                .debug_struct("Heading")
+                .field("level", level)
+                .field("children", children)
+                .finish(),
+            Self::List {
+                ordered,
+                start,
+                items,
+            } => f
+                .debug_struct("List")
+                .field("ordered", ordered)
+                .field("start", start)
+                .field("items", items)
+                .finish(),
+            Self::Table { head, rows } => f
+                .debug_struct("Table")
+                .field("head", head)
+                .field("rows", rows)
+                .finish(),
+            Self::NamedLink { href, text, host } => f
+                .debug_struct("NamedLink")
+                .field("href", &Redacted(href))
+                .field("text", text)
+                .field("host", &Redacted(host))
                 .finish(),
         }
     }
@@ -87,6 +143,26 @@ impl Item {
         self.ch() == Some(c)
     }
 }
+
+#[cfg(test)]
+thread_local! {
+    static WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests: the steps the parse has taken on this thread (per thread, because the lib tests run in parallel).
+#[cfg(test)]
+fn work() -> usize {
+    WORK.with(std::cell::Cell::get)
+}
+
+/// Counts `k` steps of work (tests only).
+#[cfg(test)]
+fn bump(k: usize) {
+    WORK.with(|w| w.set(w.get() + k));
+}
+
+#[cfg(not(test))]
+fn bump(_: usize) {}
 
 const MAX_DEPTH: usize = 6;
 const LINK_BUDGET: i64 = 100_000;
@@ -258,6 +334,16 @@ impl Out {
     }
 }
 
+/// Where a link goes, as a reader should see it: the host of an http(s) address (the url crate's, a non-ASCII one as
+/// punycode) or the domain of a `mailto:`. `None` for anything else.
+pub fn link_host(href: &str) -> Option<String> {
+    if href.len() >= 7 && href[..7].eq_ignore_ascii_case("mailto:") {
+        return href[7..].rsplit_once('@').map(|(_, d)| d.to_owned());
+    }
+    let url = url::Url::parse(href).ok()?;
+    url.host_str().map(str::to_owned)
+}
+
 /// Per-call lookups, built in one pass, that replace the forward scans.
 struct Index {
     /// Length of the run of equal characters that starts at i.
@@ -266,6 +352,8 @@ struct Index {
     skip: Vec<bool>,
     /// The next end of a word (a space, `<`, `>` or a mention) at or after i.
     stop: Vec<usize>,
+    /// The next newline, or `[` or `]` that is not escaped or inside a code span, at or after i.
+    brk: Vec<usize>,
     ticks: HashMap<usize, Vec<usize>>,
     closers: HashMap<(char, usize), Vec<usize>>,
     budget: i64,
@@ -284,6 +372,7 @@ fn same(a: &Item, b: &Item) -> bool {
 
 fn build_index(items: &[Item]) -> Index {
     let n = items.len();
+    bump(n);
     let mut run = vec![0usize; n + 1];
     let mut stop = vec![0usize; n + 1];
     stop[n] = n;
@@ -336,6 +425,14 @@ fn build_index(items: &[Item]) -> Index {
         }
         i += 1;
     }
+    let mut brk = vec![n; n + 1];
+    for i in (0..n).rev() {
+        brk[i] = if items[i].is('\n') || (!skip[i] && (items[i].is('[') || items[i].is(']'))) {
+            i
+        } else {
+            brk[i + 1]
+        };
+    }
     let mut closers: HashMap<(char, usize), Vec<usize>> = HashMap::new();
     let mut i = 0;
     while i < n {
@@ -354,6 +451,7 @@ fn build_index(items: &[Item]) -> Index {
         run,
         skip,
         stop,
+        brk,
         ticks,
         closers,
         budget: LINK_BUDGET,
@@ -384,6 +482,7 @@ fn link_at(items: &[Item], idx: &mut Index, i: usize) -> Option<(Tree, usize)> {
     if idx.budget < 0 {
         return None;
     }
+    bump(end - i);
     let mut chars: Vec<char> = items[i..end].iter().filter_map(Item::ch).collect();
     let opens = chars.iter().filter(|c| **c == '(').count();
     let mut closes = chars.iter().filter(|c| **c == ')').count();
@@ -408,11 +507,52 @@ fn link_at(items: &[Item], idx: &mut Index, i: usize) -> Option<(Tree, usize)> {
     ))
 }
 
-fn wrap(kind: fn(Vec<Tree>) -> Tree, inner: &[Item], depth: usize) -> Tree {
-    kind(inline(inner, depth + 1))
+/// `[text](address)` at `i`: a link only when the address is one `safe_link` accepts. The text has no links of its own, and
+/// the host is always the address's, whatever the text says. A scan draws on the same work budget as a bare link.
+fn named_link_at(items: &[Item], idx: &mut Index, i: usize, depth: usize) -> Option<(Tree, usize)> {
+    let j = idx.brk[i + 1];
+    if j == i + 1 || !items.get(j)?.is(']') || !items.get(j + 1)?.is('(') {
+        return None;
+    }
+    let a = j + 2;
+    let end = idx.stop[a];
+    idx.budget -= (end - a) as i64;
+    if idx.budget < 0 {
+        return None;
+    }
+    bump(end - a + 1);
+    // The address ends at the first `)` that no `(` inside it opened.
+    let mut open = 0usize;
+    let mut close = None;
+    for (k, it) in items.iter().enumerate().take(end).skip(a) {
+        if it.is('(') {
+            open += 1;
+        } else if it.is(')') {
+            if open == 0 {
+                close = Some(k);
+                break;
+            }
+            open -= 1;
+        }
+    }
+    let close = close.filter(|c| *c > a)?;
+    let address: String = items[a..close].iter().filter_map(Item::ch).collect();
+    let href = safe_link(&address)?;
+    let host = link_host(&href)?;
+    let text = inline_with(&items[i + 1..j], depth + 1, false);
+    Some((Tree::NamedLink { href, text, host }, close + 1))
+}
+
+fn wrap(kind: fn(Vec<Tree>) -> Tree, inner: &[Item], depth: usize, links: bool) -> Tree {
+    kind(inline_with(inner, depth + 1, links))
 }
 
 fn inline(items: &[Item], depth: usize) -> Vec<Tree> {
+    inline_with(items, depth, true)
+}
+
+/// [`inline`], with `links` false for the text of a named link (no link inside a link).
+fn inline_with(items: &[Item], depth: usize, links: bool) -> Vec<Tree> {
     let mut out = Out::default();
     let mut idx = build_index(items);
     let n_items = items.len();
@@ -452,7 +592,17 @@ fn inline(items: &[Item], depth: usize) -> Vec<Tree> {
             }
             continue;
         }
-        if matches!(c, 'h' | 'H' | 'm' | 'M')
+        if c == '['
+            && links
+            && !(i > 0 && items[i - 1].is('!'))
+            && let Some((part, end)) = named_link_at(items, &mut idx, i, depth)
+        {
+            out.push(part);
+            i = end;
+            continue;
+        }
+        if links
+            && matches!(c, 'h' | 'H' | 'm' | 'M')
             && let Some((part, end)) = link_at(items, &mut idx, i)
         {
             out.push(part);
@@ -476,6 +626,7 @@ fn inline(items: &[Item], depth: usize) -> Vec<Tree> {
                         Tree::Em,
                         &items[i + 3..close],
                         depth,
+                        links,
                     )]));
                     i = close + 3;
                     done = true;
@@ -490,7 +641,7 @@ fn inline(items: &[Item], depth: usize) -> Vec<Tree> {
                         } else {
                             Tree::Em
                         };
-                        out.push(wrap(kind, &items[i + len..close], depth));
+                        out.push(wrap(kind, &items[i + len..close], depth, links));
                         i = close + len;
                         done = true;
                     }
@@ -544,6 +695,186 @@ fn fence(line: &str) -> Option<&str> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "+#._-".contains(c)))
     .then_some(lang)
+}
+
+/// The items without the spaces around them.
+fn trim_items(items: &[Item]) -> &[Item] {
+    let lead = items
+        .iter()
+        .take_while(|i| i.ch().is_some_and(js_space))
+        .count();
+    let items = &items[lead..];
+    let trail = items
+        .iter()
+        .rev()
+        .take_while(|i| i.ch().is_some_and(js_space))
+        .count();
+    &items[..items.len() - trail]
+}
+
+/// `#`, `##` or `###` (deeper is 3), a space and some text, at the very start of the line: its level and its text.
+fn heading(line: &[Item]) -> Option<(u8, &[Item])> {
+    let hashes = line.iter().take_while(|i| i.is('#')).count();
+    bump(hashes + 1);
+    if hashes == 0 || !line.get(hashes)?.is(' ') {
+        return None;
+    }
+    let text = trim_items(&line[hashes + 1..]);
+    (!text.is_empty()).then(|| (hashes.min(3) as u8, text))
+}
+
+/// A list line: `- `, `* ` or `N. ` and some text, after any indent.
+struct Marker<'a> {
+    indent: usize,
+    ordered: bool,
+    start: u32,
+    text: &'a [Item],
+}
+
+fn list_marker(line: &[Item]) -> Option<Marker<'_>> {
+    let mut k = 0;
+    let mut indent = 0;
+    while let Some(it) = line.get(k) {
+        if it.is(' ') {
+            indent += 1;
+        } else if it.is('\t') {
+            indent += 2;
+        } else {
+            break;
+        }
+        k += 1;
+    }
+    bump(k + 1);
+    let digits = line[k..]
+        .iter()
+        .take(10)
+        .take_while(|i| i.ch().is_some_and(|c| c.is_ascii_digit()))
+        .count();
+    let (ordered, start, after) = if digits > 0 {
+        if digits > 9 || !line.get(k + digits)?.is('.') {
+            return None;
+        }
+        let n: String = line[k..k + digits].iter().filter_map(Item::ch).collect();
+        (true, n.parse().ok()?, k + digits + 1)
+    } else if line.get(k)?.is('-') || line.get(k)?.is('*') {
+        (false, 1, k + 1)
+    } else {
+        return None;
+    };
+    if !line.get(after)?.is(' ') {
+        return None;
+    }
+    let text = trim_items(&line[after + 1..]);
+    (!text.is_empty()).then_some(Marker {
+        indent,
+        ordered,
+        start,
+        text,
+    })
+}
+
+/// A run of list lines from `n`: the list and the line after it. A blank or other line ends it, and so does a top-level
+/// item of the other kind.
+fn list_at(ls: &[Vec<Item>], n: usize) -> Option<(Tree, usize)> {
+    let first = list_marker(&ls[n])?;
+    let (ordered, start) = (first.ordered, first.start);
+    let mut items: Vec<ListItem> = Vec::new();
+    let mut m = n;
+    while let Some(mk) = ls.get(m).and_then(|l| list_marker(l)) {
+        let li = ListItem {
+            children: inline(mk.text, 0),
+            nested: None,
+        };
+        if mk.indent >= 2
+            && let Some(last) = items.last_mut()
+        {
+            // One level only: deeper items fold into the list nested under the last top-level item.
+            match last.nested.as_deref_mut() {
+                Some(Tree::List { items: sub, .. }) => sub.push(li),
+                _ => {
+                    last.nested = Some(Box::new(Tree::List {
+                        ordered: mk.ordered,
+                        start: mk.start,
+                        items: vec![li],
+                    }));
+                }
+            }
+        } else {
+            if m > n && mk.ordered != ordered {
+                break;
+            }
+            items.push(li);
+        }
+        m += 1;
+    }
+    Some((
+        Tree::List {
+            ordered,
+            start,
+            items,
+        },
+        m,
+    ))
+}
+
+/// The cells of a table line: the outer pipes are optional, `\|` is a pipe in the text.
+fn split_cells(line: &[Item]) -> Vec<Vec<Item>> {
+    let line = trim_items(line);
+    bump(line.len() + 1);
+    let mut cells: Vec<Vec<Item>> = Vec::new();
+    let mut cur: Vec<Item> = Vec::new();
+    let mut ended_on_pipe = false;
+    let mut k = usize::from(line.first().is_some_and(|i| i.is('|')));
+    while k < line.len() {
+        ended_on_pipe = false;
+        if line[k].is('\\') && line.get(k + 1).is_some_and(|i| i.is('|')) {
+            cur.push(Item::C('|'));
+            k += 2;
+            continue;
+        }
+        if line[k].is('|') {
+            cells.push(std::mem::take(&mut cur));
+            ended_on_pipe = true;
+        } else {
+            cur.push(line[k].clone());
+        }
+        k += 1;
+    }
+    if !ended_on_pipe && !(cur.is_empty() && cells.is_empty()) {
+        cells.push(cur);
+    }
+    cells
+}
+
+/// `---` with optional alignment colons.
+fn separator_cell(cell: &[Item]) -> bool {
+    let text = raw_of(trim_items(cell));
+    let dashes = text.trim_start_matches(':').trim_end_matches(':');
+    text.len() - dashes.len() <= 2 && dashes.len() >= 3 && dashes.chars().all(|c| c == '-')
+}
+
+/// A table at `n`: a header line with a pipe, a separator row of as many `---` cells, then rows while a line has a pipe.
+/// The table and the line after it.
+fn table_at(ls: &[Vec<Item>], lt: &[String], n: usize) -> Option<(Tree, usize)> {
+    if !lt[n].contains('|') || !lt.get(n + 1)?.contains("---") {
+        return None;
+    }
+    let head = split_cells(&ls[n]);
+    let sep = split_cells(&ls[n + 1]);
+    if head.is_empty() || sep.len() != head.len() || !sep.iter().all(|c| separator_cell(c)) {
+        return None;
+    }
+    let width = head.len();
+    let mut rows: Vec<Vec<Vec<Tree>>> = Vec::new();
+    let mut m = n + 2;
+    while m < ls.len() && lt[m].contains('|') && !is_quote_text(&lt[m]) {
+        let mut cells = split_cells(&ls[m]);
+        cells.resize(width, Vec::new());
+        rows.push(cells.iter().map(|c| inline(trim_items(c), 0)).collect());
+        m += 1;
+    }
+    let head = head.iter().map(|c| inline(trim_items(c), 0)).collect();
+    Some((Tree::Table { head, rows }, m))
 }
 
 /// Parses a body (raw text with literal mention tokens).
@@ -624,6 +955,22 @@ pub fn parse(body: &str) -> Parsed {
             );
             continue;
         }
+        if let Some((level, text)) = heading(&ls[n]) {
+            let children = inline(text, 0);
+            block(&mut out, &mut para, Tree::Heading { level, children });
+            n += 1;
+            continue;
+        }
+        if let Some((tree, next)) = list_at(&ls, n) {
+            block(&mut out, &mut para, tree);
+            n = next;
+            continue;
+        }
+        if let Some((tree, next)) = table_at(&ls, &lt, n) {
+            block(&mut out, &mut para, tree);
+            n = next;
+            continue;
+        }
         para.push(ls[n].clone());
         n += 1;
     }
@@ -641,8 +988,18 @@ pub fn parse(body: &str) -> Parsed {
 
 fn has_link(tree: &[Tree]) -> bool {
     tree.iter().any(|p| match p {
-        Tree::Link { .. } => true,
+        Tree::Link { .. } | Tree::NamedLink { .. } => true,
         Tree::Strong(c) | Tree::Em(c) | Tree::Strike(c) | Tree::Quote(c) => has_link(c),
+        Tree::Heading { children, .. } => has_link(children),
+        Tree::List { items, .. } => items.iter().any(|i| {
+            has_link(&i.children)
+                || i.nested
+                    .as_deref()
+                    .is_some_and(|n| has_link(std::slice::from_ref(n)))
+        }),
+        Tree::Table { head, rows } => {
+            head.iter().any(|c| has_link(c)) || rows.iter().flatten().any(|c| has_link(c))
+        }
         _ => false,
     })
 }
@@ -659,8 +1016,43 @@ fn strip(p: Tree) -> Tree {
         Tree::Em(c) => Tree::Em(c.into_iter().map(strip).collect()),
         Tree::Strike(c) => Tree::Strike(c.into_iter().map(strip).collect()),
         Tree::Quote(c) => Tree::Quote(c.into_iter().map(strip).collect()),
+        Tree::Heading { level, children } => Tree::Heading {
+            level,
+            children: strip_all(children),
+        },
+        Tree::List {
+            ordered,
+            start,
+            items,
+        } => Tree::List {
+            ordered,
+            start,
+            items: items
+                .into_iter()
+                .map(|i| ListItem {
+                    children: strip_all(i.children),
+                    nested: i.nested.map(|n| Box::new(strip(*n))),
+                })
+                .collect(),
+        },
+        Tree::Table { head, rows } => Tree::Table {
+            head: head.into_iter().map(strip_all).collect(),
+            rows: rows
+                .into_iter()
+                .map(|r| r.into_iter().map(strip_all).collect())
+                .collect(),
+        },
+        Tree::NamedLink { href, text, host } => Tree::NamedLink {
+            href,
+            text: strip_all(text),
+            host,
+        },
         other => other,
     }
+}
+
+fn strip_all(c: Vec<Tree>) -> Vec<Tree> {
+    c.into_iter().map(strip).collect()
 }
 
 static TREES: OnceLock<Shared<Parsed>> = OnceLock::new();
@@ -696,8 +1088,38 @@ pub enum Body {
     Strike(Vec<Body>),
     Quote(Vec<Body>),
     Code(String),
-    CodeBlock { text: String, lang: Option<String> },
-    Link { href: String },
+    CodeBlock {
+        text: String,
+        lang: Option<String>,
+    },
+    Link {
+        href: String,
+    },
+    Heading {
+        level: u8,
+        children: Vec<Body>,
+    },
+    List {
+        ordered: bool,
+        start: u32,
+        items: Vec<BodyItem>,
+    },
+    Table {
+        head: Vec<Vec<Body>>,
+        rows: Vec<Vec<Vec<Body>>>,
+    },
+    NamedLink {
+        href: String,
+        text: Vec<Body>,
+        host: String,
+    },
+}
+
+/// A list item as the row draws it (the [`ListItem`] with its mentions resolved).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BodyItem {
+    pub children: Vec<Body>,
+    pub nested: Option<Box<Body>>,
 }
 
 impl std::fmt::Debug for Body {
@@ -719,6 +1141,32 @@ impl std::fmt::Debug for Body {
             Self::Link { href } => f
                 .debug_struct("Link")
                 .field("href", &Redacted(href))
+                .finish(),
+            Self::Heading { level, children } => f
+                .debug_struct("Heading")
+                .field("level", level)
+                .field("children", children)
+                .finish(),
+            Self::List {
+                ordered,
+                start,
+                items,
+            } => f
+                .debug_struct("List")
+                .field("ordered", ordered)
+                .field("start", start)
+                .field("items", items)
+                .finish(),
+            Self::Table { head, rows } => f
+                .debug_struct("Table")
+                .field("head", head)
+                .field("rows", rows)
+                .finish(),
+            Self::NamedLink { href, text, host } => f
+                .debug_struct("NamedLink")
+                .field("href", &Redacted(href))
+                .field("text", text)
+                .field("host", &Redacted(host))
                 .finish(),
         }
     }
@@ -777,6 +1225,43 @@ fn resolve_tree(tree: &[Tree], resolve: &dyn Fn(&str) -> Pill, links: bool) -> V
                 lang: lang.clone(),
             },
             Tree::Link { href, .. } => Body::Link { href: href.clone() },
+            Tree::Heading { level, children } => Body::Heading {
+                level: *level,
+                children: resolve_tree(children, resolve, links),
+            },
+            Tree::List {
+                ordered,
+                start,
+                items,
+            } => Body::List {
+                ordered: *ordered,
+                start: *start,
+                items: items
+                    .iter()
+                    .map(|i| BodyItem {
+                        children: resolve_tree(&i.children, resolve, links),
+                        nested: i.nested.as_deref().map(|n| {
+                            let mut one = resolve_tree(std::slice::from_ref(n), resolve, links);
+                            Box::new(one.remove(0))
+                        }),
+                    })
+                    .collect(),
+            },
+            Tree::Table { head, rows } => Body::Table {
+                head: head
+                    .iter()
+                    .map(|c| resolve_tree(c, resolve, links))
+                    .collect(),
+                rows: rows
+                    .iter()
+                    .map(|r| r.iter().map(|c| resolve_tree(c, resolve, links)).collect())
+                    .collect(),
+            },
+            Tree::NamedLink { href, text, host } => Body::NamedLink {
+                href: href.clone(),
+                text: resolve_tree(text, resolve, links),
+                host: host.clone(),
+            },
         })
         .collect()
 }
@@ -994,9 +1479,57 @@ mod tests {
             ),
             ("a > mid-line is text", "a > b", vec![t("a > b")]),
             (
-                "markdown link syntax is not a link, the url inside is",
+                "a named link keeps its text and shows its host",
                 "[click](https://evil.example)",
-                vec![t("[click]("), link("https://evil.example/"), t(")")],
+                vec![Tree::NamedLink {
+                    href: "https://evil.example/".into(),
+                    text: vec![t("click")],
+                    host: "evil.example".into(),
+                }],
+            ),
+            (
+                "a named link to an unsafe address is not a link",
+                "[click](javascript:alert(1))",
+                vec![t("[click](javascript:alert(1))")],
+            ),
+            (
+                "heading",
+                "## Release",
+                vec![Tree::Heading {
+                    level: 2,
+                    children: vec![t("Release")],
+                }],
+            ),
+            (
+                "bullet list",
+                "- a\n- b",
+                vec![Tree::List {
+                    ordered: false,
+                    start: 1,
+                    items: vec![
+                        ListItem {
+                            children: vec![t("a")],
+                            nested: None,
+                        },
+                        ListItem {
+                            children: vec![t("b")],
+                            nested: None,
+                        },
+                    ],
+                }],
+            ),
+            (
+                "table",
+                "a | b\n--- | ---\n1 | 2",
+                vec![Tree::Table {
+                    head: vec![vec![t("a")], vec![t("b")]],
+                    rows: vec![vec![vec![t("1")], vec![t("2")]]],
+                }],
+            ),
+            (
+                "an image is literal, the url inside is not",
+                "![x](https://evil.example)",
+                vec![t("![x]("), link("https://evil.example/"), t(")")],
             ),
             (
                 "raw html stays text",
@@ -1355,7 +1888,24 @@ mod tests {
                         assert_eq!(safe_link(href).as_deref(), Some(href.as_str()));
                         assert_eq!(text, href);
                     }
+                    Tree::NamedLink { href, text, host } => {
+                        assert_eq!(safe_link(href).as_deref(), Some(href.as_str()));
+                        assert_eq!(link_host(href).as_ref(), Some(host));
+                        walk(text);
+                    }
                     Tree::Strong(c) | Tree::Em(c) | Tree::Strike(c) | Tree::Quote(c) => walk(c),
+                    Tree::Heading { children, .. } => walk(children),
+                    Tree::List { items, .. } => {
+                        for i in items {
+                            walk(&i.children);
+                            walk(i.nested.as_deref().map_or(&[], std::slice::from_ref));
+                        }
+                    }
+                    Tree::Table { head, rows } => {
+                        for c in head.iter().chain(rows.iter().flatten()) {
+                            walk(c);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1391,6 +1941,18 @@ mod tests {
                     }
                     Tree::Ref(r) => format!("<@{r}>"),
                     Tree::Strong(c) | Tree::Em(c) | Tree::Strike(c) | Tree::Quote(c) => visible(c),
+                    // The alphabet has no `#`, `-`, `|` or http address, so these never come out of it.
+                    // A `*` and a space start a list item, whose markers are dropped like the others.
+                    Tree::List { items, .. } => items
+                        .iter()
+                        .map(|i| {
+                            visible(&i.children)
+                                + &visible(i.nested.as_deref().map_or(&[], std::slice::from_ref))
+                        })
+                        .collect(),
+                    Tree::Heading { .. } | Tree::Table { .. } | Tree::NamedLink { .. } => {
+                        unreachable!("not in the alphabet")
+                    }
                 })
                 .collect()
         }
@@ -1449,5 +2011,420 @@ mod tests {
             assert_eq!(tree(input), vec![t(input)], "{input:?}");
         }
         assert_eq!(tree(""), Vec::<Tree>::new());
+    }
+
+    fn heading(level: u8, c: Vec<Tree>) -> Tree {
+        Tree::Heading { level, children: c }
+    }
+    fn item(c: Vec<Tree>) -> ListItem {
+        ListItem {
+            children: c,
+            nested: None,
+        }
+    }
+    fn list(ordered: bool, start: u32, items: Vec<ListItem>) -> Tree {
+        Tree::List {
+            ordered,
+            start,
+            items,
+        }
+    }
+    fn named(href: &str, text: Vec<Tree>, host: &str) -> Tree {
+        Tree::NamedLink {
+            href: href.to_owned(),
+            text,
+            host: host.to_owned(),
+        }
+    }
+    fn is_block(p: &Tree) -> bool {
+        matches!(
+            p,
+            Tree::Heading { .. } | Tree::List { .. } | Tree::Table { .. }
+        )
+    }
+
+    #[test]
+    fn headings_one_to_three_and_deeper_as_three() {
+        assert_eq!(tree("# one"), vec![heading(1, vec![t("one")])]);
+        assert_eq!(tree("## two"), vec![heading(2, vec![t("two")])]);
+        assert_eq!(tree("### three"), vec![heading(3, vec![t("three")])]);
+        assert_eq!(tree("###### six"), vec![heading(3, vec![t("six")])]);
+        assert_eq!(
+            tree("intro\n# Title *x*\nafter"),
+            vec![
+                t("intro"),
+                heading(1, vec![t("Title "), Tree::Em(vec![t("x")])]),
+                t("after")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hash_without_a_space_is_text() {
+        for input in ["#tag", "##tag", "a # b", "#", "# ", "  # indented"] {
+            assert!(!tree(input).iter().any(is_block), "{input:?}");
+        }
+        assert_eq!(tree("#tag"), vec![t("#tag")]);
+    }
+
+    #[test]
+    fn bullet_and_numbered_lists_with_one_level_of_nesting() {
+        assert_eq!(
+            tree("- a\n* b"),
+            vec![list(false, 1, vec![item(vec![t("a")]), item(vec![t("b")])])]
+        );
+        assert_eq!(
+            tree("- a\n  1. x\n  2. y\n- b"),
+            vec![list(
+                false,
+                1,
+                vec![
+                    ListItem {
+                        children: vec![t("a")],
+                        nested: Some(Box::new(list(
+                            true,
+                            1,
+                            vec![item(vec![t("x")]), item(vec![t("y")])]
+                        ))),
+                    },
+                    item(vec![t("b")]),
+                ]
+            )]
+        );
+        // A blank line ends the list.
+        assert_eq!(
+            tree("- a\n\n- b"),
+            vec![
+                list(false, 1, vec![item(vec![t("a")])]),
+                list(false, 1, vec![item(vec![t("b")])])
+            ]
+        );
+        assert_eq!(
+            tree("- a *b*"),
+            vec![list(
+                false,
+                1,
+                vec![item(vec![t("a "), Tree::Em(vec![t("b")])])]
+            )]
+        );
+    }
+
+    #[test]
+    fn a_second_level_of_nesting_folds_into_the_first() {
+        assert_eq!(
+            tree("- a\n  - b\n    - c"),
+            vec![list(
+                false,
+                1,
+                vec![ListItem {
+                    children: vec![t("a")],
+                    nested: Some(Box::new(list(
+                        false,
+                        1,
+                        vec![item(vec![t("b")]), item(vec![t("c")])]
+                    ))),
+                }]
+            )]
+        );
+    }
+
+    #[test]
+    fn a_numbered_list_keeps_its_start() {
+        assert_eq!(
+            tree("3. c\n4. d"),
+            vec![list(true, 3, vec![item(vec![t("c")]), item(vec![t("d")])])]
+        );
+    }
+
+    fn cells(v: &[&str]) -> Vec<Vec<Tree>> {
+        v.iter()
+            .map(|c| if c.is_empty() { vec![] } else { vec![t(c)] })
+            .collect()
+    }
+
+    #[test]
+    fn a_pipe_table_needs_its_separator_row() {
+        assert_eq!(
+            tree("| a | b |\n|---|:---:|\n| 1 | 2 |\n| 3 | 4 |"),
+            vec![Tree::Table {
+                head: cells(&["a", "b"]),
+                rows: vec![cells(&["1", "2"]), cells(&["3", "4"])],
+            }]
+        );
+        // No outer pipes; the table ends at a line without a pipe.
+        assert_eq!(
+            tree("a | b\n--- | ---\n1 | 2\nafter"),
+            vec![
+                Tree::Table {
+                    head: cells(&["a", "b"]),
+                    rows: vec![cells(&["1", "2"])],
+                },
+                t("after")
+            ]
+        );
+        // No separator, or a separator that does not fit: text.
+        for input in [
+            "| a | b |\n| 1 | 2 |",
+            "a | b\n---",
+            "a | b\n--- | --- | ---",
+        ] {
+            assert!(!tree(input).iter().any(is_block), "{input:?}");
+        }
+        assert_eq!(
+            tree("| a | b |\n| 1 | 2 |"),
+            vec![t("| a | b |\n| 1 | 2 |")]
+        );
+    }
+
+    #[test]
+    fn table_cells_hold_inline_markdown() {
+        assert_eq!(
+            tree("| a | b |\n|---|---|\n| **x** | `y` https://example.com |"),
+            vec![Tree::Table {
+                head: cells(&["a", "b"]),
+                rows: vec![vec![
+                    vec![Tree::Strong(vec![t("x")])],
+                    vec![code("y"), t(" "), link("https://example.com/")]
+                ]],
+            }]
+        );
+    }
+
+    #[test]
+    fn a_short_table_row_is_padded_and_a_long_one_cut() {
+        assert_eq!(
+            tree("a | b | c\n--- | --- | ---\n1 | x\n1 | 2 | 3 | 4"),
+            vec![Tree::Table {
+                head: cells(&["a", "b", "c"]),
+                rows: vec![cells(&["1", "x", ""]), cells(&["1", "2", "3"])],
+            }]
+        );
+    }
+
+    #[test]
+    fn a_named_link_keeps_its_text_and_shows_its_host() {
+        assert_eq!(
+            tree("see [the *docs*](https://example.com/a) now"),
+            vec![
+                t("see "),
+                named(
+                    "https://example.com/a",
+                    vec![t("the "), Tree::Em(vec![t("docs")])],
+                    "example.com"
+                ),
+                t(" now")
+            ]
+        );
+        // The address is stored normalised, and trailing punctuation stays outside.
+        assert_eq!(
+            tree("[x](https://example.com)."),
+            vec![
+                named("https://example.com/", vec![t("x")], "example.com"),
+                t(".")
+            ]
+        );
+        // Balanced parentheses stay in the address.
+        assert_eq!(
+            tree("[x](https://example.com/a_(b))"),
+            vec![named(
+                "https://example.com/a_(b)",
+                vec![t("x")],
+                "example.com"
+            )]
+        );
+        assert!(
+            parse("[x](https://example.com)").links,
+            "bidi controls are stripped around it"
+        );
+    }
+
+    #[test]
+    fn a_named_link_to_an_unsafe_address_stays_literal() {
+        for input in [
+            "[x](javascript:alert(1))",
+            "[x](ftp://example.com)",
+            "[x](https://user:pw@example.com/)",
+            "[x](//example.com)",
+            "[x](example.com)",
+            "[x]()",
+            "[](https://example.com)",
+            "[x](https://example.com",
+        ] {
+            assert!(
+                !tree(input)
+                    .iter()
+                    .any(|p| matches!(p, Tree::NamedLink { .. })),
+                "{input:?}"
+            );
+        }
+        assert_eq!(
+            tree("[x](javascript:alert(1))"),
+            vec![t("[x](javascript:alert(1))")]
+        );
+        assert_eq!(tree("[x](ftp://a.b)"), vec![t("[x](ftp://a.b)")]);
+    }
+
+    /// Review Focus 4: the text is the sender's, the host is not.
+    #[test]
+    fn a_named_link_whose_text_is_an_address_still_shows_the_real_host() {
+        assert_eq!(
+            tree("[https://github.com](https://evil.example/x)"),
+            vec![named(
+                "https://evil.example/x",
+                vec![t("https://github.com")],
+                "evil.example"
+            )]
+        );
+        // Also inside emphasis within the text.
+        let parsed = tree("[**https://github.com**](https://evil.example/)");
+        assert!(matches!(&parsed[0], Tree::NamedLink { host, .. } if host == "evil.example"));
+    }
+
+    #[test]
+    fn a_named_link_href_is_the_address_links_open_takes() {
+        // P10b: `links::open` opens an href only when `safe_link` gives it back unchanged.
+        for input in [
+            "[x](https://example.com)",
+            "[x](HTTPS://Example.COM/a)",
+            "[x](https://\u{430}pple.com)",
+            "[x](mailto:Ada@Example.com)",
+        ] {
+            let parsed = tree(input);
+            let Some(Tree::NamedLink { href, host, .. }) = parsed.first() else {
+                panic!("{input:?} is not a named link: {parsed:?}");
+            };
+            assert_eq!(safe_link(href).as_deref(), Some(href.as_str()), "{input:?}");
+            assert_eq!(link_host(href).as_ref(), Some(host));
+        }
+        let opened = tree("[x](https://example.com)");
+        assert!(
+            matches!(&opened[0], Tree::NamedLink { href, .. } if href == "https://example.com/")
+        );
+    }
+
+    #[test]
+    fn a_non_ascii_host_shows_as_punycode() {
+        assert_eq!(
+            tree("[x](https://\u{430}pple.com/login)"),
+            vec![named(
+                "https://xn--pple-43d.com/login",
+                vec![t("x")],
+                "xn--pple-43d.com"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_mailto_named_link_shows_the_domain() {
+        assert_eq!(
+            tree("[mail me](mailto:ada@example.com)"),
+            vec![named(
+                "mailto:ada@example.com",
+                vec![t("mail me")],
+                "example.com"
+            )]
+        );
+        assert_eq!(
+            link_host("mailto:ada@example.com").as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(link_host("javascript:x"), None);
+    }
+
+    #[test]
+    fn images_and_html_stay_literal() {
+        let parsed = tree("![alt](https://example.com/i.png)");
+        assert!(!parsed.iter().any(|p| matches!(p, Tree::NamedLink { .. })));
+        assert_eq!(
+            tree("![alt](ftp://example.com/i.png)"),
+            vec![t("![alt](ftp://example.com/i.png)")]
+        );
+        assert_eq!(
+            tree("[<b>x</b>](javascript:y) <a href=https://e.example>z</a>"),
+            vec![t(
+                "[<b>x</b>](javascript:y) <a href=https://e.example>z</a>"
+            )]
+        );
+    }
+
+    #[test]
+    fn mixed_and_malformed_blocks_stay_literal() {
+        for input in [
+            "-no space",
+            "*a",
+            "1.x",
+            "1) a",
+            "-",
+            "- ",
+            "####",
+            "|---|---|",
+            "| a |",
+            "[a] (https://example.com)",
+            "[a(https://example.com)",
+        ] {
+            let p = tree(input);
+            assert!(
+                !p.iter()
+                    .any(|p| is_block(p) || matches!(p, Tree::NamedLink { .. })),
+                "{input:?} -> {p:?}"
+            );
+        }
+        // Text between blocks stays.
+        assert_eq!(
+            tree("# h\ntext\n- a\ntext"),
+            vec![
+                heading(1, vec![t("h")]),
+                t("text"),
+                list(false, 1, vec![item(vec![t("a")])]),
+                t("text")
+            ]
+        );
+        // Blocks inside a code fence stay code.
+        assert_eq!(
+            tree("```\n# h\n- a\n```"),
+            vec![Tree::CodeBlock {
+                text: "# h\n- a".into(),
+                lang: None
+            }]
+        );
+    }
+
+    #[test]
+    fn the_new_blocks_stay_out_of_debug() {
+        let body = "# zebra\n- zebra\n  - zebra\n\n| zebra | b |\n|---|---|\n| zebra | [zebra](https://zebra.test) |";
+        let parsed = parse(body);
+        let parts = parse_markdown(body, &|_| unreachable!());
+        for shown in [format!("{parsed:?}"), format!("{parts:?}")] {
+            assert!(
+                !shown.contains("zebra"),
+                "a decrypted text: {} bytes",
+                shown.len()
+            );
+        }
+        assert!(format!("{parsed:?}").contains("Heading"));
+        assert!(format!("{parts:?}").contains("NamedLink"));
+    }
+
+    #[test]
+    fn a_16000_byte_body_parses_in_bounded_work() {
+        let n = 16_000usize;
+        let bound = 64 * n * (n as f64).log2().ceil() as usize;
+        for unit in [
+            "[",
+            "|",
+            "-",
+            "#",
+            "[a](h",
+            "# [|-",
+            "|-\n",
+            "[a](https://x",
+        ] {
+            let body: String = unit.repeat(n / unit.len() + 1).chars().take(n).collect();
+            let before = work();
+            drop(parse(&body));
+            let used = work() - before;
+            assert!(used > 0, "the counter counts: {unit:?}");
+            assert!(used <= bound, "{unit:?}: {used} > {bound}");
+        }
     }
 }
