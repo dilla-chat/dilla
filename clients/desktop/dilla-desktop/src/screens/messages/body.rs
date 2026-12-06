@@ -131,6 +131,12 @@ impl Flow {
         &self.hrefs[usize::from(link) - self.first_link]
     }
 
+    /// The number the next link gets, or `None` past the 16-bit limit: such a link is drawn as plain text, so a click can
+    /// never open a different link than the one shown.
+    fn next_link(&self) -> Option<u16> {
+        u16::try_from(self.first_link + self.hrefs.len()).ok()
+    }
+
     /// The index of a new style. It never wraps: the last slot (65535) is a plain, link-less copy of the style that
     /// found the table full, and every style after that shares it, so no text can take another span's link.
     fn style(&mut self, s: Style) -> u16 {
@@ -205,11 +211,14 @@ fn add_inline(flow: &mut Flow, parts: &[Body], base: Style) {
                 flow.cells.push(Cell::Pad(CODE_PAD, st));
             }
             Body::Link { href } => {
-                let link = (flow.first_link + flow.hrefs.len()) as u16;
-                flow.hrefs.push(href.clone().into());
+                // Past the index limit a link is plain text, never another link's number.
+                let link = flow.next_link();
+                if link.is_some() {
+                    flow.hrefs.push(href.clone().into());
+                }
                 let st = flow.style(Style {
-                    underline: true,
-                    link: Some(link),
+                    underline: link.is_some(),
+                    link,
                     ..base
                 });
                 flow.text(href, st);
@@ -227,11 +236,13 @@ fn add_inline(flow: &mut Flow, parts: &[Body], base: Style) {
                 flow.cells.push(Cell::Pad(MENTION_PAD, st));
             }
             Body::NamedLink { href, text, host } => {
-                let link = (flow.first_link + flow.hrefs.len()) as u16;
-                flow.hrefs.push(href.clone().into());
+                let link = flow.next_link();
+                if link.is_some() {
+                    flow.hrefs.push(href.clone().into());
+                }
                 let st = Style {
-                    underline: true,
-                    link: Some(link),
+                    underline: link.is_some(),
+                    link,
                     ..base
                 };
                 add_inline(flow, text, st);
@@ -999,6 +1010,35 @@ pub fn height_of(parts: &[Body], width: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::screens::messages::markdown::parse_markdown;
+
+    /// A link past the 16-bit index limit is plain text and registers no address (it must not wrap onto link 0).
+    #[test]
+    fn a_link_past_the_index_limit_is_plain_text() {
+        let mut flow = Flow::new(usize::from(u16::MAX));
+        let parts = [
+            Body::Link {
+                href: "https://a.example/".into(),
+            },
+            Body::Link {
+                href: "https://b.example/".into(),
+            },
+            Body::NamedLink {
+                href: "https://c.example/".into(),
+                text: vec![Body::Text("c".into())],
+                host: "c.example".into(),
+            },
+        ];
+        add_inline(&mut flow, &parts, Style::base(color::FG));
+        assert_eq!(
+            flow.hrefs.len(),
+            1,
+            "only the link that fits has an address"
+        );
+        let numbers: Vec<Option<u16>> = flow.styles.iter().map(|s| s.link).collect();
+        assert_eq!(numbers.iter().flatten().count(), 1);
+        assert_eq!(numbers.iter().flatten().next(), Some(&u16::MAX));
+        assert_eq!(flow.href(u16::MAX).as_ref(), "https://a.example/");
+    }
 
     /// Review fix 1: the 16-bit style index saturates in a link-less style instead of wrapping onto an earlier link's.
     #[test]
