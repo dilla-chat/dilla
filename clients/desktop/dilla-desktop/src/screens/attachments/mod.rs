@@ -1264,6 +1264,7 @@ mod tests {
             "expiry is expected, so the muted tone, not the danger one"
         );
         assert_eq!(text, t("history.attachmentExpired"));
+        assert_eq!(text, "This file is no longer available.");
         assert!(!text.contains("E_ATTACHMENT"), "never the raw code");
         // A file that is missing from a row nobody shared keeps the failure line with its code.
         let (other, failed) = card_state_text(Some(&gone), false, false).expect("a state line");

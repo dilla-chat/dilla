@@ -901,7 +901,7 @@ pub static STRINGS: [(&str, &str); 2367] = [
     ("gif.settings.title", "GIFs (Giphy)"),
     ("gif.unavailable", "GIFs aren't available here"),
     ("gif.untitled", "gif"),
-    ("history.attachmentExpired", "This file is no longer available. Shared files are kept for a limited time."),
+    ("history.attachmentExpired", "This file is no longer available."),
     ("history.dmOptIn", "Share this conversation’s history with people added later"),
     ("history.dmOptIn.hint", "History is shared only if everyone here turns this on."),
     ("history.gap", "Some earlier messages weren’t shared"),

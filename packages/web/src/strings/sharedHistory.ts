@@ -3,7 +3,7 @@
 export const sharedHistory = {
   'history.sharedBy': 'Shared by {name}',
   'history.gap': 'Some earlier messages weren’t shared',
-  'history.attachmentExpired': 'This file is no longer available. Shared files are kept for a limited time.',
+  'history.attachmentExpired': 'This file is no longer available.',
   'history.loading': 'Getting earlier messages…',
   'history.setting': 'History for new members',
   'history.setting.off': 'Off',
