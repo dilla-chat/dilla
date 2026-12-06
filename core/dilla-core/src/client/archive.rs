@@ -16,7 +16,7 @@ use super::error::{
 use super::identity::{
     IdentityRecord, Unsealed, decode_phase, load_phase, malformed, open_sealed, ready, seal,
 };
-use super::messages::{STATUS_OK, StoredMessage, insert_message, refold_insert};
+use super::messages::{STATUS_DELETED, STATUS_OK, StoredMessage, insert_message, refold_insert};
 use super::{ClientCore, ClientError, schema};
 use crate::cbor::{CborError, Decoder, Encoder, decode_strict};
 use crate::envelope::Envelope;
@@ -336,8 +336,12 @@ fn blob16(v: Option<Vec<u8>>) -> Result<Option<[u8; 16]>, ()> {
         .transpose()
 }
 
-/// The un-archived live and shared rows, in `(group_id, seq)` order, as many as fit `limit` bytes
-/// of plaintext (at least one, which must fit the largest bucket).
+/// The un-archived rows, in `(group_id, seq)` order, as many as fit `limit` bytes of plaintext (at
+/// least one, which must fit the largest bucket): the shown live and shared rows as content
+/// entries, and the deleted rows (status 2, any provenance) as deletion entries, whose envelope
+/// is null (ruling R55). A deletion entry keeps the row's sender fields as stored (its
+/// `sender_user` may be null) and its original provenance: a restored row's (1) was live in the
+/// archive, so it goes as 0.
 fn take_rows(c: &rusqlite::Connection, limit: usize) -> Result<Vec<Row>, ClientError> {
     let mut stmt = c
         .prepare(
@@ -346,7 +350,13 @@ fn take_rows(c: &rusqlite::Connection, limit: usize) -> Result<Vec<Row>, ClientE
              JOIN app_groups g ON g.group_id = m.group_id \
              WHERE m.archived = 0 AND m.status = 0 AND m.envelope IS NOT NULL \
              AND m.provenance IN (0, 2) AND m.sender_user IS NOT NULL \
-             ORDER BY m.group_id, m.seq",
+             UNION ALL \
+             SELECT m.group_id, g.target_id, m.epoch, m.seq, m.sender_user, m.sender_device, \
+             m.recv_ts, NULL, CASE m.provenance WHEN 2 THEN 2 ELSE 0 END, \
+             CASE m.provenance WHEN 2 THEN m.shared_by END FROM app_messages m \
+             JOIN app_groups g ON g.group_id = m.group_id \
+             WHERE m.archived = 0 AND m.status = 2 \
+             ORDER BY 1, 4",
         )
         .map_err(StorageError::from)?;
     let mut rows = stmt.query([]).map_err(StorageError::from)?;
@@ -364,21 +374,25 @@ fn take_rows(c: &rusqlite::Connection, limit: usize) -> Result<Vec<Row>, ClientE
         };
         let group_id = blob16(get(0)?).map_err(|_| broken())?.ok_or_else(broken)?;
         let channel_id = blob16(get(1)?).map_err(|_| broken())?.ok_or_else(broken)?;
-        let sender_user = blob16(get(4)?).map_err(|_| broken())?.ok_or_else(broken)?;
+        let sender_user = blob16(get(4)?).map_err(|_| broken())?;
         let sender_device = blob16(get(5)?).map_err(|_| broken())?.ok_or_else(broken)?;
-        let envelope = Zeroizing::new(get(7)?.ok_or_else(broken)?);
+        // Null only on a deletion entry: the content arm requires both.
+        let envelope = get(7)?.map(Zeroizing::new);
         let shared_by = blob16(get(9)?).map_err(|_| broken())?;
         let (epoch, seq, recv_ts, provenance) = (int(2)?, int(3)?, int(6)?, int(8)?);
-        let mut e = Encoder::with_capacity(envelope.len() + 128);
+        if (provenance == 2) != shared_by.is_some() {
+            return Err(broken());
+        }
+        let mut e = Encoder::with_capacity(envelope.as_ref().map_or(0, |v| v.len()) + 128);
         e.array(10)
             .bytes(&group_id)
             .bytes(&channel_id)
             .uint(epoch)
             .uint(seq)
-            .bytes(&sender_user)
+            .opt_bytes(sender_user.as_ref().map(<[u8; 16]>::as_slice))
             .bytes(&sender_device)
             .uint(recv_ts)
-            .bytes(&envelope)
+            .opt_bytes(envelope.as_ref().map(|v| v.as_slice()))
             .uint(provenance)
             .opt_bytes(shared_by.as_ref().map(<[u8; 16]>::as_slice));
         let entry = Zeroizing::new(e.into_vec());
@@ -469,28 +483,34 @@ struct Entry<'a> {
     channel_id: [u8; 16],
     epoch: u64,
     seq: u64,
-    sender_user: [u8; 16],
+    /// Null only on a deletion entry, whose row may never have named its user.
+    sender_user: Option<[u8; 16]>,
     sender_device: [u8; 16],
     recv_ts: u64,
-    envelope: &'a [u8],
+    /// The envelope, or `None` on a deletion entry (ruling R55).
+    envelope: Option<&'a [u8]>,
     /// 0 live or 2 shared, as the writer held it.
     provenance: u8,
     shared_by: Option<[u8; 16]>,
 }
 
 /// The strict inverse of one `take_rows` entry. Provenance and `shared_by` agree: 0 with null, 2
-/// with a 16-byte sharer; any other provenance (1 is never archived) is refused.
+/// with a 16-byte sharer; any other provenance (1 is never archived) is refused. A null envelope
+/// is accepted only as a deletion entry, and only a deletion entry may carry a null `sender_user`.
 fn decode_entry<'a>(d: &mut Decoder<'a>) -> Result<Entry<'a>, CborError> {
     d.array(10)?;
     let (group_id, channel_id) = (d.bytes_exact()?, d.bytes_exact()?);
     let (epoch, seq) = (d.uint()?, d.uint()?);
-    let (sender_user, sender_device) = (d.bytes_exact()?, d.bytes_exact()?);
+    let (sender_user, sender_device) = (d.opt_bytes_exact()?, d.bytes_exact()?);
     let recv_ts = d.uint()?;
-    let envelope = d.bytes()?;
+    let envelope = d.opt_bytes()?;
     let provenance = d.uint()?;
     let shared_by = d.opt_bytes_exact()?;
     if seq == 0 || !fits(seq) || !fits(epoch) || !fits(recv_ts) {
         return Err(bad("seq, epoch and recv_ts in range"));
+    }
+    if envelope.is_some() && sender_user.is_none() {
+        return Err(bad("a content entry names its sender"));
     }
     let provenance = match (provenance, shared_by) {
         (0, None) => 0,
@@ -602,18 +622,19 @@ fn restore_entries(
             }
         }
         imported += 1;
+        // A deletion entry shows nothing, so there is no sender to judge.
+        let (Some(_), Some(user)) = (entry.envelope, entry.sender_user) else {
+            continue;
+        };
         // The sender is judged by its user's own signed word on the device: no MLS leaf
         // authenticated a restored row (protocol/06 § Restore).
-        let verdict = if entry.sender_user == rec.user_id {
+        let verdict = if user == rec.user_id {
             super::trust::list_refusal(own_list, &entry.sender_device)
         } else {
-            super::trust::restored_sender_verdict(c, &entry.sender_user, &entry.sender_device)?
+            super::trust::restored_sender_verdict(c, &user, &entry.sender_device)?
         };
         if let Some(code) = verdict {
-            refused.insert(
-                (entry.group_id, entry.sender_user, entry.sender_device),
-                code,
-            );
+            refused.insert((entry.group_id, user, entry.sender_device), code);
         }
     }
     if imported > 0 {
@@ -657,7 +678,10 @@ fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<Fate, St
     if super::removals::is_tombstoned(c, &entry.group_id, entry.seq)? {
         return Ok(Fate::Skipped);
     }
-    let Ok(env) = Envelope::decode(entry.envelope) else {
+    let (Some(envelope), Some(sender_user)) = (entry.envelope, entry.sender_user.as_ref()) else {
+        return restore_deletion(c, entry);
+    };
+    let Ok(env) = Envelope::decode(envelope) else {
         return Ok(Fate::Skipped);
     };
     let Ok(commitment) = env.commitment() else {
@@ -695,7 +719,7 @@ fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<Fate, St
             .and_then(|b| Envelope::decode(b).ok())
             .and_then(|h| h.commitment().ok())
             .is_some_and(|held| held == commitment);
-        let same_sender = user == Some(entry.sender_user)
+        let same_sender = user == Some(*sender_user)
             && device == entry.sender_device
             && u64::try_from(epoch).ok() == Some(entry.epoch);
         if !agrees || !same_sender {
@@ -713,7 +737,7 @@ fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<Fate, St
             &entry.group_id,
             entry.seq,
             &env,
-            &entry.sender_user,
+            sender_user,
             &entry.sender_device,
             None,
         )?;
@@ -728,7 +752,7 @@ fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<Fate, St
             recv_ts: entry.recv_ts,
             status: STATUS_OK,
             reason: "",
-            sender_user: Some(&entry.sender_user),
+            sender_user: Some(sender_user),
             sender_device: &entry.sender_device,
             sender_leaf: None,
             sender_sig_key: None,
@@ -739,7 +763,7 @@ fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<Fate, St
             reply_to: env.reply_to.as_ref().map(MsgId::as_bytes),
             thread_id: env.thread_id.as_ref().map(MsgId::as_bytes),
             body: &env.body,
-            envelope: Some(entry.envelope),
+            envelope: Some(envelope),
             // The instance's tag T is not archived; a report recomputes it at the instance.
             franking_tag: &[0; 32],
             // History, not news: a restored row never counts as a mention.
@@ -762,10 +786,74 @@ fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<Fate, St
         &entry.group_id,
         entry.seq,
         &env,
-        &entry.sender_user,
+        sender_user,
         &entry.sender_device,
         None,
     )?;
+    Ok(Fate::Imported)
+}
+
+/// A deletion entry (ruling R55): the writer's device saw the row deleted or removed. It blanks a
+/// held restored or shared copy and folds again (`Imported`), or stores a deleted marker at an
+/// unheld seq as provenance 1, archived, so older content for that seq meets an equal rank and is
+/// skipped. A live row (live wins), or a row already deleted, is left as it is (`Skipped`).
+fn restore_deletion(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<Fate, StorageError> {
+    use rusqlite::{OptionalExtension, params};
+    let key = params![entry.group_id.as_slice(), entry.seq as i64];
+    let held: Option<(i64, i64, super::messages::FoldShape)> = c
+        .query_row(
+            "SELECT provenance, status, type, msg_id, reply_to FROM app_messages \
+             WHERE group_id = ?1 AND seq = ?2",
+            key,
+            |r| Ok((r.get(0)?, r.get(1)?, (r.get(2)?, r.get(3)?, r.get(4)?))),
+        )
+        .optional()?;
+    match held {
+        Some((provenance, status, shape)) => {
+            if provenance == 0 || status == STATUS_DELETED {
+                return Ok(Fate::Skipped);
+            }
+            c.execute(
+                "UPDATE app_messages SET status = 2, body = '', envelope = NULL, reason = '', \
+                 edit_body = NULL, edit_seq = 0 WHERE group_id = ?1 AND seq = ?2",
+                key,
+            )?;
+            super::search::index_fold(c, &entry.group_id, entry.seq)?;
+            super::messages::refold_shape(c, &entry.group_id, shape)?;
+        }
+        None => {
+            insert_message(
+                c,
+                &StoredMessage {
+                    group_id: &entry.group_id,
+                    seq: entry.seq,
+                    epoch: entry.epoch,
+                    recv_ts: entry.recv_ts,
+                    status: STATUS_DELETED,
+                    reason: "",
+                    sender_user: entry.sender_user.as_ref(),
+                    sender_device: &entry.sender_device,
+                    sender_leaf: None,
+                    sender_sig_key: None,
+                    sender_kind: None,
+                    sender_tier: None,
+                    msg_id: None,
+                    ty: None,
+                    reply_to: None,
+                    thread_id: None,
+                    body: "",
+                    envelope: None,
+                    franking_tag: &[0; 32],
+                    mention: false,
+                },
+            )?;
+            c.execute(
+                "UPDATE app_messages SET provenance = 1, shared_by = NULL, archived = 1 \
+                 WHERE group_id = ?1 AND seq = ?2",
+                key,
+            )?;
+        }
+    }
     Ok(Fate::Imported)
 }
 
@@ -827,7 +915,8 @@ impl ClientCore {
     ///
     /// It takes the un-archived ok rows with an envelope, live (provenance 0) or shared (2), in
     /// `(group_id, seq)` order, as many as fit `max_plain` bytes of plaintext (at most 4 MiB; a
-    /// first row past a smaller budget goes alone). A restored row (provenance 1) is never taken.
+    /// first row past a smaller budget goes alone). A restored row (provenance 1) is never taken as
+    /// content; a deleted row of any provenance not yet archived goes as a deletion entry (R55).
     /// The plaintext is padded to the 64 KiB, 256 KiB, 1 MiB or 4 MiB bucket, so it may exceed a
     /// `max_plain` below a bucket. Each build takes a fresh `chunk_seq`, because the instance keeps
     /// the first bytes stored under one; the rows are marked only by `archive_chunk_uploaded` with
@@ -1208,13 +1297,18 @@ mod decode_tests {
         for (seq, provenance, sharer) in entries {
             entry(&mut list, *seq, *provenance, *sharer);
         }
+        framed(v, list.as_slice(), pad_last, trailing)
+    }
+
+    /// The chunk plaintext around an encoded entry list.
+    fn framed(v: u64, list: &[u8], pad_last: u8, trailing: usize) -> Vec<u8> {
         let encode = |pad: Vec<u8>| {
             let mut e = Encoder::new();
             e.array(6)
                 .uint(v)
                 .bytes(&DEVICE)
                 .uint(1)
-                .raw(list.as_slice())
+                .raw(list)
                 .bytes(&pad)
                 .bytes(&[0; 64]);
             let mut out = e.into_vec();
@@ -1300,5 +1394,40 @@ mod decode_tests {
             "another chunk_seq"
         );
         assert!(!opens(&plain[..plain.len() - 1]), "not a bucket's length");
+    }
+
+    /// One provenance-0 entry at seq 1 whose sender user and envelope are each present or null.
+    fn sparse(user: bool, envelope: bool) -> Vec<u8> {
+        let mut list = Encoder::new();
+        list.array(1)
+            .array(10)
+            .bytes(&[1; 16])
+            .bytes(&[2; 16])
+            .uint(3)
+            .uint(1)
+            .opt_bytes(user.then_some([4; 16].as_slice()))
+            .bytes(&[5; 16])
+            .uint(6)
+            .opt_bytes(envelope.then_some(b"envelope".as_slice()))
+            .uint(0)
+            .null();
+        framed(2, list.as_slice(), 0, 0)
+    }
+
+    /// Ruling R55: a null envelope is accepted only as a deletion entry, which alone may leave its
+    /// sender user null.
+    #[test]
+    fn a_null_envelope_is_only_a_deletion_entry() {
+        for user in [true, false] {
+            let plain = sparse(user, false);
+            let (entries, _, _) = decode_chunk(&plain, &DEVICE, 1).expect("a deletion entry");
+            assert_eq!(entries[0].envelope, None);
+            assert_eq!(entries[0].sender_user, user.then_some([4; 16]));
+        }
+        assert!(opens(&sparse(true, true)), "a content entry");
+        assert!(
+            !opens(&sparse(false, true)),
+            "a content entry with no sender user"
+        );
     }
 }

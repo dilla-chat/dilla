@@ -80,10 +80,10 @@ struct Entry {
     channel_id: [u8; 16],
     epoch: u64,
     seq: u64,
-    sender_user: [u8; 16],
+    sender_user: Option<[u8; 16]>,
     sender_device: [u8; 16],
     recv_ts: u64,
-    envelope: Vec<u8>,
+    envelope: Option<Vec<u8>>,
     provenance: u64,
     shared_by: Option<[u8; 16]>,
 }
@@ -113,10 +113,10 @@ fn chunk_parts(plain: &[u8]) -> Chunk {
                 channel_id: d.bytes_exact()?,
                 epoch: d.uint()?,
                 seq: d.uint()?,
-                sender_user: d.bytes_exact()?,
+                sender_user: d.opt_bytes_exact()?,
                 sender_device: d.bytes_exact()?,
                 recv_ts: d.uint()?,
-                envelope: d.bytes()?.to_vec(),
+                envelope: d.opt_bytes()?.map(<[u8]>::to_vec),
                 provenance: d.uint()?,
                 shared_by: d.opt_bytes_exact()?,
             });
@@ -226,10 +226,10 @@ fn a_chunk_round_trips_and_carries_provenance() {
                 channel_id: CHANNEL,
                 epoch: 3,
                 seq: 1,
-                sender_user: PEER,
+                sender_user: Some(PEER),
                 sender_device: PEER_DEVICE,
                 recv_ts: 1_001,
-                envelope: vec![1; 40],
+                envelope: Some(vec![1; 40]),
                 provenance: 0,
                 shared_by: None,
             },
@@ -238,10 +238,10 @@ fn a_chunk_round_trips_and_carries_provenance() {
                 channel_id: CHANNEL,
                 epoch: 3,
                 seq: 2,
-                sender_user: PEER,
+                sender_user: Some(PEER),
                 sender_device: PEER_DEVICE,
                 recv_ts: 1_002,
-                envelope: vec![2; 50],
+                envelope: Some(vec![2; 50]),
                 provenance: 2,
                 shared_by: Some(SHARER),
             },
@@ -1758,8 +1758,12 @@ fn a_deletion_blanks_a_restored_copy_on_both_paths() {
     restore_into(&mut alice, &mut w, deleted, pair, "archived deletion");
     alice.sync(&relay);
     assert_blanked(&alice, deleted, "archived deletion");
-    // Op 21 on a restored copy the relay never served.
-    restore_into(&mut alice, &mut w, 100, pair, "reported deletion");
+    // Op 21 on a restored copy the relay never served. The chunk also carries the deletion just
+    // made (ruling R55), which meets the blanked row and is skipped.
+    assert_eq!(
+        archive_into(&mut alice, &mut w, 100, pair, "reported deletion"),
+        (1, 1, 0, None)
+    );
     alice.core.message_deleted(&MLS_GROUP, 100).expect("op 21");
     assert_blanked(&alice, 100, "reported deletion");
 }
@@ -2083,4 +2087,141 @@ fn a_shared_edit_leaves_a_live_target_unchanged() {
 #[test]
 fn an_archive_edit_leaves_a_live_target_unchanged() {
     edit_onto_live_target(0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ruling R55: deletions travel in the archive.
+
+/// A deleted row as catch-up stores it for a seq never held: no user, no envelope.
+fn put_deleted_marker(core: &Core, seq: u64) {
+    core.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_messages (group_id, seq, epoch, recv_ts, status, sender_device, \
+             body, franking_tag) VALUES (?1, ?2, 3, ?3, 2, ?4, '', x'00')",
+            rusqlite::params![
+                GROUP.as_slice(),
+                seq as i64,
+                (1_000 + seq) as i64,
+                PEER_DEVICE.as_slice()
+            ],
+        )
+        .expect("marker row");
+}
+
+/// The entries of the chunk `w` listed last, as `core` wrote it.
+fn last_entries(core: &Core, key: &[u8; 32], w: &Writer, stored: &[u8]) -> Vec<Entry> {
+    let seq = w.list.last().expect("a chunk").1;
+    chunk_parts(&open(key, &chunk_aad(&core.device, seq), stored)).entries
+}
+
+#[test]
+fn a_deletion_after_archiving_travels_in_a_later_chunk() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    let key = kb(&rk);
+    add_group(&a);
+    let sender = (PEER, PEER_DEVICE);
+    let first = env(1, EnvelopeType::Message, None, "first comet");
+    put_message(&a, &GROUP, 1, sender, &first, 0, None);
+    // A deletion that reached this device before its first archive.
+    put_deleted_marker(&a, 2);
+    let mut w = Writer::new();
+    let (stored, _) = w.chunk(&mut a);
+    let entries = last_entries(&a, &key, &w, &stored);
+    assert_eq!(entries.len(), 2);
+    assert!(entries[0].envelope.is_some());
+    assert_eq!(
+        (
+            entries[1].seq,
+            entries[1].sender_user,
+            entries[1].sender_device,
+            entries[1].envelope.clone(),
+            entries[1].provenance
+        ),
+        (2, None, PEER_DEVICE, None, 0),
+        "a deletion entry, its sender fields as stored"
+    );
+    // The archived row is deleted afterwards (op 21): its deletion goes in the next chunk.
+    a.core.message_deleted(&GROUP, 1).expect("op 21");
+    let (stored, _) = w.chunk(&mut a);
+    let entries = last_entries(&a, &key, &w, &stored);
+    assert_eq!(
+        entries
+            .iter()
+            .map(|e| (e.seq, e.sender_user, e.envelope.clone(), e.provenance))
+            .collect::<Vec<_>>(),
+        [(1, Some(PEER), None, 0)]
+    );
+    assert_eq!(
+        a.core.archive_chunk_build(4 << 20).expect("build"),
+        None,
+        "taken once"
+    );
+}
+
+/// Content archived in chunk 1, its deletion in chunk 2: `(writer, rk, w, chunk 1, chunk 2)`.
+type Deleted = (
+    Core,
+    String,
+    Writer,
+    (Vec<u8>, [u8; 32]),
+    (Vec<u8>, [u8; 32]),
+);
+
+fn deleted_after_archiving() -> Deleted {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let first = env(1, EnvelopeType::Message, None, "first comet");
+    put_message(&a, &GROUP, 1, (PEER, PEER_DEVICE), &first, 0, None);
+    let mut w = Writer::new();
+    let content = w.chunk(&mut a);
+    a.core.message_deleted(&GROUP, 1).expect("op 21");
+    let deletion = w.chunk(&mut a);
+    (a, rk, w, content, deletion)
+}
+
+fn assert_restored_deleted(core: &mut Core) {
+    let row = held_row(core, &GROUP, 1).expect("row");
+    assert_eq!(
+        (row.status, row.body.as_str(), row.provenance, row.archived),
+        (2, "", 1, 1)
+    );
+    assert_eq!(
+        core.core
+            .search(2, None, "first comet", None, 50)
+            .expect("search"),
+        [0x80]
+    );
+    assert_eq!(
+        core.core.archive_chunk_build(4 << 20).expect("build"),
+        None,
+        "a restored deletion is not archived again"
+    );
+}
+
+#[test]
+fn a_restored_deletion_hides_the_older_content() {
+    let (a, rk, w, (content, content_blob), (deletion, deletion_blob)) = deleted_after_archiving();
+    // Newest chunk first: the deletion's marker holds the seq at the archive's rank.
+    let mut b = restorer(&a, &rk, &w);
+    assert_eq!(import(&mut b, &deletion, &deletion_blob), (1, 0, 0, None));
+    assert_eq!(import(&mut b, &content, &content_blob), (0, 1, 0, None));
+    assert_restored_deleted(&mut b);
+    // Oldest first: the deletion blanks the restored content.
+    let mut c = restorer(&a, &rk, &w);
+    assert_eq!(import(&mut c, &content, &content_blob), (1, 0, 0, None));
+    assert_eq!(import(&mut c, &deletion, &deletion_blob), (1, 0, 0, None));
+    assert_restored_deleted(&mut c);
+}
+
+#[test]
+fn a_deletion_entry_never_touches_a_live_row() {
+    let (a, rk, w, _, (deletion, deletion_blob)) = deleted_after_archiving();
+    let mut b = restorer(&a, &rk, &w);
+    let lived = env(1, EnvelopeType::Message, None, "lived comet");
+    put_message(&b, &GROUP, 1, (PEER, PEER_DEVICE), &lived, 0, None);
+    let before = held_row(&b, &GROUP, 1);
+    assert_eq!(import(&mut b, &deletion, &deletion_blob), (0, 1, 0, None));
+    assert_eq!(held_row(&b, &GROUP, 1), before, "live wins");
 }

@@ -331,10 +331,10 @@ entry = CBOR [
   channel_id,     ; bstr 16: the channel (the group's target)
   epoch,          ; uint
   seq,            ; uint: the delivery seq in the group
-  sender_user,    ; bstr 16
+  sender_user,    ; bstr 16, or null on a deletion entry whose row never named its user
   sender_device,  ; bstr 16
   recv_ts,        ; uint: when the instance received it
-  envelope,       ; bstr: the 04 envelope CBOR, with k_f
+  envelope,       ; bstr: the 04 envelope CBOR, with k_f; null: a deletion entry
   provenance,     ; uint: 0 live, 2 shared (see Provenance)
   shared_by       ; bstr 16: the sharer's user id when provenance = 2; null otherwise
 ]
@@ -379,7 +379,18 @@ uploaded chunk of its own carries yet, whose provenance is live or shared, up to
 first bytes stored under one; its rows count as archived once a manifest listing that chunk is
 accepted. The device keeps the last chunk's rows in its store, so that confirmation survives a
 restart; a chunk built again before it (after a crash) may repeat rows, which a restore merges.
-A row with no `sender_user` (stored by a legacy release) is never archived. A row whose stored
+A row with no `sender_user` (stored by a legacy release) is never archived as content.
+
+**Deletion entries.** Chunks are immutable, and a new device's catch-up starts at its join point,
+so a deletion that reached the instance after a row was archived would otherwise never reach a
+restore. A row deleted or removed on the writing device (status deleted, any provenance) is
+therefore taken as a deletion entry: its envelope is null, its sender fields are as the row
+stores them (`sender_user` may be null), and its provenance is the original one (a restored row's
+goes as 0, since it was live in the archive; a shared row's stays 2 with its `shared_by`). A row
+whose content was archived becomes un-archived again when this device deletes or removes it, so
+its deletion goes into a later chunk; a deleted row that was never archived goes as a deletion
+entry the first time. A null envelope is accepted only as a deletion entry, and only a deletion
+entry may carry a null `sender_user`. A row whose stored
 values are malformed stops archiving (fail closed) until it is repaired, and so does a single row
 that fits no bucket exactly.
 
@@ -473,8 +484,8 @@ fails:
 
 **Merging.** An entry whose group the reader does not hold is counted in `unheld_group`: nothing
 is stored, and importing the chunk again after joining the group takes it. An entry is skipped
-(`skipped`) when the group's channel is not the entry's, when a removal took its `(group_id, seq)`
-(`04-messages.md`: a removed message is never restored), when its envelope does not decode
+(`skipped`) when the group's channel is not the entry's, when a moderator's removal took its `(group_id, seq)`
+(its tombstone is held: a removed message is never restored), when its envelope does not decode
 strictly, or when a row of equal or higher rank is held at its `(group_id, seq)`. Live (0) beats archive (1), which beats shared (2);
 an equal or lower rank never replaces a row. A restored entry is stored as provenance 1, or keeps
 2 (and its `shared_by`) when it was shared: restoring never raises trust. The only replacement is
@@ -483,13 +494,17 @@ each envelope and its `k_f` is the same and the held row names the entry's `send
 `sender_device` and `epoch` (else the entry is skipped). A live row delivered later replaces a
 restored or shared copy at its seq only when it was decrypted and authenticated (a member's row
 validated against its MLS leaf, or this device's own upload); a pruned row or a row that failed
-brings no content to trust, so the copy stays, with its provenance. Deletion wins at every rank: a
+brings no content to trust, so the copy stays, with its provenance. Deletion wins at every rank
+(as in `04-envelope-and-franking.md` § Semantics, "Delete wins"): a
 sender's deletion (delivered in catch-up or reported by the server) and a moderator's removal (its
 tombstone, or a live row arriving at a removed seq) blank a restored or shared copy as they blank a
 live row. A live row held for its sender's list that a kept copy keeps out records no pending
 evidence, so the copy is never released as live. A replaced or blanked copy's fold target is
-folded again. Restored rows are marked archived, so they are never archived
-again, and folded as they land, in any order (an edit or a delete may arrive before its target).
+folded again. A deletion entry blanks a held restored or shared copy at its seq and folds again,
+or, at a seq not held, stores a deleted marker as provenance 1: content for that seq from an older
+chunk then meets an equal rank and is skipped, so the deletion holds in either import order. It
+never touches a live row, and a row already deleted stays as it is (both `skipped`). Restored rows
+are marked archived, so they are never archived again, and folded as they land, in any order (an edit or a delete may arrive before its target).
 A fold row (an edit, delete, reaction or pin) counts only when it is at least as trusted as its
 target (its provenance number at most the target's): restored or shared history never changes a
 live row, and shared history never changes a restored one. With the target not yet held, a delete

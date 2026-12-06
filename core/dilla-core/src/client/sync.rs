@@ -202,7 +202,8 @@ fn apply_message(
         // A sender's deletion wins over any provenance, as `message_deleted` (op 21) does
         // (protocol/04, "Delete wins").
         let changed = c.execute(
-            "UPDATE app_messages SET status=2,body='',envelope=NULL,reason='' \
+            "UPDATE app_messages SET status=2,body='',envelope=NULL,reason='', \
+             archived=CASE WHEN status=2 THEN archived ELSE 0 END \
              WHERE group_id=?1 AND seq=?2",
             params![id.as_slice(), row.seq as i64],
         )?;
@@ -706,7 +707,7 @@ impl ClientCore {
         }
         let (changed, proposals): (usize, i64) = self.write(|_, u| Ok(u.with_conn(|c| {
             let stored = stored_kind(c, id, seq)?;
-            let changed = c.execute("UPDATE app_messages SET status=2,body='',envelope=NULL,reason='' WHERE group_id=?1 AND seq=?2 AND status<>2", params![id.as_slice(), seq_i])?;
+            let changed = c.execute("UPDATE app_messages SET status=2,body='',envelope=NULL,reason='',archived=0 WHERE group_id=?1 AND seq=?2 AND status<>2", params![id.as_slice(), seq_i])?;
             if changed > 0 {
                 super::bot_events::suppress_source(c, id, seq_i)?;
             }
@@ -972,7 +973,7 @@ impl ClientCore {
                                             };
                                             insert_message(c, &marker)?;
                                             if r.envelope.kind.as_u8() == 0 {
-                                                c.execute("UPDATE app_messages SET body='',envelope=NULL,status=2,reason='' WHERE group_id=?1 AND reply_to=?2 AND type=1",
+                                                c.execute("UPDATE app_messages SET body='',envelope=NULL,status=2,reason='',archived=CASE WHEN status=2 THEN archived ELSE 0 END WHERE group_id=?1 AND reply_to=?2 AND type=1",
                                                     params![id.as_slice(), r.envelope.msg_id.as_bytes().as_slice()])?;
                                             }
                                         } else {

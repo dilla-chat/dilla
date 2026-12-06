@@ -242,10 +242,10 @@ pub(super) fn ingest(
                         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     ).optional()?;
                     if let Some((Some(0), Some(msg_id), _)) = stored.as_ref() {
-                        c.execute("UPDATE app_messages SET body='',envelope=NULL,status=2,reason='' WHERE group_id=?1 AND reply_to=?2 AND type=1",
+                        c.execute("UPDATE app_messages SET body='',envelope=NULL,status=2,reason='',archived=CASE WHEN status=2 THEN archived ELSE 0 END WHERE group_id=?1 AND reply_to=?2 AND type=1",
                             params![group_id.as_slice(), msg_id])?;
                     }
-                    c.execute("UPDATE app_messages SET status=2,body='',edit_body=NULL,edit_seq=0,envelope=NULL,reason='' WHERE group_id=?1 AND seq=?2",
+                    c.execute("UPDATE app_messages SET status=2,body='',edit_body=NULL,edit_seq=0,envelope=NULL,reason='',archived=CASE WHEN status=2 THEN archived ELSE 0 END WHERE group_id=?1 AND seq=?2",
                         params![group_id.as_slice(), target])?;
                     c.execute("DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2", params![group_id.as_slice(), target])?;
                     super::bot_events::suppress_source(c, group_id, target)?;

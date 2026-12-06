@@ -252,7 +252,7 @@ pub(super) struct StoredMessage<'a> {
     pub mention: bool,
 }
 /// The fold shape `(type, msg_id, reply_to)` of a row.
-type FoldShape = (Option<i64>, Option<[u8; 16]>, Option<[u8; 16]>);
+pub(super) type FoldShape = (Option<i64>, Option<[u8; 16]>, Option<[u8; 16]>);
 
 /// Stores a row as delivered live (provenance 0). Live beats archive and shared (protocol/06
 /// § Restore), but only a live row that was decrypted and authenticated replaces a restored or
@@ -260,7 +260,7 @@ type FoldShape = (Option<i64>, Option<[u8; 16]>, Option<[u8; 16]>);
 /// (a member's row, validated against its leaf, or this device's own adopted upload). A marker, a
 /// pruned row or a row that failed brings no content to trust and keeps the copy and its
 /// provenance (rulings R50, security review #4). A deletion or removal marker (status 2) always
-/// wins: it only lowers trust, so it blanks the copy in place (ruling R54). A replaced or blanked
+/// wins: it only lowers trust, so it blanks the copy in place (ruling R54) and un-archives it, so the deletion travels in the next chunk (R55). A replaced or blanked
 /// copy's fold target is refolded. Answers whether the live row was stored.
 pub(super) fn insert_message(
     c: &rusqlite::Connection,
@@ -280,7 +280,9 @@ pub(super) fn insert_message(
             if m.status == STATUS_DELETED {
                 c.execute(
                     "UPDATE app_messages SET status=2,body='',envelope=NULL,reason='', \
-                     edit_body=NULL,edit_seq=0 WHERE group_id=?1 AND seq=?2",
+                     edit_body=NULL,edit_seq=0, \
+                     archived=CASE WHEN status=2 THEN archived ELSE 0 END \
+                     WHERE group_id=?1 AND seq=?2",
                     key,
                 )?;
                 super::search::index_fold(c, m.group_id, m.seq)?;
@@ -329,7 +331,7 @@ pub(super) fn insert_message(
 }
 
 /// Refolds the target of a row of this shape in full, and indexes it again.
-fn refold_shape(
+pub(super) fn refold_shape(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
     (ty, msg_id, reply_to): FoldShape,

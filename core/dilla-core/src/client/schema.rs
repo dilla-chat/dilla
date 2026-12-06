@@ -163,8 +163,9 @@ pub(super) const ARCHIVE_V1: &str = "archive_v1";
 /// - `app_messages.provenance` (`ARCHIVE_COLUMNS`): 0 live, 1 restored from the archive, 2 shared
 ///   by another member; `shared_by` the sharer's user id of a provenance-2 row, else NULL;
 ///   `archived` 1 once a chunk carrying the row was uploaded (`archive_chunk_uploaded`) or the row
-///   came from the archive. Added once (meta `archive_v1`) with the partial index of the rows the
-///   archive writer still has to take.
+///   came from the archive; a row this device deletes or removes after its content was archived
+///   is un-archived again, so its deletion travels (ruling R55). Added once (meta `archive_v1`)
+///   with the partial indexes of the rows the archive writer still has to take.
 /// - `app_sync_applied` (`ACCOUNT_RECORD_SCHEMA`): the keys of synced settings that became
 ///   applicable outside a merge, drained by `account_sync_take_applied` with the value each holds
 ///   then. The `app_groups_known_*_v2` triggers (dropped and created again at every open, so a
@@ -724,12 +725,17 @@ const ARCHIVE_COLUMNS: [(&str, &str); 3] = [
 const ARCHIVE_INDEX: &str = "CREATE INDEX IF NOT EXISTS app_messages_unarchived \
      ON app_messages (group_id, seq) WHERE archived = 0 AND status = 0 AND envelope IS NOT NULL;";
 
+/// The deleted rows the archive writer still has to take as deletion entries (ruling R55).
+const ARCHIVE_DELETED_INDEX: &str = "CREATE INDEX IF NOT EXISTS app_messages_unarchived_deleted \
+     ON app_messages (group_id, seq) WHERE archived = 0 AND status = 2;";
+
 /// Adds the archive columns and their index once (meta `archive_v1`). Additive, with no schema
 /// bump: an older client ignores them, and every row it stores is live and un-archived, as the
-/// defaults say. Every row already held is live, so it goes into the archive.
+/// defaults say. Every row already held is live, so it goes into the archive. The index of
+/// deleted rows is added at every open (`IF NOT EXISTS`), so a store seeded before it takes it.
 fn seed_archive(c: &rusqlite::Connection) -> Result<(), StorageError> {
     if meta_get(c, ARCHIVE_V1)?.is_some() {
-        return Ok(());
+        return c.execute_batch(ARCHIVE_DELETED_INDEX).map_err(Into::into);
     }
     for (name, sql) in ARCHIVE_COLUMNS {
         if !has_column(c, "app_messages", name)? {
@@ -737,6 +743,7 @@ fn seed_archive(c: &rusqlite::Connection) -> Result<(), StorageError> {
         }
     }
     c.execute_batch(ARCHIVE_INDEX)?;
+    c.execute_batch(ARCHIVE_DELETED_INDEX)?;
     meta_put(c, ARCHIVE_V1, &[1])
 }
 
