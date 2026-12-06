@@ -156,7 +156,8 @@ pub(super) const TIMELINE_SELECT: &str = "SELECT m.seq,m.epoch,m.recv_ts,m.statu
      WHERE s.group_id=m.group_id AND s.thread_id=m.msg_id AND s.type=0 AND s.seq>m.seq AND s.status=0) ELSE 0 END, \
      CASE WHEN m.type=0 AND m.thread_id IS NULL AND NOT EXISTS (SELECT 1 FROM app_messages f INDEXED BY app_messages_by_msg \
      WHERE f.group_id=m.group_id AND f.msg_id=m.msg_id AND f.type=0 AND f.seq<m.seq) THEN (SELECT MAX(s.recv_ts) FROM app_messages s INDEXED BY app_messages_by_thread \
-     WHERE s.group_id=m.group_id AND s.thread_id=m.msg_id AND s.type=0 AND s.seq>m.seq AND s.status=0) END \
+     WHERE s.group_id=m.group_id AND s.thread_id=m.msg_id AND s.type=0 AND s.seq>m.seq AND s.status=0) END, \
+     m.provenance,m.shared_by \
      FROM app_messages m ";
 
 /// `m.thread_id` names a held root before `m`: the first type-0 row with that msg id (in the
@@ -251,10 +252,47 @@ pub(super) struct StoredMessage<'a> {
     pub franking_tag: &'a [u8; 32],
     pub mention: bool,
 }
+/// The fold shape `(type, msg_id, reply_to)` of a row.
+pub(super) type FoldShape = (Option<i64>, Option<[u8; 16]>, Option<[u8; 16]>);
+
+/// Stores a row as delivered live (provenance 0). Live beats archive and shared (protocol/06
+/// § Restore), but only a live row that was decrypted and authenticated replaces a restored or
+/// shared copy held at the same `(group_id, seq)`: status ok with the kind its MLS credential gave
+/// (a member's row, validated against its leaf, or this device's own adopted upload). A marker, a
+/// pruned row or a row that failed brings no content to trust and keeps the copy and its
+/// provenance (rulings R50, security review #4). A deletion or removal marker (status 2) always
+/// wins: it only lowers trust, so it blanks the copy in place (ruling R54) and un-archives it, so the deletion travels in the next chunk (R55). A replaced or blanked
+/// copy's fold target is refolded. Answers whether the live row was stored.
 pub(super) fn insert_message(
     c: &rusqlite::Connection,
     m: &StoredMessage<'_>,
-) -> Result<(), StorageError> {
+) -> Result<bool, StorageError> {
+    let key = params![m.group_id.as_slice(), m.seq as i64];
+    let replaced: Option<FoldShape> = c
+        .query_row(
+            "SELECT type,msg_id,reply_to FROM app_messages WHERE group_id=?1 AND seq=?2 \
+             AND provenance<>0",
+            key,
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    if let Some(shape) = replaced {
+        if !(m.status == STATUS_OK && m.sender_kind.is_some()) {
+            if m.status == STATUS_DELETED {
+                c.execute(
+                    "UPDATE app_messages SET status=2,body='',envelope=NULL,reason='', \
+                     edit_body=NULL,edit_seq=0, \
+                     archived=CASE WHEN status=2 THEN archived ELSE 0 END \
+                     WHERE group_id=?1 AND seq=?2",
+                    key,
+                )?;
+                super::search::index_fold(c, m.group_id, m.seq)?;
+                refold_shape(c, m.group_id, shape)?;
+            }
+            return Ok(false);
+        }
+        c.execute("DELETE FROM app_messages WHERE group_id=?1 AND seq=?2", key)?;
+    }
     c.execute(
         "INSERT INTO app_messages \
          (group_id,seq,epoch,recv_ts,status,reason,sender_user,sender_device, \
@@ -287,6 +325,24 @@ pub(super) fn insert_message(
         ],
     )?;
     super::search::index_fold(c, m.group_id, m.seq)?;
+    if let Some(shape) = replaced {
+        refold_shape(c, m.group_id, shape)?;
+    }
+    Ok(true)
+}
+
+/// Refolds the target of a row of this shape in full, and indexes it again.
+pub(super) fn refold_shape(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    (ty, msg_id, reply_to): FoldShape,
+) -> Result<(), StorageError> {
+    if let Some(target) = fold::target_of(ty, msg_id, reply_to) {
+        fold::refold(c, group_id, &target, &fold::FoldScope::Full, None, None)?;
+        if let Some(row) = fold::resolve(c, group_id, &target)? {
+            super::search::index_fold(c, group_id, row.seq)?;
+        }
+    }
     Ok(())
 }
 
@@ -941,7 +997,7 @@ impl ClientCore {
                  COALESCE((SELECT t.last_read_seq FROM app_thread_read_state t \
                            WHERE t.group_id = m.group_id AND t.root = m.thread_id), 0) AS lr \
                  FROM app_messages m WHERE m.group_id = ?1 AND m.status = 0 AND m.type = 0 AND {thread} \
-                 AND m.sender_user <> ?2 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > lr GROUP BY m.thread_id ORDER BY m.thread_id"
+                 AND m.sender_user <> ?2 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > lr AND m.provenance = 0 GROUP BY m.thread_id ORDER BY m.thread_id"
             ))?;
             stmt.query_map(params![id.as_slice(), own.user_id.as_slice()], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
@@ -1014,6 +1070,8 @@ struct RawRow {
     thread_id: Option<[u8; 16]>,
     thread_count: i64,
     thread_last: Option<i64>,
+    provenance: i64,
+    shared_by: Option<[u8; 16]>,
 }
 
 /// The views of a `timeline_select!` query's rows, in the query's order: one non-generic
@@ -1050,6 +1108,8 @@ fn timeline_views(
             thread_id: r.get(18)?,
             thread_count: r.get(19)?,
             thread_last: r.get(20)?,
+            provenance: r.get(21)?,
+            shared_by: r.get(22)?,
         })
     })?;
     let raw: Vec<RawRow> = it.collect::<Result<_, _>>()?;
@@ -1058,7 +1118,7 @@ fn timeline_views(
         .collect()
 }
 
-/// The 19-element view of one stored row: the folded body, the reply reference, reactions, the
+/// The 21-element view of one stored row: the folded body, the reply reference, reactions, the
 /// pin flag, attachment summaries and, on a held thread root with a shown reply, its summary.
 fn view_of(
     c: &rusqlite::Connection,
@@ -1169,6 +1229,9 @@ fn view_of(
         attachments,
         mention: r.mention != 0,
         thread,
+        provenance: r.provenance.clamp(0, 2) as u64,
+        // Only a shared row names its sharer (ruling R56).
+        shared_by: r.shared_by.filter(|_| r.provenance == 2),
     })
 }
 
@@ -2352,7 +2415,7 @@ impl ClientCore {
     /// web3.7 (R25): `[root_row|null, [row…]]`. The root row is the held type-0 root of `root`
     /// (one without a `thread_id`), else null; the rows are the type-0 rows whose `thread_id` is
     /// `root`, newest first, below `before_seq` (0 = from the newest), at most `limit` (1..=200).
-    /// Both in the 19-element timeline shape.
+    /// Both in the 21-element timeline shape.
     pub fn thread_timeline(
         &self,
         id: &[u8; 16],
@@ -2674,22 +2737,24 @@ impl ClientCore {
 
 /// [`ClientCore::activity`]'s statement: per joined or resyncing group, the unread top-level rows, the unread mentions
 /// (top level against the group marker, plus each thread's against its own marker), and the newest unread row.
+/// Only live rows are unread: restored or shared history (provenance 1 or 2) is history, not news, and is never a
+/// mention either (it is stored with `mention = 0`).
 pub(super) fn activity_sql() -> String {
     let top = format!("(m.thread_id IS NULL OR NOT {HELD_ROOT})");
     let thread = format!("(m.thread_id IS NOT NULL AND {HELD_ROOT})");
     format!(
         "SELECT g.group_id, \
                  (SELECT COUNT(*) FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
-                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > COALESCE(r.last_read_seq, 0)), \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > COALESCE(r.last_read_seq, 0) AND m.provenance = 0), \
                  (SELECT COUNT(*) FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
                     AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > COALESCE(r.last_read_seq, 0) AND m.mention = 1) \
                  + (SELECT COUNT(*) FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {thread} \
                     AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.mention = 1 AND m.seq > COALESCE((SELECT t.last_read_seq \
                     FROM app_thread_read_state t WHERE t.group_id = m.group_id AND t.root = m.thread_id), 0)), \
                  COALESCE((SELECT m.seq FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
-                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > COALESCE(r.last_read_seq, 0) ORDER BY m.seq DESC LIMIT 1), 0), \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > COALESCE(r.last_read_seq, 0) AND m.provenance = 0 ORDER BY m.seq DESC LIMIT 1), 0), \
                  COALESCE((SELECT m.recv_ts FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
-                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > COALESCE(r.last_read_seq, 0) ORDER BY m.seq DESC LIMIT 1), 0), \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > COALESCE(r.last_read_seq, 0) AND m.provenance = 0 ORDER BY m.seq DESC LIMIT 1), 0), \
                  COALESCE(r.last_read_seq, 0) \
                  FROM app_groups g LEFT JOIN app_read_state r ON r.group_id = g.group_id \
                  WHERE g.state IN (2, 3) ORDER BY g.group_id"

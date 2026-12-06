@@ -285,9 +285,65 @@ impl crate::account::sync::SyncSink for AccountSyncSink {
     }
 }
 
+/// What the history archive's restore ([`crate::account::archive::run_restore`]) needs of the client: the groups this
+/// device holds, every group's timeline read again once restored rows were stored, and the app state's restore slice.
+pub(crate) struct RestoreTo {
+    inner: Weak<Inner>,
+}
+
+impl RestoreTo {
+    pub(crate) fn new(inner: &Arc<Inner>) -> Self {
+        Self {
+            inner: Arc::downgrade(inner),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::account::archive::RestoreSink for RestoreTo {
+    async fn groups(&self) -> std::collections::BTreeSet<[u8; 16]> {
+        let Some(inner) = self.inner.upgrade() else {
+            return std::collections::BTreeSet::new();
+        };
+        let engine = inner.engine().clone();
+        drop(inner);
+        engine
+            .groups()
+            .await
+            .into_iter()
+            .map(|g| g.group_id)
+            .collect()
+    }
+
+    async fn restored(&self) {
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        for row in inner.engine().groups().await {
+            inner.reread(row.group_id);
+        }
+    }
+
+    fn publish(&self, state: crate::state::restore::RestoreState) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.publish(move |s| s.restore = state);
+        }
+    }
+
+    fn ended(&self) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.upkeep.restore_ran();
+        }
+    }
+}
+
 impl SyncHooks for Hooks {
     fn group_changed(&self, group: [u8; 16]) {
         let _ = self.tx.send(Update::Group(group));
+        // A restore whose chunks wait for a group this device did not hold looks again (Part C wave 3).
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            inner.upkeep.restore_nudge();
+        }
         // A group seen for the first time may be the channel a synced mute waits for.
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
             crate::features::sync::group_seen(&inner, group);
@@ -610,6 +666,7 @@ impl Client {
             user_id,
             device_id,
         );
+        upkeep.set_data_dir(cfg.data_dir.clone());
         let self_removed = Arc::new(Mutex::new(SelfRemoved::default()));
         let initial = AppState {
             account: crate::state::AccountState {
@@ -724,6 +781,25 @@ impl Client {
                 }
             },
         ));
+        // The history archive's usage in the app state (Part C wave 3), on every change of it.
+        let archived = Arc::downgrade(&inner);
+        let mut reports = inner.upkeep.archive_reports();
+        runtime.spawn(async move {
+            let mut last = None;
+            loop {
+                let usage = reports.borrow_and_update().usage;
+                if last != Some(usage) {
+                    last = Some(usage);
+                    match archived.upgrade() {
+                        Some(inner) => inner.publish(move |s| s.archive_usage = usage),
+                        None => return,
+                    }
+                }
+                if reports.changed().await.is_err() {
+                    return;
+                }
+            }
+        });
         if !owed {
             let _enter = runtime.enter();
             link.connect();
@@ -972,6 +1048,37 @@ impl Client {
     #[cfg(feature = "testing")]
     pub fn sync_reports(&self) -> watch::Receiver<crate::state::account::SyncReport> {
         self.inner.upkeep.sync_reports()
+    }
+
+    /// Feature `testing`: the history archive writer's counters, as they change.
+    #[cfg(feature = "testing")]
+    pub fn archive_reports(&self) -> watch::Receiver<crate::state::restore::ArchiveReport> {
+        self.inner.upkeep.archive_reports()
+    }
+
+    /// Feature `testing`: every upload tick with a new entry uploads an archive chunk (`true`), or the writer follows
+    /// its cadence, 1 MiB or 24 hours (`false`, the default).
+    #[cfg(feature = "testing")]
+    pub fn archive_flush_every_tick(&self, on: bool) {
+        self.inner.upkeep.archive_cadence().set_flush(on);
+    }
+
+    /// Feature `testing`: the archive writer's clock runs `secs` further ahead.
+    #[cfg(feature = "testing")]
+    pub fn archive_clock_skip(&self, secs: u64) {
+        self.inner.upkeep.archive_cadence().skip(secs);
+    }
+
+    /// Feature `testing`: attempts at a whole history restore that ended, finished or failed, as they do.
+    #[cfg(feature = "testing")]
+    pub fn restore_runs(&self) -> watch::Receiver<u64> {
+        self.inner.upkeep.restore_runs()
+    }
+
+    /// Feature `testing`: whether this device still owes a history restore.
+    #[cfg(feature = "testing")]
+    pub fn restore_owed(&self) -> bool {
+        self.inner.upkeep.restore_owed()
     }
 
     /// Feature `testing`: an upload pass of the account record now, as the tick would run it.

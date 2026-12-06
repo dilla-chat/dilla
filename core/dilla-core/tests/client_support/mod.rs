@@ -301,7 +301,8 @@ pub struct AttachmentSummary {
     pub name: String,
 }
 
-/// The row of L-CORE-34 (web-2b task 2), 19 elements since web3.7: the 19th is the thread summary.
+/// The row of L-CORE-34 (web-2b task 2), 21 elements since ruling R56: the 19th is the thread summary (web3.7), the 20th
+/// and 21st the provenance and the sharer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimelineRow {
     pub seq: u64,
@@ -324,6 +325,10 @@ pub struct TimelineRow {
     pub mention: u64,
     /// `[count, last_ts]` of a held thread root with at least one reply (web3.7 TB1), else None.
     pub thread: Option<(u64, u64)>,
+    /// Part C (ruling R56): 0 live, 1 restored from the archive, 2 shared by another member.
+    pub provenance: u64,
+    /// The sharer of a provenance-2 row, else None.
+    pub shared_by: Option<[u8; 16]>,
 }
 
 pub fn decode_timeline(bytes: &[u8]) -> Vec<TimelineRow> {
@@ -338,13 +343,13 @@ pub fn decode_timeline(bytes: &[u8]) -> Vec<TimelineRow> {
     .expect("timeline shape")
 }
 
-/// One 19-element timeline row.
+/// One 21-element timeline row (19 before ruling R56 added the provenance and the sharer).
 pub fn decode_timeline_row(
     d: &mut dilla_core::cbor::Decoder<'_>,
 ) -> Result<TimelineRow, dilla_core::cbor::CborError> {
     {
         {
-            d.array(19)?;
+            d.array(21)?;
             let seq = d.uint()?;
             let epoch = d.uint()?;
             let recv_ts = d.uint()?;
@@ -415,6 +420,8 @@ pub fn decode_timeline_row(
                 d.array(2)?;
                 Some((d.uint()?, d.uint()?))
             };
+            let provenance = d.uint()?;
+            let shared_by = d.opt_bytes_exact::<16>()?;
             Ok(TimelineRow {
                 seq,
                 epoch,
@@ -435,6 +442,8 @@ pub fn decode_timeline_row(
                 attachments,
                 mention,
                 thread,
+                provenance,
+                shared_by,
             })
         }
     }

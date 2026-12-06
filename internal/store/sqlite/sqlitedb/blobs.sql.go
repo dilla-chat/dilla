@@ -850,6 +850,28 @@ func (q *Queries) PutPendingBlobRef(ctx context.Context, arg PutPendingBlobRefPa
 	return err
 }
 
+const userArchiveBytes = `-- name: UserArchiveBytes :one
+SELECT CAST(COALESCE(SUM(b.size), 0) AS INTEGER) FROM blobs b
+WHERE b.blob_id IN (
+  SELECT k.blob_id FROM backups k
+  WHERE k.user_id = ?1 AND k.kind IN (2, 3)
+)
+`
+
+type UserArchiveBytesParams struct {
+	UserID id.ID
+}
+
+// What backups.archive_quota_bytes_per_user bounds: each distinct blob the user's archive rows
+// (kind 2 chunks of every device, the kind 3 manifest) name, counted once. A range of the
+// backups primary key (user_id, kind, ...) and a blobs primary-key probe per row: no column.
+func (q *Queries) UserArchiveBytes(ctx context.Context, arg UserArchiveBytesParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, userArchiveBytes, arg.UserID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const userBlobBytes = `-- name: UserBlobBytes :one
 SELECT CAST(COALESCE(SUM(b.size), 0) AS INTEGER) FROM blobs b
 WHERE b.blob_id IN (
@@ -858,7 +880,7 @@ WHERE b.blob_id IN (
   WHERE d.user_id = ?1
   UNION
   SELECT k.blob_id FROM backups k
-  WHERE k.user_id = ?1
+  WHERE k.user_id = ?1 AND k.kind NOT IN (2, 3)
 )
 `
 
@@ -868,7 +890,8 @@ type UserBlobBytesParams struct {
 
 // The quota counts each distinct blob a user uploaded once, however many
 // channels they published it into, and the user's own backup objects with them (dilla-web-2a
-// boundary ruling 2): a replaced state object leaves the count with its row.
+// boundary ruling 2): a replaced state object leaves the count with its row. The archive
+// (kinds 2 and 3) is not counted here but by UserArchiveBytes (Part C wave 3).
 func (q *Queries) UserBlobBytes(ctx context.Context, arg UserBlobBytesParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, userBlobBytes, arg.UserID)
 	var column_1 int64

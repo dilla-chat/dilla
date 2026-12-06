@@ -1118,8 +1118,8 @@ error = [
 ```
 
 served as `Content-Type: application/cbor`. Codes are stable strings and are the only thing a
-client switches on. Five refusals carry additional fixed-position elements appended after
-`retry_after_ms`, and only those five:
+client switches on. Six refusals carry additional fixed-position elements appended after
+`retry_after_ms`, and only those six:
 
 ```
 E_COMMIT_CONFLICT : [code, detail, null, winning_commit(bstr), proposals([bstr])]
@@ -1127,7 +1127,12 @@ E_COMMIT_REQUIRED : [code, detail, retry_after_ms, proposals([bstr])]
 E_COMMIT_INVALID  : [code, detail, null, rule(tstr)]
 E_VERSION         : [code, detail, null, wire([uint]), e2ee([uint]), media([uint])]
 E_BACKUP_CONFLICT : [code, detail, null, current_version(uint)]
+E_STORAGE_FULL    : [code, detail, null, used(uint), quota(uint)]
 ```
+
+`E_STORAGE_FULL` carries its two elements only when an archive `PUT` (backup kinds `2` and `3`)
+meets `backups.archive_quota_bytes_per_user` (`09` § Backups); every other `E_STORAGE_FULL` is the plain
+three-element array.
 
 | HTTP | code | meaning | client action |
 |---|---|---|---|

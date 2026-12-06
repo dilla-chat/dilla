@@ -325,6 +325,10 @@ pub mod layout {
     pub const ROW_H_2: Pixels = px(44.0);
     /// `--list-gap`: 0.0625rem
     pub const LIST_GAP: Pixels = px(1.0);
+    /// `--progress-h`: 4px
+    pub const PROGRESS_H: Pixels = px(4.0);
+    /// `--progress-gap`: 6px
+    pub const PROGRESS_GAP: Pixels = px(6.0);
 }
 
 /// Font families and weights (`--font-mono`, `--font-serif-italic`, `--weight-<name>`).

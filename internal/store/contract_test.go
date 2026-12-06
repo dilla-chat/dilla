@@ -295,6 +295,8 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			"LockBlob",
 			// Part C wave 1 (00060_history_prereqs.sql): GET /v1/backups/index and the chunk DELETE.
 			"DeleteBackup", "ListBackupIndex",
+			// Part C wave 3: backups.archive_quota_bytes_per_user's count.
+			"UserArchiveBytes",
 		}},
 	}
 

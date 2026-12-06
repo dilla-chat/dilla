@@ -500,6 +500,7 @@ mod tests {
 
     fn item(msg: u8, seq: u64) -> crate::state::TimelineItem {
         crate::state::TimelineItem {
+            provenance: Default::default(),
             key: format!("s{seq}"),
             state: crate::state::TimelineItemState::Ok,
             reason: String::new(),

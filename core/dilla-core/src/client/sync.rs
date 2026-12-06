@@ -102,10 +102,11 @@ fn raise_floor(c: &rusqlite::Connection, id: &[u8; 16], epoch: i64) -> Result<()
     )?;
     Ok(())
 }
-/// Whether a message row is already stored at `(id, seq)`.
+/// Whether a live message row is already stored at `(id, seq)`. A restored or shared copy is not:
+/// the live row replaces it (`insert_message`).
 fn message_stored(c: &rusqlite::Connection, id: &[u8; 16], seq: u64) -> Result<bool, StorageError> {
     Ok(c.query_row(
-        "SELECT 1 FROM app_messages WHERE group_id=?1 AND seq=?2",
+        "SELECT 1 FROM app_messages WHERE group_id=?1 AND seq=?2 AND provenance=0",
         params![id.as_slice(), seq as i64],
         |r| r.get::<_, i64>(0),
     )
@@ -146,8 +147,28 @@ fn stored_kind(
 fn refold_deleted(
     c: &rusqlite::Connection,
     id: &[u8; 16],
+    seq: u64,
     stored: Option<StoredKind>,
 ) -> Result<(), StorageError> {
+    // A deleted message drops its author's edits (protocol/04 § Semantics). They are marked
+    // deleted and un-archived when an archived copy carried their body, so the drop travels in
+    // the archive as deletion entries (ruling R55).
+    // Only the msg_id's resolved target: a deleted repeat leaves the original's edits alone.
+    if let Some((Some(0), Some(msg_id), _, Some(author), _)) = stored.as_ref()
+        && fold::resolve(c, id, msg_id)?.map(|t| t.seq) == Some(seq)
+    {
+        c.execute(
+            "UPDATE app_messages SET status=2,body='',envelope=NULL,reason='', \
+             archived=CASE WHEN status=2 THEN archived ELSE 0 END \
+             WHERE group_id=?1 AND reply_to=?2 AND type=1 AND sender_user=?3 AND seq>?4",
+            params![
+                id.as_slice(),
+                msg_id.as_slice(),
+                author.as_slice(),
+                seq as i64
+            ],
+        )?;
+    }
     if let Some((ty, msg_id, reply_to, _, _)) = stored
         && let Some(target) = fold::target_of(ty, msg_id, reply_to)
     {
@@ -198,8 +219,11 @@ fn apply_message(
 ) -> Result<(bool, bool), StorageError> {
     if row.deleted {
         let stored = stored_kind(c, id, row.seq)?;
+        // A sender's deletion wins over any provenance, as `message_deleted` (op 21) does
+        // (protocol/04, "Delete wins").
         let changed = c.execute(
-            "UPDATE app_messages SET status=2,body='',envelope=NULL,reason='' \
+            "UPDATE app_messages SET status=2,body='',envelope=NULL,reason='', \
+             archived=CASE WHEN status=2 THEN archived ELSE 0 END \
              WHERE group_id=?1 AND seq=?2",
             params![id.as_slice(), row.seq as i64],
         )?;
@@ -209,7 +233,7 @@ fn apply_message(
                 "DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2",
                 params![id.as_slice(), row.seq as i64],
             )?;
-            refold_deleted(c, id, stored)?;
+            refold_deleted(c, id, row.seq, stored)?;
             super::search::index_fold(c, id, row.seq)?;
             return Ok((true, false));
         }
@@ -703,12 +727,12 @@ impl ClientCore {
         }
         let (changed, proposals): (usize, i64) = self.write(|_, u| Ok(u.with_conn(|c| {
             let stored = stored_kind(c, id, seq)?;
-            let changed = c.execute("UPDATE app_messages SET status=2,body='',envelope=NULL,reason='' WHERE group_id=?1 AND seq=?2 AND status<>2", params![id.as_slice(), seq_i])?;
+            let changed = c.execute("UPDATE app_messages SET status=2,body='',envelope=NULL,reason='',archived=0 WHERE group_id=?1 AND seq=?2 AND status<>2", params![id.as_slice(), seq_i])?;
             if changed > 0 {
                 super::bot_events::suppress_source(c, id, seq_i)?;
             }
             c.execute("DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2", params![id.as_slice(), seq_i])?;
-            if changed == 1 { refold_deleted(c, id, stored)?; }
+            if changed == 1 { refold_deleted(c, id, seq, stored)?; }
             if changed == 1 { super::search::index_fold(c,id,seq)?; }
             let proposals = c.query_row("SELECT COUNT(*) FROM app_proposals WHERE group_id=?1", [id.as_slice()], |r| r.get(0))?;
             Ok((changed, proposals))
@@ -969,7 +993,7 @@ impl ClientCore {
                                             };
                                             insert_message(c, &marker)?;
                                             if r.envelope.kind.as_u8() == 0 {
-                                                c.execute("UPDATE app_messages SET body='',envelope=NULL,status=2,reason='' WHERE group_id=?1 AND reply_to=?2 AND type=1",
+                                                c.execute("UPDATE app_messages SET body='',envelope=NULL,status=2,reason='',archived=CASE WHEN status=2 THEN archived ELSE 0 END WHERE group_id=?1 AND reply_to=?2 AND type=1",
                                                     params![id.as_slice(), r.envelope.msg_id.as_bytes().as_slice()])?;
                                             }
                                         } else {
@@ -1027,8 +1051,12 @@ impl ClientCore {
                                         if reason == REASON_CLASS_MISMATCH {
                                             empty.ty = Some(TYPE_CLASS_MISMATCH as u8);
                                         }
-                                        insert_message(c, &empty)?;
-                                        if let Some(r) = pending_application.as_ref() {
+                                        // A row held for its sender's list that a restored copy
+                                        // kept out leaves no evidence behind: the copy stays the
+                                        // row (fix round 1 #4; protocol/06 § Restore).
+                                        if insert_message(c, &empty)?
+                                            && let Some(r) = pending_application.as_ref()
+                                        {
                                             c.execute("INSERT INTO app_pending_history(group_id,user_id,device_id,seq,ciphertext,envelope,sender_leaf,sender_credential) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
                                                 params![id.as_slice(),r.sender.user_id.as_bytes(),r.sender.device_id.as_bytes(),m.seq as i64,m.blob.as_deref().unwrap_or_default(),
                                                     r.envelope.encode().map_err(|e| StorageError::Codec(e.to_string()))?,

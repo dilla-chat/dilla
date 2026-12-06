@@ -409,6 +409,7 @@ mod tests {
 
     fn item(reactions: &[(&str, u32, bool)]) -> TimelineItem {
         TimelineItem {
+            provenance: Default::default(),
             key: "s1".into(),
             state: TimelineItemState::Ok,
             reason: String::new(),

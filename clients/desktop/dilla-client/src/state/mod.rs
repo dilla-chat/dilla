@@ -21,6 +21,7 @@ pub mod onboarding;
 pub mod profile;
 pub mod reactions;
 pub mod removed;
+pub mod restore;
 pub mod ring;
 pub mod roles;
 pub mod search;
@@ -33,7 +34,9 @@ pub mod voice_prefs;
 
 pub use channels::{Channel, ChannelGroupState, Community};
 pub use members::Member;
-pub use messages::{PendingAction, TIMELINE_PAGE, Timeline, TimelineItem, TimelineItemState};
+pub use messages::{
+    PendingAction, Provenance, TIMELINE_PAGE, Timeline, TimelineItem, TimelineItemState,
+};
 pub use unread::{BadgeState, DividerKey, MentionRow, MentionsInbox, mention_total};
 
 macro_rules! id16 {
@@ -238,6 +241,10 @@ pub struct AppState {
     /// The block list could not be read at start ([`crate::features::blocks::initial_blocked`]): `blocked` is empty
     /// because nothing is known, not because nobody is blocked. Cleared by the next read that succeeds.
     pub blocked_unreadable: bool,
+    /// Part C wave 3: the restore of the account's history archive on this device ([`restore::RestoreState`]).
+    pub restore: restore::RestoreState,
+    /// Part C wave 3: the account's archive storage as the instance last reported it (`None`: not known yet).
+    pub archive_usage: Option<restore::ArchiveUsage>,
 }
 
 impl AppState {

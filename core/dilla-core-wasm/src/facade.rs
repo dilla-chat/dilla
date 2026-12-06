@@ -1094,7 +1094,7 @@ impl CoreHandle {
         self.with_core(|c| c.timeline(&group_id, before_seq, limit))
             .map(Vec::into_boxed_slice)
     }
-    /// Calls ClientCore::thread_timeline (web3.7); CBOR [root_row|null, [row]], each a 19-element timeline row.
+    /// Calls ClientCore::thread_timeline (web3.7); CBOR [root_row|null, [row]], each a 21-element timeline row (ruling R56).
     pub fn thread_timeline(
         &self,
         group_id: &[u8],

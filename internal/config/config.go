@@ -1,5 +1,5 @@
-// Package config is dillad's dilla.toml: 17 top-level tables, 8 sub-tables and
-// about 163 keys, decoded in strict mode so a misspelling refuses to start
+// Package config is dillad's dilla.toml: 18 top-level tables, 8 sub-tables and
+// about 164 keys, decoded in strict mode so a misspelling refuses to start
 // rather than running with a default the operator did not choose.
 //
 // interfaces.md §6.4 says "14 top-level tables, 5 sub-tables, 128 keys", but its
@@ -78,6 +78,7 @@ type Config struct {
 	LiveKit      LiveKit      `toml:"livekit"`
 	DB           DB           `toml:"db"`
 	Blobs        Blobs        `toml:"blobs"`
+	Backups      Backups      `toml:"backups"`
 	Limits       Limits       `toml:"limits"`
 	Retention    Retention    `toml:"retention"`
 	Registration Registration `toml:"registration"`
@@ -90,6 +91,11 @@ type Config struct {
 	// turnExplicitlyEnabled records whether the operator wrote turn.enabled,
 	// set by Load from a second, non-strict decode (see write-up in defaults.go).
 	turnExplicitlyEnabled bool `toml:"-"`
+	// archiveQuotaExplicit records whether the operator wrote
+	// backups.archive_quota_bytes_per_user, set by Load from the same decode (Ruling R43). Only Load
+	// sets it: a Config built in code (Default, tests) has it false, so Derive clamps its quota to
+	// the store cap and Validate's above-the-cap refusal runs only on the Load path.
+	archiveQuotaExplicit bool `toml:"-"`
 	// maxFrameBytes is derived by Derive; see MaxFrameBytes.
 	maxFrameBytes uint64 `toml:"-"`
 }
@@ -217,6 +223,15 @@ type Blobs struct {
 	// never spend the budget its state-object PUT (kind 1, the revocation path) needs. The floor is
 	// 1 MiB.
 	SectionBytesPerDevicePerDay int64 `toml:"section_bytes_per_device_per_day"`
+}
+
+// Backups is the encrypted backup store's own table (protocol/09 § Backups).
+type Backups struct {
+	// ArchiveQuotaBytesPerUser bounds one user's history archive, backup kinds 2 (chunks) and 3
+	// (the manifest), each distinct blob once. The archive counts here and not toward
+	// blobs.quota_bytes_per_user. 0 turns the bound off. Unset, it is 2 GiB, or blobs.store_max_bytes
+	// when that is set and smaller (Derive); written explicitly, it must not exceed the store cap.
+	ArchiveQuotaBytesPerUser int64 `toml:"archive_quota_bytes_per_user"`
 }
 
 type Limits struct {

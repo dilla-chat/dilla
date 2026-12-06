@@ -319,39 +319,149 @@ do.
 ## Archive
 
 Decrypted message history, not MLS keys: restoring MLS group state would clone a leaf (sender
-ratchet and nonce reuse) and hand current epoch secrets to anyone with the recovery key. Each
-device writes immutable **chunks** of the messages it has decrypted; the user's devices merge by
+ratchet and nonce reuse) and hand current epoch secrets to anyone with the recovery key. No MLS
+state and no epoch secret is ever archived. Each device that keeps `K_backup` writes immutable
+**chunks** of the messages it has decrypted (backup kind 2), and the user's devices keep one
+**manifest** listing every chunk (backup kind 3, compare-and-swap, `09` § Backups). This is
+version 2. Version 1 (a manifest signed with `SSK_priv`) was never served and is not read.
+
+```
+entry = CBOR [
+  group_id,       ; bstr 16
+  channel_id,     ; bstr 16: the channel (the group's target)
+  epoch,          ; uint
+  seq,            ; uint: the delivery seq in the group
+  sender_user,    ; bstr 16, or null on a deletion entry whose row never named its user
+  sender_device,  ; bstr 16
+  recv_ts,        ; uint: when the instance received it
+  envelope,       ; bstr: the 04 envelope CBOR, with k_f; null: a deletion entry
+  provenance,     ; uint: 0 live, 2 shared (see Provenance)
+  shared_by       ; bstr 16: the sharer's user id when provenance = 2; null otherwise
+]
+chunk plaintext = CBOR [
+  v,              ; uint, = 2
+  device_id,      ; bstr 16: the writing device
+  chunk_seq,      ; uint >= 1, per device, increasing
+  entries,        ; array of entry
+  pad,            ; bstr: zeros
+  sig             ; bstr 64
+]
+sig = Ed25519(DSK_priv of device_id, "dilla archive v2" || CBOR [v, device_id, chunk_seq, entries, pad])
+chunk stored = CBOR [ v = 1, nonce (bstr 12), ciphertext (bstr) ]   ; the header objects' shape
+               ; ciphertext = AES-256-GCM(K_backup, nonce, plaintext,
+               ;                          aad = "dilla archive v2" || device_id || chunk_seq (8 bytes, big-endian))
+
+manifest plaintext = CBOR [
+  v,              ; uint, = 2
+  user_id,        ; bstr 16
+  version,        ; uint: the compare-and-swap version it is stored at
+  chunks,         ; array of [device_id (bstr 16), chunk_seq (uint), blob_id (bstr 32 = SHA-256 of the stored chunk)],
+                  ; ascending by (device_id, chunk_seq), no repeats
+  writer_device,  ; bstr 16
+  sig             ; bstr 64
+]
+sig = Ed25519(DSK_priv of writer_device, "dilla manifest v2" || CBOR [v, user_id, version, chunks, writer_device])
+manifest stored = CBOR [ v = 1, nonce (bstr 12), ciphertext (bstr) ]
+                  ; ciphertext = AES-256-GCM(K_backup, nonce, plaintext, aad = "dilla manifest v2")
+```
+
+`device_id` and `chunk_seq` are the chunk's key on the instance (`09` § Backups) and are bound by
+its aad. The chunk layout has no `msg_id_range` field: each entry's `envelope` carries its own
 `msg_id`.
 
-```
-chunk plaintext = CBOR [
-  v,             ; uint, = 1
-  device_id,     ; bstr, 16
-  chunk_seq,     ; uint, per device, increasing
-  entries        ; array of [group_id (bstr 16), channel_id (bstr 16), epoch (uint), seq (uint),
-                 ;           sender_device (bstr 16), received_at (uint), envelope (bstr: 04 envelope CBOR)]
-]
-chunk stored = CBOR [ v = 1, nonce (bstr 12), ciphertext (bstr) ]   ; the header objects' shape; device_id and chunk_seq
-               ; are the object's key on the instance (09 § Backups) and are bound by the aad below
-               ; ciphertext = AES-256-GCM(K_backup, nonce, plaintext, aad = "dilla archive v1" || device_id || chunk_seq(8))
-manifest = CBOR [ v = 1, user_id, chunks (array of [device_id, chunk_seq, blob_id (bstr 32 = SHA-256 of stored chunk)]), sig_ssk (bstr 64) ]
-```
+**Signing.** Chunks and manifests are signed by the writing device's own key (DSK); no device holds
+`SSK_priv` for this (`03-identity.md` § Custody by tier). The pad is inside the signed part.
 
-The chunk layout has no `msg_id_range` field; it is dropped because it is derivable from `entries`
-(each entry's `envelope` carries its own `msg_id`).
+**Chunks.** A device takes, in `(group_id, seq)` order, the rows it holds with an envelope that no
+uploaded chunk of its own carries yet, whose provenance is live or shared, up to its plaintext budget
+(at most 4 MiB). A row restored from the archive is never archived again. Each chunk takes a fresh
+`chunk_seq`, even when an earlier chunk's upload went unconfirmed, because the instance keeps the
+first bytes stored under one; its rows count as archived once a manifest listing that chunk is
+accepted. The device keeps the last chunk's rows in its store, so that confirmation survives a
+restart; a chunk built again before it (after a crash) may repeat rows, which a restore merges.
+A row with no `sender_user` (stored by a legacy release) is never archived as content.
 
-The manifest is signed by the SSK: `sig_ssk = Ed25519.sign(SSK_priv, "dilla manifest v1" || the
-deterministic CBOR encoding of the 3-element array [v, user_id, chunks])`. Any `native` device
-holding `SSK_priv` re-signs the manifest whenever it uploads a chunk. A chunk is at most 4 MiB of
-plaintext; a device uploads a chunk when it has 1 MiB of new entries or after 24 hours, whichever is
-first.
+**Deletion entries.** Chunks are immutable, and a new device's catch-up starts at its join point,
+so a deletion that reached the instance after a row was archived would otherwise never reach a
+restore. A row deleted or removed on the writing device (status deleted, any provenance) is
+therefore taken as a deletion entry: its envelope is null, its sender fields are as the row
+stores them (`sender_user` may be null), and its provenance is the original one (a restored row's
+goes as 0, since it was live in the archive; a shared row's stays 2 with its `shared_by`). A row
+whose content was archived becomes un-archived again when this device deletes or removes it, so
+its deletion goes into a later chunk; a deleted row that was never archived goes as a deletion
+entry the first time. A deleted message's author edits are deleted with it (their bodies are
+dropped, `04-envelope-and-franking.md` § Semantics), so their drop travels the same way; a deleted
+repeat of a `msg_id` (not its resolved target) leaves the original's edits alone. A confirmation
+marks a row archived only in the state and provenance its entry carried: a row whose content went
+into a chunk and that was deleted before that chunk was confirmed stays un-archived, and its
+deletion goes into the next chunk; so does a live row that replaced a shared copy in between. A null envelope is accepted only as a deletion entry, and only a deletion
+entry may carry a null `sender_user`. A row whose stored
+values are malformed stops archiving (fail closed) until it is repaired, and so does a single row
+that fits no bucket exactly.
+
+**Padding.** `pad` fills the chunk plaintext to exactly the smallest bucket of 64 KiB, 256 KiB,
+1 MiB or 4 MiB that it can fill, so the instance learns only the bucket. The pad's own CBOR head
+grows with its length, so a few totals cannot be met exactly; such a plaintext takes the next
+bucket, or leaves its last entry for the next chunk. A reader refuses a plaintext of any other
+length, or a pad that is not zeros. The manifest is not padded.
+
+**Provenance.** An entry keeps the trust of its row: 0 for a message this device received live, 2
+for history another member shared (with `shared_by`). Restoring an entry never raises it: a
+restored row is "your archive" (1), or stays shared (2).
+
+**Opening the manifest.** A reader accepts a manifest only when all of these hold, and refuses it
+with nothing changed otherwise: it opens under `K_backup` and the manifest aad; it is version 2 of
+this user at the version the instance served; `writer_device` is listed in the newest own device
+list the reader accepted (`03-identity.md` § Device list) and `sig` verifies under that entry's
+`dsk_pub`; that entry is not revoked; and its version is above the reader's floor. A manifest that
+verifies under the `dsk_pub` of a revoked entry is refused with `E_CORE_WRITER_REVOKED`; every other
+refusal of the writer or signature stays `E_CORE_INPUT`.
+
+**The floor.** Each device keeps the manifest it holds: the newest one it accepted, or whose upload
+it confirmed. Its version is the floor. A manifest at the floor is the same copy and changes nothing;
+one below it is a rollback (`E_CORE_ROLLBACK`) and is never used.
+
+**Writing.** A writer appends only its own chunks and keeps every other device's entries exactly as
+the manifest it holds lists them; it writes at the served version + 1 under compare-and-swap, and on
+`409` fetches, opens and merges again. A device that holds no manifest writes only version 1
+(`If-None-Match: *`); any other version names a manifest it never took, so it opens that one
+first. A manifest whose sealed object exceeds the kind-3 cap is not written (`E_CORE_LIMIT`). A
+write is confirmed by its version and the SHA-256 of the exact object uploaded, because a seal, a
+restage and a revocation share one pending copy.
+
+**On `409`.** The client fetches the newer manifest and opens it first. It merges and writes again
+when that open succeeds. It reseals the chunk list it holds at the served version + 1 only when
+the open is refused because the writer was revoked (`E_CORE_WRITER_REVOKED`) or because the copy
+is below its floor (`E_CORE_ROLLBACK`); never for any other refusal. A reseal goes at most one
+rollback episode (1024 versions) past the version it holds.
+
+**Climbing back.** After the instance rolls the manifest back below a device's floor, the device
+still writes at the served version + 1. A confirmed write at or below the floor moves nothing,
+because the devices that took the newer copy refuse it; the device keeps writing until one lands
+above its floor, which then rises to it. When the served manifest cannot be taken (its writer was
+revoked) or a staged upload meets `409`, the device reseals the chunk list it holds at the served
+version + 1.
+
+**Vouching.** A device revoking another with the recovery key rewrites the manifest it holds in the
+same pass: the same chunk list, the revoked device's chunks included, at the held version + 1,
+signed by its own DSK, for upload under compare-and-swap. The revoked device's chunks up to then
+stay vouched for by a current device; a manifest the revoked device writes is refused. With no
+manifest held, a revocation writes none. Removing a device never fails because of the archive: a
+held record that does not decode is dropped, and one whose rewrite would pass the cap, or whose
+version has no successor, is kept and nothing is written. A storage fault reading the record fails
+the revocation and changes nothing.
+
+A device uploads a chunk when it has 1 MiB of new entries, or at its daily slot, whichever is
+first. The daily slot is a fixed second of the UTC day that the device derives locally from its
+device id and never sends. The slot trigger fires at the first slot that comes at least 24 hours
+after the first new entry since the device's previous upload, and only on the fixed sync tick.
 
 ## Restore
 
 1. With `RK`: derive `K_header` and `K_backup`, download and decrypt the root object under
    `K_header` to recover `UMK_priv` and `SSK_priv`, download and decrypt the state object under
-   `K_backup`, enrol this device (`03-identity.md`, "Recovery"), download the manifest and verify
-   `sig_ssk` against the SSK recovered from the root object, download every chunk, verify
+   `K_backup`, enrol this device (`03-identity.md`, "Recovery"), download the manifest and open it
+   (§ Archive, "Opening the manifest"), download every chunk, verify
    `blob_id`, decrypt, merge entries by `msg_id` (an `edit` supersedes by `received_at`; a `delete`
    wins).
 2. With another signed-in device: pair (`03-identity.md`), receive `K_backup` (a device that keeps it),
@@ -359,10 +469,69 @@ first.
 3. A chunk that fails to decrypt or whose `blob_id` mismatches is reported to the user as a gap
    with its `device_id` and `chunk_seq`; restore continues with the rest.
 
+**Importing a chunk.** The reader imports chunks named by the manifest it holds: the `blob_id`
+gives the chunk's `device_id` and `chunk_seq`, and a `blob_id` that manifest does not list is
+refused. Each chunk is imported on its own, with the result
+`[imported, skipped, unheld_group, gap]`, where `gap` is null or `[device_id, chunk_seq]`. A chunk
+is a gap, `[0, 0, 0, [device_id, chunk_seq]]`, and nothing from it is stored, when any of these
+fails:
+
+- its stored bytes are at most the largest bucket plus the object's frame, and their SHA-256 is the
+  `blob_id`;
+- it opens under `K_backup` and its aad;
+- its plaintext has the exact layout: a bucket's length, `v = 2`, the listed `device_id` and
+  `chunk_seq`, entries strictly ascending by `(group_id, seq)`, each a 10-element entry whose
+  provenance and `shared_by` agree (0 with null, 2 with a 16-byte sharer; any other provenance is
+  refused), a pad of zeros, a 64-byte `sig` and nothing after it;
+- `sig` verifies under the `dsk_pub` the newest own device list the reader accepted lists for the
+  writer. A revoked entry keeps its key there, so the chunks a since-revoked device wrote before
+  its revocation still verify; the manifest's writer vouches for which of them are listed.
+  Verifying under any listed key is safe because only chunks the held manifest lists are imported,
+  that manifest was accepted from an unrevoked writer, and a writer keeps every other device's
+  entries exactly as it holds them: a revoked device's later chunks can never be listed.
+
+**Merging.** An entry whose group the reader does not hold is counted in `unheld_group`: nothing
+is stored, and importing the chunk again after joining the group takes it. An entry is skipped
+(`skipped`) when the group's channel is not the entry's, when a moderator's removal took its `(group_id, seq)`
+(its tombstone is held: a removed message is never restored), when its envelope does not decode
+strictly, or when a row of equal or higher rank is held at its `(group_id, seq)`. Live (0) beats archive (1), which beats shared (2);
+an equal or lower rank never replaces a row. A restored entry is stored as provenance 1, or keeps
+2 (and its `shared_by`) when it was shared: restoring never raises trust. The only replacement is
+of a shown shared row by an archived live entry, and only when the commitment `C` recomputed from
+each envelope and its `k_f` is the same and the held row names the entry's `sender_user`,
+`sender_device` and `epoch` (else the entry is skipped). A live row delivered later replaces a
+restored or shared copy at its seq only when it was decrypted and authenticated (a member's row
+validated against its MLS leaf, or this device's own upload); a pruned row or a row that failed
+brings no content to trust, so the copy stays, with its provenance. Deletion wins at every rank
+(as in `04-envelope-and-franking.md` § Semantics, "Delete wins"): a
+sender's deletion (delivered in catch-up or reported by the server) and a moderator's removal (its
+tombstone, or a live row arriving at a removed seq) blank a restored or shared copy as they blank a
+live row. A live row held for its sender's list that a kept copy keeps out records no pending
+evidence, so the copy is never released as live. A replaced or blanked copy's fold target is
+folded again. A deletion entry blanks a held restored or shared copy at its seq and folds again,
+or, at a seq not held, stores a deleted marker as provenance 1: content for that seq from an older
+chunk then meets an equal rank and is skipped, so the deletion holds in either import order. It
+never touches a live row, and a row already deleted stays as it is (both `skipped`). Restored rows
+are marked archived, so they are never archived again, and folded as they land, in any order (an edit or a delete may arrive before its target).
+A fold row (an edit, delete, reaction or pin) counts only when it is at least as trusted as its
+target (its provenance number at most the target's): restored or shared history never changes a
+live row, and shared history never changes a restored one. With the target not yet held, a delete
+blanks only the edits at its own rank or a less trusted one. They are history, not news: they never
+count as unread or as a mention and raise no notification.
+
 Trust pins and the validated device-list cache are local to each device. A restored archive does
 not transfer another device's trust verdict: before displaying restored group messages, this
 device revalidates the served signed list history against each current authenticated MLS leaf and
 retracts rows from any leaf that fails or remains pending (`03-identity.md`, "Device list").
+A restored or shared row carries no MLS leaf, so its sender is judged by the user's own signed
+word on the device: the newest list the reader cached for that user under the pinned key (its own
+accepted list for the account's own devices). A row whose device that list does not name is
+retracted with `E_DEVICE_UNLISTED`, and one it revokes with `E_DEVICE_REVOKED`, both as the row
+lands and at every later list ingest under the pinned key, whether or not the device still has a
+leaf; for the account's own devices, also when this device revokes one or adopts its own newer
+list. With no such list cached, a restored row stays shown until a list decides: it comes from
+the account's own archive, signed by one of its own devices and sealed under `K_backup`, and its
+sender was checked when the message first arrived.
 
 ## Operator note: the instance backup
 

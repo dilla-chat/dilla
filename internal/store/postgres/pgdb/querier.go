@@ -521,10 +521,15 @@ type Querier interface {
 	UpdateProfile(ctx context.Context, arg UpdateProfileParams) (int64, error)
 	UpdateReportStatus(ctx context.Context, arg UpdateReportStatusParams) error
 	UpdateWebauthnCredential(ctx context.Context, arg UpdateWebauthnCredentialParams) error
+	// What backups.archive_quota_bytes_per_user bounds: each distinct blob the user's archive rows
+	// (kind 2 chunks of every device, the kind 3 manifest) name, counted once. A range of the
+	// backups primary key (user_id, kind, ...) and a blobs primary-key probe per row: no column.
+	UserArchiveBytes(ctx context.Context, arg UserArchiveBytesParams) (int64, error)
 	// The quota counts each distinct blob a user uploaded once, however many
 	// channels they published it into, and the user's own backup objects with them (dilla-web-2a
 	// boundary ruling 2): a replaced state object leaves the count with its row. SUM over BIGINT is
-	// NUMERIC on Postgres; the cast keeps it int64 like the SQLite twin.
+	// NUMERIC on Postgres; the cast keeps it int64 like the SQLite twin. The archive (kinds 2 and 3)
+	// is not counted here but by UserArchiveBytes (Part C wave 3).
 	UserBlobBytes(ctx context.Context, arg UserBlobBytesParams) (int64, error)
 	// Whether the user already references the blob in some channel, so the bytes already count
 	// toward their quota. COUNT, not EXISTS, for the reason GetBlobTombstone gives.

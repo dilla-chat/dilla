@@ -8,6 +8,7 @@
 //! retried with a backoff (5 s doubling to 5 min, the server's count read first), a backup failure waits for the next
 //! ready, and a root mismatch is kept for the UI ([`Upkeep::root_mismatch`]) instead of being dropped.
 
+pub mod archive;
 pub mod backups;
 pub mod keypackages;
 pub mod sync;
@@ -20,6 +21,7 @@ use tokio::task::AbortHandle;
 
 use crate::client::Inner;
 use crate::state::account::{SyncReport, SyncStatus};
+use crate::state::restore::ArchiveReport;
 use crate::sync::api::{Api, CoreHandle, try_core};
 
 use backups::{AfterReady, BackupError, Live};
@@ -89,6 +91,16 @@ pub(crate) struct Upkeep {
     sync: Mutex<Option<SyncEngine>>,
     /// The engine's status and counters, kept across engines (a stop, a later start).
     sync_report: tokio::sync::watch::Sender<SyncReport>,
+    /// The history archive writer's counters and the archive's usage (Part C wave 3).
+    archive_report: tokio::sync::watch::Sender<ArchiveReport>,
+    /// The restore under way: its nudge (a group changed) and its task.
+    restore: Mutex<Option<(tokio::sync::mpsc::UnboundedSender<()>, AbortHandle)>>,
+    /// The instance's data directory, where an owed restore's marker lives (`None`: a client's own tests).
+    data_dir: Mutex<Option<std::path::PathBuf>>,
+    /// The archive writer's clock (and its test hooks), shared by every writer this upkeep starts.
+    archive_cadence: Arc<archive::Cadence>,
+    /// Attempts at a whole restore that ended, finished or failed (tests wait on it).
+    restore_runs: tokio::sync::watch::Sender<u64>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -125,6 +137,11 @@ impl Upkeep {
             seen_ready: AtomicBool::new(false),
             sync: Mutex::default(),
             sync_report: tokio::sync::watch::channel(SyncReport::default()).0,
+            archive_report: tokio::sync::watch::channel(ArchiveReport::default()).0,
+            restore: Mutex::default(),
+            data_dir: Mutex::default(),
+            archive_cadence: Arc::default(),
+            restore_runs: tokio::sync::watch::channel(0).0,
             #[cfg(test)]
             panic_next: AtomicBool::new(false),
         })
@@ -145,6 +162,92 @@ impl Upkeep {
             // Reports `Off`; a pass that ends after it writes nothing.
             engine.stop();
         }
+        if let Some((_, task)) = lock(&self.restore).take() {
+            task.abort();
+        }
+    }
+
+    /// Where this instance's data lives: an owed restore's marker ([`archive::mark_restore_owed`]) is read there.
+    pub(crate) fn set_data_dir(&self, dir: std::path::PathBuf) {
+        *lock(&self.data_dir) = Some(dir);
+    }
+
+    /// The archive writer this device's sync engine runs on its tick.
+    fn archive_writer(&self) -> archive::Writer {
+        archive::Writer::new(
+            self.core.clone(),
+            Arc::new(self.live()),
+            self.device,
+            self.archive_report.clone(),
+            self.archive_cadence.clone(),
+            lock(&self.data_dir).as_deref(),
+        )
+    }
+
+    /// The archive writer's clock and its test hooks.
+    #[cfg(feature = "testing")]
+    pub(crate) fn archive_cadence(&self) -> &archive::Cadence {
+        &self.archive_cadence
+    }
+
+    /// An attempt at a whole restore ended.
+    pub(crate) fn restore_ran(&self) {
+        self.restore_runs.send_modify(|n| *n += 1);
+    }
+
+    /// Attempts at a whole restore that ended, as they do.
+    #[cfg(feature = "testing")]
+    pub(crate) fn restore_runs(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.restore_runs.subscribe()
+    }
+
+    /// Whether this device still owes a restore (its marker is in the data directory).
+    #[cfg(feature = "testing")]
+    pub(crate) fn restore_owed(&self) -> bool {
+        lock(&self.data_dir)
+            .as_deref()
+            .is_some_and(archive::restore_owed)
+    }
+
+    /// The archive writer's counters and the archive's usage, as they change.
+    pub(crate) fn archive_reports(&self) -> tokio::sync::watch::Receiver<ArchiveReport> {
+        self.archive_report.subscribe()
+    }
+
+    /// A group changed on this device: a restore whose chunks wait for a group looks again.
+    pub(crate) fn restore_nudge(&self) {
+        if let Some((nudge, _)) = lock(&self.restore).as_ref() {
+            let _ = nudge.send(());
+        }
+    }
+
+    /// Fetches and opens the archive manifest before this device revokes another ([`archive::open_before_revoke`]).
+    pub(crate) async fn archive_open_before_revoke(&self) {
+        archive::open_before_revoke(&self.core, &self.live()).await;
+    }
+
+    /// Starts the restore a recovery-key sign-in owes, once a ready found this device listed and holding K_backup; one at
+    /// a time. A run that ends early leaves the marker, and the next ready starts it again.
+    fn restore_after_ready(&self, sink: Arc<dyn archive::RestoreSink>) {
+        let Some(dir) = lock(&self.data_dir).clone() else {
+            return;
+        };
+        if !archive::restore_owed(&dir) || self.stopped() {
+            return;
+        }
+        let mut slot = lock(&self.restore);
+        if slot.as_ref().is_some_and(|(_, task)| !task.is_finished()) {
+            return;
+        }
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let task = self.runtime.spawn(archive::run_restore(
+            self.core.clone(),
+            Arc::new(self.live()),
+            dir,
+            sink,
+            rx,
+        ));
+        *slot = Some((tx, task.abort_handle()));
     }
 
     fn stopped(&self) -> bool {
@@ -154,7 +257,11 @@ impl Upkeep {
     /// controller.ts `onReady`'s backup steps ([`backups::after_ready`]: ensure, refresh the own device list, repair
     /// only a listed device). A root mismatch is recorded (a later success clears it), and every failure is kept in
     /// [`BackupStatus`] for the UI, never dropped; the next ready tries again.
-    async fn ready_pass(&self, sink: Arc<dyn SyncSink>) -> Result<AfterReady, BackupError> {
+    async fn ready_pass(
+        &self,
+        sink: Arc<dyn SyncSink>,
+        restore: Arc<dyn archive::RestoreSink>,
+    ) -> Result<AfterReady, BackupError> {
         if self.stopped() {
             return Err(BackupError::Core("E_SYNC_STOPPED".into()));
         }
@@ -162,6 +269,9 @@ impl Upkeep {
         let pass = backups::after_ready(&port, &self.confirmed_root).await;
         if matches!(pass.outcome, Ok(AfterReady::Listed { .. })) {
             self.sync_after_ready(sink).await;
+            if lock(&self.sync).is_some() {
+                self.restore_after_ready(restore);
+            }
             // Counted only once this ready decided whether the device syncs: a ready whose own-list refresh failed
             // decided nothing, and must not read as "sync is off" (the prompt to turn it on).
             self.sync_report.send_modify(|r| r.readies += 1);
@@ -221,6 +331,7 @@ impl Upkeep {
                 Arc::new(self.live()),
                 sink,
                 self.sync_report.clone(),
+                Some(self.archive_writer()),
             ));
         }
     }
@@ -237,6 +348,7 @@ impl Upkeep {
                 Arc::new(self.live()),
                 sink,
                 self.sync_report.clone(),
+                Some(self.archive_writer()),
             ));
         }
     }
@@ -421,7 +533,8 @@ pub(crate) fn refill_key_packages(inner: &Inner, remaining: u32) {
 /// sync ([`sync::SyncEngine`]).
 pub(crate) async fn backups_after_ready(inner: &Arc<Inner>) -> Result<AfterReady, BackupError> {
     let sink = Arc::new(crate::client::AccountSyncSink::new(inner));
-    inner.upkeep().ready_pass(sink).await
+    let restore = Arc::new(crate::client::RestoreTo::new(inner));
+    inner.upkeep().ready_pass(sink, restore).await
 }
 
 /// Ruling R22: hands `publish` what the app state carries of the sync engine's report ([`SyncState::of`]) now and on

@@ -506,10 +506,15 @@ function readPurge(v: CborValue): PurgeRow {
   return { groupId: bin(field(a, 0), 16), seq: u64(field(a, 1)), channelId: bin(field(a, 2), 16),
     blobIds: arr(field(a, 3)).map((x) => bin(x, 32)) };
 }
-/** A timeline row: 19 elements since web3.7 (the 19th the thread summary); 18 from a core before it, read as no thread. */
+/** A timeline row: 21 elements since ruling R56 (the 20th and 21st the provenance and the sharer, which the browser client
+ *  does not show and so only checks); 19 since web3.7 (the 19th the thread summary); 18 from a core before it, read as no
+ *  thread. */
 function readTimeline(v: CborValue): TimelineRow {
   const a = arr(v);
-  if (a.length !== 18 && a.length !== 19) throw new CborError('E_CBOR_SHAPE', `timeline row of ${String(a.length)} elements`);
+  if (a.length === 21) {
+    oneOf(field(a, 19), [0, 1, 2]);
+    opt(field(a, 20), (x) => bin(x, 16));
+  } else if (a.length !== 18 && a.length !== 19) throw new CborError('E_CBOR_SHAPE', `timeline row of ${String(a.length)} elements`);
   return { seq: u64(field(a, 0)), epoch: u64(field(a, 1)), recvTs: u64(field(a, 2)), status: oneOf(field(a, 3), [0, 1, 2]),
     reason: str(field(a, 4)), senderUser: opt(field(a, 5), (x) => bin(x, 16)), senderDevice: bin(field(a, 6), 16),
     senderKind: opt(field(a, 7), u53), senderTier: opt(field(a, 8), u53), msgId: opt(field(a, 9), (x) => bin(x, 16)),

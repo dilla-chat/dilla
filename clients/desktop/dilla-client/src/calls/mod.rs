@@ -121,6 +121,7 @@ impl From<HttpError> for RouteError {
                 code,
                 retry_after_ms,
                 rule,
+                ..
             } => Self {
                 status: Some(status),
                 detail: format!("status {status}"),

@@ -607,7 +607,7 @@ struct ThreadRead {
     rows: Vec<TimelineRow>,
 }
 
-/// core-port.ts `threadTimeline`'s answer: `[root_row|null, [row...]]`, rows in the 19-column timeline shape.
+/// core-port.ts `threadTimeline`'s answer: `[root_row|null, [row...]]`, rows in the 21-column timeline shape (R56).
 fn decode_thread(raw: &[u8]) -> Result<ThreadRead, DecodeError> {
     let v = value::decode(raw)?;
     let a = arr(&v, 2)?;

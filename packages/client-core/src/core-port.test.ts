@@ -376,6 +376,15 @@ describe('wrapCore decoding', () => {
     expect(decodeOne([...base, null, null])).toBe('E_CORE_DECODE');
   });
 
+  it('reads a 21-element row, its provenance and sharer checked (ruling R56)', () => {
+    const base: CborInput[] = [5, 7, 1_700_000_000, 0, '', USER, DEV, 0, 1, MSG, 0, 'root', 0, null, [], 0, [], 0, null];
+    const { port } = stub({ timeline: () => encode([[...base, 0, null], [...base, 1, null], [...base, 2, USER]]) });
+    expect(port.timeline(G, 0n, 100).map((r) => r.body)).toEqual(['root', 'root', 'root']);
+    const decodeOne = (row: CborInput[]) => caught(() => stub({ timeline: () => encode([row]) }).port.timeline(G, 0n, 100)).code;
+    expect(decodeOne([...base, 3, null])).toBe('E_CORE_DECODE');
+    expect(decodeOne([...base, 2, new Uint8Array(3)])).toBe('E_CORE_DECODE');
+  });
+
   it('reads a thread timeline and the threads of a group, in the facade argument order (web3.7)', () => {
     const root: CborInput[] = [5, 7, 1_700_000_000, 0, '', USER, DEV, 0, 1, MSG, 0, 'root', 0, null, [], 0, [], 0, [1, 1_700_000_002]];
     const reply: CborInput[] = [6, 7, 1_700_000_002, 0, '', USER, DEV, 0, 1, MSG2, 0, 'reply', 0, null, [], 0, [], 0, null];

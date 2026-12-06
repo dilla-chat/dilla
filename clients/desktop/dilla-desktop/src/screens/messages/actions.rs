@@ -201,6 +201,7 @@ mod tests {
 
     fn item(own: bool, pinned: bool, state: TimelineItemState) -> TimelineItem {
         TimelineItem {
+            provenance: Default::default(),
             key: "k".into(),
             state,
             reason: String::new(),

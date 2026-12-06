@@ -1275,6 +1275,28 @@ Check these before a release’s notes are published:
   workflow from the two releases’ `SHA256SUMS`; never write it by hand. `npm run check:release-notes` refuses notes that
   state it.
 
+## Storage quotas
+
+Three `dilla.toml` keys bound what the instance stores. All are bytes, and all count the encrypted
+bytes, each distinct blob once.
+
+| key | default | bounds |
+|---|---|---|
+| `blobs.store_max_bytes` | `0` (off) | everything the instance stores: attachments and every backup object |
+| `blobs.quota_bytes_per_user` | `10737418240` (10 GiB) | one person's attachments, recovery root, device state and synced settings |
+| `backups.archive_quota_bytes_per_user` | `2147483648` (2 GiB), or `blobs.store_max_bytes` when that is set and smaller | one person's history archive (backup kinds 2 and 3), across all their devices |
+
+The history archive does not count toward `blobs.quota_bytes_per_user`, so a large archive never
+blocks a person's attachments. `backups.archive_quota_bytes_per_user = 0` turns the archive bound
+off. An upgrade needs no change: without a `[backups]` table the archive quota is 2 GiB, or your
+`blobs.store_max_bytes` if that is smaller. A value
+you write yourself must not be larger than a set `blobs.store_max_bytes`: then `dillad` refuses to
+start (exit 78) and names both keys.
+
+A person at the archive quota gets `507 E_STORAGE_FULL`; their devices then delete their own oldest
+history chunks to make room, so the archive keeps the newest history. Lowering the quota deletes
+nothing on the server: new archive writes are refused until the devices have deleted enough.
+
 ## Capacity
 
 Every figure in this section is a measured cell from `docs/spikes/2026-10-capacity.md` (SP-29), on the

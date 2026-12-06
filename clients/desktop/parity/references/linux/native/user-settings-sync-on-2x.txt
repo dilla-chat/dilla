@@ -8,9 +8,11 @@ Devices
 Synced 5 minutes ago
 Sync now
 Sync
-Audio devices, window layout and system-wide shortcuts stay on this device.
+History backup
 Notifications
+Your messages are backed up, so a new device can restore	them. Only your recovery key opens the backup.
 Voice
+Audio devices, window layout and system-wide shortcuts stay on this device.
 Keyboard
 Appearance
 Privacy

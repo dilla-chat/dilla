@@ -1331,3 +1331,143 @@ func TestSectionsSpendTheDeviceBudgetAndTheArchiveTheUploadBudget(t *testing.T) 
 	wantRefusal(t, "a manifest past the upload budget", putFirst(t, m, "3", tokB, sealedObject(t, 1200, 0xc5)),
 		http.StatusTooManyRequests, "E_RATE_LIMITED")
 }
+
+// archiveUsed asserts the user's archive count (kinds 2 and 3) and their blob-quota count (every
+// other kind and their attachments).
+func archiveUsed(t *testing.T, d api.Deps, user id.ID, what string, archive, blobs int64) {
+	t.Helper()
+	ctx := t.Context()
+	if n, err := d.Repo.UserArchiveBytes(ctx, user); err != nil || n != archive {
+		t.Fatalf("%s: UserArchiveBytes = %d, %v; want %d", what, n, err, archive)
+	}
+	if n, err := d.Repo.UserBlobBytes(ctx, user); err != nil || n != blobs {
+		t.Fatalf("%s: UserBlobBytes = %d, %v; want %d", what, n, err, blobs)
+	}
+}
+
+// wantArchiveFull asserts 507 E_STORAGE_FULL whose extra elements are the user's stored archive
+// bytes and the quota: [code, detail, null, used, quota].
+func wantArchiveFull(t *testing.T, what string, rec *httptest.ResponseRecorder, used, quota uint64) {
+	t.Helper()
+	wantRefusal(t, what, rec, http.StatusInsufficientStorage, "E_STORAGE_FULL")
+	if out := cborArray(t, rec); len(out) != 5 || out[2] != nil || out[3] != used || out[4] != quota {
+		t.Fatalf("%s body = %v, want [code, detail, null, %d, %d]", what, out, used, quota)
+	}
+}
+
+// Part C wave 3: the archive (kinds 2 and 3) counts against backups.archive_quota_bytes_per_user
+// and not against blobs.quota_bytes_per_user, and the other kinds the other way round. Attacker:
+// before this, a device's archive writer shared the attachment quota, so a user's history backup
+// could fill it and refuse their attachments and their state object (the revocation path); now
+// each has a quota of its own, and only the user's own enrolled sessions spend either.
+func TestArchiveBytesCountAgainstTheArchiveQuota(t *testing.T) {
+	h, d, _ := newSyncAPI(t, func(c *config.Config) {
+		c.Blobs.QuotaBytesPerUser = 300
+		c.Backups.ArchiveQuotaBytesPerUser = 2000
+	})
+	s := backupSessions(t, d)
+	_, tokB := sameUserDevice(t, d, s.user)
+	chunk := sealedObject(t, 600, 0xe1) // larger than the whole blob quota
+	wantVersioned(t, "a chunk past the blob quota", putWith(t, h, "/v1/backups/2/1", s.enrolled, chunk, "", ""), http.StatusCreated, chunk, 1)
+	archiveUsed(t, d, s.user.ID, "after a chunk", int64(len(chunk)), 0)
+	other := sealedObject(t, 500, 0xe2) // another device's chunk counts toward the same user
+	wantVersioned(t, "B's chunk", putWith(t, h, "/v1/backups/2/1", tokB, other, "", ""), http.StatusCreated, other, 1)
+	manifest := sealedObject(t, 400, 0xe3)
+	wantVersioned(t, "the manifest", putFirst(t, h, "3", s.enrolled, manifest), http.StatusCreated, manifest, 1)
+	archived := int64(len(chunk) + len(other) + len(manifest))
+	archiveUsed(t, d, s.user.ID, "after two chunks and the manifest", archived, 0)
+
+	// The other kinds spend the blob quota and leave the archive's alone.
+	root, state := rootObject(t, 0xe4), sealedObject(t, 120, 0xe5)
+	wantStored(t, "the root", putObject(t, h, "0", s.enrolled, root), http.StatusCreated, root)
+	wantStored(t, "the state", putObject(t, h, "1", s.enrolled, state), http.StatusCreated, state)
+	archiveUsed(t, d, s.user.ID, "after root and state", archived, int64(len(root)+len(state)))
+	wantRefusal(t, "a section past the blob quota", putFirst(t, h, "4", s.enrolled, sealedObject(t, 100, 0xe6)),
+		http.StatusInsufficientStorage, "E_STORAGE_FULL")
+	archiveUsed(t, d, s.user.ID, "after the refused section", archived, int64(len(root)+len(state)))
+
+	// Off (0): the archive is bounded only by the instance.
+	d.Config.Backups.ArchiveQuotaBytesPerUser = 0
+	big := sealedObject(t, 3000, 0xe7)
+	wantVersioned(t, "a chunk with the quota off", putWith(t, h, "/v1/backups/2/2", s.enrolled, big, "", ""), http.StatusCreated, big, 1)
+	archiveUsed(t, d, s.user.ID, "with the quota off", archived+int64(len(big)), int64(len(root)+len(state)))
+}
+
+// An archive write that would take the user past the archive quota is 507 E_STORAGE_FULL naming
+// [used, quota], and nothing is recorded: a new chunk is refused, and so is a manifest replacement
+// larger than its predecessor; one no larger is still admitted past the quota, as the state
+// object's is, so a device can always drop chunks from the manifest.
+func TestAnArchiveOverQuotaIsRefusedAndNamesTheUsage(t *testing.T) {
+	h, d, _ := newSyncAPI(t, func(c *config.Config) {
+		c.Backups.ArchiveQuotaBytesPerUser = 1000
+	})
+	s := backupSessions(t, d)
+	ctx := t.Context()
+	first := sealedObject(t, 400, 0xf1)
+	wantVersioned(t, "a chunk under the quota", putWith(t, h, "/v1/backups/2/1", s.enrolled, first, "", ""), http.StatusCreated, first, 1)
+	manifest := sealedObject(t, 300, 0xf2)
+	wantVersioned(t, "a manifest under the quota", putFirst(t, h, "3", s.enrolled, manifest), http.StatusCreated, manifest, 1)
+	used := uint64(len(first) + len(manifest))
+
+	over := sealedObject(t, 1000-int(used), 0xf3) // its overhead takes it past
+	wantArchiveFull(t, "a chunk past the quota", putWith(t, h, "/v1/backups/2/2", s.enrolled, over, "", ""), used, 1000)
+	if _, err := d.Repo.GetBackup(ctx, s.user.ID, 2, s.device.ID, 2); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the refused chunk's row: %v, want ErrNotFound", err)
+	}
+	archiveUsed(t, d, s.user.ID, "after the refused chunk", int64(used), 0)
+
+	bigger := sealedObject(t, 1000-len(first), 0xf4)
+	wantArchiveFull(t, "a larger manifest past the quota", putOver(t, h, "3", s.enrolled, bigger, 1), used, 1000)
+	rec := backupReq(t, h, http.MethodGet, "/v1/backups/3/0", s.enrolled, nil)
+	if out := cborArray(t, rec); rec.Code != http.StatusOK || len(out) != 3 || !bytes.Equal(out[0].([]byte), manifest) || out[2] != uint64(1) {
+		t.Fatalf("the manifest after a refused replacement = %d %v, want version 1 unchanged", rec.Code, out)
+	}
+
+	// An operator lowers the quota under the user's archive: a manifest no larger than its
+	// predecessor is still admitted, a new chunk is not.
+	d.Config.Backups.ArchiveQuotaBytesPerUser = 500
+	smaller := sealedObject(t, 200, 0xf5)
+	wantVersioned(t, "a smaller manifest past the quota", putOver(t, h, "3", s.enrolled, smaller, 1), http.StatusOK, smaller, 2)
+	used = uint64(len(first) + len(smaller))
+	wantArchiveFull(t, "a small chunk past a lowered quota", putWith(t, h, "/v1/backups/2/3", s.enrolled, sealedObject(t, 40, 0xf6), "", ""), used, 500)
+}
+
+// The archive quota is inclusive: a write that takes the user to exactly the quota is admitted, and
+// the next byte is refused (the check is used > quota).
+func TestAnArchiveExactlyAtTheQuotaIsAdmitted(t *testing.T) {
+	h, d, _ := newSyncAPI(t, func(c *config.Config) {
+		c.Backups.ArchiveQuotaBytesPerUser = 1000
+	})
+	s := backupSessions(t, d)
+	first, second := sealedObject(t, 482, 0x51), sealedObject(t, 482, 0x52)
+	if len(first)+len(second) != 1000 {
+		t.Fatalf("fixtures are %d bytes together, want exactly the quota", len(first)+len(second))
+	}
+	wantVersioned(t, "the first chunk", putWith(t, h, "/v1/backups/2/1", s.enrolled, first, "", ""), http.StatusCreated, first, 1)
+	wantVersioned(t, "a chunk reaching exactly the quota", putWith(t, h, "/v1/backups/2/2", s.enrolled, second, "", ""), http.StatusCreated, second, 1)
+	archiveUsed(t, d, s.user.ID, "at the quota", 1000, 0)
+	wantArchiveFull(t, "any chunk past it", putWith(t, h, "/v1/backups/2/3", s.enrolled, sealedObject(t, 40, 0x53), "", ""), 1000, 1000)
+}
+
+// DELETE of a chunk frees its bytes from the archive quota at once, so a device over the quota
+// makes room by deleting its oldest chunks and the next chunk is admitted.
+func TestDeletingAChunkFreesItsQuota(t *testing.T) {
+	h, d, _ := newSyncAPI(t, func(c *config.Config) {
+		c.Backups.ArchiveQuotaBytesPerUser = 1000
+	})
+	s := backupSessions(t, d)
+	oldest, newer := sealedObject(t, 500, 0xa1), sealedObject(t, 400, 0xa2)
+	wantVersioned(t, "the oldest chunk", putWith(t, h, "/v1/backups/2/1", s.enrolled, oldest, "", ""), http.StatusCreated, oldest, 1)
+	wantVersioned(t, "a newer chunk", putWith(t, h, "/v1/backups/2/2", s.enrolled, newer, "", ""), http.StatusCreated, newer, 1)
+	next := sealedObject(t, 300, 0xa3)
+	used := uint64(len(oldest) + len(newer))
+	wantArchiveFull(t, "the next chunk past the quota", putWith(t, h, "/v1/backups/2/3", s.enrolled, next, "", ""), used, 1000)
+
+	rec := backupReq(t, h, http.MethodDelete, "/v1/backups/2/1?device="+s.device.ID.String(), s.enrolled, nil)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("deleting the oldest chunk = %d %x, want 204", rec.Code, rec.Body.Bytes())
+	}
+	archiveUsed(t, d, s.user.ID, "after the delete", int64(len(newer)), 0)
+	wantVersioned(t, "the next chunk after the delete", putWith(t, h, "/v1/backups/2/3", s.enrolled, next, "", ""), http.StatusCreated, next, 1)
+	archiveUsed(t, d, s.user.ID, "after the next chunk", int64(len(newer)+len(next)), 0)
+}

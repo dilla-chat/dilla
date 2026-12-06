@@ -38,6 +38,7 @@ fn the_pre_account_fixtures_start_where_the_web_is() {
         ("onboarding/identity", PreAccount::SignUpIdentity),
         ("onboarding/keys", PreAccount::SignUpKeys),
         ("onboarding/done", PreAccount::SignUpDone),
+        ("onboarding/restoring", PreAccount::SignUpRestoring),
     ] {
         let f = Fixture::load(&fixture(name), None).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(f.screen, FixtureScreen::Welcome(start), "{name}");
@@ -232,6 +233,17 @@ fn parity_onboarding_keys() {
 #[test]
 fn parity_onboarding_done() {
     parity("onboarding/done");
+}
+
+/// The done step with a history restore at 3 of 10 chunks: a GPUI reference (the web never restored), beside Open dilla.
+#[test]
+fn parity_onboarding_restoring() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("onboarding/restoring"),
+        "onboarding-restoring",
+        |_| {},
+    )
+    .unwrap_or_else(|e| panic!("onboarding/restoring differs from its golden shot: {e}"));
 }
 
 #[test]

@@ -1312,14 +1312,24 @@ other route here.
   bytes, or finds them gone in its own transaction and answers `503 E_UNAVAILABLE` with a short
   `retry_after_ms`, recording nothing; sent again, the bytes are stored anew.
 - **Storage.** Backup objects count against `blobs.store_max_bytes` (new bytes that would pass it
-  are `507 E_STORAGE_FULL` and nothing is stored) and toward the uploader's
-  `blobs.quota_bytes_per_user` together with their attachments, each distinct blob once (§ Blobs);
-  an upload that would take the user past it is `507 E_STORAGE_FULL` and the stored object stays.
-  Every kind counts. A replaced object (kinds `1` and `3`–`7`) leaves the count, and the quota check
-  for a replacement is the delta over the object it replaces: a replacement no larger than its
-  predecessor never fails the quota, even for a user already at or past it, so re-sealing the state
-  object (which revoking another device starts with) is never refused for storage. A chunk is
-  checked whole, as the root is; a deleted chunk leaves the count. An object whose bytes an instance administrator removed (§ Admin) is `410 E_PRUNED` and nothing
+  are `507 E_STORAGE_FULL` and nothing is stored). Kinds `0`, `1` and `4`–`7` count toward the
+  uploader's `blobs.quota_bytes_per_user` together with their attachments, each distinct blob once
+  (§ Blobs); an upload that would take the user past it is `507 E_STORAGE_FULL` and the stored
+  object stays. The archive (kind `2` chunks of every device of the user, and the kind `3`
+  manifest) counts instead toward `backups.archive_quota_bytes_per_user` (`0` turns it off; unset,
+  it is 2 GiB, or `blobs.store_max_bytes` when that is set and smaller; only a value the operator
+  writes above a set `blobs.store_max_bytes` is refused at startup), each distinct blob once, and not toward
+  `blobs.quota_bytes_per_user`. An archive upload that would take the user past it is
+  `507 E_STORAGE_FULL` carrying two extra elements, `[code, detail, null, used(uint), quota(uint)]`
+  (`02` § Errors): `used` is what the user's archive stores without the refused object and `quota`
+  the bound; nothing is recorded and the stored objects stay. Every other `E_STORAGE_FULL` carries
+  no extra element. A device over the archive quota frees room by deleting chunks
+  (`DELETE /v1/backups/2/{chunk_seq}`): a deleted chunk leaves the count at once, its bytes deleted
+  as a replaced object's are. A replaced object (kinds `1` and `3`–`7`) leaves its count, and the
+  quota check for a replacement is the delta over the object it replaces: a replacement no larger
+  than its predecessor never fails its quota, even for a user already at or past it, so re-sealing
+  the state object (which revoking another device starts with) is never refused for storage, and
+  neither is a manifest that drops chunks. A chunk is checked whole, as the root is. An object whose bytes an instance administrator removed (§ Admin) is `410 E_PRUNED` and nothing
   is stored, as for a blob: content addressing would otherwise hand the removed name straight back.
 - **Pending.** The reads (the two lists and `GET /v1/backups/{kind}/{chunk_seq}`) admit a
   `pending` session (`02` § Device sessions item 4), so a device entering the recovery key reads

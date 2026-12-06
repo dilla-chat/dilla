@@ -70,6 +70,12 @@ type backupConflict struct{ current uint64 }
 
 func (*backupConflict) Error() string { return "api: the stored backup version is another" }
 
+// archiveFull is an archive PUT (kinds 2 and 3) refused inside its recording transaction because it
+// would take the user past backups.archive_quota_bytes_per_user: quota is the bound it was held to.
+type archiveFull struct{ quota int64 }
+
+func (*archiveFull) Error() string { return "api: archive quota exceeded" }
+
 // AccountChangedGateway is the one gateway method the backup PUT needs: op 13 account_changed to
 // every connection of the user's devices but the writing one (*gateway.Gateway).
 type AccountChangedGateway interface {
@@ -406,7 +412,7 @@ func (d Deps) PutBackup(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			version = row.Version
-			return d.withinQuota(ctx, tx, sess.UserID)
+			return d.withinBackupQuota(ctx, tx, sess.UserID, slot.kind)
 		}
 		prev, err := tx.GetBackup(ctx, sess.UserID, slot.kind, id.ID{}, 0)
 		found := err == nil
@@ -440,9 +446,10 @@ func (d Deps) PutBackup(w http.ResponseWriter, r *http.Request) {
 		// The quota check for a replacement is the delta over the object it replaces (branch review
 		// BACKUPS-RECOVERY-01): one no larger never fails it, even for a user already at or past the
 		// quota, so re-sealing the state object can never be refused for storage. A larger one is
-		// checked after the upsert, so the replaced object has left the count.
+		// checked after the upsert, so the replaced object has left the count. The manifest (kind 3)
+		// is held to the archive quota the same way, so a device can always shrink it.
 		if !noLarger {
-			if err := d.withinQuota(ctx, tx, sess.UserID); err != nil {
+			if err := d.withinBackupQuota(ctx, tx, sess.UserID, slot.kind); err != nil {
 				return err
 			}
 		}
@@ -498,6 +505,18 @@ func (d Deps) PutBackup(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, errQuota) {
 			server.WriteError(w, errStorageFull())
+			return
+		}
+		var full *archiveFull
+		if errors.As(err, &full) {
+			// The transaction rolled back: what the user stores now is the archive without this
+			// object, the usage the refusal names.
+			used, uerr := d.Repo.UserArchiveBytes(ctx, sess.UserID)
+			if uerr != nil {
+				server.WriteError(w, d.storeError(r, uerr))
+				return
+			}
+			server.WriteError(w, server.ArchiveFull(uint64(used), uint64(full.quota))) //nolint:gosec // G115: a SUM of sizes and a validated quota, never negative
 			return
 		}
 		if errors.Is(err, errRootStored) || errors.Is(err, errChunkStored) {
@@ -643,9 +662,31 @@ func (d Deps) unlinkReplaced(ctx context.Context, row store.BlobRow, now int64) 
 	}
 }
 
+// withinBackupQuota is the exact quota check of a backup PUT, run inside the transaction that
+// records the object. The archive (kinds 2 and 3) is held to backups.archive_quota_bytes_per_user
+// (store.UserArchiveBytes; 0 is off) and refused as *archiveFull; every other kind to
+// blobs.quota_bytes_per_user (withinQuota).
+func (d Deps) withinBackupQuota(ctx context.Context, tx store.Repository, userID id.ID, kind int32) error {
+	if kind != kindChunk && kind != kindManifest {
+		return d.withinQuota(ctx, tx, userID)
+	}
+	quota := d.Config.Backups.ArchiveQuotaBytesPerUser
+	if quota <= 0 {
+		return nil
+	}
+	used, err := tx.UserArchiveBytes(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if used > quota {
+		return &archiveFull{quota: quota}
+	}
+	return nil
+}
+
 // withinQuota is the blob route's exact quota check, run inside the transaction that records the
-// object: backup objects count toward blobs.quota_bytes_per_user with the user's attachments, each
-// distinct blob once (store.UserBlobBytes).
+// object: backup objects outside the archive count toward blobs.quota_bytes_per_user with the
+// user's attachments, each distinct blob once (store.UserBlobBytes).
 func (d Deps) withinQuota(ctx context.Context, tx store.Repository, userID id.ID) error {
 	quota := d.Config.Blobs.QuotaBytesPerUser
 	if quota <= 0 {

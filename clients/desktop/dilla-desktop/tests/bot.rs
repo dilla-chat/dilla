@@ -1242,6 +1242,7 @@ fn a_builtin_sent_from_the_composer_shows_its_row_then_asks_or_runs(cx: &mut gpu
             channel_id: dm,
             group: ChannelGroupState::Active,
             items: vec![TimelineItem {
+                provenance: Default::default(),
                 key: "s1".into(),
                 state: TimelineItemState::Ok,
                 reason: String::new(),

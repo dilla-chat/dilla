@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2342] = [
+pub static STRINGS: [(&str, &str); 2351] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -346,6 +346,7 @@ pub static STRINGS: [(&str, &str); 2342] = [
     ("appearance.theme.signal", "Signal"),
     ("appearance.theme.system", "System"),
     ("appearance.title", "Appearance"),
+    ("archive.label", "From your archive"),
     ("block.block", "Block"),
     ("block.blocked", "{name} is blocked."),
     ("block.collapsed", "Blocked message — show"),
@@ -1443,6 +1444,11 @@ pub static STRINGS: [(&str, &str); 2342] = [
     ("reminder.uncertainMutation", "The change may have been saved. Refresh reminders before trying again."),
     ("reminder.upcoming", "Upcoming"),
     ("removed.notice", "You are no longer in {server}."),
+    ("restore.done", "Your history is restored."),
+    ("restore.gapRow", "Part of your history from another device couldn’t be read."),
+    ("restore.gaps", "Some of your history couldn’t be restored."),
+    ("restore.progress", "{done} of {total}"),
+    ("restore.title", "Restoring your history"),
     ("roles.access", "Roles decide who can see private channels. People who lose a channel keep the messages they already have; people who gain one see only messages sent after they join it."),
     ("roles.assign.body", "Tick a role to give it to {name}, untick it to take it away. Each change applies at once."),
     ("roles.assign.close", "Done"),
@@ -2113,6 +2119,9 @@ pub static STRINGS: [(&str, &str); 2342] = [
     ("slow.wait", "Slow mode is on. You can send again in {time}."),
     ("stage.fullscreen", "full screen"),
     ("stage.screen", "{name}’s screen"),
+    ("sync.archive", "History backup"),
+    ("sync.archiveIntro", "Your messages are backed up, so a new device can restore them. Only your recovery key opens the backup."),
+    ("sync.archiveUsage", "{used} of {quota} used"),
     ("sync.banner", "Turn on sync to keep your settings the same on every device."),
     ("sync.bannerDismiss", "Not now"),
     ("sync.deafenKeyRefused", "Your deafen key from another device is already used here, so this device keeps its own."),

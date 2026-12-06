@@ -1,0 +1,1790 @@
+//! The history archive (Part C wave 3, protocol/06 § Archive and § Restore): this device's writer, and the restore a
+//! recovery-key sign-in owes. The core does every check (`dilla_core::client::archive`); this module drives it over the
+//! instance's backup routes (kinds 2 and 3, protocol/09 § Backups).
+//!
+//! **Writer** ([`Writer`]), on the sync engine's fixed tick ([`super::sync::SYNC_TICK`]) and never at any other time:
+//!
+//! 1. The manifest the instance serves is fetched and opened first, on the first tick and again whenever the index (read
+//!    on every fetch of the engine, an op 13 nudge included) names another version, or a write lost a race. A copy whose
+//!    writer was revoked (`E_CORE_WRITER_REVOKED`) or that is below this device's floor (`E_CORE_ROLLBACK`) is known but
+//!    never merged: this device rewrites its held list over it (a restage). Any other refusal stops the pass: nothing
+//!    is ever written over a copy this device could not open.
+//! 2. At most one chunk a tick, and only when one is due (ruling R59, protocol/06 § Archive): 1 MiB ([`MAX_PLAIN`]) of
+//!    new entries waits (`archive_pending_bytes`), or at this device's daily slot (ruling R63: a fixed second of the UTC
+//!    day derived locally from the device id, never sent), the first slot at least [`DAY`] after the first new entry
+//!    the writer saw since its previous upload (R62). A slot upload tells the instance only that a new entry came at
+//!    some point in the one to two days before it. That time is kept in
+//!    the data directory ([`WRITER_FILE`]), so a restart does not reset it. A due chunk: `archive_chunk_build` (at most [`MAX_PLAIN`] of entries),
+//!    `PUT /v1/backups/2/{seq}`.
+//! 3. The manifest with the chunk added (the held list, every other device's entries as held), sealed at the served
+//!    version + 1 and written under compare-and-swap. On a `409` the newer copy is fetched and opened, then the list is
+//!    sealed again over it, at most [`ROUNDS`] times a tick. Only once the instance accepted a manifest listing the chunk
+//!    is `archive_chunk_uploaded` called (ruling R46). After a rollback of the instance the device keeps writing at the
+//!    served version + 1 ([`CLIMB`] writes a tick) until a write lands above its floor; only then is the chunk confirmed.
+//! 4. A manifest a revocation staged (`device_list_revoke`, or an earlier pass that did not finish) is uploaded the same
+//!    way, restaged over the served version when it is not that version + 1. Sealing a chunk over a copy this device
+//!    cannot take is restaged first, so the core's bound applies (one rollback episode past the held version).
+//!
+//! A chunk or manifest PUT answered `507 E_STORAGE_FULL` (ruling R60) records the instance's `[used, quota]` and works
+//! out how many of this device's oldest listed chunks must go for `used - dropped + this upload <= quota` (sizes from
+//! the backup index, and this device's orphaned chunks deleted and counted first). They are dropped from the manifest
+//! in one write (a smaller manifest, which the quota never refuses), then deleted, and the refused upload is tried once
+//! more on the next tick. A second `507` before an upload lands, or not enough of this device's own chunks to make
+//! room, stops the writer until the next start: the history is never wiped one tick at a time.
+//!
+//! A core refusal that would repeat every tick stops the writer until the next start, reported once: a message too
+//! large for any chunk bucket and a restage past one rollback episode (`E_CORE_LIMIT`), a seal with no manifest held
+//! (`E_CORE_STATE`), and a rollback deeper than [`MAX_ROLLBACK`].
+//!
+//! After a crash between a chunk's PUT and its manifest, the next start finds the core's pending chunk: one the held
+//! manifest lists is confirmed; one the instance stores is read back and listed; any other is built again (its rows may
+//! then go twice, which a restore merges). **Orphans**: at every start, and after any delete that failed, the backup
+//! index is read and this device's stored chunks that neither the held manifest lists nor the writer still has in
+//! hand are deleted (a crash's chunk, a drop whose delete failed); a delete that fails is tried on the next tick.
+//!
+//! **Restore** ([`run_restore`]), owed after a recovery-key sign-in ([`mark_restore_owed`]: a marker file in the data
+//! directory, so a restore cut short by a quit runs again at the next start), started by the first ready pass of a device
+//! that holds K_backup: the manifest is fetched and opened, every chunk it lists downloaded newest first and handed to
+//! `archive_import`, and [`RestoreState`] published as it goes (`Running` only once the list's length is known). Live
+//! sync runs beside it. A chunk that is missing, or that the core reports as a gap, is listed in
+//! [`RestoreState::Done`]; nothing of it is stored. A chunk the core refuses as input (a newer manifest dropped it) is
+//! skipped, not a gap. A restore fails closed: a served manifest this device cannot take (its writer was revoked, or it
+//! is below the floor), a network failure or a core failure ends the attempt with `Idle` published and the marker
+//! kept, never `Done`; the attempt is made again after [`RESTORE_RETRY`] or a group change, and at the next ready
+//! (imports are idempotent).
+//!
+//! **Chunks for groups this device does not hold yet** (`unheld_group > 0`): a new device holds none of the account's
+//! groups until it joins them (a Welcome, or opening the channel), so most of a restore's entries are unheld at first.
+//! Such a chunk is kept (its device, `chunk_seq` and `blob_id`, never its bytes) in a pending list, written to the marker
+//! file, so it survives a restart. While the list is not empty, every group change the engine reports nudges the
+//! restore; it reads this device's groups and, when one appeared since its last import, downloads the pending chunks
+//! again and imports them (the core takes what it now holds and skips what it took already). A chunk leaves the list
+//! once an import finds no unheld entry in it; the marker goes with the last. A chunk whose groups this device never
+//! joins stays pending, and costs nothing until a group appears.
+//!
+//! Nothing here logs a key, a chunk's or a manifest's bytes, a message, a name or an id: only counts, versions, sizes
+//! and codes.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use tokio::sync::{mpsc, watch};
+
+use crate::gateway::frames::Value;
+use crate::http::routes::{self as r, NoBody, Raw};
+use crate::state::DeviceId;
+use crate::state::restore::{ArchiveReport, ArchiveUsage, RestoreState};
+use crate::sync::api::{ApiError, CoreHandle, try_core};
+use crate::sync::value::{self, at_least, uint};
+
+use super::backups::{IndexRow, Live, Versioned};
+
+/// The most entries one chunk takes (plaintext bytes; the core pads to the 64 KiB, 256 KiB or 1 MiB bucket).
+pub const MAX_PLAIN: usize = 1024 * 1024;
+/// Compare-and-swap rounds the manifest gets per tick.
+pub const ROUNDS: usize = 3;
+/// Writes per tick to climb back above this device's floor after a rollback of the instance.
+pub const CLIMB: usize = 32;
+/// The deepest rollback (versions between the served manifest and this device's floor) this device climbs over.
+pub const MAX_ROLLBACK: u64 = 1024;
+/// The archive manifest's backup kind.
+pub const MANIFEST: u8 = 3;
+/// The archive chunks' backup kind.
+pub const CHUNK: u8 = 2;
+/// The marker of an owed restore, in the instance's data directory.
+pub const RESTORE_MARKER: &str = "archive-restore";
+/// When the writer first saw a new entry after its previous upload, in Unix seconds as decimal text, in the instance's
+/// data directory (rulings R59 and R62); absent while nothing new waits.
+pub const WRITER_FILE: &str = "archive-writer";
+/// A chunk is due once this long passed since the last (ruling R59, protocol/06 § Archive).
+pub const DAY: u64 = 24 * 60 * 60;
+/// A restore attempt that failed is made again after this long (one sync tick), or at a group change or a ready.
+pub const RESTORE_RETRY: std::time::Duration = super::sync::SYNC_TICK;
+
+const E_CORE_LIMIT: &str = "E_CORE_LIMIT";
+const E_CORE_STATE: &str = "E_CORE_STATE";
+const E_CORE_INPUT: &str = "E_CORE_INPUT";
+const E_CORE_ROLLBACK: &str = "E_CORE_ROLLBACK";
+const E_CORE_WRITER_REVOKED: &str = "E_CORE_WRITER_REVOKED";
+const E_STORAGE_FULL: &str = "E_STORAGE_FULL";
+/// The instance answered a write with another version than the one sealed.
+const E_ARCHIVE_VERSION: &str = "E_ARCHIVE_VERSION";
+
+/// The instance's archive routes (protocol/09 § Backups, kinds 2 and 3).
+#[async_trait::async_trait]
+pub trait ArchivePort: Send + Sync {
+    /// `GET /v1/backups/3/0`: the stored manifest and its version, `None` on 404.
+    async fn manifest(&self) -> Result<Option<Versioned>, ApiError>;
+    /// `PUT /v1/backups/3/0` with `If-Match: "<expected>"` (`If-None-Match: *` for `None`): the version stored. A 409,
+    /// a 429 and a 507 reach the caller at once.
+    async fn put_manifest(&self, object: &[u8], expected: Option<u64>) -> Result<u64, ApiError>;
+    /// `PUT /v1/backups/2/{chunk_seq}`: this device's chunk.
+    async fn put_chunk(&self, chunk_seq: u64, object: &[u8]) -> Result<(), ApiError>;
+    /// `GET /v1/backups/2/{chunk_seq}?device=`: any device's chunk of the account, `None` on 404.
+    async fn get_chunk(
+        &self,
+        device: &[u8; 16],
+        chunk_seq: u64,
+    ) -> Result<Option<Vec<u8>>, ApiError>;
+    /// `DELETE /v1/backups/2/{chunk_seq}?device=` (a 404: gone already).
+    async fn delete_chunk(&self, device: &[u8; 16], chunk_seq: u64) -> Result<(), ApiError>;
+    /// `GET /v1/backups/index`, read to its end: every stored chunk with its writer and size.
+    async fn index(&self) -> Result<Vec<IndexRow>, ApiError>;
+}
+
+fn hex16(b: &[u8; 16]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn decode_err(e: value::DecodeError) -> ApiError {
+    ApiError::local(0, "E_DECODE", e.0)
+}
+
+#[async_trait::async_trait]
+impl ArchivePort for Live {
+    async fn manifest(&self) -> Result<Option<Versioned>, ApiError> {
+        let reply = self
+            .api
+            .http_call::<r::GetArchiveManifest>(&[], NoBody, true)
+            .await?;
+        if reply.status == 404 {
+            return Ok(None);
+        }
+        let v = value::decode(&reply.body).map_err(decode_err)?;
+        let a = at_least(&v, 3).map_err(decode_err)?;
+        Ok(Some(Versioned {
+            object: value::bytes(&a[0]).map_err(decode_err)?,
+            version: uint(&a[2]).map_err(decode_err)?,
+        }))
+    }
+
+    async fn put_manifest(&self, object: &[u8], expected: Option<u64>) -> Result<u64, ApiError> {
+        let body = Value::Array(vec![Value::Bytes(object.to_vec())]).encode();
+        let precondition = match expected {
+            Some(v) => ("If-Match", format!("\"{v}\"")),
+            None => ("If-None-Match", "*".to_owned()),
+        };
+        let Raw(reply) = self
+            .api
+            .http_call_with_headers::<r::PutArchiveManifest>(&[], Raw(body), true, &[precondition])
+            .await?;
+        // `[blob_id, size, version]`.
+        let v = value::decode(&reply).map_err(decode_err)?;
+        let a = at_least(&v, 3).map_err(decode_err)?;
+        uint(&a[2]).map_err(decode_err)
+    }
+
+    async fn put_chunk(&self, chunk_seq: u64, object: &[u8]) -> Result<(), ApiError> {
+        let body = Value::Array(vec![Value::Bytes(object.to_vec())]).encode();
+        // No header, but the call that hands a 429 back at once: the tick waits, never a retry loop here.
+        self.api
+            .http_call_with_headers::<r::PutArchiveChunk>(
+                &[&chunk_seq.to_string()],
+                Raw(body),
+                true,
+                &[],
+            )
+            .await
+    }
+
+    async fn get_chunk(
+        &self,
+        device: &[u8; 16],
+        chunk_seq: u64,
+    ) -> Result<Option<Vec<u8>>, ApiError> {
+        let reply = self
+            .api
+            .http_call::<r::GetArchiveChunk>(
+                &[&chunk_seq.to_string(), &hex16(device)],
+                NoBody,
+                true,
+            )
+            .await?;
+        if reply.status == 404 {
+            return Ok(None);
+        }
+        let v = value::decode(&reply.body).map_err(decode_err)?;
+        let a = at_least(&v, 3).map_err(decode_err)?;
+        Ok(Some(value::bytes(&a[0]).map_err(decode_err)?))
+    }
+
+    async fn delete_chunk(&self, device: &[u8; 16], chunk_seq: u64) -> Result<(), ApiError> {
+        self.api
+            .http_call::<r::DeleteArchiveChunk>(
+                &[&chunk_seq.to_string(), &hex16(device)],
+                NoBody,
+                true,
+            )
+            .await
+    }
+
+    async fn index(&self) -> Result<Vec<IndexRow>, ApiError> {
+        super::backups::BackupPort::index(self).await
+    }
+}
+
+/// `[device_id, chunk_seq, blob_id]` of a manifest.
+pub type ChunkRef = ([u8; 16], u64, [u8; 32]);
+
+/// A manifest's chunk list `[[device_id, chunk_seq, blob_id]…]`.
+pub fn decode_chunks(v: &Value) -> Result<Vec<ChunkRef>, value::DecodeError> {
+    v.as_array()
+        .ok_or(value::DecodeError("chunk list"))?
+        .iter()
+        .map(|c| {
+            let a = at_least(c, 3)?;
+            Ok((value::bin16(&a[0])?, uint(&a[1])?, value::bin32(&a[2])?))
+        })
+        .collect()
+}
+
+/// The chunk list, ascending by `(device_id, chunk_seq)` with no repeats, as the core takes it.
+pub fn encode_chunks(list: &[ChunkRef]) -> Vec<u8> {
+    let mut sorted = list.to_vec();
+    sorted.sort_by_key(|a| (a.0, a.1));
+    sorted.dedup_by(|a, b| (a.0, a.1) == (b.0, b.1));
+    Value::Array(
+        sorted
+            .into_iter()
+            .map(|(d, s, b)| {
+                Value::Array(vec![
+                    Value::Bytes(d.to_vec()),
+                    Value::Uint(s),
+                    Value::Bytes(b.to_vec()),
+                ])
+            })
+            .collect(),
+    )
+    .encode()
+}
+
+fn sha256(b: &[u8]) -> [u8; 32] {
+    dilla_core::identity::sha256(b)
+}
+
+fn api_code(e: &ApiError) -> String {
+    if e.code.is_empty() {
+        "E_HTTP".to_owned()
+    } else {
+        e.code.clone()
+    }
+}
+
+/// A core call: its code on a refusal, `E_CORE_POISONED` when the core cannot be used.
+async fn core<T: Send + 'static>(
+    core: &CoreHandle,
+    f: impl FnOnce(&mut dilla_core::client::ClientCore) -> Result<T, dilla_core::client::ClientError>
+    + Send
+    + 'static,
+) -> Result<T, String> {
+    match try_core(core, f).await {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => Err(e.code.to_owned()),
+        Err(_) => Err("E_CORE_POISONED".to_owned()),
+    }
+}
+
+fn core_decode(e: value::DecodeError) -> String {
+    format!("E_CORE_DECODE: {}", e.0)
+}
+
+/// The held manifest, `(floor, chunks)`.
+async fn held(c: &CoreHandle) -> Result<Option<(u64, Vec<ChunkRef>)>, String> {
+    let Some(raw) = core(c, |c| c.archive_manifest_held()).await? else {
+        return Ok(None);
+    };
+    let v = value::decode(&raw).map_err(core_decode)?;
+    let a = at_least(&v, 2).map_err(core_decode)?;
+    Ok(Some((
+        uint(&a[0]).map_err(core_decode)?,
+        decode_chunks(&a[1]).map_err(core_decode)?,
+    )))
+}
+
+/// `[version, stored]` (a staged or restaged manifest).
+fn version_and_bytes(raw: &[u8]) -> Result<(u64, Vec<u8>), String> {
+    let v = value::decode(raw).map_err(core_decode)?;
+    let a = at_least(&v, 2).map_err(core_decode)?;
+    Ok((
+        uint(&a[0]).map_err(core_decode)?,
+        value::bytes(&a[1]).map_err(core_decode)?,
+    ))
+}
+
+/// Opens the served manifest: `Ok(Some(version))` taken (or the one held), `Ok(None)` none stored, and with the second
+/// element the code of a copy this device cannot take and must write over (its writer was revoked, or it is below
+/// this device's floor).
+async fn open_served(
+    c: &CoreHandle,
+    port: &dyn ArchivePort,
+) -> Result<(Option<u64>, Option<String>), String> {
+    let Some(served) = port.manifest().await.map_err(|e| api_code(&e))? else {
+        return Ok((None, None));
+    };
+    let version = served.version;
+    let object = served.object;
+    match core(c, move |c| c.archive_manifest_open(&object, version)).await {
+        Ok(_) => Ok((Some(version), None)),
+        Err(code) if code == E_CORE_WRITER_REVOKED || code == E_CORE_ROLLBACK => {
+            log::info!("archive: manifest v{version} is not taken ({code})");
+            Ok((Some(version), Some(code)))
+        }
+        Err(code) => {
+            log::warn!("archive: manifest v{version} refused ({code})");
+            Err(code)
+        }
+    }
+}
+
+/// Fetches and opens the instance's manifest (before this device revokes another, so the rewrite the revocation stages
+/// carries the newest list). Best effort: a failure changes nothing, and the revocation goes on.
+pub(crate) async fn open_before_revoke(c: &CoreHandle, port: &dyn ArchivePort) {
+    let held = matches!(try_core(c, |c| c.k_backup_held()).await, Ok(Ok(true)));
+    if held && let Err(code) = open_served(c, port).await {
+        log::warn!("archive: the manifest was not opened before the revocation ({code})");
+    }
+}
+
+/// A chunk this device built: its `chunk_seq`, its bytes and their SHA-256 (its `blob_id`), and whether the instance
+/// stores it.
+struct Built {
+    seq: u64,
+    stored: Vec<u8>,
+    blob: [u8; 32],
+    put: bool,
+}
+
+/// This device's archive writer, run by the sync engine on its tick ([`Writer::tick`]).
+pub struct Writer {
+    core: CoreHandle,
+    port: Arc<dyn ArchivePort>,
+    device: [u8; 16],
+    report: watch::Sender<ArchiveReport>,
+    /// The served manifest's version, as this device last read or wrote it (`None`: none stored).
+    served: Option<u64>,
+    /// `served` was read at least once and nothing since says it moved.
+    fresh: bool,
+    /// The served copy must be written over (a revoked writer's, or below this device's floor).
+    rewrite: bool,
+    /// The core's pending chunk was looked at (once a start).
+    recovered: bool,
+    chunk: Option<Built>,
+    /// Archiving stopped until the next start, with this code.
+    stopped: Option<String>,
+    cadence: Arc<Cadence>,
+    /// Where [`Writer::since`] is kept ([`WRITER_FILE`]); `None` keeps it in memory only.
+    since_path: Option<PathBuf>,
+    /// When the first new entry after the previous upload was seen (Unix seconds); `None` until one is.
+    since: Option<u64>,
+    /// The orphan sweep is owed (at the start, and after a delete that failed).
+    sweep: bool,
+    /// This device's chunks were dropped for a `507` since its last upload landed: another `507` stops it.
+    quota_dropped: bool,
+    /// This device's daily slot, seconds into the UTC day ([`daily_slot`]): the only time the day trigger fires.
+    slot: u64,
+}
+
+/// Ruling R63: this device's daily slot, a fixed second of the UTC day derived locally from its device id (a hash, mod
+/// a day). Never sent: the instance sees only that chunks of the day trigger go up at one second of the day.
+pub fn daily_slot(device: &[u8; 16]) -> u64 {
+    let mut input = b"dilla archive slot".to_vec();
+    input.extend_from_slice(device);
+    let h = sha256(&input);
+    u64::from_be_bytes(h[..8].try_into().unwrap_or([0; 8])) % DAY
+}
+
+/// The first second at or after `t` that is `slot` seconds into a UTC day.
+fn slot_at_or_after(t: u64, slot: u64) -> u64 {
+    let candidate = t - t % DAY + slot;
+    if candidate >= t {
+        candidate
+    } else {
+        candidate + DAY
+    }
+}
+
+/// The writer's clock and, under feature `testing`, its hooks: a skew a test adds to the wall clock, and a flush that
+/// makes every tick with a new entry due.
+#[derive(Debug, Default)]
+pub struct Cadence {
+    skew: std::sync::atomic::AtomicU64,
+    flush: std::sync::atomic::AtomicBool,
+    /// A test's fixed clock (Unix seconds); 0: the wall clock.
+    fixed: std::sync::atomic::AtomicU64,
+}
+
+impl Cadence {
+    /// Unix seconds: a test's fixed clock, else the wall clock with the test skew.
+    pub fn now(&self) -> u64 {
+        let fixed = self.fixed.load(std::sync::atomic::Ordering::Relaxed);
+        if fixed != 0 {
+            return fixed;
+        }
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+            .saturating_add(self.skew.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Tests: the writer's clock reads `secs` from now on.
+    #[cfg(test)]
+    pub fn set_now(&self, secs: u64) {
+        self.fixed.store(secs, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Tests: the writer's clock runs `secs` further ahead.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn skip(&self, secs: u64) {
+        self.skew
+            .fetch_add(secs, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Tests: every tick with a new entry uploads a chunk (on) or follows the cadence (off, the default).
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_flush(&self, on: bool) {
+        self.flush.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn flush(&self) -> bool {
+        self.flush.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+fn read_since(path: &Path) -> Option<u64> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+fn write_since(path: &Path, secs: u64) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, secs.to_string())?;
+    std::fs::rename(&tmp, path)
+}
+
+/// A core refusal that every later pass would meet again: the writer stops until the next start (reported once).
+fn repeats(code: &str) -> bool {
+    code == E_CORE_LIMIT || code == E_CORE_STATE
+}
+
+impl Writer {
+    pub fn new(
+        core: CoreHandle,
+        port: Arc<dyn ArchivePort>,
+        device: [u8; 16],
+        report: watch::Sender<ArchiveReport>,
+        cadence: Arc<Cadence>,
+        data_dir: Option<&Path>,
+    ) -> Self {
+        let since_path = data_dir.map(|d| d.join(WRITER_FILE));
+        let since = since_path.as_deref().and_then(read_since);
+        Self {
+            core,
+            port,
+            device,
+            report,
+            served: None,
+            fresh: false,
+            rewrite: false,
+            recovered: false,
+            chunk: None,
+            stopped: None,
+            cadence,
+            since_path,
+            since,
+            sweep: true,
+            quota_dropped: false,
+            slot: daily_slot(&device),
+        }
+    }
+
+    fn stop(&mut self, code: &str) {
+        log::warn!("archive: stopped until the next start ({code})");
+        self.stopped = Some(code.to_owned());
+    }
+
+    fn note_since(&mut self, secs: Option<u64>) {
+        self.since = secs;
+        let Some(path) = &self.since_path else {
+            return;
+        };
+        let kept = match secs {
+            Some(secs) => write_since(path, secs),
+            None => match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            },
+        };
+        if let Err(e) = kept {
+            log::warn!("archive: the writer's time was not kept ({})", e.kind());
+        }
+    }
+
+    /// Rulings R59, R62 and R63: a chunk is due once [`MAX_PLAIN`] of new entries waits, or at this device's daily
+    /// slot ([`daily_slot`]), the first that comes at least [`DAY`] after the first new entry this writer saw since its
+    /// previous upload.
+    async fn due(&mut self) -> Result<bool, String> {
+        let pending = core(&self.core, |c| c.archive_pending_bytes()).await?;
+        if pending == 0 {
+            return Ok(false);
+        }
+        let now = self.cadence.now();
+        let since = match self.since {
+            Some(s) => s,
+            None => {
+                self.note_since(Some(now));
+                now
+            }
+        };
+        // R63: the day trigger fires only at this device's slot, the first at least a day after the first new entry.
+        Ok(self.cadence.flush()
+            || pending >= MAX_PLAIN as u64
+            || now >= slot_at_or_after(since.saturating_add(DAY), self.slot))
+    }
+
+    /// This device's stored chunks that the held manifest does not list and the writer does not have in hand, from
+    /// `index`, deleted: answers the bytes freed. A delete that fails leaves the sweep owed.
+    async fn sweep_orphans(&mut self, index: &[IndexRow]) -> Result<u64, String> {
+        let listed: BTreeSet<u64> = held(&self.core)
+            .await?
+            .map(|(_, l)| {
+                l.into_iter()
+                    .filter(|c| c.0 == self.device)
+                    .map(|c| c.1)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let pending = core(&self.core, |c| c.archive_chunk_pending()).await?;
+        let in_hand = self.chunk.as_ref().map(|b| b.seq);
+        let orphans: Vec<IndexRow> = index
+            .iter()
+            .filter(|r| {
+                r.kind == CHUNK
+                    && r.device == self.device
+                    && !listed.contains(&r.chunk_seq)
+                    && Some(r.chunk_seq) != pending
+                    && Some(r.chunk_seq) != in_hand
+            })
+            .copied()
+            .collect();
+        let (mut freed, mut failed, mut swept) = (0, false, 0);
+        for row in orphans {
+            match self.port.delete_chunk(&self.device, row.chunk_seq).await {
+                Ok(()) => {
+                    freed += row.size;
+                    swept += 1;
+                }
+                Err(e) => {
+                    log::warn!(
+                        "archive: an orphaned chunk was not deleted ({})",
+                        api_code(&e)
+                    );
+                    failed = true;
+                }
+            }
+        }
+        if swept > 0 {
+            log::info!("archive: {swept} orphaned chunks deleted");
+            self.report.send_modify(|r| r.swept += swept);
+        }
+        self.sweep = failed;
+        Ok(freed)
+    }
+
+    /// The engine read the index: a manifest version other than the one known here is fetched and opened at the next
+    /// tick, and the archive's size (every stored chunk and the manifest) is this account's usage.
+    pub fn note_index(&mut self, rows: &[IndexRow]) {
+        let version = rows.iter().find(|r| r.kind == MANIFEST).map(|r| r.version);
+        if version != self.served {
+            self.fresh = false;
+        }
+        let used: u64 = rows
+            .iter()
+            .filter(|r| r.kind == CHUNK || r.kind == MANIFEST)
+            .map(|r| r.size)
+            .sum();
+        self.report.send_if_modified(|r| {
+            let quota = r.usage.and_then(|u| u.quota);
+            let next = Some(ArchiveUsage { used, quota });
+            let changed = r.usage != next;
+            r.usage = next;
+            changed
+        });
+    }
+
+    /// One pass: at most one chunk uploaded and listed, or a staged manifest uploaded. Only the tick calls it.
+    pub async fn tick(&mut self) {
+        let outcome = if self.stopped.is_some() {
+            Ok(())
+        } else {
+            self.pass().await
+        };
+        if let Err(code) = &outcome {
+            log::warn!("archive: the pass did not finish ({code})");
+        }
+        let stopped = self.stopped.clone();
+        self.report.send_modify(|r| {
+            r.passes += 1;
+            r.failed = outcome.err();
+            r.stopped = stopped;
+        });
+    }
+
+    async fn refresh(&mut self) -> Result<(), String> {
+        let (served, refused) = open_served(&self.core, self.port.as_ref()).await?;
+        self.served = served;
+        self.rewrite = refused.is_some();
+        self.fresh = true;
+        Ok(())
+    }
+
+    async fn pass(&mut self) -> Result<(), String> {
+        if !self.fresh {
+            self.refresh().await?;
+        }
+        if !self.recovered {
+            self.recover().await?;
+            self.recovered = true;
+        }
+        if self.sweep {
+            let index = self.port.index().await.map_err(|e| api_code(&e))?;
+            self.sweep_orphans(&index).await?;
+        }
+        if self.chunk.is_none() && self.due().await? {
+            match core(&self.core, |c| c.archive_chunk_build(MAX_PLAIN)).await {
+                Ok(None) => {}
+                Ok(Some(raw)) => {
+                    let (seq, stored) = version_and_bytes(&raw)?;
+                    let blob = sha256(&stored);
+                    self.chunk = Some(Built {
+                        seq,
+                        stored,
+                        blob,
+                        put: false,
+                    });
+                }
+                Err(code) if code == E_CORE_LIMIT => {
+                    // Once: the writer stops here until the next start, never building the same row again.
+                    self.stop(&code);
+                    return Ok(());
+                }
+                Err(code) => return Err(code),
+            }
+        }
+        if let Some(b) = self.chunk.as_mut().filter(|b| !b.put) {
+            match self.port.put_chunk(b.seq, &b.stored).await {
+                Ok(()) => {
+                    log::debug!("archive: chunk {} ({} bytes) stored", b.seq, b.stored.len());
+                    b.put = true;
+                }
+                Err(e) if e.status == 507 => {
+                    let incoming = b.stored.len() as u64;
+                    self.over_quota(&e, incoming).await?;
+                    return Err(E_STORAGE_FULL.to_owned());
+                }
+                Err(e) => return Err(api_code(&e)),
+            }
+        }
+        let add = self.chunk.as_ref().map(|b| (b.seq, b.blob));
+        let staged = core(&self.core, |c| c.archive_manifest_staged()).await?;
+        if add.is_none() && staged.is_none() && !self.rewrite {
+            return Ok(());
+        }
+        self.write_manifest(add).await
+    }
+
+    /// After a start: the core's pending chunk (built, its manifest not confirmed) is confirmed when the held manifest
+    /// lists it, or listed when the instance stores it.
+    async fn recover(&mut self) -> Result<(), String> {
+        let Some(seq) = core(&self.core, |c| c.archive_chunk_pending()).await? else {
+            return Ok(());
+        };
+        let listed = held(&self.core)
+            .await?
+            .is_some_and(|(_, list)| list.iter().any(|c| c.0 == self.device && c.1 == seq));
+        if listed {
+            // A failure is the pass's: `recovered` stays unset and the next tick tries again.
+            return core(&self.core, move |c| c.archive_chunk_uploaded(seq)).await;
+        }
+        if let Some(stored) = self
+            .port
+            .get_chunk(&self.device, seq)
+            .await
+            .map_err(|e| api_code(&e))?
+        {
+            let blob = sha256(&stored);
+            self.chunk = Some(Built {
+                seq,
+                stored,
+                blob,
+                put: true,
+            });
+        }
+        Ok(())
+    }
+
+    /// The manifest to write at `version`: the held list with `add` sealed (restaged first over a copy this device
+    /// cannot take, so the core's bound applies), or the staged copy (restaged over the served version when it is not
+    /// `version`). `None`: nothing to write.
+    async fn stage_for(
+        &mut self,
+        add: Option<(u64, [u8; 32])>,
+        version: u64,
+        below: bool,
+        held: Option<(u64, Vec<ChunkRef>)>,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let served = self.served.unwrap_or(0);
+        if let Some((seq, blob)) = add {
+            if self.rewrite && !below && held.is_some() {
+                core(&self.core, move |c| c.archive_manifest_restage(served)).await?;
+            }
+            let mut list = held.map(|h| h.1).unwrap_or_default();
+            list.push((self.device, seq, blob));
+            let chunks = encode_chunks(&list);
+            return core(&self.core, move |c| {
+                c.archive_manifest_seal(&chunks, version)
+            })
+            .await
+            .map(Some);
+        }
+        let staged = core(&self.core, |c| c.archive_manifest_staged()).await?;
+        match staged.map(|raw| version_and_bytes(&raw)).transpose()? {
+            Some((v, stored)) if v == version => Ok(Some(stored)),
+            // Nothing held: there is no list to restage.
+            _ if held.is_none() => Ok(None),
+            _ => {
+                let raw = core(&self.core, move |c| c.archive_manifest_restage(served)).await?;
+                Ok(Some(version_and_bytes(&raw)?.1))
+            }
+        }
+    }
+
+    /// Writes the manifest: the held list with `add`, or the staged copy (restaged over the served version when it is
+    /// not that version + 1), under compare-and-swap.
+    async fn write_manifest(&mut self, add: Option<(u64, [u8; 32])>) -> Result<(), String> {
+        let (mut lost, mut climbed) = (0, 0);
+        loop {
+            let held = held(&self.core).await?;
+            let floor = held.as_ref().map(|h| h.0);
+            let version = self.served.unwrap_or(0).saturating_add(1);
+            let below = floor.is_some_and(|f| version <= f);
+            if below && floor.unwrap_or(0) - self.served.unwrap_or(0) > MAX_ROLLBACK {
+                self.stop(E_CORE_ROLLBACK);
+                return Ok(());
+            }
+            let stored = match self.stage_for(add, version, below, held).await {
+                Ok(Some(stored)) => stored,
+                Ok(None) => return Ok(()),
+                Err(code) if repeats(&code) => {
+                    self.stop(&code);
+                    return Ok(());
+                }
+                Err(code) => return Err(code),
+            };
+            match self.port.put_manifest(&stored, self.served).await {
+                Ok(v) if v != version => {
+                    log::warn!(
+                        "archive: manifest v{version} was answered as v{v}; not taken as written"
+                    );
+                    self.fresh = false;
+                    return Err(E_ARCHIVE_VERSION.to_owned());
+                }
+                Ok(v) => {
+                    let digest = sha256(&stored);
+                    core(&self.core, move |c| {
+                        c.archive_manifest_staged_uploaded(v, &digest)
+                    })
+                    .await?;
+                    self.served = Some(v);
+                    log::debug!("archive: manifest v{v} ({} bytes) written", stored.len());
+                    if below {
+                        // Devices that took the newer copy refuse this one: write again until a copy lands above.
+                        climbed += 1;
+                        if climbed == CLIMB {
+                            self.rewrite = true;
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                    self.rewrite = false;
+                    if let Some((seq, _)) = add {
+                        core(&self.core, move |c| c.archive_chunk_uploaded(seq)).await?;
+                        self.chunk = None;
+                        self.quota_dropped = false;
+                        // R62: the next day counts from the next new entry, not from this upload.
+                        self.note_since(None);
+                        self.report.send_modify(|r| r.chunks += 1);
+                    }
+                    return Ok(());
+                }
+                Err(e) if e.status == 409 => {
+                    log::debug!("archive: manifest v{version} lost a race");
+                    self.report.send_modify(|r| r.conflicts += 1);
+                    lost += 1;
+                    self.refresh().await?;
+                    if lost == ROUNDS {
+                        return Err("E_BACKUP_CONFLICT".to_owned());
+                    }
+                }
+                Err(e) if e.status == 507 => {
+                    self.over_quota(&e, stored.len() as u64).await?;
+                    return Err(E_STORAGE_FULL.to_owned());
+                }
+                Err(e) => return Err(api_code(&e)),
+            }
+        }
+    }
+
+    /// A `507 E_STORAGE_FULL` on an upload of `incoming` bytes (ruling R60): the instance's usage is recorded; this
+    /// device's orphaned chunks are deleted, and as many of its oldest listed chunks as make room for the upload are
+    /// dropped from the manifest in one write (so no manifest ever lists a deleted chunk), then deleted. The refused
+    /// upload is tried once more on the next tick. A second `507` before an upload lands, no usage told, or too few
+    /// chunks of its own to make room, stops the writer until the next start, with nothing dropped.
+    async fn over_quota(&mut self, e: &ApiError, incoming: u64) -> Result<(), String> {
+        let usage = e.storage_usage();
+        if let Some((used, quota)) = usage {
+            self.report.send_modify(|r| {
+                r.usage = Some(ArchiveUsage {
+                    used,
+                    quota: Some(quota),
+                });
+            });
+        }
+        let Some((used, quota)) = usage.filter(|_| !self.quota_dropped) else {
+            self.stop(E_STORAGE_FULL);
+            return Ok(());
+        };
+        // The drop seals at the served version + 1, which only the restage and rollback bounds may allow: over a copy
+        // this device cannot take, or one below its floor, nothing is dropped and the writer stops (as when it cannot
+        // make room).
+        let floor = held(&self.core).await?.map(|h| h.0);
+        let version = self.served.unwrap_or(0).saturating_add(1);
+        if self.rewrite || floor.is_some_and(|f| version <= f) {
+            log::warn!(
+                "archive: over the archive quota over a manifest this device cannot write over"
+            );
+            self.stop(E_STORAGE_FULL);
+            return Ok(());
+        }
+        let index = self.port.index().await.map_err(|e| api_code(&e))?;
+        let orphaned = self.sweep_orphans(&index).await?;
+        let need = used
+            .saturating_add(incoming)
+            .saturating_sub(quota)
+            .saturating_sub(orphaned);
+        if need == 0 {
+            // The orphans made the room: the upload is tried again on the next tick.
+            self.quota_dropped = true;
+            return Ok(());
+        }
+        let Some((_, list)) = held(&self.core).await? else {
+            self.stop(E_STORAGE_FULL);
+            return Ok(());
+        };
+        let size = |seq: u64| {
+            index
+                .iter()
+                .find(|r| r.kind == CHUNK && r.device == self.device && r.chunk_seq == seq)
+                .map_or(0, |r| r.size)
+        };
+        let mut own: Vec<ChunkRef> = list
+            .iter()
+            .filter(|c| c.0 == self.device)
+            .copied()
+            .collect();
+        own.sort_by_key(|c| c.1);
+        let (mut drop, mut freed) = (Vec::new(), 0u64);
+        for c in own {
+            if freed >= need {
+                break;
+            }
+            freed = freed.saturating_add(size(c.1));
+            drop.push(c);
+        }
+        if freed < need {
+            log::warn!(
+                "archive: over the archive quota, and this device's chunks do not make room ({} of them)",
+                drop.len()
+            );
+            self.stop(E_STORAGE_FULL);
+            return Ok(());
+        }
+        log::warn!(
+            "archive: over the archive quota; this device's {} oldest chunks are dropped",
+            drop.len()
+        );
+        let kept: Vec<ChunkRef> = list
+            .into_iter()
+            .filter(|c| !drop.iter().any(|d| (d.0, d.1) == (c.0, c.1)))
+            .collect();
+        let chunks = encode_chunks(&kept);
+        let stored = match core(&self.core, move |c| {
+            c.archive_manifest_seal(&chunks, version)
+        })
+        .await
+        {
+            Ok(stored) => stored,
+            Err(code) if repeats(&code) => {
+                self.stop(&code);
+                return Ok(());
+            }
+            Err(code) => return Err(code),
+        };
+        match self.port.put_manifest(&stored, self.served).await {
+            Ok(v) if v == version => {
+                let digest = sha256(&stored);
+                core(&self.core, move |c| {
+                    c.archive_manifest_staged_uploaded(v, &digest)
+                })
+                .await?;
+                self.served = Some(v);
+            }
+            Ok(_) => {
+                self.fresh = false;
+                return Err(E_ARCHIVE_VERSION.to_owned());
+            }
+            Err(e) if e.status == 409 => {
+                // The next tick opens the newer copy and tries again.
+                self.fresh = false;
+                return Ok(());
+            }
+            Err(e) => return Err(api_code(&e)),
+        }
+        self.quota_dropped = true;
+        let dropped = drop.len() as u64;
+        for c in drop {
+            if let Err(e) = self.port.delete_chunk(&c.0, c.1).await {
+                // No manifest lists it now: the sweep deletes it on a later tick.
+                log::warn!(
+                    "archive: a dropped chunk was not deleted ({})",
+                    api_code(&e)
+                );
+                self.sweep = true;
+            }
+        }
+        self.report.send_modify(|r| r.dropped += dropped);
+        Ok(())
+    }
+}
+
+// ---- restore ------------------------------------------------------------------------------------------------------
+
+/// A recovery-key sign-in owes a restore: the marker is written (empty: the whole archive) in `data_dir`.
+pub fn mark_restore_owed(data_dir: &Path) -> std::io::Result<()> {
+    write_marker(&data_dir.join(RESTORE_MARKER), &[])
+}
+
+fn write_marker(path: &Path, pending: &[ChunkRef]) -> std::io::Result<()> {
+    let body = if pending.is_empty() {
+        Vec::new()
+    } else {
+        encode_chunks(pending)
+    };
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// What the marker says: `None` no restore is owed; `Some(empty)` the whole archive; else the chunks still pending.
+fn read_marker(path: &Path) -> Option<Vec<ChunkRef>> {
+    let raw = std::fs::read(path).ok()?;
+    if raw.is_empty() {
+        return Some(Vec::new());
+    }
+    // A marker that does not decode owes the whole restore again (imports are idempotent).
+    Some(
+        value::decode(&raw)
+            .ok()
+            .and_then(|v| decode_chunks(&v).ok())
+            .unwrap_or_default(),
+    )
+}
+
+/// Whether `data_dir` owes a restore.
+pub fn restore_owed(data_dir: &Path) -> bool {
+    data_dir.join(RESTORE_MARKER).exists()
+}
+
+/// What the restore needs of the client beside the core and the instance.
+#[async_trait::async_trait]
+pub trait RestoreSink: Send + Sync {
+    /// The groups this device holds now.
+    async fn groups(&self) -> BTreeSet<[u8; 16]>;
+    /// Restored rows were stored: every timeline is read again.
+    async fn restored(&self);
+    /// The restore's state changed.
+    fn publish(&self, state: RestoreState);
+    /// An attempt at the whole archive ended, finished or failed (a test waits on it).
+    fn ended(&self) {}
+}
+
+/// `[imported, skipped, unheld_group, gap]`.
+struct Imported {
+    imported: u64,
+    unheld: u64,
+    gap: bool,
+}
+
+fn decode_import(raw: &[u8]) -> Result<Imported, String> {
+    let v = value::decode(raw).map_err(core_decode)?;
+    let a = at_least(&v, 4).map_err(core_decode)?;
+    Ok(Imported {
+        imported: uint(&a[0]).map_err(core_decode)?,
+        unheld: uint(&a[2]).map_err(core_decode)?,
+        gap: !matches!(a[3], Value::Null),
+    })
+}
+
+/// What one chunk's download and import came to.
+enum Fate {
+    Imported(Imported),
+    /// Missing on the instance, or failing the core's checks: nothing of it was stored.
+    Gap,
+    /// The held manifest no longer lists it (a newer manifest dropped it): not history this device is owed.
+    Skipped,
+}
+
+/// One chunk downloaded and imported; a network or core failure is the error, which ends the attempt.
+async fn import_one(
+    c: &CoreHandle,
+    port: &dyn ArchivePort,
+    chunk: &ChunkRef,
+) -> Result<Fate, String> {
+    let Some(stored) = port
+        .get_chunk(&chunk.0, chunk.1)
+        .await
+        .map_err(|e| api_code(&e))?
+    else {
+        return Ok(Fate::Gap);
+    };
+    let blob = chunk.2;
+    match core(c, move |c| c.archive_import(&stored, &blob)).await {
+        Ok(raw) => {
+            let out = decode_import(&raw)?;
+            Ok(if out.gap {
+                Fate::Gap
+            } else {
+                Fate::Imported(out)
+            })
+        }
+        Err(code) if code == E_CORE_INPUT => Ok(Fate::Skipped),
+        Err(code) => Err(code),
+    }
+}
+
+/// Waits for a reason to try again: a group change (`true`), or [`RESTORE_RETRY`] when `timed`; `false` once the
+/// nudges are gone (the client stopped).
+async fn wait_for_retry(nudges: &mut mpsc::UnboundedReceiver<()>, timed: bool) -> bool {
+    let woke = if timed {
+        tokio::select! {
+            n = nudges.recv() => n.is_some(),
+            () = tokio::time::sleep(RESTORE_RETRY) => true,
+        }
+    } else {
+        nudges.recv().await.is_some()
+    };
+    while nudges.try_recv().is_ok() {}
+    woke
+}
+
+/// The restore a recovery-key sign-in owes (see the module documentation). `nudges`: a group appeared or changed on
+/// this device. Answers when the restore is done and no chunk waits for a group, or when the client stopped. A failed
+/// attempt publishes `Idle`, keeps the marker and is made again ([`wait_for_retry`]).
+pub async fn run_restore(
+    c: CoreHandle,
+    port: Arc<dyn ArchivePort>,
+    data_dir: PathBuf,
+    sink: Arc<dyn RestoreSink>,
+    mut nudges: mpsc::UnboundedReceiver<()>,
+) {
+    let marker = data_dir.join(RESTORE_MARKER);
+    let (mut pending, mut known) = loop {
+        let Some(owed) = read_marker(&marker) else {
+            return;
+        };
+        // Read before any import: a group joined while the chunks download is then a new one below.
+        let known = sink.groups().await;
+        if !owed.is_empty() {
+            // A restart: only the chunks still waiting for a group; the state stays as it is.
+            break (owed, known);
+        }
+        let outcome = full_restore(&c, port.as_ref(), &marker, sink.as_ref()).await;
+        sink.ended();
+        match outcome {
+            Ok(unheld) => break (unheld, known),
+            Err(code) => {
+                log::warn!("archive: the restore did not finish ({code}); it is tried again");
+                sink.publish(RestoreState::Idle);
+                if !wait_for_retry(&mut nudges, true).await {
+                    return;
+                }
+            }
+        }
+    };
+    // A chunk whose download or import failed is tried again after RESTORE_RETRY, with no new group needed.
+    let mut failed = false;
+    while !pending.is_empty() {
+        let now = sink.groups().await;
+        if now.is_subset(&known) && !failed {
+            if !wait_for_retry(&mut nudges, false).await {
+                return;
+            }
+            continue;
+        }
+        known = now;
+        failed = false;
+        let mut still = Vec::new();
+        let mut touched = false;
+        for chunk in &pending {
+            match import_one(&c, port.as_ref(), chunk).await {
+                // Gone or refused since: nothing more can come of it.
+                Ok(Fate::Gap | Fate::Skipped) => {}
+                Ok(Fate::Imported(out)) => {
+                    touched |= out.imported > 0;
+                    if out.unheld > 0 {
+                        still.push(*chunk);
+                    }
+                }
+                Err(code) => {
+                    log::warn!("archive: a waiting chunk was not imported ({code})");
+                    still.push(*chunk);
+                    failed = true;
+                }
+            }
+        }
+        if touched {
+            sink.restored().await;
+        }
+        pending = still;
+        if let Err(e) = settle_marker(&marker, &pending) {
+            log::warn!("archive: the restore marker was not written ({})", e.kind());
+        }
+        if failed && !wait_for_retry(&mut nudges, true).await {
+            return;
+        }
+    }
+}
+
+/// One attempt at the whole archive: the manifest fetched and opened (a copy this device cannot take fails the
+/// attempt), every chunk imported newest first, `Done` published. Answers the chunks waiting for a group.
+async fn full_restore(
+    c: &CoreHandle,
+    port: &dyn ArchivePort,
+    marker: &Path,
+    sink: &dyn RestoreSink,
+) -> Result<Vec<ChunkRef>, String> {
+    let Some(mut list) = full_list(c, port).await? else {
+        let _ = std::fs::remove_file(marker);
+        sink.publish(RestoreState::Done { gaps: Vec::new() });
+        return Ok(Vec::new());
+    };
+    // Newest first: the highest chunk_seq of each device leads.
+    list.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let total = u32::try_from(list.len()).unwrap_or(u32::MAX);
+    sink.publish(RestoreState::Running { done: 0, total });
+    let (mut gaps, mut unheld, mut touched) = (Vec::new(), Vec::new(), false);
+    for (i, chunk) in list.iter().enumerate() {
+        match import_one(c, port, chunk).await {
+            Ok(Fate::Gap) => gaps.push((DeviceId(chunk.0), chunk.1)),
+            Ok(Fate::Skipped) => {}
+            Ok(Fate::Imported(out)) => {
+                touched |= out.imported > 0;
+                if out.unheld > 0 {
+                    unheld.push(*chunk);
+                }
+            }
+            Err(code) => {
+                log::warn!("archive: the restore stopped after {i} of {total} chunks ({code})");
+                if touched {
+                    sink.restored().await;
+                }
+                return Err(code);
+            }
+        }
+        let done = u32::try_from(i + 1).unwrap_or(u32::MAX);
+        sink.publish(RestoreState::Running { done, total });
+    }
+    if touched {
+        sink.restored().await;
+    }
+    if let Err(e) = settle_marker(marker, &unheld) {
+        log::warn!("archive: the restore marker was not written ({})", e.kind());
+    }
+    log::info!(
+        "archive: restored {total} chunks ({} gaps, {} waiting for a group)",
+        gaps.len(),
+        unheld.len()
+    );
+    sink.publish(RestoreState::Done { gaps });
+    Ok(unheld)
+}
+
+/// The marker after a round: removed when nothing waits, else the waiting chunks.
+fn settle_marker(marker: &Path, pending: &[ChunkRef]) -> std::io::Result<()> {
+    if pending.is_empty() {
+        match std::fs::remove_file(marker) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    } else {
+        write_marker(marker, pending)
+    }
+}
+
+/// The served manifest opened, and the chunk list this device then holds: `None` when the instance stores none. A
+/// copy this device cannot take (its writer was revoked, or it is below the floor) is the error: the restore fails
+/// closed rather than claim a list it could not check.
+async fn full_list(
+    c: &CoreHandle,
+    port: &dyn ArchivePort,
+) -> Result<Option<Vec<ChunkRef>>, String> {
+    let (served, refused) = open_served(c, port).await?;
+    if let Some(code) = refused {
+        return Err(code);
+    }
+    if served.is_none() {
+        return Ok(None);
+    }
+    // Opened (or the very copy held already): the held list is what the instance serves.
+    Ok(Some(held(c).await?.map(|h| h.1).unwrap_or_default()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The core takes a chunk list ascending by `(device_id, chunk_seq)` with no repeats, whatever order it was built in.
+    #[test]
+    fn a_chunk_list_encodes_ascending_without_repeats() {
+        let list = vec![
+            ([2; 16], 1, [9; 32]),
+            ([1; 16], 3, [8; 32]),
+            ([1; 16], 2, [7; 32]),
+            ([2; 16], 1, [9; 32]),
+        ];
+        let raw = encode_chunks(&list);
+        let decoded = decode_chunks(&value::decode(&raw).unwrap()).unwrap();
+        assert_eq!(
+            decoded,
+            vec![
+                ([1; 16], 2, [7; 32]),
+                ([1; 16], 3, [8; 32]),
+                ([2; 16], 1, [9; 32])
+            ]
+        );
+    }
+
+    /// The marker of an owed restore: written empty (the whole archive), then with the chunks still waiting for a
+    /// group, and gone once none waits.
+    #[test]
+    fn the_restore_marker_owes_the_whole_archive_then_the_waiting_chunks() {
+        let dir = std::env::temp_dir().join(format!("dilla-archive-marker-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join(RESTORE_MARKER);
+        assert_eq!(read_marker(&marker), None);
+        mark_restore_owed(&dir).unwrap();
+        assert_eq!(read_marker(&marker), Some(Vec::new()));
+        settle_marker(&marker, &[([3; 16], 4, [5; 32])]).unwrap();
+        assert_eq!(read_marker(&marker), Some(vec![([3; 16], 4, [5; 32])]));
+        settle_marker(&marker, &[]).unwrap();
+        assert_eq!(read_marker(&marker), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- the writer against an in-memory instance and a real core ----------------------------------------------
+
+    const INSTANCE: [u8; 16] = [0x11; 16];
+    const INSTANCE_SIGNER_PUB: [u8; 32] = [
+        0xdb, 0x99, 0x5f, 0xe2, 0x51, 0x69, 0xd1, 0x41, 0xca, 0xb9, 0xbb, 0xba, 0x92, 0xba, 0xa0,
+        0x1f, 0x9f, 0x2e, 0x1e, 0xce, 0x7d, 0xf4, 0xcb, 0x2a, 0xc0, 0x51, 0x90, 0xf3, 0x7f, 0xcc,
+        0x1f, 0x9d,
+    ];
+    type Conn = Arc<std::sync::Mutex<rusqlite::Connection>>;
+    const GROUP: [u8; 16] = [0x44; 16];
+    const PEER: [u8; 16] = [0x55; 16];
+
+    /// The instance's archive routes, in memory: one manifest under compare-and-swap, this device's chunks, an
+    /// optional quota on chunk bytes (`507` with `[used, quota]`), and deletes that can be made to fail.
+    struct Fake {
+        device: [u8; 16],
+        s: std::sync::Mutex<Server>,
+    }
+
+    #[derive(Default)]
+    struct Server {
+        manifest: Option<Versioned>,
+        chunks: std::collections::BTreeMap<([u8; 16], u64), Vec<u8>>,
+        quota: Option<u64>,
+        fail_deletes: bool,
+        chunk_puts: u64,
+        manifest_puts: u64,
+    }
+
+    impl Server {
+        fn used(&self) -> u64 {
+            let chunks: usize = self.chunks.values().map(Vec::len).sum();
+            (chunks + self.manifest.as_ref().map_or(0, |m| m.object.len())) as u64
+        }
+    }
+
+    impl Fake {
+        fn new(device: [u8; 16]) -> Arc<Self> {
+            Arc::new(Self {
+                device,
+                s: std::sync::Mutex::default(),
+            })
+        }
+        fn s(&self) -> std::sync::MutexGuard<'_, Server> {
+            self.s.lock().unwrap()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ArchivePort for Fake {
+        async fn manifest(&self) -> Result<Option<Versioned>, ApiError> {
+            Ok(self.s().manifest.as_ref().map(|m| Versioned {
+                object: m.object.clone(),
+                version: m.version,
+            }))
+        }
+        async fn put_manifest(
+            &self,
+            object: &[u8],
+            expected: Option<u64>,
+        ) -> Result<u64, ApiError> {
+            let mut s = self.s();
+            if s.manifest.as_ref().map(|m| m.version) != expected {
+                return Err(ApiError::local(409, "E_CONFLICT", ""));
+            }
+            let version = expected.unwrap_or(0) + 1;
+            s.manifest = Some(Versioned {
+                object: object.to_vec(),
+                version,
+            });
+            s.manifest_puts += 1;
+            Ok(version)
+        }
+        async fn put_chunk(&self, chunk_seq: u64, object: &[u8]) -> Result<(), ApiError> {
+            let mut s = self.s();
+            if let Some(quota) = s.quota
+                && s.used() + object.len() as u64 > quota
+            {
+                let mut e = ApiError::local(507, E_STORAGE_FULL, "");
+                e.extra = vec![Value::Uint(s.used()), Value::Uint(quota)];
+                return Err(e);
+            }
+            s.chunks.insert((self.device, chunk_seq), object.to_vec());
+            s.chunk_puts += 1;
+            Ok(())
+        }
+        async fn get_chunk(
+            &self,
+            device: &[u8; 16],
+            chunk_seq: u64,
+        ) -> Result<Option<Vec<u8>>, ApiError> {
+            Ok(self.s().chunks.get(&(*device, chunk_seq)).cloned())
+        }
+        async fn delete_chunk(&self, device: &[u8; 16], chunk_seq: u64) -> Result<(), ApiError> {
+            let mut s = self.s();
+            if s.fail_deletes {
+                return Err(ApiError::local(503, "E_UNAVAILABLE", ""));
+            }
+            s.chunks.remove(&(*device, chunk_seq));
+            Ok(())
+        }
+        async fn index(&self) -> Result<Vec<IndexRow>, ApiError> {
+            let s = self.s();
+            let mut rows: Vec<IndexRow> = s
+                .chunks
+                .iter()
+                .map(|((device, seq), b)| IndexRow {
+                    kind: CHUNK,
+                    device: *device,
+                    chunk_seq: *seq,
+                    size: b.len() as u64,
+                    created: 0,
+                    version: 0,
+                })
+                .collect();
+            if let Some(m) = &s.manifest {
+                rows.push(IndexRow {
+                    kind: MANIFEST,
+                    device: [0; 16],
+                    chunk_seq: 0,
+                    size: m.object.len() as u64,
+                    created: 0,
+                    version: m.version,
+                });
+            }
+            Ok(rows)
+        }
+    }
+
+    /// A signed-up device holding K_backup, with one text group, and its store's connection (to add rows).
+    fn ready() -> (CoreHandle, Conn, [u8; 16]) {
+        let conn = Arc::new(std::sync::Mutex::new(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        ));
+        let mut core = dilla_core::client::ClientCore::open(conn.clone()).unwrap();
+        core.signup_begin(&INSTANCE).unwrap();
+        core.signup_complete(&[0x42; 16], "alice", 1_790_000_000, &INSTANCE_SIGNER_PUB)
+            .unwrap();
+        core.device_list_published().unwrap();
+        let identity = value::decode(&core.identity().unwrap()).unwrap();
+        let device = value::bin16(&at_least(&identity, 6).unwrap()[3]).unwrap();
+        conn.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO app_groups (group_id, kind, target_id, state) VALUES (?1, 1, ?2, 1)",
+                rusqlite::params![GROUP.as_slice(), [0x33u8; 16].as_slice()],
+            )
+            .unwrap();
+        (Arc::new(std::sync::Mutex::new(core)), conn, device)
+    }
+
+    /// A stored message row at `seq` with an envelope of `len` bytes.
+    fn add_row(conn: &Conn, seq: u64, len: usize) {
+        conn.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO app_messages (group_id, seq, epoch, recv_ts, status, sender_user, \
+                 sender_device, msg_id, type, envelope, franking_tag) \
+                 VALUES (?1, ?2, 3, ?3, 0, ?4, ?4, ?5, 0, ?6, x'00')",
+                rusqlite::params![
+                    GROUP.as_slice(),
+                    seq as i64,
+                    (1_000 + seq) as i64,
+                    PEER.as_slice(),
+                    [seq as u8; 16].as_slice(),
+                    vec![seq as u8; len],
+                ],
+            )
+            .unwrap();
+    }
+
+    struct Rig {
+        writer: Writer,
+        fake: Arc<Fake>,
+        conn: Conn,
+        core: CoreHandle,
+        cadence: Arc<Cadence>,
+        reports: watch::Receiver<ArchiveReport>,
+    }
+
+    fn rig() -> Rig {
+        let (core, conn, device) = ready();
+        let fake = Fake::new(device);
+        let (tx, reports) = watch::channel(ArchiveReport::default());
+        let cadence = Arc::new(Cadence::default());
+        let writer = Writer::new(
+            core.clone(),
+            fake.clone(),
+            device,
+            tx,
+            cadence.clone(),
+            None,
+        );
+        Rig {
+            writer,
+            fake,
+            conn,
+            core,
+            cadence,
+            reports,
+        }
+    }
+
+    impl Rig {
+        async fn tick(&mut self) -> ArchiveReport {
+            self.writer.tick().await;
+            self.reports.borrow().clone()
+        }
+        fn own_listed(&self) -> Vec<u64> {
+            let raw = self.core.lock().unwrap().archive_manifest_held().unwrap();
+            let Some(raw) = raw else {
+                return Vec::new();
+            };
+            let v = value::decode(&raw).unwrap();
+            decode_chunks(&at_least(&v, 2).unwrap()[1])
+                .unwrap()
+                .into_iter()
+                .filter(|c| c.0 == self.fake.device)
+                .map(|c| c.1)
+                .collect()
+        }
+    }
+
+    /// Ruling R59: a few new rows wait; no chunk goes until a day passed since the writer first saw them, and the next
+    /// rows then wait a day from that upload.
+    #[tokio::test]
+    async fn small_activity_waits_for_a_day_or_a_mebibyte() {
+        let mut r = rig();
+        let t0 = 20_000 * DAY + 7 * 3600;
+        r.cadence.set_now(t0);
+        add_row(&r.conn, 1, 200);
+        add_row(&r.conn, 2, 200);
+        let first = r.tick().await;
+        assert_eq!((first.chunks, first.failed.clone()), (0, None), "{first:?}");
+        r.cadence.set_now(t0 + DAY - 60);
+        assert_eq!(r.tick().await.chunks, 0, "not yet a day");
+        assert_eq!(r.fake.s().chunk_puts, 0, "nothing went up");
+        let due = slot_due(t0, r.writer.slot);
+        r.cadence.set_now(due);
+        let report = r.tick().await;
+        assert_eq!(
+            (report.chunks, report.failed.clone()),
+            (1, None),
+            "{report:?}"
+        );
+        assert_eq!(r.own_listed(), vec![1]);
+        // Ruling R62: after a long idle gap, one new entry still waits from when it was first seen, never from the last
+        // upload (which would tell the instance when activity resumed).
+        let t1 = due + 5 * DAY + 1_234;
+        r.cadence.set_now(t1);
+        assert_eq!(r.tick().await.chunks, 1, "idle: nothing waits");
+        add_row(&r.conn, 3, 200);
+        assert_eq!(r.tick().await.chunks, 1, "a day from the first new entry");
+        let due = slot_due(t1, r.writer.slot);
+        r.cadence.set_now(due - 1);
+        assert_eq!(r.tick().await.chunks, 1);
+        r.cadence.set_now(due);
+        assert_eq!(r.tick().await.chunks, 2);
+    }
+
+    /// The first second of the day `slot` (seconds into the UTC day) at least a day after `first_seen`.
+    fn slot_due(first_seen: u64, slot: u64) -> u64 {
+        let after = first_seen + DAY;
+        let candidate = after - after % DAY + slot;
+        if candidate >= after {
+            candidate
+        } else {
+            candidate + DAY
+        }
+    }
+
+    /// Ruling R63: the day trigger fires only at this device's daily slot, so entries first seen at any time of day
+    /// all go up at the same second of the day, never a day after their own time.
+    #[tokio::test]
+    async fn entries_seen_at_different_times_of_day_upload_at_the_same_slot_second() {
+        // One device: each round's entry is first seen at another time of day, days after the last upload.
+        let mut r = rig();
+        let mut seconds = Vec::new();
+        for (round, first_seen) in [3 * 3600, 13 * 3600 + 1_800, 23 * 3600 + 3_540, 0]
+            .into_iter()
+            .enumerate()
+        {
+            let before = round as u64;
+            let t0 = (20_000 + 3 * before) * DAY + first_seen;
+            r.cadence.set_now(t0);
+            add_row(&r.conn, before + 1, 200);
+            assert_eq!(r.tick().await.chunks, before);
+            let due = slot_due(t0, r.writer.slot);
+            assert!((DAY..2 * DAY).contains(&(due - t0)));
+            for early in [t0 + DAY, due - 1] {
+                if early < due {
+                    r.cadence.set_now(early);
+                    let n = r.tick().await.chunks;
+                    assert_eq!(n, before, "not before the slot ({first_seen})");
+                }
+            }
+            r.cadence.set_now(due);
+            let n = r.tick().await.chunks;
+            assert_eq!(n, before + 1, "at the slot ({first_seen})");
+            seconds.push(due % DAY);
+        }
+        seconds.dedup();
+        assert_eq!(seconds.len(), 1, "one slot second: {seconds:?}");
+    }
+
+    /// Ruling R59: a mebibyte of new entries goes on the next tick, without waiting for the day.
+    #[tokio::test]
+    async fn a_mebibyte_of_new_entries_uploads_at_once() {
+        let mut r = rig();
+        for seq in 1..=15 {
+            add_row(&r.conn, seq, 60_000);
+        }
+        assert_eq!(r.tick().await.chunks, 0, "900 kB waits");
+        for seq in 16..=18 {
+            add_row(&r.conn, seq, 60_000);
+        }
+        let report = r.tick().await;
+        assert_eq!(
+            (report.chunks, report.failed.clone()),
+            (1, None),
+            "{report:?}"
+        );
+    }
+
+    /// A chunk sealed over a copy this device cannot take is restaged first: a served version more than one rollback
+    /// episode past the held one stops the writer once (`E_CORE_LIMIT`), never an error every tick, and nothing is
+    /// written over the served copy.
+    #[tokio::test]
+    async fn a_chunk_over_a_copy_past_one_rollback_episode_stops_the_writer_once() {
+        let mut r = rig();
+        let stored = {
+            let mut c = r.core.lock().unwrap();
+            let stored = c.archive_manifest_seal(&encode_chunks(&[]), 1).unwrap();
+            c.archive_manifest_staged_uploaded(1, &sha256(&stored))
+                .unwrap();
+            stored
+        };
+        r.fake.s().manifest = Some(Versioned {
+            object: stored,
+            version: 1 + MAX_ROLLBACK + 1,
+        });
+        // The served copy was refused (its writer revoked): the writer must write over it.
+        r.writer.fresh = true;
+        r.writer.recovered = true;
+        r.writer.sweep = false;
+        r.writer.served = Some(1 + MAX_ROLLBACK + 1);
+        r.writer.rewrite = true;
+        r.cadence.set_flush(true);
+        add_row(&r.conn, 1, 100);
+        let once = r.tick().await;
+        assert_eq!(
+            (once.stopped.as_deref(), once.failed.clone()),
+            (Some(E_CORE_LIMIT), None),
+            "{once:?}"
+        );
+        assert_eq!(
+            r.fake.s().manifest_puts,
+            0,
+            "nothing written over the served copy"
+        );
+        let again = r.tick().await;
+        assert_eq!((again.passes, again.failed), (2, None));
+        assert_eq!(r.fake.s().chunk_puts, 1, "stopped: no further chunk");
+    }
+
+    /// A `507` while the served copy is one this device cannot take, or below its floor, stops the writer with nothing
+    /// dropped: the quota path never seals at a served version the restage and rollback bounds would refuse.
+    async fn a_507_over_an_unsafe_served_copy(refused: bool) {
+        let mut r = rig();
+        r.cadence.set_flush(true);
+        add_row(&r.conn, 1, 100);
+        assert_eq!(r.tick().await.chunks, 1);
+        let served = if refused { 1 + MAX_ROLLBACK + 1 } else { 0 };
+        {
+            let mut s = r.fake.s();
+            let object = s.manifest.as_ref().unwrap().object.clone();
+            s.manifest = Some(Versioned {
+                object,
+                version: served,
+            });
+            s.quota = Some(s.used() + 10);
+        }
+        r.writer.served = Some(served);
+        r.writer.rewrite = refused;
+        r.writer.fresh = true;
+        let puts = r.fake.s().manifest_puts;
+        // A chunk the size of the first: dropping the first would make room.
+        add_row(&r.conn, 2, 100);
+        let full = r.tick().await;
+        assert_eq!(
+            (full.stopped.as_deref(), full.dropped),
+            (Some(E_STORAGE_FULL), 0),
+            "{full:?}"
+        );
+        assert_eq!(r.fake.s().manifest_puts, puts, "no manifest written");
+        assert_eq!(r.own_listed(), vec![1], "no chunk dropped");
+        let device = r.fake.device;
+        assert!(r.fake.s().chunks.contains_key(&(device, 1)));
+    }
+
+    #[tokio::test]
+    async fn a_507_over_a_copy_past_one_rollback_episode_drops_nothing() {
+        a_507_over_an_unsafe_served_copy(true).await;
+    }
+
+    #[tokio::test]
+    async fn a_507_over_a_copy_below_the_floor_drops_nothing() {
+        a_507_over_an_unsafe_served_copy(false).await;
+    }
+
+    /// Ruling R60: with too few of this device's chunks to make room, the writer stops with nothing dropped; and a
+    /// second `507` after a drop stops it too.
+    #[tokio::test]
+    async fn a_507_this_device_cannot_make_room_for_stops_without_wiping() {
+        let mut r = rig();
+        r.cadence.set_flush(true);
+        add_row(&r.conn, 1, 100);
+        assert_eq!(r.tick().await.chunks, 1);
+        let used = r.fake.s().used();
+        r.fake.s().quota = Some(used + 10);
+        for seq in 2..=5 {
+            add_row(&r.conn, seq, 60_000);
+        }
+        let full = r.tick().await;
+        assert_eq!(
+            (full.stopped.as_deref(), full.dropped),
+            (Some(E_STORAGE_FULL), 0),
+            "{full:?}"
+        );
+        assert_eq!(r.own_listed(), vec![1], "the history is kept");
+        assert_eq!(full.usage.and_then(|u| u.quota), Some(used + 10));
+    }
+
+    #[tokio::test]
+    async fn a_second_507_after_a_drop_stops_the_writer() {
+        let mut r = rig();
+        r.cadence.set_flush(true);
+        for seq in 1..=2 {
+            add_row(&r.conn, seq, 100);
+            assert_eq!(r.tick().await.chunks, seq);
+        }
+        // Room for one more 64 KiB chunk once the oldest goes.
+        let used = r.fake.s().used();
+        r.fake.s().quota = Some(used + 10);
+        add_row(&r.conn, 3, 100);
+        let full = r.tick().await;
+        assert_eq!(
+            (full.failed.as_deref(), full.dropped, full.stopped.clone()),
+            (Some(E_STORAGE_FULL), 1, None),
+            "{full:?}"
+        );
+        assert_eq!(r.own_listed(), vec![2]);
+        // The instance shrank the quota meanwhile: the retry is refused again.
+        r.fake.s().quota = Some(10);
+        let again = r.tick().await;
+        assert_eq!(
+            (again.stopped.as_deref(), again.dropped),
+            (Some(E_STORAGE_FULL), 1),
+            "{again:?}"
+        );
+        assert_eq!(r.own_listed(), vec![2], "never a tick-by-tick wipe");
+    }
+
+    /// A chunk of this device that no manifest lists (a crash's, or a drop whose delete failed) is deleted at the start;
+    /// a delete that fails is tried on a later tick. Listed chunks stay.
+    #[tokio::test]
+    async fn an_orphan_whose_delete_failed_is_deleted_on_a_later_tick() {
+        let mut r = rig();
+        r.cadence.set_flush(true);
+        add_row(&r.conn, 1, 100);
+        assert_eq!(r.tick().await.chunks, 1);
+        let device = r.fake.device;
+        {
+            let mut s = r.fake.s();
+            s.chunks.insert((device, 77), vec![7; 100]);
+            s.fail_deletes = true;
+        }
+        // A restart: the sweep is owed again.
+        let (tx, reports) = watch::channel(ArchiveReport::default());
+        r.writer = Writer::new(
+            r.core.clone(),
+            r.fake.clone(),
+            device,
+            tx,
+            r.cadence.clone(),
+            None,
+        );
+        r.reports = reports;
+        let failed = r.tick().await;
+        assert_eq!(failed.swept, 0);
+        assert!(r.fake.s().chunks.contains_key(&(device, 77)));
+        r.fake.s().fail_deletes = false;
+        let swept = r.tick().await;
+        assert_eq!(swept.swept, 1, "{swept:?}");
+        let left: Vec<u64> = r.fake.s().chunks.keys().map(|k| k.1).collect();
+        assert_eq!(left, vec![1], "the listed chunk stays");
+    }
+}

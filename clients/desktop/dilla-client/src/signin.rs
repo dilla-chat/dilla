@@ -650,7 +650,18 @@ impl SignIn {
             Err(e) => Err(e),
         };
         let written = result.is_err() && self.enrolment_written()?;
-        match after_complete(result, written) {
+        let outcome = after_complete(result, written);
+        if matches!(outcome, AfterComplete::Enrolled(_)) {
+            // Part C wave 3: the account's history archive is restored once the device starts (its first ready). A
+            // marker the store cannot hold is no reason to fail the sign-in: the device simply restores nothing.
+            if let Err(e) = crate::account::archive::mark_restore_owed(&self.cfg.data_dir) {
+                log::warn!(
+                    "sign-in: the archive restore was not marked owed ({})",
+                    e.kind()
+                );
+            }
+        }
+        match outcome {
             AfterComplete::Enrolled(Enrolled::Ready) => Ok(Enrolled::Ready),
             AfterComplete::Enrolled(finish) => {
                 // The client's start establishes its own session from the device key.
@@ -989,6 +1000,7 @@ mod tests {
             code: Some("E_RATE_LIMITED".into()),
             retry_after_ms,
             rule: None,
+            usage: None,
         };
         assert!(matches!(
             http_error(&st(Some(30_000))),

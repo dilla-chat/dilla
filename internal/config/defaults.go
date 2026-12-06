@@ -47,6 +47,8 @@ func Default() *Config {
 		UploadsPerMinute: 20, UploadBytesPerDay: 5368709120,
 		SectionBytesPerDevicePerDay: 268435456,
 	}
+	// 2 GiB of history per user: years of a busy text account's envelopes; 0 turns it off.
+	c.Backups = Backups{ArchiveQuotaBytesPerUser: 2147483648}
 	c.Limits = Limits{
 		MaxCiphertextBytes: 196608, MaxAttachmentBytes: 104857600,
 		MaxKeypackagesPerDevice: 32, KeypackageRefillThreshold: 8,
@@ -127,6 +129,11 @@ func (c *Config) Derive() {
 	}
 	if c.BehindProxy() && !c.turnExplicitlyEnabled {
 		c.TURN.Enabled = false
+	}
+	// Ruling R43: an unset archive quota is min(2 GiB, blobs.store_max_bytes), so an upgrade never
+	// stops an instance with a small store cap from starting. An explicit value, 0 included, stays.
+	if maxBytes := c.Blobs.StoreMaxBytes; !c.archiveQuotaExplicit && maxBytes > 0 && c.Backups.ArchiveQuotaBytesPerUser > maxBytes {
+		c.Backups.ArchiveQuotaBytesPerUser = maxBytes
 	}
 	if c.TURN.Realm == "" {
 		c.TURN.Realm = c.Instance.Domain

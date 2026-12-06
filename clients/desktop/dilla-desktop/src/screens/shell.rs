@@ -475,6 +475,7 @@ impl ShellView {
                 != self.state.timelines.get(&c).map(|t| t.items.len())
         });
         crate::screens::voice::sync(self.window_id, state.clone(), self.client.as_ref(), cx);
+        raise_restore_gaps_toast(&self.state.restore, &state.restore, self.window_id, cx);
         self.state = state;
         self.settle_selection(cx);
         // Only a settle the state drove (the server list landing after a `Root` start, a deleted server) rewrites the
@@ -2545,8 +2546,58 @@ fn call_announcement(before: &CallHeard, now: &CallHeard) -> Option<String> {
     })
 }
 
+/// The one toast a restore that left gaps raises, in `window`, when `next` is the restore's end and `prev` was not
+/// (`restore.gaps`; the gaps themselves are named in the sign-in's done step, never here).
+fn raise_restore_gaps_toast(
+    prev: &dilla_client::state::restore::RestoreState,
+    next: &dilla_client::state::restore::RestoreState,
+    window: gpui::WindowId,
+    cx: &mut gpui::App,
+) {
+    use dilla_client::state::restore::RestoreState::Done;
+    if matches!(next, Done { gaps } if !gaps.is_empty()) && !matches!(prev, Done { .. }) {
+        dilla_desktop_ui::components::toast::show_error_toast_in(
+            Some(window),
+            crate::strings::t("restore.gaps"),
+            cx,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use dilla_client::state::DeviceId;
+    use dilla_client::state::restore::RestoreState;
+
+    /// A restore that ends with gaps raises `restore.gaps` once: not while it runs, not for a clean end, and not again
+    /// when the same end is told again.
+    #[gpui::test]
+    fn gaps_raise_one_toast(cx: &mut gpui::TestAppContext) {
+        let window = gpui::WindowId::from(7u64);
+        let gap = RestoreState::Done {
+            gaps: vec![(DeviceId([1; 16]), 3)],
+        };
+        let running = RestoreState::Running { done: 2, total: 5 };
+        let clean = RestoreState::Done { gaps: vec![] };
+        let count = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| dilla_desktop_ui::components::toast::shown_count(cx))
+        };
+        cx.update(|cx| {
+            raise_restore_gaps_toast(&RestoreState::Idle, &running, window, cx);
+            raise_restore_gaps_toast(&running, &clean, window, cx);
+        });
+        assert_eq!(count(cx), 0, "no gaps, no toast");
+        cx.update(|cx| raise_restore_gaps_toast(&running, &gap, window, cx));
+        assert_eq!(count(cx), 1);
+        assert_eq!(
+            cx.update(|cx| dilla_desktop_ui::components::toast::current_in(window, cx))
+                .as_deref(),
+            Some("Some of your history couldn’t be restored.")
+        );
+        cx.update(|cx| raise_restore_gaps_toast(&gap, &gap, window, cx));
+        assert_eq!(count(cx), 1, "once");
+    }
+
     /// Package 11: the call's changes are read out as the web's useCall announces them.
     #[test]
     fn the_call_announces_joining_leaving_and_its_switches() {

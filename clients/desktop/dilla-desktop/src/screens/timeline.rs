@@ -946,7 +946,12 @@ fn spoken_item_of(
         Some(parts) => spoken_body(parts),
         None => spoken_body(&body_parts(state, members, community, item, live, &zone)),
     };
-    spoken_row(&name, &time, &body)
+    let said = spoken_row(&name, &time, &body);
+    // The details of a row restored from the account's archive say so (R56); the painted row carries no label.
+    if matches!(item.provenance, dilla_client::state::Provenance::Archive) {
+        return format!("{said} ({})", t("archive.label"));
+    }
+    said
 }
 
 /// What the log reads out as it arrives (MessageLog.tsx `aria-live="polite" aria-relevant="additions"`): the newest
@@ -2538,6 +2543,7 @@ mod tests {
 
     fn item(sender: u8, ts: u64) -> TimelineItem {
         TimelineItem {
+            provenance: Default::default(),
             key: format!("s{ts}"),
             state: TimelineItemState::Ok,
             reason: String::new(),
@@ -2557,6 +2563,31 @@ mod tests {
             mention: false,
             actions: Vec::new(),
         }
+    }
+
+    /// Part C wave 3 (R56): a row restored from the archive says so in its details (the row's spoken name), and only
+    /// there: the painted head marks never carry the label, and a live or shared row says nothing of it.
+    #[test]
+    fn an_archive_row_says_so_in_its_details() {
+        use dilla_client::state::Provenance;
+        let state = AppState::default();
+        let clock = Clock::Fixed { now: 30, utc: true };
+        let spoken = |p: Provenance| {
+            let mut row = item(7, 10);
+            row.provenance = p;
+            let said = spoken_item(&state, &[], CommunityId([1; 16]), &row, clock, false);
+            (said, head_marks(&row))
+        };
+        let (live, _) = spoken(Provenance::Live);
+        let (archive, marks) = spoken(Provenance::Archive);
+        assert!(!live.contains(t("archive.label")), "{live}");
+        assert!(archive.contains(t("archive.label")), "{archive}");
+        assert!(
+            !marks.iter().any(|m| m == t("archive.label")),
+            "no label in the log row itself"
+        );
+        let (shared, _) = spoken(Provenance::Shared { by: None });
+        assert!(!shared.contains(t("archive.label")), "{shared}");
     }
 
     /// T15: a blocked person's stored message is one collapsed line, whatever it says; the own, an unblocked person's, a

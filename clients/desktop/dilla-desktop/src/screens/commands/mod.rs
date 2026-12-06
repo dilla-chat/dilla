@@ -1317,6 +1317,7 @@ mod tests {
 
     fn bot_post(message: u8) -> TimelineItem {
         TimelineItem {
+            provenance: Default::default(),
             key: format!("m{message}"),
             state: dilla_client::state::TimelineItemState::Ok,
             reason: String::new(),

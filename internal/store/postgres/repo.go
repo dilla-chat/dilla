@@ -3590,6 +3590,11 @@ func (r *Repo) UserBlobBytes(ctx context.Context, userID id.ID) (int64, error) {
 	return n, wrap(err)
 }
 
+func (r *Repo) UserArchiveBytes(ctx context.Context, userID id.ID) (int64, error) {
+	n, err := r.r.UserArchiveBytes(ctx, pgdb.UserArchiveBytesParams{UserID: userID})
+	return n, wrap(err)
+}
+
 func (r *Repo) UserReferencesBlob(ctx context.Context, userID id.ID, blobID []byte) (bool, error) {
 	n, err := r.r.UserReferencesBlob(ctx, pgdb.UserReferencesBlobParams{BlobID: blobID, UserID: userID})
 	if err != nil {

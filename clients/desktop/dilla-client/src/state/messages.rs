@@ -65,6 +65,18 @@ pub struct PendingAction {
     pub reason: String,
 }
 
+/// Where a stored message came from (ruling R56; protocol/06 § Archive): received live by this device, restored from
+/// this account's history archive, or history another member shared. The UI says so on the row; it never changes trust.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Provenance {
+    #[default]
+    Live,
+    /// Restored from this account's archive ("From your archive").
+    Archive,
+    /// Shared by another member; `by` is the sharer (`None` only when the store recorded none).
+    Shared { by: Option<UserId> },
+}
+
 /// `TimelineItem`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TimelineItem {
@@ -93,6 +105,8 @@ pub struct TimelineItem {
     pub mention: bool,
     /// The edits, deletes, reactions and pins of this message still in the outbox, in queue order.
     pub actions: Vec<PendingAction>,
+    /// Ruling R56: where a stored row came from; `Live` for an outbox item.
+    pub provenance: Provenance,
 }
 
 /// `TimelineState`.
@@ -131,6 +145,8 @@ pub(crate) struct TimelineRow {
     pub pinned: bool,
     pub attachments: Vec<Attachment>,
     pub mention: bool,
+    /// Ruling R56: where the stored row came from (live when the core predates the field).
+    pub provenance: Provenance,
 }
 
 /// core-port.ts `OutboxRow`: `[msg_id, state, error, created, body, type, reply_to|null, attachments]`.
@@ -207,6 +223,7 @@ impl std::fmt::Debug for TimelineItem {
             .field("attachments", &self.attachments)
             .field("mention", &self.mention)
             .field("actions", &self.actions)
+            .field("provenance", &self.provenance)
             .finish()
     }
 }
@@ -301,8 +318,23 @@ pub(crate) fn decode_timeline(raw: &[u8]) -> Result<Vec<TimelineRow>, DecodeErro
         .iter()
         .map(|row| {
             let a = row.as_array().ok_or(DecodeError("timeline row"))?;
-            if a.len() != 18 && a.len() != 19 {
-                return Err(DecodeError("a timeline row has 18 or 19 elements"));
+            // 19 since web3.7 (thread summary), 21 since ruling R56 (provenance, sharer); 18 before.
+            if !matches!(a.len(), 18 | 19 | 21) {
+                return Err(DecodeError("a timeline row has 18, 19 or 21 elements"));
+            }
+            let provenance = match a.get(19).map(u53).transpose()? {
+                None | Some(0) => Provenance::Live,
+                Some(1) => Provenance::Archive,
+                Some(2) => Provenance::Shared {
+                    by: opt(&a[20], bin16)?.map(UserId),
+                },
+                Some(_) => return Err(DecodeError("timeline provenance")),
+            };
+            if a.len() == 21
+                && !matches!(provenance, Provenance::Shared { .. })
+                && opt(&a[20], bin16)?.is_some()
+            {
+                return Err(DecodeError("a sharer on a row nobody shared"));
             }
             let status = u53(&a[3])?;
             if status > 2 {
@@ -325,6 +357,7 @@ pub(crate) fn decode_timeline(raw: &[u8]) -> Result<Vec<TimelineRow>, DecodeErro
                 pinned: flag(&a[15])?,
                 attachments: list(&a[16], attachment_info)?,
                 mention: flag(&a[17])?,
+                provenance,
             })
         })
         .collect()
@@ -433,6 +466,7 @@ pub(crate) fn build_timeline(
             attachments: row.attachments.clone(),
             mention: row.mention,
             actions: Vec::new(),
+            provenance: row.provenance,
         });
     }
     for row in outbox {
@@ -446,6 +480,7 @@ pub(crate) fn build_timeline(
         }
         let failed = row.state == 2;
         items.push(TimelineItem {
+            provenance: Default::default(),
             key: format!("o{}", hex(&row.msg_id)),
             state: if failed {
                 TimelineItemState::Failed
@@ -509,6 +544,7 @@ mod tests {
 
     fn stored(seq: u64, device: u8, msg: Option<u8>, body: &str) -> TimelineRow {
         TimelineRow {
+            provenance: Default::default(),
             seq,
             recv_ts: 100 + seq,
             status: 0,
@@ -525,6 +561,77 @@ mod tests {
             pinned: false,
             attachments: Vec::new(),
             mention: false,
+        }
+    }
+
+    /// A core timeline row (messages.rs `timeline_row`), `tail` appended after the 18 web3.6 elements.
+    fn wire_row(seq: u64, tail: Vec<Value>) -> Value {
+        let mut a = vec![
+            Value::Uint(seq),
+            Value::Uint(1),
+            Value::Uint(100 + seq),
+            Value::Uint(0),
+            Value::Text(String::new()),
+            Value::Bytes(vec![2; 16]),
+            Value::Bytes(vec![2; 16]),
+            Value::Uint(0),
+            Value::Uint(1),
+            Value::Bytes(vec![seq as u8; 16]),
+            Value::Uint(0),
+            Value::Text("history".into()),
+            Value::Uint(0),
+            Value::Null,
+            Value::Array(Vec::new()),
+            Value::Uint(0),
+            Value::Array(Vec::new()),
+            Value::Uint(0),
+        ];
+        a.extend(tail);
+        Value::Array(a)
+    }
+
+    /// Ruling R56: a restored row and a shared row keep their provenance from the core's row to the timeline item; a
+    /// live row, and a row from a core before the field, are live.
+    #[test]
+    fn a_restored_row_keeps_its_provenance_to_the_item() {
+        let p = |n: u64, by: Value| vec![Value::Null, Value::Uint(n), by];
+        let rows = Value::Array(vec![
+            wire_row(1, p(0, Value::Null)),
+            wire_row(2, p(1, Value::Null)),
+            wire_row(3, p(2, Value::Bytes(vec![7; 16]))),
+            wire_row(4, vec![Value::Null]),
+            wire_row(5, Vec::new()),
+        ]);
+        let rows = decode_timeline(&rows.encode()).expect("decodes");
+        let t = build_timeline(
+            ChannelId([9; 16]),
+            ChannelGroupState::Active,
+            &rows,
+            &[],
+            [1; 16],
+            [1; 16],
+            100,
+        );
+        let got: Vec<Provenance> = t.items.iter().map(|i| i.provenance).collect();
+        assert_eq!(
+            got,
+            vec![
+                Provenance::Live,
+                Provenance::Archive,
+                Provenance::Shared {
+                    by: Some(UserId([7; 16]))
+                },
+                Provenance::Live,
+                Provenance::Live,
+            ]
+        );
+        for bad in [
+            p(3, Value::Null),
+            p(1, Value::Bytes(vec![7; 16])),
+            vec![Value::Null, Value::Uint(1)],
+        ] {
+            let one = Value::Array(vec![wire_row(1, bad)]);
+            assert!(decode_timeline(&one.encode()).is_err(), "fails closed");
         }
     }
 

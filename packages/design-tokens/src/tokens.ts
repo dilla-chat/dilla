@@ -214,6 +214,8 @@ export const structural = {
     rowHSub: '1.625rem',      // 26px, a sub-row (a voice participant); 2.25rem on a phone
     rowH2: '2.75rem',         // 44px, a two-line row; 3.25rem on a phone
     listGap: '0.0625rem',     // 1px between list rows; 0 on a phone
+    progressH: '4px',         // a progress bar's height (the desktop's restore bar)
+    progressGap: '6px',       // the gap between a progress bar's title, bar and line
   },
 
   /**

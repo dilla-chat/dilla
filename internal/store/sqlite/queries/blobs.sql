@@ -85,7 +85,8 @@ SELECT COUNT(*) FROM blob_tombstones WHERE blob_id = ?;
 -- name: UserBlobBytes :one
 -- The quota counts each distinct blob a user uploaded once, however many
 -- channels they published it into, and the user's own backup objects with them (dilla-web-2a
--- boundary ruling 2): a replaced state object leaves the count with its row.
+-- boundary ruling 2): a replaced state object leaves the count with its row. The archive
+-- (kinds 2 and 3) is not counted here but by UserArchiveBytes (Part C wave 3).
 SELECT CAST(COALESCE(SUM(b.size), 0) AS INTEGER) FROM blobs b
 WHERE b.blob_id IN (
   SELECT r.blob_id FROM blob_refs r
@@ -93,7 +94,17 @@ WHERE b.blob_id IN (
   WHERE d.user_id = sqlc.arg(user_id)
   UNION
   SELECT k.blob_id FROM backups k
-  WHERE k.user_id = sqlc.arg(user_id)
+  WHERE k.user_id = sqlc.arg(user_id) AND k.kind NOT IN (2, 3)
+);
+
+-- name: UserArchiveBytes :one
+-- What backups.archive_quota_bytes_per_user bounds: each distinct blob the user's archive rows
+-- (kind 2 chunks of every device, the kind 3 manifest) name, counted once. A range of the
+-- backups primary key (user_id, kind, ...) and a blobs primary-key probe per row: no column.
+SELECT CAST(COALESCE(SUM(b.size), 0) AS INTEGER) FROM blobs b
+WHERE b.blob_id IN (
+  SELECT k.blob_id FROM backups k
+  WHERE k.user_id = sqlc.arg(user_id) AND k.kind IN (2, 3)
 );
 
 -- name: UserReferencesBlob :one

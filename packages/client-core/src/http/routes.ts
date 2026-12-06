@@ -1161,6 +1161,41 @@ export class Routes {
         headers: expected === null ? { 'If-None-Match': '*' } : { 'If-Match': `"${count('expected', expected)}"` } });
     return u64(atLeast(decode(raw), 3)[2]);
   }
+  /** GET /v1/backups/3/0 (Part C wave 3): the archive manifest and its version; null when none is stored. */
+  async getArchiveManifest(): Promise<SectionObject | null> {
+    const response = await this.send({ method: 'GET', path: '/v1/backups/3/0', bucket: 'read',
+      idempotent: true, ok: [200, 404], timeoutMs: BACKUP_TIMEOUT_MS });
+    if (response.status === 404) return null;
+    const a = atLeast(decode(response.body), 3);
+    return { object: bin(a[0]), created: u64(a[1]), version: u64(a[2]) };
+  }
+  /** PUT /v1/backups/3/0 (Part C wave 3) with its compare-and-swap precondition, as putSection: the version stored. A
+   *  409, a 429 and a 507 (the archive quota, with [used, quota]) reach the caller unretried. */
+  async putArchiveManifest(object: Uint8Array, expected: bigint | null): Promise<bigint> {
+    const raw = await this.body('PUT', '/v1/backups/3/0', 'write', true,
+      { body: encode([object]), retry429: false, timeoutMs: BACKUP_TIMEOUT_MS,
+        headers: expected === null ? { 'If-None-Match': '*' } : { 'If-Match': `"${count('expected', expected)}"` } });
+    return u64(atLeast(decode(raw), 3)[2]);
+  }
+  /** PUT /v1/backups/2/{chunk_seq} (Part C wave 3): this device's archive chunk, written once. */
+  async putArchiveChunk(chunkSeq: bigint, object: Uint8Array): Promise<void> {
+    await this.body('PUT', `/v1/backups/2/${count('seq', chunkSeq)}`, 'write', true,
+      { body: encode([object]), retry429: false, timeoutMs: BACKUP_TIMEOUT_MS });
+  }
+  /** GET /v1/backups/2/{chunk_seq}?device= (Part C wave 3): any device's archive chunk; null when none is stored. */
+  async getArchiveChunk(deviceId: Uint8Array, chunkSeq: bigint): Promise<Uint8Array | null> {
+    const response = await this.send({ method: 'GET',
+      path: `/v1/backups/2/${count('seq', chunkSeq)}?device=${id('device', deviceId)}`, bucket: 'read',
+      idempotent: true, ok: [200, 404], timeoutMs: BACKUP_TIMEOUT_MS });
+    if (response.status === 404) return null;
+    return bin(atLeast(decode(response.body), 3)[0]);
+  }
+  /** DELETE /v1/backups/2/{chunk_seq}?device= (Part C wave 3): frees an archive chunk (a 404: it is gone already). */
+  async deleteArchiveChunk(deviceId: Uint8Array, chunkSeq: bigint): Promise<void> {
+    await this.send({ method: 'DELETE',
+      path: `/v1/backups/2/${count('seq', chunkSeq)}?device=${id('device', deviceId)}`, bucket: 'write',
+      idempotent: true, ok: [204, 404], timeoutMs: BACKUP_TIMEOUT_MS });
+  }
   async listDevices(): Promise<DeviceRow[]> {
     return arr(decode(await this.body('GET', '/v1/devices', 'read', true))).map((value) => {
       const a = atLeast(value, 6);

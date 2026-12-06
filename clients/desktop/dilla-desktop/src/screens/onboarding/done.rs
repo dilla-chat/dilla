@@ -12,6 +12,7 @@
 
 use dilla_client::features::factors::BackupCodes;
 use dilla_client::features::signup::SignupResult;
+use dilla_client::state::restore::RestoreState;
 use dilla_client::state::{AppState, Channel, CommunityId};
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -21,7 +22,7 @@ use gpui::{
 };
 use zeroize::Zeroizing;
 
-use dilla_desktop_ui::a11y::{Accessible, Role};
+use dilla_desktop_ui::a11y::{Accessible, Live, Role};
 use dilla_desktop_ui::components::banner::{Banner, BannerTone};
 use dilla_desktop_ui::components::factor::{CodeList, code_list_columns, copy_text};
 use dilla_desktop_ui::components::onboarding::frame::CARD_INNER_W;
@@ -30,7 +31,7 @@ use dilla_desktop_ui::components::onboarding::{
 };
 use dilla_desktop_ui::metrics::focus_ring;
 use dilla_desktop_ui::text::{line, paragraph};
-use dilla_desktop_ui::tokens::{color, radius, text};
+use dilla_desktop_ui::tokens::{color, layout, radius, text};
 
 use super::keys::Submit;
 use super::signup::TOTAL;
@@ -105,6 +106,8 @@ pub struct DoneView {
     /// Why the last Print did not start.
     problem: Option<SharedString>,
     handles: CodeHandles,
+    /// The history restore running beside this step (it never blocks Open dilla).
+    restore: RestoreState,
 }
 
 impl EventEmitter<OpenDilla> for DoneView {}
@@ -118,6 +121,19 @@ pub fn first_text_channel(state: &AppState, community: CommunityId) -> Option<&C
         .collect();
     channels.sort_by_key(|c| (c.parent_id.is_some(), c.position));
     channels.into_iter().find(|c| c.is_text())
+}
+
+/// The restore's line under its title: how many chunks are in (`restore.progress`), or that it is done; nothing while
+/// none runs.
+pub fn restore_line(restore: &RestoreState) -> Option<String> {
+    match restore {
+        RestoreState::Idle => None,
+        RestoreState::Running { done, total } => Some(tf(
+            "restore.progress",
+            &[("done", &done.to_string()), ("total", &total.to_string())],
+        )),
+        RestoreState::Done { .. } => Some(t("restore.done").to_owned()),
+    }
 }
 
 /// The document Print hands the dialog: the codes' title and copy, the list's label, then the codes as the list shows
@@ -151,6 +167,7 @@ impl DoneView {
             expanded: false,
             saved: false,
             problem: None,
+            restore: RestoreState::Idle,
             handles: CodeHandles {
                 copy: cx.focus_handle().tab_stop(true),
                 print: cx.focus_handle().tab_stop(true),
@@ -171,6 +188,48 @@ impl DoneView {
             self.ready = ready;
             cx.notify();
         }
+        if state.restore != self.restore {
+            self.restore = state.restore.clone();
+            cx.notify();
+        }
+    }
+
+    /// The restore's block, while one runs or has just ended (a live region: its progress is read out politely).
+    fn restore_block(&self) -> Option<gpui::AnyElement> {
+        let line = restore_line(&self.restore)?;
+        let fraction = match &self.restore {
+            RestoreState::Running { done, total } if *total > 0 => {
+                (*done as f32 / *total as f32).clamp(0.0, 1.0)
+            }
+            _ => 1.0,
+        };
+        let mut block = div()
+            .id("onboarding-restore-status")
+            .a11y(Role::Status, format!("{}. {line}", t("restore.title")))
+            .live(Live::Polite)
+            .flex()
+            .flex_col()
+            .gap(layout::PROGRESS_GAP)
+            .child(frame::body_paragraph(t("restore.title"), color::FG))
+            .child(
+                div()
+                    .h(layout::PROGRESS_H)
+                    .w_full()
+                    .rounded(radius::PILL)
+                    .bg(color::CONTROL_EDGE_FIELD)
+                    .child(
+                        div()
+                            .h_full()
+                            .w(gpui::relative(fraction))
+                            .rounded(radius::PILL)
+                            .bg(color::ACCENT),
+                    ),
+            )
+            .child(frame::body_paragraph(&line, color::FG_2));
+        if matches!(&self.restore, RestoreState::Done { gaps } if !gaps.is_empty()) {
+            block = block.child(frame::body_paragraph(t("restore.gapRow"), color::FG_2));
+        }
+        Some(tracked_box("onboarding-restore", block).into_any_element())
     }
 
     /// The codes still wait for their tick.
@@ -423,6 +482,9 @@ impl Render for DoneView {
             color::FG_3,
             CARD_INNER_W,
         )));
+        if let Some(block) = self.restore_block() {
+            f = f.child(block);
+        }
         if !self.codes.is_empty() {
             f = f.child(self.codes_block(cx));
         }
@@ -504,6 +566,46 @@ mod tests {
         view.read_with(cx, |v, _| {
             assert_eq!(v.codes.len(), 0, "the codes go with the step");
         });
+    }
+
+    /// The restore's line counts the chunks in, and the block shows beside the step without a client's help.
+    #[gpui::test]
+    fn the_restore_progress_counts_chunks(cx: &mut TestAppContext) {
+        assert_eq!(restore_line(&RestoreState::Idle), None);
+        assert_eq!(
+            restore_line(&RestoreState::Running { done: 3, total: 10 }).as_deref(),
+            Some("3 of 10")
+        );
+        assert_eq!(
+            restore_line(&RestoreState::Done { gaps: vec![] }).as_deref(),
+            Some("Your history is restored.")
+        );
+        cx.update(crate::install);
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| DoneView::new(result(), None, window, cx));
+            Host(view)
+        });
+        let done = view.read_with(vcx, |h, _| h.0.clone());
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        assert!(
+            vcx.debug_bounds("onboarding-restore").is_none(),
+            "none runs"
+        );
+        done.update(vcx, |d, cx| {
+            let state = AppState {
+                restore: RestoreState::Running { done: 3, total: 10 },
+                ..AppState::default()
+            };
+            d.set_state(&state, cx);
+        });
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("onboarding-restore").is_some());
+        assert!(
+            vcx.debug_bounds("onboarding-open").is_some(),
+            "Open dilla stays reachable: the restore never blocks"
+        );
     }
 
     /// No codes (the account already held unused ones): nothing to tick, Open dilla goes on.

@@ -593,6 +593,7 @@ mod tests {
 
     fn item(state: TimelineItemState, body: &str) -> TimelineItem {
         TimelineItem {
+            provenance: Default::default(),
             key: "s1".into(),
             state,
             reason: String::new(),

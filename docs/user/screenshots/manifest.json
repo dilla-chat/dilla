@@ -41,6 +41,7 @@
     "notify-unread-badge.png": { "test": "notify::parity_notify_unread_badge", "frame": "notify-unread-badge-gpui-2x.png" },
     "onboarding-done.png": { "test": "sign_in::parity_onboarding_done", "frame": "onboarding-done-gpui-2x.png" },
     "onboarding-identity.png": { "test": "sign_in::parity_onboarding_identity", "frame": "onboarding-identity-gpui-2x.png" },
+    "onboarding-restoring.png": { "test": "sign_in::parity_onboarding_restoring", "frame": "onboarding-restoring-gpui-2x.png" },
     "polls-card.png": { "test": "bot::parity_polls_card", "frame": "polls-card-gpui-2x.png" },
     "privacy-changed.png": { "test": "dms::native_privacy_changed", "frame": "native-privacy-changed-gpui-2x.png" },
     "privacy-compare.png": { "test": "dms::native_privacy_compare", "frame": "native-privacy-compare-gpui-2x.png" },

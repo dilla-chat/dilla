@@ -511,6 +511,7 @@ routes! {
     CreateInvite { "create_invite", POST, "/v1/communities/{community_id}/invites", Cbor, Body, true, [], None, Socket, Raw => Raw }
     CreateRole { "create_role", POST, "/v1/communities/{community_id}/roles", Cbor, Body, true, [], None, Socket, Raw => Raw }
     DeclineCall { "decline_call", POST, "/v1/calls/{call_id}/decline", Cbor, None, true, [204], None, Socket, Raw => () }
+    DeleteArchiveChunk { "delete_archive_chunk", DELETE, "/v1/backups/2/{seq}?device={device}", None, None, true, [204, 404], None, Http, NoBody => () }
     DeleteBan { "delete_ban", DELETE, "/v1/communities/{community_id}/bans/{user_id}", None, None, true, [], None, Socket, NoBody => () }
     DeleteBlob { "delete_blob", DELETE, "/v1/channels/{channel_id}/blobs/{blob_id}", None, None, true, [204, 404], None, Http, NoBody => () }
     DeleteBotWebhook { "delete_bot_webhook", DELETE, "/v1/communities/{community_id}/bot/webhooks/{webhook_id}", None, None, true, [204], Some(0), Socket, NoBody => () }
@@ -529,6 +530,8 @@ routes! {
     GetAccountMe { "get_account_me", GET, "/v1/accounts/me", None, Body, true, [], None, Http, NoBody => Raw }
     GetAfk { "get_afk", GET, "/v1/communities/{community_id}/afk", None, Body, true, [], None, Socket, NoBody => Raw }
     GetAfkSettings { "get_afk_settings", GET, "/v1/communities/{community_id}/afk/settings", None, Body, true, [], None, Socket, NoBody => Raw }
+    GetArchiveChunk { "get_archive_chunk", GET, "/v1/backups/2/{seq}?device={device}", None, Status, true, [200, 404], None, Http, NoBody => Reply }
+    GetArchiveManifest { "get_archive_manifest", GET, "/v1/backups/3/0", None, Status, true, [200, 404], None, Http, NoBody => Reply }
     GetBackup { "get_backup", GET, "/v1/backups/{kind}/0", None, Status, true, [200, 404], None, Http, NoBody => Reply }
     GetBlob { "get_blob", GET, "/v1/channels/{channel_id}/blobs/{blob_id}", None, Status, true, [200, 404], None, Http, NoBody => Reply }
     GetBotCommandStatus { "get_bot_command_status", GET, "/v1/communities/{community_id}/bot/command-status", None, Body, true, [], None, Socket, NoBody => Raw }
@@ -613,6 +616,8 @@ routes! {
     PostSession { "post_session", POST, "/v1/devices/{device_id}/sessions", Cbor, Body, false, [], None, Http, Raw => SessionAnswer }
     PostTicket { "post_ticket", POST, "/v1/gateway/ticket", Cbor, Body, true, [], None, Http, Raw => TicketAnswer }
     PutAfkAway { "put_afk_away", PUT, "/v1/communities/{community_id}/afk/away", Cbor, None, true, [204], None, Socket, Raw => () }
+    PutArchiveChunk { "put_archive_chunk", PUT, "/v1/backups/2/{seq}", Cbor, None, true, [], None, Http, Raw => () }
+    PutArchiveManifest { "put_archive_manifest", PUT, "/v1/backups/3/0", Cbor, Body, true, [], None, Http, Raw => Raw }
     PutBackup { "put_backup", PUT, "/v1/backups/{kind}/0", Cbor, Status, true, [], None, Http, Raw => Reply }
     PutBan { "put_ban", PUT, "/v1/communities/{community_id}/bans/{user_id}", Cbor, None, true, [], None, Socket, Raw => () }
     PutBlob { "put_blob", PUT, "/v1/channels/{channel_id}/blobs/{blob_id}", Octet, Status, true, [200, 201], None, Http, Raw => Reply }

@@ -1487,6 +1487,7 @@ mod tests {
                 channel_id: channel,
                 group: ChannelGroupState::Active,
                 items: vec![TimelineItem {
+                    provenance: Default::default(),
                     key: "s1".into(),
                     state: TimelineItemState::Ok,
                     reason: String::new(),
