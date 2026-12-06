@@ -55,6 +55,18 @@ pub(super) fn apply_bot(world: &WorldSpec, ids: Ids<'_>, state: &mut AppState) {
     }
 }
 
+/// Part C wave 4: each text channel's history depth the spec gives (`history_days`), as the channel editor reads it.
+pub(super) fn apply_history(world: &WorldSpec, ids: Ids<'_>, state: &mut AppState) {
+    for server in &world.servers {
+        for channel in &server.channels {
+            if let Some(depth) = channel.history_days {
+                let id = ids.channel(&format!("{}/{}", server.id, channel.id));
+                state.server_admin.history.insert(id, depth);
+            }
+        }
+    }
+}
+
 /// Maps the facet into `state`.
 pub(super) fn apply(_world: &WorldSpec, _viewer: &str, state: &mut AppState) {
     let account = state.account.user_id;

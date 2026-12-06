@@ -374,6 +374,10 @@ pub struct ChannelSpec {
     /// The ids of the server's roles a private channel admits: each has an overwrite allowing it to view the channel.
     #[serde(default)]
     pub allow_roles: Vec<String>,
+    /// Part C wave 4: the text channel's history depth for new members as read (-1 all, 0 off, 7 or 30 days); absent,
+    /// not read (a GPUI-only fixture: the web's world sets none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_days: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

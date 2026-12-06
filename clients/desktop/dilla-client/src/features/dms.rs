@@ -246,6 +246,40 @@ impl Dms {
             Ok(MessageId(msg))
         })
     }
+
+    /// Part C wave 4: says this account shares (`on`) or no longer shares the DM's history with people added later,
+    /// as exactly one type-8 envelope queued in the DM's group (opening it first). It is never shown in the timeline;
+    /// the DM's switch reads the core's opt-ins again as the group changes ([`crate::state::dms::DmState::opt_ins`]).
+    pub fn set_history_opt_in(
+        &self,
+        channel: ChannelId,
+        on: bool,
+    ) -> oneshot::Receiver<Result<MessageId, ClientError>> {
+        let inner = self.inner.clone();
+        self.inner.spawn(async move {
+            let g = open_group(&inner, channel).await?;
+            let msg = inner
+                .engine()
+                .send_with_trust_retry(g, zeroize::Zeroizing::new(opt_in_request(on)))
+                .await?;
+            Ok(MessageId(msg))
+        })
+    }
+}
+
+/// The envelope type of a DM history opt-in (protocol/04 § History envelopes).
+pub const HISTORY_OPT_IN: u64 = 8;
+
+/// The send request of a history opt-in: `[8, null, "on"|"off", [], null]` (the core's `send_prepare`).
+pub fn opt_in_request(on: bool) -> Vec<u8> {
+    Value::Array(vec![
+        Value::Uint(HISTORY_OPT_IN),
+        Value::Null,
+        Value::Text(if on { "on" } else { "off" }.to_owned()),
+        Value::Array(Vec::new()),
+        Value::Null,
+    ])
+    .encode()
 }
 
 /// The DM's group, opened through the engine (a DM is a channel of no community).
@@ -383,6 +417,24 @@ pub(crate) async fn publish_dms(inner: &Arc<Inner>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Part C wave 4: the opt-in is a type 8 naming no message, its body "on" or "off", with no attachments or thread.
+    #[test]
+    fn an_opt_in_request_is_a_bare_type_eight() {
+        let decoded = |on| Value::decode(&opt_in_request(on)).unwrap();
+        for (on, body) in [(true, "on"), (false, "off")] {
+            assert_eq!(
+                decoded(on),
+                Value::Array(vec![
+                    Value::Uint(8),
+                    Value::Null,
+                    Value::Text(body.to_owned()),
+                    Value::Array(Vec::new()),
+                    Value::Null,
+                ])
+            );
+        }
+    }
 
     #[test]
     fn the_pickers_members_are_by_shown_name_in_the_given_locale() {

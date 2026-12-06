@@ -2,7 +2,7 @@
 //! (settings/registry.ts, SettingsNavigation.tsx), how the Channels list is grouped (ChannelsSection.tsx `groupChannels`)
 //! and the texts the Invites section builds from its rows (InvitesSection.tsx). Plain functions with their tests.
 
-use dilla_client::features::server_admin::{AFK_BUILTIN_POSITION, is_builtin_afk};
+use dilla_client::features::server_admin::{AFK_BUILTIN_POSITION, HISTORY_DEPTHS, is_builtin_afk};
 use dilla_client::state::server_admin::{Access, Invite};
 use dilla_client::state::{Channel, ChannelId};
 use dilla_desktop_ui::IconName;
@@ -14,6 +14,28 @@ use crate::strings::{t, tf};
 /// Bot channel; only who manages the server marks one.
 pub fn can_mark_bot_channel(channel: &Channel, afk: bool, access: &Access) -> bool {
     channel.kind == 0 && channel.mode == 0 && !afk && access.loaded && access.manage_community
+}
+
+/// Part C wave 4: a text channel's "History for new members" setting is offered to who manages channels (the instance
+/// asks for `manage_channels` and refuses a voice channel or a category).
+pub fn can_set_history(channel: &Channel, access: &Access) -> bool {
+    channel.kind == 0 && access.loaded && access.manage_channels
+}
+
+/// The setting's options in order, as (value, label): off, 7 days, 30 days, all. The value is the depth in days (-1 all).
+pub fn history_options() -> Vec<(String, &'static str)> {
+    HISTORY_DEPTHS
+        .iter()
+        .map(|d| {
+            let key = match d {
+                0 => "history.setting.off",
+                7 => "history.setting.7",
+                30 => "history.setting.30",
+                _ => "history.setting.all",
+            };
+            (d.to_string(), t(key))
+        })
+        .collect()
 }
 
 /// ChannelEditFlow.tsx `botChannel`: the catalog lists the channel among its community's Bot channels.
@@ -413,6 +435,33 @@ mod tests {
         );
         assert!(is_bot_channel(&s, &text));
         assert!(!is_bot_channel(&s, &ch(3, 0, None, 0)));
+    }
+
+    /// Part C wave 4 (Task 28): a text channel's history setting offers off, 7 days, 30 days and all, in that order, to
+    /// who manages channels; a voice channel or a category has none.
+    #[test]
+    fn the_channel_setting_offers_four_depths() {
+        let options = history_options();
+        assert_eq!(
+            options,
+            vec![
+                ("0".to_owned(), "Off"),
+                ("7".to_owned(), "Last 7 days"),
+                ("30".to_owned(), "Last 30 days"),
+                ("-1".to_owned(), "All"),
+            ]
+        );
+        let manager = access(|a| a.manage_channels = true);
+        assert!(can_set_history(&ch(1, 0, None, 0), &manager));
+        assert!(
+            !can_set_history(&ch(2, 1, None, 0), &manager),
+            "a voice channel"
+        );
+        assert!(!can_set_history(&ch(3, 2, None, 0), &manager), "a category");
+        assert!(
+            !can_set_history(&ch(1, 0, None, 0), &access(|a| a.manage_community = true)),
+            "not who manages channels"
+        );
     }
 
     fn ch(id: u8, kind: u8, parent: Option<u8>, position: u32) -> Channel {

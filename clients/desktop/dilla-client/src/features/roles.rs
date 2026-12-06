@@ -95,11 +95,13 @@ pub mod perm {
         Nicknames,
         Moderate,
         Music,
+        /// Part C wave 4 (`share_history`, bit 26).
+        ShareHistory,
     }
 
     impl PermKey {
         /// Every key, in bit order.
-        pub const ALL: [PermKey; 26] = [
+        pub const ALL: [PermKey; 27] = [
             Self::View,
             Self::Send,
             Self::ManageMessages,
@@ -126,6 +128,7 @@ pub mod perm {
             Self::Nicknames,
             Self::Moderate,
             Self::Music,
+            Self::ShareHistory,
         ];
 
         /// perm.ts `PERM_BY_KEY`.
@@ -157,6 +160,7 @@ pub mod perm {
                 Self::Nicknames => MANAGE_NICKNAMES,
                 Self::Moderate => MODERATE_MEMBERS,
                 Self::Music => CONTROL_MUSIC,
+                Self::ShareHistory => SHARE_HISTORY,
             }
         }
 
@@ -189,6 +193,7 @@ pub mod perm {
                 Self::Nicknames => "nicknames",
                 Self::Moderate => "moderate",
                 Self::Music => "music",
+                Self::ShareHistory => "shareHistory",
             }
         }
     }
@@ -221,6 +226,7 @@ pub mod perm {
                 K::Everyone,
                 K::ManageMessages,
                 K::Slowmode,
+                K::ShareHistory,
             ],
         ),
         (
@@ -242,6 +248,8 @@ pub mod perm {
                 K::Attach,
                 K::React,
                 K::History,
+                // Part C wave 4: beside Read message history (no group of its own: the strings have no title for one).
+                K::ShareHistory,
                 K::Invite,
             ],
         ),

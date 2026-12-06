@@ -800,6 +800,128 @@ async fn dm_open_list_send_and_unread() {
     .await;
 }
 
+/// The seq of the stored message `body` in `channel`'s timeline.
+fn seq_of(s: &AppState, channel: ChannelId, body: &str) -> Option<u64> {
+    s.timelines
+        .get(&channel)?
+        .items
+        .iter()
+        .find(|i| i.state == TimelineItemState::Ok && i.body == body)?
+        .seq
+}
+
+/// Part C wave 4 (Task 28): turning a DM's history opt-in on sends exactly one type-8 envelope, between the messages
+/// sent before and after it, and shows in no timeline; both members read the opener as opted in, then out again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn turning_the_dm_opt_in_on_sends_one_envelope() {
+    let host = host("t28-opt-in").await;
+    let invite = host.invites.last().unwrap().clone();
+    let pa = sign_up(&host, &invite, "alice", "Alice", "t28-opt-in").await;
+    let pb = sign_up(&host, &invite, "bob", "Bob", "t28-opt-in").await;
+    let (host, pa, pb) = tokio::task::spawn_blocking(move || {
+        community(&host, &pa, "dms", &[&pb]);
+        clear_session(&pa);
+        clear_session(&pb);
+        (host, pa, pb)
+    })
+    .await
+    .unwrap();
+    let _keep = host;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    a.dms().start();
+    b.dms().start();
+    let alice = Some(UserId(pa.user_id));
+    let dm = a
+        .dms()
+        .open_dm(UserId(pb.user_id))
+        .await
+        .unwrap()
+        .expect("the DM opens");
+    a.dms()
+        .open(dm)
+        .await
+        .unwrap()
+        .expect("a registers the DM's group");
+    wait_for(&b, WAIT, "b to list and join the DM", |s| {
+        s.dms
+            .get(dm)
+            .is_some_and(|d| d.group == dilla_client::state::ChannelGroupState::Active)
+    })
+    .await;
+    a.dms()
+        .send_text(dm, "before".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    let s = wait_for(&b, WAIT, "b reads the first text", |s| {
+        shows(s, dm, "before")
+    })
+    .await;
+    assert!(!s.dms.opted_in(dm, alice), "nobody has opted in yet");
+    let before = seq_of(&s, dm, "before").expect("a stored text");
+
+    a.dms()
+        .set_history_opt_in(dm, true)
+        .await
+        .unwrap()
+        .expect("the opt-in is queued");
+    a.dms()
+        .send_text(dm, "after".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    wait_for(&b, WAIT, "b reads the next text", |s| shows(s, dm, "after")).await;
+    let s = wait_for(&b, WAIT, "b reads alice opted in", |s| {
+        s.dms.opted_in(dm, alice)
+    })
+    .await;
+    let row = s.dms.opt_ins[&dm]
+        .iter()
+        .find(|r| Some(r.user) == alice)
+        .copied()
+        .expect("alice's opt-in");
+    let after = seq_of(&s, dm, "after").expect("a stored text");
+    assert_eq!(
+        (row.seq, after),
+        (before + 1, before + 2),
+        "one envelope, between the two texts"
+    );
+    let bodies: Vec<&str> = s.timelines[&dm]
+        .items
+        .iter()
+        .map(|i| i.body.as_str())
+        .collect();
+    assert_eq!(bodies, ["before", "after"], "the opt-in is no bubble");
+    let s = wait_for(&a, WAIT, "a's own switch reads on", |s| {
+        s.dms.opted_in(dm, alice) && shows(s, dm, "after")
+    })
+    .await;
+    assert_eq!(
+        s.timelines[&dm]
+            .items
+            .iter()
+            .map(|i| i.body.as_str())
+            .collect::<Vec<_>>(),
+        ["before", "after"],
+        "nor on the sender's side"
+    );
+
+    a.dms()
+        .set_history_opt_in(dm, false)
+        .await
+        .unwrap()
+        .expect("the opt-out is queued");
+    wait_for(&b, WAIT, "b reads alice opted out", |s| {
+        s.dms.opt_ins.get(&dm).is_some_and(|rows| {
+            rows.iter()
+                .any(|r| Some(r.user) == alice && !r.on && r.seq > after)
+        })
+    })
+    .await;
+}
+
 /// Task 16: a group DM made from the picker (`open_group_dm`) is one DM of kind group listing everyone, the opener
 /// included, and choosing the same people again makes a fresh one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

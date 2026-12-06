@@ -370,7 +370,9 @@ pub(crate) fn decode_outbox(raw: &[u8]) -> Result<Vec<OutboxRow>, DecodeError> {
             let a = arr(row, 8)?;
             let state = u53(&a[1])?;
             let kind = u53(&a[5])?;
-            if state > 2 || kind > 6 {
+            // Types 7 and 8 (a history envelope, a DM's opt-in) are queued like any other row; `build_timeline` makes
+            // a bubble of type 0 only.
+            if state > 2 || kind > 8 {
                 return Err(DecodeError("outbox state or type"));
             }
             Ok(OutboxRow {
@@ -852,6 +854,69 @@ mod tests {
             ),
             (5, true, "E_FORBIDDEN")
         );
+    }
+
+    /// Part C wave 4: a queued history envelope (type 7) or DM opt-in (type 8), pending or failed, is never a bubble and
+    /// never a pending action on a message: the core's `outbox()` still lists it, as the sender drains through it.
+    #[test]
+    fn a_queued_history_row_is_never_a_bubble() {
+        let ch = ChannelId([9; 16]);
+        let me = [1; 16];
+        let row = |msg: u8, kind: u8, body: &str, state: u8| OutboxRow {
+            kind,
+            state,
+            ..queued(msg, body)
+        };
+        let t = build_timeline(
+            ch,
+            ChannelGroupState::Active,
+            &[stored(1, 1, Some(5), "hi")],
+            &[
+                row(7, 7, "v1 history", 0),
+                row(8, 8, "on", 0),
+                row(9, 8, "off", 2),
+                queued(10, "mine"),
+            ],
+            me,
+            me,
+            100,
+        );
+        assert_eq!(t.bodies(), ["hi", "mine"]);
+        assert!(t.items.iter().all(|i| i.actions.is_empty()));
+    }
+
+    /// Part C wave 4 (Task 28): the core's outbox (`[msg_id, state, error, created, body, type, reply_to, parts]`)
+    /// holds a queued type 7 or 8 beside the texts. It still decodes, so the timeline still follows the texts queued
+    /// after it, and only the texts become bubbles; a type above 8 is still refused.
+    #[test]
+    fn an_outbox_holding_history_rows_decodes_and_shows_only_the_texts() {
+        let row = |msg: u8, kind: u64, body: &str| {
+            Value::Array(vec![
+                Value::Bytes(vec![msg; 16]),
+                Value::Uint(0),
+                Value::Text(String::new()),
+                Value::Uint(100),
+                Value::Text(body.into()),
+                Value::Uint(kind),
+                Value::Null,
+                Value::Array(Vec::new()),
+            ])
+        };
+        let raw = Value::Array(vec![row(7, 7, "v1"), row(8, 8, "on"), row(9, 0, "after")]).encode();
+        let outbox = decode_outbox(&raw).expect("an outbox with history rows decodes");
+        assert_eq!(outbox.iter().map(|r| r.kind).collect::<Vec<_>>(), [7, 8, 0]);
+        let me = [1; 16];
+        let t = build_timeline(
+            ChannelId([9; 16]),
+            ChannelGroupState::Active,
+            &[],
+            &outbox,
+            me,
+            me,
+            100,
+        );
+        assert_eq!(t.bodies(), ["after"]);
+        assert!(decode_outbox(&Value::Array(vec![row(1, 9, "x")]).encode()).is_err());
     }
 
     #[test]

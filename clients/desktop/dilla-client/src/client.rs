@@ -26,6 +26,7 @@ use crate::seams::{Gateway, InstanceConfig, Keychain};
 use crate::state::channels::{
     channel_group, channel_group_state, decode_channels, decode_communities,
 };
+use crate::state::dms::decode_opt_ins;
 use crate::state::members::decode_members;
 use crate::state::messages::{TimelineItemState, TimelineUnavailable};
 use crate::state::messages::{build_timeline, decode_outbox, decode_timeline};
@@ -2906,6 +2907,43 @@ impl Publisher {
             let timeline = self.read_timeline(id, group_state, &group).await;
             if let Some(t) = timeline {
                 self.state.timelines.insert(id, t);
+            }
+            // Part C wave 4: a DM's history opt-ins (its group has no community), read with its timeline, so the
+            // DM's switch follows a type 8 sent from any of this account's devices.
+            if group.community_id.is_none() {
+                let g = group.group_id;
+                let read = try_core(&self.core, move |c| (c.history_opt_ins(&g), c.outbox(&g)))
+                    .await
+                    .ok();
+                let (rows, outbox) = match read {
+                    Some((rows, outbox)) => (rows.ok(), outbox.ok()),
+                    None => (None, None),
+                };
+                match rows.map(|raw| decode_opt_ins(&raw)) {
+                    Some(Ok(mut rows)) => {
+                        // A type 8 this device queued and has not sent yet is what its switch shows meanwhile, so a
+                        // second press never repeats the first one's envelope.
+                        let queued =
+                            outbox
+                                .and_then(|raw| decode_outbox(&raw).ok())
+                                .and_then(|o| {
+                                    o.into_iter().rev().find(|r| r.kind == 8 && r.state != 2)
+                                });
+                        if let Some(queued) = queued {
+                            let user = crate::state::UserId(self.own_user);
+                            let on = queued.body == "on";
+                            match rows.iter_mut().find(|r| r.user == user) {
+                                Some(r) => r.on = on,
+                                None => rows.push(crate::state::dms::OptIn { user, on, seq: 0 }),
+                            }
+                        }
+                        self.state.dms.opt_ins.insert(id, rows);
+                    }
+                    // Unreadable reads as off (fail closed), as the core's own answer does.
+                    _ => {
+                        self.state.dms.opt_ins.remove(&id);
+                    }
+                }
             }
         }
         let channel_of: HashMap<GroupId, ChannelId> = rows

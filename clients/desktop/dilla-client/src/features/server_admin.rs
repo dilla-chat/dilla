@@ -566,6 +566,8 @@ pub const PERM_GROUPS: [(&str, &[(&str, u32)]); 5] = [
             ("everyone", perm::MENTION_EVERYONE),
             ("manageMessages", perm::MANAGE_MESSAGES),
             ("slowmode", perm::BYPASS_SLOWMODE),
+            // Part C wave 4: channel-scoped (perm.go `PermShareHistory`), so an overwrite grants or denies it here.
+            ("shareHistory", perm::SHARE_HISTORY),
         ],
     ),
     (
@@ -1002,6 +1004,57 @@ pub fn channel_grid_bits(bit: u32) -> bool {
     bit & perm::COMMUNITY_BITS == 0
 }
 
+// ---- a channel's history policy (Part C wave 4, protocol/09 § Channels) ----
+
+/// The depths a text channel's history for new members may have, in the setting's order: 0 off, 7 and 30 days, -1 all.
+pub const HISTORY_DEPTHS: [i64; 4] = [0, 7, 30, -1];
+
+/// history_policy.go `historyDepthAllWire`: "all" on the wire, the largest 32-bit day count (R72).
+pub const HISTORY_DEPTH_ALL_WIRE: u64 = (1 << 32) - 1;
+
+/// A depth's wire form; `None` for a depth the instance does not take.
+pub fn history_depth_wire(depth: i64) -> Option<u64> {
+    match depth {
+        -1 => Some(HISTORY_DEPTH_ALL_WIRE),
+        0 | 7 | 30 => u64::try_from(depth).ok(),
+        _ => None,
+    }
+}
+
+/// The depth a wire day count stands for; `None` for any other count.
+pub fn history_depth_of(wire: u64) -> Option<i64> {
+    match wire {
+        HISTORY_DEPTH_ALL_WIRE => Some(-1),
+        0 | 7 | 30 => i64::try_from(wire).ok(),
+        _ => None,
+    }
+}
+
+/// One socket request of a path no route of the table names yet (the history policy's, Part C wave 4), its answer
+/// accepted at any 2xx.
+async fn request_path(
+    inner: &Inner,
+    method: &'static str,
+    route: String,
+    body: Option<Vec<u8>>,
+) -> Result<Vec<u8>, AdminError> {
+    let idem = (method != "GET").then(random_idem);
+    let answer = inner
+        .socket_requests()
+        .request(
+            method,
+            route,
+            zeroize::Zeroizing::new(body.unwrap_or_default()),
+            idem,
+        )
+        .await?;
+    if (200..300).contains(&answer.status) {
+        Ok(answer.body)
+    } else {
+        Err(ApiError::from_body(answer.status, &answer.body).into())
+    }
+}
+
 // ---- the commands ----
 
 /// What a command's answer is: the refusal as the sections read it.
@@ -1381,6 +1434,54 @@ impl ServerAdmin {
                         Parent::Category(p) => c.parent_id = Some(p),
                     }
                 }
+            });
+            Ok(())
+        })
+    }
+
+    /// `GET /v1/channels/{id}/history-policy` → `[depth_days]`: the text channel's history depth for new members, kept in
+    /// [`crate::state::server_admin::ServerAdminState::history`]. A depth the client does not know is refused.
+    pub fn load_history_policy(&self, channel: ChannelId) -> Reply<i64> {
+        let inner = self.inner.clone();
+        self.run(async move {
+            let raw = request_path(
+                &inner,
+                "GET",
+                format!("/v1/channels/{}/history-policy", channel.hex()),
+                None,
+            )
+            .await?;
+            let depth = match Value::decode(&raw) {
+                Ok(Value::Array(items)) => match items.as_slice() {
+                    [Value::Uint(wire)] => history_depth_of(*wire),
+                    _ => None,
+                },
+                _ => None,
+            }
+            .ok_or_else(|| AdminError::local("E_DECODE"))?;
+            inner.publish(move |s| {
+                s.server_admin.history.insert(channel, depth);
+            });
+            Ok(depth)
+        })
+    }
+
+    /// `PUT /v1/channels/{id}/history-policy` `[depth_days]` → 204 (manage_channels; a DM is 403, a voice channel or a
+    /// category 400). Only [`HISTORY_DEPTHS`] are sent.
+    pub fn set_history_policy(&self, channel: ChannelId, depth: i64) -> Reply<()> {
+        let inner = self.inner.clone();
+        self.run(async move {
+            let wire = history_depth_wire(depth).ok_or_else(|| AdminError::local("E_BAD_INPUT"))?;
+            let body = Value::Array(vec![Value::Uint(wire)]).encode();
+            request_path(
+                &inner,
+                "PUT",
+                format!("/v1/channels/{}/history-policy", channel.hex()),
+                Some(body),
+            )
+            .await?;
+            inner.publish(move |s| {
+                s.server_admin.history.insert(channel, depth);
             });
             Ok(())
         })
@@ -2416,21 +2517,34 @@ mod tests {
     }
 
     #[test]
-    fn the_grid_groups_cover_the_26_bits_once() {
+    fn the_grid_groups_cover_the_27_bits_once() {
         let bits: Vec<u32> = PERM_GROUPS
             .iter()
             .flat_map(|(_, k)| k.iter().map(|(_, b)| *b))
             .collect();
-        assert_eq!(bits.len(), 26);
-        // Share history (bit 26) gets its grid row with its strings in Part C wave 4's desktop task.
-        assert_eq!(
-            bits.iter().fold(0, |a, b| a | b),
-            perm::ALL & !perm::SHARE_HISTORY
-        );
+        assert_eq!(bits.len(), 27);
+        // Share history (bit 26, Part C wave 4) is channel-scoped: a channel's grid offers it.
+        assert_eq!(bits.iter().fold(0, |a, b| a | b), perm::ALL);
+        assert!(channel_grid_bits(perm::SHARE_HISTORY));
         let mut sorted = bits.clone();
         sorted.sort_unstable();
         sorted.dedup();
-        assert_eq!(sorted.len(), 26);
+        assert_eq!(sorted.len(), 27);
+    }
+
+    /// Part C wave 4: the history depths and their wire form, "all" being the largest 32-bit day count (the CBOR
+    /// subset has no negative integers, R72).
+    #[test]
+    fn a_history_depth_goes_on_the_wire_as_an_unsigned_day_count() {
+        for (depth, wire) in [(0, 0), (7, 7), (30, 30), (-1, 4_294_967_295)] {
+            assert_eq!(history_depth_wire(depth), Some(wire), "{depth}");
+            assert_eq!(history_depth_of(wire), Some(depth), "{wire}");
+        }
+        for bad in [1, 14, 31, 4_294_967_294, u64::MAX] {
+            assert_eq!(history_depth_of(bad), None, "{bad}");
+        }
+        assert_eq!(history_depth_wire(14), None);
+        assert_eq!(history_depth_wire(-2), None);
     }
 
     #[test]

@@ -512,6 +512,51 @@ fn native_server_settings_bot_channel() {
     .unwrap_or_else(|e| panic!("server-settings/bot-channel differs from its golden shot: {e}"));
 }
 
+/// Part C wave 4 (Task 28), a GPUI-only reference (`native/server-settings-channel-history`): the owner edits #dev,
+/// whose history for new members reads "Last 7 days"; the setting sits under Slow mode with its hint.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn native_server_settings_channel_history() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("channel-history"),
+        "server-settings-channel-history",
+        |app| {
+            // The fixture's step, which a native screen does not replay.
+            app.click("edit-dev");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| {
+        panic!("server-settings/channel-history differs from its golden shot: {e}")
+    });
+}
+
+/// Part C wave 4 (Task 28): the history setting is a combo box named "History for new members" whose value is the
+/// channel's depth, reached with the keyboard like the editor's other fields; a voice channel's editor has none.
+#[test]
+#[cfg(feature = "automation")]
+fn the_history_setting_is_a_named_combo_box_with_its_value() {
+    let mut app = dilla_parity::Driver::launch_fixture(&fixture("channel-history"), None, &[]);
+    app.wait_idle();
+    app.click("edit-dev");
+    app.wait_idle();
+    let tree = app.a11y_tree();
+    let setting = tree
+        .find("ComboBox", dilla_desktop::strings::t("history.setting"))
+        .expect("the history setting");
+    assert_eq!(
+        setting.value.as_deref(),
+        Some(dilla_desktop::strings::t("history.setting.7"))
+    );
+    assert_eq!(
+        setting.description.as_deref(),
+        Some(dilla_desktop::strings::t("history.setting.hint"))
+    );
+}
+
 /// Desktop polish 1: Edit channel is the tallest editor (fields, the Bot channel switch, the permissions panel); in a 1280x800
 /// window its body scrolls between the head and the footer, so Save stays inside the window, and the dialog sits at 12 %.
 #[test]

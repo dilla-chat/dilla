@@ -213,4 +213,7 @@ pub struct ServerAdminState {
     pub welcome: HashMap<CommunityId, Option<WelcomeSettings>>,
     /// The instance's host as invite links show it (`host:port`), once known: from a link made, or the fixture.
     pub host: String,
+    /// Part C wave 4: each text channel's history depth for new members, once read (`GET …/history-policy`) or set:
+    /// -1 all, 0 off, 7 or 30 days. A channel with no entry has not been read.
+    pub history: HashMap<ChannelId, i64>,
 }

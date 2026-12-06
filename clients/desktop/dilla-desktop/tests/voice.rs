@@ -835,6 +835,7 @@ fn the_stage_s_profile_card_closes_on_message_and_compare(cx: &mut TestAppContex
             name: "person1".into(),
             group: ChannelGroupState::Unsupported,
         }]),
+        ..DmState::default()
     };
     let s = Arc::new(s);
     let cx = host(cx, s.clone());

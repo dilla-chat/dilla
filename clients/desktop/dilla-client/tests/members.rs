@@ -92,21 +92,22 @@ fn perm_pins_all_27_bits_of_perm_go_and_the_vector_file() {
 }
 
 #[test]
-fn perm_keys_and_role_groups_cover_all_26_bits_once() {
+fn perm_keys_and_role_groups_cover_all_27_bits_once() {
     let mut all = 0;
     for k in PermKey::ALL {
         assert_eq!(all & k.bit(), 0, "{k:?} repeats a bit");
         all |= k.bit();
     }
-    // Share history (bit 26) gets its copy key and role-editor row in Part C wave 4's desktop task.
-    assert_eq!(all, PERM_ALL & !perm::SHARE_HISTORY);
+    // Share history (bit 26, Part C wave 4) has its copy key and its rows.
+    assert_eq!(all, PERM_ALL);
+    assert_eq!(PermKey::ShareHistory.key(), "shareHistory");
     let ids: Vec<&str> = ROLE_PERM_GROUPS.iter().map(|g| g.0).collect();
     assert_eq!(ids, ["general", "moderation", "voice", "music"]);
     let keys: Vec<PermKey> = ROLE_PERM_GROUPS
         .iter()
         .flat_map(|g| g.1.iter().copied())
         .collect();
-    assert_eq!(keys.len(), 26);
+    assert_eq!(keys.len(), 27);
     assert_eq!(
         &ROLE_PERM_GROUPS[0].1[..4],
         &[
@@ -125,7 +126,7 @@ fn perm_keys_and_role_groups_cover_all_26_bits_once() {
         .iter()
         .flat_map(|g| g.1.iter().copied())
         .collect();
-    assert_eq!(channel.len(), 26);
+    assert_eq!(channel.len(), 27);
     assert!(perm::PERM_GROUPS[1].1.contains(&PermKey::Moderate));
 }
 
