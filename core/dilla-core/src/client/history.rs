@@ -641,10 +641,12 @@ impl ClientCore {
     /// hi]…]]`.
     ///
     /// `parts` is `[stored…]`, the downloaded parts in order; they must be exactly the parts of a
-    /// type 7 this device holds (accepted) that answers `request_id` for this device in the group
-    /// it names, the earliest such held type 7 sent by `sharer_user`: a re-sent copy comes later
-    /// and never makes its sender the sharer (`E_CORE_INPUT` when the earliest envelope with these
-    /// parts has another sender, `E_CORE_NOT_FOUND` when none is held).
+    /// type 7 this device holds (accepted) in `group_id` that answers `request_id` for this device
+    /// and names that group, the earliest such held type 7 of `group_id` sent by `sharer_user`: a
+    /// re-sent copy comes later in the group and never makes its sender the sharer (`E_CORE_INPUT`
+    /// when the earliest envelope with these parts has another sender, `E_CORE_NOT_FOUND` when
+    /// none is held). Seqs are per group, so only `group_id`'s envelopes are compared: a copy in
+    /// another group can neither block nor decide the import (Task 26 re-review N1).
     /// `fingerprints` is `[[group_id, [[seq, epoch, uploader_user, uploader_device, C, T,
     /// recv_ts]…]]…]`, the
     /// instance's fingerprint rows for the request (`09` § History), each group once, seqs
@@ -672,6 +674,7 @@ impl ClientCore {
     pub fn history_import(
         &mut self,
         request_id: &[u8; 16],
+        group_id: &[u8; 16],
         sharer_user: &[u8; 16],
         parts: &[u8],
         fingerprints: &[u8],
@@ -680,19 +683,20 @@ impl ClientCore {
         let stored = decode_parts(parts)?;
         let prints = decode_prints(fingerprints)?;
         let ids: Vec<[u8; 32]> = stored.iter().map(|p| blob_id(p)).collect();
-        let held =
-            match self.read(|c| find_held(c, request_id, &own.device_id, sharer_user, &ids))? {
-                Found::Held(held) => held,
-                Found::OtherSender => {
-                    return Err(input("the sharer did not send this history envelope"));
-                }
-                Found::Nothing => {
-                    return Err(ClientError::new(
-                        E_CORE_NOT_FOUND,
-                        "no held history envelope names these parts",
-                    ));
-                }
-            };
+        let held = match self
+            .read(|c| find_held(c, request_id, group_id, &own.device_id, sharer_user, &ids))?
+        {
+            Found::Held(held) => held,
+            Found::OtherSender => {
+                return Err(input("the sharer did not send this history envelope"));
+            }
+            Found::Nothing => {
+                return Err(ClientError::new(
+                    E_CORE_NOT_FOUND,
+                    "no held history envelope names these parts",
+                ));
+            }
+        };
         let row = self
             .read(|c| group_row(c, &held.group_id))?
             .ok_or_else(|| ClientError::new(E_CORE_NOT_FOUND, "group is not held"))?;
@@ -1010,8 +1014,8 @@ enum Found {
     Nothing,
 }
 
-/// The earliest accepted type 7 (status ok) that answers `request_id` for `own_device`, names the
-/// group it came in, and lists exactly the parts `ids`, in order; it must have been sent by
+/// The earliest accepted type 7 (status ok) of `group` that answers `request_id` for `own_device`,
+/// names the group it came in, and lists exactly the parts `ids`, in order; it must have been sent by
 /// `sharer`. A replacement claimant's type 7 names other parts, so each bundle finds its own
 /// envelope. Every member decrypts a type 7 and can re-send it, but a copy always comes after
 /// the original: a later copy cannot block the original sender's import, and the copier can never
@@ -1020,16 +1024,19 @@ enum Found {
 fn find_held(
     c: &rusqlite::Connection,
     request_id: &[u8; 16],
+    group: &[u8; 16],
     own_device: &[u8; 16],
     sharer: &[u8; 16],
     ids: &[[u8; 32]],
 ) -> Result<Found, StorageError> {
     let hex: String = request_id.iter().map(|b| format!("{b:02x}")).collect();
+    // Seqs are per group: "earliest" is taken in the importing group only.
     let mut stmt = c.prepare(
-        "SELECT group_id, sender_user, envelope FROM app_messages WHERE type = 7 AND status = 0 \
-         AND envelope IS NOT NULL AND substr(body, 4, 32) = ?1 ORDER BY seq ASC",
+        "SELECT group_id, sender_user, envelope FROM app_messages WHERE group_id = ?2 \
+         AND type = 7 AND status = 0 AND envelope IS NOT NULL AND substr(body, 4, 32) = ?1 \
+         ORDER BY seq ASC",
     )?;
-    let mut rows = stmt.query([hex])?;
+    let mut rows = stmt.query(params![hex, group.as_slice()])?;
     while let Some(r) = rows.next()? {
         let envelope = Zeroizing::new(r.get::<_, Vec<u8>>(2)?);
         let (Ok(Some(group_id)), Ok(Some(sender_user))) = (

@@ -1668,9 +1668,13 @@ impl Share {
         prints: &[([u8; 16], Vec<Print>)],
     ) -> Result<Vec<u8>, dilla_core::client::ClientError> {
         let sharer = self.sharer.user;
-        self.joiner
-            .core
-            .history_import(&REQUEST, &sharer, &parts_of(b), &fingerprints(prints))
+        self.joiner.core.history_import(
+            &REQUEST,
+            &GROUP,
+            &sharer,
+            &parts_of(b),
+            &fingerprints(prints),
+        )
     }
 
     fn import(&mut self, b: &Built, prints: &[([u8; 16], Vec<Print>)]) -> Outcome {
@@ -2243,7 +2247,7 @@ fn a_bundle_whose_header_names_another_request_is_refused_whole() {
         code(
             s.joiner
                 .core
-                .history_import(&REQUEST, &s.peer.user, &parts_of(&b), &fps)
+                .history_import(&REQUEST, &GROUP, &s.peer.user, &parts_of(&b), &fps)
         ),
         "E_CORE_INPUT"
     );
@@ -2346,6 +2350,7 @@ fn a_sharer_listing_another_users_device_cannot_take_its_message() {
         .core
         .history_import(
             &REQUEST,
+            &GROUP,
             &thief,
             &parts_of(&b),
             &fingerprints(&[(GROUP, prints)]),
@@ -2393,12 +2398,54 @@ fn a_re_sent_copy_never_takes_the_sharers_label() {
     let copier = m.user;
     let refused = s.joiner.core.history_import(
         &REQUEST,
+        &GROUP,
         &copier,
         &parts_of(&b),
         &fingerprints(&[(GROUP, prints.clone())]),
     );
     assert_eq!(code(refused), "E_CORE_INPUT");
     assert!(s.shown().is_empty(), "nothing is stored");
+    assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 0, vec![]));
+    let by = Some(s.sharer.user);
+    assert!(s.shown().iter().all(|r| r.3 == by));
+}
+
+/// Task 26 re-review N1: a member who decrypted the sharer's type 7 re-posts it with its group
+/// rewritten into another channel's group, where it lands at a lower seq (seqs are per group). The
+/// earliest-sender decision is taken in the importing group only: the copy elsewhere neither
+/// blocks the sharer's import nor decides it.
+#[test]
+fn a_copy_in_another_group_cannot_block_the_import() {
+    const ELSEWHERE: [u8; 16] = [0x3c; 16];
+    let mut s = joined(2);
+    let b = s.build(&[GROUP]);
+    let h = s.send(&b);
+    let mut env = held_envelope(&s, h);
+    let mut body = HistoryBody::parse(&env.body).expect("a history body");
+    body.group_id = ELSEWHERE;
+    env.body = body.to_body();
+    env.msg_id = MsgId::from_bytes([0x3d; 16]);
+    s.joiner
+        .probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_messages (group_id, seq, epoch, recv_ts, status, sender_user, \
+             sender_device, msg_id, type, body, envelope, franking_tag) \
+             VALUES (?1, 1, 1, ?2, 0, ?3, ?4, ?5, 7, ?6, ?7, x'00')",
+            rusqlite::params![
+                ELSEWHERE.as_slice(),
+                NOW as i64,
+                [0xc5u8; 16].as_slice(),
+                [0xc6u8; 16].as_slice(),
+                [0x3du8; 16].as_slice(),
+                env.body,
+                env.encode().expect("encode")
+            ],
+        )
+        .expect("the copy in another group");
+    assert!(h > 1, "the copy's seq is lower");
+    let prints = s.prints(&s.posts);
     assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 0, vec![]));
     let by = Some(s.sharer.user);
     assert!(s.shown().iter().all(|r| r.3 == by));

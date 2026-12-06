@@ -671,7 +671,7 @@ async fn steps(
     let (request, sharer) = (h.request_id, h.sender_user);
     let import = |parts: Arc<Vec<u8>>, printed: Arc<Vec<u8>>| async move {
         with_core(inner.engine().core(), move |c| {
-            c.history_import(&request, &sharer, &parts, &printed)
+            c.history_import(&request, &g, &sharer, &parts, &printed)
         })
         .await
         .map_err(|_| ())
