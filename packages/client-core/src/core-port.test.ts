@@ -366,6 +366,15 @@ describe('wrapCore decoding', () => {
     ]);
   });
 
+  it('reads a four-element reaction and ignores its reactors', () => {
+    const base: CborInput[] = [5, 7, 1_700_000_000, 0, '', USER, DEV, 0, 1, MSG, 0, 'root', 0, null];
+    const rest: CborInput[] = [0, [], 0];
+    const { port } = stub({ timeline: () => encode([[...base, [['👍', 2, 1, [USER, DEV]], ['🎉', 1, 0]], ...rest]]) });
+    expect(port.timeline(G, 0n, 100)[0]?.reactions).toEqual([{ emoji: '👍', count: 2, mine: true }, { emoji: '🎉', count: 1, mine: false }]);
+    const bad = caught(() => stub({ timeline: () => encode([[...base, [['👍', 2]], ...rest]]) }).port.timeline(G, 0n, 100));
+    expect(bad.code).toBe('E_CORE_DECODE');
+  });
+
   it('reads the thread summary of a 19-element row, and an 18-element row as no thread (web3.7)', () => {
     const base: CborInput[] = [5, 7, 1_700_000_000, 0, '', USER, DEV, 0, 1, MSG, 0, 'root', 0, null, [], 0, [], 0];
     const { port } = stub({ timeline: () => encode([[...base, [3, 1_700_000_009]], [...base, null], base]) });

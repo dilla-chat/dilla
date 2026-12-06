@@ -470,6 +470,7 @@ mod tests {
                     emoji: (*e).to_owned(),
                     count: *n,
                     mine: *m,
+                    reactors: Vec::new(),
                 })
                 .collect(),
             pinned: false,

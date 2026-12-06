@@ -320,6 +320,8 @@ pub struct TimelineRow {
     pub edited_seq: u64,
     pub reply: Option<Reply>,
     pub reactions: Vec<(String, u64, u64)>,
+    /// The (at most three) reactors of each entry of `reactions`, in the wire's order.
+    pub reactors: Vec<Vec<[u8; 16]>>,
     pub pinned: u64,
     pub attachments: Vec<AttachmentSummary>,
     pub mention: u64,
@@ -384,12 +386,19 @@ pub fn decode_timeline_row(
             };
             let k = d.array_len()?;
             let mut reactions = Vec::with_capacity(k);
+            let mut reactors = Vec::with_capacity(k);
             for _ in 0..k {
-                d.array(3)?;
+                d.array(4)?;
                 let emoji = d.text()?.to_owned();
                 let count = d.uint()?;
                 let mine = d.uint()?;
+                let n = d.array_len()?;
+                let mut who = Vec::with_capacity(n);
+                for _ in 0..n {
+                    who.push(d.bytes_exact::<16>()?);
+                }
                 reactions.push((emoji, count, mine));
+                reactors.push(who);
             }
             let pinned = d.uint()?;
             let k = d.array_len()?;
@@ -438,6 +447,7 @@ pub fn decode_timeline_row(
                 edited_seq,
                 reply,
                 reactions,
+                reactors,
                 pinned,
                 attachments,
                 mention,

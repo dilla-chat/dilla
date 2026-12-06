@@ -1339,6 +1339,90 @@ fn the_view_shows_at_most_twenty_reactions_most_counted_first() {
     assert_eq!(chips(&me, 3), want);
 }
 
+/// Who reacted: the row names up to three reactors, the viewer first, then the newest.
+#[test]
+fn reactors_are_listed_mine_first_then_newest() {
+    let (_i, mut relay, mut me, mut p1) = fold_start();
+    let mut p2 = join(&mut relay, &mut me, &mut [&mut p1], 0xd4, 0xd5);
+    let mut p3 = join(&mut relay, &mut me, &mut [&mut p1, &mut p2], 0xd6, 0xd7);
+    let target = post(&mut p1, &mut relay, 0x71, Message, None, "the target");
+    post(&mut p1, &mut relay, 0xa1, ReactionAdd, Some(TARGET), "👍");
+    me.sync(&relay);
+    me.send_request(
+        &mut relay,
+        &GROUP,
+        &request(3, Some(&TARGET), "👍", &[]),
+        NOW,
+    );
+    post(&mut p2, &mut relay, 0xa2, ReactionAdd, Some(TARGET), "👍");
+    post(&mut p3, &mut relay, 0xa3, ReactionAdd, Some(TARGET), "👍");
+    me.sync(&relay);
+    let row = row_at(&me, target);
+    assert_eq!(row.reactions, vec![chip("👍", 4, 1)]);
+    assert_eq!(row.reactors[0], vec![[0xa1; 16], p3.user, p2.user]);
+}
+
+#[test]
+fn the_reactor_list_stops_at_three_and_the_count_does_not() {
+    let (_i, mut relay, mut me, mut p1) = fold_start();
+    let mut p2 = join(&mut relay, &mut me, &mut [&mut p1], 0xd4, 0xd5);
+    let mut p3 = join(&mut relay, &mut me, &mut [&mut p1, &mut p2], 0xd6, 0xd7);
+    let mut p4 = join(
+        &mut relay,
+        &mut me,
+        &mut [&mut p1, &mut p2, &mut p3],
+        0xd8,
+        0xd9,
+    );
+    let mut p5 = join(
+        &mut relay,
+        &mut me,
+        &mut [&mut p1, &mut p2, &mut p3, &mut p4],
+        0xda,
+        0xdb,
+    );
+    let target = post(&mut p1, &mut relay, 0x71, Message, None, "the target");
+    for (i, p) in [&mut p1, &mut p2, &mut p3, &mut p4, &mut p5]
+        .into_iter()
+        .enumerate()
+    {
+        post(
+            p,
+            &mut relay,
+            0xa0 + i as u8,
+            ReactionAdd,
+            Some(TARGET),
+            "👍",
+        );
+    }
+    me.sync(&relay);
+    let row = row_at(&me, target);
+    assert_eq!(row.reactions, vec![chip("👍", 5, 0)]);
+    assert_eq!(row.reactors[0].len(), 3);
+    assert_eq!(row.reactors[0], vec![p5.user, p4.user, p3.user]);
+}
+
+#[test]
+fn a_removed_reaction_leaves_the_reactor_list() {
+    let (_i, mut relay, mut me, mut p1) = fold_start();
+    let mut p2 = join(&mut relay, &mut me, &mut [&mut p1], 0xd4, 0xd5);
+    let target = post(&mut p1, &mut relay, 0x71, Message, None, "the target");
+    post(&mut p1, &mut relay, 0xa1, ReactionAdd, Some(TARGET), "👍");
+    post(&mut p2, &mut relay, 0xa2, ReactionAdd, Some(TARGET), "👍");
+    post(
+        &mut p1,
+        &mut relay,
+        0xa3,
+        ReactionRemove,
+        Some(TARGET),
+        "👍",
+    );
+    me.sync(&relay);
+    let row = row_at(&me, target);
+    assert_eq!(row.reactors[0], vec![p2.user]);
+    assert!(!row.reactors[0].contains(&p1.user));
+}
+
 /// FACTS-SECURITY-02: a long catch-up of one member's reactions on one target folds to the
 /// right state (the cost bound itself is `fold::tests::every_fold_statement_is_an_index_search`).
 #[test]

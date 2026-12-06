@@ -484,6 +484,7 @@ fn items_of(
                         emoji: r.emoji.clone(),
                         count: r.by.len() as u32,
                         mine: r.by.iter().any(|b| b == viewer),
+                        reactors: Vec::new(),
                     })
                     .collect(),
                 pinned: m.pinned,

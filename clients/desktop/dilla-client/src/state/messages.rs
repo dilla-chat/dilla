@@ -40,6 +40,9 @@ pub struct Reaction {
     pub emoji: String,
     pub count: u32,
     pub mine: bool,
+    /// Up to three of the people who reacted: you first, then the newest. A person's id is not
+    /// message content, but their reaction is; the Debug prints the count only.
+    pub reactors: Vec<UserId>,
 }
 
 /// What the UI may know of an attachment: never its key, nonce or blob id.
@@ -218,6 +221,7 @@ impl std::fmt::Debug for Reaction {
             .field("emoji", &Redacted(&self.emoji))
             .field("count", &self.count)
             .field("mine", &self.mine)
+            .field("reactors", &self.reactors.len())
             .finish()
     }
 }
@@ -325,11 +329,24 @@ fn reply(v: &Value) -> Result<ReplyRef, DecodeError> {
 }
 
 fn reaction(v: &Value) -> Result<Reaction, DecodeError> {
-    let a = arr(v, 3)?;
+    let a = v.as_array().ok_or(DecodeError("reaction"))?;
+    if a.len() != 3 && a.len() != 4 {
+        return Err(DecodeError("a reaction has 3 or 4 elements"));
+    }
+    let reactors = match a.get(3) {
+        Some(list) => list
+            .as_array()
+            .ok_or(DecodeError("reactors"))?
+            .iter()
+            .map(|u| Ok(UserId(bin16(u)?)))
+            .collect::<Result<_, DecodeError>>()?,
+        None => Vec::new(),
+    };
     Ok(Reaction {
         emoji: text(&a[0])?,
         count: u32::try_from(u53(&a[1])?).unwrap_or(u32::MAX),
         mine: flag(&a[2])?,
+        reactors,
     })
 }
 
@@ -623,6 +640,74 @@ mod tests {
         Value::Array(a)
     }
 
+    /// A row whose reactions (the 15th element) are `entries`.
+    fn row_with_reactions(entries: Vec<Value>) -> Vec<TimelineRow> {
+        let Value::Array(mut a) = wire_row(1, Vec::new()) else {
+            unreachable!()
+        };
+        a[14] = Value::Array(entries);
+        decode_timeline(&Value::Array(vec![Value::Array(a)]).encode()).expect("decodes")
+    }
+
+    fn entry(emoji: &str, count: u64, mine: u64, reactors: Option<Vec<Value>>) -> Value {
+        let mut e = vec![
+            Value::Text(emoji.into()),
+            Value::Uint(count),
+            Value::Uint(mine),
+        ];
+        if let Some(r) = reactors {
+            e.push(Value::Array(r));
+        }
+        Value::Array(e)
+    }
+
+    #[test]
+    fn a_reaction_decodes_its_reactors() {
+        let who = vec![Value::Bytes(vec![7; 16]), Value::Bytes(vec![8; 16])];
+        let rows = row_with_reactions(vec![entry("x", 5, 1, Some(who))]);
+        let r = &rows[0].reactions[0];
+        assert_eq!((r.count, r.mine), (5, true));
+        assert_eq!(r.reactors, vec![UserId([7; 16]), UserId([8; 16])]);
+    }
+
+    #[test]
+    fn a_three_element_reaction_decodes_with_no_reactors() {
+        let rows = row_with_reactions(vec![entry("x", 2, 0, None)]);
+        assert!(rows[0].reactions[0].reactors.is_empty());
+    }
+
+    #[test]
+    fn a_malformed_reactor_list_fails_closed() {
+        let short = vec![Value::Bytes(vec![7; 15])];
+        for bad in [
+            entry("x", 1, 0, Some(short)),
+            Value::Array(vec![Value::Text("x".into()), Value::Uint(1)]),
+        ] {
+            let one = Value::Array(vec![{
+                let Value::Array(mut a) = wire_row(1, Vec::new()) else {
+                    unreachable!()
+                };
+                a[14] = Value::Array(vec![bad]);
+                Value::Array(a)
+            }]);
+            assert!(decode_timeline(&one.encode()).is_err());
+        }
+    }
+
+    #[test]
+    fn reaction_debug_prints_only_the_reactor_count() {
+        let r = Reaction {
+            emoji: "x".into(),
+            count: 2,
+            mine: false,
+            reactors: vec![UserId([0xab; 16]), UserId([0xcd; 16])],
+        };
+        let shown = format!("{r:?}");
+        assert!(shown.contains("reactors: 2"), "{shown}");
+        assert!(!shown.contains("ab") && !shown.contains("171"), "{shown}");
+        assert!(!shown.contains("cd") && !shown.contains("205"), "{shown}");
+    }
+
     /// Ruling R56: a restored row and a shared row keep their provenance from the core's row to the timeline item; a
     /// live row, and a row from a core before the field, are live.
     #[test]
@@ -761,6 +846,7 @@ mod tests {
             emoji: format!("{SECRET}-emoji"),
             count: 1,
             mine: true,
+            reactors: Vec::new(),
         });
         let pin = PinnedItem {
             msg_id: MessageId([5; 16]),

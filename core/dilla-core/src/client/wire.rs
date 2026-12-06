@@ -245,7 +245,8 @@ pub(crate) struct TimelineView {
     pub body: String,
     pub edited_seq: u64,
     pub reply: Option<ReplyView>,
-    pub reactions: Vec<(String, u64, bool)>,
+    /// `(emoji, count, mine, up to REACTORS_MAX reactor ids: mine first, then newest first)`.
+    pub reactions: Vec<(String, u64, bool, Vec<[u8; 16]>)>,
     pub pinned: bool,
     pub attachments: Vec<AttachmentView>,
     pub mention: bool,
@@ -350,8 +351,12 @@ fn timeline_row(e: &mut Encoder, r: &TimelineView) {
             e.null();
         }
         e.array(r.reactions.len());
-        for (emoji, count, mine) in &r.reactions {
-            e.array(3).text(emoji).uint(*count).uint(u64::from(*mine));
+        for (emoji, count, mine, reactors) in &r.reactions {
+            e.array(4).text(emoji).uint(*count).uint(u64::from(*mine));
+            e.array(reactors.len());
+            for user in reactors {
+                e.bytes(user);
+            }
         }
         e.uint(u64::from(r.pinned)).array(r.attachments.len());
         for (i, a) in r.attachments.iter().enumerate() {

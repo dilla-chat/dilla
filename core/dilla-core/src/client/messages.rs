@@ -18,6 +18,8 @@ use sha2::{Digest, Sha256};
 pub(crate) const OUTBOX_QUEUED: i64 = 0;
 pub(crate) const OUTBOX_IN_FLIGHT: i64 = 1;
 pub(crate) const OUTBOX_FAILED: i64 = 2;
+/// The most reactor ids one reaction entry of the timeline view carries.
+pub(crate) const REACTORS_MAX: usize = 3;
 pub(crate) const STATUS_OK: i64 = 0;
 pub(crate) const STATUS_CANNOT_DECRYPT: i64 = 1;
 pub(crate) const STATUS_DELETED: i64 = 2;
@@ -1165,7 +1167,7 @@ fn view_of(
         && let Some(msg) = r.msg_id
     {
         let mut q = c.prepare("SELECT emoji, n, mine FROM (SELECT emoji, COUNT(*) AS n, MAX(user_id = ?3) AS mine, MIN(seq) AS first FROM app_reactions WHERE group_id = ?1 AND target = ?2 GROUP BY emoji ORDER BY n DESC, first, emoji LIMIT 20) ORDER BY first, emoji")?;
-        reactions = q
+        let chips: Vec<(String, u64, bool)> = q
             .query_map(
                 params![id.as_slice(), msg.as_slice(), own_user.as_slice()],
                 |x| {
@@ -1177,6 +1179,30 @@ fn view_of(
                 },
             )?
             .collect::<Result<_, _>>()?;
+        // One windowed query names up to REACTORS_MAX reactors per shown emoji: the viewer
+        // first, then the newest. The shown set is the same top 20 as above.
+        let mut who = c.prepare("SELECT emoji, user_id FROM (SELECT emoji, user_id, ROW_NUMBER() OVER (PARTITION BY emoji ORDER BY (user_id = ?3) DESC, seq DESC) AS rn FROM app_reactions WHERE group_id = ?1 AND target = ?2 AND emoji IN (SELECT emoji FROM app_reactions WHERE group_id = ?1 AND target = ?2 GROUP BY emoji ORDER BY COUNT(*) DESC, MIN(seq), emoji LIMIT 20)) WHERE rn <= ?4 ORDER BY emoji, rn")?;
+        let mut by_emoji: std::collections::HashMap<String, Vec<[u8; 16]>> =
+            std::collections::HashMap::new();
+        let mut rows = who.query(params![
+            id.as_slice(),
+            msg.as_slice(),
+            own_user.as_slice(),
+            REACTORS_MAX as i64
+        ])?;
+        while let Some(x) = rows.next()? {
+            let user: Vec<u8> = x.get(1)?;
+            if let Ok(user) = <[u8; 16]>::try_from(user.as_slice()) {
+                by_emoji.entry(x.get(0)?).or_default().push(user);
+            }
+        }
+        reactions = chips
+            .into_iter()
+            .map(|(emoji, n, mine)| {
+                let reactors = by_emoji.remove(&emoji).unwrap_or_default();
+                (emoji, n, mine, reactors)
+            })
+            .collect();
         pinned = c
             .query_row(
                 "SELECT 1 FROM app_pins WHERE group_id = ?1 AND target = ?2",
