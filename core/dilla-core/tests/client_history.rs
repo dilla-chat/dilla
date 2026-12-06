@@ -2779,3 +2779,20 @@ fn a_shared_long_post_from_a_device_refused_meanwhile_is_dropped() {
     assert_eq!(s.shown_seqs(), vec![s.posts[0]]);
     assert_eq!(awaiting(&s.joiner), 0);
 }
+
+/// Fix round 3 (N1): "Delete wins" reaches a shared post still waiting for its sender's kind.
+#[test]
+fn a_shared_post_deleted_while_it_waits_is_never_shown() {
+    let mut s = waiting_bot_post();
+    s.joiner
+        .core
+        .message_deleted(&GROUP, s.posts[1])
+        .expect("op 21");
+    let peer = s.peer.user;
+    s.joiner
+        .core
+        .account_kind_ingest(&peer, &account_kind_attestation(&peer, 1))
+        .expect("attested");
+    assert_eq!(s.shown_seqs(), vec![s.posts[0]], "never shown");
+    assert_eq!(awaiting(&s.joiner), 0);
+}

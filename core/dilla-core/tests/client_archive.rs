@@ -2575,3 +2575,52 @@ fn a_removal_clears_a_waiting_restored_post() {
     );
     assert_eq!(awaiting(&alice), 0, "the removal took the waiting copy");
 }
+
+/// Fix round 3 (N1): "Delete wins" reaches a copy still waiting for its sender's kind. A
+/// deletion the server reports (op 21) between the wait and the attestation leaves nothing to
+/// release.
+#[test]
+fn a_post_deleted_while_it_waits_is_never_shown() {
+    let long = "a".repeat(16_000);
+    let (outcome, mut b) = restored_from(&[(1, "short comet"), (2, &long)], None);
+    assert_eq!(outcome, (1, 1, 0, None));
+    assert_eq!(awaiting(&b), 1);
+    b.core.message_deleted(&GROUP, 2).expect("op 21");
+    attest_peer(&mut b, 1);
+    let row = held_row(&b, &GROUP, 2);
+    assert!(
+        row.as_ref()
+            .is_none_or(|r| r.status == 2 && r.body.is_empty()),
+        "never shown"
+    );
+    assert_eq!(awaiting(&b), 0);
+}
+
+/// Fix round 3 (N1): the same through catch-up, which serves the deleted row.
+#[test]
+fn a_post_deleted_while_it_waits_is_never_shown_after_catch_up() {
+    let (_instance, mut relay, mut alice, mut bob) = alice_and_raw_bob(true);
+    let seq = bob.send(&mut relay, "live comet");
+    relay.delete_message(seq);
+    let mut w = Writer::new();
+    let long = "a".repeat(16_000);
+    let pair = (bob.user, bob.device);
+    assert_eq!(
+        archive_into(&mut alice, &mut w, seq, pair, &long),
+        (0, 1, 0, None),
+        "waiting"
+    );
+    assert_eq!(awaiting(&alice), 1);
+    alice.sync(&relay);
+    alice
+        .core
+        .account_kind_ingest(&bob.user, &account_kind_attestation(&bob.user, 1))
+        .expect("attested");
+    let row = held_row(&alice, &MLS_GROUP, seq);
+    assert!(
+        row.as_ref()
+            .is_none_or(|r| r.status == 2 && r.body.is_empty()),
+        "never shown"
+    );
+    assert_eq!(awaiting(&alice), 0);
+}

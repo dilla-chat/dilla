@@ -1438,7 +1438,8 @@ fn release_shared_rows(
         };
         // The import's checks that can change while the entry waits, run again: the group is
         // still held as the entry's text group, and the sender's device still listed (a signed
-        // list may have revoked it meanwhile). The fingerprint binding cannot change.
+        // list may have revoked it meanwhile). The fingerprint binding cannot change. A gone group
+        // (state 4: removed, its history kept) counts as held on purpose, as at the import.
         let listed = if user == own_user {
             super::trust::list_refusal(own_list, &entry.sender_device).is_none()
         } else {

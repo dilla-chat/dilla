@@ -237,6 +237,11 @@ fn apply_message(
              WHERE group_id=?1 AND seq=?2",
             params![id.as_slice(), row.seq as i64],
         )?;
+        // A copy still waiting for its sender's attested kind is never released after this.
+        c.execute(
+            "DELETE FROM app_awaiting_kind WHERE group_id=?1 AND seq=?2",
+            params![id.as_slice(), row.seq as i64],
+        )?;
         if changed > 0 {
             super::bot_events::suppress_source(c, id, row.seq as i64)?;
             c.execute(
@@ -763,6 +768,8 @@ impl ClientCore {
                 super::bot_events::suppress_source(c, id, seq_i)?;
             }
             c.execute("DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2", params![id.as_slice(), seq_i])?;
+            // "Delete wins" over a copy still waiting for its sender's attested kind, too.
+            c.execute("DELETE FROM app_awaiting_kind WHERE group_id=?1 AND seq=?2", params![id.as_slice(), seq_i])?;
             if changed == 1 { refold_deleted(c, id, seq, stored)?; }
             if changed == 1 { super::search::index_fold(c,id,seq)?; }
             let proposals = c.query_row("SELECT COUNT(*) FROM app_proposals WHERE group_id=?1", [id.as_slice()], |r| r.get(0))?;
