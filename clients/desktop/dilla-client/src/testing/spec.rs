@@ -406,6 +406,13 @@ pub struct MessageSpec {
     pub attachments: Vec<AttachmentSpec>,
     #[serde(default)]
     pub poll: Option<PollSpec>,
+    /// Part C wave 4: the person who shared this row with the viewer (provenance "shared"); live when absent.
+    #[serde(default)]
+    pub shared_by: Option<String>,
+    /// Part C wave 4: the history gap marker the core puts where a shared range left rows out; `sender` and `body` are
+    /// then only placeholders (the marker has neither).
+    #[serde(default)]
+    pub gap: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

@@ -307,6 +307,23 @@ mod driven {
         .unwrap_or_else(|e| panic!("messages/blocked-collapsed differs from its golden shot: {e}"));
     }
 
+    /// A GPUI-only reference (`native/messages-shared-history`, Part C wave 4): Björn's two messages were shared by Mira, so
+    /// each head reads "Shared by Mira"; the one line "Some earlier messages weren’t shared" marks the gap after them, and
+    /// Mira's and Ada's live messages follow as before.
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_shared_history() {
+        dilla_parity::screen::assert_native_screen(
+            &fixture("shared-history"),
+            "messages-shared-history",
+            |_| {},
+        )
+        .unwrap_or_else(|e| panic!("messages/shared-history differs from its golden shot: {e}"));
+    }
+
     /// A press on a collapsed row shows that message only: its row grows to its text's height, and the blocked person's
     /// other message stays one line.
     #[test]
