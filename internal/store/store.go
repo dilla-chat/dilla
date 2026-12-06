@@ -78,6 +78,8 @@ type Repository interface {
 	VoiceModeration
 	// Part C wave 4 task 20 — 00061_history_requests.sql
 	HistoryRequests
+	// The releases channel — 00062_releases.sql
+	Releases
 }
 
 // VoiceModeration is a member's server mute and deafen per community and the voice moderation feed

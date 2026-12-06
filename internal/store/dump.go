@@ -125,6 +125,9 @@ var DumpTables = []string{
 	// Their parent is channels (the cascade); a restore that dropped them would leave each newcomer's
 	// request unraised, since a resync or re-join never raises it again.
 	"history_requests", "history_claims",
+	// 055_releases.sql: the releases channel setting and its posts. Their parent is communities (the
+	// cascade); a restore that dropped them would turn the feature off and let the Bot announce old releases.
+	"community_releases", "release_posts",
 	// 020_bot_installations.sql: runtime before installation, then claim/operation/session children.
 	"bot_runtimes", "bot_installations", "bot_join_role_policy", "bot_join_role_grant_receipts", "bot_claims", "bot_operations", "bot_session_bindings",
 	// 032_role_panels.sql: panels reference both channels and installations;

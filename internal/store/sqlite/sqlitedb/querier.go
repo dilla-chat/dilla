@@ -182,6 +182,7 @@ type Querier interface {
 	GetCommitAtEpoch(ctx context.Context, arg GetCommitAtEpochParams) (MlsHandshakes, error)
 	GetCommunity(ctx context.Context, arg GetCommunityParams) (Communities, error)
 	GetCommunityAFK(ctx context.Context, arg GetCommunityAFKParams) (GetCommunityAFKRow, error)
+	GetCommunityReleases(ctx context.Context, arg GetCommunityReleasesParams) (CommunityReleases, error)
 	GetCursor(ctx context.Context, arg GetCursorParams) (DeviceCursors, error)
 	GetDevice(ctx context.Context, arg GetDeviceParams) (Devices, error)
 	GetDeviceList(ctx context.Context, arg GetDeviceListParams) (DeviceLists, error)
@@ -286,6 +287,7 @@ type Querier interface {
 	// dilla-web-2a (L-SQL-21, L-HTTP-56): the history a client walks from the version it holds.
 	ListDeviceListsAfter(ctx context.Context, arg ListDeviceListsAfterParams) ([]DeviceLists, error)
 	ListDevicesByUser(ctx context.Context, arg ListDevicesByUserParams) ([]Devices, error)
+	ListEnabledReleaseCommunities(ctx context.Context) ([]CommunityReleases, error)
 	// A community's references created strictly before the retention cutoff, oldest first.
 	ListExpiredBlobRefs(ctx context.Context, arg ListExpiredBlobRefsParams) ([]ListExpiredBlobRefsRow, error)
 	// Task 21: the history blob references that expired at or before now, the oldest expiry first.
@@ -329,6 +331,7 @@ type Querier interface {
 	ListPendingHistoryRequests(ctx context.Context, arg ListPendingHistoryRequestsParams) ([]HistoryRequests, error)
 	ListPendingJoinGroups(ctx context.Context, arg ListPendingJoinGroupsParams) ([]id.ID, error)
 	ListPendingJoins(ctx context.Context, arg ListPendingJoinsParams) ([]id.ID, error)
+	ListPendingReleasePosts(ctx context.Context, arg ListPendingReleasePostsParams) ([]ReleasePosts, error)
 	// Who message.plain reaches: the channel's materialised members (task 7's channel_members, which
 	// holds exactly the users the resolver grants view_channel) who are still members of its
 	// community, so a kicked, banned or departed user drops out before any re-materialisation.
@@ -374,6 +377,7 @@ type Querier interface {
 	// The boot reconcile's first half (web3.6 S1): every live human account that holds no confirmed
 	// TOTP secret and no passkey registered for the instance's rp_id owes a second factor.
 	MarkFactorOwedWithoutFactor(ctx context.Context, arg MarkFactorOwedWithoutFactorParams) (int64, error)
+	MarkReleasePosted(ctx context.Context, arg MarkReleasePostedParams) (int64, error)
 	// The highest seq PruneAppMessages' DELIVERY triggers are about to delete with the same arguments,
 	// or 0. The store runs it in PruneAppMessages' transaction and raises pruned_below to it before the
 	// DELETE, so the high-water records exactly what delivery retention took.
@@ -437,6 +441,7 @@ type Querier interface {
 	PutCeremony(ctx context.Context, arg PutCeremonyParams) error
 	// Channel members (Plan 2 task 6, 00008_channel_members.sql).
 	PutChannelMember(ctx context.Context, arg PutChannelMemberParams) error
+	PutCommunityReleases(ctx context.Context, arg PutCommunityReleasesParams) error
 	PutCursor(ctx context.Context, arg PutCursorParams) error
 	PutDeviceList(ctx context.Context, arg PutDeviceListParams) error
 	PutEpochTree(ctx context.Context, arg PutEpochTreeParams) error
@@ -475,6 +480,7 @@ type Querier interface {
 	// the two engines' Querier interfaces must stay identical (schema_test.go).
 	PutReadableMessage(ctx context.Context, arg PutReadableMessageParams) (int64, error)
 	PutRecoveryCode(ctx context.Context, arg PutRecoveryCodeParams) error
+	PutReleasePost(ctx context.Context, arg PutReleasePostParams) (int64, error)
 	PutReport(ctx context.Context, arg PutReportParams) error
 	PutRole(ctx context.Context, arg PutRoleParams) error
 	PutSetting(ctx context.Context, arg PutSettingParams) error
