@@ -1792,13 +1792,17 @@ impl ClientCore {
         Ok(())
     }
 
-    /// `request` = [type uint 0..=6, reply_to b16|null, body tstr,
+    /// `request` = [type uint 0..=6 or 8, reply_to b16|null, body tstr,
     ///              attachments [[blob_id b32, key b32, nonce b12, size uint, mime tstr, w uint|null, h uint|null, thumb bstr|null, name tstr]],
     ///              thread_id b16|null]
     /// (the L-CORE-30 attachment element, in order; `thread_id` since web3.7, and a 4-element request has none).
     /// Returns [msg_id b16] as before. Phase 2; the group must be in state 2.
     /// A `thread_id` is for type 0 only (in any text group, DMs included), and must name a held
     /// type-0 root that has no `thread_id` itself.
+    /// Type 8 (Part C wave 4) is this device's DM history opt-in: only in a DM's group (no
+    /// community), `reply_to` null, no attachments or thread, the body exactly "on" or "off";
+    /// `send_encrypt` uploads it as class 1 and `send_confirm` stores it out of sight. Type 7 is
+    /// refused here: only `history_envelope` queues one.
     /// Every refusal writes nothing (L-CORE-36).
     pub fn send_prepare(
         &mut self,
@@ -1819,7 +1823,8 @@ impl ClientCore {
         let own = self.own()?;
         let now = checked("now", now)?;
         let t = wire::decode_send_request(request)?;
-        if t.ty > 6 {
+        // Type 7 is queued only by `history_envelope`; type 8 is this device's own DM opt-in.
+        if t.ty == 7 || t.ty > 8 {
             return Err(ClientError::new(E_CORE_INPUT, "type is out of range"));
         }
         if t.ty != 0 && !t.attachments.is_empty() {
@@ -1865,7 +1870,20 @@ impl ClientCore {
         }
         let input = |detail: &'static str| Err(ClientError::new(E_CORE_INPUT, detail));
         let unheld = || ClientError::new(E_CORE_NOT_FOUND, "target is not held");
-        if t.ty == 0 {
+        if t.ty == 8 {
+            // Part C wave 4 (protocol/04 § History envelopes): a DM member's history opt-in names
+            // no message and says exactly "on" or "off"; a server channel's sharing is the
+            // channel's setting, so only a DM's group (no community) takes one.
+            if row.community_id.is_some() {
+                return input("an opt-in is for a DM");
+            }
+            if t.reply_to.is_some() {
+                return input("an opt-in names no message");
+            }
+            if !matches!(t.body.as_str(), "on" | "off") {
+                return input("the body is on or off");
+            }
+        } else if t.ty == 0 {
             if t.body.trim().is_empty() && t.attachments.is_empty() {
                 return input("body is empty");
             }

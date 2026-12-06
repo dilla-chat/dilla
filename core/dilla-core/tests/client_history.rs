@@ -1358,6 +1358,114 @@ fn a_built_bundle_goes_out_as_a_class_two_history_envelope() {
     assert!(me.timeline(&GROUP).iter().all(|r| r.seq != seq));
 }
 
+// --- Task 28: this device sends its own DM opt-in through `send_prepare`. ---
+
+/// Me alone in a DM's text group (no community): the group a type 8 belongs in.
+fn dm() -> (Instance, Relay, Core) {
+    let instance = Instance::generate();
+    let mut relay = Relay::new(DM_GROUP);
+    let mut me = ready_core(0xa1, "alice");
+    me.create_and_register_in(&mut relay, &instance, None, &DM_CHANNEL);
+    (instance, relay, me)
+}
+
+fn dm_opt_ins(me: &Core) -> Vec<([u8; 16], bool, u64)> {
+    let bytes = me.core.history_opt_ins(&DM_GROUP).expect("history_opt_ins");
+    decode_strict(&bytes, |d| {
+        let n = d.array_len()?;
+        let mut rows = Vec::with_capacity(n);
+        for _ in 0..n {
+            d.array(3)?;
+            let user = d.bytes_exact::<16>()?;
+            let on = d.uint()? == 1;
+            rows.push((user, on, d.uint()?));
+        }
+        Ok(rows)
+    })
+    .expect("history_opt_ins shape")
+}
+
+/// `send_prepare` queues a type 8 of body "on" or "off" in a DM's group; `send_encrypt` uploads it
+/// as class 1, `send_confirm` stores it out of sight, and it is the sender's own latest opt-in.
+#[test]
+fn an_opt_in_goes_out_as_a_class_one_row_out_of_sight() {
+    let (_i, mut relay, mut me) = dm();
+    let msg_id = me.prepare_request(&DM_GROUP, &request(8, None, "on", &[]), NOW);
+    let queued = me.outbox(&DM_GROUP);
+    assert_eq!(queued.len(), 1);
+    assert_eq!((queued[0].msg_id, queued[0].ty), (msg_id, 8));
+
+    let (_, upload) = me.encrypt(&msg_id);
+    let (epoch, blob, class) = decode_strict(&upload, |d| {
+        d.array(3)?;
+        Ok((d.uint()?, d.bytes()?.to_vec(), d.uint()?))
+    })
+    .expect("[epoch, private_message, class]");
+    assert_eq!(class, 1, "uploaded as class 1");
+    let answer = relay.push_message(me.device, epoch, Some(blob), false);
+    relay.messages.last_mut().expect("the upload").class = Some(1);
+    let on = seq_of_answer(&answer);
+    me.core
+        .send_confirm(&msg_id, &answer)
+        .expect("send_confirm");
+    assert!(me.outbox(&DM_GROUP).is_empty());
+    assert!(me.timeline(&DM_GROUP).iter().all(|r| r.seq != on));
+    assert_eq!(dm_opt_ins(&me), vec![(me.user, true, on)]);
+
+    let (_, off) = me.send_request(&mut relay, &DM_GROUP, &request(8, None, "off", &[]), NOW);
+    assert_eq!(dm_opt_ins(&me), vec![(me.user, false, off)]);
+    me.sync(&relay);
+    assert_eq!(dm_opt_ins(&me), vec![(me.user, false, off)]);
+    assert!(me.timeline(&DM_GROUP).is_empty(), "no opt-in is shown");
+}
+
+/// A type 8 keeps its strict shape on the send path, and only in a DM; type 7 and any type above
+/// 8 stay refused. Every refusal writes nothing.
+#[test]
+fn send_prepare_refuses_a_malformed_or_misplaced_opt_in() {
+    let (_i, _relay, mut me) = dm();
+    let target = [0x5a; 16];
+    let cases: Vec<(Vec<u8>, &str)> = vec![
+        (request(8, None, "", &[]), "the body is on or off"),
+        (request(8, None, "yes", &[]), "the body is on or off"),
+        (request(8, None, "On", &[]), "the body is on or off"),
+        (
+            request(8, Some(&target), "on", &[]),
+            "an opt-in names no message",
+        ),
+        (
+            request(8, None, "on", &[attachment(0x31)]),
+            "only a message carries attachments",
+        ),
+        (
+            thread_request(8, None, "on", Some(&target)),
+            "only a message starts or joins a thread",
+        ),
+        (request(7, None, "on", &[]), "type is out of range"),
+        (request(9, None, "on", &[]), "type is out of range"),
+    ];
+    for (req, detail) in cases {
+        let err = me
+            .core
+            .send_prepare(&DM_GROUP, &req, NOW)
+            .expect_err(detail);
+        assert_eq!((err.code, err.detail.as_str()), ("E_CORE_INPUT", detail));
+    }
+    assert!(me.outbox(&DM_GROUP).is_empty(), "nothing is queued");
+
+    // A server channel's group takes no opt-in: sharing there is the channel's setting.
+    let (_i, _relay, mut me, _peer) = start();
+    let err = me
+        .core
+        .send_prepare(&GROUP, &request(8, None, "on", &[]), NOW)
+        .expect_err("not a DM");
+    assert_eq!(
+        (err.code, err.detail.as_str()),
+        ("E_CORE_INPUT", "an opt-in is for a DM")
+    );
+    assert!(me.outbox(&GROUP).is_empty(), "nothing is queued");
+}
+
 // --- Task 24: the joiner verifies a bundle against the instance's fingerprints and imports it. ---
 
 /// A text group of CHANNEL the sharer and the joiner both hold before GROUP (a gone predecessor,
