@@ -1206,7 +1206,7 @@ three-element array.
 | 422 | `E_COMMIT_INVALID` | structural or policy failure; `rule` names the clause. Two rules are timing, not the commit: `"epoch"` (the group changed while the commit was prepared; on `POST /resync`, an external commit framed for an epoch the group has left) and `"outstanding_proposals"` (for an external commit, invariant 5's freeze met inside the commit) | do not retry unchanged; resync if behind. On `"epoch"`, stage the commit again on the group as it is now; on `"outstanding_proposals"`, wait for a member's commit as for `425 E_COMMIT_REQUIRED`. Every other rule is final |
 | 422 | `E_COMMITMENT_INVALID` | `private_message.authenticated_data` is not exactly 32 bytes | recompute `C` and resend |
 | 425 | `E_COMMIT_REQUIRED` | outstanding DS proposals must be committed first | commit them (or wait for `mls.commit_needed`), then resend |
-| 426 | `E_UPGRADE_REQUIRED` | the client offered only wire versions older than every one the instance supports (wire 6; older clients are not served) | stop retrying and tell the user to update the app |
+| 426 | `E_UPGRADE_REQUIRED` | the client offered only wire versions older than every one the instance supports (wire 7; older clients are not served) | stop retrying and tell the user to update the app |
 | 429 | `E_RATE_LIMITED` | a token bucket is empty | wait `retry_after_ms`; a `Retry-After` header in whole seconds carries the same value |
 | 429 | `E_BUSY` | the instance or the managed Bot is at capacity for this kind of work | retry later |
 | 500 | `E_INTERNAL` | an unexpected server fault; the detail is always empty | retry with backoff |

@@ -31,7 +31,7 @@ chain an HTTP request would take, with the connection's own session in place of 
 by `id`, in any order. A connection has at most 64 requests in flight. A 65th, or one that would take
 the connection's request and response bytes past 32 MiB, is answered `429 E_BUSY` at once and the client
 queues it. A client whose socket is down queues its requests, keeps each mutation's `idem`, and sends
-them in order after it reconnects. A connection that is not on wire 6 is answered `426 E_UPGRADE_REQUIRED`
+them in order after it reconnects. A connection that is not on wire 7 is answered `426 E_UPGRADE_REQUIRED`
 to every request, and an `identify` or `POST /v1/sessions/negotiate` that offers only older wires is
 refused with the same code (`07` § Versions).
 
