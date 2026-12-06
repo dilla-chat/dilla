@@ -844,6 +844,12 @@ mod releases {
     use super::*;
 
     async fn owner(tag: &str) -> (Host, Client, CommunityId) {
+        let (host, client, c, _alice, _bob) = owner_person(tag).await;
+        (host, client, c)
+    }
+
+    /// [`owner`], its person (whose device can start again) and a plain member.
+    async fn owner_person(tag: &str) -> (Host, Client, CommunityId, Person, Person) {
         let host = tokio::task::spawn_blocking({
             let tag = tag.to_owned();
             move || dilla_client::testing::host::start_bot_host(&tag, "127.0.0.1:0")
@@ -852,16 +858,18 @@ mod releases {
         .unwrap();
         let invite = host.invites.last().unwrap().clone();
         let a = sign_up(&host, &invite, "alice", "alice", tag).await;
-        let (host, a, c) = tokio::task::spawn_blocking(move || {
-            let c = community(&host, &a, "Midgard", &[]);
+        let b = sign_up(&host, &invite, "bob", "bob", tag).await;
+        let (host, a, b, c) = tokio::task::spawn_blocking(move || {
+            let c = community(&host, &a, "Midgard", &[&b]);
             clear_session(&a);
-            (host, a, c)
+            clear_session(&b);
+            (host, a, b, c)
         })
         .await
         .unwrap();
         let client = start(&a).await;
         enable_bot(&client, c, cap::ANNOUNCEMENTS).await;
-        (host, client, CommunityId(c))
+        (host, client, CommunityId(c), a, b)
     }
 
     /// The instance made the channel; the list holds it once the structure is read again (op 54).
@@ -877,6 +885,69 @@ mod releases {
             .iter()
             .filter(|c| c.community_id == community)
             .count()
+    }
+
+    /// A client that signs in after releases were turned on knows the channel before any op 54: the composer is closed for
+    /// the owner and the channel's notify default is mentions, from the first frame.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn a_fresh_client_knows_the_releases_channel_without_an_op_54() {
+        use dilla_client::features::notify::{KEY_DEFAULT, NotifyMode, effective_notify_mode};
+        let (_host, a, c, alice, _bob) = owner_person("releases-fresh").await;
+        a.server_admin()
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .expect("on");
+        let channel = a
+            .server_admin()
+            .load_releases(c)
+            .wait()
+            .await
+            .expect("read")
+            .channel
+            .expect("the channel");
+        a.stop();
+
+        let fresh = start(&alice).await;
+        let s = wait_for(&fresh, Duration::from_secs(30), "the setting read", |s| {
+            s.server_admin
+                .releases
+                .get(&c)
+                .is_some_and(|r| r.channel == Some(channel))
+        })
+        .await;
+        assert!(
+            !s.threads.can_send(channel),
+            "the owner's composer is closed"
+        );
+        let everything =
+            std::collections::HashMap::from([(KEY_DEFAULT.to_owned(), "everything".to_owned())]);
+        assert_eq!(
+            effective_notify_mode(
+                &everything,
+                channel,
+                0,
+                Some(c),
+                s.threads.releases_channels.contains(&channel)
+            ),
+            NotifyMode::Mentions
+        );
+    }
+
+    /// A member without `manage_channels` is refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn a_member_without_manage_channels_cannot_turn_releases_on() {
+        let (_host, _a, c, _alice, bob) = owner_person("releases-403").await;
+        let b = start(&bob).await;
+        let refused = b
+            .server_admin()
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .unwrap_err();
+        assert!(refused.forbidden(), "{refused}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
