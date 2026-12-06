@@ -102,10 +102,11 @@ fn raise_floor(c: &rusqlite::Connection, id: &[u8; 16], epoch: i64) -> Result<()
     )?;
     Ok(())
 }
-/// Whether a message row is already stored at `(id, seq)`.
+/// Whether a live message row is already stored at `(id, seq)`. A restored or shared copy is not:
+/// the live row replaces it (`insert_message`).
 fn message_stored(c: &rusqlite::Connection, id: &[u8; 16], seq: u64) -> Result<bool, StorageError> {
     Ok(c.query_row(
-        "SELECT 1 FROM app_messages WHERE group_id=?1 AND seq=?2",
+        "SELECT 1 FROM app_messages WHERE group_id=?1 AND seq=?2 AND provenance=0",
         params![id.as_slice(), seq as i64],
         |r| r.get::<_, i64>(0),
     )

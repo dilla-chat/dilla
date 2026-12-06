@@ -251,10 +251,17 @@ pub(super) struct StoredMessage<'a> {
     pub franking_tag: &'a [u8; 32],
     pub mention: bool,
 }
+/// Stores a row as delivered live (provenance 0). Live beats archive and shared (protocol/06
+/// § Restore): a restored or shared copy held at the same `(group_id, seq)` is replaced, so the
+/// live verdict on its sender, and its leaf, decide from now on.
 pub(super) fn insert_message(
     c: &rusqlite::Connection,
     m: &StoredMessage<'_>,
 ) -> Result<(), StorageError> {
+    c.execute(
+        "DELETE FROM app_messages WHERE group_id=?1 AND seq=?2 AND provenance<>0",
+        params![m.group_id.as_slice(), m.seq as i64],
+    )?;
     c.execute(
         "INSERT INTO app_messages \
          (group_id,seq,epoch,recv_ts,status,reason,sender_user,sender_device, \
@@ -941,7 +948,7 @@ impl ClientCore {
                  COALESCE((SELECT t.last_read_seq FROM app_thread_read_state t \
                            WHERE t.group_id = m.group_id AND t.root = m.thread_id), 0) AS lr \
                  FROM app_messages m WHERE m.group_id = ?1 AND m.status = 0 AND m.type = 0 AND {thread} \
-                 AND m.sender_user <> ?2 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > lr GROUP BY m.thread_id ORDER BY m.thread_id"
+                 AND m.sender_user <> ?2 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > lr AND m.provenance = 0 GROUP BY m.thread_id ORDER BY m.thread_id"
             ))?;
             stmt.query_map(params![id.as_slice(), own.user_id.as_slice()], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
@@ -2674,22 +2681,24 @@ impl ClientCore {
 
 /// [`ClientCore::activity`]'s statement: per joined or resyncing group, the unread top-level rows, the unread mentions
 /// (top level against the group marker, plus each thread's against its own marker), and the newest unread row.
+/// Only live rows are unread: restored or shared history (provenance 1 or 2) is history, not news, and is never a
+/// mention either (it is stored with `mention = 0`).
 pub(super) fn activity_sql() -> String {
     let top = format!("(m.thread_id IS NULL OR NOT {HELD_ROOT})");
     let thread = format!("(m.thread_id IS NOT NULL AND {HELD_ROOT})");
     format!(
         "SELECT g.group_id, \
                  (SELECT COUNT(*) FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
-                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > COALESCE(r.last_read_seq, 0)), \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > COALESCE(r.last_read_seq, 0) AND m.provenance = 0), \
                  (SELECT COUNT(*) FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
                     AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > COALESCE(r.last_read_seq, 0) AND m.mention = 1) \
                  + (SELECT COUNT(*) FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {thread} \
                     AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.mention = 1 AND m.seq > COALESCE((SELECT t.last_read_seq \
                     FROM app_thread_read_state t WHERE t.group_id = m.group_id AND t.root = m.thread_id), 0)), \
                  COALESCE((SELECT m.seq FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
-                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > COALESCE(r.last_read_seq, 0) ORDER BY m.seq DESC LIMIT 1), 0), \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > COALESCE(r.last_read_seq, 0) AND m.provenance = 0 ORDER BY m.seq DESC LIMIT 1), 0), \
                  COALESCE((SELECT m.recv_ts FROM app_messages m WHERE m.group_id = g.group_id AND m.status = 0 AND m.type = 0 AND {top} \
-                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > COALESCE(r.last_read_seq, 0) ORDER BY m.seq DESC LIMIT 1), 0), \
+                    AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) AND m.seq > COALESCE(r.last_read_seq, 0) AND m.provenance = 0 ORDER BY m.seq DESC LIMIT 1), 0), \
                  COALESCE(r.last_read_seq, 0) \
                  FROM app_groups g LEFT JOIN app_read_state r ON r.group_id = g.group_id \
                  WHERE g.state IN (2, 3) ORDER BY g.group_id"

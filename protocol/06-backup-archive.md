@@ -450,10 +450,45 @@ A device uploads a chunk when it has 1 MiB of new entries or after 24 hours, whi
 3. A chunk that fails to decrypt or whose `blob_id` mismatches is reported to the user as a gap
    with its `device_id` and `chunk_seq`; restore continues with the rest.
 
+**Importing a chunk.** The reader imports chunks named by the manifest it holds: the `blob_id`
+gives the chunk's `device_id` and `chunk_seq`, and a `blob_id` that manifest does not list is
+refused. Each chunk is imported on its own, with the result `[imported, skipped, gap]`, where `gap`
+is null or `[device_id, chunk_seq]`. A chunk is a gap, and nothing from it is stored, when any of
+these fails:
+
+- its stored bytes are at most the largest bucket plus the object's frame, and their SHA-256 is the
+  `blob_id`;
+- it opens under `K_backup` and its aad;
+- its plaintext has the exact layout: a bucket's length, `v = 2`, the listed `device_id` and
+  `chunk_seq`, entries strictly ascending by `(group_id, seq)`, each a 10-element entry whose
+  provenance and `shared_by` agree (0 with null, 2 with a 16-byte sharer; any other provenance is
+  refused), a pad of zeros, a 64-byte `sig` and nothing after it;
+- `sig` verifies under the `dsk_pub` the newest own device list the reader accepted lists for the
+  writer. A revoked entry keeps its key there, so the chunks a since-revoked device wrote before
+  its revocation still verify; the manifest's writer vouches for which of them are listed.
+
+**Merging.** An entry is skipped (`skipped`) when the reader does not hold its group or the group's
+channel is not the entry's, when its envelope does not decode strictly, or when a row of equal or
+higher rank is held at its `(group_id, seq)`. Live (0) beats archive (1), which beats shared (2);
+an equal or lower rank never replaces a row. A restored entry is stored as provenance 1, or keeps
+2 (and its `shared_by`) when it was shared: restoring never raises trust. The only replacement is
+of a shown shared row by an archived live entry, and only when the commitment `C` recomputed from
+each envelope and its `k_f` is the same (else the entry is skipped). A live row delivered later
+replaces a restored or shared copy at its seq. Restored rows are marked archived, so they are never
+archived again, and folded as they land, in any order (an edit or a delete may arrive before its
+target). They are history, not news: they never count as unread or as a mention and raise no
+notification.
+
 Trust pins and the validated device-list cache are local to each device. A restored archive does
 not transfer another device's trust verdict: before displaying restored group messages, this
 device revalidates the served signed list history against each current authenticated MLS leaf and
 retracts rows from any leaf that fails or remains pending (`03-identity.md`, "Device list").
+A restored or shared row carries no MLS leaf, so its sender is judged by the user's own signed
+word on the device: the newest list the reader cached for that user under the pinned key (its own
+accepted list for the account's own devices). A row whose device that list does not name is
+retracted with `E_DEVICE_UNLISTED`, and one it revokes with `E_DEVICE_REVOKED`, both as the row
+lands and at every later list ingest under the pinned key, whether or not the device still has a
+leaf. With no such list cached, a restored row stays shown until a list decides.
 
 ## Operator note: the instance backup
 

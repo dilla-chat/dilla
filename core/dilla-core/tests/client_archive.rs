@@ -9,12 +9,17 @@ use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use dilla_core::cbor::{Encoder, decode_strict};
 use dilla_core::client::{ClientCore, ClientError};
+use dilla_core::envelope::{Envelope, EnvelopeType};
 use dilla_core::identity::{k_backup, recovery_key_from_base32, sha256};
 use dilla_core::ids::DeviceId;
 use ed25519_dalek::{Signature, VerifyingKey};
 
 mod client_support;
-use client_support::{Core, NOW, code, enrolled_core, list_of, ready_core_with_key};
+use client_support::{
+    Core, GROUP as MLS_GROUP, Instance, NOW, RawPeer, Relay, activity, code, enrolled_core,
+    fold_envelope, ingest_list_body, list_of, ready_core, ready_core_with_key, sec_entry,
+    sec_ingest, sec_next,
+};
 
 /// SHA-256 of the staged manifest's stored bytes: what a client hashes over the object it PUT.
 fn staged_digest(core: &ClientCore) -> [u8; 32] {
@@ -1116,4 +1121,524 @@ fn a_confirmation_names_the_exact_staged_object() {
         .archive_manifest_staged_uploaded(2, &sha256(&restaged))
         .expect("the uploaded copy");
     assert_eq!(held_of(&a), Some((2, base)));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Task 13: the restore import (protocol/06 § Restore).
+
+fn env(id: u8, kind: EnvelopeType, reply_to: Option<u8>, body: &str) -> Envelope {
+    fold_envelope([id; 16], kind, reply_to.map(|r| [r; 16]), body)
+}
+
+/// One shown row of `group` at `seq` from `sender`, carrying `envelope`, as a live or shared row is
+/// stored.
+fn put_message(
+    core: &Core,
+    group: &[u8; 16],
+    seq: u64,
+    sender: ([u8; 16], [u8; 16]),
+    envelope: &Envelope,
+    provenance: u8,
+    shared_by: Option<[u8; 16]>,
+) {
+    core.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_messages (group_id, seq, epoch, recv_ts, status, sender_user, \
+             sender_device, msg_id, type, reply_to, body, envelope, franking_tag, provenance, \
+             shared_by) VALUES (?1, ?2, 3, ?3, 0, ?4, ?5, ?6, ?7, ?8, ?9, ?10, x'00', ?11, ?12)",
+            rusqlite::params![
+                group.as_slice(),
+                seq as i64,
+                (1_000 + seq) as i64,
+                sender.0.as_slice(),
+                sender.1.as_slice(),
+                envelope.msg_id.as_bytes().as_slice(),
+                envelope.kind.as_u8(),
+                envelope.reply_to.as_ref().map(|r| r.as_bytes().to_vec()),
+                envelope.body,
+                envelope.encode().expect("envelope"),
+                provenance,
+                shared_by.as_ref().map(<[u8; 16]>::as_slice),
+            ],
+        )
+        .expect("message row");
+}
+
+fn drop_message(core: &Core, group: &[u8; 16], seq: u64) {
+    core.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "DELETE FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+            rusqlite::params![group.as_slice(), seq as i64],
+        )
+        .expect("delete");
+}
+
+/// The chunks one device wrote and the manifest listing them, held by that device.
+struct Writer {
+    list: Vec<([u8; 16], u64, [u8; 32])>,
+    version: u64,
+    manifest: Vec<u8>,
+}
+
+impl Writer {
+    fn new() -> Self {
+        Writer {
+            list: Vec::new(),
+            version: 0,
+            manifest: Vec::new(),
+        }
+    }
+
+    /// Lists `list` in the next manifest version, held by `core`.
+    fn publish(&mut self, core: &mut Core) {
+        self.version += 1;
+        let manifest = core
+            .core
+            .archive_manifest_seal(&chunk_list(&self.list), self.version)
+            .expect("seal");
+        core.core
+            .archive_manifest_staged_uploaded(self.version, &sha256(&manifest))
+            .expect("held");
+        self.manifest = manifest;
+    }
+
+    /// Builds the next chunk from the rows waiting, lists it and confirms both: `(stored, blob_id)`.
+    fn chunk(&mut self, core: &mut Core) -> (Vec<u8>, [u8; 32]) {
+        let (seq, stored) = built(
+            &core
+                .core
+                .archive_chunk_build(4 << 20)
+                .expect("build")
+                .expect("a chunk"),
+        );
+        let blob = sha256(&stored);
+        self.list.push((core.device, seq, blob));
+        self.publish(core);
+        core.core.archive_chunk_uploaded(seq).expect("uploaded");
+        (stored, blob)
+    }
+}
+
+/// `[imported, skipped, gap]`, the gap `[device_id, chunk_seq]` or null.
+type Outcome = (u64, u64, Option<([u8; 16], u64)>);
+
+fn import(core: &mut Core, stored: &[u8], blob: &[u8; 32]) -> Outcome {
+    let bytes = core.core.archive_import(stored, blob).expect("import");
+    decode_strict(&bytes, |d| {
+        d.array(3)?;
+        let imported = d.uint()?;
+        let skipped = d.uint()?;
+        let gap = if d.try_null()? {
+            None
+        } else {
+            d.array(2)?;
+            Some((d.bytes_exact()?, d.uint()?))
+        };
+        Ok((imported, skipped, gap))
+    })
+    .expect("[imported, skipped, gap]")
+}
+
+#[derive(Debug, PartialEq)]
+struct Held {
+    status: i64,
+    reason: String,
+    body: String,
+    provenance: i64,
+    shared_by: Option<[u8; 16]>,
+    archived: i64,
+    sig_key: Option<Vec<u8>>,
+    mention: i64,
+}
+
+fn held_row(core: &Core, group: &[u8; 16], seq: u64) -> Option<Held> {
+    use rusqlite::OptionalExtension;
+    core.probe
+        .lock()
+        .expect("lock")
+        .query_row(
+            "SELECT status, reason, COALESCE(edit_body, body), provenance, shared_by, archived, \
+             sender_sig_key, mention FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+            rusqlite::params![group.as_slice(), seq as i64],
+            |r| {
+                Ok(Held {
+                    status: r.get(0)?,
+                    reason: r.get(1)?,
+                    body: r.get(2)?,
+                    provenance: r.get(3)?,
+                    shared_by: r.get(4)?,
+                    archived: r.get(5)?,
+                    sig_key: r.get(6)?,
+                    mention: r.get(7)?,
+                })
+            },
+        )
+        .optional()
+        .expect("row")
+}
+
+/// The restoring device: a second device of `a`'s account that holds `w`'s manifest and the group.
+fn restorer(a: &Core, rk: &str, w: &Writer) -> Core {
+    let mut b = enrolled_core(a, rk, NOW + 60);
+    add_group(&b);
+    b.core
+        .archive_manifest_open(&w.manifest, w.version)
+        .expect("open")
+        .expect("taken");
+    b
+}
+
+fn mention_of(user: &[u8; 16]) -> String {
+    let hex: String = user.iter().map(|b| format!("{b:02x}")).collect();
+    format!("<@{hex}>")
+}
+
+#[test]
+fn restoring_fills_an_empty_store() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let body = format!("first comet {}", mention_of(&a.user));
+    let sender = (PEER, PEER_DEVICE);
+    put_message(
+        &a,
+        &GROUP,
+        1,
+        sender,
+        &env(1, EnvelopeType::Message, None, &body),
+        0,
+        None,
+    );
+    let second = env(2, EnvelopeType::Message, None, "second comet");
+    put_message(&a, &GROUP, 2, sender, &second, 2, Some(SHARER));
+    let mut w = Writer::new();
+    let (stored, blob) = w.chunk(&mut a);
+    let mut b = restorer(&a, &rk, &w);
+    b.probe
+        .lock()
+        .expect("lock")
+        .execute("UPDATE app_groups SET state = 2", [])
+        .expect("joined");
+    assert_eq!(import(&mut b, &stored, &blob), (2, 0, None));
+    let first = held_row(&b, &GROUP, 1).expect("restored");
+    assert_eq!(
+        (
+            first.status,
+            first.body.as_str(),
+            first.provenance,
+            first.shared_by,
+            first.archived
+        ),
+        (0, body.as_str(), 1, None, 1),
+        "your archive, never archived again"
+    );
+    let second = held_row(&b, &GROUP, 2).expect("restored");
+    assert_eq!(
+        (
+            second.status,
+            second.provenance,
+            second.shared_by,
+            second.archived
+        ),
+        (0, 2, Some(SHARER), 1),
+        "shared history stays shared"
+    );
+    assert_eq!(
+        (&first.sig_key, &second.sig_key),
+        (&None, &None),
+        "no leaf vouches for them"
+    );
+    let bodies: Vec<String> = b.timeline(&GROUP).into_iter().map(|r| r.body).collect();
+    assert!(bodies.contains(&body) && bodies.contains(&"second comet".to_owned()));
+    assert_ne!(
+        b.core
+            .search(2, None, "second comet", None, 50)
+            .expect("search"),
+        [0x80],
+        "restored rows are searchable"
+    );
+    // Review Focus 4: history is not new. No unread, no mention.
+    assert_eq!(first.mention, 0);
+    let row = activity(&b.core)
+        .into_iter()
+        .find(|r| r.group_id == GROUP)
+        .expect("the group's activity");
+    assert_eq!((row.unread, row.mentions, row.last_seq), (0, 0, 0));
+    assert_eq!(b.core.archive_chunk_build(4 << 20).expect("build"), None);
+    // The same chunk again (a repeated download) changes nothing.
+    assert_eq!(import(&mut b, &stored, &blob), (0, 2, None));
+}
+
+#[test]
+fn restoring_never_upgrades_shared_to_live() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let sender = (PEER, PEER_DEVICE);
+    let shared = env(1, EnvelopeType::Message, None, "shared comet");
+    let again = env(2, EnvelopeType::Message, None, "shared twice");
+    let lived = env(3, EnvelopeType::Message, None, "lived comet");
+    put_message(&a, &GROUP, 1, sender, &shared, 2, Some(SHARER));
+    put_message(&a, &GROUP, 2, sender, &again, 2, Some(SHARER));
+    put_message(&a, &GROUP, 3, sender, &lived, 0, None);
+    let mut w = Writer::new();
+    let (stored, blob) = w.chunk(&mut a);
+    let mut b = restorer(&a, &rk, &w);
+    let other = [0x67; 16];
+    // B already holds seq 2 and 3 as history another member shared.
+    put_message(&b, &GROUP, 2, sender, &again, 2, Some(other));
+    put_message(&b, &GROUP, 3, sender, &lived, 2, Some(other));
+    assert_eq!(import(&mut b, &stored, &blob), (2, 1, None));
+    let provenance = |seq| {
+        let r = held_row(&b, &GROUP, seq).expect("row");
+        (r.provenance, r.shared_by, r.sig_key)
+    };
+    assert_eq!(
+        provenance(1),
+        (2, Some(SHARER), None),
+        "a shared entry stays shared"
+    );
+    assert_eq!(
+        provenance(2),
+        (2, Some(other), None),
+        "an equal rank never replaces"
+    );
+    assert_eq!(
+        provenance(3),
+        (1, None, None),
+        "archive beats shared, never live"
+    );
+}
+
+#[test]
+fn a_live_row_is_never_replaced_by_its_archive_copy() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let lived = env(1, EnvelopeType::Message, None, "lived comet");
+    put_message(&a, &GROUP, 1, (PEER, PEER_DEVICE), &lived, 0, None);
+    let mut w = Writer::new();
+    let (stored, blob) = w.chunk(&mut a);
+    let mut b = restorer(&a, &rk, &w);
+    put_message(&b, &GROUP, 1, (PEER, PEER_DEVICE), &lived, 0, None);
+    b.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "UPDATE app_messages SET sender_sig_key = x'5151', body = 'as received'",
+            [],
+        )
+        .expect("live trust");
+    let before = held_row(&b, &GROUP, 1);
+    assert_eq!(import(&mut b, &stored, &blob), (0, 1, None));
+    assert_eq!(held_row(&b, &GROUP, 1), before, "the live row is untouched");
+}
+
+/// Seals `plain` as chunk `(device, chunk_seq)` under K_backup, as a writer does.
+fn seal_chunk(key: &[u8; 32], device: &[u8; 16], chunk_seq: u64, plain: &[u8]) -> Vec<u8> {
+    let nonce = [7u8; 12];
+    let ct = Aes256Gcm::new_from_slice(key)
+        .expect("key")
+        .encrypt(
+            &Nonce::from(nonce),
+            Payload {
+                msg: plain,
+                aad: &chunk_aad(device, chunk_seq),
+            },
+        )
+        .expect("seal");
+    let mut e = Encoder::new();
+    e.array(3).uint(1).bytes(&nonce).bytes(&ct);
+    e.into_vec()
+}
+
+#[test]
+fn a_tampered_chunk_is_a_gap_and_the_rest_imports() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    let key = kb(&rk);
+    add_group(&a);
+    let sender = (PEER, PEER_DEVICE);
+    let first_env = env(1, EnvelopeType::Message, None, "first comet");
+    put_message(&a, &GROUP, 1, sender, &first_env, 0, None);
+    let mut w = Writer::new();
+    let (first, first_blob) = w.chunk(&mut a);
+    let second_env = env(2, EnvelopeType::Message, None, "second comet");
+    put_message(&a, &GROUP, 2, sender, &second_env, 0, None);
+    let (second, second_blob) = w.chunk(&mut a);
+    // A forged copy of chunk 1: it opens under K_backup, but one letter of an envelope changed
+    // after the writer signed it. A's next manifest lists it in chunk 1's place.
+    let mut plain = open(&key, &chunk_aad(&a.device, 1), &first);
+    let at = plain
+        .windows(11)
+        .position(|w| w == b"first comet")
+        .expect("the body");
+    plain[at] = b'F';
+    let forged = seal_chunk(&key, &a.device, 1, &plain);
+    let forged_blob = sha256(&forged);
+    w.list[0].2 = forged_blob;
+    w.publish(&mut a);
+    let mut b = restorer(&a, &rk, &w);
+    // Bytes that are not the listed object: a gap, nothing imported.
+    let mut tampered = second.clone();
+    let last = tampered.len() - 1;
+    tampered[last] ^= 1;
+    assert_eq!(
+        import(&mut b, &tampered, &second_blob),
+        (0, 0, Some((a.device, 2)))
+    );
+    // The listed object, whose signature does not verify: a gap.
+    assert_eq!(
+        import(&mut b, &forged, &forged_blob),
+        (0, 0, Some((a.device, 1)))
+    );
+    assert_eq!(held_row(&b, &GROUP, 1), None, "nothing of a refused chunk");
+    // The rest imports.
+    assert_eq!(import(&mut b, &second, &second_blob), (1, 0, None));
+    assert_eq!(
+        held_row(&b, &GROUP, 2).expect("restored").body,
+        "second comet"
+    );
+    // An object the held manifest does not list names no chunk: refused, not a gap.
+    assert_eq!(
+        code(b.core.archive_import(&first, &first_blob)),
+        "E_CORE_INPUT"
+    );
+}
+
+#[test]
+fn an_edit_and_a_delete_in_the_archive_fold() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let sender = (PEER, PEER_DEVICE);
+    let first = env(1, EnvelopeType::Message, None, "first comet");
+    let second = env(2, EnvelopeType::Message, None, "second comet");
+    put_message(&a, &GROUP, 1, sender, &first, 0, None);
+    put_message(&a, &GROUP, 2, sender, &second, 0, None);
+    let mut w = Writer::new();
+    let (targets, targets_blob) = w.chunk(&mut a);
+    let edit = env(3, EnvelopeType::Edit, Some(1), "edited comet");
+    let delete = env(4, EnvelopeType::Delete, Some(2), "");
+    put_message(&a, &GROUP, 3, sender, &edit, 0, None);
+    put_message(&a, &GROUP, 4, sender, &delete, 0, None);
+    let (folds, folds_blob) = w.chunk(&mut a);
+    let mut b = restorer(&a, &rk, &w);
+    // The folds arrive first: the fold is the same in any order.
+    assert_eq!(import(&mut b, &folds, &folds_blob), (2, 0, None));
+    assert_eq!(import(&mut b, &targets, &targets_blob), (2, 0, None));
+    let edited = b.row_at(&GROUP, 1);
+    assert_eq!(
+        (edited.body.as_str(), edited.edited_seq),
+        ("edited comet", 3)
+    );
+    assert_eq!(held_row(&b, &GROUP, 2).expect("row").status, 2, "deleted");
+    assert_eq!(
+        b.core
+            .search(2, None, "second comet", None, 50)
+            .expect("search"),
+        [0x80]
+    );
+}
+
+/// A row of the MLS group restored into `alice` from a chunk she wrote herself, as a device that
+/// never held it: built, listed, then dropped from her store and imported.
+fn restore_into(
+    alice: &mut Core,
+    w: &mut Writer,
+    seq: u64,
+    sender: ([u8; 16], [u8; 16]),
+    body: &str,
+) {
+    let envelope = env(seq as u8, EnvelopeType::Message, None, body);
+    put_message(alice, &MLS_GROUP, seq, sender, &envelope, 0, None);
+    let (stored, blob) = w.chunk(alice);
+    drop_message(alice, &MLS_GROUP, seq);
+    assert_eq!(import(alice, &stored, &blob), (1, 0, None));
+}
+
+#[test]
+fn a_restored_message_from_a_revoked_leaf_is_retracted() {
+    // A fresh device restores before it ever cached Bob's list: Bob's leaf and a second device of
+    // his (same keys) are members; Bob's v2 revokes the first.
+    let instance = Instance::generate();
+    let mut relay = Relay::new(MLS_GROUP);
+    let mut alice = ready_core(0xa1, "alice");
+    alice.create_and_register(&mut relay, &instance);
+    let mut bob = RawPeer::new(0xb2, 0xb3);
+    bob.join_external(&mut relay);
+    let mut survivor = RawPeer::new_with_keys(0xb2, 0xd4, 0xb2, 0xf2);
+    survivor.join_external(&mut relay);
+    alice.sync(&relay);
+    let mut w = Writer::new();
+    let bob_pair = (bob.user, bob.device);
+    restore_into(&mut alice, &mut w, 100, bob_pair, "restored comet");
+    assert_eq!(alice.row_at(&MLS_GROUP, 100).body, "restored comet");
+    let v1 = list_of(&bob.device_list_body());
+    let mut revoked = v1.unsigned.entries[0].clone();
+    revoked.revoked_at = Some(NOW + 2);
+    let v2 = sec_next(&v1, vec![revoked, sec_entry(&survivor)], 0xf2);
+    sec_ingest(&mut alice, &relay, &bob.user, survivor.device, &[&v1, &v2]);
+    let row = held_row(&alice, &MLS_GROUP, 100).expect("row");
+    assert_eq!(
+        (row.status, row.reason.as_str(), row.body.as_str()),
+        (1, "E_DEVICE_REVOKED", ""),
+        "the revoked device's restored row is retracted"
+    );
+    assert_eq!(
+        alice
+            .core
+            .search(2, None, "restored comet", None, 50)
+            .expect("search"),
+        [0x80]
+    );
+    // A row of the revoked device restored after the list is retracted as it lands.
+    restore_into(&mut alice, &mut w, 101, bob_pair, "later comet");
+    let row = held_row(&alice, &MLS_GROUP, 101).expect("row");
+    assert_eq!(
+        (row.status, row.reason.as_str(), row.body.as_str()),
+        (1, "E_DEVICE_REVOKED", "")
+    );
+    // The listed survivor's restored row stays.
+    restore_into(
+        &mut alice,
+        &mut w,
+        102,
+        (bob.user, survivor.device),
+        "kept comet",
+    );
+    assert_eq!(alice.row_at(&MLS_GROUP, 102).body, "kept comet");
+}
+
+#[test]
+fn a_live_row_replaces_its_restored_copy() {
+    let instance = Instance::generate();
+    let mut relay = Relay::new(MLS_GROUP);
+    let mut alice = ready_core(0xa1, "alice");
+    alice.create_and_register(&mut relay, &instance);
+    let mut bob = RawPeer::new(0xb2, 0xb3);
+    bob.join_external(&mut relay);
+    alice.sync(&relay);
+    let list = bob.device_list_body();
+    ingest_list_body(&mut alice, &relay, bob.user, bob.device, &list);
+    let seq = bob.send(&mut relay, "live comet");
+    let mut w = Writer::new();
+    restore_into(
+        &mut alice,
+        &mut w,
+        seq,
+        (bob.user, bob.device),
+        "archived comet",
+    );
+    assert_eq!(
+        held_row(&alice, &MLS_GROUP, seq).expect("row").provenance,
+        1
+    );
+    alice.sync(&relay);
+    let row = held_row(&alice, &MLS_GROUP, seq).expect("row");
+    assert_eq!(
+        (row.provenance, row.body.as_str(), row.archived),
+        (0, "live comet", 0),
+        "live beats archive"
+    );
+    assert!(row.sig_key.is_some(), "the live row carries its leaf");
 }

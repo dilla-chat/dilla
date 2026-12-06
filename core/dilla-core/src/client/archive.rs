@@ -16,10 +16,12 @@ use super::error::{
 use super::identity::{
     IdentityRecord, Unsealed, decode_phase, load_phase, malformed, open_sealed, ready, seal,
 };
+use super::messages::{STATUS_OK, StoredMessage, insert_message, refold_insert};
 use super::{ClientCore, ClientError, schema};
 use crate::cbor::{CborError, Decoder, Encoder, decode_strict};
+use crate::envelope::Envelope;
 use crate::identity::{DeviceList, sha256};
-use crate::ids::DeviceId;
+use crate::ids::{DeviceId, MsgId};
 use crate::mls::{DillaProvider, StorageError, UnitScope};
 use ed25519_dalek::{Signature, VerifyingKey};
 use openmls_basic_credential::SignatureKeyPair;
@@ -53,6 +55,11 @@ const STAGED: &str = "archive_manifest_staged";
 const NEXT_SEQ: &str = "archive_next_seq";
 /// `app_meta`: the last chunk built and not yet confirmed, `[chunk_seq, [[group_id, seq]…]]`.
 const PENDING: &str = "archive_pending";
+/// `app_meta`: present once a restored row was stored, so a list ingest looks for restored rows to
+/// retract only in a store that holds some (`trust::retract_refused_restored`).
+pub(super) const RESTORED: &str = "archive_restored";
+/// The largest stored chunk: the 4 MiB bucket, its GCM tag and the stored object's frame.
+const MAX_CHUNK_STORED: usize = BUCKETS[3] + 64;
 
 /// `[device_id, chunk_seq, blob_id]` of a manifest.
 type ChunkRef = ([u8; 16], u64, [u8; 32]);
@@ -238,6 +245,27 @@ fn staged(c: &rusqlite::Connection) -> Result<Option<Staged>, ClientError> {
     .map_err(|_| malformed(STAGED))
 }
 
+/// Whether `sig` over `signed` verifies under the DSK that the newest own device list this device
+/// accepted lists for `writer`: `None` when the writer is not listed or the signature does not
+/// verify, else whether that entry is revoked. A revocation only sets an entry's `revoked_at`
+/// (`device_list_revoke`), so this list keeps the key of every device it ever listed: a chunk a
+/// since-revoked device wrote still verifies.
+fn signed_by_listed(
+    rec: &IdentityRecord,
+    writer: &[u8; 16],
+    signed: &[u8],
+    sig: &[u8; 64],
+) -> Result<Option<bool>, ClientError> {
+    let accepted = DeviceList::decode(&rec.device_list).map_err(|_| malformed(schema::IDENTITY))?;
+    Ok(accepted
+        .lookup(&DeviceId::from_bytes(*writer))
+        .filter(|entry| {
+            VerifyingKey::from_bytes(&entry.dsk_pub)
+                .is_ok_and(|k| k.verify_strict(signed, &Signature::from_bytes(sig)).is_ok())
+        })
+        .map(|entry| entry.revoked_at.is_some()))
+}
+
 /// The in-unit writer check of a manifest: its writer is listed in the newest own device list this
 /// device accepted and the signature verifies under that entry's DSK (else `E_CORE_INPUT`), and the
 /// entry is not revoked (else `E_CORE_WRITER_REVOKED`).
@@ -247,17 +275,11 @@ fn check_writer(
     signed: &[u8],
     sig: &[u8; 64],
 ) -> Result<(), ClientError> {
-    let accepted = DeviceList::decode(&rec.device_list).map_err(|_| malformed(schema::IDENTITY))?;
-    let entry = accepted
-        .lookup(&DeviceId::from_bytes(*writer))
-        .ok_or_else(|| input("the manifest writer is not a listed device"))?;
-    let verified = VerifyingKey::from_bytes(&entry.dsk_pub)
-        .is_ok_and(|k| k.verify_strict(signed, &Signature::from_bytes(sig)).is_ok());
-    if !verified {
-        return Err(input("the manifest signature does not verify"));
-    }
+    let revoked = signed_by_listed(rec, writer, signed, sig)?.ok_or_else(|| {
+        input("the manifest writer is not a listed device, or its signature does not verify")
+    })?;
     // Only a manifest its revoked writer really signed is told apart.
-    if entry.revoked_at.is_some() {
+    if revoked {
         return Err(ClientError::new(
             E_CORE_WRITER_REVOKED,
             "the manifest writer is a revoked device",
@@ -441,7 +463,312 @@ fn chunk_aad(device: &[u8; 16], chunk_seq: u64) -> [u8; 40] {
     a
 }
 
+/// One entry of an opened chunk, its envelope borrowed from the plaintext.
+struct Entry<'a> {
+    group_id: [u8; 16],
+    channel_id: [u8; 16],
+    epoch: u64,
+    seq: u64,
+    sender_user: [u8; 16],
+    sender_device: [u8; 16],
+    recv_ts: u64,
+    envelope: &'a [u8],
+    /// 0 live or 2 shared, as the writer held it.
+    provenance: u8,
+    shared_by: Option<[u8; 16]>,
+}
+
+/// The strict inverse of one `take_rows` entry. Provenance and `shared_by` agree: 0 with null, 2
+/// with a 16-byte sharer; any other provenance (1 is never archived) is refused.
+fn decode_entry<'a>(d: &mut Decoder<'a>) -> Result<Entry<'a>, CborError> {
+    d.array(10)?;
+    let (group_id, channel_id) = (d.bytes_exact()?, d.bytes_exact()?);
+    let (epoch, seq) = (d.uint()?, d.uint()?);
+    let (sender_user, sender_device) = (d.bytes_exact()?, d.bytes_exact()?);
+    let recv_ts = d.uint()?;
+    let envelope = d.bytes()?;
+    let provenance = d.uint()?;
+    let shared_by = d.opt_bytes_exact()?;
+    if seq == 0 || !fits(seq) || !fits(epoch) || !fits(recv_ts) {
+        return Err(bad("seq, epoch and recv_ts in range"));
+    }
+    let provenance = match (provenance, shared_by) {
+        (0, None) => 0,
+        (2, Some(_)) => 2,
+        _ => return Err(bad("provenance 0 with no sharer, or 2 with one")),
+    };
+    Ok(Entry {
+        group_id,
+        channel_id,
+        epoch,
+        seq,
+        sender_user,
+        sender_device,
+        recv_ts,
+        envelope,
+        provenance,
+        shared_by,
+    })
+}
+
+/// An opened chunk: its entries, its signature and the message that signature covers.
+type Opened<'a> = (Vec<Entry<'a>>, [u8; 64], Zeroizing<Vec<u8>>);
+
+/// The strict inverse of `chunk_plaintext` for the listed chunk `(device, chunk_seq)`: a bucket's
+/// length, `v = 2`, the listed device and seq, entries strictly ascending by `(group_id, seq)`, an
+/// all-zero pad and a 64-byte signature with nothing after it. The signed message is the
+/// plaintext up to the signature under a 5-element head, after the domain.
+fn decode_chunk<'a>(
+    plain: &'a [u8],
+    device: &[u8; 16],
+    chunk_seq: u64,
+) -> Result<Opened<'a>, CborError> {
+    // The writer's 6-element head is one byte; the signed array's is 0x85.
+    if !BUCKETS.contains(&plain.len()) || plain.first() != Some(&0x86) {
+        return Err(bad("a chunk plaintext"));
+    }
+    let mut d = Decoder::new(plain);
+    d.array(6)?;
+    if d.uint()? != 2 {
+        return Err(bad("v = 2"));
+    }
+    if d.bytes_exact::<16>()? != *device || d.uint()? != chunk_seq {
+        return Err(bad("the listed device and chunk_seq"));
+    }
+    let n = d.array_len()?;
+    let mut entries: Vec<Entry<'a>> = Vec::with_capacity(n.min(1 << 14));
+    for _ in 0..n {
+        let entry = decode_entry(&mut d)?;
+        if entries
+            .last()
+            .is_some_and(|l| (l.group_id, l.seq) >= (entry.group_id, entry.seq))
+        {
+            return Err(bad("entries in ascending order"));
+        }
+        entries.push(entry);
+    }
+    if d.bytes()?.iter().any(|b| *b != 0) {
+        return Err(bad("a zero pad"));
+    }
+    let signed_end = d.position();
+    let sig = d.bytes_exact::<64>()?;
+    d.finish()?;
+    let mut message = Zeroizing::new(Vec::with_capacity(CHUNK_DOMAIN.len() + signed_end));
+    message.extend_from_slice(CHUNK_DOMAIN);
+    message.push(0x85);
+    message.extend_from_slice(&plain[1..signed_end]);
+    Ok((entries, sig, message))
+}
+
+/// `[imported, skipped, gap]`: the gap `[device_id, chunk_seq]`, or null.
+fn import_outcome(imported: u64, skipped: u64, gap: Option<(&[u8; 16], u64)>) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.array(3).uint(imported).uint(skipped);
+    match gap {
+        Some((device, seq)) => e.array(2).bytes(device).uint(seq),
+        None => e.null(),
+    };
+    e.into_vec()
+}
+
+/// Stores the entries of one verified chunk under the rank rule (live 0 beats archive 1, which
+/// beats shared 2, for one `(group_id, seq)`; an equal or lower rank never replaces), then retracts
+/// the restored rows of senders a signed list refuses. Answers `(imported, skipped)`.
+fn restore_entries(
+    c: &rusqlite::Connection,
+    rec: &IdentityRecord,
+    own_list: &DeviceList,
+    entries: &[Entry<'_>],
+) -> Result<(u64, u64), StorageError> {
+    let (mut imported, mut skipped) = (0u64, 0u64);
+    // `(group_id, sender_user, sender_device)` → the list's refusal, retracted once per pair.
+    type Sender = ([u8; 16], [u8; 16], [u8; 16]);
+    let mut refused: std::collections::BTreeMap<Sender, &'static str> =
+        std::collections::BTreeMap::new();
+    for entry in entries {
+        if !restore_entry(c, entry)? {
+            skipped += 1;
+            continue;
+        }
+        imported += 1;
+        // The sender is judged by its user's own signed word on the device: no MLS leaf
+        // authenticated a restored row (protocol/06 § Restore).
+        let verdict = if entry.sender_user == rec.user_id {
+            super::trust::list_refusal(own_list, &entry.sender_device)
+        } else {
+            super::trust::restored_sender_verdict(c, &entry.sender_user, &entry.sender_device)?
+        };
+        if let Some(code) = verdict {
+            refused.insert(
+                (entry.group_id, entry.sender_user, entry.sender_device),
+                code,
+            );
+        }
+    }
+    if imported > 0 {
+        schema::meta_put(c, RESTORED, &[1])?;
+    }
+    for ((group, user, device), code) in refused {
+        super::trust::retract_restored(c, &group, &user, &device, code)?;
+    }
+    Ok((imported, skipped))
+}
+
+/// One entry: `true` when it was stored (a new row, or a shared row raised to the archive's rank),
+/// `false` when it was skipped: its group is not held or its channel is not the group's, its
+/// envelope does not decode strictly, a row of equal or higher rank is held, or the held shared
+/// copy's commitment `C` disagrees with the one recomputed from this envelope and its `k_f`.
+fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<bool, StorageError> {
+    use rusqlite::{OptionalExtension, params};
+    let target: Option<Vec<u8>> = c
+        .query_row(
+            "SELECT target_id FROM app_groups WHERE group_id = ?1",
+            [entry.group_id.as_slice()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if target.as_deref() != Some(entry.channel_id.as_slice()) {
+        return Ok(false);
+    }
+    let Ok(env) = Envelope::decode(entry.envelope) else {
+        return Ok(false);
+    };
+    let Ok(commitment) = env.commitment() else {
+        return Ok(false);
+    };
+    // A restored row is "your archive" (1), or stays shared (2): never live.
+    let rank: i64 = if entry.provenance == 2 { 2 } else { 1 };
+    let key = params![entry.group_id.as_slice(), entry.seq as i64];
+    let held: Option<(i64, i64, Option<Vec<u8>>)> = c
+        .query_row(
+            "SELECT provenance, status, envelope FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+            key,
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    if let Some((provenance, status, envelope)) = held {
+        // Only a shown shared row is raised, and only to the archive's rank, when both copies
+        // carry the same message.
+        if provenance <= rank || status != 0 {
+            return Ok(false);
+        }
+        let agrees = envelope
+            .as_deref()
+            .and_then(|b| Envelope::decode(b).ok())
+            .and_then(|h| h.commitment().ok())
+            .is_some_and(|held| held == commitment);
+        if !agrees {
+            return Ok(false);
+        }
+        c.execute(
+            "UPDATE app_messages SET provenance = ?3, shared_by = NULL, archived = 1 \
+             WHERE group_id = ?1 AND seq = ?2",
+            params![entry.group_id.as_slice(), entry.seq as i64, rank],
+        )?;
+        return Ok(true);
+    }
+    insert_message(
+        c,
+        &StoredMessage {
+            group_id: &entry.group_id,
+            seq: entry.seq,
+            epoch: entry.epoch,
+            recv_ts: entry.recv_ts,
+            status: STATUS_OK,
+            reason: "",
+            sender_user: Some(&entry.sender_user),
+            sender_device: &entry.sender_device,
+            sender_leaf: None,
+            sender_sig_key: None,
+            sender_kind: None,
+            sender_tier: None,
+            msg_id: Some(env.msg_id.as_bytes()),
+            ty: Some(env.kind.as_u8()),
+            reply_to: env.reply_to.as_ref().map(MsgId::as_bytes),
+            thread_id: env.thread_id.as_ref().map(MsgId::as_bytes),
+            body: &env.body,
+            envelope: Some(entry.envelope),
+            // The instance's tag T is not archived; a report recomputes it at the instance.
+            franking_tag: &[0; 32],
+            // History, not news: a restored row never counts as a mention.
+            mention: false,
+        },
+    )?;
+    c.execute(
+        "UPDATE app_messages SET provenance = ?3, shared_by = ?4, archived = 1 \
+         WHERE group_id = ?1 AND seq = ?2",
+        params![
+            entry.group_id.as_slice(),
+            entry.seq as i64,
+            rank,
+            entry.shared_by.as_ref().map(<[u8; 16]>::as_slice)
+        ],
+    )?;
+    // No `own`: a restored own delete was this account's once already, so it records no purge.
+    refold_insert(
+        c,
+        &entry.group_id,
+        entry.seq,
+        &env,
+        &entry.sender_user,
+        &entry.sender_device,
+        None,
+    )?;
+    Ok(true)
+}
+
 impl ClientCore {
+    /// Imports one downloaded archive chunk (protocol/06 § Restore) and returns
+    /// `[imported, skipped, gap]`.
+    ///
+    /// `expected_blob_id` names the chunk in the manifest this device holds, which gives its
+    /// `device_id` and `chunk_seq`; a blob id it does not list is `E_CORE_INPUT`, and no held
+    /// manifest is `E_CORE_STATE`. A chunk that fails a check is a gap, `[0, 0, [device_id,
+    /// chunk_seq]]`, with nothing stored from it, and the restore goes on with the next: its bytes
+    /// are past the cap or their SHA-256 is not the blob id, it does not open under K_backup and
+    /// its aad, its plaintext is not the strict layout (`decode_chunk`), or its signature does not
+    /// verify under the DSK the newest own device list this device accepted lists for its writer
+    /// (a revoked entry included). Otherwise the gap is null, and each entry is stored
+    /// (`imported`) or skipped (`skipped`) under the rank rule: a restored row is provenance 1, or
+    /// keeps 2 when it was shared, and is never archived again. Restored rows are folded, never
+    /// count as unread or as a mention, and are retracted when their sender's signed list refuses
+    /// the device (here, or at a later list ingest).
+    pub fn archive_import(
+        &mut self,
+        stored_chunk: &[u8],
+        expected_blob_id: &[u8; 32],
+    ) -> Result<Vec<u8>, ClientError> {
+        let key = self.k_backup()?;
+        self.write(|_, u| {
+            let rec = ready_record(u)?;
+            let Some((_, list)) = u.with_conn(|c| Ok(held(c)))?? else {
+                return Err(ClientError::new(E_CORE_STATE, "no manifest is held"));
+            };
+            let Some(&(device, chunk_seq, _)) = list.iter().find(|c| c.2 == *expected_blob_id)
+            else {
+                return Err(input("the held manifest does not list this chunk"));
+            };
+            let gap = import_outcome(0, 0, Some((&device, chunk_seq)));
+            if stored_chunk.len() > MAX_CHUNK_STORED || sha256(stored_chunk) != *expected_blob_id {
+                return Ok(gap);
+            }
+            let Ok(plain) = open_sealed(&key, &chunk_aad(&device, chunk_seq), stored_chunk) else {
+                return Ok(gap);
+            };
+            let Ok((entries, sig, message)) = decode_chunk(&plain, &device, chunk_seq) else {
+                return Ok(gap);
+            };
+            if signed_by_listed(&rec, &device, &message, &sig)?.is_none() {
+                return Ok(gap);
+            }
+            let own_list =
+                DeviceList::decode(&rec.device_list).map_err(|_| malformed(schema::IDENTITY))?;
+            let (imported, skipped) =
+                u.with_conn(|c| restore_entries(c, &rec, &own_list, &entries))?;
+            Ok(import_outcome(imported, skipped, None))
+        })
+    }
+
     /// Builds this device's next archive chunk (protocol/06 § Archive) and returns
     /// `[chunk_seq, stored]` for `PUT /v1/backups/2/{chunk_seq}`, or `None` when no row waits.
     ///
@@ -786,5 +1113,139 @@ impl ClientCore {
             })?;
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use super::{BUCKETS, decode_chunk, pad_for};
+    use crate::cbor::Encoder;
+
+    const DEVICE: [u8; 16] = [0x31; 16];
+
+    /// One entry with this provenance and sharer (`None` encodes null, `Some(n)` a sharer of `n`
+    /// bytes).
+    fn entry(e: &mut Encoder, seq: u64, provenance: u64, sharer: Option<usize>) {
+        e.array(10)
+            .bytes(&[1; 16])
+            .bytes(&[2; 16])
+            .uint(3)
+            .uint(seq)
+            .bytes(&[4; 16])
+            .bytes(&[5; 16])
+            .uint(6)
+            .bytes(b"envelope")
+            .uint(provenance);
+        match sharer {
+            Some(n) => e.bytes(&vec![9; n]),
+            None => e.null(),
+        };
+    }
+
+    /// A 64 KiB plaintext of chunk `(DEVICE, 1)` holding `entries`, whose pad's last byte is
+    /// `pad_last` and which `trailing` bytes follow (the pad shrinks to keep the bucket).
+    fn plaintext(
+        v: u64,
+        entries: &[(u64, u64, Option<usize>)],
+        pad_last: u8,
+        trailing: usize,
+    ) -> Vec<u8> {
+        let mut list = Encoder::new();
+        list.array(entries.len());
+        for (seq, provenance, sharer) in entries {
+            entry(&mut list, *seq, *provenance, *sharer);
+        }
+        let encode = |pad: Vec<u8>| {
+            let mut e = Encoder::new();
+            e.array(6)
+                .uint(v)
+                .bytes(&DEVICE)
+                .uint(1)
+                .raw(list.as_slice())
+                .bytes(&pad)
+                .bytes(&[0; 64]);
+            let mut out = e.into_vec();
+            out.extend(std::iter::repeat_n(0xf6, trailing));
+            out
+        };
+        let rest = encode(Vec::new()).len() - 1;
+        let n = pad_for(rest, BUCKETS[0]).expect("an exact pad");
+        let mut pad = vec![0; n];
+        if let Some(last) = pad.last_mut() {
+            *last = pad_last;
+        }
+        let out = encode(pad);
+        assert_eq!(out.len(), BUCKETS[0]);
+        out
+    }
+
+    fn opens(plain: &[u8]) -> bool {
+        decode_chunk(plain, &DEVICE, 1).is_ok()
+    }
+
+    #[test]
+    fn the_strict_layout_opens() {
+        let plain = plaintext(2, &[(1, 0, None), (2, 2, Some(16))], 0, 0);
+        let (entries, _, message) = decode_chunk(&plain, &DEVICE, 1).expect("opens");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].shared_by, Some([9; 16]));
+        assert_eq!(&message[..17], b"dilla archive v2\x85");
+    }
+
+    #[test]
+    fn a_pad_that_is_not_all_zero_is_refused() {
+        assert!(!opens(&plaintext(2, &[(1, 0, None)], 1, 0)));
+    }
+
+    #[test]
+    fn provenance_and_sharer_must_agree() {
+        assert!(
+            !opens(&plaintext(2, &[(1, 2, None)], 0, 0)),
+            "shared with no sharer"
+        );
+        assert!(
+            !opens(&plaintext(2, &[(1, 0, Some(16))], 0, 0)),
+            "live with a sharer"
+        );
+        assert!(
+            !opens(&plaintext(2, &[(1, 1, None)], 0, 0)),
+            "a restored row"
+        );
+        assert!(
+            !opens(&plaintext(2, &[(1, 3, None)], 0, 0)),
+            "unknown provenance"
+        );
+        assert!(
+            !opens(&plaintext(2, &[(1, 2, Some(15))], 0, 0)),
+            "a short sharer"
+        );
+    }
+
+    #[test]
+    fn a_wrong_version_order_listing_or_trailing_bytes_is_refused() {
+        assert!(!opens(&plaintext(1, &[(1, 0, None)], 0, 0)), "v = 1");
+        assert!(
+            !opens(&plaintext(2, &[(2, 0, None), (1, 0, None)], 0, 0)),
+            "descending"
+        );
+        assert!(
+            !opens(&plaintext(2, &[(1, 0, None), (1, 0, None)], 0, 0)),
+            "a repeat"
+        );
+        assert!(!opens(&plaintext(2, &[(0, 0, None)], 0, 0)), "seq 0");
+        assert!(
+            !opens(&plaintext(2, &[(1, 0, None)], 0, 1)),
+            "a trailing byte"
+        );
+        let plain = plaintext(2, &[(1, 0, None)], 0, 0);
+        assert!(
+            decode_chunk(&plain, &[0x32; 16], 1).is_err(),
+            "another device"
+        );
+        assert!(
+            decode_chunk(&plain, &DEVICE, 2).is_err(),
+            "another chunk_seq"
+        );
+        assert!(!opens(&plain[..plain.len() - 1]), "not a bucket's length");
     }
 }

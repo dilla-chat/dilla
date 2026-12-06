@@ -617,6 +617,95 @@ enum RetractBy<'a> {
     LegacyPair(&'a [u8; 16], &'a [u8; 16]),
     /// Rows authenticated by this leaf signature key.
     Leaf(&'a [u8]),
+    /// Restored or shared rows (provenance 1 or 2, no leaf key), by their sender pair.
+    Restored(&'a [u8; 16], &'a [u8; 16]),
+}
+
+// ---------------------------------------------------------------------------------------------
+// Restored rows (Part C wave 3, protocol/06 § Restore).
+
+/// What a signed list says of `device`: `E_DEVICE_UNLISTED` when it does not name it,
+/// `E_DEVICE_REVOKED` when it revoked it, else nothing.
+pub(super) fn list_refusal(list: &DeviceList, device: &[u8; 16]) -> Option<&'static str> {
+    match list.lookup(&crate::ids::DeviceId::from_bytes(*device)) {
+        None => Some(E_DEVICE_UNLISTED),
+        Some(entry) if entry.revoked_at.is_some() => Some(E_DEVICE_REVOKED),
+        Some(_) => None,
+    }
+}
+
+/// The verdict on a restored or shared row's sender, which no MLS leaf authenticated: only the
+/// user's own signed word on the device can refuse it, the newest list this device cached under
+/// the user's pinned key (`list_refusal`). With no such list (none cached, a key change pending,
+/// or a cached list that does not verify) nothing is decided and the row stays.
+pub(super) fn restored_sender_verdict(
+    c: &rusqlite::Connection,
+    user: &[u8; 16],
+    device: &[u8; 16],
+) -> Result<Option<&'static str>, StorageError> {
+    let Some(pin) = read_pin(c, user)? else {
+        return Ok(None);
+    };
+    if pin.changed.is_some() {
+        return Ok(None);
+    }
+    let cached: Option<(Vec<u8>, [u8; 32], [u8; 32])> = c
+        .query_row(
+            "SELECT list,umk_pub,ssk_pub FROM app_device_lists WHERE user_id=?1",
+            [user.as_slice()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((bytes, umk, ssk)) = cached else {
+        return Ok(None);
+    };
+    let Ok(list) = DeviceList::decode(&bytes) else {
+        return Ok(None);
+    };
+    if umk != pin.umk || list.unsigned.user_id.as_bytes() != user || list.verify(&ssk).is_err() {
+        return Ok(None);
+    }
+    Ok(list_refusal(&list, device))
+}
+
+/// Retracts the restored and shared rows of `(user, device)` in `group_id`, as a failed leaf's
+/// accepted rows are retracted (`retract_matching`).
+pub(super) fn retract_restored(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    user: &[u8; 16],
+    device: &[u8; 16],
+    code: &str,
+) -> Result<usize, StorageError> {
+    retract_matching(c, group_id, RetractBy::Restored(user, device), code)
+}
+
+/// A list ingest under the user's pinned key retracts, in every group, the restored and shared
+/// rows of that user's devices the new list refuses (`list_refusal`). Only a store that holds a
+/// restored row is read (`archive::RESTORED`).
+fn retract_refused_restored(
+    c: &rusqlite::Connection,
+    user: &[u8; 16],
+    list: &DeviceList,
+) -> Result<usize, StorageError> {
+    if !super::schema::meta_has(c, super::archive::RESTORED)? {
+        return Ok(0);
+    }
+    let pairs: Vec<([u8; 16], [u8; 16])> = {
+        let mut stmt = c.prepare(
+            "SELECT DISTINCT group_id,sender_device FROM app_messages WHERE sender_user=?1 \
+             AND provenance<>0 AND sender_sig_key IS NULL AND status=0",
+        )?;
+        stmt.query_map([user.as_slice()], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    let mut retracted = 0;
+    for (group, device) in pairs {
+        if let Some(code) = list_refusal(list, &device) {
+            retracted += retract_restored(c, &group, user, &device, code)?;
+        }
+    }
+    Ok(retracted)
 }
 
 /// Walks the matching accepted rows in pages by seq, inside the caller's write unit: each page is
@@ -641,6 +730,13 @@ fn retract_matching(
              AND status=0 AND seq>?4 ORDER BY seq LIMIT ?5",
             key,
             &[],
+        ),
+        RetractBy::Restored(user, device) => (
+            "SELECT seq,msg_id,reply_to FROM app_messages WHERE group_id=?1 AND sender_user=?2 \
+             AND sender_device=?3 AND provenance<>0 AND sender_sig_key IS NULL AND status=0 \
+             AND seq>?4 ORDER BY seq LIMIT ?5",
+            user.as_slice(),
+            device.as_slice(),
         ),
     };
     let mut retracted = 0usize;
@@ -2409,6 +2505,9 @@ impl ClientCore {
                     for (group, device) in legacy_rows.iter().filter(|(_, device)| revoked_legacy_devices.contains(device)) {
                         touched |= retract_device(c, group, requested_user, device, E_DEVICE_UNLISTED)? > 0;
                     }
+                    // Restored history carries no leaf: the list alone judges its devices, also on
+                    // a first ingest and for a device with no current leaf (protocol/06 § Restore).
+                    touched |= retract_refused_restored(c, requested_user, &head)? > 0;
                 }
                 if touched {
                     bump_generation(c)?;
