@@ -389,7 +389,11 @@ stores them (`sender_user` may be null), and its provenance is the original one 
 goes as 0, since it was live in the archive; a shared row's stays 2 with its `shared_by`). A row
 whose content was archived becomes un-archived again when this device deletes or removes it, so
 its deletion goes into a later chunk; a deleted row that was never archived goes as a deletion
-entry the first time. A null envelope is accepted only as a deletion entry, and only a deletion
+entry the first time. A deleted message's author edits are deleted with it (their bodies are
+dropped, `04-envelope-and-franking.md` § Semantics), so their drop travels the same way. A
+confirmation marks a row archived only in the state its entry carried: a row whose content went
+into a chunk and that was deleted before that chunk was confirmed stays un-archived, and its
+deletion goes into the next chunk. A null envelope is accepted only as a deletion entry, and only a deletion
 entry may carry a null `sender_user`. A row whose stored
 values are malformed stops archiving (fail closed) until it is repaired, and so does a single row
 that fits no bucket exactly.

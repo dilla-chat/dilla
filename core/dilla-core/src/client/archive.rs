@@ -328,6 +328,8 @@ pub(super) fn restage_on_revoke(
 struct Row {
     group_id: [u8; 16],
     seq: u64,
+    /// A deletion entry (its envelope null), else content.
+    deletion: bool,
     entry: Zeroizing<Vec<u8>>,
 }
 
@@ -410,6 +412,7 @@ fn take_rows(c: &rusqlite::Connection, limit: usize) -> Result<Vec<Row>, ClientE
         out.push(Row {
             group_id,
             seq,
+            deletion: envelope.is_none(),
             entry,
         });
     }
@@ -964,8 +967,13 @@ impl ClientCore {
             drop(plaintext);
             let mut pending = Encoder::with_capacity(rows.len() * 28 + 16);
             pending.array(2).uint(chunk_seq).array(rows.len());
+            // `[group_id, seq]` for a content entry, `[group_id, seq, 1]` for a deletion entry.
             for r in &rows {
-                pending.array(2).bytes(&r.group_id).uint(r.seq);
+                if r.deletion {
+                    pending.array(3).bytes(&r.group_id).uint(r.seq).uint(1);
+                } else {
+                    pending.array(2).bytes(&r.group_id).uint(r.seq);
+                }
             }
             let mut seq = Encoder::new();
             seq.uint(next);
@@ -1013,13 +1021,17 @@ impl ClientCore {
                     let n = d.array_len()?;
                     let mut rows = Vec::with_capacity(n.min(1 << 16));
                     for _ in 0..n {
-                        d.array(2)?;
+                        let deletion = match d.array_len()? {
+                            2 => false,
+                            3 => true,
+                            _ => return Err(bad("a pending row")),
+                        };
                         let group: [u8; 16] = d.bytes_exact()?;
                         let s = d.uint()?;
-                        if !fits(s) {
-                            return Err(bad("seq in range"));
+                        if !fits(s) || deletion && d.uint()? != 1 {
+                            return Err(bad("a pending row"));
                         }
-                        rows.push((group, s));
+                        rows.push((group, s, deletion));
                     }
                     Ok((seq, rows))
                 });
@@ -1029,11 +1041,15 @@ impl ClientCore {
                 if seq != chunk_seq {
                     return Ok(Err(input("no chunk was built at this chunk_seq")));
                 }
+                // A row is confirmed only in the state its entry carried: a content entry's row
+                // deleted during the upload stays un-archived, so its deletion goes in the next
+                // chunk (ruling R55).
                 let mut stmt = c.prepare(
-                    "UPDATE app_messages SET archived = 1 WHERE group_id = ?1 AND seq = ?2",
+                    "UPDATE app_messages SET archived = 1 WHERE group_id = ?1 AND seq = ?2 \
+                     AND status = CASE WHEN ?3 THEN 2 ELSE 0 END",
                 )?;
-                for (group, s) in &rows {
-                    stmt.execute(rusqlite::params![group.as_slice(), *s as i64])?;
+                for (group, s, deletion) in &rows {
+                    stmt.execute(rusqlite::params![group.as_slice(), *s as i64, *deletion])?;
                 }
                 schema::meta_del(c, PENDING)?;
                 Ok(Ok(()))

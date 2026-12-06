@@ -147,8 +147,20 @@ fn stored_kind(
 fn refold_deleted(
     c: &rusqlite::Connection,
     id: &[u8; 16],
+    seq: u64,
     stored: Option<StoredKind>,
 ) -> Result<(), StorageError> {
+    // A deleted message drops its author's edits (protocol/04 § Semantics). They are marked
+    // deleted and un-archived when an archived copy carried their body, so the drop travels in
+    // the archive as deletion entries (ruling R55).
+    if let Some((Some(0), Some(msg_id), _, Some(author), _)) = stored.as_ref() {
+        c.execute(
+            "UPDATE app_messages SET status=2,body='',envelope=NULL,reason='', \
+             archived=CASE WHEN status=2 THEN archived ELSE 0 END \
+             WHERE group_id=?1 AND reply_to=?2 AND type=1 AND sender_user=?3 AND seq>?4",
+            params![id.as_slice(), msg_id.as_slice(), author.as_slice(), seq as i64],
+        )?;
+    }
     if let Some((ty, msg_id, reply_to, _, _)) = stored
         && let Some(target) = fold::target_of(ty, msg_id, reply_to)
     {
@@ -213,7 +225,7 @@ fn apply_message(
                 "DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2",
                 params![id.as_slice(), row.seq as i64],
             )?;
-            refold_deleted(c, id, stored)?;
+            refold_deleted(c, id, row.seq, stored)?;
             super::search::index_fold(c, id, row.seq)?;
             return Ok((true, false));
         }
@@ -712,7 +724,7 @@ impl ClientCore {
                 super::bot_events::suppress_source(c, id, seq_i)?;
             }
             c.execute("DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2", params![id.as_slice(), seq_i])?;
-            if changed == 1 { refold_deleted(c, id, stored)?; }
+            if changed == 1 { refold_deleted(c, id, seq, stored)?; }
             if changed == 1 { super::search::index_fold(c,id,seq)?; }
             let proposals = c.query_row("SELECT COUNT(*) FROM app_proposals WHERE group_id=?1", [id.as_slice()], |r| r.get(0))?;
             Ok((changed, proposals))

@@ -2225,3 +2225,73 @@ fn a_deletion_entry_never_touches_a_live_row() {
     assert_eq!(import(&mut b, &deletion, &deletion_blob), (0, 1, 0, None));
     assert_eq!(held_row(&b, &GROUP, 1), before, "live wins");
 }
+
+/// Fix round 3: a row deleted between the build and its confirmation is not marked archived, so
+/// its deletion goes in the next chunk.
+#[test]
+fn a_deletion_during_the_upload_is_not_lost() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    let key = kb(&rk);
+    add_group(&a);
+    let first = env(1, EnvelopeType::Message, None, "first comet");
+    put_message(&a, &GROUP, 1, (PEER, PEER_DEVICE), &first, 0, None);
+    let (seq, stored) = built(
+        &a.core
+            .archive_chunk_build(4 << 20)
+            .expect("build")
+            .expect("a chunk"),
+    );
+    a.core.message_deleted(&GROUP, 1).expect("op 21");
+    let mut w = Writer::new();
+    w.list.push((a.device, seq, sha256(&stored)));
+    w.publish(&mut a);
+    a.core.archive_chunk_uploaded(seq).expect("uploaded");
+    let (stored, _) = w.chunk(&mut a);
+    let entries = last_entries(&a, &key, &w, &stored);
+    assert_eq!(
+        entries
+            .iter()
+            .map(|e| (e.seq, e.envelope.clone()))
+            .collect::<Vec<_>>(),
+        [(1, None)],
+        "the deletion entry"
+    );
+    assert_eq!(a.core.archive_chunk_build(4 << 20).expect("build"), None);
+}
+
+/// Fix round 3: a server-only deletion drops the author's edits, and that drop travels: a restorer
+/// keeps no edit envelope at rest.
+#[test]
+fn a_deleted_message_s_edits_do_not_survive_on_a_restorer() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let sender = (PEER, PEER_DEVICE);
+    let first = env(1, EnvelopeType::Message, None, "first comet");
+    let edit = env(2, EnvelopeType::Edit, Some(1), "edited comet");
+    put_message(&a, &GROUP, 1, sender, &first, 0, None);
+    put_message(&a, &GROUP, 2, sender, &edit, 0, None);
+    let mut w = Writer::new();
+    let (content, content_blob) = w.chunk(&mut a);
+    a.core.message_deleted(&GROUP, 1).expect("op 21");
+    let (deletion, deletion_blob) = w.chunk(&mut a);
+    let mut b = restorer(&a, &rk, &w);
+    assert_eq!(import(&mut b, &content, &content_blob), (2, 0, 0, None));
+    assert_eq!(import(&mut b, &deletion, &deletion_blob), (2, 0, 0, None));
+    let at_rest: (i64, Option<Vec<u8>>) = b
+        .probe
+        .lock()
+        .expect("lock")
+        .query_row(
+            "SELECT status, envelope FROM app_messages WHERE group_id = ?1 AND seq = 2",
+            [GROUP.as_slice()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("the edit row");
+    assert_eq!(at_rest, (2, None), "no edit envelope at rest");
+    assert_eq!(
+        b.core
+            .search(2, None, "edited comet", None, 50)
+            .expect("search"),
+        [0x80]
+    );
+}
