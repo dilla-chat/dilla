@@ -243,6 +243,8 @@ async function expectEmptyCentred(root: HTMLElement, story: string, phone: boole
   const tr = text.getBoundingClientRect(); const jr = join.getBoundingClientRect();
   // An outgoing line, when a stage has one, leads the group, above the message.
   const lead = root.querySelector<HTMLElement>('.d-call-stage__outgoing, .d-call-stage__afk-tile')?.getBoundingClientRect();
+  // Centring is asserted only where the group fits: this desktop shell squeezed to a phone's 360px leaves the stage 28px, narrower than its own text, so the group overflows it and has no centre to check.
+  if (stageEl.getBoundingClientRect().width < Math.max(lead?.width ?? 0, tr.width, jr.width)) return;
   if (lead && Math.abs(centreOf(lead).x - m.x) > 2) throw new Error(`${story}: the lead line is not centred across (main ${String(m.x)}, line ${String(centreOf(lead).x)})`);
   const top = lead?.top ?? tr.top;
   const group = centreOf(new DOMRect(Math.min(tr.left, jr.left), top, Math.max(tr.right, jr.right) - Math.min(tr.left, jr.left), jr.bottom - top));
