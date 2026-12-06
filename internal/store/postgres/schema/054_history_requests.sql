@@ -55,3 +55,16 @@ CREATE TABLE history_requests (
 );
 CREATE INDEX history_requests_by_join ON history_requests(group_id, join_epoch);
 CREATE INDEX history_requests_by_state ON history_requests(state, channel_id);
+-- One row per claim taken (Task 20 fix round 1, M4): what a sharer's daily share count reads. A
+-- lapsed claim reopens its request and clears the request's claim columns; its row here stays, so
+-- churning claims still counts. The sweep prunes rows older than two days.
+CREATE TABLE history_claims (
+  request_id      BYTEA  NOT NULL CHECK (octet_length(request_id) = 16)
+                         REFERENCES history_requests(request_id) ON DELETE CASCADE,
+  channel_id      BYTEA  NOT NULL CHECK (octet_length(channel_id) = 16),
+  claimant_user   BYTEA  NOT NULL CHECK (octet_length(claimant_user) = 16),
+  claimant_device BYTEA  NOT NULL CHECK (octet_length(claimant_device) = 16),
+  claimed         BIGINT NOT NULL,
+  PRIMARY KEY (request_id, claimant_device, claimed)
+);
+CREATE INDEX history_claims_by_sharer ON history_claims(channel_id, claimant_user, claimed);

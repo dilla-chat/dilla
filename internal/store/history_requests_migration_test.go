@@ -120,6 +120,9 @@ func TestHistoryRequestsMigrationUpDownUp(t *testing.T) {
 			if exec(`SELECT 1 FROM channel_history_policy`) == nil {
 				t.Fatal("channel_history_policy exists before 00061")
 			}
+			if exec(`SELECT 1 FROM history_claims`) == nil {
+				t.Fatal("history_claims exists before 00061")
+			}
 			if exec(`SELECT 1 FROM history_requests`) == nil {
 				t.Fatal("history_requests exists before 00061")
 			}
@@ -245,6 +248,9 @@ func TestHistoryRequestsMigrationUpDownUp(t *testing.T) {
 			}
 			if exec(`SELECT 1 FROM channel_history_policy`) == nil {
 				t.Fatal("channel_history_policy survived the rollback")
+			}
+			if exec(`SELECT 1 FROM history_claims`) == nil {
+				t.Fatal("history_claims survived the rollback")
 			}
 			if exec(`SELECT 1 FROM history_requests`) == nil {
 				t.Fatal("history_requests survived the rollback")

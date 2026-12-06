@@ -382,6 +382,14 @@ type ForkReports struct {
 	Created        int64
 }
 
+type HistoryClaims struct {
+	RequestID      id.ID
+	ChannelID      id.ID
+	ClaimantUser   id.ID
+	ClaimantDevice id.ID
+	Claimed        int64
+}
+
 type HistoryRequests struct {
 	RequestID       id.ID
 	ChannelID       id.ID

@@ -65,6 +65,41 @@ func (q *Queries) CountLiveHistoryClaims(ctx context.Context, arg CountLiveHisto
 	return i, err
 }
 
+const countMembershipHistoryRequests = `-- name: CountMembershipHistoryRequests :one
+SELECT COUNT(*) FROM history_requests
+WHERE channel_id = $1 AND joiner_user = $2
+  AND membership_added = $3
+`
+
+type CountMembershipHistoryRequestsParams struct {
+	ChannelID       id.ID
+	JoinerUser      id.ID
+	MembershipAdded int64
+}
+
+func (q *Queries) CountMembershipHistoryRequests(ctx context.Context, arg CountMembershipHistoryRequestsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countMembershipHistoryRequests, arg.ChannelID, arg.JoinerUser, arg.MembershipAdded)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const expireChannelHistoryRequests = `-- name: ExpireChannelHistoryRequests :execrows
+UPDATE history_requests SET state = 3 WHERE channel_id = $1 AND state IN (0, 1)
+`
+
+type ExpireChannelHistoryRequestsParams struct {
+	ChannelID id.ID
+}
+
+func (q *Queries) ExpireChannelHistoryRequests(ctx context.Context, arg ExpireChannelHistoryRequestsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, expireChannelHistoryRequests, arg.ChannelID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const expireHistoryRequest = `-- name: ExpireHistoryRequest :execrows
 UPDATE history_requests SET state = 3 WHERE request_id = $1 AND state IN (0, 1)
 `
@@ -170,17 +205,21 @@ func (q *Queries) GetHistoryRequest(ctx context.Context, arg GetHistoryRequestPa
 }
 
 const historyShareUsage = `-- name: HistoryShareUsage :one
-SELECT COUNT(*) AS shares, CAST(COALESCE(SUM(parts_bytes), 0) AS BIGINT) AS bytes,
-       CAST(COALESCE(MIN(claimed), 0) AS BIGINT) AS oldest
-FROM history_requests
-WHERE channel_id = $1 AND claimant_user = $2 AND state IN (1, 2)
-  AND claimed >= $3
+SELECT CAST((SELECT COUNT(*) FROM history_claims c
+             WHERE c.channel_id = $1 AND c.claimant_user = $2
+               AND c.claimed >= $3) AS BIGINT) AS shares,
+       CAST((SELECT COALESCE(SUM(r.parts_bytes), 0) FROM history_requests r
+             WHERE r.channel_id = $1 AND r.claimant_user = $2
+               AND r.state = 2 AND r.claimed >= $3) AS BIGINT) AS bytes,
+       CAST((SELECT COALESCE(MIN(c.claimed), 0) FROM history_claims c
+             WHERE c.channel_id = $1 AND c.claimant_user = $2
+               AND c.claimed >= $3) AS BIGINT) AS oldest
 `
 
 type HistoryShareUsageParams struct {
 	ChannelID    id.ID
-	ClaimantUser *id.ID
-	Since        sql.NullInt64
+	ClaimantUser id.ID
+	Since        int64
 }
 
 type HistoryShareUsageRow struct {
@@ -342,6 +381,46 @@ func (q *Queries) ListPendingHistoryRequests(ctx context.Context, arg ListPendin
 		return nil, err
 	}
 	return items, nil
+}
+
+const pruneHistoryClaims = `-- name: PruneHistoryClaims :execrows
+DELETE FROM history_claims WHERE claimed < $1
+`
+
+type PruneHistoryClaimsParams struct {
+	Before int64
+}
+
+func (q *Queries) PruneHistoryClaims(ctx context.Context, arg PruneHistoryClaimsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, pruneHistoryClaims, arg.Before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const putHistoryClaim = `-- name: PutHistoryClaim :exec
+INSERT INTO history_claims (request_id, channel_id, claimant_user, claimant_device, claimed)
+VALUES ($1, $2, $3, $4, $5)
+`
+
+type PutHistoryClaimParams struct {
+	RequestID      id.ID
+	ChannelID      id.ID
+	ClaimantUser   id.ID
+	ClaimantDevice id.ID
+	Claimed        int64
+}
+
+func (q *Queries) PutHistoryClaim(ctx context.Context, arg PutHistoryClaimParams) error {
+	_, err := q.db.ExecContext(ctx, putHistoryClaim,
+		arg.RequestID,
+		arg.ChannelID,
+		arg.ClaimantUser,
+		arg.ClaimantDevice,
+		arg.Claimed,
+	)
+	return err
 }
 
 const putHistoryRequest = `-- name: PutHistoryRequest :execrows

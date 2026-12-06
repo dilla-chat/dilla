@@ -84,9 +84,7 @@ func (r *Repo) CountLiveHistoryClaims(ctx context.Context, channelID id.ID, now 
 }
 
 func (r *Repo) HistoryShareUsage(ctx context.Context, channelID, user id.ID, since int64) (store.HistoryShareUsage, error) {
-	row, err := r.r.HistoryShareUsage(ctx, pgdb.HistoryShareUsageParams{
-		ChannelID: channelID, ClaimantUser: &user, Since: sql.NullInt64{Int64: since, Valid: true},
-	})
+	row, err := r.r.HistoryShareUsage(ctx, pgdb.HistoryShareUsageParams{ChannelID: channelID, ClaimantUser: user, Since: since})
 	if err != nil {
 		return store.HistoryShareUsage{}, wrap(err)
 	}
@@ -145,4 +143,35 @@ func historyRequestRow(row pgdb.HistoryRequests) store.HistoryRequestRow {
 		out.PartsBytes = &v
 	}
 	return out
+}
+
+func (r *Repo) LockHistoryChannel(ctx context.Context, channelID id.ID) error {
+	if !r.inTx {
+		return sql.ErrTxDone
+	}
+	var locked id.ID
+	return wrap(r.tx.QueryRowContext(ctx, `SELECT id FROM channels WHERE id = $1 FOR NO KEY UPDATE`, channelID).Scan(&locked))
+}
+
+func (r *Repo) PutHistoryClaim(ctx context.Context, requestID, channelID, user, device id.ID, claimed int64) error {
+	return wrap(r.w.PutHistoryClaim(ctx, pgdb.PutHistoryClaimParams{
+		RequestID: requestID, ChannelID: channelID, ClaimantUser: user, ClaimantDevice: device, Claimed: claimed,
+	}))
+}
+
+func (r *Repo) PruneHistoryClaims(ctx context.Context, before int64) (int64, error) {
+	n, err := r.w.PruneHistoryClaims(ctx, pgdb.PruneHistoryClaimsParams{Before: before})
+	return n, wrap(err)
+}
+
+func (r *Repo) CountMembershipHistoryRequests(ctx context.Context, channelID, user id.ID, membershipAdded int64) (int64, error) {
+	n, err := r.r.CountMembershipHistoryRequests(ctx, pgdb.CountMembershipHistoryRequestsParams{
+		ChannelID: channelID, JoinerUser: user, MembershipAdded: membershipAdded,
+	})
+	return n, wrap(err)
+}
+
+func (r *Repo) ExpireChannelHistoryRequests(ctx context.Context, channelID id.ID) (int64, error) {
+	n, err := r.w.ExpireChannelHistoryRequests(ctx, pgdb.ExpireChannelHistoryRequestsParams{ChannelID: channelID})
+	return n, wrap(err)
 }

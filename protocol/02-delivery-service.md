@@ -350,17 +350,20 @@ was away is stale by definition, and the instance re-elects.
 `message.ct` is fanned out to **every** member device including the uploader's, so the per-group
 `seq` stream is dense on every device.
 
-`history_wanted` (Part C wave 4) follows the commit that added a device to a community text
-channel's text group when that commit raised a history request for it (`09` § History): the
-request is written **in the commit's transaction**, so a commit that fails raises nothing and a
-request never outlives a refused commit. A request is raised for a device the commit adds that was
-not a current member before it (a resync, a heal or a re-sent `Add` of a device that already held a
-leaf adds nobody), whose person is not a Bot and holds `view_channel` and `read_history` in the
-channel, whose device was created no later than its person gained the channel, and only when the
-channel's history policy is not `0`. At most one request exists per channel, device and
-membership. After the commit the frame goes to the connections of the channel's members who hold
-`share_history` there, never to the joiner's own; it is never replayed, and a sharer that was away
-reads `GET /v1/history/requests`. An older client ignores it (an unknown opcode).
+`history_wanted` (Part C wave 4) follows the commit that added a device to the text group of a
+community text channel, a DM or a group DM when that commit raised a history request for it (`09`
+§ History): the request is written **in the commit's transaction**, so a commit that fails raises
+nothing and a request never outlives a refused commit. A request is raised only for a device the
+commit adds that was not a current member before it (a resync, a heal or a re-sent `Add` of a
+device that already held a leaf adds nobody), of a person who did not already have the channel (no
+other device of theirs held a leaf before, and their membership is newer than the group, unless it
+is a sibling device of a membership that already raised one), who is not a Bot and holds
+`view_channel` and `read_history` there, whose device was created no later than they gained the
+channel, and only when the channel's history policy is not `0`. At most one request exists per
+channel, device and membership. After the commit the frame goes to the connections of the members
+who may answer — in a community channel those who hold `share_history` there, in a DM or group DM
+every other participant — never to the joiner's own; it is never replayed, and a member that was
+away reads `GET /v1/history/requests`. An older client ignores it (an unknown opcode).
 
 `mls.welcome` is a convenience, not the delivery: every Welcome is durably queued and served by
 `GET /v1/welcomes`. The instance sends the frame only when the Welcome blob and the welcoming

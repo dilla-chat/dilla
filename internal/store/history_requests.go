@@ -35,9 +35,24 @@ type HistoryRequests interface {
 	// CountLiveHistoryClaims answers how many claims in the channel have not lapsed at now, and the
 	// earliest of their expiries (0 with none).
 	CountLiveHistoryClaims(ctx context.Context, channelID id.ID, now int64) (int64, int64, error)
-	// HistoryShareUsage is what user claimed in the channel since `since` (claims and dones whose
-	// claim was taken then or later): how many, the bytes of the done ones, and the oldest claim.
+	// HistoryShareUsage is what user claimed in the channel since `since`: how many claims it took
+	// (history_claims, so a claim that lapsed still counts), the bytes of its done requests whose
+	// claim was taken then or later, and the oldest counted claim.
 	HistoryShareUsage(ctx context.Context, channelID, user id.ID, since int64) (HistoryShareUsage, error)
+	// LockHistoryChannel serialises the claims of one channel for the rest of the transaction: the
+	// claim's limit checks and its write are one step. It needs a transaction (SQLite's is BEGIN
+	// IMMEDIATE already, so there it only checks that).
+	LockHistoryChannel(ctx context.Context, channelID id.ID) error
+	// PutHistoryClaim records a claim taken, for the daily share count.
+	PutHistoryClaim(ctx context.Context, requestID, channelID, user, device id.ID, claimed int64) error
+	// PruneHistoryClaims deletes the claim records taken before `before`, and answers how many.
+	PruneHistoryClaims(ctx context.Context, before int64) (int64, error)
+	// CountMembershipHistoryRequests answers how many requests, in any state, the user's membership
+	// of the channel that started at membershipAdded raised.
+	CountMembershipHistoryRequests(ctx context.Context, channelID, user id.ID, membershipAdded int64) (int64, error)
+	// ExpireChannelHistoryRequests expires every open or claimed request of the channel (its history
+	// policy went to 0), and answers how many.
+	ExpireChannelHistoryRequests(ctx context.Context, channelID id.ID) (int64, error)
 	// ExpireHistoryRequest expires one open or claimed request; a done or expired one is left as is.
 	ExpireHistoryRequest(ctx context.Context, requestID id.ID) error
 	// ExpireHistoryRequests expires every open or claimed request created before `before`, and

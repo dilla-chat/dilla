@@ -40,11 +40,30 @@ FROM history_requests
 WHERE channel_id = sqlc.arg(channel_id) AND state = 1 AND claim_expires > sqlc.arg(now);
 
 -- name: HistoryShareUsage :one
-SELECT COUNT(*) AS shares, CAST(COALESCE(SUM(parts_bytes), 0) AS INTEGER) AS bytes,
-       CAST(COALESCE(MIN(claimed), 0) AS INTEGER) AS oldest
-FROM history_requests
-WHERE channel_id = sqlc.arg(channel_id) AND claimant_user = sqlc.arg(claimant_user) AND state IN (1, 2)
-  AND claimed >= sqlc.arg(since);
+SELECT CAST((SELECT COUNT(*) FROM history_claims c
+             WHERE c.channel_id = sqlc.arg(channel_id) AND c.claimant_user = sqlc.arg(claimant_user)
+               AND c.claimed >= sqlc.arg(since)) AS INTEGER) AS shares,
+       CAST((SELECT COALESCE(SUM(r.parts_bytes), 0) FROM history_requests r
+             WHERE r.channel_id = sqlc.arg(channel_id) AND r.claimant_user = sqlc.arg(claimant_user)
+               AND r.state = 2 AND r.claimed >= sqlc.arg(since)) AS INTEGER) AS bytes,
+       CAST((SELECT COALESCE(MIN(c.claimed), 0) FROM history_claims c
+             WHERE c.channel_id = sqlc.arg(channel_id) AND c.claimant_user = sqlc.arg(claimant_user)
+               AND c.claimed >= sqlc.arg(since)) AS INTEGER) AS oldest;
+
+-- name: PutHistoryClaim :exec
+INSERT INTO history_claims (request_id, channel_id, claimant_user, claimant_device, claimed)
+VALUES (sqlc.arg(request_id), sqlc.arg(channel_id), sqlc.arg(claimant_user), sqlc.arg(claimant_device), sqlc.arg(claimed));
+
+-- name: PruneHistoryClaims :execrows
+DELETE FROM history_claims WHERE claimed < sqlc.arg(before);
+
+-- name: CountMembershipHistoryRequests :one
+SELECT COUNT(*) FROM history_requests
+WHERE channel_id = sqlc.arg(channel_id) AND joiner_user = sqlc.arg(joiner_user)
+  AND membership_added = sqlc.arg(membership_added);
+
+-- name: ExpireChannelHistoryRequests :execrows
+UPDATE history_requests SET state = 3 WHERE channel_id = sqlc.arg(channel_id) AND state IN (0, 1);
 
 -- name: ExpireHistoryRequest :execrows
 UPDATE history_requests SET state = 3 WHERE request_id = sqlc.arg(request_id) AND state IN (0, 1);

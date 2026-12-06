@@ -215,6 +215,8 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			"ClaimHistoryRequest", "CountLiveHistoryClaims", "ExpireHistoryRequest", "ExpireHistoryRequests",
 			"FinishHistoryRequest", "GetChannelMemberAdded", "GetHistoryRequest", "HistoryShareUsage",
 			"ListJoinHistoryRequests", "ListOpenHistoryRequests", "ListPendingHistoryRequests", "PutHistoryRequest",
+			"LockHistoryChannel", "PutHistoryClaim", "PruneHistoryClaims", "CountMembershipHistoryRequests",
+			"ExpireChannelHistoryRequests",
 			"ReopenLapsedHistoryClaims",
 		}},
 		{"ManualWarningActions", reflect.TypeOf((*store.ManualWarningActions)(nil)).Elem(), []string{

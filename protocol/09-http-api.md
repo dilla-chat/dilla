@@ -1378,42 +1378,58 @@ other route here.
 
 ### History
 
-A device that gains an end-to-end encrypted community text channel asks the channel's members for
-its recent history (Part C wave 4). The instance raises the **history request** and picks no
-sharer: it tells the members who hold `share_history` (§ Permissions), and the first of their
-devices to claim the request seals a bundle of what it holds (`04`, envelope types 7 and 8) to
-the joiner, within the channel's history policy (§ Channels). The instance stores ids, an epoch and
-a state, never content.
+A person who gains an end-to-end encrypted text channel they did not already have asks its members
+for its recent history (Part C wave 4). The instance raises a **history request** per device and
+picks no sharer: it tells the members who may answer, and the first of their devices to claim the
+request seals a bundle of what it holds (`04`, envelope types 7 and 8) to the joiner, within the
+channel's history policy (§ Channels). The instance stores ids, an epoch and a state, never content.
+
+**Who may answer.** In a community channel, the members who hold `view_channel` and
+`share_history` (§ Permissions). In a DM or group DM, every current participant but the joiner: no
+one there holds `share_history`, and the instance cannot read the participants' opt-ins (type 8 is
+end-to-end encrypted), so the sharing client shares only when every member has opted in.
 
 **Raising.** A request is raised in the transaction of the commit that adds the device to the
 channel's text group, for each device the commit adds that was not a current member before it, when
 all of these hold (`02` § Gateway frames, op 22):
 
-- the channel is a community text channel in E2EE mode, and its history policy is not `0`;
+- the channel is a community text channel, a DM or a group DM, in E2EE mode, and its history policy
+  is not `0` (a channel with no stored policy reads `30`);
 - the device's person is not a Bot, and holds `view_channel` and `read_history` in the channel;
+- the person gained the channel with this membership. The **membership start** is the person's
+  `channel_members` row for the channel when there is one (taken no earlier than their community
+  membership), else when they joined the community. It must be no earlier than the creation of the
+  text group (someone who held the channel before its group existed already had it), and later than
+  the conversation's creation for a DM or group DM (its founding participants had it from the
+  start). And no other device of the person held a leaf of the group before the commit, unless
+  this membership already raised a request: a sibling device of the same new membership joins it;
 - the device existed when its person gained the channel: its creation is no later than the
-  person's channel membership (the `channel_members` row of a private channel, else the community
-  membership). A device added later is a new device of a member, and restores from its own archive
-  (`06`).
+  membership start. A device added later is a new device of a member, and restores from its own
+  archive (`06`).
 
-At most one request exists per channel, device and membership: a resync, a heal, a re-sent `Add`
-or a role granted to many people at once, split over several commits, raises one request per
-device and channel, and leaving the community and joining again raises a new one. A DM or group DM
-raises none: no participant holds `share_history` there.
+The commit that raises a person's first request in a community channel whose audience is derived
+from roles writes their `channel_members` row at the membership start, so a later re-derivation of
+the channel's members, which stamps a missing row with its own time, does not move it. At most one
+request exists per channel, device and membership: a resync, a heal, a re-sent `Add` or a role
+granted to many people at once, split over several commits, raises one request per device and
+channel; leaving the community and joining again, or losing a channel and regaining it, is a new
+membership and raises a new one.
 
 **States.** `0` open, `1` claimed, `2` done, `3` expired. A claim lasts
 `history.claim_seconds` (default 600); a claim that lapsed is open again, and the device that held
 it can no longer report it done. A request still open or claimed 30 days after it was raised
-expires, and so does one whose joiner left the community, lost `view_channel` or `read_history` in
-the channel, or whose channel was deleted. The instance sweeps them hourly; a claim also checks the
+expires, and so does one whose joiner no longer holds the membership it was raised for (left the
+community or the conversation, lost `view_channel` or `read_history`, or lost the channel and
+regained it), one whose channel was deleted, and every open or claimed request of a channel whose
+policy is set to `0`. The instance sweeps them hourly; a claim also checks the policy and the
 joiner first.
 
 | Method and path | Auth | Request | Response |
 |---|---|---|---|
-| `GET /v1/history/requests` | E | — | `200 [[request_id(bstr16), channel_id(bstr16), joiner_user(bstr16), joiner_device(bstr16), join_epoch(uint), depth_days(uint)]]`: at most 100 open requests (a lapsed claim's included), in channels where the caller holds `view_channel` and `share_history` and whose policy is not `0`, never the caller's own; `depth_days` is the channel's current policy, `4294967295` for all |
-| `GET /v1/history/requests/{id}` | E | — | `200 [state(uint), claimant_user(bstr16\|null), claimant_device(bstr16\|null), depth_days(uint)]`, to the joiner's own device only; every other caller, and an unknown request, is `404 E_NOT_FOUND`. A lapsed claim reads `0` with no claimant |
-| `POST /v1/history/requests/{id}/claim` | E | — | `200 [claim_expires(uint)]`, a unix second. `404 E_NOT_FOUND` for an unknown request or a channel the caller cannot view; `403 E_FORBIDDEN` without `share_history` in the channel and to the joiner; `409 E_CONFLICT` when another device holds a live claim, or the request is done or expired (one whose joiner lost the channel expires here); `429 E_RATE_LIMITED` with `retry_after_ms` when the channel already has `history.max_claims_per_channel` (default 2) live claims, the wait until the first lapses, or when the caller's claims in the channel over the last 24 hours reach `history.shares_per_day` (default 20) or the bytes it reported done reach `history.share_bytes_per_day` (default 256 MiB), the wait until its oldest counted claim is a day old. Of two racing claims exactly one is answered `200` |
-| `POST /v1/history/requests/{id}/done` | E | `[parts_bytes(uint)]`: the bytes of the bundle the claimant sent | `204`, from the claimant device of a live claim. `403 E_FORBIDDEN` from any other device or without `share_history`; `409 E_CONFLICT` when the request is done or expired, or the caller's claim lapsed; `400 E_INVALID_REQUEST` for any other body |
+| `GET /v1/history/requests` | E | — | `200 [[request_id(bstr16), channel_id(bstr16), joiner_user(bstr16), joiner_device(bstr16), join_epoch(uint), depth_days(uint)]]`: at most 100 open requests (a lapsed claim's included), in channels the caller may answer (above) and whose policy is not `0`, never the caller's own; `depth_days` is the channel's current policy, `4294967295` for all |
+| `GET /v1/history/requests/{id}` | E | — | `200 [state(uint), claimant_user(bstr16\|null), claimant_device(bstr16\|null), depth_days(uint)]`, to the joiner's own device only, while the joiner holds the membership it was raised for; every other caller, and an unknown request, is `404 E_NOT_FOUND`. A lapsed claim reads `0` with no claimant |
+| `POST /v1/history/requests/{id}/claim` | E | — | `200 [claim_expires(uint)]`, a unix second. `404 E_NOT_FOUND` for an unknown request or a channel the caller cannot view; `403 E_FORBIDDEN` to a caller who may not answer it (above) and to the joiner; `409 E_CONFLICT` when another device holds a live claim, or the request is done or expired, or the channel's policy is `0` or the joiner no longer holds the membership (both expire it here); `429 E_RATE_LIMITED` with `retry_after_ms` when the channel already has `history.max_claims_per_channel` (default 2) live claims, the wait until the first lapses, or when the claims the caller took in the channel over the last 24 hours, a lapsed claim's included, reach `history.shares_per_day` (default 20) or the bytes it reported done reach `history.share_bytes_per_day` (default 256 MiB), the wait until its oldest counted claim is a day old. The limits and the claim are one step: of racing claims exactly one is answered `200`, and concurrent claims never pass a limit |
+| `POST /v1/history/requests/{id}/done` | E | `[parts_bytes(uint)]`: the bytes of the bundle the claimant sent | `204`, from the claimant device of a live claim. `403 E_FORBIDDEN` from any other device or a caller who may not answer it; `409 E_CONFLICT` when the request is done or expired, or the caller's claim lapsed; `400 E_INVALID_REQUEST` for any other body |
 
 A sharer that was not connected when op 22 went out reads `GET /v1/history/requests` after its next
 `ready`. The joiner's device learns its request id from the bundle (`04`, the bundle's

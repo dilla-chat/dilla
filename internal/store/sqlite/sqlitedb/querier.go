@@ -51,6 +51,7 @@ type Querier interface {
 	// groups, whose rows the closed-group void clears. Old open-group rows cannot be committed.
 	CountLiveInstanceProposals(ctx context.Context) ([]CountLiveInstanceProposalsRow, error)
 	CountLoginFailures(ctx context.Context, arg CountLoginFailuresParams) (int64, error)
+	CountMembershipHistoryRequests(ctx context.Context, arg CountMembershipHistoryRequestsParams) (int64, error)
 	CountOpenDiscoverableLogins(ctx context.Context, arg CountOpenDiscoverableLoginsParams) (int64, error)
 	CountOpenUserCeremonies(ctx context.Context, arg CountOpenUserCeremoniesParams) (int64, error)
 	CountPendingJoins(ctx context.Context, arg CountPendingJoinsParams) (int64, error)
@@ -144,6 +145,7 @@ type Querier interface {
 	EndVoiceSession(ctx context.Context, arg EndVoiceSessionParams) (int64, error)
 	EvictOldestDiscoverableLogins(ctx context.Context, arg EvictOldestDiscoverableLoginsParams) (int64, error)
 	EvictOldestUserCeremonies(ctx context.Context, arg EvictOldestUserCeremoniesParams) (int64, error)
+	ExpireChannelHistoryRequests(ctx context.Context, arg ExpireChannelHistoryRequestsParams) (int64, error)
 	ExpireHistoryRequest(ctx context.Context, arg ExpireHistoryRequestParams) (int64, error)
 	ExpireHistoryRequests(ctx context.Context, arg ExpireHistoryRequestsParams) (int64, error)
 	FinalizeBotDeviceCredential(ctx context.Context, arg FinalizeBotDeviceCredentialParams) (int64, error)
@@ -386,6 +388,7 @@ type Querier interface {
 	PruneAppMessages(ctx context.Context, arg PruneAppMessagesParams) (int64, error)
 	PruneCeremonies(ctx context.Context, arg PruneCeremoniesParams) (int64, error)
 	PruneHandshakes(ctx context.Context, arg PruneHandshakesParams) (int64, error)
+	PruneHistoryClaims(ctx context.Context, arg PruneHistoryClaimsParams) (int64, error)
 	PruneSessions(ctx context.Context, arg PruneSessionsParams) (int64, error)
 	PruneWelcomes(ctx context.Context, arg PruneWelcomesParams) (int64, error)
 	PurgeAllKeyPackages(ctx context.Context) (int64, error)
@@ -422,6 +425,7 @@ type Querier interface {
 	PutFingerprint(ctx context.Context, arg PutFingerprintParams) error
 	PutForkReport(ctx context.Context, arg PutForkReportParams) error
 	PutGroupState(ctx context.Context, arg PutGroupStateParams) error
+	PutHistoryClaim(ctx context.Context, arg PutHistoryClaimParams) error
 	PutHistoryRequest(ctx context.Context, arg PutHistoryRequestParams) (int64, error)
 	PutInviteSignup(ctx context.Context, arg PutInviteSignupParams) error
 	PutKeyPackage(ctx context.Context, arg PutKeyPackageParams) error

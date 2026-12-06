@@ -214,6 +214,9 @@ func TestHistoryClaimCountsAndShareUsage(t *testing.T) {
 				if ok, err := repo.ClaimHistoryRequest(ctx, r.RequestID, user, device, now, expires); err != nil || !ok {
 					t.Fatalf("claim = %v, %v", ok, err)
 				}
+				if err := repo.PutHistoryClaim(ctx, r.RequestID, f.channel, user, device, now); err != nil {
+					t.Fatalf("PutHistoryClaim: %v", err)
+				}
 			}
 			claim(rs[0], f.alice, aliceDevice, 1000, 1600)
 			claim(rs[1], f.alice, aliceDevice, 1100, 1700)
@@ -240,6 +243,39 @@ func TestHistoryClaimCountsAndShareUsage(t *testing.T) {
 			}
 			if u, err := repo.HistoryShareUsage(ctx, f.channel, id.New(), 0); err != nil || u != (store.HistoryShareUsage{}) {
 				t.Fatalf("a stranger's usage = %+v, %v; want none", u, err)
+			}
+			// M4: a claim that lapses and is reopened still counts toward its claimant's shares.
+			if n, err := repo.ReopenLapsedHistoryClaims(ctx, 1600); err != nil || n != 1 {
+				t.Fatalf("reopen = %d, %v; want alice's first claim", n, err)
+			}
+			if u, err := repo.HistoryShareUsage(ctx, f.channel, f.alice, 0); err != nil || u.Shares != 2 || u.Oldest != 1000 {
+				t.Fatalf("alice's usage after her claim lapsed = %+v, %v; want still 2 shares from 1000", u, err)
+			}
+			if n, err := repo.PruneHistoryClaims(ctx, 1100); err != nil || n != 1 {
+				t.Fatalf("PruneHistoryClaims(1100) = %d, %v; want the claim at 1000", n, err)
+			}
+			if u, err := repo.HistoryShareUsage(ctx, f.channel, f.alice, 0); err != nil || u.Shares != 1 || u.Oldest != 1100 {
+				t.Fatalf("alice's usage after the prune = %+v, %v", u, err)
+			}
+			// The membership count is any state; the channel expiry takes only open and claimed ones.
+			if n, err := repo.CountMembershipHistoryRequests(ctx, f.channel, f.joiner, 101); err != nil || n != 1 {
+				t.Fatalf("CountMembershipHistoryRequests = %d, %v; want 1", n, err)
+			}
+			if n, err := repo.CountMembershipHistoryRequests(ctx, f.channel, f.joiner, 99); err != nil || n != 0 {
+				t.Fatalf("CountMembershipHistoryRequests of another membership = %d, %v", n, err)
+			}
+			if n, err := repo.ExpireChannelHistoryRequests(ctx, f.channel); err != nil || n != 3 {
+				t.Fatalf("ExpireChannelHistoryRequests = %d, %v; want the three not done", n, err)
+			}
+			if got := mustGetRequest(ctx, t, repo, rs[1].RequestID); got.State != store.HistoryRequestDone {
+				t.Fatalf("the done request was expired: %d", got.State)
+			}
+			// The channel lock needs a transaction, and takes one.
+			if err := repo.LockHistoryChannel(ctx, f.channel); err == nil {
+				t.Fatal("LockHistoryChannel outside a transaction succeeded")
+			}
+			if err := repo.Tx(ctx, func(tx store.Repository) error { return tx.LockHistoryChannel(ctx, f.channel) }); err != nil {
+				t.Fatalf("LockHistoryChannel in a transaction: %v", err)
 			}
 		})
 	}

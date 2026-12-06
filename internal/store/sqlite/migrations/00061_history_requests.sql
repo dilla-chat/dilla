@@ -80,11 +80,25 @@ CREATE TABLE history_requests (
 ) STRICT;
 CREATE INDEX history_requests_by_join ON history_requests(group_id, join_epoch);
 CREATE INDEX history_requests_by_state ON history_requests(state, channel_id);
+-- One row per claim taken (Task 20 fix round 1, M4): what a sharer's daily share count reads. A
+-- lapsed claim reopens its request and clears the request's claim columns; its row here stays, so
+-- churning claims still counts. The sweep prunes rows older than two days.
+CREATE TABLE history_claims (
+  request_id      BLOB    NOT NULL CHECK (length(request_id) = 16)
+                          REFERENCES history_requests(request_id) ON DELETE CASCADE,
+  channel_id      BLOB    NOT NULL CHECK (length(channel_id) = 16),
+  claimant_user   BLOB    NOT NULL CHECK (length(claimant_user) = 16),
+  claimant_device BLOB    NOT NULL CHECK (length(claimant_device) = 16),
+  claimed         INTEGER NOT NULL,
+  PRIMARY KEY (request_id, claimant_device, claimed)
+) STRICT;
+CREATE INDEX history_claims_by_sharer ON history_claims(channel_id, claimant_user, claimed);
 -- ==== end of tasks 19 and 20's Up ====
 
 -- +goose Down
 -- ==== Part C wave 4, task 19: back to class 0 and 1 and wire 6 ====
 -- Task 20: the history requests go first; they reference channels, nothing references them.
+DROP TABLE history_claims;
 DROP TABLE history_requests;
 DROP TABLE channel_history_policy;
 -- A 00060 binary knows no class 2, and an alpha.12 core refuses such a row: the history envelopes

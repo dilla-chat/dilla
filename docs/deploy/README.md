@@ -1301,7 +1301,8 @@ nothing on the server: new archive writes are refused until the devices have del
 
 When someone gains an end-to-end encrypted channel, the members who hold the **Share history**
 permission (owners and administrators by default) are asked to send them its recent history; one of
-their devices does it. The instance only coordinates: it never sees the history. Four
+their devices does it. Someone added to a group DM is asked about by the other participants, and
+history flows only when every participant has opted in. The instance only coordinates: it never sees the history. Four
 `dilla.toml` keys in a `[history]` table bound the work, and each must be at least 1:
 
 | key | default | bounds |

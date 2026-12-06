@@ -54,9 +54,10 @@ const (
 	OpMessageDeleted  Op = 21
 	// OpHistoryWanted is history_wanted (Part C wave 4): [request_id, channel_id, joiner_user,
 	// joiner_device, join_epoch], after the commit that added a newcomer's device to a channel's text
-	// group raised a history request, to the connections of the channel's other members who hold
-	// share_history. It names no group in element 2 and is never replayed: a sharer that missed it
-	// reads GET /v1/history/requests.
+	// group raised a history request, to the connections of the members who may answer it (those who
+	// hold share_history in a community channel, the other participants of a DM or group DM). It
+	// names no group in element 2 and is never replayed: a sharer that missed it reads
+	// GET /v1/history/requests.
 	OpHistoryWanted Op = 22
 
 	OpMessagePlain Op = 32

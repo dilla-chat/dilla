@@ -9,7 +9,6 @@ package api_test
 
 import (
 	"context"
-	"log/slog"
 	"net/http"
 	"slices"
 	"sync"
@@ -62,23 +61,7 @@ type historyEnv struct {
 
 func newHistoryEnv(t *testing.T, limits api.HistoryLimits) *historyEnv {
 	t.Helper()
-	e := newEnv(t)
-	log := slog.New(slog.DiscardHandler)
-	api.NewCommunities(e.Repo, e.DS, e.Clk, log).Register(e.Mux)
-	api.NewChannels(e.Repo, e.DS, e.Clk, 10, log).Register(e.Mux)
-	api.NewRoles(e.Repo, e.Clk, "dilla.example", log).WithDS(e.DS).Register(e.Mux)
-	x := &historyEnv{env: e, t: t, gw: &historyGW{}}
-	x.h = api.NewHistoryRequests(e.Repo, x.gw, e.Clk, limits, log)
-	x.h.Register(e.Mux)
-	x.owner, x.ownerTok = e.NewUser("owner")
-	x.cid = createCommunity(t, e, x.ownerTok)
-	ch, _, status := newChannel(t, e, x.cid, x.ownerTok, 0, 0, 0, "allmänt")
-	if status != http.StatusCreated {
-		t.Fatalf("create channel = %d", status)
-	}
-	x.ch = ch
-	x.group = seedTextGroup(t, e, ch, x.cid)
-	return x
+	return newHistoryEnvOn(t, nil, limits)
 }
 
 // member creates a user with one device and joins it to the community.
@@ -111,30 +94,67 @@ func (x *historyEnv) grantRole(user id.ID, name string, position uint64, allow a
 	return role
 }
 
-// commit is one accepted commit of the group at epoch adding devices: JoinedTx in its transaction,
-// then JoinsCommitted, as the delivery service calls them.
+// commit is one accepted commit of the group at epoch adding devices, as the delivery service makes
+// it: the devices' leaves are written to mls_members (a device that already holds one keeps it),
+// then JoinedTx runs in the same transaction, then JoinsCommitted after it. Every named device is
+// handed to JoinedTx, even one that already held a leaf: the worst case of a re-sent Add.
 func (x *historyEnv) commit(group id.ID, epoch uint64, devices ...id.ID) {
+	x.t.Helper()
+	x.commitWith(group, epoch, true, devices...)
+}
+
+// seedLeaf gives devices leaves of the group with no JoinedTx: members from before Task 20.
+func (x *historyEnv) seedLeaf(group id.ID, devices ...id.ID) {
+	x.t.Helper()
+	x.commitWith(group, 0, false, devices...)
+}
+
+func (x *historyEnv) commitWith(group id.ID, epoch uint64, observe bool, devices ...id.ID) {
 	x.t.Helper()
 	ctx := context.Background()
 	g, err := x.Repo.GetGroup(ctx, group)
 	if err != nil {
 		x.t.Fatalf("GetGroup: %v", err)
 	}
-	rows := make([]store.MemberRow, 0, len(devices))
-	for i, d := range devices {
-		dev, err := x.Repo.GetDevice(ctx, d)
-		if err != nil {
-			x.t.Fatalf("GetDevice: %v", err)
-		}
-		rows = append(rows, store.MemberRow{GroupID: group, LeafIndex: uint32(10 + i), UserID: dev.UserID, DeviceID: d,
-			SignatureKey: make([]byte, 32), AddedEpoch: epoch})
-	}
 	if err := x.Repo.Tx(ctx, func(tx store.Repository) error {
+		members, err := tx.ListMembers(ctx, group)
+		if err != nil {
+			return err
+		}
+		held := map[id.ID]bool{}
+		next := uint32(0)
+		for _, m := range members {
+			held[m.DeviceID] = true
+			next = max(next, m.LeafIndex+1)
+		}
+		rows := make([]store.MemberRow, 0, len(devices))
+		for _, d := range devices {
+			dev, err := tx.GetDevice(ctx, d)
+			if err != nil {
+				return err
+			}
+			row := store.MemberRow{GroupID: group, LeafIndex: next, UserID: dev.UserID, DeviceID: d,
+				SignatureKey: make([]byte, 32), AddedEpoch: epoch}
+			rows = append(rows, row)
+			if !held[d] {
+				held[d] = true
+				members = append(members, row)
+				next++
+			}
+		}
+		if err := tx.ReplaceMembers(ctx, group, epoch, members); err != nil {
+			return err
+		}
+		if !observe {
+			return nil
+		}
 		return x.h.JoinedTx(ctx, tx, g, epoch, rows)
 	}); err != nil {
-		x.t.Fatalf("JoinedTx: %v", err)
+		x.t.Fatalf("commit: %v", err)
 	}
-	x.h.JoinsCommitted(ctx, g, epoch)
+	if observe {
+		x.h.JoinsCommitted(ctx, g, epoch)
+	}
 }
 
 // requests answers every pending (open or claimed) request.

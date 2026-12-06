@@ -113,6 +113,13 @@ func (c *Channels) putHistoryPolicy(w http.ResponseWriter, r *http.Request) {
 		if err := tx.SetChannelHistoryPolicy(r.Context(), current.ID, depth, s.UserID, now); err != nil {
 			return err
 		}
+		if depth == 0 {
+			// History off: the channel's open and claimed history requests are no longer wanted
+			// (protocol/09 § History).
+			if _, err := tx.ExpireChannelHistoryRequests(r.Context(), current.ID); err != nil {
+				return err
+			}
+		}
 		return tx.Audit(r.Context(), store.AuditRow{
 			Actor: &s.UserID, Action: "channel.update", Target: current.ID.String(),
 			Detail: "history.depth:" + strconv.FormatInt(depth, 10), At: now,
