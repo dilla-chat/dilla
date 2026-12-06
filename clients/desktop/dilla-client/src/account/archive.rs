@@ -10,8 +10,10 @@
 //!    never merged: this device rewrites its held list over it (a restage). Any other refusal stops the pass: nothing
 //!    is ever written over a copy this device could not open.
 //! 2. At most one chunk a tick, and only when one is due (ruling R59, protocol/06 § Archive): 1 MiB ([`MAX_PLAIN`]) of
-//!    new entries waits (`archive_pending_bytes`), or [`DAY`] passed since the writer first saw a new entry after its
-//!    previous upload (ruling R62: the instance learns when activity resumed only to the day). That time is kept in
+//!    new entries waits (`archive_pending_bytes`), or at this device's daily slot (ruling R63: a fixed second of the UTC
+//!    day derived locally from the device id, never sent), the first slot at least [`DAY`] after the first new entry
+//!    the writer saw since its previous upload (R62). A slot upload tells the instance only that a new entry came at
+//!    some point in the one to two days before it. That time is kept in
 //!    the data directory ([`WRITER_FILE`]), so a restart does not reset it. A due chunk: `archive_chunk_build` (at most [`MAX_PLAIN`] of entries),
 //!    `PUT /v1/backups/2/{seq}`.
 //! 3. The manifest with the chunk added (the held list, every other device's entries as held), sealed at the served
@@ -379,6 +381,27 @@ pub struct Writer {
     sweep: bool,
     /// This device's chunks were dropped for a `507` since its last upload landed: another `507` stops it.
     quota_dropped: bool,
+    /// This device's daily slot, seconds into the UTC day ([`daily_slot`]): the only time the day trigger fires.
+    slot: u64,
+}
+
+/// Ruling R63: this device's daily slot, a fixed second of the UTC day derived locally from its device id (a hash, mod
+/// a day). Never sent: the instance sees only that chunks of the day trigger go up at one second of the day.
+pub fn daily_slot(device: &[u8; 16]) -> u64 {
+    let mut input = b"dilla archive slot".to_vec();
+    input.extend_from_slice(device);
+    let h = sha256(&input);
+    u64::from_be_bytes(h[..8].try_into().unwrap_or([0; 8])) % DAY
+}
+
+/// The first second at or after `t` that is `slot` seconds into a UTC day.
+fn slot_at_or_after(t: u64, slot: u64) -> u64 {
+    let candidate = t - t % DAY + slot;
+    if candidate >= t {
+        candidate
+    } else {
+        candidate + DAY
+    }
 }
 
 /// The writer's clock and, under feature `testing`, its hooks: a skew a test adds to the wall clock, and a flush that
@@ -387,15 +410,27 @@ pub struct Writer {
 pub struct Cadence {
     skew: std::sync::atomic::AtomicU64,
     flush: std::sync::atomic::AtomicBool,
+    /// A test's fixed clock (Unix seconds); 0: the wall clock.
+    fixed: std::sync::atomic::AtomicU64,
 }
 
 impl Cadence {
-    /// Unix seconds, with the test skew.
+    /// Unix seconds: a test's fixed clock, else the wall clock with the test skew.
     pub fn now(&self) -> u64 {
+        let fixed = self.fixed.load(std::sync::atomic::Ordering::Relaxed);
+        if fixed != 0 {
+            return fixed;
+        }
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs())
             .saturating_add(self.skew.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Tests: the writer's clock reads `secs` from now on.
+    #[cfg(test)]
+    pub fn set_now(&self, secs: u64) {
+        self.fixed.store(secs, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Tests: the writer's clock runs `secs` further ahead.
@@ -458,6 +493,7 @@ impl Writer {
             since,
             sweep: true,
             quota_dropped: false,
+            slot: daily_slot(&device),
         }
     }
 
@@ -483,8 +519,9 @@ impl Writer {
         }
     }
 
-    /// Rulings R59 and R62: a chunk is due once [`MAX_PLAIN`] of new entries waits, or [`DAY`] passed since the first
-    /// new entry this writer saw after its previous upload (so the instance learns activity only to the day).
+    /// Rulings R59, R62 and R63: a chunk is due once [`MAX_PLAIN`] of new entries waits, or at this device's daily
+    /// slot ([`daily_slot`]), the first that comes at least [`DAY`] after the first new entry this writer saw since its
+    /// previous upload.
     async fn due(&mut self) -> Result<bool, String> {
         let pending = core(&self.core, |c| c.archive_pending_bytes()).await?;
         if pending == 0 {
@@ -498,7 +535,10 @@ impl Writer {
                 now
             }
         };
-        Ok(self.cadence.flush() || pending >= MAX_PLAIN as u64 || now >= since.saturating_add(DAY))
+        // R63: the day trigger fires only at this device's slot, the first at least a day after the first new entry.
+        Ok(self.cadence.flush()
+            || pending >= MAX_PLAIN as u64
+            || now >= slot_at_or_after(since.saturating_add(DAY), self.slot))
     }
 
     /// This device's stored chunks that the held manifest does not list and the writer does not have in hand, from
@@ -1478,27 +1518,81 @@ mod tests {
     #[tokio::test]
     async fn small_activity_waits_for_a_day_or_a_mebibyte() {
         let mut r = rig();
+        let t0 = 20_000 * DAY + 7 * 3600;
+        r.cadence.set_now(t0);
         add_row(&r.conn, 1, 200);
         add_row(&r.conn, 2, 200);
         let first = r.tick().await;
         assert_eq!((first.chunks, first.failed.clone()), (0, None), "{first:?}");
-        r.cadence.skip(DAY - 60);
+        r.cadence.set_now(t0 + DAY - 60);
         assert_eq!(r.tick().await.chunks, 0, "not yet a day");
         assert_eq!(r.fake.s().chunk_puts, 0, "nothing went up");
-        r.cadence.skip(60);
-        let due = r.tick().await;
-        assert_eq!((due.chunks, due.failed.clone()), (1, None), "{due:?}");
+        let due = slot_due(t0, r.writer.slot);
+        r.cadence.set_now(due);
+        let report = r.tick().await;
+        assert_eq!(
+            (report.chunks, report.failed.clone()),
+            (1, None),
+            "{report:?}"
+        );
         assert_eq!(r.own_listed(), vec![1]);
-        // Ruling R62: after a long idle gap, one new entry still waits a day from when it was first seen, never from
-        // the last upload (which would tell the instance when activity resumed).
-        r.cadence.skip(5 * DAY);
+        // Ruling R62: after a long idle gap, one new entry still waits from when it was first seen, never from the last
+        // upload (which would tell the instance when activity resumed).
+        let t1 = due + 5 * DAY + 1_234;
+        r.cadence.set_now(t1);
         assert_eq!(r.tick().await.chunks, 1, "idle: nothing waits");
         add_row(&r.conn, 3, 200);
         assert_eq!(r.tick().await.chunks, 1, "a day from the first new entry");
-        r.cadence.skip(DAY - 60);
+        let due = slot_due(t1, r.writer.slot);
+        r.cadence.set_now(due - 1);
         assert_eq!(r.tick().await.chunks, 1);
-        r.cadence.skip(60);
+        r.cadence.set_now(due);
         assert_eq!(r.tick().await.chunks, 2);
+    }
+
+    /// The first second of the day `slot` (seconds into the UTC day) at least a day after `first_seen`.
+    fn slot_due(first_seen: u64, slot: u64) -> u64 {
+        let after = first_seen + DAY;
+        let candidate = after - after % DAY + slot;
+        if candidate >= after {
+            candidate
+        } else {
+            candidate + DAY
+        }
+    }
+
+    /// Ruling R63: the day trigger fires only at this device's daily slot, so entries first seen at any time of day
+    /// all go up at the same second of the day, never a day after their own time.
+    #[tokio::test]
+    async fn entries_seen_at_different_times_of_day_upload_at_the_same_slot_second() {
+        // One device: each round's entry is first seen at another time of day, days after the last upload.
+        let mut r = rig();
+        let mut seconds = Vec::new();
+        for (round, first_seen) in [3 * 3600, 13 * 3600 + 1_800, 23 * 3600 + 3_540, 0]
+            .into_iter()
+            .enumerate()
+        {
+            let before = round as u64;
+            let t0 = (20_000 + 3 * before) * DAY + first_seen;
+            r.cadence.set_now(t0);
+            add_row(&r.conn, before + 1, 200);
+            assert_eq!(r.tick().await.chunks, before);
+            let due = slot_due(t0, r.writer.slot);
+            assert!((DAY..2 * DAY).contains(&(due - t0)));
+            for early in [t0 + DAY, due - 1] {
+                if early < due {
+                    r.cadence.set_now(early);
+                    let n = r.tick().await.chunks;
+                    assert_eq!(n, before, "not before the slot ({first_seen})");
+                }
+            }
+            r.cadence.set_now(due);
+            let n = r.tick().await.chunks;
+            assert_eq!(n, before + 1, "at the slot ({first_seen})");
+            seconds.push(due % DAY);
+        }
+        seconds.dedup();
+        assert_eq!(seconds.len(), 1, "one slot second: {seconds:?}");
     }
 
     /// Ruling R59: a mebibyte of new entries goes on the next tick, without waiting for the day.

@@ -301,7 +301,8 @@ pub struct AttachmentSummary {
     pub name: String,
 }
 
-/// The row of L-CORE-34 (web-2b task 2), 19 elements since web3.7: the 19th is the thread summary.
+/// The row of L-CORE-34 (web-2b task 2), 21 elements since ruling R56: the 19th is the thread summary (web3.7), the 20th
+/// and 21st the provenance and the sharer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimelineRow {
     pub seq: u64,

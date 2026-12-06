@@ -865,6 +865,8 @@ impl NoticeTracker {
                     || item.own
                     || item.sender_user.is_none()
                     || item.sender_user == own
+                    // History a restore brought back (the archive, or shared by a member) is never news.
+                    || item.provenance != crate::state::Provenance::Live
                 {
                     continue;
                 }
@@ -1939,6 +1941,29 @@ mod tests {
             vec![unreadable, pending, item(6, ME, 1_022, "me", false)],
         );
         assert!(tracker.observe(&quiet).is_empty());
+    }
+
+    /// Final review I1: history a restore brings back (from this account's archive, or shared by another member) into
+    /// a channel already seen never notifies; a live row beside it still does.
+    #[test]
+    fn restored_history_notifies_nothing() {
+        let mut tracker = NoticeTracker::with_floor(1_000);
+        let quiet = with_items(&world(), RANDOM, vec![]);
+        assert!(tracker.observe(&quiet).is_empty());
+        let mut archived = item(1, BOB, 1_001, "from the archive", false);
+        archived.provenance = crate::state::Provenance::Archive;
+        let mut shared = item(2, BOB, 1_002, "shared", true);
+        shared.provenance = crate::state::Provenance::Shared { by: Some(BOB) };
+        let restored = with_items(
+            &quiet,
+            RANDOM,
+            vec![archived, shared, item(3, BOB, 1_003, "live", false)],
+        );
+        let notices = tracker.observe(&restored);
+        assert_eq!(
+            notices.iter().map(|n| n.body.as_str()).collect::<Vec<_>>(),
+            ["live"]
+        );
     }
 
     /// Task 28: a channel first seen holding a message received after the start (a DM its peer just opened) notifies it;

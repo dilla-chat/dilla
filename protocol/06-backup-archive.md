@@ -451,8 +451,10 @@ held record that does not decode is dropped, and one whose rewrite would pass th
 version has no successor, is kept and nothing is written. A storage fault reading the record fails
 the revocation and changes nothing.
 
-A device uploads a chunk when it has 1 MiB of new entries or after 24 hours, whichever is first.
-The 24 hours count from the first new entry after the device's previous upload.
+A device uploads a chunk when it has 1 MiB of new entries, or at its daily slot, whichever is
+first. The daily slot is a fixed second of the UTC day that the device derives locally from its
+device id and never sends. The slot trigger fires at the first slot that comes at least 24 hours
+after the first new entry since the device's previous upload, and only on the fixed sync tick.
 
 ## Restore
 

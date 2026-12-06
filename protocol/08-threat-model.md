@@ -213,9 +213,11 @@ Stated plainly in the product's documentation and onboarding:
     each manifest is signed by the writing device's Ed25519 key (DSK), so it cannot invent or alter an entry, a chunk list
     or a sender. Deleting a message, or a moderator's removal, travels as a deletion entry and wins over any restored copy.
   - A hostile instance learns the size bucket of each chunk (64 KiB to 4 MiB), how many chunks a device has, and when they
-    were uploaded. A device uploads when 1 MiB of new entries waits, or 24 hours after the first new entry since its
-    previous upload, and only on the fixed sync tick; so for a quiet device the upload times show the day, not the hour
-    of a message. A busy device shows more.
+    were uploaded. A device uploads when 1 MiB of new entries waits, or at its daily slot: a fixed second of the UTC day
+    it derives from its device id, at the first slot at least 24 hours after the first new entry since its previous
+    upload, and only on the fixed sync tick. A slot upload tells the instance only that a new entry came at some point
+    in the one to two days before it, never its time of day. A 1 MiB upload is driven by volume, and its time shows
+    when that volume was reached.
   - A revoked device that kept `K_backup` can read the archive up to its revocation, and chunks written after it. It cannot
     write a listed chunk: the manifest it signs is refused. It can, however, make the manifest unreadable (a manifest
     written by a revoked device is refused, `E_CORE_WRITER_REVOKED`) until the next write by a current device, which
