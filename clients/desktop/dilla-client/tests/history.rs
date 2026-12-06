@@ -1,5 +1,6 @@
 //! Part C wave 4, Task 25: the sharer answers a newcomer's history request when every check passes, against a real
-//! dillad (dilla-testhost).
+//! dillad (dilla-testhost). Task 26: the newcomer verifies, downloads and imports what was shared (its counts are read
+//! from its own diagnostics slice, its rows from its timeline).
 //!
 //! The sharer is a Rust [`Client`]; a newcomer is another client or the testkit's native peer (`dilla-testkit
 //! web-driver`, for what an app never does: publishing a device list without its own device, rotating its identity key).
@@ -19,6 +20,7 @@ use std::time::Duration;
 
 use dilla_client::Client;
 use dilla_client::gateway::frames::Value as Cbor;
+use dilla_client::state::messages::SharedImport;
 use dilla_client::state::{AppState, ChannelId, CommunityId, TimelineItemState, UserId};
 use dilla_client::sync::GroupRow;
 use dilla_client::testing::host::{
@@ -886,4 +888,207 @@ async fn a_policy_of_off_shares_nothing() {
         BTreeMap::from([("SHARED".to_owned(), 1)]),
         "#general raised nothing to answer"
     );
+}
+
+// ---- Task 26: the joiner receives, verifies and imports ----
+
+/// How long a claim lasts on the instance (`history.claim_seconds`, default 600).
+const CLAIM_SECONDS: u64 = 600;
+
+/// The newcomer's import outcome counts.
+fn imports(client: &Client) -> BTreeMap<String, u32> {
+    client.state().borrow().diagnostics.history_imports.clone()
+}
+
+/// Waits until the newcomer counted `code` at least once, answering every count then.
+async fn import_outcome(client: &Client, code: &str) -> BTreeMap<String, u32> {
+    let mut rx = client.state();
+    let seen = tokio::time::timeout(
+        WAIT,
+        rx.wait_for(|s| s.diagnostics.history_imports.contains_key(code)),
+    )
+    .await;
+    match seen {
+        Ok(Ok(s)) => s.diagnostics.history_imports.clone(),
+        _ => panic!("no {code} counted: {:?}", imports(client)),
+    }
+}
+
+/// Who shared the readable row `body` in `channel`, if it shows and was shared.
+fn shared_by(s: &AppState, channel: ChannelId, body: &str) -> Option<UserId> {
+    s.timelines
+        .get(&channel)?
+        .items
+        .iter()
+        .find(|i| i.state == TimelineItemState::Ok && i.body == body)?
+        .shared_by()
+}
+
+/// No row of `channel` was shared with this device.
+fn nothing_shared(client: &Client, channel: ChannelId) -> bool {
+    client
+        .state()
+        .borrow()
+        .timelines
+        .get(&channel)
+        .is_none_or(|t| t.items.iter().all(|i| i.shared_by().is_none()))
+}
+
+/// Waits until `hold` was reached, failing with `what`.
+async fn reached(hold: &dilla_client::features::history::share::Hold, what: &str) {
+    if tokio::time::timeout(WAIT, hold.reached()).await.is_err() {
+        panic!("{what} never reached its hold");
+    }
+}
+
+/// The owner posts twice in #general; a newcomer joins later and opens it. The owner shares, and the newcomer's
+/// timeline shows both posts as history the owner shared, with nothing left as a gap.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_newcomer_sees_history_labelled_with_its_sharer() {
+    let tag = "t26-labelled";
+    let host = host(tag).await;
+    let pa = person(&host, "ada", tag).await;
+    let pb = person(&host, "bea", tag).await;
+    let c = made(&host, &pa, &[], &[]).await;
+    clear_session(&pa);
+    clear_session(&pb);
+    let a = start(&pa).await;
+    let general = channel_named(&a, c, "general").await;
+    post(&a, general, "first").await;
+    post(&a, general, "second").await;
+
+    join_later(&host, &pa, &pb, c).await;
+    let b = start(&pb).await;
+    channel_named(&b, c, "general").await;
+    open(&b, general).await;
+
+    outcome(&a, "SHARED").await;
+    let ada = UserId(pa.user_id);
+    wait_for(&b, WAIT, "the history Ada shared", |s| {
+        ["first", "second"]
+            .iter()
+            .all(|body| shared_by(s, general, body) == Some(ada))
+    })
+    .await;
+    assert_eq!(
+        imports(&b),
+        BTreeMap::from([("IMPORTED".to_owned(), 1)]),
+        "one envelope, imported once"
+    );
+    let s = b.state().borrow().clone();
+    assert!(
+        matches!(
+            s.shared_imports.get(&general),
+            Some(SharedImport::Done { imported, gaps: 0 }) if *imported >= 2
+        ),
+        "{:?}",
+        s.shared_imports.get(&general)
+    );
+    assert!(
+        s.timelines[&general]
+            .items
+            .iter()
+            .all(|i| !i.is_history_gap()),
+        "every fingerprinted row came"
+    );
+}
+
+/// The newcomer holds offers to no plaintext at all (a test bound in place of 64 MiB): the owner's real bundle is then
+/// larger than the bound, and the newcomer refuses it without downloading a part.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn an_oversized_offer_is_refused_before_download() {
+    let tag = "t26-oversized";
+    let host = host(tag).await;
+    let pa = person(&host, "ada", tag).await;
+    let pb = person(&host, "bea", tag).await;
+    let c = made(&host, &pa, &[], &[]).await;
+    clear_session(&pa);
+    clear_session(&pb);
+    let a = start(&pa).await;
+    let general = channel_named(&a, c, "general").await;
+    post(&a, general, "too much for the newcomer").await;
+
+    join_later(&host, &pa, &pb, c).await;
+    let b = start(&pb).await;
+    b.history().set_import_limit(0);
+    channel_named(&b, c, "general").await;
+    open(&b, general).await;
+
+    outcome(&a, "SHARED").await;
+    let counts = import_outcome(&b, "OVERSIZED").await;
+    assert_eq!(counts, BTreeMap::from([("OVERSIZED".to_owned(), 1)]));
+    assert_eq!(b.history().parts_fetched(), 0, "nothing was downloaded");
+    assert!(nothing_shared(&b, general));
+    assert_eq!(
+        b.state().borrow().shared_imports.get(&general),
+        Some(&SharedImport::Failed("OVERSIZED"))
+    );
+}
+
+/// Ada's share of Eir's request is stored but not reported done (held), and Eir's import waits before it reads the
+/// request. The host's clock then moves past the claim: the request is open again and names no claimant, so Ada is no
+/// longer its claimant. Eir's import goes on and ignores Ada's envelope. Answers the group DM, Ada's done hold (Ada's
+/// share is still held there) and Eir's counts.
+async fn lapsed_share(tag: &str) -> (GroupDm, dilla_client::features::history::share::Hold) {
+    let g = group_dm(tag, true).await;
+    let done = g.a.history().hold_before_done();
+    let receive = g.e.history().hold_before_receive();
+    add_eir(&g).await;
+    reached(&done, "Ada's stored share").await;
+    reached(&receive, "Eir's import").await;
+    tokio::task::block_in_place(|| advance_clock(&g._host, CLAIM_SECONDS + 1));
+    receive.release();
+    import_outcome(&g.e, "NOT_CLAIMANT").await;
+    (g, done)
+}
+
+/// Review Focus 2: an envelope whose MLS sender is not the request's claimant (here, a claim that lapsed after the
+/// type 7 was stored) is ignored: nothing is downloaded and nothing imported.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn an_envelope_from_a_non_claimant_is_ignored() {
+    let (g, done) = lapsed_share("t26-not-claimant").await;
+    assert_eq!(
+        imports(&g.e),
+        BTreeMap::from([("NOT_CLAIMANT".to_owned(), 1)])
+    );
+    assert_eq!(g.e.history().parts_fetched(), 0, "nothing was downloaded");
+    assert!(nothing_shared(&g.e, g.dm), "nothing was imported");
+    // Ada's claim really lapsed: she can no longer report the request done.
+    done.release();
+    outcome(&g.a, "DONE_FAILED").await;
+}
+
+/// After Ada's claim lapsed (her envelope ignored), Dag comes online, claims the open request and shares: his envelope
+/// supersedes Ada's unfinished one, Eir imports it, and the rows show Dag as their sharer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_replacement_claimants_bundle_completes_the_import() {
+    let (g, done) = lapsed_share("t26-replacement").await;
+    let d = start(&g.pd).await;
+    d.dms().start();
+    // Dag's ready reads the open requests (Ada's lapsed claim is open again).
+    let counts = outcome(&d, "SHARED").await;
+    assert_eq!(counts, BTreeMap::from([("SHARED".to_owned(), 1)]));
+    let dag = UserId(g.pd.user_id);
+    wait_for(&g.e, WAIT, "the history Dag shared", |s| {
+        shared_by(s, g.dm, "said in the group") == Some(dag)
+    })
+    .await;
+    let counts = import_outcome(&g.e, "IMPORTED").await;
+    assert_eq!(counts.get("IMPORTED"), Some(&1), "{counts:?}");
+    assert!(
+        counts
+            .keys()
+            .all(|k| k == "IMPORTED" || k == "NOT_CLAIMANT"),
+        "{counts:?}"
+    );
+    assert!(matches!(
+        g.e.state().borrow().shared_imports.get(&g.dm),
+        Some(SharedImport::Done { .. })
+    ));
+    done.release();
+    outcome(&g.a, "DONE_FAILED").await;
 }

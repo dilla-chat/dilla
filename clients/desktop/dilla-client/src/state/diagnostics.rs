@@ -147,6 +147,9 @@ pub struct DiagnosticsState {
     /// Part C wave 4: how each history request this device looked at ended, by outcome code
     /// (`features::history::share::Outcome`): codes and counts only, never a request, a channel or a person.
     pub history_shares: BTreeMap<String, u32>,
+    /// Part C wave 4, Task 26: how each shared history this device received ended, by outcome code
+    /// (`features::history::receive::Outcome`): codes and counts only.
+    pub history_imports: BTreeMap<String, u32>,
     /// The samples behind `slow_routes`; shared by every snapshot, not part of what the UI compares.
     pub(crate) rtt: Arc<Mutex<RouteRtt>>,
 }
@@ -160,6 +163,7 @@ impl PartialEq for DiagnosticsState {
             && self.instance_name == other.instance_name
             && self.devices == other.devices
             && self.history_shares == other.history_shares
+            && self.history_imports == other.history_imports
     }
 }
 

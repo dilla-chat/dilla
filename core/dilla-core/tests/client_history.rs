@@ -1807,6 +1807,47 @@ fn a_bundle_whose_every_fingerprint_matches_is_imported_as_shared() {
     assert_eq!((a.unread, a.mentions), (0, 0), "history, not news");
 }
 
+fn held(core: &Core) -> Vec<(u64, [u8; 16], [u8; 16], [u8; 16], u64)> {
+    let raw = core.core.history_held(&GROUP).expect("history_held");
+    decode_strict(&raw, |d| {
+        let n = d.array_len()?;
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            d.array(5)?;
+            out.push((
+                d.uint()?,
+                d.bytes_exact()?,
+                d.bytes_exact()?,
+                d.bytes_exact()?,
+                d.uint()?,
+            ));
+        }
+        Ok(out)
+    })
+    .expect("the held rows' shape")
+}
+
+/// Task 26, the joiner's trigger: `history_held` lists the type 7s naming this device, with their
+/// authenticated sender, and says once their import ran; another member's store lists none.
+#[test]
+fn history_held_lists_the_type_sevens_naming_this_device() {
+    let mut s = joined(2);
+    assert!(held(&s.joiner).is_empty());
+    let b = s.build(&[GROUP]);
+    let h = s.send(&b);
+    assert_eq!(
+        held(&s.joiner),
+        vec![(h, REQUEST, s.sharer.user, s.sharer.device, 0)]
+    );
+    assert!(held(&s.sharer).is_empty(), "names another device");
+    let prints = s.prints(&s.posts);
+    s.import(&b, &[(GROUP, prints)]);
+    assert_eq!(
+        held(&s.joiner),
+        vec![(h, REQUEST, s.sharer.user, s.sharer.device, 1)]
+    );
+}
+
 /// Review Focus 2: an entry whose envelope is not what was sent (its `C` differs from the
 /// fingerprint's) is dropped and counted, never stored; its seq is a gap.
 #[test]

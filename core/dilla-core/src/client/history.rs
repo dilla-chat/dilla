@@ -572,6 +572,70 @@ impl ClientCore {
         Ok(e.into_vec())
     }
 
+    /// The type-7 history envelopes this device holds in `group_id` (accepted, status ok) whose body
+    /// names this device as the joiner and the group they came in (Task 26, the joiner's trigger):
+    /// `[[seq, request_id, sender_user, sender_device, imported]…]`, by seq. The sender is the
+    /// MLS-authenticated one the row was stored under; `imported` is 1 when the group holds a row
+    /// that sender shared (provenance 2) inside the type 7's `[lo, hi]`, so an import that already
+    /// ran is not fetched again after a restart. Only stored bodies are read: no envelope, no part
+    /// key.
+    pub fn history_held(&self, group_id: &[u8; 16]) -> Result<Vec<u8>, ClientError> {
+        let own = self.own()?;
+        type Row = (i64, String, Option<Vec<u8>>, Option<Vec<u8>>);
+        let rows: Vec<Row> = self.read(|c| {
+            // A type 7 is never a mention, so the mentions index serves the scan.
+            let mut q = c.prepare(
+                "SELECT seq, body, sender_user, sender_device FROM app_messages \
+                 WHERE group_id = ?1 AND mention = 0 AND type = 7 AND status = 0 ORDER BY seq",
+            )?;
+            q.query_map([group_id.as_slice()], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<Result<_, _>>()
+            .map_err(Into::into)
+        })?;
+        let mut held = Vec::new();
+        for (seq, body, user, device) in rows {
+            let Ok(body) = HistoryBody::parse(&body) else {
+                continue;
+            };
+            let (Ok(Some(user)), Ok(Some(device)), Ok(seq)) =
+                (blob16(user), blob16(device), u64::try_from(seq))
+            else {
+                continue;
+            };
+            if body.joiner_device != own.device_id || body.group_id != *group_id {
+                continue;
+            }
+            let (lo, hi) = (
+                i64::try_from(body.lo_seq).unwrap_or(i64::MAX),
+                i64::try_from(body.hi_seq).unwrap_or(i64::MAX),
+            );
+            let imported = self.read(|c| {
+                c.query_row(
+                    "SELECT 1 FROM app_messages WHERE group_id = ?1 AND seq BETWEEN ?2 AND ?3 \
+                     AND provenance = 2 AND shared_by = ?4 LIMIT 1",
+                    params![group_id.as_slice(), lo, hi, user.as_slice()],
+                    |_| Ok(()),
+                )
+                .optional()
+                .map_err(Into::into)
+            })?;
+            held.push((seq, body.request_id, user, device, imported.is_some()));
+        }
+        let mut e = Encoder::new();
+        e.array(held.len());
+        for (seq, request, user, device, imported) in &held {
+            e.array(5)
+                .uint(*seq)
+                .bytes(request)
+                .bytes(user)
+                .bytes(device)
+                .uint(u64::from(*imported));
+        }
+        Ok(e.into_vec())
+    }
+
     /// Verifies and imports a downloaded history bundle (protocol/04 § Franking, the joiner's
     /// check; protocol/06 § History bundle) and answers `[imported, dropped, [[group_id, lo,
     /// hi]…]]`.

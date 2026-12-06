@@ -1251,6 +1251,7 @@ fn offline_client_with(
             blobs: Arc::default(),
             sync_applier: crate::features::sync::Applier::default(),
             sharer: Arc::default(),
+            receiver: Arc::default(),
             taps: Taps::default(),
         })
     };

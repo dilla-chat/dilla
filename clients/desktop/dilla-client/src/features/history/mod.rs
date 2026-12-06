@@ -7,6 +7,11 @@
 //! and a count reach the diagnostics slice ([`crate::state::diagnostics::DiagnosticsState::history_shares`]), never an
 //! id, a name or content.
 
+//!
+//! [`receive`] is the joiner: a type 7 naming this device is verified against the request's claimant, downloaded within
+//! the bundle bound, checked against the instance's fingerprint rows and imported as shared history (Task 26).
+
+pub mod receive;
 pub mod share;
 
 use std::sync::Arc;
@@ -38,6 +43,41 @@ impl History {
     #[cfg(feature = "testing")]
     pub fn hold_before_send(&self) -> share::Hold {
         self.inner.sharer().hold()
+    }
+
+    /// Feature `testing`: from now on, a share whose type 7 was stored waits before it reports the request done, until
+    /// the answered [`share::Hold`] is released (a test lets the claim lapse meanwhile).
+    #[cfg(feature = "testing")]
+    pub fn hold_before_done(&self) -> share::Hold {
+        self.inner.sharer().hold_done()
+    }
+
+    /// Feature `testing`: from now on, this device's import of a held type 7 waits before it reads the request, until
+    /// the answered [`share::Hold`] is released.
+    #[cfg(feature = "testing")]
+    pub fn hold_before_receive(&self) -> share::Hold {
+        self.inner.receiver().hold.set()
+    }
+
+    /// Feature `testing`: holds offers to `bytes` of plaintext (plus each part's tag) instead of 64 MiB, so a test's small
+    /// bundle counts as oversized.
+    #[cfg(feature = "testing")]
+    pub fn set_import_limit(&self, bytes: u64) {
+        *self
+            .inner
+            .receiver()
+            .limit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(bytes);
+    }
+
+    /// Feature `testing`: the bundle parts this device downloaded so far.
+    #[cfg(feature = "testing")]
+    pub fn parts_fetched(&self) -> u64 {
+        self.inner
+            .receiver()
+            .fetched
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Feature `testing`: answers `wanted` as if op 22 had named it: a test plays a server that names whom it likes as

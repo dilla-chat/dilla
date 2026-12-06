@@ -326,7 +326,10 @@ pub(crate) struct Sharer {
     /// Woken whenever a group's rows or outbox changed: a share waiting for its type 7 to be stored looks again.
     changed: tokio::sync::Notify,
     #[cfg(feature = "testing")]
-    hold: Mutex<Option<Arc<HoldState>>>,
+    hold: HoldSlot,
+    /// Feature `testing`: a share whose type 7 was stored waits here before it reports the request done.
+    #[cfg(feature = "testing")]
+    done_hold: HoldSlot,
 }
 
 impl Sharer {
@@ -351,21 +354,45 @@ impl Sharer {
 
     #[cfg(feature = "testing")]
     pub(crate) fn hold(&self) -> Hold {
+        self.hold.set()
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn hold_done(&self) -> Hold {
+        self.done_hold.set()
+    }
+}
+
+#[cfg(feature = "testing")]
+struct HoldState {
+    reached: tokio::sync::watch::Sender<u32>,
+    open: tokio::sync::watch::Sender<bool>,
+}
+
+/// Feature `testing`: where a task may be held until a test releases it ([`Hold`]).
+#[cfg(feature = "testing")]
+#[derive(Default)]
+pub(crate) struct HoldSlot(Mutex<Option<Arc<HoldState>>>);
+
+#[cfg(feature = "testing")]
+impl HoldSlot {
+    /// From now on, a task reaching [`Self::wait`] waits until the answered hold is released.
+    pub(crate) fn set(&self) -> Hold {
         let state = Arc::new(HoldState {
             reached: tokio::sync::watch::channel(0).0,
             open: tokio::sync::watch::channel(false).0,
         });
         *self
-            .hold
+            .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(state.clone());
         Hold(state)
     }
 
-    #[cfg(feature = "testing")]
-    async fn wait_if_held(&self) {
+    /// Waits while a hold is set and not released.
+    pub(crate) async fn wait(&self) {
         let held = self
-            .hold
+            .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
@@ -377,14 +404,10 @@ impl Sharer {
     }
 }
 
-#[cfg(feature = "testing")]
-struct HoldState {
-    reached: tokio::sync::watch::Sender<u32>,
-    open: tokio::sync::watch::Sender<bool>,
-}
-
-/// Feature `testing`: holds shares between their uploaded parts and their last opt-in read
-/// ([`super::History::hold_before_send`]).
+/// Feature `testing`: holds a task at a fixed point until released: a share between its uploaded parts and its last
+/// opt-in read ([`super::History::hold_before_send`]), a share between its stored type 7 and its `done`
+/// ([`super::History::hold_before_done`]), a newcomer's import before it reads the request
+/// ([`super::History::hold_before_receive`]).
 #[cfg(feature = "testing")]
 pub struct Hold(Arc<HoldState>);
 
@@ -575,7 +598,7 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
     };
 
     #[cfg(feature = "testing")]
-    sharer.wait_if_held().await;
+    sharer.hold.wait().await;
 
     // The joiner holds the group from its join epoch on: the type 7 is sealed at or after it. This may read the group
     // on, applying newer opt-ins, so it runs before the last opt-in read.
@@ -608,6 +631,8 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
     if !stored(inner, sharer, g, msg, expires).await {
         return Outcome::SendFailed;
     }
+    #[cfg(feature = "testing")]
+    sharer.done_hold.wait().await;
     let body = Value::Array(vec![Value::Uint(parts_bytes)]).encode();
     match socket(
         inner,
@@ -633,6 +658,10 @@ async fn participant(inner: &Arc<Inner>, channel: ChannelId) -> bool {
         return known;
     }
     if crate::features::dms::reload(inner).await.is_err() {
+        return false;
+    }
+    // The reload publishes its list on the publisher's loop: read the snapshot once that publish landed.
+    if inner.publish_settled(|_| {}).await.is_err() {
         return false;
     }
     me(inner).unwrap_or(false)

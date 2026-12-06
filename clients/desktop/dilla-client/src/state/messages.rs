@@ -77,6 +77,22 @@ pub enum Provenance {
     Shared { by: Option<UserId> },
 }
 
+/// The reason the core gives a history gap row (protocol/06 § History bundle): fingerprinted rows of the instance that
+/// the shared bundle did not carry, shown as one row at the gap's newest seq.
+pub const HISTORY_GAP: &str = "E_HISTORY_GAP";
+
+/// Part C wave 4, Task 26: a newcomer's import of the history a member shared with it, per channel
+/// ([`crate::features::history::receive`]). Codes and counts only: what the UI renders (Task 29 owns the labels).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharedImport {
+    /// The bundle's parts are downloading: `done` of `total`.
+    Importing { done: u32, total: u32 },
+    /// Imported: the rows stored and the gaps left in the shared range.
+    Done { imported: u64, gaps: u32 },
+    /// Stopped, with its outcome code ([`crate::features::history::receive::Outcome::code`]).
+    Failed(&'static str),
+}
+
 /// `TimelineItem`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TimelineItem {
@@ -107,6 +123,21 @@ pub struct TimelineItem {
     pub actions: Vec<PendingAction>,
     /// Ruling R56: where a stored row came from; `Live` for an outbox item.
     pub provenance: Provenance,
+}
+
+impl TimelineItem {
+    /// A history gap row: earlier messages the instance fingerprinted that the shared bundle did not carry.
+    pub fn is_history_gap(&self) -> bool {
+        self.state == TimelineItemState::CannotRead && self.reason == HISTORY_GAP
+    }
+
+    /// The member who shared this row (ruling R79: the type 7's authenticated sender); `None` for any other row.
+    pub fn shared_by(&self) -> Option<UserId> {
+        match self.provenance {
+            Provenance::Shared { by } if !self.is_history_gap() => by,
+            _ => None,
+        }
+    }
 }
 
 /// `TimelineState`.
@@ -635,6 +666,45 @@ mod tests {
             let one = Value::Array(vec![wire_row(1, bad)]);
             assert!(decode_timeline(&one.encode()).is_err(), "fails closed");
         }
+    }
+
+    /// Task 26: a shared row names its sharer; the core's gap row (status 1, `E_HISTORY_GAP`, no sender, no msg id, no
+    /// type, provenance 2 with no sharer) is one unreadable item that says it is a gap and names nobody.
+    #[test]
+    fn a_gap_row_is_a_gap_and_a_shared_row_names_its_sharer() {
+        let shared = wire_row(
+            3,
+            vec![Value::Null, Value::Uint(2), Value::Bytes(vec![7; 16])],
+        );
+        let Value::Array(mut gap) = wire_row(5, vec![Value::Null, Value::Uint(2), Value::Null])
+        else {
+            unreachable!()
+        };
+        gap[3] = Value::Uint(1);
+        gap[4] = Value::Text(HISTORY_GAP.into());
+        gap[5] = Value::Null;
+        gap[6] = Value::Bytes(vec![0; 16]);
+        gap[9] = Value::Null;
+        gap[10] = Value::Null;
+        gap[11] = Value::Text(String::new());
+        let rows = Value::Array(vec![shared, Value::Array(gap)]);
+        let rows = decode_timeline(&rows.encode()).expect("decodes");
+        let t = build_timeline(
+            ChannelId([9; 16]),
+            ChannelGroupState::Active,
+            &rows,
+            &[],
+            [1; 16],
+            [1; 16],
+            100,
+        );
+        assert_eq!(t.items.len(), 2);
+        assert!(!t.items[0].is_history_gap());
+        assert_eq!(t.items[0].shared_by(), Some(UserId([7; 16])));
+        assert!(t.items[1].is_history_gap());
+        assert_eq!(t.items[1].shared_by(), None);
+        assert_eq!(t.items[1].key, "s5");
+        assert!(t.items[1].body.is_empty());
     }
 
     fn queued(msg: u8, body: &str) -> OutboxRow {

@@ -350,6 +350,8 @@ impl SyncHooks for Hooks {
             crate::features::sync::group_seen(&inner, group);
             // A share waiting for its type 7 to be stored looks at the outbox again (Part C wave 4).
             inner.sharer.group_changed();
+            // A type 7 naming this device may have landed (or been released by a trust pass): the joiner looks.
+            crate::features::history::receive::on_group_changed(&inner, group);
         }
     }
     fn account_changed(&self) {
@@ -381,6 +383,8 @@ impl SyncHooks for Hooks {
                 crate::features::profile::refresh_presence_choice(&inner);
                 // Part C wave 4: the history requests raised while this device was away.
                 crate::features::history::share::on_ready(&inner);
+                // And the shared histories whose import may pass now.
+                crate::features::history::receive::on_ready(&inner);
             }
         }
         let _ = self.tx.send(Update::Connection(event));
@@ -490,6 +494,8 @@ pub(crate) struct Inner {
     sync_applier: crate::features::sync::Applier,
     /// Part C wave 4: the history requests this device is answering (`features::history::share`).
     sharer: Arc<crate::features::history::share::Sharer>,
+    /// Part C wave 4: the history shared with this device, received and imported (`features::history::receive`).
+    receiver: Arc<crate::features::history::receive::Receiver>,
     #[cfg_attr(
         not(feature = "testing"),
         allow(
@@ -724,6 +730,7 @@ impl Client {
             blobs: Arc::default(),
             sync_applier: crate::features::sync::Applier::default(),
             sharer: Arc::default(),
+            receiver: Arc::default(),
             taps: taps.clone(),
         });
         let _ = area_inner.set(Arc::downgrade(&inner));
@@ -1297,6 +1304,10 @@ impl Inner {
 
     pub(crate) fn sharer(&self) -> &Arc<crate::features::history::share::Sharer> {
         &self.sharer
+    }
+
+    pub(crate) fn receiver(&self) -> &Arc<crate::features::history::receive::Receiver> {
+        &self.receiver
     }
 
     pub(crate) fn prefs(&self) -> &Prefs {
