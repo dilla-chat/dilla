@@ -285,7 +285,13 @@ mod driven {
         dilla_parity::screen::assert_native_screen(
             &fixture("release-post"),
             "messages-release-post",
-            |_| {},
+            |app| {
+                // The log opens at its newest message; the shot is of the top of the post.
+                // The list "Before you upgrade" opens, with the heading above it, is in view.
+                app.scroll("message-log", 100_000.0);
+                app.scroll("message-log", -700.0);
+                app.wait_idle();
+            },
         )
         .unwrap_or_else(|e| panic!("messages/release-post differs from its golden shot: {e}"));
     }

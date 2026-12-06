@@ -48,6 +48,16 @@ pub struct LinkMenu {
     keyboard: bool,
 }
 
+/// One scrolling table's keyboard state: its focus stop, its scroll position, and the link last scrolled into view.
+#[derive(Clone)]
+struct TableState {
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    /// The focused link the table was last scrolled to: it is scrolled to once, when the focus arrives, so a scroll by
+    /// the pointer afterwards stays.
+    revealed: Rc<Cell<Option<usize>>>,
+}
+
 /// The log's links and code cards (a part of [`MessageUi`]).
 #[derive(Default)]
 pub struct LinkUi {
@@ -56,7 +66,7 @@ pub struct LinkUi {
     /// Each row's code cards' Copy focus handles, in the body's order, by the row's key.
     cards: HashMap<String, Vec<FocusHandle>>,
     /// Each row's scrolling tables' focus stop and scroll position, in the body's order, by the row's key.
-    tables: HashMap<String, Vec<(FocusHandle, ScrollHandle)>>,
+    tables: HashMap<String, Vec<TableState>>,
     menu: Option<LinkMenu>,
     /// The code card whose button says "Copied" (its row, its place among the body's cards) and which copy it was.
     copied: Option<(String, usize, u64)>,
@@ -95,7 +105,7 @@ impl LinkUi {
         self.tables
             .get(row)?
             .iter()
-            .position(|(h, _)| h.is_focused(window))
+            .position(|t| t.focus.is_focused(window))
     }
 
     /// How far row `row`'s table `table` is scrolled sideways (0, or negative), in px.
@@ -103,19 +113,18 @@ impl LinkUi {
         self.tables
             .get(row)
             .and_then(|t| t.get(table))
-            .map_or(0.0, |(_, s)| f32::from(s.offset().x))
+            .map_or(0.0, |t| f32::from(t.scroll.offset().x))
     }
 
     /// Row `row` draws `n` tables: their focus handles and scroll handles (made on first use).
-    fn row_tables(
-        &mut self,
-        row: &str,
-        n: usize,
-        cx: &mut App,
-    ) -> Vec<(FocusHandle, ScrollHandle)> {
+    fn row_tables(&mut self, row: &str, n: usize, cx: &mut App) -> Vec<TableState> {
         let tables = self.tables.entry(row.to_owned()).or_default();
         while tables.len() < n {
-            tables.push((cx.focus_handle(), ScrollHandle::new()));
+            tables.push(TableState {
+                focus: cx.focus_handle(),
+                scroll: ScrollHandle::new(),
+                revealed: Rc::default(),
+            });
         }
         tables.truncate(n);
         tables.clone()
@@ -236,7 +245,7 @@ pub struct Acts {
     handles: Vec<FocusHandle>,
     copy_handles: Vec<FocusHandle>,
     /// The row's tables' focus stops and scroll positions.
-    tables: Vec<(FocusHandle, ScrollHandle)>,
+    tables: Vec<TableState>,
     /// The table being drawn: the links in its cells scroll it to themselves when focused.
     in_table: Cell<Option<usize>>,
     /// The focus is in the row: its links and code cards' Copy are tab stops.
@@ -258,6 +267,10 @@ impl Acts {
         let (handles, copy_handles) = ui.update(cx, |u, cx| u.links.row(row, &hrefs, cards, cx));
         let tables = ui.update(cx, |u, cx| u.links.row_tables(row, tables(parts), cx));
         let focused = handles.iter().position(|h| h.is_focused(window));
+        if focused.is_none() {
+            // No link holds the focus: the next one to get it is scrolled to again.
+            tables.iter().for_each(|t| t.revealed.set(None));
+        }
         Self {
             ui: ui.clone(),
             row: row.to_owned().into(),
@@ -290,7 +303,7 @@ impl Acts {
             .debug_selector(move || selector.clone())
             .overflow_x_scroll()
             .child(content);
-        if let Some((focus, scroll)) = self.tables.get(table) {
+        if let Some(TableState { focus, scroll, .. }) = self.tables.get(table) {
             let handle = scroll.clone();
             el = el
                 .track_scroll(scroll)
@@ -391,10 +404,11 @@ impl Acts {
                 }
             });
         if self.focused == Some(link)
-            && let Some((_, scroll)) = self.in_table.get().and_then(|t| self.tables.get(t))
+            && let Some(table) = self.in_table.get().and_then(|t| self.tables.get(t))
+            && table.revealed.get() != Some(link)
         {
-            // A focused link in a table's hidden column scrolls the table to it.
-            let view = f32::from(scroll.bounds().size.width);
+            // A link newly focused in a table's hidden column scrolls the table to it, once.
+            let (scroll, view) = (&table.scroll, f32::from(table.scroll.bounds().size.width));
             let at = f32::from(scroll.offset().x);
             if view > 0.0 {
                 if x + at < 0.0 {
@@ -402,6 +416,7 @@ impl Acts {
                 } else if x + width + at > view {
                     scroll_to(scroll, view - (x + width));
                 }
+                table.revealed.set(Some(link));
             }
         }
         if self.focused == Some(link) {

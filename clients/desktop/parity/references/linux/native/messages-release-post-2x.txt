@@ -7,13 +7,11 @@ Threads
 4
 Members
 Midgard Crew
-notification. Screen readers read "From your archive" on restored messages; a	visible marker comes later.
+was rebuilt from the changed core and	differs byte for byte, so run both commands. dillad takes its own copy of the	database only before a migration, and this release has none. If	you want a backup from just before this upgrade, take one by hand with dillad	backup (deploy README §4).
 1 online
 ·
 0 in voice
 ONLINE — 1
-•
-Gaps are said once. A piece of the backup that cannot be read or is missing is	reported once, in a toast: "Some of your history couldn’t be restored.". The	rest still comes back.
 general
 BOT
 Ada
@@ -23,26 +21,26 @@ AFK
 MC
 BOTS — 1
 •
-Deleted stays deleted. A message you or a moderator deleted, and a removed	message, is not brought back by an older copy in the backup.
+One new setting, optional: backups.archive_quota_bytes_per_user . It bounds one	person's history backup, across all their devices, in bytes of what the	instance stores. Unset, it is the smaller of 2 GiB ( 2147483648 ) and	blobs.store_max_bytes ; with no store cap, that is 2 GiB. 0 turns the bound off.	A value you write yourself must not be larger than a set blobs.store_max_bytes ,	or dillad refuses to start (exit 78) and names both keys. Leaving the key out	never stops an upgrade from starting. The backup does not count toward	blobs.quota_bytes_per_user , so it never blocks a person's attachments. See	deploy README, the storage limits table.
 Dilla Bot
 BOT
 DB
 idle
-•
-Settings → Sync has a History backup row, shown when Sync is on. It says "Your	messages are backed up, encrypted, so a new device can restore them." Once your	instance has told the device its limit, it adds "{used} of {quota} used".
 OFFLINE — 2
 Björn
-•
-When it backs up. Only a device with Sync on backs up; one signed in without	the recovery key does not. It uploads when 1 MiB of new messages is waiting, or	at a fixed daily time of its own once a day has passed since new messages	arrived, and only on its regular sync check (about a minute). A quiet device	can be up to a day behind.
 BJ
 offline
 Mira
 MI
 offline
 •
-Parked: the "From your archive" label is not drawn on screen yet (it needs a	design, to be settled with the history work for 1.0), and a person whose	archive is full gets no message about it yet.
-Protocol
-Wire 6, e2ee 1 and media 1 do not change. [protocol	06](../../../protocol/06-backup-archive.md) § Archive and § Restore	specify the chunks, the manifest and the restore; [protocol	09](../../../protocol/09-http-api.md) § Backups has the quota	and the 507 shape; [protocol 08](../../../protocol/08-threat-model.md) states	what the instance sees and the known	limits (a revoked device reads the backup up to its revocation, and can make the	manifest unreadable until a current	device writes; the instance can withhold chunks, which a restore reports as gaps,	or roll the manifest back within a	bound).
+Storage grows per person, up to the quota. Only devices with Sync on upload. A	device uploads once 1 MiB of new messages waits, or at a fixed daily time of	its own once a day has passed since new messages arrived, in chunks of 64 KiB	up to 4 MiB. After a person's devices have kept the history of years of chat,	that person's backup can reach the quota; a person with a small history uses	far less. Plan for users x quota at most. It all counts toward	blobs.store_max_bytes when you set that. An upload that would pass the quota is	refused with 507 E_STORAGE_FULL : the device then removes just enough of its own	oldest chunks from the backup in one write and tries once more, and otherwise	stops backing up until the app is next started. Chunks no manifest lists any	more are swept from the instance.
+•
+No migration, and nothing to run by hand. There is no new table or column.	Existing backup rows, the state object and the synced settings are untouched.
+•
+Server code changed. Besides the quota, the instance now answers 507	E_STORAGE_FULL with two extra elements ( used and quota ) when an upload meets
+viewing older messages
+jump to present
 ›
 Message #general
 send ↵

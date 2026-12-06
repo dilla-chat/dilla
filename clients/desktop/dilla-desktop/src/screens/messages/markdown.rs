@@ -775,18 +775,24 @@ fn list_marker(line: &[Item]) -> Option<Marker<'_>> {
     })
 }
 
-/// Whether `line` continues the list item above it: a non-blank line that is no list line and starts no other block. An
-/// indented line always continues; an unindented (lazy) one does not when it holds a pipe (it may open a table).
+/// Whether `line` continues the list item above it: a non-blank line that is no list line and starts no other block. The
+/// blocks `parse` starts are at the very start of a line (a fence, a heading, a quote), so an indented line never is one;
+/// an unindented (lazy) line that holds a pipe does not continue either (it may open a table). A line that starts with an
+/// inline code span, a `#` or a `>` that is not a block continues.
 fn continues_item(line: &[Item]) -> bool {
     let lead = line
         .iter()
         .take_while(|i| i.ch().is_some_and(js_space))
         .count();
-    let Some(first) = line.get(lead).and_then(Item::ch) else {
+    bump(line.len());
+    if lead == line.len() || list_marker(line).is_some() {
         return false;
-    };
-    if "#>`".contains(first) || list_marker(line).is_some() {
-        return false;
+    }
+    if lead == 0 {
+        let text = raw_of(line);
+        if fence(&text).is_some() || is_quote_text(&text) || heading(line).is_some() {
+            return false;
+        }
     }
     lead >= 2 || !line.iter().any(|i| i.is('|'))
 }
@@ -2041,16 +2047,15 @@ mod tests {
         for _ in 0..1500 {
             let len = rand(200);
             let input: String = (0..len).map(|_| alphabet[rand(alphabet.len())]).collect();
-            // A hard-wrapped list item's line break is read as a space (both are markers).
-            let space = |c: char| if c == '\n' { ' ' } else { c };
-            let seen: String = visible(&parse(&input).tree).chars().map(space).collect();
-            let chars: Vec<char> = input.chars().map(space).collect();
+            let seen = visible(&parse(&input).tree);
+            let chars: Vec<char> = input.chars().collect();
             let mut at = 0usize;
             let mut bad = "";
             'outer: for ch in seen.chars() {
                 let mut found = None;
                 for (k, c) in chars.iter().enumerate().skip(at) {
-                    if *c == ch {
+                    // A hard-wrapped list item reads its line break as a space; every other newline stays strict.
+                    if *c == ch || (ch == ' ' && *c == '\n') {
                         found = Some(k);
                         break;
                     }
@@ -2221,6 +2226,39 @@ mod tests {
             let got = tree(&format!("- a\n{rest}"));
             assert_eq!(got.len(), 2, "{rest:?}: {got:?}");
         }
+    }
+
+    /// The gpui14 release notes hard-wrap items onto lines that start with a code span: "Before you upgrade" is one list
+    /// of six items, and "Rolling back" holds its `dilla.toml`.
+    #[test]
+    fn the_release_notes_keep_their_wrapped_items() {
+        let notes = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../docs/deploy/releases/v0.1.0-gpui14.md"
+        ));
+        let parts = tree(notes);
+        let at = parts
+            .iter()
+            .position(|p| matches!(p, Tree::Heading { children, .. } if children == &vec![t("Before you upgrade")]))
+            .expect("the heading");
+        let Some(Tree::List { items, .. }) =
+            parts[at..].iter().find(|p| matches!(p, Tree::List { .. }))
+        else {
+            panic!("a list after the heading")
+        };
+        assert_eq!(items.len(), 6);
+        let holds_toml = |c: &[Tree]| {
+            c.iter()
+                .any(|p| matches!(p, Tree::Code(c) if c == "dilla.toml"))
+        };
+        assert!(items.iter().any(|i| holds_toml(&i.children)));
+        // A `#` or `>` that is no heading or quote continues; a real quote or heading ends the list.
+        assert_eq!(
+            tree("- a\n#123 b\n  > 2 GiB"),
+            vec![list(false, 1, vec![item(vec![t("a #123 b > 2 GiB")])])]
+        );
+        assert_eq!(tree("- a\n  `b`").len(), 1);
+        assert_eq!(tree("- a\n> q").len(), 2);
     }
 
     #[test]
