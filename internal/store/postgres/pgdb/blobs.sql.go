@@ -912,7 +912,7 @@ SELECT CAST(COALESCE(SUM(b.size), 0) AS BIGINT) FROM blobs b
 WHERE b.blob_id IN (
   SELECT r.blob_id FROM blob_refs r
   JOIN devices d ON d.id = r.uploader_device
-  WHERE d.user_id = $1 AND r.history_expires IS NULL
+  WHERE d.user_id = $1
   UNION
   SELECT k.blob_id FROM backups k
   WHERE k.user_id = $1 AND k.kind NOT IN (2, 3)
@@ -927,8 +927,8 @@ type UserBlobBytesParams struct {
 // channels they published it into, and the user's own backup objects with them (dilla-web-2a
 // boundary ruling 2): a replaced state object leaves the count with its row. SUM over BIGINT is
 // NUMERIC on Postgres; the cast keeps it int64 like the SQLite twin. The archive (kinds 2 and 3)
-// is not counted here but by UserArchiveBytes (Part C wave 3), and a history blob's reference not at
-// all: its bytes spend the claim's daily volume instead (Part C wave 4, Task 21).
+// is not counted here but by UserArchiveBytes (Part C wave 3). A history blob's reference counts
+// like an attachment's, on top of the claim's daily volume (Part C wave 4 final review I1).
 func (q *Queries) UserBlobBytes(ctx context.Context, arg UserBlobBytesParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, userBlobBytes, arg.UserID)
 	var column_1 int64
@@ -939,7 +939,7 @@ func (q *Queries) UserBlobBytes(ctx context.Context, arg UserBlobBytesParams) (i
 const userReferencesBlob = `-- name: UserReferencesBlob :one
 SELECT COUNT(*) FROM blob_refs r
 JOIN devices d ON d.id = r.uploader_device
-WHERE r.blob_id = $1 AND d.user_id = $2 AND r.history_expires IS NULL
+WHERE r.blob_id = $1 AND d.user_id = $2
 `
 
 type UserReferencesBlobParams struct {
@@ -949,7 +949,7 @@ type UserReferencesBlobParams struct {
 
 // Whether the user already references the blob in some channel, so the bytes already count
 // toward their quota. COUNT, not EXISTS, for the reason GetBlobTombstone gives. A history blob's
-// reference counts toward no quota, so it is not one (Part C wave 4, Task 21).
+// reference is one: it counts toward the quota too (Part C wave 4 final review I1).
 func (q *Queries) UserReferencesBlob(ctx context.Context, arg UserReferencesBlobParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, userReferencesBlob, arg.BlobID, arg.UserID)
 	var count int64

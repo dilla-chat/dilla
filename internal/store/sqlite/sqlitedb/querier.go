@@ -46,6 +46,9 @@ type Querier interface {
 	CountBlobRefs(ctx context.Context, arg CountBlobRefsParams) (int64, error)
 	CountForkReporters(ctx context.Context, arg CountForkReportersParams) (int64, error)
 	CountKeyPackages(ctx context.Context, arg CountKeyPackagesParams) (int64, error)
+	// Final review I1: ListLapsedHistoryBlobRefs for one reference, 1 when it is lapsed: the sweeper's
+	// re-check under the channel's history lock.
+	CountLapsedHistoryBlobRef(ctx context.Context, arg CountLapsedHistoryBlobRefParams) (int64, error)
 	// dilla-web-2a (L-SQL-21, Q04): the per-user device cap counts unrevoked devices only.
 	CountLiveDevicesByUser(ctx context.Context, arg CountLiveDevicesByUserParams) (int64, error)
 	CountLiveHistoryClaims(ctx context.Context, arg CountLiveHistoryClaimsParams) (CountLiveHistoryClaimsRow, error)
@@ -308,6 +311,10 @@ type Querier interface {
 	ListInvites(ctx context.Context) ([]Invites, error)
 	ListInvitesByCommunity(ctx context.Context, arg ListInvitesByCommunityParams) ([]Invites, error)
 	ListJoinHistoryRequests(ctx context.Context, arg ListJoinHistoryRequestsParams) ([]HistoryRequests, error)
+	// Final review I1: the history blob references no claim stands behind at now, oldest first: no
+	// live claim of their device in their channel, and no done request their device claimed there
+	// whose claim they were stored under. A claim that lapsed without done leaves its parts here.
+	ListLapsedHistoryBlobRefs(ctx context.Context, arg ListLapsedHistoryBlobRefsParams) ([]ListLapsedHistoryBlobRefsRow, error)
 	ListLiveProposals(ctx context.Context, arg ListLiveProposalsParams) ([]MlsPendingProposals, error)
 	ListLiveVoiceSessions(ctx context.Context, arg ListLiveVoiceSessionsParams) ([]VoiceSessions, error)
 	ListMemberRoles(ctx context.Context, arg ListMemberRolesParams) ([]id.ID, error)
@@ -507,6 +514,9 @@ type Querier interface {
 	RaisePrunedBelow(ctx context.Context, arg RaisePrunedBelowParams) error
 	RecordLoginAttempt(ctx context.Context, arg RecordLoginAttemptParams) error
 	RedeemInvite(ctx context.Context, arg RedeemInviteParams) (Invites, error)
+	// Final review I1: a part its device PUTs again under a later claim is that claim's part, stored
+	// now and expiring 30 days on.
+	RenewHistoryBlobRef(ctx context.Context, arg RenewHistoryBlobRefParams) (int64, error)
 	ReopenLapsedHistoryClaims(ctx context.Context, arg ReopenLapsedHistoryClaimsParams) (int64, error)
 	RequestBotRestart(ctx context.Context, arg RequestBotRestartParams) (int64, error)
 	RevokeBotRuntime(ctx context.Context, arg RevokeBotRuntimeParams) (int64, error)
@@ -563,12 +573,13 @@ type Querier interface {
 	// The quota counts each distinct blob a user uploaded once, however many
 	// channels they published it into, and the user's own backup objects with them (dilla-web-2a
 	// boundary ruling 2): a replaced state object leaves the count with its row. The archive
-	// (kinds 2 and 3) is not counted here but by UserArchiveBytes (Part C wave 3), and a history blob's
-	// reference not at all: its bytes spend the claim's daily volume instead (Part C wave 4, Task 21).
+	// (kinds 2 and 3) is not counted here but by UserArchiveBytes (Part C wave 3). A history blob's
+	// reference counts like an attachment's, on top of the claim's daily volume (Part C wave 4 final
+	// review I1).
 	UserBlobBytes(ctx context.Context, arg UserBlobBytesParams) (int64, error)
 	// Whether the user already references the blob in some channel, so the bytes already count
 	// toward their quota. COUNT, not EXISTS, for the reason GetBlobTombstone gives. A history blob's
-	// reference counts toward no quota, so it is not one (Part C wave 4, Task 21).
+	// reference is one: it counts toward the quota too (Part C wave 4 final review I1).
 	UserReferencesBlob(ctx context.Context, arg UserReferencesBlobParams) (int64, error)
 	VoidProposal(ctx context.Context, arg VoidProposalParams) error
 }

@@ -90,6 +90,39 @@ WHERE blob_refs.history_expires IS NOT NULL AND blob_refs.history_expires <= CAS
 ORDER BY blob_refs.history_expires, blob_refs.channel_id, blob_refs.blob_id
 LIMIT sqlc.arg(max_rows)::bigint;
 
+-- name: RenewHistoryBlobRef :execrows
+-- Final review I1: a part its device PUTs again under a later claim is that claim's part, stored
+-- now and expiring 30 days on.
+UPDATE blob_refs SET created = sqlc.arg(created), history_expires = CAST(sqlc.arg(history_expires) AS BIGINT)
+WHERE blob_id = sqlc.arg(blob_id) AND channel_id = sqlc.arg(channel_id)
+  AND uploader_device = sqlc.arg(uploader_device) AND history_expires IS NOT NULL;
+
+-- name: ListLapsedHistoryBlobRefs :many
+-- Final review I1: the history blob references no claim stands behind at now, oldest first: no
+-- live claim of their device in their channel, and no done request their device claimed there
+-- whose claim they were stored under. A claim that lapsed without done leaves its parts here.
+SELECT r.blob_id, r.channel_id, r.uploader_device, r.mime, r.created, r.confirmed
+FROM blob_refs r
+WHERE r.history_expires IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM history_requests q
+    WHERE q.channel_id = r.channel_id AND q.claimant_device = r.uploader_device
+      AND ((q.state = 1 AND q.claim_expires > CAST(sqlc.arg(now) AS BIGINT))
+        OR (q.state = 2 AND q.claimed <= r.created AND r.created < q.claim_expires)))
+ORDER BY r.created, r.channel_id, r.blob_id
+LIMIT sqlc.arg(max_rows)::bigint;
+
+-- name: CountLapsedHistoryBlobRef :one
+-- Final review I1: ListLapsedHistoryBlobRefs for one reference, 1 when it is lapsed: the sweeper's
+-- re-check under the channel's history lock.
+SELECT COUNT(*) FROM blob_refs r
+WHERE r.blob_id = sqlc.arg(blob_id) AND r.channel_id = sqlc.arg(channel_id) AND r.history_expires IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM history_requests q
+    WHERE q.channel_id = r.channel_id AND q.claimant_device = r.uploader_device
+      AND ((q.state = 1 AND q.claim_expires > CAST(sqlc.arg(now) AS BIGINT))
+        OR (q.state = 2 AND q.claimed <= r.created AND r.created < q.claim_expires)));
+
 -- name: PruneHistoryClaims :execrows
 DELETE FROM history_claims WHERE claimed < sqlc.arg(before);
 

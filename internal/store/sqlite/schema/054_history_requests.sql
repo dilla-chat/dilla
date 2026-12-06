@@ -110,6 +110,7 @@ UPDATE message_fingerprints
 -- holding a live claim (protocol/09 § History). It is confirmed when written and expires at
 -- history_expires, 30 days on, when the blob sweeper drops it like any expired reference; an
 -- attachment's reference holds NULL. Its bytes count against the claim's daily volume
--- (history_claims.bytes), never against blobs.quota_bytes_per_user.
+-- (history_claims.bytes) and, like an attachment's, toward blobs.quota_bytes_per_user; a claim
+-- that lapses without done loses its parts at the next sweep (final review I1).
 ALTER TABLE blob_refs ADD COLUMN history_expires INTEGER;
 CREATE INDEX blob_refs_history_expiry ON blob_refs(history_expires) WHERE history_expires IS NOT NULL;

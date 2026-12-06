@@ -232,11 +232,57 @@ func (s *Sweeper) expireReferences(ctx context.Context, now int64) error {
 			return err
 		}
 	}
-	if n := len(gone) + expired + pending + len(history); n > 0 {
+	// The parts of a claim that lapsed without done go at the first pass after the claim's expiry,
+	// not 30 days on (Part C wave 4 final review I1).
+	lapsed, err := s.repo.ListLapsedHistoryBlobRefs(ctx, now, sweepBatch)
+	if err != nil {
+		return err
+	}
+	var unclaimed int
+	for _, ref := range lapsed {
+		dropped, err := s.dropLapsedHistoryReference(ctx, ref, now)
+		if err != nil {
+			return err
+		}
+		if dropped {
+			unclaimed++
+		}
+	}
+	if n := len(gone) + expired + pending + len(history) + unclaimed; n > 0 {
 		s.log.Info("blob references expired", "channel_deleted", len(gone), "retention", expired, "pending", pending,
-			"history", len(history))
+			"history", len(history), "history_lapsed", unclaimed)
 	}
 	return nil
+}
+
+// dropLapsedHistoryReference re-checks under the channel's history lock, the one a history PUT and a
+// claim take first, so a reclaim and re-PUT that landed after the listing keeps the part.
+func (s *Sweeper) dropLapsedHistoryReference(ctx context.Context, ref store.BlobRefRow, now int64) (bool, error) {
+	var dropped bool
+	err := s.repo.Tx(ctx, func(tx store.Repository) error {
+		if err := tx.LockHistoryChannel(ctx, ref.ChannelID); err != nil {
+			return err
+		}
+		lapsed, err := tx.HistoryBlobRefLapsed(ctx, ref.BlobID, ref.ChannelID, now)
+		if err != nil || !lapsed {
+			return err
+		}
+		if err := tx.DeleteBlobRef(ctx, ref.BlobID, ref.ChannelID); err != nil {
+			return err
+		}
+		if err := tx.MarkBlobUnreferenced(ctx, ref.BlobID, now); err != nil {
+			return err
+		}
+		dropped = true
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if dropped {
+		s.metrics.BlobRefExpired("history_lapsed")
+	}
+	return dropped, nil
 }
 
 // dropPendingReference re-reads under the blob lock to keep a confirm that landed after listing:

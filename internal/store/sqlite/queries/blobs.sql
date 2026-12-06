@@ -86,13 +86,14 @@ SELECT COUNT(*) FROM blob_tombstones WHERE blob_id = ?;
 -- The quota counts each distinct blob a user uploaded once, however many
 -- channels they published it into, and the user's own backup objects with them (dilla-web-2a
 -- boundary ruling 2): a replaced state object leaves the count with its row. The archive
--- (kinds 2 and 3) is not counted here but by UserArchiveBytes (Part C wave 3), and a history blob's
--- reference not at all: its bytes spend the claim's daily volume instead (Part C wave 4, Task 21).
+-- (kinds 2 and 3) is not counted here but by UserArchiveBytes (Part C wave 3). A history blob's
+-- reference counts like an attachment's, on top of the claim's daily volume (Part C wave 4 final
+-- review I1).
 SELECT CAST(COALESCE(SUM(b.size), 0) AS INTEGER) FROM blobs b
 WHERE b.blob_id IN (
   SELECT r.blob_id FROM blob_refs r
   JOIN devices d ON d.id = r.uploader_device
-  WHERE d.user_id = sqlc.arg(user_id) AND r.history_expires IS NULL
+  WHERE d.user_id = sqlc.arg(user_id)
   UNION
   SELECT k.blob_id FROM backups k
   WHERE k.user_id = sqlc.arg(user_id) AND k.kind NOT IN (2, 3)
@@ -111,10 +112,10 @@ WHERE b.blob_id IN (
 -- name: UserReferencesBlob :one
 -- Whether the user already references the blob in some channel, so the bytes already count
 -- toward their quota. COUNT, not EXISTS, for the reason GetBlobTombstone gives. A history blob's
--- reference counts toward no quota, so it is not one (Part C wave 4, Task 21).
+-- reference is one: it counts toward the quota too (Part C wave 4 final review I1).
 SELECT COUNT(*) FROM blob_refs r
 JOIN devices d ON d.id = r.uploader_device
-WHERE r.blob_id = sqlc.arg(blob_id) AND d.user_id = sqlc.arg(user_id) AND r.history_expires IS NULL;
+WHERE r.blob_id = sqlc.arg(blob_id) AND d.user_id = sqlc.arg(user_id);
 
 -- name: InstanceBlobBytes :one
 -- Fix wave C7: blobs.store_max_bytes. Every row counts, referenced or not: an orphaned or

@@ -223,3 +223,25 @@ func (r *Repo) ListExpiredHistoryBlobRefs(ctx context.Context, now int64, limit 
 	}
 	return blobRefRows(rows), nil
 }
+
+func (r *Repo) RenewHistoryBlobRef(ctx context.Context, blobID []byte, channelID, device id.ID, created, expires int64) (bool, error) {
+	n, err := r.w.RenewHistoryBlobRef(ctx, pgdb.RenewHistoryBlobRefParams{
+		Created: created, HistoryExpires: expires, BlobID: blobID, ChannelID: channelID, UploaderDevice: device,
+	})
+	return n == 1, wrap(err)
+}
+
+func (r *Repo) ListLapsedHistoryBlobRefs(ctx context.Context, now int64, limit int32) ([]store.BlobRefRow, error) {
+	rows, err := r.r.ListLapsedHistoryBlobRefs(ctx, pgdb.ListLapsedHistoryBlobRefsParams{Now: now, MaxRows: int64(limit)})
+	if err != nil {
+		return nil, wrap(err)
+	}
+	return blobRefRows(rows), nil
+}
+
+func (r *Repo) HistoryBlobRefLapsed(ctx context.Context, blobID []byte, channelID id.ID, now int64) (bool, error) {
+	n, err := r.r.CountLapsedHistoryBlobRef(ctx, pgdb.CountLapsedHistoryBlobRefParams{
+		BlobID: blobID, ChannelID: channelID, Now: now,
+	})
+	return n > 0, wrap(err)
+}

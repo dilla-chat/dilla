@@ -223,6 +223,8 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			// Task 21: the measured bytes of a claim, a device's live claim, and the history blobs.
 			"ChargeHistoryClaim", "GetLiveHistoryClaim", "PutHistoryBlobRef", "GetBlobRefHistoryExpires",
 			"ListExpiredHistoryBlobRefs",
+			// Final review I1: a part PUT again under a later claim, and a lapsed claim's parts.
+			"RenewHistoryBlobRef", "ListLapsedHistoryBlobRefs", "HistoryBlobRefLapsed",
 		}},
 		{"ManualWarningActions", reflect.TypeOf((*store.ManualWarningActions)(nil)).Elem(), []string{
 			"GetManualWarningAction", "PutManualWarningAction",

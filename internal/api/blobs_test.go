@@ -800,16 +800,41 @@ func TestAnotherUsersPutIntoAnotherChannelIsTheirOwnReference(t *testing.T) {
 // historyBlobEnv is historyEnv with the blob routes mounted over a blob store, built with limits.
 func historyBlobEnv(t *testing.T, limits api.HistoryLimits) *historyEnv {
 	t.Helper()
-	x := newHistoryEnv(t, limits)
+	return historyBlobEnvOn(t, nil, limits, config.Default().Blobs)
+}
+
+// historyBlobEnvOn is historyBlobEnv over repo (nil is the harness's SQLite file) with the [blobs]
+// section cfg.
+func historyBlobEnvOn(t *testing.T, repo store.Repository, limits api.HistoryLimits, cfg config.Blobs) *historyEnv {
+	t.Helper()
+	x := newHistoryEnvOn(t, repo, limits)
 	bs, err := blob.Open(t.TempDir(), "fs")
 	if err != nil {
 		t.Fatalf("blob.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = bs.Close() })
-	api.NewBlobs(x.Repo, bs, api.NewResolver(x.Repo), config.Default().Blobs, x.Clk, slog.New(slog.DiscardHandler)).
+	api.NewBlobs(x.Repo, bs, api.NewResolver(x.Repo), cfg, x.Clk, slog.New(slog.DiscardHandler)).
 		WithHistory(limits).Register(x.Mux)
 	x.Blobs = bs
 	return x
+}
+
+// sweepHistory advances the clock by d and runs one blob sweep with the default windows.
+func (x *historyEnv) sweepHistory(d time.Duration) {
+	x.t.Helper()
+	x.Clk.Advance(d)
+	sw := blob.NewSweeper(x.Repo, x.Blobs, x.Clk, 24*time.Hour, 24*time.Hour, time.Hour, slog.New(slog.DiscardHandler))
+	if _, err := sw.SweepOnce(x.t.Context()); err != nil {
+		x.t.Fatalf("SweepOnce: %v", err)
+	}
+}
+
+// done reports rid done as tok, with parts bytes, and fails the test unless it is 204.
+func (x *historyEnv) done(rid id.ID, tok string, parts uint64) {
+	x.t.Helper()
+	if status, body := x.Do(http.MethodPost, requestPath(rid, "done"), tok, []any{parts}); status != http.StatusNoContent {
+		x.t.Fatalf("done = %d (%x)", status, body)
+	}
 }
 
 func historyBlobURL(ch id.ID, sum []byte, rid id.ID) string {
@@ -835,7 +860,7 @@ func randomPart(t *testing.T, n int) []byte {
 
 // Only the device holding a live claim on the request, in the request's channel, with
 // share_history there, stores a history blob; anyone else is refused before the body is read and
-// nothing is stored. The reference is confirmed, counts toward no attachment quota, and the joiner
+// nothing is stored. The reference is confirmed, counts toward the uploader's quota, and the joiner
 // reads it through the attachment GET. A re-PUT of the same part is 200 and spends nothing again.
 func TestAHistoryBlobNeedsTheClaim(t *testing.T) {
 	x := historyBlobEnv(t, api.DefaultHistoryLimits())
@@ -889,8 +914,8 @@ func TestAHistoryBlobNeedsTheClaim(t *testing.T) {
 	if err != nil || !ref.Confirmed || ref.UploaderDevice != f.samDevice {
 		t.Fatalf("the reference = %+v, %v; want sam's, confirmed", ref, err)
 	}
-	if used, err := x.Repo.UserBlobBytes(ctx, f.sam); err != nil || used != 0 {
-		t.Fatalf("sam's attachment quota holds %d bytes (%v), want 0", used, err)
+	if used, err := x.Repo.UserBlobBytes(ctx, f.sam); err != nil || used != int64(len(part)) {
+		t.Fatalf("sam's quota holds %d bytes (%v), want the part's %d (final review I1)", used, err, len(part))
 	}
 	if u, err := x.Repo.HistoryShareUsage(ctx, x.ch, f.sam, 0); err != nil || u.Bytes != int64(len(part)) {
 		t.Fatalf("sam's history volume = %+v, %v; want the %d bytes stored", u, err, len(part))
@@ -923,9 +948,9 @@ func TestAHistoryBlobNeedsTheClaim(t *testing.T) {
 	}
 }
 
-// A history blob's reference expires 30 days after it was stored: the sweeper keeps it a second
-// before and drops it at the 30th day, and the joiner's GET is then 404. The pending sweep, a day
-// on, never touches it.
+// A completed share's history blob reference expires 30 days after it was stored: the sweeper keeps
+// it a second before and drops it at the 30th day, and the joiner's GET is then 404. The pending
+// sweep, a day on, never touches it.
 func TestAHistoryBlobExpiresAfterThirtyDays(t *testing.T) {
 	x := historyBlobEnv(t, api.DefaultHistoryLimits())
 	ctx := t.Context()
@@ -935,6 +960,8 @@ func TestAHistoryBlobExpiresAfterThirtyDays(t *testing.T) {
 	if status, body := x.putHistoryPart(x.ch, f.rid, f.samTok, part); status != http.StatusCreated {
 		t.Fatalf("PUT = %d (%s)", status, x.ErrCode(body))
 	}
+	// Done: a claim that lapses without it loses its parts at the next sweep (final review I1).
+	x.done(f.rid, f.samTok, uint64(len(part)))
 	sweep := func(d time.Duration) {
 		t.Helper()
 		x.Clk.Advance(d)

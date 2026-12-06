@@ -56,6 +56,17 @@ type HistoryRequests interface {
 	// ListExpiredHistoryBlobRefs is at most limit history blob references that expired at or before
 	// now, the oldest expiry first: what the blob sweeper drops.
 	ListExpiredHistoryBlobRefs(ctx context.Context, now int64, limit int32) ([]BlobRefRow, error)
+	// RenewHistoryBlobRef restamps a history blob reference device made in the channel as stored at
+	// created and expiring at expires (final review I1: a part PUT again under a later claim), and
+	// answers whether it did.
+	RenewHistoryBlobRef(ctx context.Context, blobID []byte, channelID, device id.ID, created, expires int64) (bool, error)
+	// ListLapsedHistoryBlobRefs is at most limit history blob references no claim stands behind at
+	// now, the oldest first (final review I1): their device holds no live claim in their channel,
+	// and no done request there was claimed by their device with them stored inside that claim.
+	ListLapsedHistoryBlobRefs(ctx context.Context, now int64, limit int32) ([]BlobRefRow, error)
+	// HistoryBlobRefLapsed answers whether the channel's reference to the blob is a history blob's
+	// that ListLapsedHistoryBlobRefs would list at now.
+	HistoryBlobRefLapsed(ctx context.Context, blobID []byte, channelID id.ID, now int64) (bool, error)
 	// LockHistoryChannel serialises the claims of one channel for the rest of the transaction: the
 	// claim's limit checks and its write are one step. It needs a transaction (SQLite's is BEGIN
 	// IMMEDIATE already, so there it only checks that).

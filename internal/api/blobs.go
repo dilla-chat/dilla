@@ -92,13 +92,15 @@ func (b *Blobs) Register(mux *server.Mux) {
 // on that request in this channel (requestHistoryClaim: participation in a DM or group DM,
 // share_history in a community channel, ruling R76). Every refusal comes before a byte of the body
 // is read: 400 for a missing or malformed request, 403 for anything but the live claim. The
-// reference is confirmed at once and expires historyBlobTTL after it was written; it counts toward
-// no blobs.quota_bytes_per_user but spends the claim's history.share_bytes_per_day by the bytes the
-// instance stored (429, the part left unreferenced). Each part is at most blobs.max_blob_bytes, and
-// the upload meter and store_max_bytes hold as for an attachment. 201 [blob_id, size] for new
-// bytes, 200 when they were already stored; a re-PUT of a part this device already stored here is
-// 200 and spends nothing again; bytes the channel references otherwise are 409 E_NOT_UPLOADER. The
-// joiner reads the part through GET …/blobs/{blob_id} (read_history).
+// reference is confirmed at once and expires historyBlobTTL after it was written, or at the first
+// sweep after its claim lapsed without done. It counts toward blobs.quota_bytes_per_user as an
+// attachment does (507, final review I1), and also spends the claim's history.share_bytes_per_day
+// by the bytes the instance stored (429); either refusal leaves the part unreferenced. Each part is
+// at most blobs.max_blob_bytes, and the upload meter and store_max_bytes hold as for an attachment.
+// 201 [blob_id, size] for new bytes, 200 when they were already stored; a re-PUT of a part this
+// device already stored here is 200, spends nothing again and makes it the live claim's part;
+// bytes the channel references otherwise are 409 E_NOT_UPLOADER. The joiner reads the part through
+// GET …/blobs/{blob_id} (read_history).
 func (b *Blobs) putHistory(w http.ResponseWriter, r *http.Request) {
 	// The read deadline first, as put explains.
 	if d := b.cfg.UploadTimeout.Value(); d > 0 {
@@ -162,6 +164,27 @@ func (b *Blobs) putHistory(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// blobs.quota_bytes_per_user, as put's cheap refusal (final review I1): a part counts toward the
+	// uploader's quota like an attachment, so a claim that never completes cannot park bytes past it.
+	quota := b.cfg.QuotaBytesPerUser
+	if quota > 0 {
+		owned, err := b.repo.UserReferencesBlob(ctx, s.UserID, blobID)
+		if err != nil {
+			server.WriteError(w, err)
+			return
+		}
+		if !owned {
+			used, err := b.repo.UserBlobBytes(ctx, s.UserID)
+			if err != nil {
+				server.WriteError(w, err)
+				return
+			}
+			if used >= quota || (announced > 0 && used+announced > quota) {
+				server.WriteError(w, errStorageFull())
+				return
+			}
+		}
+	}
 	held, err := b.meter.begin(s.UserID, reserve)
 	if err != nil {
 		server.WriteError(w, err)
@@ -219,13 +242,14 @@ func (b *Blobs) putHistory(w http.ResponseWriter, r *http.Request) {
 		if err := tx.ClearBlobUnreferenced(ctx, blobID); err != nil {
 			return err
 		}
-		fresh, err := tx.PutHistoryBlobRef(ctx, blobID, ch.ID, s.DeviceID, now, now+int64(historyBlobTTL/time.Second))
+		expires := now + int64(historyBlobTTL/time.Second)
+		fresh, err := tx.PutHistoryBlobRef(ctx, blobID, ch.ID, s.DeviceID, now, expires)
 		if err != nil {
 			return err
 		}
 		if !fresh {
 			// A re-PUT of this device's own part spends nothing; any other reference is not a part.
-			expires, err := tx.GetBlobRefHistoryExpires(ctx, blobID, ch.ID)
+			old, err := tx.GetBlobRefHistoryExpires(ctx, blobID, ch.ID)
 			if err != nil {
 				return err
 			}
@@ -233,10 +257,23 @@ func (b *Blobs) putHistory(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			if expires == nil || ref.UploaderDevice != s.DeviceID {
+			if old == nil || ref.UploaderDevice != s.DeviceID {
 				return errOthersReference
 			}
-			return nil
+			// It is the live claim's part now: stored under it, so the sweeper keeps it with the
+			// share this claim completes, and its 30 days start again (final review I1).
+			_, err = tx.RenewHistoryBlobRef(ctx, blobID, ch.ID, s.DeviceID, now, expires)
+			return err
+		}
+		// Exact, and inside the transaction, as put's: the quota counts the part (final review I1).
+		if quota > 0 {
+			used, err := tx.UserBlobBytes(ctx, s.UserID)
+			if err != nil {
+				return err
+			}
+			if used > quota {
+				return errQuota
+			}
 		}
 		return spendHistoryBytes(ctx, tx, b.history, ch, s.UserID, claim, uint64(n), now) //nolint:gosec // G115: n is a byte count, never negative
 	})
@@ -258,6 +295,11 @@ func (b *Blobs) putHistory(w http.ResponseWriter, r *http.Request) {
 				"this channel already holds these bytes; re-encrypt and upload them anew")))
 		case errors.Is(err, errBytesGone):
 			server.WriteError(w, errBytesGoneRetry())
+		case errors.Is(err, errQuota):
+			if created {
+				b.orphan(ctx, blobID, n, now)
+			}
+			server.WriteError(w, errStorageFull())
 		default:
 			if created {
 				b.orphan(ctx, blobID, n, now)

@@ -69,6 +69,31 @@ func (q *Queries) ClaimHistoryRequest(ctx context.Context, arg ClaimHistoryReque
 	return result.RowsAffected()
 }
 
+const countLapsedHistoryBlobRef = `-- name: CountLapsedHistoryBlobRef :one
+SELECT COUNT(*) FROM blob_refs r
+WHERE r.blob_id = $1 AND r.channel_id = $2 AND r.history_expires IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM history_requests q
+    WHERE q.channel_id = r.channel_id AND q.claimant_device = r.uploader_device
+      AND ((q.state = 1 AND q.claim_expires > CAST($3 AS BIGINT))
+        OR (q.state = 2 AND q.claimed <= r.created AND r.created < q.claim_expires)))
+`
+
+type CountLapsedHistoryBlobRefParams struct {
+	BlobID    []byte
+	ChannelID id.ID
+	Now       int64
+}
+
+// Final review I1: ListLapsedHistoryBlobRefs for one reference, 1 when it is lapsed: the sweeper's
+// re-check under the channel's history lock.
+func (q *Queries) CountLapsedHistoryBlobRef(ctx context.Context, arg CountLapsedHistoryBlobRefParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countLapsedHistoryBlobRef, arg.BlobID, arg.ChannelID, arg.Now)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countLiveHistoryClaims = `-- name: CountLiveHistoryClaims :one
 SELECT COUNT(*) AS claims, CAST(COALESCE(MIN(claim_expires), 0) AS BIGINT) AS first_expiry
 FROM history_requests
@@ -420,6 +445,66 @@ func (q *Queries) ListJoinHistoryRequests(ctx context.Context, arg ListJoinHisto
 	return items, nil
 }
 
+const listLapsedHistoryBlobRefs = `-- name: ListLapsedHistoryBlobRefs :many
+SELECT r.blob_id, r.channel_id, r.uploader_device, r.mime, r.created, r.confirmed
+FROM blob_refs r
+WHERE r.history_expires IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM history_requests q
+    WHERE q.channel_id = r.channel_id AND q.claimant_device = r.uploader_device
+      AND ((q.state = 1 AND q.claim_expires > CAST($1 AS BIGINT))
+        OR (q.state = 2 AND q.claimed <= r.created AND r.created < q.claim_expires)))
+ORDER BY r.created, r.channel_id, r.blob_id
+LIMIT $2::bigint
+`
+
+type ListLapsedHistoryBlobRefsParams struct {
+	Now     int64
+	MaxRows int64
+}
+
+type ListLapsedHistoryBlobRefsRow struct {
+	BlobID         []byte
+	ChannelID      id.ID
+	UploaderDevice id.ID
+	Mime           string
+	Created        int64
+	Confirmed      int64
+}
+
+// Final review I1: the history blob references no claim stands behind at now, oldest first: no
+// live claim of their device in their channel, and no done request their device claimed there
+// whose claim they were stored under. A claim that lapsed without done leaves its parts here.
+func (q *Queries) ListLapsedHistoryBlobRefs(ctx context.Context, arg ListLapsedHistoryBlobRefsParams) ([]ListLapsedHistoryBlobRefsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listLapsedHistoryBlobRefs, arg.Now, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListLapsedHistoryBlobRefsRow{}
+	for rows.Next() {
+		var i ListLapsedHistoryBlobRefsRow
+		if err := rows.Scan(
+			&i.BlobID,
+			&i.ChannelID,
+			&i.UploaderDevice,
+			&i.Mime,
+			&i.Created,
+			&i.Confirmed,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOpenHistoryRequests = `-- name: ListOpenHistoryRequests :many
 SELECT request_id, channel_id, group_id, joiner_user, joiner_device, join_epoch, membership_added, created, state, claimant_user, claimant_device, claim_expires, claimed, parts_bytes FROM history_requests
 WHERE request_id > $1
@@ -619,6 +704,36 @@ func (q *Queries) PutHistoryRequest(ctx context.Context, arg PutHistoryRequestPa
 		arg.JoinEpoch,
 		arg.MembershipAdded,
 		arg.Created,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const renewHistoryBlobRef = `-- name: RenewHistoryBlobRef :execrows
+UPDATE blob_refs SET created = $1, history_expires = CAST($2 AS BIGINT)
+WHERE blob_id = $3 AND channel_id = $4
+  AND uploader_device = $5 AND history_expires IS NOT NULL
+`
+
+type RenewHistoryBlobRefParams struct {
+	Created        int64
+	HistoryExpires int64
+	BlobID         []byte
+	ChannelID      id.ID
+	UploaderDevice id.ID
+}
+
+// Final review I1: a part its device PUTs again under a later claim is that claim's part, stored
+// now and expiring 30 days on.
+func (q *Queries) RenewHistoryBlobRef(ctx context.Context, arg RenewHistoryBlobRefParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, renewHistoryBlobRef,
+		arg.Created,
+		arg.HistoryExpires,
+		arg.BlobID,
+		arg.ChannelID,
+		arg.UploaderDevice,
 	)
 	if err != nil {
 		return 0, err
