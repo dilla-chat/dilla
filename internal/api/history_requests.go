@@ -249,7 +249,7 @@ func (h *HistoryRequests) fingerprints(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	live := req.State == store.HistoryRequestClaimed && req.ClaimExpires != nil && *req.ClaimExpires > now
-	if req.JoinerUser != s.UserID || req.JoinerDevice != s.DeviceID || !(live || req.State == store.HistoryRequestDone) {
+	if req.JoinerUser != s.UserID || req.JoinerDevice != s.DeviceID || (!live && req.State != store.HistoryRequestDone) {
 		server.WriteError(w, missing)
 		return
 	}

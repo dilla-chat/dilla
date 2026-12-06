@@ -2353,9 +2353,9 @@ func fingerprintRows(rows []pgdb.MessageFingerprints) []store.FingerprintRow {
 	for _, f := range rows {
 		row := store.FingerprintRow{
 			GroupID:        f.GroupID,
-			Seq:            uint64(f.Seq), //nolint:gosec // G115: written from a checked uint64
+			Seq:            uint64(f.Seq),
 			ChannelID:      f.ChannelID,
-			Epoch:          uint64(f.Epoch), //nolint:gosec // G115: written from a checked uint64
+			Epoch:          uint64(f.Epoch),
 			UploaderDevice: f.UploaderDevice,
 			CommitmentC:    f.CommitmentC,
 			FrankingTag:    f.FrankingTag,
@@ -2364,7 +2364,7 @@ func fingerprintRows(rows []pgdb.MessageFingerprints) []store.FingerprintRow {
 			UploaderUser:   f.UploaderUser,
 		}
 		if f.Class.Valid {
-			c := uint8(f.Class.Int64) //nolint:gosec // G115: the column's CHECK keeps it 0..2
+			c := uint8(f.Class.Int64)
 			row.Class = &c
 		}
 		out = append(out, row)

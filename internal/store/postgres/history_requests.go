@@ -125,9 +125,9 @@ func historyRequestRows(rows []pgdb.HistoryRequests) []store.HistoryRequestRow {
 func historyRequestRow(row pgdb.HistoryRequests) store.HistoryRequestRow {
 	out := store.HistoryRequestRow{
 		RequestID: row.RequestID, ChannelID: row.ChannelID, GroupID: row.GroupID, JoinerUser: row.JoinerUser,
-		JoinerDevice: row.JoinerDevice, JoinEpoch: uint64(row.JoinEpoch), //nolint:gosec // G115: the column's CHECK keeps it >= 0
+		JoinerDevice: row.JoinerDevice, JoinEpoch: uint64(row.JoinEpoch),
 		MembershipAdded: row.MembershipAdded, Created: row.Created,
-		State:        uint8(row.State), //nolint:gosec // G115: the column's CHECK keeps it 0..3
+		State:        uint8(row.State),
 		ClaimantUser: row.ClaimantUser, ClaimantDevice: row.ClaimantDevice,
 	}
 	if row.ClaimExpires.Valid {
@@ -139,7 +139,7 @@ func historyRequestRow(row pgdb.HistoryRequests) store.HistoryRequestRow {
 		out.Claimed = &v
 	}
 	if row.PartsBytes.Valid {
-		v := uint64(row.PartsBytes.Int64) //nolint:gosec // G115: the column's CHECK keeps it >= 0
+		v := uint64(row.PartsBytes.Int64)
 		out.PartsBytes = &v
 	}
 	return out
