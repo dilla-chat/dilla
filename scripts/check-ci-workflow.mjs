@@ -1370,6 +1370,7 @@ export const GPUI_PINNED_STEPS = {
     '    cargo test -p dilla-client --test archive --locked -- --ignored',
     '    cargo build -p dilla-testkit --bin dilla-testkit --locked',
     '    cargo test -p dilla-client --test dms --locked -- --ignored',
+    '    cargo test -p dilla-client --test history --locked -- --ignored',
     '    cargo test -p dilla-client --test voice --locked -- --ignored',
     '    cargo test -p dilla-client --test ring --locked -- --ignored',
   ].join('\n'),
