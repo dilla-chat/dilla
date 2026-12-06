@@ -9,7 +9,7 @@ import { after, test } from 'node:test';
 
 import { assetNames, build as buildFeed, parseTrust } from './desktop-gpui-feed.mjs';
 import { BETA_FILES, BETA5_SPARKLE_KEY, SITE, build, checkBeta, gpuiFiles, verify } from './desktop-gpui-pages.mjs';
-import { FEED_FILES as RELEASES_FILES, build as buildReleases } from './releases-feed.mjs';
+import { FEED_FILES as RELEASES_FILES, build as buildReleases, entriesFrom } from './releases-feed.mjs';
 
 const NOW = Date.parse('2026-11-16T00:00:00.000Z');
 const ZIP = 'https://github.com/dilla-chat/dilla/releases/download/desktop-v0.1.0-beta.5/dilla-0.1.0-beta.5-mac-arm64.zip';
@@ -69,7 +69,7 @@ async function gpuiFeed({ version = '0.2.0-alpha.1', now = NOW, key = metadata.p
 /** A signed releases feed listing `tag`, signed at `now`. */
 function releasesFeed({ tag = 'v0.1.0-gpui14', now = NOW } = {}) {
   const release = { tag_name: tag, name: tag, body: `notes of ${tag}\n`, draft: false, published_at: '2026-11-15T00:00:00Z' };
-  return buildReleases([release], { privateKey: metadata.privateKey, trust, now: new Date(now) });
+  return buildReleases(entriesFrom([release]), { privateKey: metadata.privateKey, trust, now: new Date(now) });
 }
 
 /** The signed directory of a run: the releases feed and, unless releases only, the GPUI feed. */
@@ -300,4 +300,26 @@ test('build refuses a missing or tampered signed releases feed', async () => {
   const only = await signedDir();
   await rm(join(only.dir, 'releases.json.sig'));
   await refuses(betaFiles(), /lacks releases.json/, { signed: only });
+});
+
+test('verify fails loudly when a cancelled deploy dropped a feed', async () => {
+  // The site as a releases-only run built it: the live gpui-alpha 0.2.0-alpha.1 kept, releases listing v0.1.0-gpui15.
+  const live = await liveSite();
+  const signed = await signedDir({ releasesOnly: true, releases: releasesFeed({ tag: 'v0.1.0-gpui15' }) });
+  const site = join(await tempDir(), 'site');
+  await build(signed.dir, site, { ...options(fakeSite(live).fetchImpl), releasesOnly: true });
+  const deployed = new Map(live);
+  deployed.set(RELEASES_FILES[0], signed.releases.json);
+  deployed.set(RELEASES_FILES[1], signed.releases.sig);
+  const check = (truth) => verify(signed.dir, { siteDir: site, trust, sparkleKey, now: NOW, fetchImpl: fakeSite(deployed).fetchImpl, sleep: async () => {}, truth: async () => truth });
+
+  // The API agrees: it passes.
+  await check({ releaseTags: ['v0.1.0-gpui15'], desktopVersion: '0.2.0-alpha.1' });
+  await check({ releaseTags: ['v0.1.0-gpui15'], desktopVersion: null });
+  // A newer desktop release is published, but its feed job was cancelled: gpui-alpha is stale.
+  await assert.rejects(check({ releaseTags: ['v0.1.0-gpui15'], desktopVersion: '0.2.0-alpha.2' }), /gpui-alpha serves 0\.2\.0-alpha\.1, but the newest vetted desktop release is 0\.2\.0-alpha\.2.*re-run the cancelled feed job/);
+  // A server release is missing from the deployed list: a releases-only feed was cancelled.
+  await assert.rejects(check({ releaseTags: ['v0.1.0-gpui16', 'v0.1.0-gpui15'], desktopVersion: '0.2.0-alpha.1' }), /releases\.json does not list the newest vetted releases \(missing v0\.1\.0-gpui16\).*releases_only=true/);
+  // A truth check that cannot reach the API fails too.
+  await assert.rejects(verify(signed.dir, { siteDir: site, trust, sparkleKey, now: NOW, fetchImpl: fakeSite(deployed).fetchImpl, sleep: async () => {}, truth: async () => { throw new Error('GitHub API GET /repos failed (500)'); } }), /failed \(500\)/);
 });

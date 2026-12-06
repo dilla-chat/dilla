@@ -1,7 +1,7 @@
 // Tests for scripts/releases-feed.mjs (releases channel plan, Task 13). Every key is a throwaway generated here; the
 // GitHub API is a fake `gh`.
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ import { after, test } from 'node:test';
 import { assetNames, build as buildDesktopFeed, parseTrust, verify as verifyDesktopFeed } from './desktop-gpui-feed.mjs';
 import {
   CHANNEL, FEED_FILES, FEED_URL, MAX_BODY_BYTES, MAX_RELEASES, VALIDITY_MS, build, buildCommand, cutBody, entriesFrom,
-  fetchReleases, kindOf, verify,
+  fetchCommand, fetchReleases, githubApi, kindOf, PROVENANCE, sourceOfTruth, verify, vetReleases,
 } from './releases-feed.mjs';
 
 const NOW = new Date('2026-12-06T12:00:00.000Z');
@@ -30,9 +30,57 @@ function testKey() {
 }
 
 /** A GitHub REST release object. `minute` orders publication within the day. */
-function release(tag, minute, { draft = false, name = `Dilla ${tag}`, body = `notes of ${tag}\n` } = {}) {
+function release(tag, minute, { draft = false, name = `Dilla ${tag}`, body = `notes of ${tag}\n`, author = BOT } = {}) {
   const at = new Date(Date.UTC(2026, 11, 1, 0, minute)).toISOString().replace('.000Z', 'Z');
-  return { tag_name: tag, name, body, draft, prerelease: true, published_at: draft ? null : at, created_at: at };
+  return { tag_name: tag, name, body, draft, prerelease: true, published_at: draft ? null : at, created_at: at, author };
+}
+const BOT = { login: 'github-actions[bot]', type: 'Bot' };
+const REPO = 'dilla-chat/dilla';
+const shaOf = (tag) => createHash('sha1').update(tag).digest('hex');
+
+/**
+ * A fake GitHub API for vetting. Every release is vetted unless `over` says otherwise, per tag:
+ * { author, offMain, noTag, run: 'none' | 'red' | 'running' (server: the run is in progress, its release job green) }.
+ */
+function fakeApi(releases, over = {}) {
+  const calls = [];
+  const api = async (path) => {
+    calls.push(path);
+    const page = /^\/repos\/dilla-chat\/dilla\/releases\?per_page=100&page=(\d+)$/.exec(path);
+    if (page) return Number(page[1]) === 1 ? structuredClone(releases) : [];
+    const tag = /\/commits\/refs\/tags\/(.+)$/.exec(path)?.[1];
+    if (tag) {
+      if (over[tag]?.noTag) throw new Error(`GitHub API GET ${path} failed (404)`);
+      return { sha: shaOf(tag) };
+    }
+    const compare = /\/compare\/([a-f0-9]{40})\.\.\.main$/.exec(path);
+    if (compare) {
+      const t = releases.find((r) => shaOf(r.tag_name) === compare[1])?.tag_name;
+      return { status: over[t]?.offMain ? 'diverged' : 'ahead' };
+    }
+    const runs = /\/actions\/workflows\/([\w.-]+)\/runs\?head_sha=([a-f0-9]{40})&per_page=100$/.exec(path);
+    if (runs) {
+      const t = releases.find((r) => shaOf(r.tag_name) === runs[2])?.tag_name;
+      const kind = t.startsWith('v') ? 'server' : 'desktop';
+      const file = kind === 'server' ? 'release.yml' : 'desktop-gpui-release.yml';
+      const mode = over[t]?.run;
+      if (runs[1] !== file || mode === 'none') return { workflow_runs: [] };
+      const run = {
+        id: 100 + releases.indexOf(releases.find((r) => r.tag_name === t)), run_number: 1, path: `.github/workflows/${file}`, head_sha: runs[2], head_branch: t,
+        repository: { full_name: REPO }, head_repository: { full_name: REPO },
+        status: mode === 'running' ? 'in_progress' : 'completed', conclusion: mode === 'running' ? null : mode === 'red' ? 'failure' : 'success',
+      };
+      return { workflow_runs: [run] };
+    }
+    const jobs = /\/actions\/runs\/(\d+)\/jobs\?per_page=100$/.exec(path);
+    if (jobs) {
+      const t = releases[Number(jobs[1]) - 100].tag_name;
+      const red = over[t]?.run === 'red';
+      return { jobs: [{ name: 'tag', status: 'completed', conclusion: 'success' }, { name: 'release', status: 'completed', conclusion: red ? 'failure' : 'success' }, { name: 'releases-feed', status: 'in_progress', conclusion: null }] };
+    }
+    throw new Error(`GitHub API GET ${path} failed (404)`);
+  };
+  return { api, calls };
 }
 
 function resign(text, privateKey) {
@@ -64,7 +112,7 @@ test('builds the newest 20 releases, newest first, by kind', async () => {
   for (let i = 0; i < 15; i++) releases.push(release(`v0.1.0-gpui${i}`, 2 * i));
   for (let i = 0; i < 15; i++) releases.push(release(`desktop-gpui-v0.2.0-alpha.${i}`, 2 * i + 1));
   const shuffled = [...releases.filter((_, i) => i % 2), ...releases.filter((_, i) => i % 2 === 0)];
-  const { json, sig } = build(shuffled, { privateKey, trust, now: NOW });
+  const { json, sig } = build(entriesFrom(shuffled), { privateKey, trust, now: NOW });
   const doc = verify(json, sig, trust, { now: NOW });
   assert.deepEqual(Object.keys(doc), ['format', 'channel', 'publishedAt', 'expiresAt', 'releases']);
   assert.equal(doc.format, 1);
@@ -113,7 +161,7 @@ test('keeps each body byte for byte', () => {
   ];
   const releases = bodies.map((body, i) => release(`v0.1.${i}`, i, { body }));
   releases.push({ ...release('v0.2.0', 9), body: null });
-  const doc = verify(...Object.values(build(releases, { privateKey, trust, now: NOW })), trust, { now: NOW });
+  const doc = verify(...Object.values(build(entriesFrom(releases), { privateKey, trust, now: NOW })), trust, { now: NOW });
   const byTag = Object.fromEntries(doc.releases.map((r) => [r.tag, r.body]));
   bodies.forEach((body, i) => assert.equal(byTag[`v0.1.${i}`], body));
   assert.equal(byTag['v0.2.0'], '');
@@ -129,13 +177,13 @@ test('a body over 64 KiB is cut at a character, the same way every time', () => 
   assert.equal(cutBody(long), cut);
   assert.equal(cutBody('short'), 'short');
   const { privateKey, trust } = testKey();
-  const doc = verify(...Object.values(build([release('v0.1.0', 1, { body: long })], { privateKey, trust, now: NOW })), trust, { now: NOW });
+  const doc = verify(...Object.values(build(entriesFrom([release("v0.1.0", 1, { body: long })]), { privateKey, trust, now: NOW })), trust, { now: NOW });
   assert.equal(doc.releases[0].body, cut);
 });
 
 test('verify refuses an unsigned, tampered, expired or non-releases document', () => {
   const { privateKey, trust } = testKey();
-  const { json, sig } = build([release('v0.1.0-gpui14', 1)], { privateKey, trust, now: NOW });
+  const { json, sig } = build(entriesFrom([release("v0.1.0-gpui14", 1)]), { privateKey, trust, now: NOW });
   const text = json.toString();
   assert.equal(verify(json, sig, trust, { now: NOW }).releases.length, 1);
 
@@ -181,44 +229,140 @@ test('a desktop feed never verifies as the releases feed, nor the releases feed 
   const desktop = await buildDesktopFeed(assets, '0.2.0-alpha.1', 'alpha', { privateKey, trust, now: NOW });
   assert.throws(() => verify(desktop.json, desktop.sig, trust, { now: NOW }), /fields|not releases/);
 
-  const releases = build([release('v0.1.0-gpui14', 1)], { privateKey, trust, now: NOW });
+  const releases = build(entriesFrom([release("v0.1.0-gpui14", 1)]), { privateKey, trust, now: NOW });
   assert.throws(() => verifyDesktopFeed(releases.json, releases.sig, trust, { now: NOW }), /fields|not alpha/);
   assert.throws(() => verifyDesktopFeed(releases.json, releases.sig, trust, { channel: 'releases', now: NOW }), /fields/);
 });
 
 test('build refuses a signer the trust file does not pin', () => {
   const { trust } = testKey();
-  assert.throws(() => build([release('v0.1.0', 1)], { privateKey: generateKeyPairSync('ed25519').privateKey, trust, now: NOW }), /not a pinned metadata key/);
-  assert.throws(() => build([release('v0.1.0', 1)], { privateKey: 'key', trust, now: NOW }), /not an Ed25519 private key/);
+  assert.throws(() => build(entriesFrom([release("v0.1.0", 1)]), { privateKey: generateKeyPairSync('ed25519').privateKey, trust, now: NOW }), /not a pinned metadata key/);
+  assert.throws(() => build(entriesFrom([release("v0.1.0", 1)]), { privateKey: 'key', trust, now: NOW }), /not an Ed25519 private key/);
   const { privateKey, trust: own } = testKey();
   assert.throws(() => build([], { privateKey, trust: own, now: NOW }), /no release/);
+  // build signs entries, never raw releases: a list that is not the feed's entries is refused.
+  assert.throws(() => build([release('v0.1.0', 1)], { privateKey, trust: own, now: NOW }), /entry fields/);
+  assert.throws(() => build([...entriesFrom([release('v0.1.0', 1), release('v0.2.0', 2)])].reverse(), { privateKey, trust: own, now: NOW }), /newest first/);
 });
 
-test('fetchReleases reads every page of the repository\'s releases through gh api', async () => {
-  const calls = [];
-  const pages = [Array.from({ length: 100 }, (_, i) => release(`v0.0.${i}`, i)), [release('v0.1.0', 200)]];
-  const gh = async (args) => { calls.push(args); const page = Number(/[?&]page=(\d+)/.exec(args.at(-1))[1]); return JSON.stringify(pages[page - 1] ?? []); };
-  const releases = await fetchReleases({ repo: 'dilla-chat/dilla', gh });
-  assert.equal(releases.length, 101);
-  assert.deepEqual(calls, [
-    ['api', '-H', 'Accept: application/vnd.github+json', 'repos/dilla-chat/dilla/releases?per_page=100&page=1'],
-    ['api', '-H', 'Accept: application/vnd.github+json', 'repos/dilla-chat/dilla/releases?per_page=100&page=2'],
+test('signs only releases made by the release workflows from main', async () => {
+  const releases = [
+    release('v0.1.0-gpui15', 20, { body: 'server notes\n' }),
+    release('desktop-gpui-v0.2.0-alpha.14', 19),
+    release('v0.1.0-gpui14', 18),
+    release('v0.1.0-hand', 17, { author: { login: 'jonas', type: 'User' } }),
+    release('v0.1.0-botlike', 16, { author: { login: 'github-actions[bot]', type: 'User' } }),
+    release('v0.1.0-offmain', 15),
+    release('desktop-gpui-v0.2.0-alpha.13', 14),
+    release('v0.1.0-norun', 13),
+    release('v0.1.0-red', 12),
+    release('desktop-gpui-v0.2.0-alpha.12', 11),
+    release('v0.1.0-notag', 10),
+  ];
+  const over = {
+    'v0.1.0-gpui15': { run: 'running' }, // release.yml still finishing: its release job is green
+    'v0.1.0-offmain': { offMain: true },
+    'desktop-gpui-v0.2.0-alpha.13': { offMain: true },
+    'v0.1.0-norun': { run: 'none' },
+    'v0.1.0-red': { run: 'red' },
+    'desktop-gpui-v0.2.0-alpha.12': { run: 'running' }, // a desktop run must be green as a whole
+    'v0.1.0-notag': { noTag: true },
+  };
+  const { api } = fakeApi(releases, over);
+  const warnings = [];
+  const entries = await vetReleases(releases, { repo: REPO, api, warn: (line) => warnings.push(line) });
+  assert.deepEqual(entries.map((e) => e.tag), ['v0.1.0-gpui15', 'desktop-gpui-v0.2.0-alpha.14', 'v0.1.0-gpui14']);
+  assert.equal(entries[0].body, 'server notes\n');
+  assert.deepEqual(warnings, [
+    'skipping v0.1.0-hand: not made by github-actions[bot]',
+    'skipping v0.1.0-botlike: not made by github-actions[bot]',
+    'skipping v0.1.0-offmain: its commit is not on main',
+    'skipping desktop-gpui-v0.2.0-alpha.13: its commit is not on main',
+    'skipping v0.1.0-norun: no green release.yml release job for the tag and its commit',
+    'skipping v0.1.0-red: no green release.yml release job for the tag and its commit',
+    'skipping desktop-gpui-v0.2.0-alpha.12: no green desktop-gpui-release.yml for the tag and its commit',
+    'skipping v0.1.0-notag: its tag does not resolve to a commit',
   ]);
-  await assert.rejects(fetchReleases({ repo: 'not a repo', gh }), /owner\/name/);
-  await assert.rejects(fetchReleases({ repo: 'a/b', gh: async () => '{"message":"Not Found"}' }), /not a list/);
+  assert.deepEqual(PROVENANCE, { server: { file: 'release.yml', job: 'release' }, desktop: { file: 'desktop-gpui-release.yml', job: null } });
+  // An API failure is never a skip: the list is not shortened silently.
+  const broken = async (path) => { if (path.includes('/compare/')) throw new Error('GitHub API GET /compare failed (500)'); return api(path); };
+  await assert.rejects(vetReleases(releases, { repo: REPO, api: broken }), /failed \(500\)/);
 });
 
-test('buildCommand signs with DESKTOP_METADATA_KEY_A and never prints it', async () => {
+test('vetting stops at the newest 20 vetted releases', async () => {
+  const releases = Array.from({ length: 30 }, (_, i) => release(`v0.1.${i}`, i));
+  const { api, calls } = fakeApi(releases);
+  const entries = await vetReleases(releases, { repo: REPO, api });
+  assert.equal(entries.length, 20);
+  assert.equal(entries[0].tag, 'v0.1.29');
+  assert.ok(!calls.some((path) => path.endsWith('/refs/tags/v0.1.9')), 'the 21st release is never looked up');
+});
+
+test('fetchReleases reads every page of the repository\'s releases', async () => {
+  const pages = [Array.from({ length: 100 }, (_, i) => release(`v0.0.${i}`, i)), [release('v0.1.0', 200)]];
+  const calls = [];
+  const api = async (path) => { calls.push(path); return structuredClone(pages[Number(/page=(\d+)$/.exec(path)[1]) - 1] ?? []); };
+  assert.equal((await fetchReleases({ repo: REPO, api })).length, 101);
+  assert.deepEqual(calls, ['/repos/dilla-chat/dilla/releases?per_page=100&page=1', '/repos/dilla-chat/dilla/releases?per_page=100&page=2']);
+  await assert.rejects(fetchReleases({ repo: 'not a repo', api }), /owner\/name/);
+  await assert.rejects(fetchReleases({ repo: 'a/b', api: async () => ({ message: 'Not Found' }) }), /not a list/);
+});
+
+test('the API reader retries a transient failure and never logs the token', async () => {
+  const lines = [];
+  let calls = 0;
+  const fetchImpl = async (url, init) => {
+    calls++;
+    assert.equal(init.headers.Authorization, 'Bearer secret-token');
+    assert.equal(init.redirect, 'error');
+    if (calls < 3) return new Response('busy', { status: 502 });
+    return new Response(JSON.stringify([]), { status: 200 });
+  };
+  const api = githubApi({ token: 'secret-token', fetchImpl, sleep: async () => {}, log: (line) => lines.push(line) });
+  assert.deepEqual(await api('/repos/dilla-chat/dilla/releases?per_page=100&page=1'), []);
+  assert.equal(calls, 3);
+  assert.ok(lines.length === 2 && lines.every((line) => !line.includes('secret-token')));
+  const notFound = githubApi({ token: 't', fetchImpl: async () => new Response('', { status: 404 }), sleep: async () => {}, log: () => {} });
+  await assert.rejects(notFound('/repos/a/b/commits/refs/tags/v1.0.0'), /failed \(404\)/);
+  assert.throws(() => githubApi({}), /GH_TOKEN is required/);
+});
+
+test('fetch needs no key and build needs no network: the key and the API never meet', async () => {
+  const releases = [release('v0.1.0-gpui14', 1), release('desktop-gpui-v0.2.0-alpha.14', 2), release('v0.1.0-hand', 3, { author: { login: 'x', type: 'User' } })];
+  const dir = await tempDir();
+  const list = join(dir, 'list', 'releases-list.json');
+  const warnings = [];
+  const fetched = await fetchCommand(list, { env: { GITHUB_REPOSITORY: REPO }, api: fakeApi(releases).api, warn: (line) => warnings.push(line) });
+  assert.deepEqual(fetched, { count: 2, newest: 'desktop-gpui-v0.2.0-alpha.14' });
+  assert.deepEqual(warnings, ['skipping v0.1.0-hand: not made by github-actions[bot]']);
+  assert.deepEqual(JSON.parse(await readFile(list, 'utf8')).map((e) => e.tag), ['desktop-gpui-v0.2.0-alpha.14', 'v0.1.0-gpui14']);
+  await assert.rejects(fetchCommand(list, { env: { GITHUB_REPOSITORY: REPO }, api: fakeApi(releases).api, warn: () => {} }), /EEXIST/);
+  await assert.rejects(fetchCommand(join(dir, 'none.json'), { env: { GITHUB_REPOSITORY: REPO }, api: fakeApi([releases[2]]).api, warn: () => {} }), /no vetted release/);
+  await assert.rejects(fetchCommand(join(dir, 'x.json'), { env: { GITHUB_REPOSITORY: REPO } }), /GH_TOKEN is required/);
+
   const { privateKey, trust } = testKey();
   const der = privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64');
-  const out = join(await tempDir(), 'out');
-  const gh = async () => JSON.stringify([release('v0.1.0-gpui14', 1), release('desktop-gpui-v0.2.0-alpha.14', 2)]);
-  const result = await buildCommand(out, { env: { DESKTOP_METADATA_KEY_A: der, GITHUB_REPOSITORY: 'dilla-chat/dilla' }, trust, now: NOW, gh });
+  const out = join(dir, 'out');
+  // Only the key in the environment: no token, no repository, no network.
+  const result = await buildCommand(list, out, { env: { DESKTOP_METADATA_KEY_A: der }, trust, now: NOW });
   assert.deepEqual(result, { file: join(out, 'releases.json'), count: 2, newest: 'desktop-gpui-v0.2.0-alpha.14' });
   const doc = verify(await readFile(join(out, 'releases.json')), await readFile(join(out, 'releases.json.sig')), trust, { now: NOW });
-  assert.equal(doc.releases.length, 2);
-  await assert.rejects(buildCommand(out, { env: { DESKTOP_METADATA_KEY_A: der, GITHUB_REPOSITORY: 'dilla-chat/dilla' }, trust, now: NOW, gh }), /EEXIST/);
-  await assert.rejects(buildCommand(join(out, 'x'), { env: { GITHUB_REPOSITORY: 'dilla-chat/dilla' }, trust, now: NOW, gh }), /DESKTOP_METADATA_KEY_A is not set/);
+  assert.deepEqual(doc.releases.map((e) => e.tag), ['desktop-gpui-v0.2.0-alpha.14', 'v0.1.0-gpui14']);
+  await assert.rejects(buildCommand(list, out, { env: { DESKTOP_METADATA_KEY_A: der }, trust, now: NOW }), /EEXIST/);
+  await assert.rejects(buildCommand(list, join(out, 'x'), { env: {}, trust, now: NOW }), /DESKTOP_METADATA_KEY_A is not set/);
   const bad = 'A'.repeat(64);
-  await assert.rejects(buildCommand(join(out, 'y'), { env: { DESKTOP_METADATA_KEY_A: bad, GITHUB_REPOSITORY: 'dilla-chat/dilla' }, trust, now: NOW, gh }), (error) => !error.message.includes(bad));
+  await assert.rejects(buildCommand(list, join(out, 'y'), { env: { DESKTOP_METADATA_KEY_A: bad }, trust, now: NOW }), (error) => !error.message.includes(bad));
+  // A tampered list is refused before anything is written.
+  const tampered = join(dir, 'tampered.json');
+  await writeFile(tampered, JSON.stringify([{ tag: 'v9.9.9', kind: 'desktop', version: '9.9.9', title: 't', publishedAt: '2026-12-01T00:00:00Z', body: '' }]));
+  await assert.rejects(buildCommand(tampered, join(out, 'z'), { env: { DESKTOP_METADATA_KEY_A: der }, trust, now: NOW }), /not a desktop release/);
 });
+
+test('the source of truth is the newest 20 vetted tags and the newest vetted desktop version', async () => {
+  const releases = [release('v0.1.0-gpui15', 5), release('desktop-gpui-v0.2.0-alpha.15', 4, { author: { login: 'x', type: 'User' } }), release('desktop-gpui-v0.2.0-alpha.14', 3), release('v0.1.0-gpui14', 2)];
+  assert.deepEqual(await sourceOfTruth({ repo: REPO, api: fakeApi(releases).api }), {
+    releaseTags: ['v0.1.0-gpui15', 'desktop-gpui-v0.2.0-alpha.14', 'v0.1.0-gpui14'], desktopVersion: '0.2.0-alpha.14',
+  });
+  assert.deepEqual(await sourceOfTruth({ repo: REPO, api: fakeApi([release('v0.1.0', 1)]).api }), { releaseTags: ['v0.1.0'], desktopVersion: null });
+});
+

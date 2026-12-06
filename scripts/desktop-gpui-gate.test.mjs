@@ -112,9 +112,12 @@ test('the gate runs only as main\'s first workflow_run attempt, alone', async ()
 });
 
 test('a releases-only run (a dispatch, releases channel Task 13) does not block a desktop release', async () => {
-  const w = world({ signRuns: (r) => { r.queued = [{ id: 9, event: 'workflow_dispatch' }]; r.in_progress.push({ id: 10, event: 'workflow_dispatch' }); } });
+  const w = world({ signRuns: (r) => { r.queued = [{ id: 9, event: 'workflow_dispatch', head_branch: 'main' }]; r.in_progress.push({ id: 10, event: 'workflow_dispatch', head_branch: 'main' }); } });
   assert.equal((await w.gate()).dry_run, 'false');
   rmSync(w.dir, { recursive: true, force: true });
+  // Only a dispatch on main: one dispatched on a branch, or with no branch, still blocks.
+  await refuses({ signRuns: (r) => { r.queued = [{ id: 11, event: 'workflow_dispatch', head_branch: 'feature' }]; } }, /another desktop-gpui-sign run \(11\) is queued/);
+  await refuses({ signRuns: (r) => { r.queued = [{ id: 12, event: 'workflow_dispatch' }]; } }, /another desktop-gpui-sign run \(12\) is queued/);
 });
 
 test('the tag hint must be a GPUI alpha tag that resolves to the triggering run\'s commit', async () => {

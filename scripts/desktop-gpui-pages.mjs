@@ -41,7 +41,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { feedName, loadTrust, verify as verifyGpuiFeed } from './desktop-gpui-feed.mjs';
-import { FEED_FILES as RELEASES_FILES, FEED_NAME as RELEASES_NAME, MAX_FEED_BYTES as MAX_RELEASES_BYTES, verify as verifyReleases } from './releases-feed.mjs';
+import { FEED_FILES as RELEASES_FILES, FEED_NAME as RELEASES_NAME, MAX_FEED_BYTES as MAX_RELEASES_BYTES, githubApi, sourceOfTruth, verify as verifyReleases } from './releases-feed.mjs';
 
 export const SITE = 'https://dilla-chat.github.io/dilla/';
 
@@ -254,8 +254,33 @@ export async function build(signedDir, outSite, { trust, fetchImpl = fetch, now 
  * After the deploy: the live site serves the signed feeds, the live beta files still check out, and, given `siteDir`,
  * every built file is served byte for byte. Without `siteDir`, the GPUI and releases feeds in `signedDir` must be
  * served byte for byte. Pages and its CDN take a moment, so it retries.
+ *
+ * Then, given `truth` (async () => releases-feed.mjs sourceOfTruth's `{ releaseTags, desktopVersion }`, from the API
+ * now), the deployed site must match it. Feed deploys share one concurrency group, where a newly queued job cancels
+ * the pending one, so a run's deploy can lack a feed another run signed: a stale gpui-alpha (a desktop release's feed
+ * job was cancelled) or a short releases list (a releases-only feed job was cancelled). That fails here, naming the
+ * recovery (clients/desktop/RELEASING.md), instead of passing silently.
  */
-export async function verify(signedDir, { siteDir, trust, fetchImpl = fetch, attempts = 20, sleep = () => delay(15000), sparkleKey = BETA5_SPARKLE_KEY, now } = {}) {
+export async function verify(signedDir, { siteDir, trust, fetchImpl = fetch, attempts = 20, sleep = () => delay(15000), sparkleKey = BETA5_SPARKLE_KEY, now, truth } = {}) {
+  const served = await verifyServed(signedDir, { siteDir, trust, fetchImpl, attempts, sleep, sparkleKey, now });
+  if (truth) checkTruth(served, await truth());
+  return served.report;
+}
+
+/** The deployed site against the API: the newest vetted desktop version in gpui-alpha, the newest vetted releases listed. */
+export function checkTruth({ gpuiVersion, releaseTags }, { releaseTags: want, desktopVersion }) {
+  if (desktopVersion !== null && gpuiVersion !== desktopVersion) {
+    throw new Error(`gpui-alpha serves ${gpuiVersion}, but the newest vetted desktop release is ${desktopVersion}: its feed was not deployed; re-run the cancelled feed job of that release's desktop-gpui-sign run (clients/desktop/RELEASING.md)`);
+  }
+  if (JSON.stringify(releaseTags) !== JSON.stringify(want)) {
+    const missing = want.filter((tag) => !releaseTags.includes(tag));
+    const extra = releaseTags.filter((tag) => !want.includes(tag));
+    const diff = [missing.length ? `missing ${missing.join(', ')}` : '', extra.length ? `not vetted or no longer newest: ${extra.join(', ')}` : ''].filter(Boolean).join('; ') || 'order differs';
+    throw new Error(`releases.json does not list the newest vetted releases (${diff}): dispatch desktop-gpui-sign.yml on main with releases_only=true (clients/desktop/RELEASING.md)`);
+  }
+}
+
+async function verifyServed(signedDir, { siteDir, trust, fetchImpl, attempts, sleep, sparkleKey, now }) {
   const pins = trust ?? (await loadTrust());
   const [jsonPath, sigPath] = gpuiFiles(pins.channel);
   const expected = new Map();
@@ -274,9 +299,9 @@ export async function verify(signedDir, { siteDir, trust, fetchImpl = fetch, att
       const report = checkBeta(live, { keys: pins.keys, sparkleKey, now: at });
       const stale = [...expected].filter(([path, bytes]) => !live.get(path).equals(bytes)).map(([path]) => path);
       if (stale.length === 0) {
-        checkLiveGpui(live, pins, at);
-        verifyReleases(live.get(RELEASES_FILES[0]), live.get(RELEASES_FILES[1]), pins, { now: new Date(at) });
-        return report;
+        const { version: gpuiVersion } = checkLiveGpui(live, pins, at);
+        const releases = verifyReleases(live.get(RELEASES_FILES[0]), live.get(RELEASES_FILES[1]), pins, { now: new Date(at) });
+        return { report, gpuiVersion, releaseTags: releases.releases.map((entry) => entry.tag) };
       }
       problem = `the live site does not serve the built ${stale.join(', ')}`;
     } catch (error) {
@@ -302,7 +327,10 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
       console.log(`built the Pages site: ${describeBeta(result.beta)}, ${gpui}, ${releases}`);
       for (const file of result.files) console.log(`  ${file}`);
     } else if (command === 'verify' && (args.length === 1 || args.length === 2)) {
-      const beta = await verify(resolve(args[0]), { siteDir: args[1] && resolve(args[1]) });
+      // The deploy is checked against the API (GH_TOKEN, GITHUB_REPOSITORY): a dropped feed fails here.
+      const api = githubApi({ token: process.env.GH_TOKEN });
+      const truth = () => sourceOfTruth({ repo: process.env.GITHUB_REPOSITORY, api, warn: (line) => console.log(`::warning::${line}`) });
+      const beta = await verify(resolve(args[0]), { siteDir: args[1] && resolve(args[1]), truth });
       console.log(`GitHub Pages serves the built site; ${describeBeta(beta)}`);
     } else {
       console.error('usage: desktop-gpui-pages.mjs build|build-releases SIGNED_DIR SITE_DIR | verify SIGNED_DIR [SITE_DIR]');

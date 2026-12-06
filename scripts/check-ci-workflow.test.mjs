@@ -2839,7 +2839,10 @@ test('the releases-only dispatch skips the build jobs', () => {
   assertReported(gpuiSignProblems(inJob('releases-gate', RELEASES_GATE_IF, '')), 'job "releases-gate" must carry exactly if:');
   assertReported(gpuiSignProblems(inJob('releases-gate', '    permissions: {}\n', '    permissions:\n      contents: read\n')), 'job "releases-gate" permissions must be exactly');
   assertReported(gpuiSignProblems(inJob('releases-gate', '      - name: First attempt only\n        run: test "$GITHUB_RUN_ATTEMPT" = 1\n', '')), 'job "releases-gate" must start with the step');
-  assertReported(gpuiSignProblems(inJob('releases-sign', '      - name: First attempt only\n        run: test "$GITHUB_RUN_ATTEMPT" = 1\n', '')), 'job "releases-sign" must start with the step');
+  // releases-sign may be re-run: after publish, re-running it (and feed) is how a failed one is recovered.
+  assertReported(gpuiSignProblems(inJob('releases-sign', '    steps:\n', '    steps:\n      - name: First attempt only\n        run: test "$GITHUB_RUN_ATTEMPT" = 1\n')), 'job "releases-sign" must not refuse a re-run');
+  // The deploy is checked against the API's newest vetted releases, so a dropped feed fails loudly.
+  assertReported(gpuiSignProblems(inJob('feed', '      - name: The live site serves the built files and the newest vetted releases\n        env:\n          GH_TOKEN: ${{ github.token }}\n', '      - name: The live site serves the built files and the newest vetted releases\n')), 'must have exactly env');
   assertReported(gpuiSignProblems(inJob('releases-sign', '    permissions:\n      contents: read\n', '    permissions:\n      contents: write\n')), 'job "releases-sign" permissions must be exactly');
   assertReported(gpuiSignProblems(inJob('releases-sign', '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n', '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          ref: ${{ github.sha }}\n')), "it runs main's code only");
   // The dispatch input reaches only releases-gate, through its env.
@@ -2863,7 +2866,12 @@ test('the metadata key is named only in sign and releases-sign', () => {
   // The step keeps its name but loses the key: the key is named exactly once in each of the two jobs.
   assertReported(gpuiSignProblems(inJob('releases-sign', RELEASES_KEY, '')), 'DESKTOP_METADATA_KEY_A must be named exactly once in sign and once in releases-sign');
   assertReported(gpuiSignProblems(inJob('sign', RELEASES_KEY, '')), 'DESKTOP_METADATA_KEY_A must be named exactly once in sign and once in releases-sign');
-  assertReported(gpuiSignProblems(inJob('releases-sign', 'run: node scripts/releases-feed.mjs build "$RUNNER_TEMP/releases"', 'run: node scripts/releases-feed.mjs build "$RUNNER_TEMP/releases" && cat "$RUNNER_TEMP/x"')), 'lost its pinned step');
+  assertReported(gpuiSignProblems(inJob('releases-sign', 'run: node scripts/releases-feed.mjs build "$RUNNER_TEMP/releases-list.json" "$RUNNER_TEMP/releases"', 'run: node scripts/releases-feed.mjs build "$RUNNER_TEMP/releases-list.json" "$RUNNER_TEMP/releases" && cat "$RUNNER_TEMP/x"')), 'lost its pinned step');
+  // The key and the network never meet: the signing step holds only the key, the vetting step only the token.
+  assertReported(gpuiSignProblems(inJob('releases-sign', RELEASES_KEY, `${RELEASES_KEY}          GH_TOKEN: \${{ github.token }}\n`)), 'must have exactly env');
+  assertReported(gpuiSignProblems(inJob('sign', RELEASES_KEY, `${RELEASES_KEY}          GH_TOKEN: \${{ github.token }}\n`)), 'must have exactly env');
+  assertReported(gpuiSignProblems(inJob('releases-sign', '          GH_TOKEN: ${{ github.token }}\n        run: node scripts/releases-feed.mjs fetch', `          GH_TOKEN: \${{ github.token }}\n${RELEASES_KEY}        run: node scripts/releases-feed.mjs fetch`)), 'names a secret it may not');
+  assertReported(gpuiSignProblems(inJob('releases-sign', '          GH_TOKEN: ${{ github.token }}\n        run: node scripts/releases-feed.mjs fetch', '          GH_TOKEN: ${{ github.token }}\n          GITHUB_REPOSITORY: evil/fork\n        run: node scripts/releases-feed.mjs fetch')), 'must have exactly env');
 });
 
 test('the GPUI sign workflow names each secret in its one signing step only, in desktop-release', () => {

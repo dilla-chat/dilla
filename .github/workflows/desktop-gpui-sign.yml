@@ -35,16 +35,18 @@
 #   publish    attaches the macOS and Windows files to the draft, completes SHA256SUMS, re-downloads and checks every
 #              file against it and the signed feed, then takes the release out of draft
 #   releases-gate   releases only: a first-attempt dispatch of main's file on main, with releases_only=true
-#   releases-sign   desktop-release: after publish (never on the dry run), or after releases-gate: the signed
-#              releases.json over the published releases, read from the API (scripts/releases-feed.mjs)
+#   releases-sign   desktop-release: after publish (never on the dry run), or after releases-gate: a keyless step
+#              vets the published releases through the API (made by github-actions[bot], commit on main, green release
+#              run), then a network-free step signs releases.json over them (scripts/releases-feed.mjs)
 #   feed       github-pages: the Pages site keeping beta.5's beta/ files byte for byte plus gpui-alpha/ (on releases only,
 #              the live gpui-alpha/ files byte for byte) and releases/ (scripts/desktop-gpui-pages.mjs), then the live
 #              site is checked
 # No AUR job: the recipe is a release asset only (D4).
 #
-# Only the first attempt runs (every job but feed refuses a re-run: a partial re-run would reuse the gate's outputs
-# without re-running it). Recovery and the dry-run tag desktop-gpui-v0.0.0-alpha.0 (D9: everything but the publish
-# step and the feed job) are in clients/desktop/RELEASING.md. A releases-only run is recovered by dispatching it again.
+# Only the first attempt runs (every job but releases-sign and feed refuses a re-run: a partial re-run would reuse the
+# gate's outputs without re-running it; releases-sign re-derives everything from the API). Recovery and the dry-run tag
+# desktop-gpui-v0.0.0-alpha.0 (D9: everything but the publish step and the feed job) are in
+# clients/desktop/RELEASING.md. A releases-only run is recovered by dispatching it again.
 name: desktop gpui sign
 on:
   workflow_run:
@@ -469,9 +471,9 @@ jobs:
     environment: desktop-release
     permissions:
       contents: read
+    # No first-attempt rule: this job reuses no gate output but dry_run and re-derives the list from the API, so
+    # "Re-run failed jobs" recovers it (and feed after it) when it failed after publish (clients/desktop/RELEASING.md).
     steps:
-      - name: First attempt only
-        run: test "$GITHUB_RUN_ATTEMPT" = 1
       # main's code: the default checkout of a workflow_run, and of a dispatch releases-gate held to main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -480,11 +482,16 @@ jobs:
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
+      # Keyless: lists only releases made by a release workflow, from a commit on main, whose run succeeded.
+      - name: Vet the published releases (no key)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/releases-feed.mjs fetch "$RUNNER_TEMP/releases-list.json"
+      # No network: signs the vetted list only.
       - name: Sign the releases feed (the only step in this job with DESKTOP_METADATA_KEY_A)
         env:
           DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_A }}
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/releases-feed.mjs build "$RUNNER_TEMP/releases"
+        run: node scripts/releases-feed.mjs build "$RUNNER_TEMP/releases-list.json" "$RUNNER_TEMP/releases"
       - name: The signed releases feed verifies
         run: node scripts/releases-feed.mjs verify "$RUNNER_TEMP/releases/releases.json" "$RUNNER_TEMP/releases/releases.json.sig"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -500,7 +507,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: github-pages
-    # Pages deploys never overlap (beta.5's feed job used the same group).
+    # Pages deploys never overlap (beta.5's feed job used the same group). A newly queued feed job cancels the pending
+    # one, so the last step checks the deploy against the API and fails loudly when a feed was dropped.
     concurrency:
       group: desktop-release-feed
       cancel-in-progress: false
@@ -551,5 +559,9 @@ jobs:
       - name: Deploy the feed to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
-      - name: The live site serves the built files
+      # Feed jobs share one concurrency group, where a queued job cancels the pending one: this fails loudly when the
+      # deploy lacks the newest vetted desktop feed or releases (a cancelled feed job), naming the recovery.
+      - name: The live site serves the built files and the newest vetted releases
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/signed" "$RUNNER_TEMP/site"

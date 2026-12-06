@@ -2048,7 +2048,7 @@ export function aptPackages(text) {
  * holds the release keys. Pinned: the trigger (completed runs of desktop-gpui-release.yml's workflow, by its name), no
  * workflow token and no workflow concurrency group, the six jobs and their needs, the environments, each job's
  * permissions, every secret named only in its one step's env (in a desktop-release job), first-attempt-only on every job
- * but feed, the gate script, the keyed jobs checking out exactly the gated commit (everything else main's code), a clean
+ * but feed (and releases-sign), the gate script, the keyed jobs checking out exactly the gated commit (everything else main's code), a clean
  * --locked build, digest-checked artifact downloads, and a publish that attaches, re-checks and only then (never on the
  * D9 dry-run tag) takes the release out of draft. No AUR job (D4).
  *
@@ -2056,7 +2056,8 @@ export function aptPackages(text) {
  * (release.yml starts it), whose releases-gate runs only on a dispatch on main (C10) and is the only job reading the
  * input; one releases-sign job in both modes, after publish (never on the dry run) or after releases-gate (P25), with
  * the feed job after it and building the site of its mode; DESKTOP_METADATA_KEY_A named exactly once in sign's and
- * once in releases-sign's signing step, nowhere else (P26).
+ * once in releases-sign's signing step, nowhere else (P26), each signing step holding only the key and the vetting
+ * step only the read token; releases-sign re-runnable; feed's verify checking the deploy against the API.
  */
 export const GPUI_SIGN_JOBS = ['gate', 'build-mac', 'build-win', 'sign', 'publish', 'releases-gate', 'releases-sign', 'feed'];
 export const GPUI_SIGN_NEEDS = {
@@ -2092,6 +2093,18 @@ const GPUI_SIGN_PERMISSIONS = {
   'releases-gate': {},
   'releases-sign': { contents: 'read' },
   feed: { contents: 'read', pages: 'write', 'id-token': 'write' },
+};
+/**
+ * job -> step run -> its exact env. The key and the network never meet: each signing step holds only the key, the
+ * vetting step and feed's source-of-truth check only the read token.
+ */
+export const GPUI_SIGN_STEP_ENV = {
+  sign: { 'node scripts/desktop-gpui-feed.mjs build assets "$VERSION" "$RUNNER_TEMP/signed"': { DESKTOP_METADATA_KEY_A: '${{ secrets.DESKTOP_METADATA_KEY_A }}' } },
+  'releases-sign': {
+    'node scripts/releases-feed.mjs fetch "$RUNNER_TEMP/releases-list.json"': { GH_TOKEN: '${{ github.token }}' },
+    'node scripts/releases-feed.mjs build "$RUNNER_TEMP/releases-list.json" "$RUNNER_TEMP/releases"': { DESKTOP_METADATA_KEY_A: '${{ secrets.DESKTOP_METADATA_KEY_A }}' },
+  },
+  feed: { 'node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/signed" "$RUNNER_TEMP/site"': { GH_TOKEN: '${{ github.token }}' } },
 };
 /** feed's site build per mode: the step running it carries exactly this if. */
 export const GPUI_FEED_BUILD_IF = {
@@ -2151,7 +2164,8 @@ export const GPUI_SIGN_STEPS = {
     'test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/desktop-gpui-sign.yml@refs/heads/main"',
   ],
   'releases-sign': [
-    'run: node scripts/releases-feed.mjs build "$RUNNER_TEMP/releases"',
+    'run: node scripts/releases-feed.mjs fetch "$RUNNER_TEMP/releases-list.json"',
+    'run: node scripts/releases-feed.mjs build "$RUNNER_TEMP/releases-list.json" "$RUNNER_TEMP/releases"',
     'run: node scripts/releases-feed.mjs verify "$RUNNER_TEMP/releases/releases.json" "$RUNNER_TEMP/releases/releases.json.sig"',
     'releases-signed-feed',
   ],
@@ -2224,8 +2238,16 @@ export function checkDesktopGpuiSignWorkflow(root) {
     if (name === 'feed' ? !drSame(job?.concurrency, { group: 'desktop-release-feed', 'cancel-in-progress': false }) : Object.hasOwn(job ?? {}, 'concurrency')) {
       fail(name === 'feed' ? 'job "feed" must hold concurrency group desktop-release-feed, cancel-in-progress: false' : `job "${name}" has a concurrency group`);
     }
-    // First attempt only: a partial re-run would reuse the gate's outputs without re-running it. feed may be re-run.
-    if (name !== 'gate' && name !== 'feed' && steps[0]?.run !== FIRST_ATTEMPT) fail(`job "${name}" must start with the step \`${FIRST_ATTEMPT}\` (first attempt only)`);
+    // First attempt only: a partial re-run would reuse the gate's outputs without re-running it. feed may be re-run, and
+    // releases-sign must be re-runnable: it re-derives everything from the API, and re-running it (with feed) is the
+    // recovery when it failed after publish.
+    if (name === 'releases-sign') {
+      if (steps.some((s) => s?.run === FIRST_ATTEMPT)) fail('job "releases-sign" must not refuse a re-run: re-running it is how a failed one is recovered after publish');
+    } else if (name !== 'gate' && name !== 'feed' && steps[0]?.run !== FIRST_ATTEMPT) fail(`job "${name}" must start with the step \`${FIRST_ATTEMPT}\` (first attempt only)`);
+    for (const [run, env] of Object.entries(GPUI_SIGN_STEP_ENV[name] ?? {})) {
+      const matching = steps.filter((s) => s?.run === run);
+      if (matching.length !== 1 || !drSame(matching[0].env ?? {}, env)) fail(`job "${name}" step \`${run}\` must be one step and must have exactly env ${JSON.stringify(env)}`);
+    }
     // Secrets only in the env of their one step; nowhere at job level, in a with:, or in a script.
     const { steps: _steps, ...jobKeys } = job ?? {};
     for (const expr of expressions(JSON.stringify(jobKeys))) if (/\bsecrets\b/.test(expr)) fail(`job "${name}" names a secret at job level (\${{${expr}}})`);

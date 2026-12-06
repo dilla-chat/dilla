@@ -5,10 +5,19 @@
 // The document is format 1 of its own channel, "releases":
 //   { format: 1, channel: "releases", publishedAt, expiresAt (publishedAt + 90 days),
 //     releases: [{ tag, kind, version, title, publishedAt, body }] }
-// `releases` holds the newest 20 published releases of dilla-chat/dilla, newest first (by publishedAt, then tag):
+// `releases` holds the newest 20 vetted releases of dilla-chat/dilla, newest first (by publishedAt, then tag):
 //   - kind "server"  for a tag v<X.Y.Z>[-<pre>]             (release.yml), version = the tag without "v";
 //   - kind "desktop" for a tag desktop-gpui-v<X.Y.Z>[-<pre>] (desktop-gpui-release.yml), version = the tag without the prefix;
 //   - every other tag (beta.5's desktop-v*, anything else) and every draft is skipped.
+// Vetted (provenance, `vet`): a release is listed only when all of these hold, else it is skipped with a warning
+// naming its tag:
+//   - it was made by github-actions[bot] (a release workflow, never by hand);
+//   - its tag's commit, resolved through the API, is on main (so the release workflow that ran was main's reviewed
+//     file, whose tag job also refuses a commit off main);
+//   - that workflow succeeded for that tag and commit: release.yml's `release` job (server; the run itself is still
+//     finishing while it starts the releases-only run), or the desktop-gpui-release.yml run (desktop; its keyed half,
+//     desktop-gpui-sign.yml, is the run signing this feed).
+// Accepted trust assumption: anyone with write access can still edit a vetted release's notes after publication.
 // `title` is the release's name (its tag when it has none) and `body` its notes exactly as GitHub holds them (the REST
 // `body`, which is what `gh release view --json body` prints; none is ""). A body over 64 KiB of UTF-8 is cut at a
 // character and ends in "\n\n…" (cutBody): Task 14's verifier refuses a longer one, because a post must fit the
@@ -24,19 +33,22 @@
 // beta/ and gpui-alpha/ files keep their bytes (desktop-gpui-pages.mjs). Only desktop-gpui-sign.yml's releases-sign job
 // signs it.
 //
-// Usage:
-//   DESKTOP_METADATA_KEY_A=... GH_TOKEN=... GITHUB_REPOSITORY=owner/name releases-feed.mjs build <outDir>
-//       reads the releases through `gh api` and writes <outDir>/releases.json and .json.sig
+// Usage (two steps, so the key and the network never meet):
+//   GH_TOKEN=... GITHUB_REPOSITORY=owner/name releases-feed.mjs fetch <listFile>
+//       keyless: reads the releases from the API (retried on a 5xx or a network error), vets them and writes the newest
+//       20 vetted entries to <listFile>
+//   DESKTOP_METADATA_KEY_A=... releases-feed.mjs build <listFile> <outDir>
+//       no network: signs the entries of <listFile> and writes <outDir>/releases.json and .json.sig
 //   releases-feed.mjs verify <json> <sig>
 //       checks a feed under the pinned keys
 // The key is never printed or written; nothing here prints the feed's address.
-import { execFile } from 'node:child_process';
 import { createPublicKey, KeyObject, sign, verify as ed25519Verify } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
 import { FEED_BASE, canonical, loadTrust, privateKeyFrom } from './desktop-gpui-feed.mjs';
+import { isGreen, isOwnRun, request } from './server-release-gate.mjs';
 
 export const CHANNEL = 'releases';
 export const FEED_NAME = 'releases.json';
@@ -89,10 +101,13 @@ export function cutBody(body) {
 
 const byNewest = (a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt) || (a.tag < b.tag ? 1 : a.tag > b.tag ? -1 : 0);
 
-/** The feed's entries from GitHub REST release objects: published server and desktop releases, newest 20 first. */
-export function entriesFrom(releases) {
+/**
+ * The candidate entries of GitHub REST release objects, newest first: every published server and desktop release, as
+ * `{ entry, release }`. Not vetted: `vetReleases` decides which are listed.
+ */
+export function candidatesFrom(releases) {
   if (!Array.isArray(releases)) throw new Error('the release list is not a list');
-  const entries = [];
+  const candidates = [];
   const seen = new Set();
   for (const release of releases) {
     if (!release || typeof release !== 'object') throw new Error('a release is not an object');
@@ -108,16 +123,73 @@ export function entriesFrom(releases) {
     seen.add(tag);
     if (release.body !== null && release.body !== undefined && typeof release.body !== 'string') throw new Error(`release ${tag} has a body that is not text`);
     if (release.name !== null && release.name !== undefined && typeof release.name !== 'string') throw new Error(`release ${tag} has a name that is not text`);
-    entries.push({
+    const entry = {
       tag,
       kind: kind.kind,
       version: kind.version,
       title: release.name ? release.name.toWellFormed() : tag,
       publishedAt: release.published_at,
       body: cutBody(release.body ?? ''),
-    });
+    };
+    candidates.push({ entry, release });
   }
-  return entries.sort(byNewest).slice(0, MAX_RELEASES);
+  return candidates.sort((a, b) => byNewest(a.entry, b.entry));
+}
+
+/** The newest 20 candidate entries, unvetted (tests and tooling; the CLI signs only `vetReleases`' output). */
+export const entriesFrom = (releases) => candidatesFrom(releases).slice(0, MAX_RELEASES).map(({ entry }) => entry);
+
+export const RELEASE_AUTHOR = 'github-actions[bot]';
+/** kind -> the workflow that must have succeeded for the tag and its commit, and its job that must have (null: the run). */
+export const PROVENANCE = Object.freeze({
+  server: Object.freeze({ file: 'release.yml', job: 'release' }),
+  desktop: Object.freeze({ file: 'desktop-gpui-release.yml', job: null }),
+});
+const COMMIT = /^[a-f0-9]{40}$/;
+
+/**
+ * Why a candidate may not be listed, or null when it may. `api(path)` GETs the GitHub API and returns parsed JSON; a
+ * failure other than a missing tag throws, so a flaky API never shortens the list silently.
+ */
+export async function vet({ entry, release }, { repo, api }) {
+  if (release.author?.login !== RELEASE_AUTHOR || release.author?.type !== 'Bot') return `not made by ${RELEASE_AUTHOR}`;
+  let commit;
+  try {
+    commit = await api(`/repos/${repo}/commits/refs/tags/${entry.tag}`);
+  } catch (error) {
+    if (/failed \((404|422)\)/.test(error.message)) return 'its tag does not resolve to a commit';
+    throw error;
+  }
+  const sha = commit?.sha;
+  if (typeof sha !== 'string' || !COMMIT.test(sha)) return 'its tag does not resolve to a commit';
+  // base...head = the tag's commit...main: "ahead" or "identical" means main contains the commit.
+  const compare = await api(`/repos/${repo}/compare/${sha}...main`);
+  if (compare?.status !== 'ahead' && compare?.status !== 'identical') return 'its commit is not on main';
+  const { file, job } = PROVENANCE[entry.kind];
+  const runs = (await api(`/repos/${repo}/actions/workflows/${file}/runs?head_sha=${sha}&per_page=100`))?.workflow_runs;
+  if (!Array.isArray(runs)) throw new Error('malformed workflow run list');
+  for (const run of runs.filter((r) => isOwnRun(r, repo, { file }) && r.head_sha === sha && r.head_branch === entry.tag)) {
+    if (job === null) {
+      if (isGreen(run)) return null;
+      continue;
+    }
+    const jobs = (await api(`/repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`))?.jobs;
+    if (!Array.isArray(jobs)) throw new Error('malformed job list');
+    if (jobs.some((j) => j?.name === job && j.status === 'completed' && j.conclusion === 'success')) return null;
+  }
+  return `no green ${file}${job ? ` ${job} job` : ''} for the tag and its commit`;
+}
+
+/** The newest 20 vetted entries, newest first. `warn` gets one line per skipped candidate, naming only its tag. */
+export async function vetReleases(releases, { repo, api, warn = () => {} }) {
+  const accepted = [];
+  for (const candidate of candidatesFrom(releases)) {
+    if (accepted.length === MAX_RELEASES) break;
+    const reason = await vet(candidate, { repo, api });
+    if (reason) warn(`skipping ${candidate.entry.tag}: ${reason}`);
+    else accepted.push(candidate.entry);
+  }
+  return accepted;
 }
 
 function checkSigner(privateKey, trust) {
@@ -128,13 +200,13 @@ function checkSigner(privateKey, trust) {
 }
 
 /**
- * Builds and signs the feed from GitHub REST release objects. `privateKey` is an Ed25519 private KeyObject whose public
- * key `trust` pins. Returns `{ json, sig }` as Buffers, after verifying them as dillad would.
+ * Builds and signs the feed over feed entries (`vetReleases`' output). `privateKey` is an Ed25519 private KeyObject
+ * whose public key `trust` pins. Returns `{ json, sig }` as Buffers, after verifying them as dillad would, which also
+ * refuses malformed, unordered or too many entries.
  */
-export function build(releases, { privateKey, trust, now = new Date() }) {
+export function build(entries, { privateKey, trust, now = new Date() }) {
   checkSigner(privateKey, trust);
-  const entries = entriesFrom(releases);
-  if (entries.length === 0) throw new Error('no release to list (no published v* or desktop-gpui-v* release)');
+  if (!Array.isArray(entries) || entries.length === 0) throw new Error('no release to list (no vetted v* or desktop-gpui-v* release)');
   const doc = {
     format: 1,
     channel: CHANNEL,
@@ -197,32 +269,57 @@ export function verify(json, sig, trust, { now = new Date() } = {}) {
   return doc;
 }
 
-const execGh = promisify(execFile);
-/** `gh <args>`'s stdout. GH_TOKEN comes from the environment. */
-async function runGh(args) {
-  const { stdout } = await execGh('gh', args, { maxBuffer: 64 << 20 });
-  return stdout;
+const REPO = /^[\w.-]+\/[\w.-]+$/;
+
+/**
+ * A GitHub API reader for GH_TOKEN: server-release-gate.mjs's `request`, which retries a GET on a 5xx or a network
+ * error, refuses redirects and never logs the token. Paths start with /repos/.
+ */
+export function githubApi({ token, fetchImpl = fetch, sleep = delay, log = (line) => console.log(line) } = {}) {
+  if (!token) throw new Error('GH_TOKEN is required');
+  return (path) => request({ token, fetchImpl, sleep, log, path });
 }
 
-/** Every release of `repo` (owner/name), page by page through `gh api`. */
-export async function fetchReleases({ repo, gh = runGh }) {
-  if (typeof repo !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('GITHUB_REPOSITORY must be owner/name');
+/** Every release of `repo` (owner/name), page by page. */
+export async function fetchReleases({ repo, api }) {
+  if (typeof repo !== 'string' || !REPO.test(repo)) throw new Error('GITHUB_REPOSITORY must be owner/name');
   const releases = [];
   for (let page = 1; ; page++) {
     if (page > MAX_PAGES) throw new Error(`more than ${MAX_PAGES} pages of releases`);
-    const list = JSON.parse(await gh(['api', '-H', 'Accept: application/vnd.github+json', `repos/${repo}/releases?per_page=100&page=${page}`]));
+    const list = await api(`/repos/${repo}/releases?per_page=100&page=${page}`);
     if (!Array.isArray(list)) throw new Error('the release list is not a list');
     releases.push(...list);
     if (list.length < 100) return releases;
   }
 }
 
-/** CLI build: reads the releases, signs with DESKTOP_METADATA_KEY_A under the pinned trust, writes the feed. */
-export async function buildCommand(outDir, { env = process.env, trust, now, gh } = {}) {
+/**
+ * What the live site must serve, from the API now: the tags of the newest 20 vetted releases and the newest vetted
+ * desktop version (null when none of the 20 is a desktop release). desktop-gpui-pages.mjs verify checks the deploy
+ * against it, so a feed a cancelled deploy dropped fails loudly.
+ */
+export async function sourceOfTruth({ repo, api, warn }) {
+  const entries = await vetReleases(await fetchReleases({ repo, api }), { repo, api, warn });
+  return { releaseTags: entries.map((e) => e.tag), desktopVersion: entries.find((e) => e.kind === 'desktop')?.version ?? null };
+}
+
+/** CLI fetch (keyless): the newest 20 vetted entries, written to `listFile` as JSON. Needs no key and never reads one. */
+export async function fetchCommand(listFile, { env = process.env, api, warn = (line) => console.log(`::warning::${line}`) } = {}) {
+  const repo = env.GITHUB_REPOSITORY;
+  const reader = api ?? githubApi({ token: env.GH_TOKEN });
+  const entries = await vetReleases(await fetchReleases({ repo, api: reader }), { repo, api: reader, warn });
+  if (entries.length === 0) throw new Error('no vetted release to list');
+  await mkdir(dirname(resolve(listFile)), { recursive: true });
+  await writeFile(listFile, JSON.stringify(entries) + '\n', { flag: 'wx' });
+  return { count: entries.length, newest: entries[0].tag };
+}
+
+/** CLI build (no network): signs the entries in `listFile` with DESKTOP_METADATA_KEY_A under the pinned trust. */
+export async function buildCommand(listFile, outDir, { env = process.env, trust, now } = {}) {
   const pins = trust ?? (await loadTrust());
   const privateKey = privateKeyFrom(env.DESKTOP_METADATA_KEY_A);
-  const releases = await fetchReleases({ repo: env.GITHUB_REPOSITORY, gh });
-  const { json, sig } = build(releases, { privateKey, trust: pins, now });
+  const entries = JSON.parse(await readFile(listFile, 'utf8'));
+  const { json, sig } = build(entries, { privateKey, trust: pins, now });
   await mkdir(outDir, { recursive: true });
   const file = join(resolve(outDir), FEED_NAME);
   await writeFile(file, json, { flag: 'wx' });
@@ -235,14 +332,17 @@ export async function buildCommand(outDir, { env = process.env, trust, now, gh }
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const [command, ...args] = process.argv.slice(2);
   try {
-    if (command === 'build' && args.length === 1) {
-      const { count, newest } = await buildCommand(args[0]);
+    if (command === 'fetch' && args.length === 1) {
+      const { count, newest } = await fetchCommand(args[0]);
+      console.log(`vetted ${count} releases, newest ${newest}`);
+    } else if (command === 'build' && args.length === 2) {
+      const { count, newest } = await buildCommand(args[0], args[1]);
       console.log(`signed ${FEED_NAME} (+ .sig): ${count} releases, newest ${newest}`);
     } else if (command === 'verify' && args.length === 2) {
       const doc = verify(await readFile(args[0]), await readFile(args[1]), await loadTrust());
       console.log(`the releases feed verifies under the pinned key: ${doc.releases.length} releases, newest ${doc.releases[0]?.tag ?? 'none'} (expires ${doc.expiresAt})`);
     } else {
-      console.error('usage: releases-feed.mjs build OUT_DIR | verify FEED_JSON FEED_SIG');
+      console.error('usage: releases-feed.mjs fetch LIST_FILE | build LIST_FILE OUT_DIR | verify FEED_JSON FEED_SIG');
       process.exit(2);
     }
   } catch (error) {
