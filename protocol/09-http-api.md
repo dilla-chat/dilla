@@ -1316,8 +1316,9 @@ other route here.
   uploader's `blobs.quota_bytes_per_user` together with their attachments, each distinct blob once
   (§ Blobs); an upload that would take the user past it is `507 E_STORAGE_FULL` and the stored
   object stays. The archive (kind `2` chunks of every device of the user, and the kind `3`
-  manifest) counts instead toward `backups.archive_quota_bytes_per_user` (default 2 GiB, `0` turns
-  it off; at most `blobs.store_max_bytes` when that is set), each distinct blob once, and not toward
+  manifest) counts instead toward `backups.archive_quota_bytes_per_user` (`0` turns it off; unset,
+  it is 2 GiB, or `blobs.store_max_bytes` when that is set and smaller; only a value the operator
+  writes above a set `blobs.store_max_bytes` is refused at startup), each distinct blob once, and not toward
   `blobs.quota_bytes_per_user`. An archive upload that would take the user past it is
   `507 E_STORAGE_FULL` carrying two extra elements, `[code, detail, null, used(uint), quota(uint)]`
   (`02` § Errors): `used` is what the user's archive stores without the refused object and `quota`

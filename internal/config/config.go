@@ -92,7 +92,9 @@ type Config struct {
 	// set by Load from a second, non-strict decode (see write-up in defaults.go).
 	turnExplicitlyEnabled bool `toml:"-"`
 	// archiveQuotaExplicit records whether the operator wrote
-	// backups.archive_quota_bytes_per_user, set by Load from the same decode (Ruling R43).
+	// backups.archive_quota_bytes_per_user, set by Load from the same decode (Ruling R43). Only Load
+	// sets it: a Config built in code (Default, tests) has it false, so Derive clamps its quota to
+	// the store cap and Validate's above-the-cap refusal runs only on the Load path.
 	archiveQuotaExplicit bool `toml:"-"`
 	// maxFrameBytes is derived by Derive; see MaxFrameBytes.
 	maxFrameBytes uint64 `toml:"-"`

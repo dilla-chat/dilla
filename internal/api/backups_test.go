@@ -1432,6 +1432,23 @@ func TestAnArchiveOverQuotaIsRefusedAndNamesTheUsage(t *testing.T) {
 	wantArchiveFull(t, "a small chunk past a lowered quota", putWith(t, h, "/v1/backups/2/3", s.enrolled, sealedObject(t, 40, 0xf6), "", ""), used, 500)
 }
 
+// The archive quota is inclusive: a write that takes the user to exactly the quota is admitted, and
+// the next byte is refused (the check is used > quota).
+func TestAnArchiveExactlyAtTheQuotaIsAdmitted(t *testing.T) {
+	h, d, _ := newSyncAPI(t, func(c *config.Config) {
+		c.Backups.ArchiveQuotaBytesPerUser = 1000
+	})
+	s := backupSessions(t, d)
+	first, second := sealedObject(t, 482, 0x51), sealedObject(t, 482, 0x52)
+	if len(first)+len(second) != 1000 {
+		t.Fatalf("fixtures are %d bytes together, want exactly the quota", len(first)+len(second))
+	}
+	wantVersioned(t, "the first chunk", putWith(t, h, "/v1/backups/2/1", s.enrolled, first, "", ""), http.StatusCreated, first, 1)
+	wantVersioned(t, "a chunk reaching exactly the quota", putWith(t, h, "/v1/backups/2/2", s.enrolled, second, "", ""), http.StatusCreated, second, 1)
+	archiveUsed(t, d, s.user.ID, "at the quota", 1000, 0)
+	wantArchiveFull(t, "any chunk past it", putWith(t, h, "/v1/backups/2/3", s.enrolled, sealedObject(t, 40, 0x53), "", ""), 1000, 1000)
+}
+
 // DELETE of a chunk frees its bytes from the archive quota at once, so a device over the quota
 // makes room by deleting its oldest chunks and the next chunk is admitted.
 func TestDeletingAChunkFreesItsQuota(t *testing.T) {

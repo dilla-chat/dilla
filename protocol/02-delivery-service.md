@@ -1127,11 +1127,11 @@ E_COMMIT_REQUIRED : [code, detail, retry_after_ms, proposals([bstr])]
 E_COMMIT_INVALID  : [code, detail, null, rule(tstr)]
 E_VERSION         : [code, detail, null, wire([uint]), e2ee([uint]), media([uint])]
 E_BACKUP_CONFLICT : [code, detail, null, current_version(uint)]
-E_STORAGE_FULL    : [code, detail, null, used(uint), quota(uint)]   (archive PUTs only, `09` § Backups)
+E_STORAGE_FULL    : [code, detail, null, used(uint), quota(uint)]
 ```
 
 `E_STORAGE_FULL` carries its two elements only when an archive `PUT` (backup kinds `2` and `3`)
-meets `backups.archive_quota_bytes_per_user`; every other `E_STORAGE_FULL` is the plain
+meets `backups.archive_quota_bytes_per_user` (`09` § Backups); every other `E_STORAGE_FULL` is the plain
 three-element array.
 
 | HTTP | code | meaning | client action |
