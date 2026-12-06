@@ -1,5 +1,5 @@
-// Package config is dillad's dilla.toml: 17 top-level tables, 8 sub-tables and
-// about 163 keys, decoded in strict mode so a misspelling refuses to start
+// Package config is dillad's dilla.toml: 18 top-level tables, 8 sub-tables and
+// about 164 keys, decoded in strict mode so a misspelling refuses to start
 // rather than running with a default the operator did not choose.
 //
 // interfaces.md §6.4 says "14 top-level tables, 5 sub-tables, 128 keys", but its
@@ -78,6 +78,7 @@ type Config struct {
 	LiveKit      LiveKit      `toml:"livekit"`
 	DB           DB           `toml:"db"`
 	Blobs        Blobs        `toml:"blobs"`
+	Backups      Backups      `toml:"backups"`
 	Limits       Limits       `toml:"limits"`
 	Retention    Retention    `toml:"retention"`
 	Registration Registration `toml:"registration"`
@@ -217,6 +218,14 @@ type Blobs struct {
 	// never spend the budget its state-object PUT (kind 1, the revocation path) needs. The floor is
 	// 1 MiB.
 	SectionBytesPerDevicePerDay int64 `toml:"section_bytes_per_device_per_day"`
+}
+
+// Backups is the encrypted backup store's own table (protocol/09 § Backups).
+type Backups struct {
+	// ArchiveQuotaBytesPerUser bounds one user's history archive, backup kinds 2 (chunks) and 3
+	// (the manifest), each distinct blob once. The archive counts here and not toward
+	// blobs.quota_bytes_per_user. 0 turns the bound off; at most blobs.store_max_bytes when that is set.
+	ArchiveQuotaBytesPerUser int64 `toml:"archive_quota_bytes_per_user"`
 }
 
 type Limits struct {

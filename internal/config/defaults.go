@@ -47,6 +47,8 @@ func Default() *Config {
 		UploadsPerMinute: 20, UploadBytesPerDay: 5368709120,
 		SectionBytesPerDevicePerDay: 268435456,
 	}
+	// 2 GiB of history per user: years of a busy text account's envelopes; 0 turns it off.
+	c.Backups = Backups{ArchiveQuotaBytesPerUser: 2147483648}
 	c.Limits = Limits{
 		MaxCiphertextBytes: 196608, MaxAttachmentBytes: 104857600,
 		MaxKeypackagesPerDevice: 32, KeypackageRefillThreshold: 8,

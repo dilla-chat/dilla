@@ -983,7 +983,8 @@ type Blobs interface {
 	PutBlobTombstone(ctx context.Context, blobID []byte, reason string, by id.ID, at int64) error
 	GetBlobTombstone(ctx context.Context, blobID []byte) (bool, error)
 	// UserBlobBytes is what blobs.quota_bytes_per_user bounds: the size of each distinct blob the
-	// user references from any device or names in one of their backups rows, counted once.
+	// user references from any device or names in one of their backups rows outside the archive
+	// (every kind but 2 and 3, which UserArchiveBytes counts), counted once.
 	UserBlobBytes(ctx context.Context, userID id.ID) (int64, error)
 	// UserReferencesBlob reports whether the user already references the blob in any channel,
 	// that is, whether its bytes already count toward their quota (M3).
@@ -1042,6 +1043,10 @@ type OpsBackups interface {
 	// DeleteBackup removes one row by its full key; ErrNotFound when there is none (Part C,
 	// DELETE /v1/backups/2/{chunk_seq}).
 	DeleteBackup(ctx context.Context, userID id.ID, kind int32, deviceID id.ID, chunkSeq int64) error
+	// UserArchiveBytes is what backups.archive_quota_bytes_per_user bounds: the size of each
+	// distinct blob the user's archive rows (kind 2 chunks of every device and the kind 3 manifest)
+	// name, counted once (Part C wave 3). Those kinds do not count toward UserBlobBytes.
+	UserArchiveBytes(ctx context.Context, userID id.ID) (int64, error)
 	// LockBlob takes the per-blob lock inside Tx: the blobs row FOR UPDATE on Postgres (the caller
 	// inserts it first if absent), a write claim on SQLite, whose one writer already serialises
 	// every write transaction. The attachment and backup recording transactions take it before

@@ -270,6 +270,11 @@ func (c *Config) Validate() error {
 	if c.Blobs.SectionBytesPerDevicePerDay < 1<<20 {
 		add("blobs.section_bytes_per_device_per_day is %d; the floor is 1048576 (1 MiB): the account sections are always metered", c.Blobs.SectionBytesPerDevicePerDay)
 	}
+	if q := c.Backups.ArchiveQuotaBytesPerUser; q < 0 {
+		add("backups.archive_quota_bytes_per_user is %d; it cannot be negative (0 turns it off)", q)
+	} else if maxBytes := c.Blobs.StoreMaxBytes; maxBytes > 0 && q > maxBytes {
+		add("backups.archive_quota_bytes_per_user is %d, more than blobs.store_max_bytes (%d): no user could reach it", q, maxBytes)
+	}
 	if c.LiveKit.LimitBytesPerSec < 0 {
 		add("livekit.limit_bytes_per_sec is %d; it cannot be negative", c.LiveKit.LimitBytesPerSec)
 	}

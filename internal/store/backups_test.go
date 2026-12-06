@@ -199,6 +199,62 @@ func TestUserBlobBytesCountsTheUsersBackupObjects(t *testing.T) {
 	}
 }
 
+// Part C wave 3: the archive (kind 2 chunks of every device and the kind 3 manifest) counts toward
+// UserArchiveBytes, each distinct blob once, and not toward UserBlobBytes; every other kind the
+// other way round. A deleted chunk leaves the count with its row.
+func TestUserArchiveBytesCountsOnlyTheArchive(t *testing.T) {
+	for engine, repo := range engines(t) {
+		t.Run(engine, func(t *testing.T) {
+			ctx := context.Background()
+			user, other := seedUser(ctx, t, repo).ID, seedUser(ctx, t, repo).ID
+			devA, devB := seedDevice(ctx, t, repo, user), seedDevice(ctx, t, repo, user)
+			var none id.ID
+			for b, size := range map[byte]uint64{0x81: 100, 0x82: 200, 0x83: 400, 0x84: 800, 0x85: 1600} {
+				if err := repo.PutBlob(ctx, store.BlobRow{BlobID: digest(b), Size: size, StorageRef: "fs:x", Created: 1}); err != nil {
+					t.Fatalf("PutBlob %x: %v", b, err)
+				}
+			}
+			want := func(what string, u id.ID, archive, blobs int64) {
+				t.Helper()
+				if used, err := repo.UserArchiveBytes(ctx, u); err != nil || used != archive {
+					t.Fatalf("%s: UserArchiveBytes = %d, %v; want %d", what, used, err, archive)
+				}
+				if used, err := repo.UserBlobBytes(ctx, u); err != nil || used != blobs {
+					t.Fatalf("%s: UserBlobBytes = %d, %v; want %d", what, used, err, blobs)
+				}
+			}
+			want("nothing stored", user, 0, 0)
+			rows := []store.BackupRow{
+				{UserID: user, Kind: 2, DeviceID: devA, ChunkSeq: 1, BlobID: digest(0x81), Version: 1, Created: 2},
+				{UserID: user, Kind: 2, DeviceID: devB, ChunkSeq: 1, BlobID: digest(0x82), Version: 1, Created: 2},
+				// The same bytes as two chunks count once.
+				{UserID: user, Kind: 2, DeviceID: devB, ChunkSeq: 2, BlobID: digest(0x82), Version: 1, Created: 2},
+			}
+			for _, row := range rows {
+				if err := repo.InsertBackup(ctx, row); err != nil {
+					t.Fatalf("InsertBackup chunk: %v", err)
+				}
+			}
+			want("three chunks of two blobs", user, 300, 0)
+			if err := repo.PutBackup(ctx, store.BackupRow{UserID: user, Kind: 3, DeviceID: none, BlobID: digest(0x83), Version: 1, Created: 3}); err != nil {
+				t.Fatalf("PutBackup manifest: %v", err)
+			}
+			want("and the manifest", user, 700, 0)
+			for kind, b := range map[uint64]byte{1: 0x84, 4: 0x85} {
+				if err := repo.PutBackup(ctx, store.BackupRow{UserID: user, Kind: kind, DeviceID: none, BlobID: digest(b), Version: 1, Created: 4}); err != nil {
+					t.Fatalf("PutBackup kind %d: %v", kind, err)
+				}
+			}
+			want("and the state and a section", user, 700, 2400)
+			if err := repo.DeleteBackup(ctx, user, 2, devA, 1); err != nil {
+				t.Fatalf("DeleteBackup: %v", err)
+			}
+			want("a deleted chunk leaves the count", user, 600, 2400)
+			want("another user", other, 0, 0)
+		})
+	}
+}
+
 // L-SQL-21's guard: ListCollectableBlobs never lists a blob a backups row names, whatever its
 // unref_since. The control blob, marked the same way and named by no backup, is listed.
 func TestABackupBlobIsNeverCollectable(t *testing.T) {

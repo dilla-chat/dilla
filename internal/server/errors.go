@@ -142,7 +142,7 @@ type Error struct {
 	Code         Code
 	Detail       string
 	RetryAfterMS *uint64
-	Extra        []any // appended after retry_after_ms; only five codes have any
+	Extra        []any // appended after retry_after_ms; only six codes have any
 	status       int   // set only where the status is not the code's default
 }
 
@@ -206,12 +206,19 @@ func WithStatus(status int, e *Error) *Error {
 	return e
 }
 
-// The five refusals that carry extra elements, and the one that carries a delay.
+// The six refusals that carry extra elements, and the one that carries a delay.
 
 // BackupConflict is a compare-and-swap PUT of backup kinds 3 to 7 refused: current is the version
 // the instance holds, 0 when it holds none.
 func BackupConflict(current uint64) *Error {
 	return &Error{Code: CodeBackupConflict, Detail: "the stored version is another", Extra: []any{current}}
+}
+
+// ArchiveFull is a backup PUT of the archive (kinds 2 and 3) refused at
+// backups.archive_quota_bytes_per_user: used is what the user's archive stores, the refused object
+// not counted, and quota the bound. Every other E_STORAGE_FULL carries no extra element.
+func ArchiveFull(used, quota uint64) *Error {
+	return &Error{Code: CodeStorageFull, Detail: "your archive quota is exhausted", Extra: []any{used, quota}}
 }
 
 func CommitConflict(winning []byte, proposals [][]byte) *Error {
