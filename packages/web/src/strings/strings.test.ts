@@ -96,7 +96,8 @@ describe('the copy rules', () => {
     // Desktop polish 2 (Jonas-approved copy): shell.banner.unreachable, the banner for a server that cannot be reached.
     // Batch 4 (Task 8) adds shell.message.markUnread and the four shell.dms.* group keys.
     // Releases/reactions Task 2 adds the eight shell.message.reactors/reactedWith/reactorYou/reactionWho keys.
-    expect(Object.keys(en).filter(k => k.startsWith('shell.'))).toHaveLength(236);
+    // Releases task 10 adds the five shell.message.heading/list/cell/namedLink keys (reading markdown aloud).
+    expect(Object.keys(en).filter(k => k.startsWith('shell.'))).toHaveLength(241);
   });
   it('holds the conversation copy of L-COPY-03: chrome lower case, dialogs and refusals sentence case', () => {
     expect(Object.keys(en).filter(k => k.startsWith('shell.emoji.'))).toHaveLength(33);

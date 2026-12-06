@@ -530,6 +530,12 @@ export const en = {
   'shell.message.reactionAdd': 'add a reaction',
   // Task 7 (README §5.5, §6.4): the toolbar's "more" menu (edit, pin, delete) and a code block's header.
   'shell.message.more': 'more actions',
+  // Releases task 10: reading the new markdown aloud (a heading, a list, a table cell, a named link).
+  'shell.message.heading': 'heading level {level}',
+  'shell.message.list.one': 'list, 1 item',
+  'shell.message.list.n': 'list, {n} items',
+  'shell.message.cell': '{header}: {text}',
+  'shell.message.namedLink': '{text}, {host}',
   'shell.code.copy': 'Copy',
   'shell.code.copied': 'Copied',
   'shell.code.line': '{n} line',

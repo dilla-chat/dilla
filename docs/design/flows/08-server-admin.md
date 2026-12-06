@@ -389,3 +389,13 @@ roles, Music and Moderation log each have their own section. See
 partial-save, pending-operation and provider-status contracts.
 
 - `admin.bot.welcomeSettings.retry='Retry the same welcome settings request'`
+<!-- Releases task 10: the Releases channel setting's nine copy keys. -->
+- `admin.releases.label='Releases channel'`
+- `admin.releases.hint='The Bot posts dilla’s release notes here. Nobody else can write in it.'`
+- `admin.releases.name='Channel name'`
+- `admin.releases.unavailable='Release posts aren’t available on this server.'`
+- `admin.releases.noBot='Install the Bot in this server to turn this on.'`
+- `admin.releases.off.title='Stop release posts?'`
+- `admin.releases.off.body='#{name} stays as a read-only channel. You can delete it like any channel.'`
+- `admin.releases.off.confirm='Stop posting'`
+- `admin.releases.error.other='Could not change the releases channel ({code}). Try again.'`
