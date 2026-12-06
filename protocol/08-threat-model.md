@@ -207,6 +207,29 @@ Stated plainly in the product's documentation and onboarding:
     the desktop's text-input widget, which keeps a plain copy of the text until the dialog clears it. That copy is
     not zeroised and can remain in freed memory afterwards. The key is parsed in the core, which zeroises its own
     copies; the widget's copy is a known limit, and it lives in this process's memory only.
+- **The history archive** (`06-backup-archive.md` § Archive and § Restore). Each device uploads its own chunks of decrypted
+  history (backup kind 2) and the devices keep one manifest listing them (kind 3), all under `K_backup`:
+  - The instance reads no entry and forges none. A chunk is sealed with AES-256-GCM under `K_backup`, and each chunk and
+    each manifest is signed by the writing device's Ed25519 key (DSK), so it cannot invent or alter an entry, a chunk list
+    or a sender. Deleting a message, or a moderator's removal, travels as a deletion entry and wins over any restored copy.
+  - A hostile instance learns the size bucket of each chunk (64 KiB to 4 MiB), how many chunks a device has, and when they
+    were uploaded. A device uploads when 1 MiB of new entries waits, or 24 hours after the first new entry since its
+    previous upload, and only on the fixed sync tick; so for a quiet device the upload times show the day, not the hour
+    of a message. A busy device shows more.
+  - A revoked device that kept `K_backup` can read the archive up to its revocation, and chunks written after it. It cannot
+    write a listed chunk: the manifest it signs is refused. It can, however, make the manifest unreadable (a manifest
+    written by a revoked device is refused, `E_CORE_WRITER_REVOKED`) until the next write by a current device, which
+    reseals the chunk list it holds. The same custody gap as account sync applies: `K_backup` does not rotate yet.
+  - The instance can withhold a chunk, or serve one that fails its checks. A restore then reports the chunk once as a gap
+    (its device and sequence number) and carries on with the rest. A withheld chunk is lost history on that device, not a
+    wrong message.
+  - The instance can roll the manifest back to an older version. This is bounded. A device refuses a manifest below the
+    newest it accepted (`E_CORE_ROLLBACK`) and keeps writing above the served version until one write lands above its
+    floor (the climb back); a reseal goes at most 1,024 versions past the version the device holds. A rollback can hide
+    chunks of recent devices until then; it cannot add one.
+  - The archive quota (`backups.archive_quota_bytes_per_user`) is the instance's to enforce, and a client that meets it
+    drops only its own oldest chunks. An instance that reports a false quota can make devices drop their own old chunks
+    from the archive; the messages stay on the devices that hold them.
 
 ## Out of scope
 

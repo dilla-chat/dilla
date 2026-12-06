@@ -978,8 +978,9 @@ nothing was used up, not even a backup code.
 
 ![Sign-in step 4 of 4: "You’re in", "This device is now one of your devices." and Open dilla](screenshots/sign-in-done.png)
 
-"This device is now one of your devices." **Open dilla** opens the app. The new device sees new messages, not what
-was said before it joined.
+"This device is now one of your devices." **Open dilla** opens the app. A device that signed in with the recovery key
+brings your history back from your backup ([History backup and a new device](#history-backup-and-a-new-device)). Without
+the key, a device sees new messages, not what was said before it joined.
 
 ### If the sign-in stops
 
@@ -1426,7 +1427,7 @@ to…" field in the top bar opens it too.
 
 ### Sync
 
-![Settings → Sync: "Synced 5 minutes ago" with Sync now, and the note that audio devices, window layout and system-wide shortcuts stay on this device](screenshots/user-settings-sync-on.png)
+![Settings → Sync: "Synced 5 minutes ago" with Sync now, the History backup row, and the note that audio devices, window layout and system-wide shortcuts stay on this device](screenshots/user-settings-sync-on.png)
 
 Sync keeps the small things that make the app yours the same on every device you use. It is off until you turn it on,
 and the server cannot read any of it: it only keeps what your devices put there, in a form it cannot open.
@@ -1459,6 +1460,40 @@ again by itself. When you turn it on, what a device already has is added to your
 account has; a block or a mute you set on one device never undoes what you set later on another.
 
 If you remove a device in **Settings → Devices**, it can no longer change your synced settings.
+
+### History backup and a new device
+
+![Sign-in done with "Restoring your history" and the count "3 of 10" under it, beside Open dilla](screenshots/onboarding-restoring.png)
+
+Your devices keep your message history in an encrypted backup on your instance, so a new device can bring it back. You
+do not set anything up. The instance cannot read the backup; only your recovery key opens it.
+
+**What gets backed up.** The messages your device has received, in the channels and direct messages you are in. Each of
+your devices backs up its own messages. A device sends new messages to the backup once about 1 MiB has built up, or
+once 24 hours have passed since the first new message after its last backup, whichever comes first. A quiet device can
+therefore be up to a day behind. The backup runs on its own and only checks on the app's regular sync rhythm of about a minute.
+
+**On a new device.** Sign in with your recovery key. When the sign-in is done the app shows "Restoring your history"
+with a count ("3 of 10"), and you can use the app meanwhile: newest messages come back first. Restored messages are
+history, not news: they never count as unread, never count as a mention and never make a notification. Message details
+say "From your archive" on them for screen readers. The label is not shown on screen yet.
+
+**If some of it cannot come back.** A piece of the backup can be missing or unreadable, for example when another device
+never finished uploading it. The app says so once, in a message: "Some of your history couldn’t be restored." The rest
+still comes back.
+
+**Deleted stays deleted.** A message you or a moderator deleted is not brought back, even if an older copy is in the
+backup.
+
+**How much it can hold.** Your backup has a size limit on your instance, 2 GiB by default (the person who runs the
+instance can change it). **Settings → Sync** has a **History backup** row that tells you what your messages are doing:
+"Your messages are backed up, encrypted, so a new device can restore them." Once the instance has told your device its
+limit, the row also shows "{used} of {quota} used". When your backup reaches the limit, your device removes just
+enough of its own oldest backed-up messages from the backup to make room (they stay on the device) and tries once more.
+If that is not enough, it stops backing up until you next start the app.
+
+**Removing a device.** A device you remove with the recovery key can no longer add to your backup, but your history
+still restores on a new device.
 
 ### Appearance
 
