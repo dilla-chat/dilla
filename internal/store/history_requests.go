@@ -1,0 +1,87 @@
+package store
+
+import (
+	"context"
+
+	"github.com/dilla-chat/dilla/internal/id"
+)
+
+// HistoryRequests is the part of the store whose table is history_requests (Part C wave 4, task 20;
+// 00061_history_requests.sql, schema 054_history_requests.sql): one row per device that gained a
+// channel and wants its recent history, claimed by one sharer (protocol/09 § History). It also reads
+// channel_members.added, the membership a request belongs to.
+type HistoryRequests interface {
+	// GetChannelMemberAdded answers channel_members.added for (channel, user): when the user gained
+	// the channel. ErrNotFound when the user holds no row for it.
+	GetChannelMemberAdded(ctx context.Context, channelID, userID id.ID) (int64, error)
+	// PutHistoryRequest inserts r as an open request unless (channel, joiner device, membership
+	// added) already has one, whatever its state, and answers whether it inserted. r.State and the
+	// claim fields are ignored.
+	PutHistoryRequest(ctx context.Context, r HistoryRequestRow) (bool, error)
+	// GetHistoryRequest answers ErrNotFound for an unknown request.
+	GetHistoryRequest(ctx context.Context, requestID id.ID) (HistoryRequestRow, error)
+	// ListJoinHistoryRequests is the open requests a group's commit to joinEpoch raised, by id.
+	ListJoinHistoryRequests(ctx context.Context, groupID id.ID, joinEpoch uint64) ([]HistoryRequestRow, error)
+	// ListOpenHistoryRequests is at most limit requests after `after` in id order that are open at
+	// now: open, or claimed with a claim that lapsed at or before now.
+	ListOpenHistoryRequests(ctx context.Context, now int64, after id.ID, limit int32) ([]HistoryRequestRow, error)
+	// ClaimHistoryRequest claims an open request, or one whose claim lapsed at or before now, for the
+	// user and device until expires, and answers whether it did: one statement, so of two racing
+	// claims exactly one is answered true.
+	ClaimHistoryRequest(ctx context.Context, requestID, user, device id.ID, now, expires int64) (bool, error)
+	// FinishHistoryRequest marks done a request the device holds a claim on that has not lapsed at
+	// now, with the bytes it reported, and answers whether it did.
+	FinishHistoryRequest(ctx context.Context, requestID, device id.ID, partsBytes uint64, now int64) (bool, error)
+	// CountLiveHistoryClaims answers how many claims in the channel have not lapsed at now, and the
+	// earliest of their expiries (0 with none).
+	CountLiveHistoryClaims(ctx context.Context, channelID id.ID, now int64) (int64, int64, error)
+	// HistoryShareUsage is what user claimed in the channel since `since` (claims and dones whose
+	// claim was taken then or later): how many, the bytes of the done ones, and the oldest claim.
+	HistoryShareUsage(ctx context.Context, channelID, user id.ID, since int64) (HistoryShareUsage, error)
+	// ExpireHistoryRequest expires one open or claimed request; a done or expired one is left as is.
+	ExpireHistoryRequest(ctx context.Context, requestID id.ID) error
+	// ExpireHistoryRequests expires every open or claimed request created before `before`, and
+	// answers how many.
+	ExpireHistoryRequests(ctx context.Context, before int64) (int64, error)
+	// ListPendingHistoryRequests is at most limit open or claimed requests after `after` in id order:
+	// what the sweep re-checks the joiner of.
+	ListPendingHistoryRequests(ctx context.Context, after id.ID, limit int32) ([]HistoryRequestRow, error)
+	// ReopenLapsedHistoryClaims turns every claim that lapsed at or before now back into an open
+	// request, and answers how many.
+	ReopenLapsedHistoryClaims(ctx context.Context, now int64) (int64, error)
+}
+
+// HistoryRequestRow mirrors history_requests. A nil claim field is NULL: an open request has no
+// claimant. JoinEpoch is the epoch of the commit that added the joiner's device.
+type HistoryRequestRow struct {
+	RequestID       id.ID
+	ChannelID       id.ID
+	GroupID         id.ID
+	JoinerUser      id.ID
+	JoinerDevice    id.ID
+	JoinEpoch       uint64
+	MembershipAdded int64
+	Created         int64
+	State           uint8
+	ClaimantUser    *id.ID
+	ClaimantDevice  *id.ID
+	ClaimExpires    *int64
+	Claimed         *int64
+	PartsBytes      *uint64
+}
+
+// HistoryShareUsage is one sharer's recent claims in one channel (HistoryShareUsage).
+type HistoryShareUsage struct {
+	Shares int64
+	Bytes  int64
+	// Oldest is the unix second of the oldest counted claim, 0 with none.
+	Oldest int64
+}
+
+// The history request states (history_requests.state).
+const (
+	HistoryRequestOpen    uint8 = 0
+	HistoryRequestClaimed uint8 = 1
+	HistoryRequestDone    uint8 = 2
+	HistoryRequestExpired uint8 = 3
+)

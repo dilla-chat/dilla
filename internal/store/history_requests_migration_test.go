@@ -120,6 +120,9 @@ func TestHistoryRequestsMigrationUpDownUp(t *testing.T) {
 			if exec(`SELECT 1 FROM channel_history_policy`) == nil {
 				t.Fatal("channel_history_policy exists before 00061")
 			}
+			if exec(`SELECT 1 FROM history_requests`) == nil {
+				t.Fatal("history_requests exists before 00061")
+			}
 
 			// dump reads every mls_app_messages row, every column, in key order.
 			dump := func() string {
@@ -202,6 +205,26 @@ func TestHistoryRequestsMigrationUpDownUp(t *testing.T) {
 					t.Fatalf("%s: %d policy rows after the channel delete, %v; want 1", when, n, err)
 				}
 				must(`INSERT INTO channels (id, kind, mode, visibility, name, created) VALUES (?, 3, 0, 0, '', 1)`, other)
+				// Task 20: history_requests, unique per (channel, joiner device, membership), its claim
+				// fields required once claimed, and gone with its channel.
+				request := `INSERT INTO history_requests (request_id, channel_id, group_id, joiner_user, joiner_device, join_epoch,
+				            membership_added, created, state) VALUES (?, ?, ?, ?, ?, 3, ?, 1, ?)`
+				must(request, b(0x81, 16), other, group, user, device, int64(5), int64(0))
+				if exec(request, b(0x82, 16), other, group, user, device, int64(5), int64(0)) == nil {
+					t.Fatalf("%s: a second request for one membership was stored", when)
+				}
+				must(request, b(0x82, 16), other, group, user, device, int64(6), int64(0))
+				if exec(request, b(0x83, 16), other, group, user, device, int64(7), int64(1)) == nil {
+					t.Fatalf("%s: a claimed request with no claimant was stored", when)
+				}
+				if exec(request, b(0x84, 16), other, group, user, device, int64(8), int64(4)) == nil {
+					t.Fatalf("%s: state 4 was stored", when)
+				}
+				must(`DELETE FROM channels WHERE id = ?`, other)
+				if err := l.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM history_requests`).Scan(&n); err != nil || n != 0 {
+					t.Fatalf("%s: %d history requests after their channel's delete, %v; want 0", when, n, err)
+				}
+				must(`INSERT INTO channels (id, kind, mode, visibility, name, created) VALUES (?, 3, 0, 0, '', 1)`, other)
 			}
 			up("up to 00061")
 
@@ -222,6 +245,9 @@ func TestHistoryRequestsMigrationUpDownUp(t *testing.T) {
 			}
 			if exec(`SELECT 1 FROM channel_history_policy`) == nil {
 				t.Fatal("channel_history_policy survived the rollback")
+			}
+			if exec(`SELECT 1 FROM history_requests`) == nil {
+				t.Fatal("history_requests survived the rollback")
 			}
 
 			up("up to 00061 again")

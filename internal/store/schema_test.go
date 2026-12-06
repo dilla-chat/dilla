@@ -281,9 +281,10 @@ func TestEverySQLiteTableIsStrictAndTyped(t *testing.T) {
 // Task5 adds managed group-registration receipts, and batch 4 adds 052_voice_moderation.sql's
 // voice_moderation and voice_moderation_events. Part C wave 1's 053_history_prereqs.sql rebuilds
 // backups (kinds 2 to 7, a version column) in task 1 and adds message_fingerprints in task 2. Part C
-// wave 4's 054_history_requests.sql adds channel_history_policy (task 19).
+// wave 4's 054_history_requests.sql adds channel_history_policy (task 19) and history_requests
+// (task 20).
 var wantTables = []string{
-	"audit_log", "backups", "bans", "blob_refs", "blob_tombstones", "blobs", "bot_catalogs", "bot_channels", "bot_claims", "bot_command_keys", "bot_event_acks", "bot_event_streams", "bot_group_registration_receipts", "bot_installations", "bot_join_role_grant_receipts", "bot_join_role_grant_sources", "bot_join_role_policy", "bot_keypackage_publication_receipts", "bot_operations", "bot_runtimes", "bot_send_attempts", "bot_send_operations", "bot_session_bindings", "bot_state_revisions", "bot_structural_events", "bot_webhooks", "channel_history_policy", "channel_members", "channel_overwrites", "channels", "communities", "community_afk", "community_afk_away", "community_member_episodes", "community_member_timeouts", "device_cursors", "device_lists", "devices", "fork_reports",
+	"audit_log", "backups", "bans", "blob_refs", "blob_tombstones", "blobs", "bot_catalogs", "bot_channels", "bot_claims", "bot_command_keys", "bot_event_acks", "bot_event_streams", "bot_group_registration_receipts", "bot_installations", "bot_join_role_grant_receipts", "bot_join_role_grant_sources", "bot_join_role_policy", "bot_keypackage_publication_receipts", "bot_operations", "bot_runtimes", "bot_send_attempts", "bot_send_operations", "bot_session_bindings", "bot_state_revisions", "bot_structural_events", "bot_webhooks", "channel_history_policy", "channel_members", "channel_overwrites", "channels", "communities", "community_afk", "community_afk_away", "community_member_episodes", "community_member_timeouts", "device_cursors", "device_lists", "devices", "fork_reports", "history_requests",
 	"instance_settings", "instances", "invite_signups", "invites", "key_packages", "login_attempts",
 	"manual_warning_actions", "member_role_grant_sources", "member_roles", "members", "message_fingerprints",
 	"mls_app_messages", "mls_epoch_trees", "mls_groups", "mls_handshakes", "mls_members",

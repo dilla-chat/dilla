@@ -76,6 +76,8 @@ type Repository interface {
 	BotV2
 	// Batch 4 voice moderation — 00059_voice_moderation.sql
 	VoiceModeration
+	// Part C wave 4 task 20 — 00061_history_requests.sql
+	HistoryRequests
 }
 
 // VoiceModeration is a member's server mute and deafen per community and the voice moderation feed

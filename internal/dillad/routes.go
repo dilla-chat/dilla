@@ -74,6 +74,9 @@ type planTwo struct {
 	botEvents api.BotChannelEvents
 	// botFeed hears every community change the notifier announces (Bot v2 Task 12).
 	botFeed api.BotFeedHooks
+	// history serves the history request routes (Part C wave 4, Task 20); the delivery service
+	// already holds it as its join observer.
+	history *api.HistoryRequests
 }
 
 // mountPlanTwo mounts every handler group Plan 2 built in internal/api (protocol/09 § Communities
@@ -159,6 +162,9 @@ func mountPlanTwo(mux *server.Mux, p planTwo) (*api.Calls, *api.Roles) {
 	api.NewGifs(repo, p.limiter, clk, log).Register(m)
 	calls.Register(m)
 	stats.Register(m)
+	if p.history != nil {
+		p.history.Register(m)
+	}
 	api.NewAdmin(repo, p.blobs, clk, log).WithMetrics(p.o.Metrics).
 		WithDiagnostics(withCallLegs(p.diagnose, stats, cfg.TURN, p.o.Metrics)).WithCalls(calls).Register(m)
 	return calls, roles

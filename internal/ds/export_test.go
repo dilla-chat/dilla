@@ -320,6 +320,20 @@ func ReplaceMembersForTest(d *DS, ctx context.Context, groupID id.ID, kind uint8
 	return nil
 }
 
+// AddedByReplaceForTest is ReplaceMembersForTest answering the member rows of the devices the write
+// added (Part C wave 4, task 20: what a commit hands Options.Joins).
+func AddedByReplaceForTest(d *DS, ctx context.Context, groupID id.ID, kind uint8, state mlswasi.GroupState, joined ...uint32) ([]store.MemberRow, error) {
+	var view memberView
+	if err := d.opts.Store.Tx(ctx, func(tx store.Repository) error {
+		var err error
+		view, err = d.replaceMembersTx(ctx, tx, groupID, kind, state, joined...)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	return view.added, nil
+}
+
 // FlushEvictionsForTest is the flush every member-set entry point defers past its unlock.
 func FlushEvictionsForTest(d *DS, ctx context.Context, groupID id.ID) { d.flushEvictions(ctx, groupID) }
 

@@ -22,6 +22,7 @@ type Querier interface {
 	BumpGroupSeq(ctx context.Context, arg BumpGroupSeqParams) (int64, error)
 	// Fix round 2 (security L1): a change writes the new hash and its change time in one statement.
 	ChangePasswordCredential(ctx context.Context, arg ChangePasswordCredentialParams) error
+	ClaimHistoryRequest(ctx context.Context, arg ClaimHistoryRequestParams) (int64, error)
 	ClearAFKAway(ctx context.Context, arg ClearAFKAwayParams) (int64, error)
 	ClearAFKAwayUser(ctx context.Context, arg ClearAFKAwayUserParams) ([]id.ID, error)
 	ClearBlobUnreferenced(ctx context.Context, arg ClearBlobUnreferencedParams) error
@@ -45,6 +46,7 @@ type Querier interface {
 	CountKeyPackages(ctx context.Context, arg CountKeyPackagesParams) (int64, error)
 	// dilla-web-2a (L-SQL-21, Q04): the per-user device cap counts unrevoked devices only.
 	CountLiveDevicesByUser(ctx context.Context, arg CountLiveDevicesByUserParams) (int64, error)
+	CountLiveHistoryClaims(ctx context.Context, arg CountLiveHistoryClaimsParams) (CountLiveHistoryClaimsRow, error)
 	// The gauge counts current-epoch instance proposals in open groups and all epochs in closed
 	// groups, whose rows the closed-group void clears. Old open-group rows cannot be committed.
 	CountLiveInstanceProposals(ctx context.Context) ([]CountLiveInstanceProposalsRow, error)
@@ -142,7 +144,10 @@ type Querier interface {
 	EndVoiceSession(ctx context.Context, arg EndVoiceSessionParams) (int64, error)
 	EvictOldestDiscoverableLogins(ctx context.Context, arg EvictOldestDiscoverableLoginsParams) (int64, error)
 	EvictOldestUserCeremonies(ctx context.Context, arg EvictOldestUserCeremoniesParams) (int64, error)
+	ExpireHistoryRequest(ctx context.Context, arg ExpireHistoryRequestParams) (int64, error)
+	ExpireHistoryRequests(ctx context.Context, arg ExpireHistoryRequestsParams) (int64, error)
 	FinalizeBotDeviceCredential(ctx context.Context, arg FinalizeBotDeviceCredentialParams) (int64, error)
+	FinishHistoryRequest(ctx context.Context, arg FinishHistoryRequestParams) (int64, error)
 	GetActiveBotInstallationByCommunity(ctx context.Context, arg GetActiveBotInstallationByCommunityParams) (BotInstallations, error)
 	GetAppMessage(ctx context.Context, arg GetAppMessageParams) (MlsAppMessages, error)
 	GetBackup(ctx context.Context, arg GetBackupParams) (Backups, error)
@@ -164,6 +169,7 @@ type Querier interface {
 	GetCeremony(ctx context.Context, arg GetCeremonyParams) (WebauthnCeremonies, error)
 	GetChannel(ctx context.Context, arg GetChannelParams) (Channels, error)
 	GetChannelHistoryPolicy(ctx context.Context, arg GetChannelHistoryPolicyParams) (int64, error)
+	GetChannelMemberAdded(ctx context.Context, arg GetChannelMemberAddedParams) (int64, error)
 	GetCommitAtEpoch(ctx context.Context, arg GetCommitAtEpochParams) (MlsHandshakes, error)
 	GetCommunity(ctx context.Context, arg GetCommunityParams) (Communities, error)
 	GetCommunityAFK(ctx context.Context, arg GetCommunityAFKParams) (GetCommunityAFKRow, error)
@@ -171,6 +177,7 @@ type Querier interface {
 	GetDevice(ctx context.Context, arg GetDeviceParams) (Devices, error)
 	GetDeviceList(ctx context.Context, arg GetDeviceListParams) (DeviceLists, error)
 	GetGroup(ctx context.Context, arg GetGroupParams) (MlsGroups, error)
+	GetHistoryRequest(ctx context.Context, arg GetHistoryRequestParams) (HistoryRequests, error)
 	GetInstance(ctx context.Context) (Instances, error)
 	GetInviteByHash(ctx context.Context, arg GetInviteByHashParams) (Invites, error)
 	GetLastResortKeyPackage(ctx context.Context, arg GetLastResortKeyPackageParams) (KeyPackages, error)
@@ -199,6 +206,7 @@ type Querier interface {
 	// mls_groups_by_target. A membership change finds the text and call groups of a channel
 	// here instead of scanning every open group of the instance.
 	GroupsForTarget(ctx context.Context, arg GroupsForTargetParams) ([]MlsGroups, error)
+	HistoryShareUsage(ctx context.Context, arg HistoryShareUsageParams) (HistoryShareUsageRow, error)
 	InsertAudit(ctx context.Context, arg InsertAuditParams) error
 	// dilla-web-2a (L-SQL-21, F3, Q27): the root object is written once. No ON CONFLICT: a taken
 	// (user_id, kind, device_id, chunk_seq) is a unique violation, which the adapters map to ErrConflict.
@@ -283,16 +291,19 @@ type Querier interface {
 	ListIdleCallGroups(ctx context.Context, arg ListIdleCallGroupsParams) ([]MlsGroups, error)
 	ListInvites(ctx context.Context) ([]Invites, error)
 	ListInvitesByCommunity(ctx context.Context, arg ListInvitesByCommunityParams) ([]Invites, error)
+	ListJoinHistoryRequests(ctx context.Context, arg ListJoinHistoryRequestsParams) ([]HistoryRequests, error)
 	ListLiveProposals(ctx context.Context, arg ListLiveProposalsParams) ([]MlsPendingProposals, error)
 	ListLiveVoiceSessions(ctx context.Context, arg ListLiveVoiceSessionsParams) ([]VoiceSessions, error)
 	ListMemberRoles(ctx context.Context, arg ListMemberRolesParams) ([]id.ID, error)
 	ListMembers(ctx context.Context, arg ListMembersParams) ([]MlsMembers, error)
 	ListMembersOfCommunity(ctx context.Context, arg ListMembersOfCommunityParams) ([]Members, error)
 	ListOpenGroups(ctx context.Context, arg ListOpenGroupsParams) ([]MlsGroups, error)
+	ListOpenHistoryRequests(ctx context.Context, arg ListOpenHistoryRequestsParams) ([]HistoryRequests, error)
 	ListOverwrites(ctx context.Context, arg ListOverwritesParams) ([]ChannelOverwrites, error)
 	// dilla-web-2b (L-SQL-31): references their uploader never confirmed, created strictly before the
 	// cutoff, oldest first; the sweeper drops them after blobs.pending_ttl.
 	ListPendingBlobRefs(ctx context.Context, arg ListPendingBlobRefsParams) ([]BlobRefs, error)
+	ListPendingHistoryRequests(ctx context.Context, arg ListPendingHistoryRequestsParams) ([]HistoryRequests, error)
 	ListPendingJoinGroups(ctx context.Context, arg ListPendingJoinGroupsParams) ([]id.ID, error)
 	ListPendingJoins(ctx context.Context, arg ListPendingJoinsParams) ([]id.ID, error)
 	// Who message.plain reaches: the channel's materialised members (task 7's channel_members, which
@@ -411,6 +422,7 @@ type Querier interface {
 	PutFingerprint(ctx context.Context, arg PutFingerprintParams) error
 	PutForkReport(ctx context.Context, arg PutForkReportParams) error
 	PutGroupState(ctx context.Context, arg PutGroupStateParams) error
+	PutHistoryRequest(ctx context.Context, arg PutHistoryRequestParams) (int64, error)
 	PutInviteSignup(ctx context.Context, arg PutInviteSignupParams) error
 	PutKeyPackage(ctx context.Context, arg PutKeyPackageParams) error
 	PutMember(ctx context.Context, arg PutMemberParams) error
@@ -473,6 +485,7 @@ type Querier interface {
 	RaisePrunedBelow(ctx context.Context, arg RaisePrunedBelowParams) error
 	RecordLoginAttempt(ctx context.Context, arg RecordLoginAttemptParams) error
 	RedeemInvite(ctx context.Context, arg RedeemInviteParams) (Invites, error)
+	ReopenLapsedHistoryClaims(ctx context.Context, arg ReopenLapsedHistoryClaimsParams) (int64, error)
 	RequestBotRestart(ctx context.Context, arg RequestBotRestartParams) (int64, error)
 	RevokeBotRuntime(ctx context.Context, arg RevokeBotRuntimeParams) (int64, error)
 	RevokeDevice(ctx context.Context, arg RevokeDeviceParams) error

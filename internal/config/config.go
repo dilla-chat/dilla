@@ -79,6 +79,7 @@ type Config struct {
 	DB           DB           `toml:"db"`
 	Blobs        Blobs        `toml:"blobs"`
 	Backups      Backups      `toml:"backups"`
+	History      History      `toml:"history"`
 	Limits       Limits       `toml:"limits"`
 	Retention    Retention    `toml:"retention"`
 	Registration Registration `toml:"registration"`
@@ -232,6 +233,15 @@ type Backups struct {
 	// blobs.quota_bytes_per_user. 0 turns the bound off. Unset, it is 2 GiB, or blobs.store_max_bytes
 	// when that is set and smaller (Derive); written explicitly, it must not exceed the store cap.
 	ArchiveQuotaBytesPerUser int64 `toml:"archive_quota_bytes_per_user"`
+}
+
+// History bounds history requests (Part C wave 4, protocol/09 § History): a claim's lifetime, the
+// live claims in one channel, and what one sharer shares in one channel a day. Each is at least 1.
+type History struct {
+	ClaimSeconds        int64 `toml:"claim_seconds"`
+	MaxClaimsPerChannel int64 `toml:"max_claims_per_channel"`
+	SharesPerDay        int64 `toml:"shares_per_day"`
+	ShareBytesPerDay    int64 `toml:"share_bytes_per_day"`
 }
 
 type Limits struct {

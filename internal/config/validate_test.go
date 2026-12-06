@@ -79,3 +79,48 @@ func TestArchiveQuotaValidates(t *testing.T) {
 		}
 	}
 }
+
+// Part C wave 4 (Task 20): the [history] section bounds history requests (protocol/09 § History).
+// Every key defaults as shipped and must be at least 1: a zero claim lifetime or limit would make
+// every claim fail.
+func TestHistoryLimitsValidate(t *testing.T) {
+	h := config.Default().History
+	if h.ClaimSeconds != 600 || h.MaxClaimsPerChannel != 2 || h.SharesPerDay != 20 || h.ShareBytesPerDay != 256<<20 {
+		t.Fatalf("history defaults = %+v, want 600 s, 2 claims, 20 shares and 256 MiB", h)
+	}
+	body, err := os.ReadFile("testdata/minimal.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	writeSecrets(t, dir)
+	t.Chdir(dir)
+	path := filepath.Join(dir, "dilla.toml")
+	for _, tc := range []struct {
+		section string
+		valid   bool
+		says    string
+	}{
+		{section: "claim_seconds = 60\nmax_claims_per_channel = 5\nshares_per_day = 1\nshare_bytes_per_day = 1048576", valid: true},
+		{section: "claim_seconds = 0", says: "history.claim_seconds"},
+		{section: "max_claims_per_channel = 0", says: "history.max_claims_per_channel"},
+		{section: "shares_per_day = -1", says: "history.shares_per_day"},
+		{section: "share_bytes_per_day = 0", says: "history.share_bytes_per_day"},
+	} {
+		file := append(append([]byte{}, body...), []byte("\n[history]\n"+tc.section+"\n")...)
+		if err := os.WriteFile(path, file, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := config.Load(path)
+		if (err == nil) != tc.valid {
+			t.Fatalf("[history] %q: valid = %v, error %v", tc.section, tc.valid, err)
+		}
+		if !tc.valid && !strings.Contains(err.Error(), tc.says) {
+			t.Fatalf("[history] %q: error %q does not name %s", tc.section, err, tc.says)
+		}
+		if tc.valid && (c.History.ClaimSeconds != 60 || c.History.MaxClaimsPerChannel != 5 || c.History.SharesPerDay != 1 ||
+			c.History.ShareBytesPerDay != 1<<20) {
+			t.Fatalf("[history] loaded as %+v", c.History)
+		}
+	}
+}

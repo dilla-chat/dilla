@@ -382,6 +382,23 @@ type ForkReports struct {
 	Created        int64
 }
 
+type HistoryRequests struct {
+	RequestID       id.ID
+	ChannelID       id.ID
+	GroupID         id.ID
+	JoinerUser      id.ID
+	JoinerDevice    id.ID
+	JoinEpoch       int64
+	MembershipAdded int64
+	Created         int64
+	State           int64
+	ClaimantUser    *id.ID
+	ClaimantDevice  *id.ID
+	ClaimExpires    sql.NullInt64
+	Claimed         sql.NullInt64
+	PartsBytes      sql.NullInt64
+}
+
 type InstanceSettings struct {
 	Key     string
 	Value   []byte

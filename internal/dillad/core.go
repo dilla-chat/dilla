@@ -122,6 +122,15 @@ func frankingKeys(row store.InstanceRow) (*api.StaticFrankingKeys, error) {
 	return api.NewStaticFrankingKeys(*current, retained...), nil
 }
 
+// historyLimitsFromConfig is the [history] section as api.HistoryLimits (Part C wave 4, Task 20);
+// config.Validate holds each value at 1 or more.
+func historyLimitsFromConfig(c *config.Config) api.HistoryLimits {
+	return api.HistoryLimits{
+		ClaimSeconds: c.History.ClaimSeconds, MaxClaimsPerChannel: c.History.MaxClaimsPerChannel,
+		SharesPerDay: c.History.SharesPerDay, ShareBytesPerDay: c.History.ShareBytesPerDay,
+	}
+}
+
 // policyFromConfig is ds.DefaultPolicy with the four values dilla.toml carries. internal/ds does not
 // import internal/config (ds.Policy's own comment), so the composition root copies them across;
 // every value the config does not carry keeps its protocol/02 default.

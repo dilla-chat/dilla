@@ -340,6 +340,7 @@ the new token with its last durable acknowledgement.
 | 19 | `message.ct` | ≠ 0 | `[seq(uint), epoch(uint), uploader_device(bstr 16), blob(bstr), franking_tag(bstr 32), recv_ts(uint), class(uint\|null)]` |
 | 20 | `mls.welcome` | ≠ 0 | `[welcome_id(uint), epoch(uint), commit_seq(uint), blob(bstr), ratchet_tree(bstr), tree_hash(bstr 32)]` |
 | 21 | `message.deleted` | ≠ 0 | `[seq(uint), deleted_at(uint)]` |
+| 22 | `history_wanted` | 0 | `[request_id(bstr 16), channel_id(bstr 16), joiner_user(bstr 16), joiner_device(bstr 16), join_epoch(uint)]` — S→C, the one frame of this range with `group_id = null`. Not replayed and not persisted |
 
 `mls.commit_needed` carries `deadline_ms` **relative to the moment the frame is handed to the
 connection's writer**; the instance re-bases it at that moment and the client starts its timer on
@@ -348,6 +349,18 @@ was away is stale by definition, and the instance re-elects.
 
 `message.ct` is fanned out to **every** member device including the uploader's, so the per-group
 `seq` stream is dense on every device.
+
+`history_wanted` (Part C wave 4) follows the commit that added a device to a community text
+channel's text group when that commit raised a history request for it (`09` § History): the
+request is written **in the commit's transaction**, so a commit that fails raises nothing and a
+request never outlives a refused commit. A request is raised for a device the commit adds that was
+not a current member before it (a resync, a heal or a re-sent `Add` of a device that already held a
+leaf adds nobody), whose person is not a Bot and holds `view_channel` and `read_history` in the
+channel, whose device was created no later than its person gained the channel, and only when the
+channel's history policy is not `0`. At most one request exists per channel, device and
+membership. After the commit the frame goes to the connections of the channel's members who hold
+`share_history` there, never to the joiner's own; it is never replayed, and a sharer that was away
+reads `GET /v1/history/requests`. An older client ignores it (an unknown opcode).
 
 `mls.welcome` is a convenience, not the delivery: every Welcome is durably queued and served by
 `GET /v1/welcomes`. The instance sends the frame only when the Welcome blob and the welcoming
@@ -1171,6 +1184,7 @@ three-element array.
 | 409 | `E_NOT_BOT_CHANNEL` | a webhook's channel is not a Bot channel of its community: when the webhook is created, or on a POST after the channel was unmarked | pick a Bot channel, or mark the channel again |
 | 409 | `E_BOT_NOT_MOVABLE` | a moderator's move (`09` § Voice moderation) names the managed Bot, whose runtime does not follow a move; nothing is cut | disconnect or mute the Bot instead |
 | 409 | `E_BACKUP_CONFLICT` | a compare-and-swap `PUT` of a backup kind `3`–`7` (`09` § Backups) whose `If-Match` or `If-None-Match` does not hold; the extra element is the stored version, `0` when none is stored | fetch that version, merge, reseal and send it again with `If-Match` naming it |
+| 409 | `E_CONFLICT` | a history request (`09` § History) another device holds a live claim on, or one that is done or expired; or a `done` of a claim that lapsed | read the request again; another sharer has it, or nobody needs it |
 | 410 | `E_PRUNED` | delivery retention has deleted a row of the requested stream at or above `from` (`from` is the first `seq` wanted; the instance records the highest `seq` delivery retention deleted from each stream, so the answer is exact; an archival deletion is not recorded, invariant 10) | resync; mark older messages "undecryptable (too old)" |
 | 410 | `E_INVITE_INVALID` | the invite is expired, exhausted or revoked | none |
 | 410 | `E_BOT_KEY_STALE` | a sealed Bot command names a `key_id` that is neither the community's published command key nor, for 24 hours after a rotation, the key it replaced | read the catalog once (the new publication) and resend the same `request_id` sealed to it |

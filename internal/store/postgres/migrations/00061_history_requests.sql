@@ -25,10 +25,44 @@ CREATE TABLE channel_history_policy (
   updated            BIGINT NOT NULL,
   by_user            BYTEA  NOT NULL CHECK (octet_length(by_user) = 16)
 );
--- ==== end of task 19's Up ====
+-- Part C wave 4, task 20 (requests): one row per device that gained a channel and wants its history
+-- (protocol/09 § History). It is raised in the transaction of the commit that adds the device to the
+-- channel's text group, for a person (joiner_user) whose channel_members row is membership_added;
+-- the unique key is what keeps a resync, a heal, a re-join or a second commit of one bulk grant from
+-- raising a second request for the same device and membership. state is 0 open, 1 claimed, 2 done,
+-- 3 expired. A claim names the claimant's user and device, when it was taken (claimed, which the
+-- sharer's daily limits count from) and when it lapses (claim_expires); a lapsed claim is open again.
+-- parts_bytes is what the claimant reported uploading when it was done. The row goes with its
+-- channel. No content, key or envelope is ever stored here.
+CREATE TABLE history_requests (
+  request_id       BYTEA  NOT NULL CHECK (octet_length(request_id) = 16) PRIMARY KEY,
+  channel_id       BYTEA  NOT NULL CHECK (octet_length(channel_id) = 16)
+                          REFERENCES channels(id) ON DELETE CASCADE,
+  group_id         BYTEA  NOT NULL CHECK (octet_length(group_id) = 16),
+  joiner_user      BYTEA  NOT NULL CHECK (octet_length(joiner_user) = 16),
+  joiner_device    BYTEA  NOT NULL CHECK (octet_length(joiner_device) = 16),
+  join_epoch       BIGINT NOT NULL CHECK (join_epoch >= 0),
+  membership_added BIGINT NOT NULL,
+  created          BIGINT NOT NULL,
+  state            BIGINT NOT NULL DEFAULT 0 CHECK (state IN (0, 1, 2, 3)),
+  claimant_user    BYTEA  CHECK (claimant_user IS NULL OR octet_length(claimant_user) = 16),
+  claimant_device  BYTEA  CHECK (claimant_device IS NULL OR octet_length(claimant_device) = 16),
+  claim_expires    BIGINT,
+  claimed          BIGINT,
+  parts_bytes      BIGINT CHECK (parts_bytes IS NULL OR parts_bytes >= 0),
+  UNIQUE (channel_id, joiner_device, membership_added),
+  CHECK (state NOT IN (1, 2) OR (claimant_user IS NOT NULL AND claimant_device IS NOT NULL
+                                 AND claim_expires IS NOT NULL AND claimed IS NOT NULL)),
+  CHECK (state <> 2 OR parts_bytes IS NOT NULL)
+);
+CREATE INDEX history_requests_by_join ON history_requests(group_id, join_epoch);
+CREATE INDEX history_requests_by_state ON history_requests(state, channel_id);
+-- ==== end of tasks 19 and 20's Up ====
 
 -- +goose Down
 -- ==== Part C wave 4, task 19: back to class 0 and 1 and wire 6 ====
+-- Task 20: the history requests go first; they reference channels, nothing references them.
+DROP TABLE history_requests;
 DROP TABLE channel_history_policy;
 -- A 00060 binary knows no class 2, and an alpha.12 core refuses such a row: the history envelopes
 -- go first, then the old CHECK is restored.

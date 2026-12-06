@@ -283,6 +283,19 @@ func (c *Config) Validate() error {
 		// Only a value the operator wrote (Ruling R43): the unset default is clamped by Derive.
 		add("backups.archive_quota_bytes_per_user is %d, more than blobs.store_max_bytes (%d): no user could reach it", q, maxBytes)
 	}
+	for _, k := range []struct {
+		key string
+		v   int64
+	}{
+		{"history.claim_seconds", c.History.ClaimSeconds},
+		{"history.max_claims_per_channel", c.History.MaxClaimsPerChannel},
+		{"history.shares_per_day", c.History.SharesPerDay},
+		{"history.share_bytes_per_day", c.History.ShareBytesPerDay},
+	} {
+		if k.v < 1 {
+			add("%s is %d; the floor is 1", k.key, k.v)
+		}
+	}
 	if c.LiveKit.LimitBytesPerSec < 0 {
 		add("livekit.limit_bytes_per_sec is %d; it cannot be negative", c.LiveKit.LimitBytesPerSec)
 	}

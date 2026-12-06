@@ -1297,6 +1297,23 @@ A person at the archive quota gets `507 E_STORAGE_FULL`; their devices then dele
 history chunks to make room, so the archive keeps the newest history. Lowering the quota deletes
 nothing on the server: new archive writes are refused until the devices have deleted enough.
 
+## History sharing
+
+When someone gains an end-to-end encrypted channel, the members who hold the **Share history**
+permission (owners and administrators by default) are asked to send them its recent history; one of
+their devices does it. The instance only coordinates: it never sees the history. Four
+`dilla.toml` keys in a `[history]` table bound the work, and each must be at least 1:
+
+| key | default | bounds |
+|---|---|---|
+| `history.claim_seconds` | `600` | how long a sharer's device holds a request before another may take it |
+| `history.max_claims_per_channel` | `2` | how many requests one channel works on at once |
+| `history.shares_per_day` | `20` | how many requests one person takes in one channel in 24 hours |
+| `history.share_bytes_per_day` | `268435456` (256 MiB) | how much history one person sends in one channel in 24 hours |
+
+A request nobody answers expires after 30 days. An upgrade needs no change: without a `[history]`
+table the defaults apply.
+
 ## Capacity
 
 Every figure in this section is a measured cell from `docs/spikes/2026-10-capacity.md` (SP-29), on the

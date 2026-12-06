@@ -210,6 +210,13 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			"GetVoiceModeration", "ListVoiceModeration", "ListVoiceModerationEvents", "PutVoiceModeration",
 			"PutVoiceModerationEvent",
 		}},
+		// Part C wave 4 task 20: the history requests, and the membership time a request belongs to.
+		{"HistoryRequests", reflect.TypeOf((*store.HistoryRequests)(nil)).Elem(), []string{
+			"ClaimHistoryRequest", "CountLiveHistoryClaims", "ExpireHistoryRequest", "ExpireHistoryRequests",
+			"FinishHistoryRequest", "GetChannelMemberAdded", "GetHistoryRequest", "HistoryShareUsage",
+			"ListJoinHistoryRequests", "ListOpenHistoryRequests", "ListPendingHistoryRequests", "PutHistoryRequest",
+			"ReopenLapsedHistoryClaims",
+		}},
 		{"ManualWarningActions", reflect.TypeOf((*store.ManualWarningActions)(nil)).Elem(), []string{
 			"GetManualWarningAction", "PutManualWarningAction",
 		}},
@@ -395,6 +402,8 @@ func TestRepositoryEmbedsOnlyThe1aSubInterfaces(t *testing.T) {
 		reflect.TypeOf((*store.BotV2)(nil)).Elem(),
 		// Batch 4: 00059_voice_moderation.sql.
 		reflect.TypeOf((*store.VoiceModeration)(nil)).Elem(),
+		// Part C wave 4 task 20: 00061_history_requests.sql.
+		reflect.TypeOf((*store.HistoryRequests)(nil)).Elem(),
 	} {
 		for i := range embedded.NumMethod() {
 			want = append(want, embedded.Method(i).Name)
@@ -457,6 +466,9 @@ func TestDeferredRowTypesAreDeclared(t *testing.T) {
 		// Part C wave 1: 00060_history_prereqs.sql.
 		"BackupIndexRow":    store.BackupIndexRow{},
 		"BackupIndexCursor": store.BackupIndexCursor{},
+		// Part C wave 4 task 20: 00061_history_requests.sql.
+		"HistoryRequestRow": store.HistoryRequestRow{},
+		"HistoryShareUsage": store.HistoryShareUsage{},
 	}
 	for name, v := range rows {
 		if k := reflect.TypeOf(v).Kind(); k != reflect.Struct {
