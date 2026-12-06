@@ -72,6 +72,12 @@ pub fn line_of(sync: &SyncState, now: u64) -> String {
     }
 }
 
+/// Whether the History backup row shows: only while sync is on for this device (the page's own on/off, `action_of`), as
+/// a device without sync never uploads to the archive (R64).
+pub fn archive_row_shown(sync: &SyncState) -> bool {
+    !matches!(action_of(sync), SyncAction::TurnOn)
+}
+
 /// The History backup row's usage line: "{used} of {quota} used", only when both are known (the quota is told by the
 /// instance only once it refused an upload; there is no line with the use alone).
 pub fn archive_line(usage: Option<ArchiveUsage>) -> Option<String> {
@@ -172,27 +178,32 @@ impl UserSettings {
         let row = SettingsRow::new("sync-status-row", line_of(&sync, self.ctx.clock.now()))
             .icon(IconName::Repeat)
             .child(button);
-        let section = Section::new(section_header(t("sync.section"), Some(t("sync.intro"))))
-            .block(row)
-            .block(
-                SettingsRow::new("sync-archive-row", t("sync.archive")).hint(
-                    match archive_line(self.ctx.state.archive_usage) {
-                        Some(usage) => format!("{} {usage}", t("sync.archiveIntro")),
-                        None => t("sync.archiveIntro").to_owned(),
-                    },
-                ),
-            );
-        section
+        let mut section =
+            Section::new(section_header(t("sync.section"), Some(t("sync.intro")))).block(row);
+        let footnote = flow_paragraph(
+            t("sync.perDevice").to_owned(),
+            text::UI,
+            dilla_desktop_ui::text::root_line_height(text::UI),
+            color::FG_2,
+        );
+        if archive_row_shown(&sync) {
             // A block, not a flush `paragraph`: the footnote sits the section's gap under the History backup card, as
             // that card sits under the status row.
-            .block(flow_paragraph(
-                t("sync.perDevice").to_owned(),
-                text::UI,
-                dilla_desktop_ui::text::root_line_height(text::UI),
-                color::FG_2,
-            ))
-            .into_div()
-            .into_any_element()
+            section = section
+                .block(
+                    SettingsRow::new("sync-archive-row", t("sync.archive")).hint(
+                        match archive_line(self.ctx.state.archive_usage) {
+                            Some(usage) => format!("{} {usage}", t("sync.archiveIntro")),
+                            None => t("sync.archiveIntro").to_owned(),
+                        },
+                    ),
+                )
+                .block(footnote);
+        } else {
+            // Without the card the footnote is the section's flush paragraph, as before the History backup row.
+            section = section.paragraph(footnote);
+        }
+        section.into_div().into_any_element()
     }
 
     /// The turn-on dialog: the shared recovery-key dialog, open while [`SettingsDialog::SyncKey`] is.
@@ -302,6 +313,19 @@ mod tests {
             !line_of(&failed, now).contains("E_NETWORK"),
             "no code in the line"
         );
+    }
+
+    /// A device without sync never uploads to the archive, so the History backup row shows only while sync is on.
+    #[test]
+    fn the_history_backup_row_shows_only_with_sync_on() {
+        assert!(!archive_row_shown(&state(SyncStatus::Off)));
+        assert!(archive_row_shown(&state(SyncStatus::Syncing)));
+        assert!(archive_row_shown(&state(SyncStatus::Failed(
+            "E_NETWORK".into()
+        ))));
+        assert!(archive_row_shown(&state(SyncStatus::Idle {
+            last: UNIX_EPOCH
+        })));
     }
 
     /// The History backup row says how full the archive is only when the use and the quota are both known.

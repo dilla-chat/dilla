@@ -8,11 +8,9 @@ Devices
 Sync is off on this device.
 Turn on sync
 Sync
-History backup
-Notifications
-Your messages are backed up, encrypted, so a new device can	restore them.
-Voice
 Audio devices, window layout and system-wide shortcuts stay on this device.
+Notifications
+Voice
 Keyboard
 Appearance
 Privacy
