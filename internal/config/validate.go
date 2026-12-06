@@ -6,6 +6,7 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -425,7 +426,25 @@ func (c *Config) Validate() error {
 		add("doctor.clock_skew_max is %s; HTTP-date has one-second granularity, so anything under 2s is noise", c.Doctor.ClockSkewMax.Value())
 	}
 	problems = append(problems, c.Bot.validate()...)
+	if err := validReleasesFeedURL(c.Releases.FeedURL); err != nil {
+		problems = append(problems, err)
+	}
 	return errors.Join(problems...)
+}
+
+// validReleasesFeedURL: "" (the releases channel off) or a plain https:// URL with a host and a path, and nothing
+// else: no credentials, query or fragment. The refusal never echoes the value, which could carry a credential.
+func validReleasesFeedURL(v string) error {
+	if v == "" {
+		return nil
+	}
+	u, err := url.Parse(v)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Hostname() == "" || u.User != nil ||
+		u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.ContainsAny(v, " \t\n\r#?") ||
+		!strings.HasPrefix(v, "https://") || u.Path == "" || u.Path == "/" {
+		return errors.New("releases.feed_url must be \"\" (off) or an https:// URL of the signed feed, with no credentials, query or fragment")
+	}
+	return nil
 }
 
 // validTURNURL is RFC 7065's shape as clients take it: "turn:" or "turns:", a host (an IPv6 literal
