@@ -90,8 +90,12 @@ func (b *Blobs) Register(mux *server.Mux) {
 // putHistory is PUT /v1/channels/{id}/history-blobs/{blob_id}?request=<hex> (Part C wave 4 Task 21,
 // protocol/09 § Blobs): a part of a sealed history bundle, from the device holding the live claim
 // on that request in this channel (requestHistoryClaim: participation in a DM or group DM,
-// share_history in a community channel, ruling R76). Every refusal comes before a byte of the body
-// is read: 400 for a missing or malformed request, 403 for anything but the live claim. The
+// share_history in a community channel, ruling R76; never a managed Bot nor a member under a
+// timeout, sharerGate, the gate the claim, done and the history envelope run). Every refusal comes
+// before a byte of the body is read: 400 for a missing or malformed request, 403 for anything but
+// the live claim; the claim and the gate are checked again in the reference transaction, under the
+// community's and the channel's history locks (lockSharerTx), so a timeout or a lapse that lands
+// while the body streams leaves the part unreferenced. The
 // reference is confirmed at once and expires historyBlobTTL after it was written, or at the first
 // sweep after its claim lapsed without done. It counts toward blobs.quota_bytes_per_user as an
 // attachment does (507, final review I1), and also spends the claim's history.share_bytes_per_day
@@ -209,8 +213,9 @@ func (b *Blobs) putHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	now = b.clk.Now().Unix()
 	err = b.repo.Tx(ctx, func(tx store.Repository) error {
-		// The channel's history lock first, the one claim takes, then the blob's (put's order).
-		if err := tx.LockHistoryChannel(ctx, ch.ID); err != nil {
+		// The community's and the channel's history locks first, as claim takes them (lockSharerTx),
+		// then the blob's (put's order).
+		if err := lockSharerTx(ctx, tx, ch); err != nil {
 			return err
 		}
 		claim, err := requestHistoryClaim(ctx, tx, ch, rid, s.UserID, s.DeviceID, now)

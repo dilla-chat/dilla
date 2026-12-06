@@ -25,7 +25,8 @@ import (
 // server carries no content: a request is ids, an epoch and a state.
 //
 // Who may answer: in a community channel, the members who hold view_channel and share_history; in
-// a DM or group DM (ruling R76), every current participant but the joiner. The server cannot read
+// a DM or group DM (ruling R76), every current participant but the joiner; in both, never a managed
+// Bot nor a member under a timeout in the community (sharerGate). The server cannot read
 // the participants' opt-ins (envelope type 8 is end-to-end encrypted): the sharing client enforces
 // that every member opted in (T25).
 //
@@ -168,19 +169,55 @@ func maySendHistory(ctx context.Context, tx store.Repository, ch store.ChannelRo
 // community bits, but a DM's participants answer by participation alone, and a Bot session is kept
 // off these routes only by the session middleware. A member under a timeout in the channel's
 // community shares nothing until it ends: the resolved bits do not carry the timeout. Both refusals
-// are 403 E_FORBIDDEN, as the sibling post policy answers.
+// are 403 E_FORBIDDEN, as the sibling post policy answers. A path that writes runs it again inside
+// its transaction, under lockSharerTx, so a timeout landing after the first check still refuses
+// the write. The list and op 22 tell only the members it passes (sharerRefusal).
 func sharerGate(ctx context.Context, tx store.Repository, ch store.ChannelRow, userID id.ID, now int64) error {
-	bot, err := botaccess.IsBotUser(ctx, tx, userID)
+	refusal, err := sharerRefusal(ctx, tx, ch, userID, now)
 	if err != nil {
 		return err
 	}
-	if bot {
-		return server.Errorf(server.CodeForbidden, "missing permission")
-	}
-	if ch.CommunityID != nil {
-		return requireNotTimedOut(ctx, tx, *ch.CommunityID, userID, now)
+	if refusal != nil {
+		return refusal
 	}
 	return nil
+}
+
+// sharerRefusal is sharerGate's verdict apart from a store failure: the refusal, or nil when
+// userID passes.
+func sharerRefusal(ctx context.Context, repo store.Repository, ch store.ChannelRow, userID id.ID, now int64) (*server.Error, error) {
+	bot, err := botaccess.IsBotUser(ctx, repo, userID)
+	if err != nil {
+		return nil, err
+	}
+	if bot {
+		return server.Errorf(server.CodeForbidden, "missing permission"), nil
+	}
+	if ch.CommunityID == nil {
+		return nil, nil
+	}
+	_, err = repo.GetMemberTimeout(ctx, *ch.CommunityID, userID, now)
+	switch {
+	case err == nil:
+		return server.Errorf(server.CodeForbidden, "member is timed out"), nil
+	case errors.Is(err, store.ErrNotFound):
+		return nil, nil
+	default:
+		return nil, err
+	}
+}
+
+// lockSharerTx takes the locks a sharer's write holds in tx: the community's row first, the one a
+// timeout's write holds (so the gate's read of the timeouts cannot be overtaken before the commit),
+// then the channel's history lock, the one claim, a history PUT and the blob sweep take. Every
+// history path takes them in this order.
+func lockSharerTx(ctx context.Context, tx store.Repository, ch store.ChannelRow) error {
+	if ch.CommunityID != nil {
+		if err := tx.LockCommunity(ctx, *ch.CommunityID); err != nil {
+			return notFound(err) // a community deleted under us
+		}
+	}
+	return notFound(tx.LockHistoryChannel(ctx, ch.ID))
 }
 
 // heldClaim is nil when claim is a request of ch that deviceID of userID holds at now.
@@ -530,7 +567,8 @@ func (h *HistoryRequests) JoinedTx(ctx context.Context, tx store.Repository, g s
 }
 
 // JoinsCommitted is ds.JoinCommitObserver: after the commit, op 22 tells the members who may answer
-// of each request the commit raised, never the joiner. A failure is logged with a count: the
+// (sharers: never a Bot, never a member under a timeout) of each request the commit raised, never
+// the joiner. A failure is logged with a count: the
 // request stays listed for GET /v1/history/requests.
 func (h *HistoryRequests) JoinsCommitted(ctx context.Context, g store.GroupRow, epoch uint64) {
 	if h.gw == nil {
@@ -548,7 +586,7 @@ func (h *HistoryRequests) JoinsCommitted(ctx context.Context, g store.GroupRow, 
 	if err != nil || !ok {
 		return
 	}
-	sharers, err := h.sharers(ctx, ch)
+	sharers, err := h.sharers(ctx, ch, h.clk.Now().Unix())
 	if err != nil {
 		h.log.WarnContext(ctx, "history requests: resolve sharers", "err_code", "store", "requests", len(reqs))
 		return
@@ -570,8 +608,9 @@ func (h *HistoryRequests) JoinsCommitted(ctx context.Context, g store.GroupRow, 
 	h.log.DebugContext(ctx, "history requests signalled", "requests", len(reqs), "frames", told)
 }
 
-// sharers is every user who may answer the channel's requests (mayShare).
-func (h *HistoryRequests) sharers(ctx context.Context, ch store.ChannelRow) ([]id.ID, error) {
+// sharers is every user who may answer the channel's requests at now (mayShare, and sharerGate
+// passes: no Bot, no member under a timeout).
+func (h *HistoryRequests) sharers(ctx context.Context, ch store.ChannelRow, now int64) ([]id.ID, error) {
 	eligible, err := EligibleUsers(ctx, h.repo, ch)
 	if err != nil {
 		return nil, err
@@ -583,7 +622,14 @@ func (h *HistoryRequests) sharers(ctx context.Context, ch store.ChannelRow) ([]i
 		if err != nil {
 			return nil, err
 		}
-		if mayShare(ch, bits) {
+		if !mayShare(ch, bits) {
+			continue
+		}
+		refusal, err := sharerRefusal(ctx, h.repo, ch, u, now)
+		if err != nil {
+			return nil, err
+		}
+		if refusal == nil {
 			out = append(out, u)
 		}
 	}
@@ -604,7 +650,8 @@ type historyRow struct {
 
 // list is GET /v1/history/requests -> 200 [[request_id, channel_id, joiner_user, joiner_device,
 // join_epoch, depth_days]]: the open requests (a lapsed claim's included) in channels the caller
-// may answer (mayShare) whose policy is not 0, not the caller's own, at most historyListMax.
+// may answer (mayShare, and sharerGate passes: no Bot, no timeout) whose policy is not 0, not the
+// caller's own, at most historyListMax.
 func (h *HistoryRequests) list(w http.ResponseWriter, r *http.Request) {
 	s, err := enrolledSession(r)
 	if err != nil {
@@ -641,7 +688,12 @@ func (h *HistoryRequests) list(w http.ResponseWriter, r *http.Request) {
 						h.fail(w, r, "list history requests", rerr)
 						return
 					}
-					if mayShare(ch, bits) {
+					refusal, gerr := sharerRefusal(ctx, h.repo, ch, s.UserID, now)
+					if gerr != nil {
+						h.fail(w, r, "list history requests", gerr)
+						return
+					}
+					if mayShare(ch, bits) && refusal == nil {
 						depth, derr := h.repo.GetChannelHistoryPolicy(ctx, ch.ID)
 						if derr != nil {
 							h.fail(w, r, "list history requests", derr)
@@ -770,7 +822,11 @@ func (h *HistoryRequests) claim(w http.ResponseWriter, r *http.Request) {
 	}
 	expires := now + h.limits.ClaimSeconds
 	if err := h.repo.Tx(ctx, func(tx store.Repository) error {
-		if err := tx.LockHistoryChannel(ctx, ch.ID); err != nil {
+		if err := lockSharerTx(ctx, tx, ch); err != nil {
+			return err
+		}
+		// Again under the locks: a timeout written since sharerRequest's check refuses the claim.
+		if err := sharerGate(ctx, tx, ch, s.UserID, now); err != nil {
 			return err
 		}
 		current, err := tx.GetHistoryRequest(ctx, req.RequestID)
@@ -844,12 +900,13 @@ func (h *HistoryRequests) done(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "the body is [parts_bytes(uint)]"))
 		return
 	}
-	req, _, err := h.sharerRequest(r)
+	req, ch, err := h.sharerRequest(r)
 	if err != nil {
 		h.fail(w, r, "finish history request", err)
 		return
 	}
 	s, _ := enrolledSession(r)
+	ctx := r.Context()
 	now := h.clk.Now().Unix()
 	mine := req.ClaimantDevice != nil && *req.ClaimantDevice == s.DeviceID
 	switch {
@@ -860,7 +917,19 @@ func (h *HistoryRequests) done(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, server.Errorf(server.CodeForbidden, "only the claimant device reports a request done"))
 		return
 	}
-	finished, err := h.repo.FinishHistoryRequest(r.Context(), req.RequestID, s.DeviceID, parts, now)
+	var finished bool
+	err = h.repo.Tx(ctx, func(tx store.Repository) error {
+		if err := lockSharerTx(ctx, tx, ch); err != nil {
+			return err
+		}
+		// Again under the locks, as claim: a timeout written since the first check refuses done.
+		if err := sharerGate(ctx, tx, ch, s.UserID, now); err != nil {
+			return err
+		}
+		var ferr error
+		finished, ferr = tx.FinishHistoryRequest(ctx, req.RequestID, s.DeviceID, parts, now)
+		return ferr
+	})
 	if err != nil {
 		h.fail(w, r, "finish history request", err)
 		return
