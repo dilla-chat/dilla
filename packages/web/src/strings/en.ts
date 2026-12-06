@@ -40,6 +40,8 @@ import { utility } from './utility.ts';
 import { desktopUpdate } from './desktopUpdate.ts';
 import { batch4 } from './batch4.ts';
 import { sync } from './sync.ts';
+import { restore } from './restore.ts';
+import { archive } from './archive.ts';
 export const en = {
   'privateResult.dismiss': 'Dismiss: {text}',
   'privateResult.failed': 'That didn’t work. Try again.',
@@ -101,6 +103,8 @@ export const en = {
   ...profile,
   ...batch4,
   ...sync,
+  ...restore,
+  ...archive,
   'settings.nav.privacy': 'Privacy',
   'settings.nav.keyboard': 'Keyboard',
   'settings.nav.diagnostics': 'Diagnostics',

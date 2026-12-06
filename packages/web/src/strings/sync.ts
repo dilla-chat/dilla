@@ -17,4 +17,8 @@ export const sync = {
   'sync.muteKeyRefused': 'Your mute key from another device is already used here, so this device keeps its own.',
   'sync.deafenKeyRefused': 'Your deafen key from another device is already used here, so this device keeps its own.',
   'sync.keysRefused': 'Your mute and deafen keys from another device are already used here, so this device keeps its own.',
+  // Part C wave 3 (history archive, Task 16): the Settings → Sync block for the encrypted history backup.
+  'sync.archive': 'History backup',
+  'sync.archiveIntro': 'Your messages are backed up, encrypted, so a new device can restore them.',
+  'sync.archiveUsage': '{used} of {quota} used',
 } as const;
