@@ -232,6 +232,7 @@ impl Acts {
         link: usize,
         frag: usize,
         href: &SharedString,
+        name: &SharedString,
         x: f32,
         top: f32,
         width: f32,
@@ -283,7 +284,7 @@ impl Acts {
             let record = laid.clone();
             let (ui, row, href_key) = (self.ui.clone(), self.row.clone(), href.clone());
             el = el
-                .a11y(Role::Link, href.clone())
+                .a11y(Role::Link, name.clone())
                 .track_focus(&handle.clone().tab_stop(self.tab))
                 .on_key_down(move |event, window, cx| {
                     let k = &event.keystroke;
@@ -461,6 +462,34 @@ pub fn menu(ui: &Entity<MessageUi>, row: &str, cx: &App) -> Option<AnyElement> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Named links, in headings, lists and table cells too, are links: the link menu and the open action reach them.
+    #[test]
+    fn hrefs_include_named_links() {
+        let parts = markdown::parse_markdown(
+            "# [h](https://h.example/)\n- [i](https://i.example/)\n| [c](https://c.example/) |\n|---|\n| [d](https://d.example/) |\n[t](https://t.example/) https://u.example/",
+            &|t| markdown::Pill {
+                label: t.into(),
+                me: false,
+                broadcast: false,
+                user: None,
+            },
+        );
+        assert_eq!(
+            hrefs(&parts)
+                .iter()
+                .map(AsRef::as_ref)
+                .collect::<Vec<&str>>(),
+            [
+                "https://h.example/",
+                "https://i.example/",
+                "https://c.example/",
+                "https://d.example/",
+                "https://t.example/",
+                "https://u.example/"
+            ]
+        );
+    }
 
     #[test]
     fn a_body_counts_its_links_in_reading_order() {
