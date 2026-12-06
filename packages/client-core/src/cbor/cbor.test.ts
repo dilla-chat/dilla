@@ -95,7 +95,8 @@ describe('protocol/vectors/envelope.json', () => {
 
   it('round-trips every reject, which the envelope layer refuses and the codec does not', () => {
     // Part C wave 4 adds a history envelope with a reply_to and an opt-in neither on nor off: 13 -> 15.
-    expect(envelopes.rejects).toHaveLength(15);
+    // Task 12 adds a message body one byte over 16000: 15 -> 16.
+    expect(envelopes.rejects).toHaveLength(16);
     for (const r of envelopes.rejects) expect(roundTrip(r.cbor), r.name).toBe(r.cbor);
   });
 });

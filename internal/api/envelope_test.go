@@ -229,9 +229,10 @@ func TestTheRejectVectorsAreRefused(t *testing.T) {
 	}
 	// protocol/04 § Vectors: the delete tombstone Plan 1 shipped, the eight
 	// interfaces.md §2.8 added, web-2b's four and Part C wave 4's two (a history
-	// envelope with a reply_to, an opt-in neither on nor off) — fifteen cases.
-	if len(doc.Rejects) != 15 {
-		t.Fatalf("rejects = %d, want 15 (protocol/04 § Vectors)", len(doc.Rejects))
+	// envelope with a reply_to, an opt-in neither on nor off) and Task 12's message
+	// body one byte over 16000 — sixteen cases.
+	if len(doc.Rejects) != 16 {
+		t.Fatalf("rejects = %d, want 16 (protocol/04 § Vectors)", len(doc.Rejects))
 	}
 	e, cid, ownerTok := readableEnv(t)
 	ch := readableChannel(t, e, cid, ownerTok)

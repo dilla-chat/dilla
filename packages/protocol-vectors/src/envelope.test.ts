@@ -190,9 +190,9 @@ describe('envelope rejects (protocol/vectors/envelope.json)', () => {
   };
 
   // Thirteen until Part C wave 4 (Task 22) added a history envelope with a reply_to and an opt-in
-  // that is neither on nor off.
-  it('drives the fifteen reject cases', () => {
-    expect(file.rejects).toHaveLength(15);
+  // that is neither on nor off; sixteen since Task 12 added a message body one byte over 16000.
+  it('drives the sixteen reject cases', () => {
+    expect(file.rejects).toHaveLength(16);
   });
 
   for (const c of file.rejects) {

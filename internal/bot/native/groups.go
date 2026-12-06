@@ -1044,8 +1044,13 @@ func decodeGroupEvents(b []byte, binding Binding, after uint64) (any, error) {
 			return nil, errors.New("event envelope type")
 		}
 		if r[14] != nil {
+			// protocol/04 § Envelope limits: 16 000 bytes from a Bot, 4 000 from anyone else.
+			limit := 4000
+			if v.SenderKind == 1 {
+				limit = 16000
+			}
 			s, ok := r[14].(string)
-			if !ok || !utf8.ValidString(s) || len([]byte(s)) > 4000 {
+			if !ok || !utf8.ValidString(s) || len(s) > limit {
 				return nil, errors.New("event body")
 			}
 			v.Body = &s

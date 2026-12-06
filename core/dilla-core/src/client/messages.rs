@@ -7,7 +7,9 @@ use super::fold::{self, FoldTrigger};
 use super::groups::{STATE_ACTIVE, STATE_GONE, checked, group_row};
 use super::{ClientCore, ClientError, Own, account_record, wire};
 use crate::cbor::{Encoder, decode_strict};
-use crate::envelope::{Envelope, EnvelopeType};
+use crate::envelope::{Envelope, EnvelopeType, sender_allows};
+use crate::error::ProtocolError;
+use crate::identity::Kind;
 use crate::ids::MsgId;
 use crate::mls::StorageError;
 use openmls_traits::OpenMlsProvider;
@@ -1494,7 +1496,14 @@ impl ClientCore {
         }
         checked("now", original_now)?;
         checked("expected_generation", expected_generation)?;
-        wire::decode_send_request(request_body)?;
+        let request = wire::decode_send_request(request_body)?;
+        // A body over the Bot's limit (`MAX_BODY_BOT`) is refused before the journal is written,
+        // so the refusal writes nothing; `send_prepare_with_id` checks the rest of the request.
+        if let Ok(ty) = EnvelopeType::from_u64(request.ty)
+            && !sender_allows(ty, request.body.len(), Kind::Bot)
+        {
+            return Err(ProtocolError::EnvelopeLimit.into());
+        }
         let binding = super::bot_intents::binding(self)?;
         let own = self.own()?;
         let request_hash: [u8; 32] = Sha256::digest(request_body).into();
@@ -1967,6 +1976,15 @@ impl ClientCore {
             k_f,
         };
         env.validate()?;
+        // protocol/04 § Envelope limits: a type-0 body over 4 000 bytes is the Bot's alone.
+        let kind = if own.kind == Kind::Bot.as_u8() {
+            Kind::Bot
+        } else {
+            Kind::User
+        };
+        if !sender_allows(env.kind, env.body.len(), kind) {
+            return Err(ProtocolError::EnvelopeLimit.into());
+        }
         let bytes = env.encode()?;
         self.write(|_, u| {
             u.with_conn(|c| {

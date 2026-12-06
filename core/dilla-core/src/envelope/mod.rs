@@ -13,8 +13,12 @@ use crate::error::ProtocolError;
 use crate::identity::{hmac_sha256, hmac_sha256_verify};
 use crate::ids::MsgId;
 
-/// `body` limit in UTF-8 bytes for types 0 and 1.
+/// `body` limit in UTF-8 bytes for type 1, and for a type 0 from anyone but a Bot
+/// (`sender_allows`).
 pub const MAX_BODY_LONG: usize = 4_000;
+/// `body` limit in UTF-8 bytes for a type 0 from a Bot (protocol/04 § Envelope limits): a release's
+/// notes. The envelope itself admits this much; `sender_allows` keeps everyone else at 4 000.
+pub const MAX_BODY_BOT: usize = 16_000;
 /// `body` limit in UTF-8 bytes for types 3 and 4 (the emoji).
 pub const MAX_BODY_SHORT: usize = 32;
 /// `body` limit for type 7, the history envelope: ASCII, `HistoryBody`'s form (protocol/04).
@@ -29,7 +33,8 @@ pub const HISTORY_MIME: &str = "application/vnd.dilla.history";
 /// the theoretical worst case is 131 284 bytes plus heads; the real encoded maximum is 131 643
 /// bytes (measured by `TestAMaximalTenFileEnvelopeIsAccepted` in the Go server). That is above the
 /// old 131 072-byte ciphertext cap and well inside the 196 608-byte default (192 KiB) of
-/// protocol/02, raised for this limit.
+/// protocol/02, raised for this limit. The Bot's 16 000-byte body (`MAX_BODY_BOT`) adds 12 000
+/// bytes: 143 643, still inside it.
 pub const MAX_ATTACHMENTS: usize = 10;
 pub const MAX_PREVIEWS: usize = 2;
 pub const MAX_THUMB: usize = 8_192;
@@ -87,11 +92,13 @@ impl EnvelopeType {
         })
     }
 
-    /// 4 000 bytes for a message or an edit, 32 for a reaction, 0 for a tombstone or a pin, 160
-    /// for a history envelope and 3 for an opt-in.
+    /// 16 000 bytes for a message (more than 4 000 only from a Bot: `sender_allows`), 4 000 for an
+    /// edit, 32 for a reaction, 0 for a tombstone or a pin, 160 for a history envelope and 3 for an
+    /// opt-in.
     pub const fn body_limit(self) -> usize {
         match self {
-            Self::Message | Self::Edit => MAX_BODY_LONG,
+            Self::Message => MAX_BODY_BOT,
+            Self::Edit => MAX_BODY_LONG,
             Self::ReactionAdd | Self::ReactionRemove => MAX_BODY_SHORT,
             Self::Delete | Self::Pin | Self::Unpin => 0,
             Self::History => MAX_BODY_HISTORY,
@@ -113,6 +120,19 @@ impl EnvelopeType {
     const fn folds(self) -> bool {
         (self as u8) >= 1 && (self as u8) <= 6
     }
+}
+
+/// The sender rule of protocol/04 § Envelope limits: whether a `kind` sender may send a type
+/// `ty` body of `body_len` bytes. A type-0 body over `MAX_BODY_LONG` is the Bot's alone; every
+/// other body is bounded by its type (`EnvelopeType::body_limit`). `kind` must be a kind the
+/// receiver trusts: on a live row the credential's claim **and** the instance's attestation, on a
+/// shared or restored entry the attestation (an unknown kind is `Kind::User`).
+pub fn sender_allows(ty: EnvelopeType, body_len: usize, kind: crate::identity::Kind) -> bool {
+    let limit = match (ty, kind) {
+        (EnvelopeType::Message, crate::identity::Kind::User) => MAX_BODY_LONG,
+        _ => ty.body_limit(),
+    };
+    body_len <= limit
 }
 
 /// The body of a type-7 envelope, protocol/04 § Envelope:
@@ -805,11 +825,21 @@ mod tests {
     fn validate_enforces_every_limit() {
         assert_eq!(base().validate(), Ok(()));
 
+        // A type 0 carries up to the Bot's 16 000 bytes; who may send more than 4 000 is the
+        // sender rule (`sender_allows`), not the envelope's.
         let mut long = base();
-        long.body = "a".repeat(MAX_BODY_LONG);
+        long.body = "a".repeat(MAX_BODY_BOT);
         assert_eq!(long.validate(), Ok(()));
-        long.body = "a".repeat(MAX_BODY_LONG + 1);
+        long.body = "a".repeat(MAX_BODY_BOT + 1);
         assert_eq!(long.validate(), Err(ProtocolError::EnvelopeLimit));
+
+        let mut edit = base();
+        edit.kind = EnvelopeType::Edit;
+        edit.reply_to = Some(MsgId::from_bytes([0x02; 16]));
+        edit.body = "a".repeat(MAX_BODY_LONG);
+        assert_eq!(edit.validate(), Ok(()));
+        edit.body = "a".repeat(MAX_BODY_LONG + 1);
+        assert_eq!(edit.validate(), Err(ProtocolError::EnvelopeLimit));
 
         let mut reaction = base();
         reaction.kind = EnvelopeType::ReactionAdd;
@@ -868,8 +898,31 @@ mod tests {
     }
 
     #[test]
+    fn sender_allows_more_than_4000_bytes_only_from_a_bot() {
+        // envelope.json's `sender_limits` rows run through `vectors::run_envelope`; these add the
+        // types whose limit is the same for every sender.
+        use crate::identity::Kind;
+        for (kind, ty, len, want) in [
+            (Kind::User, EnvelopeType::Message, MAX_BODY_LONG, true),
+            (Kind::User, EnvelopeType::Message, MAX_BODY_LONG + 1, false),
+            (Kind::Bot, EnvelopeType::Message, MAX_BODY_BOT, true),
+            (Kind::Bot, EnvelopeType::Message, MAX_BODY_BOT + 1, false),
+            (Kind::Bot, EnvelopeType::Edit, MAX_BODY_LONG + 1, false),
+            (Kind::User, EnvelopeType::ReactionAdd, MAX_BODY_SHORT, true),
+            (
+                Kind::Bot,
+                EnvelopeType::ReactionAdd,
+                MAX_BODY_SHORT + 1,
+                false,
+            ),
+        ] {
+            assert_eq!(sender_allows(ty, len, kind), want, "{kind:?} {ty:?} {len}");
+        }
+    }
+
+    #[test]
     fn body_limit_is_per_type() {
-        assert_eq!(EnvelopeType::Message.body_limit(), MAX_BODY_LONG);
+        assert_eq!(EnvelopeType::Message.body_limit(), MAX_BODY_BOT);
         assert_eq!(EnvelopeType::Edit.body_limit(), MAX_BODY_LONG);
         assert_eq!(EnvelopeType::ReactionAdd.body_limit(), MAX_BODY_SHORT);
         assert_eq!(EnvelopeType::ReactionRemove.body_limit(), MAX_BODY_SHORT);
@@ -1087,12 +1140,13 @@ mod tests {
 
     /// envelope.json's rejects: interfaces.md §2.8's nine limit cases (with the tombstone),
     /// web-2b task 1's four (L-CORE-30) and Part C wave 4's two (a history envelope with a
-    /// `reply_to`, an opt-in that is neither on nor off), each refused with the code the file names.
+    /// `reply_to`, an opt-in that is neither on nor off) and Task 12's message body one byte over
+    /// 16 000, each refused with the code the file names.
     #[test]
     fn every_vector_reject_is_refused_with_its_own_code() {
         let doc: serde_json::Value = serde_json::from_str(ENVELOPE_JSON).expect("envelope.json");
         let rejects = doc["rejects"].as_array().expect("rejects array");
-        assert_eq!(rejects.len(), 15);
+        assert_eq!(rejects.len(), 16);
         let mut by_code = std::collections::BTreeMap::<String, usize>::new();
         for case in rejects {
             let name = case["name"].as_str().expect("name");
@@ -1102,7 +1156,7 @@ mod tests {
             assert_eq!(err.code(), want, "{name}");
             *by_code.entry(want.to_owned()).or_default() += 1;
         }
-        assert_eq!(by_code.get("E_ENVELOPE_LIMIT"), Some(&10));
+        assert_eq!(by_code.get("E_ENVELOPE_LIMIT"), Some(&11));
         assert_eq!(by_code.get("E_ENVELOPE_SHAPE"), Some(&5));
     }
 

@@ -704,7 +704,8 @@ enum Fate {
     /// Stored: a new row, or a shared row raised to the archive's rank.
     Imported,
     /// Not stored: its channel is not the group's, a removal took its seq, its envelope does not
-    /// decode strictly, a row of equal or higher rank is held, or the held shared copy is another
+    /// decode strictly, its body is over 4 000 bytes from an account not attested as a Bot, a row
+    /// of equal or higher rank is held, or the held shared copy is another
     /// sender's or epoch's, or its commitment `C` disagrees with this envelope's.
     Skipped,
     /// Not stored: this device does not hold its group (yet); a later import may take it.
@@ -737,6 +738,11 @@ fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<Fate, St
     let Ok(env) = Envelope::decode(envelope) else {
         return Ok(Fate::Skipped);
     };
+    // protocol/04 § Envelope limits: an entry carries no credential, so a type-0 body over 4 000
+    // bytes needs the instance's attestation that its sender is a Bot (fail closed).
+    if !super::account_kind::body_allowed(c, env.kind, env.body.len(), sender_user, None)? {
+        return Ok(Fate::Skipped);
+    }
     let Ok(commitment) = env.commitment() else {
         return Ok(Fate::Skipped);
     };

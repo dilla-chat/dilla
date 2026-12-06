@@ -26,8 +26,9 @@ use super::error::{
     E_ACCOUNT_KIND_CHANGED, E_CORE_INPUT, E_CORE_STATE, E_CREDENTIAL, E_DEVICE_LIST_STALE,
 };
 use super::{ClientCore, ClientError, schema};
-use crate::identity::CredentialIdentity;
+use crate::envelope::sender_allows;
 pub use crate::identity::{AccountKindAttestation, account_kind_message};
+use crate::identity::{CredentialIdentity, Kind};
 use crate::mls::StorageError;
 use ed25519_dalek::{Signature, VerifyingKey};
 use rusqlite::{OptionalExtension, params};
@@ -133,6 +134,29 @@ pub(super) fn attested_kind(
         return Ok(None);
     }
     Ok(stored_kind(&row, user))
+}
+
+/// The sender rule of protocol/04 § Envelope limits on a received body: whether `user` may have
+/// sent a type-`ty` body of `len` bytes. A type-0 body over 4 000 bytes needs the instance's
+/// attestation that the account is a Bot and, on a live row, a credential that says Bot too
+/// (`claimed`; `None` on a shared or restored entry, which carries no credential). Preflight
+/// ruling C6: no attestation fails closed, with no transition window, as in `attested_kind`,
+/// because a credential's kind is only its user's claim.
+pub(super) fn body_allowed(
+    c: &rusqlite::Connection,
+    ty: crate::envelope::EnvelopeType,
+    len: usize,
+    user: &[u8; 16],
+    claimed: Option<Kind>,
+) -> Result<bool, StorageError> {
+    if sender_allows(ty, len, Kind::User) {
+        return Ok(true);
+    }
+    if claimed.is_some_and(|k| k != Kind::Bot) {
+        return Ok(false);
+    }
+    let bot = attested_kind(c, user)? == Some(Kind::Bot.as_u8());
+    Ok(bot && sender_allows(ty, len, Kind::Bot))
 }
 
 /// The leaf's account-kind verdict: `None` when it passes (or the transition window keeps the

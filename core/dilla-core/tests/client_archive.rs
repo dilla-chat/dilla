@@ -16,9 +16,9 @@ use ed25519_dalek::{Signature, VerifyingKey};
 
 mod client_support;
 use client_support::{
-    Core, GROUP as MLS_GROUP, Instance, NOW, RawPeer, Relay, activity, alice_and_bob_trusted, code,
-    enrolled_core, fold_envelope, ingest_list_body, list_of, ready_core, ready_core_with_key,
-    sec_entry, sec_ingest, sec_next,
+    Core, GROUP as MLS_GROUP, INSTANCE, INSTANCE_SIGNER_PUB, Instance, NOW, RawPeer, Relay,
+    account_kind_attestation, activity, alice_and_bob_trusted, code, enrolled_core, fold_envelope,
+    ingest_list_body, list_of, ready_core, ready_core_with_key, sec_entry, sec_ingest, sec_next,
 };
 
 /// SHA-256 of the staged manifest's stored bytes: what a client hashes over the object it PUT.
@@ -2456,4 +2456,46 @@ fn a_live_row_replacing_a_shared_copy_during_the_upload_is_archived() {
     w.chunk(&mut alice);
     let row = held_row(&alice, &MLS_GROUP, seq).expect("row");
     assert_eq!((row.status, row.provenance, row.archived), (0, 0, 1));
+}
+
+/// Releases channel (Task 12, protocol/04 § Envelope limits): a restored entry carries no
+/// credential, so a type-0 body over 4 000 bytes is restored only from an account the instance
+/// attests as a Bot; otherwise it is skipped, as a failed check is.
+#[test]
+fn a_restored_entry_over_4000_from_a_member_is_dropped() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let sender = (PEER, PEER_DEVICE);
+    let short = env(1, EnvelopeType::Message, None, "short comet");
+    let long = env(2, EnvelopeType::Message, None, &"a".repeat(4_001));
+    put_message(&a, &GROUP, 1, sender, &short, 0, None);
+    put_message(&a, &GROUP, 2, sender, &long, 0, None);
+    let mut w = Writer::new();
+    let (stored, blob) = w.chunk(&mut a);
+    let mut b = restorer(&a, &rk, &w);
+    assert_eq!(import(&mut b, &stored, &blob), (1, 1, 0, None));
+    assert!(held_row(&b, &GROUP, 1).is_some());
+    assert_eq!(held_row(&b, &GROUP, 2), None, "never stored");
+}
+
+/// The Bot's long post, attested as the Bot's at the restoring device, is restored whole.
+#[test]
+fn a_restored_entry_of_16000_from_the_bot_is_imported() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let long = "a".repeat(16_000);
+    let post = env(1, EnvelopeType::Message, None, &long);
+    put_message(&a, &GROUP, 1, (PEER, PEER_DEVICE), &post, 0, None);
+    let mut w = Writer::new();
+    let (stored, blob) = w.chunk(&mut a);
+    let mut b = restorer(&a, &rk, &w);
+    // An enrolled device pins the instance key from its authenticated session.
+    b.core
+        .instance_signer_key_pin(&INSTANCE, &INSTANCE_SIGNER_PUB)
+        .expect("pinned");
+    b.core
+        .account_kind_ingest(&PEER, &account_kind_attestation(&PEER, 1))
+        .expect("the Bot attested");
+    assert_eq!(import(&mut b, &stored, &blob), (1, 0, 0, None));
+    assert_eq!(held_row(&b, &GROUP, 1).expect("restored").body, long);
 }

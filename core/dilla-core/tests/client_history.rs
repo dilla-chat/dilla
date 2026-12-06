@@ -20,11 +20,31 @@ use dilla_core::ids::MsgId;
 /// "me" (alice, 0xa1) created and registered GROUP; the raw peer (user 0xe5, device 0xe6) joined
 /// by external commit at seq 1; me applied it and ingested the peer's device list.
 fn start() -> (Instance, Relay, Core, RawPeer) {
+    start_with(RawPeer::new(0xe5, 0xe6), None)
+}
+
+/// The users `attest` stores attestations for: alice and the joiner (bob, 0xb2) as people.
+const PEOPLE: [[u8; 16]; 2] = [[0xa1; 16], [0xb2; 16]];
+
+/// Stores the instance's attestations in `me`: alice and bob as people, `peer` of `peer_kind`.
+fn attest(me: &mut Core, peer: &[u8; 16], peer_kind: u8) {
+    for (user, kind) in PEOPLE.iter().map(|u| (u, 0)).chain([(peer, peer_kind)]) {
+        me.core
+            .account_kind_ingest(user, &account_kind_attestation(user, kind))
+            .expect("attested");
+    }
+}
+
+/// `start` with `peer` for the raw peer; with `peer_kind`, me first stores the attestations
+/// (`attest`).
+fn start_with(mut peer: RawPeer, peer_kind: Option<u8>) -> (Instance, Relay, Core, RawPeer) {
     let instance = Instance::generate();
     let mut relay = Relay::new(GROUP);
     let mut me = ready_core(0xa1, "alice");
+    if let Some(kind) = peer_kind {
+        attest(&mut me, &peer.user, kind);
+    }
     me.create_and_register(&mut relay, &instance);
-    let mut peer = RawPeer::new(0xe5, 0xe6);
     assert_eq!(peer.join_external(&mut relay), 1);
     me.sync(&relay);
     ingest_list_body(
@@ -1552,15 +1572,27 @@ struct Share {
 }
 
 fn joined(n: u8) -> Share {
-    let (instance, mut relay, mut sharer, mut peer) = start();
-    let posts = (0..n)
-        .map(|m| {
-            let env = fold_envelope([0x40 + m; 16], EnvelopeType::Message, None, &said(m));
+    let bodies: Vec<String> = (0..n).map(said).collect();
+    joined_with(RawPeer::new(0xe5, 0xe6), &bodies, None)
+}
+
+/// `joined` with `peer` posting `bodies`; with `peer_kind`, the sharer and the joiner first store
+/// the instance's attestations (`attest`).
+fn joined_with(peer: RawPeer, bodies: &[String], peer_kind: Option<u8>) -> Share {
+    let (instance, mut relay, mut sharer, mut peer) = start_with(peer, peer_kind);
+    let posts = bodies
+        .iter()
+        .zip(0u8..)
+        .map(|(body, m)| {
+            let env = fold_envelope([0x40 + m; 16], EnvelopeType::Message, None, body);
             post(&mut peer, &mut relay, &env, 0)
         })
         .collect();
     sharer.sync(&relay);
     let mut joiner = ready_core(0xb2, "bob");
+    if let Some(kind) = peer_kind {
+        attest(&mut joiner, &peer.user, kind);
+    }
     joiner.join_external(&mut relay);
     let join = relay.handshakes.last().expect("the join commit").seq;
     peer.apply_commit(&relay, join);
@@ -2524,4 +2556,50 @@ fn an_entry_outside_the_type_sevens_range_is_dropped() {
     let prints = s.prints(&s.posts);
     assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 1, vec![]));
     assert_eq!(s.shown_seqs(), vec![s.posts[1], s.posts[2]]);
+}
+
+/// Releases channel (Task 12, protocol/04 § Envelope limits): a shared entry carries no
+/// credential, so a type-0 body over 4 000 bytes is imported only from an account the instance
+/// attests as a Bot. A member's long post, which the sharer's own core refused on receipt and a
+/// sharer that skips the check put in its bundle anyway, is dropped as a failed check is.
+#[test]
+fn a_shared_history_entry_over_4000_from_a_member_is_dropped() {
+    let long = "a".repeat(4_001);
+    let bodies = [said(0), long.clone(), said(2)];
+    let mut s = joined_with(RawPeer::new(0xe5, 0xe6), &bodies, None);
+    assert_eq!(
+        stored(&s.sharer, s.posts[1]),
+        (1, "E_ENVELOPE_LIMIT".to_owned(), None),
+        "the sharer's core refused it on receipt"
+    );
+    let sent = fold_envelope([0x41; 16], EnvelopeType::Message, None, &long)
+        .encode()
+        .expect("encode");
+    s.tamper(s.posts[1], "status", &0i64);
+    s.tamper(s.posts[1], "type", &0i64);
+    s.tamper(s.posts[1], "sender_user", &s.peer.user.as_slice());
+    s.tamper(s.posts[1], "envelope", &sent);
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (2, 1, vec![(GROUP, s.posts[1], s.posts[1])])
+    );
+    assert_eq!(s.shown_seqs(), vec![s.posts[0], s.posts[2]]);
+}
+
+/// The Bot's long post, attested as the Bot's at the joiner, is imported whole.
+#[test]
+fn a_shared_history_entry_of_16000_from_the_bot_is_imported() {
+    let long = "a".repeat(16_000);
+    let bodies = [said(0), long.clone()];
+    let mut s = joined_with(RawPeer::new_bot(0xe5, 0xe6), &bodies, Some(1));
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 0, vec![]));
+    let shown = s.shown();
+    assert_eq!(shown.len(), 2);
+    assert_eq!(shown[1].1, long);
 }

@@ -30,6 +30,11 @@ envelope	message with a sender-generated link preview	length
 envelope	reaction add in a thread	cbor
 envelope	reaction add in a thread	commitment
 envelope	reaction add in a thread	length
+envelope	sender limit: kind 0 type 0 4000 bytes	accepted
+envelope	sender limit: kind 0 type 0 4001 bytes	accepted
+envelope	sender limit: kind 1 type 0 16000 bytes	accepted
+envelope	sender limit: kind 1 type 0 16001 bytes	accepted
+envelope	sender limit: kind 1 type 1 4001 bytes	accepted
 envelope	text message with a reply and one attachment	cbor
 envelope	text message with a reply and one attachment	commitment
 envelope	text message with a reply and one attachment	length
@@ -106,9 +111,10 @@ rejects	attachment reject: tag bit flipped	open
 rejects	attachment reject: thumbnail sealed under the file's own nonce	open
 rejects	attachment reject: truncated below the tag	open
 rejects	authenticated_data not 32 bytes	verify_commitment
-rejects	envelope body over 4000 bytes	validate
+rejects	envelope body over 16000 bytes	validate
 rejects	envelope reject: a history envelope with a reply_to	decode
 rejects	envelope reject: a history opt-in that is neither on nor off	decode
+rejects	envelope reject: a message body one byte over 16000	decode
 rejects	envelope reject: a reaction carrying an attachment	decode
 rejects	envelope reject: an attachment name one byte over 255	decode
 rejects	envelope reject: an attachment of eight elements	decode

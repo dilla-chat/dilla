@@ -16,6 +16,7 @@ use super::messages::{
 use super::{ClientCore, ClientError, Own, wire};
 use crate::cbor::Encoder;
 use crate::envelope::Envelope;
+use crate::error::ProtocolError;
 use crate::ids::MsgId;
 use crate::mls::{DillaGroup, DillaProcessed, StorageError};
 use openmls::prelude::{GroupId, MlsMessageOut};
@@ -414,6 +415,15 @@ impl ClientCore {
                                 "SELECT 1 FROM app_messages WHERE group_id=?1 AND seq=?2 AND status=1 AND reason IN ('E_DEVICE_LIST_STALE','E_UMK_CHANGED','E_CREDENTIAL','E_DEVICE_UNLISTED','E_TIER_MISMATCH')",
                                 params![id.as_slice(), *seq as i64], |_| Ok(1_i64)).optional()?.is_some();
                             if !still_pending { return Ok(()); }
+                            // The sender rule of protocol/04 § Envelope limits, as on a live row:
+                            // a refused body is final, its evidence dropped.
+                            if !super::account_kind::body_allowed(c, envelope.kind, envelope.body.len(),
+                                sender.user_id.as_bytes(), Some(sender.kind))? {
+                                c.execute("UPDATE app_messages SET reason=?3 WHERE group_id=?1 AND seq=?2",
+                                    params![id.as_slice(), *seq as i64, ProtocolError::EnvelopeLimit.code()])?;
+                                c.execute("DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2", params![id.as_slice(), *seq as i64])?;
+                                return Ok(());
+                            }
                             let roles = own_roles_of(c, id)?;
                             let mentionable = mentionable_of(c, id)?;
                             let broadcast = broadcast_ok(c, id, sender.user_id.as_bytes())?;
@@ -978,7 +988,13 @@ impl ClientCore {
                                         if r.sender.device_id.as_bytes() == &m.uploader_device =>
                                     {
                                         let verdict = u.with_conn(|c| Ok(super::trust::validate_cached_sender(c,&group,id,&r)))?;
+                                        // protocol/04 § Envelope limits: a type-0 body over 4 000
+                                        // bytes only from an attested Bot (ruling C6), final.
+                                        let allowed = verdict.is_ok() && u.with_conn(|c| super::account_kind::body_allowed(
+                                            c, r.envelope.kind, r.envelope.body.len(),
+                                            r.sender.user_id.as_bytes(), Some(r.sender.kind)))?;
                                         match verdict {
+                                            Ok(()) if !allowed => (STATUS_CANNOT_DECRYPT, ProtocolError::EnvelopeLimit.code(), None, None),
                                             Ok(()) => (STATUS_OK, "", Some(r), None),
                                             Err(e) => {
                                                 if e.code != super::error::E_DEVICE_LIST_STALE {

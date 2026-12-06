@@ -232,6 +232,27 @@ func TestNativeGroupEventPageValidatesAndRedactsBodies(t *testing.T) {
 	}
 }
 
+// protocol/04 § Envelope limits: a type-0 body may hold 16 000 bytes when its sender is a Bot (the
+// core accepted the row only then), and 4 000 from anyone else.
+func TestABotEventBodyMayHold16000BytesFromABotOnly(t *testing.T) {
+	b := testBinding()
+	page := func(senderKind uint64, n int) []byte {
+		row := []any{uint64(2), testID(21), b.Community, testID(22), uint64(4), uint64(5), uint64(6), testID(23), testID(24), senderKind, uint64(0), uint64(1), testID(25), uint64(0), strings.Repeat("a", n), nil, nil}
+		p, _ := cborx.Marshal([]any{[]any{row}, uint64(2), uint64(3)})
+		return p
+	}
+	for _, tc := range []struct {
+		senderKind uint64
+		n          int
+		ok         bool
+	}{{0, 4000, true}, {0, 4001, false}, {1, 16000, true}, {1, 16001, false}} {
+		_, err := decodeGroupEvents(page(tc.senderKind, tc.n), b, 1)
+		if (err == nil) != tc.ok {
+			t.Fatalf("sender kind %d, %d bytes: err = %v, want accepted %v", tc.senderKind, tc.n, err, tc.ok)
+		}
+	}
+}
+
 // The helper event page vectors of protocol/vectors/bot.json are the pages dilla-core produces (its
 // tests/client_bot_events.rs reads the same file); Go decodes each accept and refuses each reject.
 func TestHelperEventPageVectors(t *testing.T) {

@@ -655,7 +655,9 @@ impl ClientCore {
     /// name `request_id`, the type 7's channel and its entry count, or it is not the strict layout.
     ///
     /// Each entry is then checked on its own and dropped (counted, never stored) when it fails any
-    /// check: the strict entry and envelope decode (types 0 to 6 only); its seq inside the type
+    /// check: the strict entry and envelope decode (types 0 to 6 only); a type-0 body over 4 000
+    /// bytes only from an account the instance attests as a Bot (protocol/04 § Envelope limits,
+    /// fail closed); its seq inside the type
     /// 7's `[lo, hi]`; its channel and group (a text group of the type 7's channel this device
     /// holds); a fingerprint row at its `(group_id, seq)` whose `C` equals the one recomputed from
     /// its envelope and `k_f`, and whose uploader user, uploader device, epoch and `recv_ts`
@@ -1247,6 +1249,11 @@ fn import_entry(
     };
     // A history envelope or opt-in (types 7 and 8) is never shared.
     if env.kind.as_u8() > 6 {
+        return Ok(Fate::Dropped);
+    }
+    // protocol/04 § Envelope limits: an entry carries no credential, so a type-0 body over 4 000
+    // bytes needs the instance's attestation that its sender is a Bot (fail closed).
+    if !super::account_kind::body_allowed(c, env.kind, env.body.len(), user, None)? {
         return Ok(Fate::Dropped);
     }
     let Ok(commitment) = env.commitment() else {
