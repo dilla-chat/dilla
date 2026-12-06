@@ -956,7 +956,7 @@ mod live {
     use std::time::Duration;
 
     use dilla_client::features::roles::perm;
-    use dilla_client::features::signup::NewChannelKind;
+    use dilla_client::features::signup::{NewChannelKind, PrivateAccess};
     use dilla_client::state::{CommunityId, UserId};
     use dilla_desktop::screens::create::flows::{
         PRIVATE_ROLES_MAX, offered_roles, role_rows, toggle_role,
@@ -1035,6 +1035,10 @@ mod live {
         let rows = role_rows(&offered, &[], 0, Some("full"));
         assert!(rows[0].disabled && rows[0].detail.as_deref() == Some("full"));
 
+        let ticked = PrivateAccess {
+            roles: ticked,
+            members: Vec::new(),
+        };
         let secret = owner
             .onboarding()
             .create_channel_with(c, NewChannelKind::Text, "secret", None, &[], Some(&ticked))

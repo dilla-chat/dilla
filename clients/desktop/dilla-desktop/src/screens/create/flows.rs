@@ -16,7 +16,7 @@ use std::rc::Rc;
 use dilla_client::Client;
 use dilla_client::features::signup::{
     self as su, CHANNEL_NAME_MAX_BYTES, FlowError, INVITE_MAX_USES, INVITE_TTL_DAYS, NameProblem,
-    NewChannelKind, SERVER_NAME_MAX_BYTES,
+    NewChannelKind, PrivateAccess, SERVER_NAME_MAX_BYTES,
 };
 use dilla_client::state::roles::{CommunityAccess, RoleId, RoleSummary};
 use dilla_client::state::{AppState, ChannelId, CommunityId};
@@ -627,9 +627,13 @@ impl CreateFlows {
                     .filter(|id| offered.iter().any(|r| r.id == *id))
                     .collect()
             };
-            let private =
-                (access.manage_roles && self.private && kind != NewChannelKind::Announcement)
-                    .then(|| keep(&self.ticked));
+            let private = (access.manage_roles
+                && self.private
+                && kind != NewChannelKind::Announcement)
+                .then(|| PrivateAccess {
+                    roles: keep(&self.ticked),
+                    members: Vec::new(),
+                });
             let announce = if kind == NewChannelKind::Announcement {
                 keep(&self.announce_ticked)
             } else {
@@ -641,14 +645,7 @@ impl CreateFlows {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let made = flow
-                .create_channel_with(
-                    community,
-                    kind,
-                    &shown,
-                    parent,
-                    &announce,
-                    private.as_deref(),
-                )
+                .create_channel_with(community, kind, &shown, parent, &announce, private.as_ref())
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 client.refresh();

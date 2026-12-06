@@ -787,6 +787,39 @@ pub async fn set_channel_bits_and_wait(
     .await
 }
 
+/// `GET /v1/channels/{id}/members` as `client` (a socket route the client's route table has no row for): the channel's
+/// members as the instance derives them from its permissions, sorted.
+pub async fn channel_members(client: &Client, channel: crate::state::ChannelId) -> Vec<[u8; 16]> {
+    use crate::gateway::frames::Value;
+    let answer = client
+        .inner()
+        .socket_requests()
+        .request(
+            "GET",
+            format!("/v1/channels/{}/members", channel.hex()),
+            zeroize::Zeroizing::new(Vec::new()),
+            None,
+        )
+        .await
+        .expect("GET channel members");
+    assert_eq!(answer.status, 200, "GET channel members");
+    let Ok(Value::Array(rows)) = Value::decode(&answer.body) else {
+        panic!("channel members: not an array");
+    };
+    let mut out: Vec<[u8; 16]> = rows
+        .iter()
+        .map(|row| {
+            row.as_array()
+                .and_then(|a| a.first())
+                .and_then(Value::as_bytes)
+                .and_then(|b| <[u8; 16]>::try_from(b).ok())
+                .expect("channel members: a 16-byte id")
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
 /// Waits (at most `within`) until `pred` holds for the client's state, answering that state.
 pub async fn wait_for(
     client: &Client,

@@ -14,6 +14,7 @@ use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
 use crate::client::{Client, ClientError, Inner};
+use crate::features::channel_access::{AccessDraft, save_plan, would_hide};
 use crate::gateway::frames::Value;
 use crate::http::fill_path;
 use crate::http::routes as r;
@@ -1160,7 +1161,7 @@ impl ServerAdmin {
             let Some(community) = inner.snapshot().channel(channel).map(|c| c.community_id) else {
                 return Err(AdminError::local("E_BAD_INPUT"));
             };
-            let (access, rows) = read_access_with(inner, community).await?;
+            let (access, rows, _) = read_access_with(inner, community).await?;
             let (Some(rows), Some(everyone)) = (rows, access.everyone) else {
                 return Err(AdminError::local("E_BAD_INPUT"));
             };
@@ -1206,6 +1207,77 @@ impl ServerAdmin {
             }
             read_access(inner, community).await?;
             Ok(())
+        })
+    }
+
+    /// The access picker's Save (docs/superpowers/specs/2026-12-06-channel-access-picker-design.md). Reads the access
+    /// again; refuses, before any write, overwrites it cannot read (`E_BAD_INPUT`) and a draft that would hide the channel
+    /// from this account after any of its writes (`E_WOULD_HIDE`, [`would_hide`]); then writes [`save_plan`]'s list in
+    /// order and reads the access again. A failed write stops the save and the access is read again: the writes already
+    /// made stay, and as the plan widens before it narrows (preflight P4) they only widen access. The instance's own
+    /// self-lockout refusal of a write (`keepsView`, a 400) reads as `E_WOULD_HIDE` (preflight P5/S6).
+    pub fn save_access(&self, channel: ChannelId, draft: AccessDraft) -> Reply<()> {
+        let admin = self.clone();
+        self.run(async move {
+            let inner = &admin.inner;
+            let bad = || AdminError::local("E_BAD_INPUT");
+            let Some(community) = inner.snapshot().channel(channel).map(|c| c.community_id) else {
+                return Err(bad());
+            };
+            let (access, rows, roles) = read_access_with(inner, community).await?;
+            let (Some(rows), Some(everyone)) = (rows, access.everyone) else {
+                return Err(bad());
+            };
+            let snapshot = inner.snapshot();
+            let community_owner = snapshot
+                .communities
+                .iter()
+                .find(|c| c.id == community)
+                .map(|c| c.owner);
+            let (Some(me), Some(community_owner)) = (snapshot.account.user_id, community_owner)
+            else {
+                return Err(bad());
+            };
+            let members = snapshot
+                .members
+                .get(&community)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let ctx = PermContext {
+                everyone,
+                owner: access.owner,
+                top: access.top,
+                community_owner,
+                me,
+                roles: &roles,
+                members,
+            };
+            if would_hide(channel, &rows, &draft, &ctx) {
+                return Err(AdminError::local("E_WOULD_HIDE"));
+            }
+            let mut failed = None;
+            for w in save_plan(channel, &rows, everyone, &draft) {
+                let written = admin
+                    .set_overwrite(community, channel, w.kind, w.target, w.allow, w.deny)
+                    .wait()
+                    .await;
+                if let Err(e) = written {
+                    failed = Some(if e.status_is(400) {
+                        AdminError {
+                            status: 400,
+                            code: "E_WOULD_HIDE".to_owned(),
+                        }
+                    } else {
+                        e
+                    });
+                    break;
+                }
+            }
+            let reread = read_access(inner, community).await;
+            match failed {
+                Some(e) => Err(e),
+                None => reread.map(|_| ()),
+            }
         })
     }
 
@@ -1805,15 +1877,15 @@ async fn patch_channel(
 
 /// The access read of [`ServerAdmin::load_access`].
 async fn read_access(inner: &Arc<Inner>, community: CommunityId) -> Result<Access, AdminError> {
-    read_access_with(inner, community).await.map(|(a, _)| a)
+    read_access_with(inner, community).await.map(|(a, ..)| a)
 }
 
-/// [`read_access`], with the overwrites it read (what the published state will hold: a publish lands on the publisher's
-/// loop, so a caller that acts on what it just read must not read the snapshot back).
+/// [`read_access`], with the overwrites and the roles it read (what the published state will hold: a publish lands on the
+/// publisher's loop, so a caller that acts on what it just read must not read the snapshot back).
 async fn read_access_with(
     inner: &Arc<Inner>,
     community: CommunityId,
-) -> Result<(Access, Option<Vec<Overwrite>>), AdminError> {
+) -> Result<(Access, Option<Vec<Overwrite>>, Vec<AdminRole>), AdminError> {
     let hex = id_hex(community);
     let args = [hex.as_str()];
     let (perms, roles, overwrites) = tokio::join!(
@@ -1843,6 +1915,7 @@ async fn read_access_with(
         ..Access::from(&one)
     };
     let published = overwrites.clone();
+    let read_roles = roles.clone();
     inner.publish(move |s| {
         // Landed after the server was left or deleted (`forget`): nothing of it comes back (as roles.rs `load_access`).
         if !s.communities.iter().any(|c| c.id == community) {
@@ -1854,7 +1927,7 @@ async fn read_access_with(
             put_overwrites(s, community, &rows);
         }
     });
-    Ok((access, overwrites))
+    Ok((access, overwrites, read_roles))
 }
 
 /// A server this account left or deleted: gone from the lists and from this slice.
