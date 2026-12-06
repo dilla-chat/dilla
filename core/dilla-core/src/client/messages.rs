@@ -251,17 +251,34 @@ pub(super) struct StoredMessage<'a> {
     pub franking_tag: &'a [u8; 32],
     pub mention: bool,
 }
+/// The fold shape `(type, msg_id, reply_to)` of a row.
+type FoldShape = (Option<i64>, Option<[u8; 16]>, Option<[u8; 16]>);
+
 /// Stores a row as delivered live (provenance 0). Live beats archive and shared (protocol/06
-/// § Restore): a restored or shared copy held at the same `(group_id, seq)` is replaced, so the
-/// live verdict on its sender, and its leaf, decide from now on.
+/// § Restore), but only a live row that was decrypted and authenticated replaces a restored or
+/// shared copy held at the same `(group_id, seq)`: status ok with the kind its MLS credential gave
+/// (a member's row, validated against its leaf, or this device's own adopted upload). A marker, a
+/// pruned row, a deletion or a row that failed brings no content to trust and keeps the copy and
+/// its provenance (rulings R50, security review #4). A replaced copy's fold target is refolded.
 pub(super) fn insert_message(
     c: &rusqlite::Connection,
     m: &StoredMessage<'_>,
 ) -> Result<(), StorageError> {
-    c.execute(
-        "DELETE FROM app_messages WHERE group_id=?1 AND seq=?2 AND provenance<>0",
-        params![m.group_id.as_slice(), m.seq as i64],
-    )?;
+    let key = params![m.group_id.as_slice(), m.seq as i64];
+    let replaced: Option<FoldShape> = c
+        .query_row(
+            "SELECT type,msg_id,reply_to FROM app_messages WHERE group_id=?1 AND seq=?2 \
+             AND provenance<>0",
+            key,
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    if replaced.is_some() {
+        if !(m.status == STATUS_OK && m.sender_kind.is_some()) {
+            return Ok(());
+        }
+        c.execute("DELETE FROM app_messages WHERE group_id=?1 AND seq=?2", key)?;
+    }
     c.execute(
         "INSERT INTO app_messages \
          (group_id,seq,epoch,recv_ts,status,reason,sender_user,sender_device, \
@@ -294,6 +311,14 @@ pub(super) fn insert_message(
         ],
     )?;
     super::search::index_fold(c, m.group_id, m.seq)?;
+    if let Some((ty, msg_id, reply_to)) = replaced
+        && let Some(target) = fold::target_of(ty, msg_id, reply_to)
+    {
+        fold::refold(c, m.group_id, &target, &fold::FoldScope::Full, None, None)?;
+        if let Some(row) = fold::resolve(c, m.group_id, &target)? {
+            super::search::index_fold(c, m.group_id, row.seq)?;
+        }
+    }
     Ok(())
 }
 

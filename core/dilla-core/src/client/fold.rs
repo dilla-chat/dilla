@@ -18,6 +18,10 @@ pub(super) struct Target {
     pub status: i64,
     pub sender_user: Option<[u8; 16]>,
     pub shown_body: String,
+    /// 0 live, 1 restored, 2 shared: a fold row counts only at this rank or a more trusted one
+    /// (`provenance <=`, ruling R52), so restored or shared history never changes a more trusted
+    /// target.
+    pub provenance: i64,
 }
 
 /// The target of `msg_id`: the earliest type-0 row with it, shown or deleted, unless a row of
@@ -25,7 +29,7 @@ pub(super) struct Target {
 /// original this device does not hold (deleted before it was fetched, undecryptable, or sent
 /// before this device joined), and a repeat is never a target (protocol/04 § Semantics, Target).
 /// Every later candidate has the same lower-seq row before it, so only the earliest is checked.
-pub(super) const RESOLVE_SQL: &str = "SELECT m.seq, m.status, m.sender_user, COALESCE(m.edit_body, m.body) FROM (SELECT seq, status, sender_user, edit_body, body FROM app_messages INDEXED BY app_messages_by_msg WHERE group_id = ?1 AND msg_id = ?2 AND type = 0 AND status IN (0, 2) ORDER BY seq LIMIT 1) AS m WHERE NOT EXISTS (SELECT 1 FROM app_messages AS r INDEXED BY app_messages_by_pin WHERE r.group_id = ?1 AND r.reply_to = ?2 AND r.type IN (0, 1, 2, 3, 4, 5, 6) AND r.seq < m.seq)";
+pub(super) const RESOLVE_SQL: &str = "SELECT m.seq, m.status, m.sender_user, COALESCE(m.edit_body, m.body), m.provenance FROM (SELECT seq, status, sender_user, edit_body, body, provenance FROM app_messages INDEXED BY app_messages_by_msg WHERE group_id = ?1 AND msg_id = ?2 AND type = 0 AND status IN (0, 2) ORDER BY seq LIMIT 1) AS m WHERE NOT EXISTS (SELECT 1 FROM app_messages AS r INDEXED BY app_messages_by_pin WHERE r.group_id = ?1 AND r.reply_to = ?2 AND r.type IN (0, 1, 2, 3, 4, 5, 6) AND r.seq < m.seq)";
 
 pub(super) fn resolve(
     c: &rusqlite::Connection,
@@ -41,6 +45,7 @@ pub(super) fn resolve(
                 status: r.get(1)?,
                 sender_user: r.get(2)?,
                 shown_body: r.get(3)?,
+                provenance: r.get(4)?,
             })
         },
     )
@@ -123,16 +128,16 @@ pub(super) const BLANK_EDITS_OF: &str = "UPDATE app_messages INDEXED BY app_mess
 // The statements that read or blank the fold rows of a held target carry its seq as their last
 // parameter: a fold counts only when it was sequenced after its target (`seq > target seq`). On a
 // target never held (`AUTHOR_DELETED` there) there is no bound (`i64::MIN`).
-pub(super) const AUTHOR_DELETED: &str = "SELECT 1 FROM app_messages INDEXED BY app_messages_by_reply WHERE group_id = ?1 AND reply_to = ?2 AND type = 2 AND sender_user = ?3 AND seq > ?4 AND status = 0 LIMIT 1";
+pub(super) const AUTHOR_DELETED: &str = "SELECT 1 FROM app_messages INDEXED BY app_messages_by_reply WHERE group_id = ?1 AND reply_to = ?2 AND type = 2 AND sender_user = ?3 AND seq > ?4 AND status = 0 AND provenance <= ?5 LIMIT 1";
 pub(super) const FIRST_UNHELD_DELETE: &str = "SELECT seq FROM app_messages INDEXED BY app_messages_by_reply WHERE group_id = ?1 AND reply_to = ?2 AND type = 2 AND sender_user = ?3 AND status = 0 ORDER BY seq LIMIT 1";
 pub(super) const BLANK_EDITS: &str = "UPDATE app_messages INDEXED BY app_messages_by_reply SET body = '', envelope = NULL WHERE group_id = ?1 AND reply_to = ?2 AND type = 1 AND sender_user = ?3 AND seq > ?4";
-pub(super) const LATEST_EDIT: &str = "SELECT body, seq FROM app_messages INDEXED BY app_messages_by_reply WHERE group_id = ?1 AND reply_to = ?2 AND type = 1 AND sender_user = ?3 AND seq > ?4 AND status = 0 ORDER BY seq DESC LIMIT 1";
-pub(super) const REACTIONS_FULL: &str = "INSERT INTO app_reactions (group_id, target, user_id, emoji, seq) SELECT ?1, ?2, u, b, s FROM (SELECT sender_user AS u, body AS b, type AS t, MAX(seq) AS s FROM app_messages INDEXED BY app_messages_by_reaction WHERE group_id = ?1 AND reply_to = ?2 AND seq > ?3 AND status = 0 AND type IN (3, 4) AND sender_user IS NOT NULL GROUP BY sender_user, body) WHERE t = 3";
-pub(super) const REACTION_PAIR: &str = "SELECT type, seq FROM app_messages INDEXED BY app_messages_by_reaction WHERE group_id = ?1 AND reply_to = ?2 AND sender_user = ?3 AND body = ?4 AND seq > ?5 AND status = 0 AND type IN (3, 4) ORDER BY seq DESC LIMIT 1";
+pub(super) const LATEST_EDIT: &str = "SELECT body, seq FROM app_messages INDEXED BY app_messages_by_reply WHERE group_id = ?1 AND reply_to = ?2 AND type = 1 AND sender_user = ?3 AND seq > ?4 AND status = 0 AND provenance <= ?5 ORDER BY seq DESC LIMIT 1";
+pub(super) const REACTIONS_FULL: &str = "INSERT INTO app_reactions (group_id, target, user_id, emoji, seq) SELECT ?1, ?2, u, b, s FROM (SELECT sender_user AS u, body AS b, type AS t, MAX(seq) AS s FROM app_messages INDEXED BY app_messages_by_reaction WHERE group_id = ?1 AND reply_to = ?2 AND seq > ?3 AND status = 0 AND provenance <= ?4 AND type IN (3, 4) AND sender_user IS NOT NULL GROUP BY sender_user, body) WHERE t = 3";
+pub(super) const REACTION_PAIR: &str = "SELECT type, seq FROM app_messages INDEXED BY app_messages_by_reaction WHERE group_id = ?1 AND reply_to = ?2 AND sender_user = ?3 AND body = ?4 AND seq > ?5 AND status = 0 AND provenance <= ?6 AND type IN (3, 4) ORDER BY seq DESC LIMIT 1";
 /// The latest pin (type 5) or unpin (6) of a target that counts: from any member while the group
 /// has no known role view, else only from a sender the view allows `pin_messages` (bit 3) now.
 /// An unauthorized 5 is ignored and an unauthorized 6 cannot unpin (protocol/04 § Semantics).
-pub(super) const PIN_LATEST: &str = "SELECT seq, sender_user FROM app_messages INDEXED BY app_messages_by_pin WHERE group_id = ?1 AND reply_to = ?2 AND type = ?3 AND seq > ?4 AND status = 0 \
+pub(super) const PIN_LATEST: &str = "SELECT seq, sender_user FROM app_messages INDEXED BY app_messages_by_pin WHERE group_id = ?1 AND reply_to = ?2 AND type = ?3 AND seq > ?4 AND status = 0 AND provenance <= ?5 \
     AND (NOT EXISTS (SELECT 1 FROM app_authority_known k WHERE k.group_id = ?1) \
          OR sender_user IN (SELECT a.user_id FROM app_authority a WHERE a.group_id = ?1 AND a.bit = 3)) \
     ORDER BY seq DESC LIMIT 1";
@@ -154,7 +159,7 @@ pub(super) fn refold(
                 let deleted = c
                     .query_row(
                         AUTHOR_DELETED,
-                        params![g, id, tr.sender_user.as_slice(), i64::MIN],
+                        params![g, id, tr.sender_user.as_slice(), i64::MIN, 2],
                         |_| Ok(()),
                     )
                     .optional()?
@@ -200,6 +205,7 @@ pub(super) fn refold(
         return Ok(());
     }
     let bound = t.seq as i64;
+    let rank = t.provenance;
     if let FoldScope::Delete { user } = scope {
         if t.sender_user != Some(*user) {
             return Ok(());
@@ -221,7 +227,7 @@ pub(super) fn refold(
     let author_deleted = if let Some(user) = t.sender_user {
         c.query_row(
             AUTHOR_DELETED,
-            params![g, id, user.as_slice(), bound],
+            params![g, id, user.as_slice(), bound, rank],
             |_| Ok(()),
         )
         .optional()?
@@ -281,9 +287,11 @@ pub(super) fn refold(
     }
     if matches!(scope, FoldScope::Full | FoldScope::Edit) {
         let latest: Option<(String, i64)> = if let Some(user) = t.sender_user {
-            c.query_row(LATEST_EDIT, params![g, id, user.as_slice(), bound], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+            c.query_row(
+                LATEST_EDIT,
+                params![g, id, user.as_slice(), bound, rank],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?
         } else {
             None
@@ -297,13 +305,13 @@ pub(super) fn refold(
                 "DELETE FROM app_reactions WHERE group_id = ?1 AND target = ?2",
                 params![g, id],
             )?;
-            c.execute(REACTIONS_FULL, params![g, id, bound])?;
+            c.execute(REACTIONS_FULL, params![g, id, bound, rank])?;
         }
         FoldScope::Reaction { user, emoji } => {
             let pair: Option<(i64, i64)> = c
                 .query_row(
                     REACTION_PAIR,
-                    params![g, id, user.as_slice(), emoji, bound],
+                    params![g, id, user.as_slice(), emoji, bound, rank],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
@@ -317,12 +325,12 @@ pub(super) fn refold(
     }
     if matches!(scope, FoldScope::Full | FoldScope::Pin) {
         let pin: Option<(i64, Option<[u8; 16]>)> = c
-            .query_row(PIN_LATEST, params![g, id, 5, bound], |r| {
+            .query_row(PIN_LATEST, params![g, id, 5, bound, rank], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })
             .optional()?;
         let unpin: Option<i64> = c
-            .query_row(PIN_LATEST, params![g, id, 6, bound], |r| r.get(0))
+            .query_row(PIN_LATEST, params![g, id, 6, bound, rank], |r| r.get(0))
             .optional()?;
         if let Some((seq, Some(user))) = pin
             && unpin.is_none_or(|s| seq > s)
@@ -356,6 +364,14 @@ mod tests {
             .join("\n")
     }
 
+    /// The archive's provenance column (Part C wave 3), which the fold's rank rule reads.
+    fn provenance(c: &rusqlite::Connection) {
+        c.execute_batch(
+            "ALTER TABLE app_messages ADD COLUMN provenance INTEGER NOT NULL DEFAULT 0;",
+        )
+        .expect("provenance column");
+    }
+
     /// A store at app schema 5 (web3.7): the thread column and its index.
     fn v5(c: &rusqlite::Connection) {
         c.execute_batch(super::super::schema::MIGRATE_V4_TO_V5)
@@ -369,6 +385,7 @@ mod tests {
         let c = rusqlite::Connection::open_in_memory().expect("open");
         c.execute_batch(super::super::schema::APP_SCHEMA)
             .expect("schema");
+        provenance(&c);
         c.execute_batch(super::super::schema::APP_INDEXES_V3)
             .expect("indexes");
         c.execute_batch(super::super::schema::APP_AUTHORITY)
@@ -478,6 +495,7 @@ mod tests {
         let c = rusqlite::Connection::open_in_memory().expect("open");
         c.execute_batch(super::super::schema::APP_SCHEMA)
             .expect("schema");
+        provenance(&c);
         c.execute_batch(super::super::schema::APP_INDEXES_V3)
             .expect("indexes");
         v5(&c);
@@ -537,6 +555,7 @@ mod tests {
         let c = rusqlite::Connection::open_in_memory().expect("open");
         c.execute_batch(super::super::schema::APP_SCHEMA)
             .expect("schema");
+        provenance(&c);
         c.execute_batch(super::super::schema::APP_INDEXES_V3)
             .expect("indexes");
         c.execute_batch(super::super::schema::APP_AUTHORITY)
@@ -584,6 +603,7 @@ mod tests {
         let c = rusqlite::Connection::open_in_memory().expect("open");
         c.execute_batch(super::super::schema::APP_SCHEMA)
             .expect("schema");
+        provenance(&c);
         c.execute_batch(super::super::schema::APP_INDEXES_V3)
             .expect("indexes");
         c.execute_batch(super::super::schema::APP_AUTHORITY)

@@ -199,9 +199,11 @@ fn apply_message(
 ) -> Result<(bool, bool), StorageError> {
     if row.deleted {
         let stored = stored_kind(c, id, row.seq)?;
+        // A deletion is no authenticated row: a restored or shared copy keeps its content
+        // (`insert_message` keeps it too when the marker below is stored).
         let changed = c.execute(
             "UPDATE app_messages SET status=2,body='',envelope=NULL,reason='' \
-             WHERE group_id=?1 AND seq=?2",
+             WHERE group_id=?1 AND seq=?2 AND provenance=0",
             params![id.as_slice(), row.seq as i64],
         )?;
         if changed > 0 {

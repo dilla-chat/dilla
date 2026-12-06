@@ -466,6 +466,9 @@ these fails:
 - `sig` verifies under the `dsk_pub` the newest own device list the reader accepted lists for the
   writer. A revoked entry keeps its key there, so the chunks a since-revoked device wrote before
   its revocation still verify; the manifest's writer vouches for which of them are listed.
+  Verifying under any listed key is safe because only chunks the held manifest lists are imported,
+  that manifest was accepted from an unrevoked writer, and a writer keeps every other device's
+  entries exactly as it holds them: a revoked device's later chunks can never be listed.
 
 **Merging.** An entry is skipped (`skipped`) when the reader does not hold its group or the group's
 channel is not the entry's, when its envelope does not decode strictly, or when a row of equal or
@@ -473,11 +476,17 @@ higher rank is held at its `(group_id, seq)`. Live (0) beats archive (1), which 
 an equal or lower rank never replaces a row. A restored entry is stored as provenance 1, or keeps
 2 (and its `shared_by`) when it was shared: restoring never raises trust. The only replacement is
 of a shown shared row by an archived live entry, and only when the commitment `C` recomputed from
-each envelope and its `k_f` is the same (else the entry is skipped). A live row delivered later
-replaces a restored or shared copy at its seq. Restored rows are marked archived, so they are never
-archived again, and folded as they land, in any order (an edit or a delete may arrive before its
-target). They are history, not news: they never count as unread or as a mention and raise no
-notification.
+each envelope and its `k_f` is the same and the held row names the entry's `sender_user`,
+`sender_device` and `epoch` (else the entry is skipped). A live row delivered later replaces a
+restored or shared copy at its seq only when it was decrypted and authenticated (a member's row
+validated against its MLS leaf, or this device's own upload); a marker, a pruned row, a deletion or
+a row that failed brings no content to trust, so the copy stays, with its provenance. A replaced
+copy's fold target is folded again. Restored rows are marked archived, so they are never archived
+again, and folded as they land, in any order (an edit or a delete may arrive before its target).
+A fold row (an edit, delete, reaction or pin) counts only when it is at least as trusted as its
+target (its provenance number at most the target's): restored or shared history never changes a
+live row, and shared history never changes a restored one. They are history, not news: they never
+count as unread or as a mention and raise no notification.
 
 Trust pins and the validated device-list cache are local to each device. A restored archive does
 not transfer another device's trust verdict: before displaying restored group messages, this
@@ -488,7 +497,9 @@ word on the device: the newest list the reader cached for that user under the pi
 accepted list for the account's own devices). A row whose device that list does not name is
 retracted with `E_DEVICE_UNLISTED`, and one it revokes with `E_DEVICE_REVOKED`, both as the row
 lands and at every later list ingest under the pinned key, whether or not the device still has a
-leaf. With no such list cached, a restored row stays shown until a list decides.
+leaf. With no such list cached, a restored row stays shown until a list decides: it comes from
+the account's own archive, signed by one of its own devices and sealed under `K_backup`, and its
+sender was checked when the message first arrived.
 
 ## Operator note: the instance backup
 

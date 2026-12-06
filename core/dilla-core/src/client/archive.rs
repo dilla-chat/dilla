@@ -511,6 +511,10 @@ fn decode_entry<'a>(d: &mut Decoder<'a>) -> Result<Entry<'a>, CborError> {
     })
 }
 
+/// A row held at an entry's `(group_id, seq)`: `(provenance, status, envelope, sender_user,
+/// sender_device, epoch)`.
+type HeldCopy = (i64, i64, Option<Vec<u8>>, Option<[u8; 16]>, [u8; 16], i64);
+
 /// An opened chunk: its entries, its signature and the message that signature covers.
 type Opened<'a> = (Vec<Entry<'a>>, [u8; 64], Zeroizing<Vec<u8>>);
 
@@ -639,16 +643,27 @@ fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<bool, St
     // A restored row is "your archive" (1), or stays shared (2): never live.
     let rank: i64 = if entry.provenance == 2 { 2 } else { 1 };
     let key = params![entry.group_id.as_slice(), entry.seq as i64];
-    let held: Option<(i64, i64, Option<Vec<u8>>)> = c
+    let held: Option<HeldCopy> = c
         .query_row(
-            "SELECT provenance, status, envelope FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+            "SELECT provenance, status, envelope, sender_user, sender_device, epoch \
+             FROM app_messages WHERE group_id = ?1 AND seq = ?2",
             key,
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .optional()?;
-    if let Some((provenance, status, envelope)) = held {
+    if let Some((provenance, status, envelope, user, device, epoch)) = held {
         // Only a shown shared row is raised, and only to the archive's rank, when both copies
-        // carry the same message.
+        // carry the same message (the same C) from the same sender at the same epoch as the
+        // signed entry (ruling R51): the raise never launders another sender's row.
         if provenance <= rank || status != 0 {
             return Ok(false);
         }
@@ -657,13 +672,27 @@ fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<bool, St
             .and_then(|b| Envelope::decode(b).ok())
             .and_then(|h| h.commitment().ok())
             .is_some_and(|held| held == commitment);
-        if !agrees {
+        let same_sender = user == Some(entry.sender_user)
+            && device == entry.sender_device
+            && u64::try_from(epoch).ok() == Some(entry.epoch);
+        if !agrees || !same_sender {
             return Ok(false);
         }
         c.execute(
             "UPDATE app_messages SET provenance = ?3, shared_by = NULL, archived = 1 \
              WHERE group_id = ?1 AND seq = ?2",
             params![entry.group_id.as_slice(), entry.seq as i64, rank],
+        )?;
+        // The row's rank changed: its fold counts other rows by it (`fold::refold`), and its own
+        // fold onto its target counts by its new rank.
+        refold_insert(
+            c,
+            &entry.group_id,
+            entry.seq,
+            &env,
+            &entry.sender_user,
+            &entry.sender_device,
+            None,
         )?;
         return Ok(true);
     }

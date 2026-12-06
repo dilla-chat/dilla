@@ -1642,3 +1642,140 @@ fn a_live_row_replaces_its_restored_copy() {
     );
     assert!(row.sig_key.is_some(), "the live row carries its leaf");
 }
+
+/// Ruling R50: a live marker that brings no content (the instance pruned the ciphertext) keeps the
+/// restored row and its provenance.
+#[test]
+fn a_pruned_live_marker_keeps_the_restored_content() {
+    let instance = Instance::generate();
+    let mut relay = Relay::new(MLS_GROUP);
+    let mut alice = ready_core(0xa1, "alice");
+    alice.create_and_register(&mut relay, &instance);
+    let mut bob = RawPeer::new(0xb2, 0xb3);
+    bob.join_external(&mut relay);
+    alice.sync(&relay);
+    let list = bob.device_list_body();
+    ingest_list_body(&mut alice, &relay, bob.user, bob.device, &list);
+    let seq = bob.send(&mut relay, "live comet");
+    relay
+        .messages
+        .iter_mut()
+        .find(|m| m.seq == seq)
+        .expect("the row")
+        .blob = None;
+    let mut w = Writer::new();
+    restore_into(
+        &mut alice,
+        &mut w,
+        seq,
+        (bob.user, bob.device),
+        "archived comet",
+    );
+    alice.sync(&relay);
+    let row = held_row(&alice, &MLS_GROUP, seq).expect("row");
+    assert_eq!(
+        (row.status, row.provenance, row.body.as_str()),
+        (0, 1, "archived comet"),
+        "the restored content stays"
+    );
+    // The cursor moved on: the marker is not delivered again.
+    let later = bob.send(&mut relay, "after comet");
+    alice.sync(&relay);
+    assert_eq!(alice.row_at(&MLS_GROUP, later).body, "after comet");
+}
+
+/// Security review #4: only a live row that decrypted and was authenticated replaces a restored
+/// copy. A row that fails (here its uploader is not its MLS sender), or a deletion, keeps it.
+#[test]
+fn a_failed_live_row_keeps_the_restored_copy() {
+    let instance = Instance::generate();
+    let mut relay = Relay::new(MLS_GROUP);
+    let mut alice = ready_core(0xa1, "alice");
+    alice.create_and_register(&mut relay, &instance);
+    let mut bob = RawPeer::new(0xb2, 0xb3);
+    bob.join_external(&mut relay);
+    alice.sync(&relay);
+    let list = bob.device_list_body();
+    ingest_list_body(&mut alice, &relay, bob.user, bob.device, &list);
+    let mismatched = bob.send(&mut relay, "live comet");
+    let deleted = bob.send(&mut relay, "deleted comet");
+    relay
+        .messages
+        .iter_mut()
+        .find(|m| m.seq == mismatched)
+        .expect("the row")
+        .uploader = [0x99; 16];
+    relay.delete_message(deleted);
+    let mut w = Writer::new();
+    let pair = (bob.user, bob.device);
+    restore_into(&mut alice, &mut w, mismatched, pair, "archived comet");
+    restore_into(&mut alice, &mut w, deleted, pair, "archived deletion");
+    alice.sync(&relay);
+    for (seq, body) in [
+        (mismatched, "archived comet"),
+        (deleted, "archived deletion"),
+    ] {
+        let row = held_row(&alice, &MLS_GROUP, seq).expect("row");
+        assert_eq!(
+            (row.status, row.provenance, row.body.as_str()),
+            (0, 1, body)
+        );
+    }
+}
+
+/// Ruling R51: a held shared row is raised to the archive's rank only when it names the signed
+/// entry's sender and epoch, besides carrying the same commitment.
+#[test]
+fn a_shared_row_with_another_sender_is_not_raised() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let sender = (PEER, PEER_DEVICE);
+    let one = env(1, EnvelopeType::Message, None, "one comet");
+    let two = env(2, EnvelopeType::Message, None, "two comet");
+    put_message(&a, &GROUP, 1, sender, &one, 0, None);
+    put_message(&a, &GROUP, 2, sender, &two, 0, None);
+    let mut w = Writer::new();
+    let (stored, blob) = w.chunk(&mut a);
+    let mut b = restorer(&a, &rk, &w);
+    let other = [0x67; 16];
+    put_message(&b, &GROUP, 1, (PEER, [0x68; 16]), &one, 2, Some(other));
+    put_message(&b, &GROUP, 2, sender, &two, 2, Some(other));
+    b.probe
+        .lock()
+        .expect("lock")
+        .execute("UPDATE app_messages SET epoch = 4 WHERE seq = 2", [])
+        .expect("another epoch");
+    assert_eq!(import(&mut b, &stored, &blob), (0, 2, None));
+    for seq in [1, 2] {
+        let row = held_row(&b, &GROUP, seq).expect("row");
+        assert_eq!((row.provenance, row.shared_by), (2, Some(other)));
+    }
+}
+
+/// Ruling R52: a fold counts only when its row is at least as trusted as its target.
+fn edit_onto_live_target(provenance: u8) {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let sender = (PEER, PEER_DEVICE);
+    let edit = env(2, EnvelopeType::Edit, Some(1), "edited comet");
+    let shared_by = (provenance == 2).then_some(SHARER);
+    put_message(&a, &GROUP, 2, sender, &edit, provenance, shared_by);
+    let mut w = Writer::new();
+    let (stored, blob) = w.chunk(&mut a);
+    let mut b = restorer(&a, &rk, &w);
+    let target = env(1, EnvelopeType::Message, None, "first comet");
+    put_message(&b, &GROUP, 1, sender, &target, 0, None);
+    assert_eq!(import(&mut b, &stored, &blob), (1, 0, None));
+    let row = b.row_at(&GROUP, 1);
+    assert_eq!((row.body.as_str(), row.edited_seq), ("first comet", 0));
+}
+
+#[test]
+fn a_shared_edit_leaves_a_live_target_unchanged() {
+    edit_onto_live_target(2);
+}
+
+#[test]
+fn an_archive_edit_leaves_a_live_target_unchanged() {
+    edit_onto_live_target(0);
+}
