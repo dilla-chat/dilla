@@ -30,8 +30,9 @@ use dilla_desktop_ui::components::tooltip::SHOW_DELAY;
 use dilla_desktop_ui::tokens::{color, font, layout, radius, text};
 use dilla_desktop_ui::{Icon, IconName};
 use gpui::{
-    AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, TextRun, Window, canvas, deferred, div, px,
+    Anchor, AnchoredPositionMode, AnyElement, App, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, TextRun, Window, anchored, canvas, deferred,
+    div, px,
 };
 
 use self::emoji::{chip_display, reaction_name};
@@ -52,6 +53,8 @@ const TOOL_GLYPH: f32 = 14.0;
 const GRID_PRIORITY: usize = 6;
 /// The composer's pop (`.d-composer-pop > *`): 6px above the composer; its left is the popup slot's (the box's edge).
 const POP_BOTTOM: f32 = 6.0;
+/// How far inside the window an open grid stays (Tooltip.tsx `MARGIN`, the tooltips' own).
+const POP_MARGIN: f32 = dilla_desktop_ui::components::tooltip::MARGIN;
 
 /// Gives `element` the automation id `id` and the focus handle's probe. The interface keys elements by `&'static str`
 /// (`crate::tracked_focus`), so an automation build interns each distinct id once (a message's chips are as many as its
@@ -287,8 +290,17 @@ pub fn reaction_bar(
         column = column.child(bar);
     }
     if let Some(grid) = grid {
+        // Under the bar's top edge when it fits, else above it (a message near the composer, or a short window), and kept
+        // inside the window (Jonas 2026-12-06: a grid opened low ran off the window's bottom).
         column = column.child(
-            deferred(div().absolute().top_0().left_0().child(grid)).with_priority(GRID_PRIORITY),
+            deferred(div().absolute().top_0().left_0().child(hang(
+                &grid,
+                px(0.0),
+                false,
+                window,
+                cx,
+            )))
+            .with_priority(GRID_PRIORITY),
         );
     }
     Some(Extra {
@@ -393,13 +405,39 @@ pub fn emoji_button(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<A
 /// above it.
 pub fn emoji_popup(_ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let grid = picker::grid_for(&Target::Composer, window, cx)?;
+    // The popup slot's box ends at the composer area's top: the grid hangs 6px above it, kept inside the window.
+    let placed = hang(&grid, px(-POP_BOTTOM), true, window, cx);
     Some(
-        div()
-            .flex()
-            .mb(px(POP_BOTTOM))
-            .child(tracked_box("emoji-grid", grid))
+        deferred(div().absolute().top_0().left_0().child(placed))
+            .with_priority(GRID_PRIORITY)
             .into_any_element(),
     )
+}
+
+/// An open grid placed against the horizontal edge `y` px down its parent's top-left: above it (`above`) or under it as
+/// preferred, on the other side when that overflows the window less, then moved inside the window by [`POP_MARGIN`]
+/// (GPUI's `anchored` flips and snaps). A window shorter than the grid shrinks its cells, which scroll.
+fn hang(
+    grid: &gpui::Entity<dilla_desktop_ui::components::reactions::EmojiGrid>,
+    y: gpui::Pixels,
+    above: bool,
+    window: &Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    let room = f32::from(window.viewport_size().height) - 2.0 * POP_MARGIN;
+    grid.update(cx, |g, _| g.set_max_height(Some(room)));
+    let edge = gpui::Bounds::new(gpui::point(px(0.0), y), gpui::size(px(0.0), px(0.0)));
+    let (corner, anchor) = if above {
+        (Anchor::TopLeft, Anchor::BottomLeft)
+    } else {
+        (Anchor::BottomLeft, Anchor::TopLeft)
+    };
+    anchored()
+        .position_mode(AnchoredPositionMode::Local)
+        .attach(edge, corner)
+        .anchor(anchor)
+        .snap_to_window_with_margin(px(POP_MARGIN))
+        .child(tracked_box("emoji-grid", grid.clone()))
 }
 
 #[cfg(test)]

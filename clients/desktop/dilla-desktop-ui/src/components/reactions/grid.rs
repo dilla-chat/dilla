@@ -108,6 +108,16 @@ pub fn height(cells: usize, search: bool) -> f32 {
     head + grid + foot + 2.0
 }
 
+/// The cells' cap in a panel at most `max` px tall (with or without the search head and footer): [`GRID_MAX_HEIGHT`], less
+/// when the panel would not fit, never under one row.
+pub fn cells_cap(max: Option<f32>, search: bool) -> f32 {
+    let chrome = height(0, search) - 2.0 * GRID_PAD;
+    let one_row = 2.0 * GRID_PAD + CELL_HEIGHT;
+    max.map_or(GRID_MAX_HEIGHT, |m| {
+        (m - chrome).clamp(one_row, GRID_MAX_HEIGHT)
+    })
+}
+
 /// Which element of the grid a decorator wraps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
@@ -138,6 +148,8 @@ pub struct EmojiGrid {
     shown: Option<usize>,
     /// The opener's bounds, so a press on it is its own toggle and not an outside press.
     opener: Option<Bounds<Pixels>>,
+    /// The tallest the panel may be (the room its host has in the window); `None`, as tall as its rows.
+    max_height: Option<f32>,
     decorate: Option<Decorate>,
     _subscriptions: Vec<Subscription>,
 }
@@ -183,6 +195,7 @@ impl EmojiGrid {
             focus: 0,
             shown,
             opener: None,
+            max_height: None,
             decorate: None,
             _subscriptions: subscriptions,
         }
@@ -191,6 +204,17 @@ impl EmojiGrid {
     /// Where the opener is, so a press on it does not count as an outside press.
     pub fn set_opener(&mut self, bounds: Option<Bounds<Pixels>>) {
         self.opener = bounds;
+    }
+
+    /// Caps the panel at `max` px (the room in the window): the cells take what the search head and footer leave, at
+    /// least one row, and scroll.
+    pub fn set_max_height(&mut self, max: Option<f32>) {
+        self.max_height = max;
+    }
+
+    /// How tall the cells' scroll box may be.
+    fn cells_cap(&self) -> f32 {
+        cells_cap(self.max_height, self.search.is_some())
     }
 
     /// Lets the host wrap the search field and the cells (its automation ids).
@@ -310,7 +334,7 @@ impl Render for EmojiGrid {
             .grid_cols(COLUMNS as u16)
             .gap(px(CELL_GAP))
             .p(px(GRID_PAD))
-            .max_h(px(GRID_MAX_HEIGHT))
+            .max_h(px(self.cells_cap()))
             .overflow_y_scroll();
         for (pos, &index) in shown_cells.iter().enumerate() {
             grid = grid.child(self.cell(pos, index, cx));
@@ -515,6 +539,16 @@ mod tests {
     #[test]
     fn the_footer_names_the_emoji_with_underscores() {
         assert_eq!(footer_name("crossed swords"), ":crossed_swords:");
+    }
+
+    #[test]
+    fn a_short_room_shrinks_the_cells_to_one_row_at_least() {
+        assert_eq!(cells_cap(None, true), GRID_MAX_HEIGHT);
+        assert_eq!(cells_cap(Some(2000.0), true), GRID_MAX_HEIGHT);
+        // 200px of room less the head (47), foot (30) and borders (2).
+        assert_eq!(cells_cap(Some(200.0), true), 121.0);
+        assert_eq!(cells_cap(Some(100.0), false), 98.0);
+        assert_eq!(cells_cap(Some(10.0), true), 2.0 * GRID_PAD + CELL_HEIGHT);
     }
 
     #[test]

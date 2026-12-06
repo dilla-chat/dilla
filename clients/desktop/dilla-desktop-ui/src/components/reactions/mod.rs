@@ -28,6 +28,15 @@ fn color_family() -> &'static str {
 /// Noto Color Emoji's advance (2550 units of 2048 per em): what Chromium lays one emoji out at.
 pub const EMOJI_ADVANCE_EM: f32 = 2550.0 / 2048.0;
 
+/// Noto Color Emoji's glyph height: its bitmaps are 128px tall in a 109ppem strike (and ascent plus descent agree), so a
+/// glyph stands 1.17em, taller than a `line-height: 1` box.
+pub const EMOJI_HEIGHT_EM: f32 = 128.0 / 109.0;
+
+/// How tall one emoji's glyph is at `size` px.
+pub fn emoji_glyph_height(size: f32) -> f32 {
+    size * EMOJI_HEIGHT_EM
+}
+
 /// Whether `c` is in a block of symbols and pictographs emoji come from: arrows (U+2190-21FF), technical symbols
 /// (U+2300-23FF), miscellaneous symbols and dingbats (U+2600-27BF), arrows and symbols (U+2B00-2BFF) and the emoji planes
 /// (U+1F000-1FAFF, skin tones among them), or the joiner and presentation selector between them.
@@ -63,20 +72,40 @@ pub fn emoji_advance(text: &str, size: Pixels) -> Option<f32> {
 
 /// An emoji set at `size` with line height 1 (`line-height: 1`), in a box of its advance (so the layout is Chromium's
 /// whichever face draws it); other text in the mono face.
+///
+/// The glyph stands taller than that line box ([`EMOJI_HEIGHT_EM`]) and the web lets it overflow. The clip (which keeps a
+/// sequence the face cannot join to its advance) is a box as tall as the glyph, centred on the line box: GPUI centres the
+/// face's ascent and descent in a line, so the glyph sits where it did in the line box and draws whole (Jonas 2026-12-06:
+/// a clip at the line box cut the top and bottom off every emoji of the picker).
 pub fn emoji_text(text: impl Into<SharedString>, size: Pixels) -> AnyElement {
     let text = text.into();
     match emoji_family(&text) {
-        Some(family) => div()
-            .flex_none()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .w(gpui::px(f32::from(size) * EMOJI_ADVANCE_EM))
-            .text_size(size)
-            .line_height(gpui::px(line_height(size, 1.0)))
-            .font_family(family)
-            .text_color(color::FG)
-            .child(text)
-            .into_any_element(),
+        Some(family) => {
+            let (em, advance) = (f32::from(size), f32::from(size) * EMOJI_ADVANCE_EM);
+            let line = line_height(size, 1.0);
+            let glyph = emoji_glyph_height(em).ceil().max(line);
+            div()
+                .relative()
+                .flex_none()
+                .w(gpui::px(advance))
+                .h(gpui::px(line))
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(gpui::px((line - glyph) / 2.0))
+                        .w(gpui::px(advance))
+                        .h(gpui::px(glyph))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(size)
+                        .line_height(gpui::px(glyph))
+                        .font_family(family)
+                        .text_color(color::FG)
+                        .child(text),
+                )
+                .into_any_element()
+        }
         None => line(text, size, line_height(size, 1.0), color::FG).into_any_element(),
     }
 }

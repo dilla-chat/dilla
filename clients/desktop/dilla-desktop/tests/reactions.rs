@@ -608,6 +608,215 @@ fn keyboard_reactions_message_grid_escape_restores_focus() {
     );
 }
 
+// ---- the emoji picker inside the window (Jonas 2026-12-06: "emoji picker isnt fully visible", "every row gets cut") ----
+
+/// The rows of `cell` (logical bounds, frame at scale 2) that hold ink: a pixel well apart from the cell's own background
+/// (sampled at its left edge, where no glyph reaches). Answers the ink's top and bottom in device pixels.
+fn ink_rows(shot: &image::RgbaImage, cell: &dilla_parity::ElementInfo) -> Option<(u32, u32)> {
+    let (x0, y0) = ((cell.x * 2.0) as u32, (cell.y * 2.0) as u32);
+    let (w, h) = ((cell.width * 2.0) as u32, (cell.height * 2.0) as u32);
+    let bg = *shot.get_pixel(x0 + 3, y0 + h / 2);
+    let far = |p: &image::Rgba<u8>| {
+        (0..3)
+            .map(|c| (i32::from(p[c]) - i32::from(bg[c])).abs())
+            .sum::<i32>()
+            > 60
+    };
+    let rows: Vec<u32> = (y0..y0 + h)
+        .filter(|&y| (x0 + 6..x0 + w - 6).any(|x| far(shot.get_pixel(x, y))))
+        .collect();
+    Some((*rows.first()?, *rows.last()?))
+}
+
+/// Every cell of the composer's grid draws its emoji whole: Noto Color Emoji's glyphs are 1.17em tall (the 128px rows of
+/// its 109ppem strike), more than the `line-height: 1` box the cell sets them in, so a box that clips cut the top and
+/// bottom off every row. The cell is at least as tall as its glyph, and the tallest emoji's ink is taller than the 19px
+/// line box (a clipped grid never is).
+#[test]
+fn the_emoji_grid_cells_draw_their_glyphs_whole() {
+    let installed = std::process::Command::new("fc-list")
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("Noto Color Emoji"));
+    if !installed {
+        eprintln!("Noto Color Emoji is not installed: skipped");
+        return;
+    }
+    let mut app = Driver::launch_fixture(&fixture("emoji-grid"), None, &[]);
+    app.wait_for("composer-emoji", Duration::from_secs(30));
+    app.click("composer-emoji");
+    app.wait_idle();
+    app.wait_for("emoji-cell-31", Duration::from_secs(60));
+    app.wait_idle();
+    let shot = app.screenshot();
+    let glyph = dilla_desktop_ui::components::reactions::emoji_glyph_height(
+        dilla_desktop_ui::components::reactions::grid::CELL_FONT,
+    );
+    let line_box = dilla_desktop_ui::components::reactions::grid::CELL_FONT;
+    let mut tallest = 0.0f32;
+    for i in 0..32 {
+        let cell = app
+            .element(&format!("emoji-cell-{i}"))
+            .unwrap_or_else(|| panic!("cell {i}"));
+        assert!(
+            cell.height >= glyph,
+            "cell {i} is {} tall, its glyph {glyph}",
+            cell.height
+        );
+        let (top, bottom) = ink_rows(&shot, &cell).unwrap_or_else(|| panic!("cell {i} has ink"));
+        let ink = (bottom - top + 1) as f32 / 2.0;
+        eprintln!("cell {i}: ink {ink}px");
+        tallest = tallest.max(ink);
+    }
+    assert!(
+        tallest > line_box + 1.0,
+        "the tallest emoji's ink is {tallest}px: cut to the {line_box}px line box (its glyph is {glyph}px)"
+    );
+}
+
+/// A copy of the fixture `name` with a window `size` big, in a scratch directory (the fixtures directory's own files each
+/// have a reference).
+fn resized_fixture(name: &str, size: (u32, u32)) -> PathBuf {
+    let mut spec: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture(name)).unwrap()).unwrap();
+    spec["window"] = serde_json::json!([size.0, size.1]);
+    let dir = scratch_dir(&format!("emoji-{name}-{}x{}", size.0, size.1));
+    let path = dir.join(format!("{name}.json"));
+    std::fs::write(&path, serde_json::to_vec_pretty(&spec).unwrap()).unwrap();
+    path
+}
+
+/// The open grid's cells, and the box they make.
+fn grid_box(app: &mut Driver) -> (f32, f32, f32, f32) {
+    let cells: Vec<_> = (0..32)
+        .map(|i| {
+            app.element(&format!("emoji-cell-{i}"))
+                .unwrap_or_else(|| panic!("cell {i}"))
+        })
+        .collect();
+    let left = cells.iter().map(|c| c.x).fold(f32::MAX, f32::min);
+    let top = cells.iter().map(|c| c.y).fold(f32::MAX, f32::min);
+    let right = cells.iter().map(|c| c.x + c.width).fold(0.0, f32::max);
+    let bottom = cells.iter().map(|c| c.y + c.height).fold(0.0, f32::max);
+    (left, top, right, bottom)
+}
+
+/// The open message grid's cells are all inside a window `size` big, and Escape closes it.
+fn assert_grid_in_window(app: &mut Driver, size: (u32, u32), opener: &str) {
+    app.wait_for("emoji-cell-0", Duration::from_secs(60));
+    app.wait_idle();
+    let (left, top, right, bottom) = grid_box(app);
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    assert!(
+        left >= 0.0 && top >= 0.0 && right <= w && bottom <= h,
+        "the grid opened by {opener}: cells ({left}, {top}) - ({right}, {bottom}) stay in the {w}x{h} window"
+    );
+    assert_eq!(app.focused().as_deref(), Some("emoji-cell-0"));
+    app.press("escape");
+    app.wait_idle();
+    assert!(app.element("emoji-cell-0").is_none(), "Escape closes it");
+}
+
+/// The message grid of the last message, opened from its bar's add button at `size`: all its cells are inside the
+/// window, and Escape still gives the focus back.
+fn bar_grid_fits(size: (u32, u32)) {
+    let mut app = Driver::launch_fixture(&resized_fixture("bar", size), None, &[]);
+    app.wait_for("reaction-m3-add", Duration::from_secs(60));
+    app.wait_idle();
+    app.click("reaction-m3-add");
+    app.wait_idle();
+    assert_grid_in_window(&mut app, size, "the add button");
+    assert_eq!(app.focused().as_deref(), Some("reaction-m3-add"));
+}
+
+/// The last message (no reactions: the grid hangs under the row, just over the composer), its toolbar's `react` at
+/// `size`: the grid has no room under the row, so it opens above it, all of it inside the window.
+fn toolbar_grid_fits(size: (u32, u32)) {
+    let mut app = Driver::launch_fixture(&resized_fixture("emoji-grid", size), None, &[]);
+    app.wait_for("composer-emoji", Duration::from_secs(60));
+    app.wait_idle();
+    let last = app
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.id.strip_prefix("message-row-")?.parse::<usize>().ok())
+        .max()
+        .expect("a message row");
+    app.hover(&format!("message-row-{last}"));
+    app.wait_idle();
+    let react = format!("message-action-react-{last}");
+    app.wait_for(&react, Duration::from_secs(30));
+    app.click(&react);
+    app.wait_idle();
+    assert_grid_in_window(&mut app, size, "the toolbar's react");
+}
+
+/// A GPUI golden of the flipped grid (`native/reactions-emoji-grid-flipped`): the last message's `react` from its
+/// toolbar, the grid above the row since there is no room under it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "no macOS limit measured yet for the emoji screens (Linux: [linux_screens] in tolerance.toml)"
+)]
+fn parity_reactions_emoji_grid_flipped() {
+    let report = dilla_parity::screen::assert_native_screen(
+        &fixture("emoji-grid"),
+        "reactions-emoji-grid-flipped",
+        |app| {
+            app.wait_for("message-row-2", Duration::from_secs(60));
+            app.wait_idle();
+            app.hover("message-row-2");
+            app.wait_idle();
+            app.wait_for("message-action-react-2", Duration::from_secs(30));
+            app.click("message-action-react-2");
+            app.wait_idle();
+            app.wait_for("emoji-cell-0", Duration::from_secs(60));
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("reactions/emoji-grid-flipped differs from its golden shot: {e}"));
+    eprintln!(
+        "native/reactions-emoji-grid-flipped: {} text lines, chrome {:.4}%",
+        report.text_lines, report.chrome_pct
+    );
+}
+
+#[test]
+fn the_message_grid_near_the_bottom_stays_in_the_window() {
+    bar_grid_fits((1280, 800));
+    toolbar_grid_fits((1280, 800));
+}
+
+#[test]
+fn the_message_grid_stays_in_the_smallest_window() {
+    let (w, h) = dilla_desktop::screens::shell::window::WORKSPACE_MIN;
+    bar_grid_fits((w as u32, h as u32));
+    // The toolbar at the smallest height (at the smallest width the last row's toolbar lies under the members pane, so a
+    // press there never reaches it).
+    toolbar_grid_fits((1280, h as u32));
+}
+
+/// The composer's grid in the smallest window: it opens above the composer and stays in the window, its top row too.
+#[test]
+fn the_composer_grid_stays_in_the_smallest_window() {
+    let (w, h) = dilla_desktop::screens::shell::window::WORKSPACE_MIN;
+    let mut app = Driver::launch_fixture(
+        &resized_fixture("emoji-grid", (w as u32, h as u32)),
+        None,
+        &[],
+    );
+    app.wait_for("composer-emoji", Duration::from_secs(30));
+    app.click("composer-emoji");
+    app.wait_idle();
+    app.wait_for("emoji-cell-31", Duration::from_secs(60));
+    app.wait_idle();
+    let grid = app.element("emoji-grid").expect("the grid");
+    let (_, top, right, bottom) = grid_box(&mut app);
+    assert!(
+        grid.y >= 0.0 && top >= grid.y && right <= w && bottom <= h,
+        "the composer grid {grid:?} (cells to ({right}, {bottom}), top row at {top}) stays in the {w}x{h} window"
+    );
+}
+
 /// A chip is the real button while it pops (Task 36c fix round 3): the web's scaled element is the button, so Tab reaches
 /// it, Enter and Space toggle it and the arrows roam, with motion on and the pop under way, one tab stop per chip. The
 /// hidden full-size copy that holds its place is inert (a hidden element is neither focused nor pressed).
