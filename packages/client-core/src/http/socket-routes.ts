@@ -175,6 +175,7 @@ export const SOCKET_ROUTES: readonly SocketRoute[] = [
   { method: 'GET', pattern: '/v1/history/requests/{id}' },
   { method: 'POST', pattern: '/v1/history/requests/{id}/claim' },
   { method: 'POST', pattern: '/v1/history/requests/{id}/done' },
+  { method: 'GET', pattern: '/v1/history/requests/{id}/fingerprints' },
   { method: 'DELETE', pattern: '/v1/invites/{id}' },
   { method: 'GET', pattern: '/v1/reports' },
   { method: 'POST', pattern: '/v1/reports' },
@@ -218,6 +219,7 @@ export const HTTP_ONLY_ROUTES: readonly SocketRoute[] = [
   { method: 'PUT', pattern: '/v1/channels/{id}/blobs/{blob_id}' },
   { method: 'DELETE', pattern: '/v1/channels/{id}/blobs/{blob_id}' },
   { method: 'POST', pattern: '/v1/channels/{id}/blobs/{blob_id}/confirm' },
+  { method: 'PUT', pattern: '/v1/channels/{id}/history-blobs/{blob_id}' }, // a history bundle part's raw bytes (Part C wave 4 Task 21)
   { method: 'GET', pattern: '/v1/communities/{id}/gifs/media/{gif_id}' },
   { method: 'POST', pattern: '/v1/devices/{device_id}/sessions' },
   { method: 'DELETE', pattern: '/v1/devices/{device_id}/sessions' },

@@ -353,7 +353,7 @@ func newHistoryEnvOn(t *testing.T, repo store.Repository, limits api.HistoryLimi
 	api.NewCommunities(e.Repo, e.DS, e.Clk, log).Register(e.Mux)
 	api.NewChannels(e.Repo, e.DS, e.Clk, 10, log).Register(e.Mux)
 	api.NewRoles(e.Repo, e.Clk, "dilla.example", log).WithDS(e.DS).Register(e.Mux)
-	x := &historyEnv{env: e, t: t, gw: &historyGW{}}
+	x := &historyEnv{env: e, t: t, gw: &historyGW{}, limits: limits}
 	x.h = api.NewHistoryRequests(e.Repo, x.gw, e.Clk, limits, log)
 	x.h.Register(e.Mux)
 	x.owner, x.ownerTok = e.NewUser("owner")

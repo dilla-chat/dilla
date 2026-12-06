@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"time"
 
@@ -54,7 +55,8 @@ type HistoryLimits struct {
 	ClaimSeconds int64
 	// MaxClaimsPerChannel bounds the live claims in one channel at once.
 	MaxClaimsPerChannel int64
-	// SharesPerDay and ShareBytesPerDay bound one sharer's claims, and the bytes it reported done, in
+	// SharesPerDay and ShareBytesPerDay bound one sharer's claims, and the bytes the instance measured
+	// on them (history envelopes and history blobs, Task 21; never the parts_bytes reported done), in
 	// one channel over the last 24 hours.
 	SharesPerDay     int64
 	ShareBytesPerDay int64
@@ -103,6 +105,218 @@ func (h *HistoryRequests) Register(mux *server.Mux) {
 	mux.Socket("GET /v1/history/requests/{id}", http.HandlerFunc(h.get))
 	mux.Socket("POST /v1/history/requests/{id}/claim", http.HandlerFunc(h.claim))
 	mux.Socket("POST /v1/history/requests/{id}/done", http.HandlerFunc(h.done))
+	mux.Socket("GET /v1/history/requests/{id}/fingerprints", http.HandlerFunc(h.fingerprints))
+}
+
+// liveHistoryClaim answers the live claim deviceID of userID holds in ch at now, for a history
+// envelope or a history blob (Task 21): ch must be history-capable, the user not under a timeout in
+// its community, allowed to answer its requests (mayShare, ruling R76), and the device the claimant
+// of a claim in it that has not lapsed. Any refusal is 403.
+func liveHistoryClaim(ctx context.Context, tx store.Repository, ch store.ChannelRow, userID, deviceID id.ID, now int64) (store.HistoryRequestRow, error) {
+	if err := maySendHistory(ctx, tx, ch, userID, now); err != nil {
+		return store.HistoryRequestRow{}, err
+	}
+	claim, err := tx.GetLiveHistoryClaim(ctx, ch.ID, deviceID, now)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.HistoryRequestRow{}, errNoHistoryClaim()
+	}
+	if err != nil {
+		return store.HistoryRequestRow{}, err
+	}
+	return claim, heldClaim(claim, ch, userID, deviceID, now)
+}
+
+// requestHistoryClaim is liveHistoryClaim for the one request rid names: it must be in ch and
+// claimed by deviceID of userID, with a claim that has not lapsed at now.
+func requestHistoryClaim(ctx context.Context, tx store.Repository, ch store.ChannelRow, rid, userID, deviceID id.ID, now int64) (store.HistoryRequestRow, error) {
+	if err := maySendHistory(ctx, tx, ch, userID, now); err != nil {
+		return store.HistoryRequestRow{}, err
+	}
+	claim, err := tx.GetHistoryRequest(ctx, rid)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.HistoryRequestRow{}, errNoHistoryClaim()
+	}
+	if err != nil {
+		return store.HistoryRequestRow{}, err
+	}
+	return claim, heldClaim(claim, ch, userID, deviceID, now)
+}
+
+// maySendHistory is nil when userID may send ch's history at now: ch is history-capable, the user
+// is not under a timeout in its community, and may answer its requests (mayShare).
+func maySendHistory(ctx context.Context, tx store.Repository, ch store.ChannelRow, userID id.ID, now int64) error {
+	if !historyCapable(ch) {
+		return errNoHistoryClaim()
+	}
+	if ch.CommunityID != nil {
+		if err := requireNotTimedOut(ctx, tx, *ch.CommunityID, userID, now); err != nil {
+			return err
+		}
+	}
+	bits, err := NewResolver(tx).Resolve(ctx, userID, ch)
+	if err != nil {
+		return err
+	}
+	if !mayShare(ch, bits) {
+		return errNoHistoryClaim()
+	}
+	return nil
+}
+
+// heldClaim is nil when claim is a request of ch that deviceID of userID holds at now.
+func heldClaim(claim store.HistoryRequestRow, ch store.ChannelRow, userID, deviceID id.ID, now int64) error {
+	if claim.ChannelID != ch.ID || claim.State != store.HistoryRequestClaimed ||
+		claim.ClaimantUser == nil || *claim.ClaimantUser != userID ||
+		claim.ClaimantDevice == nil || *claim.ClaimantDevice != deviceID ||
+		claim.ClaimExpires == nil || *claim.ClaimExpires <= now || claim.Claimed == nil {
+		return errNoHistoryClaim()
+	}
+	return nil
+}
+
+func errNoHistoryClaim() *server.Error {
+	return server.Errorf(server.CodeForbidden, "no live history claim")
+}
+
+// spendHistoryBytes charges size bytes, measured by the instance, to claim and holds userID's
+// bytes shared in ch over the last day to limits.ShareBytesPerDay: past it, 429 E_RATE_LIMITED with
+// the wait until the oldest counted claim is a day old. It charges first and then reads the sum, so
+// the claim row's lock orders two charges to one claim; a refusal returns an error and the caller's
+// transaction rolls the charge back.
+func spendHistoryBytes(ctx context.Context, tx store.Repository, limits HistoryLimits, ch store.ChannelRow, userID id.ID, claim store.HistoryRequestRow, size uint64, now int64) error {
+	if size > math.MaxInt64/2 {
+		return server.RateLimitedAfter(24 * time.Hour)
+	}
+	ok, err := tx.ChargeHistoryClaim(ctx, claim.RequestID, *claim.ClaimantDevice, *claim.Claimed, size)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return server.Errorf(server.CodeForbidden, "no live history claim")
+	}
+	usage, err := tx.HistoryShareUsage(ctx, ch.ID, userID, now-86400+1)
+	if err != nil {
+		return err
+	}
+	if usage.Bytes > limits.ShareBytesPerDay {
+		return server.RateLimitedAfter(time.Duration(max(usage.Oldest+86400-now, 1)) * time.Second)
+	}
+	return nil
+}
+
+// historyFingerprintsMax bounds one fingerprints answer.
+const historyFingerprintsMax = 1000
+
+// fingerprintItem is one row of the fingerprints answer (ruling R78).
+type fingerprintItem struct {
+	_              struct{} `cbor:",toarray"`
+	Seq            uint64
+	Epoch          uint64
+	UploaderUser   id.ID
+	UploaderDevice id.ID
+	C              []byte
+	T              []byte
+	RecvTS         uint64
+}
+
+// fingerprints is GET /v1/history/requests/{id}/fingerprints?group=<hex>&from=<seq>&limit=<n> ->
+// 200 [[seq, epoch, uploader_user, uploader_device, C, T, recv_ts]] (Task 21, protocol/09 §
+// History): the fingerprint rows a shared bundle is checked against, for the joiner's own device
+// only, while its request is claimed (not lapsed) or done and the joiner still holds the membership
+// it was raised for; any other caller, and a channel whose policy is 0, gets 404. group is the
+// request's group, bounded below the join commit's epoch, or an earlier text group of the channel
+// that closed before the request; anything else is 404, a malformed or missing one 400. Rows start
+// at the channel's depth counted back from the request (all of them for −1), from seq `from`, at
+// most limit (1 to 1000, default 1000) in seq order, and leave out history envelopes (class 2,
+// ruling R80). The rows outlive the ciphertext: retention never removes them.
+func (h *HistoryRequests) fingerprints(w http.ResponseWriter, r *http.Request) {
+	s, err := enrolledSession(r)
+	if err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	rid, err := server.PathID(r, "id")
+	if err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	ctx := r.Context()
+	now := h.clk.Now().Unix()
+	missing := server.Errorf(server.CodeNotFound, "no such object")
+	req, err := h.repo.GetHistoryRequest(ctx, rid)
+	if err != nil {
+		h.fail(w, r, "read history fingerprints", notFound(err))
+		return
+	}
+	live := req.State == store.HistoryRequestClaimed && req.ClaimExpires != nil && *req.ClaimExpires > now
+	if req.JoinerUser != s.UserID || req.JoinerDevice != s.DeviceID || !(live || req.State == store.HistoryRequestDone) {
+		server.WriteError(w, missing)
+		return
+	}
+	ch, err := h.repo.GetChannel(ctx, req.ChannelID)
+	if err != nil {
+		h.fail(w, r, "read history fingerprints", notFound(err))
+		return
+	}
+	holds, err := h.joinerHolds(ctx, NewResolver(h.repo), ch, req)
+	if err != nil {
+		h.fail(w, r, "read history fingerprints", err)
+		return
+	}
+	if !holds {
+		server.WriteError(w, missing)
+		return
+	}
+	depth, err := h.repo.GetChannelHistoryPolicy(ctx, ch.ID)
+	if err != nil {
+		h.fail(w, r, "read history fingerprints", err)
+		return
+	}
+	if depth == 0 {
+		server.WriteError(w, missing)
+		return
+	}
+	gid, err := id.Parse(r.URL.Query().Get("group"))
+	if err != nil {
+		server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "group must be a group id"))
+		return
+	}
+	g, err := h.repo.GetGroup(ctx, gid)
+	if err != nil {
+		h.fail(w, r, "read history fingerprints", notFound(err))
+		return
+	}
+	var below uint64
+	switch {
+	case g.Kind != GroupText || g.TargetID != ch.ID:
+		server.WriteError(w, missing)
+		return
+	case gid == req.GroupID:
+		below = req.JoinEpoch
+	case g.ClosedAt != nil && *g.ClosedAt <= req.Created:
+		below = math.MaxUint64
+	default:
+		server.WriteError(w, missing)
+		return
+	}
+	since := int64(math.MinInt64)
+	if depth > 0 {
+		since = req.Created - depth*86400
+	}
+	limit := min(max(queryLimit(r, "limit", historyFingerprintsMax), 1), historyFingerprintsMax)
+	rows, err := h.repo.ListHistoryFingerprints(ctx, gid, queryFrom(r, "from"), since, below, limit)
+	if err != nil {
+		h.fail(w, r, "read history fingerprints", err)
+		return
+	}
+	out := make([]fingerprintItem, 0, len(rows))
+	for _, f := range rows {
+		out = append(out, fingerprintItem{Seq: f.Seq, Epoch: f.Epoch, UploaderUser: f.UploaderUser, UploaderDevice: f.UploaderDevice,
+			C: f.CommitmentC, T: f.FrankingTag, RecvTS: uint64(max(f.RecvTS, 0))})
+	}
+	if err := server.EncodeBody(w, http.StatusOK, out); err != nil {
+		h.log.Error("encode history fingerprints", "err_code", "encode")
+	}
 }
 
 // isPrivateChannel reports whether ch is a DM or a group DM: its participants answer its requests.

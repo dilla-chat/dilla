@@ -230,16 +230,38 @@ func TestHistoryClaimCountsAndShareUsage(t *testing.T) {
 			if n, _, err := repo.CountLiveHistoryClaims(ctx, seedChannel(ctx, t, repo), 0); err != nil || n != 0 {
 				t.Fatalf("another channel's claims = %d, %v; want 0", n, err)
 			}
+			// Task 21: a device's live claim in the channel is its oldest unlapsed one.
+			if r, err := repo.GetLiveHistoryClaim(ctx, f.channel, aliceDevice, 1599); err != nil || r.RequestID != rs[0].RequestID {
+				t.Fatalf("alice's live claim at 1599 = %+v, %v; want her first", r, err)
+			}
+			if r, err := repo.GetLiveHistoryClaim(ctx, f.channel, aliceDevice, 1600); err != nil || r.RequestID != rs[1].RequestID {
+				t.Fatalf("alice's live claim at 1600 = %+v, %v; want her second", r, err)
+			}
+			if _, err := repo.GetLiveHistoryClaim(ctx, f.channel, aliceDevice, 1700); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("alice's live claim at 1700 = %v, want ErrNotFound", err)
+			}
+			// Task 21: the bytes are the ones charged to the claims, never the ones reported done.
+			if ok, err := repo.ChargeHistoryClaim(ctx, rs[0].RequestID, aliceDevice, 1000, 200); err != nil || !ok {
+				t.Fatalf("charge = %v, %v", ok, err)
+			}
+			for range 2 {
+				if ok, err := repo.ChargeHistoryClaim(ctx, rs[1].RequestID, aliceDevice, 1100, 150); err != nil || !ok {
+					t.Fatalf("charge = %v, %v", ok, err)
+				}
+			}
+			if ok, err := repo.ChargeHistoryClaim(ctx, rs[1].RequestID, aliceDevice, 1000, 1); err != nil || ok {
+				t.Fatalf("a charge to no claim record = %v, %v; want false", ok, err)
+			}
 			if ok, err := repo.FinishHistoryRequest(ctx, rs[1].RequestID, aliceDevice, 5000, 1500); err != nil || !ok {
 				t.Fatalf("done = %v, %v", ok, err)
 			}
 			u, err := repo.HistoryShareUsage(ctx, f.channel, f.alice, 0)
-			if err != nil || u.Shares != 2 || u.Bytes != 5000 || u.Oldest != 1000 {
-				t.Fatalf("alice's usage = %+v, %v; want 2 shares, 5000 bytes, oldest 1000", u, err)
+			if err != nil || u.Shares != 2 || u.Bytes != 500 || u.Oldest != 1000 {
+				t.Fatalf("alice's usage = %+v, %v; want 2 shares, 500 bytes, oldest 1000", u, err)
 			}
 			u, err = repo.HistoryShareUsage(ctx, f.channel, f.alice, 1001)
-			if err != nil || u.Shares != 1 || u.Bytes != 5000 || u.Oldest != 1100 {
-				t.Fatalf("alice's usage since 1001 = %+v, %v; want 1 share, 5000 bytes, oldest 1100", u, err)
+			if err != nil || u.Shares != 1 || u.Bytes != 300 || u.Oldest != 1100 {
+				t.Fatalf("alice's usage since 1001 = %+v, %v; want 1 share, 300 bytes, oldest 1100", u, err)
 			}
 			if u, err := repo.HistoryShareUsage(ctx, f.channel, id.New(), 0); err != nil || u != (store.HistoryShareUsage{}) {
 				t.Fatalf("a stranger's usage = %+v, %v; want none", u, err)

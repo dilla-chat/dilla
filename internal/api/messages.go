@@ -138,16 +138,16 @@ func (h *Messages) decodeUpload(w http.ResponseWriter, r *http.Request) (uploadR
 		return body, 0, shape(err)
 	}
 	// A null decodes into a uint64 without error, so it is refused by its bytes first: the wire
-	// is uint 0 or 1 (SB1 fix round 1).
+	// is uint 0, 1 or 2 (SB1 fix round 1; 2 since Task 21).
 	if bytes.Equal(raw[2], []byte{0xf6}) {
-		return body, 0, server.Errorf(server.CodeInvalidRequest, "class must be 0 or 1")
+		return body, 0, server.Errorf(server.CodeInvalidRequest, "class must be 0, 1 or 2")
 	}
 	var c uint64
 	if err := cborx.Unmarshal(raw[2], &c); err != nil {
 		return body, 0, shape(err)
 	}
-	if c > 1 {
-		return body, 0, server.Errorf(server.CodeInvalidRequest, "class must be 0 or 1")
+	if c > 2 {
+		return body, 0, server.Errorf(server.CodeInvalidRequest, "class must be 0, 1 or 2")
 	}
 	return body, uint8(c), nil
 }

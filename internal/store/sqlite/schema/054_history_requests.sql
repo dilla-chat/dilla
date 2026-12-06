@@ -80,7 +80,9 @@ CREATE INDEX history_requests_by_join ON history_requests(group_id, join_epoch);
 CREATE INDEX history_requests_by_state ON history_requests(state, channel_id);
 -- One row per claim taken (Task 20 fix round 1, M4): what a sharer's daily share count reads. A
 -- lapsed claim reopens its request and clears the request's claim columns; its row here stays, so
--- churning claims still counts. The sweep prunes rows older than two days.
+-- churning claims still counts. The sweep prunes rows older than two days. bytes (Task 21) is what
+-- the claim spent of the sharer's daily volume: the sizes the instance measured of the history blobs
+-- it stored and the history envelopes it accepted under the claim, never a size a client reported.
 CREATE TABLE history_claims (
   request_id      BLOB    NOT NULL CHECK (length(request_id) = 16)
                           REFERENCES history_requests(request_id) ON DELETE CASCADE,
@@ -88,6 +90,26 @@ CREATE TABLE history_claims (
   claimant_user   BLOB    NOT NULL CHECK (length(claimant_user) = 16),
   claimant_device BLOB    NOT NULL CHECK (length(claimant_device) = 16),
   claimed         INTEGER NOT NULL,
+  bytes           INTEGER NOT NULL DEFAULT 0 CHECK (bytes >= 0),
   PRIMARY KEY (request_id, claimant_device, claimed)
 ) STRICT;
 CREATE INDEX history_claims_by_sharer ON history_claims(channel_id, claimant_user, claimed);
+-- Part C wave 4, task 21 (fingerprints, ruling R78): a fingerprint row names the uploading user as
+-- well as the device, taken from the uploading session when the row is written, so the row stays the
+-- instance's word on who sent the message after the device row is gone. Rows written before are
+-- filled from their device's user; a row whose device is gone keeps the all-zero id, which matches no
+-- sender. class is the upload's class (NULL in a row written before, which is never 2): the
+-- fingerprint route leaves history envelopes, class 2, out (ruling R80).
+ALTER TABLE message_fingerprints ADD COLUMN uploader_user BLOB NOT NULL
+  DEFAULT x'00000000000000000000000000000000' CHECK (length(uploader_user) = 16);
+ALTER TABLE message_fingerprints ADD COLUMN class INTEGER CHECK (class IS NULL OR class IN (0, 1, 2));
+UPDATE message_fingerprints
+   SET uploader_user = (SELECT d.user_id FROM devices d WHERE d.id = message_fingerprints.uploader_device)
+ WHERE EXISTS (SELECT 1 FROM devices d WHERE d.id = message_fingerprints.uploader_device);
+-- Part C wave 4, task 21 (history blobs): the reference of a history bundle part, PUT by the device
+-- holding a live claim (protocol/09 § History). It is confirmed when written and expires at
+-- history_expires, 30 days on, when the blob sweeper drops it like any expired reference; an
+-- attachment's reference holds NULL. Its bytes count against the claim's daily volume
+-- (history_claims.bytes), never against blobs.quota_bytes_per_user.
+ALTER TABLE blob_refs ADD COLUMN history_expires INTEGER;
+CREATE INDEX blob_refs_history_expiry ON blob_refs(history_expires) WHERE history_expires IS NOT NULL;

@@ -136,6 +136,8 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			"TombstoneAppMessage",
 			// Part C wave 1: the fingerprint rows kept past the ciphertext until the channel goes.
 			"DeleteChannelFingerprints", "ListFingerprints", "PutFingerprint",
+			// Part C wave 4 Task 21: what the history fingerprint route serves.
+			"ListHistoryFingerprints",
 		}},
 		{"Cursors", reflect.TypeOf((*store.Cursors)(nil)).Elem(), []string{
 			"GetCursor", "MinCursor", "PutCursor",
@@ -218,6 +220,9 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			"LockHistoryChannel", "PutHistoryClaim", "PruneHistoryClaims", "CountMembershipHistoryRequests",
 			"ExpireChannelHistoryRequests",
 			"ReopenLapsedHistoryClaims",
+			// Task 21: the measured bytes of a claim, a device's live claim, and the history blobs.
+			"ChargeHistoryClaim", "GetLiveHistoryClaim", "PutHistoryBlobRef", "GetBlobRefHistoryExpires",
+			"ListExpiredHistoryBlobRefs",
 		}},
 		{"ManualWarningActions", reflect.TypeOf((*store.ManualWarningActions)(nil)).Elem(), []string{
 			"GetManualWarningAction", "PutManualWarningAction",

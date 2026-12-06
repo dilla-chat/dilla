@@ -295,6 +295,15 @@ type TransactionalPostPolicy interface {
 	CheckTx(ctx context.Context, tx store.Repository, g store.GroupRow, userID id.ID, class uint8, now int64) error
 }
 
+// HistoryEnvelopePolicy is the host's rule for a class-2 upload, a history envelope (Part C wave 4,
+// Task 21; protocol/02 § Upload class). Upload asks it, in place of the post rule, inside the
+// upload's transaction, with the uploading session's user and device and the envelope's size in
+// bytes; the rule may write in tx (the claim's measured volume), which commits or rolls back with
+// the message. A PostPolicy that does not implement it takes no class-2 upload (403, fail closed).
+type HistoryEnvelopePolicy interface {
+	CheckHistoryTx(ctx context.Context, tx store.Repository, g store.GroupRow, userID, deviceID id.ID, size uint64, now int64) error
+}
+
 type DS struct {
 	opts Options
 

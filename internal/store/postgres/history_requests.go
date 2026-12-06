@@ -175,3 +175,51 @@ func (r *Repo) ExpireChannelHistoryRequests(ctx context.Context, channelID id.ID
 	n, err := r.w.ExpireChannelHistoryRequests(ctx, pgdb.ExpireChannelHistoryRequestsParams{ChannelID: channelID})
 	return n, wrap(err)
 }
+
+// Task 21: the claim's measured bytes, the live claim of a device, and the history blob references.
+
+func (r *Repo) ChargeHistoryClaim(ctx context.Context, requestID, device id.ID, claimed int64, bytes uint64) (bool, error) {
+	if bytes > math.MaxInt64 {
+		return false, store.ErrConflict
+	}
+	n, err := r.w.ChargeHistoryClaim(ctx, pgdb.ChargeHistoryClaimParams{
+		Spent: int64(bytes), RequestID: requestID, ClaimantDevice: device, Claimed: claimed,
+	})
+	return n == 1, wrap(err)
+}
+
+func (r *Repo) GetLiveHistoryClaim(ctx context.Context, channelID, device id.ID, now int64) (store.HistoryRequestRow, error) {
+	row, err := r.r.GetLiveHistoryClaim(ctx, pgdb.GetLiveHistoryClaimParams{
+		ChannelID: channelID, ClaimantDevice: &device, Now: sql.NullInt64{Int64: now, Valid: true},
+	})
+	if err != nil {
+		return store.HistoryRequestRow{}, wrap(err)
+	}
+	return historyRequestRow(row), nil
+}
+
+func (r *Repo) PutHistoryBlobRef(ctx context.Context, blobID []byte, channelID, device id.ID, created, expires int64) (bool, error) {
+	n, err := r.w.PutHistoryBlobRef(ctx, pgdb.PutHistoryBlobRefParams{
+		BlobID: blobID, ChannelID: channelID, UploaderDevice: device, Created: created, HistoryExpires: expires,
+	})
+	return n == 1, wrap(err)
+}
+
+func (r *Repo) GetBlobRefHistoryExpires(ctx context.Context, blobID []byte, channelID id.ID) (*int64, error) {
+	v, err := r.r.GetBlobRefHistoryExpires(ctx, pgdb.GetBlobRefHistoryExpiresParams{BlobID: blobID, ChannelID: channelID})
+	if err != nil {
+		return nil, wrap(err)
+	}
+	if !v.Valid {
+		return nil, nil
+	}
+	return &v.Int64, nil
+}
+
+func (r *Repo) ListExpiredHistoryBlobRefs(ctx context.Context, now int64, limit int32) ([]store.BlobRefRow, error) {
+	rows, err := r.r.ListExpiredHistoryBlobRefs(ctx, pgdb.ListExpiredHistoryBlobRefsParams{Now: now, MaxRows: int64(limit)})
+	if err != nil {
+		return nil, wrap(err)
+	}
+	return blobRefRows(rows), nil
+}

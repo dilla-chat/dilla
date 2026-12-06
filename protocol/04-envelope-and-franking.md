@@ -249,8 +249,9 @@ instance ever reading content and without the reporter being able to forge it.
   upload — and MUST reject an upload whose `authenticated_data` is not exactly 32 bytes
   (`422 E_COMMITMENT_INVALID`, `02-delivery-service.md`):
   `T = HMAC-SHA256(K_frank, "dilla frank tag v1" || group_id || epoch(8, big-endian) || seq(8) || uploader_device(16) || C || recv_ts(8))`.
-  The instance stores `(seq, epoch, uploader_device, C, T, recv_ts)` with the ciphertext and returns
-  `T` and `recv_ts` to the uploader.
+  The instance stores `(seq, epoch, uploader_device, C, T, recv_ts)` with the ciphertext, and the
+  fingerprint row `(seq, epoch, uploader_user, uploader_device, C, T, recv_ts)` beside it
+  (`02-delivery-service.md` § Retention), and returns `T` and `recv_ts` to the uploader.
 - **Report.** The reporter submits `(group_id, seq, envelope, k_f)`. The moderator's client
   recomputes `C` from the envelope and `k_f`, the instance recomputes `T` from its stored fields and
   the submitted `C`, and the report is verified only if both match the stored values. The instance

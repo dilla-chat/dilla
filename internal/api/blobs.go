@@ -34,6 +34,8 @@ type Blobs struct {
 	clk   clock.Clock
 	log   *slog.Logger
 	meter *UploadMeter // nil when neither upload limit is set
+	// history is the [history] section the history-blob route spends (WithHistory).
+	history HistoryLimits
 }
 
 // NewBlobs wires the routes over one blob store and the [blobs] configuration,
@@ -52,6 +54,16 @@ func (b *Blobs) WithUploadMeter(m *UploadMeter) *Blobs {
 	}
 	return b
 }
+
+// WithHistory gives the history-blob route the [history] limits its parts spend (Task 21). Without
+// it share_bytes_per_day is 0 and every history part is refused (429), fail closed.
+func (b *Blobs) WithHistory(limits HistoryLimits) *Blobs {
+	b.history = limits
+	return b
+}
+
+// historyBlobTTL is how long a history bundle part's reference lives (protocol/09 § Blobs).
+const historyBlobTTL = 30 * 24 * time.Hour
 
 // countingReader counts the bytes read through it.
 type countingReader struct {
@@ -72,6 +84,199 @@ func (b *Blobs) Register(mux *server.Mux) {
 	mux.HandleFunc("GET /v1/channels/{id}/blobs/{blob_id}", b.get)
 	mux.HandleFunc("DELETE /v1/channels/{id}/blobs/{blob_id}", b.delete)
 	mux.HandleFunc("POST /v1/channels/{id}/blobs/{blob_id}/confirm", b.confirm)
+	mux.HandleFunc("PUT /v1/channels/{id}/history-blobs/{blob_id}", b.putHistory)
+}
+
+// putHistory is PUT /v1/channels/{id}/history-blobs/{blob_id}?request=<hex> (Part C wave 4 Task 21,
+// protocol/09 § Blobs): a part of a sealed history bundle, from the device holding the live claim
+// on that request in this channel (requestHistoryClaim: participation in a DM or group DM,
+// share_history in a community channel, ruling R76). Every refusal comes before a byte of the body
+// is read: 400 for a missing or malformed request, 403 for anything but the live claim. The
+// reference is confirmed at once and expires historyBlobTTL after it was written; it counts toward
+// no blobs.quota_bytes_per_user but spends the claim's history.share_bytes_per_day by the bytes the
+// instance stored (429, the part left unreferenced). Each part is at most blobs.max_blob_bytes, and
+// the upload meter and store_max_bytes hold as for an attachment. 201 [blob_id, size] for new
+// bytes, 200 when they were already stored; a re-PUT of a part this device already stored here is
+// 200 and spends nothing again; bytes the channel references otherwise are 409 E_NOT_UPLOADER. The
+// joiner reads the part through GET …/blobs/{blob_id} (read_history).
+func (b *Blobs) putHistory(w http.ResponseWriter, r *http.Request) {
+	// The read deadline first, as put explains.
+	if d := b.cfg.UploadTimeout.Value(); d > 0 {
+		if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(d)); err != nil {
+			b.log.Warn("set read deadline", "err_code", "deadline")
+		}
+	}
+	s, ch, blobID, err := b.channel(r, PermViewChannel)
+	if err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	if err := requireCommunityWire(r.Context(), b.repo, s.WireVersion, ch.CommunityID); err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != octetStream {
+		server.WriteError(w, server.WithStatus(http.StatusUnsupportedMediaType,
+			server.Errorf(server.CodeInvalidRequest, "Content-Type must be %s", octetStream)))
+		return
+	}
+	rid, err := id.Parse(r.URL.Query().Get("request"))
+	if err != nil {
+		server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "request must be a history request id"))
+		return
+	}
+	ctx := r.Context()
+	now := b.clk.Now().Unix()
+	if _, err := requestHistoryClaim(ctx, b.repo, ch, rid, s.UserID, s.DeviceID, now); err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	if err := b.refuseTombstoned(ctx, blobID); err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	announced := r.ContentLength
+	reserve := b.cfg.MaxBlobBytes
+	if announced >= 0 && announced < reserve {
+		reserve = announced
+	}
+	// The cheap refusal of the day's volume, by the body the request announces; the exact charge
+	// runs in the reference transaction below.
+	usage, err := b.repo.HistoryShareUsage(ctx, ch.ID, s.UserID, now-86400+1)
+	if err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	if usage.Bytes >= b.history.ShareBytesPerDay || (announced > 0 && usage.Bytes+announced > b.history.ShareBytesPerDay) {
+		server.WriteError(w, server.RateLimitedAfter(time.Duration(max(usage.Oldest+86400-now, 1))*time.Second))
+		return
+	}
+	if limit := b.cfg.StoreMaxBytes; limit > 0 {
+		total, err := b.repo.InstanceBlobBytes(ctx)
+		if err != nil {
+			server.WriteError(w, err)
+			return
+		}
+		if total+reserve > limit {
+			server.WriteError(w, server.Errorf(server.CodeStorageFull, "the instance's attachment storage is full"))
+			return
+		}
+	}
+	held, err := b.meter.begin(s.UserID, reserve)
+	if err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	counted := &countingReader{r: http.MaxBytesReader(w, r.Body, b.cfg.MaxBlobBytes)}
+	n, created, err := b.store.Put(ctx, blobID, counted, b.cfg.MaxBlobBytes)
+	b.meter.settle(s.UserID, held, counted.n)
+	var mbe *http.MaxBytesError
+	switch {
+	case errors.Is(err, blob.ErrTooLarge), errors.As(err, &mbe):
+		server.WriteError(w, server.Errorf(server.CodeTooLarge, "at most %d bytes", b.cfg.MaxBlobBytes))
+		return
+	case errors.Is(err, blob.ErrHashMismatch):
+		server.WriteError(w, server.WithStatus(http.StatusUnprocessableEntity,
+			server.Errorf(server.CodeInvalidRequest, "the body does not hash to the requested blob_id")))
+		return
+	case err != nil:
+		b.log.ErrorContext(ctx, "store history blob", "err_code", "store")
+		server.WriteError(w, err)
+		return
+	}
+	now = b.clk.Now().Unix()
+	err = b.repo.Tx(ctx, func(tx store.Repository) error {
+		// The channel's history lock first, the one claim takes, then the blob's (put's order).
+		if err := tx.LockHistoryChannel(ctx, ch.ID); err != nil {
+			return err
+		}
+		claim, err := requestHistoryClaim(ctx, tx, ch, rid, s.UserID, s.DeviceID, now)
+		if err != nil {
+			return err
+		}
+		if err := tx.PutBlob(ctx, store.BlobRow{
+			BlobID: blobID, Size: uint64(n), //nolint:gosec // G115: n is a byte count io.Copy returned, never negative
+			StorageRef: blob.StorageRef(b.cfg.Backend, blobID), Created: now,
+		}); err != nil {
+			return err
+		}
+		if err := tx.LockBlob(ctx, blobID); err != nil {
+			return err
+		}
+		if err := bytesPresent(b.store, blobID); err != nil {
+			return err
+		}
+		if tomb, err := tx.GetBlobTombstone(ctx, blobID); err != nil {
+			return err
+		} else if tomb {
+			return errTombstoned
+		}
+		if backup, err := tx.BackupRefersToBlob(ctx, blobID); err != nil {
+			return err
+		} else if backup {
+			return errBackupBytes
+		}
+		if err := tx.ClearBlobUnreferenced(ctx, blobID); err != nil {
+			return err
+		}
+		fresh, err := tx.PutHistoryBlobRef(ctx, blobID, ch.ID, s.DeviceID, now, now+int64(historyBlobTTL/time.Second))
+		if err != nil {
+			return err
+		}
+		if !fresh {
+			// A re-PUT of this device's own part spends nothing; any other reference is not a part.
+			expires, err := tx.GetBlobRefHistoryExpires(ctx, blobID, ch.ID)
+			if err != nil {
+				return err
+			}
+			ref, err := tx.GetBlobRef(ctx, blobID, ch.ID)
+			if err != nil {
+				return err
+			}
+			if expires == nil || ref.UploaderDevice != s.DeviceID {
+				return errOthersReference
+			}
+			return nil
+		}
+		return spendHistoryBytes(ctx, tx, b.history, ch, s.UserID, claim, uint64(n), now) //nolint:gosec // G115: n is a byte count, never negative
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, errTombstoned):
+			named, nerr := b.repo.BackupRefersToBlob(ctx, blobID)
+			if nerr == nil && !named {
+				if derr := b.store.Delete(blobID); derr != nil {
+					b.log.ErrorContext(ctx, "remove purged bytes an upload rewrote", "err_code", "unlink")
+				}
+			}
+			server.WriteError(w, errPruned())
+		case errors.Is(err, errBackupBytes):
+			server.WriteError(w, server.WithStatus(http.StatusConflict, server.Errorf(server.CodeInvalidRequest,
+				"these bytes are a backup object; a history part cannot share them")))
+		case errors.Is(err, errOthersReference):
+			server.WriteError(w, server.WithStatus(http.StatusConflict, server.Errorf(server.CodeNotUploader,
+				"this channel already holds these bytes; re-encrypt and upload them anew")))
+		case errors.Is(err, errBytesGone):
+			server.WriteError(w, errBytesGoneRetry())
+		default:
+			if created {
+				b.orphan(ctx, blobID, n, now)
+			}
+			var se *server.Error
+			if !errors.As(err, &se) {
+				b.log.ErrorContext(ctx, "record history blob reference", "err_code", "internal")
+			}
+			server.WriteError(w, err)
+		}
+		return
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	if err := server.EncodeBody(w, status, []any{blobID, uint64(n)}); err != nil { //nolint:gosec // G115: n is a byte count io.Copy returned, never negative
+		b.log.Error("encode history blob put", "err_code", "encode")
+	}
 }
 
 // octetStream is the one media type a blob travels as, both ways: the server

@@ -598,6 +598,10 @@ type Messages interface {
 	// ListFingerprints answers a group's fingerprint rows with seq >= fromSeq and recv_ts >= since,
 	// in seq order, at most limit of them.
 	ListFingerprints(ctx context.Context, groupID id.ID, fromSeq uint64, since int64, limit int32) ([]FingerprintRow, error)
+	// ListHistoryFingerprints is ListFingerprints for the history fingerprint route (Part C wave 4,
+	// Task 21): only rows whose epoch is below belowEpoch, and never a class-2 row (a history
+	// envelope's, ruling R80).
+	ListHistoryFingerprints(ctx context.Context, groupID id.ID, fromSeq uint64, since int64, belowEpoch uint64, limit int32) ([]FingerprintRow, error)
 	// DeleteChannelFingerprints removes every fingerprint row of a channel.
 	DeleteChannelFingerprints(ctx context.Context, channelID id.ID) error
 }

@@ -1140,6 +1140,7 @@ are CBOR as everywhere else.
 | `HEAD /v1/channels/{id}/blobs/{blob_id}` | — | `200` with the `GET` headers and no body | `read_history` |
 | `DELETE /v1/channels/{id}/blobs/{blob_id}` | — | `204` | `view_channel`, and the uploading user only (`403 E_NOT_UPLOADER` for anyone else) |
 | `POST /v1/channels/{id}/blobs/{blob_id}/confirm` | — (no body) | `204` | `view_channel`, and the uploading user only (`403 E_NOT_UPLOADER` for anyone else) |
+| `PUT /v1/channels/{id}/history-blobs/{blob_id}?request=<hex>` | a history bundle part | `201 [blob_id(bstr 32), size(uint)]` when the bytes are new, `200` with the same body when they were already stored | the device holding the live claim on `request` in this channel (below) |
 
 - **Uploading.** The instance hashes the body while it writes it and keeps it only when the digest
   equals `{blob_id}`; otherwise the answer is `422 E_INVALID_REQUEST` and nothing is stored. The
@@ -1192,6 +1193,22 @@ are CBOR as everywhere else.
   re-uploads the bytes inside that window keeps them.
   A client deletes the references of a message it discards before sending it and of a message it
   deletes for everyone (`04` § Semantics).
+- **History blobs** (Part C wave 4). A part of a sealed history bundle (`06` § History bundle) is
+  stored by `PUT /v1/channels/{id}/history-blobs/{blob_id}?request=<request_id hex>` from the
+  device holding a claim on that history request (§ History) that has not lapsed, in this channel,
+  by a user who may answer it: `share_history` and `view_channel` in a community channel,
+  participation in a DM or group DM, and not under a timeout. A missing or malformed `request` is
+  `400 E_INVALID_REQUEST`; any other caller, request, channel or a lapsed claim is
+  `403 E_FORBIDDEN`, before a byte of the body is read. Hashing, `blobs.max_blob_bytes`, the
+  `Content-Type`, purged bytes, `blobs.store_max_bytes` and the upload rate are as for an
+  attachment. The reference is **confirmed** at once and expires **30 days** after it was stored,
+  when the instance removes it and the blob follows the deletion rule above; it counts toward no
+  `blobs.quota_bytes_per_user`, but its size spends the claim's daily volume (§ History,
+  `429 E_RATE_LIMITED` past `history.share_bytes_per_day`, and the part is not referenced). A
+  re-`PUT` by the same device of a part it already stored in the channel is `200` and spends
+  nothing again; bytes the channel already references as an attachment, or another device's part,
+  are `409 E_NOT_UPLOADER`. The joiner reads the part through `GET
+  /v1/channels/{id}/blobs/{blob_id}` (`read_history`), like an attachment.
 - **Retention.** An attachment's retention is its community's archival retention: a reference
   older than the community policy's `retention_days` (§ Communities) is removed, and the blob then
   follows the deletion rule above. A community without `retention_days`, a DM and a group DM keep
@@ -1428,8 +1445,15 @@ joiner first.
 |---|---|---|---|
 | `GET /v1/history/requests` | E | — | `200 [[request_id(bstr16), channel_id(bstr16), joiner_user(bstr16), joiner_device(bstr16), join_epoch(uint), depth_days(uint)]]`: at most 100 open requests (a lapsed claim's included), in channels the caller may answer (above) and whose policy is not `0`, never the caller's own; `depth_days` is the channel's current policy, `4294967295` for all |
 | `GET /v1/history/requests/{id}` | E | — | `200 [state(uint), claimant_user(bstr16\|null), claimant_device(bstr16\|null), depth_days(uint)]`, to the joiner's own device only, while the joiner holds the membership it was raised for; every other caller, and an unknown request, is `404 E_NOT_FOUND`. A lapsed claim reads `0` with no claimant |
-| `POST /v1/history/requests/{id}/claim` | E | — | `200 [claim_expires(uint)]`, a unix second. `404 E_NOT_FOUND` for an unknown request or a channel the caller cannot view; `403 E_FORBIDDEN` to a caller who may not answer it (above) and to the joiner; `409 E_CONFLICT` when another device holds a live claim, or the request is done or expired, or the channel's policy is `0` or the joiner no longer holds the membership (both expire it here); `429 E_RATE_LIMITED` with `retry_after_ms` when the channel already has `history.max_claims_per_channel` (default 2) live claims, the wait until the first lapses, or when the claims the caller took in the channel over the last 24 hours, a lapsed claim's included, reach `history.shares_per_day` (default 20) or the bytes it reported done reach `history.share_bytes_per_day` (default 256 MiB), the wait until its oldest counted claim is a day old. The limits and the claim are one step: of racing claims exactly one is answered `200`, and concurrent claims never pass a limit |
-| `POST /v1/history/requests/{id}/done` | E | `[parts_bytes(uint)]`: the bytes of the bundle the claimant sent | `204`, from the claimant device of a live claim. `403 E_FORBIDDEN` from any other device or a caller who may not answer it; `409 E_CONFLICT` when the request is done or expired, or the caller's claim lapsed; `400 E_INVALID_REQUEST` for any other body |
+| `POST /v1/history/requests/{id}/claim` | E | — | `200 [claim_expires(uint)]`, a unix second. `404 E_NOT_FOUND` for an unknown request or a channel the caller cannot view; `403 E_FORBIDDEN` to a caller who may not answer it (above) and to the joiner; `409 E_CONFLICT` when another device holds a live claim, or the request is done or expired, or the channel's policy is `0` or the joiner no longer holds the membership (both expire it here); `429 E_RATE_LIMITED` with `retry_after_ms` when the channel already has `history.max_claims_per_channel` (default 2) live claims, the wait until the first lapses, or when the claims the caller took in the channel over the last 24 hours, a lapsed claim's included, reach `history.shares_per_day` (default 20) or the bytes the instance measured on them (history envelopes and history blobs, below) reach `history.share_bytes_per_day` (default 256 MiB), the wait until its oldest counted claim is a day old. The limits and the claim are one step: of racing claims exactly one is answered `200`, and concurrent claims never pass a limit |
+| `POST /v1/history/requests/{id}/done` | E | `[parts_bytes(uint)]`: the bytes of the bundle the claimant sent, as information only (no limit counts it) | `204`, from the claimant device of a live claim. `403 E_FORBIDDEN` from any other device or a caller who may not answer it; `409 E_CONFLICT` when the request is done or expired, or the caller's claim lapsed; `400 E_INVALID_REQUEST` for any other body |
+| `GET /v1/history/requests/{id}/fingerprints?group=<hex>&from=<seq>&limit=<n>` | E | — | `200 [[seq(uint), epoch(uint), uploader_user(bstr16), uploader_device(bstr16), C(bstr32), T(bstr32), recv_ts(uint)]]`, the fingerprint rows (`02` § Retention) the joiner checks a bundle against (`04` § Joiner check), to the joiner's own device only, while the request is claimed with a claim that has not lapsed, or done, and the joiner holds the membership it was raised for; every other caller, an unknown request, an open or expired one, and a channel whose policy is `0` get `404 E_NOT_FOUND`. `group` is the request's text group, whose rows stop below the join commit's epoch, or an earlier text group of the channel that closed before the request was raised; any other group is `404 E_NOT_FOUND`, a missing or malformed one `400 E_INVALID_REQUEST`. The rows start at the channel's depth counted back from when the request was raised (`recv_ts` ≥ that time − `depth_days` days; every row for all), from seq `from` (default 0), at most `limit` (1 to 1000, default 1000) in seq order. Rows of history envelopes (class 2) are left out. The rows outlive the ciphertext |
+
+**Volume.** A claim's daily volume is spent by what the instance measures: the size of each class-2
+upload the claimant makes (`02` § Upload class) and of each history blob it stores (§ Blobs), never
+by `parts_bytes`. A class-2 upload or a history blob that would take the sharer's bytes in the
+channel over the last 24 hours past `history.share_bytes_per_day` is `429 E_RATE_LIMITED` with
+`retry_after_ms` until the oldest counted claim is a day old, and spends nothing.
 
 A sharer that was not connected when op 22 went out reads `GET /v1/history/requests` after its next
 `ready`. The joiner's device learns its request id from the bundle (`04`, the bundle's

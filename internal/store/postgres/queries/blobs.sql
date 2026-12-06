@@ -85,12 +85,13 @@ SELECT COUNT(*) FROM blob_tombstones WHERE blob_id = $1;
 -- channels they published it into, and the user's own backup objects with them (dilla-web-2a
 -- boundary ruling 2): a replaced state object leaves the count with its row. SUM over BIGINT is
 -- NUMERIC on Postgres; the cast keeps it int64 like the SQLite twin. The archive (kinds 2 and 3)
--- is not counted here but by UserArchiveBytes (Part C wave 3).
+-- is not counted here but by UserArchiveBytes (Part C wave 3), and a history blob's reference not at
+-- all: its bytes spend the claim's daily volume instead (Part C wave 4, Task 21).
 SELECT CAST(COALESCE(SUM(b.size), 0) AS BIGINT) FROM blobs b
 WHERE b.blob_id IN (
   SELECT r.blob_id FROM blob_refs r
   JOIN devices d ON d.id = r.uploader_device
-  WHERE d.user_id = sqlc.arg(user_id)
+  WHERE d.user_id = sqlc.arg(user_id) AND r.history_expires IS NULL
   UNION
   SELECT k.blob_id FROM backups k
   WHERE k.user_id = sqlc.arg(user_id) AND k.kind NOT IN (2, 3)
@@ -108,10 +109,11 @@ WHERE b.blob_id IN (
 
 -- name: UserReferencesBlob :one
 -- Whether the user already references the blob in some channel, so the bytes already count
--- toward their quota. COUNT, not EXISTS, for the reason GetBlobTombstone gives.
+-- toward their quota. COUNT, not EXISTS, for the reason GetBlobTombstone gives. A history blob's
+-- reference counts toward no quota, so it is not one (Part C wave 4, Task 21).
 SELECT COUNT(*) FROM blob_refs r
 JOIN devices d ON d.id = r.uploader_device
-WHERE r.blob_id = sqlc.arg(blob_id) AND d.user_id = sqlc.arg(user_id);
+WHERE r.blob_id = sqlc.arg(blob_id) AND d.user_id = sqlc.arg(user_id) AND r.history_expires IS NULL;
 
 -- name: InstanceBlobBytes :one
 -- Fix wave C7: blobs.store_max_bytes. Every row counts, referenced or not: an orphaned or

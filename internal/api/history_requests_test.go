@@ -8,7 +8,9 @@ package api_test
 // nothing here carries content.
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"sync"
@@ -21,6 +23,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/gateway"
 	"github.com/dilla-chat/dilla/internal/id"
+	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
 )
 
@@ -57,6 +60,8 @@ type historyEnv struct {
 	group    id.ID
 	owner    id.ID
 	ownerTok string
+	// limits are the [history] limits the routes were built with.
+	limits api.HistoryLimits
 }
 
 func newHistoryEnv(t *testing.T, limits api.HistoryLimits) *historyEnv {
@@ -633,7 +638,7 @@ func TestTheDailyVolumeLimitHolds(t *testing.T) {
 	limits.MaxClaimsPerChannel = 10
 	limits.SharesPerDay = 3
 	limits.ShareBytesPerDay = 1000
-	x := newHistoryEnv(t, limits)
+	x := historyBlobEnv(t, limits)
 	var joiners []id.ID
 	for _, name := range []string{"mia", "ben", "liv", "ola", "kim"} {
 		_, d, _ := x.member(name)
@@ -644,18 +649,23 @@ func TestTheDailyVolumeLimitHolds(t *testing.T) {
 	x.Clk.Advance(time.Minute)
 	x.commit(x.group, 7, joiners...)
 	rows := x.requests()
-	share := func(rid id.ID, bytes uint64) {
+	// A share stores a part of n bytes and reports done with a size of its own choosing (Task 21):
+	// only the bytes the instance stored count, never the reported ones.
+	share := func(rid id.ID, n int, reported uint64) {
 		t.Helper()
 		if status, body := x.claim(rid, samTok); status != http.StatusOK {
 			t.Fatalf("claim = %d (%x)", status, body)
 		}
-		if status, _ := x.Do(http.MethodPost, requestPath(rid, "done"), samTok, []any{bytes}); status != http.StatusNoContent {
+		if status, body := x.putHistoryPart(x.ch, rid, samTok, randomPart(t, n)); status != http.StatusCreated {
+			t.Fatalf("history part = %d (%s)", status, x.ErrCode(body))
+		}
+		if status, _ := x.Do(http.MethodPost, requestPath(rid, "done"), samTok, []any{reported}); status != http.StatusNoContent {
 			t.Fatalf("done = %d", status)
 		}
 	}
-	// The bytes: 1000 in one share fill the day.
+	// The bytes: 1000 stored in one share fill the day, whatever the claimant reported.
 	start := x.Clk.Now()
-	share(rows[0].RequestID, 1000)
+	share(rows[0].RequestID, 1000, 1)
 	x.Clk.Advance(time.Hour)
 	status, body := x.claim(rows[1].RequestID, samTok)
 	if status != http.StatusTooManyRequests || x.ErrCode(body) != "E_RATE_LIMITED" {
@@ -668,12 +678,13 @@ func TestTheDailyVolumeLimitHolds(t *testing.T) {
 	if status, _ := x.claim(rows[1].RequestID, x.ownerTok); status != http.StatusOK {
 		t.Fatalf("the owner's claim = %d, want 200", status)
 	}
-	// A day after the first share, sam shares again; the count of shares then holds at three.
+	// A day after the first share, sam shares again, reporting far more than the day's volume, which
+	// spends nothing; the count of shares then holds at three.
 	x.Clk.Advance(start.Add(24 * time.Hour).Sub(x.Clk.Now()))
-	share(rows[2].RequestID, 1)
-	share(rows[3].RequestID, 1)
+	share(rows[2].RequestID, 1, 1<<40)
+	share(rows[3].RequestID, 1, 1<<40)
 	x.Clk.Advance(time.Minute)
-	share(rows[4].RequestID, 1)
+	share(rows[4].RequestID, 1, 0)
 	_, d, _ := x.member("eva")
 	x.Clk.Advance(time.Minute)
 	x.commit(x.group, 8, d)
@@ -830,6 +841,386 @@ func TestTheSweepExpiresOldAndOrphanedRequests(t *testing.T) {
 	}
 	if status, st := x.state(rid, miaTok); status != http.StatusOK || st.State != 3 {
 		t.Fatalf("the joiner reads %d %+v, want expired", status, st)
+	}
+}
+
+// ------------------------------------------------------------------ Task 21: the fingerprint route
+
+// fingerprintRow is one row of GET /v1/history/requests/{id}/fingerprints: [seq, epoch,
+// uploader_user, uploader_device, C, T, recv_ts] (ruling R78).
+type fingerprintRow struct {
+	_              struct{} `cbor:",toarray"`
+	Seq            uint64
+	Epoch          uint64
+	UploaderUser   id.ID
+	UploaderDevice id.ID
+	C              []byte
+	T              []byte
+	RecvTS         uint64
+}
+
+func fingerprintsPath(rid, group id.ID, query string) string {
+	p := requestPath(rid, "fingerprints") + "?group=" + group.String()
+	if query != "" {
+		p += "&" + query
+	}
+	return p
+}
+
+// fingerprints GETs the route as tok and answers the status and, on 200, the rows, each checked to
+// be exactly seven elements.
+func (x *historyEnv) fingerprints(rid, group id.ID, tok, query string) (int, []fingerprintRow) {
+	x.t.Helper()
+	status, body := x.Do(http.MethodGet, fingerprintsPath(rid, group, query), tok, nil)
+	if status != http.StatusOK {
+		return status, nil
+	}
+	var raw [][]cbor.RawMessage
+	mustUnmarshal(x.t, body, &raw)
+	for i, r := range raw {
+		if len(r) != 7 {
+			x.t.Fatalf("fingerprint row %d has %d elements, want 7", i, len(r))
+		}
+	}
+	var out []fingerprintRow
+	mustUnmarshal(x.t, body, &out)
+	return status, out
+}
+
+// print stores the fingerprint row an upload into group at seq and epoch by user's device at recv
+// writes, with its class.
+func (x *historyEnv) print(group id.ID, seq, epoch uint64, user, device id.ID, recv int64, class uint8) {
+	x.t.Helper()
+	c := class
+	if err := x.Repo.PutFingerprint(x.t.Context(), store.FingerprintRow{
+		GroupID: group, Seq: seq, ChannelID: x.ch, Epoch: epoch, UploaderDevice: device,
+		CommitmentC: bytes.Repeat([]byte{byte(seq)}, 32), FrankingTag: bytes.Repeat([]byte{byte(seq + 100)}, 32),
+		RecvTS: recv, FrankingKeyID: id.New(), UploaderUser: user, Class: &c,
+	}); err != nil {
+		x.t.Fatalf("PutFingerprint: %v", err)
+	}
+}
+
+func seqsOf(rows []fingerprintRow) []uint64 {
+	out := []uint64{}
+	for _, r := range rows {
+		out = append(out, r.Seq)
+	}
+	return out
+}
+
+// A claimed request with a sharer: mia's phone joined at epoch 7, sam holds share_history and has
+// claimed it. Answers the request and the people.
+type fingerprintFixture struct {
+	rid                 id.ID
+	mia, sam            id.ID
+	miaPhone, samDevice id.ID
+	miaTok, samTok      string
+	joined              int64
+}
+
+func (x *historyEnv) claimedRequest() fingerprintFixture {
+	x.t.Helper()
+	var f fingerprintFixture
+	f.sam, f.samDevice, f.samTok = x.member("sam")
+	x.grantRole(f.sam, "sharers", 2, api.PermShareHistory)
+	f.mia, f.miaPhone, f.miaTok = x.member("mia")
+	x.Clk.Advance(time.Minute)
+	x.commit(x.group, 7, f.miaPhone)
+	r := x.onlyRequest()
+	f.rid, f.joined = r.RequestID, r.Created
+	if status, body := x.claim(f.rid, f.samTok); status != http.StatusOK {
+		x.t.Fatalf("claim = %d (%x)", status, body)
+	}
+	return f
+}
+
+// Only the joiner's own device reads the fingerprints of its request, and only once the request is
+// claimed or done: an open request, another device of the joiner, the sharer, a member, a stranger
+// and no session are refused; a group that is not the channel's is 404, and a malformed one 400.
+// Each row is the seven values of ruling R78, the uploading user among them.
+func TestOnlyTheJoinerReadsFingerprints(t *testing.T) {
+	x := newHistoryEnv(t, api.DefaultHistoryLimits())
+	sam, samDevice, samTok := x.member("sam")
+	x.grantRole(sam, "sharers", 2, api.PermShareHistory)
+	mia, phone, miaTok := x.member("mia")
+	_, laptopTok := x.device(mia)
+	_, _, patTok := x.member("pat")
+	_, strangerTok := x.NewUser("stranger")
+	x.Clk.Advance(time.Minute)
+	sent := x.Clk.Now().Unix() - 30
+	x.print(x.group, 1, 3, sam, samDevice, sent, 0)
+	x.commit(x.group, 7, phone)
+	r := x.onlyRequest()
+	if status, _ := x.fingerprints(r.RequestID, x.group, miaTok, ""); status != http.StatusNotFound {
+		t.Fatalf("the joiner reads an open request's fingerprints: %d, want 404", status)
+	}
+	if status, body := x.claim(r.RequestID, samTok); status != http.StatusOK {
+		t.Fatalf("claim = %d (%x)", status, body)
+	}
+	status, rows := x.fingerprints(r.RequestID, x.group, miaTok, "")
+	if status != http.StatusOK || len(rows) != 1 {
+		t.Fatalf("the joiner reads %d %+v, want 200 and the one row", status, rows)
+	}
+	if got := rows[0]; got.Seq != 1 || got.Epoch != 3 || got.UploaderUser != sam || got.UploaderDevice != samDevice ||
+		!bytes.Equal(got.C, bytes.Repeat([]byte{1}, 32)) || !bytes.Equal(got.T, bytes.Repeat([]byte{101}, 32)) ||
+		got.RecvTS != uint64(sent) {
+		t.Fatalf("the row = %+v, want seq 1, epoch 3, sam on his device, C, T and recv_ts %d", got, sent)
+	}
+	for name, tok := range map[string]string{"the joiner's other device": laptopTok, "the sharer": samTok,
+		"a member": patTok, "a stranger": strangerTok, "the owner": x.ownerTok} {
+		if status, _ := x.fingerprints(r.RequestID, x.group, tok, ""); status != http.StatusNotFound {
+			t.Fatalf("%s reads the fingerprints: %d, want 404", name, status)
+		}
+	}
+	if status, _ := x.fingerprints(r.RequestID, x.group, "", ""); status != http.StatusUnauthorized {
+		t.Fatalf("no session reads the fingerprints: %d, want 401", status)
+	}
+	if status, _ := x.fingerprints(id.New(), x.group, miaTok, ""); status != http.StatusNotFound {
+		t.Fatalf("an unknown request: %d, want 404", status)
+	}
+	other, _, created := newChannel(t, x.env, x.cid, x.ownerTok, 0, 0, 0, "annat")
+	if created != http.StatusCreated {
+		t.Fatalf("create channel = %d", created)
+	}
+	if status, _ := x.fingerprints(r.RequestID, seedTextGroup(t, x.env, other, x.cid), miaTok, ""); status != http.StatusNotFound {
+		t.Fatalf("another channel's group: %d, want 404", status)
+	}
+	if status, _ := x.fingerprints(r.RequestID, id.New(), miaTok, ""); status != http.StatusNotFound {
+		t.Fatalf("an unknown group: %d, want 404", status)
+	}
+	if status, _ := x.Do(http.MethodGet, requestPath(r.RequestID, "fingerprints")+"?group=zz", miaTok, nil); status != http.StatusBadRequest {
+		t.Fatalf("a malformed group: %d, want 400", status)
+	}
+	if status, _ := x.Do(http.MethodGet, requestPath(r.RequestID, "fingerprints"), miaTok, nil); status != http.StatusBadRequest {
+		t.Fatalf("no group: %d, want 400", status)
+	}
+	if status, _ := x.Do(http.MethodPost, requestPath(r.RequestID, "done"), samTok, []any{uint64(10)}); status != http.StatusNoContent {
+		t.Fatalf("done = %d", status)
+	}
+	if status, rows := x.fingerprints(r.RequestID, x.group, miaTok, ""); status != http.StatusOK || len(rows) != 1 {
+		t.Fatalf("the joiner reads a done request's fingerprints: %d %+v, want 200 and the row", status, rows)
+	}
+	// A joiner who lost the channel reads nothing.
+	if err := x.Repo.PutOverwrite(t.Context(), store.OverwriteRow{ChannelID: x.ch, TargetKind: 1, TargetID: mia,
+		Deny: uint64(api.PermReadHistory)}); err != nil {
+		t.Fatalf("PutOverwrite: %v", err)
+	}
+	if status, _ := x.fingerprints(r.RequestID, x.group, miaTok, ""); status != http.StatusNotFound {
+		t.Fatalf("a joiner without read_history: %d, want 404", status)
+	}
+}
+
+// The rows stop at the channel's depth, counted back from the request (join time − depth; all for
+// the policy −1), never reach the join commit's epoch, and page by from and limit.
+func TestFingerprintsStopAtTheDepth(t *testing.T) {
+	x := newHistoryEnv(t, api.DefaultHistoryLimits())
+	if err := x.Repo.SetChannelHistoryPolicy(t.Context(), x.ch, 7, x.owner, x.Clk.Now().Unix()); err != nil {
+		t.Fatalf("SetChannelHistoryPolicy: %v", err)
+	}
+	f := x.claimedRequest()
+	day := int64(24 * 60 * 60)
+	x.print(x.group, 1, 4, f.sam, f.samDevice, f.joined-7*day-1, 0) // past the depth
+	x.print(x.group, 2, 5, f.sam, f.samDevice, f.joined-7*day, 0)   // the depth's first second
+	x.print(x.group, 3, 6, f.sam, f.samDevice, f.joined-1, 1)
+	x.print(x.group, 4, 7, f.sam, f.samDevice, f.joined, 0) // the join commit's epoch
+	x.print(x.group, 5, 8, f.sam, f.samDevice, f.joined+60, 0)
+	if status, rows := x.fingerprints(f.rid, x.group, f.miaTok, ""); status != http.StatusOK || !slices.Equal(seqsOf(rows), []uint64{2, 3}) {
+		t.Fatalf("depth 7: %d %v, want seqs 2 and 3", status, seqsOf(rows))
+	}
+	if status, rows := x.fingerprints(f.rid, x.group, f.miaTok, "from=3"); status != http.StatusOK || !slices.Equal(seqsOf(rows), []uint64{3}) {
+		t.Fatalf("from 3: %d %v, want seq 3", status, seqsOf(rows))
+	}
+	if status, rows := x.fingerprints(f.rid, x.group, f.miaTok, "limit=1"); status != http.StatusOK || !slices.Equal(seqsOf(rows), []uint64{2}) {
+		t.Fatalf("limit 1: %d %v, want seq 2", status, seqsOf(rows))
+	}
+	if err := x.Repo.SetChannelHistoryPolicy(t.Context(), x.ch, -1, x.owner, x.Clk.Now().Unix()); err != nil {
+		t.Fatalf("SetChannelHistoryPolicy: %v", err)
+	}
+	if status, rows := x.fingerprints(f.rid, x.group, f.miaTok, ""); status != http.StatusOK || !slices.Equal(seqsOf(rows), []uint64{1, 2, 3}) {
+		t.Fatalf("all: %d %v, want seqs 1 to 3", status, seqsOf(rows))
+	}
+	if err := x.Repo.SetChannelHistoryPolicy(t.Context(), x.ch, 0, x.owner, x.Clk.Now().Unix()); err != nil {
+		t.Fatalf("SetChannelHistoryPolicy: %v", err)
+	}
+	if status, _ := x.fingerprints(f.rid, x.group, f.miaTok, ""); status != http.StatusNotFound {
+		t.Fatalf("history off: %d, want 404", status)
+	}
+}
+
+// The rows are served after the ciphertext is gone: retention deleted the message, and the joiner
+// still reads its fingerprint.
+func TestFingerprintsOutliveTheCiphertext(t *testing.T) {
+	for engine, repo := range policyEngines(t) {
+		t.Run(engine, func(t *testing.T) {
+			x := newHistoryEnvOn(t, repo, api.DefaultHistoryLimits())
+			ctx := t.Context()
+			sam, samDevice, samTok := x.member("sam")
+			x.grantRole(sam, "sharers", 2, api.PermShareHistory)
+			_, phone, miaTok := x.member("mia")
+			x.Clk.Advance(time.Minute)
+			sent := x.Clk.Now().Unix() - 60
+			class := uint8(0)
+			if err := x.Repo.PutAppMessage(ctx, store.AppMessageRow{GroupID: x.group, Seq: 1, Epoch: 3, UploaderDevice: samDevice,
+				Blob: []byte("ct"), CommitmentC: bytes.Repeat([]byte{1}, 32), FrankingTag: bytes.Repeat([]byte{101}, 32),
+				Size: 2, Created: sent, FrankingKeyID: id.New(), Class: &class}); err != nil {
+				t.Fatalf("PutAppMessage: %v", err)
+			}
+			x.print(x.group, 1, 3, sam, samDevice, sent, 0)
+			x.commit(x.group, 7, phone)
+			r := x.onlyRequest()
+			if status, body := x.claim(r.RequestID, samTok); status != http.StatusOK {
+				t.Fatalf("claim = %d (%x)", status, body)
+			}
+			if _, err := x.Repo.PruneAppMessages(ctx, x.group, 1, 0, x.Clk.Now().Unix()); err != nil {
+				t.Fatalf("PruneAppMessages: %v", err)
+			}
+			if _, err := x.Repo.GetAppMessage(ctx, x.group, 1); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("the message survived retention: %v", err)
+			}
+			if status, rows := x.fingerprints(r.RequestID, x.group, miaTok, ""); status != http.StatusOK || len(rows) != 1 ||
+				rows[0].Seq != 1 || rows[0].UploaderUser != sam {
+				t.Fatalf("after retention the joiner reads %d %+v, want the message's row", status, rows)
+			}
+		})
+	}
+}
+
+// Ruling R80: a history envelope (class 2) is never shared, so its row is left out: it must not
+// read as a gap on the joiner.
+func TestFingerprintsLeaveOutHistoryEnvelopes(t *testing.T) {
+	for engine, repo := range policyEngines(t) {
+		t.Run(engine, func(t *testing.T) {
+			x := newHistoryEnvOn(t, repo, api.DefaultHistoryLimits())
+			f := x.claimedRequest()
+			x.print(x.group, 1, 3, f.sam, f.samDevice, f.joined-60, 0)
+			x.print(x.group, 2, 3, f.sam, f.samDevice, f.joined-50, 2)
+			x.print(x.group, 3, 4, f.sam, f.samDevice, f.joined-40, 1)
+			if status, rows := x.fingerprints(f.rid, x.group, f.miaTok, ""); status != http.StatusOK ||
+				!slices.Equal(seqsOf(rows), []uint64{1, 3}) {
+				t.Fatalf("the joiner reads %d %v, want seqs 1 and 3 without the history envelope", status, seqsOf(rows))
+			}
+		})
+	}
+}
+
+// ------------------------------------------------------------------ Task 21: class 2's rule
+
+// checkHistory asks the production post policy about a class-2 upload of size bytes by tok's device
+// into group, in a transaction, as the delivery service does.
+func (x *historyEnv) checkHistory(group id.ID, tok string, size uint64) error {
+	x.t.Helper()
+	ctx := x.t.Context()
+	g, err := x.Repo.GetGroup(ctx, group)
+	if err != nil {
+		x.t.Fatalf("GetGroup: %v", err)
+	}
+	s := x.sess[tok]
+	p := api.PostPolicy{Repo: x.Repo, Resolver: api.NewResolver(x.Repo), History: x.limits}
+	return x.Repo.Tx(ctx, func(tx store.Repository) error {
+		return p.CheckHistoryTx(ctx, tx, g, s.UserID, s.DeviceID, size, x.Clk.Now().Unix())
+	})
+}
+
+func wantRefused(t *testing.T, label string, err error, status int, code server.Code) {
+	t.Helper()
+	wantPolicyRefusal(t, label, err, status, code)
+}
+
+// A class-2 upload in a community channel needs share_history and a live claim by this device in
+// the channel; it spends the claim's daily volume by its measured size. In a DM or group DM it needs
+// participation and a live claim (ruling R76).
+func TestClassTwoNeedsALiveClaim(t *testing.T) {
+	for engine, repo := range policyEngines(t) {
+		t.Run(engine, func(t *testing.T) {
+			limits := api.DefaultHistoryLimits()
+			limits.ShareBytesPerDay = 1000
+			limits.ClaimSeconds = 7200
+			x := newHistoryEnvOn(t, repo, limits)
+			ctx := t.Context()
+			sam, _, samTok := x.member("sam")
+			x.grantRole(sam, "sharers", 2, api.PermShareHistory)
+			_, samLaptopTok := x.device(sam)
+			ola, _, olaTok := x.member("ola")
+			x.grantRole(ola, "sharers-too", 3, api.PermShareHistory)
+			_, _, patTok := x.member("pat")
+			_, phone, miaTok := x.member("mia")
+			x.Clk.Advance(time.Minute)
+			x.commit(x.group, 7, phone)
+			rid := x.onlyRequest().RequestID
+			for name, tok := range map[string]string{"a sharer without a claim": samTok, "a member": patTok, "the joiner": miaTok} {
+				wantRefused(t, name, x.checkHistory(x.group, tok, 10), http.StatusForbidden, server.CodeForbidden)
+			}
+			if status, body := x.claim(rid, samTok); status != http.StatusOK {
+				t.Fatalf("claim = %d (%x)", status, body)
+			}
+			if err := x.checkHistory(x.group, samTok, 400); err != nil {
+				t.Fatalf("the claimant's envelope: %v", err)
+			}
+			wantRefused(t, "the claimant's other device", x.checkHistory(x.group, samLaptopTok, 10), http.StatusForbidden, server.CodeForbidden)
+			wantRefused(t, "another sharer", x.checkHistory(x.group, olaTok, 10), http.StatusForbidden, server.CodeForbidden)
+			if u, err := x.Repo.HistoryShareUsage(ctx, x.ch, sam, 0); err != nil || u.Bytes != 400 {
+				t.Fatalf("usage = %+v, %v; want the 400 bytes measured", u, err)
+			}
+			// Past the day's volume: 429 with the wait until the claim is a day old, and nothing spent.
+			x.Clk.Advance(time.Hour)
+			err := x.checkHistory(x.group, samTok, 601)
+			wantRefused(t, "past the volume", err, http.StatusTooManyRequests, server.CodeRateLimited)
+			if u, _ := x.Repo.HistoryShareUsage(ctx, x.ch, sam, 0); u.Bytes != 400 {
+				t.Fatalf("a refused envelope spent: %d bytes", u.Bytes)
+			}
+			if err := x.checkHistory(x.group, samTok, 600); err != nil {
+				t.Fatalf("up to the volume: %v", err)
+			}
+			// A call group of the channel takes no history envelope.
+			call := seedGroupOfKind(t, x.env, x.ch, x.cid, 1)
+			wantRefused(t, "a call group", x.checkHistory(call, samTok, 1), http.StatusForbidden, server.CodeForbidden)
+			// Without share_history in the channel the claim is not enough.
+			if err := x.Repo.PutOverwrite(ctx, store.OverwriteRow{ChannelID: x.ch, TargetKind: 1, TargetID: sam,
+				Deny: uint64(api.PermShareHistory)}); err != nil {
+				t.Fatalf("PutOverwrite: %v", err)
+			}
+			wantRefused(t, "without share_history", x.checkHistory(x.group, samTok, 0), http.StatusForbidden, server.CodeForbidden)
+			// The claim lapses: refused.
+			if err := x.Repo.DeleteOverwrite(ctx, x.ch, 1, sam); err != nil {
+				t.Fatalf("DeleteOverwrite: %v", err)
+			}
+			if err := x.checkHistory(x.group, samTok, 0); err != nil {
+				t.Fatalf("share_history again: %v", err)
+			}
+			x.Clk.Advance(time.Duration(limits.ClaimSeconds) * time.Second)
+			wantRefused(t, "a lapsed claim", x.checkHistory(x.group, samTok, 0), http.StatusForbidden, server.CodeForbidden)
+
+			// A group DM: a participant with a live claim, without share_history.
+			alice, aliceTok := x.NewUser("alice")
+			bob, bobTok := x.NewUser("bob")
+			carol, carolTok := x.NewUser("carol")
+			_, daveTok := x.NewUser("dave")
+			dm, dmGroup := x.groupDM(alice, bob)
+			x.Clk.Advance(time.Minute)
+			if err := x.Repo.PutChannelMember(ctx, dm, carol, x.Clk.Now().Unix()); err != nil {
+				t.Fatalf("PutChannelMember: %v", err)
+			}
+			x.commit(dmGroup, 2, x.sess[carolTok].DeviceID)
+			var dmReq id.ID
+			for _, r := range x.requests() {
+				if r.ChannelID == dm {
+					dmReq = r.RequestID
+				}
+			}
+			wantRefused(t, "a participant without a claim", x.checkHistory(dmGroup, aliceTok, 10), http.StatusForbidden, server.CodeForbidden)
+			if status, body := x.claim(dmReq, bobTok); status != http.StatusOK {
+				t.Fatalf("a participant's claim = %d (%x)", status, body)
+			}
+			if err := x.checkHistory(dmGroup, bobTok, 10); err != nil {
+				t.Fatalf("the claimant participant's envelope: %v", err)
+			}
+			wantRefused(t, "a non-participant", x.checkHistory(dmGroup, daveTok, 10), http.StatusForbidden, server.CodeForbidden)
+			if err := x.Repo.DeleteChannelMember(ctx, dm, bob); err != nil {
+				t.Fatalf("DeleteChannelMember: %v", err)
+			}
+			wantRefused(t, "a claimant who left", x.checkHistory(dmGroup, bobTok, 10), http.StatusForbidden, server.CodeForbidden)
+		})
 	}
 }
 

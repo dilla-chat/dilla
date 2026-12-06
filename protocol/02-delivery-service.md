@@ -750,14 +750,24 @@ An application message upload names its **upload class**, the third element of
 read the envelope, so the class is what lets it enforce a channel's posting rules on end-to-end
 encrypted messages without throttling the folds. It stores the class with the message and relays
 it as the 9th element of a `GET /v1/groups/{id}/messages` row and the 7th of `message.ct`, `null`
-for a row a two-element legacy upload stored before wire version 2. A class other than the uint 0
-or 1 (a null third element included), or a body of any length but 3, is `400 E_INVALID_REQUEST`:
+for a row a two-element legacy upload stored before wire version 2. A class other than the uint 0,
+1 or 2 (a null third element included), or a body of any length but 3, is `400 E_INVALID_REQUEST`:
 the two-element body is refused, and so is every other length. A client reads a row of eight
 elements and a `message.ct` of six, from an instance before the class, as carrying a null class; a
 class other than 0, 1 or null is a shape error (`E_FRAME_SHAPE` for the frame).
-Class **2** is reserved for a history envelope (Part C wave 4): since migration 00061 (wire 7) the
-store admits it and a wire-7 client reads it, while this route still refuses it until history
-requests ship.
+Class **2** is a history envelope (Part C wave 4, envelope type 7, `06` § History bundle): since
+migration 00061 (wire 7) the store admits it and a wire-7 client reads it, and the route takes it
+from the device holding a **live claim** on a history request in the group's channel (`09` §
+History). Only a text group of a live text channel, DM or group DM takes one, never from a bot nor
+from a member under a timeout. The uploader must be able to answer the channel's requests:
+`share_history` (and `view_channel`) in a community channel, participation in a DM or group DM;
+and this device must be the claimant of a request in the channel whose claim has not lapsed.
+Anything else is `403 E_FORBIDDEN`. A class-2 upload is never checked for `send_messages` nor
+slowed and never raises the slow-mode mark. Its size, the bytes of the `private_message` the
+instance stores, spends the claim's daily volume (`history.share_bytes_per_day`, `09` § History):
+past it, `429 E_RATE_LIMITED` with `retry_after_ms` until the sharer's oldest counted claim in
+the channel is a day old, and nothing is stored or spent. Its fingerprint row carries the class,
+and the history fingerprint route leaves it out (`09` § History).
 
 The host's two rules apply to text groups of community channels only; direct messages, group DMs
 and call groups are unchecked. They are decided under the group's lock, after the current-leaf
@@ -1006,7 +1016,8 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
     makes newer messages expire before older ones), so a high-water raised to an expired `seq`
     would stand above messages that still exist and refuse a catch-up the instance can serve. A
     catch-up across an archivally deleted message simply does not return it. Neither half, nor a
-    delete, removes a message's **fingerprint row** `(seq, epoch, uploader_device, C, T, recv_ts)`:
+    delete, removes a message's **fingerprint row** `(seq, epoch, uploader_user, uploader_device, C,
+    T, recv_ts)`:
     the instance writes it with the upload of every message in a text group whose channel (a text
     channel, DM or group DM) is live, and keeps it until that channel is removed (§ Retention).
 11. **Restore.** `dillad restore` bumps the instance `generation`; every group becomes
@@ -1288,9 +1299,12 @@ indefinite) and never the 30-day window, because a device restoring an archive n
 far older than that.
 
 Fingerprint rows: with each message in a text group whose channel is live, the instance stores
-the message's fingerprint row, `(seq, epoch, uploader_device, C, T, recv_ts)` and the id of the
-franking key `T` was made under: about 150 bytes of data a message, 200 to 300 bytes on disk with
-its indexes, and no content. It outlives the ciphertext. Neither retention half nor a delete
+the message's fingerprint row, `(seq, epoch, uploader_user, uploader_device, C, T, recv_ts)`, the
+upload class and the id of the franking key `T` was made under: about 170 bytes of data a message,
+200 to 300 bytes on disk with its indexes, and no content. `uploader_user` is the user of the
+session the instance saw upload the message, recorded at the upload, so it survives the device's
+deletion (rows stored before Part C wave 4 Task 21 took their device's user at migration 00061, or
+the all-zero id when the device was already gone). It outlives the ciphertext. Neither retention half nor a delete
 (`DELETE /v1/groups/{id}/messages/{seq}`) touches it; it is kept until the channel is removed (deleted, or its community deleted), and goes with it.
 A newcomer's shared history is checked against these rows after the ciphertext has expired.
 

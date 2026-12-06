@@ -614,7 +614,7 @@ func TestAnUploadOfAnyOtherShapeIsRefused(t *testing.T) {
 	}{
 		{"one element", []any{epoch}, ""},
 		{"four elements", []any{epoch, pm, uint64(0), uint64(0)}, ""},
-		{"class 2", []any{epoch, pm, uint64(2)}, "class must be 0 or 1"},
+		{"class 3", []any{epoch, pm, uint64(3)}, "class must be 0, 1 or 2"},
 		{"a text class", []any{epoch, pm, "0"}, ""},
 		// SB1 fix round 1: the wire is uint 0 or 1; a null third element is not a legacy upload.
 		{"a null class", []any{epoch, pm, nil}, ""},
@@ -632,6 +632,14 @@ func TestAnUploadOfAnyOtherShapeIsRefused(t *testing.T) {
 	}
 	if got := policy.take(); len(got) != 0 {
 		t.Fatalf("a refused shape reached the policy %d times", len(got))
+	}
+	// Class 2 (a history envelope, Part C wave 4 Task 21) passes the route; a delivery service whose
+	// post policy has no history rule refuses it, fail closed, and never asks the post rule.
+	if res := h.post(t, member, []any{epoch, pm, uint64(2)}); res.Code != http.StatusForbidden || errorCode(t, res) != "E_FORBIDDEN" {
+		t.Fatalf("class 2 without a history rule: %d %s, want 403 E_FORBIDDEN", res.Code, res.Body.String())
+	}
+	if got := policy.take(); len(got) != 0 {
+		t.Fatalf("class 2 reached the post rule %d times", len(got))
 	}
 	// Control: the well-formed three-element body is accepted.
 	if res := h.post(t, member, []any{epoch, pm, uint64(0)}); res.Code != http.StatusOK {

@@ -3,6 +3,7 @@ package api_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -791,5 +792,206 @@ func TestAnotherUsersPutIntoAnotherChannelIsTheirOwnReference(t *testing.T) {
 	}
 	if status, body := e.Do(http.MethodPost, blobURL(other, sum[:])+"/confirm", peer, nil); status != http.StatusNoContent {
 		t.Fatalf("their confirm = %d %s, want 204", status, e.ErrCode(body))
+	}
+}
+
+// ------------------------------------------------------------------ Task 21: history blobs
+
+// historyBlobEnv is historyEnv with the blob routes mounted over a blob store, built with limits.
+func historyBlobEnv(t *testing.T, limits api.HistoryLimits) *historyEnv {
+	t.Helper()
+	x := newHistoryEnv(t, limits)
+	bs, err := blob.Open(t.TempDir(), "fs")
+	if err != nil {
+		t.Fatalf("blob.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = bs.Close() })
+	api.NewBlobs(x.Repo, bs, api.NewResolver(x.Repo), config.Default().Blobs, x.Clk, slog.New(slog.DiscardHandler)).
+		WithHistory(limits).Register(x.Mux)
+	x.Blobs = bs
+	return x
+}
+
+func historyBlobURL(ch id.ID, sum []byte, rid id.ID) string {
+	return "/v1/channels/" + ch.String() + "/history-blobs/" + hex.EncodeToString(sum) + "?request=" + rid.String()
+}
+
+// putHistoryPart PUTs part as a history blob of request rid in ch, as tok.
+func (x *historyEnv) putHistoryPart(ch, rid id.ID, tok string, part []byte) (int, []byte) {
+	x.t.Helper()
+	sum := sha256.Sum256(part)
+	return x.DoRaw(http.MethodPut, historyBlobURL(ch, sum[:], rid), tok, "application/octet-stream", part)
+}
+
+// randomPart is n bytes no other part shares.
+func randomPart(t *testing.T, n int) []byte {
+	t.Helper()
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+	return b
+}
+
+// Only the device holding a live claim on the request, in the request's channel, with
+// share_history there, stores a history blob; anyone else is refused before the body is read and
+// nothing is stored. The reference is confirmed, counts toward no attachment quota, and the joiner
+// reads it through the attachment GET. A re-PUT of the same part is 200 and spends nothing again.
+func TestAHistoryBlobNeedsTheClaim(t *testing.T) {
+	x := historyBlobEnv(t, api.DefaultHistoryLimits())
+	ctx := t.Context()
+	f := x.claimedRequest()
+	_, samLaptopTok := x.device(f.sam)
+	ola, _, olaTok := x.member("ola")
+	x.grantRole(ola, "sharers-too", 3, api.PermShareHistory)
+	_, _, patTok := x.member("pat")
+	other, _, status := newChannel(t, x.env, x.cid, x.ownerTok, 0, 0, 0, "annat")
+	if status != http.StatusCreated {
+		t.Fatalf("create channel = %d", status)
+	}
+	part := []byte("a sealed history bundle part")
+	sum := sha256.Sum256(part)
+	bare := "/v1/channels/" + x.ch.String() + "/history-blobs/" + hex.EncodeToString(sum[:])
+	refused := []struct {
+		name   string
+		tok    string
+		url    string
+		status int
+	}{
+		{"no request", f.samTok, bare, http.StatusBadRequest},
+		{"a malformed request", f.samTok, bare + "?request=zz", http.StatusBadRequest},
+		{"an unknown request", f.samTok, historyBlobURL(x.ch, sum[:], id.New()), http.StatusForbidden},
+		{"another channel", f.samTok, historyBlobURL(other, sum[:], f.rid), http.StatusForbidden},
+		{"the claimant's other device", samLaptopTok, historyBlobURL(x.ch, sum[:], f.rid), http.StatusForbidden},
+		{"another sharer", olaTok, historyBlobURL(x.ch, sum[:], f.rid), http.StatusForbidden},
+		{"a member", patTok, historyBlobURL(x.ch, sum[:], f.rid), http.StatusForbidden},
+		{"the joiner", f.miaTok, historyBlobURL(x.ch, sum[:], f.rid), http.StatusForbidden},
+		{"no session", "", historyBlobURL(x.ch, sum[:], f.rid), http.StatusUnauthorized},
+	}
+	for _, c := range refused {
+		if status, body := x.DoRaw(http.MethodPut, c.url, c.tok, "application/octet-stream", part); status != c.status {
+			t.Fatalf("%s: PUT = %d (%s), want %d", c.name, status, x.ErrCode(body), c.status)
+		}
+	}
+	if _, err := x.Repo.GetBlob(ctx, sum[:]); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("a refused PUT stored the bytes: %v", err)
+	}
+	status, body := x.putHistoryPart(x.ch, f.rid, f.samTok, part)
+	if status != http.StatusCreated {
+		t.Fatalf("the claimant's PUT = %d (%s), want 201", status, x.ErrCode(body))
+	}
+	var answer []any
+	mustUnmarshal(t, body, &answer)
+	if len(answer) != 2 || !bytes.Equal(answer[0].([]byte), sum[:]) || answer[1] != uint64(len(part)) {
+		t.Fatalf("the answer = %v, want [blob_id, %d]", answer, len(part))
+	}
+	ref, err := x.Repo.GetBlobRef(ctx, sum[:], x.ch)
+	if err != nil || !ref.Confirmed || ref.UploaderDevice != f.samDevice {
+		t.Fatalf("the reference = %+v, %v; want sam's, confirmed", ref, err)
+	}
+	if used, err := x.Repo.UserBlobBytes(ctx, f.sam); err != nil || used != 0 {
+		t.Fatalf("sam's attachment quota holds %d bytes (%v), want 0", used, err)
+	}
+	if u, err := x.Repo.HistoryShareUsage(ctx, x.ch, f.sam, 0); err != nil || u.Bytes != int64(len(part)) {
+		t.Fatalf("sam's history volume = %+v, %v; want the %d bytes stored", u, err, len(part))
+	}
+	get := x.Request(t, http.MethodGet, blobURL(x.ch, sum[:]), f.miaTok, nil, nil)
+	got, _ := io.ReadAll(get.Body)
+	_ = get.Body.Close()
+	if get.StatusCode != http.StatusOK || !bytes.Equal(got, part) {
+		t.Fatalf("the joiner's GET = %d, %d bytes", get.StatusCode, len(got))
+	}
+	if status, _ := x.putHistoryPart(x.ch, f.rid, f.samTok, part); status != http.StatusOK {
+		t.Fatalf("a re-PUT = %d, want 200", status)
+	}
+	if u, _ := x.Repo.HistoryShareUsage(ctx, x.ch, f.sam, 0); u.Bytes != int64(len(part)) {
+		t.Fatalf("a re-PUT spent again: %d bytes", u.Bytes)
+	}
+	// Bytes an attachment already references in the channel are not a history part.
+	attachment := []byte("an attachment, not a history part")
+	asum := sha256.Sum256(attachment)
+	if status, _ := x.DoRaw(http.MethodPut, blobURL(x.ch, asum[:]), f.samTok, "application/octet-stream", attachment); status != http.StatusCreated {
+		t.Fatalf("attachment PUT = %d", status)
+	}
+	if status, body := x.putHistoryPart(x.ch, f.rid, f.samTok, attachment); status != http.StatusConflict {
+		t.Fatalf("a history PUT of an attachment's bytes = %d (%s), want 409", status, x.ErrCode(body))
+	}
+	// The claim lapses: refused.
+	x.Clk.Advance(time.Duration(x.limits.ClaimSeconds) * time.Second)
+	if status, _ := x.putHistoryPart(x.ch, f.rid, f.samTok, randomPart(t, 10)); status != http.StatusForbidden {
+		t.Fatalf("a PUT under a lapsed claim = %d, want 403", status)
+	}
+}
+
+// A history blob's reference expires 30 days after it was stored: the sweeper keeps it a second
+// before and drops it at the 30th day, and the joiner's GET is then 404. The pending sweep, a day
+// on, never touches it.
+func TestAHistoryBlobExpiresAfterThirtyDays(t *testing.T) {
+	x := historyBlobEnv(t, api.DefaultHistoryLimits())
+	ctx := t.Context()
+	f := x.claimedRequest()
+	part := randomPart(t, 64)
+	sum := sha256.Sum256(part)
+	if status, body := x.putHistoryPart(x.ch, f.rid, f.samTok, part); status != http.StatusCreated {
+		t.Fatalf("PUT = %d (%s)", status, x.ErrCode(body))
+	}
+	sweep := func(d time.Duration) {
+		t.Helper()
+		x.Clk.Advance(d)
+		sw := blob.NewSweeper(x.Repo, x.Blobs, x.Clk, 24*time.Hour, 24*time.Hour, time.Hour, slog.New(slog.DiscardHandler))
+		if _, err := sw.SweepOnce(ctx); err != nil {
+			t.Fatalf("SweepOnce: %v", err)
+		}
+	}
+	read := func() int {
+		t.Helper()
+		resp := x.Request(t, http.MethodGet, blobURL(x.ch, sum[:]), f.miaTok, nil, nil)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	sweep(30*24*time.Hour - time.Second)
+	if _, err := x.Repo.GetBlobRef(ctx, sum[:], x.ch); err != nil {
+		t.Fatalf("the reference went before 30 days: %v", err)
+	}
+	if status := read(); status != http.StatusOK {
+		t.Fatalf("GET a second before 30 days = %d, want 200", status)
+	}
+	sweep(time.Second)
+	if _, err := x.Repo.GetBlobRef(ctx, sum[:], x.ch); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the reference after 30 days: %v, want gone", err)
+	}
+	if status := read(); status != http.StatusNotFound {
+		t.Fatalf("GET after 30 days = %d, want 404", status)
+	}
+}
+
+// A history blob spends the claim's daily volume by the bytes the instance stored: a part that
+// would pass history.share_bytes_per_day is 429 and nothing is spent or referenced.
+func TestAHistoryBlobSpendsTheMeasuredVolume(t *testing.T) {
+	limits := api.DefaultHistoryLimits()
+	limits.ShareBytesPerDay = 1000
+	x := historyBlobEnv(t, limits)
+	ctx := t.Context()
+	f := x.claimedRequest()
+	if status, body := x.putHistoryPart(x.ch, f.rid, f.samTok, randomPart(t, 600)); status != http.StatusCreated {
+		t.Fatalf("600 bytes = %d (%s)", status, x.ErrCode(body))
+	}
+	over := randomPart(t, 401)
+	osum := sha256.Sum256(over)
+	status, body := x.putHistoryPart(x.ch, f.rid, f.samTok, over)
+	if status != http.StatusTooManyRequests || x.ErrCode(body) != "E_RATE_LIMITED" {
+		t.Fatalf("401 more bytes = %d %s, want 429 E_RATE_LIMITED", status, x.ErrCode(body))
+	}
+	if _, err := x.Repo.GetBlobRef(ctx, osum[:], x.ch); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the refused part left a reference: %v", err)
+	}
+	if status, body := x.putHistoryPart(x.ch, f.rid, f.samTok, randomPart(t, 400)); status != http.StatusCreated {
+		t.Fatalf("400 more bytes = %d (%s)", status, x.ErrCode(body))
+	}
+	if u, err := x.Repo.HistoryShareUsage(ctx, x.ch, f.sam, 0); err != nil || u.Bytes != 1000 {
+		t.Fatalf("usage = %+v, %v; want 1000 bytes", u, err)
+	}
+	if status, _ := x.putHistoryPart(x.ch, f.rid, f.samTok, randomPart(t, 1)); status != http.StatusTooManyRequests {
+		t.Fatalf("a byte past the volume = %d, want 429", status)
 	}
 }

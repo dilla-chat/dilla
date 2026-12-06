@@ -36,9 +36,26 @@ type HistoryRequests interface {
 	// earliest of their expiries (0 with none).
 	CountLiveHistoryClaims(ctx context.Context, channelID id.ID, now int64) (int64, int64, error)
 	// HistoryShareUsage is what user claimed in the channel since `since`: how many claims it took
-	// (history_claims, so a claim that lapsed still counts), the bytes of its done requests whose
-	// claim was taken then or later, and the oldest counted claim.
+	// (history_claims, so a claim that lapsed still counts), the bytes charged to those claims
+	// (ChargeHistoryClaim: what the instance measured, never a size a client reported), and the
+	// oldest counted claim.
 	HistoryShareUsage(ctx context.Context, channelID, user id.ID, since int64) (HistoryShareUsage, error)
+	// ChargeHistoryClaim adds bytes to the record of the claim the device took on the request at
+	// `claimed` (Task 21), and answers whether that record exists.
+	ChargeHistoryClaim(ctx context.Context, requestID, device id.ID, claimed int64, bytes uint64) (bool, error)
+	// GetLiveHistoryClaim answers the device's oldest claimed request in the channel whose claim has
+	// not lapsed at now (Task 21); ErrNotFound when it holds none.
+	GetLiveHistoryClaim(ctx context.Context, channelID, device id.ID, now int64) (HistoryRequestRow, error)
+	// PutHistoryBlobRef writes a history bundle part's reference (Task 21): confirmed, expiring at
+	// expires, made by device. It answers false, writing nothing, when the channel already holds a
+	// reference to the blob.
+	PutHistoryBlobRef(ctx context.Context, blobID []byte, channelID, device id.ID, created, expires int64) (bool, error)
+	// GetBlobRefHistoryExpires answers when the channel's reference to the blob expires as a history
+	// blob's, nil for an attachment's; ErrNotFound with no reference.
+	GetBlobRefHistoryExpires(ctx context.Context, blobID []byte, channelID id.ID) (*int64, error)
+	// ListExpiredHistoryBlobRefs is at most limit history blob references that expired at or before
+	// now, the oldest expiry first: what the blob sweeper drops.
+	ListExpiredHistoryBlobRefs(ctx context.Context, now int64, limit int32) ([]BlobRefRow, error)
 	// LockHistoryChannel serialises the claims of one channel for the rest of the transaction: the
 	// claim's limit checks and its write are one step. It needs a transaction (SQLite's is BEGIN
 	// IMMEDIATE already, so there it only checks that).

@@ -30,15 +30,16 @@ type UploadResult struct {
 // Upload is invariant 8. The order is fixed: size, then a closed group, then the freeze, then the
 // current-leaf check, then the post policy, then the commitment, then the tag.
 //
-// class is the upload class (web3.7 SB1, protocol/02 § Upload class): 0 a post, 1 anything else.
-// Every upload names one (web3.8 S1: the two-element legacy body is refused at the route). It is
-// stored on the row and relayed as message.ct's 7th element; the post policy, when one is set,
-// decides every upload by it.
+// class is the upload class (web3.7 SB1, protocol/02 § Upload class): 0 a post, 1 anything else,
+// 2 a history envelope (Part C wave 4, Task 21). Every upload names one (web3.8 S1: the two-element
+// legacy body is refused at the route). It is stored on the row and relayed as message.ct's 7th
+// element; the post policy, when one is set, decides classes 0 and 1 by it, and its history rule
+// (HistoryEnvelopePolicy) decides class 2, which nothing else may take.
 func (d *DS) Upload(ctx context.Context, s Session, groupID id.ID, epoch uint64, pm []byte, class uint8) (UploadResult, error) {
-	// The class set is 0 and 1 (protocol/02 § Upload class). The route refuses anything else at
+	// The class set is 0, 1 and 2 (protocol/02 § Upload class). The route refuses anything else at
 	// decode; this keeps the service from relying on it (S1 fix round 1, m4), with the route's text.
-	if class > 1 {
-		return UploadResult{}, errInvalid("class must be 0 or 1")
+	if class > 2 {
+		return UploadResult{}, errInvalid("class must be 0, 1 or 2")
 	}
 	if len(pm) > d.opts.Policy.MaxCiphertextBytes {
 		return UploadResult{}, errTooLarge(len(pm), d.opts.Policy.MaxCiphertextBytes)
@@ -119,7 +120,17 @@ func (d *DS) Upload(ctx context.Context, s Session, groupID id.ID, epoch uint64,
 			return err
 		}
 		recvAt := d.now()
-		if policy, ok := d.opts.PostPolicy.(TransactionalPostPolicy); ok {
+		if class == 2 {
+			// A history envelope (Task 21): only the history rule decides it, and without one it is
+			// refused. It is never checked for send_messages nor slowed.
+			policy, ok := d.opts.PostPolicy.(HistoryEnvelopePolicy)
+			if !ok {
+				return errForbidden("this instance takes no history envelope")
+			}
+			if err := policy.CheckHistoryTx(ctx, tx, row, s.UserID, s.DeviceID, uint64(len(pm)), recvAt); err != nil {
+				return err
+			}
+		} else if policy, ok := d.opts.PostPolicy.(TransactionalPostPolicy); ok {
 			if err := policy.CheckTx(ctx, tx, row, s.UserID, class, recvAt); err != nil {
 				return err
 			}
@@ -173,7 +184,9 @@ func (d *DS) Upload(ctx context.Context, s Session, groupID id.ID, epoch uint64,
 		}
 		// The fingerprint row (Part C wave 1, protocol/02 § Retention): (seq, epoch, uploader, C, T,
 		// recv_ts), kept past the ciphertext until the channel is removed. Only a text group whose
-		// channel is live writes one; a call or pairing group has no channel to keep it with.
+		// channel is live writes one; a call or pairing group has no channel to keep it with. It
+		// names the uploading session's user (ruling R78), the instance's word on the sender, and the
+		// class, so the history route can leave history envelopes out (ruling R80).
 		if row.Kind == groupKindText {
 			if err := d.putFingerprint(ctx, tx, store.FingerprintRow{
 				GroupID:        groupID,
@@ -185,6 +198,8 @@ func (d *DS) Upload(ctx context.Context, s Session, groupID id.ID, epoch uint64,
 				FrankingTag:    tag,
 				RecvTS:         int64(recvTS), //nolint:gosec // G115: a unix second, far below 2^63
 				FrankingKeyID:  d.opts.Keys.FrankingKeyID,
+				UploaderUser:   s.UserID,
+				Class:          &class,
 			}); err != nil {
 				return err
 			}

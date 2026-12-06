@@ -12,6 +12,33 @@ import (
 	id "github.com/dilla-chat/dilla/internal/id"
 )
 
+const chargeHistoryClaim = `-- name: ChargeHistoryClaim :execrows
+UPDATE history_claims SET bytes = bytes + ?1
+WHERE request_id = ?2 AND claimant_device = ?3
+  AND claimed = ?4
+`
+
+type ChargeHistoryClaimParams struct {
+	Spent          int64
+	RequestID      id.ID
+	ClaimantDevice id.ID
+	Claimed        int64
+}
+
+// Task 21: adds bytes the instance stored under a claim to the claim's record.
+func (q *Queries) ChargeHistoryClaim(ctx context.Context, arg ChargeHistoryClaimParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, chargeHistoryClaim,
+		arg.Spent,
+		arg.RequestID,
+		arg.ClaimantDevice,
+		arg.Claimed,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const claimHistoryRequest = `-- name: ClaimHistoryRequest :execrows
 UPDATE history_requests
 SET state = 1, claimant_user = ?1, claimant_device = ?2,
@@ -158,6 +185,23 @@ func (q *Queries) FinishHistoryRequest(ctx context.Context, arg FinishHistoryReq
 	return result.RowsAffected()
 }
 
+const getBlobRefHistoryExpires = `-- name: GetBlobRefHistoryExpires :one
+SELECT history_expires FROM blob_refs WHERE blob_id = ?1 AND channel_id = ?2
+`
+
+type GetBlobRefHistoryExpiresParams struct {
+	BlobID    []byte
+	ChannelID id.ID
+}
+
+// Task 21: when a reference expires as a history blob's; NULL for an attachment's.
+func (q *Queries) GetBlobRefHistoryExpires(ctx context.Context, arg GetBlobRefHistoryExpiresParams) (sql.NullInt64, error) {
+	row := q.db.QueryRowContext(ctx, getBlobRefHistoryExpires, arg.BlobID, arg.ChannelID)
+	var history_expires sql.NullInt64
+	err := row.Scan(&history_expires)
+	return history_expires, err
+}
+
 const getChannelMemberAdded = `-- name: GetChannelMemberAdded :one
 SELECT added FROM channel_members WHERE channel_id = ?1 AND user_id = ?2
 `
@@ -204,13 +248,49 @@ func (q *Queries) GetHistoryRequest(ctx context.Context, arg GetHistoryRequestPa
 	return i, err
 }
 
+const getLiveHistoryClaim = `-- name: GetLiveHistoryClaim :one
+SELECT request_id, channel_id, group_id, joiner_user, joiner_device, join_epoch, membership_added, created, state, claimant_user, claimant_device, claim_expires, claimed, parts_bytes FROM history_requests
+WHERE channel_id = ?1 AND claimant_device = ?2 AND state = 1
+  AND claim_expires > ?3
+ORDER BY claimed, request_id LIMIT 1
+`
+
+type GetLiveHistoryClaimParams struct {
+	ChannelID      id.ID
+	ClaimantDevice *id.ID
+	Now            sql.NullInt64
+}
+
+// Task 21: the device's oldest claim in the channel that has not lapsed at now.
+func (q *Queries) GetLiveHistoryClaim(ctx context.Context, arg GetLiveHistoryClaimParams) (HistoryRequests, error) {
+	row := q.db.QueryRowContext(ctx, getLiveHistoryClaim, arg.ChannelID, arg.ClaimantDevice, arg.Now)
+	var i HistoryRequests
+	err := row.Scan(
+		&i.RequestID,
+		&i.ChannelID,
+		&i.GroupID,
+		&i.JoinerUser,
+		&i.JoinerDevice,
+		&i.JoinEpoch,
+		&i.MembershipAdded,
+		&i.Created,
+		&i.State,
+		&i.ClaimantUser,
+		&i.ClaimantDevice,
+		&i.ClaimExpires,
+		&i.Claimed,
+		&i.PartsBytes,
+	)
+	return i, err
+}
+
 const historyShareUsage = `-- name: HistoryShareUsage :one
 SELECT CAST((SELECT COUNT(*) FROM history_claims c
              WHERE c.channel_id = ?1 AND c.claimant_user = ?2
                AND c.claimed >= ?3) AS INTEGER) AS shares,
-       CAST((SELECT COALESCE(SUM(r.parts_bytes), 0) FROM history_requests r
-             WHERE r.channel_id = ?1 AND r.claimant_user = ?2
-               AND r.state = 2 AND r.claimed >= ?3) AS INTEGER) AS bytes,
+       CAST((SELECT COALESCE(SUM(c.bytes), 0) FROM history_claims c
+             WHERE c.channel_id = ?1 AND c.claimant_user = ?2
+               AND c.claimed >= ?3) AS INTEGER) AS bytes,
        CAST((SELECT COALESCE(MIN(c.claimed), 0) FROM history_claims c
              WHERE c.channel_id = ?1 AND c.claimant_user = ?2
                AND c.claimed >= ?3) AS INTEGER) AS oldest
@@ -228,11 +308,67 @@ type HistoryShareUsageRow struct {
 	Oldest int64
 }
 
+// Task 21: the bytes are what the instance measured and charged to the claims (history_claims.bytes),
+// never the parts_bytes a claimant reported done.
 func (q *Queries) HistoryShareUsage(ctx context.Context, arg HistoryShareUsageParams) (HistoryShareUsageRow, error) {
 	row := q.db.QueryRowContext(ctx, historyShareUsage, arg.ChannelID, arg.ClaimantUser, arg.Since)
 	var i HistoryShareUsageRow
 	err := row.Scan(&i.Shares, &i.Bytes, &i.Oldest)
 	return i, err
+}
+
+const listExpiredHistoryBlobRefs = `-- name: ListExpiredHistoryBlobRefs :many
+SELECT blob_refs.blob_id, blob_refs.channel_id, blob_refs.uploader_device, blob_refs.mime,
+       blob_refs.created, blob_refs.confirmed
+FROM blob_refs
+WHERE blob_refs.history_expires IS NOT NULL AND blob_refs.history_expires <= CAST(?1 AS INTEGER)
+ORDER BY blob_refs.history_expires, blob_refs.channel_id, blob_refs.blob_id
+LIMIT ?2
+`
+
+type ListExpiredHistoryBlobRefsParams struct {
+	Now     int64
+	MaxRows int64
+}
+
+type ListExpiredHistoryBlobRefsRow struct {
+	BlobID         []byte
+	ChannelID      id.ID
+	UploaderDevice id.ID
+	Mime           string
+	Created        int64
+	Confirmed      int64
+}
+
+// Task 21: the history blob references that expired at or before now, the oldest expiry first.
+func (q *Queries) ListExpiredHistoryBlobRefs(ctx context.Context, arg ListExpiredHistoryBlobRefsParams) ([]ListExpiredHistoryBlobRefsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listExpiredHistoryBlobRefs, arg.Now, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListExpiredHistoryBlobRefsRow{}
+	for rows.Next() {
+		var i ListExpiredHistoryBlobRefsRow
+		if err := rows.Scan(
+			&i.BlobID,
+			&i.ChannelID,
+			&i.UploaderDevice,
+			&i.Mime,
+			&i.Created,
+			&i.Confirmed,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listJoinHistoryRequests = `-- name: ListJoinHistoryRequests :many
@@ -393,6 +529,37 @@ type PruneHistoryClaimsParams struct {
 
 func (q *Queries) PruneHistoryClaims(ctx context.Context, arg PruneHistoryClaimsParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, pruneHistoryClaims, arg.Before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const putHistoryBlobRef = `-- name: PutHistoryBlobRef :execrows
+INSERT INTO blob_refs (blob_id, channel_id, uploader_device, mime, created, confirmed, history_expires)
+VALUES (?1, ?2, ?3, '', ?4, 1,
+        CAST(?5 AS INTEGER))
+ON CONFLICT (blob_id, channel_id) DO NOTHING
+`
+
+type PutHistoryBlobRefParams struct {
+	BlobID         []byte
+	ChannelID      id.ID
+	UploaderDevice id.ID
+	Created        int64
+	HistoryExpires int64
+}
+
+// Task 21: a history bundle part's reference, confirmed, expiring at history_expires. A repeat
+// keeps the first row, whatever it is.
+func (q *Queries) PutHistoryBlobRef(ctx context.Context, arg PutHistoryBlobRefParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, putHistoryBlobRef,
+		arg.BlobID,
+		arg.ChannelID,
+		arg.UploaderDevice,
+		arg.Created,
+		arg.HistoryExpires,
+	)
 	if err != nil {
 		return 0, err
 	}

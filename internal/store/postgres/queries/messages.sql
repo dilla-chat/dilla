@@ -26,15 +26,25 @@ SET last_post_at = GREATEST(slowmode_marks.last_post_at, excluded.last_post_at);
 -- name: PutFingerprint :exec
 -- Part C wave 1 (053_history_prereqs.sql): a message's fingerprint row, written in the upload's own
 -- transaction beside its mls_app_messages row. It outlives the ciphertext: neither a tombstone nor
--- a retention prune touches it, only the channel's removal.
+-- a retention prune touches it, only the channel's removal. Part C wave 4 (Task 21): it names the
+-- uploading session's user and the upload's class too.
 INSERT INTO message_fingerprints (group_id, seq, channel_id, epoch, uploader_device, commitment_c,
-                                  franking_tag, recv_ts, franking_key_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
+                                  franking_tag, recv_ts, franking_key_id, uploader_user, class)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11);
 
 -- name: ListFingerprints :many
 -- A group's fingerprint rows from from_seq on, received at or after since, oldest first.
 SELECT * FROM message_fingerprints
  WHERE group_id = sqlc.arg(group_id) AND seq >= sqlc.arg(from_seq) AND recv_ts >= sqlc.arg(since)
+ORDER BY seq LIMIT sqlc.arg(max_rows)::bigint;
+
+-- name: ListHistoryFingerprints :many
+-- Part C wave 4 (Task 21): what the history fingerprint route serves of a group, its rows from
+-- from_seq on, received at or after since, in an epoch below below_epoch, oldest first, and never a
+-- history envelope's (class 2, ruling R80).
+SELECT * FROM message_fingerprints
+ WHERE group_id = sqlc.arg(group_id) AND seq >= sqlc.arg(from_seq) AND recv_ts >= sqlc.arg(since)
+   AND epoch < sqlc.arg(below_epoch) AND (class IS NULL OR class <> 2)
 ORDER BY seq LIMIT sqlc.arg(max_rows)::bigint;
 
 -- name: DeleteChannelFingerprints :exec

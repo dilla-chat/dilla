@@ -222,8 +222,19 @@ func (s *Sweeper) expireReferences(ctx context.Context, now int64) error {
 			}
 		}
 	}
-	if n := len(gone) + expired + pending; n > 0 {
-		s.log.Info("blob references expired", "channel_deleted", len(gone), "retention", expired, "pending", pending)
+	// A history bundle part's reference lives 30 days (Part C wave 4 Task 21, protocol/09 § Blobs).
+	history, err := s.repo.ListExpiredHistoryBlobRefs(ctx, now, sweepBatch)
+	if err != nil {
+		return err
+	}
+	for _, ref := range history {
+		if err := s.dropReference(ctx, ref, now, "history"); err != nil {
+			return err
+		}
+	}
+	if n := len(gone) + expired + pending + len(history); n > 0 {
+		s.log.Info("blob references expired", "channel_deleted", len(gone), "retention", expired, "pending", pending,
+			"history", len(history))
 	}
 	return nil
 }

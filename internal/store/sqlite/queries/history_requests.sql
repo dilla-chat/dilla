@@ -40,12 +40,14 @@ FROM history_requests
 WHERE channel_id = sqlc.arg(channel_id) AND state = 1 AND claim_expires > sqlc.arg(now);
 
 -- name: HistoryShareUsage :one
+-- Task 21: the bytes are what the instance measured and charged to the claims (history_claims.bytes),
+-- never the parts_bytes a claimant reported done.
 SELECT CAST((SELECT COUNT(*) FROM history_claims c
              WHERE c.channel_id = sqlc.arg(channel_id) AND c.claimant_user = sqlc.arg(claimant_user)
                AND c.claimed >= sqlc.arg(since)) AS INTEGER) AS shares,
-       CAST((SELECT COALESCE(SUM(r.parts_bytes), 0) FROM history_requests r
-             WHERE r.channel_id = sqlc.arg(channel_id) AND r.claimant_user = sqlc.arg(claimant_user)
-               AND r.state = 2 AND r.claimed >= sqlc.arg(since)) AS INTEGER) AS bytes,
+       CAST((SELECT COALESCE(SUM(c.bytes), 0) FROM history_claims c
+             WHERE c.channel_id = sqlc.arg(channel_id) AND c.claimant_user = sqlc.arg(claimant_user)
+               AND c.claimed >= sqlc.arg(since)) AS INTEGER) AS bytes,
        CAST((SELECT COALESCE(MIN(c.claimed), 0) FROM history_claims c
              WHERE c.channel_id = sqlc.arg(channel_id) AND c.claimant_user = sqlc.arg(claimant_user)
                AND c.claimed >= sqlc.arg(since)) AS INTEGER) AS oldest;
@@ -53,6 +55,40 @@ SELECT CAST((SELECT COUNT(*) FROM history_claims c
 -- name: PutHistoryClaim :exec
 INSERT INTO history_claims (request_id, channel_id, claimant_user, claimant_device, claimed)
 VALUES (sqlc.arg(request_id), sqlc.arg(channel_id), sqlc.arg(claimant_user), sqlc.arg(claimant_device), sqlc.arg(claimed));
+
+-- name: ChargeHistoryClaim :execrows
+-- Task 21: adds bytes the instance stored under a claim to the claim's record.
+UPDATE history_claims SET bytes = bytes + sqlc.arg(spent)
+WHERE request_id = sqlc.arg(request_id) AND claimant_device = sqlc.arg(claimant_device)
+  AND claimed = sqlc.arg(claimed);
+
+-- name: GetLiveHistoryClaim :one
+-- Task 21: the device's oldest claim in the channel that has not lapsed at now.
+SELECT * FROM history_requests
+WHERE channel_id = sqlc.arg(channel_id) AND claimant_device = sqlc.arg(claimant_device) AND state = 1
+  AND claim_expires > sqlc.arg(now)
+ORDER BY claimed, request_id LIMIT 1;
+
+-- name: PutHistoryBlobRef :execrows
+-- Task 21: a history bundle part's reference, confirmed, expiring at history_expires. A repeat
+-- keeps the first row, whatever it is.
+INSERT INTO blob_refs (blob_id, channel_id, uploader_device, mime, created, confirmed, history_expires)
+VALUES (sqlc.arg(blob_id), sqlc.arg(channel_id), sqlc.arg(uploader_device), '', sqlc.arg(created), 1,
+        CAST(sqlc.arg(history_expires) AS INTEGER))
+ON CONFLICT (blob_id, channel_id) DO NOTHING;
+
+-- name: GetBlobRefHistoryExpires :one
+-- Task 21: when a reference expires as a history blob's; NULL for an attachment's.
+SELECT history_expires FROM blob_refs WHERE blob_id = sqlc.arg(blob_id) AND channel_id = sqlc.arg(channel_id);
+
+-- name: ListExpiredHistoryBlobRefs :many
+-- Task 21: the history blob references that expired at or before now, the oldest expiry first.
+SELECT blob_refs.blob_id, blob_refs.channel_id, blob_refs.uploader_device, blob_refs.mime,
+       blob_refs.created, blob_refs.confirmed
+FROM blob_refs
+WHERE blob_refs.history_expires IS NOT NULL AND blob_refs.history_expires <= CAST(sqlc.arg(now) AS INTEGER)
+ORDER BY blob_refs.history_expires, blob_refs.channel_id, blob_refs.blob_id
+LIMIT sqlc.arg(max_rows);
 
 -- name: PruneHistoryClaims :execrows
 DELETE FROM history_claims WHERE claimed < sqlc.arg(before);

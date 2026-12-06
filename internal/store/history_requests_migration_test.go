@@ -126,6 +126,37 @@ func TestHistoryRequestsMigrationUpDownUp(t *testing.T) {
 			if exec(`SELECT 1 FROM history_requests`) == nil {
 				t.Fatal("history_requests exists before 00061")
 			}
+			// Task 21: two fingerprint rows from before 00061, one by a device that exists and one by
+			// a device that is gone.
+			printRow := `INSERT INTO message_fingerprints (group_id, seq, channel_id, epoch, uploader_device, commitment_c,
+			          franking_tag, recv_ts, franking_key_id) VALUES (?, ?, ?, 1, ?, ?, ?, 5, ?)`
+			must(printRow, group, int64(1), channel, device, b(0x41, 32), b(0x61, 32), b(0x71, 16))
+			must(printRow, group, int64(2), channel, b(0x99, 16), b(0x42, 32), b(0x62, 32), b(0x72, 16))
+			prints := func() string {
+				t.Helper()
+				rows, err := l.db.QueryContext(ctx, `SELECT seq, uploader_user, class FROM message_fingerprints ORDER BY seq`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rows.Close()
+				var out strings.Builder
+				for rows.Next() {
+					var seq int64
+					var user []byte
+					var class sql.NullInt64
+					if err := rows.Scan(&seq, &user, &class); err != nil {
+						t.Fatal(err)
+					}
+					fmt.Fprintf(&out, "%d %x %v;", seq, user, class)
+				}
+				if err := rows.Err(); err != nil {
+					t.Fatal(err)
+				}
+				return out.String()
+			}
+			if exec(`SELECT history_expires FROM blob_refs`) == nil {
+				t.Fatal("blob_refs.history_expires exists before 00061")
+			}
 
 			// dump reads every mls_app_messages row, every column, in key order.
 			dump := func() string {
@@ -228,6 +259,24 @@ func TestHistoryRequestsMigrationUpDownUp(t *testing.T) {
 					t.Fatalf("%s: %d history requests after their channel's delete, %v; want 0", when, n, err)
 				}
 				must(`INSERT INTO channels (id, kind, mode, visibility, name, created) VALUES (?, 3, 0, 0, '', 1)`, other)
+				// Task 21: the fingerprint rows name their device's user, or the all-zero id when the
+				// device is gone, and carry no class; a new row takes class 2 and nothing past it.
+				if got, want := prints(), fmt.Sprintf("1 %x {0 false};2 %x {0 false};", user, make([]byte, 16)); got != want {
+					t.Fatalf("%s: the fingerprint rows are %s, want %s", when, got, want)
+				}
+				classed := `INSERT INTO message_fingerprints (group_id, seq, channel_id, epoch, uploader_device, commitment_c,
+				            franking_tag, recv_ts, franking_key_id, uploader_user, class) VALUES (?, 9, ?, 1, ?, ?, ?, 5, ?, ?, ?)`
+				if exec(classed, group, channel, device, b(0x49, 32), b(0x69, 32), b(0x79, 16), user, int64(3)) == nil {
+					t.Fatalf("%s: a fingerprint of class 3 was stored", when)
+				}
+				must(classed, group, channel, device, b(0x49, 32), b(0x69, 32), b(0x79, 16), user, int64(2))
+				must(`DELETE FROM message_fingerprints WHERE seq = 9`)
+				if err := exec(`SELECT history_expires FROM blob_refs`); err != nil {
+					t.Fatalf("%s: blob_refs.history_expires: %v", when, err)
+				}
+				if err := exec(`SELECT bytes FROM history_claims`); err != nil {
+					t.Fatalf("%s: history_claims.bytes: %v", when, err)
+				}
 			}
 			up("up to 00061")
 
@@ -254,6 +303,12 @@ func TestHistoryRequestsMigrationUpDownUp(t *testing.T) {
 			}
 			if exec(`SELECT 1 FROM history_requests`) == nil {
 				t.Fatal("history_requests survived the rollback")
+			}
+			if exec(`SELECT uploader_user FROM message_fingerprints`) == nil || exec(`SELECT class FROM message_fingerprints`) == nil {
+				t.Fatal("the fingerprint columns survived the rollback")
+			}
+			if exec(`SELECT history_expires FROM blob_refs`) == nil {
+				t.Fatal("blob_refs.history_expires survived the rollback")
 			}
 
 			up("up to 00061 again")
