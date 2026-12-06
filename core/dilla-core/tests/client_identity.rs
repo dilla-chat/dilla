@@ -760,6 +760,7 @@ fn open_creates_app_schema_v13_and_reopens_idempotently() {
             "app_groups_by_interaction_device",
             "app_groups_by_target",
             "app_handshake_tail",
+            "app_history_gaps",
             "app_leaf_checked",
             "app_manual_removal_evidence",
             "app_manual_removal_evidence_pending",

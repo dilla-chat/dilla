@@ -5,7 +5,8 @@
 //! the DM history opt-in (type 8, class 1) are accepted from the group but never shown, counted,
 //! searched, folded or archived; the latest opt-in per member is what counts. Every peer row is a
 //! real MLS application message. Task 23: the sharer builds a capped, depth-bounded bundle from
-//! its store and queues the type 7 that points at it.
+//! its store and queues the type 7 that points at it. Task 24: the joiner opens the bundle and
+//! imports only the entries that match the instance's fingerprint rows, as shared history.
 
 mod client_support;
 
@@ -1355,4 +1356,738 @@ fn a_built_bundle_goes_out_as_a_class_two_history_envelope() {
     me.sync(&relay);
     assert_eq!(stored(&me, seq), (0, String::new(), Some(7)));
     assert!(me.timeline(&GROUP).iter().all(|r| r.seq != seq));
+}
+
+// --- Task 24: the joiner verifies a bundle against the instance's fingerprints and imports it. ---
+
+/// A text group of CHANNEL the sharer and the joiner both hold before GROUP (a gone predecessor,
+/// state 4): a bundle may span more than one group of the channel.
+const OLD_GROUP: [u8; 16] = [0x47; 16];
+const GAP: &str = "E_HISTORY_GAP";
+
+fn said(m: u8) -> String {
+    format!("before the join {m}")
+}
+
+/// One fingerprint row as the instance serves it: `[seq, epoch, uploader_device, C, T, recv_ts]`.
+#[derive(Clone, Copy)]
+struct Print {
+    seq: u64,
+    epoch: u64,
+    device: [u8; 16],
+    c: [u8; 32],
+    t: [u8; 32],
+    recv_ts: u64,
+}
+
+/// `[[group_id, [[seq, epoch, uploader_device, C, T, recv_ts]…]]…]`.
+fn fingerprints(groups: &[([u8; 16], Vec<Print>)]) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.array(groups.len());
+    for (group, rows) in groups {
+        e.array(2).bytes(group).array(rows.len());
+        for p in rows {
+            e.array(6)
+                .uint(p.seq)
+                .uint(p.epoch)
+                .bytes(&p.device)
+                .bytes(&p.c)
+                .bytes(&p.t)
+                .uint(p.recv_ts);
+        }
+    }
+    e.into_vec()
+}
+
+/// `[stored…]`: the downloaded parts, in the type 7's order.
+fn parts_of(b: &Built) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.array(b.parts.len());
+    for p in &b.parts {
+        e.bytes(&p.stored);
+    }
+    e.into_vec()
+}
+
+/// `[imported, dropped, [[group_id, lo, hi]…]]`.
+type Outcome = (u64, u64, Vec<([u8; 16], u64, u64)>);
+
+fn decode_outcome(bytes: &[u8]) -> Outcome {
+    decode_strict(bytes, |d| {
+        d.array(3)?;
+        let (imported, dropped) = (d.uint()?, d.uint()?);
+        let n = d.array_len()?;
+        let mut gaps = Vec::with_capacity(n);
+        for _ in 0..n {
+            d.array(3)?;
+            gaps.push((d.bytes_exact()?, d.uint()?, d.uint()?));
+        }
+        Ok((imported, dropped, gaps))
+    })
+    .expect("[imported, dropped, gaps]")
+}
+
+/// The sharer (alice) and the peer, as `start`, then `n` peer posts; then the joiner (bob, user
+/// 0xb2) joins by external commit. The sharer and the joiner hold each other's signed lists, and
+/// the joiner the peer's: the joiner holds none of the posts.
+struct Share {
+    _instance: Instance,
+    relay: Relay,
+    sharer: Core,
+    peer: RawPeer,
+    joiner: Core,
+    /// The peer's posts before the join, oldest first.
+    posts: Vec<u64>,
+}
+
+fn joined(n: u8) -> Share {
+    let (instance, mut relay, mut sharer, mut peer) = start();
+    let posts = (0..n)
+        .map(|m| {
+            let env = fold_envelope([0x40 + m; 16], EnvelopeType::Message, None, &said(m));
+            post(&mut peer, &mut relay, &env, 0)
+        })
+        .collect();
+    sharer.sync(&relay);
+    let mut joiner = ready_core(0xb2, "bob");
+    joiner.join_external(&mut relay);
+    let join = relay.handshakes.last().expect("the join commit").seq;
+    peer.apply_commit(&relay, join);
+    sharer.sync(&relay);
+    ingest_core_list(&mut sharer, &relay, &joiner);
+    ingest_core_list(&mut joiner, &relay, &sharer);
+    ingest_list_body(
+        &mut joiner,
+        &relay,
+        peer.user,
+        peer.device,
+        &peer.device_list_body(),
+    );
+    assert!(
+        joiner.timeline(&GROUP).is_empty(),
+        "the joiner holds no post"
+    );
+    Share {
+        _instance: instance,
+        relay,
+        sharer,
+        peer,
+        joiner,
+        posts,
+    }
+}
+
+impl Share {
+    /// Builds a bundle of `groups` from the sharer's store, as `history_bundle_build` reads it.
+    fn build(&mut self, groups: &[[u8; 16]]) -> Built {
+        try_build(&mut self.sharer, groups, -1, 1 << 20).expect("history_bundle_build")
+    }
+
+    /// Sends `b`'s type 7 for REQUEST to the joiner, who syncs it; answers its seq.
+    fn send(&mut self, b: &Built) -> u64 {
+        let out = self
+            .sharer
+            .core
+            .history_envelope(&GROUP, &REQUEST, &self.joiner.device, &b.raw)
+            .expect("history_envelope");
+        let msg_id = decode_strict(&out, |d| {
+            d.array(1)?;
+            d.bytes_exact::<16>()
+        })
+        .expect("[msg_id]");
+        let (_, upload) = self.sharer.encrypt(&msg_id);
+        let (epoch, blob) = decode_strict(&upload, |d| {
+            d.array(3)?;
+            let epoch = d.uint()?;
+            let blob = d.bytes()?.to_vec();
+            d.uint()?;
+            Ok((epoch, blob))
+        })
+        .expect("[epoch, private_message, class]");
+        let answer = self
+            .relay
+            .push_message(self.sharer.device, epoch, Some(blob), false);
+        self.relay.messages.last_mut().expect("the upload").class = Some(2);
+        self.sharer
+            .core
+            .send_confirm(&msg_id, &answer)
+            .expect("send_confirm");
+        self.joiner.sync(&self.relay);
+        let seq = seq_of_answer(&answer);
+        assert_eq!(stored(&self.joiner, seq), (0, String::new(), Some(7)));
+        seq
+    }
+
+    /// The instance's fingerprint rows of GROUP at `seqs`, from what the relay stored.
+    fn prints(&self, seqs: &[u64]) -> Vec<Print> {
+        seqs.iter()
+            .map(|s| {
+                let m = self
+                    .relay
+                    .messages
+                    .iter()
+                    .find(|m| m.seq == *s)
+                    .expect("a message row");
+                Print {
+                    seq: m.seq,
+                    epoch: m.epoch,
+                    device: m.uploader,
+                    c: m.commitment.expect("a commitment"),
+                    t: m.franking_tag,
+                    recv_ts: m.recv_ts,
+                }
+            })
+            .collect()
+    }
+
+    fn try_import(
+        &mut self,
+        b: &Built,
+        prints: &[([u8; 16], Vec<Print>)],
+    ) -> Result<Vec<u8>, dilla_core::client::ClientError> {
+        let sharer = self.sharer.user;
+        self.joiner
+            .core
+            .history_import(&REQUEST, &sharer, &parts_of(b), &fingerprints(prints))
+    }
+
+    fn import(&mut self, b: &Built, prints: &[([u8; 16], Vec<Print>)]) -> Outcome {
+        decode_outcome(&self.try_import(b, prints).expect("history_import"))
+    }
+
+    /// Sets `set` on the sharer's stored row of GROUP at `seq`, before a build reads it.
+    fn tamper(&self, seq: u64, set: &str, value: &dyn rusqlite::ToSql) {
+        let n = self
+            .sharer
+            .probe
+            .lock()
+            .expect("lock")
+            .execute(
+                &format!("UPDATE app_messages SET {set} = ?3 WHERE group_id = ?1 AND seq = ?2"),
+                rusqlite::params![GROUP.as_slice(), seq as i64, value],
+            )
+            .expect("tamper");
+        assert_eq!(n, 1);
+    }
+
+    /// The joiner's shown rows of GROUP, `(seq, body, provenance, shared_by)`, gap rows aside.
+    fn shown(&self) -> Vec<(u64, String, u64, Option<[u8; 16]>)> {
+        self.joiner
+            .timeline(&GROUP)
+            .into_iter()
+            .filter(|r| r.reason != GAP)
+            .map(|r| (r.seq, r.body, r.provenance, r.shared_by))
+            .collect()
+    }
+
+    fn shown_seqs(&self) -> Vec<u64> {
+        self.shown().iter().map(|r| r.0).collect()
+    }
+
+    /// The joiner's gap rows of `group`, oldest first.
+    fn gap_rows(&self, group: &[u8; 16]) -> Vec<TimelineRow> {
+        self.joiner
+            .timeline(group)
+            .into_iter()
+            .filter(|r| r.reason == GAP)
+            .collect()
+    }
+
+    fn gap_seqs(&self, group: &[u8; 16]) -> Vec<u64> {
+        self.gap_rows(group).iter().map(|r| r.seq).collect()
+    }
+}
+
+/// The happy path: every entry matches its fingerprint and is stored as shared history (provenance
+/// 2, shared by the sharer), although the sharer sent it as live (0). It is history, not news:
+/// nothing unread, no mention. `history_offer` describes the held type 7 before any download.
+#[test]
+fn a_bundle_whose_every_fingerprint_matches_is_imported_as_shared() {
+    let mut s = joined(3);
+    let b = s.build(&[GROUP]);
+    let (_, _, entries) = bundle(&b);
+    assert!(entries.iter().all(|e| e.provenance == 0), "sent as live");
+    let h = s.send(&b);
+
+    let offer = s
+        .joiner
+        .core
+        .history_offer(&GROUP, h)
+        .expect("history_offer");
+    type Offer = (
+        [u8; 16],
+        [u8; 16],
+        u64,
+        u64,
+        u64,
+        Vec<([u8; 32], u64)>,
+        [u8; 16],
+        [u8; 16],
+    );
+    let got: Offer = decode_strict(&offer, |d| {
+        d.array(8)?;
+        let (request, joiner) = (d.bytes_exact()?, d.bytes_exact()?);
+        let (lo, hi, total) = (d.uint()?, d.uint()?, d.uint()?);
+        let n = d.array_len()?;
+        let mut parts = Vec::with_capacity(n);
+        for _ in 0..n {
+            d.array(2)?;
+            parts.push((d.bytes_exact()?, d.uint()?));
+        }
+        Ok((
+            request,
+            joiner,
+            lo,
+            hi,
+            total,
+            parts,
+            d.bytes_exact()?,
+            d.bytes_exact()?,
+        ))
+    })
+    .expect("the offer's shape");
+    let want_parts: Vec<([u8; 32], u64)> = b.parts.iter().map(|p| (p.blob_id, p.size)).collect();
+    let total: u64 = b.parts.iter().map(|p| p.stored.len() as u64).sum();
+    assert_eq!(
+        got,
+        (
+            REQUEST,
+            s.joiner.device,
+            b.lo,
+            b.hi,
+            total,
+            want_parts,
+            s.sharer.user,
+            s.sharer.device
+        )
+    );
+    assert_eq!(
+        code(s.joiner.core.history_offer(&GROUP, s.posts[0])),
+        "E_CORE_NOT_FOUND",
+        "not a held type 7"
+    );
+
+    let prints = s.prints(&s.posts);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]), (3, 0, vec![]));
+    let by = Some(s.sharer.user);
+    let want: Vec<_> = s
+        .posts
+        .iter()
+        .enumerate()
+        .map(|(m, seq)| (*seq, said(m as u8), 2, by))
+        .collect();
+    assert_eq!(s.shown(), want);
+    assert!(s.gap_rows(&GROUP).is_empty());
+    let a = activity(&s.joiner.core)
+        .into_iter()
+        .find(|a| a.group_id == GROUP)
+        .expect("activity");
+    assert_eq!((a.unread, a.mentions), (0, 0), "history, not news");
+}
+
+/// Review Focus 2: an entry whose envelope is not what was sent (its `C` differs from the
+/// fingerprint's) is dropped and counted, never stored; its seq is a gap.
+#[test]
+fn an_altered_body_is_dropped() {
+    let mut s = joined(3);
+    let forged = fold_envelope([0x41; 16], EnvelopeType::Message, None, "forged")
+        .encode()
+        .expect("encode");
+    s.tamper(s.posts[1], "envelope", &forged);
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (2, 1, vec![(GROUP, s.posts[1], s.posts[1])])
+    );
+    assert_eq!(s.shown_seqs(), vec![s.posts[0], s.posts[2]]);
+    assert!(s.shown().iter().all(|r| r.1 != "forged"));
+    assert_eq!(s.gap_seqs(&GROUP), vec![s.posts[1]]);
+}
+
+/// Review Focus 2: an entry naming another sender device than the one the instance saw upload
+/// it, or another user whose signed list does not list that device, is dropped.
+#[test]
+fn a_reattributed_entry_is_dropped() {
+    let mut s = joined(4);
+    let other_device = s.sharer.device;
+    s.tamper(s.posts[1], "sender_device", &other_device.as_slice());
+    let other_user = s.sharer.user;
+    s.tamper(s.posts[2], "sender_user", &other_user.as_slice());
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (2, 2, vec![(GROUP, s.posts[1], s.posts[2])])
+    );
+    assert_eq!(s.shown_seqs(), vec![s.posts[0], s.posts[3]]);
+}
+
+/// Review Focus 2 (decision 11): an entry whose receive time or epoch differs from the instance's
+/// row is dropped.
+#[test]
+fn a_redated_entry_is_dropped() {
+    let mut s = joined(4);
+    let later = (NOW + s.posts[1] + 60) as i64;
+    s.tamper(s.posts[1], "recv_ts", &later);
+    s.tamper(s.posts[3], "epoch", &7i64);
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (
+            2,
+            2,
+            vec![
+                (GROUP, s.posts[1], s.posts[1]),
+                (GROUP, s.posts[3], s.posts[3])
+            ]
+        )
+    );
+    assert_eq!(s.shown_seqs(), vec![s.posts[0], s.posts[2]]);
+}
+
+/// The sender device must be in its user's signed device-list history even where the instance's
+/// row agrees with the entry (a colluding instance): an unlisted device is dropped, and so is an
+/// entry of a user whose signed list this device does not hold (fail closed).
+#[test]
+fn a_sender_device_outside_the_list_history_is_dropped() {
+    let mut s = joined(3);
+    s.tamper(s.posts[0], "sender_device", &[0x77u8; 16].as_slice());
+    s.tamper(s.posts[2], "sender_user", &[0x78u8; 16].as_slice());
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let mut prints = s.prints(&s.posts);
+    prints[0].device = [0x77; 16];
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (
+            1,
+            2,
+            vec![
+                (GROUP, s.posts[0], s.posts[0]),
+                (GROUP, s.posts[2], s.posts[2])
+            ]
+        )
+    );
+    assert_eq!(s.shown_seqs(), vec![s.posts[1]]);
+}
+
+/// Review Focus 4: a live row is never replaced by a shared copy of the same seq. It keeps its
+/// provenance 0, and its entry counts as neither imported nor dropped.
+#[test]
+fn a_live_row_beats_a_shared_copy_of_the_same_seq() {
+    let mut s = joined(2);
+    let live = post(
+        &mut s.peer,
+        &mut s.relay,
+        &fold_envelope([0x4f; 16], EnvelopeType::Message, None, "after the join"),
+        0,
+    );
+    s.sharer.sync(&s.relay);
+    s.joiner.sync(&s.relay);
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let mut seqs = s.posts.clone();
+    seqs.push(live);
+    let prints = s.prints(&seqs);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 0, vec![]));
+    let by = Some(s.sharer.user);
+    assert_eq!(
+        s.shown(),
+        vec![
+            (s.posts[0], said(0), 2, by),
+            (s.posts[1], said(1), 2, by),
+            (live, "after the join".to_owned(), 0, None),
+        ]
+    );
+}
+
+/// Review Focus 4, the fold (`RESOLVE_SQL`): a shared copy at an earlier seq naming a live
+/// message's msg id never makes the live message a repeat. The live row stays the target and keeps
+/// the reaction a member added to it live.
+#[test]
+fn a_shared_copy_never_takes_a_live_messages_place() {
+    let mut s = joined(2);
+    let live = post(
+        &mut s.peer,
+        &mut s.relay,
+        &fold_envelope([0x40; 16], EnvelopeType::Message, None, "live, same id"),
+        0,
+    );
+    post(
+        &mut s.peer,
+        &mut s.relay,
+        &fold_envelope([0x7e; 16], EnvelopeType::ReactionAdd, Some([0x40; 16]), "+"),
+        1,
+    );
+    s.sharer.sync(&s.relay);
+    s.joiner.sync(&s.relay);
+    let reactions = |s: &Share| {
+        s.joiner
+            .timeline(&GROUP)
+            .into_iter()
+            .find(|r| r.seq == live)
+            .expect("the live row")
+            .reactions
+    };
+    assert_eq!(reactions(&s), vec![("+".to_owned(), 1, 0)]);
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]).0, 2);
+    assert_eq!(
+        reactions(&s),
+        vec![("+".to_owned(), 1, 0)],
+        "the live row is still the target"
+    );
+}
+
+/// A fingerprint row inside the bundle's range with no entry is a gap, stored and shown in the
+/// timeline as one gap row in the 21-element shape (status 1, `E_HISTORY_GAP`, provenance 2, no
+/// sharer, at the gap's highest seq). A row below the range is no gap: the bundle stops there.
+#[test]
+fn withheld_messages_become_a_gap() {
+    let mut s = joined(5);
+    for seq in [s.posts[0], s.posts[2], s.posts[3]] {
+        s.tamper(seq, "status", &1i64);
+    }
+    let b = s.build(&[GROUP]);
+    let taken: Vec<u64> = bundle(&b).2.iter().map(|e| e.seq).collect();
+    assert_eq!(taken, vec![s.posts[4], s.posts[1]]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (2, 0, vec![(GROUP, s.posts[2], s.posts[3])])
+    );
+    let rows = s.joiner.timeline(&GROUP);
+    assert_eq!(
+        rows.iter().map(|r| r.seq).collect::<Vec<_>>(),
+        vec![s.posts[1], s.posts[3], s.posts[4]],
+        "the gap sits between the rows it separates"
+    );
+    let gap = &rows[1];
+    assert_eq!(
+        (
+            gap.status,
+            gap.reason.as_str(),
+            gap.sender_user,
+            gap.msg_id,
+            gap.ty,
+            gap.body.as_str(),
+            gap.provenance,
+            gap.shared_by
+        ),
+        (1, GAP, None, None, None, "", 2, None)
+    );
+    let stored_gaps: i64 = s
+        .joiner
+        .probe
+        .lock()
+        .expect("lock")
+        .query_row(
+            "SELECT COUNT(*) FROM app_history_gaps WHERE group_id = ?1 AND lo = ?2 AND hi = ?3",
+            rusqlite::params![GROUP.as_slice(), s.posts[2] as i64, s.posts[3] as i64],
+            |r| r.get(0),
+        )
+        .expect("app_history_gaps");
+    assert_eq!(stored_gaps, 1);
+    assert_eq!(mine(&s.joiner).unread, 0, "a gap is not news");
+}
+
+/// A second bundle for the same request (a replacement claimant's) fills what the first left out:
+/// the imports merge by seq, an entry already held is neither imported nor dropped, and the gap
+/// it fills goes.
+#[test]
+fn two_partial_imports_merge_by_seq() {
+    let mut s = joined(5);
+    for seq in [s.posts[1], s.posts[2]] {
+        s.tamper(seq, "status", &1i64);
+    }
+    let first = s.build(&[GROUP]);
+    s.send(&first);
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        s.import(&first, &[(GROUP, prints.clone())]),
+        (3, 0, vec![(GROUP, s.posts[1], s.posts[2])])
+    );
+    assert_eq!(s.gap_seqs(&GROUP), vec![s.posts[2]]);
+
+    for seq in [s.posts[1], s.posts[2]] {
+        s.tamper(seq, "status", &0i64);
+    }
+    let second = s.build(&[GROUP]);
+    s.send(&second);
+    // The first bundle's parts still name the first type 7 and import nothing new.
+    assert_eq!(
+        s.import(&first, &[(GROUP, prints.clone())]),
+        (0, 0, vec![(GROUP, s.posts[1], s.posts[2])])
+    );
+    assert_eq!(s.import(&second, &[(GROUP, prints)]), (2, 0, vec![]));
+    assert_eq!(s.shown_seqs(), s.posts);
+    assert!(s.gap_rows(&GROUP).is_empty());
+}
+
+/// Gaps are worked out for each group against its own entries: a bundle spans GROUP and its gone
+/// predecessor OLD_GROUP, and one `lo`/`hi` covers both. A fingerprint of GROUP above GROUP's own
+/// entries but inside the bundle's range is no gap; a missing row inside OLD_GROUP's entries is.
+#[test]
+fn gaps_are_worked_out_per_group() {
+    let mut s = joined(3);
+    for core in [&s.sharer, &s.joiner] {
+        core.probe
+            .lock()
+            .expect("lock")
+            .execute(
+                "INSERT INTO app_groups (group_id, kind, target_id, state) VALUES (?1, 0, ?2, 4)",
+                rusqlite::params![OLD_GROUP.as_slice(), CHANNEL.as_slice()],
+            )
+            .expect("the old group");
+    }
+    // OLD_GROUP's rows are older than GROUP's, at higher seqs; 102 is withheld (unreadable).
+    let mut old_prints = Vec::new();
+    for seq in 100..=103u64 {
+        let env = fold_envelope(
+            [0x90 + seq as u8; 16],
+            EnvelopeType::Message,
+            None,
+            &format!("old {seq}"),
+        );
+        let recv_ts = NOW - 50_000 + seq;
+        s.sharer
+            .probe
+            .lock()
+            .expect("lock")
+            .execute(
+                "INSERT INTO app_messages (group_id, seq, epoch, recv_ts, status, sender_user, \
+                 sender_device, msg_id, type, body, envelope, franking_tag) \
+                 VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, x'00')",
+                rusqlite::params![
+                    OLD_GROUP.as_slice(),
+                    seq as i64,
+                    recv_ts as i64,
+                    i64::from(seq == 102),
+                    s.peer.user.as_slice(),
+                    s.peer.device.as_slice(),
+                    env.msg_id.as_bytes().as_slice(),
+                    env.body,
+                    env.encode().expect("encode")
+                ],
+            )
+            .expect("an old row");
+        old_prints.push(Print {
+            seq,
+            epoch: 1,
+            device: s.peer.device,
+            c: env.commitment().expect("C"),
+            t: [0x01; 32],
+            recv_ts,
+        });
+    }
+    let b = s.build(&[GROUP, OLD_GROUP]);
+    assert_eq!((b.lo, b.hi), (s.posts[0], 103));
+    s.send(&b);
+    let mut prints = s.prints(&s.posts);
+    // A fingerprint of GROUP past its own entries, inside the bundle's single range.
+    let mut stray = prints[0];
+    stray.seq = 60;
+    prints.push(stray);
+    let (imported, dropped, gaps) = s.import(&b, &[(GROUP, prints), (OLD_GROUP, old_prints)]);
+    assert_eq!((imported, dropped), (6, 0));
+    assert_eq!(gaps, vec![(OLD_GROUP, 102, 102)]);
+    assert!(s.gap_rows(&GROUP).is_empty());
+    assert_eq!(s.gap_seqs(&OLD_GROUP), vec![102]);
+}
+
+/// A bundle whose sealed header names another request than its type 7 is refused whole, with
+/// nothing stored; so is a sharer other than the type 7's sender, and parts no held type 7 names.
+#[test]
+fn a_bundle_whose_header_names_another_request_is_refused_whole() {
+    let mut s = joined(2);
+    let b = try_build(&mut s.sharer, &[GROUP], -1, 1 << 20).expect("build");
+    let h = s.send(&b);
+    // A second build for another request, under its own keys; a dishonest sharer's type 7 names
+    // REQUEST but points at it.
+    let other = s
+        .sharer
+        .core
+        .history_bundle_build(&[0x0b; 16], &channel_groups(&[GROUP]), -1, NOW, 1 << 20)
+        .map(decode_built)
+        .expect("another request's bundle");
+    let mut env = Envelope::decode(&{
+        let probe = s.joiner.probe.lock().expect("lock");
+        probe
+            .query_row(
+                "SELECT envelope FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+                rusqlite::params![GROUP.as_slice(), h as i64],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .expect("the held type 7")
+    })
+    .expect("a type 7");
+    env.msg_id = MsgId::from_bytes([0x6d; 16]);
+    env.attachments = other
+        .parts
+        .iter()
+        .map(|p| Attachment {
+            blob_id: p.blob_id,
+            key: p.key,
+            nonce: p.nonce,
+            size: p.size,
+            mime: HISTORY_MIME.to_owned(),
+            w: None,
+            h: None,
+            thumb: None,
+            name: String::new(),
+        })
+        .collect();
+    s.joiner
+        .probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_messages (group_id, seq, epoch, recv_ts, status, sender_user, \
+             sender_device, msg_id, type, body, envelope, franking_tag) \
+             VALUES (?1, 900, 1, ?2, 0, ?3, ?4, ?5, 7, ?6, ?7, x'00')",
+            rusqlite::params![
+                GROUP.as_slice(),
+                NOW as i64,
+                s.sharer.user.as_slice(),
+                s.sharer.device.as_slice(),
+                [0x6du8; 16].as_slice(),
+                env.body,
+                env.encode().expect("encode")
+            ],
+        )
+        .expect("the dishonest type 7");
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        code(s.try_import(&other, &[(GROUP, prints.clone())])),
+        "E_CORE_INPUT"
+    );
+    assert!(s.shown().is_empty(), "nothing is stored");
+
+    // The honest bundle, from someone else than its sender, is refused too.
+    let fps = fingerprints(&[(GROUP, prints.clone())]);
+    assert_eq!(
+        code(
+            s.joiner
+                .core
+                .history_import(&REQUEST, &s.peer.user, &parts_of(&b), &fps)
+        ),
+        "E_CORE_INPUT"
+    );
+    // Parts no held type 7 names.
+    let mut stray = decode_built(b.raw.clone());
+    stray.parts[0].stored[0] ^= 1;
+    assert_eq!(
+        code(s.try_import(&stray, &[(GROUP, prints.clone())])),
+        "E_CORE_NOT_FOUND"
+    );
+    assert!(s.shown().is_empty(), "nothing is stored");
+    assert_eq!(s.import(&b, &[(GROUP, prints)]).0, 2);
 }

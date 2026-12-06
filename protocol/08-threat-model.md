@@ -140,7 +140,29 @@ Stated plainly in the product's documentation and onboarding:
   or a fold (an edit, a delete, a reaction or a pin): its upload class (`02` § Upload class). That
   is the accepted cost of host-enforced send rights and slow mode; otherwise ciphertexts are padded
   to a multiple of 256 bytes, so a short post and a reaction look alike.
-- History before a member joined is not shared with them at this version.
+- **New-member history** (Part C wave 4; `06-backup-archive.md` § History bundle, `04` § Franking,
+  the joiner's check). A member's device may send a channel's recent history to a newcomer's
+  device. What that leaves open:
+  - **A dishonest instance can admit a real person who should not have access, and that person
+    then gets history** (spec decision 8). A sharing device sends only to a device listed in the
+    newcomer's signed device list, and only while the newcomer's key is neither unverified nor
+    changed. So the instance cannot invent a device or a person. It does decide who joins a
+    channel and who holds the permissions that raise a request, and a sharer believes it.
+  - **A sharer can withhold messages, but cannot forge or alter one alone.** The joiner keeps an
+    entry only when its commitment `C`, sender device, epoch and receive time match the instance's
+    fingerprint row, and the sender device is in its user's signed device list. A withheld or
+    dropped message shows as a gap. A message deleted before the share also shows as a gap, as do
+    an earlier newcomer's history envelope and a DM opt-in: the instance keeps their fingerprints
+    but no sharer sends them.
+  - **The instance and a sharer together can forge a shared message.** A fake entry needs a
+    matching fake fingerprint row, which only the instance can serve. The forged message can then
+    carry any text and any listed device of any user. The "shared by" label marks every such row
+    as lower trust. A shared row never replaces or outranks a live or restored one, and never takes
+    a live message's place as the target of its edits and reactions.
+  - **Shared history is not end-to-end authenticated by its sender.** No MLS signature covers it
+    on the newcomer's device: the fingerprint row binds the instance's word, and the signed device
+    list only the device. A later device list that revokes or drops a sender device retracts that
+    device's shared rows, as it does restored ones.
 - A user who loses every device and the recovery key loses their history.
 - A `browser`-tier session trusts the code the instance serves.
 - **The community Bot (Bot v2).** A command is sealed to a key only the Bot holds (`10` § Sealed request), so the

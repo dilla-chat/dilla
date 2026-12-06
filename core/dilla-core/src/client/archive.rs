@@ -183,7 +183,7 @@ fn stage(
     Ok(stored)
 }
 
-fn ready_record(u: &UnitScope<'_>) -> Result<IdentityRecord, ClientError> {
+pub(super) fn ready_record(u: &UnitScope<'_>) -> Result<IdentityRecord, ClientError> {
     let (identity, signup, enrol) = u.with_conn(load_phase)?;
     ready(decode_phase(identity, signup, enrol)?)
 }
@@ -529,27 +529,28 @@ fn chunk_aad(device: &[u8; 16], chunk_seq: u64) -> [u8; 40] {
     a
 }
 
-/// One entry of an opened chunk, its envelope borrowed from the plaintext.
-struct Entry<'a> {
-    group_id: [u8; 16],
-    channel_id: [u8; 16],
-    epoch: u64,
-    seq: u64,
+/// One entry of an opened chunk or history bundle (`history.rs`), its envelope borrowed from the
+/// plaintext.
+pub(super) struct Entry<'a> {
+    pub group_id: [u8; 16],
+    pub channel_id: [u8; 16],
+    pub epoch: u64,
+    pub seq: u64,
     /// Null only on a deletion entry, whose row may never have named its user.
-    sender_user: Option<[u8; 16]>,
-    sender_device: [u8; 16],
-    recv_ts: u64,
+    pub sender_user: Option<[u8; 16]>,
+    pub sender_device: [u8; 16],
+    pub recv_ts: u64,
     /// The envelope, or `None` on a deletion entry (ruling R55).
-    envelope: Option<&'a [u8]>,
+    pub envelope: Option<&'a [u8]>,
     /// 0 live or 2 shared, as the writer held it.
-    provenance: u8,
-    shared_by: Option<[u8; 16]>,
+    pub provenance: u8,
+    pub shared_by: Option<[u8; 16]>,
 }
 
 /// The strict inverse of one `take_rows` entry. Provenance and `shared_by` agree: 0 with null, 2
 /// with a 16-byte sharer; any other provenance (1 is never archived) is refused. A null envelope
 /// is accepted only as a deletion entry, and only a deletion entry may carry a null `sender_user`.
-fn decode_entry<'a>(d: &mut Decoder<'a>) -> Result<Entry<'a>, CborError> {
+pub(super) fn decode_entry<'a>(d: &mut Decoder<'a>) -> Result<Entry<'a>, CborError> {
     d.array(10)?;
     let (group_id, channel_id) = (d.bytes_exact()?, d.bytes_exact()?);
     let (epoch, seq) = (d.uint()?, d.uint()?);

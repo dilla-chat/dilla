@@ -139,16 +139,17 @@ fn encode_bot_send_output(message: &[u8; 16], upload: &[u8]) -> Vec<u8> {
 
 /// The select list every timeline read shares, through the `FROM` keyword (one constant; each
 /// read appends its own clause at run time): the stored columns, whether the row is a fold target
-/// (not a repeat), its `thread_id`, and its thread summary. The summary is read on a thread root
+/// (not a repeat, by rank as `fold::RESOLVE_SQL` judges one), its `thread_id`, and its thread
+/// summary. The summary is read on a thread root
 /// only (the first type-0 row with its msg id, carrying no `thread_id`): the count and latest
 /// `recv_ts` of the shown type-0 replies naming it that come after it, through
 /// `app_messages_by_thread`.
 pub(super) const TIMELINE_SELECT: &str = "SELECT m.seq,m.epoch,m.recv_ts,m.status,m.reason,m.sender_user,m.sender_device, \
      m.sender_kind,m.sender_tier,m.msg_id,m.type,m.body,m.edit_body,m.edit_seq,m.reply_to,m.envelope,m.mention, \
      NOT EXISTS (SELECT 1 FROM app_messages e INDEXED BY app_messages_by_msg WHERE e.group_id=m.group_id AND e.msg_id=m.msg_id \
-     AND e.type=0 AND e.status IN (0,2) AND e.seq<m.seq) \
+     AND e.type=0 AND e.status IN (0,2) AND e.seq<m.seq AND e.provenance<=m.provenance) \
      AND NOT EXISTS (SELECT 1 FROM app_messages r INDEXED BY app_messages_by_pin WHERE r.group_id=m.group_id \
-     AND r.reply_to=m.msg_id AND r.type IN (0,1,2,3,4,5,6) AND r.seq<m.seq), \
+     AND r.reply_to=m.msg_id AND r.type IN (0,1,2,3,4,5,6) AND r.seq<m.seq AND r.provenance<=m.provenance), \
      m.thread_id, \
      CASE WHEN m.type=0 AND m.thread_id IS NULL AND NOT EXISTS (SELECT 1 FROM app_messages f INDEXED BY app_messages_by_msg \
      WHERE f.group_id=m.group_id AND f.msg_id=m.msg_id AND f.type=0 AND f.seq<m.seq) THEN \
@@ -2386,6 +2387,13 @@ impl ClientCore {
             Ok(())
         })
     }
+
+    /// The group's shown rows below `before_seq` (0 = from the newest), at most `limit` (1..=200),
+    /// oldest first, each in the 21-element timeline shape. Part C wave 4: each shared-history gap
+    /// (`app_history_gaps`) whose `hi` falls inside the page comes as one more row in the same
+    /// shape, at `seq = hi`, outside `limit`: status 1, reason `E_HISTORY_GAP`, no sender user, a
+    /// zero sender device, no msg id or type, an empty body, provenance 2 and no sharer
+    /// (`history::gap_views`). A client that knows no gap shows it as an unreadable row.
     pub fn timeline(
         &self,
         id: &[u8; 16],
@@ -2403,6 +2411,18 @@ impl ClientCore {
                 id,
                 &own.user_id,
             )?;
+            // Part C wave 4: the page's history gaps, each one row at its `hi` (`gap_views`).
+            // A full page reaches down to its oldest row; a short one to the group's start.
+            let floor = if views.len() == limit as usize {
+                views.last().map_or(0, |v| v.seq)
+            } else {
+                0
+            };
+            let gaps = super::history::gap_views(c, id, floor, before)?;
+            if !gaps.is_empty() {
+                views.extend(gaps);
+                views.sort_by_key(|v| std::cmp::Reverse(v.seq));
+            }
             views.reverse();
             Ok(views)
         })?;

@@ -1,29 +1,39 @@
-//! Part C wave 4: new-member history, the sharer's side (protocol/06 § History bundle, protocol/01
-//! § Joining).
+//! Part C wave 4: new-member history (protocol/06 § History bundle, protocol/01 § Joining,
+//! protocol/04 § Franking).
 //!
-//! A sharing device builds a bundle of a channel's recent rows from its own store, seals it in
-//! parts under fresh attachment keys, and queues the type-7 envelope that points at it. Entries
-//! carry the archive's entry layout (`archive::encode_entry`), with the original envelope and
-//! `k_f`, so the joiner can recompute each franking commitment. Envelopes and part keys never
-//! reach an error, a log or a `Debug` rendering.
+//! The sharer: a sharing device builds a bundle of a channel's recent rows from its own store,
+//! seals it in parts under fresh attachment keys, and queues the type-7 envelope that points at
+//! it. Entries carry the archive's entry layout (`archive::encode_entry`), with the original
+//! envelope and `k_f`, so the joiner can recompute each franking commitment.
+//!
+//! The joiner: the new member's device opens the bundle its held type 7 points at and imports,
+//! as shared history, only the entries that match the instance's fingerprint rows and whose
+//! sender device its user's signed list names; the sharer and the instance are both untrusted for
+//! content. Missing fingerprinted rows become gaps (`app_history_gaps`).
+//!
+//! Envelopes, part keys and entry contents never reach an error, a log or a `Debug` rendering.
 
-use super::archive::{EntryFields, blob16, encode_entry};
+use super::archive::{
+    Entry, EntryFields, RESTORED, blob16, decode_entry, encode_entry, ready_record,
+};
 use super::error::{
     E_CORE_INPUT, E_CORE_LIMIT, E_CORE_MLS, E_CORE_NOT_FOUND, E_CORE_STATE, E_CORE_STORAGE,
 };
 use super::groups::{STATE_ACTIVE, checked, group_row};
-use super::{ClientCore, ClientError};
+use super::identity::malformed;
+use super::messages::{STATUS_OK, StoredMessage, insert_message, refold_insert};
+use super::{ClientCore, ClientError, schema};
 use crate::attachment::{TAG_LEN, blob_id, open_blob, seal_blob};
 use crate::cbor::{CborError, Decoder, Encoder, decode_strict};
 use crate::envelope::{
     Attachment, Envelope, EnvelopeType, HISTORY_MIME, HistoryBody, MAX_ATTACHMENTS,
 };
-use crate::identity::sha256;
+use crate::identity::{DeviceList, sha256};
 use crate::ids::MsgId;
 use crate::mls::StorageError;
 use openmls_traits::OpenMlsProvider;
 use openmls_traits::random::OpenMlsRand;
-use rusqlite::{params, params_from_iter};
+use rusqlite::{OptionalExtension, params, params_from_iter};
 use zeroize::{Zeroize, Zeroizing};
 
 /// The most entries a bundle carries (spec decision 1).
@@ -503,4 +513,731 @@ impl ClientCore {
         e.array(1).bytes(&msg_id);
         Ok(e.into_vec())
     }
+
+    /// Describes the type-7 history envelope this device holds at `(group_id, seq)` (accepted,
+    /// status ok), so the client can decide before it downloads anything:
+    /// `[request_id, joiner_device, lo, hi, total_size, [[blob_id, size]…], sender_user,
+    /// sender_device]`, where `size` is each part's plaintext length and `total_size` the stored
+    /// bytes of all parts (each part's `size` plus its 16-byte tag). No part key is answered.
+    /// `E_CORE_NOT_FOUND` when no held type 7 is there; `E_CORE_INPUT` when its body names
+    /// another group than the one it came in.
+    pub fn history_offer(&self, group_id: &[u8; 16], seq: u64) -> Result<Vec<u8>, ClientError> {
+        self.own()?;
+        let seq = checked("seq", seq)?;
+        let row: Option<[Option<Vec<u8>>; 3]> = self.read(|c| {
+            c.query_row(
+                "SELECT envelope, sender_user, sender_device FROM app_messages \
+                 WHERE group_id = ?1 AND seq = ?2 AND type = 7 AND status = 0",
+                params![group_id.as_slice(), seq],
+                |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?]),
+            )
+            .optional()
+            .map_err(Into::into)
+        })?;
+        let Some([Some(envelope), user, device]) = row else {
+            return Err(ClientError::new(
+                E_CORE_NOT_FOUND,
+                "no history envelope is held there",
+            ));
+        };
+        let envelope = Zeroizing::new(envelope);
+        let (Ok(Some(user)), Ok(Some(device))) = (blob16(user), blob16(device)) else {
+            return Err(broken());
+        };
+        let (body, mut env) = history_of(&envelope).ok_or_else(broken)?;
+        let parts: Vec<([u8; 32], u64)> = env
+            .attachments
+            .iter()
+            .map(|a| (a.blob_id, a.size))
+            .collect();
+        wipe(&mut env);
+        if body.group_id != *group_id {
+            return Err(input("the history envelope names another group"));
+        }
+        let total = parts.iter().fold(0u64, |t, (_, size)| {
+            t.saturating_add(size.saturating_add(TAG_LEN as u64))
+        });
+        let mut e = Encoder::new();
+        e.array(8)
+            .bytes(&body.request_id)
+            .bytes(&body.joiner_device)
+            .uint(body.lo_seq)
+            .uint(body.hi_seq)
+            .uint(total)
+            .array(parts.len());
+        for (blob_id, size) in &parts {
+            e.array(2).bytes(blob_id).uint(*size);
+        }
+        e.bytes(&user).bytes(&device);
+        Ok(e.into_vec())
+    }
+
+    /// Verifies and imports a downloaded history bundle (protocol/04 § Franking, the joiner's
+    /// check; protocol/06 § History bundle) and answers `[imported, dropped, [[group_id, lo,
+    /// hi]…]]`.
+    ///
+    /// `parts` is `[stored…]`, the downloaded parts in order; they must be exactly the parts of a
+    /// type 7 this device holds (accepted) that answers `request_id` for this device in the group
+    /// it names (`E_CORE_NOT_FOUND` otherwise), sent by `sharer_user` (`E_CORE_INPUT` otherwise).
+    /// `fingerprints` is `[[group_id, [[seq, epoch, uploader_device, C, T, recv_ts]…]]…]`, the
+    /// instance's fingerprint rows for the request (`09` § History), each group once, seqs
+    /// strictly ascending, at most 100 000 rows (`E_CORE_LIMIT`). The bundle is refused whole
+    /// (`E_CORE_INPUT`, nothing stored) when a part does not open, its sealed header does not
+    /// name `request_id`, the type 7's channel and its entry count, or it is not the strict layout.
+    ///
+    /// Each entry is then checked on its own and dropped (counted, never stored) when it fails any
+    /// check: the strict entry and envelope decode (types 0 to 6 only); its channel and group
+    /// (a text group of the type 7's channel this device holds); a fingerprint row at its
+    /// `(group_id, seq)` whose `C` equals the one recomputed from its envelope and `k_f`, and
+    /// whose uploader device, epoch and `recv_ts` equal the entry's (decision 11); and its sender
+    /// device listed in the sender user's signed device-list history (`trust::
+    /// shared_sender_listed`, fail closed). A verified entry is stored as shared history:
+    /// provenance 2, `shared_by` the sharer (or the entry's own sharer when it is shared already),
+    /// the fingerprint's `T` as its franking tag, never unread and never a mention, and folded.
+    /// It never replaces a held row of any rank (live and restored outrank shared; a removal or
+    /// deletion always wins), so an entry at a seq already held counts as neither.
+    ///
+    /// Gaps are per group: a fingerprint row of a group, inside the seq range of that group's own
+    /// entries (and the type 7's `[lo, hi]`), at a seq this device holds nothing for, is missing.
+    /// Each run of missing rows is one gap; the group's stored gaps (`app_history_gaps`) are
+    /// merged with them less what is now held, and answered for every group the bundle covers.
+    pub fn history_import(
+        &mut self,
+        request_id: &[u8; 16],
+        sharer_user: &[u8; 16],
+        parts: &[u8],
+        fingerprints: &[u8],
+    ) -> Result<Vec<u8>, ClientError> {
+        let own = self.own()?;
+        let stored = decode_parts(parts)?;
+        let prints = decode_prints(fingerprints)?;
+        let ids: Vec<[u8; 32]> = stored.iter().map(|p| blob_id(p)).collect();
+        let held = self
+            .read(|c| find_held(c, request_id, &own.device_id, &ids))?
+            .ok_or_else(|| {
+                ClientError::new(
+                    E_CORE_NOT_FOUND,
+                    "no held history envelope names these parts",
+                )
+            })?;
+        if held.sender_user != *sharer_user {
+            return Err(input("the sharer did not send this history envelope"));
+        }
+        let row = self
+            .read(|c| group_row(c, &held.group_id))?
+            .ok_or_else(|| ClientError::new(E_CORE_NOT_FOUND, "group is not held"))?;
+        if row.kind != 0 {
+            return Err(input("not a text group"));
+        }
+        let channel = <[u8; 16]>::try_from(row.target_id.as_slice())
+            .map_err(|_| ClientError::new(E_CORE_STORAGE, "app_groups is malformed"))?;
+        let plain_len = held
+            .parts
+            .iter()
+            .try_fold(0usize, |t, p| t.checked_add(usize::try_from(p.3).ok()?))
+            .filter(|n| *n <= BUNDLE_MAX_PLAINTEXT)
+            .ok_or_else(|| ClientError::new(E_CORE_LIMIT, "the bundle is too large"))?;
+        let built: Vec<BuiltPart<'_>> = stored
+            .iter()
+            .zip(&held.parts)
+            .map(|(s, (blob_id, key, nonce, size))| BuiltPart {
+                stored: s,
+                blob_id: *blob_id,
+                key: key.clone(),
+                nonce: *nonce,
+                size: *size,
+            })
+            .collect();
+        check_header(&built, request_id, &channel, held.body.entries)?;
+        let plain = open_parts(&built, plain_len)?;
+        drop(built);
+        let raw = split_entries(&plain)?;
+        let imp = Import {
+            own_user: &own.user_id,
+            sharer: sharer_user,
+            channel: &channel,
+            prints: &prints,
+            lo: held.body.lo_seq,
+            hi: held.body.hi_seq,
+        };
+        self.write(|_, u| {
+            let rec = ready_record(u)?;
+            let own_list =
+                DeviceList::decode(&rec.device_list).map_err(|_| malformed(schema::IDENTITY))?;
+            Ok(u.with_conn(|c| import_entries(c, &imp, &own_list, &raw))?)
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The joiner's side (Task 24): verifying and importing a bundle.
+
+/// The reason a gap row carries in the timeline (`gap_views`).
+pub(super) const GAP_REASON: &str = "E_HISTORY_GAP";
+/// The most fingerprint rows one import reads.
+const MAX_PRINTS: usize = 100_000;
+
+fn bad(expected: &'static str) -> CborError {
+    CborError::TypeMismatch {
+        expected,
+        offset: 0,
+    }
+}
+
+/// SQLite stores a signed 64-bit integer: a larger seq is refused rather than wrapped.
+fn fits(v: u64) -> bool {
+    i64::try_from(v).is_ok()
+}
+
+/// One fingerprint row of the instance (protocol/02 § Retention, fingerprint rows), by its seq.
+struct Print {
+    epoch: u64,
+    device: [u8; 16],
+    c: [u8; 32],
+    t: [u8; 32],
+    recv_ts: u64,
+}
+
+/// The fingerprint rows of each group, by seq.
+type Prints = std::collections::BTreeMap<[u8; 16], std::collections::BTreeMap<u64, Print>>;
+
+/// `[[group_id, [[seq, epoch, uploader_device, C, T, recv_ts]…]]…]`: 1 to 64 groups, none twice,
+/// each group's seqs strictly ascending, positive and in range; at most `MAX_PRINTS` rows in all
+/// (`E_CORE_LIMIT`), else `E_CORE_INPUT`.
+fn decode_prints(bytes: &[u8]) -> Result<Prints, ClientError> {
+    let mut over = false;
+    let prints = decode_strict(bytes, |d| {
+        let n = d.array_len()?;
+        if n == 0 || n > MAX_CHANNEL_GROUPS {
+            return Err(bad("1 to 64 groups"));
+        }
+        let mut out = Prints::new();
+        let mut total = 0usize;
+        for _ in 0..n {
+            d.array(2)?;
+            let group: [u8; 16] = d.bytes_exact()?;
+            let m = d.array_len()?;
+            total = total.saturating_add(m);
+            if total > MAX_PRINTS {
+                over = true;
+                return Err(bad("at most 100 000 rows"));
+            }
+            let mut rows = std::collections::BTreeMap::new();
+            let mut last = 0u64;
+            for _ in 0..m {
+                d.array(6)?;
+                let seq = d.uint()?;
+                let print = Print {
+                    epoch: d.uint()?,
+                    device: d.bytes_exact()?,
+                    c: d.bytes_exact()?,
+                    t: d.bytes_exact()?,
+                    recv_ts: d.uint()?,
+                };
+                if seq <= last || !fits(seq) {
+                    return Err(bad("seqs strictly ascending"));
+                }
+                last = seq;
+                rows.insert(seq, print);
+            }
+            if out.insert(group, rows).is_some() {
+                return Err(bad("each group once"));
+            }
+        }
+        Ok(out)
+    });
+    prints.map_err(|_| {
+        if over {
+            ClientError::new(E_CORE_LIMIT, "too many fingerprint rows")
+        } else {
+            input("fingerprints is not [[group_id, [[seq, epoch, device, C, T, recv_ts]…]]…]")
+        }
+    })
+}
+
+/// `[stored…]`: 1 to 10 parts, borrowed from `bytes`.
+fn decode_parts(bytes: &[u8]) -> Result<Vec<&[u8]>, ClientError> {
+    let wrong = || input("parts is not [stored…]");
+    let mut d = Decoder::new(bytes);
+    let parts = (|| -> Result<Vec<&[u8]>, CborError> {
+        let n = d.array_len()?;
+        let mut out = Vec::with_capacity(n.min(MAX_ATTACHMENTS));
+        for _ in 0..n {
+            out.push(d.bytes()?);
+        }
+        Ok(out)
+    })()
+    .map_err(|_| wrong())?;
+    d.finish().map_err(|_| wrong())?;
+    if parts.is_empty() || parts.len() > MAX_ATTACHMENTS {
+        return Err(wrong());
+    }
+    Ok(parts)
+}
+
+/// A decoded type 7 and its body; `None` when it is not one.
+fn history_of(bytes: &[u8]) -> Option<(HistoryBody, Envelope)> {
+    let mut env = Envelope::decode(bytes).ok()?;
+    let body = (env.kind == EnvelopeType::History)
+        .then(|| HistoryBody::parse(&env.body).ok())
+        .flatten();
+    match body {
+        Some(body) => Some((body, env)),
+        None => {
+            wipe(&mut env);
+            None
+        }
+    }
+}
+
+/// Wipes the part keys and `k_f` of a decoded envelope.
+fn wipe(env: &mut Envelope) {
+    for a in &mut env.attachments {
+        a.key.zeroize();
+    }
+    env.k_f.zeroize();
+}
+
+/// One part of a held type 7: `(blob_id, key, nonce, size)`.
+type HeldPart = ([u8; 32], Zeroizing<[u8; 32]>, [u8; 12], u64);
+
+/// The held type 7 an import opens: its group and sender, its body, and per part
+/// `(blob_id, key, nonce, size)`.
+struct Held {
+    group_id: [u8; 16],
+    sender_user: [u8; 16],
+    body: HistoryBody,
+    parts: Vec<HeldPart>,
+}
+
+/// The newest accepted type 7 (status ok) that answers `request_id` for `own_device`, names the
+/// group it came in, and lists exactly the parts `ids`, in order. A replacement claimant's type 7
+/// names other parts, so each bundle finds its own envelope.
+fn find_held(
+    c: &rusqlite::Connection,
+    request_id: &[u8; 16],
+    own_device: &[u8; 16],
+    ids: &[[u8; 32]],
+) -> Result<Option<Held>, StorageError> {
+    let hex: String = request_id.iter().map(|b| format!("{b:02x}")).collect();
+    let mut stmt = c.prepare(
+        "SELECT group_id, sender_user, envelope FROM app_messages WHERE type = 7 AND status = 0 \
+         AND envelope IS NOT NULL AND substr(body, 4, 32) = ?1 ORDER BY seq DESC",
+    )?;
+    let mut rows = stmt.query([hex])?;
+    while let Some(r) = rows.next()? {
+        let envelope = Zeroizing::new(r.get::<_, Vec<u8>>(2)?);
+        let (Ok(Some(group_id)), Ok(Some(sender_user))) = (
+            blob16(r.get::<_, Option<Vec<u8>>>(0)?),
+            blob16(r.get::<_, Option<Vec<u8>>>(1)?),
+        ) else {
+            continue;
+        };
+        let Some((body, mut env)) = history_of(&envelope) else {
+            continue;
+        };
+        let matches = body.request_id == *request_id
+            && body.joiner_device == *own_device
+            && body.group_id == group_id
+            && env.attachments.len() == ids.len()
+            && env
+                .attachments
+                .iter()
+                .zip(ids)
+                .all(|(a, id)| a.blob_id == *id);
+        let parts = matches.then(|| {
+            env.attachments
+                .iter()
+                .map(|a| (a.blob_id, Zeroizing::new(a.key), a.nonce, a.size))
+                .collect()
+        });
+        wipe(&mut env);
+        if let Some(parts) = parts {
+            return Ok(Some(Held {
+                group_id,
+                sender_user,
+                body,
+                parts,
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// Opens every part (`04` § Attachments) into one plaintext of `len` bytes, allocated once so no
+/// unzeroized copy is left behind by a reallocation; `E_CORE_INPUT` when a part does not open.
+fn open_parts(parts: &[BuiltPart<'_>], len: usize) -> Result<Zeroizing<Vec<u8>>, ClientError> {
+    let mut plain = Zeroizing::new(Vec::with_capacity(len));
+    for p in parts {
+        let opened = Zeroizing::new(
+            open_blob(&p.key, &p.nonce, &p.blob_id, p.size, p.stored)
+                .map_err(|_| input("a part of the bundle does not open"))?,
+        );
+        if plain.len() + opened.len() > len {
+            return Err(input("a part of the bundle does not open"));
+        }
+        plain.extend_from_slice(&opened);
+    }
+    Ok(plain)
+}
+
+/// The entries of a bundle plaintext `[v, request_id, channel_id, entries]` (its header already
+/// checked), each as its raw bytes, so each is decoded and judged on its own; at most
+/// `BUNDLE_MAX_ENTRIES`, and nothing after them (`E_CORE_INPUT` otherwise).
+fn split_entries(plain: &[u8]) -> Result<Vec<&[u8]>, ClientError> {
+    let wrong = || input("the bundle is not the strict layout");
+    let mut d = Decoder::new(plain);
+    let raw = (|| -> Result<Vec<&[u8]>, CborError> {
+        d.array(4)?;
+        d.uint()?;
+        d.bytes_exact::<16>()?;
+        d.bytes_exact::<16>()?;
+        let n = d.array_len()?;
+        if n > BUNDLE_MAX_ENTRIES {
+            return Err(bad("at most 10 000 entries"));
+        }
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            out.push(d.skip()?);
+        }
+        Ok(out)
+    })()
+    .map_err(|_| wrong())?;
+    d.finish().map_err(|_| wrong())?;
+    Ok(raw)
+}
+
+/// What one import checks its entries against.
+struct Import<'a> {
+    own_user: &'a [u8; 16],
+    sharer: &'a [u8; 16],
+    channel: &'a [u8; 16],
+    prints: &'a Prints,
+    lo: u64,
+    hi: u64,
+}
+
+/// What became of one entry.
+enum Fate {
+    /// Verified and stored as shared history.
+    Imported,
+    /// Verified, but its seq is held already (a row of any rank, or a removal): nothing changes.
+    Held,
+    /// A check failed: never stored.
+    Dropped,
+}
+
+/// Judges and stores the entries in the caller's write unit, then works out each group's gaps;
+/// answers `[imported, dropped, [[group_id, lo, hi]…]]`.
+fn import_entries(
+    c: &rusqlite::Connection,
+    imp: &Import<'_>,
+    own_list: &DeviceList,
+    raw: &[&[u8]],
+) -> Result<Vec<u8>, StorageError> {
+    let (mut imported, mut dropped) = (0u64, 0u64);
+    // Each group's own entry range: gaps are never judged against another group's range.
+    let mut ranges: std::collections::BTreeMap<[u8; 16], (u64, u64)> =
+        std::collections::BTreeMap::new();
+    for bytes in raw {
+        let mut d = Decoder::new(bytes);
+        let entry = match decode_entry(&mut d) {
+            Ok(entry) if d.finish().is_ok() => entry,
+            _ => {
+                dropped += 1;
+                continue;
+            }
+        };
+        if imp.prints.contains_key(&entry.group_id) && (imp.lo..=imp.hi).contains(&entry.seq) {
+            let r = ranges
+                .entry(entry.group_id)
+                .or_insert((entry.seq, entry.seq));
+            r.0 = r.0.min(entry.seq);
+            r.1 = r.1.max(entry.seq);
+        }
+        match import_entry(c, imp, own_list, &entry)? {
+            Fate::Imported => imported += 1,
+            Fate::Held => {}
+            Fate::Dropped => dropped += 1,
+        }
+    }
+    if imported > 0 {
+        // A later list ingest retracts the shared rows of a device the list refuses.
+        schema::meta_put(c, RESTORED, &[1])?;
+    }
+    let mut gaps = Vec::new();
+    for (group, (lo, hi)) in &ranges {
+        if !held_text_group(c, group, imp.channel)? {
+            continue;
+        }
+        let Some(prints) = imp.prints.get(group) else {
+            continue;
+        };
+        for (l, h) in merge_gaps(c, group, prints, *lo, *hi)? {
+            gaps.push((*group, l, h));
+        }
+    }
+    let mut e = Encoder::new();
+    e.array(3).uint(imported).uint(dropped).array(gaps.len());
+    for (group, lo, hi) in &gaps {
+        e.array(3).bytes(group).uint(*lo).uint(*hi);
+    }
+    Ok(e.into_vec())
+}
+
+/// Whether this device holds `group` as a text group of `channel`.
+fn held_text_group(
+    c: &rusqlite::Connection,
+    group: &[u8; 16],
+    channel: &[u8; 16],
+) -> Result<bool, StorageError> {
+    let row: Option<(Vec<u8>, i64)> = c
+        .query_row(
+            "SELECT target_id, kind FROM app_groups WHERE group_id = ?1",
+            [group.as_slice()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.is_some_and(|(target, kind)| kind == 0 && target == channel))
+}
+
+/// One entry (`history_import`'s checks, in order; any failure drops it).
+fn import_entry(
+    c: &rusqlite::Connection,
+    imp: &Import<'_>,
+    own_list: &DeviceList,
+    entry: &Entry<'_>,
+) -> Result<Fate, StorageError> {
+    // A bundle never carries a deletion entry, and a content entry names its sender.
+    let (Some(envelope), Some(user)) = (entry.envelope, entry.sender_user.as_ref()) else {
+        return Ok(Fate::Dropped);
+    };
+    if entry.channel_id != *imp.channel || !held_text_group(c, &entry.group_id, imp.channel)? {
+        return Ok(Fate::Dropped);
+    }
+    let Some(print) = imp
+        .prints
+        .get(&entry.group_id)
+        .and_then(|rows| rows.get(&entry.seq))
+    else {
+        return Ok(Fate::Dropped);
+    };
+    let Ok(env) = Envelope::decode(envelope) else {
+        return Ok(Fate::Dropped);
+    };
+    // A history envelope or opt-in (types 7 and 8) is never shared.
+    if env.kind.as_u8() > 6 {
+        return Ok(Fate::Dropped);
+    }
+    let Ok(commitment) = env.commitment() else {
+        return Ok(Fate::Dropped);
+    };
+    // The instance's row binds C, the uploader device, the epoch and the receive time (decision
+    // 11): the sharer can neither alter, re-attribute nor re-date an entry alone.
+    if commitment != print.c
+        || entry.sender_device != print.device
+        || entry.epoch != print.epoch
+        || entry.recv_ts != print.recv_ts
+    {
+        return Ok(Fate::Dropped);
+    }
+    let listed = if user == imp.own_user {
+        super::trust::list_refusal(own_list, &entry.sender_device).is_none()
+    } else {
+        super::trust::shared_sender_listed(c, user, &entry.sender_device)?
+    };
+    if !listed {
+        return Ok(Fate::Dropped);
+    }
+    // The rank rule: shared is the lowest rank, and an equal rank never replaces; a removal
+    // always wins (ruling R54).
+    let held = c
+        .query_row(
+            "SELECT 1 FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+            params![entry.group_id.as_slice(), entry.seq as i64],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if held || super::removals::is_tombstoned(c, &entry.group_id, entry.seq)? {
+        return Ok(Fate::Held);
+    }
+    insert_message(
+        c,
+        &StoredMessage {
+            group_id: &entry.group_id,
+            seq: entry.seq,
+            epoch: entry.epoch,
+            recv_ts: entry.recv_ts,
+            status: STATUS_OK,
+            reason: "",
+            sender_user: Some(user),
+            sender_device: &entry.sender_device,
+            sender_leaf: None,
+            sender_sig_key: None,
+            sender_kind: None,
+            sender_tier: None,
+            msg_id: Some(env.msg_id.as_bytes()),
+            ty: Some(env.kind.as_u8()),
+            reply_to: env.reply_to.as_ref().map(MsgId::as_bytes),
+            thread_id: env.thread_id.as_ref().map(MsgId::as_bytes),
+            body: &env.body,
+            envelope: Some(envelope),
+            // The instance's tag T, as its fingerprint row carries it, so the row can be reported.
+            franking_tag: &print.t,
+            // History, not news: a shared row never counts as a mention.
+            mention: false,
+        },
+    )?;
+    // Every imported row is shared (2), whatever the entry said; a row the sharer held as shared
+    // already keeps its original sharer.
+    let shared_by = match (entry.provenance, entry.shared_by) {
+        (2, Some(original)) => original,
+        _ => *imp.sharer,
+    };
+    c.execute(
+        "UPDATE app_messages SET provenance = 2, shared_by = ?3 WHERE group_id = ?1 AND seq = ?2",
+        params![
+            entry.group_id.as_slice(),
+            entry.seq as i64,
+            shared_by.as_slice()
+        ],
+    )?;
+    refold_insert(
+        c,
+        &entry.group_id,
+        entry.seq,
+        &env,
+        user,
+        &entry.sender_device,
+        None,
+    )?;
+    Ok(Fate::Imported)
+}
+
+/// `group`'s gaps after an import whose entries of `group` span `[lo, hi]`: each run of its
+/// fingerprint rows in that span with nothing held at their seq (no row of any rank, no removal),
+/// merged with the gaps stored before less the seqs held now, overlapping or touching ranges
+/// joined. Stores them in `app_history_gaps` and answers them, by seq.
+fn merge_gaps(
+    c: &rusqlite::Connection,
+    group: &[u8; 16],
+    prints: &std::collections::BTreeMap<u64, Print>,
+    lo: u64,
+    hi: u64,
+) -> Result<Vec<(u64, u64)>, StorageError> {
+    let g = group.as_slice();
+    let mut runs: Vec<(u64, u64)> = Vec::new();
+    let mut open: Option<(u64, u64)> = None;
+    for seq in prints.range(lo..=hi).map(|(s, _)| *s) {
+        let held = c
+            .query_row(
+                "SELECT 1 FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+                params![g, seq as i64],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some()
+            || super::removals::is_tombstoned(c, group, seq)?;
+        if held {
+            runs.extend(open.take());
+        } else {
+            open = Some(open.map_or((seq, seq), |(l, _)| (l, seq)));
+        }
+    }
+    runs.extend(open);
+    let stored: Vec<(i64, i64)> = {
+        let mut q = c.prepare("SELECT lo, hi FROM app_history_gaps WHERE group_id = ?1")?;
+        q.query_map([g], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    for (l, h) in stored {
+        let held: Vec<i64> = {
+            let mut q = c.prepare(
+                "SELECT seq FROM app_messages WHERE group_id = ?1 AND seq BETWEEN ?2 AND ?3 \
+                 ORDER BY seq",
+            )?;
+            q.query_map(params![g, l, h], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        let mut start = l;
+        for s in held {
+            if s > start {
+                runs.push((start as u64, (s - 1) as u64));
+            }
+            start = s + 1;
+        }
+        if start <= h {
+            runs.push((start as u64, h as u64));
+        }
+    }
+    runs.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::with_capacity(runs.len());
+    for (l, h) in runs {
+        match merged.last_mut() {
+            Some(last) if l <= last.1.saturating_add(1) => last.1 = last.1.max(h),
+            _ => merged.push((l, h)),
+        }
+    }
+    c.execute("DELETE FROM app_history_gaps WHERE group_id = ?1", [g])?;
+    let mut put =
+        c.prepare("INSERT INTO app_history_gaps (group_id, lo, hi) VALUES (?1, ?2, ?3)")?;
+    for (l, h) in &merged {
+        put.execute(params![g, *l as i64, *h as i64])?;
+    }
+    Ok(merged)
+}
+
+/// The gap rows of `group` for one timeline page, newest first: each stored gap whose `hi` is
+/// above `floor` and below `before` (0 = no bound) and at whose `hi` no row is held, as one row of
+/// the 21-element shape at `seq = hi` (`ClientCore::timeline`). Its `recv_ts` is the next held
+/// row's after it, else the last one's before it, else 0, so it sorts with its neighbours.
+pub(super) fn gap_views(
+    c: &rusqlite::Connection,
+    group: &[u8; 16],
+    floor: u64,
+    before: i64,
+) -> Result<Vec<super::wire::TimelineView>, StorageError> {
+    let mut q = c.prepare(
+        "SELECT g.hi, COALESCE( \
+         (SELECT m.recv_ts FROM app_messages m WHERE m.group_id = g.group_id AND m.seq > g.hi \
+          ORDER BY m.seq LIMIT 1), \
+         (SELECT m.recv_ts FROM app_messages m WHERE m.group_id = g.group_id AND m.seq < g.lo \
+          ORDER BY m.seq DESC LIMIT 1), 0) \
+         FROM app_history_gaps g WHERE g.group_id = ?1 AND g.hi > ?2 AND (?3 = 0 OR g.hi < ?3) \
+         AND NOT EXISTS (SELECT 1 FROM app_messages m WHERE m.group_id = g.group_id \
+         AND m.seq = g.hi) ORDER BY g.hi DESC",
+    )?;
+    let floor = i64::try_from(floor).unwrap_or(i64::MAX);
+    let rows = q.query_map(params![group.as_slice(), floor, before], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (hi, recv_ts) = row?;
+        out.push(super::wire::TimelineView {
+            seq: hi as u64,
+            epoch: 0,
+            recv_ts: u64::try_from(recv_ts).unwrap_or(0),
+            status: 1,
+            reason: GAP_REASON.to_owned(),
+            sender_user: None,
+            sender_device: vec![0; 16],
+            sender_kind: None,
+            sender_tier: None,
+            msg_id: None,
+            ty: None,
+            body: String::new(),
+            edited_seq: 0,
+            reply: None,
+            reactions: Vec::new(),
+            pinned: false,
+            attachments: Vec::new(),
+            mention: false,
+            thread: None,
+            provenance: 2,
+            shared_by: None,
+        });
+    }
+    Ok(out)
 }

@@ -574,6 +574,18 @@ CREATE TABLE IF NOT EXISTS app_thread_read_state (
 ) WITHOUT ROWID;
 ";
 
+/// Part C wave 4: the seq ranges of a group that a shared-history import found missing, each the
+/// run `[lo, hi]` of fingerprint rows no entry matched (`history::history_import`). Ranges of one
+/// group never overlap or touch; `timeline` answers each as one gap row at `hi`.
+pub(super) const HISTORY_GAPS_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS app_history_gaps (
+  group_id BLOB    NOT NULL CHECK (length(group_id) = 16),
+  lo       INTEGER NOT NULL CHECK (lo >= 1),
+  hi       INTEGER NOT NULL CHECK (hi >= lo),
+  PRIMARY KEY (group_id, hi)
+) WITHOUT ROWID;
+";
+
 /// The device-local block list (see the doc block above `APP_SCHEMA`).
 pub(super) const BLOCKED_USERS_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS app_blocked_users (
@@ -875,6 +887,9 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     super::account_record::seed_sync_keys(c)?;
     // Part C wave 3: the archive cursor and provenance columns, added once (`seed_archive`).
     seed_archive(c)?;
+    // Part C wave 4: the gaps a shared-history import found (`history.rs`). Additive, with no
+    // schema bump: an older client ignores the table and shows no gap marker.
+    c.execute_batch(HISTORY_GAPS_SCHEMA)?;
     if found < 13 {
         meta_put(c, SCHEMA, &[13])?;
     }
