@@ -1459,6 +1459,15 @@ impl ClientCore {
                 schema::meta_put(c, schema::IDENTITY, &rec.encode())?;
                 keep_k_backup(c, &recovered.k_backup)
             })?;
+            // The same pass rewrites the archive manifest this device holds, so the revoked
+            // device's chunks stay vouched for by a current device (protocol/06 § Archive).
+            super::archive::restage_on_revoke(
+                u,
+                ctx.provider,
+                ctx.signer,
+                &recovered.k_backup,
+                &rec,
+            )?;
             Ok(wire::signed_lists(&put, &state, first.as_deref()))
         })
     }

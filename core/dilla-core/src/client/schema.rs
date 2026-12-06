@@ -87,6 +87,8 @@ pub(crate) const STATE_PRIOR: &str = "state_prior";
 /// sync. Its own key rather than an element of `identity`, so an older client that decodes the
 /// thirteen-element identity record strictly still opens the store, and ignores this key.
 pub(super) const K_BACKUP: &str = "k_backup";
+/// Set once the archive columns of `app_messages` and their index exist (Part C wave 3).
+pub(super) const ARCHIVE_V1: &str = "archive_v1";
 
 /// App schema v3 column meanings (L-SQL-10, L-SQL-20, L-SQL-30):
 ///
@@ -158,6 +160,11 @@ pub(super) const K_BACKUP: &str = "k_backup";
 ///   kind in meta `sync_pruned_<kind>` (absent until a prune drops an entry).
 /// - `app_sync_dirty` (`ACCOUNT_RECORD_SCHEMA`): per kind, the local changes counted, those the
 ///   last confirmed upload covered, and the last seal (its stamp and the changes it covered).
+/// - `app_messages.provenance` (`ARCHIVE_COLUMNS`): 0 live, 1 restored from the archive, 2 shared
+///   by another member; `shared_by` the sharer's user id of a provenance-2 row, else NULL;
+///   `archived` 1 once a chunk carrying the row was uploaded (`archive_chunk_uploaded`) or the row
+///   came from the archive. Added once (meta `archive_v1`) with the partial index of the rows the
+///   archive writer still has to take.
 /// - `app_sync_applied` (`ACCOUNT_RECORD_SCHEMA`): the keys of synced settings that became
 ///   applicable outside a merge, drained by `account_sync_take_applied` with the value each holds
 ///   then. The `app_groups_known_*_v2` triggers (dropped and created again at every open, so a
@@ -693,6 +700,46 @@ CREATE INDEX IF NOT EXISTS app_messages_mentions_by_ts ON app_messages (recv_ts,
   WHERE mention = 1 AND type = 0 AND status = 0;
 ";
 
+/// The archive columns of `app_messages` (protocol/06 § Archive), one statement each so a store
+/// that already holds some of them takes the rest.
+const ARCHIVE_COLUMNS: [(&str, &str); 3] = [
+    (
+        "provenance",
+        "ALTER TABLE app_messages ADD COLUMN provenance INTEGER NOT NULL DEFAULT 0 \
+         CHECK (provenance IN (0, 1, 2))",
+    ),
+    (
+        "shared_by",
+        "ALTER TABLE app_messages ADD COLUMN shared_by BLOB \
+         CHECK (shared_by IS NULL OR length(shared_by) = 16)",
+    ),
+    (
+        "archived",
+        "ALTER TABLE app_messages ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 \
+         CHECK (archived IN (0, 1))",
+    ),
+];
+
+/// The rows the archive writer still has to take, in its read order.
+const ARCHIVE_INDEX: &str = "CREATE INDEX IF NOT EXISTS app_messages_unarchived \
+     ON app_messages (group_id, seq) WHERE archived = 0 AND status = 0 AND envelope IS NOT NULL;";
+
+/// Adds the archive columns and their index once (meta `archive_v1`). Additive, with no schema
+/// bump: an older client ignores them, and every row it stores is live and un-archived, as the
+/// defaults say. Every row already held is live, so it goes into the archive.
+fn seed_archive(c: &rusqlite::Connection) -> Result<(), StorageError> {
+    if meta_get(c, ARCHIVE_V1)?.is_some() {
+        return Ok(());
+    }
+    for (name, sql) in ARCHIVE_COLUMNS {
+        if !has_column(c, "app_messages", name)? {
+            c.execute_batch(sql)?;
+        }
+    }
+    c.execute_batch(ARCHIVE_INDEX)?;
+    meta_put(c, ARCHIVE_V1, &[1])
+}
+
 /// Seeds `app_thread_read_state` from each group's marker, for every held root with a reply.
 fn seed_thread_read(c: &rusqlite::Connection) -> Result<(), StorageError> {
     if meta_get(c, "thread_read_v1")?.is_some() {
@@ -819,6 +866,8 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     c.execute_batch(ACCOUNT_RECORD_SCHEMA)?;
     super::account_record::ensure_own_mark(c)?;
     super::account_record::seed_sync_keys(c)?;
+    // Part C wave 3: the archive cursor and provenance columns, added once (`seed_archive`).
+    seed_archive(c)?;
     if found < 13 {
         meta_put(c, SCHEMA, &[13])?;
     }

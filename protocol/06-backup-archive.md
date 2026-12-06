@@ -319,39 +319,105 @@ do.
 ## Archive
 
 Decrypted message history, not MLS keys: restoring MLS group state would clone a leaf (sender
-ratchet and nonce reuse) and hand current epoch secrets to anyone with the recovery key. Each
-device writes immutable **chunks** of the messages it has decrypted; the user's devices merge by
+ratchet and nonce reuse) and hand current epoch secrets to anyone with the recovery key. No MLS
+state and no epoch secret is ever archived. Each device that keeps `K_backup` writes immutable
+**chunks** of the messages it has decrypted (backup kind 2), and the user's devices keep one
+**manifest** listing every chunk (backup kind 3, compare-and-swap, `09` § Backups). This is
+version 2. Version 1 (a manifest signed with `SSK_priv`) was never served and is not read.
+
+```
+entry = CBOR [
+  group_id,       ; bstr 16
+  channel_id,     ; bstr 16: the channel (the group's target)
+  epoch,          ; uint
+  seq,            ; uint: the delivery seq in the group
+  sender_user,    ; bstr 16
+  sender_device,  ; bstr 16
+  recv_ts,        ; uint: when the instance received it
+  envelope,       ; bstr: the 04 envelope CBOR, with k_f
+  provenance,     ; uint: 0 live, 2 shared (see Provenance)
+  shared_by       ; bstr 16: the sharer's user id when provenance = 2; null otherwise
+]
+chunk plaintext = CBOR [
+  v,              ; uint, = 2
+  device_id,      ; bstr 16: the writing device
+  chunk_seq,      ; uint >= 1, per device, increasing
+  entries,        ; array of entry
+  pad,            ; bstr: zeros
+  sig             ; bstr 64
+]
+sig = Ed25519(DSK_priv of device_id, "dilla archive v2" || CBOR [v, device_id, chunk_seq, entries, pad])
+chunk stored = CBOR [ v = 1, nonce (bstr 12), ciphertext (bstr) ]   ; the header objects' shape
+               ; ciphertext = AES-256-GCM(K_backup, nonce, plaintext,
+               ;                          aad = "dilla archive v2" || device_id || chunk_seq (8 bytes, big-endian))
+
+manifest plaintext = CBOR [
+  v,              ; uint, = 2
+  user_id,        ; bstr 16
+  version,        ; uint: the compare-and-swap version it is stored at
+  chunks,         ; array of [device_id (bstr 16), chunk_seq (uint), blob_id (bstr 32 = SHA-256 of the stored chunk)],
+                  ; ascending by (device_id, chunk_seq), no repeats
+  writer_device,  ; bstr 16
+  sig             ; bstr 64
+]
+sig = Ed25519(DSK_priv of writer_device, "dilla manifest v2" || CBOR [v, user_id, version, chunks, writer_device])
+manifest stored = CBOR [ v = 1, nonce (bstr 12), ciphertext (bstr) ]
+                  ; ciphertext = AES-256-GCM(K_backup, nonce, plaintext, aad = "dilla manifest v2")
+```
+
+`device_id` and `chunk_seq` are the chunk's key on the instance (`09` § Backups) and are bound by
+its aad. The chunk layout has no `msg_id_range` field: each entry's `envelope` carries its own
 `msg_id`.
 
-```
-chunk plaintext = CBOR [
-  v,             ; uint, = 1
-  device_id,     ; bstr, 16
-  chunk_seq,     ; uint, per device, increasing
-  entries        ; array of [group_id (bstr 16), channel_id (bstr 16), epoch (uint), seq (uint),
-                 ;           sender_device (bstr 16), received_at (uint), envelope (bstr: 04 envelope CBOR)]
-]
-chunk stored = CBOR [ v = 1, nonce (bstr 12), ciphertext (bstr) ]   ; the header objects' shape; device_id and chunk_seq
-               ; are the object's key on the instance (09 § Backups) and are bound by the aad below
-               ; ciphertext = AES-256-GCM(K_backup, nonce, plaintext, aad = "dilla archive v1" || device_id || chunk_seq(8))
-manifest = CBOR [ v = 1, user_id, chunks (array of [device_id, chunk_seq, blob_id (bstr 32 = SHA-256 of stored chunk)]), sig_ssk (bstr 64) ]
-```
+**Signing.** Chunks and manifests are signed by the writing device's own key (DSK); no device holds
+`SSK_priv` for this (`03-identity.md` § Custody by tier). The pad is inside the signed part.
 
-The chunk layout has no `msg_id_range` field; it is dropped because it is derivable from `entries`
-(each entry's `envelope` carries its own `msg_id`).
+**Chunks.** A device takes, in `(group_id, seq)` order, the rows it holds with an envelope that no
+uploaded chunk of its own carries yet, whose provenance is live or shared, up to its plaintext budget
+(at most 4 MiB). A row restored from the archive is never archived again. Each chunk takes a fresh
+`chunk_seq`, even when an earlier chunk's upload went unconfirmed, because the instance keeps the
+first bytes stored under one; its rows count as archived once the instance confirms that chunk.
 
-The manifest is signed by the SSK: `sig_ssk = Ed25519.sign(SSK_priv, "dilla manifest v1" || the
-deterministic CBOR encoding of the 3-element array [v, user_id, chunks])`. Any `native` device
-holding `SSK_priv` re-signs the manifest whenever it uploads a chunk. A chunk is at most 4 MiB of
-plaintext; a device uploads a chunk when it has 1 MiB of new entries or after 24 hours, whichever is
-first.
+**Padding.** `pad` fills the chunk plaintext to exactly the smallest bucket of 64 KiB, 256 KiB,
+1 MiB or 4 MiB that it can fill, so the instance learns only the bucket. The pad's own CBOR head
+grows with its length, so a few totals cannot be met exactly; such a plaintext takes the next
+bucket, or leaves its last entry for the next chunk. A reader refuses a plaintext of any other
+length, or a pad that is not zeros. The manifest is not padded.
+
+**Provenance.** An entry keeps the trust of its row: 0 for a message this device received live, 2
+for history another member shared (with `shared_by`). Restoring an entry never raises it: a
+restored row is "your archive" (1), or stays shared (2).
+
+**Opening the manifest.** A reader accepts a manifest only when all of these hold, and refuses it
+with nothing changed otherwise: it opens under `K_backup` and the manifest aad; it is version 2 of
+this user at the version the instance served; `writer_device` is listed in the newest own device
+list the reader accepted (`03-identity.md` § Device list) and `sig` verifies under that entry's
+`dsk_pub`; that entry is not revoked; and its version is above the reader's floor. A manifest that
+verifies under the `dsk_pub` of a revoked entry is refused with `E_CORE_WRITER_REVOKED`; every other
+refusal of the writer or signature stays `E_CORE_INPUT`.
+
+**The floor.** Each device keeps the manifest it holds: the newest one it accepted, or whose upload
+it confirmed. Its version is the floor. A manifest at the floor is the same copy and changes nothing;
+one below it is a rollback (`E_CORE_ROLLBACK`) and is never used.
+
+**Writing.** A writer appends only its own chunks and keeps every other device's entries exactly as
+the manifest it holds lists them; it writes at the served version + 1 under compare-and-swap, and on
+`409` fetches, opens and merges again.
+
+**Vouching.** A device revoking another with the recovery key rewrites the manifest it holds in the
+same pass: the same chunk list, the revoked device's chunks included, at the held version + 1,
+signed by its own DSK, for upload under compare-and-swap. The revoked device's chunks up to then
+stay vouched for by a current device; a manifest the revoked device writes is refused. With no
+manifest held, a revocation writes none.
+
+A device uploads a chunk when it has 1 MiB of new entries or after 24 hours, whichever is first.
 
 ## Restore
 
 1. With `RK`: derive `K_header` and `K_backup`, download and decrypt the root object under
    `K_header` to recover `UMK_priv` and `SSK_priv`, download and decrypt the state object under
-   `K_backup`, enrol this device (`03-identity.md`, "Recovery"), download the manifest and verify
-   `sig_ssk` against the SSK recovered from the root object, download every chunk, verify
+   `K_backup`, enrol this device (`03-identity.md`, "Recovery"), download the manifest and open it
+   (§ Archive, "Opening the manifest"), download every chunk, verify
    `blob_id`, decrypt, merge entries by `msg_id` (an `edit` supersedes by `received_at`; a `delete`
    wins).
 2. With another signed-in device: pair (`03-identity.md`), receive `K_backup` (a device that keeps it),

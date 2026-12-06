@@ -4,6 +4,7 @@
 
 mod account_kind;
 mod account_record;
+mod archive;
 mod bot_command;
 mod bot_events;
 mod bot_identity;
@@ -29,6 +30,7 @@ mod wire;
 pub use account_record::{
     SECTION_BUCKETS, SYNCED_SETTING_PREFIXES, SYNCED_SETTINGS, synced_setting,
 };
+pub use archive::CHUNK_BUCKETS;
 pub use error::ClientError;
 pub use identity::{recovery_key_check, session_preimage};
 pub use messages::{mentions_me, mentions_me_with_roles};

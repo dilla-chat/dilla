@@ -684,16 +684,31 @@ fn a_v1_store_opens_as_v4_with_every_column_backfilled() {
         );
         let message_columns = columns(&c, "app_messages");
         assert_eq!(
-            &message_columns[message_columns.len() - 6..],
+            &message_columns[message_columns.len() - 9..],
             [
                 "mention",
                 "reply_to",
                 "edit_body",
                 "edit_seq",
                 "sender_sig_key",
-                "thread_id"
+                "thread_id",
+                "provenance",
+                "shared_by",
+                "archived"
             ]
         );
+        // Part C wave 3: every row already held is live and waits for the archive.
+        assert_eq!(meta_of(&c, "archive_v1"), Some(vec![1]));
+        let (rows, live): (i64, i64) = c
+            .query_row(
+                "SELECT count(*), count(*) FILTER (WHERE provenance = 0 AND archived = 0 \
+                 AND shared_by IS NULL) FROM app_messages",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("archive columns");
+        assert!(rows > 0, "the fixture holds rows");
+        assert_eq!(live, rows);
         let replies: i64 = c
             .query_row(
                 "SELECT count(*) FROM app_messages WHERE reply_to IS NOT NULL",

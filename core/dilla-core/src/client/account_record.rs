@@ -135,7 +135,7 @@ fn bstr_head(n: usize) -> usize {
 
 /// The pad length that makes a plaintext of `rest` bytes besides the pad element exactly `bucket`
 /// bytes, if one exists: the pad's own head grows with it, so a few totals have none.
-fn pad_for(rest: usize, bucket: usize) -> Option<usize> {
+pub(super) fn pad_for(rest: usize, bucket: usize) -> Option<usize> {
     let room = bucket.checked_sub(rest)?;
     [1, 2, 3, 5]
         .into_iter()
