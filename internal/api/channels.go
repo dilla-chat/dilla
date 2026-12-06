@@ -152,6 +152,7 @@ func (c *Channels) Register(mux *server.Mux) {
 	mux.Socket("GET /v1/channels/{id}/permissions", http.HandlerFunc(c.permissions))
 	mux.Socket("PATCH /v1/channels/{id}", http.HandlerFunc(c.patch))
 	mux.Socket("DELETE /v1/channels/{id}", http.HandlerFunc(c.delete))
+	c.registerHistoryPolicy(mux)
 }
 
 // permissions returns the caller's effective channel permissions after role

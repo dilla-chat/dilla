@@ -33,3 +33,27 @@ func TestAllMatchesProtocolVectors(t *testing.T) {
 		t.Fatalf("named bits drifted: %v", v.Bits)
 	}
 }
+
+// Part C wave 4: share_history is bit 26, the next free one, and All grows to cover it. It is in the
+// vector file under that name, so the desktop's port reads the same bit.
+func TestShareHistoryIsBit26AndInAll(t *testing.T) {
+	if permbits.ShareHistory != 1<<26 {
+		t.Fatalf("ShareHistory = %#x, want 1<<26", permbits.ShareHistory)
+	}
+	if permbits.All != 1<<27-1 || permbits.All&permbits.ShareHistory == 0 {
+		t.Fatalf("All = %#x, want 1<<27 - 1 with share_history in it", permbits.All)
+	}
+	raw, err := os.ReadFile("../../protocol/vectors/permissions.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Bits map[string]uint64 `json:"bits"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.Bits["share_history"] != permbits.ShareHistory {
+		t.Fatalf("permissions.json share_history = %d, want %d", v.Bits["share_history"], permbits.ShareHistory)
+	}
+}

@@ -27,7 +27,8 @@
     "move_members": 4194304,
     "manage_nicknames": 8388608,
     "moderate_members": 16777216,
-    "control_music": 33554432
+    "control_music": 33554432,
+    "share_history": 67108864
   },
   "cases": [
     {
@@ -52,8 +53,8 @@
         }
       ],
       "user": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
-      "community": 67108863,
-      "channel": 67108863
+      "community": 134217727,
+      "channel": 134217727
     },
     {
       "name": "everyone_only",
@@ -202,8 +203,8 @@
         }
       ],
       "user": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
-      "community": 67108863,
-      "channel": 67108863
+      "community": 134217727,
+      "channel": 134217727
     },
     {
       "name": "no_view_is_nothing",
@@ -722,14 +723,14 @@
       "channel": 1
     },
     {
-      "name": "unknown_bit_26_ignored",
+      "name": "unknown_bit_27_ignored",
       "owner": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
       "everyone": "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0",
       "roles": [
         {
           "id": "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0",
           "position": 0,
-          "allow": 67108865,
+          "allow": 134217729,
           "deny": 0
         }
       ],

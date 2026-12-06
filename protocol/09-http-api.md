@@ -737,6 +737,8 @@ answers `404 E_NOT_FOUND` exactly as an unknown or deleted one does. Creating a 
 | `GET /v1/communities/{id}/channels` | — | `200 [[channel_id, kind, mode, visibility, parent_id(bstr16\|null), name, topic, position, slowmode_seconds, seq, text_group_id(bstr16\|null)]]`: the live channels the caller may view (`view_channel`, overwrites applied) by `position` then `channel_id`; a channel whose category the caller cannot view is listed with `parent_id` null; a category is listed only when the caller can view it; `404` for a non-member |
 | `PATCH /v1/channels/{id}` | `[name(tstr\|null), topic(tstr\|null), mode(uint\|null), visibility(uint\|null), parent_id(bstr16\|null), position(uint\|null), slowmode_seconds(uint\|null)]` | `204`; `404 E_NOT_FOUND` when `parent_id` names a category the caller cannot view, ahead of the `400` parent rules, as for a hidden channel |
 | `DELETE /v1/channels/{id}` | — | `204` |
+| `GET /v1/channels/{id}/history-policy` | — | `200 [depth_days(uint)]`: the channel's history policy (below); `404 E_NOT_FOUND` when the caller cannot view the channel |
+| `PUT /v1/channels/{id}/history-policy` | `[depth_days(uint)]` | `204`; `manage_channels` in that channel; `403 E_FORBIDDEN` on a DM or group DM; `400 E_INVALID_REQUEST` for any other `depth_days` |
 
 | field | values |
 |---|---|
@@ -803,6 +805,15 @@ answers `404 E_NOT_FOUND` exactly as an unknown or deleted one does. Creating a 
   not fit after the highest position below `2^30`, it renumbers every channel of the community
   except the AFK channel `0..n-1` in that order instead.
 - `seq` is the channel's own sequence, which the server-readable message path advances.
+- The **history policy** (Part C wave 4) is how far back a device holding `share_history`
+  (§ Permissions) reaches when it shares the channel's history with a newcomer: `depth_days` is
+  `0` (off), `7`, `30` or `4294967295` (all; the CBOR subset has no negative integers, so the
+  store's `-1` is sent as the largest 32-bit day count). The instance stores and serves it, and the
+  sharing client enforces it. A channel that never had one set reads `30`, existing channels
+  included (no row is written at upgrade). A DM or group DM reads `30` too, and shares only when
+  every participant has opted in; nobody manages its policy, so a `PUT` on one is `403`. A `PUT`
+  records a `channel.update` audit row with detail `history.depth:<n>` (`-1` for all) and sends
+  `community_changed` (`02`) once. The policy goes with its channel.
 - `text_group_id` is the `group_id` of the channel's oldest open `text` group (`01` § Group kinds),
   an epoch-unknown one included (`02` invariant 11), for a channel that carries one: kind `0`, `3`
   or `4` in mode `0`. It is `null` while no such group is open — the client then registers one
@@ -2030,6 +2041,7 @@ are stored in a signed 64-bit integer on Postgres. A stored bit outside this tab
 | 23 | `manage_nicknames` | community |
 | 24 | `moderate_members` | community |
 | 25 | `control_music` | channel |
+| 26 | `share_history` | channel |
 
 `control_music` lets a member control the managed Bot's music in a voice channel: play,
 queue, skip, stop, seek and volume. The Bot resolves it for the call's voice channel with
@@ -2037,6 +2049,12 @@ that channel's overwrites (the actor must also hold `view_channel` there and be 
 call), so an overwrite can grant or deny DJ in one channel. Owners and administrators hold
 it as they hold every bit. A Bot account never holds it. New communities do not give it to
 `@everyone`.
+
+`share_history` lets a member's devices answer a newcomer's history request in a channel (Part C
+wave 4): only a device whose user holds it in that channel, overwrites applied, may claim the
+request and share the channel's history, as deep as the channel's history policy (§ Channels)
+allows. Owners and administrators hold it as they hold every bit. An older client masks the bit out
+when it reads a role, so an older admin client that saves a role drops it.
 
 `moderate_members` allows warning a member and applying or removing a text timeout. It is a
 community permission, so channel overwrites cannot grant or remove it. In a community that

@@ -78,7 +78,7 @@ func TestManagedBotIdentifyUsesSelectedWireAndPersistsIt(t *testing.T) {
 	}{{name: "unnegotiated", persisted: 0}, {name: "wire-two", persisted: 2}} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			h.gw.opts.WireVersions = []uint64{6}
+			h.gw.opts.WireVersions = []uint64{7}
 			recorder := &capabilityRecordingAuth{Authenticator: h}
 			h.gw.opts.Auth = recorder
 			device := id.New()
@@ -86,14 +86,14 @@ func TestManagedBotIdentifyUsesSelectedWireAndPersistsIt(t *testing.T) {
 			bot := auth.BotSessionBinding{InstallationID: id.New(), CommunityID: id.New(), State: store.BotInstallationJoining}
 			session := auth.Session{Scope: auth.ScopeEnrolled, WireVersion: tc.persisted, TokenHash: hash, Bot: &bot}
 			token := scopedSession(h, device, session)
-			in := h.onBotSocket(identifyInbound(t, token, 6))
+			in := h.onBotSocket(identifyInbound(t, token, 7))
 			sink := newRecordingSink(8, false)
 			c, ok := h.gw.identifyConnection(context.Background(), sink, in)
 			if !ok || c == nil {
 				t.Fatal("selected wire 6 was refused for a valid Joining bot")
 			}
-			if got, ok := recorder.selected(hash); !ok || got != [3]uint64{6, 1, 1} {
-				t.Fatalf("selected capabilities persisted = %v, %v; want [6 1 1]", got, ok)
+			if got, ok := recorder.selected(hash); !ok || got != [3]uint64{7, 1, 1} {
+				t.Fatalf("selected capabilities persisted = %v, %v; want [7 1 1]", got, ok)
 			}
 			if ready := h.readFrom(t, sink); ready.Op != OpReady {
 				t.Fatalf("first frame op=%d, want ready", ready.Op)
@@ -112,7 +112,7 @@ func TestManagedBotIdentifySelectedWireTwoReturnsUpgradeRequired(t *testing.T) {
 	device := id.New()
 	hash := []byte("01234567890123456789012345678901")
 	bot := auth.BotSessionBinding{InstallationID: id.New(), CommunityID: id.New(), State: store.BotInstallationJoining}
-	token := scopedSession(h, device, auth.Session{Scope: auth.ScopeEnrolled, WireVersion: 6, TokenHash: hash, Bot: &bot})
+	token := scopedSession(h, device, auth.Session{Scope: auth.ScopeEnrolled, WireVersion: 7, TokenHash: hash, Bot: &bot})
 	sink := newRecordingSink(8, false)
 	if _, ok := h.gw.identifyConnection(context.Background(), sink, h.onBotSocket(identifyInbound(t, token, 2))); ok {
 		t.Fatal("selected wire 2 was accepted for a managed bot")
@@ -136,14 +136,14 @@ func TestManagedBotIdentifySelectedWireTwoReturnsUpgradeRequired(t *testing.T) {
 // app_build tells a web client to update; a managed Bot connection is not sent it (Bot v2 task 5, review M6).
 func TestManagedBotConnectionIsNotSentAppBuild(t *testing.T) {
 	h := newHarness(t)
-	h.gw.opts.WireVersions = []uint64{6}
+	h.gw.opts.WireVersions = []uint64{7}
 	h.gw.opts.Auth = &capabilityRecordingAuth{Authenticator: h}
 	h.gw.opts.CurrentAppEntry = func() string { return "/assets/index-current.js" }
 	device := id.New()
 	bot := auth.BotSessionBinding{InstallationID: id.New(), CommunityID: id.New(), State: store.BotInstallationJoining}
 	token := scopedSession(h, device, auth.Session{Scope: auth.ScopeEnrolled, WireVersion: 0, TokenHash: []byte("01234567890123456789012345678901"), Bot: &bot})
 	sink := newRecordingSink(16, false)
-	c, ok := h.gw.identifyConnection(context.Background(), sink, h.onBotSocket(identifyInbound(t, token, 6)))
+	c, ok := h.gw.identifyConnection(context.Background(), sink, h.onBotSocket(identifyInbound(t, token, 7)))
 	if !ok {
 		t.Fatal("a ready Bot on wire 6 was refused")
 	}
@@ -192,13 +192,13 @@ func TestManagedBotResumeRequiresOriginalAndCurrentBearerWireSix(t *testing.T) {
 			bot := auth.BotSessionBinding{InstallationID: id.New(), CommunityID: id.New(), State: store.BotInstallationJoining}
 			originalHash := make([]byte, 32)
 			originalHash[0] = 1
-			original := auth.Session{Scope: auth.ScopeEnrolled, WireVersion: 6, TokenHash: originalHash, Bot: &bot}
+			original := auth.Session{Scope: auth.ScopeEnrolled, WireVersion: 7, TokenHash: originalHash, Bot: &bot}
 			firstToken := scopedSession(h, device, original)
 			original, err := h.gw.identify(context.Background(), firstToken)
 			if err != nil {
 				t.Fatal(err)
 			}
-			conn, err := h.gw.registerVersions(context.Background(), original, newRecordingSink(8, false), [3]uint64{6, 1, 1})
+			conn, err := h.gw.registerVersions(context.Background(), original, newRecordingSink(8, false), [3]uint64{7, 1, 1})
 			if err != nil {
 				t.Fatal(err)
 			}

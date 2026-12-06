@@ -42,7 +42,7 @@ fn unhex(s: &str) -> [u8; 16] {
 // ---- perm.test.ts ----
 
 #[test]
-fn perm_pins_all_26_bits_of_perm_go_and_the_vector_file() {
+fn perm_pins_all_27_bits_of_perm_go_and_the_vector_file() {
     let file: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -52,7 +52,7 @@ fn perm_pins_all_26_bits_of_perm_go_and_the_vector_file() {
     )
     .unwrap();
     let bits = file["bits"].as_object().unwrap();
-    let ours: [(&str, u32); 26] = [
+    let ours: [(&str, u32); 27] = [
         ("view_channel", perm::VIEW_CHANNEL),
         ("send_messages", perm::SEND_MESSAGES),
         ("manage_messages", perm::MANAGE_MESSAGES),
@@ -79,8 +79,9 @@ fn perm_pins_all_26_bits_of_perm_go_and_the_vector_file() {
         ("manage_nicknames", perm::MANAGE_NICKNAMES),
         ("moderate_members", perm::MODERATE_MEMBERS),
         ("control_music", perm::CONTROL_MUSIC),
+        ("share_history", perm::SHARE_HISTORY),
     ];
-    assert_eq!(bits.len(), 26);
+    assert_eq!(bits.len(), 27);
     for (name, bit) in ours {
         assert_eq!(bits[name].as_u64(), Some(u64::from(bit)), "{name}");
     }
@@ -97,7 +98,8 @@ fn perm_keys_and_role_groups_cover_all_26_bits_once() {
         assert_eq!(all & k.bit(), 0, "{k:?} repeats a bit");
         all |= k.bit();
     }
-    assert_eq!(all, PERM_ALL);
+    // Share history (bit 26) gets its copy key and role-editor row in Part C wave 4's desktop task.
+    assert_eq!(all, PERM_ALL & !perm::SHARE_HISTORY);
     let ids: Vec<&str> = ROLE_PERM_GROUPS.iter().map(|g| g.0).collect();
     assert_eq!(ids, ["general", "moderation", "voice", "music"]);
     let keys: Vec<PermKey> = ROLE_PERM_GROUPS
@@ -466,8 +468,8 @@ fn role_input_checks_give_the_workers_reasons() {
         Some("color must be an integer 0..16777215")
     );
     assert_eq!(
-        create_problem("x", 0, 67_108_864).as_deref(),
-        Some("allow must be an integer 0..67108863")
+        create_problem("x", 0, 134_217_728).as_deref(),
+        Some("allow must be an integer 0..134217727")
     );
     assert_eq!(create_problem("x", 0xff_ffff, PERM_ALL), None);
     assert_eq!(

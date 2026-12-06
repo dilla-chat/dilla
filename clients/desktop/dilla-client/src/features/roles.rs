@@ -50,9 +50,11 @@ pub mod perm {
     pub const MANAGE_NICKNAMES: u32 = 1 << 23;
     pub const MODERATE_MEMBERS: u32 = 1 << 24;
     pub const CONTROL_MUSIC: u32 = 1 << 25;
+    /// perm.go `PermShareHistory` (Part C wave 4): a member's devices may answer a newcomer's history request.
+    pub const SHARE_HISTORY: u32 = 1 << 26;
 
-    /// routes.ts `PERM_ALL`: the 26 bits.
-    pub const PERM_ALL: u32 = 0x3ff_ffff;
+    /// perm.go `PermAll`: the 27 bits.
+    pub const PERM_ALL: u32 = 0x7ff_ffff;
 
     /// The bits a channel overwrite can neither grant nor remove (perm.go communityBits).
     pub const COMMUNITY_BITS: u32 = KICK_MEMBERS

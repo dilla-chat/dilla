@@ -2,9 +2,9 @@ package client
 
 import "github.com/dilla-chat/dilla/internal/id"
 
-// WireVersion is the one wire version the Bot negotiates and identifies with (Bot v2: wire 6,
-// the same wire as every current client; dillad refuses older ones with E_UPGRADE_REQUIRED).
-const WireVersion = 6
+// WireVersion is the one wire version the Bot negotiates and identifies with (Part C wave 4: wire
+// 7, the same wire as every current client; dillad refuses older ones with E_UPGRADE_REQUIRED).
+const WireVersion = 7
 
 type Discovery struct {
 	WireVersions, E2EEVersions, MediaVersions []uint64

@@ -92,7 +92,7 @@ func parseFlags(args []string) (options, error) {
 	productionACL := fs.Bool("production-acl", false, "build the instance with production's ACL and channel seams (api.ResolverACL, api.StructureChannels) instead of the scenario harness's")
 	webauthnOrigin := fs.String("webauthn-origin", "", "the origin a browser reaches this host from (for example http://localhost:9999): passkeys bind to its hostname and rp_origins is exactly it (empty: the instance domain's own relying party)")
 	botRuntimeSecret := fs.String("bot-runtime-secret", "", "test only: create an operator runtime credential at this owner-only path")
-	wire := fs.Uint64("wire", 0, "the one wire version the gateway's hello offers and GET /v1/instance advertises (version-reload e2e only); unset, the host offers dillad's production list (wire 6, for people and managed Bots)")
+	wire := fs.Uint64("wire", 0, "the one wire version the gateway's hello offers and GET /v1/instance advertises (version-reload e2e only); unset, the host offers dillad's production list (wire 7, for people and managed Bots)")
 	parityFixtureFlag := fs.Bool("parity-fixture", false, "parity reference shots only: append the parity-fixture marker to GET /v1/instance, so the web client's diagnostics report no live round trips")
 	adminInvite := fs.Bool("admin-invite", false, "the first invite grants instance administration, one use, as the invite `dillad init` writes does")
 	withBot := fs.Bool("bot", false, "run the Bot as a supervised child on <data-dir>/bot/gateway.sock (dev_same_user); start and stop it with POST /debug/bot/start and /debug/bot/stop")
@@ -108,7 +108,7 @@ func parseFlags(args []string) (options, error) {
 		return options{}, err
 	}
 	// Wire versions start at 1: a hello offering 0 names no version any client speaks. An unset
-	// flag (0) keeps dillad's own list, so people and managed Bots negotiate wire 6.
+	// flag (0) keeps dillad's own list, so people and managed Bots negotiate wire 7.
 	explicit := false
 	fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "wire" })
 	if explicit && *wire < 1 {

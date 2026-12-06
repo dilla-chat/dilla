@@ -50,11 +50,11 @@ func TestAuthorityDecodersAcceptEveryDefinedBit(t *testing.T) {
 
 func TestAuthorityDecodersRejectTheFirstUndefinedBit(t *testing.T) {
 	community, actor, channel := testID(37), testID(38), testID(39)
-	undefined := permbits.All + 1 // bit 26
+	undefined := permbits.All + 1 // bit 27
 	if _, _, err := authorityServer(t, []any{undefined, uint64(0), uint64(0), []any{}}).BotActorAuthority(context.Background(), community, actor); err == nil {
-		t.Fatal("community authority accepted bit 26")
+		t.Fatal("community authority accepted bit 27")
 	}
 	if _, _, err := authorityServer(t, []any{community, actor, channel, undefined}).BotActorChannelAuthority(context.Background(), community, actor, channel); err == nil {
-		t.Fatal("channel authority accepted bit 26")
+		t.Fatal("channel authority accepted bit 27")
 	}
 }

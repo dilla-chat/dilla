@@ -197,11 +197,11 @@ func TestSubscribeAndCommitAckRequireEligibleGroupAfterMembership(t *testing.T) 
 		t.Fatal("wire-2 commit_ack reached the group handler after compatibility refusal")
 	}
 	c.mu.Lock()
-	c.wire = 6
+	c.wire = auth.WireVersion
 	c.mu.Unlock()
 	h.gw.handle(context.Background(), c, ack)
 	if acked != 1 {
-		t.Fatal("wire-6 commit_ack did not reach the group handler")
+		t.Fatal("a current-wire commit_ack did not reach the group handler")
 	}
 }
 
@@ -319,11 +319,11 @@ func TestOnlineElectionExcludesWireTwoOnlyWhenGroupRequiresUpgrade(t *testing.T)
 	old := registerAtWire(t, h, oldDevice, id.New(), 2)
 	dual2 := registerAtWire(t, h, dualDevice, dualUser, 2)
 	h.clk.Advance(1)
-	dual3 := registerAtWire(t, h, dualDevice, dualUser, 6)
+	dual3 := registerAtWire(t, h, dualDevice, dualUser, auth.WireVersion)
 	h.gw.SetGroupMembers(group, []id.ID{oldDevice, dualDevice})
 	candidates := h.gw.OnlineIn(group)
 	if len(candidates) != 1 || candidates[0].DeviceID != dualDevice || !candidates[0].ReadyAt.Equal(dual3.readyAt()) {
-		t.Fatalf("eligible committer candidates = %#v, want the dual-session device at its wire-6 connection", candidates)
+		t.Fatalf("eligible committer candidates = %#v, want the dual-session device at its current-wire connection", candidates)
 	}
 	h.setCommunityEnabled(community, false)
 	candidates = h.gw.OnlineIn(group)
@@ -428,7 +428,7 @@ func TestBearerRenegotiationDoesNotUpgradeExistingWireTwoConnectionOrResume(t *t
 	// retains the wire version selected when it identified.
 	h.mu.Lock()
 	session := h.tokens[h.tokenFor(device)]
-	session.WireVersion = 6
+	session.WireVersion = auth.WireVersion
 	h.tokens[h.tokenFor(device)] = session
 	h.mu.Unlock()
 	h.setCommunityEnabled(community, true)
@@ -439,7 +439,7 @@ func TestBearerRenegotiationDoesNotUpgradeExistingWireTwoConnectionOrResume(t *t
 	n := c.n
 	c.mu.Unlock()
 	if n != 1 {
-		t.Fatalf("current bearer wire 6 upgraded a live wire-%d connection; n = %d", oldWire, n)
+		t.Fatalf("a current-wire bearer upgraded a live wire-%d connection; n = %d", oldWire, n)
 	}
 
 	h.gw.suspend(c)

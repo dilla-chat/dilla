@@ -9,7 +9,9 @@ const (
 	ViewChannel uint64 = 1 << 0
 	// ControlMusic is api.PermControlMusic.
 	ControlMusic uint64 = 1 << 25
+	// ShareHistory is api.PermShareHistory (Part C wave 4).
+	ShareHistory uint64 = 1 << 26
 	// All is every defined permission bit (api.PermAll). A decoder that sees a
 	// bit outside All is talking to a newer or broken server.
-	All uint64 = 1<<26 - 1
+	All uint64 = 1<<27 - 1
 )

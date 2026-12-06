@@ -3054,6 +3054,20 @@ func (r *Repo) NextChannelSeq(ctx context.Context, channelID id.ID) (uint64, err
 	return uint64(seq), nil
 }
 
+func (r *Repo) GetChannelHistoryPolicy(ctx context.Context, channelID id.ID) (int64, error) {
+	depth, err := r.r.GetChannelHistoryPolicy(ctx, pgdb.GetChannelHistoryPolicyParams{ChannelID: channelID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.HistoryPolicyDefaultDays, nil
+	}
+	return depth, wrap(err)
+}
+
+func (r *Repo) SetChannelHistoryPolicy(ctx context.Context, channelID id.ID, depthDays int64, user id.ID, at int64) error {
+	return wrap(r.w.SetChannelHistoryPolicy(ctx, pgdb.SetChannelHistoryPolicyParams{
+		ChannelID: channelID, DepthDays: depthDays, Updated: at, ByUser: user,
+	}))
+}
+
 func (r *Repo) DeleteRole(ctx context.Context, communityID, roleID id.ID) error {
 	n, err := r.w.DeleteRole(ctx, pgdb.DeleteRoleParams{ID: roleID, CommunityID: communityID})
 	if err != nil {

@@ -29,9 +29,9 @@ use super::{
 
 /// The gateway subprotocol `internal/gateway.Handler` negotiates.
 const SUBPROTOCOL: &str = "dilla.v1";
-/// The one wire version this client identifies with (Bot v2: wire 6, the only wire the instance
+/// The one wire version this client identifies with (Part C wave 4: wire 7, the only wire the instance
 /// offers; human upload and media shapes are unchanged since wire 2).
-const WIRE_VERSION: u64 = 6;
+const WIRE_VERSION: u64 = 7;
 /// How long a pump waits on an empty socket before it returns. Short, because `drain` is called
 /// once per scenario step and the harness runs every step against loopback.
 const PUMP_WAIT: Duration = Duration::from_millis(50);
@@ -2369,7 +2369,7 @@ impl HttpDs {
             }
         };
         // protocol/07 "Negotiation": the client takes the highest version it shares with the
-        // instance. This client speaks wire version 6 and version 1 of e2ee and media.
+        // instance. This client speaks wire version 7 and version 1 of e2ee and media.
         for (name, offered, speaks) in [
             ("wire", &wire, WIRE_VERSION),
             ("e2ee", &e2ee, 1),

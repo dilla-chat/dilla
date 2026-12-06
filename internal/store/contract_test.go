@@ -154,6 +154,8 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			// §4.1 plus two more, reached through the embedded Channels: P2-D8's
 			// one-statement community tombstone and per-channel sequencer.
 			"DeleteChannelsOfCommunity", "NextChannelSeq",
+			// Part C wave 4 task 19: a channel's history policy, reached through the embedded Channels.
+			"GetChannelHistoryPolicy", "SetChannelHistoryPolicy",
 			// §4.1 plus P2-D9's two deletes (task 3), reached through the embedded
 			// Communities (DeleteRole) and Overwrites (DeleteOverwrite).
 			"DeleteOverwrite", "DeleteRole",
@@ -234,6 +236,8 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 		{"Channels", reflect.TypeOf((*store.Channels)(nil)).Elem(), []string{
 			"CreateChannel", "DeleteChannel", "DeleteChannelsOfCommunity", "GetChannel",
 			"ListChannels", "NextChannelSeq", "UpdateChannel",
+			// Part C wave 4 (00061_history_requests.sql): a channel's history policy.
+			"GetChannelHistoryPolicy", "SetChannelHistoryPolicy",
 		}},
 		// Communities is the slice of Structure Plan 2 task 1's tables support; it
 		// is what Repository embeds until the rest of Structure exists (P2-D23).

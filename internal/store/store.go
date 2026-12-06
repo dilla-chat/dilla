@@ -829,7 +829,18 @@ type Channels interface {
 	// channels.seq by one and returns the new value. ErrNotFound is an unknown or
 	// deleted channel.
 	NextChannelSeq(ctx context.Context, channelID id.ID) (uint64, error)
+	// GetChannelHistoryPolicy (Part C wave 4, 00061_history_requests.sql) is how many days back a
+	// sharing device reaches for the channel's newcomer: 0 off, 7, 30 or -1 all. A channel with no
+	// channel_history_policy row reads HistoryPolicyDefaultDays; it does not check the channel.
+	GetChannelHistoryPolicy(ctx context.Context, channelID id.ID) (int64, error)
+	// SetChannelHistoryPolicy upserts the channel's depth, set by user at the unix time at. A depth
+	// outside the four values, or a channel that does not exist, is refused by the table.
+	SetChannelHistoryPolicy(ctx context.Context, channelID id.ID, depthDays int64, user id.ID, at int64) error
 }
+
+// HistoryPolicyDefaultDays is the depth of a channel with no history policy row (Part C decision
+// 1, and decision 3 for the channels that existed before 00061): the last 30 days.
+const HistoryPolicyDefaultDays int64 = 30
 
 // Overwrites is the part of Structure whose table is 00006_overwrites.sql (Plan
 // 2 task 3): §4.1's two overwrite methods plus P2-D9's delete.

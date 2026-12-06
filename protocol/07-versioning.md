@@ -8,7 +8,7 @@ Three independent unsigned integers:
 |---|---|---|
 | 2026-10-21 | e2ee 1, media 1, wire 3 | The unreleased Bot send receipt in `10` changes to twelve fields with logical operation and exact ciphertext attempt IDs, predecessor, generation, class, outcome and original send response. A serialized resolve route closes unused attempts and records uncertainty after restore; only a durable nonacceptance permits a successor. Helper op7/op8 and shared codecs/vectors advance together. Human uploads and E2EE/media formats stay unchanged. |
 | 2026-10-21 | e2ee 1, media 1, wire 3 | Managed Bot KeyPackage inventory adds a read-only collection GET in `09`/`10`: current generation, server time, active ordinary count and fallback availability under the publication authority fences. Historical receipts remain separate. The authenticated timestamp supports safe obsolete-intent recovery without trusting the bot host clock. No MLS or browser ABI change. |
-| `wire_version` | HTTP API paths under `/v1`, gateway frame layouts | 5 |
+| `wire_version` | HTTP API paths under `/v1`, gateway frame layouts | 7 |
 | `e2ee_version` | `01-groups.md`, `02`, `03`, `04`, `06` | 1 |
 | `media_version` | `05-media-frames.md` | 1 |
 
@@ -26,7 +26,17 @@ supports. Both sides MUST support the current version and the two before it (**N
 version** published with each release and refuse instances below it, showing the advisory that
 explains why.
 
-**Wire 6 (Bot v2) is the only wire.** The instance advertises `[6]`; human clients and managed Bots
+**Wire 7 (Part C wave 4) is the only wire.** The instance advertises `[7]`; human clients and
+managed Bots offer and negotiate `[7]`. Wire 7 admits upload class 2 (a history envelope, `02`
+§ Upload class) in `mls_app_messages`, and a wire-6 core refuses a messages row whose class is
+above 1 (`dilla-core` `client/wire.rs`, the messages decode), so a wire-6 client would stop reading
+a channel once one history envelope is stored. A wire-6 `identify` is therefore an `error` naming
+`E_UPGRADE_REQUIRED` with close 4006, and a wire-6 `POST /v1/sessions/negotiate` is
+`426 E_UPGRADE_REQUIRED`, exactly as wire 6 refused wire 5. Migration 00061 lets sessions record
+wire 7; its down deletes the class-2 rows first, then maps wire 7 back to 6 (as 00056 mapped 6 to 5).
+The paragraphs below describe wire 6 and the wires before it.
+
+**Wire 6 (Bot v2) was the only wire before wire 7.** The instance advertises `[6]`; human clients and managed Bots
 offer and negotiate `[6]`, and every Bot route requires exactly 6. There is no compatibility with
 older clients (the maintainer: "We dont need to care about old clients"), which sets § Negotiation's N-2 rule
 aside before the first public release: an `identify` or `POST /v1/sessions/negotiate` offering only
@@ -98,6 +108,7 @@ Encrypted envelopes and media stay at version1; no existing MLS group migrates.
 
 | date | version | change |
 |---|---|---|
+| 2026-12-06 | e2ee 1, media 1, wire 7 | **Wire 7 (Part C wave 4), breaking for every older client; migration 00061.** `hello` and `GET /v1/instance` offer `[7]`; a wire-6 `identify` is `E_UPGRADE_REQUIRED` with close 4006 and a wire-6 `POST /v1/sessions/negotiate` is `426 E_UPGRADE_REQUIRED`, because a wire-6 core refuses a class-2 messages row. `mls_app_messages.class` admits `2` (a history envelope). `09` § Permissions: bit 26 `share_history` (channel), held by owners and administrators, not given to `@everyone`. `09` § Channels: `GET`/`PUT /v1/channels/{id}/history-policy` with `[depth_days]`, one of `0`, `7`, `30` and `4294967295` (all; stored as `-1`), `30` when never set, `PUT` needs `manage_channels` in the channel, is `403` on a DM and sends `community_changed`. New table `channel_history_policy`. Sessions may record wire 7; the down deletes class-2 rows, maps wire 7 to 6 and drops the table. `vectors/permissions.json`: `share_history`, and the all-bits value is `134217727`. |
 | 2026-12-06 | e2ee 1, media 1, wire 6 | **Additive (no migration, no version bump).** Part C wave 3, the history archive. `06` § Archive and § Restore specify the device-signed chunks (backup kind 2) and manifest (kind 3), the padding buckets, deletion entries, provenance, the upload cadence (1 MiB of new entries, or 24 hours after the first new entry since the previous upload, on the fixed sync tick), the manifest floor, climb-back and reseal bounds, and the restore's merge rules and gaps. `09` § Backups and `02` § Errors: the archive counts toward `backups.archive_quota_bytes_per_user` (unset: min(2 GiB, `blobs.store_max_bytes`); `0` turns it off), and an archive upload over it is `507 E_STORAGE_FULL` with `[code, detail, null, used, quota]`. `08` § Residual trust states the archive's limits: a revoked device reads it up to its revocation and can make the manifest unreadable until a current device writes, the instance learns bucketed sizes, counts and upload times, and it can withhold chunks (reported as gaps) or roll the manifest back within the stated bound. No existing field, route or error changed, and an older client never calls the new routes. |
 | 2026-12-04 | e2ee 1, media 1, wire 6 | **Additive (migration 00060, no version bump).** Part C wave 1, backup kinds. `09` § Backups: kinds 2 to 7 are served (archive chunks, the manifest, four account sections); kinds 3 to 7 are written by compare-and-swap (`If-Match` / `If-None-Match` on a version, `409 E_BACKUP_CONFLICT` with the stored version), `GET /v1/backups` still lists kinds 0 and 1 only, `GET /v1/backups/index` lists kinds 2 to 7 in pages of 1,000 rows with a cursor, and an owner may `DELETE` their own archive chunks. A new `version` column on `backups`. `02` § Control: gateway op 13 `account_changed` (server to client, not replayed). `06` § Header and § Archive state what the instance stores. |
 | 2026-12-05 | e2ee 1, media 1, wire 6 | **Additive (no migration, no version bump).** Part C wave 2, account sync. `06` § Account record specifies the four section objects (kinds 4 to 7): the sealed layout and padding buckets, the writer's signature under its DSK, the per-kind floor, the hybrid logical clock and its 24-hour skew bound, the section bodies and their merge rules, `E_CORE_WRITER_REVOKED`, and `E_CORE_ROLLBACK` for a copy below the floor (a restored instance; the client writes the kind again above the floor). `09` § Backups gives kind 1 and kinds 4 to 7 separate daily write budgets: kind 1 keeps its 64 MiB, and the sections take the new `blobs.section_bytes_per_device_per_day` (default 256 MiB, floor 1 MiB); a refused `PUT` is `429 E_RATE_LIMITED` with `Retry-After`, and a client keeps the section dirty and waits. `08` § Residual trust states the account record's limits: a revoked device that kept `K_backup` still reads it, a clock up to 24 hours ahead can stall sync writes, and the desktop's text-input widget keeps a plain copy of a typed recovery key. `03` § Pairing no longer says a device holds `SSK_priv` (see `03` § Custody by tier). No existing field, route or error changed, and an older client never calls the new routes. |

@@ -75,6 +75,7 @@ func TestPermissionVectors(t *testing.T) {
 		"administrator": api.PermAdministrator, "mute_members": api.PermMuteMembers,
 		"move_members": api.PermMoveMembers, "manage_nicknames": api.PermManageNicknames,
 		"moderate_members": api.PermModerateMembers, "control_music": api.PermControlMusic,
+		"share_history": api.PermShareHistory,
 	}
 	if len(v.Bits) != len(consts) {
 		t.Fatalf("bits = %d entries, want %d", len(v.Bits), len(consts))

@@ -51,6 +51,10 @@ const (
 	// resolves it per voice channel with that channel's overwrites (Task 10c; it
 	// replaces the per-installation DJ role approval, migration 00048).
 	PermControlMusic Bits = 1 << 25
+	// PermShareHistory lets a member's devices answer a newcomer's history request in a channel
+	// (Part C wave 4): only a device holding it in that channel, overwrites applied, may claim one.
+	// It is channel-scoped, so an overwrite can grant or deny it in one channel.
+	PermShareHistory Bits = 1 << 26
 
 	// PermAll is every defined bit. A stored value is masked with it on read, so
 	// a bit written by a newer binary is ignored rather than silently granted.
@@ -59,7 +63,8 @@ const (
 		PermVideo | PermScreenShare | PermCreateInvite | PermKickMembers | PermBanMembers |
 		PermManageChannels | PermManageRoles | PermManageCommunity | PermViewAuditLog |
 		PermMentionEveryone | PermBypassSlowmode | PermAdministrator | PermMuteMembers |
-		PermMoveMembers | PermManageNicknames | PermModerateMembers | PermControlMusic
+		PermMoveMembers | PermManageNicknames | PermModerateMembers | PermControlMusic |
+		PermShareHistory
 
 	// communityBits are the permissions a channel overwrite may not touch: they
 	// are about the community, not about one channel, so an overwrite that

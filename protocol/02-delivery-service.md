@@ -294,7 +294,7 @@ does.
 
 | op | label | dir | payload |
 |---|---|---|---|
-| 0 | `hello` | S→C | `[wire_versions([uint]), e2ee_versions([uint]), media_versions([uint]), heartbeat_ms(uint), max_frame_bytes(uint), instance_id(bstr 16), generation(uint), backoff_ms(uint), backoff_jitter_ms(uint)]` — the last two are invariant 7's back-off window: a device that is not sent `mls.commit_needed` waits `backoff_ms + random(0..backoff_jitter_ms)` before volunteering a commit. `wire_versions` is `[6]`: wire 6 (Bot v2) is the only wire, with no compatibility with older ones (`07` § Versions). An `identify` that offers nothing at or above 6 gets `E_UPGRADE_REQUIRED` and close 4006. Every upload names its class (§ Upload class), and `GET /v1/instance` advertises the same list (`09` § Instance) |
+| 0 | `hello` | S→C | `[wire_versions([uint]), e2ee_versions([uint]), media_versions([uint]), heartbeat_ms(uint), max_frame_bytes(uint), instance_id(bstr 16), generation(uint), backoff_ms(uint), backoff_jitter_ms(uint)]` — the last two are invariant 7's back-off window: a device that is not sent `mls.commit_needed` waits `backoff_ms + random(0..backoff_jitter_ms)` before volunteering a commit. `wire_versions` is `[7]`: wire 7 (Part C wave 4) is the only wire, with no compatibility with older ones (`07` § Versions). An `identify` that offers nothing at or above 7 gets `E_UPGRADE_REQUIRED` and close 4006. Every upload names its class (§ Upload class), and `GET /v1/instance` advertises the same list (`09` § Instance) |
 | 1 | `identify` | C→S | `[session_token(tstr), wire_version(uint), e2ee_version(uint), media_version(uint), caps(uint)]` — each version is one the `hello` offered; any other, wire version 1 included, is an `error` naming `E_VERSION` and close 4006 (`version_unsupported`), except a wire version older than every one offered, which is an `error` naming `E_UPGRADE_REQUIRED` and close 4006 whose reason is that code (Bot v2: wire 6, no older clients) |
 | 2 | `resume` | C→S | `[session_token(tstr), resume_token(bstr 32), generation(uint), last_n(uint)]` |
 | 3 | `ready` | S→C | `[device_id(bstr 16), user_id(bstr 16), generation(uint), resume_token(bstr 32), wire_version(uint), e2ee_version(uint), media_version(uint), keypackages_remaining(uint), groups([[group_id(bstr 16), epoch(uint), last_seq(uint), proposals_outstanding(uint)]]), boot_id(bstr 16)]` — `boot_id` is random per dillad process and never persisted: a client that wrote a request and lost the socket does not write a mutation again on a ready with another `boot_id`, `generation` or instance id (the process that took it, and its replay record, is gone), and treats the outcome as unknown. `epoch` and `last_seq` are the device's own acknowledged cursor for the group (`POST …/cursor`; `0, 0` before the first), not the group head |
@@ -739,6 +739,9 @@ or 1 (a null third element included), or a body of any length but 3, is `400 E_I
 the two-element body is refused, and so is every other length. A client reads a row of eight
 elements and a `message.ct` of six, from an instance before the class, as carrying a null class; a
 class other than 0, 1 or null is a shape error (`E_FRAME_SHAPE` for the frame).
+Class **2** is reserved for a history envelope (Part C wave 4): since migration 00061 (wire 7) the
+store admits it and a wire-7 client reads it, while this route still refuses it until history
+requests ship.
 
 The host's two rules apply to text groups of community channels only; direct messages, group DMs
 and call groups are unchecked. They are decided under the group's lock, after the current-leaf

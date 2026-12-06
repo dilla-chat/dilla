@@ -84,7 +84,7 @@ func TestWebhookPostVisibleWithin500msP95(t *testing.T) {
 	instance, community, installation := id.New(), id.New(), id.New()
 	botUser, botDevice, member, memberDevice := id.New(), id.New(), id.New(), id.New()
 	channel, group, webhook := id.New(), id.New(), id.New()
-	gw := gateway.New(gateway.Options{InstanceID: instance, Generation: 1, WireVersions: []uint64{6}, E2EEVersions: []uint64{1}, MediaVersions: []uint64{1},
+	gw := gateway.New(gateway.Options{InstanceID: instance, Generation: 1, WireVersions: []uint64{7}, E2EEVersions: []uint64{1}, MediaVersions: []uint64{1},
 		Store: channelGroupStore{community: community}, ScopeResolver: channelGroupStore{community: community}, CommunityCompatibility: channelGroupStore{community: community},
 		TrustedOrigins: []string{"*"}, Log: log, FramesPerSecond: 1 << 20, FrameBurst: 1 << 20, BotLaunch: admitAllLaunch{},
 		Auth: tokenAuth{

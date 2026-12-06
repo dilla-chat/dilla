@@ -55,6 +55,8 @@ export const SOCKET_ROUTES: readonly SocketRoute[] = [
   { method: 'PATCH', pattern: '/v1/channels/{id}' },
   { method: 'GET', pattern: '/v1/channels/{id}/call' },
   { method: 'POST', pattern: '/v1/channels/{id}/calls' },
+  { method: 'GET', pattern: '/v1/channels/{id}/history-policy' },
+  { method: 'PUT', pattern: '/v1/channels/{id}/history-policy' },
   { method: 'GET', pattern: '/v1/channels/{id}/members' },
   { method: 'DELETE', pattern: '/v1/channels/{id}/members/{user_id}' },
   { method: 'PUT', pattern: '/v1/channels/{id}/members/{user_id}' },

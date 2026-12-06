@@ -403,7 +403,7 @@ impl FromBody for TicketAnswer {
 
 /// The versions this client offers in `POST /v1/sessions/negotiate`: `[[wire], [e2ee], [media]]`
 /// (`WIRE_VERSION` in `negotiate-session.ts`, and 1 and 1).
-pub const NEGOTIATE_OFFER: (u64, u64, u64) = (6, 1, 1);
+pub const NEGOTIATE_OFFER: (u64, u64, u64) = (7, 1, 1);
 
 /// The body of `POST /v1/sessions/negotiate`.
 pub fn negotiate_body() -> Raw {

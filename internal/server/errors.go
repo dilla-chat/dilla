@@ -67,7 +67,7 @@ const (
 	CodeVersion     Code = "E_VERSION"
 	CodeInternal    Code = "E_INTERNAL"
 	// CodeUpgradeRequired is 426: the client speaks only wire versions older than every one the
-	// instance supports (Bot v2: wire 6, no older clients). The client stops and asks its user to update.
+	// instance supports (wire 7 since Part C wave 4, no older clients). The client stops and asks its user to update.
 	CodeUpgradeRequired Code = "E_UPGRADE_REQUIRED"
 	// CodeBusy is 429: the instance or the managed Bot is at capacity for this kind of work; retry later.
 	CodeBusy Code = "E_BUSY"

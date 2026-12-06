@@ -83,8 +83,10 @@ pub mod perm {
     pub const MANAGE_NICKNAMES: u32 = 1 << 23;
     pub const MODERATE_MEMBERS: u32 = 1 << 24;
     pub const CONTROL_MUSIC: u32 = 1 << 25;
-    /// routes.ts `PERM_ALL`.
-    pub const ALL: u32 = 0x3ff_ffff;
+    /// perm.go `PermShareHistory` (Part C wave 4): a member's devices may answer a newcomer's history request.
+    pub const SHARE_HISTORY: u32 = 1 << 26;
+    /// perm.go `PermAll`: the 27 bits.
+    pub const ALL: u32 = 0x7ff_ffff;
 
     /// The bits a channel overwrite can neither grant nor remove (perm.go communityBits).
     pub const COMMUNITY_BITS: u32 = KICK_MEMBERS
@@ -2420,7 +2422,11 @@ mod tests {
             .flat_map(|(_, k)| k.iter().map(|(_, b)| *b))
             .collect();
         assert_eq!(bits.len(), 26);
-        assert_eq!(bits.iter().fold(0, |a, b| a | b), perm::ALL);
+        // Share history (bit 26) gets its grid row with its strings in Part C wave 4's desktop task.
+        assert_eq!(
+            bits.iter().fold(0, |a, b| a | b),
+            perm::ALL & !perm::SHARE_HISTORY
+        );
         let mut sorted = bits.clone();
         sorted.sort_unstable();
         sorted.dedup();
@@ -2464,7 +2470,7 @@ mod tests {
             perm::SPEAK
         ));
         assert!(!overwrite_valid(2, 0, 0));
-        assert!(!overwrite_valid(1, 1 << 26, 0));
+        assert!(!overwrite_valid(1, 1 << 27, 0));
     }
 
     fn role(n: u8, name: &str, position: u64, allow: u32) -> AdminRole {

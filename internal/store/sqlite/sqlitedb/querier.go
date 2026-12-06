@@ -163,6 +163,7 @@ type Querier interface {
 	GetBotWebhook(ctx context.Context, arg GetBotWebhookParams) (BotWebhooks, error)
 	GetCeremony(ctx context.Context, arg GetCeremonyParams) (WebauthnCeremonies, error)
 	GetChannel(ctx context.Context, arg GetChannelParams) (Channels, error)
+	GetChannelHistoryPolicy(ctx context.Context, arg GetChannelHistoryPolicyParams) (int64, error)
 	GetCommitAtEpoch(ctx context.Context, arg GetCommitAtEpochParams) (MlsHandshakes, error)
 	GetCommunity(ctx context.Context, arg GetCommunityParams) (Communities, error)
 	GetCommunityAFK(ctx context.Context, arg GetCommunityAFKParams) (GetCommunityAFKRow, error)
@@ -481,6 +482,7 @@ type Querier interface {
 	SetAFKAway(ctx context.Context, arg SetAFKAwayParams) (int64, error)
 	SetBotMusicSettings(ctx context.Context, arg SetBotMusicSettingsParams) (int64, error)
 	SetBotRuntimeStatus(ctx context.Context, arg SetBotRuntimeStatusParams) (int64, error)
+	SetChannelHistoryPolicy(ctx context.Context, arg SetChannelHistoryPolicyParams) error
 	SetCommunityAFK(ctx context.Context, arg SetCommunityAFKParams) error
 	// POST /v1/communities/{id}/owner (dilla-web-3-4 S5): the hand-over, under LockCommunity.
 	SetCommunityOwner(ctx context.Context, arg SetCommunityOwnerParams) error

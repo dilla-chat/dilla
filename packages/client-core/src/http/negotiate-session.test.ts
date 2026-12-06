@@ -5,18 +5,18 @@ import { HttpClient } from './client';
 import { negotiateSession } from './negotiate-session';
 
 describe('negotiateSession', () => {
-  it('negotiate offers only wire 6', async () => {
+  it('negotiate offers only wire 7', async () => {
     const transport = fakeTransport({ token: 'enrolled-token' });
-    transport.replies.push(cborReply(200, [6, 1, 1]));
+    transport.replies.push(cborReply(200, [7, 1, 1]));
     const accepted = await negotiateSession(new HttpClient(transport.deps));
-    expect(accepted).toEqual({ wire: 6, e2ee: 1, media: 1, botAvailable: true });
+    expect(accepted).toEqual({ wire: 7, e2ee: 1, media: 1, botAvailable: true });
     const request = transport.seen[0];
     expect(request.url).toBe('https://dilla.test/v1/sessions/negotiate');
     expect(request.method).toBe('POST');
     expect(request.headers.get('authorization')).toBe('Bearer enrolled-token');
     expect(request.headers.get('content-type')).toBe('application/cbor');
-    // Bot v2 Task 1: wire 6 is the only wire; older instances answer E_VERSION.
-    expect(decode(request.body!)).toEqual([[6n], [1n], [1n]]);
+    // Part C wave 4: wire 7 is the only wire; older instances answer E_VERSION.
+    expect(decode(request.body!)).toEqual([[7n], [1n], [1n]]);
   });
 
   it('passes an upgrade-required refusal through', async () => {
@@ -35,7 +35,7 @@ describe('negotiateSession', () => {
     });
   });
 
-  it.each([[[]], [[6, 1]], [[6, 1, 1, 1]], [[0, 1, 1]], [['6', 1, 1]], [[5, 1, 1]], [[4, 1, 1]], [[3, 1, 1]], [[2, 1, 1]], [[7, 1, 1]], [[6, 2, 1]], [[6, 1, 2]]])
+  it.each([[[]], [[7, 1]], [[7, 1, 1, 1]], [[0, 1, 1]], [['7', 1, 1]], [[6, 1, 1]], [[5, 1, 1]], [[4, 1, 1]], [[3, 1, 1]], [[2, 1, 1]], [[8, 1, 1]], [[7, 2, 1]], [[7, 1, 2]]])
     ('rejects malformed or invalid accepted versions %j', async (reply) => {
     const transport = fakeTransport();
     transport.replies.push(cborReply(200, reply));

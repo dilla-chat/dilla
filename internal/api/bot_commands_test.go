@@ -191,7 +191,7 @@ func seedDeviceOf(t *testing.T, d api.Deps, user id.ID) (store.DeviceRow, string
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.Repo.SetSessionVersions(ctx, auth.TokenHash(tok.Token), 6, 1, 1); err != nil {
+	if err := d.Repo.SetSessionVersions(ctx, auth.TokenHash(tok.Token), 7, 1, 1); err != nil {
 		t.Fatal(err)
 	}
 	return dev, tok.Token

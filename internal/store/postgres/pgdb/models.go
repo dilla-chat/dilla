@@ -261,6 +261,14 @@ type BotWebhooks struct {
 	RotatedAt     sql.NullInt64
 }
 
+type ChannelHistoryPolicy struct {
+	ChannelID        id.ID
+	DepthDays        int64
+	DmOptinsRequired int64
+	Updated          int64
+	ByUser           id.ID
+}
+
 type ChannelMembers struct {
 	ChannelID id.ID
 	UserID    id.ID

@@ -85,7 +85,7 @@ func newBotModerationFixture(t *testing.T, sourceAgeSeconds int64, wire ...func(
 		UserID: bot, DeviceID: device, Created: now}); err != nil {
 		t.Fatal(err)
 	}
-	if err := deps.Sessions.RecordCapabilities(ctx, auth.TokenHash(token), 6, 1, 1); err != nil {
+	if err := deps.Sessions.RecordCapabilities(ctx, auth.TokenHash(token), 7, 1, 1); err != nil {
 		t.Fatal(err)
 	}
 	channel, group := id.New(), id.New()

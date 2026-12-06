@@ -21,7 +21,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/store"
 )
 
-// Bot v2: wire 6 is the only wire, for people and managed Bots alike. An older wire is told to
+// Part C wave 4: wire 7 is the only wire, for people and managed Bots alike. An older wire is told to
 // update (E_UPGRADE_REQUIRED), and discovery must match the hello offer.
 
 // dialHello opens /gateway without a credential on the upgrade and returns the connection and the
@@ -55,12 +55,12 @@ func identifyWith(t *testing.T, ctx context.Context, c *websocket.Conn, bearer s
 	}
 }
 
-func TestTheGatewayOffersWireSixOnly(t *testing.T) {
+func TestTheGatewayOffersWireSevenOnly(t *testing.T) {
 	_, ts, _ := newGreetedServer(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_, hello := dialHello(t, ctx, ts.URL)
-	for i, want := range [][]uint64{{6}, {1}, {1}} {
+	for i, want := range [][]uint64{{7}, {1}, {1}} {
 		names := []string{"wire_versions", "e2ee_versions", "media_versions"}
 		if got := uints(t, hello[i], names[i]); !slices.Equal(got, want) {
 			t.Fatalf("hello %s = %v, want %v", names[i], got, want)
@@ -69,8 +69,8 @@ func TestTheGatewayOffersWireSixOnly(t *testing.T) {
 }
 
 // The refusals and their control differ in the wire version alone: the same session token in the
-// identify's first element. An older wire (5, or 1) is told to update; a wire this instance does
-// not know yet (7) is a plain E_VERSION. Both close 4006.
+// identify's first element. An older wire (6, 5, or 1) is told to update; a wire this instance does
+// not know yet (8) is a plain E_VERSION. Both close 4006.
 func TestIdentifyWithAnOlderWireIsToldToUpdate(t *testing.T) {
 	_, ts, token := newGreetedServer(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -79,7 +79,7 @@ func TestIdentifyWithAnOlderWireIsToldToUpdate(t *testing.T) {
 	for _, tc := range []struct {
 		wire uint64
 		code string
-	}{{5, "E_UPGRADE_REQUIRED"}, {1, "E_UPGRADE_REQUIRED"}, {7, "E_VERSION"}} {
+	}{{6, "E_UPGRADE_REQUIRED"}, {5, "E_UPGRADE_REQUIRED"}, {1, "E_UPGRADE_REQUIRED"}, {8, "E_VERSION"}} {
 		c, _ := dialHello(t, ctx, ts.URL)
 		identifyWith(t, ctx, c, token, tc.wire)
 		op, payload := readFrame(t, ctx, c)
@@ -93,34 +93,34 @@ func TestIdentifyWithAnOlderWireIsToldToUpdate(t *testing.T) {
 		}
 	}
 
-	// Control: the same identify with wire 6 reaches ready.
+	// Control: the same identify with wire 7 reaches ready.
 	c2, _ := dialHello(t, ctx, ts.URL)
-	identifyWith(t, ctx, c2, token, 6)
+	identifyWith(t, ctx, c2, token, 7)
 	if op, payload := readFrame(t, ctx, c2); op != 3 {
-		t.Fatalf("control: identify with wire 6: op %d %v, want ready (3)", op, payload)
+		t.Fatalf("control: identify with wire 7: op %d %v, want ready (3)", op, payload)
 	}
 }
 
-func TestIdentifyWithWireSixReachesReady(t *testing.T) {
+func TestIdentifyWithWireSevenReachesReady(t *testing.T) {
 	srv, ts, token := newGreetedServer(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	c, _ := dialHello(t, ctx, ts.URL)
-	identifyWith(t, ctx, c, token, 6)
+	identifyWith(t, ctx, c, token, 7)
 	if op, payload := readFrame(t, ctx, c); op != 3 {
-		t.Fatalf("identify with wire 6: op %d %v, want ready (3)", op, payload)
+		t.Fatalf("identify with wire 7: op %d %v, want ready (3)", op, payload)
 	}
 	session, err := srv.Sessions().Resolve(ctx, token)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if session.WireVersion != 6 || session.E2EEVersion != 1 || session.MediaVersion != 1 {
-		t.Fatalf("identify persisted versions = [%d %d %d], want [6 1 1]", session.WireVersion, session.E2EEVersion, session.MediaVersion)
+	if session.WireVersion != 7 || session.E2EEVersion != 1 || session.MediaVersion != 1 {
+		t.Fatalf("identify persisted versions = [%d %d %d], want [7 1 1]", session.WireVersion, session.E2EEVersion, session.MediaVersion)
 	}
 }
 
 // The composed gateway resolves group ownership and current installation state through the real
-// repository. Since Bot v2 every socket is on wire 6 (an older one cannot identify), so an
+// repository. Since Part C wave 4 every socket is on wire 7 (an older one cannot identify), so an
 // identified socket sees ordinary community traffic before an installation exists, while one is
 // committed, and after it is disabled: the installation never filters a current client.
 func TestComposedGatewayReadsCurrentCommunityCompatibility(t *testing.T) {
@@ -128,7 +128,7 @@ func TestComposedGatewayReadsCurrentCommunityCompatibility(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	c, _ := dialHello(t, ctx, ts.URL)
-	identifyWith(t, ctx, c, token, 6)
+	identifyWith(t, ctx, c, token, 7)
 	if op, _ := readFrame(t, ctx, c); op != 3 {
 		t.Fatalf("identify op %d, want ready", op)
 	}
@@ -192,7 +192,7 @@ func TestGatewayResumePersistsOriginalCapabilitiesOnReplacementBearer(t *testing
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	c, hello := dialHello(t, ctx, ts.URL)
-	identifyWith(t, ctx, c, token, 6)
+	identifyWith(t, ctx, c, token, 7)
 	op, ready := readFrame(t, ctx, c)
 	if op != 3 {
 		t.Fatalf("identify op %d, want ready", op)
@@ -248,8 +248,8 @@ func TestGatewayResumePersistsOriginalCapabilitiesOnReplacementBearer(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.WireVersion != 6 || second.E2EEVersion != 1 || second.MediaVersion != 1 {
-		t.Fatalf("resume persisted versions = [%d %d %d], want [6 1 1]", second.WireVersion, second.E2EEVersion, second.MediaVersion)
+	if second.WireVersion != 7 || second.E2EEVersion != 1 || second.MediaVersion != 1 {
+		t.Fatalf("resume persisted versions = [%d %d %d], want [7 1 1]", second.WireVersion, second.E2EEVersion, second.MediaVersion)
 	}
 	if bytes.Equal(first.TokenHash, second.TokenHash) {
 		t.Fatal("replacement bearer reused the original token hash")
@@ -281,7 +281,7 @@ func TestTheInstanceDocumentAdvertisesWireSix(t *testing.T) {
 	if len(doc) != 11 {
 		t.Fatalf("the instance document has %d elements, want 11", len(doc))
 	}
-	if got := uints(t, doc[0], "wire_versions"); !slices.Equal(got, []uint64{6}) {
-		t.Fatalf("wire_versions = %v, want [6], the hello's list", got)
+	if got := uints(t, doc[0], "wire_versions"); !slices.Equal(got, []uint64{7}) {
+		t.Fatalf("wire_versions = %v, want [7], the hello's list", got)
 	}
 }
