@@ -560,7 +560,8 @@ and pins are rows of their own and go as their own entries. A deleted row (its e
 a purged one (the sharer's own delete whose blobs it is removing), a row held or refused, and a
 history envelope or opt-in (types 7 and 8) never go. A row the sharer received live, or restored
 from its own archive, goes as provenance 0; a row it holds as shared history keeps provenance 2
-and its original `shared_by`, so re-sharing never moves the "shared by" label to the re-sharer. A
+and its original `shared_by`. The joiner cannot verify that claim and ignores it: it labels every
+imported row with the sharer that sent the type 7 (`04` § Franking, the joiner's check). A
 shared row with no sharer stops the build (fail closed).
 
 **Caps.** A bundle holds at most **10 000 entries** and **64 MiB** of plaintext, frame included.

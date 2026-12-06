@@ -260,24 +260,29 @@ instance ever reading content and without the reporter being able to forge it.
   third parties); the report shows exactly the envelope submitted and nothing else.
 - **Joiner check** (Part C wave 4, new-member history, `06-backup-archive.md` § History bundle).
   A new member's device imports a shared message only when the instance's fingerprint row for it
-  agrees. The device fetches the rows `(seq, epoch, uploader_device, C, T, recv_ts)` for its
-  history request (`09` § History). It opens the bundle its held type 7 points at, and refuses the
-  whole bundle when a part does not open or the sealed header does not name the request, the type
-  7's channel and its entry count. Then it judges each entry on its own and drops it, counted and
-  never stored, when any of these fails:
+  agrees. The device fetches the rows `(seq, epoch, uploader_user, uploader_device, C, T,
+  recv_ts)` for its history request (`09` § History); `uploader_user` is the user of the session
+  the instance saw upload the message. It opens the bundle of the type 7 it holds from the sharer
+  for that request, skipping a copy any other member re-sent, and refuses the whole bundle when a
+  part does not open or the sealed header does not name the request, the type 7's channel and its
+  entry count. Then it judges each entry on its own and drops it, counted and never stored, when
+  any of these fails:
   - the entry and its envelope decode strictly, and the envelope is of type 0 to 6;
+  - the entry's `seq` lies inside the type 7's `[lo_seq, hi_seq]`;
   - the entry's group is a text group of that channel the device holds;
   - a fingerprint row exists at the entry's `(group_id, seq)`;
   - `C` recomputed from the envelope and its `k_f` equals the row's `C`;
-  - the entry's sender device, `epoch` and `recv_ts` equal the row's `uploader_device`, `epoch` and
-    `recv_ts`, so neither the sharer nor the instance alone can alter, re-attribute or re-date a
-    message;
+  - the entry's sender user, sender device, `epoch` and `recv_ts` equal the row's
+    `uploader_user`, `uploader_device`, `epoch` and `recv_ts`, so a sharer alone can neither alter,
+    re-attribute nor re-date a message. The user is bound by the row, not by device lists: a user
+    signs only their own list and may name any device id in it;
   - the sender device is listed, and not revoked, in the newest signed device list the device holds
     for the sender user under that user's pinned key. With no such list, the entry is dropped (fail
     closed).
 
   A kept entry is stored as shared history, whatever provenance the sharer gave it. It is labelled
-  with its sharer, or with its first sharer when the sharer held it as shared itself. It keeps the
+  with the sharer that sent the type 7, whom MLS authenticates; a first sharer the bundle names
+  cannot be verified and is ignored. It keeps the
   row's `T` as its tag, so it can be reported like a live message. It is never unread and never a
   mention, and it never replaces a row the device holds at that seq: a live or restored copy, or a
   deletion or removal, always wins.

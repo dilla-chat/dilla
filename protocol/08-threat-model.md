@@ -148,16 +148,21 @@ Stated plainly in the product's documentation and onboarding:
     newcomer's signed device list, and only while the newcomer's key is neither unverified nor
     changed. So the instance cannot invent a device or a person. It does decide who joins a
     channel and who holds the permissions that raise a request, and a sharer believes it.
-  - **A sharer can withhold messages, but cannot forge or alter one alone.** The joiner keeps an
-    entry only when its commitment `C`, sender device, epoch and receive time match the instance's
-    fingerprint row, and the sender device is in its user's signed device list. A withheld or
+  - **A sharer can withhold messages, but cannot forge, alter or re-attribute one alone.** The
+    joiner keeps an entry only when its commitment `C`, sender user, sender device, epoch and
+    receive time match the instance's fingerprint row, and the sender device is in its user's
+    signed device list. The row binds the user: a signed list alone would not, since a user may
+    name any device id in their own list. A withheld or
     dropped message shows as a gap. A message deleted before the share also shows as a gap, as do
     an earlier newcomer's history envelope and a DM opt-in: the instance keeps their fingerprints
     but no sharer sends them.
   - **The instance and a sharer together can forge a shared message.** A fake entry needs a
     matching fake fingerprint row, which only the instance can serve. The forged message can then
-    carry any text and any listed device of any user. The "shared by" label marks every such row
-    as lower trust. A shared row never replaces or outranks a live or restored one, and never takes
+    carry any text and any listed device of any user. Likewise, a dishonest instance colluding with
+    a sharer can re-attribute a real message to the sharer (or an ally) by serving a row with
+    another `uploader_user`, when that user's signed list names the real sender's device id. The
+    "shared by" label marks every such row as lower trust; it always names the sharer MLS
+    authenticated as the type 7's sender, never a first sharer the bundle claims. A shared row never replaces or outranks a live or restored one, and never takes
     a live message's place as the target of its edits and reactions.
   - **Shared history is not end-to-end authenticated by its sender.** No MLS signature covers it
     on the newcomer's device: the fingerprint row binds the instance's word, and the signed device

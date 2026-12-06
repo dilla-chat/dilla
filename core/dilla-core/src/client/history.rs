@@ -578,22 +578,25 @@ impl ClientCore {
     ///
     /// `parts` is `[stored…]`, the downloaded parts in order; they must be exactly the parts of a
     /// type 7 this device holds (accepted) that answers `request_id` for this device in the group
-    /// it names (`E_CORE_NOT_FOUND` otherwise), sent by `sharer_user` (`E_CORE_INPUT` otherwise).
-    /// `fingerprints` is `[[group_id, [[seq, epoch, uploader_device, C, T, recv_ts]…]]…]`, the
+    /// it names, sent by `sharer_user`: another member's re-sent copy is skipped (`E_CORE_INPUT`
+    /// when only such copies are held, `E_CORE_NOT_FOUND` when none is).
+    /// `fingerprints` is `[[group_id, [[seq, epoch, uploader_user, uploader_device, C, T,
+    /// recv_ts]…]]…]`, the
     /// instance's fingerprint rows for the request (`09` § History), each group once, seqs
     /// strictly ascending, at most 100 000 rows (`E_CORE_LIMIT`). The bundle is refused whole
     /// (`E_CORE_INPUT`, nothing stored) when a part does not open, its sealed header does not
     /// name `request_id`, the type 7's channel and its entry count, or it is not the strict layout.
     ///
     /// Each entry is then checked on its own and dropped (counted, never stored) when it fails any
-    /// check: the strict entry and envelope decode (types 0 to 6 only); its channel and group
-    /// (a text group of the type 7's channel this device holds); a fingerprint row at its
-    /// `(group_id, seq)` whose `C` equals the one recomputed from its envelope and `k_f`, and
-    /// whose uploader device, epoch and `recv_ts` equal the entry's (decision 11); and its sender
-    /// device listed in the sender user's signed device-list history (`trust::
-    /// shared_sender_listed`, fail closed). A verified entry is stored as shared history:
-    /// provenance 2, `shared_by` the sharer (or the entry's own sharer when it is shared already),
-    /// the fingerprint's `T` as its franking tag, never unread and never a mention, and folded.
+    /// check: the strict entry and envelope decode (types 0 to 6 only); its seq inside the type
+    /// 7's `[lo, hi]`; its channel and group (a text group of the type 7's channel this device
+    /// holds); a fingerprint row at its `(group_id, seq)` whose `C` equals the one recomputed from
+    /// its envelope and `k_f`, and whose uploader user, uploader device, epoch and `recv_ts`
+    /// equal the entry's (decision 11, ruling R78); and its sender device listed in the sender
+    /// user's signed device-list history (`trust::shared_sender_listed`, fail closed). A verified
+    /// entry is stored as shared history: provenance 2, `shared_by` the authenticated sharer
+    /// (ruling R79; the bundle's own `shared_by` is ignored), the fingerprint's `T` as its
+    /// franking tag, never unread and never a mention, and folded.
     /// It never replaces a held row of any rank (live and restored outrank shared; a removal or
     /// deletion always wins), so an entry at a seq already held counts as neither.
     ///
@@ -612,17 +615,19 @@ impl ClientCore {
         let stored = decode_parts(parts)?;
         let prints = decode_prints(fingerprints)?;
         let ids: Vec<[u8; 32]> = stored.iter().map(|p| blob_id(p)).collect();
-        let held = self
-            .read(|c| find_held(c, request_id, &own.device_id, &ids))?
-            .ok_or_else(|| {
-                ClientError::new(
-                    E_CORE_NOT_FOUND,
-                    "no held history envelope names these parts",
-                )
-            })?;
-        if held.sender_user != *sharer_user {
-            return Err(input("the sharer did not send this history envelope"));
-        }
+        let held =
+            match self.read(|c| find_held(c, request_id, &own.device_id, sharer_user, &ids))? {
+                Found::Held(held) => held,
+                Found::OtherSender => {
+                    return Err(input("the sharer did not send this history envelope"));
+                }
+                Found::Nothing => {
+                    return Err(ClientError::new(
+                        E_CORE_NOT_FOUND,
+                        "no held history envelope names these parts",
+                    ));
+                }
+            };
         let row = self
             .read(|c| group_row(c, &held.group_id))?
             .ok_or_else(|| ClientError::new(E_CORE_NOT_FOUND, "group is not held"))?;
@@ -692,6 +697,7 @@ fn fits(v: u64) -> bool {
 /// One fingerprint row of the instance (protocol/02 § Retention, fingerprint rows), by its seq.
 struct Print {
     epoch: u64,
+    user: [u8; 16],
     device: [u8; 16],
     c: [u8; 32],
     t: [u8; 32],
@@ -701,7 +707,7 @@ struct Print {
 /// The fingerprint rows of each group, by seq.
 type Prints = std::collections::BTreeMap<[u8; 16], std::collections::BTreeMap<u64, Print>>;
 
-/// `[[group_id, [[seq, epoch, uploader_device, C, T, recv_ts]…]]…]`: 1 to 64 groups, none twice,
+/// `[[group_id, [[seq, epoch, uploader_user, uploader_device, C, T, recv_ts]…]]…]`: 1 to 64 groups, none twice,
 /// each group's seqs strictly ascending, positive and in range; at most `MAX_PRINTS` rows in all
 /// (`E_CORE_LIMIT`), else `E_CORE_INPUT`.
 fn decode_prints(bytes: &[u8]) -> Result<Prints, ClientError> {
@@ -725,10 +731,11 @@ fn decode_prints(bytes: &[u8]) -> Result<Prints, ClientError> {
             let mut rows = std::collections::BTreeMap::new();
             let mut last = 0u64;
             for _ in 0..m {
-                d.array(6)?;
+                d.array(7)?;
                 let seq = d.uint()?;
                 let print = Print {
                     epoch: d.uint()?,
+                    user: d.bytes_exact()?,
                     device: d.bytes_exact()?,
                     c: d.bytes_exact()?,
                     t: d.bytes_exact()?,
@@ -750,7 +757,7 @@ fn decode_prints(bytes: &[u8]) -> Result<Prints, ClientError> {
         if over {
             ClientError::new(E_CORE_LIMIT, "too many fingerprint rows")
         } else {
-            input("fingerprints is not [[group_id, [[seq, epoch, device, C, T, recv_ts]…]]…]")
+            input("fingerprints is not [[group_id, [[seq, epoch, user, device, C, T, recv_ts]…]]…]")
         }
     })
 }
@@ -801,24 +808,35 @@ fn wipe(env: &mut Envelope) {
 /// One part of a held type 7: `(blob_id, key, nonce, size)`.
 type HeldPart = ([u8; 32], Zeroizing<[u8; 32]>, [u8; 12], u64);
 
-/// The held type 7 an import opens: its group and sender, its body, and per part
+/// The held type 7 an import opens: its group, its body, and per part
 /// `(blob_id, key, nonce, size)`.
 struct Held {
     group_id: [u8; 16],
-    sender_user: [u8; 16],
     body: HistoryBody,
     parts: Vec<HeldPart>,
 }
 
-/// The newest accepted type 7 (status ok) that answers `request_id` for `own_device`, names the
-/// group it came in, and lists exactly the parts `ids`, in order. A replacement claimant's type 7
-/// names other parts, so each bundle finds its own envelope.
+/// What `find_held` found.
+enum Found {
+    /// The sharer's type 7.
+    Held(Held),
+    /// Only another member's copy (every member decrypts the type 7 and can re-send it).
+    OtherSender,
+    Nothing,
+}
+
+/// The newest accepted type 7 (status ok) sent by `sharer` that answers `request_id` for
+/// `own_device`, names the group it came in, and lists exactly the parts `ids`, in order. A
+/// replacement claimant's type 7 names other parts, so each bundle finds its own envelope; a
+/// matching copy another member re-sent is skipped, so it cannot block the sharer's import.
 fn find_held(
     c: &rusqlite::Connection,
     request_id: &[u8; 16],
     own_device: &[u8; 16],
+    sharer: &[u8; 16],
     ids: &[[u8; 32]],
-) -> Result<Option<Held>, StorageError> {
+) -> Result<Found, StorageError> {
+    let mut other = false;
     let hex: String = request_id.iter().map(|b| format!("{b:02x}")).collect();
     let mut stmt = c.prepare(
         "SELECT group_id, sender_user, envelope FROM app_messages WHERE type = 7 AND status = 0 \
@@ -852,16 +870,23 @@ fn find_held(
                 .collect()
         });
         wipe(&mut env);
-        if let Some(parts) = parts {
-            return Ok(Some(Held {
-                group_id,
-                sender_user,
-                body,
-                parts,
-            }));
+        match parts {
+            Some(_) if sender_user != *sharer => other = true,
+            Some(parts) => {
+                return Ok(Found::Held(Held {
+                    group_id,
+                    body,
+                    parts,
+                }));
+            }
+            None => {}
         }
     }
-    Ok(None)
+    Ok(if other {
+        Found::OtherSender
+    } else {
+        Found::Nothing
+    })
 }
 
 /// Opens every part (`04` § Attachments) into one plaintext of `len` bytes, allocated once so no
@@ -1012,7 +1037,11 @@ fn import_entry(
     let (Some(envelope), Some(user)) = (entry.envelope, entry.sender_user.as_ref()) else {
         return Ok(Fate::Dropped);
     };
-    if entry.channel_id != *imp.channel || !held_text_group(c, &entry.group_id, imp.channel)? {
+    // Only inside the type 7's `[lo, hi]` (defence in depth: the fingerprint binds it anyway).
+    if !(imp.lo..=imp.hi).contains(&entry.seq)
+        || entry.channel_id != *imp.channel
+        || !held_text_group(c, &entry.group_id, imp.channel)?
+    {
         return Ok(Fate::Dropped);
     }
     let Some(print) = imp
@@ -1032,9 +1061,11 @@ fn import_entry(
     let Ok(commitment) = env.commitment() else {
         return Ok(Fate::Dropped);
     };
-    // The instance's row binds C, the uploader device, the epoch and the receive time (decision
-    // 11): the sharer can neither alter, re-attribute nor re-date an entry alone.
+    // The instance's row binds C, the uploader user and device, the epoch and the receive time
+    // (decision 11, ruling R78): the sharer can neither alter, re-attribute nor re-date an entry
+    // alone. The user is bound here, not by the signed list: a user may list any device id.
     if commitment != print.c
+        || *user != print.user
         || entry.sender_device != print.device
         || entry.epoch != print.epoch
         || entry.recv_ts != print.recv_ts
@@ -1089,18 +1120,15 @@ fn import_entry(
             mention: false,
         },
     )?;
-    // Every imported row is shared (2), whatever the entry said; a row the sharer held as shared
-    // already keeps its original sharer.
-    let shared_by = match (entry.provenance, entry.shared_by) {
-        (2, Some(original)) => original,
-        _ => *imp.sharer,
-    };
+    // Every imported row is shared (2), whatever the entry said, and shared by the sharer the
+    // type 7's MLS sender authenticates (ruling R79): the bundle's own `shared_by` claim is
+    // unverifiable and ignored.
     c.execute(
         "UPDATE app_messages SET provenance = 2, shared_by = ?3 WHERE group_id = ?1 AND seq = ?2",
         params![
             entry.group_id.as_slice(),
             entry.seq as i64,
-            shared_by.as_slice()
+            imp.sharer.as_slice()
         ],
     )?;
     refold_insert(

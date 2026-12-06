@@ -1369,27 +1369,30 @@ fn said(m: u8) -> String {
     format!("before the join {m}")
 }
 
-/// One fingerprint row as the instance serves it: `[seq, epoch, uploader_device, C, T, recv_ts]`.
+/// One fingerprint row as the instance serves it: `[seq, epoch, uploader_user, uploader_device, C,
+/// T, recv_ts]`.
 #[derive(Clone, Copy)]
 struct Print {
     seq: u64,
     epoch: u64,
+    user: [u8; 16],
     device: [u8; 16],
     c: [u8; 32],
     t: [u8; 32],
     recv_ts: u64,
 }
 
-/// `[[group_id, [[seq, epoch, uploader_device, C, T, recv_ts]…]]…]`.
+/// `[[group_id, [[seq, epoch, uploader_user, uploader_device, C, T, recv_ts]…]]…]`.
 fn fingerprints(groups: &[([u8; 16], Vec<Print>)]) -> Vec<u8> {
     let mut e = Encoder::new();
     e.array(groups.len());
     for (group, rows) in groups {
         e.array(2).bytes(group).array(rows.len());
         for p in rows {
-            e.array(6)
+            e.array(7)
                 .uint(p.seq)
                 .uint(p.epoch)
+                .bytes(&p.user)
                 .bytes(&p.device)
                 .bytes(&p.c)
                 .bytes(&p.t)
@@ -1528,9 +1531,20 @@ impl Share {
                     .iter()
                     .find(|m| m.seq == *s)
                     .expect("a message row");
+                // The instance knows each uploading session's user.
+                let user = [
+                    (self.peer.device, self.peer.user),
+                    (self.sharer.device, self.sharer.user),
+                    (self.joiner.device, self.joiner.user),
+                ]
+                .into_iter()
+                .find(|(d, _)| *d == m.uploader)
+                .expect("a known uploader")
+                .1;
                 Print {
                     seq: m.seq,
                     epoch: m.epoch,
+                    user,
                     device: m.uploader,
                     c: m.commitment.expect("a commitment"),
                     t: m.franking_tag,
@@ -1762,6 +1776,7 @@ fn a_sender_device_outside_the_list_history_is_dropped() {
     s.send(&b);
     let mut prints = s.prints(&s.posts);
     prints[0].device = [0x77; 16];
+    prints[2].user = [0x78; 16];
     assert_eq!(
         s.import(&b, &[(GROUP, prints)]),
         (
@@ -1982,6 +1997,7 @@ fn gaps_are_worked_out_per_group() {
         old_prints.push(Print {
             seq,
             epoch: 1,
+            user: s.peer.user,
             device: s.peer.device,
             c: env.commitment().expect("C"),
             t: [0x01; 32],
@@ -2071,7 +2087,8 @@ fn a_bundle_whose_header_names_another_request_is_refused_whole() {
     );
     assert!(s.shown().is_empty(), "nothing is stored");
 
-    // The honest bundle, from someone else than its sender, is refused too.
+    // The honest bundle, from someone else than its sender, is refused too: the peer sent no
+    // type 7 naming these parts, the sharer did.
     let fps = fingerprints(&[(GROUP, prints.clone())]);
     assert_eq!(
         code(
@@ -2090,4 +2107,176 @@ fn a_bundle_whose_header_names_another_request_is_refused_whole() {
     );
     assert!(s.shown().is_empty(), "nothing is stored");
     assert_eq!(s.import(&b, &[(GROUP, prints)]).0, 2);
+}
+
+// --- Task 24 fix round 1: the uploader user is bound (R78), the sharer is the authenticated one
+// (R79), a re-sent type 7 cannot block an import, and entries stay inside the type 7's range. ---
+
+/// The joiner's held type 7 at `h`, decoded.
+fn held_envelope(s: &Share, h: u64) -> Envelope {
+    let probe = s.joiner.probe.lock().expect("lock");
+    let bytes = probe
+        .query_row(
+            "SELECT envelope FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+            rusqlite::params![GROUP.as_slice(), h as i64],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+        .expect("the held type 7");
+    Envelope::decode(&bytes).expect("a type 7")
+}
+
+/// Mallory (user 0xc5, device 0xc6), another member, joins after the joiner; the joiner holds her
+/// signed list v1, and with `naming_peer` a v2 that also lists the peer's device id as hers (a
+/// user signs only her own list, and may name any device id in it).
+fn mallory(s: &mut Share, naming_peer: bool) -> RawPeer {
+    let mut m = RawPeer::new(0xc5, 0xc6);
+    let join = m.join_external(&mut s.relay);
+    s.peer.apply_commit(&s.relay, join);
+    s.sharer.sync(&s.relay);
+    s.joiner.sync(&s.relay);
+    let body = m.device_list_body();
+    ingest_list_body(&mut s.joiner, &s.relay, m.user, m.device, &body);
+    if naming_peer {
+        let blob = decode_strict(&body, |d| {
+            d.array(4)?;
+            d.uint()?;
+            let blob = d.bytes()?.to_vec();
+            d.skip()?;
+            d.skip()?;
+            Ok(blob)
+        })
+        .expect("list body");
+        let v1 = DeviceList::decode(&blob).expect("v1");
+        let v2 = sec_next(
+            &v1,
+            vec![v1.unsigned.entries[0].clone(), sec_entry(&s.peer)],
+            0xc5u8.wrapping_add(0x40),
+        );
+        sec_ingest(&mut s.joiner, &s.relay, &m.user, m.device, &[&v1, &v2]);
+    }
+    m
+}
+
+/// `from` re-sends the joiner's held type 7 at `h` as its own message (a new msg id, class 2), as
+/// any member who decrypted it can; the joiner syncs and accepts it. Answers its seq.
+fn resend(s: &mut Share, from: &mut RawPeer, h: u64) -> u64 {
+    let mut env = held_envelope(s, h);
+    env.msg_id = MsgId::from_bytes([0x6e; 16]);
+    let seq = post(from, &mut s.relay, &env, 2);
+    s.joiner.sync(&s.relay);
+    assert_eq!(stored(&s.joiner, seq), (0, String::new(), Some(7)));
+    seq
+}
+
+/// Ruling R78: a sharer whose own signed list names another user's device id, and who attributes
+/// that user's real message to herself, gets the entry dropped: the instance's fingerprint row
+/// names the user who uploaded it. Mallory re-sends the type 7, so she is its MLS-authenticated
+/// sharer.
+#[test]
+fn a_sharer_listing_another_users_device_cannot_take_its_message() {
+    let mut s = joined(3);
+    let mut m = mallory(&mut s, true);
+    let thief = m.user;
+    s.tamper(s.posts[1], "sender_user", &thief.as_slice());
+    let b = s.build(&[GROUP]);
+    let h = s.send(&b);
+    resend(&mut s, &mut m, h);
+    let prints = s.prints(&s.posts);
+    let out = s
+        .joiner
+        .core
+        .history_import(
+            &REQUEST,
+            &thief,
+            &parts_of(&b),
+            &fingerprints(&[(GROUP, prints)]),
+        )
+        .expect("history_import");
+    assert_eq!(
+        decode_outcome(&out),
+        (2, 1, vec![(GROUP, s.posts[1], s.posts[1])])
+    );
+    let by = Some(thief);
+    assert_eq!(
+        s.shown(),
+        vec![(s.posts[0], said(0), 2, by), (s.posts[2], said(2), 2, by)]
+    );
+}
+
+/// Review I2: every member decrypts the type 7, and another member re-sending a copy at a newer
+/// seq cannot block the import from the real sharer's row.
+#[test]
+fn a_re_sent_history_envelope_cannot_block_the_import() {
+    let mut s = joined(2);
+    let mut m = mallory(&mut s, false);
+    let b = s.build(&[GROUP]);
+    let h = s.send(&b);
+    let copy = resend(&mut s, &mut m, h);
+    assert!(copy > h, "the copy is newer");
+    let prints = s.prints(&s.posts);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 0, vec![]));
+    let by = Some(s.sharer.user);
+    assert!(s.shown().iter().all(|r| r.3 == by));
+}
+
+/// Ruling R79: an entry the sharer held as shared already is labelled with the sharer that sent
+/// it (MLS-authenticated), never with the unverifiable first sharer the bundle names.
+#[test]
+fn a_reshared_entry_is_labelled_with_its_authenticated_sharer() {
+    let mut s = joined(2);
+    s.tamper(s.posts[0], "provenance", &2i64);
+    s.tamper(s.posts[0], "shared_by", &[0x5au8; 16].as_slice());
+    let b = s.build(&[GROUP]);
+    assert!(
+        bundle(&b)
+            .2
+            .iter()
+            .any(|e| e.provenance == 2 && e.shared_by == Some([0x5a; 16])),
+        "the bundle names a first sharer"
+    );
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 0, vec![]));
+    let by = Some(s.sharer.user);
+    assert_eq!(
+        s.shown(),
+        vec![(s.posts[0], said(0), 2, by), (s.posts[1], said(1), 2, by)]
+    );
+}
+
+/// Review M5 (defence in depth): an entry outside the type 7's `[lo, hi]` is dropped even when
+/// its fingerprint matches, and marks no gap. The sharer's type 7 here claims a narrower range
+/// than its bundle holds.
+#[test]
+fn an_entry_outside_the_type_sevens_range_is_dropped() {
+    let mut s = joined(3);
+    let b = s.build(&[GROUP]);
+    let h = s.send(&b);
+    let mut env = held_envelope(&s, h);
+    let mut body = HistoryBody::parse(&env.body).expect("a history body");
+    body.lo_seq = s.posts[1];
+    env.body = body.to_body();
+    env.msg_id = MsgId::from_bytes([0x6f; 16]);
+    s.joiner
+        .probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_messages (group_id, seq, epoch, recv_ts, status, sender_user, \
+             sender_device, msg_id, type, body, envelope, franking_tag) \
+             VALUES (?1, 900, 1, ?2, 0, ?3, ?4, ?5, 7, ?6, ?7, x'00')",
+            rusqlite::params![
+                GROUP.as_slice(),
+                NOW as i64,
+                s.sharer.user.as_slice(),
+                s.sharer.device.as_slice(),
+                [0x6fu8; 16].as_slice(),
+                env.body,
+                env.encode().expect("encode")
+            ],
+        )
+        .expect("the narrower type 7");
+    let prints = s.prints(&s.posts);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 1, vec![]));
+    assert_eq!(s.shown_seqs(), vec![s.posts[1], s.posts[2]]);
 }
