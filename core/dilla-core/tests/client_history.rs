@@ -11,6 +11,7 @@ mod client_support;
 use client_support::*;
 use dilla_core::cbor::decode_strict;
 use dilla_core::envelope::{Attachment, Envelope, EnvelopeType, HISTORY_MIME, HistoryBody};
+use dilla_core::identity::DeviceList;
 use dilla_core::ids::MsgId;
 
 /// "me" (alice, 0xa1) created and registered GROUP; the raw peer (user 0xe5, device 0xe6) joined
@@ -362,4 +363,279 @@ fn history_and_opt_in_rows_are_never_archived() {
     post(&mut peer, &mut relay, &opt_in(0xa3, true), 1);
     me.sync(&relay);
     assert_eq!(me.core.archive_pending_bytes().expect("pending"), post_only);
+}
+
+// --- Fix round 1 (R70): the opt-in fails closed, and refused history rows stay hidden. ---
+
+/// Bob (user 0xb2, device 0xb3, SSK seed 0xf2) is listed by v1; his second device 0xd4 (same UMK
+/// and SSK) joined the group but is listed only by `v2`, which me has not ingested: its rows are
+/// held for the list until `v2` arrives.
+fn two_devices() -> (
+    Instance,
+    Relay,
+    Core,
+    RawPeer,
+    RawPeer,
+    DeviceList,
+    DeviceList,
+) {
+    let instance = Instance::generate();
+    let mut relay = Relay::new(GROUP);
+    let mut me = ready_core(0xa1, "alice");
+    me.create_and_register(&mut relay, &instance);
+    let mut bob = RawPeer::new(0xb2, 0xb3);
+    bob.join_external(&mut relay);
+    me.sync(&relay);
+    let body = bob.device_list_body();
+    ingest_list_body(&mut me, &relay, bob.user, bob.device, &body);
+    let blob = decode_strict(&body, |d| {
+        d.array(4)?;
+        d.uint()?;
+        let blob = d.bytes()?.to_vec();
+        d.skip()?;
+        d.skip()?;
+        Ok(blob)
+    })
+    .expect("list body");
+    let v1 = DeviceList::decode(&blob).expect("v1");
+    let mut second = RawPeer::new_with_keys(0xb2, 0xd4, 0xb2, 0xf2);
+    let join = second.join_external(&mut relay);
+    bob.apply_commit(&relay, join);
+    me.sync(&relay);
+    let v2 = sec_next(
+        &v1,
+        vec![v1.unsigned.entries[0].clone(), sec_entry(&second)],
+        0xf2,
+    );
+    (instance, relay, me, bob, second, v1, v2)
+}
+
+/// Ingests `lists` and releases the second device's held rows; answers how many were released.
+fn release(
+    me: &mut Core,
+    relay: &Relay,
+    bob: &RawPeer,
+    second: &RawPeer,
+    lists: &[&DeviceList],
+) -> u32 {
+    sec_ingest(me, relay, &bob.user, second.device, lists);
+    me.core
+        .revalidate_pending(&GROUP, relay.leaf_of(second.device), 256)
+        .expect("revalidate_pending")
+}
+
+/// Review 1: a withdrawal later retracted (its device dropped from the list) still reads as off;
+/// the earlier "on" from the user's other device never counts again.
+#[test]
+fn a_retracted_withdrawal_reads_as_off() {
+    let (_i, mut relay, mut me, mut bob, mut second, v1, v2) = two_devices();
+    sec_ingest(&mut me, &relay, &bob.user, second.device, &[&v1, &v2]);
+    post(&mut second, &mut relay, &opt_in(0xb1, true), 1);
+    let off = post(&mut bob, &mut relay, &opt_in(0xb2, false), 1);
+    me.sync(&relay);
+    assert_eq!(opt_ins(&me), vec![(bob.user, false, off)]);
+
+    // v3 drops 0xb3, so every row it signed is retracted.
+    let v3 = sec_next(&v2, vec![sec_entry(&second)], 0xf2);
+    sec_ingest(&mut me, &relay, &bob.user, second.device, &[&v2, &v3]);
+    let (status, _, ty) = stored(&me, off);
+    assert_eq!((status, ty), (1, Some(8)), "retracted, its type kept");
+    assert_eq!(opt_ins(&me), vec![(bob.user, false, off)]);
+}
+
+/// Review 2: a withdrawal held for its device's signed list reads as off while held (its user is
+/// the held row's claimed user) and after release.
+#[test]
+fn a_held_withdrawal_reads_as_off() {
+    let (_i, mut relay, mut me, mut bob, mut second, v1, v2) = two_devices();
+    post(&mut bob, &mut relay, &opt_in(0xb3, true), 1);
+    let off = post(&mut second, &mut relay, &opt_in(0xb4, false), 1);
+    me.sync(&relay);
+    assert_eq!(stored(&me, off).0, 1, "held for the list");
+    assert_eq!(opt_ins(&me), vec![(bob.user, false, off)]);
+    assert_eq!(release(&mut me, &relay, &bob, &second, &[&v1, &v2]), 1);
+    assert_eq!(stored(&me, off), (0, String::new(), Some(8)));
+    assert_eq!(opt_ins(&me), vec![(bob.user, false, off)]);
+}
+
+/// Review 2, the reverse: a held "on" is not yet an "on"; it counts once released.
+#[test]
+fn a_held_opt_in_counts_only_once_released() {
+    let (_i, mut relay, mut me, mut bob, mut second, v1, v2) = two_devices();
+    post(&mut bob, &mut relay, &opt_in(0xb5, false), 1);
+    let on = post(&mut second, &mut relay, &opt_in(0xb6, true), 1);
+    me.sync(&relay);
+    assert_eq!(opt_ins(&me), vec![(bob.user, false, on)]);
+    assert_eq!(release(&mut me, &relay, &bob, &second, &[&v1, &v2]), 1);
+    assert_eq!(opt_ins(&me), vec![(bob.user, true, on)]);
+}
+
+/// Review 3: a withdrawal the host relays at the wrong class is dropped without its type; the
+/// member's earlier "on" no longer counts.
+#[test]
+fn a_class_lie_after_an_on_reads_as_off() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    let on = post(&mut peer, &mut relay, &opt_in(0xc1, true), 1);
+    me.sync(&relay);
+    assert_eq!(opt_ins(&me), vec![(peer.user, true, on)]);
+    let lie = post(&mut peer, &mut relay, &opt_in(0xc2, false), 2);
+    me.sync(&relay);
+    assert_eq!(stored(&me, lie).2, Some(255));
+    assert_eq!(opt_ins(&me), vec![(peer.user, false, on)]);
+}
+
+/// A row whose type this device cannot know, uploaded by `peer`: 0 the host deleted before this
+/// device synced it, 1 a corrupted blob, 2 an uploader the host lies about. Answers its seq.
+fn undecidable(peer: &mut RawPeer, relay: &mut Relay, msg: u8, kind: usize) -> u64 {
+    let env = fold_envelope([msg; 16], EnvelopeType::Message, None, "unknowable");
+    let seq = post(peer, relay, &env, 0);
+    match kind {
+        0 => relay.delete_message(seq),
+        1 => {
+            let row = relay.messages.last_mut().expect("the row");
+            let blob = row.blob.as_mut().expect("a blob");
+            let last = blob.len() - 1;
+            blob[last] ^= 0x01;
+        }
+        _ => relay.messages.last_mut().expect("the row").uploader = [0x99; 16],
+    }
+    seq
+}
+
+/// Review 4: a row of unknowable type after a member's "on" may have been that member's
+/// withdrawal, so the "on" no longer counts (fail closed; R70). A fresh "on" after it counts
+/// again: on, off, on.
+#[test]
+fn an_undecidable_row_after_an_on_reads_as_off() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    for (kind, name) in ["deleted unseen", "corrupt", "lied uploader"]
+        .into_iter()
+        .enumerate()
+    {
+        let on = post(&mut peer, &mut relay, &opt_in(0xd0 + kind as u8, true), 1);
+        me.sync(&relay);
+        assert_eq!(opt_ins(&me), vec![(peer.user, true, on)], "{name}: on");
+        let row = undecidable(&mut peer, &mut relay, 0xe0 + kind as u8, kind);
+        me.sync(&relay);
+        let (status, _, ty) = stored(&me, row);
+        assert!(status == 1 || status == 2, "{name}: unreadable");
+        assert_eq!(ty, None, "{name}: untyped");
+        assert_eq!(opt_ins(&me), vec![(peer.user, false, on)], "{name}: off");
+    }
+}
+
+/// Review 5, the control: the same rows before the "on" change nothing; the rule is ordered.
+#[test]
+fn an_undecidable_row_before_the_on_changes_nothing() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    for kind in 0..3 {
+        undecidable(&mut peer, &mut relay, 0xe0 + kind as u8, kind);
+    }
+    let on = post(&mut peer, &mut relay, &opt_in(0xd9, true), 1);
+    me.sync(&relay);
+    assert_eq!(opt_ins(&me), vec![(peer.user, true, on)]);
+}
+
+/// Review Minor 1: a decrypted type 7 or 8 refused as a sender mismatch keeps its type, so it never
+/// shows a "cannot be read" row; a post refused alike does. A mis-attributed opt-in is no one's.
+#[test]
+fn a_mis_attributed_history_envelope_shows_no_placeholder() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    let h = post(
+        &mut peer,
+        &mut relay,
+        &history_envelope(0xf1, [0xb0; 16]),
+        2,
+    );
+    relay.messages.last_mut().expect("type 7").uploader = [0x99; 16];
+    let o = post(&mut peer, &mut relay, &opt_in(0xf2, true), 1);
+    relay.messages.last_mut().expect("type 8").uploader = [0x99; 16];
+    let m = post(
+        &mut peer,
+        &mut relay,
+        &fold_envelope([0xf3; 16], EnvelopeType::Message, None, "lied"),
+        0,
+    );
+    relay.messages.last_mut().expect("post").uploader = [0x99; 16];
+    me.sync(&relay);
+    let mismatch = "E_SENDER_MISMATCH".to_owned();
+    assert_eq!(stored(&me, h), (1, mismatch.clone(), Some(7)));
+    assert_eq!(stored(&me, o), (1, mismatch.clone(), Some(8)));
+    assert_eq!(stored(&me, m), (1, mismatch, None));
+    let shown: Vec<u64> = me.timeline(&GROUP).iter().map(|r| r.seq).collect();
+    assert_eq!(shown, vec![m]);
+    assert_eq!(opt_ins(&me), vec![]);
+}
+
+/// Review Minor 1, revoked: a revoked device's type 7 and 8 keep their type and show nothing. Its
+/// opt-in has no attributable user, so it turns an earlier "on" off (fail closed).
+#[test]
+fn a_revoked_devices_history_envelope_shows_no_placeholder() {
+    let (_i, mut relay, mut me, mut bob, mut second, v1, v2) = two_devices();
+    sec_ingest(&mut me, &relay, &bob.user, second.device, &[&v1, &v2]);
+    let on = post(&mut bob, &mut relay, &opt_in(0xf4, true), 1);
+    me.sync(&relay);
+    assert_eq!(opt_ins(&me), vec![(bob.user, true, on)]);
+    let mut entries = v2.unsigned.entries.clone();
+    entries[1].revoked_at = Some(NOW + 4);
+    let v3 = sec_next(&v2, entries, 0xf2);
+    sec_ingest(&mut me, &relay, &bob.user, bob.device, &[&v2, &v3]);
+
+    let h = post(
+        &mut second,
+        &mut relay,
+        &history_envelope(0xf5, [0xb0; 16]),
+        2,
+    );
+    let o = post(&mut second, &mut relay, &opt_in(0xf6, false), 1);
+    let m = post(
+        &mut second,
+        &mut relay,
+        &fold_envelope([0xf7; 16], EnvelopeType::Message, None, "revoked"),
+        0,
+    );
+    me.sync(&relay);
+    let revoked = "E_DEVICE_REVOKED".to_owned();
+    assert_eq!(stored(&me, h), (1, revoked.clone(), Some(7)));
+    assert_eq!(stored(&me, o), (1, revoked.clone(), Some(8)));
+    assert_eq!(stored(&me, m), (1, revoked, None));
+    let shown: Vec<u64> = me.timeline(&GROUP).iter().map(|r| r.seq).collect();
+    assert_eq!(shown, vec![m]);
+    assert_eq!(opt_ins(&me), vec![(bob.user, false, on)]);
+}
+
+/// Review Minor 2: a thread never lists a type 7 or 8 (neither may carry a thread id), and the
+/// desktop notifier, which reads only timeline items (`features/notify.rs` `observe`), never sees
+/// one: the timeline holds the root alone.
+#[test]
+fn history_rows_never_reach_a_thread_or_the_notifier() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    const ROOT: [u8; 16] = [0x31; 16];
+    let root = post(
+        &mut peer,
+        &mut relay,
+        &fold_envelope(ROOT, EnvelopeType::Message, None, "root"),
+        0,
+    );
+    let mut reply = fold_envelope([0x32; 16], EnvelopeType::Message, None, "reply");
+    reply.thread_id = Some(MsgId::from_bytes(ROOT));
+    let reply = post(&mut peer, &mut relay, &reply, 0);
+    let h = post(
+        &mut peer,
+        &mut relay,
+        &history_envelope(0x33, [0xb0; 16]),
+        2,
+    );
+    let o = post(&mut peer, &mut relay, &opt_in(0x34, true), 1);
+    me.sync(&relay);
+    assert_eq!(stored(&me, h).2, Some(7));
+    assert_eq!(stored(&me, o).2, Some(8));
+    let (_, rows) = decode_thread_timeline(
+        &me.core
+            .thread_timeline(&GROUP, &ROOT, 0, 50)
+            .expect("thread_timeline"),
+    );
+    assert_eq!(rows.iter().map(|r| r.seq).collect::<Vec<_>>(), vec![reply]);
+    let shown: Vec<u64> = me.timeline(&GROUP).iter().map(|r| r.seq).collect();
+    assert_eq!(shown, vec![root]);
 }

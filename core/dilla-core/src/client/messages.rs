@@ -2536,35 +2536,60 @@ impl ClientCore {
     }
 
     /// Part C wave 4: each member's DM history opt-in, `[[user_id b16, on uint 0|1, seq uint]]` in
-    /// user order: the latest type 8 per sender user, by `seq`. Only live rows count (an opt-in is
-    /// never archived or shared). A deleted latest opt-in reads as off, so a host that deletes a
-    /// withdrawal cannot bring an earlier "on" back; a row still held for its sender's signed list
-    /// carries no sender and is not counted. Phase 2; an unknown group is `E_CORE_NOT_FOUND`.
+    /// user order. It fails closed (R70):
+    /// - A member's opt-in is their latest attributable type 8 by `seq`, at any status: accepted,
+    ///   deleted, or retracted (each keeps its type and sender), or held for the sender's signed
+    ///   list (attributed to the user the held row claims, `app_pending_history.user_id`).
+    /// - The member is on only if that row is accepted (status 0) with body "on", and no row of
+    ///   unknowable type follows it in the group: a class lie (type 255), an untyped unreadable
+    ///   or deleted row (an MLS failure, a sender mismatch, a revoked device, a row deleted before
+    ///   this device read it), or a type 8 no user can be named for. Any of these may have been
+    ///   the member's withdrawal, so a host can only turn sharing off, never on; a benign one
+    ///   turns it off until the member says "on" again.
+    /// - A member with no attributable type 8 is absent (read as off).
+    ///
+    /// Only live rows count (an opt-in is never archived or shared). Phase 2; an unknown group is
+    /// `E_CORE_NOT_FOUND`.
     pub fn history_opt_ins(&self, group_id: &[u8; 16]) -> Result<Vec<u8>, ClientError> {
         self.own()?;
-        let rows = self
+        let (rows, fence) = self
             .read_one(|c| {
                 if group_row(c, group_id)?.is_none() {
                     return Ok(None);
                 }
+                // The last row whose type, or whose type 8's user, this device cannot know.
+                let fence: Option<i64> = c.query_row(
+                    "SELECT MAX(m.seq) FROM app_messages m WHERE m.group_id = ?1 AND m.provenance = 0 \
+                     AND (m.type = 255 OR (m.type IS NULL AND m.status IN (1, 2)) \
+                      OR (m.type = 8 AND m.sender_user IS NULL AND NOT EXISTS ( \
+                       SELECT 1 FROM app_pending_history p WHERE p.group_id = m.group_id AND p.seq = m.seq)))",
+                    [group_id.as_slice()],
+                    |r| r.get(0),
+                )?;
                 // SQLite takes the bare columns of a MAX() aggregate from the row that holds it.
                 let mut q = c.prepare(
-                    "SELECT sender_user, MAX(seq), status = 0 AND body = 'on' FROM app_messages \
-                     WHERE group_id = ?1 AND type = 8 AND status IN (0, 2) AND provenance = 0 \
-                     AND sender_user IS NOT NULL GROUP BY sender_user ORDER BY sender_user",
+                    "SELECT COALESCE(m.sender_user, p.user_id) AS u, MAX(m.seq), \
+                     m.status = 0 AND m.body = 'on' FROM app_messages m \
+                     LEFT JOIN app_pending_history p ON p.group_id = m.group_id AND p.seq = m.seq \
+                     WHERE m.group_id = ?1 AND m.type = 8 AND m.provenance = 0 \
+                     AND (m.sender_user IS NOT NULL OR (m.status = 1 AND p.user_id IS NOT NULL)) \
+                     GROUP BY u ORDER BY u",
                 )?;
                 let rows: Vec<([u8; 16], i64, bool)> = q
                     .query_map([group_id.as_slice()], |r| {
                         Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                     })?
                     .collect::<Result<_, _>>()?;
-                Ok(Some(rows))
+                Ok(Some((rows, fence)))
             })?
             .ok_or_else(not_found)?;
         let mut e = Encoder::new();
         e.array(rows.len());
         for (user, seq, on) in rows {
-            e.array(3).bytes(&user).uint(u64::from(on)).uint(seq as u64);
+            let on = on && fence.is_none_or(|f| f < seq);
+            let seq = u64::try_from(seq)
+                .map_err(|_| ClientError::new(E_CORE_STORAGE, "opt-in seq out of range"))?;
+            e.array(3).bytes(&user).uint(u64::from(on)).uint(seq);
         }
         Ok(e.into_vec())
     }

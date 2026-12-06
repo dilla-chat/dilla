@@ -32,9 +32,10 @@ enum Row {
 fn class_lies(class: Option<u64>, ty: crate::envelope::EnvelopeType) -> bool {
     class.is_some_and(|c| c != ty.upload_class())
 }
-/// Part C wave 4: a history envelope or an opt-in held for its sender's signed list is stored
-/// with its type, so it waits without the "cannot be read" placeholder every other held row
-/// shows (`timeline` lists only untyped and type-0 rows). Members never see either type.
+/// Part C wave 4: a decrypted history envelope or opt-in that is not accepted (held for its
+/// sender's signed list, refused as revoked, or a sender mismatch) is stored with its type, so it
+/// shows no "cannot be read" placeholder as every other refused row does (`timeline` lists only
+/// untyped and type-0 rows). Members never see either type. A class lie keeps type 255.
 fn hidden_while_held(ty: crate::envelope::EnvelopeType) -> bool {
     use crate::envelope::EnvelopeType::{History, HistoryOptIn};
     matches!(ty, History | HistoryOptIn)
@@ -940,6 +941,12 @@ impl ClientCore {
                                         .process_message(ctx.provider, message)
                                         .map_err(Into::into)
                                 });
+                                // The decrypted type of a row that ends up refused, kept only to
+                                // hide a type 7 or 8 (`hidden_while_held`).
+                                let decrypted_kind = match &processed {
+                                    Ok(DillaProcessed::Application(r)) => Some(r.envelope.kind),
+                                    _ => None,
+                                };
                                 let (status, reason, application, pending_application) = match processed {
                                     // Neither shown nor folded, as a sender mismatch; checked before the
                                     // sender's trust, so a lying row never waits as pending history.
@@ -1058,11 +1065,10 @@ impl ClientCore {
                                         let mut empty = empty_message(id, m, status, reason);
                                         if reason == REASON_CLASS_MISMATCH {
                                             empty.ty = Some(TYPE_CLASS_MISMATCH as u8);
-                                        }
-                                        if let Some(r) = pending_application.as_ref()
-                                            && hidden_while_held(r.envelope.kind)
+                                        } else if let Some(kind) = decrypted_kind
+                                            && hidden_while_held(kind)
                                         {
-                                            empty.ty = Some(r.envelope.kind.as_u8());
+                                            empty.ty = Some(kind.as_u8());
                                         }
                                         // A row held for its sender's list that a restored copy
                                         // kept out leaves no evidence behind: the copy stays the

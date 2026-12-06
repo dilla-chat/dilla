@@ -56,9 +56,13 @@ archives them (§ Semantics).
   class).
 - **Type 8, history opt-in.** A DM or group-DM member's consent to share the conversation's history
   with newcomers. `reply_to` and `thread_id` are null, `attachments` and `previews` are empty, and
-  the `body` is exactly `on` or `off`. It is uploaded as class 1. A member's opt-in is their latest
-  type 8 in the group by `seq`; a deleted latest one reads as `off`, so deleting a withdrawal
-  cannot bring an earlier `on` back.
+  the `body` is exactly `on` or `off`. It is uploaded as class 1. A member's opt-in fails closed:
+  it is their latest type 8 in the group by `seq` that the device can attribute to them, whatever
+  became of it (accepted, deleted, retracted, or held for the sender's signed list under the user
+  it claims). The member is `on` only if that row was accepted with `on` and no row whose type
+  or type-8 sender the device cannot know follows it: a class lie, an unreadable or refused row,
+  or one deleted before the device read it. Any of these may have been the withdrawal, so a host
+  can turn sharing off but never back on; a member with no attributable type 8 is `off`.
 
 On a **server-readable channel** (`09-http-api.md` § Readable channels) the instance stores the
 envelope in the clear and keys each message by the channel's own `seq`, not by `msg_id`. There, an
@@ -167,7 +171,8 @@ on the order in which rows reach it.
   thread, never counts as unread or as a mention, raises no notification, is never indexed for
   search, and never reaches a Bot's event journal. It neither folds onto a target nor is one,
   whatever its `msg_id`: a fold naming it finds no target. While it waits for its sender's signed
-  device list it shows no placeholder either. A device does not back it up in its archive (`06`):
+  device list, or is refused (a revoked device, a mis-attributed sender), it shows no placeholder
+  either. A device does not back it up in its archive (`06`):
   a type 7 carries the key of a bundle meant for another device, and an opt-in counts only as the
   live row.
 - A fold that breaks a rule is ignored, never an error; only § Envelope refuses an envelope.
