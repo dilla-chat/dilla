@@ -528,7 +528,7 @@ impl WebDriver {
                 Some(Some(bits)) if (1..=0xFF_FFFF).contains(&bits) => {}
                 _ => return Err(scenario("bits must be 1..=0xffffff")),
             },
-            "forge_device" => {}
+            "forge_device" | "unlist" => {}
             "register" | "update" | "enrol" | "dms" => {}
             _ => return Err(scenario(format!("unknown op {op}"))),
         }
@@ -575,6 +575,7 @@ impl WebDriver {
             "update" => self.update(),
             "enrol" => self.enrol(),
             "revoke" => self.revoke(req),
+            "unlist" => self.unlist(),
             "open_dm" => self.open_dm(req),
             "dms" => self.list_dms(),
             "send_dm" => self.send_dm(req),
@@ -885,6 +886,25 @@ impl WebDriver {
             self.second = None;
             self.calls.retain(|(actor, _), _| *actor != Actor::Second);
         }
+        Ok(json!({"version": next.unsigned.version}))
+    }
+
+    /// Publishes the next device list without the peer's own device (not revoked: absent). The instance takes the list
+    /// and keeps the device's session; a member reading the list again finds the device unlisted (Part C wave 4's
+    /// sharer must then answer nothing).
+    fn unlist(&mut self) -> Result<Value, TestkitError> {
+        let name = self.peer().name.clone();
+        let next = self.runner.with_session(&name, |first, ds| {
+            let user_id = *first.user_id().as_bytes();
+            let own = *first.device_id().as_bytes();
+            let served = ds.get_device_list(&user_id)?;
+            let prev = Self::served_list(&served.blob, served.version)?;
+            let mut entries = prev.unsigned.entries.clone();
+            entries.retain(|e| e.device_id.as_bytes() != &own);
+            let next = first.sign_device_list_v(&prev, entries);
+            ds.put_device_list(&user_id, &next)?;
+            Ok(next)
+        })?;
         Ok(json!({"version": next.unsigned.version}))
     }
 

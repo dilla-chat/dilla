@@ -25,6 +25,9 @@ impl Op {
     pub const MESSAGE_CT: u8 = 19;
     pub const WELCOME: u8 = 20;
     pub const MESSAGE_DELETED: u8 = 21;
+    /// Part C wave 4: a newcomer's device wants a channel's history (`[request_id, channel_id, joiner_user,
+    /// joiner_device, join_epoch]`, no group id, n = 0).
+    pub const HISTORY_WANTED: u8 = 22;
     pub const PRESENCE: u8 = 48;
     pub const TYPING: u8 = 49;
     pub const VOICE_STATE: u8 = 50;
@@ -258,6 +261,7 @@ fn spec(op: u8) -> Option<usize> {
         19 => 7,
         20 => 6,
         21 => 2,
+        22 => 5,
         32 => 7,
         33 => 4,
         48 => 4,
@@ -391,6 +395,13 @@ fn check(f: &Frame) -> Result<(), FrameError> {
             ok(n0 && is_id(at(0)) && is_id(at(1)) && is_id(at(2)) && max(at(3), 2) && uint(at(4)))
         }
         Op::COMMUNITY_CHANGED => ok(n0 && is_id(at(0))),
+        Op::HISTORY_WANTED => ok(n0
+            && f.group_id.is_none()
+            && is_id(at(0))
+            && is_id(at(1))
+            && is_id(at(2))
+            && is_id(at(3))
+            && max(at(4), MAX_SAFE_INTEGER)),
         // At least `[kind, version]`: a later instance may add elements after them.
         Op::ACCOUNT_CHANGED => ok(n0
             && f.group_id.is_none()
@@ -536,6 +547,7 @@ fn arity_precheck(bytes: &[u8]) -> Result<(), FrameError> {
 /// account record's nudge, which frames.ts does not read).
 pub const DROPPABLE_OPS: &[u8] = &[
     Op::ACCOUNT_CHANGED,
+    Op::HISTORY_WANTED,
     Op::VOICE_STATE,
     Op::CALL_RING,
     Op::COMMUNITY_CHANGED,
@@ -704,6 +716,35 @@ pub fn account_changed_of(f: &Frame) -> Result<(u8, u64), FrameError> {
     }
 }
 
+/// op 22 `history_wanted` (Part C wave 4): a device gained a channel and wants its history. Ids and an epoch, no content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistoryWantedFrame {
+    pub request_id: [u8; 16],
+    pub channel_id: [u8; 16],
+    pub joiner_user: [u8; 16],
+    pub joiner_device: [u8; 16],
+    /// The epoch the commit that added the joiner's device moved the group to.
+    pub join_epoch: u64,
+}
+
+/// op 22 `[request_id, channel_id, joiner_user, joiner_device, join_epoch]`.
+pub fn history_wanted_of(f: &Frame) -> Result<HistoryWantedFrame, FrameError> {
+    match (f.op, f.group_id, f.payload.as_slice()) {
+        (Op::HISTORY_WANTED, None, [r, c, u, d, Value::Uint(epoch)])
+            if *epoch <= MAX_SAFE_INTEGER =>
+        {
+            Ok(HistoryWantedFrame {
+                request_id: id16(r).ok_or(FrameError::Shape)?,
+                channel_id: id16(c).ok_or(FrameError::Shape)?,
+                joiner_user: id16(u).ok_or(FrameError::Shape)?,
+                joiner_device: id16(d).ok_or(FrameError::Shape)?,
+                join_epoch: *epoch,
+            })
+        }
+        _ => Err(FrameError::Shape),
+    }
+}
+
 /// op 54 `[community_id]`.
 pub fn community_changed_of(f: &Frame) -> Result<[u8; 16], FrameError> {
     match (f.op, f.payload.as_slice()) {
@@ -856,6 +897,44 @@ mod tests {
         bytes.resize(bytes.len() + items, 0);
         assert_eq!(decode_response(&bytes), Err(FrameError::Shape));
         assert_eq!(frame_op(&bytes), Some(Op::RESPONSE));
+    }
+
+    /// op 22 `history_wanted` (Part C wave 4): four ids and an epoch, no group id, n = 0; anything else is a shape error
+    /// a ready socket drops.
+    #[test]
+    fn history_wanted_decodes_its_ids_and_epoch() {
+        let ids = |e: u64| {
+            vec![
+                Value::Bytes(vec![1; 16]),
+                Value::Bytes(vec![2; 16]),
+                Value::Bytes(vec![3; 16]),
+                Value::Bytes(vec![4; 16]),
+                Value::Uint(e),
+            ]
+        };
+        let f = decode(&frame(Op::HISTORY_WANTED, 0, None, ids(7))).expect("a request");
+        assert_eq!(
+            history_wanted_of(&f),
+            Ok(HistoryWantedFrame {
+                request_id: [1; 16],
+                channel_id: [2; 16],
+                joiner_user: [3; 16],
+                joiner_device: [4; 16],
+                join_epoch: 7,
+            })
+        );
+        let mut short = ids(7);
+        short[3] = Value::Bytes(vec![4; 15]);
+        for bad in [
+            frame(Op::HISTORY_WANTED, 1, None, ids(7)),
+            frame(Op::HISTORY_WANTED, 0, Some([7; 16]), ids(7)),
+            frame(Op::HISTORY_WANTED, 0, None, ids(MAX_SAFE_INTEGER + 1)),
+            frame(Op::HISTORY_WANTED, 0, None, short),
+            frame(Op::HISTORY_WANTED, 0, None, ids(7)[..4].to_vec()),
+        ] {
+            assert_eq!(decode(&bad), Err(FrameError::Shape));
+        }
+        assert!(DROPPABLE_OPS.contains(&Op::HISTORY_WANTED));
     }
 
     /// op 13 `account_changed` `[kind, version, ...]` (Part C wave 2): at least two uints, no group id, n = 0. A later

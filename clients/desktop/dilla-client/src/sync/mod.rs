@@ -241,6 +241,8 @@ pub trait SyncHooks: Send + Sync {
     /// `account_changed` (op 13, Part C wave 2): another device of this account wrote an account section; the account
     /// record's sync fetches it.
     fn account_changed(&self) {}
+    /// `history_wanted` (op 22, Part C wave 4): a device gained a channel and wants its history; the sharer decides.
+    fn history_wanted(&self, _wanted: frames::HistoryWantedFrame) {}
     /// A frame the engine does not consume, for the area [`route::route`] names (presence, typing, voice state, rings,
     /// AFK, the app build, the Bot's frames). The client hands it to that area's feature.
     fn area_frame(&self, _area: crate::features::Area, _frame: Frame) {}
@@ -577,7 +579,7 @@ impl Engine {
         self.row(g).await.map(|r| r.state)
     }
 
-    async fn outbox(&self, g: Gid) -> Vec<crate::state::messages::OutboxRow> {
+    pub(crate) async fn outbox(&self, g: Gid) -> Vec<crate::state::messages::OutboxRow> {
         with_core(&self.core, move |c| c.outbox(&g))
             .await
             .ok()
@@ -767,6 +769,12 @@ impl Engine {
         if f.op == Op::ACCOUNT_CHANGED {
             if frames::account_changed_of(&f).is_ok() {
                 self.hooks.account_changed();
+            }
+            return;
+        }
+        if f.op == Op::HISTORY_WANTED {
+            if let Ok(wanted) = frames::history_wanted_of(&f) {
+                self.hooks.history_wanted(wanted);
             }
             return;
         }
@@ -2257,6 +2265,29 @@ impl Engine {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Part C wave 4: queues the type-7 history envelope of a built bundle (the core's `history_envelope`) in `g`'s outbox
+    /// and asks for a drain, as a send is queued ([`Engine::queue_prepared`]). The sharer uploads every part first: the
+    /// drain may send the row at once. No leaf-verdict retry: a share the core refuses is dropped, never queued again.
+    pub(crate) async fn queue_history(
+        self: &Arc<Self>,
+        g: Gid,
+        request_id: Gid,
+        joiner_device: Gid,
+        built: zeroize::Zeroizing<Vec<u8>>,
+    ) -> Result<Gid, SyncError> {
+        if self.stopped() {
+            return Err(SyncError::Stopped);
+        }
+        let msg = self
+            .queue_prepared(with_core(&self.core, move |c| {
+                c.history_envelope(&g, &request_id, &joiner_device, &built)
+            }))
+            .await?;
+        self.hooks.group_changed(g);
+        self.request_drain(g);
+        Ok(msg)
+    }
+
     /// send.ts `sendRequest`'s queueing: the core's refusal is answered at once and nothing else runs.
     async fn send_prepared(
         self: &Arc<Self>,
@@ -2649,6 +2680,13 @@ impl Engine {
             return;
         }
         match e.status {
+            // A history envelope (type 7) is never held for slow mode: a 429 is its sharer's daily volume, and the share
+            // fails; the request waits for its next signal or ready pass (Part C wave 4).
+            429 if row.kind == 7 => {
+                fail(&self, e.code.clone()).await;
+                self.hooks.group_changed(g);
+                self.request_drain(g);
+            }
             429 => {
                 // Slow mode: the row goes back, the group posts nothing until the later deadline, folds beside it go on.
                 requeue(&self).await;

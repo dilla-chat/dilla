@@ -1261,6 +1261,13 @@ export class Routes {
     const a = atLeast(decode(response.body), 2);
     return { created: response.status === 201, size: u53(a[1]) };
   }
+  async putHistoryBlob(channelId: Uint8Array, blobId: Uint8Array, requestId: Uint8Array, stored: Uint8Array): Promise<{ created: boolean; size: number }> {
+    const response = await this.send({ method: 'PUT',
+      path: `/v1/channels/${id('channelId', channelId)}/history-blobs/${digest('blobId', blobId)}?request=${id('request', requestId)}`,
+      body: stored, contentType: 'application/octet-stream', bucket: 'upload', idempotent: true, ok: [200, 201], timeoutMs: null });
+    const a = atLeast(decode(response.body), 2);
+    return { created: response.status === 201, size: u53(a[1]) };
+  }
   async confirmBlob(channelId: Uint8Array, blobId: Uint8Array): Promise<void> {
     await this.body('POST', blobPath(channelId, blobId) + '/confirm', 'write', true, { ok: [204] });
   }

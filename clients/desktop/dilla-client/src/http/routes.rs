@@ -622,6 +622,7 @@ routes! {
     PutBan { "put_ban", PUT, "/v1/communities/{community_id}/bans/{user_id}", Cbor, None, true, [], None, Socket, Raw => () }
     PutBlob { "put_blob", PUT, "/v1/channels/{channel_id}/blobs/{blob_id}", Octet, Status, true, [200, 201], None, Http, Raw => Reply }
     PutDeviceList { "put_device_list", PUT, "/v1/users/{user_id}/device-list", Cbor, None, true, [], None, Http, Raw => () }
+    PutHistoryBlob { "put_history_blob", PUT, "/v1/channels/{channel_id}/history-blobs/{blob_id}?request={request}", Octet, Status, true, [200, 201], None, Http, Raw => Reply }
     PutMemberTimeout { "put_member_timeout", PUT, "/v1/communities/{community_id}/members/{user_id}/timeout", Cbor, Body, true, [], None, Socket, Raw => Raw }
     PutOverwrite { "put_overwrite", PUT, "/v1/channels/{channel_id}/overwrites/{kind}/{target_id}", Cbor, None, true, [], None, Socket, Raw => () }
     PutSection { "put_section", PUT, "/v1/backups/{section}/0", Cbor, Body, true, [], None, Http, Raw => Raw }

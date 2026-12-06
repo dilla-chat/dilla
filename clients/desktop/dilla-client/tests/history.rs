@@ -1,0 +1,617 @@
+//! Part C wave 4, Task 25: the sharer answers a newcomer's history request when every check passes, against a real
+//! dillad (dilla-testhost).
+//!
+//! The sharer is a Rust [`Client`]; a newcomer is another client or the testkit's native peer (`dilla-testkit
+//! web-driver`, for what an app never does: publishing a device list without its own device, rotating its identity key).
+//! Every verdict is read from the sharer's diagnostics slice (outcome codes and counts only) and from what the newcomer's
+//! core holds (the type-7 offer it received).
+//!
+//! Needs `target/dilla-testhost`, the WASI core and `dilla-testkit` (`DILLA_TESTKIT`, else `target/{release,debug}`);
+//! the tests are `#[ignore]`d like the other real-server suites
+//! (`cargo test -p dilla-client --test history -- --include-ignored`).
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use dilla_client::Client;
+use dilla_client::gateway::frames::Value as Cbor;
+use dilla_client::state::{AppState, ChannelId, CommunityId, TimelineItemState, UserId};
+use dilla_client::sync::GroupRow;
+use dilla_client::testing::host::{
+    Host, Person, advance_clock, clear_session, community_with, hex, repo_root, sign_up, start,
+    start_host, wait_for,
+};
+use serde_json::{Value, json};
+
+const WAIT: Duration = Duration::from_secs(60);
+
+async fn host(tag: &str) -> Host {
+    let tag = tag.to_owned();
+    tokio::task::spawn_blocking(move || start_host(&tag, "127.0.0.1:0", None))
+        .await
+        .unwrap()
+}
+
+async fn person(host: &Host, name: &str, tag: &str) -> Person {
+    let invite = host.invites.last().unwrap().clone();
+    sign_up(host, &invite, name, name, tag).await
+}
+
+/// A community of `owner` with #general (and `more` channels) that `members` joined at once.
+async fn made(
+    host: &Host,
+    owner: &Person,
+    members: &[&Person],
+    more: &'static [(u64, &'static str, Option<&'static str>)],
+) -> CommunityId {
+    CommunityId(community_with(host, owner, "history", members, more))
+}
+
+/// Joins `person` to `community` by a fresh invite of `owner`'s, after the channels' groups exist (a request is raised
+/// only for a membership newer than the group).
+async fn join_later(host: &Host, owner: &Person, person: &Person, community: CommunityId) {
+    let public = host.public.clone();
+    let (owner_dev, owner_token) = (owner.device_id, owner.token.clone());
+    let (dev, token) = (person.device_id, person.token.clone());
+    tokio::task::spawn_blocking(move || {
+        use dilla_core::ids::DeviceId;
+        let mut ds = dilla_testkit::HttpDs::with_session(
+            &public,
+            DeviceId::from_bytes(owner_dev),
+            owner_token,
+        )
+        .unwrap();
+        let code = ds.create_invite(&community.0, 8, 3600).unwrap();
+        let mut ds =
+            dilla_testkit::HttpDs::with_session(&public, DeviceId::from_bytes(dev), token).unwrap();
+        ds.join_community(&community.0, &code).unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// A fresh invite code of `owner`'s for `community`.
+async fn invite(host: &Host, owner: &Person, community: CommunityId) -> String {
+    let public = host.public.clone();
+    let (dev, token) = (owner.device_id, owner.token.clone());
+    tokio::task::spawn_blocking(move || {
+        use dilla_core::ids::DeviceId;
+        let mut ds =
+            dilla_testkit::HttpDs::with_session(&public, DeviceId::from_bytes(dev), token).unwrap();
+        ds.create_invite(&community.0, 8, 3600).unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+async fn channel_named(client: &Client, c: CommunityId, name: &str) -> ChannelId {
+    let s = wait_for(client, WAIT, "the channel list", |s| {
+        s.channel_named(c, name).is_some()
+    })
+    .await;
+    s.channel_named(c, name).unwrap().id
+}
+
+fn shows(s: &AppState, channel: ChannelId, body: &str) -> bool {
+    s.timelines.get(&channel).is_some_and(|t| {
+        t.items
+            .iter()
+            .any(|i| i.state == TimelineItemState::Ok && i.body == body)
+    })
+}
+
+async fn post(client: &Client, channel: ChannelId, body: &str) {
+    client
+        .send_text(channel, body.to_owned())
+        .await
+        .unwrap()
+        .expect("the post is queued");
+    wait_for(client, WAIT, "the post stored", |s| shows(s, channel, body)).await;
+}
+
+async fn open(client: &Client, channel: ChannelId) {
+    client
+        .open_channel(channel)
+        .await
+        .unwrap()
+        .expect("the channel opens");
+}
+
+/// The sharer's outcome counts.
+fn shares(client: &Client) -> BTreeMap<String, u32> {
+    client.state().borrow().diagnostics.history_shares.clone()
+}
+
+/// Waits until the sharer counted `code` at least once, answering every count then.
+async fn outcome(client: &Client, code: &str) -> BTreeMap<String, u32> {
+    let mut rx = client.state();
+    let seen = tokio::time::timeout(
+        WAIT,
+        rx.wait_for(|s| s.diagnostics.history_shares.contains_key(code)),
+    )
+    .await;
+    match seen {
+        Ok(Ok(s)) => s.diagnostics.history_shares.clone(),
+        _ => panic!("no {code} counted: {:?}", shares(client)),
+    }
+}
+
+/// Whether a code says the request got as far as a claim.
+fn claimed(counts: &BTreeMap<String, u32>) -> bool {
+    counts.keys().any(|k| {
+        k == "SHARED" || k.starts_with("CLAIM_") || k.starts_with("UPLOAD_") || k == "SEND_FAILED"
+    })
+}
+
+/// A held type 7: `[request_id, joiner_device, lo, hi, total_size, parts, sender_user, sender_device]`.
+#[derive(Debug)]
+struct Offer {
+    joiner_device: [u8; 16],
+    lo: u64,
+    hi: u64,
+    parts: usize,
+    sender_user: [u8; 16],
+    sender_device: [u8; 16],
+}
+
+fn b16(v: &Cbor) -> [u8; 16] {
+    match v {
+        Cbor::Bytes(b) => b.as_slice().try_into().unwrap(),
+        other => panic!("not 16 bytes: {other:?}"),
+    }
+}
+
+/// Every type 7 the client's core holds in `channel`'s text groups.
+async fn offers(client: &Client, channel: ChannelId) -> Vec<Offer> {
+    let core = client.core_handle();
+    tokio::task::spawn_blocking(move || {
+        let core = core.lock().unwrap();
+        let groups = GroupRow::decode_all(&core.groups().unwrap()).unwrap();
+        let mut out = Vec::new();
+        for g in groups
+            .iter()
+            .filter(|g| g.kind == 0 && g.target_id == channel.0)
+        {
+            for seq in 1..=g.next_seq {
+                let Ok(raw) = core.history_offer(&g.group_id, seq) else {
+                    continue;
+                };
+                let v = Cbor::decode(&raw).unwrap();
+                let a = v.as_array().unwrap();
+                out.push(Offer {
+                    joiner_device: b16(&a[1]),
+                    lo: a[2].as_uint().unwrap(),
+                    hi: a[3].as_uint().unwrap(),
+                    parts: a[5].as_array().unwrap().len(),
+                    sender_user: b16(&a[6]),
+                    sender_device: b16(&a[7]),
+                });
+            }
+        }
+        out
+    })
+    .await
+    .unwrap()
+}
+
+/// The `dilla-testkit` binary (`DILLA_TESTKIT`, else `target/{release,debug}/dilla-testkit`).
+fn testkit_binary() -> PathBuf {
+    if let Some(bin) = std::env::var_os("DILLA_TESTKIT") {
+        return PathBuf::from(bin);
+    }
+    let root = repo_root();
+    let release = root.join("target/release/dilla-testkit");
+    if release.exists() {
+        return release;
+    }
+    root.join("target/debug/dilla-testkit")
+}
+
+/// The testkit's native peer, one JSON request per line (as tests/dms.rs drives it).
+struct Peer {
+    tx: mpsc::Sender<(Value, tokio::sync::oneshot::Sender<Value>)>,
+}
+
+impl Peer {
+    fn start(host: &Host, seed: u64) -> Peer {
+        let mut child = Command::new(testkit_binary())
+            .args([
+                "web-driver",
+                "--ds",
+                &host.public,
+                "--seed",
+                &seed.to_string(),
+            ])
+            .env("DILLA_TESTKIT_INVITE", host.invites.join(","))
+            .env("DILLA_TESTKIT_CONTROL", &host.control)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("the web driver starts");
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let (tx, rx) = mpsc::channel::<(Value, tokio::sync::oneshot::Sender<Value>)>();
+        std::thread::spawn(move || {
+            for (req, answer) in rx {
+                if writeln!(stdin, "{req}")
+                    .and_then(|()| stdin.flush())
+                    .is_err()
+                {
+                    break;
+                }
+                let mut line = String::new();
+                if stdout.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                let _ = answer.send(serde_json::from_str(&line).unwrap_or(Value::Null));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        });
+        Peer { tx }
+    }
+
+    async fn call(&self, op: &str, mut args: Value) -> Value {
+        args["op"] = json!(op);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.tx.send((args, tx)).expect("the peer thread runs");
+        let v = rx.await.expect("the peer answers");
+        assert_eq!(v["ok"], json!(true), "peer {op}: {v}");
+        v
+    }
+}
+
+fn hex16(s: &str) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap();
+    }
+    out
+}
+
+/// The active text group the client holds for `channel`.
+async fn group_of(client: &Client, channel: ChannelId) -> [u8; 16] {
+    let core = client.core_handle();
+    tokio::task::spawn_blocking(move || {
+        let core = core.lock().unwrap();
+        GroupRow::decode_all(&core.groups().unwrap())
+            .unwrap()
+            .into_iter()
+            .find(|g| g.kind == 0 && g.target_id == channel.0 && g.state == 2)
+            .expect("the channel's group")
+            .group_id
+    })
+    .await
+    .unwrap()
+}
+
+/// The sharer (owner A, online, #general opened and empty) and a peer that joined #general after its group existed: A
+/// was signalled, pinned the peer and found no rows to share (`NO_ROWS`). A then posts, so only the peer's own state can
+/// stop the next pass. Answers A, its person, #general and the peer's setup answer.
+async fn sharer_and_peer(tag: &str, seed: u64) -> (Host, Person, Client, ChannelId, Peer, Value) {
+    let host = host(tag).await;
+    let pa = person(&host, "ada", tag).await;
+    let c = made(&host, &pa, &[], &[]).await;
+    clear_session(&pa);
+    let a = start(&pa).await;
+    a.trust().start();
+    let general = channel_named(&a, c, "general").await;
+    open(&a, general).await;
+    let group = group_of(&a, general).await;
+    let code = invite(&host, &pa, c).await;
+
+    let peer = Peer::start(&host, seed);
+    let setup = peer
+        .call("setup", json!({ "community": "own", "channel": "own" }))
+        .await;
+    peer.call(
+        "join",
+        json!({
+            "community_id": hex(&c.0),
+            "channel_id": hex(&general.0),
+            "group_id": hex(&group),
+            "invite_code": code,
+        }),
+    )
+    .await;
+    // Every check up to the rows passed: the peer is listed, pinned and unchanged, the policy is 30 days.
+    let counts = outcome(&a, "NO_ROWS").await;
+    assert_eq!(counts.len(), 1, "{counts:?}");
+    post(&a, general, "held before the next pass").await;
+    (host, pa, a, general, peer, setup)
+}
+
+/// A new ready: the sharer reads the open requests again (`GET /v1/history/requests`).
+fn ready_again(client: &Client) {
+    client.disconnect();
+    client.reconnect();
+}
+
+/// The owner (every right, `share_history` included) holds two posts in #general; a newcomer joins and opens it. The
+/// owner's device claims, builds, uploads and sends one type 7 naming the newcomer's device, then reports it done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_moderator_shares_thirty_days_with_a_newcomer() {
+    let tag = "t25-share";
+    let host = host(tag).await;
+    let pa = person(&host, "ada", tag).await;
+    let pb = person(&host, "bea", tag).await;
+    let c = made(&host, &pa, &[], &[]).await;
+    clear_session(&pa);
+    clear_session(&pb);
+    let a = start(&pa).await;
+    let general = channel_named(&a, c, "general").await;
+    post(&a, general, "first").await;
+    post(&a, general, "second").await;
+
+    join_later(&host, &pa, &pb, c).await;
+    let b = start(&pb).await;
+    channel_named(&b, c, "general").await;
+    open(&b, general).await;
+
+    let counts = outcome(&a, "SHARED").await;
+    assert_eq!(counts, BTreeMap::from([("SHARED".to_owned(), 1)]));
+    // Something after the type 7 in the group's order: once the newcomer shows it, it holds the type 7 too.
+    post(&a, general, "after the share").await;
+    wait_for(&b, WAIT, "the post after the share", |s| {
+        shows(s, general, "after the share")
+    })
+    .await;
+    let held = offers(&b, general).await;
+    assert_eq!(held.len(), 1, "{held:?}");
+    let offer = &held[0];
+    assert_eq!(offer.joiner_device, pb.device_id);
+    assert_eq!(offer.sender_user, pa.user_id);
+    assert_eq!(offer.sender_device, pa.device_id);
+    assert!(
+        offer.parts >= 1 && offer.lo >= 1 && offer.hi >= offer.lo + 1,
+        "{offer:?}"
+    );
+}
+
+/// The peer publishes a device list without its own device: the sharer reads the list again and answers nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_device_missing_from_the_signed_list_gets_nothing() {
+    let (_host, _pa, a, _general, peer, _setup) = sharer_and_peer("t25-unlisted", 0x2501).await;
+    peer.call("unlist", json!({})).await;
+    ready_again(&a);
+    let counts = outcome(&a, "JOINER_DEVICE_UNLISTED").await;
+    assert!(!claimed(&counts), "{counts:?}");
+}
+
+/// The peer rotates its identity key after the sharer pinned it: the sharer answers nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_changed_key_joiner_gets_nothing() {
+    let (_host, _pa, a, _general, peer, setup) = sharer_and_peer("t25-changed", 0x2502).await;
+    let user = UserId(hex16(setup["user_id"].as_str().unwrap()));
+    peer.call("rotate_umk", json!({})).await;
+    peer.call("send", json!({ "body": "under a new key" }))
+        .await;
+    wait_for(&a, WAIT, "the peer's key changed", |s| {
+        s.trust.contact(user).is_some_and(|c| c.is_changed())
+    })
+    .await;
+    ready_again(&a);
+    let counts = outcome(&a, "JOINER_KEY_CHANGED").await;
+    assert!(!claimed(&counts), "{counts:?}");
+}
+
+/// A group DM of three who all opted in gains a fourth participant. The sharer claims and uploads, then (held before
+/// its last opt-in read) withdraws its own opt-in: the type 7 is never sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_withdrawn_opt_in_stops_an_unsent_share() {
+    let tag = "t25-optin";
+    let host = host(tag).await;
+    let pa = person(&host, "ada", tag).await;
+    let pb = person(&host, "bea", tag).await;
+    let pd = person(&host, "dag", tag).await;
+    let pe = person(&host, "eir", tag).await;
+    made(&host, &pa, &[&pb, &pd, &pe], &[]).await;
+    for p in [&pa, &pb, &pd, &pe] {
+        clear_session(p);
+    }
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let d = start(&pd).await;
+    for x in [&a, &b, &d] {
+        x.dms().start();
+    }
+    let dm = a
+        .dms()
+        .open_group_dm(vec![UserId(pb.user_id), UserId(pd.user_id)])
+        .await
+        .unwrap()
+        .expect("the group DM");
+    a.dms().open(dm).await.unwrap().expect("a opens");
+    for x in [&b, &d] {
+        x.dms().reload().await.unwrap().expect("the DM list");
+        x.dms().open(dm).await.unwrap().expect("the DM opens");
+    }
+    a.dms()
+        .send_text(dm, "said in the group".into())
+        .await
+        .unwrap()
+        .expect("the DM post");
+    wait_for(&a, WAIT, "the DM post stored", |s| {
+        shows(s, dm, "said in the group")
+    })
+    .await;
+    for x in [&a, &b, &d] {
+        x.dms()
+            .set_history_opt_in(dm, true)
+            .await
+            .unwrap()
+            .expect("opted in");
+    }
+    let everyone: Vec<UserId> = [&pa, &pb, &pd].iter().map(|p| UserId(p.user_id)).collect();
+    wait_for(&a, WAIT, "every opt-in on", |s| {
+        let rows = s.dms.opt_ins.get(&dm);
+        everyone
+            .iter()
+            .all(|u| rows.is_some_and(|r| r.iter().any(|o| o.user == *u && o.on)))
+    })
+    .await;
+    // Only the sharer answers: the other participants are gone.
+    drop(b);
+    drop(d);
+
+    // The newcomer is online first: its key packages are published before the instance proposes its Add.
+    let e = start(&pe).await;
+    e.dms().start();
+    // The host's clock is fake: a participant added in the group DM's own second counts as a founding one (who raises
+    // nothing), so the add happens a minute later.
+    tokio::task::block_in_place(|| advance_clock(&host, 60));
+    let hold = a.history().hold_before_send();
+    let added = a
+        .history()
+        .socket_request(
+            "PUT",
+            format!("/v1/channels/{}/members/{}", hex(&dm.0), hex(&pe.user_id)),
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("the add answers");
+    assert_eq!(added.0, 204, "the add");
+    // The newcomer's device enters the DM's group: that commit raises the request.
+    e.dms()
+        .reload()
+        .await
+        .unwrap()
+        .expect("the newcomer's DM list");
+    e.dms()
+        .open(dm)
+        .await
+        .unwrap()
+        .expect("the newcomer opens the DM");
+    if tokio::time::timeout(WAIT, hold.reached()).await.is_err() {
+        let open = a
+            .history()
+            .socket_request("GET", "/v1/history/requests".into(), None)
+            .await
+            .unwrap()
+            .unwrap();
+        panic!(
+            "the share never reached the hold: {:?}; open list {} {}",
+            shares(&a),
+            open.0,
+            hex(&open.1)
+        );
+    }
+    // Claimed and uploaded, nothing counted yet.
+    assert!(shares(&a).is_empty(), "{:?}", shares(&a));
+
+    a.dms()
+        .set_history_opt_in(dm, false)
+        .await
+        .unwrap()
+        .expect("opted out");
+    let me = UserId(pa.user_id);
+    wait_for(&a, WAIT, "the sharer's opt-in off", |s| {
+        s.dms
+            .opt_ins
+            .get(&dm)
+            .is_some_and(|r| r.iter().any(|o| o.user == me && !o.on))
+    })
+    .await;
+    hold.release();
+    let counts = outcome(&a, "OPT_IN_WITHDRAWN").await;
+    assert_eq!(
+        counts,
+        BTreeMap::from([("OPT_IN_WITHDRAWN".to_owned(), 1)]),
+        "nothing was sent"
+    );
+    drop(e);
+}
+
+/// A plain member holds the channel's history too, but no `share_history`: the owner's device answers, and the member's
+/// never looks at the request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_member_without_share_history_never_claims() {
+    let tag = "t25-perm";
+    let host = host(tag).await;
+    let pa = person(&host, "ada", tag).await;
+    let pm = person(&host, "mia", tag).await;
+    let pb = person(&host, "bea", tag).await;
+    let c = made(&host, &pa, &[&pm], &[]).await;
+    for p in [&pa, &pm, &pb] {
+        clear_session(p);
+    }
+    let a = start(&pa).await;
+    let m = start(&pm).await;
+    let general = channel_named(&a, c, "general").await;
+    channel_named(&m, c, "general").await;
+    open(&a, general).await;
+    open(&m, general).await;
+    post(&m, general, "the member's own").await;
+    post(&a, general, "the owner's own").await;
+
+    join_later(&host, &pa, &pb, c).await;
+    let b = start(&pb).await;
+    channel_named(&b, c, "general").await;
+    open(&b, general).await;
+
+    outcome(&a, "SHARED").await;
+    post(&a, general, "after the share").await;
+    for x in [&b, &m] {
+        wait_for(x, WAIT, "the post after the share", |s| {
+            shows(s, general, "after the share")
+        })
+        .await;
+    }
+    let held = offers(&b, general).await;
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].sender_device, pa.device_id);
+    assert!(shares(&m).is_empty(), "{:?}", shares(&m));
+}
+
+/// #general's policy is off and #later's is the default: a newcomer who opens both gets #later's history only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_policy_of_off_shares_nothing() {
+    let tag = "t25-off";
+    let host = host(tag).await;
+    let pa = person(&host, "ada", tag).await;
+    let pb = person(&host, "bea", tag).await;
+    let c = made(&host, &pa, &[], &[(0, "later", None)]).await;
+    clear_session(&pa);
+    clear_session(&pb);
+    let a = start(&pa).await;
+    let general = channel_named(&a, c, "general").await;
+    let later = channel_named(&a, c, "later").await;
+    post(&a, general, "kept to ourselves").await;
+    post(&a, later, "shared with newcomers").await;
+    a.server_admin()
+        .set_history_policy(general, 0)
+        .wait()
+        .await
+        .expect("the policy");
+
+    join_later(&host, &pa, &pb, c).await;
+    let b = start(&pb).await;
+    channel_named(&b, c, "general").await;
+    open(&b, general).await;
+    open(&b, later).await;
+
+    outcome(&a, "SHARED").await;
+    for ch in [general, later] {
+        post(&a, ch, "after").await;
+        wait_for(&b, WAIT, "the post after", |s| shows(s, ch, "after")).await;
+    }
+    assert_eq!(offers(&b, general).await.len(), 0);
+    assert_eq!(offers(&b, later).await.len(), 1);
+    assert_eq!(
+        shares(&a),
+        BTreeMap::from([("SHARED".to_owned(), 1)]),
+        "#general raised nothing to answer"
+    );
+}

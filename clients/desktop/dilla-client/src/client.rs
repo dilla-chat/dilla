@@ -348,11 +348,18 @@ impl SyncHooks for Hooks {
         // A group seen for the first time may be the channel a synced mute waits for.
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
             crate::features::sync::group_seen(&inner, group);
+            // A share waiting for its type 7 to be stored looks at the outbox again (Part C wave 4).
+            inner.sharer.group_changed();
         }
     }
     fn account_changed(&self) {
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
             inner.upkeep.sync_fetch();
+        }
+    }
+    fn history_wanted(&self, wanted: crate::gateway::frames::HistoryWantedFrame) {
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            crate::features::history::share::on_wanted(&inner, wanted);
         }
     }
     fn membership(&self, group: [u8; 16], status: Membership) {
@@ -372,6 +379,8 @@ impl SyncHooks for Hooks {
             // controller.ts: every ready reads the account's presence choice (the user panel's status).
             if matches!(event, ConnectionEvent::Ready(_)) {
                 crate::features::profile::refresh_presence_choice(&inner);
+                // Part C wave 4: the history requests raised while this device was away.
+                crate::features::history::share::on_ready(&inner);
             }
         }
         let _ = self.tx.send(Update::Connection(event));
@@ -479,6 +488,8 @@ pub(crate) struct Inner {
     blobs: Arc<crate::features::attachments::BlobCache>,
     /// The account record's settings: recorded and applied in order (`features::sync`).
     sync_applier: crate::features::sync::Applier,
+    /// Part C wave 4: the history requests this device is answering (`features::history::share`).
+    sharer: Arc<crate::features::history::share::Sharer>,
     #[cfg_attr(
         not(feature = "testing"),
         allow(
@@ -712,6 +723,7 @@ impl Client {
             self_removed: self_removed.clone(),
             blobs: Arc::default(),
             sync_applier: crate::features::sync::Applier::default(),
+            sharer: Arc::default(),
             taps: taps.clone(),
         });
         let _ = area_inner.set(Arc::downgrade(&inner));
@@ -1281,6 +1293,10 @@ impl Inner {
 
     pub(crate) fn engine(&self) -> &Arc<Engine> {
         &self.engine
+    }
+
+    pub(crate) fn sharer(&self) -> &Arc<crate::features::history::share::Sharer> {
+        &self.sharer
     }
 
     pub(crate) fn prefs(&self) -> &Prefs {
