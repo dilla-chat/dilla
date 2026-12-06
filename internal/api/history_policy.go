@@ -74,7 +74,8 @@ func (c *Channels) getHistoryPolicy(w http.ResponseWriter, r *http.Request) {
 // putHistoryPolicy is PUT /v1/channels/{id}/history-policy [depth_days] -> 204. It needs
 // manage_channels in that channel, overwrites applied, and is checked again under the community
 // row lock; a DM or group DM has no manager and is 403, and a voice channel or a category, which
-// carries no text history, is 400. Any depth other than 0, 7, 30 or historyDepthAllWire is 400. A change is announced as op 54 community_changed after the commit.
+// carries no text history, is 400. Any depth other than 0, 7, 30 or historyDepthAllWire is 400.
+// A change is announced as op 54 community_changed after the commit.
 func (c *Channels) putHistoryPolicy(w http.ResponseWriter, r *http.Request) {
 	current, s, err := c.manageable(r, c.repo)
 	if err != nil {

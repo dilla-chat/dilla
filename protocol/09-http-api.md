@@ -1061,8 +1061,9 @@ channel — an end-to-end encrypted one, a voice channel or a category — every
   type or length — `msg_id` and a non-null `thread_id` or `reply_to` 16 bytes, `k_f` 32, an
   attachment's `blob_id` 32, `key` 32 and `nonce` 12, an attachment a nine-element and a preview a
   four-element array — and an envelope of type 1 to 6 whose `reply_to` is null or that carries an
-  attachment or a preview (`04` § Envelope) is `400 E_ENVELOPE_SHAPE`; a `type` above 6 is
-  `400 E_ENVELOPE_TYPE`; and any bound of `04`'s § Envelope limits (`body` per type, 10 attachments,
+  attachment or a preview (`04` § Envelope), or a type 7 or 8 that breaks `04` § History envelopes,
+  is `400 E_ENVELOPE_SHAPE`; a type 7 or 8 that passes `04`'s rules, or a `type` above 8, is
+  `400 E_ENVELOPE_TYPE` (a readable channel stores no history envelope); and any bound of `04`'s § Envelope limits (`body` per type, 10 attachments,
   2 previews, `mime`, `name`, `thumb`, `url`, `title`, `description`, preview `image`) is
   `400 E_ENVELOPE_LIMIT`. The envelope of a `PATCH` is refused by the same rules. The body cap is
   `max_ciphertext_bytes` (§ Rate limits). Only a message's (type 0) or an edit's (type 1) `body` is search content,
