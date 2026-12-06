@@ -31,8 +31,8 @@ use dilla_desktop_ui::tokens::{color, font, layout, radius, text};
 use dilla_desktop_ui::{Icon, IconName};
 use gpui::{
     Anchor, AnchoredPositionMode, AnyElement, App, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, TextRun, Window, anchored, canvas, deferred,
-    div, px,
+    Pixels, SharedString, StatefulInteractiveElement, Styled, TextRun, Window, anchored, canvas,
+    deferred, div, px,
 };
 
 use self::emoji::{chip_display, reaction_name};
@@ -295,7 +295,7 @@ pub fn reaction_bar(
         column = column.child(
             deferred(div().absolute().top_0().left_0().child(hang(
                 &grid,
-                px(0.0),
+                Pixels::ZERO,
                 false,
                 window,
                 cx,
@@ -426,7 +426,10 @@ fn hang(
 ) -> impl IntoElement {
     let room = f32::from(window.viewport_size().height) - 2.0 * POP_MARGIN;
     grid.update(cx, |g, _| g.set_max_height(Some(room)));
-    let edge = gpui::Bounds::new(gpui::point(px(0.0), y), gpui::size(px(0.0), px(0.0)));
+    let edge = gpui::Bounds::new(
+        gpui::point(Pixels::ZERO, y),
+        gpui::size(Pixels::ZERO, Pixels::ZERO),
+    );
     let (corner, anchor) = if above {
         (Anchor::TopLeft, Anchor::BottomLeft)
     } else {
