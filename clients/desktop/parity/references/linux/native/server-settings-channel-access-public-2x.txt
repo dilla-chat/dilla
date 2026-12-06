@@ -48,8 +48,7 @@ Everyone · 3
 Members
 Add role or person
 Self-service roles
-Except
-Add role or person
+Add exception
 Welcome messages
 Advanced permissions
 Join roles

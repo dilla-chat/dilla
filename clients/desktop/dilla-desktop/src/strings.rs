@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2413] = [
+pub static STRINGS: [(&str, &str); 2414] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -559,6 +559,7 @@ pub static STRINGS: [(&str, &str); 2413] = [
     ("callStage.tile.bot", "{name} · playback only"),
     ("callStage.tile.you", "{name} (you)"),
     ("chperm.access.add", "Add role or person"),
+    ("chperm.access.addExcept", "Hide from a role or person"),
     ("chperm.access.addException", "Add exception"),
     ("chperm.access.added", "{name} can now see #{channel}"),
     ("chperm.access.afkChip", "Everyone, always"),
@@ -599,10 +600,10 @@ pub static STRINGS: [(&str, &str); 2413] = [
     ("chperm.error.unread", "Could not read who can see this channel. Close this and open it again."),
     ("chperm.everyone", "@everyone"),
     ("chperm.lostAccess", "{name} is no longer available to you."),
-    ("chperm.makePrivate.body", "People who are not given access leave the channel now. They keep the messages they already have."),
+    ("chperm.makePrivate.body", "When you save, people who are not given access leave the channel. They keep the messages they already have."),
     ("chperm.makePrivate.confirm", "Make private"),
     ("chperm.makePrivate.title", "Make #{name} private?"),
-    ("chperm.makePublic.body", "Everyone in {server} joins the channel. They see only messages sent after they join."),
+    ("chperm.makePublic.body", "When you save, everyone in {server} joins the channel. They see only messages sent after they join."),
     ("chperm.makePublic.confirm", "Open to everyone"),
     ("chperm.makePublic.title", "Open #{name} to everyone?"),
     ("chperm.member", "member"),

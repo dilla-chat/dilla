@@ -306,6 +306,7 @@ impl Render for PickerHost {
                     "Add".into(),
                     "Except".into(),
                 )
+                .except_add("Hide from".into(), "Add exception".into())
                 .on_remove(move |key, _, cx| {
                     remove.update(cx, |h, _| h.removed.push(key.to_string()));
                 })
@@ -358,9 +359,28 @@ fn access_picker_chips_are_a_list_of_named_buttons(cx: &mut TestAppContext) {
     let adds: Vec<_> = tree.by_role("ComboBox").collect();
     assert_eq!(adds.len(), 2, "one Add per row");
     assert!(tree.find("ComboBox", "Add").is_some());
-    assert!(tree.find("ComboBox", "Add, Except").is_some());
+    assert!(tree.find("ComboBox", "Hide from").is_some());
     assert!(adds.iter().all(|a| a.expanded == Some(false) && a.focus));
     assert_eq!(tree.lint(), Vec::new());
+}
+
+/// WCAG 2.4.6: the grant Add and the Except row's Add read differently on screen (the dim text in each field, which is
+/// its placeholder), and each one's name starts with what it shows (2.5.3).
+#[gpui::test]
+fn the_two_adds_have_different_visible_labels(cx: &mut TestAppContext) {
+    let (_host, cx) = picker_host(cx);
+    let tree = draw(cx);
+    let adds: Vec<_> = tree.by_role("ComboBox").collect();
+    let shown: Vec<_> = adds.iter().map(|a| a.placeholder.as_deref()).collect();
+    assert_eq!(shown, [Some("Add"), Some("Hide from")]);
+    for add in &adds {
+        let (name, label) = (
+            add.name().unwrap_or_default(),
+            add.placeholder.as_deref().unwrap_or_default(),
+        );
+        assert!(name.starts_with(label), "{name:?} starts with {label:?}");
+    }
+    assert_ne!(adds[0].name(), adds[1].name());
 }
 
 #[gpui::test]

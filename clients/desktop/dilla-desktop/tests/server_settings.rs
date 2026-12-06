@@ -776,6 +776,87 @@ fn the_would_hide_warning_shows_before_save(cx: &mut gpui::TestAppContext) {
     );
 }
 
+/// Draws a frame of the test window, so its debug bounds are those of the view as it stands.
+#[cfg(feature = "automation")]
+fn draw_frame(vcx: &mut gpui::VisualTestContext) {
+    vcx.run_until_parked();
+    vcx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+}
+
+/// A public channel with no exceptions has no Except row: a quiet "Add exception" sits under the access row instead.
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn a_public_channel_without_exceptions_shows_add_exception_not_the_row(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_body, vcx, _, _, _) = access_body(cx, &fixture("channel-access-public"));
+    draw_frame(vcx);
+    assert!(
+        vcx.debug_bounds("access-add-exception").is_some(),
+        "Add exception"
+    );
+    assert!(
+        vcx.debug_bounds("access-except-row").is_none(),
+        "no Except row"
+    );
+    assert!(
+        vcx.debug_bounds("access-add-except").is_none(),
+        "no second Add"
+    );
+    assert!(
+        vcx.debug_bounds("access-add-access").is_some(),
+        "the grant Add"
+    );
+}
+
+/// A channel that has exceptions shows the Except row, and no "Add exception" beside it.
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn a_channel_with_exceptions_shows_the_except_row(cx: &mut gpui::TestAppContext) {
+    let (_body, vcx, _, _, _) = access_body(cx, &fixture("channel-access-exceptions"));
+    draw_frame(vcx);
+    assert!(vcx.debug_bounds("access-except-row").is_some());
+    assert!(vcx.debug_bounds("access-add-except").is_some());
+    assert!(vcx.debug_bounds("access-add-exception").is_none());
+}
+
+/// Activating "Add exception" opens the Except row with its Add focused: Enter opens the search and Enter picks the
+/// first role, which lands in the draft as an exception.
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn add_exception_opens_the_except_row_with_add_focused(cx: &mut gpui::TestAppContext) {
+    let (body, vcx, _, _, _) = access_body(cx, &fixture("channel-access-public"));
+    draw_frame(vcx);
+    let opener = vcx
+        .debug_bounds("access-add-exception")
+        .expect("Add exception");
+    vcx.simulate_click(opener.center(), gpui::Modifiers::none());
+    draw_frame(vcx);
+    assert!(
+        vcx.debug_bounds("access-except-row").is_some(),
+        "the row opens"
+    );
+    assert!(
+        vcx.debug_bounds("access-add-exception").is_none(),
+        "and replaces the opener"
+    );
+    vcx.simulate_keystrokes("enter");
+    draw_frame(vcx);
+    vcx.simulate_keystrokes("enter");
+    let draft = body
+        .read_with(vcx, |b, _| b.access_draft())
+        .expect("the pick is a draft");
+    assert_eq!(
+        draft.except.len(),
+        1,
+        "an exception, picked from the focused Add"
+    );
+    assert!(!draft.private);
+}
+
 /// The picker's goldens (GPUI-only references): a public channel (Everyone and its count), a private one (a role and a
 /// person), and a public one with an exception.
 #[test]

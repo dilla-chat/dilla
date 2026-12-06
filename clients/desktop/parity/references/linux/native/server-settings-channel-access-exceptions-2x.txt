@@ -50,7 +50,7 @@ Add role or person
 Self-service roles
 Except
 muted · 1
-Add role or person
+Hide from a role or person
 Welcome messages
 Advanced permissions
 Join roles

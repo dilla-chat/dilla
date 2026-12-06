@@ -226,10 +226,10 @@ All are polite, through the announcer inside settings while the workspace is ope
 - `chperm.saved='Permissions of #{name} saved.'`
 - `chperm.busy='Saving…'`
 - `chperm.makePrivate.title='Make #{name} private?'`
-- `chperm.makePrivate.body='People who are not given access leave the channel now. They keep the messages they already have.'`
+- `chperm.makePrivate.body='When you save, people who are not given access leave the channel. They keep the messages they already have.'`
 - `chperm.makePrivate.confirm='Make private'`
 - `chperm.makePublic.title='Open #{name} to everyone?'`
-- `chperm.makePublic.body='Everyone in {server} joins the channel. They see only messages sent after they join.'`
+- `chperm.makePublic.body='When you save, everyone in {server} joins the channel. They see only messages sent after they join.'`
 - `chperm.makePublic.confirm='Open to everyone'`
 - `chperm.cancel='Cancel'`
 - `chperm.error.forbidden='You cannot change this. The role or person is at or above your highest role, or the change names a permission you do not hold here.'`
@@ -256,6 +256,7 @@ All are polite, through the announcer inside settings while the workspace is ope
 - `chperm.access.except='Except'`
 - `chperm.access.add='Add role or person'`
 - `chperm.access.addException='Add exception'`
+- `chperm.access.addExcept='Hide from a role or person'`
 - `chperm.access.more='and {n} more'`
 - `chperm.access.reason.server='{name}: a server-wide role hides it'`
 - `chperm.access.reason.higher='{name}: a higher role hides it'`

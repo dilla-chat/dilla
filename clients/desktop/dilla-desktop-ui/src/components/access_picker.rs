@@ -1,6 +1,8 @@
 //! `AccessPicker`: a channel's access drawn as rows of chips. The first row is the fixed chip (muted, never removable), the
-//! chips of whoever was added, and the Add field; a second row, when the channel has exceptions, starts on its own line
-//! with its label and ends in its own Add field.
+//! chips of whoever was added, and the Add field. A second row, the exceptions, starts on its own line with its label
+//! and ends in its own Add field, which has its own visible label (it takes access away). It shows only when it has
+//! chips, or once its "Add exception" button (a quiet control under the first row while the row is hidden) opened it,
+//! with the focus on its Add.
 //!
 //! The component takes plain view types ([`PickerChip`], [`PickerOption`]): `dilla-desktop-ui` does not depend on
 //! `dilla-client`, and the screen turns its access model into them.
@@ -132,6 +134,8 @@ pub struct AccessPicker {
     options: Vec<PickerOption>,
     add_label: SharedString,
     except_label: SharedString,
+    except_add_label: SharedString,
+    open_except_label: SharedString,
     on_remove: Option<OnRemove>,
     on_add: Option<OnAdd>,
 }
@@ -147,6 +151,8 @@ impl AccessPicker {
             options: Vec::new(),
             add_label: SharedString::default(),
             except_label: SharedString::default(),
+            except_add_label: SharedString::default(),
+            open_except_label: SharedString::default(),
             on_remove: None,
             on_add: None,
         }
@@ -157,7 +163,8 @@ impl AccessPicker {
         self
     }
 
-    /// The exceptions row; `None` leaves it out.
+    /// The exceptions row; `None` leaves it out, with its "Add exception". An empty row stays hidden behind "Add
+    /// exception" until that is used.
     pub fn except(mut self, chips: Option<Vec<PickerChip>>) -> Self {
         self.except = chips;
         self
@@ -173,6 +180,13 @@ impl AccessPicker {
         self.options = options;
         self.add_label = add_label;
         self.except_label = except_label;
+        self
+    }
+
+    /// The Except row's Add (the text it shows, and its name) and the button that opens an empty Except row.
+    pub fn except_add(mut self, add_label: SharedString, open_label: SharedString) -> Self {
+        self.except_add_label = add_label;
+        self.open_except_label = open_label;
         self
     }
 
@@ -226,13 +240,20 @@ impl RenderOnce for AccessPicker {
             .flex_col()
             .gap(px(CHIP_GAP))
             .child(access_row);
-        if self.except.is_some() {
-            let mut except_row = row().child(div().flex_none().child(line(
-                self.except_label.clone(),
-                text::XS,
-                root_line_height(text::XS),
-                color::FG_3,
-            )));
+        let opened = window.use_keyed_state((self.id.clone(), "except-open"), cx, |_, _| false);
+        let show_row = !except_chips.is_empty() || (can_add && *opened.read(cx));
+        if self.except.is_some() && !show_row && can_add {
+            root = root.child(self.open_except(&opened, window, cx));
+        }
+        if self.except.is_some() && show_row {
+            let mut except_row = row()
+                .debug_selector(|| "access-except-row".to_owned())
+                .child(div().flex_none().child(line(
+                    self.except_label.clone(),
+                    text::XS,
+                    root_line_height(text::XS),
+                    color::FG_3,
+                )));
             let base = 1 + self.access.len();
             for (i, chip) in except_chips.iter().enumerate() {
                 except_row = except_row.child(self.chip(chip, &handles[base + i], window, cx));
@@ -368,23 +389,99 @@ impl AccessPicker {
         }
     }
 
-    /// The Add field of a row, a combo box on `select.rs`'s model with a search in it.
+    /// "Add exception": a quiet text button that shows the Except row and puts the focus on its Add.
+    fn open_except(
+        &self,
+        opened: &gpui::Entity<bool>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let field = self.add_memory(true, window, cx).read(cx).field.clone();
+        let open = {
+            let opened = opened.clone();
+            move |window: &mut Window, cx: &mut App| {
+                opened.update(cx, |o, cx| {
+                    *o = true;
+                    cx.notify();
+                });
+                field.focus(window, cx);
+            }
+        };
+        let (click, key) = (open.clone(), open.clone());
+        let handle = window
+            .use_keyed_state((self.id.clone(), "add-exception"), cx, |_, cx| {
+                cx.focus_handle().tab_stop(true)
+            })
+            .read(cx)
+            .clone();
+        div()
+            .id((self.id.clone(), "add-exception"))
+            .a11y(Role::Button, self.open_except_label.clone())
+            .a11y_activate(move |window, cx| open(window, cx))
+            .track_focus(&handle)
+            .tab_stop(true)
+            .debug_selector(|| "access-add-exception".to_owned())
+            .flex()
+            .flex_none()
+            .self_start()
+            .items_center()
+            .gap(px(4.0))
+            .h(px(CHIP_HEIGHT))
+            .px(px(4.0))
+            .rounded(radius::ROW)
+            .cursor_pointer()
+            .hover(|s| s.bg(color::SURFACE_HI))
+            .focus_visible(|s| s.shadow(focus_ring()))
+            .child(Icon::new(IconName::Plus).size(px(12.0)).color(color::FG_3))
+            .child(line(
+                self.open_except_label.clone(),
+                text::XS,
+                root_line_height(text::XS),
+                color::FG_3,
+            ))
+            .on_click(move |event, window, cx| {
+                // The keyboard is `on_key_down`'s.
+                if !event.is_keyboard() {
+                    click(window, cx);
+                }
+            })
+            .on_key_down(move |event, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    key(window, cx);
+                }
+            })
+            .into_any_element()
+    }
+
+    /// What a row's Add remembers, made on first use.
+    fn add_memory(
+        &self,
+        except: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::Entity<AddMemory> {
+        let slot = if except { "except" } else { "access" };
+        window.use_keyed_state((self.id.clone(), format!("add-{slot}")), cx, |_, cx| {
+            AddMemory {
+                field: cx.focus_handle().tab_stop(true),
+                open: false,
+                query: String::new(),
+                cursor: 0,
+            }
+        })
+    }
+
+    /// The Add field of a row, a combo box on `select.rs`'s model with a search in it. Each row's Add shows its own label
+    /// and is named by it: the Except row's takes access away.
     fn add(&self, except: bool, window: &mut Window, cx: &mut App) -> AnyElement {
         let name: SharedString = if except {
-            format!("{}, {}", self.add_label, self.except_label).into()
+            self.except_add_label.clone()
         } else {
             self.add_label.clone()
         };
         let slot = if except { "except" } else { "access" };
-        let memory =
-            window.use_keyed_state((self.id.clone(), format!("add-{slot}")), cx, |_, cx| {
-                AddMemory {
-                    field: cx.focus_handle().tab_stop(true),
-                    open: false,
-                    query: String::new(),
-                    cursor: 0,
-                }
-            });
+        let memory = self.add_memory(except, window, cx);
         let (field, open, query, cursor) = memory.read_with(cx, |m, _| {
             (m.field.clone(), m.open, m.query.clone(), m.cursor)
         });
@@ -435,11 +532,12 @@ impl AccessPicker {
         let shown_text: (SharedString, gpui::Hsla) = if open && !query.is_empty() {
             (query.clone().into(), color::FG)
         } else {
-            (self.add_label.clone(), color::FG_3)
+            (name.clone(), color::FG_3)
         };
         let mut combo = div()
             .id((self.id.clone(), format!("add-{slot}")))
             .a11y(Role::ComboBox, name.clone())
+            .aria_placeholder(name.clone())
             .aria_value(query.clone())
             .aria_expanded(open)
             .track_focus(&field)

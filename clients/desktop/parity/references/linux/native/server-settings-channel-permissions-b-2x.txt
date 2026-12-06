@@ -29,8 +29,7 @@ Diagnostics
 #dev
 Add role or person
 MIDGARD CREW
-Except
-Add role or person
+Add exception
 #design
 Overview
 Advanced permissions

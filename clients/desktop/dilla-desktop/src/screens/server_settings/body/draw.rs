@@ -722,8 +722,12 @@ impl Body {
             .iter()
             .map(|chip| model_chip(chip, &inputs.members, false))
             .collect();
+        // Keyed by the channel: an Except row opened in one channel's view stays shut in the next.
         let mut picker = AccessPicker::new(
-            "channel-access",
+            SharedString::from(format!(
+                "channel-access-{}",
+                dilla_client::features::server_admin::hex_id(&id.0)
+            )),
             tf("chperm.access.title", &[("name", &c.name)]).into(),
             fixed_chip(view.fixed),
         )
@@ -731,7 +735,8 @@ impl Body {
         if !view.can_add {
             return (picker.into_any_element(), false);
         }
-        // The Except row shows when there are exceptions, and on a public channel, where its Add is how one is made.
+        // A public channel can have exceptions: the picker shows their row when there are any, and "Add exception" to
+        // open it when there are none. A private channel has none.
         let except: Vec<_> = view
             .except
             .iter()
@@ -772,6 +777,10 @@ impl Body {
                 options,
                 t("chperm.access.add").into(),
                 t("chperm.access.except").into(),
+            )
+            .except_add(
+                t("chperm.access.addExcept").into(),
+                t("chperm.access.addException").into(),
             )
             .on_remove({
                 let view = cx.entity().downgrade();
