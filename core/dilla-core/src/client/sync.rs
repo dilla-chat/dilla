@@ -161,7 +161,12 @@ fn refold_deleted(
             "UPDATE app_messages SET status=2,body='',envelope=NULL,reason='', \
              archived=CASE WHEN status=2 THEN archived ELSE 0 END \
              WHERE group_id=?1 AND reply_to=?2 AND type=1 AND sender_user=?3 AND seq>?4",
-            params![id.as_slice(), msg_id.as_slice(), author.as_slice(), seq as i64],
+            params![
+                id.as_slice(),
+                msg_id.as_slice(),
+                author.as_slice(),
+                seq as i64
+            ],
         )?;
     }
     if let Some((ty, msg_id, reply_to, _, _)) = stored

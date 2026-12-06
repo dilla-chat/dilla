@@ -31,7 +31,7 @@ use dilla_desktop_ui::components::onboarding::{
 };
 use dilla_desktop_ui::metrics::focus_ring;
 use dilla_desktop_ui::text::{line, paragraph};
-use dilla_desktop_ui::tokens::{color, radius, text};
+use dilla_desktop_ui::tokens::{color, layout, radius, text};
 
 use super::keys::Submit;
 use super::signup::TOTAL;
@@ -209,11 +209,11 @@ impl DoneView {
             .live(Live::Polite)
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(layout::PROGRESS_GAP)
             .child(frame::body_paragraph(t("restore.title"), color::FG))
             .child(
                 div()
-                    .h(px(4.0))
+                    .h(layout::PROGRESS_H)
                     .w_full()
                     .rounded(radius::PILL)
                     .bg(color::CONTROL_EDGE_FIELD)

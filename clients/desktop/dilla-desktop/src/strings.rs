@@ -2120,7 +2120,7 @@ pub static STRINGS: [(&str, &str); 2351] = [
     ("stage.fullscreen", "full screen"),
     ("stage.screen", "{name}’s screen"),
     ("sync.archive", "History backup"),
-    ("sync.archiveIntro", "Your messages are backed up, encrypted, so a new device can restore them."),
+    ("sync.archiveIntro", "Your messages are backed up, so a new device can restore them. Only your recovery key opens the backup."),
     ("sync.archiveUsage", "{used} of {quota} used"),
     ("sync.banner", "Turn on sync to keep your settings the same on every device."),
     ("sync.bannerDismiss", "Not now"),

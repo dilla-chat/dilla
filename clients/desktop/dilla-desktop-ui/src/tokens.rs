@@ -325,6 +325,10 @@ pub mod layout {
     pub const ROW_H_2: Pixels = px(44.0);
     /// `--list-gap`: 0.0625rem
     pub const LIST_GAP: Pixels = px(1.0);
+    /// The restore progress bar's height (the onboarding done step).
+    pub const PROGRESS_H: Pixels = px(4.0);
+    /// The gap between the restore status's title, bar and line.
+    pub const PROGRESS_GAP: Pixels = px(6.0);
 }
 
 /// Font families and weights (`--font-mono`, `--font-serif-italic`, `--weight-<name>`).
