@@ -374,6 +374,13 @@ pub struct ChannelSpec {
     /// The ids of the server's roles a private channel admits: each has an overwrite allowing it to view the channel.
     #[serde(default)]
     pub allow_roles: Vec<String>,
+    /// The people (ids of `people`) a channel admits by name: each has a member overwrite allowing it to view the channel
+    /// (a GPUI-only fixture, the access picker's person chips).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_people: Vec<String>,
+    /// The ids of the server's roles denied viewing the channel: the access picker's Except row (a GPUI-only fixture).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny_roles: Vec<String>,
     /// Part C wave 4: the text channel's history depth for new members as read (-1 all, 0 off, 7 or 30 days); absent,
     /// not read (a GPUI-only fixture: the web's world sets none).
     #[serde(default, skip_serializing_if = "Option::is_none")]

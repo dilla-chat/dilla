@@ -38,9 +38,10 @@ The Bot joins this channel and can post here.
 Music
 Permissions
 Channels
-private channel
+Owner and admins · always
+Everyone · 4
 GIFs
-Only the roles and people you add can see it, with the owner
+Add role or person
 Members
 Cancel
 Save

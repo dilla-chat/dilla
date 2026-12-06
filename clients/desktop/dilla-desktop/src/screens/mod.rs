@@ -36,6 +36,7 @@ pub mod webhook_avatar;
 pub mod boot;
 pub mod diagnostics;
 // Task 25 (onboarding).
+pub mod access_chips;
 pub mod create;
 pub mod onboarding;
 // Task 26 (factors).

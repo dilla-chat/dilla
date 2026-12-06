@@ -426,17 +426,57 @@ fn native_server_settings_channel_permissions_private() {
     });
 }
 
-/// Jonas 2026-12-05: "Who has settings here" rows are disclosures: a chevron and `aria-expanded`, never the toggle's `[ ]`
-/// or `[x]` (which read as "everyone has access"). Opening a private channel's @everyone row shows View channel = Deny. A
-/// GPUI-only reference (`native/server-settings-channel-permissions-private`).
+/// Jonas 2026-12-05: the Custom permissions rows are disclosures: a chevron and `aria-expanded`, never the toggle's `[ ]`
+/// or `[x]` (which read as "everyone has access"). Access picker (Task 8): the rows sit under the collapsed Advanced
+/// permissions, and the grid has no View channels row (only the picker sets it); the other rows still work.
 #[test]
-#[cfg(feature = "automation")]
-fn access_rows_open_with_a_chevron_and_a_private_channels_everyone_denies_viewing() {
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "the automation build is driven on Linux and macOS"
+)]
+fn the_view_row_is_gone_from_the_advanced_grid() {
+    use dilla_desktop::strings::t;
     let mut app =
         dilla_parity::Driver::launch_fixture(&fixture("channel-permissions-private"), None, &[]);
     app.wait_idle();
     app.click("edit-dev");
     app.wait_idle();
+    let rows = |app: &mut dilla_parity::Driver| {
+        let mut rows: Vec<_> = app
+            .elements()
+            .into_iter()
+            .filter(|e| e.id.starts_with("perm-entry-"))
+            .collect();
+        rows.sort_by(|a, b| a.y.total_cmp(&b.y));
+        rows
+    };
+    assert!(
+        rows(&mut app).is_empty(),
+        "Advanced permissions start closed"
+    );
+    let tree = app.a11y_tree();
+    let advanced = tree
+        .find("Button", t("chperm.advanced"))
+        .expect("the Advanced permissions disclosure");
+    assert_eq!(advanced.expanded, Some(false));
+    app.click("perm-advanced");
+    app.wait_idle();
+    let tree = app.a11y_tree();
+    assert_eq!(
+        tree.find("Button", t("chperm.advanced"))
+            .and_then(|n| n.expanded),
+        Some(true)
+    );
+    assert!(
+        app.text_lines()
+            .iter()
+            .any(|l| l.text == t("chperm.custom")),
+        "the list is Custom permissions"
+    );
+    assert!(
+        !app.text_lines().iter().any(|l| l.text == t("chperm.who")),
+        "no longer Who has settings here"
+    );
     let marks = |app: &mut dilla_parity::Driver| {
         app.text_lines()
             .into_iter()
@@ -444,21 +484,17 @@ fn access_rows_open_with_a_chevron_and_a_private_channels_everyone_denies_viewin
             .count()
     };
     assert_eq!(marks(&mut app), 0, "no toggle mark on an access row");
-    let tree = app.a11y_tree();
-    let everyone = dilla_desktop::strings::t("chperm.everyone");
+    let everyone = t("chperm.everyone");
     let row = tree
         .find("Button", everyone)
         .expect("the @everyone row's button");
     assert_eq!(row.expanded, Some(false), "closed: a right chevron");
     assert!(row.toggled.is_none(), "a disclosure, not a toggle");
-    // @everyone is the first of the rows.
-    let mut rows: Vec<_> = app
-        .elements()
-        .into_iter()
-        .filter(|e| e.id.starts_with("perm-entry-"))
-        .collect();
-    rows.sort_by(|a, b| a.y.total_cmp(&b.y));
-    let id = rows.first().expect("the @everyone row").id.clone();
+    let id = rows(&mut app)
+        .first()
+        .expect("the @everyone row")
+        .id
+        .clone();
     app.click(&id);
     app.wait_idle();
     assert_eq!(marks(&mut app), 0, "nor when open");
@@ -468,28 +504,317 @@ fn access_rows_open_with_a_chevron_and_a_private_channels_everyone_denies_viewin
         Some(true),
         "open: a down chevron"
     );
-    assert_eq!(
-        tree.find("Button", "crew").and_then(|n| n.expanded),
-        Some(false),
-        "a role's row stays closed under it: a right chevron"
+    // The grid opens right under the row: its first row, where View channels was, is on screen.
+    let lines = app.text_lines();
+    assert!(
+        !lines.iter().any(|l| l.text == t("perm.view")),
+        "no View channels row in the grid"
     );
-    // The grid's first row is "View channels" (`PERM_GROUPS`): its three choices, in the grid's order.
-    let mut choices: Vec<_> = tree.by_role("RadioButton").collect();
-    choices.sort_by(|a, b| a.bounds.unwrap()[1].total_cmp(&b.bounds.unwrap()[1]));
-    let first: Vec<(&str, Option<&str>)> = choices
+    let choices = tree.by_role("RadioButton").count();
+    assert!(
+        choices >= 3 && choices.is_multiple_of(3),
+        "the other rows keep their three choices ({choices})"
+    );
+}
+
+/// The access picker (Task 8) replaces the private switch: the channel's Permissions show who can access it as chips, the
+/// muted fixed chip first, Everyone with its count for a public channel, and Add.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "the automation build is driven on Linux and macOS"
+)]
+fn the_picker_replaces_the_private_switch() {
+    use dilla_desktop::strings::{t, tf};
+    let mut app =
+        dilla_parity::Driver::launch_fixture(&fixture("channel-access-public"), None, &[]);
+    app.wait_idle();
+    app.click("edit-dev");
+    app.wait_idle();
+    let tree = app.a11y_tree();
+    assert!(
+        tree.find("Switch", t("chperm.private")).is_none(),
+        "no private switch"
+    );
+    assert!(
+        tree.find("List", &tf("chperm.access.title", &[("name", "dev")]))
+            .is_some(),
+        "the chips are a list named for the channel"
+    );
+    let fixed = tree
+        .find("Button", t("chperm.access.fixedChip"))
+        .expect("the fixed chip");
+    assert!(!fixed.click, "the fixed chip has no action");
+    assert!(
+        tree.find("Button", "Everyone, 3 members, remove").is_some(),
+        "Everyone with its count, removable"
+    );
+    assert!(
+        tree.find("ComboBox", t("chperm.access.add")).is_some(),
+        "Add is a combo box"
+    );
+}
+
+/// The AFK channel accepts no overwrites: a fixed "Everyone, always" and no Add, no grid.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "the automation build is driven on Linux and macOS"
+)]
+fn the_afk_channel_shows_a_fixed_everyone_and_no_add() {
+    use dilla_desktop::strings::t;
+    let mut app =
+        dilla_parity::Driver::launch_fixture(&fixture("channel-access-public"), None, &[]);
+    app.wait_idle();
+    app.click("edit-AFK");
+    app.wait_idle();
+    let tree = app.a11y_tree();
+    assert!(
+        tree.find("Button", t("chperm.access.afkChip")).is_some(),
+        "Everyone, always"
+    );
+    assert!(tree.find("ComboBox", t("chperm.access.add")).is_none());
+    assert!(tree.find("Button", t("chperm.advanced")).is_none());
+}
+
+/// What [`access_body`] opens: the view, its window, #dev, what it said aloud and the state it was drawn from.
+#[cfg(feature = "automation")]
+type AccessBody<'a> = (
+    gpui::Entity<dilla_desktop::screens::server_settings::Body>,
+    &'a mut gpui::VisualTestContext,
+    dilla_client::state::ChannelId,
+    std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    std::sync::Arc<dilla_client::state::AppState>,
+);
+
+/// #dev's edit view drawn from a fixture (no client: nothing is ever written), with the access its fixture reads.
+#[cfg(feature = "automation")]
+fn access_body<'a>(cx: &'a mut gpui::TestAppContext, path: &Path) -> AccessBody<'a> {
+    use dilla_desktop::screens::server_settings::{Body, BodyEvent};
+    cx.update(dilla_desktop::install);
+    let loaded = dilla_desktop::fixture::Fixture::load(path, None).expect("the fixture");
+    let community = loaded.state.communities[0].id;
+    let dev = loaded
+        .state
+        .channel_named(community, "dev")
+        .expect("#dev")
+        .id;
+    let state = std::sync::Arc::new(loaded.state);
+    let held = state.clone();
+    let (body, vcx) = cx.add_window_view(|window, cx| {
+        Body::new(
+            community,
+            held,
+            None,
+            dilla_desktop::screens::shell::Clock::Local,
+            window,
+            cx,
+        )
+    });
+    let said = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    {
+        let said = said.clone();
+        vcx.update(|_, cx| {
+            cx.subscribe(&body, move |_, e: &BodyEvent, _| {
+                if let BodyEvent::Announce(m) = e {
+                    said.borrow_mut().push(m.clone());
+                }
+            })
+            .detach();
+        });
+    }
+    body.update(vcx, |b, _| b.show(ServerSection::Channels));
+    vcx.update(|window, cx| body.update(cx, |b, cx| b.open_edit(dev, window, cx)));
+    vcx.run_until_parked();
+    (body, vcx, dev, said, state)
+}
+
+/// The id key of the role named `name`.
+#[cfg(feature = "automation")]
+fn role_key(state: &dilla_client::state::AppState, name: &str) -> ([u8; 16], String) {
+    let community = state.communities[0].id;
+    let id = state.server_admin.roles[&community]
         .iter()
-        .take(3)
-        .map(|n| (n.label.as_deref().unwrap_or(""), n.toggled.as_deref()))
-        .collect();
+        .find(|r| r.name == name)
+        .expect("the role")
+        .id;
+    (
+        id,
+        format!("r{}", dilla_client::features::server_admin::hex_id(&id)),
+    )
+}
+
+/// Removing the Everyone chip asks the make-private confirm (the switch's dialog stays); confirming it edits the draft.
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn removing_everyone_asks_the_make_private_confirm(cx: &mut gpui::TestAppContext) {
+    use dilla_client::features::channel_access::ChipTarget;
+    let (body, vcx, dev, said, _) = access_body(cx, &fixture("channel-access-public"));
+    vcx.update(|window, cx| body.update(cx, |b, cx| b.access_remove(dev, "everyone", window, cx)));
     assert_eq!(
-        first,
-        vec![
-            (dilla_desktop::strings::t("perm.allow"), Some("False")),
-            (dilla_desktop::strings::t("perm.inherit"), Some("False")),
-            (dilla_desktop::strings::t("perm.deny"), Some("True")),
-        ],
-        "a private channel's @everyone row denies View channels"
+        body.read_with(vcx, |b, _| b.asking_private()),
+        Some((dev, true))
     );
+    assert!(
+        body.read_with(vcx, |b, _| b.access_draft().is_none()),
+        "nothing changes before the confirm"
+    );
+    vcx.update(|window, cx| body.update(cx, |b, cx| b.confirm_private(window, cx)));
+    let draft = body
+        .read_with(vcx, |b, _| b.access_draft())
+        .expect("a draft");
+    assert!(draft.private);
+    assert!(!draft.access.contains(&ChipTarget::Everyone));
+    assert_eq!(body.read_with(vcx, |b, _| b.asking_private()), None);
+    assert_eq!(
+        said.borrow().last().map(String::as_str),
+        Some("Everyone can no longer see #dev")
+    );
+}
+
+/// Adding Everyone back to a private channel asks the make-public confirm; confirming puts Everyone first in the draft.
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn adding_everyone_back_asks_the_make_public_confirm(cx: &mut gpui::TestAppContext) {
+    use dilla_client::features::channel_access::ChipTarget;
+    let (body, vcx, dev, said, _) = access_body(cx, &fixture("channel-access-private"));
+    vcx.update(|window, cx| {
+        body.update(cx, |b, cx| b.access_add(dev, "everyone", false, window, cx))
+    });
+    assert_eq!(
+        body.read_with(vcx, |b, _| b.asking_private()),
+        Some((dev, false))
+    );
+    vcx.update(|window, cx| body.update(cx, |b, cx| b.confirm_private(window, cx)));
+    let draft = body
+        .read_with(vcx, |b, _| b.access_draft())
+        .expect("a draft");
+    assert!(!draft.private);
+    assert_eq!(draft.access.first(), Some(&ChipTarget::Everyone));
+    assert_eq!(
+        said.borrow().last().map(String::as_str),
+        Some("Everyone can now see #dev")
+    );
+}
+
+/// A chip's add or remove is a draft until Save: the channel's overwrites stay as read, and each change is said aloud.
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn chip_changes_are_a_draft_until_save(cx: &mut gpui::TestAppContext) {
+    use dilla_client::features::channel_access::ChipTarget;
+    let (body, vcx, dev, said, state) = access_body(cx, &fixture("channel-access-private"));
+    let community = state.communities[0].id;
+    let (crew, crew_key) = role_key(&state, "crew");
+    let mira = state.members[&community]
+        .iter()
+        .find(|m| m.display == "Mira")
+        .expect("Mira")
+        .user_id;
+    let mira_key = format!("m{}", dilla_client::features::server_admin::hex_id(&mira.0));
+    vcx.update(|window, cx| {
+        body.update(cx, |b, cx| {
+            b.access_remove(dev, &crew_key, window, cx);
+            b.access_add(dev, &mira_key, false, window, cx);
+        })
+    });
+    let draft = body
+        .read_with(vcx, |b, _| b.access_draft())
+        .expect("the draft waits for Save");
+    assert!(draft.private);
+    assert!(!draft.access.contains(&ChipTarget::Role(crew)));
+    assert!(draft.access.contains(&ChipTarget::Member(mira)));
+    let saved = body
+        .read_with(vcx, |b, _| b.access_saved(dev))
+        .expect("the channel's access as read");
+    assert!(
+        saved.access.contains(&ChipTarget::Role(crew))
+            && !saved.access.contains(&ChipTarget::Member(mira)),
+        "the channel's overwrites stay as read"
+    );
+    assert_eq!(
+        *said.borrow(),
+        vec![
+            "crew can no longer see #dev".to_owned(),
+            "Mira can now see #dev".to_owned()
+        ]
+    );
+}
+
+/// A manager who is neither the owner nor an administrator: a draft that would hide #dev from them says so before Save,
+/// and Save is held.
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn the_would_hide_warning_shows_before_save(cx: &mut gpui::TestAppContext) {
+    use dilla_client::features::channel_access::ChipTarget;
+    let mut spec: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("channel-access-public")).unwrap())
+            .unwrap();
+    spec["viewer"] = "mira".into();
+    spec["world"]["servers"][0]["roles"] = serde_json::json!([
+        {"id": "crew", "name": "crew", "colour": "#5aa8e6", "permissions": ["view"], "members": ["bjorn"]},
+        {"id": "mods", "name": "mods", "colour": "#ffd16a",
+         "permissions": ["view", "manage_channels", "manage_roles"], "members": ["mira"]}
+    ]);
+    let dir = tempfile_dir("would-hide");
+    let path = dir.join("would-hide.json");
+    std::fs::write(&path, serde_json::to_string(&spec).unwrap()).unwrap();
+    let (body, vcx, dev, _, state) = access_body(cx, &path);
+    assert!(!body.read_with(vcx, |b, _| b.access_hides(dev)));
+    let (crew, crew_key) = role_key(&state, "crew");
+    vcx.update(|window, cx| {
+        body.update(cx, |b, cx| {
+            b.access_remove(dev, "everyone", window, cx);
+            b.confirm_private(window, cx);
+            b.access_add(dev, &crew_key, false, window, cx);
+        })
+    });
+    let draft = body.read_with(vcx, |b, _| b.access_draft()).unwrap();
+    assert!(draft.private && draft.access == [ChipTarget::Role(crew)]);
+    assert!(
+        body.read_with(vcx, |b, _| b.access_hides(dev)),
+        "saving would hide #dev from mods"
+    );
+}
+
+/// The picker's goldens (GPUI-only references): a public channel (Everyone and its count), a private one (a role and a
+/// person), and a public one with an exception.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_server_settings_channel_access_public() {
+    access_golden("channel-access-public");
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_server_settings_channel_access_private() {
+    access_golden("channel-access-private");
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_server_settings_channel_access_exceptions() {
+    access_golden("channel-access-exceptions");
+}
+
+fn access_golden(name: &str) {
+    dilla_parity::screen::assert_native_screen(
+        &fixture(name),
+        &format!("server-settings-{name}"),
+        |app| {
+            app.click("edit-dev");
+            app.wait_idle();
+        },
+    )
+    .unwrap_or_else(|e| panic!("server-settings/{name} differs from its golden shot: {e}"));
 }
 
 /// A GPUI-only reference (`native/server-settings-bot-channel`, the docs' Bot channel switch): the owner edits #dev, one
@@ -955,11 +1280,12 @@ fn activate(vcx: &mut gpui::VisualTestContext) {
 mod live {
     use std::time::Duration;
 
+    use dilla_client::features::channel_access::ChipTarget;
     use dilla_client::features::roles::perm;
     use dilla_client::features::signup::{NewChannelKind, PrivateAccess};
     use dilla_client::state::{CommunityId, UserId};
     use dilla_desktop::screens::create::flows::{
-        PRIVATE_ROLES_MAX, offered_roles, role_rows, toggle_role,
+        PRIVATE_ROLES_MAX, offered_roles, private_access, role_rows, toggle_role,
     };
 
     use super::support::world;
@@ -1078,6 +1404,46 @@ mod live {
         assert!(
             s.channel(secret).is_none() && s.channel_named(c, "secret").is_none(),
             "a member without the role never sees the private channel"
+        );
+
+        // Task 8: the dialog's picker names a person too. Its draft (Everyone removed, Björn added) is one create request
+        // whose member allow lets Björn, and only him besides the owner, see the channel.
+        let chosen = [ChipTarget::Member(UserId(
+            bjorn.state().borrow().account.user_id.unwrap().0,
+        ))];
+        let access = private_access(true, &chosen).expect("a private create");
+        assert_eq!(access.members.len(), 1);
+        let theirs = owner
+            .onboarding()
+            .create_channel_with(
+                c,
+                NewChannelKind::Text,
+                "for-bjorn",
+                None,
+                &[],
+                Some(&access),
+            )
+            .await
+            .unwrap();
+        owner
+            .onboarding()
+            .create_channel_with(c, NewChannelKind::Text, "later", None, &[], None)
+            .await
+            .unwrap();
+        for client in [&owner, &ada, &bjorn] {
+            client.refresh();
+        }
+        world::wait_for(&bjorn, WITHIN, "the channel made for him", |s| {
+            s.channel(theirs).is_some()
+        })
+        .await;
+        let s = world::wait_for(&ada, WITHIN, "the public channel made after it", |s| {
+            s.channel_named(c, "later").is_some()
+        })
+        .await;
+        assert!(
+            s.channel(theirs).is_none(),
+            "a member the picker did not name never sees it"
         );
     }
 }

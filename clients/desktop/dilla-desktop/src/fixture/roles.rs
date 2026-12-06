@@ -236,6 +236,39 @@ pub(super) fn apply(world: &WorldSpec, viewer: &str, state: &mut AppState) {
                 }
             }
         }
+        // The access picker's fixtures (GPUI-only): people a channel admits by name, and roles denied it, public or not.
+        for spec in &server.channels {
+            let Some(channel) = state
+                .channels
+                .iter()
+                .find(|c| c.community_id == community && c.name == spec.name)
+                .map(|c| c.id)
+            else {
+                continue;
+            };
+            for person in &spec.allow_people {
+                private.entry(channel).or_default().push(
+                    dilla_client::state::roles::OverwriteSummary {
+                        kind: 1,
+                        target_id: user_of(person),
+                        allow: perm::VIEW_CHANNEL,
+                        deny: 0,
+                    },
+                );
+            }
+            for denied in &spec.deny_roles {
+                if let Some(i) = server.roles.iter().position(|r| &r.id == denied) {
+                    private.entry(channel).or_default().push(
+                        dilla_client::state::roles::OverwriteSummary {
+                            kind: 0,
+                            target_id: role_id(i),
+                            allow: 0,
+                            deny: perm::VIEW_CHANNEL,
+                        },
+                    );
+                }
+            }
+        }
         state.roles.overwrites.insert(community, private);
         state.roles.self_roles.insert(community, approved);
     }

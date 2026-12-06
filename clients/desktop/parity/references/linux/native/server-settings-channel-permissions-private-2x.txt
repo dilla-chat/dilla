@@ -44,21 +44,17 @@ The Bot joins this channel and can post here.
 Channels
 Permissions
 GIFs
-private channel
+Owner and admins · always
+crew · 1
 Members
-Only the roles and people you add can see it, with the owner	and administrators. The host still knows who is in it.
+Add role or person
 Self-service roles
+Only the roles and people you add can see it, with the owner and	administrators. The host still knows who is in it.
 Welcome messages
-Who has settings here
 Join roles
-@everyone
+Advanced permissions
 Moderation log
-crew
-remove
-Bans
-Role or person
-Ownership / Leave
-Mira
-add a role or person
 Cancel
 Save
+Bans
+Ownership / Leave

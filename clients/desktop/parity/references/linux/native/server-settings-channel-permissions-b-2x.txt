@@ -23,29 +23,28 @@ Appearance
 Permissions
 Privacy
 Text channel
-private channel
+Owner and admins · always
+Everyone · 3
 Diagnostics
-Only the roles and people you add can see it, with the owner	and administrators. The host still knows who is in it.
 #dev
+Add role or person
 MIDGARD CREW
+Except
+Add role or person
 #design
 Overview
-Who has settings here
+Advanced permissions
 Roles
 #qa
-No role or person has settings of their own here yet.
 Invites
-Role or person
+Cancel
+Save
 Voice
 Bot
-@everyone
-add a role or person
 Music
 Lounge
 Channels
-Cancel
-Save
-Daily stan
+Daily standup
 GIFs
 Members
 Archive
