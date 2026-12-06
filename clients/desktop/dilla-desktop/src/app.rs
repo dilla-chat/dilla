@@ -541,7 +541,7 @@ impl AppView {
                     view.update(cx, |v, cx| v.fixture_at(step, info(), key, window, cx));
                 }
             }
-            PreAccount::SignUpDone => {
+            PreAccount::SignUpDone | PreAccount::SignUpRestoring => {
                 let codes = dilla_client::features::factors::BackupCodes(zeroize::Zeroizing::new(
                     (0..pa::BACKUP_CODES)
                         .map(|i| format!("{:04}-{:04}", i * 1111 % 10000, i * 7))
@@ -552,7 +552,21 @@ impl AppView {
                     join_error: None,
                     invite: None,
                 };
-                let view = cx.new(|cx| DoneView::new(result, Some(codes), window, cx));
+                let restoring = start == PreAccount::SignUpRestoring;
+                let view = cx.new(|cx| {
+                    let mut done = DoneView::new(result, Some(codes), window, cx);
+                    if restoring {
+                        let state = dilla_client::state::AppState {
+                            restore: dilla_client::state::restore::RestoreState::Running {
+                                done: 3,
+                                total: 10,
+                            },
+                            ..Default::default()
+                        };
+                        done.set_state(&state, cx);
+                    }
+                    done
+                });
                 self.screen = Screen::Done(view);
                 cx.notify();
             }

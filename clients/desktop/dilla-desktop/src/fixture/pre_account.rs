@@ -24,6 +24,8 @@ pub enum PreAccount {
     SignUpFactor { app: bool },
     /// The sign-up's step 6, "You're in", the backup codes collapsed.
     SignUpDone,
+    /// The sign-up's done step with a history restore under way (3 of 10 chunks), GPUI-only.
+    SignUpRestoring,
     /// The sign-in's login form.
     SignIn,
     /// The sign-in's second step: the instance answered the login with "a code is owed".
@@ -55,6 +57,7 @@ pub fn start(fixture: &ScreenFixture) -> PreAccount {
         "onboarding/factor-choose" => PreAccount::SignUpFactor { app: false },
         "onboarding/factor-app" => PreAccount::SignUpFactor { app: true },
         "onboarding/done" => PreAccount::SignUpDone,
+        "onboarding/restoring" => PreAccount::SignUpRestoring,
         _ => PreAccount::SignUp,
     }
 }
