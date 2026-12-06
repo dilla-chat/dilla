@@ -345,7 +345,9 @@ fn blob16(v: Option<Vec<u8>>) -> Result<Option<[u8; 16]>, ()> {
 /// entries, and the deleted rows (status 2, any provenance) as deletion entries, whose envelope
 /// is null (ruling R55). A deletion entry keeps the row's sender fields as stored (its
 /// `sender_user` may be null) and its original provenance: a restored row's (1) was live in the
-/// archive, so it goes as 0.
+/// archive, so it goes as 0. A history envelope or opt-in (types 7 and 8, Part C wave 4) is never
+/// a content entry: the one carries a bundle key for another device that expires in 30 days, the
+/// other an opt-in only its live copy may stand for (`history_opt_ins`).
 fn take_rows(c: &rusqlite::Connection, limit: usize) -> Result<Vec<Row>, ClientError> {
     let mut stmt = c
         .prepare(
@@ -353,7 +355,7 @@ fn take_rows(c: &rusqlite::Connection, limit: usize) -> Result<Vec<Row>, ClientE
              m.recv_ts, m.envelope, m.provenance, m.shared_by, m.provenance FROM app_messages m \
              JOIN app_groups g ON g.group_id = m.group_id \
              WHERE m.archived = 0 AND m.status = 0 AND m.envelope IS NOT NULL \
-             AND m.provenance IN (0, 2) AND m.sender_user IS NOT NULL \
+             AND m.provenance IN (0, 2) AND m.sender_user IS NOT NULL AND m.type NOT IN (7, 8) \
              UNION ALL \
              SELECT m.group_id, g.target_id, m.epoch, m.seq, m.sender_user, m.sender_device, \
              m.recv_ts, NULL, CASE m.provenance WHEN 2 THEN 2 ELSE 0 END, \
@@ -1014,7 +1016,7 @@ impl ClientCore {
                  m.shared_by IS NOT NULL FROM app_messages m \
                  JOIN app_groups g ON g.group_id = m.group_id \
                  WHERE m.archived = 0 AND m.status = 0 AND m.envelope IS NOT NULL \
-                 AND m.provenance IN (0, 2) AND m.sender_user IS NOT NULL \
+                 AND m.provenance IN (0, 2) AND m.sender_user IS NOT NULL AND m.type NOT IN (7, 8) \
                  UNION ALL \
                  SELECT m.epoch, m.seq, m.sender_user IS NOT NULL, m.recv_ts, NULL, \
                  m.provenance = 2 AND m.shared_by IS NOT NULL FROM app_messages m \

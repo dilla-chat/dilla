@@ -27,8 +27,9 @@ pub(crate) struct MessageRow {
     pub franking_tag: [u8; 32],
     pub recv_ts: u64,
     pub deleted: bool,
-    /// The upload class the host stored (web3.7): 0 for a post, 1 for every other type, `None`
-    /// for a legacy row (eight elements, or a null ninth).
+    /// The upload class the host stored (web3.7): 0 for a post, 2 for a history envelope (Part C
+    /// wave 4, wire 7), 1 for every other type, `None` for a legacy row (eight elements, or a null
+    /// ninth).
     pub class: Option<u64>,
 }
 pub(crate) struct ApplyResult {
@@ -494,7 +495,7 @@ pub(crate) fn decode_message_rows(bytes: &[u8]) -> Result<Vec<MessageRow>, Clien
                 if deleted > 1 {
                     return Err(shape("messages", format!("deleted {deleted} at seq {seq}")));
                 }
-                if class.is_some_and(|c| c > 1) {
+                if class.is_some_and(|c| c > 2) {
                     return Err(shape("messages", format!("class {class:?} at seq {seq}")));
                 }
                 Ok(MessageRow {
@@ -922,9 +923,16 @@ mod message_row_tests {
     }
 
     #[test]
-    fn ten_elements_or_a_class_of_two_is_a_shape_error() {
+    fn ten_elements_or_a_class_of_three_is_a_shape_error() {
         let code = |b: Vec<u8>| decode_message_rows(&b).err().map(|e| e.code);
         assert_eq!(code(rows(Some(Some(0)), true)), Some(E_CORE_INPUT));
-        assert_eq!(code(rows(Some(Some(2)), false)), Some(E_CORE_INPUT));
+        assert_eq!(code(rows(Some(Some(3)), false)), Some(E_CORE_INPUT));
+    }
+
+    /// Part C wave 4 (wire 7): class 2 is a history envelope's; `sync` checks it against the type.
+    #[test]
+    fn a_class_of_two_is_a_history_row() {
+        let row = &decode_message_rows(&rows(Some(Some(2)), false)).expect("class 2")[0];
+        assert_eq!(row.class, Some(2));
     }
 }

@@ -9,10 +9,12 @@ Every application message in a `text` or `interaction` group is one **envelope**
 [
   v,             ; uint, = 1
   msg_id,        ; bstr, 16: random, chosen by the sender; edits/deletes/reactions reference it
-  type,          ; uint: 0 message, 1 edit, 2 delete, 3 reaction add, 4 reaction remove, 5 pin, 6 unpin
-  thread_id,     ; bstr 16 or null: the msg_id that roots the thread this belongs to
-  reply_to,      ; bstr 16 or null: for type 0 the message replied to (or null); for types 1..6 the target msg_id, never null
-  body,          ; tstr: markdown for type 0/1; the emoji for 3/4; empty for 2/5/6
+  type,          ; uint: 0 message, 1 edit, 2 delete, 3 reaction add, 4 reaction remove, 5 pin, 6 unpin,
+                 ;       7 history, 8 history opt-in (§ History envelopes)
+  thread_id,     ; bstr 16 or null: the msg_id that roots the thread this belongs to; null for 7/8
+  reply_to,      ; bstr 16 or null: for type 0 the message replied to (or null); for types 1..6 the target msg_id, never null;
+                 ;   null for 7/8
+  body,          ; tstr: markdown for type 0/1; the emoji for 3/4; empty for 2/5/6; § History envelopes for 7/8
   attachments,   ; array of [blob_id (bstr 32, SHA-256 of the stored bytes), key (bstr 32), nonce (bstr 12),
                  ;           size (uint, plaintext bytes), mime (tstr), w (uint|null), h (uint|null),
                  ;           thumb (bstr|null: the sealed thumbnail, § Attachments), name (tstr: the file's name)]
@@ -22,13 +24,41 @@ Every application message in a `text` or `interaction` group is one **envelope**
 ```
 
 Limits: `body` ≤ 4 000 UTF-8 bytes for type 0/1; ≤ 32 bytes for type 3/4; **0 bytes for type
-2/5/6**. At most **10** attachments; at most **2** previews. In an attachment: `mime` ≤ **255**
+2/5/6**; ≤ **160** bytes for type 7; ≤ **3** bytes for type 8. At most **10** attachments; at most
+**2** previews. In an attachment: `mime` ≤ **255**
 bytes, `name` ≤ **255** bytes, `thumb` ≤ **8 192** bytes. In a preview: `url` ≤ **2 048** bytes,
 `title` ≤ **256** bytes, `description` ≤ **1 024** bytes, `image` ≤ **16 384** bytes. An envelope of
 type 1 to 6 names its target: its `reply_to` is not null, and its `attachments` and `previews` are
-empty. A receiver rejects an envelope over any limit (`E_ENVELOPE_LIMIT`), of the wrong length or
-breaking the type 1 to 6 rule (`E_ENVELOPE_SHAPE`), or with an unknown `type` (`E_ENVELOPE_TYPE`); it
-MUST NOT render a partially valid envelope.
+empty. Types 7 and 8 follow § History envelopes. A receiver rejects an envelope over any limit
+(`E_ENVELOPE_LIMIT`), of the wrong length or breaking the type 1 to 6 rule or the type 7 or 8 rule
+(`E_ENVELOPE_SHAPE`), or with an unknown `type` (`E_ENVELOPE_TYPE`); it MUST NOT render a partially
+valid envelope. The limits are checked before the shape, so a type-7 body over 160 bytes is
+`E_ENVELOPE_LIMIT` and a shorter one of the wrong form `E_ENVELOPE_SHAPE`.
+
+### History envelopes
+
+Part C wave 4 (wire 7) adds two envelope types that carry new-member history. Neither is a message:
+a receiver accepts them from the group, and never shows, counts, notifies, searches, folds or
+archives them (§ Semantics).
+
+- **Type 7, history.** A sharer's pointer to a history bundle for one joiner device. `reply_to`
+  and `thread_id` are null and `previews` is empty. `attachments` holds **1 to 10** parts, each
+  with `mime = "application/vnd.dilla.history"`, `name = ""` and `w`, `h` and `thumb` null; each
+  part is a sealed slice of the bundle (§ Attachments). The `body` is ASCII, at most 160 bytes:
+
+  ```
+  v1 <request_id> <joiner_device> <group_id> <lo_seq> <hi_seq> <entries>
+  ```
+
+  single spaces between seven tokens; the three ids 32 lowercase hex digits each; the three
+  numbers canonical decimal uint64 (digits only, no leading zero but `0` itself), with
+  `lo_seq ≤ hi_seq` and `entries ≥ 1`. It is uploaded as **class 2** (§ Semantics, `02` § Upload
+  class).
+- **Type 8, history opt-in.** A DM or group-DM member's consent to share the conversation's history
+  with newcomers. `reply_to` and `thread_id` are null, `attachments` and `previews` are empty, and
+  the `body` is exactly `on` or `off`. It is uploaded as class 1. A member's opt-in is their latest
+  type 8 in the group by `seq`; a deleted latest one reads as `off`, so deleting a withdrawal
+  cannot bring an earlier `on` back.
 
 On a **server-readable channel** (`09-http-api.md` § Readable channels) the instance stores the
 envelope in the clear and keys each message by the channel's own `seq`, not by `msg_id`. There, an
@@ -123,16 +153,23 @@ on the order in which rows reach it.
   (`08` § Residual trust): it decides only which pins and mentions a receiver counts, never which
   messages it shows. A DM has no role view.
 - **The upload class.** In an end-to-end encrypted group the delivery service relays each row with
-  the upload class its uploader declared (`02` § Upload class): 0 for type 0, 1 for types 1 to 6.
-  A receiver that decrypts a row whose MLS sender is the uploading device, and whose class
-  disagrees with its type (class 1 on a type 0, class 0 on a type 1 to 6), drops it before the
-  sender's trust check: it is neither shown nor folded, raises no mention, counts toward
+  the upload class its uploader declared (`02` § Upload class): 0 for type 0, 2 for type 7 (since
+  wire 7), 1 for every other type, type 8 included. A receiver that decrypts a row whose MLS sender
+  is the uploading device, and whose class disagrees with its type (any class but 0 on a type 0,
+  any but 2 on a type 7, any but 1 on the others), drops it before the sender's trust check: it is neither shown nor folded, raises no mention, counts toward
   no unread, is never a target or a thread root, is never released later, and leaves no
   placeholder. Unlike a sender mismatch, which stays in the timeline as a message that cannot be
   read, such a post vanishes for every other reader, the author's other devices included, while
   the device that sent it, which keeps its own copy and never decrypts its own upload, still shows
   it. A row with a null class (a legacy upload, or one served by an instance before the class) is
   never dropped for it.
+- **History envelopes.** A type 7 or 8 (§ History envelopes) is never shown, in the timeline or a
+  thread, never counts as unread or as a mention, raises no notification, is never indexed for
+  search, and never reaches a Bot's event journal. It neither folds onto a target nor is one,
+  whatever its `msg_id`: a fold naming it finds no target. While it waits for its sender's signed
+  device list it shows no placeholder either. A device does not back it up in its archive (`06`):
+  a type 7 carries the key of a bundle meant for another device, and an opt-in counts only as the
+  live row.
 - A fold that breaks a rule is ignored, never an error; only § Envelope refuses an envelope.
 
 ## Mentions
@@ -219,25 +256,28 @@ instance ever reading content and without the reporter being able to forge it.
 
 ## Vectors
 
-`vectors/envelope.json` (five envelopes: CBOR bytes, length, commitment), `vectors/franking.json`
+`vectors/envelope.json` (seven envelopes: CBOR bytes, length, commitment; the sixth a type-7
+history envelope with two parts and the seventh a type-8 opt-in, Part C wave 4), `vectors/franking.json`
 (three tags under a fixed instance key) and `vectors/attachment.json` (four attachments: the stored
 bytes, `blob_id`, and for one the sealed thumbnail). An implementation conforms when it reproduces
 `cbor`, `commitment` and `tag` for every case and `stored`, `blob_id`, `thumb` and both openings for
 every attachment, and rejects: the wrong element count; an unknown `type`; `msg_id` or `k_f` of the
 wrong length; non-minimal CBOR or trailing bytes; an attachment that is not a nine-element array; an
-envelope of type 1 to 6 without `reply_to` or with attachments or previews; and any limit exceeded
-(`body` over 4 000 bytes for type 0/1, over 32 bytes for type 3/4, or non-empty for type 2/5/6; more
+envelope of type 1 to 6 without `reply_to` or with attachments or previews; a type 7 or 8 that breaks
+its rule (§ History envelopes); and any limit exceeded (`body` over 4 000 bytes for type 0/1, over 32
+bytes for type 3/4, non-empty for type 2/5/6, over 160 bytes for type 7 or over 3 for type 8; more
 than 10 attachments; more than 2 previews; `mime` or `name` over 255 bytes; `url` over 2 048 bytes;
 `title` over 256 bytes; `description` over 1 024 bytes; a preview `image` over 16 384 bytes; a
 `thumb` over 8 192 bytes).
 
 `vectors/envelope.json` also carries a `rejects` array: each entry is well-formed deterministic
 CBOR that a conforming decoder must nevertheless refuse, with the `error` code it must refuse it
-with. It holds thirteen cases: a delete tombstone with a non-empty body, `mime` at 256, `thumb` at
+with. It holds fifteen cases: a delete tombstone with a non-empty body, `mime` at 256, `thumb` at
 8 193, eleven attachments, three previews, a preview `url` at 2 049, `title` at 257, `description` at
 1 025, a preview `image` at 16 385 and an attachment `name` at 256 — each refused with
-`E_ENVELOPE_LIMIT` — and an edit with no `reply_to`, a reaction carrying an attachment and an
-attachment of eight elements, each refused with `E_ENVELOPE_SHAPE`.
+`E_ENVELOPE_LIMIT` — and an edit with no `reply_to`, a reaction carrying an attachment, an
+attachment of eight elements, a history envelope with a `reply_to` and a history opt-in that is
+neither `on` nor `off`, each refused with `E_ENVELOPE_SHAPE`.
 
 `vectors/attachment.json` carries a `rejects` array too: six stored blobs or thumbnails a receiver
 must refuse, each with its code — a `blob_id` that does not match (`E_BLOB_HASH`); a flipped tag

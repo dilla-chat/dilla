@@ -17,6 +17,12 @@ use crate::ids::MsgId;
 pub const MAX_BODY_LONG: usize = 4_000;
 /// `body` limit in UTF-8 bytes for types 3 and 4 (the emoji).
 pub const MAX_BODY_SHORT: usize = 32;
+/// `body` limit for type 7, the history envelope: ASCII, `HistoryBody`'s form (protocol/04).
+pub const MAX_BODY_HISTORY: usize = 160;
+/// `body` limit for type 8, the history opt-in: `"on"` or `"off"`.
+pub const MAX_BODY_OPT_IN: usize = 3;
+/// The `mime` of every part a type 7 carries; its `name` is `""` and it has no `w`, `h` or `thumb`.
+pub const HISTORY_MIME: &str = "application/vnd.dilla.history";
 /// interfaces.md §2.8 (R6, R32): the tightened envelope limits. One maximal attachment is
 /// 32+32+12+8+255+255+8192 = 8 786 bytes of content, so ten are 87 860 bytes (~86 KiB) before
 /// CBOR heads. Add 2 × (2048+256+1024+16384) = 39 424 bytes of previews and a 4 000-byte body and
@@ -53,6 +59,12 @@ pub enum EnvelopeType {
     ReactionRemove = 4,
     Pin = 5,
     Unpin = 6,
+    /// Part C wave 4: a sharer's pointer to a history bundle for one joiner device. Never shown,
+    /// counted or folded; uploaded as class 2.
+    History = 7,
+    /// Part C wave 4: a DM member's history opt-in, `"on"` or `"off"`. Never shown, counted or
+    /// folded; the latest per user counts (`ClientCore::history_opt_ins`).
+    HistoryOptIn = 8,
 }
 
 impl EnvelopeType {
@@ -69,18 +81,131 @@ impl EnvelopeType {
             4 => Self::ReactionRemove,
             5 => Self::Pin,
             6 => Self::Unpin,
+            7 => Self::History,
+            8 => Self::HistoryOptIn,
             _ => return Err(ProtocolError::EnvelopeType),
         })
     }
 
-    /// 4 000 bytes for a message or an edit, 32 for a reaction, 0 for a tombstone or a pin.
+    /// 4 000 bytes for a message or an edit, 32 for a reaction, 0 for a tombstone or a pin, 160
+    /// for a history envelope and 3 for an opt-in.
     pub const fn body_limit(self) -> usize {
         match self {
             Self::Message | Self::Edit => MAX_BODY_LONG,
             Self::ReactionAdd | Self::ReactionRemove => MAX_BODY_SHORT,
             Self::Delete | Self::Pin | Self::Unpin => 0,
+            Self::History => MAX_BODY_HISTORY,
+            Self::HistoryOptIn => MAX_BODY_OPT_IN,
         }
     }
+
+    /// The upload class (protocol/02 § Upload class): 0 for a post, 2 for a history envelope, 1
+    /// for every other type. A receiver drops a row whose declared class disagrees.
+    pub const fn upload_class(self) -> u64 {
+        match self {
+            Self::Message => 0,
+            Self::History => 2,
+            _ => 1,
+        }
+    }
+
+    /// Types 1 to 6 fold onto the target their `reply_to` names.
+    const fn folds(self) -> bool {
+        (self as u8) >= 1 && (self as u8) <= 6
+    }
+}
+
+/// The body of a type-7 envelope, protocol/04 § Envelope:
+/// `"v1 <request_id> <joiner_device> <group_id> <lo_seq> <hi_seq> <entries>"`, single spaces, the
+/// three ids 32 lowercase hex digits, the three numbers canonical decimal u64 with
+/// `lo_seq <= hi_seq` and `entries >= 1`. Anything else is `E_ENVELOPE_SHAPE`.
+///
+/// It names a device and a group, so it does not derive `Debug`: the hand-written impl prints the
+/// range and the count only.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct HistoryBody {
+    pub request_id: [u8; 16],
+    pub joiner_device: [u8; 16],
+    pub group_id: [u8; 16],
+    pub lo_seq: u64,
+    pub hi_seq: u64,
+    pub entries: u64,
+}
+
+impl core::fmt::Debug for HistoryBody {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HistoryBody")
+            .field("lo_seq", &self.lo_seq)
+            .field("hi_seq", &self.hi_seq)
+            .field("entries", &self.entries)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HistoryBody {
+    pub fn parse(body: &str) -> Result<Self, ProtocolError> {
+        let shape = ProtocolError::EnvelopeShape;
+        let mut it = body.split(' ');
+        let mut next = || it.next().ok_or(shape);
+        if next()? != "v1" {
+            return Err(shape);
+        }
+        let (request_id, joiner_device, group_id) =
+            (hex16(next()?)?, hex16(next()?)?, hex16(next()?)?);
+        let (lo_seq, hi_seq, entries) = (dec(next()?)?, dec(next()?)?, dec(next()?)?);
+        if it.next().is_some() || lo_seq > hi_seq || entries == 0 {
+            return Err(shape);
+        }
+        Ok(Self {
+            request_id,
+            joiner_device,
+            group_id,
+            lo_seq,
+            hi_seq,
+            entries,
+        })
+    }
+
+    /// The canonical body; `parse(to_body())` gives `self` back.
+    pub fn to_body(&self) -> String {
+        let hex = |b: &[u8; 16]| -> String { b.iter().map(|x| format!("{x:02x}")).collect() };
+        format!(
+            "v1 {} {} {} {} {} {}",
+            hex(&self.request_id),
+            hex(&self.joiner_device),
+            hex(&self.group_id),
+            self.lo_seq,
+            self.hi_seq,
+            self.entries
+        )
+    }
+}
+
+/// 32 lowercase hex digits.
+fn hex16(s: &str) -> Result<[u8; 16], ProtocolError> {
+    let b = s.as_bytes();
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Ok(c - b'0'),
+        b'a'..=b'f' => Ok(c - b'a' + 10),
+        _ => Err(ProtocolError::EnvelopeShape),
+    };
+    if b.len() != 32 {
+        return Err(ProtocolError::EnvelopeShape);
+    }
+    let mut out = [0u8; 16];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = (digit(b[2 * i])? << 4) | digit(b[2 * i + 1])?;
+    }
+    Ok(out)
+}
+
+/// A canonical decimal u64: ASCII digits only, no sign, no leading zero but `"0"` itself.
+fn dec(s: &str) -> Result<u64, ProtocolError> {
+    let b = s.as_bytes();
+    if b.is_empty() || !b.iter().all(u8::is_ascii_digit) || (b.len() > 1 && b[0] == b'0') {
+        return Err(ProtocolError::EnvelopeShape);
+    }
+    s.parse().map_err(|_| ProtocolError::EnvelopeShape)
 }
 
 /// `blob_id` is the SHA-256 of the **stored bytes** (ciphertext ‖ tag); a receiver
@@ -369,8 +494,8 @@ impl Envelope {
     }
 
     /// The reference decoder's order, reproduced exactly: element count, then `v`, then `type`,
-    /// then the two fixed lengths, then every limit, then the attachment names, then the type 1..6
-    /// rule (L-CORE-30).
+    /// then the two fixed lengths, then every limit, then the attachment names, then the per-type
+    /// shape: the type 1..6 rule (L-CORE-30), and the type 7 and 8 rules (Part C wave 4).
     ///
     /// Attacker statement (lesson e): the type 1..6 refusals reject only an envelope its own sender
     /// built wrongly; an honest client never sends a fold without a target or a fold carrying
@@ -410,11 +535,36 @@ impl Envelope {
         if self.attachments.iter().any(|a| a.name.len() > MAX_NAME) {
             return Err(ProtocolError::EnvelopeLimit);
         }
-        if self.kind != EnvelopeType::Message
-            && (self.reply_to.is_none()
-                || !self.attachments.is_empty()
-                || !self.previews.is_empty())
-        {
+        let shaped = match self.kind {
+            EnvelopeType::Message => true,
+            kind if kind.folds() => {
+                self.reply_to.is_some() && self.attachments.is_empty() && self.previews.is_empty()
+            }
+            // Part C wave 4: a type 7 names no message, carries only history parts and a body of
+            // `HistoryBody`'s form; a type 8 names nothing and says `on` or `off`.
+            EnvelopeType::History => {
+                self.reply_to.is_none()
+                    && self.thread_id.is_none()
+                    && self.previews.is_empty()
+                    && !self.attachments.is_empty()
+                    && self.attachments.iter().all(|a| {
+                        a.mime == HISTORY_MIME
+                            && a.name.is_empty()
+                            && a.w.is_none()
+                            && a.h.is_none()
+                            && a.thumb.is_none()
+                    })
+                    && HistoryBody::parse(&self.body).is_ok()
+            }
+            _ => {
+                self.reply_to.is_none()
+                    && self.thread_id.is_none()
+                    && self.attachments.is_empty()
+                    && self.previews.is_empty()
+                    && matches!(self.body.as_str(), "on" | "off")
+            }
+        };
+        if !shaped {
             return Err(ProtocolError::EnvelopeShape);
         }
         Ok(())
@@ -564,8 +714,8 @@ mod tests {
         let cases = doc["cases"].as_array().expect("cases");
         assert_eq!(
             cases.len(),
-            5,
-            "envelope.json is expected to carry five cases"
+            7,
+            "envelope.json carries five cases, and Part C wave 4's history envelope and opt-in"
         );
         for case in cases {
             let name = case["name"].as_str().expect("name");
@@ -642,7 +792,7 @@ mod tests {
             bytes[19], 0x00,
             "the type element must be where this test expects it"
         );
-        bytes[19] = 0x07;
+        bytes[19] = 0x09;
         assert_eq!(Envelope::decode(&bytes), Err(ProtocolError::EnvelopeType));
 
         // trailing bytes
@@ -726,7 +876,7 @@ mod tests {
         for t in [EnvelopeType::Delete, EnvelopeType::Pin, EnvelopeType::Unpin] {
             assert_eq!(t.body_limit(), 0);
         }
-        assert_eq!(EnvelopeType::from_u64(7), Err(ProtocolError::EnvelopeType));
+        assert_eq!(EnvelopeType::from_u64(9), Err(ProtocolError::EnvelopeType));
     }
 
     fn sample_attachment() -> Attachment {
@@ -935,13 +1085,14 @@ mod tests {
         assert!(env.validate().is_err());
     }
 
-    /// envelope.json's rejects: interfaces.md §2.8's nine limit cases (with the tombstone) and
-    /// web-2b task 1's four (L-CORE-30), each refused with the code the file names.
+    /// envelope.json's rejects: interfaces.md §2.8's nine limit cases (with the tombstone),
+    /// web-2b task 1's four (L-CORE-30) and Part C wave 4's two (a history envelope with a
+    /// `reply_to`, an opt-in that is neither on nor off), each refused with the code the file names.
     #[test]
     fn every_vector_reject_is_refused_with_its_own_code() {
         let doc: serde_json::Value = serde_json::from_str(ENVELOPE_JSON).expect("envelope.json");
         let rejects = doc["rejects"].as_array().expect("rejects array");
-        assert_eq!(rejects.len(), 13);
+        assert_eq!(rejects.len(), 15);
         let mut by_code = std::collections::BTreeMap::<String, usize>::new();
         for case in rejects {
             let name = case["name"].as_str().expect("name");
@@ -952,7 +1103,7 @@ mod tests {
             *by_code.entry(want.to_owned()).or_default() += 1;
         }
         assert_eq!(by_code.get("E_ENVELOPE_LIMIT"), Some(&10));
-        assert_eq!(by_code.get("E_ENVELOPE_SHAPE"), Some(&3));
+        assert_eq!(by_code.get("E_ENVELOPE_SHAPE"), Some(&5));
     }
 
     /// A derived `Debug` prints `k_f`, the attachment key and nonce, the thumbnail, the preview
@@ -1158,5 +1309,262 @@ mod tests {
             Envelope::decode(&e.into_vec()),
             Err(ProtocolError::EnvelopeShape)
         );
+    }
+
+    // ---- Part C wave 4 (Task 22): the history envelope (7) and the history opt-in (8) ----
+
+    const HISTORY_BODY: &str = "v1 0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a 0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b \
+                                0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c 2 40 17";
+
+    fn history_part() -> Attachment {
+        Attachment {
+            blob_id: [0x0d; 32],
+            key: [0x0e; 32],
+            nonce: [0x0f; 12],
+            size: 4_096,
+            mime: HISTORY_MIME.to_owned(),
+            w: None,
+            h: None,
+            thumb: None,
+            name: String::new(),
+        }
+    }
+
+    fn history() -> Envelope {
+        let mut env = base();
+        env.kind = EnvelopeType::History;
+        env.body = HISTORY_BODY.to_owned();
+        env.attachments = vec![history_part()];
+        env
+    }
+
+    fn opt_in(body: &str) -> Envelope {
+        let mut env = base();
+        env.kind = EnvelopeType::HistoryOptIn;
+        env.body = body.to_owned();
+        env
+    }
+
+    #[test]
+    fn the_history_types_are_seven_and_eight_with_their_limits() {
+        assert_eq!(EnvelopeType::from_u64(7), Ok(EnvelopeType::History));
+        assert_eq!(EnvelopeType::from_u64(8), Ok(EnvelopeType::HistoryOptIn));
+        assert_eq!(EnvelopeType::from_u64(9), Err(ProtocolError::EnvelopeType));
+        assert_eq!(EnvelopeType::History.body_limit(), MAX_BODY_HISTORY);
+        assert_eq!(MAX_BODY_HISTORY, 160);
+        assert_eq!(EnvelopeType::HistoryOptIn.body_limit(), MAX_BODY_OPT_IN);
+        assert_eq!(MAX_BODY_OPT_IN, 3);
+        assert_eq!(HISTORY_MIME, "application/vnd.dilla.history");
+    }
+
+    #[test]
+    fn the_upload_class_is_two_for_history_only() {
+        assert_eq!(EnvelopeType::Message.upload_class(), 0);
+        for kind in [
+            EnvelopeType::Edit,
+            EnvelopeType::Delete,
+            EnvelopeType::ReactionAdd,
+            EnvelopeType::ReactionRemove,
+            EnvelopeType::Pin,
+            EnvelopeType::Unpin,
+            EnvelopeType::HistoryOptIn,
+        ] {
+            assert_eq!(kind.upload_class(), 1, "{kind:?}");
+        }
+        assert_eq!(EnvelopeType::History.upload_class(), 2);
+    }
+
+    #[test]
+    fn a_history_envelope_round_trips_and_its_body_parses() {
+        let mut env = history();
+        env.attachments = vec![history_part(); MAX_ATTACHMENTS];
+        let bytes = env.encode().expect("a ten-part history envelope encodes");
+        assert_eq!(Envelope::decode(&bytes), Ok(env.clone()));
+        let body = HistoryBody::parse(&env.body).expect("the body parses");
+        assert!(
+            body == HistoryBody {
+                request_id: [0x0a; 16],
+                joiner_device: [0x0b; 16],
+                group_id: [0x0c; 16],
+                lo_seq: 2,
+                hi_seq: 40,
+                entries: 17,
+            }
+        );
+        assert_eq!(body.to_body(), env.body, "the body is canonical");
+        assert_eq!(body.to_body().len(), "v1".len() + 3 * 33 + " 2 40 17".len());
+        // The largest seq a store holds (i64::MAX) and a full bundle's 10 000 entries fit the
+        // 160-byte limit; three u64::MAX numbers (164 bytes) are over it.
+        let largest = HistoryBody {
+            lo_seq: i64::MAX as u64,
+            hi_seq: i64::MAX as u64,
+            entries: 10_000,
+            ..body
+        };
+        let mut env = history();
+        env.body = largest.to_body();
+        assert!(env.body.len() <= MAX_BODY_HISTORY, "{}", env.body.len());
+        assert_eq!(env.validate(), Ok(()));
+        assert!(HistoryBody::parse(&env.body) == Ok(largest));
+        env.body = HistoryBody {
+            lo_seq: u64::MAX,
+            hi_seq: u64::MAX,
+            entries: u64::MAX,
+            ..body
+        }
+        .to_body();
+        assert_eq!(env.validate(), Err(ProtocolError::EnvelopeLimit));
+    }
+
+    #[test]
+    fn an_opt_in_round_trips_on_and_off() {
+        for body in ["on", "off"] {
+            let env = opt_in(body);
+            let bytes = env.encode().expect("an opt-in encodes");
+            assert_eq!(Envelope::decode(&bytes), Ok(env), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_history_envelope_with_reply_to_thread_or_preview_is_refused() {
+        let mut env = history();
+        env.reply_to = Some(MsgId::from_bytes([0x02; 16]));
+        assert_eq!(
+            env.validate(),
+            Err(ProtocolError::EnvelopeShape),
+            "reply_to"
+        );
+        let mut env = history();
+        env.thread_id = Some(MsgId::from_bytes([0x02; 16]));
+        assert_eq!(
+            env.validate(),
+            Err(ProtocolError::EnvelopeShape),
+            "thread_id"
+        );
+        let mut env = history();
+        env.previews = vec![sample_preview()];
+        assert_eq!(env.validate(), Err(ProtocolError::EnvelopeShape), "preview");
+    }
+
+    #[test]
+    fn a_history_envelope_carries_one_to_ten_history_parts() {
+        let mut env = history();
+        env.attachments.clear();
+        assert_eq!(env.validate(), Err(ProtocolError::EnvelopeShape), "no part");
+        let mut env = history();
+        env.attachments = vec![history_part(); MAX_ATTACHMENTS + 1];
+        assert_eq!(
+            env.validate(),
+            Err(ProtocolError::EnvelopeLimit),
+            "11 parts"
+        );
+        // Patched into a valid ten-part encoding, the eleventh part is refused at the array head.
+        let mut ten = history();
+        ten.attachments = vec![history_part(); MAX_ATTACHMENTS];
+        let mut bytes = ten.encode().unwrap();
+        let head = bytes
+            .iter()
+            .position(|b| *b == 0x8a)
+            .expect("the ten-part array head");
+        bytes[head] = 0x8b;
+        assert_eq!(Envelope::decode(&bytes), Err(ProtocolError::EnvelopeLimit));
+        type Patch = fn(&mut Attachment);
+        let patches: [(&str, Patch); 5] = [
+            ("another mime", |a| a.mime = "image/png".to_owned()),
+            ("a name", |a| a.name = "history.bin".to_owned()),
+            ("a width", |a| a.w = Some(1)),
+            ("a height", |a| a.h = Some(1)),
+            ("a thumbnail", |a| a.thumb = Some(vec![0; 16])),
+        ];
+        for (what, patch) in patches {
+            let mut env = history();
+            patch(&mut env.attachments[0]);
+            assert_eq!(env.validate(), Err(ProtocolError::EnvelopeShape), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_history_body_is_a_shape_error() {
+        let hex = |b: u8| hex_of(&[b; 16]);
+        let (r, j, g) = (hex(0x0a), hex(0x0b), hex(0x0c));
+        let malformed = [
+            String::new(),
+            format!("v2 {r} {j} {g} 2 40 17"),
+            format!("v1 {r} {j} {g} 2 40"),
+            format!("v1 {r} {j} {g} 2 40 17 9"),
+            format!("v1  {r} {j} {g} 2 40 17"),
+            format!("v1 {r} {j} {g} 2 40 17 "),
+            format!("v1 {} {j} {g} 2 40 17", r.to_uppercase()),
+            format!("v1 {} {j} {g} 2 40 17", &r[..30]),
+            format!("v1 {r}0a {j} {g} 2 40 17"),
+            format!("v1 {r} {j} {g} 02 40 17"),
+            format!("v1 {r} {j} {g} +2 40 17"),
+            format!("v1 {r} {j} {g} 40 2 17"),
+            format!("v1 {r} {j} {g} 2 40 0"),
+            format!("v1 {r} {j} {g} 2 40 18446744073709551616"),
+            format!("v1 {r} {j} {g} 2 40 1é"),
+            format!("v1\t{r} {j} {g} 2 40 17"),
+        ];
+        for body in malformed {
+            assert!(body.len() <= MAX_BODY_HISTORY, "{body}");
+            let mut env = history();
+            env.body = body.clone();
+            assert_eq!(
+                env.validate(),
+                Err(ProtocolError::EnvelopeShape),
+                "{body:?}"
+            );
+        }
+        let mut env = history();
+        env.body = "v".repeat(MAX_BODY_HISTORY + 1);
+        assert_eq!(
+            env.validate(),
+            Err(ProtocolError::EnvelopeLimit),
+            "the limit first"
+        );
+    }
+
+    #[test]
+    fn an_opt_in_is_on_or_off_and_names_nothing() {
+        for body in ["", "On", "yes", "of", "no"] {
+            assert_eq!(
+                opt_in(body).validate(),
+                Err(ProtocolError::EnvelopeShape),
+                "{body:?}"
+            );
+        }
+        assert_eq!(opt_in("true").validate(), Err(ProtocolError::EnvelopeLimit));
+        let mut env = opt_in("on");
+        env.reply_to = Some(MsgId::from_bytes([0x02; 16]));
+        assert_eq!(
+            env.validate(),
+            Err(ProtocolError::EnvelopeShape),
+            "reply_to"
+        );
+        let mut env = opt_in("on");
+        env.thread_id = Some(MsgId::from_bytes([0x02; 16]));
+        assert_eq!(
+            env.validate(),
+            Err(ProtocolError::EnvelopeShape),
+            "thread_id"
+        );
+        let mut env = opt_in("on");
+        env.attachments = vec![history_part()];
+        assert_eq!(env.validate(), Err(ProtocolError::EnvelopeShape), "a part");
+        let mut env = opt_in("on");
+        env.previews = vec![sample_preview()];
+        assert_eq!(
+            env.validate(),
+            Err(ProtocolError::EnvelopeShape),
+            "a preview"
+        );
+    }
+
+    #[test]
+    fn a_history_body_debug_names_no_id() {
+        let body = HistoryBody::parse(HISTORY_BODY).unwrap();
+        let s = format!("{body:?}");
+        assert!(!s.contains("10, 10") && !s.contains("0a0a"), "{s}");
+        assert!(s.contains("entries: 17"), "{s}");
     }
 }

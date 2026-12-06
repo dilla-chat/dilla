@@ -565,6 +565,18 @@ mod tests {
         );
     }
 
+    /// Part C wave 4 (Task 22): a history envelope (7) or an opt-in (8) has no target and is no
+    /// target, whatever its msg id: neither ever folds.
+    #[test]
+    fn history_and_opt_in_envelopes_never_fold() {
+        use crate::envelope::EnvelopeType::{History, HistoryOptIn};
+        for ty in [History, HistoryOptIn] {
+            let ty = Some(i64::from(ty.as_u8()));
+            assert_eq!(target_of(ty, Some([0x01; 16]), Some([0x02; 16])), None);
+            assert_eq!(target_of(ty, Some([0x01; 16]), None), None);
+        }
+    }
+
     #[test]
     fn delete_scope_and_replayed_target_return_without_writing() {
         assert!(

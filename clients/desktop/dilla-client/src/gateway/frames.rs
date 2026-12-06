@@ -370,7 +370,8 @@ fn check(f: &Frame) -> Result<(), FrameError> {
     let p = &f.payload;
     let at = |i: usize| p.get(i);
     let ok = |b: bool| if b { Ok(()) } else { Err(FrameError::Shape) };
-    // op 19 message.ct: seven elements, the 7th the upload class (0, 1 or null); six from a web3.6 host.
+    // op 19 message.ct: seven elements, the 7th the upload class (0, 1, 2 since wire 7, or null); six from a web3.6
+    // host.
     if f.op == Op::MESSAGE_CT {
         ok(p.len() == 6 || (p.len() == 7 && class_or_null(at(6))))?;
     }
@@ -428,8 +429,9 @@ fn max(v: Option<&Value>, max: u64) -> bool {
 fn bit(v: Option<&Value>) -> bool {
     max(v, 1)
 }
+/// The upload class: 0 a post, 1 any other type, 2 a history envelope (Part C wave 4, wire 7), or null.
 fn class_or_null(v: Option<&Value>) -> bool {
-    matches!(v, Some(Value::Null)) || bit(v)
+    matches!(v, Some(Value::Null)) || max(v, 2)
 }
 fn http_status(v: Option<&Value>) -> bool {
     v.and_then(Value::as_uint)
@@ -1032,7 +1034,8 @@ mod tests {
         assert!(decode(&frame(19, 9, g, with(vec![Value::Null]))).is_ok());
         assert!(decode(&frame(19, 9, g, ct.clone())).is_ok());
         assert!(decode(&frame(19, 9, g, with(vec![Value::Uint(0), Value::Uint(0)]))).is_err());
-        assert!(decode(&frame(19, 9, g, with(vec![Value::Uint(2)]))).is_err());
+        assert!(decode(&frame(19, 9, g, with(vec![Value::Uint(2)]))).is_ok());
+        assert!(decode(&frame(19, 9, g, with(vec![Value::Uint(3)]))).is_err());
         assert!(decode(&frame(19, 9, g, with(vec![Value::Text("post".into())]))).is_err());
         assert!(decode(&frame(19, 9, None, with(vec![Value::Uint(0)]))).is_err());
     }

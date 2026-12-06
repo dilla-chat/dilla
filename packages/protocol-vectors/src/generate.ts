@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { concat, fromHex, hex } from './bytes.ts';
-import { encodeEnvelope, frankingCommitment, frankingTag, EnvelopeType, type Envelope, type Attachment, type Preview } from './envelope.ts';
+import { encodeEnvelope, frankingCommitment, frankingTag, EnvelopeType, HISTORY_MIME, type Envelope, type Attachment, type Preview } from './envelope.ts';
 import { kid, deriveFrameKeys, counter, nonce, encodeSframeHeader, SUITE, encryptFrame, prefixLen, protect, rbspEscape, canonicalizeH264, SframeError, type Codec } from './sframe.ts';
 import { safetyNumber, sas, recoveryKeyBase32, deriveRecoveryKeys, credentialIdentity, sskMessage, dskMessage, sessionPreimage, accountKindMessage, accountKindAttestation } from './identity.ts';
 import { keyFromSeed, sign } from './ed25519.ts';
@@ -14,6 +14,16 @@ import { botVectors } from './bot.ts';
 export const VECTORS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'protocol', 'vectors');
 const fill = (n: number, b: number) => new Uint8Array(n).fill(b);
 const j = (o: unknown) => JSON.stringify(o, (_, v) => v instanceof Uint8Array ? hex(v) : v, 2) + '\n';
+
+/** The type-7 case: two history parts and the body of protocol/04 § Envelope. */
+function historyEnvelope(): Envelope {
+  const part = (b: number): Attachment => ({ blobId: fill(32, b), key: fill(32, b + 1), nonce: fill(12, b + 2), size: 65536, mime: HISTORY_MIME, w: null, h: null, thumb: null, name: '' });
+  return {
+    v: 1, msgId: fill(16, 0x51), type: EnvelopeType.History, threadId: null, replyTo: null,
+    body: `v1 ${hex(fill(16, 0x52))} ${hex(fill(16, 0x53))} ${hex(fill(16, 0x54))} 2 40 17`,
+    attachments: [part(0x55), part(0x58)], previews: [], kf: fill(32, 0x5f),
+  };
+}
 
 export async function envelopeVectors() {
   const att = await attachmentVectors();
@@ -39,6 +49,11 @@ export async function envelopeVectors() {
       body: '', attachments: [{ blobId: fill(32, 0x43), key: fill(32, 0x44), nonce: fill(12, 0x45), size: 1234,
         mime: 'image/png', w: 640, h: 480, thumb: att.cases[2]!.thumb, name: 'map.png' }],
       previews: [], kf: fill(32, 0x46) } },
+    // Part C wave 4 (Task 22): the history envelope (type 7, uploaded as class 2) and the opt-in (8).
+    { name: 'history envelope with two parts', envelope: historyEnvelope() },
+    { name: 'history opt-in on', envelope: {
+      v: 1, msgId: fill(16, 0x61), type: EnvelopeType.HistoryOptIn, threadId: null, replyTo: null,
+      body: 'on', attachments: [], previews: [], kf: fill(32, 0x66) } },
   ];
   const out = [];
   for (const c of cases) {
@@ -77,6 +92,9 @@ export async function envelopeVectors() {
     rejectCase('a reaction carrying an attachment', { ...rejectBase, type: EnvelopeType.ReactionAdd, replyTo: fill(16, 0x01), body: '👍', attachments: [sampleAttachment()], previews: [] }, 'E_ENVELOPE_SHAPE'),
     rejectCase('an attachment name one byte over 255', withAttachment({ name: 'n'.repeat(256) })),
     { name: 'an attachment of eight elements', error: 'E_ENVELOPE_SHAPE', cbor: hex(encode([1, fill(16, 0x21), 0, null, null, '', [[fill(32, 0x03), fill(32, 0x04), fill(12, 0x05), 2100000, 'image/jpeg', 1600, 900, null]], [], fill(32, 0x26)])) },
+    // Part C wave 4 (Task 22): a type 7 names no message; a type 8 says "on" or "off".
+    rejectCase('a history envelope with a reply_to', { ...historyEnvelope(), replyTo: fill(16, 0x01) }, 'E_ENVELOPE_SHAPE'),
+    rejectCase('a history opt-in that is neither on nor off', { ...rejectBase, type: EnvelopeType.HistoryOptIn, body: 'yes', attachments: [], previews: [] }, 'E_ENVELOPE_SHAPE'),
   ];
   return { version: 1, description: 'dilla envelope encodings (04-envelope-and-franking.md). cbor = deterministic CBOR of the 9-element array; commitment = HMAC-SHA256(k_f, "dilla frank v1" || CBOR with k_f blanked). rejects = well-formed CBOR that a conforming decoder must still refuse with the named error code.', cases: out, rejects };
 }

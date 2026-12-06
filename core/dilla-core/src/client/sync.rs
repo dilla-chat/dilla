@@ -27,9 +27,17 @@ enum Row {
     Message(wire::MessageRow),
 }
 /// web3.7 (R5): a class the host stored that disagrees with the decrypted type: class 0 is a
-/// post (type 0), class 1 every other type. A legacy row (no class) never disagrees.
+/// post (type 0), class 2 a history envelope (type 7, Part C wave 4), class 1 every other type,
+/// the opt-in (type 8) included. A legacy row (no class) never disagrees.
 fn class_lies(class: Option<u64>, ty: crate::envelope::EnvelopeType) -> bool {
-    class.is_some_and(|c| c != if ty.as_u8() == 0 { 0 } else { 1 })
+    class.is_some_and(|c| c != ty.upload_class())
+}
+/// Part C wave 4: a history envelope or an opt-in held for its sender's signed list is stored
+/// with its type, so it waits without the "cannot be read" placeholder every other held row
+/// shows (`timeline` lists only untyped and type-0 rows). Members never see either type.
+fn hidden_while_held(ty: crate::envelope::EnvelopeType) -> bool {
+    use crate::envelope::EnvelopeType::{History, HistoryOptIn};
+    matches!(ty, History | HistoryOptIn)
 }
 fn absent() -> ClientError {
     ClientError::new(E_CORE_NOT_FOUND, "")
@@ -1050,6 +1058,11 @@ impl ClientCore {
                                         let mut empty = empty_message(id, m, status, reason);
                                         if reason == REASON_CLASS_MISMATCH {
                                             empty.ty = Some(TYPE_CLASS_MISMATCH as u8);
+                                        }
+                                        if let Some(r) = pending_application.as_ref()
+                                            && hidden_while_held(r.envelope.kind)
+                                        {
+                                            empty.ty = Some(r.envelope.kind.as_u8());
                                         }
                                         // A row held for its sender's list that a restored copy
                                         // kept out leaves no evidence behind: the copy stays the

@@ -2023,13 +2023,10 @@ impl ClientCore {
                         .ok_or_else(|| ClientError::new(super::error::E_CORE_NO_IDENTITY, ""))?,
                     &env,
                 )?;
-                // web3.7: the upload class, 0 for a post and 1 for every other type; the host
-                // enforces send and slow mode on class 0 and relays it to every reader.
-                let class = if env.kind == EnvelopeType::Message {
-                    0
-                } else {
-                    1
-                };
+                // web3.7: the upload class, 0 for a post, 2 for a history envelope (Part C wave
+                // 4) and 1 for every other type; the host enforces send and slow mode on class 0,
+                // a live claim on class 2, and relays the class to every reader.
+                let class = env.kind.upload_class();
                 let mut body = Encoder::new();
                 body.array(3)
                     .uint(epoch)
@@ -2536,6 +2533,40 @@ impl ClientCore {
             })?
             .ok_or_else(not_found)?;
         Ok(wire::encode_pins(&rows))
+    }
+
+    /// Part C wave 4: each member's DM history opt-in, `[[user_id b16, on uint 0|1, seq uint]]` in
+    /// user order: the latest type 8 per sender user, by `seq`. Only live rows count (an opt-in is
+    /// never archived or shared). A deleted latest opt-in reads as off, so a host that deletes a
+    /// withdrawal cannot bring an earlier "on" back; a row still held for its sender's signed list
+    /// carries no sender and is not counted. Phase 2; an unknown group is `E_CORE_NOT_FOUND`.
+    pub fn history_opt_ins(&self, group_id: &[u8; 16]) -> Result<Vec<u8>, ClientError> {
+        self.own()?;
+        let rows = self
+            .read_one(|c| {
+                if group_row(c, group_id)?.is_none() {
+                    return Ok(None);
+                }
+                // SQLite takes the bare columns of a MAX() aggregate from the row that holds it.
+                let mut q = c.prepare(
+                    "SELECT sender_user, MAX(seq), status = 0 AND body = 'on' FROM app_messages \
+                     WHERE group_id = ?1 AND type = 8 AND status IN (0, 2) AND provenance = 0 \
+                     AND sender_user IS NOT NULL GROUP BY sender_user ORDER BY sender_user",
+                )?;
+                let rows: Vec<([u8; 16], i64, bool)> = q
+                    .query_map([group_id.as_slice()], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    })?
+                    .collect::<Result<_, _>>()?;
+                Ok(Some(rows))
+            })?
+            .ok_or_else(not_found)?;
+        let mut e = Encoder::new();
+        e.array(rows.len());
+        for (user, seq, on) in rows {
+            e.array(3).bytes(&user).uint(u64::from(on)).uint(seq as u64);
+        }
+        Ok(e.into_vec())
     }
 
     pub fn own_roles_set(

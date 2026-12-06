@@ -3,7 +3,7 @@ import { hmacSha256 } from './hmac.ts';
 import { concat, utf8, be64 } from './bytes.ts';
 
 // A const object, not a TypeScript enum: Node's type stripping (used by `npm run vectors`) cannot execute enums.
-export const EnvelopeType = { Message: 0, Edit: 1, Delete: 2, ReactionAdd: 3, ReactionRemove: 4, Pin: 5, Unpin: 6 } as const;
+export const EnvelopeType = { Message: 0, Edit: 1, Delete: 2, ReactionAdd: 3, ReactionRemove: 4, Pin: 5, Unpin: 6, History: 7, HistoryOptIn: 8 } as const;
 export type EnvelopeType = (typeof EnvelopeType)[keyof typeof EnvelopeType];
 const ENVELOPE_TYPES = new Set<number>(Object.values(EnvelopeType));
 
@@ -23,6 +23,9 @@ function assertLen(b: Uint8Array, n: number, what: string) { if (b.length !== n)
 const MAX_BODY_LONG = 4000; // type 0/1, UTF-8 bytes
 const MAX_BODY_SHORT = 32; // type 3/4, UTF-8 bytes
 const MAX_BODY_NONE = 0; // type 2/5/6: a tombstone, pin or unpin carries no body at all
+const MAX_BODY_HISTORY = 160; // type 7, ASCII: "v1 <request_id> <joiner_device> <group_id> <lo_seq> <hi_seq> <entries>"
+const MAX_BODY_OPT_IN = 3; // type 8: "on" or "off"
+export const HISTORY_MIME = 'application/vnd.dilla.history';
 const MAX_ATTACHMENTS = 10;
 const MAX_PREVIEWS = 2;
 const MAX_PREVIEW_IMAGE = 16384;
@@ -34,6 +37,21 @@ const MAX_TITLE = 256;
 const MAX_DESCRIPTION = 1024;
 
 function assertLimit(cond: boolean, what: string) { if (!cond) throw new Error(`envelope: limit exceeded: ${what}`); }
+
+// A type-7 body: single spaces, three ids of 32 lowercase hex digits, three canonical decimal u64
+// numbers with lo_seq <= hi_seq and entries >= 1.
+const HEX32 = /^[0-9a-f]{32}$/;
+const DEC = /^(0|[1-9][0-9]*)$/;
+const U64_MAX = 2n ** 64n - 1n;
+export function isHistoryBody(body: string): boolean {
+  const t = body.split(' ');
+  if (t.length !== 7 || t[0] !== 'v1') return false;
+  if (!t.slice(1, 4).every(x => HEX32.test(x))) return false;
+  const nums = t.slice(4);
+  if (!nums.every(x => DEC.test(x))) return false;
+  const [lo, hi, entries] = nums.map(x => BigInt(x)) as [bigint, bigint, bigint];
+  return lo <= U64_MAX && hi <= U64_MAX && entries <= U64_MAX && lo <= hi && entries >= 1n;
+}
 
 function toArray(e: Envelope, kf: Uint8Array): CborValue {
   assertLen(e.msgId, 16, 'msg_id');
@@ -67,6 +85,8 @@ export function decodeEnvelope(bytes: Uint8Array): Envelope {
   // A delete, pin or unpin is contentless: any body there is unrenderable by a conforming client
   // and is a covert channel, so the limit is 0 and the envelope is rejected rather than trimmed.
   if (type === EnvelopeType.Delete || type === EnvelopeType.Pin || type === EnvelopeType.Unpin) assertLimit(bodyLen <= MAX_BODY_NONE, 'body on type 2/5/6');
+  if (type === EnvelopeType.History) assertLimit(bodyLen <= MAX_BODY_HISTORY, 'body over 160 bytes for type 7');
+  if (type === EnvelopeType.HistoryOptIn) assertLimit(bodyLen <= MAX_BODY_OPT_IN, 'body over 3 bytes for type 8');
   assertLimit(attachments.length <= MAX_ATTACHMENTS, 'more than 10 attachments');
   assertLimit(previews.length <= MAX_PREVIEWS, 'more than 2 previews');
 
@@ -86,9 +106,23 @@ export function decodeEnvelope(bytes: Uint8Array): Envelope {
     if (image) assertLimit(image.length <= MAX_PREVIEW_IMAGE, 'preview image over 16384 bytes');
     return { url, title, description, image };
   });
-  if (type !== EnvelopeType.Message) {
+  if (type >= EnvelopeType.Edit && type <= EnvelopeType.Unpin) {
     if (replyTo === null) throw new Error(`envelope: shape: type ${type} names its target in reply_to`);
     if (decodedAttachments.length > 0 || decodedPreviews.length > 0) throw new Error(`envelope: shape: type ${type} carries no attachments or previews`);
+  }
+  // Part C wave 4: a history envelope (7) names no message and carries 1..10 history parts; an
+  // opt-in (8) names nothing, carries nothing and says "on" or "off".
+  if (type === EnvelopeType.History) {
+    if (replyTo !== null || threadId !== null) throw new Error('envelope: shape: type 7 names no message');
+    if (decodedPreviews.length > 0) throw new Error('envelope: shape: type 7 carries no previews');
+    if (decodedAttachments.length === 0) throw new Error('envelope: shape: type 7 carries at least one part');
+    if (!decodedAttachments.every(a => a.mime === HISTORY_MIME && a.name === '' && a.w === null && a.h === null && a.thumb === null)) throw new Error('envelope: shape: a type 7 part is a history part');
+    if (!isHistoryBody(body)) throw new Error('envelope: shape: type 7 body');
+  }
+  if (type === EnvelopeType.HistoryOptIn) {
+    if (replyTo !== null || threadId !== null) throw new Error('envelope: shape: type 8 names nothing');
+    if (decodedAttachments.length > 0 || decodedPreviews.length > 0) throw new Error('envelope: shape: type 8 carries no attachments or previews');
+    if (body !== 'on' && body !== 'off') throw new Error('envelope: shape: type 8 body is on or off');
   }
   return {
     v: 1, msgId, type: type as EnvelopeType, threadId, replyTo, body,
