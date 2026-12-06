@@ -420,7 +420,7 @@ fn a_pointer_scroll_is_not_undone_while_the_link_keeps_the_focus(cx: &mut TestAp
     assert!(revealed < 0.0, "the link was scrolled to");
     let table = vcx.debug_bounds("message-table-m1-0").expect("scroll box");
     // A pointer scroll back to the start (a positive delta moves the content right).
-    vcx.simulate_event(gpui::ScrollWheelEvent {
+    vcx.simulate_event(gpui::ScrollEvent {
         position: table.center(),
         delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(100_000.0), gpui::px(0.0))),
         ..Default::default()
