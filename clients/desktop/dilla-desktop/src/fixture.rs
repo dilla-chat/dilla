@@ -45,7 +45,6 @@ mod music;
 mod notify;
 mod polls;
 pub mod pre_account;
-mod reactions;
 mod roles;
 mod server_admin;
 mod sync;
@@ -374,7 +373,6 @@ pub fn build_state(
     // After the notify facet: it sets the unread mention counts the inbox's rows are.
     activity::apply(fixture, ids, &mut state);
     polls::apply(world, viewer, ids, &mut state);
-    reactions::apply(world, viewer, &mut state);
     roles::apply(world, viewer, &mut state);
     server_admin::apply(world, viewer, &mut state);
     server_admin::apply_bot(world, ids, &mut state);
@@ -484,7 +482,16 @@ fn items_of(
                         emoji: r.emoji.clone(),
                         count: r.by.len() as u32,
                         mine: r.by.iter().any(|b| b == viewer),
-                        reactors: Vec::new(),
+                        // Ordered as the core orders them (P2): the viewer first, then the latest reactor first, at most
+                        // three. The count stays everyone's.
+                        reactors: r
+                            .by
+                            .iter()
+                            .filter(|b| *b == viewer)
+                            .chain(r.by.iter().rev().filter(|b| *b != viewer))
+                            .take(3)
+                            .map(|b| ids.user(b))
+                            .collect(),
                     })
                     .collect(),
                 pinned: m.pinned,

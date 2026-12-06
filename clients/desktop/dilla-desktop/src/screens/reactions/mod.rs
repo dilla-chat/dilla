@@ -20,6 +20,7 @@ pub mod picker;
 use std::rc::Rc;
 
 use dilla_client::Area;
+use dilla_client::state::messages::Reaction;
 use dilla_client::state::{AppState, CommunityId, Member, TimelineItem, TimelineItemState, UserId};
 use dilla_desktop_ui::a11y::{Accessible, Role};
 use dilla_desktop_ui::components::reactions::{
@@ -37,6 +38,7 @@ use gpui::{
 
 use self::emoji::{chip_display, reaction_name};
 use self::picker::Target;
+use super::timeline;
 use crate::slots::{Extra, MessageAction, SlotCx};
 use crate::strings::{t, tf};
 use crate::{tracked_box, tracked_focus};
@@ -143,37 +145,109 @@ fn column_of(log: f32) -> f32 {
     log - CONTENT_X - ROW_RIGHT
 }
 
-fn display_name(members: &[Member], user: UserId) -> Option<&str> {
-    members.iter().find(|m| m.user_id == user).map(|m| {
-        if m.display.is_empty() {
-            m.username.as_str()
-        } else {
-            m.display.as_str()
-        }
-    })
-}
-
 fn members_of(state: &AppState, community: Option<CommunityId>) -> &[Member] {
     community
         .and_then(|c| state.members.get(&c))
         .map_or(&[], Vec::as_slice)
 }
 
-/// The tooltip over a chip: its emoji, the sentence `{name}, {count}` (the web's only reaction sentence) and the faces of
-/// the reactors the client knows by name.
-fn chip_tooltip(
-    item: &TimelineItem,
-    chip: &Chip,
-    ctx: &SlotCx,
-) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
-    let who = ctx.state.reactions.who(&item.key, &chip.emoji);
-    let members = members_of(&ctx.state, ctx.community);
-    let names: Vec<SharedString> = who
+/// How many names a sentence lists before it says "and n others" (the core sends at most this many reactors).
+const NAMED: usize = 3;
+
+/// The names the tooltip's sentence and the chip's name use for a reaction's `reactors` (the viewer first, as the core
+/// sends them): the viewer is "You", the others are named as the timeline names them. Names are drawn, never logged.
+fn reactor_names(state: &AppState, members: &[Member], reactors: &[UserId]) -> Vec<String> {
+    reactors
         .iter()
-        .filter_map(|u| display_name(members, *u))
-        .map(|n| SharedString::from(n.to_owned()))
+        .take(NAMED)
+        .map(|u| {
+            if state.account.user_id == Some(*u) {
+                t("shell.message.reactorYou").to_owned()
+            } else {
+                timeline::user_name(state, members, *u)
+            }
+        })
+        .collect()
+}
+
+/// "Mira", "Mira and Ana", "Mira, Ana and Kim" or, when `count` is more than the names shown, "Mira, Ana and 3 others".
+pub(crate) fn reactor_phrase(names: &[String], count: u32) -> String {
+    let n = |i: usize| names.get(i).map_or("", String::as_str);
+    match names.len().min(NAMED) {
+        0 => String::new(),
+        1 => tf("shell.message.reactors.one", &[("a", n(0))]),
+        2 => tf("shell.message.reactors.two", &[("a", n(0)), ("b", n(1))]),
+        _ if count as usize > NAMED => tf(
+            "shell.message.reactors.many",
+            &[
+                ("a", n(0)),
+                ("b", n(1)),
+                ("n", (count - 2).to_string().as_str()),
+            ],
+        ),
+        _ => tf(
+            "shell.message.reactors.three",
+            &[("a", n(0)), ("b", n(1)), ("c", n(2))],
+        ),
+    }
+}
+
+/// The tooltip's sentence: "You and Mira reacted with 👍".
+fn reacted_with(who: &str, display: &str) -> String {
+    tf(
+        "shell.message.reactedWith",
+        &[("who", who), ("emoji", display)],
+    )
+}
+
+/// A chip's accessible name: the emoji's spoken name, the count and who reacted ("thumbs up, 5 reactions, Mira, Ana and
+/// 3 others"). With nobody known by name it is the plain `{name}, {count}`.
+fn chip_name(emoji: &str, count: u32, who: &str) -> String {
+    let name = reaction_name(emoji);
+    let count_text = count.to_string();
+    if who.is_empty() {
+        tf(
+            "shell.message.reaction",
+            &[("name", name.as_str()), ("count", count_text.as_str())],
+        )
+    } else if count == 1 {
+        tf(
+            "shell.message.reactionWho.one",
+            &[("name", name.as_str()), ("who", who)],
+        )
+    } else {
+        tf(
+            "shell.message.reactionWho.n",
+            &[
+                ("name", name.as_str()),
+                ("count", count_text.as_str()),
+                ("who", who),
+            ],
+        )
+    }
+}
+
+/// A chip's who-reacted tooltip, as the hover and the keyboard focus both build it.
+type TipBuilder = Rc<dyn Fn(&mut Window, &mut App) -> gpui::AnyView>;
+
+/// The tooltip over a chip: its emoji, the sentence "{who} reacted with {emoji}" (the chip's own name when nobody is known
+/// by name) and the faces of the reactors, at most three.
+fn chip_tooltip(r: &Reaction, chip: &Chip, ctx: &SlotCx) -> TipBuilder {
+    let members = members_of(&ctx.state, ctx.community);
+    let names = reactor_names(&ctx.state, members, &r.reactors);
+    let text = if names.is_empty() {
+        chip.name.to_string()
+    } else {
+        reacted_with(&reactor_phrase(&names, r.count), &chip.display)
+    };
+    // The faces carry the person's own name (their initials), the viewer's too, not "You".
+    let faces: Vec<SharedString> = r
+        .reactors
+        .iter()
+        .take(NAMED)
+        .map(|u| SharedString::from(timeline::user_name(&ctx.state, members, *u)))
         .collect();
-    reaction_tooltip(chip.display.clone(), chip.name.clone(), names)
+    Rc::new(reaction_tooltip(chip.display.clone(), text, faces))
 }
 
 /// The reaction bar under a message, with its height, and the open grid of this message.
@@ -207,19 +281,16 @@ pub fn reaction_bar(
     let chips: Vec<Chip> = item
         .reactions
         .iter()
-        .map(|r| Chip {
-            display: chip_display(&r.emoji).into(),
-            count: r.count,
-            mine: r.mine,
-            name: tf(
-                "shell.message.reaction",
-                &[
-                    ("name", reaction_name(&r.emoji).as_str()),
-                    ("count", r.count.to_string().as_str()),
-                ],
-            )
-            .into(),
-            emoji: r.emoji.clone().into(),
+        .map(|r| {
+            let members = members_of(&ctx.state, ctx.community);
+            let who = reactor_phrase(&reactor_names(&ctx.state, members, &r.reactors), r.count);
+            Chip {
+                display: chip_display(&r.emoji).into(),
+                count: r.count,
+                mine: r.mine,
+                name: chip_name(&r.emoji, r.count, &who).into(),
+                emoji: r.emoji.clone().into(),
+            }
         })
         .collect();
 
@@ -243,10 +314,14 @@ pub fn reaction_bar(
     // The timeline places the extras under the row's attachments slot, so the chips start right here.
     let mut column = div().relative().w(px(width.max(0.0)));
     if !chips.is_empty() {
-        let tooltips: Vec<_> = chips.iter().map(|c| chip_tooltip(item, c, ctx)).collect();
-        let tooltips = Rc::new(std::cell::RefCell::new(
-            tooltips.into_iter().map(Some).collect::<Vec<_>>(),
-        ));
+        let tooltips: Rc<Vec<TipBuilder>> = Rc::new(
+            item.reactions
+                .iter()
+                .zip(&chips)
+                .map(|(r, c)| chip_tooltip(r, c, ctx))
+                .collect(),
+        );
+        let focus_tips = tooltips.clone();
         let (toggle_ctx, add_ctx) = (ctx.clone(), ctx.clone());
         let (toggle_key, add_key) = (key.clone(), key.clone());
         let id_key = key.clone();
@@ -257,6 +332,8 @@ pub fn reaction_bar(
             chips,
         )
         .scope(scope)
+        // WCAG 1.4.13: a chip the keyboard reaches shows the tooltip the pointer shows.
+        .focus_tooltip(Rc::new(move |i, window, cx| focus_tips[i](window, cx)))
         .on_toggle(move |emoji, _window, _cx| picker::toggle(&toggle_ctx, &toggle_key, emoji))
         .on_add(move |window, cx| {
             let back = window.focused(cx);
@@ -273,12 +350,12 @@ pub fn reaction_bar(
         })
         .decorate(Rc::new(move |slot, handle, element| match slot {
             Slot::Chip(i) => {
-                let tip = tooltips.borrow_mut().get_mut(i).and_then(Option::take);
+                let tip = tooltips.get(i).cloned();
                 let tracked = tag(format!("reaction-{id_key}-{i}"), handle, element);
                 let wrapper = div().id(SharedString::from(format!("reaction-tip-{id_key}-{i}")));
                 match tip {
                     Some(tip) => wrapper
-                        .tooltip(tip)
+                        .tooltip(move |window, cx| tip(window, cx))
                         .tooltip_show_delay(SHOW_DELAY)
                         .child(tracked)
                         .into_any_element(),
@@ -478,6 +555,76 @@ mod tests {
             mention: false,
             actions: Vec::new(),
         }
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|n| (*n).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_phrase_names_one_two_three_and_more() {
+        assert_eq!(reactor_phrase(&names(&["Mira"]), 1), "Mira");
+        assert_eq!(reactor_phrase(&names(&["Mira", "Ana"]), 2), "Mira and Ana");
+        assert_eq!(
+            reactor_phrase(&names(&["Mira", "Ana", "Kim"]), 3),
+            "Mira, Ana and Kim"
+        );
+        assert_eq!(
+            reactor_phrase(&names(&["Mira", "Ana", "Kim"]), 5),
+            "Mira, Ana and 3 others"
+        );
+        assert_eq!(reactor_phrase(&[], 4), "");
+    }
+
+    #[test]
+    fn you_come_first_when_you_reacted() {
+        let you = t("shell.message.reactorYou");
+        assert_eq!(you, "You");
+        let phrase = reactor_phrase(&[you.to_owned(), "Mira".to_owned()], 2);
+        assert_eq!(reacted_with(&phrase, "👍"), "You and Mira reacted with 👍");
+    }
+
+    #[test]
+    fn the_chip_is_named_with_its_reactors() {
+        let phrase = reactor_phrase(&names(&["Mira", "Ana", "Kim"]), 5);
+        assert_eq!(
+            chip_name("👍", 5, &phrase),
+            format!(
+                "{}, 5 reactions, Mira, Ana and 3 others",
+                reaction_name("👍")
+            )
+        );
+        assert_eq!(
+            chip_name("👍", 1, "Mira"),
+            format!("{}, 1 reaction, Mira", reaction_name("👍"))
+        );
+        // Nobody known by name: the chip keeps its old name.
+        assert_eq!(
+            chip_name("👍", 2, ""),
+            format!("{}, 2", reaction_name("👍"))
+        );
+    }
+
+    /// The row is the one source of reactors: the viewer is named "You", the others as the timeline names them, and an
+    /// unknown id falls back to its short hex (never an empty name).
+    #[test]
+    fn reactors_are_named_from_the_row() {
+        let (me, mira, stranger) = (UserId([1; 16]), UserId([2; 16]), UserId([3; 16]));
+        let mut state = AppState::default();
+        state.account.user_id = Some(me);
+        let members = vec![Member {
+            user_id: mira,
+            username: "mira".into(),
+            display: "Mira".into(),
+            kind: 0,
+            role_ids: Vec::new(),
+            status_msg: String::new(),
+            bio: String::new(),
+        }];
+        let got = reactor_names(&state, &members, &[me, mira, stranger]);
+        assert_eq!(got[0], "You");
+        assert_eq!(got[1], "Mira");
+        assert_eq!(got[2], stranger.hex()[..8]);
     }
 
     #[test]

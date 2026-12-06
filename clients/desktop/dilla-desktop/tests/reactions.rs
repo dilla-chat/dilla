@@ -61,6 +61,45 @@ fn parity_reactions_bar_b() {
     );
 }
 
+/// A GPUI-only reference (`native/reactions-who-reacted`, who-reacted spec): the keyboard has focused the first chip of
+/// Björn's message, which five people reacted to (the viewer among them), and its tooltip names three of them: "You, Sven
+/// and 3 others reacted with 👍". The tooltip shows after the real 400 ms show delay, so the frame waits for its sentence.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "no macOS limit measured yet for the emoji screens (Linux: [linux_screens] in tolerance.toml)"
+)]
+fn parity_reactions_who_reacted() {
+    let report = dilla_parity::screen::assert_native_screen_focused(
+        &fixture("who-reacted"),
+        "reactions-who-reacted",
+        |app| {
+            app.wait_for("reaction-m1-0", Duration::from_secs(30));
+            app.rest();
+            let mut tabs = 0;
+            while app.focused().as_deref() != Some("reaction-m1-0") {
+                assert!(tabs < 80, "Tab never reached the first chip");
+                app.press("tab");
+                app.wait_idle();
+                tabs += 1;
+            }
+            // The session runs on a fake clock: the tooltip shows once the show delay has passed on it.
+            app.advance(400);
+            app.wait_idle();
+            assert!(
+                app.text_lines().iter().any(|l| l.text.contains("others")),
+                "the focused chip shows its tooltip"
+            );
+        },
+    )
+    .unwrap_or_else(|e| panic!("native/reactions-who-reacted differs from its golden shot: {e}"));
+    eprintln!(
+        "native/reactions-who-reacted: {} text lines, chrome {:.4}%",
+        report.text_lines, report.chrome_pct
+    );
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 #[cfg_attr(
@@ -114,6 +153,18 @@ fn press(cx: &mut VisualTestContext, key: &'static str) {
     cx.run_until_parked();
 }
 
+/// The focus tooltip the bar's host builds for chip `.0`: a box the test finds by its selector.
+struct TestTip(usize);
+
+impl Render for TestTip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let i = self.0;
+        div()
+            .size_full()
+            .debug_selector(move || format!("focus-tip-{i}"))
+    }
+}
+
 struct BarHost {
     tabbable: bool,
     toggled: Vec<String>,
@@ -144,6 +195,7 @@ impl Render for BarHost {
                     vec![chip("👍", 3, true), chip("🎉", 1, false)],
                 )
                 .tabbable(self.tabbable)
+                .focus_tooltip(std::rc::Rc::new(|i, _, cx| cx.new(|_| TestTip(i)).into()))
                 .on_toggle(move |emoji, _, cx| {
                     toggle.update(cx, |h, _| h.toggled.push(emoji.to_owned()));
                 })
@@ -197,6 +249,50 @@ fn keyboard_reactions_chip_enter_toggles_and_arrows_roam(cx: &mut TestAppContext
     press(cx, "home");
     press(cx, "enter");
     assert_eq!(host.read_with(cx, |h, _| h.toggled.len()), 4, "Home");
+}
+
+/// WCAG 1.4.13: a chip the keyboard reaches shows its tooltip once the show delay has passed (the executor's clock, no
+/// sleep), the focus moving on hides it, and Escape dismisses it.
+#[gpui::test]
+fn focusing_a_chip_shows_its_tooltip(cx: &mut TestAppContext) {
+    use dilla_desktop_ui::components::tooltip::SHOW_DELAY;
+    let (_host, cx) = bar_host(cx, true);
+    let draw = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    cx.simulate_keystrokes("tab");
+    draw(cx);
+    assert!(
+        cx.debug_bounds("focus-tip-0").is_none(),
+        "not before the show delay"
+    );
+    cx.executor().advance_clock(SHOW_DELAY);
+    draw(cx);
+    assert!(
+        cx.debug_bounds("focus-tip-0").is_some(),
+        "chip 0 shows its tooltip"
+    );
+    assert!(cx.debug_bounds("focus-tip-1").is_none(), "and only chip 0");
+    // Escape dismisses it, and the tooltip stays gone while the focus stays.
+    press(cx, "escape");
+    draw(cx);
+    assert!(cx.debug_bounds("focus-tip-0").is_none(), "Escape dismisses");
+    cx.executor().advance_clock(SHOW_DELAY);
+    draw(cx);
+    assert!(cx.debug_bounds("focus-tip-0").is_none(), "it stays gone");
+    // The next chip gets its own.
+    press(cx, "right");
+    cx.executor().advance_clock(SHOW_DELAY);
+    draw(cx);
+    assert!(
+        cx.debug_bounds("focus-tip-1").is_some(),
+        "chip 1 shows its own"
+    );
+    assert!(
+        cx.debug_bounds("focus-tip-0").is_none(),
+        "chip 0's is gone with its focus"
+    );
 }
 
 /// A row that is not the active one has no tab stop: Tab leaves the bar alone.

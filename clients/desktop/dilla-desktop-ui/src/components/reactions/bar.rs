@@ -10,9 +10,11 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, AnyView, App, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
+
+use super::super::tooltip::{Placement, SHOW_DELAY, tip_layer};
 
 use crate::a11y::{Accessible, Role};
 use crate::icon::Icon;
@@ -97,6 +99,17 @@ pub enum Slot {
 pub type Decorate = Rc<dyn Fn(Slot, &gpui::FocusHandle, AnyElement) -> AnyElement>;
 type OnToggle = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 type OnAdd = Rc<dyn Fn(&mut Window, &mut App)>;
+/// Builds the tooltip of chip `i` (see [`ReactionBar::focus_tooltip`]).
+pub type FocusTip = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyView>;
+
+/// Whether one chip's focus tooltip is waiting, shown or dismissed. It lives while the chip holds the focus.
+#[derive(Default)]
+struct FocusTipState {
+    /// The chip has held the focus since it last lost it: one tooltip per focus, so Escape keeps it dismissed.
+    armed: bool,
+    shown: bool,
+    timer: Option<Task<()>>,
+}
 
 #[derive(IntoElement)]
 pub struct ReactionBar {
@@ -109,6 +122,7 @@ pub struct ReactionBar {
     on_toggle: Option<OnToggle>,
     on_add: Option<OnAdd>,
     decorate: Option<Decorate>,
+    focus_tip: Option<FocusTip>,
     /// The log the bar is drawn in ([`crate::motion::scope`]): its chips' pops are remembered under it.
     scope: SharedString,
 }
@@ -135,6 +149,7 @@ impl ReactionBar {
             on_toggle: None,
             on_add: None,
             decorate: None,
+            focus_tip: None,
             scope: SharedString::default(),
         }
     }
@@ -172,10 +187,49 @@ impl ReactionBar {
         self
     }
 
+    /// WCAG 1.4.13: a chip the keyboard focuses shows the tooltip `f` builds for it, [`SHOW_DELAY`] after the focus
+    /// arrives, above the chip; Escape dismisses it and the focus moving on hides it. A click's focus shows none (the
+    /// pointer's own tooltip is the hover's).
+    pub fn focus_tooltip(mut self, f: FocusTip) -> Self {
+        self.focus_tip = Some(f);
+        self
+    }
+
     /// The label of the group.
     pub fn label(&self) -> &SharedString {
         &self.label
     }
+}
+
+/// Moves one chip's focus tooltip along with the chip's focus and says whether it is shown. Focus the keyboard brought
+/// starts the [`SHOW_DELAY`] timer; focus lost resets everything. One tooltip per focus: once dismissed it stays so.
+fn track_focus_tip(
+    state: &Entity<FocusTipState>,
+    focused: bool,
+    window: &Window,
+    cx: &mut App,
+) -> bool {
+    let keyboard = window.last_input_was_keyboard();
+    state.update(cx, |st, cx| {
+        if focused {
+            if !st.armed {
+                st.armed = true;
+                if keyboard {
+                    st.timer = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(SHOW_DELAY).await;
+                        let _ = this.update(cx, |st, cx| {
+                            st.timer = None;
+                            st.shown = true;
+                            cx.notify();
+                        });
+                    }));
+                }
+            }
+        } else if st.armed || st.shown {
+            *st = FocusTipState::default();
+        }
+        st.shown
+    })
 }
 
 fn chip_view(
@@ -265,6 +319,7 @@ impl RenderOnce for ReactionBar {
         // ReactionBar.css:6: a chip pops in (`d-pop` over `--duration-slow`, `ease`) when its reaction first appears. The bar
         // is drawn inside a message row, which the log stops drawing off screen, so the pop is remembered by key.
         let mut popping = false;
+        let mut tip_states: Vec<Entity<FocusTipState>> = Vec::new();
         // (A reaction taken down is a chip gone: the screen forgets its pop, so it pops again when it returns.)
         let pop_prefix = pop_prefix(&self.scope, &self.id);
         for (i, chip) in self.chips.iter().enumerate() {
@@ -292,6 +347,29 @@ impl RenderOnce for ReactionBar {
                 )
                 .into_any_element(),
                 None => build(crate::motion::Pop::Rest),
+            };
+            let view = match &self.focus_tip {
+                Some(build) => {
+                    let state = window.use_keyed_state(
+                        (self.id.clone(), format!("focus-tip-{i}")),
+                        cx,
+                        |_, _| FocusTipState::default(),
+                    );
+                    let shown = track_focus_tip(&state, handles[i].is_focused(window), window, cx);
+                    tip_states.push(state);
+                    if shown {
+                        // The wrapper's bounds are the chip's: the layer covers it and draws the tip above.
+                        div()
+                            .relative()
+                            .flex_none()
+                            .child(view)
+                            .child(tip_layer(build(i, window, cx), Placement::Top))
+                            .into_any_element()
+                    } else {
+                        view
+                    }
+                }
+                None => view,
             };
             row = row.child(match &self.decorate {
                 Some(d) => d(Slot::Chip(i), &handles[i], view),
@@ -344,6 +422,18 @@ impl RenderOnce for ReactionBar {
         row.on_key_down(move |event, window, cx| {
             let from = key_handles.iter().position(|h| h.is_focused(window));
             let Some(from) = from else { return };
+            // Escape dismisses a shown focus tooltip (WCAG 1.4.13) and goes no further.
+            if event.keystroke.key == "escape"
+                && let Some(state) = tip_states.get(from)
+                && state.read(cx).shown
+            {
+                state.update(cx, |st, cx| {
+                    st.shown = false;
+                    cx.notify();
+                });
+                cx.stop_propagation();
+                return;
+            }
             if let Some(next) =
                 (Roving::Radio { both: false }).next(&event.keystroke, from, key_handles.len())
             {

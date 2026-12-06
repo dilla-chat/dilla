@@ -348,6 +348,12 @@ impl Driver {
         self.expect_ok(&format!("scroll {id} {dy}"));
     }
 
+    /// Moves the app's clock on by `ms` milliseconds (at most a minute): the session runs on a fake clock, so a timer, such
+    /// as a tooltip's show delay, runs only when this says so.
+    pub fn advance(&mut self, ms: u64) {
+        self.expect_ok(&format!("advance {ms}"));
+    }
+
     /// What the web shooter does before its frame: the pointer to the window's corner, off any content, and the focus
     /// cleared.
     pub fn rest(&mut self) {
