@@ -39,15 +39,14 @@ Invites
 Has no effect in channels the host cannot read in this version.
 Bot
 Read message history
-Open the files sent in a channel. Messages sent before someone	joins a channel are never shown to them, whatever their roles.
+Open the files sent in a channel. Messages from before someone	joined reach them only if a member’s device shares them, within the	channel’s history setting.
 Music
-Create invites
 Channels
-Make invite links to the server.
+Share history
+Their devices can send a channel’s history to new members.
 GIFs
-MODERATION
+Create invites
 Members
-Manage channels
-Create, edit and move channels
+Make invite links to the server.
 Self-service roles
-Kick members
+MODERATION

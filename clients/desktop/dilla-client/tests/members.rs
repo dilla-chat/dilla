@@ -91,6 +91,26 @@ fn perm_pins_all_27_bits_of_perm_go_and_the_vector_file() {
     );
 }
 
+/// Part C wave 4 fix round 1 (Jonas): Share history sits directly below Read message history, in the same group, in
+/// the role editor and in both channel permission grids.
+#[test]
+fn share_history_sits_directly_below_read_history() {
+    let below = |keys: &[PermKey]| {
+        keys.windows(2)
+            .any(|w| w == [PermKey::History, PermKey::ShareHistory])
+    };
+    assert!(ROLE_PERM_GROUPS.iter().any(|g| below(g.1)), "role editor");
+    assert!(perm::PERM_GROUPS.iter().any(|g| below(g.1)), "channel grid");
+    let grid = dilla_client::features::server_admin::PERM_GROUPS;
+    assert!(
+        grid.iter().any(|g| g
+            .1
+            .windows(2)
+            .any(|w| w[0].0 == "history" && w[1].0 == "shareHistory")),
+        "server settings channel grid"
+    );
+}
+
 #[test]
 fn perm_keys_and_role_groups_cover_all_27_bits_once() {
     let mut all = 0;

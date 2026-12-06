@@ -1252,7 +1252,7 @@ pub static STRINGS: [(&str, &str); 2366] = [
     ("perm.group.text", "Text"),
     ("perm.group.voice", "Voice"),
     ("perm.history", "Read message history"),
-    ("perm.history.hint", "Open the files sent in a channel. Messages sent before someone joins a channel are never shown to them, whatever their roles."),
+    ("perm.history.hint", "Open the files sent in a channel. Messages from before someone joined reach them only if a member’s device shares them, within the channel’s history setting."),
     ("perm.inherit", "Default"),
     ("perm.invite", "Create invites"),
     ("perm.invite.hint", "Make invite links to the server."),

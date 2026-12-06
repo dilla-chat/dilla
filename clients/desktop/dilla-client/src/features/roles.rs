@@ -222,11 +222,12 @@ pub mod perm {
                 K::Attach,
                 K::React,
                 K::History,
+                // Part C wave 4: directly below Read message history, as in the role editor.
+                K::ShareHistory,
                 K::Pin,
                 K::Everyone,
                 K::ManageMessages,
                 K::Slowmode,
-                K::ShareHistory,
             ],
         ),
         (

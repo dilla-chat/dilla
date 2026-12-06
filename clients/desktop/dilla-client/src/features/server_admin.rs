@@ -562,12 +562,13 @@ pub const PERM_GROUPS: [(&str, &[(&str, u32)]); 5] = [
             ("attach", perm::ATTACH_FILES),
             ("react", perm::ADD_REACTIONS),
             ("history", perm::READ_HISTORY),
+            // Part C wave 4: channel-scoped (perm.go `PermShareHistory`), so an overwrite grants or denies it here;
+            // directly below Read message history, as in the role editor.
+            ("shareHistory", perm::SHARE_HISTORY),
             ("pin", perm::PIN_MESSAGES),
             ("everyone", perm::MENTION_EVERYONE),
             ("manageMessages", perm::MANAGE_MESSAGES),
             ("slowmode", perm::BYPASS_SLOWMODE),
-            // Part C wave 4: channel-scoped (perm.go `PermShareHistory`), so an overwrite grants or denies it here.
-            ("shareHistory", perm::SHARE_HISTORY),
         ],
     ),
     (

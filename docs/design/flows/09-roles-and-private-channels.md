@@ -174,7 +174,7 @@ All are polite, through the announcer inside settings while the workspace is ope
 - `perm.react='Add reactions'`
 - `perm.react.hint='Has no effect in channels the host cannot read in this version.'`
 - `perm.history='Read message history'`
-- `perm.history.hint='Open the files sent in a channel. Messages sent before someone joins a channel are never shown to them, whatever their roles.'`
+- `perm.history.hint='Open the files sent in a channel. Messages from before someone joined reach them only if a member’s device shares them, within the channel’s history setting.'`
 - `perm.connect='Connect'`
 - `perm.connect.hint='Join voice channels'`
 - `perm.speak='Speak'`

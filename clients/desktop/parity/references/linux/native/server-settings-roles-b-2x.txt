@@ -59,21 +59,22 @@ role number 04
 1
 Read message history
 Self-service roles
-Open the files sent in a channel. Messages sent before someone	joins a channel are never shown to them, whatever their roles.
+Open the files sent in a channel. Messages from before someone	joined reach them only if a member’s device shares them, within the	channel’s history setting.
 role number 03
 1
 Bans
-Create invites
 role number 02
 1
-Make invite links to the server.
+Share history
 Ownership / Leave
+Their devices can send a channel’s history to new members.
 role number 01
-MODERATION
+1
+Create invites
 New role
+Make invite links to the server.
+MODERATION
 Manage channels
 Create, edit and move channels
 Kick members
 Remove members whose highest role is below theirs. They can come	back with an invite.
-Ban members
-Remove members whose highest role is below theirs, and keep them	out.
