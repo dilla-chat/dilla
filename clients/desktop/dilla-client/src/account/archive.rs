@@ -10,9 +10,9 @@
 //!    never merged: this device rewrites its held list over it (a restage). Any other refusal stops the pass: nothing
 //!    is ever written over a copy this device could not open.
 //! 2. At most one chunk a tick, and only when one is due (ruling R59, protocol/06 § Archive): 1 MiB ([`MAX_PLAIN`]) of
-//!    new entries waits (`archive_pending_bytes`), or [`DAY`] passed since this device's last chunk upload (before the
-//!    first, since the writer first saw a new entry). That time is kept in the data directory ([`WRITER_FILE`]), so a
-//!    restart does not reset it. A due chunk: `archive_chunk_build` (at most [`MAX_PLAIN`] of entries),
+//!    new entries waits (`archive_pending_bytes`), or [`DAY`] passed since the writer first saw a new entry after its
+//!    previous upload (ruling R62: the instance learns when activity resumed only to the day). That time is kept in
+//!    the data directory ([`WRITER_FILE`]), so a restart does not reset it. A due chunk: `archive_chunk_build` (at most [`MAX_PLAIN`] of entries),
 //!    `PUT /v1/backups/2/{seq}`.
 //! 3. The manifest with the chunk added (the held list, every other device's entries as held), sealed at the served
 //!    version + 1 and written under compare-and-swap. On a `409` the newer copy is fetched and opened, then the list is
@@ -92,8 +92,8 @@ pub const MANIFEST: u8 = 3;
 pub const CHUNK: u8 = 2;
 /// The marker of an owed restore, in the instance's data directory.
 pub const RESTORE_MARKER: &str = "archive-restore";
-/// The writer's last chunk upload (or, before the first, when it first saw a new entry), in Unix seconds as decimal
-/// text, in the instance's data directory (ruling R59).
+/// When the writer first saw a new entry after its previous upload, in Unix seconds as decimal text, in the instance's
+/// data directory (rulings R59 and R62); absent while nothing new waits.
 pub const WRITER_FILE: &str = "archive-writer";
 /// A chunk is due once this long passed since the last (ruling R59, protocol/06 § Archive).
 pub const DAY: u64 = 24 * 60 * 60;
@@ -373,7 +373,7 @@ pub struct Writer {
     cadence: Arc<Cadence>,
     /// Where [`Writer::since`] is kept ([`WRITER_FILE`]); `None` keeps it in memory only.
     since_path: Option<PathBuf>,
-    /// The last chunk upload, or when the first new entry was seen before any (Unix seconds).
+    /// When the first new entry after the previous upload was seen (Unix seconds); `None` until one is.
     since: Option<u64>,
     /// The orphan sweep is owed (at the start, and after a delete that failed).
     sweep: bool,
@@ -466,17 +466,25 @@ impl Writer {
         self.stopped = Some(code.to_owned());
     }
 
-    fn note_since(&mut self, secs: u64) {
-        self.since = Some(secs);
-        if let Some(path) = &self.since_path
-            && let Err(e) = write_since(path, secs)
-        {
+    fn note_since(&mut self, secs: Option<u64>) {
+        self.since = secs;
+        let Some(path) = &self.since_path else {
+            return;
+        };
+        let kept = match secs {
+            Some(secs) => write_since(path, secs),
+            None => match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            },
+        };
+        if let Err(e) = kept {
             log::warn!("archive: the writer's time was not kept ({})", e.kind());
         }
     }
 
-    /// Ruling R59: a chunk is due once [`MAX_PLAIN`] of new entries waits, or [`DAY`] passed since the last upload
-    /// (before the first, since the first new entry was seen).
+    /// Rulings R59 and R62: a chunk is due once [`MAX_PLAIN`] of new entries waits, or [`DAY`] passed since the first
+    /// new entry this writer saw after its previous upload (so the instance learns activity only to the day).
     async fn due(&mut self) -> Result<bool, String> {
         let pending = core(&self.core, |c| c.archive_pending_bytes()).await?;
         if pending == 0 {
@@ -486,7 +494,7 @@ impl Writer {
         let since = match self.since {
             Some(s) => s,
             None => {
-                self.note_since(now);
+                self.note_since(Some(now));
                 now
             }
         };
@@ -762,8 +770,8 @@ impl Writer {
                         core(&self.core, move |c| c.archive_chunk_uploaded(seq)).await?;
                         self.chunk = None;
                         self.quota_dropped = false;
-                        let now = self.cadence.now();
-                        self.note_since(now);
+                        // R62: the next day counts from the next new entry, not from this upload.
+                        self.note_since(None);
                         self.report.send_modify(|r| r.chunks += 1);
                     }
                     return Ok(());
@@ -805,6 +813,18 @@ impl Writer {
             self.stop(E_STORAGE_FULL);
             return Ok(());
         };
+        // The drop seals at the served version + 1, which only the restage and rollback bounds may allow: over a copy
+        // this device cannot take, or one below its floor, nothing is dropped and the writer stops (as when it cannot
+        // make room).
+        let floor = held(&self.core).await?.map(|h| h.0);
+        let version = self.served.unwrap_or(0).saturating_add(1);
+        if self.rewrite || floor.is_some_and(|f| version <= f) {
+            log::warn!(
+                "archive: over the archive quota over a manifest this device cannot write over"
+            );
+            self.stop(E_STORAGE_FULL);
+            return Ok(());
+        }
         let index = self.port.index().await.map_err(|e| api_code(&e))?;
         let orphaned = self.sweep_orphans(&index).await?;
         let need = used
@@ -857,7 +877,6 @@ impl Writer {
             .filter(|c| !drop.iter().any(|d| (d.0, d.1) == (c.0, c.1)))
             .collect();
         let chunks = encode_chunks(&kept);
-        let version = self.served.unwrap_or(0).saturating_add(1);
         let stored = match core(&self.core, move |c| {
             c.archive_manifest_seal(&chunks, version)
         })
@@ -1470,9 +1489,14 @@ mod tests {
         let due = r.tick().await;
         assert_eq!((due.chunks, due.failed.clone()), (1, None), "{due:?}");
         assert_eq!(r.own_listed(), vec![1]);
+        // Ruling R62: after a long idle gap, one new entry still waits a day from when it was first seen, never from
+        // the last upload (which would tell the instance when activity resumed).
+        r.cadence.skip(5 * DAY);
+        assert_eq!(r.tick().await.chunks, 1, "idle: nothing waits");
         add_row(&r.conn, 3, 200);
+        assert_eq!(r.tick().await.chunks, 1, "a day from the first new entry");
         r.cadence.skip(DAY - 60);
-        assert_eq!(r.tick().await.chunks, 1, "a day from the last upload");
+        assert_eq!(r.tick().await.chunks, 1);
         r.cadence.skip(60);
         assert_eq!(r.tick().await.chunks, 2);
     }
@@ -1535,6 +1559,51 @@ mod tests {
         let again = r.tick().await;
         assert_eq!((again.passes, again.failed), (2, None));
         assert_eq!(r.fake.s().chunk_puts, 1, "stopped: no further chunk");
+    }
+
+    /// A `507` while the served copy is one this device cannot take, or below its floor, stops the writer with nothing
+    /// dropped: the quota path never seals at a served version the restage and rollback bounds would refuse.
+    async fn a_507_over_an_unsafe_served_copy(refused: bool) {
+        let mut r = rig();
+        r.cadence.set_flush(true);
+        add_row(&r.conn, 1, 100);
+        assert_eq!(r.tick().await.chunks, 1);
+        let served = if refused { 1 + MAX_ROLLBACK + 1 } else { 0 };
+        {
+            let mut s = r.fake.s();
+            let object = s.manifest.as_ref().unwrap().object.clone();
+            s.manifest = Some(Versioned {
+                object,
+                version: served,
+            });
+            s.quota = Some(s.used() + 10);
+        }
+        r.writer.served = Some(served);
+        r.writer.rewrite = refused;
+        r.writer.fresh = true;
+        let puts = r.fake.s().manifest_puts;
+        // A chunk the size of the first: dropping the first would make room.
+        add_row(&r.conn, 2, 100);
+        let full = r.tick().await;
+        assert_eq!(
+            (full.stopped.as_deref(), full.dropped),
+            (Some(E_STORAGE_FULL), 0),
+            "{full:?}"
+        );
+        assert_eq!(r.fake.s().manifest_puts, puts, "no manifest written");
+        assert_eq!(r.own_listed(), vec![1], "no chunk dropped");
+        let device = r.fake.device;
+        assert!(r.fake.s().chunks.contains_key(&(device, 1)));
+    }
+
+    #[tokio::test]
+    async fn a_507_over_a_copy_past_one_rollback_episode_drops_nothing() {
+        a_507_over_an_unsafe_served_copy(true).await;
+    }
+
+    #[tokio::test]
+    async fn a_507_over_a_copy_below_the_floor_drops_nothing() {
+        a_507_over_an_unsafe_served_copy(false).await;
     }
 
     /// Ruling R60: with too few of this device's chunks to make room, the writer stops with nothing dropped; and a

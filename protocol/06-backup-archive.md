@@ -452,6 +452,7 @@ version has no successor, is kept and nothing is written. A storage fault readin
 the revocation and changes nothing.
 
 A device uploads a chunk when it has 1 MiB of new entries or after 24 hours, whichever is first.
+The 24 hours count from the first new entry after the device's previous upload.
 
 ## Restore
 
