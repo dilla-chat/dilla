@@ -410,3 +410,26 @@ fn a_focused_link_in_a_hidden_column_scrolls_into_view(cx: &mut TestAppContext) 
         "the focused link is inside the box: {seen:?} in {table:?}"
     );
 }
+
+/// A focused link is scrolled to once, when the focus arrives: a pointer scroll afterwards does not snap back.
+#[gpui::test]
+fn a_pointer_scroll_is_not_undone_while_the_link_keeps_the_focus(cx: &mut TestAppContext) {
+    let vcx = app_of(cx, "messages/wide-table");
+    tab_until(vcx, |vcx| focused_link(vcx, "m1") == Some(0));
+    let revealed = table_offset(vcx);
+    assert!(revealed < 0.0, "the link was scrolled to");
+    let table = vcx.debug_bounds("message-table-m1-0").expect("scroll box");
+    // A pointer scroll back to the start (a positive delta moves the content right).
+    vcx.simulate_event(gpui::ScrollWheelEvent {
+        position: table.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(100_000.0), gpui::px(0.0))),
+        ..Default::default()
+    });
+    vcx.run_until_parked();
+    assert_eq!(focused_link(vcx, "m1"), Some(0), "the link keeps the focus");
+    assert_eq!(
+        table_offset(vcx),
+        0.0,
+        "the table stays where the pointer left it"
+    );
+}

@@ -286,8 +286,9 @@ mod driven {
             &fixture("release-post"),
             "messages-release-post",
             |app| {
-                // The log opens at its newest message; the shot is of the top of the post.
-                // The list "Before you upgrade" opens, with the heading above it, is in view.
+                // The log opens at its newest message. Scrolled to the top of the post and then 700 px down, the shot
+                // opens mid-paragraph, in the paragraph above the "Before you upgrade" list, and shows the list's items
+                // (some wrapped onto a line that starts with a code span).
                 app.scroll("message-log", 100_000.0);
                 app.scroll("message-log", -700.0);
                 app.wait_idle();
