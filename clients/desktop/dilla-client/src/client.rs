@@ -399,6 +399,16 @@ impl SyncHooks for Hooks {
                 let _ = moderation.load(crate::state::CommunityId(community)).await;
                 Ok::<(), ClientError>(())
             }));
+            // The releases setting moved (the instance sends op 54 after its PUT commits): read it again.
+            let reading = inner.clone();
+            drop(inner.spawn(async move {
+                let _ = crate::features::server_admin::reload_releases(
+                    &reading,
+                    crate::state::CommunityId(community),
+                )
+                .await;
+                Ok::<(), ClientError>(())
+            }));
         }
     }
     fn area_frame(&self, area: Area, frame: Frame) {

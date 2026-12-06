@@ -140,7 +140,8 @@ impl SettingsSource for BTreeMap<String, String> {
     }
 }
 
-/// `effectiveNotifyMode`: the channel's own value first, then its server's, then the device default. `kind` is the
+/// `effectiveNotifyMode`: the channel's own value first, then (for a server's releases channel) mentions, then its
+/// server's, then the device default. `releases`: the channel is its server's releases channel. `kind` is the
 /// channel's: 0 a community channel, 3 a DM, 4 a group DM; without a stored default a DM notifies for all and a channel
 /// for mentions.
 pub fn effective_notify_mode(
@@ -148,12 +149,17 @@ pub fn effective_notify_mode(
     channel: ChannelId,
     kind: u8,
     community: Option<CommunityId>,
+    releases: bool,
 ) -> NotifyMode {
     if let Some(mode) = src
         .get(&key_channel_mode(channel))
         .and_then(|v| NotifyMode::parse(&v))
     {
         return mode;
+    }
+    // The releases channel's own default: mentions, above the server's and the device's defaults.
+    if releases {
+        return NotifyMode::Mentions;
     }
     if let Some(mode) = community.and_then(|c| {
         src.get(&key_community_mode(c))
@@ -386,6 +392,17 @@ pub fn should_notify(
     ctx: &NotifyContext,
     src: &dyn SettingsSource,
 ) -> bool {
+    should_notify_in(notice, kind, false, ctx, src)
+}
+
+/// [`should_notify`] where `releases` says the notice's channel is its server's releases channel (default: mentions).
+pub fn should_notify_in(
+    notice: &Notice,
+    kind: u8,
+    releases: bool,
+    ctx: &NotifyContext,
+    src: &dyn SettingsSource,
+) -> bool {
     // A blocked person never notifies, whatever the mode.
     if notice.sender_user.is_some_and(|u| ctx.blocked.contains(&u)) {
         return false;
@@ -407,7 +424,7 @@ pub fn should_notify(
     if ctx.visible && ctx.on_screen == Some(notice.channel) {
         return false;
     }
-    let mode = effective_notify_mode(src, notice.channel, kind, notice.community);
+    let mode = effective_notify_mode(src, notice.channel, kind, notice.community, releases);
     if mode == NotifyMode::All {
         return true;
     }
@@ -724,7 +741,8 @@ pub fn notification_for(
     state: &AppState,
     text: &Text,
 ) -> Option<Notification> {
-    if !should_notify(notice, kind, ctx, src) {
+    let releases = state.threads.releases_channels.contains(&notice.channel);
+    if !should_notify_in(notice, kind, releases, ctx, src) {
         return None;
     }
     let channel_name = state.channel(notice.channel).map(|c| c.name.as_str());
@@ -782,7 +800,9 @@ pub fn ring_notification(
     if ring.busy || ring.quiet || is_muted(src, ring.channel, ring.community) {
         return None;
     }
-    if effective_notify_mode(src, ring.channel, ring.kind, ring.community) == NotifyMode::Nothing {
+    if effective_notify_mode(src, ring.channel, ring.kind, ring.community, false)
+        == NotifyMode::Nothing
+    {
         return None;
     }
     Some(Notification {
@@ -1297,7 +1317,7 @@ mod tests {
         };
         let from_bob = notice(GENERAL, NoticeKind::Message);
         assert_eq!(
-            effective_notify_mode(&all, GENERAL, 0, Some(COMMUNITY)),
+            effective_notify_mode(&all, GENERAL, 0, Some(COMMUNITY), false),
             NotifyMode::All
         );
         assert!(!should_notify(&from_bob, 0, &c, &all));
@@ -1312,6 +1332,38 @@ mod tests {
             ..c
         };
         assert!(should_notify(&from_bob, 0, &unblocked, &all));
+    }
+
+    /// The releases channel's own default is mentions: a device (or a server) that says everything does not make every
+    /// release note a notification.
+    #[test]
+    fn the_releases_channel_defaults_to_mentions_even_when_the_device_says_everything() {
+        let all = settings(&[(KEY_DEFAULT, "everything")]);
+        assert_eq!(
+            effective_notify_mode(&all, GENERAL, 0, Some(COMMUNITY), true),
+            NotifyMode::Mentions
+        );
+        assert_eq!(
+            effective_notify_mode(&all, GENERAL, 0, Some(COMMUNITY), false),
+            NotifyMode::All
+        );
+        let server_all = settings(&[(&key_community_mode(COMMUNITY), "all")]);
+        assert_eq!(
+            effective_notify_mode(&server_all, GENERAL, 0, Some(COMMUNITY), true),
+            NotifyMode::Mentions
+        );
+    }
+
+    #[test]
+    fn an_explicit_channel_setting_still_wins() {
+        let src = settings(&[
+            (KEY_DEFAULT, "nothing"),
+            (&key_channel_mode(GENERAL), "all"),
+        ]);
+        assert_eq!(
+            effective_notify_mode(&src, GENERAL, 0, Some(COMMUNITY), true),
+            NotifyMode::All
+        );
     }
 
     fn channel(id: ChannelId, name: &str) -> Channel {

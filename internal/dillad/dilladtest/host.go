@@ -327,6 +327,8 @@ func hostConfig(o HostOptions) *config.Config {
 	// The harness runs no TURN relay, and writes no turn.shared_secret_file for one: the call
 	// routes New mounts would otherwise read that file to mint relay credentials.
 	c.TURN.Enabled = false
+	// A host that supervises the Bot (-bot) runs one: GET …/releases reads availability from this switch.
+	c.Bot.Enabled = o.BotLaunch != nil
 	if o.ArchiveQuotaBytesPerUser > 0 {
 		c.Backups.ArchiveQuotaBytesPerUser = o.ArchiveQuotaBytesPerUser
 	}

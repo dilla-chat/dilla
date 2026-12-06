@@ -4,7 +4,7 @@
 //! Ports types.ts `ThreadState` (`thread:<channel>`), `ThreadSummary` (a `TimelineItem`'s `thread`) and the reply the
 //! composer carries. Nothing here holds key material: bodies are plaintext the core already decrypted and stored.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::{ChannelId, MessageId, TimelineItem, UserId};
 
@@ -85,11 +85,17 @@ pub struct ThreadState {
     /// What the viewer may do in a channel (the permission bits the roles area resolved, `useChannelBits`). A channel with
     /// no entry is unknown, which allows, as the web does (`bits == null`): the instance decides each request again.
     pub channel_bits: HashMap<ChannelId, u64>,
+    /// The releases channels this account can see (from `ServerAdminState::releases`): only the Bot posts there, whatever
+    /// the bits say, so the composer is closed even for the owner, whose bits are all of them.
+    pub releases_channels: HashSet<ChannelId>,
 }
 
 impl ThreadState {
     /// Whether the viewer may send in `channel`: MessageItem.tsx `canSend` (`bits == null || bits & sendMessages`).
     pub fn can_send(&self, channel: ChannelId) -> bool {
+        if self.releases_channels.contains(&channel) {
+            return false;
+        }
         self.channel_bits
             .get(&channel)
             .is_none_or(|bits| bits & SEND_MESSAGES != 0)
@@ -119,5 +125,20 @@ mod tests {
         assert!(!s.can_send(ch));
         s.channel_bits.insert(ch, 1 | SEND_MESSAGES);
         assert!(s.can_send(ch));
+    }
+
+    #[test]
+    fn the_composer_is_read_only_in_the_releases_channel_for_the_owner() {
+        let mut s = ThreadState::default();
+        let ch = ChannelId([2; 16]);
+        s.channel_bits.insert(ch, u64::MAX);
+        assert!(s.can_send(ch), "the owner's bits are all of them");
+        s.releases_channels.insert(ch);
+        assert!(
+            !s.can_send(ch),
+            "only the Bot posts in the releases channel"
+        );
+        s.channel_bits.remove(&ch);
+        assert!(!s.can_send(ch), "unknown bits do not open it either");
     }
 }

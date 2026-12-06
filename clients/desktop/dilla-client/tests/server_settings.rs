@@ -833,3 +833,215 @@ mod access {
         );
     }
 }
+
+/// Task 19: the releases channel setting (docs/superpowers/specs/2026-12-06-releases-channel-design.md), against a real
+/// dillad that runs its Bot, enabled for the community.
+mod releases {
+    use dilla_client::features::server_admin::Parent;
+    use dilla_client::state::server_admin::{ReleasesAvailability, overwrites_in};
+    use dilla_client::testing::host::bot::{cap, enable_bot};
+
+    use super::*;
+
+    async fn owner(tag: &str) -> (Host, Client, CommunityId) {
+        let host = tokio::task::spawn_blocking({
+            let tag = tag.to_owned();
+            move || dilla_client::testing::host::start_bot_host(&tag, "127.0.0.1:0")
+        })
+        .await
+        .unwrap();
+        let invite = host.invites.last().unwrap().clone();
+        let a = sign_up(&host, &invite, "alice", "alice", tag).await;
+        let (host, a, c) = tokio::task::spawn_blocking(move || {
+            let c = community(&host, &a, "Midgard", &[]);
+            clear_session(&a);
+            (host, a, c)
+        })
+        .await
+        .unwrap();
+        let client = start(&a).await;
+        enable_bot(&client, c, cap::ANNOUNCEMENTS).await;
+        (host, client, CommunityId(c))
+    }
+
+    /// The instance made the channel; the list holds it once the structure is read again (op 54).
+    async fn listed(a: &Client, channel: ChannelId) {
+        wait_for(a, Duration::from_secs(15), "the channel listed", |s| {
+            s.channel(channel).is_some()
+        })
+        .await;
+    }
+
+    fn count(s: &AppState, community: CommunityId) -> usize {
+        s.channels
+            .iter()
+            .filter(|c| c.community_id == community)
+            .count()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn turning_it_on_creates_the_channel_and_locks_it() {
+        let (_host, a, c) = owner("releases-on").await;
+        let admin = a.server_admin();
+        let before = admin.load_releases(c).wait().await.expect("read");
+        assert!(!before.enabled && before.channel.is_none());
+        assert_eq!(before.availability, ReleasesAvailability::Available);
+
+        admin
+            .set_releases(c, true, "Releases")
+            .wait()
+            .await
+            .expect("on");
+        let settings = admin.load_releases(c).wait().await.expect("read");
+        assert!(settings.enabled);
+        let channel = settings.channel.expect("the channel is chosen");
+        wait_for(&a, Duration::from_secs(15), "the composer closed", |s| {
+            s.channel(channel).is_some() && !s.threads.can_send(channel)
+        })
+        .await;
+
+        admin.load_overwrites(c).wait().await.expect("overwrites");
+        let s = wait_for(&a, Duration::from_secs(15), "the overwrites", |s| {
+            overwrites_in(s, c).is_some()
+        })
+        .await;
+        let rows = overwrites_in(&s, c).expect("read");
+        assert!(
+            rows.iter()
+                .any(|o| o.channel == channel && o.deny & perm::SEND_MESSAGES != 0),
+            "@everyone may not send"
+        );
+        assert!(
+            rows.iter()
+                .any(|o| o.channel == channel && o.allow & perm::SEND_MESSAGES != 0),
+            "the Bot may"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn turning_it_on_again_reuses_the_marked_channel() {
+        let (_host, a, c) = owner("releases-again").await;
+        let admin = a.server_admin();
+        admin
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .expect("on");
+        let first = admin
+            .load_releases(c)
+            .wait()
+            .await
+            .expect("read")
+            .channel
+            .unwrap();
+        listed(&a, first).await;
+        let before = count(&a.state().borrow(), c);
+        admin
+            .set_releases(c, false, "releases")
+            .wait()
+            .await
+            .expect("off");
+        admin
+            .set_releases(c, true, "other-name")
+            .wait()
+            .await
+            .expect("on again");
+        let read = admin.load_releases(c).wait().await.expect("read");
+        assert_eq!(read.channel, Some(first));
+        assert_eq!(count(&a.state().borrow(), c), before, "no second channel");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn a_deleted_releases_channel_is_made_again() {
+        let (_host, a, c) = owner("releases-deleted").await;
+        let admin = a.server_admin();
+        admin
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .expect("on");
+        let first = admin
+            .load_releases(c)
+            .wait()
+            .await
+            .expect("read")
+            .channel
+            .unwrap();
+        admin.delete_channel(first).wait().await.expect("delete");
+        let read = admin.load_releases(c).wait().await.expect("read");
+        assert_eq!(read.channel, None, "a deleted channel reads as none");
+        admin
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .expect("on");
+        let now = admin.load_releases(c).wait().await.expect("read");
+        assert!(now.enabled);
+        let made = now.channel.expect("a new channel");
+        assert_ne!(made, first);
+        listed(&a, made).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn turning_it_off_keeps_the_channel() {
+        let (_host, a, c) = owner("releases-off").await;
+        let admin = a.server_admin();
+        admin
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .expect("on");
+        let channel = admin
+            .load_releases(c)
+            .wait()
+            .await
+            .expect("read")
+            .channel
+            .unwrap();
+        listed(&a, channel).await;
+        admin
+            .set_releases(c, false, "releases")
+            .wait()
+            .await
+            .expect("off");
+        let settings = admin.load_releases(c).wait().await.expect("read");
+        assert!(!settings.enabled);
+        assert_eq!(settings.channel, Some(channel), "the channel stays");
+        let s = a.state().borrow().clone();
+        assert!(s.channel(channel).is_some());
+        assert!(!s.threads.can_send(channel), "it stays locked");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn a_rename_from_the_setting_renames_the_channel() {
+        let (_host, a, c) = owner("releases-rename").await;
+        let admin = a.server_admin();
+        admin
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .expect("on");
+        let channel = admin
+            .load_releases(c)
+            .wait()
+            .await
+            .expect("read")
+            .channel
+            .unwrap();
+        listed(&a, channel).await;
+        admin
+            .update_channel(channel, Some("release-notes"), None, Parent::Keep, None)
+            .wait()
+            .await
+            .expect("rename");
+        let read = admin.load_releases(c).wait().await.expect("read");
+        assert_eq!(read.channel, Some(channel), "the same channel");
+        let s = a.state().borrow().clone();
+        assert_eq!(s.channel(channel).unwrap().name, "release-notes");
+    }
+}

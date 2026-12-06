@@ -21,7 +21,7 @@ use crate::http::routes as r;
 use crate::seams::Route;
 use crate::state::server_admin::{
     Access, AdminRole, AfkSettings, GifRating, GifSettings, Invite, InviteCreated, InviteId,
-    Overwrite, WelcomeSettings,
+    Overwrite, ReleasesAvailability, ReleasesSettings, WelcomeSettings,
 };
 use crate::state::{Channel, ChannelId, CommunityId, UserId};
 use crate::sync::api::ApiError;
@@ -1137,6 +1137,56 @@ fn id_hex(community: CommunityId) -> String {
     community.hex()
 }
 
+/// Reads `community`'s releases setting and keeps it (and the composer's closed channel) in the state. Also the read op 54
+/// (`community_changed`) starts.
+pub(crate) async fn reload_releases(
+    inner: &Inner,
+    community: CommunityId,
+) -> Result<ReleasesSettings, AdminError> {
+    // Reads run concurrently (a set, and the op 54 it causes): the one that started last is the one kept, whenever the
+    // answers land.
+    static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let ticket = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let raw = request::<r::GetReleases>(inner, &[&id_hex(community)], None, &[200]).await?;
+    let value = decode(&raw)?;
+    let a = at_least(&value, 3)?;
+    let availability = match uint(&a[2])? {
+        0 => ReleasesAvailability::Available,
+        1 => ReleasesAvailability::Unavailable,
+        2 => ReleasesAvailability::NoBot,
+        _ => return Err(AdminError::local("E_DECODE")),
+    };
+    let settings = ReleasesSettings {
+        enabled: uint(&a[0])? == 1,
+        channel: opt(&a[1], bin16)?.map(ChannelId),
+        availability,
+    };
+    inner.publish(move |s| {
+        if s.server_admin
+            .releases_read
+            .get(&community)
+            .is_some_and(|&t| t > ticket)
+        {
+            return;
+        }
+        s.server_admin.releases_read.insert(community, ticket);
+        // Whatever this community's releases channel was, it is the new one now (or none: the member cannot view it).
+        if let Some(old) = s
+            .server_admin
+            .releases
+            .get(&community)
+            .and_then(|o| o.channel)
+        {
+            s.threads.releases_channels.remove(&old);
+        }
+        if let Some(channel) = settings.channel {
+            s.threads.releases_channels.insert(channel);
+        }
+        s.server_admin.releases.insert(community, settings);
+    });
+    Ok(settings)
+}
+
 impl ServerAdmin {
     fn run<T: Send + 'static>(
         &self,
@@ -1329,6 +1379,39 @@ impl ServerAdmin {
                     },
                 );
             });
+            Ok(())
+        })
+    }
+
+    /// `GET /v1/communities/{id}/releases` → `[enabled, channel_id|null, availability]`, kept in
+    /// [`crate::state::server_admin::ServerAdminState::releases`]. The channel is `None` for a member who cannot view it.
+    pub fn load_releases(&self, community: CommunityId) -> Reply<ReleasesSettings> {
+        let inner = self.inner.clone();
+        self.run(async move { reload_releases(&inner, community).await })
+    }
+
+    /// Turns the releases channel on or off. On: with a live channel chosen the setting points at it (`PUT [1, channel]`);
+    /// otherwise `PUT [1, null]` and the instance makes the channel (and its group), which the re-read then shows. Off:
+    /// `PUT [0, null]`, the channel stays. The instance answers 403 `E_FORBIDDEN` for a member without the permission
+    /// (a fresh channel needs `manage_channels`, an existing one `manage_community` too), 409 `E_RELEASES_UNAVAILABLE`
+    /// when it runs no Bot feed, and 409 `E_CONFLICT` when the old releases channel is still live. `_name` is unused: the
+    /// instance names the channel it makes, and a rename goes through [`Self::update_channel`].
+    pub fn set_releases(&self, community: CommunityId, on: bool, _name: &str) -> Reply<()> {
+        let inner = self.inner.clone();
+        self.run(async move {
+            let channel = if on {
+                reload_releases(&inner, community).await?.channel
+            } else {
+                None
+            };
+            let body = Value::Array(vec![
+                Value::Uint(u64::from(on)),
+                channel.map_or(Value::Null, |c| Value::Bytes(c.0.to_vec())),
+            ])
+            .encode();
+            request::<r::PutReleases>(&inner, &[&id_hex(community)], Some(body), &[204]).await?;
+            // The instance sends op 54 too; reading here makes the answer's state current.
+            reload_releases(&inner, community).await?;
             Ok(())
         })
     }

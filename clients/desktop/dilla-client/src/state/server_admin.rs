@@ -137,6 +137,26 @@ pub struct AfkSettings {
     pub timeout_seconds: u64,
 }
 
+/// The releases channel's availability on this instance (GET `…/releases`, third element: 0, 1 and 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReleasesAvailability {
+    /// The instance runs a Bot with its feed on, and this community's Bot is installed and ready.
+    Available,
+    /// No Bot on this instance, or its releases feed is off.
+    Unavailable,
+    /// The community has no ready Bot installation.
+    NoBot,
+}
+
+/// A community's releases channel setting (GET `…/releases`): whether it is on, the channel (`None` when none is chosen,
+/// it was deleted, or this account cannot view it), and whether the instance can serve it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReleasesSettings {
+    pub enabled: bool,
+    pub channel: Option<ChannelId>,
+    pub availability: ReleasesAvailability,
+}
+
 /// `GifRating`: the highest rating the server's GIF picker shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GifRating {
@@ -208,6 +228,10 @@ pub struct ServerAdminState {
     pub afk: HashMap<CommunityId, AfkSettings>,
     /// The AFK read failed (the section shows its load error).
     pub afk_load_failed: HashMap<CommunityId, bool>,
+    /// Each community's releases channel setting, once read (`ServerAdmin::load_releases`, again on op 54).
+    pub releases: HashMap<CommunityId, ReleasesSettings>,
+    /// The start number of the read `releases` holds (a read that started earlier never replaces a later one).
+    pub releases_read: HashMap<CommunityId, u64>,
     pub invites: HashMap<CommunityId, Vec<Invite>>,
     pub gifs: HashMap<CommunityId, GifSettings>,
     pub welcome: HashMap<CommunityId, Option<WelcomeSettings>>,
