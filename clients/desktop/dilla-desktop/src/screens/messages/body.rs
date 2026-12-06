@@ -131,7 +131,21 @@ impl Flow {
         &self.hrefs[usize::from(link) - self.first_link]
     }
 
+    /// The index of a new style. It never wraps: the last slot (65535) is a plain, link-less copy of the style that
+    /// found the table full, and every style after that shares it, so no text can take another span's link.
     fn style(&mut self, s: Style) -> u16 {
+        const LAST: usize = u16::MAX as usize;
+        if self.styles.len() >= LAST {
+            if self.styles.len() == LAST {
+                self.styles.push(Style {
+                    underline: false,
+                    pill: None,
+                    link: None,
+                    ..s
+                });
+            }
+            return u16::MAX;
+        }
         self.styles.push(s);
         (self.styles.len() - 1) as u16
     }
@@ -985,6 +999,33 @@ pub fn height_of(parts: &[Body], width: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::screens::messages::markdown::parse_markdown;
+
+    /// Review fix 1: the 16-bit style index saturates in a link-less style instead of wrapping onto an earlier link's.
+    #[test]
+    fn the_style_index_never_wraps_onto_a_links_style() {
+        let mut flow = Flow::new(0);
+        let link = Style {
+            link: Some(7),
+            underline: true,
+            ..Style::base(color::FG)
+        };
+        let plain = Style::base(color::FG);
+        let first = flow.style(link);
+        let mut last = 0;
+        for k in 0..70_000u32 {
+            last = flow.style(if k % 2 == 0 { plain } else { link });
+        }
+        assert_eq!(first, 0);
+        assert_eq!(
+            last,
+            u16::MAX,
+            "full: every later style shares the last slot"
+        );
+        assert_eq!(flow.style(link), u16::MAX);
+        assert!(flow.styles[usize::from(u16::MAX)].link.is_none());
+        assert!(!flow.styles[usize::from(u16::MAX)].underline);
+        assert!(flow.styles.len() <= usize::from(u16::MAX) + 1);
+    }
 
     fn parts(s: &str) -> Vec<Body> {
         parse_markdown(s, &|t| Pill {

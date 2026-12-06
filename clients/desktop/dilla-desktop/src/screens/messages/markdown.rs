@@ -166,6 +166,8 @@ fn bump(_: usize) {}
 
 const MAX_DEPTH: usize = 6;
 const LINK_BUDGET: i64 = 100_000;
+/// The most columns a table has; a wider one is prose.
+const MAX_TABLE_COLUMNS: usize = 32;
 
 fn escapable(c: char) -> bool {
     "\\`*_~>[]()<#".contains(c)
@@ -865,11 +867,23 @@ fn table_at(ls: &[Vec<Item>], lt: &[String], n: usize) -> Option<(Tree, usize)> 
         return None;
     }
     let width = head.len();
+    if width > MAX_TABLE_COLUMNS {
+        return None;
+    }
+    // Padding must not turn a few bytes into many cells: the cells, padded ones included, never outnumber the bytes of the
+    // lines they came from. A table that would is prose.
+    let mut bytes = lt[n].len() + lt[n + 1].len();
+    bump(width);
     let mut rows: Vec<Vec<Vec<Tree>>> = Vec::new();
     let mut m = n + 2;
     while m < ls.len() && lt[m].contains('|') && !is_quote_text(&lt[m]) {
+        bytes += lt[m].len();
+        if (rows.len() + 2) * width > bytes {
+            return None;
+        }
         let mut cells = split_cells(&ls[m]);
         cells.resize(width, Vec::new());
+        bump(width);
         rows.push(cells.iter().map(|c| inline(trim_items(c), 0)).collect());
         m += 1;
     }
@@ -2403,6 +2417,59 @@ mod tests {
         }
         assert!(format!("{parsed:?}").contains("Heading"));
         assert!(format!("{parts:?}").contains("NamedLink"));
+    }
+
+    /// Review fix 1: padding a short row must not turn a few bytes into many cells, and a table has a column cap.
+    #[test]
+    fn a_hostile_table_is_prose_and_its_cells_are_counted() {
+        let n = 16_000usize;
+        let bound = 64 * n * (n as f64).log2().ceil() as usize;
+        let hostile = [
+            // 10 columns, then a 2-byte row per 10 padded cells.
+            format!(
+                "{}\n{}\n{}",
+                "|".repeat(10),
+                "|---".repeat(10),
+                "|\n".repeat(n / 2 - 40)
+            ),
+            // Far more columns than the cap.
+            format!("{}\n{}\n|\n|\n", "a|".repeat(2000), "---|".repeat(2000)),
+            // The widest allowed table with one-byte rows.
+            format!(
+                "{}\n{}\n{}",
+                "a|".repeat(MAX_TABLE_COLUMNS),
+                "---|".repeat(MAX_TABLE_COLUMNS),
+                "|\n".repeat(n / 2 - 200)
+            ),
+        ];
+        for body in &hostile {
+            let before = work();
+            let parsed = parse(body);
+            let used = work() - before;
+            let cells: usize = parsed
+                .tree
+                .iter()
+                .map(|p| match p {
+                    Tree::Table { head, rows } => head.len() * (rows.len() + 1),
+                    _ => 0,
+                })
+                .sum();
+            assert!(
+                cells <= body.len(),
+                "{cells} cells from {} bytes",
+                body.len()
+            );
+            assert!(used <= bound, "{used} > {bound}");
+            assert!(
+                !parsed.tree.iter().any(|p| matches!(p, Tree::Table { .. })),
+                "a table that pads past its bytes is prose"
+            );
+        }
+        // A table that fits still is one, and every cell it has is counted.
+        let before = work();
+        let ok = parse("a|b|c\n---|---|---\n1|\n1|2|3");
+        assert!(matches!(&ok.tree[0], Tree::Table { rows, .. } if rows.len() == 2));
+        assert!(work() - before >= 9, "one unit of work per cell");
     }
 
     #[test]
