@@ -9,6 +9,9 @@ export const perm = {
   'perm.allow': 'Allow',
   'perm.inherit': 'Default',
   'perm.deny': 'Deny',
+  // Part C wave 4 (Task 27): a role's permission to send a channel's history to new members.
+  'perm.shareHistory': 'Share history',
+  'perm.shareHistory.hint': 'Their devices can send a channel’s history to new members.',
   // Task 11 (Jonas, Q7): the prototype's hints for the permissions it shows (README §11); dilla's other permissions keep theirs.
   'perm.view': 'View channels',
   'perm.view.hint': 'See text and voice channels',
