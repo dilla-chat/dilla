@@ -2295,3 +2295,74 @@ fn a_deleted_message_s_edits_do_not_survive_on_a_restorer() {
         [0x80]
     );
 }
+
+/// Fix round 4: deleting a repeat of a msg_id leaves the original's edits as they are.
+#[test]
+fn a_deleted_repeat_keeps_the_original_s_edits() {
+    let (_instance, mut relay, mut alice, mut bob) = alice_and_raw_bob(true);
+    let original = env(0x31, EnvelopeType::Message, None, "original comet");
+    let original_seq = bob.send_envelope(&mut relay, &original);
+    let repeat = env(0x31, EnvelopeType::Message, None, "repeat comet");
+    let repeat_seq = bob.send_envelope(&mut relay, &repeat);
+    let edit = env(0x32, EnvelopeType::Edit, Some(0x31), "edited comet");
+    bob.send_envelope(&mut relay, &edit);
+    alice.sync(&relay);
+    assert_eq!(alice.row_at(&MLS_GROUP, original_seq).body, "edited comet");
+    alice
+        .core
+        .message_deleted(&MLS_GROUP, repeat_seq)
+        .expect("op 21");
+    assert_eq!(
+        alice.row_at(&MLS_GROUP, original_seq).body,
+        "edited comet",
+        "the original's edit still shows"
+    );
+}
+
+/// Fix round 4: a confirmation matches the rank its entry carried. A live row that replaced a
+/// shared copy during the upload is not confirmed under the shared rank: it goes out as content.
+#[test]
+fn a_live_row_replacing_a_shared_copy_during_the_upload_is_archived() {
+    let (_instance, mut relay, mut alice, mut bob) = alice_and_raw_bob(true);
+    let seq = bob.send(&mut relay, "live comet");
+    let shared = env(seq as u8, EnvelopeType::Message, None, "shared comet");
+    put_message(
+        &alice,
+        &MLS_GROUP,
+        seq,
+        (bob.user, bob.device),
+        &shared,
+        2,
+        Some(SHARER),
+    );
+    let (chunk_seq, stored) = built(
+        &alice
+            .core
+            .archive_chunk_build(4 << 20)
+            .expect("build")
+            .expect("a chunk"),
+    );
+    alice.sync(&relay);
+    assert_eq!(
+        held_row(&alice, &MLS_GROUP, seq).expect("row").provenance,
+        0,
+        "live replaced the shared copy"
+    );
+    let mut w = Writer::new();
+    w.list.push((alice.device, chunk_seq, sha256(&stored)));
+    w.publish(&mut alice);
+    alice
+        .core
+        .archive_chunk_uploaded(chunk_seq)
+        .expect("uploaded");
+    assert_eq!(
+        held_row(&alice, &MLS_GROUP, seq).expect("row").archived,
+        0,
+        "not confirmed under the shared rank"
+    );
+    // The next chunk takes it as live content, and its confirmation (same state, same rank)
+    // marks it.
+    w.chunk(&mut alice);
+    let row = held_row(&alice, &MLS_GROUP, seq).expect("row");
+    assert_eq!((row.status, row.provenance, row.archived), (0, 0, 1));
+}

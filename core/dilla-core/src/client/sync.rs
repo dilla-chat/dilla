@@ -153,7 +153,10 @@ fn refold_deleted(
     // A deleted message drops its author's edits (protocol/04 § Semantics). They are marked
     // deleted and un-archived when an archived copy carried their body, so the drop travels in
     // the archive as deletion entries (ruling R55).
-    if let Some((Some(0), Some(msg_id), _, Some(author), _)) = stored.as_ref() {
+    // Only the msg_id's resolved target: a deleted repeat leaves the original's edits alone.
+    if let Some((Some(0), Some(msg_id), _, Some(author), _)) = stored.as_ref()
+        && fold::resolve(c, id, msg_id)?.map(|t| t.seq) == Some(seq)
+    {
         c.execute(
             "UPDATE app_messages SET status=2,body='',envelope=NULL,reason='', \
              archived=CASE WHEN status=2 THEN archived ELSE 0 END \

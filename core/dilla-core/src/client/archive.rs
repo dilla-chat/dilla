@@ -330,6 +330,8 @@ struct Row {
     seq: u64,
     /// A deletion entry (its envelope null), else content.
     deletion: bool,
+    /// The row's stored provenance when it was taken (a restored row's 1 included).
+    stored_provenance: u64,
     entry: Zeroizing<Vec<u8>>,
 }
 
@@ -348,14 +350,14 @@ fn take_rows(c: &rusqlite::Connection, limit: usize) -> Result<Vec<Row>, ClientE
     let mut stmt = c
         .prepare(
             "SELECT m.group_id, g.target_id, m.epoch, m.seq, m.sender_user, m.sender_device, \
-             m.recv_ts, m.envelope, m.provenance, m.shared_by FROM app_messages m \
+             m.recv_ts, m.envelope, m.provenance, m.shared_by, m.provenance FROM app_messages m \
              JOIN app_groups g ON g.group_id = m.group_id \
              WHERE m.archived = 0 AND m.status = 0 AND m.envelope IS NOT NULL \
              AND m.provenance IN (0, 2) AND m.sender_user IS NOT NULL \
              UNION ALL \
              SELECT m.group_id, g.target_id, m.epoch, m.seq, m.sender_user, m.sender_device, \
              m.recv_ts, NULL, CASE m.provenance WHEN 2 THEN 2 ELSE 0 END, \
-             CASE m.provenance WHEN 2 THEN m.shared_by END FROM app_messages m \
+             CASE m.provenance WHEN 2 THEN m.shared_by END, m.provenance FROM app_messages m \
              JOIN app_groups g ON g.group_id = m.group_id \
              WHERE m.archived = 0 AND m.status = 2 \
              ORDER BY 1, 4",
@@ -413,6 +415,7 @@ fn take_rows(c: &rusqlite::Connection, limit: usize) -> Result<Vec<Row>, ClientE
             group_id,
             seq,
             deletion: envelope.is_none(),
+            stored_provenance: int(10)?,
             entry,
         });
     }
@@ -967,13 +970,14 @@ impl ClientCore {
             drop(plaintext);
             let mut pending = Encoder::with_capacity(rows.len() * 28 + 16);
             pending.array(2).uint(chunk_seq).array(rows.len());
-            // `[group_id, seq]` for a content entry, `[group_id, seq, 1]` for a deletion entry.
+            // `[group_id, seq, kind (0 content, 1 deletion), stored provenance]` per row.
             for r in &rows {
-                if r.deletion {
-                    pending.array(3).bytes(&r.group_id).uint(r.seq).uint(1);
-                } else {
-                    pending.array(2).bytes(&r.group_id).uint(r.seq);
-                }
+                pending
+                    .array(4)
+                    .bytes(&r.group_id)
+                    .uint(r.seq)
+                    .uint(u64::from(r.deletion))
+                    .uint(r.stored_provenance);
             }
             let mut seq = Encoder::new();
             seq.uint(next);
@@ -1020,18 +1024,26 @@ impl ClientCore {
                     let seq = d.uint()?;
                     let n = d.array_len()?;
                     let mut rows = Vec::with_capacity(n.min(1 << 16));
+                    // A record an earlier build wrote has no provenance (any), and its
+                    // 2-element rows are content.
                     for _ in 0..n {
-                        let deletion = match d.array_len()? {
-                            2 => false,
-                            3 => true,
-                            _ => return Err(bad("a pending row")),
-                        };
-                        let group: [u8; 16] = d.bytes_exact()?;
-                        let s = d.uint()?;
-                        if !fits(s) || deletion && d.uint()? != 1 {
+                        let len = d.array_len()?;
+                        if !(2..=4).contains(&len) {
                             return Err(bad("a pending row"));
                         }
-                        rows.push((group, s, deletion));
+                        let group: [u8; 16] = d.bytes_exact()?;
+                        let s = d.uint()?;
+                        let deletion = match (len, if len > 2 { Some(d.uint()?) } else { None }) {
+                            (2, None) => false,
+                            (3, Some(1)) => true,
+                            (4, Some(k @ (0 | 1))) => k == 1,
+                            _ => return Err(bad("a pending row")),
+                        };
+                        let provenance = if len == 4 { Some(d.uint()?) } else { None };
+                        if !fits(s) || provenance.is_some_and(|p| p > 2) {
+                            return Err(bad("a pending row"));
+                        }
+                        rows.push((group, s, deletion, provenance.map(|p| p as i64)));
                     }
                     Ok((seq, rows))
                 });
@@ -1041,15 +1053,21 @@ impl ClientCore {
                 if seq != chunk_seq {
                     return Ok(Err(input("no chunk was built at this chunk_seq")));
                 }
-                // A row is confirmed only in the state its entry carried: a content entry's row
-                // deleted during the upload stays un-archived, so its deletion goes in the next
-                // chunk (ruling R55).
+                // A row is confirmed only in the state and rank its entry carried: a content
+                // entry's row deleted during the upload stays un-archived, so its deletion goes in
+                // the next chunk (ruling R55), and so does a live row that replaced a shared copy.
                 let mut stmt = c.prepare(
                     "UPDATE app_messages SET archived = 1 WHERE group_id = ?1 AND seq = ?2 \
-                     AND status = CASE WHEN ?3 THEN 2 ELSE 0 END",
+                     AND status = CASE WHEN ?3 THEN 2 ELSE 0 END \
+                     AND (?4 IS NULL OR provenance = ?4)",
                 )?;
-                for (group, s, deletion) in &rows {
-                    stmt.execute(rusqlite::params![group.as_slice(), *s as i64, *deletion])?;
+                for (group, s, deletion, provenance) in &rows {
+                    stmt.execute(rusqlite::params![
+                        group.as_slice(),
+                        *s as i64,
+                        *deletion,
+                        *provenance
+                    ])?;
                 }
                 schema::meta_del(c, PENDING)?;
                 Ok(Ok(()))
