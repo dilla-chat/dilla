@@ -1197,6 +1197,7 @@ three-element array.
 | 409 | `E_BOT_DUPLICATE` | a sealed Bot command's `request_id` was sent by another device in the last five minutes | mint a new `request_id` |
 | 409 | `E_NOT_BOT_CHANNEL` | a webhook's channel is not a Bot channel of its community: when the webhook is created, or on a POST after the channel was unmarked | pick a Bot channel, or mark the channel again |
 | 409 | `E_BOT_NOT_MOVABLE` | a moderator's move (`09` § Voice moderation) names the managed Bot, whose runtime does not follow a move; nothing is cut | disconnect or mute the Bot instead |
+| 409 | `E_RELEASES_UNAVAILABLE` | turning the releases channel on (`PUT /v1/communities/{community}/releases`) while the instance runs no Bot, its releases feed is off, or the community's Bot is not installed and ready | read the availability from `GET …/releases`; install the Bot first |
 | 409 | `E_BACKUP_CONFLICT` | a compare-and-swap `PUT` of a backup kind `3`–`7` (`09` § Backups) whose `If-Match` or `If-None-Match` does not hold; the extra element is the stored version, `0` when none is stored | fetch that version, merge, reseal and send it again with `If-Match` naming it |
 | 409 | `E_CONFLICT` | a history request (`09` § History) another device holds a live claim on, or one that is done or expired; or a `done` of a claim that lapsed | read the request again; another sharer has it, or nobody needs it |
 | 410 | `E_PRUNED` | delivery retention has deleted a row of the requested stream at or above `from` (`from` is the first `seq` wanted; the instance records the highest `seq` delivery retention deleted from each stream, so the answer is exact; an archival deletion is not recorded, invariant 10) | resync; mark older messages "undecryptable (too old)" |
@@ -1262,7 +1263,8 @@ disconnect or a mute of the Bot is not. It is not a delivery-service code. `E_BA
 (409) came with Part C's account sync: a backup section or the archive manifest is written by
 compare-and-swap (`09` § Backups), and the refusal carries the stored version as its one extra
 element, so the losing device knows which version to fetch and merge. It is not a delivery-service
-code.
+code. `E_RELEASES_UNAVAILABLE` (409) came with the releases channel: a turn-on while the feature is
+unavailable on the instance or in the community. It is not a delivery-service code.
 
 The four Plan 2 consumes are declared **here**, in the one task that owns the vocabulary, even though their
 only call sites are Plan 2's. The three `E_ENVELOPE_*` codes are 400 and mirror the Rust envelope

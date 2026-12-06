@@ -346,6 +346,9 @@ func (d Deps) UnmarkBotChannel(w http.ResponseWriter, r *http.Request) {
 		if _, _, err := humanForBot(r, tx, cid, s); err != nil {
 			return err
 		}
+		if err := releasesChannelStaysMarked(r.Context(), tx, cid, channelID); err != nil {
+			return err
+		}
 		if removed, err = tx.UnmarkBotChannel(r.Context(), cid, channelID); err != nil || !removed {
 			return err
 		}

@@ -87,6 +87,10 @@ const (
 	// CodeBotNotMovable is 409: a moderator's move (POST …/voice/{user_id}/move) names the managed Bot, whose
 	// runtime does not follow a move. Nothing is cut; disconnect or mute the Bot instead.
 	CodeBotNotMovable Code = "E_BOT_NOT_MOVABLE"
+	// CodeReleasesUnavailable is 409: PUT /v1/communities/{community}/releases turning the releases channel on
+	// while it is unavailable (the releases channel): the instance runs no Bot, its releases feed is off, or the
+	// community's Bot is not installed and ready. GET …/releases names which.
+	CodeReleasesUnavailable Code = "E_RELEASES_UNAVAILABLE"
 	// CodeBackupConflict is 409 with one extra element, the stored version (Part C): a
 	// compare-and-swap PUT of backup kinds 3 to 7 whose If-Match or If-None-Match does not hold. The
 	// client fetches that version, merges, reseals and sends it again.
@@ -169,7 +173,7 @@ func (e *Error) Status() int {
 		return http.StatusForbidden
 	case CodeNotFound, CodeKeyPackagesExhausted:
 		return http.StatusNotFound
-	case CodeGroupExists, CodeCommitConflict, CodeRemovePending, CodeCallFull, CodeCallSharersFull, CodeCallNotAlone, CodeGroupClosed, CodeBotDuplicate, CodeNotBotChannel, CodeBotNotMovable,
+	case CodeGroupExists, CodeCommitConflict, CodeRemovePending, CodeCallFull, CodeCallSharersFull, CodeCallNotAlone, CodeGroupClosed, CodeBotDuplicate, CodeNotBotChannel, CodeBotNotMovable, CodeReleasesUnavailable,
 		CodeBackupConflict, CodeConflict:
 		return http.StatusConflict
 	case CodePruned, CodeInviteInvalid, CodeBotKeyStale:

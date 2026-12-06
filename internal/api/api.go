@@ -208,6 +208,12 @@ type Deps struct {
 	// 22), so their clients read the Bot channels again (the badge, the greying of commands that need one, the targets of
 	// the Bot's features). Nil sends nothing.
 	BotChannelsNotify *StructureNotifier
+	// ReleasesHooks hears, after the commit, that a community turned its releases channel on or moved it (the
+	// releases channel, Task 16; Task 17's release posts implement it). Nil is NoReleasesHooks.
+	ReleasesHooks ReleasesHooks
+	// ReleasesWake wakes the releases feed poller after a community turns its releases channel on or off, so it
+	// starts or stops polling at once (Task 17 wires releasefeed.Poller.Wake). Nil wakes nothing.
+	ReleasesWake func()
 	// BotFeed hears, after the commit, a device-list publish (Bot v2 Task 12): the Bot's event feed
 	// pushes the user's list to the Bot of each community they share with one. Nil tells nobody.
 	BotFeed BotFeedHooks
@@ -284,6 +290,9 @@ func Register(m *server.Mux, d Deps) {
 	if d.BotChannelEvents == nil {
 		d.BotChannelEvents = NoBotChannelEvents{}
 	}
+	if d.ReleasesHooks == nil {
+		d.ReleasesHooks = NoReleasesHooks{}
+	}
 	if d.BotCatalogPushes == nil {
 		d.BotCatalogPushes = NewBotCatalogPusher()
 	}
@@ -298,6 +307,7 @@ func Register(m *server.Mux, d Deps) {
 	registerBotInstallations(m, d)
 	registerBotCatalog(m, d)
 	registerBotChannels(m, d)
+	registerReleases(m, d)
 	registerBotCommands(m, d)
 	registerBotWebhooks(m, d)
 	registerModerationRemovals(m, d)
