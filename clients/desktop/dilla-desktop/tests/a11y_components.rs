@@ -476,3 +476,60 @@ fn focusing_a_chip_shows_its_member_list(cx: &mut TestAppContext) {
     draw(cx);
     assert!(cx.debug_bounds("access-tip-crew").is_none());
 }
+
+/// An AFK channel: the fixed `Everyone, always` chip and nothing to add.
+struct AfkHost {
+    root: FocusHandle,
+}
+
+impl Render for AfkHost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("afk-host")
+            .track_focus(&self.root)
+            .on_action(|_: &dilla_desktop::screens::FocusNext, window, cx| window.focus_next(cx))
+            .size_full()
+            .child(
+                AccessPicker::new(
+                    "afk",
+                    "Who can access #afk".into(),
+                    chip("fixed", "Everyone, always", false, &[]),
+                )
+                .options(
+                    vec![option("staff", false)],
+                    "Add".into(),
+                    "Except".into(),
+                ),
+            )
+    }
+}
+
+#[gpui::test]
+fn an_afk_row_has_no_add(cx: &mut TestAppContext) {
+    install(cx);
+    let (host, cx) = cx.add_window_view(|_, cx| AfkHost {
+        root: cx.focus_handle(),
+    });
+    let root = host.read_with(cx, |h, _| h.root.clone());
+    cx.update(|window, cx| root.focus(window, cx));
+    let tree = draw(cx);
+    assert!(tree.find("Button", "Everyone, always").is_some());
+    assert!(tree.by_role("ComboBox").next().is_none(), "no Add");
+    cx.simulate_keystrokes("tab tab");
+    let tree = draw(cx);
+    assert_eq!(
+        tree.focused().and_then(Node::name),
+        Some("Everyone, always"),
+        "the fixed chip is the only tab stop"
+    );
+    assert_eq!(tree.lint(), Vec::new());
+}
+
+#[gpui::test]
+fn enter_with_no_match_keeps_the_search_open(cx: &mut TestAppContext) {
+    let (host, cx) = picker_host(cx);
+    cx.simulate_keystrokes("tab tab tab tab enter z z enter");
+    let tree = draw(cx);
+    assert_eq!(tree.find("ComboBox", "Add").unwrap().expanded, Some(true));
+    assert!(host.read_with(cx, |h, _| h.added.is_empty()));
+}

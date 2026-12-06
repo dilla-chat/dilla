@@ -213,7 +213,11 @@ impl RenderOnce for AccessPicker {
         for (i, chip) in self.access.iter().enumerate() {
             access_row = access_row.child(self.chip(chip, &handles[1 + i], window, cx));
         }
-        access_row = access_row.child(self.add(false, window, cx));
+        // Nothing to add (an AFK channel is `Everyone, always`; no handler; no options): no Add at all.
+        let can_add = self.on_add.is_some() && !self.options.is_empty();
+        if can_add {
+            access_row = access_row.child(self.add(false, window, cx));
+        }
 
         let mut root = div()
             .id(self.id.clone())
@@ -223,22 +227,19 @@ impl RenderOnce for AccessPicker {
             .gap(px(CHIP_GAP))
             .child(access_row);
         if self.except.is_some() {
-            let mut except_row = row().child(
-                div()
-                    .flex_none()
-                    .child(line(
-                        self.except_label.clone(),
-                        text::XS,
-                        root_line_height(text::XS),
-                        color::FG_3,
-                    ))
-                    .mr(px(0.0)),
-            );
+            let mut except_row = row().child(div().flex_none().child(line(
+                self.except_label.clone(),
+                text::XS,
+                root_line_height(text::XS),
+                color::FG_3,
+            )));
             let base = 1 + self.access.len();
             for (i, chip) in except_chips.iter().enumerate() {
                 except_row = except_row.child(self.chip(chip, &handles[base + i], window, cx));
             }
-            except_row = except_row.child(self.add(true, window, cx));
+            if can_add {
+                except_row = except_row.child(self.add(true, window, cx));
+            }
             root = root.child(except_row);
         }
         root
@@ -409,9 +410,11 @@ impl AccessPicker {
                 self.on_add.clone(),
             );
             move |index: usize, window: &mut Window, cx: &mut App| {
+                // Enter with no match leaves the search open.
+                let Some(o) = hits.get(index) else { return };
                 set(false, String::new(), 0, cx);
                 field.focus(window, cx);
-                if let (Some(f), Some(o)) = (&on_add, hits.get(index)) {
+                if let Some(f) = &on_add {
                     f(&o.key, except, window, cx);
                 }
             }

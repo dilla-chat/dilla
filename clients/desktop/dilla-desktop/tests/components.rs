@@ -653,7 +653,8 @@ impl Render for PickerLayout {
                     }],
                     "Add".into(),
                     "Except".into(),
-                ),
+                )
+                .on_add(|_, _, _, _| {}),
         )
     }
 }
