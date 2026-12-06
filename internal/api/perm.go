@@ -308,8 +308,13 @@ const botElevatedBits = botRestrictedBits | PermManageMessages | PermKickMembers
 	PermBypassSlowmode | PermMuteMembers | PermMoveMembers | PermManageNicknames | PermModerateMembers |
 	PermControlMusic
 
+// botNeverBits are bits no Bot holds whatever its roles, overwrites or approved capabilities say.
+// share_history (R74, Part C wave 4): a Bot never answers a newcomer's history request, so a
+// community cannot route its members' history through the managed Bot's keys.
+const botNeverBits = PermShareHistory
+
 func clampBotAllow(allow, approved Bits) Bits {
-	return allow &^ botRestrictedBits &^ (botElevatedBits &^ approved)
+	return allow &^ botRestrictedBits &^ botNeverBits &^ (botElevatedBits &^ approved)
 }
 
 // afkPointerKey carries one community's AFK pointer through a request that resolves many of its

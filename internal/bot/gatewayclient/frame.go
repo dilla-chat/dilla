@@ -561,7 +561,8 @@ func DecodeServerFrame(raw []byte, maxBytes uint64) (Frame, error) {
 			return bad()
 		}
 		if !isNull(payload[6]) {
-			if x.Class, err = boundedUint(payload[6], 0, 1); err != nil {
+			// 0 post, 1 other, 2 history (Part C wave 4): the core drops a class that disagrees with the envelope.
+			if x.Class, err = boundedUint(payload[6], 0, 2); err != nil {
 				return bad()
 			}
 		} else {

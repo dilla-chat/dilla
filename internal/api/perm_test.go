@@ -247,6 +247,30 @@ func TestBotPermissionsClampPreexistingRoleAndOverwriteModerationGrants(t *testi
 	}
 }
 
+// R74 (Part C wave 4): a Bot never shares history. A Bot role, an @everyone or a member overwrite with
+// share_history set reads without it, and no approved moderation capability brings it back.
+func TestBotsNeverHoldShareHistory(t *testing.T) {
+	owner, user := id.New(), id.New()
+	s := snapshot(t, owner, user, []roleSpec{
+		{name: "@everyone", position: 0, allow: api.PermViewChannel | api.PermShareHistory},
+		{name: "bot role", position: 2, allow: api.PermSendMessages | api.PermShareHistory, held: true},
+	}, []owSpec{{kind: 1, userID: user, allow: api.PermShareHistory}})
+	if !s.ResolveChannel(user).Has(api.PermShareHistory) {
+		t.Fatal("the control: a human member with the same roles lacks share_history")
+	}
+	s.Bot = true
+	for _, approved := range []api.Bits{0, api.PermAll} {
+		s.BotModerator = approved
+		got := s.ResolveChannel(user)
+		if got.Has(api.PermShareHistory) {
+			t.Fatalf("bot (approved %b) holds share_history: %b", approved, got)
+		}
+		if !got.Has(api.PermSendMessages | api.PermViewChannel) {
+			t.Fatalf("bot (approved %b) lost its ordinary bits: %b", approved, got)
+		}
+	}
+}
+
 func TestPermissionBitsFitSigned64(t *testing.T) {
 	if api.PermAll >= 1<<62 {
 		t.Fatalf("PermAll = %#x reaches bit 62 or above; Postgres stores allow/deny in a signed BIGINT", api.PermAll)

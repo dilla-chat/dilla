@@ -738,7 +738,7 @@ answers `404 E_NOT_FOUND` exactly as an unknown or deleted one does. Creating a 
 | `PATCH /v1/channels/{id}` | `[name(tstr\|null), topic(tstr\|null), mode(uint\|null), visibility(uint\|null), parent_id(bstr16\|null), position(uint\|null), slowmode_seconds(uint\|null)]` | `204`; `404 E_NOT_FOUND` when `parent_id` names a category the caller cannot view, ahead of the `400` parent rules, as for a hidden channel |
 | `DELETE /v1/channels/{id}` | — | `204` |
 | `GET /v1/channels/{id}/history-policy` | — | `200 [depth_days(uint)]`: the channel's history policy (below); `404 E_NOT_FOUND` when the caller cannot view the channel |
-| `PUT /v1/channels/{id}/history-policy` | `[depth_days(uint)]` | `204`; `manage_channels` in that channel; `403 E_FORBIDDEN` on a DM or group DM; `400 E_INVALID_REQUEST` for any other `depth_days` |
+| `PUT /v1/channels/{id}/history-policy` | `[depth_days(uint)]` | `204`; `manage_channels` in that channel; `403 E_FORBIDDEN` on a DM or group DM; `400 E_INVALID_REQUEST` on a voice channel or a category (no text history; `GET` still answers) and for any other `depth_days` |
 
 | field | values |
 |---|---|
@@ -2053,7 +2053,9 @@ it as they hold every bit. A Bot account never holds it. New communities do not 
 `share_history` lets a member's devices answer a newcomer's history request in a channel (Part C
 wave 4): only a device whose user holds it in that channel, overwrites applied, may claim the
 request and share the channel's history, as deep as the channel's history policy (§ Channels)
-allows. Owners and administrators hold it as they hold every bit. An older client masks the bit out
+allows. Owners and administrators hold it as they hold every bit. A Bot account never holds it,
+whatever its roles, overwrites or approved capabilities say: the instance clears it from a Bot's
+resolved permissions (R74). An older client masks the bit out
 when it reads a role, so an older admin client that saves a role drops it.
 
 `moderate_members` allows warning a member and applying or removing a text timeout. It is a

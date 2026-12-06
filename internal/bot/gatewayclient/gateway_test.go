@@ -61,6 +61,32 @@ func TestDecodeAcceptsConfiguredCiphertextAboveDefaultFrameSize(t *testing.T) {
 	}
 }
 
+// Part C wave 4 (Task 22b): a history envelope travels as upload class 2, so an op 19 frame of class 2 decodes
+// like any other; the Bot's core ignores the envelope inside. A class above 2 names no class and is refused.
+func TestMessageCTAcceptsTheHistoryClass(t *testing.T) {
+	group, uploader := make([]byte, 16), make([]byte, 16)
+	group[0], uploader[0] = 1, 2
+	frame := func(class any) []byte {
+		raw, err := cborx.Marshal([]any{uint64(OpMessageCT), uint64(1), group, []any{uint64(1), uint64(0), uploader, []byte{1}, make([]byte, 32), uint64(1), class}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	for _, class := range []uint64{0, 1, 2} {
+		got, err := DecodeServerFrame(frame(class), MaxGatewayFrameBytes)
+		if err != nil || got.MessageCT == nil || got.MessageCT.Class != class || got.MessageCT.ClassNull {
+			t.Fatalf("class %d: %#v %v", class, got.MessageCT, err)
+		}
+	}
+	if got, err := DecodeServerFrame(frame(nil), MaxGatewayFrameBytes); err != nil || got.MessageCT == nil || !got.MessageCT.ClassNull {
+		t.Fatalf("a null class: %#v %v", got.MessageCT, err)
+	}
+	if _, err := DecodeServerFrame(frame(uint64(3)), MaxGatewayFrameBytes); err == nil {
+		t.Fatal("class 3 accepted")
+	}
+}
+
 func TestAckRejectsSocketReceiptBeforeTheNextDurableFrame(t *testing.T) {
 	c := &Client{streamID: 1, state: resumeState{}, ackAvailable: map[uint64][32]byte{1: {}, 2: {}}}
 	first := Delivery{Frame: Frame{N: 1}, client: c, stream: 1, ackN: 1}

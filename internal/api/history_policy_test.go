@@ -154,6 +154,29 @@ func TestOnlyManageChannelsSetsThePolicy(t *testing.T) {
 	}
 }
 
+// R74 (Part C wave 4): a voice channel and a category carry no text history, so setting their policy
+// is the wrong channel kind, 400 E_INVALID_REQUEST as the channel routes answer one; reading it still
+// answers the default, as for every channel the caller can view.
+func TestThePolicyOfAVoiceChannelOrACategoryIsNotSet(t *testing.T) {
+	e, cid, ownerTok := channelEnv(t)
+	for name, kind := range map[string]uint8{"a voice channel": api.ChannelVoice, "a category": api.ChannelCategory} {
+		ch, _, status := newChannel(t, e, cid, ownerTok, uint64(kind), 0, 0, "kind-"+id.New().String()[:6])
+		if status != http.StatusCreated {
+			t.Fatalf("%s: create = %d", name, status)
+		}
+		status, body := e.Do(http.MethodPut, historyPolicyPath(ch), ownerTok, []any{uint64(7)})
+		if status != http.StatusBadRequest {
+			t.Fatalf("%s: PUT = %d, want 400 E_INVALID_REQUEST", name, status)
+		}
+		if code := e.ErrCode(body); code != "E_INVALID_REQUEST" {
+			t.Fatalf("%s: PUT = 400 %s, want E_INVALID_REQUEST", name, code)
+		}
+		if got := readHistoryPolicy(t, e, ch, ownerTok); got != 30 {
+			t.Fatalf("%s: GET = %d after the refused PUT, want 30", name, got)
+		}
+	}
+}
+
 func TestAPolicyOfFiveDaysIsRefused(t *testing.T) {
 	e, cid, ownerTok := channelEnv(t)
 	ch, _, status := newChannel(t, e, cid, ownerTok, 0, 0, 0, "allmänt")

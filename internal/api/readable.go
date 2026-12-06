@@ -248,6 +248,16 @@ func (h *Readable) post(w http.ResponseWriter, r *http.Request) {
 			h.fail(w, r, "post readable message", server.Errorf(server.CodeForbidden, "missing permission"))
 			return
 		}
+	case EnvHistory, EnvHistoryOptIn:
+		// protocol/04 § History envelopes: never shown, so never stored in a
+		// readable channel's record; they belong to encrypted groups only.
+		h.fail(w, r, "post readable message", server.Errorf(server.CodeEnvelopeType, "a readable channel stores no history envelope"))
+		return
+	default:
+		// Fail closed: a type ParseEnvelope learns later is refused here until
+		// this switch names it, so no new type is ever stored by accident.
+		h.fail(w, r, "post readable message", server.Errorf(server.CodeEnvelopeType, "a readable channel does not store this type"))
+		return
 	}
 	if env.Type != EnvEdit && env.Type != EnvDelete {
 		if err := requireCommunityWire(r.Context(), h.repo, s.WireVersion, ch.CommunityID); err != nil {
