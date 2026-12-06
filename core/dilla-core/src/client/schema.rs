@@ -605,6 +605,20 @@ CREATE TABLE IF NOT EXISTS app_leaf_seen (
 ) WITHOUT ROWID;
 ";
 
+/// Part C wave 4 (Task 25 fix round 2): every epoch at which a user came into a group, one row per
+/// add event (`history::record_leaves`): a commit whose tree gained a leaf of a user who held none
+/// before it, or a tree this device met whole (a Welcome, an external join), where every user
+/// counts as come in. Unlike `app_leaf_seen`'s first sightings, a user removed and added back
+/// gets a new row, so a re-add is never hidden behind an old one. Additive like it.
+pub(super) const LEAF_ADDED_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS app_leaf_added (
+  group_id BLOB    NOT NULL CHECK (length(group_id) = 16),
+  user_id  BLOB    NOT NULL CHECK (length(user_id) = 16),
+  epoch    INTEGER NOT NULL CHECK (epoch >= 0),
+  PRIMARY KEY (group_id, user_id, epoch)
+) WITHOUT ROWID;
+";
+
 /// The device-local block list (see the doc block above `APP_SCHEMA`).
 pub(super) const BLOCKED_USERS_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS app_blocked_users (
@@ -913,6 +927,8 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     // (`LEAF_SEEN_SCHEMA`). Additive, with no schema bump and no seed: a leaf with no row proves
     // nothing, so the sharer fails closed for a store from before it.
     c.execute_batch(LEAF_SEEN_SCHEMA)?;
+    // Fix round 2: the add events beside the first sightings (`LEAF_ADDED_SCHEMA`), additive the same way.
+    c.execute_batch(LEAF_ADDED_SCHEMA)?;
     if found < 13 {
         meta_put(c, SCHEMA, &[13])?;
     }

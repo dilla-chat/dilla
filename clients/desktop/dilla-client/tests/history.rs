@@ -431,6 +431,7 @@ struct GroupDm {
     _host: Host,
     pa: Person,
     pb: Person,
+    pd: Person,
     pe: Person,
     a: Client,
     e: Client,
@@ -513,6 +514,7 @@ async fn group_dm(tag: &str, bea_on: bool) -> GroupDm {
         _host: host,
         pa,
         pb,
+        pd,
         pe,
         a,
         e,
@@ -547,6 +549,54 @@ async fn add_eir(g: &GroupDm) {
         .await
         .unwrap()
         .expect("the newcomer opens the DM");
+}
+
+/// `PUT` (add) or `DELETE` (remove) a group DM participant, as Ada.
+async fn participant(g: &GroupDm, method: &'static str, user: [u8; 16]) {
+    let answer =
+        g.a.history()
+            .socket_request(
+                method,
+                format!("/v1/channels/{}/members/{}", hex(&g.dm.0), hex(&user)),
+                None,
+            )
+            .await
+            .unwrap()
+            .expect("the change answers");
+    assert_eq!(answer.0, 204, "{method} a participant");
+}
+
+/// Waits until the sharer's DM group moved past `epoch` (a commit it applied), answering the new epoch.
+async fn epoch_past(client: &Client, channel: ChannelId, epoch: u64) -> u64 {
+    let mut rx = client.state();
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        rx.borrow_and_update();
+        let now = epoch_of(client, channel).await;
+        if now > epoch {
+            return now;
+        }
+        if tokio::time::timeout_at(deadline, rx.changed())
+            .await
+            .is_err()
+        {
+            panic!("the group never moved past epoch {epoch}");
+        }
+    }
+}
+
+/// Waits until the sharer counted `n` outcomes in all, answering the counts.
+async fn outcomes(client: &Client, n: u32) -> BTreeMap<String, u32> {
+    let mut rx = client.state();
+    let seen = tokio::time::timeout(
+        WAIT,
+        rx.wait_for(|s| s.diagnostics.history_shares.values().sum::<u32>() >= n),
+    )
+    .await;
+    match seen {
+        Ok(Ok(s)) => s.diagnostics.history_shares.clone(),
+        _ => panic!("fewer than {n} outcomes: {:?}", shares(client)),
+    }
 }
 
 /// The sharer's view of the DM group's epoch.
@@ -618,6 +668,88 @@ async fn a_server_naming_an_old_member_as_joiner_gets_nothing() {
         "dropped before any claim"
     );
     assert!(offers(&g.e, g.dm).await.is_empty());
+}
+
+/// Bea opted out. Ada's one commit added Bea and Dag together. A server names Bea as a joiner at that epoch: Bea was
+/// added there and held nothing before, but Dag was added with her, so a type 7 would hand Ada's history to Dag against
+/// Bea's opt-out (Dag's own request needs Bea's opt-in). Bea is no lone newcomer: she stays required, and nothing is
+/// claimed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_co_added_old_member_named_as_joiner_gets_nothing() {
+    let g = group_dm("t25-dm-coadd", false).await;
+    let founding = epoch_of(&g.a, g.dm).await;
+    g.a.history()
+        .inject_wanted(dilla_client::gateway::frames::HistoryWantedFrame {
+            request_id: [0x78; 16],
+            channel_id: g.dm.0,
+            joiner_user: g.pb.user_id,
+            joiner_device: g.pb.device_id,
+            join_epoch: founding,
+        });
+    let counts = outcomes(&g.a, 1).await;
+    assert_eq!(
+        counts,
+        BTreeMap::from([("JOINER_NOT_NEW".to_owned(), 1)]),
+        "dropped before any claim"
+    );
+}
+
+/// Dag leaves the group DM; Eir is added (and gets the share honestly), then opts out; Dag is added back. A server
+/// names Eir as the joiner at her own epoch: she was added there and held nothing before, but Dag was re-added after
+/// her, so a type 7 would hand Dag the history of his absence, Eir's own posts included, against her opt-out. The re-add
+/// is an add event the core records: Eir is no lone newcomer, and nothing is claimed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_re_added_member_named_as_joiner_gets_nothing() {
+    let g = group_dm("t25-dm-readd", true).await;
+    let start_epoch = epoch_of(&g.a, g.dm).await;
+    participant(&g, "DELETE", g.pd.user_id).await;
+    let without_dag = epoch_past(&g.a, g.dm, start_epoch).await;
+    add_eir(&g).await;
+    let eir_epoch = epoch_past(&g.a, g.dm, without_dag).await;
+    // Eir's honest request: Dag is gone, Ada and Bea opted in, Eir is new.
+    outcome(&g.a, "SHARED").await;
+    g.e.dms()
+        .set_history_opt_in(g.dm, false)
+        .await
+        .unwrap()
+        .expect("Eir opts out");
+    let eir = UserId(g.pe.user_id);
+    wait_for(&g.a, WAIT, "Eir's opt-out", |s| {
+        s.dms
+            .opt_ins
+            .get(&g.dm)
+            .is_some_and(|r| r.iter().any(|o| o.user == eir && !o.on))
+    })
+    .await;
+    // Dag comes back: his honest request needs Eir's opt-in (and Dag is no newcomer either).
+    let d = start(&g.pd).await;
+    d.dms().start();
+    participant(&g, "PUT", g.pd.user_id).await;
+    d.dms().reload().await.unwrap().expect("Dag's DM list");
+    d.dms()
+        .open(g.dm)
+        .await
+        .unwrap()
+        .expect("Dag reopens the DM");
+    epoch_past(&g.a, g.dm, eir_epoch).await;
+    outcome(&g.a, "JOINER_NOT_NEW").await;
+
+    g.a.history()
+        .inject_wanted(dilla_client::gateway::frames::HistoryWantedFrame {
+            request_id: [0x79; 16],
+            channel_id: g.dm.0,
+            joiner_user: g.pe.user_id,
+            joiner_device: g.pe.device_id,
+            join_epoch: eir_epoch,
+        });
+    let counts = outcomes(&g.a, 3).await;
+    assert_eq!(
+        counts,
+        BTreeMap::from([("SHARED".to_owned(), 1), ("JOINER_NOT_NEW".to_owned(), 2)]),
+        "the forged request was dropped before any claim"
+    );
 }
 
 /// A group DM of three who all opted in gains a fourth participant. The sharer claims and uploads, then (held before

@@ -673,16 +673,16 @@ impl ClientCore {
         })
     }
 
-    /// Whether this device saw `(user, device)` join `group_id` at `join_epoch` (Task 25 fix round 1):
-    /// `[added_at_epoch, held_before, joined_after]`, each 0 or 1. `added_at_epoch` is 1 when a
-    /// commit this device applied at `join_epoch` added a leaf of that user and device, the user
-    /// holding no leaf of the group before it (`app_leaf_seen`, `observed`). `held_before` is 1 when
-    /// any leaf of the user was in the group before `join_epoch`, or was first met at or before it
-    /// in a Welcome, a join or an earlier tree. `joined_after` is 1 when a leaf of another user was
-    /// first seen after `join_epoch`: a type 7 sent now would also reach them, so the request is
-    /// not one newcomer's any more (a founding member named at their own epoch, after others
-    /// joined). A request's joiner is new only when the answer is `[1, 0, 0]`; a leaf from before
-    /// the table existed has no row and proves nothing.
+    /// Whether this device saw `(user, device)` join `group_id` at `join_epoch` (Task 25 fix rounds
+    /// 1 and 2): `[added_at_epoch, held_before, joined_after]`, each 0 or 1. `added_at_epoch` is 1
+    /// when a commit this device applied at `join_epoch` added a leaf of that user and device, the
+    /// user holding no leaf of the group before it (`app_leaf_seen`, `observed`). `held_before` is 1
+    /// when the user came into the group before `join_epoch` (`app_leaf_added`), held a leaf before
+    /// it, or was first met at or before it in a Welcome, a join or an earlier tree. `joined_after`
+    /// is 1 when another user came in at `join_epoch` or later (added with the joiner, added later,
+    /// or added back after a removal) or was first met then: a type 7 sent now would also reach
+    /// them, so the request is not one lone newcomer's. A request's joiner is new only when the
+    /// answer is `[1, 0, 0]`; a leaf from before the tables existed has no row and proves nothing.
     pub fn history_joined_at(
         &self,
         group_id: &[u8; 16],
@@ -747,6 +747,16 @@ pub(super) fn record_leaves(
             i64::from(observed)
         ])?;
     }
+    // The add events (fix round 2): every user of `after` who held no leaf in `before`, a first add
+    // and a re-add alike; in a tree met whole, every user.
+    let mut added = c.prepare_cached(
+        "INSERT OR IGNORE INTO app_leaf_added (group_id,user_id,epoch) VALUES(?1,?2,?3)",
+    )?;
+    for (user, _, _) in after {
+        if before.is_none_or(|b| !b.iter().any(|l| l.0 == *user)) {
+            added.execute(params![group_id.as_slice(), user.as_slice(), epoch])?;
+        }
+    }
     Ok(())
 }
 
@@ -758,8 +768,12 @@ pub(super) fn joined_at(
     device: &[u8; 16],
     epoch: i64,
 ) -> Result<(bool, bool, bool), StorageError> {
+    // Another user came in at the joiner's epoch (a co-add) or later (a first add or a re-add), or
+    // was first met there or later: the type 7 would reach them too.
     let after: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM app_leaf_seen WHERE group_id=?1 AND user_id<>?2 AND first_epoch>?3)",
+        "SELECT EXISTS(SELECT 1 FROM app_leaf_added WHERE group_id=?1 AND user_id<>?2 AND epoch>=?3) \
+         OR EXISTS(SELECT 1 FROM app_leaf_seen WHERE group_id=?1 AND user_id<>?2 \
+           AND (first_epoch>?3 OR (observed=0 AND first_epoch>=?3)))",
         params![group_id.as_slice(), user.as_slice(), epoch],
         |r| r.get(0),
     )?;
@@ -769,9 +783,11 @@ pub(super) fn joined_at(
         params![group_id.as_slice(), user.as_slice(), device.as_slice(), epoch],
         |r| r.get(0),
     )?;
+    // The joiner came in earlier (an add event before the epoch) or held a leaf before it.
     let before: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM app_leaf_seen WHERE group_id=?1 AND user_id=?2 \
-         AND (first_epoch<?3 OR (observed=0 AND first_epoch<=?3)))",
+        "SELECT EXISTS(SELECT 1 FROM app_leaf_added WHERE group_id=?1 AND user_id=?2 AND epoch<?3) \
+         OR EXISTS(SELECT 1 FROM app_leaf_seen WHERE group_id=?1 AND user_id=?2 \
+           AND (first_epoch<?3 OR (observed=0 AND first_epoch<=?3)))",
         params![group_id.as_slice(), user.as_slice(), epoch],
         |r| r.get(0),
     )?;
@@ -1383,6 +1399,7 @@ mod tests {
     fn conn() -> rusqlite::Connection {
         let c = rusqlite::Connection::open_in_memory().unwrap();
         c.execute_batch(schema::LEAF_SEEN_SCHEMA).unwrap();
+        c.execute_batch(schema::LEAF_ADDED_SCHEMA).unwrap();
         c
     }
 
@@ -1401,32 +1418,51 @@ mod tests {
         let (a, b, e) = (leaf(1, 1, 1), leaf(2, 2, 2), leaf(5, 5, 5));
         // The tree as this device met it (a Welcome at epoch 3): nobody in it is new.
         record_leaves(&c, &G, 3, None, &[a, b]).unwrap();
-        assert_eq!(proof(&c, 2, 2, 3), (false, true, false));
+        assert_eq!(proof(&c, 2, 2, 3), (false, true, true));
         // A commit at 4 adds E.
         record_leaves(&c, &G, 4, Some(&[a, b]), &[a, b, e]).unwrap();
         assert_eq!(proof(&c, 5, 5, 4), (true, false, false));
         // The same E at another epoch, an old member at E's epoch, and another device of E: no proof.
         assert_eq!(proof(&c, 5, 5, 5), (false, true, false));
-        assert_eq!(proof(&c, 2, 2, 4), (false, true, false));
+        assert_eq!(proof(&c, 2, 2, 4), (false, true, true));
         assert_eq!(proof(&c, 5, 6, 4), (false, false, false));
         // A later commit leaves E's first sighting as it was.
         record_leaves(&c, &G, 5, Some(&[a, b, e]), &[a, b, e]).unwrap();
         assert_eq!(proof(&c, 5, 5, 4), (true, false, false));
     }
 
-    /// A member a commit added is no newcomer once someone else joined after them: a type 7 sent now would reach the
-    /// later joiner too (a server naming a founding member at their own epoch).
+    /// A member a commit added is no lone newcomer when someone else was added with them or after them: a type 7 sent
+    /// now would reach that member too (a server naming a founding member at their own epoch).
     #[test]
-    fn a_later_joiner_ends_an_earlier_one_being_new() {
+    fn a_co_added_or_later_joiner_ends_an_earlier_one_being_new() {
         let c = conn();
         let (a, b, d, e) = (leaf(1, 1, 1), leaf(2, 2, 2), leaf(4, 4, 4), leaf(5, 5, 5));
-        // The creator's group gains Bea and Dag at 1, then Eir at 2.
+        // The creator's group gains Bea alone at 1: she is new there.
         record_leaves(&c, &G, 0, None, &[a]).unwrap();
-        record_leaves(&c, &G, 1, Some(&[a]), &[a, b, d]).unwrap();
+        record_leaves(&c, &G, 1, Some(&[a]), &[a, b]).unwrap();
         assert_eq!(proof(&c, 2, 2, 1), (true, false, false));
-        record_leaves(&c, &G, 2, Some(&[a, b, d]), &[a, b, d, e]).unwrap();
+        // Dag and Eir come in together at 2: neither is new alone, and Bea is no longer the last.
+        record_leaves(&c, &G, 2, Some(&[a, b]), &[a, b, d, e]).unwrap();
+        assert_eq!(proof(&c, 4, 4, 2), (true, false, true));
+        assert_eq!(proof(&c, 5, 5, 2), (true, false, true));
         assert_eq!(proof(&c, 2, 2, 1), (true, false, true));
-        assert_eq!(proof(&c, 5, 5, 2), (true, false, false));
+    }
+
+    /// A member removed and added back is an add event of their own: whoever joined while they were away is no lone
+    /// newcomer once they are back (the type 7 would show them the history of their absence).
+    #[test]
+    fn a_re_add_after_the_joiner_ends_the_joiner_being_new() {
+        let c = conn();
+        let (a, k, j) = (leaf(1, 1, 1), leaf(3, 3, 3), leaf(6, 6, 6));
+        record_leaves(&c, &G, 0, None, &[a, k]).unwrap();
+        record_leaves(&c, &G, 1, Some(&[a, k]), &[a]).unwrap();
+        record_leaves(&c, &G, 2, Some(&[a]), &[a, j]).unwrap();
+        assert_eq!(proof(&c, 6, 6, 2), (true, false, false));
+        // Kai comes back under the same key: his first sighting is unchanged, but the re-add is an event.
+        record_leaves(&c, &G, 3, Some(&[a, j]), &[a, j, k]).unwrap();
+        assert_eq!(proof(&c, 6, 6, 2), (true, false, true));
+        // And Kai himself is not new at 3: he came in at 0.
+        assert_eq!(proof(&c, 3, 3, 3), (false, true, false));
     }
 
     /// A member's replaced leaf (a new signature key) is never an add, and a member whose rows predate the table is
