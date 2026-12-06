@@ -856,39 +856,55 @@ fn separator_cell(cell: &[Item]) -> bool {
 }
 
 /// A table at `n`: a header line with a pipe, a separator row of as many `---` cells, then rows while a line has a pipe.
-/// The table and the line after it.
-fn table_at(ls: &[Vec<Item>], lt: &[String], n: usize) -> Option<(Tree, usize)> {
-    if !lt[n].contains('|') || !lt.get(n + 1)?.contains("---") {
-        return None;
+/// Whether it is accepted is decided from the line lengths alone, before any row is split or parsed.
+fn table_at(ls: &[Vec<Item>], lt: &[String], n: usize) -> Found {
+    if !lt[n].contains('|') || !lt.get(n + 1).is_some_and(|l| l.contains("---")) {
+        return Found::No;
     }
     let head = split_cells(&ls[n]);
     let sep = split_cells(&ls[n + 1]);
     if head.is_empty() || sep.len() != head.len() || !sep.iter().all(|c| separator_cell(c)) {
-        return None;
+        return Found::No;
     }
     let width = head.len();
     if width > MAX_TABLE_COLUMNS {
-        return None;
+        return Found::Prose(n + 2);
     }
     // Padding must not turn a few bytes into many cells: the cells, padded ones included, never outnumber the bytes of the
     // lines they came from. A table that would is prose.
     let mut bytes = lt[n].len() + lt[n + 1].len();
     bump(width);
-    let mut rows: Vec<Vec<Vec<Tree>>> = Vec::new();
-    let mut m = n + 2;
-    while m < ls.len() && lt[m].contains('|') && !is_quote_text(&lt[m]) {
-        bytes += lt[m].len();
-        if (rows.len() + 2) * width > bytes {
-            return None;
+    let mut end = n + 2;
+    while end < ls.len() && lt[end].contains('|') && !is_quote_text(&lt[end]) {
+        bump(1);
+        bytes += lt[end].len();
+        if (end - n) * width > bytes {
+            return Found::Prose(end + 1);
         }
-        let mut cells = split_cells(&ls[m]);
-        cells.resize(width, Vec::new());
-        bump(width);
-        rows.push(cells.iter().map(|c| inline(trim_items(c), 0)).collect());
-        m += 1;
+        end += 1;
     }
+    let rows = ls[n + 2..end]
+        .iter()
+        .map(|line| {
+            let mut cells = split_cells(line);
+            cells.resize(width, Vec::new());
+            bump(width);
+            cells.iter().map(|c| inline(trim_items(c), 0)).collect()
+        })
+        .collect();
     let head = head.iter().map(|c| inline(trim_items(c), 0)).collect();
-    Some((Tree::Table { head, rows }, m))
+    Found::Table(Tree::Table { head, rows }, end)
+}
+
+/// What [`table_at`] found at a line.
+enum Found {
+    /// Not a table; the line is read as before.
+    No,
+    /// A table that is too wide or pads past its bytes: the lines up to this end (exclusive) are prose and are not looked
+    /// at again, so a rejected table is never parsed twice.
+    Prose(usize),
+    /// The table and the line after it.
+    Table(Tree, usize),
 }
 
 /// Parses a body (raw text with literal mention tokens).
@@ -980,10 +996,18 @@ pub fn parse(body: &str) -> Parsed {
             n = next;
             continue;
         }
-        if let Some((tree, next)) = table_at(&ls, &lt, n) {
-            block(&mut out, &mut para, tree);
-            n = next;
-            continue;
+        match table_at(&ls, &lt, n) {
+            Found::Table(tree, next) => {
+                block(&mut out, &mut para, tree);
+                n = next;
+                continue;
+            }
+            Found::Prose(next) => {
+                para.extend(ls[n..next].iter().cloned());
+                n = next;
+                continue;
+            }
+            Found::No => {}
         }
         para.push(ls[n].clone());
         n += 1;
@@ -2470,6 +2494,39 @@ mod tests {
         let ok = parse("a|b|c\n---|---|---\n1|\n1|2|3");
         assert!(matches!(&ok.tree[0], Tree::Table { rows, .. } if rows.len() == 2));
         assert!(work() - before >= 9, "one unit of work per cell");
+    }
+
+    /// Security review of e3b4ecc8a: a table is accepted or rejected from its line lengths before any row is parsed, and a
+    /// rejected one is never scanned again from the next line. Many `---|---` lines, then more than 5x as many `|` lines.
+    #[test]
+    fn a_rejected_table_is_never_parsed_twice() {
+        let n = 16_000usize;
+        let sep = "---|---\n".repeat(n / 4 / 8);
+        let pipes = "|\n".repeat(n * 3 / 4 / 2);
+        let body = format!("a|b\n{sep}{pipes}");
+        let before = work();
+        let parsed = parse(&body);
+        let used = work() - before;
+        assert!(
+            !parsed.tree.iter().any(|p| matches!(p, Tree::Table { .. })),
+            "it pads past its bytes: prose"
+        );
+        // Linear, not quadratic: a small multiple of the body's size.
+        assert!(
+            used <= 32 * body.len(),
+            "{used} units for {} bytes",
+            body.len()
+        );
+        // The text is all still there.
+        let text: String = parsed
+            .tree
+            .iter()
+            .map(|p| match p {
+                Tree::Text(t) => t.clone(),
+                _ => String::new(),
+            })
+            .collect();
+        assert_eq!(text.replace('\n', ""), body.replace('\n', ""));
     }
 
     #[test]
