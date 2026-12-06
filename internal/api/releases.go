@@ -175,9 +175,9 @@ func (d Deps) GetReleases(w http.ResponseWriter, r *http.Request) {
 	d.write(w, r, http.StatusOK, []any{enabled, channel, avail})
 }
 
-// releasesManager is the authority of PUT …/releases: a human member of cid who is its owner or holds
-// manage_channels community-wide (an administrator does). A Bot is 403, a non-member 404.
-func releasesManager(r *http.Request, repo store.Repository, cid id.ID, s auth.Session) error {
+// releasesCaller is who may call PUT …/releases at all: a human member of cid. A Bot is 403, a non-member 404.
+// The rights the change itself needs are checked under the lock (PutReleases, ruling R9).
+func releasesCaller(r *http.Request, repo store.Repository, cid id.ID, s auth.Session) error {
 	user, err := repo.GetUser(r.Context(), s.UserID)
 	if err != nil {
 		return notFound(err)
@@ -188,14 +188,73 @@ func releasesManager(r *http.Request, repo store.Repository, cid id.ID, s auth.S
 	if _, err := repo.GetMember(r.Context(), cid, s.UserID); err != nil {
 		return notFound(err)
 	}
-	snap, err := LoadSnapshot(r.Context(), repo, cid, s.UserID, nil)
+	return nil
+}
+
+// releasesCommunityManager is manage_channels community-wide (the channel create route's gate): what turning it off
+// needs when no live releases channel is stored, and what a turn-on that creates the channel needs.
+func releasesCommunityManager(ctx context.Context, repo store.Repository, cid, user id.ID) error {
+	snap, err := LoadSnapshot(ctx, repo, cid, user, nil)
 	if err != nil {
 		return notFound(err)
 	}
-	if !snap.Resolve(s.UserID).Has(PermManageChannels) {
+	if !snap.Resolve(user).Has(PermManageChannels) {
 		return server.Errorf(server.CodeForbidden, "missing permission")
 	}
 	return nil
+}
+
+// releasesChannelBits is the caller's bits in ch, overwrites applied, after requiring manage_channels there: the
+// check lockManageable makes for the channel and history routes (R9).
+func releasesChannelBits(ctx context.Context, repo store.Repository, user id.ID, ch store.ChannelRow) (Bits, error) {
+	bits, err := NewResolver(repo).Resolve(ctx, user, ch)
+	if err != nil {
+		return 0, err
+	}
+	if !bits.Has(PermViewChannel) {
+		return 0, server.Errorf(server.CodeNotFound, "channel")
+	}
+	if !bits.Has(PermManageChannels) {
+		return 0, server.Errorf(server.CodeForbidden, "missing permission")
+	}
+	return bits, nil
+}
+
+// releasesChannelName is the name of the channel the server creates when a turn-on names none (the spec's default).
+const releasesChannelName = "releases"
+
+// createReleasesChannel writes a fresh end-to-end text channel named releasesChannelName at the end of the
+// community's ordinary channels, with an actor audit row. The caller holds the community lock and checked
+// community-wide manage_channels. The channel's MLS group is created by a member's client, as for any new channel.
+func createReleasesChannel(ctx context.Context, tx store.Repository, cid, actor id.ID, now int64) (store.ChannelRow, error) {
+	com, err := tx.GetCommunity(ctx, cid)
+	if err != nil {
+		return store.ChannelRow{}, notFound(err)
+	}
+	all, err := tx.ListChannels(ctx, cid)
+	if err != nil {
+		return store.ChannelRow{}, err
+	}
+	var next uint64
+	for _, c := range all {
+		if c.Position < AFKBuiltinPosition {
+			next = max(next, c.Position+1)
+		}
+	}
+	row := store.ChannelRow{
+		ID: id.New(), CommunityID: &cid, Kind: ChannelText, Mode: ModeE2EE, Visibility: VisPrivate,
+		Name: releasesChannelName, Position: next, SettingsJSON: []byte("{}"), HostPolicyVersion: com.PolicyVersion, Created: now,
+	}
+	if err := validChannel(ctx, tx, row); err != nil {
+		return store.ChannelRow{}, err
+	}
+	if err := tx.CreateChannel(ctx, row); err != nil {
+		return store.ChannelRow{}, err
+	}
+	if err := tx.Audit(ctx, store.AuditRow{Actor: &actor, Action: "channel.create", Target: row.ID.String(), Detail: cid.String(), At: now}); err != nil {
+		return store.ChannelRow{}, err
+	}
+	return row, nil
 }
 
 type putReleasesReq struct {
@@ -211,10 +270,10 @@ type releasesApplied struct {
 
 func (a releasesApplied) any() bool { return a.marker || a.marked || a.overwrites }
 
-// applyReleasesChannel writes the marker on ch, its Bot-channel mark (markedBy as MarkedBy) and the two send
-// overwrites, each change with an audit row whose actor is actor (nil for the start-up restore). The caller holds
-// the community lock.
-func applyReleasesChannel(ctx context.Context, tx store.Repository, cid id.ID, ch store.ChannelRow, actor *id.ID, markedBy id.ID, now int64) (releasesApplied, error) {
+// applyReleasesChannel writes the marker on ch, its Bot-channel mark (markedBy as MarkedBy) and the overwrites
+// putReleasesOverwrites names, each change with an audit row whose actor is actor (nil for the start-up restore).
+// have is the actor's bits in ch for the overwrite check, nil for the restore. The caller holds the community lock.
+func applyReleasesChannel(ctx context.Context, tx store.Repository, cid id.ID, ch store.ChannelRow, actor *id.ID, markedBy id.ID, have *Bits, now int64) (releasesApplied, error) {
 	var out releasesApplied
 	if !isReleasesChannel(ch) {
 		ch.SettingsJSON = []byte(releasesBuiltinSettings)
@@ -236,62 +295,112 @@ func applyReleasesChannel(ctx context.Context, tx store.Repository, cid id.ID, c
 		}
 		out.marked = true
 	}
-	out.overwrites, err = putReleasesOverwrites(ctx, tx, cid, ch.ID, actor, now)
+	out.overwrites, err = putReleasesOverwrites(ctx, tx, cid, ch.ID, actor, have, now)
 	return out, err
 }
 
-// putReleasesOverwrites makes the @everyone overwrite on channel deny send_messages and the Bot's managed role's
-// overwrite allow it, keeping every other bit of each, with an audit row per overwrite it writes. A community whose
-// Bot has no managed role gets the @everyone one only. It reports whether it wrote one.
-func putReleasesOverwrites(ctx context.Context, tx store.Repository, cid, channel id.ID, actor *id.ID, now int64) (bool, error) {
+// releasesBotFixed is what R8 fixes for the Bot on the releases channel: it always views it and always sends there.
+const releasesBotFixed = PermViewChannel | PermSendMessages
+
+// releasesBot is the community's Bot as the releases channel's rules see it: its managed role and its user, either
+// nil when there is no installation or it has none.
+type releasesBot struct {
+	role, user *id.ID
+}
+
+func releasesBotOf(ctx context.Context, tx store.Repository, cid id.ID) (releasesBot, error) {
+	inst, err := tx.GetActiveBotInstallationByCommunity(ctx, cid)
+	if errors.Is(err, store.ErrNotFound) {
+		return releasesBot{}, nil
+	}
+	if err != nil {
+		return releasesBot{}, err
+	}
+	var out releasesBot
+	if inst.RoleID != nil && *inst.RoleID != (id.ID{}) {
+		out.role = inst.RoleID
+	}
+	if inst.UserID != nil && *inst.UserID != (id.ID{}) {
+		out.user = inst.UserID
+	}
+	return out, nil
+}
+
+// putReleasesOverwrites makes the overwrites on channel what the releases channel needs, keeping every other bit:
+//   - @everyone denies send_messages;
+//   - the Bot's managed role allows view_channel and send_messages (R8);
+//   - an overwrite on the Bot's own user, if there is one, denies neither (R8).
+//
+// Each write has an audit row. When have is non-nil (a request), every bit a write changes must be one the actor
+// holds in the channel, the overwrite route's checkBits (R9); the start-up restore passes nil. It reports whether it
+// wrote one. A community whose Bot has no managed role gets the @everyone one only.
+func putReleasesOverwrites(ctx context.Context, tx store.Repository, cid, channel id.ID, actor *id.ID, have *Bits, now int64) (bool, error) {
 	base, err := loadCommunitySnapshotBase(ctx, tx, cid)
 	if err != nil {
 		return false, err
 	}
+	bot, err := releasesBotOf(ctx, tx, cid)
+	if err != nil {
+		return false, err
+	}
+	send, fixed := uint64(PermSendMessages), uint64(releasesBotFixed)
 	type target struct {
-		role  id.ID
-		allow bool
+		kind uint8
+		id   id.ID
+		// apply turns the current row into the wanted one; onlyIfFound skips a target with no row.
+		apply       func(o store.OverwriteRow) store.OverwriteRow
+		onlyIfFound bool
 	}
 	var targets []target
 	if base.Everyone != (id.ID{}) {
-		targets = append(targets, target{role: base.Everyone})
+		targets = append(targets, target{kind: overwriteRole, id: base.Everyone, apply: func(o store.OverwriteRow) store.OverwriteRow {
+			o.Allow, o.Deny = o.Allow&^send, o.Deny|send
+			return o
+		}})
 	}
-	inst, err := tx.GetActiveBotInstallationByCommunity(ctx, cid)
-	switch {
-	case err == nil && inst.RoleID != nil && *inst.RoleID != (id.ID{}):
-		targets = append(targets, target{role: *inst.RoleID, allow: true})
-	case err != nil && !errors.Is(err, store.ErrNotFound):
-		return false, err
+	if bot.role != nil {
+		targets = append(targets, target{kind: overwriteRole, id: *bot.role, apply: func(o store.OverwriteRow) store.OverwriteRow {
+			o.Allow, o.Deny = o.Allow|fixed, o.Deny&^fixed
+			return o
+		}})
+	}
+	if bot.user != nil {
+		targets = append(targets, target{kind: overwriteUser, id: *bot.user, onlyIfFound: true, apply: func(o store.OverwriteRow) store.OverwriteRow {
+			o.Deny &^= fixed
+			return o
+		}})
 	}
 	existing, err := tx.ListOverwrites(ctx, channel)
 	if err != nil {
 		return false, err
 	}
-	send := uint64(PermSendMessages)
 	wrote := false
 	for _, tg := range targets {
-		cur := store.OverwriteRow{ChannelID: channel, TargetKind: overwriteRole, TargetID: tg.role}
+		cur := store.OverwriteRow{ChannelID: channel, TargetKind: tg.kind, TargetID: tg.id}
 		found := false
 		for _, o := range existing {
-			if o.TargetKind == overwriteRole && o.TargetID == tg.role {
+			if o.TargetKind == tg.kind && o.TargetID == tg.id {
 				cur, found = o, true
 				break
 			}
 		}
-		want := cur
-		if tg.allow {
-			want.Allow, want.Deny = want.Allow|send, want.Deny&^send
-		} else {
-			want.Allow, want.Deny = want.Allow&^send, want.Deny|send
+		if !found && tg.onlyIfFound {
+			continue
 		}
+		want := tg.apply(cur)
 		if found && want == cur {
 			continue
+		}
+		if have != nil {
+			if err := checkBits(*have, Bits(want.Allow^cur.Allow), Bits(want.Deny^cur.Deny)); err != nil {
+				return false, err
+			}
 		}
 		if err := tx.PutOverwrite(ctx, want); err != nil {
 			return false, err
 		}
 		if err := tx.Audit(ctx, store.AuditRow{Actor: actor, Action: "channel.overwrite.put", Target: channel.String(),
-			Detail: fmt.Sprintf("%d:%s", overwriteRole, tg.role), At: now}); err != nil {
+			Detail: fmt.Sprintf("%d:%s", tg.kind, tg.id), At: now}); err != nil {
 			return false, err
 		}
 		wrote = true
@@ -319,13 +428,21 @@ func retireReleasePosts(ctx context.Context, tx store.Repository, cid, channel i
 }
 
 // PutReleases is PUT /v1/communities/{community}/releases [enabled uint, channel_id bstr16|null]: 204. Only a human
-// member who owns the community or holds manage_channels may call it (403; a non-member 404).
+// member may call it (a Bot 403, a non-member 404). The rights it takes (ruling R9, fail closed):
+//   - turning it on into the stored live releases channel (channel_id null or that channel): manage_channels in
+//     that channel, overwrites applied;
+//   - turning it on with channel_id null and no live releases channel: community-wide manage_channels, and the
+//     server creates a fresh end-to-end text channel named "releases" in the same transaction;
+//   - turning it on into any other existing channel: manage_community (the Bot-channel mark's authority) and
+//     manage_channels in that channel;
+//   - every overwrite write changes only bits the caller holds in the channel (checkBits);
+//   - turning it off: manage_channels in the stored live channel, else community-wide.
 //
 // Turning it on (enabled 1) needs availability 0 (else 409 E_RELEASES_UNAVAILABLE) and a live end-to-end text
 // channel of the community that is not its AFK channel and the caller can view (400 or 404, as a Bot-channel mark),
 // while no other live channel carries the marker (409 E_CONFLICT: the old releases channel is reused until it is
-// deleted). A null channel_id names the channel already chosen. In one transaction it writes the marker, the
-// Bot-channel mark, the two send overwrites, the history policy All, retires the pending posts of any other channel,
+// deleted). In one transaction it writes the marker, the Bot-channel mark, the overwrites (@everyone denies send;
+// the Bot's role allows view and send, R8), the history policy All, retires the pending posts of any other channel,
 // and upserts community_releases (enabled_at = now when it was off). After the commit the Bot feed hears a new mark,
 // the Bot is proposed into the channel, ReleasesHooks hears a turn-on or a move, the poller is woken, and the members
 // hear op 54 when anything changed.
@@ -343,7 +460,7 @@ func (d Deps) PutReleases(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, err)
 		return
 	}
-	if err := releasesManager(r, d.Repo, cid, s); err != nil {
+	if err := releasesCaller(r, d.Repo, cid, s); err != nil {
 		server.WriteError(w, d.storeError(r, err))
 		return
 	}
@@ -371,15 +488,27 @@ func (d Deps) PutReleases(w http.ResponseWriter, r *http.Request) {
 		if err := tx.LockBotCommunity(ctx, cid); err != nil {
 			return notFound(err)
 		}
-		if err := releasesManager(r, tx, cid, s); err != nil {
+		if err := releasesCaller(r, tx, cid, s); err != nil {
 			return err
 		}
 		cur, err := communityReleases(ctx, tx, cid)
 		if err != nil {
 			return err
 		}
+		stored, storedLive, err := liveReleasesChannel(ctx, tx, cid, cur)
+		if err != nil {
+			return err
+		}
 		now := d.Clock.Now().Unix()
 		if req.Enabled == 0 {
+			// R9: off needs manage_channels in the stored channel; with none live, community-wide.
+			if storedLive {
+				if _, err := releasesChannelBits(ctx, tx, s.UserID, stored); err != nil {
+					return err
+				}
+			} else if err := releasesCommunityManager(ctx, tx, cid, s.UserID); err != nil {
+				return err
+			}
 			if !cur.Enabled {
 				return nil
 			}
@@ -397,13 +526,28 @@ func (d Deps) PutReleases(w http.ResponseWriter, r *http.Request) {
 		if avail != releasesAvailable {
 			return server.Errorf(server.CodeReleasesUnavailable, "the releases channel is unavailable")
 		}
+		// R9: which channel, and the rights it takes.
 		switch {
-		case req.Channel != nil:
-			channel = *req.Channel
-		case cur.ChannelID != nil:
-			channel = *cur.ChannelID
+		case req.Channel == nil && !storedLive:
+			// None stored (or it was deleted): the server creates a fresh one, on community-wide manage_channels,
+			// as the channel create route would.
+			if err := releasesCommunityManager(ctx, tx, cid, s.UserID); err != nil {
+				return err
+			}
+			fresh, err := createReleasesChannel(ctx, tx, cid, s.UserID, now)
+			if err != nil {
+				return err
+			}
+			channel = fresh.ID
+		case req.Channel == nil || storedLive && *req.Channel == stored.ID:
+			channel = stored.ID
 		default:
-			return server.Errorf(server.CodeInvalidRequest, "name the releases channel")
+			// An existing channel that is not the releases channel becomes a Bot channel: the authority the
+			// Bot-channel mark route takes (manage_community), on top of manage_channels there.
+			if _, _, err := humanForBot(r, tx, cid, s); err != nil {
+				return err
+			}
+			channel = *req.Channel
 		}
 		if err := botChannelTarget(r, tx, cid, channel, s.UserID); err != nil {
 			return err
@@ -423,7 +567,13 @@ func (d Deps) PutReleases(w http.ResponseWriter, r *http.Request) {
 		if ch.ID != channel {
 			return server.Errorf(server.CodeNotFound, "channel")
 		}
-		if applied, err = applyReleasesChannel(ctx, tx, cid, ch, &s.UserID, s.UserID, now); err != nil {
+		// manage_channels in the channel itself (lockManageable's check), which also covers the history policy; the
+		// overwrite writes take the actor's bits there (checkBits).
+		have, err := releasesChannelBits(ctx, tx, s.UserID, ch)
+		if err != nil {
+			return err
+		}
+		if applied, err = applyReleasesChannel(ctx, tx, cid, ch, &s.UserID, s.UserID, &have, now); err != nil {
 			return err
 		}
 		depth, err := tx.GetChannelHistoryPolicy(ctx, channel)
@@ -439,12 +589,12 @@ func (d Deps) PutReleases(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		if err := retireReleasePosts(ctx, tx, cid, channel, now); err != nil {
-			return err
-		}
 		turnedOnOrMoved = !cur.Enabled || cur.ChannelID == nil || *cur.ChannelID != channel
 		if !turnedOnOrMoved {
 			return nil
+		}
+		if err := retireReleasePosts(ctx, tx, cid, channel, now); err != nil {
+			return err
 		}
 		next := store.CommunityReleasesRow{CommunityID: cid, Enabled: true, ChannelID: &channel, EnabledAt: cur.EnabledAt, UpdatedBy: s.UserID, UpdatedAt: now}
 		if !cur.Enabled {
@@ -499,11 +649,24 @@ func releasesChannelStaysMarked(ctx context.Context, tx store.Repository, cid, c
 }
 
 // releasesSendBitsFixed refuses 403 an overwrite change on the releases channel ch that would move any send_messages
-// bit of the overwrite on (kind, target): next is the overwrite it would leave, nil for a delete. Every other bit may
-// change, so the access picker works there.
+// bit of the overwrite on (kind, target), move the view_channel bits of the Bot's managed role's overwrite, or leave
+// an overwrite on the Bot's own user that denies it view_channel or send_messages (R8: the Bot always sees and sends
+// there). next is the overwrite it would leave, nil for a delete. Every other bit may change, so the access picker
+// works there.
 func releasesSendBitsFixed(ctx context.Context, tx store.Repository, ch store.ChannelRow, kind uint8, target id.ID, next *store.OverwriteRow) error {
-	if !isReleasesChannel(ch) {
+	if !isReleasesChannel(ch) || ch.CommunityID == nil {
 		return nil
+	}
+	bot, err := releasesBotOf(ctx, tx, *ch.CommunityID)
+	if err != nil {
+		return err
+	}
+	fixed := uint64(PermSendMessages)
+	if kind == overwriteRole && bot.role != nil && *bot.role == target {
+		fixed = uint64(releasesBotFixed)
+	}
+	if kind == overwriteUser && bot.user != nil && *bot.user == target && next != nil && next.Deny&uint64(releasesBotFixed) != 0 {
+		return server.Errorf(server.CodeForbidden, "the releases channel's posting rights are fixed")
 	}
 	rows, err := tx.ListOverwrites(ctx, ch.ID)
 	if err != nil {
@@ -520,8 +683,7 @@ func releasesSendBitsFixed(ctx context.Context, tx store.Repository, ch store.Ch
 	if next != nil {
 		allow, deny = next.Allow, next.Deny
 	}
-	send := uint64(PermSendMessages)
-	if (cur.Allow^allow)&send != 0 || (cur.Deny^deny)&send != 0 {
+	if (cur.Allow^allow)&fixed != 0 || (cur.Deny^deny)&fixed != 0 {
 		return server.Errorf(server.CodeForbidden, "the releases channel's posting rights are fixed")
 	}
 	return nil
@@ -552,7 +714,7 @@ func EnsureReleasesChannels(ctx context.Context, repo store.Repository, dsvc DS,
 		log.ErrorContext(ctx, "the releases channel could not be restored in some communities", "failed", failed)
 	}
 	if n > 0 {
-		log.Info("releases channel restore", "restored", n)
+		log.InfoContext(ctx, "releases channel restore", "restored", n)
 	}
 	return n, nil
 }
@@ -582,7 +744,7 @@ func ensureCommunityReleases(ctx context.Context, repo store.Repository, dsvc DS
 		if err != nil {
 			return err
 		}
-		applied, err = applyReleasesChannel(ctx, tx, cid, ch, nil, com.Owner, now)
+		applied, err = applyReleasesChannel(ctx, tx, cid, ch, nil, com.Owner, nil, now)
 		return err
 	})
 	if err != nil || !applied.any() {

@@ -269,8 +269,9 @@ func (f *releasesFixture) wantLocked(t *testing.T, ch id.ID) {
 		t.Fatalf("@everyone overwrite = %+v (present %v), want send_messages denied", every, ok)
 	}
 	bot, ok := f.overwrite(t, ch, 0, f.botRole)
-	if !ok || bot.Allow&uint64(api.PermSendMessages) == 0 || bot.Deny&uint64(api.PermSendMessages) != 0 {
-		t.Fatalf("Bot role overwrite = %+v (present %v), want send_messages allowed", bot, ok)
+	fixed := uint64(api.PermSendMessages | api.PermViewChannel)
+	if !ok || bot.Allow&fixed != fixed || bot.Deny&fixed != 0 {
+		t.Fatalf("Bot role overwrite = %+v (present %v), want view_channel and send_messages allowed", bot, ok)
 	}
 }
 
@@ -344,17 +345,17 @@ func TestOnlyTheOwnerOrManageChannelsTurnsItOn(t *testing.T) {
 		if rec := putCBORAuth(f.h, f.releasesPath(), mustCBOR(t, []any{uint64(2), f.text}), f.ownerTok); rec.Code != http.StatusBadRequest {
 			t.Fatalf("enabled 2 = %d, want 400", rec.Code)
 		}
-		if rec := f.putReleases(t, 1, &f.text, f.modTok); rec.Code != http.StatusNoContent {
+		if rec := f.putReleases(t, 1, nil, f.modTok); rec.Code != http.StatusNoContent {
 			t.Fatalf("a manage_channels holder = %d %x, want 204", rec.Code, rec.Body.Bytes())
 		}
 		got := f.getReleases(t, f.memberTok)
-		if got.enabled != 1 || got.channel == nil || *got.channel != f.text || got.availability != 0 {
+		if got.enabled != 1 || got.channel == nil || *got.channel == f.text || got.availability != 0 {
 			t.Fatalf("a member reads %+v, want on in the text channel", got)
 		}
 		if rec := f.putReleases(t, 0, nil, f.adminTok); rec.Code != http.StatusNoContent {
 			t.Fatalf("an administrator turning it off = %d, want 204", rec.Code)
 		}
-		if rec := f.putReleases(t, 1, &f.text, f.ownerTok); rec.Code != http.StatusNoContent {
+		if rec := f.putReleases(t, 1, got.channel, f.ownerTok); rec.Code != http.StatusNoContent {
 			t.Fatalf("the owner = %d, want 204", rec.Code)
 		}
 	})
@@ -461,9 +462,6 @@ func TestTheAFKChannelCannotBeTheReleasesChannel(t *testing.T) {
 				t.Fatalf("the %s channel carries the marker", name)
 			}
 		}
-		if rec := f.putReleases(t, 1, nil, f.ownerTok); rec.Code != http.StatusBadRequest {
-			t.Fatalf("turning it on with no channel ever chosen = %d, want 400", rec.Code)
-		}
 		if _, err := f.deps.Repo.GetCommunityReleases(context.Background(), f.community); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("a refused turn-on wrote the setting: %v", err)
 		}
@@ -561,15 +559,17 @@ func TestTheViewBitStillChangesOnTheReleasesChannel(t *testing.T) {
 		if rec := getAuth(f.h, "/v1/channels/"+f.text.String()+"/permissions", f.memberTok); rec.Code != http.StatusNotFound {
 			t.Fatalf("the member still views it: %d", rec.Code)
 		}
+		if got := f.getReleases(t, f.memberTok); got.enabled != 1 || got.channel != nil {
+			t.Fatalf("a member who cannot view the channel reads %+v, want its id hidden", got)
+		}
 		if rec := putCBORAuth(f.h, f.overwritePath("1", f.member.ID), mustCBOR(t, []any{view, uint64(0)}), f.ownerTok); rec.Code != http.StatusNoContent {
 			t.Fatalf("letting a member view it = %d %q", rec.Code, rec.Body.String())
 		}
 		if rec := getAuth(f.h, "/v1/channels/"+f.text.String()+"/permissions", f.memberTok); rec.Code != http.StatusOK {
 			t.Fatalf("the member does not view it again: %d", rec.Code)
 		}
-		// Hidden from @everyone, the channel is hidden from the Bot too until its role is let in, as any member's.
-		if rec := putCBORAuth(f.h, f.overwritePath("0", f.botRole), mustCBOR(t, []any{send | view, uint64(0)}), f.ownerTok); rec.Code != http.StatusNoContent {
-			t.Fatalf("letting the Bot role view it = %d %q", rec.Code, rec.Body.String())
+		if rec := putCBORAuth(f.h, f.overwritePath("0", f.botRole), mustCBOR(t, []any{send | view | uint64(api.PermAddReactions), uint64(0)}), f.ownerTok); rec.Code != http.StatusNoContent {
+			t.Fatalf("adding a bit to the Bot role's = %d %q", rec.Code, rec.Body.String())
 		}
 		if rec := deleteAuthCBOR(f.h, f.overwritePath("1", f.member.ID), f.ownerTok); rec.Code != http.StatusNoContent {
 			t.Fatalf("deleting the member's view = %d %q", rec.Code, rec.Body.String())
@@ -792,4 +792,205 @@ func TestReleasesHooksDefaultToNoop(t *testing.T) {
 	rf := &releasesFixture{catalogFixture: f}
 	rf.setInstallation(t, func(row *store.BotInstallationRow) { row.RoleID = &role.ID })
 	rf.turnOn(t)
+}
+
+// Fix round 1, ruling R9: the rights turning it on takes are the channel's own, and R8: the Bot always sees and sends
+// in the releases channel.
+
+func TestAModeratorDeniedManageChannelsThereCannotTurnItOn(t *testing.T) {
+	eachReleasesEngine(t, nil, func(t *testing.T, f *releasesFixture) {
+		ctx := context.Background()
+		f.turnOn(t)
+		// The moderator holds manage_channels community-wide, but a member overwrite denies it in the channel.
+		deny := store.OverwriteRow{ChannelID: f.text, TargetKind: 1, TargetID: f.moderator.ID, Deny: uint64(api.PermManageChannels)}
+		if err := f.deps.Repo.PutOverwrite(ctx, deny); err != nil {
+			t.Fatal(err)
+		}
+		if rec := f.putReleases(t, 0, nil, f.modTok); rec.Code != http.StatusForbidden {
+			t.Fatalf("turning it off = %d %q, want 403", rec.Code, rec.Body.String())
+		}
+		if rec := f.putReleases(t, 0, nil, f.ownerTok); rec.Code != http.StatusNoContent {
+			t.Fatalf("the owner turning it off = %d", rec.Code)
+		}
+		for name, ch := range map[string]*id.ID{"null": nil, "the stored channel": &f.text} {
+			if rec := f.putReleases(t, 1, ch, f.modTok); rec.Code != http.StatusForbidden {
+				t.Fatalf("turning it on (%s) = %d %q, want 403", name, rec.Code, rec.Body.String())
+			}
+		}
+		if got := f.getReleases(t, f.ownerTok); got.enabled != 0 {
+			t.Fatalf("after the refusals: %+v, want off", got)
+		}
+		// Without the overwrite the same moderator turns it back on.
+		if err := f.deps.Repo.DeleteOverwrite(ctx, f.text, 1, f.moderator.ID); err != nil {
+			t.Fatal(err)
+		}
+		if rec := f.putReleases(t, 1, nil, f.modTok); rec.Code != http.StatusNoContent {
+			t.Fatalf("turning it on with the right there = %d %q", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+func TestMarkingAnExistingChannelNeedsManageCommunity(t *testing.T) {
+	eachReleasesEngine(t, nil, func(t *testing.T, f *releasesFixture) {
+		if rec := f.putReleases(t, 1, &f.text, f.modTok); rec.Code != http.StatusForbidden {
+			t.Fatalf("a manage_channels holder naming #bot = %d %q, want 403", rec.Code, rec.Body.String())
+		}
+		if f.isBotChannel(t, f.text) || string(f.channelRow(t, f.text).SettingsJSON) == releasesMarker {
+			t.Fatal("a refused turn-on marked the existing channel")
+		}
+		if _, ok := f.overwrite(t, f.text, 0, f.everyone); ok {
+			t.Fatal("a refused turn-on wrote an overwrite")
+		}
+		if depth, _ := f.deps.Repo.GetChannelHistoryPolicy(context.Background(), f.text); depth == -1 {
+			t.Fatal("a refused turn-on opened the channel's history")
+		}
+		// An administrator holds manage_community.
+		if rec := f.putReleases(t, 1, &f.text, f.adminTok); rec.Code != http.StatusNoContent {
+			t.Fatalf("an administrator = %d %q, want 204", rec.Code, rec.Body.String())
+		}
+		f.wantLocked(t, f.text)
+	})
+}
+
+func TestANullChannelCreatesAFreshReleasesChannel(t *testing.T) {
+	eachReleasesEngine(t, nil, func(t *testing.T, f *releasesFixture) {
+		ctx := context.Background()
+		before, err := f.deps.Repo.ListChannels(ctx, f.community)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec := f.putReleases(t, 1, nil, f.modTok); rec.Code != http.StatusNoContent {
+			t.Fatalf("a manage_channels holder turning it on = %d %q, want 204", rec.Code, rec.Body.String())
+		}
+		got := f.getReleases(t, f.memberTok)
+		if got.channel == nil {
+			t.Fatal("no releases channel")
+		}
+		fresh := f.channelRow(t, *got.channel)
+		for _, c := range before {
+			if c.ID == fresh.ID {
+				t.Fatal("an existing channel was used")
+			}
+			if c.Position < api.AFKBuiltinPosition && c.Position >= fresh.Position {
+				t.Fatalf("the fresh channel sits at %d, not after %q at %d", fresh.Position, c.Name, c.Position)
+			}
+		}
+		if fresh.Name != "releases" || fresh.Kind != api.ChannelText || fresh.Mode != api.ModeE2EE || fresh.Visibility != 0 {
+			t.Fatalf("fresh channel = %+v", fresh)
+		}
+		f.wantLocked(t, fresh.ID)
+		if depth, err := f.deps.Repo.GetChannelHistoryPolicy(ctx, fresh.ID); err != nil || depth != -1 {
+			t.Fatalf("history depth %d %v", depth, err)
+		}
+		// Deleted, a null turn-on makes another one.
+		if rec := deleteAuthCBOR(f.h, "/v1/channels/"+fresh.ID.String(), f.ownerTok); rec.Code != http.StatusNoContent {
+			t.Fatalf("delete = %d", rec.Code)
+		}
+		if rec := f.putReleases(t, 1, nil, f.modTok); rec.Code != http.StatusNoContent {
+			t.Fatalf("again = %d %q", rec.Code, rec.Body.String())
+		}
+		if again := f.getReleases(t, f.memberTok); again.channel == nil || *again.channel == fresh.ID {
+			t.Fatalf("after the delete: %+v, want a new channel", again)
+		}
+	})
+}
+
+func TestTheSendOverwritesGoThroughTheActorsBits(t *testing.T) {
+	eachReleasesEngine(t, nil, func(t *testing.T, f *releasesFixture) {
+		ctx := context.Background()
+		repo := f.deps.Repo
+		f.turnOn(t)
+		if rec := f.putReleases(t, 0, nil, f.ownerTok); rec.Code != http.StatusNoContent {
+			t.Fatalf("off = %d", rec.Code)
+		}
+		// The send overwrites went (written past the routes), and the moderator holds no send_messages in the channel.
+		for _, role := range []id.ID{f.everyone, f.botRole} {
+			if err := repo.DeleteOverwrite(ctx, f.text, 0, role); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := repo.PutOverwrite(ctx, store.OverwriteRow{ChannelID: f.text, TargetKind: 1, TargetID: f.moderator.ID, Deny: uint64(api.PermSendMessages)}); err != nil {
+			t.Fatal(err)
+		}
+		if rec := f.putReleases(t, 1, nil, f.modTok); rec.Code != http.StatusForbidden {
+			t.Fatalf("a moderator without send_messages there = %d %q, want 403", rec.Code, rec.Body.String())
+		}
+		for _, role := range []id.ID{f.everyone, f.botRole} {
+			if _, ok := f.overwrite(t, f.text, 0, role); ok {
+				t.Fatal("a refused turn-on wrote a send overwrite")
+			}
+		}
+		if got := f.getReleases(t, f.ownerTok); got.enabled != 0 {
+			t.Fatalf("after the refusal: %+v", got)
+		}
+		if err := repo.DeleteOverwrite(ctx, f.text, 1, f.moderator.ID); err != nil {
+			t.Fatal(err)
+		}
+		if rec := f.putReleases(t, 1, nil, f.modTok); rec.Code != http.StatusNoContent {
+			t.Fatalf("the moderator holding send_messages = %d %q", rec.Code, rec.Body.String())
+		}
+		f.wantLocked(t, f.text)
+	})
+}
+
+func TestHidingTheChannelFromEveryoneLeavesTheBotSeeingIt(t *testing.T) {
+	eachReleasesEngine(t, nil, func(t *testing.T, f *releasesFixture) {
+		f.turnOn(t)
+		send, view := uint64(api.PermSendMessages), uint64(api.PermViewChannel)
+		if rec := putCBORAuth(f.h, f.overwritePath("0", f.everyone), mustCBOR(t, []any{uint64(0), view | send}), f.ownerTok); rec.Code != http.StatusNoContent {
+			t.Fatalf("hiding it from @everyone = %d %q", rec.Code, rec.Body.String())
+		}
+		if err := f.check(t, f.botUser, 0); err != nil {
+			t.Fatalf("the Bot's post with the channel hidden from @everyone: %v", err)
+		}
+		fixed := func(label string, rec *httptest.ResponseRecorder) {
+			t.Helper()
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("%s = %d %q, want 403", label, rec.Code, rec.Body.String())
+			}
+		}
+		fixed("the Bot role without view", putCBORAuth(f.h, f.overwritePath("0", f.botRole), mustCBOR(t, []any{send, uint64(0)}), f.ownerTok))
+		fixed("the Bot role denied view", putCBORAuth(f.h, f.overwritePath("0", f.botRole), mustCBOR(t, []any{send, view}), f.ownerTok))
+		fixed("deleting the Bot role's", deleteAuthCBOR(f.h, f.overwritePath("0", f.botRole), f.ownerTok))
+		f.wantLocked(t, f.text)
+		if err := f.check(t, f.botUser, 0); err != nil {
+			t.Fatalf("the Bot's post after the refusals: %v", err)
+		}
+	})
+}
+
+func TestAMemberOverwriteCannotHideTheChannelFromTheBot(t *testing.T) {
+	eachReleasesEngine(t, nil, func(t *testing.T, f *releasesFixture) {
+		ctx := context.Background()
+		f.turnOn(t)
+		send, view := uint64(api.PermSendMessages), uint64(api.PermViewChannel)
+		for label, body := range map[string][]any{"denied view": {uint64(0), view}, "denied send": {uint64(0), send}} {
+			if rec := putCBORAuth(f.h, f.overwritePath("1", f.botUser), mustCBOR(t, body), f.ownerTok); rec.Code != http.StatusForbidden {
+				t.Fatalf("the Bot user %s = %d %q, want 403", label, rec.Code, rec.Body.String())
+			}
+		}
+		if _, ok := f.overwrite(t, f.text, 1, f.botUser); ok {
+			t.Fatal("a refused Bot-user overwrite was written")
+		}
+		// One that denies neither is an ordinary overwrite.
+		if rec := putCBORAuth(f.h, f.overwritePath("1", f.botUser), mustCBOR(t, []any{uint64(api.PermAddReactions), uint64(0)}), f.ownerTok); rec.Code != http.StatusNoContent {
+			t.Fatalf("an allow on the Bot user = %d %q, want 204", rec.Code, rec.Body.String())
+		}
+		// Written past the routes, a deny on the Bot user is taken back at start-up.
+		if err := f.deps.Repo.PutOverwrite(ctx, store.OverwriteRow{ChannelID: f.text, TargetKind: 1, TargetID: f.botUser, Deny: view}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.check(t, f.botUser, 0); err == nil {
+			t.Fatal("the drifted deny did not hide the channel from the Bot")
+		}
+		if n, err := api.EnsureReleasesChannels(ctx, f.deps.Repo, nil, f.deps.Clock, slog.New(slog.DiscardHandler)); err != nil || n != 1 {
+			t.Fatalf("EnsureReleasesChannels = %d %v, want 1", n, err)
+		}
+		if o, ok := f.overwrite(t, f.text, 1, f.botUser); !ok || o.Deny&(view|send) != 0 {
+			t.Fatalf("Bot user overwrite after the restore = %+v (present %v)", o, ok)
+		}
+		if err := f.check(t, f.botUser, 0); err != nil {
+			t.Fatalf("the Bot's post after the restore: %v", err)
+		}
+	})
 }
