@@ -164,6 +164,32 @@ export async function serveFromDisk(context, port, root) {
   });
 }
 
+/**
+ * Runs in the story page before its scripts: when Storybook creates its channel, listens for the end of the story's
+ * render and play function, and records it as globalThis.__storyOutcome ({ failed, event, message }). The shot is taken
+ * only after it, so a play check that fails is reported whatever the machine's speed, and a story still playing is
+ * never closed under its check.
+ */
+function watchStory() {
+  const done = ['storyFinished'];
+  const failed = ['playFunctionThrewException', 'storyThrewException', 'storyErrored', 'storyMissing'];
+  let channel;
+  Object.defineProperty(globalThis, '__STORYBOOK_ADDONS_CHANNEL__', {
+    configurable: true,
+    get: () => channel,
+    set(value) {
+      channel = value;
+      const settle = (event, bad) => payload => {
+        if (globalThis.__storyOutcome !== undefined) return;
+        const message = bad ? String(payload?.message ?? payload?.description ?? JSON.stringify(payload)) : '';
+        globalThis.__storyOutcome = { failed: bad, event, message };
+      };
+      for (const event of done) value.on(event, settle(event, false));
+      for (const event of failed) value.on(event, settle(event, true));
+    },
+  });
+}
+
 export async function shoot({ port, outDir, prefixes, root, viewport = VIEWPORT }) {
   const indexPath = path.join(root, 'index.json');
   if (!fs.existsSync(indexPath)) {
@@ -188,10 +214,13 @@ export async function shoot({ port, outDir, prefixes, root, viewport = VIEWPORT 
         for (const theme of THEMES) {
           const page = await context.newPage();
           try {
+            await page.addInitScript(watchStory);
             page.on('console', m => { if (m.type() === 'error') consoleErrors.push(`${id} ${theme}: ${m.text()}`); });
             page.on('pageerror', e => consoleErrors.push(`${id} ${theme}: ${e.message}`));
             await page.goto(storyUrl(port, id, theme), { waitUntil: 'load', timeout: 60_000 });
             await page.waitForSelector('#storybook-root > *', { state: 'attached', timeout: 60_000 });
+            const failure = await page.waitForFunction(() => globalThis.__storyOutcome, null, { timeout: 60_000 }).then(h => h.jsonValue());
+            if (failure.failed) consoleErrors.push(`${id} ${theme}: ${failure.event}: ${failure.message}`);
             await page.evaluate(() => document.fonts.ready.then(() => true));
             await page.screenshot({ path: outFile(outDir, id, theme) });
           } finally {

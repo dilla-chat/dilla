@@ -115,13 +115,14 @@ const pickerPlay = async ({ canvasElement }: { canvasElement: HTMLElement }) => 
   const a = anchor.getBoundingClientRect();
   // The prototype's placement: the picker's right edge on its control's, its bottom 10px above it.
   if (Math.abs(p.right - a.right) > 1 || Math.abs(a.top - p.bottom - 10) > 1) throw new Error(`SharePicker: placed at right ${String(p.right)} bottom ${String(p.bottom)}, control right ${String(a.right)} top ${String(a.top)}`);
-  // The prototype's sizes (Ruling C: measured in a real browser): 340px wide, 28px options, the 96px preview (98 with its edge), the 36 × 20 switch, 34px Go live.
+  // The prototype's sizes (Ruling C: measured in a real browser): 340px wide (at most the viewport less 24px, as SharePicker.css max-width says), 28px options, the 96px preview (98 with its edge), the 36 × 20 switch, 34px Go live.
   const size = (sel: string) => pop.querySelector<HTMLElement>(sel)?.getBoundingClientRect() ?? null;
   const want: Array<[string, 'width' | 'height', number]> = [
     ['.d-segmented__option', 'height', 28], ['.d-share-picker__go', 'height', 34], ['.d-share-picker__close', 'width', 26],
     ['.d-share-picker__preview', 'height', 98], ['.d-toggle__track', 'width', 36], ['.d-toggle__track', 'height', 20],
   ];
-  if (Math.abs(p.width - 340) > 0.5) throw new Error(`SharePicker: ${String(p.width)} px wide, want 340`);
+  const wide = Math.min(340, window.innerWidth - 24);
+  if (Math.abs(p.width - wide) > 0.5) throw new Error(`SharePicker: ${String(p.width)} px wide, want ${String(wide)}`);
   for (const [sel, dim, px] of want) {
     const r = size(sel);
     if (r !== null && Math.abs(r[dim] - px) > 0.5) throw new Error(`SharePicker: ${sel} ${dim} ${String(r[dim])}, want ${String(px)}`);
