@@ -153,9 +153,10 @@ Stated plainly in the product's documentation and onboarding:
     receive time match the instance's fingerprint row, and the sender device is in its user's
     signed device list. The row binds the user: a signed list alone would not, since a user may
     name any device id in their own list. A withheld or
-    dropped message shows as a gap. A message deleted before the share also shows as a gap, as do
-    an earlier newcomer's history envelope and a DM opt-in: the instance keeps their fingerprints
-    but no sharer sends them.
+    dropped message shows as a gap. A message deleted before the share also shows as a gap, as
+    does a DM opt-in (type 8): the instance keeps their fingerprints but no sharer sends them. An
+    earlier newcomer's history envelope does not: the fingerprint route leaves out class-2 rows, so
+    it never reads as a gap.
   - **The instance and a sharer together can forge a shared message.** A fake entry needs a
     matching fake fingerprint row, which only the instance can serve. The forged message can then
     carry any text and any listed device of any user. Likewise, a dishonest instance colluding with
@@ -168,6 +169,16 @@ Stated plainly in the product's documentation and onboarding:
     on the newcomer's device: the fingerprint row binds the instance's word, and the signed device
     list only the device. A later device list that revokes or drops a sender device retracts that
     device's shared rows, as it does restored ones.
+  - **A dishonest instance can keep a DM member's "off" from the others.** An opt-in (`04`,
+    type 8) reaches the other members only through the instance. It can accept a member's `off`
+    and never relay or serve it, so the other members' devices still read that member's last `on`
+    and share with a newcomer the member no longer agrees to. It cannot forge an `on`, which MLS
+    authenticates, and anything it does to a row it does serve fails closed (`04`, type 8). This
+    sits inside the first residual above: the instance already decides who joins.
+  - **A newcomer sees the metadata of messages it never receives.** The fingerprint route serves
+    every row inside the channel's depth, so the newcomer learns the sender user and device, the
+    epoch and the receive time of messages that were deleted, purged by moderation, or withheld by
+    the sharer, and of DM opt-ins, though never their content. Gap detection needs these rows.
 - A user who loses every device and the recovery key loses their history.
 - A `browser`-tier session trusts the code the instance serves.
 - **The community Bot (Bot v2).** A command is sealed to a key only the Bot holds (`10` § Sealed request), so the

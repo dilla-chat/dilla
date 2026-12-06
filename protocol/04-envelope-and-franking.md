@@ -62,7 +62,9 @@ archives them (§ Semantics).
   it claims). The member is `on` only if that row was accepted with `on` and no row whose type
   or type-8 sender the device cannot know follows it: a class lie, an unreadable or refused row,
   or one deleted before the device read it. Any of these may have been the withdrawal, so a host
-  can turn sharing off but never back on; a member with no attributable type 8 is `off`.
+  can turn sharing off but never back on by what it does to the rows it serves; it can still
+  withhold a member's `off` it never serves at all (`08` § Residual trust); a member with no
+  attributable type 8 is `off`.
 
 On a **server-readable channel** (`09-http-api.md` § Readable channels) the instance stores the
 envelope in the clear and keys each message by the channel's own `seq`, not by `msg_id`. There, an

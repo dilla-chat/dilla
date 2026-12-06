@@ -1202,12 +1202,17 @@ are CBOR as everywhere else.
   `403 E_FORBIDDEN`, before a byte of the body is read. Hashing, `blobs.max_blob_bytes`, the
   `Content-Type`, purged bytes, `blobs.store_max_bytes` and the upload rate are as for an
   attachment. The reference is **confirmed** at once and expires **30 days** after it was stored,
-  when the instance removes it and the blob follows the deletion rule above; it counts toward no
-  `blobs.quota_bytes_per_user`, but its size spends the claim's daily volume (§ History,
-  `429 E_RATE_LIMITED` past `history.share_bytes_per_day`, and the part is not referenced). A
-  re-`PUT` by the same device of a part it already stored in the channel is `200` and spends
-  nothing again; bytes the channel already references as an attachment, or another device's part,
-  are `409 E_NOT_UPLOADER`. The joiner reads the part through `GET
+  when the instance removes it and the blob follows the deletion rule above. A part whose claim
+  lapsed without `done` (§ History) is removed sooner, at the instance's first sweep after the
+  claim's expiry: a part is kept past its claim only when its device reported that request done
+  under the claim it was stored in. A part counts toward its uploader's
+  `blobs.quota_bytes_per_user` exactly as an attachment does (`507 E_STORAGE_FULL` past it, before
+  the body is read when the `Content-Length` says so, and the part is not referenced), and its size
+  also spends the claim's daily volume (§ History, `429 E_RATE_LIMITED` past
+  `history.share_bytes_per_day`, and the part is not referenced). A re-`PUT` by the same device of
+  a part it already stored in the channel is `200`, spends nothing again, and makes the part the
+  live claim's, stored now and expiring 30 days on; bytes the channel already references as an
+  attachment, or another device's part, are `409 E_NOT_UPLOADER`. The joiner reads the part through `GET
   /v1/channels/{id}/blobs/{blob_id}` (`read_history`), like an attachment.
 - **Retention.** An attachment's retention is its community's archival retention: a reference
   older than the community policy's `retention_days` (§ Communities) is removed, and the blob then
@@ -1454,6 +1459,14 @@ upload the claimant makes (`02` § Upload class) and of each history blob it sto
 by `parts_bytes`. A class-2 upload or a history blob that would take the sharer's bytes in the
 channel over the last 24 hours past `history.share_bytes_per_day` is `429 E_RATE_LIMITED` with
 `retry_after_ms` until the oldest counted claim is a day old, and spends nothing.
+
+**Quota.** A history blob also counts toward its uploader's `blobs.quota_bytes_per_user`, with
+their attachments and backup objects, exactly as an attachment does (§ Blobs, `507
+E_STORAGE_FULL`); the daily volume above is spent on top of it. A sharer at their quota therefore
+cannot share until they free room. The parts of a claim that lapsed without `done` are removed at
+the instance's first sweep after the claim's expiry, which frees their quota; the parts of a done
+request stay for their 30 days. A history envelope (class 2) is a group message, not a blob, and
+counts toward no quota.
 
 A sharer that was not connected when op 22 went out reads `GET /v1/history/requests` after its next
 `ready`. The joiner's device learns its request id from the bundle (`04`, the bundle's
