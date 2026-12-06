@@ -91,6 +91,9 @@ type Config struct {
 	// turnExplicitlyEnabled records whether the operator wrote turn.enabled,
 	// set by Load from a second, non-strict decode (see write-up in defaults.go).
 	turnExplicitlyEnabled bool `toml:"-"`
+	// archiveQuotaExplicit records whether the operator wrote
+	// backups.archive_quota_bytes_per_user, set by Load from the same decode (Ruling R43).
+	archiveQuotaExplicit bool `toml:"-"`
 	// maxFrameBytes is derived by Derive; see MaxFrameBytes.
 	maxFrameBytes uint64 `toml:"-"`
 }
@@ -224,7 +227,8 @@ type Blobs struct {
 type Backups struct {
 	// ArchiveQuotaBytesPerUser bounds one user's history archive, backup kinds 2 (chunks) and 3
 	// (the manifest), each distinct blob once. The archive counts here and not toward
-	// blobs.quota_bytes_per_user. 0 turns the bound off; at most blobs.store_max_bytes when that is set.
+	// blobs.quota_bytes_per_user. 0 turns the bound off. Unset, it is 2 GiB, or blobs.store_max_bytes
+	// when that is set and smaller (Derive); written explicitly, it must not exceed the store cap.
 	ArchiveQuotaBytesPerUser int64 `toml:"archive_quota_bytes_per_user"`
 }
 

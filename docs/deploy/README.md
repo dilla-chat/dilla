@@ -1284,13 +1284,14 @@ bytes, each distinct blob once.
 |---|---|---|
 | `blobs.store_max_bytes` | `0` (off) | everything the instance stores: attachments and every backup object |
 | `blobs.quota_bytes_per_user` | `10737418240` (10 GiB) | one person's attachments, recovery root, device state and synced settings |
-| `backups.archive_quota_bytes_per_user` | `2147483648` (2 GiB) | one person's history archive (backup kinds 2 and 3), across all their devices |
+| `backups.archive_quota_bytes_per_user` | `2147483648` (2 GiB), or `blobs.store_max_bytes` when that is set and smaller | one person's history archive (backup kinds 2 and 3), across all their devices |
 
 The history archive does not count toward `blobs.quota_bytes_per_user`, so a large archive never
 blocks a person's attachments. `backups.archive_quota_bytes_per_user = 0` turns the archive bound
-off. When `blobs.store_max_bytes` is set, `backups.archive_quota_bytes_per_user` must not be larger:
-`dillad` refuses to start (exit 78) and names both keys. If you set `blobs.store_max_bytes` below
-2 GiB, also set `backups.archive_quota_bytes_per_user` in a `[backups]` table before you upgrade.
+off. An upgrade needs no change: without a `[backups]` table the archive quota is 2 GiB, or your
+`blobs.store_max_bytes` if that is smaller. A value
+you write yourself must not be larger than a set `blobs.store_max_bytes`: then `dillad` refuses to
+start (exit 78) and names both keys.
 
 A person at the archive quota gets `507 E_STORAGE_FULL`; their devices then delete their own oldest
 history chunks to make room, so the archive keeps the newest history. Lowering the quota deletes

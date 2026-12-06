@@ -73,15 +73,22 @@ func Load(path string) (*Config, error) {
 	// substring test for "enabled" matches [livekit], [metrics], [limits.rate]
 	// and [auth.oidc] too, so it is true for essentially every real file and
 	// Derive's behind_proxy default would never fire (R39 / D23).
+	// Whether the operator wrote backups.archive_quota_bytes_per_user is decoded the same way
+	// (Ruling R43): only a written value is held to blobs.store_max_bytes, so an upgrade of an
+	// instance with a small store cap and no [backups] table starts with the cap as its quota.
 	var presence struct {
 		TURN struct {
 			Enabled *bool `toml:"enabled"`
 		} `toml:"turn"`
+		Backups struct {
+			ArchiveQuotaBytesPerUser *int64 `toml:"archive_quota_bytes_per_user"`
+		} `toml:"backups"`
 	}
 	if err := toml.Unmarshal(body, &presence); err != nil {
 		return nil, fmt.Errorf("config: %s: %w: %w", path, err, exit.Config)
 	}
 	c.turnExplicitlyEnabled = presence.TURN.Enabled != nil
+	c.archiveQuotaExplicit = presence.Backups.ArchiveQuotaBytesPerUser != nil
 	c.Derive()
 	if err := c.Validate(); err != nil {
 		return nil, fmt.Errorf("config: %s: %w: %w", path, err, exit.Config)
@@ -272,7 +279,8 @@ func (c *Config) Validate() error {
 	}
 	if q := c.Backups.ArchiveQuotaBytesPerUser; q < 0 {
 		add("backups.archive_quota_bytes_per_user is %d; it cannot be negative (0 turns it off)", q)
-	} else if maxBytes := c.Blobs.StoreMaxBytes; maxBytes > 0 && q > maxBytes {
+	} else if maxBytes := c.Blobs.StoreMaxBytes; c.archiveQuotaExplicit && maxBytes > 0 && q > maxBytes {
+		// Only a value the operator wrote (Ruling R43): the unset default is clamped by Derive.
 		add("backups.archive_quota_bytes_per_user is %d, more than blobs.store_max_bytes (%d): no user could reach it", q, maxBytes)
 	}
 	if c.LiveKit.LimitBytesPerSec < 0 {

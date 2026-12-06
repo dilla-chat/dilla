@@ -130,6 +130,11 @@ func (c *Config) Derive() {
 	if c.BehindProxy() && !c.turnExplicitlyEnabled {
 		c.TURN.Enabled = false
 	}
+	// Ruling R43: an unset archive quota is min(2 GiB, blobs.store_max_bytes), so an upgrade never
+	// stops an instance with a small store cap from starting. An explicit value, 0 included, stays.
+	if maxBytes := c.Blobs.StoreMaxBytes; !c.archiveQuotaExplicit && maxBytes > 0 && c.Backups.ArchiveQuotaBytesPerUser > maxBytes {
+		c.Backups.ArchiveQuotaBytesPerUser = maxBytes
+	}
 	if c.TURN.Realm == "" {
 		c.TURN.Realm = c.Instance.Domain
 	}
