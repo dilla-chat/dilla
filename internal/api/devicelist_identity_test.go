@@ -18,7 +18,7 @@ import (
 func TestAWire6DeviceListHeadCarriesTheUsersIdentityKeys(t *testing.T) {
 	h, d := accountKindAPI(t)
 	_, _, token := seedAPISession(t, d)
-	negotiateWire(t, h, token, 6)
+	negotiateWire(t, h, token, auth.WireVersion)
 	bot := store.UserRow{ID: id.New(), Username: "bot" + id.New().String()[:8], Display: "Bot", Kind: 1,
 		UMKPub: bytes.Repeat([]byte{0x11}, 32), SSKPub: bytes.Repeat([]byte{0x22}, 32), SigUMKSSK: bytes.Repeat([]byte{0x33}, 64),
 		Created: d.Clock.Now().Unix()}
@@ -55,7 +55,7 @@ func TestTheIdentityKeysAreServedOnlyUnderTheExistingReadRule(t *testing.T) {
 	putList(t, d, owner.ID)
 	_, pending := pendingSession(t, h, d, owner.ID)
 	other, _, otherToken := seedAPISession(t, d)
-	negotiateWire(t, h, otherToken, 6)
+	negotiateWire(t, h, otherToken, auth.WireVersion)
 	putList(t, d, other.ID)
 
 	if got := head(t, h, otherToken, owner.ID); len(got) != 8 {

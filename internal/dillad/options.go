@@ -27,7 +27,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/store/sqlite"
 )
 
-// WireVersion is the one wire version dillad offers (Bot v2: wire 6 for people and managed Bots;
+// WireVersion is the one wire version dillad offers (Part C wave 4: wire 7 for people and managed Bots;
 // no older client is served, and one that identifies or negotiates below it is told
 // E_UPGRADE_REQUIRED).
 const WireVersion = auth.WireVersion
@@ -99,7 +99,7 @@ type Options struct {
 	// ws:// listener, which a browser on loopback can reach (web-3 task 3).
 	LiveKitURL string
 	// WireVersions is the wire version list the gateway's hello offers and GET /v1/instance
-	// advertises; nil defaults to [WireVersion] (6). `dillad serve` never sets it: the test
+	// advertises; nil defaults to [WireVersion] (7). `dillad serve` never sets it: the test
 	// host's -wire flag does, so a browser test can meet an instance that offers another version.
 	WireVersions  []uint64
 	E2EEVersions  []uint64

@@ -51,7 +51,8 @@ fn empty() -> Vec<u8> {
 /// engine.ts `frameJob`'s shape checks and row building. A `handshake` (op 16) payload is
 /// `[seq, epoch, kind, sender_leaf|null, mls_message]` and becomes the handshake page `[payload]`. A `message.ct` (op 19)
 /// payload is `[seq, epoch, sender_device, mls_message, msg_hash, recv_ts]` (a 7th element, the upload class 0, 1 or
-/// null, since web3.7) and becomes the message row `[seq, epoch, sender, ct, null, hash, recv_ts, 0(, class)]`.
+/// null, since web3.7, and 2 since wire 7) and becomes the message row `[seq, epoch, sender, ct, null, hash, recv_ts,
+/// 0(, class)]`.
 pub fn live_row(f: &Frame) -> Result<LiveRow, DecodeError> {
     let p = &f.payload;
     if f.op == Op::HANDSHAKE {
@@ -97,8 +98,8 @@ pub fn live_row(f: &Frame) -> Result<LiveRow, DecodeError> {
         Value::Uint(0),
     ];
     if let Some(class) = p.get(6) {
-        if !matches!(class, Value::Null | Value::Uint(0) | Value::Uint(1)) {
-            return Err(DecodeError("class is 0, 1 or null"));
+        if !matches!(class, Value::Null | Value::Uint(0..=2)) {
+            return Err(DecodeError("class is 0, 1, 2 or null"));
         }
         row.push(class.clone());
     }
@@ -249,7 +250,8 @@ mod tests {
             Value::Uint(0),
         ])]);
         assert_eq!(row.messages, want.encode());
-        // The web3.7 class rides along as the row's 9th element; anything but 0, 1 or null is refused.
+        // The web3.7 class rides along as the row's 9th element; anything but 0, 1, 2 (wire 7's history envelope) or
+        // null is refused.
         let mut seven = base.clone();
         seven.push(Value::Uint(1));
         let row = live_row(&frame(Op::MESSAGE_CT, seven.clone())).unwrap();
@@ -261,6 +263,8 @@ mod tests {
             9
         );
         seven[6] = Value::Uint(2);
+        assert!(live_row(&frame(Op::MESSAGE_CT, seven.clone())).is_ok());
+        seven[6] = Value::Uint(3);
         assert!(live_row(&frame(Op::MESSAGE_CT, seven)).is_err());
         let mut short = base;
         short[4] = Value::Bytes(vec![4; 31]);

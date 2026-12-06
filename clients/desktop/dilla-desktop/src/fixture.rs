@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use dilla_client::state::MessageId;
+use dilla_client::state::Provenance;
+use dilla_client::state::messages::HISTORY_GAP;
 use dilla_client::state::{
     AccountPhase, AccountState, AppState, Channel, ChannelGroupState, ChannelId, Community,
     CommunityId, ConnectionState, ConnectionStatus, Member, Timeline, TimelineItem,
@@ -376,6 +378,7 @@ pub fn build_state(
     roles::apply(world, viewer, &mut state);
     server_admin::apply(world, viewer, &mut state);
     server_admin::apply_bot(world, ids, &mut state);
+    server_admin::apply_history(world, ids, &mut state);
     // After the roles: the viewer's bits in the Bot's channels are resolved from them.
     announcements::apply(world, ids, &mut state);
     polls::apply_bot(world, ids, &mut state);
@@ -443,17 +446,33 @@ fn items_of(
                     seq: None,
                 })
             });
+            // Part C wave 4: a shared row names its sharer; the gap marker is the core's unreadable row with no sender.
+            let provenance = match (&m.shared_by, m.gap) {
+                (_, true) => Provenance::Shared { by: None },
+                (Some(by), false) => Provenance::Shared {
+                    by: Some(ids.user(by)),
+                },
+                (None, false) => Provenance::Live,
+            };
             TimelineItem {
-                provenance: Default::default(),
+                provenance,
                 key: m.key.clone(),
-                state: TimelineItemState::Ok,
-                reason: String::new(),
-                sender_user: Some(ids.user(&m.sender)),
+                state: if m.gap {
+                    TimelineItemState::CannotRead
+                } else {
+                    TimelineItemState::Ok
+                },
+                reason: if m.gap {
+                    HISTORY_GAP.to_owned()
+                } else {
+                    String::new()
+                },
+                sender_user: (!m.gap).then(|| ids.user(&m.sender)),
                 sender_device: None,
-                own: m.sender == viewer,
+                own: !m.gap && m.sender == viewer,
                 bot: world.people.iter().any(|p| p.id == m.sender && p.bot),
                 ts: m.ts + shift,
-                body: m.body.clone(),
+                body: if m.gap { String::new() } else { m.body.clone() },
                 msg_id: Some(ids.message(&m.key)),
                 seq: None,
                 edited: m.edited,

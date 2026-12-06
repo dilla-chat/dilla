@@ -295,8 +295,9 @@ func validateMessageRows(body []byte) error {
 			return errors.New("message deleted flag")
 		}
 		if len(r) == 9 && r[8] != nil {
+			// 0 post, 1 other, 2 history (Part C wave 4); the core ignores a history envelope and drops a class lie.
 			class, e := groupUint(r[8])
-			if e != nil || class > 1 {
+			if e != nil || class > 2 {
 				return errors.New("message class")
 			}
 		}

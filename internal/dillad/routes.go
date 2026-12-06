@@ -74,6 +74,9 @@ type planTwo struct {
 	botEvents api.BotChannelEvents
 	// botFeed hears every community change the notifier announces (Bot v2 Task 12).
 	botFeed api.BotFeedHooks
+	// history serves the history request routes (Part C wave 4, Task 20); the delivery service
+	// already holds it as its join observer.
+	history *api.HistoryRequests
 }
 
 // mountPlanTwo mounts every handler group Plan 2 built in internal/api (protocol/09 § Communities
@@ -153,12 +156,15 @@ func mountPlanTwo(mux *server.Mux, p planTwo) (*api.Calls, *api.Roles) {
 	// A readable post is activity: it takes the sender out of the community's AFK list (AW2, Q1).
 	api.NewReadable(repo, res, p.gw, p.keys, clk, log).WithRoles(roles).WithAFK(calls).
 		WithMaxCiphertextBytes(cfg.Limits.MaxCiphertextBytes).Register(m)
-	api.NewBlobs(repo, p.blobs, res, cfg.Blobs, clk, log).WithUploadMeter(p.uploads).Register(m)
+	api.NewBlobs(repo, p.blobs, res, cfg.Blobs, clk, log).WithUploadMeter(p.uploads).WithHistory(historyLimitsFromConfig(cfg)).Register(m)
 	api.NewReports(repo, p.keys, clk, log).WithMaxCiphertextBytes(cfg.Limits.MaxCiphertextBytes).Register(m)
 	// E8: the GIF picker. The Giphy key is a per-server setting; a server without one answers 404.
 	api.NewGifs(repo, p.limiter, clk, log).Register(m)
 	calls.Register(m)
 	stats.Register(m)
+	if p.history != nil {
+		p.history.Register(m)
+	}
 	api.NewAdmin(repo, p.blobs, clk, log).WithMetrics(p.o.Metrics).
 		WithDiagnostics(withCallLegs(p.diagnose, stats, cfg.TURN, p.o.Metrics)).WithCalls(calls).Register(m)
 	return calls, roles

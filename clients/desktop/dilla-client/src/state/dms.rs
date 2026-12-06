@@ -4,8 +4,10 @@
 //! controller.ts `publishDms` names them. A DM's timeline is `AppState::timelines` under its channel id, as a channel's;
 //! its badge is `AppState::unread` under the same id. Nothing here holds key material.
 
+use std::collections::HashMap;
+
 use crate::gateway::frames::Value;
-use crate::sync::value::{DecodeError, Rows, at_least, bin16, u53};
+use crate::sync::value::{DecodeError, Rows, arr, at_least, bin16, u53, uint};
 
 use super::{AppState, ChannelGroupState, ChannelId, UserId};
 
@@ -40,9 +42,33 @@ impl DmSummary {
 pub struct DmState {
     /// `None` until the first list read answered.
     pub list: Option<Vec<DmSummary>>,
+    /// Part C wave 4: each DM's history opt-ins as the core reads them (`history_opt_ins`, fail closed), one per member
+    /// with an attributable type 8. Read again whenever the DM's group changes; a DM with no entry has not been read.
+    pub opt_ins: HashMap<ChannelId, Vec<OptIn>>,
+}
+
+/// A member's latest history opt-in in a DM (the core's `history_opt_ins` row).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OptIn {
+    pub user: UserId,
+    /// Accepted with "on" and nothing undecidable after it.
+    pub on: bool,
+    /// The group seq of that latest type 8.
+    pub seq: u64,
 }
 
 impl DmState {
+    /// Whether `user`'s latest history opt-in in the DM `id` is on: a member with none, or a DM not read yet, is off.
+    pub fn opted_in(&self, id: ChannelId, user: Option<UserId>) -> bool {
+        let Some(user) = user else {
+            return false;
+        };
+        self.opt_ins
+            .get(&id)
+            .and_then(|rows| rows.iter().find(|r| r.user == user))
+            .is_some_and(|r| r.on)
+    }
+
     pub fn get(&self, id: ChannelId) -> Option<&DmSummary> {
         self.list.as_ref()?.iter().find(|d| d.id == id)
     }
@@ -105,6 +131,27 @@ pub(crate) fn decode_dms(raw: &[u8]) -> Result<Vec<DmRow>, DecodeError> {
 pub(crate) fn decode_dm_opened(raw: &[u8]) -> Result<[u8; 16], DecodeError> {
     let v = crate::sync::value::decode(raw)?;
     bin16(&at_least(&v, 1)?[0])
+}
+
+/// The core's `history_opt_ins` answer, `[[user_id b16, on uint 0|1, seq uint]]`: each member with an attributable
+/// type 8 and whether that latest one is on. Any other `on` is refused.
+pub(crate) fn decode_opt_ins(raw: &[u8]) -> Result<Vec<OptIn>, DecodeError> {
+    Rows::of(raw)?
+        .iter()
+        .map(|row| {
+            let a = arr(row, 3)?;
+            let on = match uint(&a[1])? {
+                0 => false,
+                1 => true,
+                _ => return Err(DecodeError("opt-in on")),
+            };
+            Ok(OptIn {
+                user: UserId(bin16(&a[0])?),
+                on,
+                seq: uint(&a[2])?,
+            })
+        })
+        .collect()
 }
 
 /// The DM's name (controller.ts `publishDms`): the other members' names joined by ", ", else `own_name` (a DM with
@@ -185,6 +232,44 @@ mod tests {
             vec![0xa0, 0xb0, 0xc0],
             "unblocked: the pair DM is back"
         );
+    }
+
+    /// Part C wave 4: the core's opt-in rows decode strictly, and a member reads as opted in only with an "on" row.
+    #[test]
+    fn opt_ins_decode_and_read_as_off_unless_on() {
+        let row = |u: u8, on: u64, seq: u64| {
+            Value::Array(vec![
+                Value::Bytes(vec![u; 16]),
+                Value::Uint(on),
+                Value::Uint(seq),
+            ])
+        };
+        let raw = Value::Array(vec![row(1, 1, 9), row(2, 0, 4)]).encode();
+        let rows = decode_opt_ins(&raw).unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                OptIn {
+                    user: UserId([1; 16]),
+                    on: true,
+                    seq: 9
+                },
+                OptIn {
+                    user: UserId([2; 16]),
+                    on: false,
+                    seq: 4
+                },
+            ]
+        );
+        assert!(decode_opt_ins(&Value::Array(vec![row(1, 2, 9)]).encode()).is_err());
+        let mut s = DmState::default();
+        let dm = ChannelId([5; 16]);
+        assert!(!s.opted_in(dm, Some(UserId([1; 16]))), "not read yet");
+        s.opt_ins.insert(dm, rows);
+        assert!(s.opted_in(dm, Some(UserId([1; 16]))));
+        assert!(!s.opted_in(dm, Some(UserId([2; 16]))), "an off row");
+        assert!(!s.opted_in(dm, Some(UserId([3; 16]))), "no row");
+        assert!(!s.opted_in(dm, None), "no account");
     }
 
     #[test]

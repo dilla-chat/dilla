@@ -668,6 +668,20 @@ pub(super) fn restored_sender_verdict(
     Ok(list_refusal(&list, device))
 }
 
+/// Part C wave 4 (protocol/04 § Franking, the joiner's check): whether a shared history entry's
+/// sender device is in its user's signed device-list history, the newest list this device cached
+/// under the user's pinned key (`trusted_list`), which keeps every device it ever listed. Unlike a
+/// restored row (`restored_sender_verdict`), a shared entry fails closed: no such list (none
+/// cached, a key change pending, a list that does not verify), a device it does not name, or a
+/// device it revoked, and the entry is dropped.
+pub(super) fn shared_sender_listed(
+    c: &rusqlite::Connection,
+    user: &[u8; 16],
+    device: &[u8; 16],
+) -> Result<bool, StorageError> {
+    Ok(trusted_list(c, user)?.is_ok_and(|list| list_refusal(&list, device).is_none()))
+}
+
 /// Retracts the restored and shared rows of `(user, device)` in `group_id`, as a failed leaf's
 /// accepted rows are retracted (`retract_matching`).
 pub(super) fn retract_restored(

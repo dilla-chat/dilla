@@ -15,6 +15,12 @@ attachment	one byte	stored
 envelope	delete tombstone	cbor
 envelope	delete tombstone	commitment
 envelope	delete tombstone	length
+envelope	history envelope with two parts	cbor
+envelope	history envelope with two parts	commitment
+envelope	history envelope with two parts	length
+envelope	history opt-in on	cbor
+envelope	history opt-in on	commitment
+envelope	history opt-in on	length
 envelope	image message with a thumbnail and a name	cbor
 envelope	image message with a thumbnail and a name	commitment
 envelope	image message with a thumbnail and a name	length
@@ -101,6 +107,8 @@ rejects	attachment reject: thumbnail sealed under the file's own nonce	open
 rejects	attachment reject: truncated below the tag	open
 rejects	authenticated_data not 32 bytes	verify_commitment
 rejects	envelope body over 4000 bytes	validate
+rejects	envelope reject: a history envelope with a reply_to	decode
+rejects	envelope reject: a history opt-in that is neither on nor off	decode
 rejects	envelope reject: a reaction carrying an attachment	decode
 rejects	envelope reject: an attachment name one byte over 255	decode
 rejects	envelope reject: an attachment of eight elements	decode

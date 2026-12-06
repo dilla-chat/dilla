@@ -49,13 +49,51 @@ func TestTheBackoffWindowDefaultsToInvariant7s(t *testing.T) {
 	}
 }
 
-// Bot v2 Task 1: an instance on wire 6 tells a client that is still on wire 5 to update. Its
+// Part C wave 4: dillad offers wire 7 alone, because an alpha.12 core refuses a class-2 messages
+// row. A desktop still on wire 6, its session negotiated at 6 before the upgrade, identifies at 6:
+// it gets the error frame naming E_UPGRADE_REQUIRED and close 4006, and nothing is recorded. The
+// same bearer identifying at wire 7 is admitted.
+func TestAWireSixIdentifyIsAskedToUpgrade(t *testing.T) {
+	h := newHarness(t)
+	h.gw.opts.WireVersions = []uint64{auth.WireVersion}
+	recorder := &capabilityRecordingAuth{Authenticator: h}
+	h.gw.opts.Auth = recorder
+	device := id.New()
+	hash := []byte("abcdefghijabcdefghijabcdefghij01")
+	token := scopedSession(h, device, auth.Session{Scope: auth.ScopeEnrolled, WireVersion: 6, E2EEVersion: 1, MediaVersion: 1, TokenHash: hash})
+	sink := newRecordingSink(8, false)
+	if _, ok := h.gw.identifyConnection(context.Background(), sink, identifyInbound(t, token, 6)); ok {
+		t.Fatal("a wire 6 identify was admitted by a wire 7 instance")
+	}
+	frame := h.readFrom(t, sink)
+	if frame.Op != OpError {
+		t.Fatalf("refusal op=%d, want error", frame.Op)
+	}
+	if code, err := rawText(frame.Payload[1]); err != nil || code != "E_UPGRADE_REQUIRED" {
+		t.Fatalf("error code=%q err=%v, want E_UPGRADE_REQUIRED", code, err)
+	}
+	if got := h.waitCloseOn(t, sink); got != CloseVersion {
+		t.Fatalf("close code=%d, want %d", got, CloseVersion)
+	}
+	if _, ok := recorder.selected(hash); ok {
+		t.Fatal("the refused wire 6 identify recorded a selection")
+	}
+	updated := newRecordingSink(8, false)
+	if c, ok := h.gw.identifyConnection(context.Background(), updated, identifyInbound(t, token, 7)); !ok || c == nil {
+		t.Fatal("the same session identifying at wire 7 was refused")
+	}
+	if got, ok := recorder.selected(hash); !ok || got != [3]uint64{7, 1, 1} {
+		t.Fatalf("recorded selection = %v %v, want [7 1 1]", got, ok)
+	}
+}
+
+// Bot v2 Task 1: an instance on the current wire tells a client that is still on wire 5 to update. Its
 // session was negotiated at wire 5 and it identifies at wire 5: the refusal is an error frame
 // naming E_UPGRADE_REQUIRED and close 4006, and nothing is recorded. The same bearer identifying
-// at wire 6 (the updated client) is admitted and its selection moves to 6.
+// at the current wire (the updated client) is admitted and its selection moves to it.
 func TestIdentifyOnWire5SessionIsRefused(t *testing.T) {
 	h := newHarness(t)
-	h.gw.opts.WireVersions = []uint64{6}
+	h.gw.opts.WireVersions = []uint64{auth.WireVersion}
 	recorder := &capabilityRecordingAuth{Authenticator: h}
 	h.gw.opts.Auth = recorder
 	device := id.New()
@@ -63,7 +101,7 @@ func TestIdentifyOnWire5SessionIsRefused(t *testing.T) {
 	token := scopedSession(h, device, auth.Session{Scope: auth.ScopeEnrolled, WireVersion: 5, E2EEVersion: 1, MediaVersion: 1, TokenHash: hash})
 	sink := newRecordingSink(8, false)
 	if _, ok := h.gw.identifyConnection(context.Background(), sink, identifyInbound(t, token, 5)); ok {
-		t.Fatal("a wire 5 identify was admitted by a wire 6 instance")
+		t.Fatal("a wire 5 identify was admitted by a current-wire instance")
 	}
 	frame := h.readFrom(t, sink)
 	if frame.Op != OpError {
@@ -79,10 +117,10 @@ func TestIdentifyOnWire5SessionIsRefused(t *testing.T) {
 		t.Fatal("the refused wire 5 identify recorded a selection")
 	}
 	updated := newRecordingSink(8, false)
-	if c, ok := h.gw.identifyConnection(context.Background(), updated, identifyInbound(t, token, 6)); !ok || c == nil {
-		t.Fatal("the same session identifying at wire 6 was refused")
+	if c, ok := h.gw.identifyConnection(context.Background(), updated, identifyInbound(t, token, auth.WireVersion)); !ok || c == nil {
+		t.Fatal("the same session identifying at the current wire was refused")
 	}
-	if got, ok := recorder.selected(hash); !ok || got != [3]uint64{6, 1, 1} {
-		t.Fatalf("recorded selection = %v %v, want [6 1 1]", got, ok)
+	if got, ok := recorder.selected(hash); !ok || got != [3]uint64{auth.WireVersion, 1, 1} {
+		t.Fatalf("recorded selection = %v %v, want [%d 1 1]", got, ok, auth.WireVersion)
 	}
 }

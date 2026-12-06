@@ -2,14 +2,14 @@
 // The client's answer is advisory: the instance decides every request again.
 import { PERM_ALL } from '../http/routes';
 
-/** The 26 permission bits of internal/api/perm.go (Perm*), as numbers (bit 25 fits in 32). */
+/** The 27 permission bits of internal/api/perm.go (Perm*), as numbers (bit 26 fits in 32). */
 export const PERM = {
   viewChannel: 1 << 0, sendMessages: 1 << 1, manageMessages: 1 << 2, pinMessages: 1 << 3, attachFiles: 1 << 4,
   addReactions: 1 << 5, readHistory: 1 << 6, connect: 1 << 7, speak: 1 << 8, video: 1 << 9, screenShare: 1 << 10,
   createInvite: 1 << 11, kickMembers: 1 << 12, banMembers: 1 << 13, manageChannels: 1 << 14, manageRoles: 1 << 15,
   manageCommunity: 1 << 16, viewAuditLog: 1 << 17, mentionEveryone: 1 << 18, bypassSlowmode: 1 << 19,
   administrator: 1 << 20, muteMembers: 1 << 21, moveMembers: 1 << 22, manageNicknames: 1 << 23, moderateMembers: 1 << 24,
-  controlMusic: 1 << 25,
+  controlMusic: 1 << 25, shareHistory: 1 << 26,
 } as const;
 
 /** The bits a channel overwrite can neither grant nor remove (perm.go communityBits). */

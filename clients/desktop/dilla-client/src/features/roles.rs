@@ -50,9 +50,11 @@ pub mod perm {
     pub const MANAGE_NICKNAMES: u32 = 1 << 23;
     pub const MODERATE_MEMBERS: u32 = 1 << 24;
     pub const CONTROL_MUSIC: u32 = 1 << 25;
+    /// perm.go `PermShareHistory` (Part C wave 4): a member's devices may answer a newcomer's history request.
+    pub const SHARE_HISTORY: u32 = 1 << 26;
 
-    /// routes.ts `PERM_ALL`: the 26 bits.
-    pub const PERM_ALL: u32 = 0x3ff_ffff;
+    /// perm.go `PermAll`: the 27 bits.
+    pub const PERM_ALL: u32 = 0x7ff_ffff;
 
     /// The bits a channel overwrite can neither grant nor remove (perm.go communityBits).
     pub const COMMUNITY_BITS: u32 = KICK_MEMBERS
@@ -93,11 +95,13 @@ pub mod perm {
         Nicknames,
         Moderate,
         Music,
+        /// Part C wave 4 (`share_history`, bit 26).
+        ShareHistory,
     }
 
     impl PermKey {
         /// Every key, in bit order.
-        pub const ALL: [PermKey; 26] = [
+        pub const ALL: [PermKey; 27] = [
             Self::View,
             Self::Send,
             Self::ManageMessages,
@@ -124,6 +128,7 @@ pub mod perm {
             Self::Nicknames,
             Self::Moderate,
             Self::Music,
+            Self::ShareHistory,
         ];
 
         /// perm.ts `PERM_BY_KEY`.
@@ -155,6 +160,7 @@ pub mod perm {
                 Self::Nicknames => MANAGE_NICKNAMES,
                 Self::Moderate => MODERATE_MEMBERS,
                 Self::Music => CONTROL_MUSIC,
+                Self::ShareHistory => SHARE_HISTORY,
             }
         }
 
@@ -187,6 +193,7 @@ pub mod perm {
                 Self::Nicknames => "nicknames",
                 Self::Moderate => "moderate",
                 Self::Music => "music",
+                Self::ShareHistory => "shareHistory",
             }
         }
     }
@@ -215,6 +222,8 @@ pub mod perm {
                 K::Attach,
                 K::React,
                 K::History,
+                // Part C wave 4: directly below Read message history, as in the role editor.
+                K::ShareHistory,
                 K::Pin,
                 K::Everyone,
                 K::ManageMessages,
@@ -240,6 +249,8 @@ pub mod perm {
                 K::Attach,
                 K::React,
                 K::History,
+                // Part C wave 4: beside Read message history (no group of its own: the strings have no title for one).
+                K::ShareHistory,
                 K::Invite,
             ],
         ),

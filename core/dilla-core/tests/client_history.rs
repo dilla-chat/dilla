@@ -1,0 +1,2527 @@
+// Native only: every test opens an in-memory SQLite connection.
+#![cfg(not(target_arch = "wasm32"))]
+
+//! Part C wave 4: new-member history. Task 22: the history envelope (type 7, upload class 2) and
+//! the DM history opt-in (type 8, class 1) are accepted from the group but never shown, counted,
+//! searched, folded or archived; the latest opt-in per member is what counts. Every peer row is a
+//! real MLS application message. Task 23: the sharer builds a capped, depth-bounded bundle from
+//! its store and queues the type 7 that points at it. Task 24: the joiner opens the bundle and
+//! imports only the entries that match the instance's fingerprint rows, as shared history.
+
+mod client_support;
+
+use client_support::*;
+use dilla_core::attachment::open_blob;
+use dilla_core::cbor::{Encoder, decode_strict};
+use dilla_core::envelope::{Attachment, Envelope, EnvelopeType, HISTORY_MIME, HistoryBody};
+use dilla_core::identity::DeviceList;
+use dilla_core::ids::MsgId;
+
+/// "me" (alice, 0xa1) created and registered GROUP; the raw peer (user 0xe5, device 0xe6) joined
+/// by external commit at seq 1; me applied it and ingested the peer's device list.
+fn start() -> (Instance, Relay, Core, RawPeer) {
+    let instance = Instance::generate();
+    let mut relay = Relay::new(GROUP);
+    let mut me = ready_core(0xa1, "alice");
+    me.create_and_register(&mut relay, &instance);
+    let mut peer = RawPeer::new(0xe5, 0xe6);
+    assert_eq!(peer.join_external(&mut relay), 1);
+    me.sync(&relay);
+    ingest_list_body(
+        &mut me,
+        &relay,
+        peer.user,
+        peer.device,
+        &peer.device_list_body(),
+    );
+    (instance, relay, me, peer)
+}
+
+fn history_envelope(msg: u8, joiner_device: [u8; 16]) -> Envelope {
+    Envelope {
+        v: 1,
+        msg_id: MsgId::from_bytes([msg; 16]),
+        kind: EnvelopeType::History,
+        thread_id: None,
+        reply_to: None,
+        body: HistoryBody {
+            request_id: [0x0a; 16],
+            joiner_device,
+            group_id: GROUP,
+            lo_seq: 2,
+            hi_seq: 40,
+            entries: 17,
+        }
+        .to_body(),
+        attachments: vec![Attachment {
+            blob_id: [0x0d; 32],
+            key: [0x0e; 32],
+            nonce: [0x0f; 12],
+            size: 4_096,
+            mime: HISTORY_MIME.to_owned(),
+            w: None,
+            h: None,
+            thumb: None,
+            name: String::new(),
+        }],
+        previews: Vec::new(),
+        k_f: [0x06; 32],
+    }
+}
+
+fn opt_in(msg: u8, on: bool) -> Envelope {
+    let mut env = fold_envelope([msg; 16], EnvelopeType::HistoryOptIn, None, "");
+    env.body = if on { "on" } else { "off" }.to_owned();
+    env
+}
+
+/// Uploads `env` from `peer` with the upload class a wave-4 host relays; answers its seq.
+fn post(peer: &mut RawPeer, relay: &mut Relay, env: &Envelope, class: u64) -> u64 {
+    let seq = peer.send_envelope(relay, env);
+    relay.messages.last_mut().expect("the upload").class = Some(class);
+    seq
+}
+
+fn mine(me: &Core) -> Activity {
+    activity(&me.core)
+        .into_iter()
+        .find(|a| a.group_id == GROUP)
+        .expect("the group's activity row")
+}
+
+/// `(status, reason, type)` of the stored row at `seq`.
+fn stored(me: &Core, seq: u64) -> (i64, String, Option<i64>) {
+    me.probe
+        .lock()
+        .expect("lock")
+        .query_row(
+            "SELECT status, reason, type FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+            rusqlite::params![GROUP.as_slice(), seq as i64],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .expect("a stored row")
+}
+
+fn mention_count(me: &Core) -> usize {
+    let bytes = me.core.mentions(0, &[0; 16], 0, 50).expect("mentions");
+    decode_strict(&bytes, |d| {
+        let n = d.array_len()?;
+        for _ in 0..n {
+            d.skip()?;
+        }
+        Ok(n)
+    })
+    .expect("mentions shape")
+}
+
+fn search_hits(me: &Core, query: &str) -> usize {
+    let bytes = me.core.search(2, None, query, None, 50).expect("search");
+    decode_strict(&bytes, |d| {
+        let n = d.array_len()?;
+        for _ in 0..n {
+            d.skip()?;
+        }
+        Ok(n)
+    })
+    .expect("search shape")
+}
+
+/// `[[user_id, on, seq]]`, in user order. `on` is the uint 1 or 0: the core's CBOR subset has no
+/// booleans (`cbor/mod.rs`).
+fn opt_ins(me: &Core) -> Vec<([u8; 16], bool, u64)> {
+    let bytes = me.core.history_opt_ins(&GROUP).expect("history_opt_ins");
+    decode_strict(&bytes, |d| {
+        let n = d.array_len()?;
+        let mut rows = Vec::with_capacity(n);
+        for _ in 0..n {
+            d.array(3)?;
+            let user = d.bytes_exact::<16>()?;
+            let on = match d.uint()? {
+                0 => false,
+                1 => true,
+                _ => panic!("on is 0 or 1"),
+            };
+            rows.push((user, on, d.uint()?));
+        }
+        Ok(rows)
+    })
+    .expect("history_opt_ins shape")
+}
+
+/// Review Focus 4: a member who receives a type 7 (and a type 8) sees nothing of either: no row in
+/// the timeline, nothing unread, no mention, no search hit, and its body never reaches the index.
+#[test]
+fn a_history_envelope_is_invisible_to_old_members() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    let h = post(
+        &mut peer,
+        &mut relay,
+        &history_envelope(0x71, [0xb0; 16]),
+        2,
+    );
+    let o = post(&mut peer, &mut relay, &opt_in(0x72, true), 1);
+    me.sync(&relay);
+
+    // Both were accepted (readable, typed), not dropped as a lie or an unreadable row.
+    assert_eq!(stored(&me, h), (0, String::new(), Some(7)));
+    assert_eq!(stored(&me, o), (0, String::new(), Some(8)));
+    assert!(
+        me.timeline(&GROUP).iter().all(|r| r.seq != h && r.seq != o),
+        "neither shows in the timeline"
+    );
+    let a = mine(&me);
+    assert_eq!((a.unread, a.mentions, a.last_seq), (0, 0, 0));
+    assert_eq!(mention_count(&me), 0);
+    assert_eq!(search_hits(&me, "v1"), 0);
+    assert_eq!(search_hits(&me, "on"), 0);
+    let indexed: i64 = me
+        .probe
+        .lock()
+        .expect("lock")
+        .query_row("SELECT COUNT(*) FROM app_search_rows", [], |r| r.get(0))
+        .expect("search rows");
+    assert_eq!(indexed, 0);
+
+    // A fold naming either one finds no target: an edit, a reaction and a pin change nothing.
+    let edit = fold_envelope([0x73; 16], EnvelopeType::Edit, Some([0x71; 16]), "x");
+    post(&mut peer, &mut relay, &edit, 1);
+    let pin = fold_envelope([0x74; 16], EnvelopeType::Pin, Some([0x72; 16]), "");
+    post(&mut peer, &mut relay, &pin, 1);
+    me.sync(&relay);
+    assert!(me.timeline(&GROUP).is_empty(), "nothing shows");
+    let pins = me.core.pins(&GROUP).expect("pins");
+    assert_eq!(pins, vec![0x80], "nothing is pinned");
+}
+
+/// A type 7 whose sender's signed list has not arrived waits unreadable, as any row does, but
+/// shows no "cannot be read" placeholder: it would be a history envelope made visible.
+#[test]
+fn a_held_history_envelope_shows_no_placeholder() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    let mut late = RawPeer::new(0xc5, 0xc6);
+    let join = late.join_external(&mut relay);
+    peer.apply_commit(&relay, join);
+    me.sync(&relay);
+    let h = post(
+        &mut late,
+        &mut relay,
+        &history_envelope(0x75, [0xb0; 16]),
+        2,
+    );
+    let o = post(&mut late, &mut relay, &opt_in(0x76, true), 1);
+    let m = post(
+        &mut late,
+        &mut relay,
+        &fold_envelope([0x77; 16], EnvelopeType::Message, None, "post"),
+        0,
+    );
+    me.sync(&relay);
+    assert_eq!(stored(&me, h).0, 1, "held for the sender's list");
+    assert_eq!(
+        me.timeline(&GROUP)
+            .iter()
+            .map(|r| r.seq)
+            .collect::<Vec<_>>(),
+        vec![m],
+        "the held post keeps its placeholder; the held type 7 and type 8 show nothing"
+    );
+    assert_eq!(stored(&me, o).0, 1);
+
+    // The signed list releases all three; the history rows stay out of sight.
+    ingest_list_body(
+        &mut me,
+        &relay,
+        late.user,
+        late.device,
+        &late.device_list_body(),
+    );
+    assert_eq!(
+        me.core
+            .revalidate_pending(&GROUP, relay.leaf_of(late.device), 256)
+            .expect("revalidate_pending"),
+        3,
+        "all three are released"
+    );
+    assert_eq!(stored(&me, h), (0, String::new(), Some(7)));
+    assert_eq!(stored(&me, o), (0, String::new(), Some(8)));
+    let shown = me.timeline(&GROUP);
+    assert_eq!(shown.iter().map(|r| r.seq).collect::<Vec<_>>(), vec![m]);
+    assert_eq!(shown[0].status, 0);
+    assert_eq!(opt_ins(&me), vec![(late.user, true, o)]);
+}
+
+/// Class 2 is a history envelope's alone: a post or an opt-in declared class 2, or a history
+/// envelope declared class 0 or 1, is the host lying and is dropped like any class lie.
+#[test]
+fn a_class_two_row_that_is_not_type_seven_is_dropped() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    let post_two = post(
+        &mut peer,
+        &mut relay,
+        &fold_envelope([0x81; 16], EnvelopeType::Message, None, "class two post"),
+        2,
+    );
+    let opt_two = post(&mut peer, &mut relay, &opt_in(0x82, true), 2);
+    let history_one = post(
+        &mut peer,
+        &mut relay,
+        &history_envelope(0x83, [0xb0; 16]),
+        1,
+    );
+    let history_zero = post(
+        &mut peer,
+        &mut relay,
+        &history_envelope(0x84, [0xb0; 16]),
+        0,
+    );
+    let fine = post(
+        &mut peer,
+        &mut relay,
+        &history_envelope(0x85, [0xb0; 16]),
+        2,
+    );
+    me.sync(&relay);
+    for seq in [post_two, opt_two, history_one, history_zero] {
+        assert_eq!(
+            stored(&me, seq),
+            (1, "E_CLASS_MISMATCH".to_owned(), Some(255)),
+            "seq {seq}"
+        );
+    }
+    assert_eq!(stored(&me, fine), (0, String::new(), Some(7)));
+    assert!(me.timeline(&GROUP).is_empty());
+    assert_eq!(opt_ins(&me), vec![], "a dropped opt-in never counts");
+    assert_eq!(mine(&me).unread, 0);
+}
+
+/// The latest type 8 per member, by seq, is that member's opt-in. A deleted latest one reads as
+/// off (fail closed): a server that deletes a withdrawal cannot revive an earlier "on".
+#[test]
+fn the_latest_opt_in_per_member_wins() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    let mut other = RawPeer::new(0xc5, 0xc6);
+    let join = other.join_external(&mut relay);
+    peer.apply_commit(&relay, join);
+    me.sync(&relay);
+    ingest_list_body(
+        &mut me,
+        &relay,
+        other.user,
+        other.device,
+        &other.device_list_body(),
+    );
+    assert_eq!(opt_ins(&me), vec![]);
+
+    post(&mut peer, &mut relay, &opt_in(0x91, true), 1);
+    let other_on = post(&mut other, &mut relay, &opt_in(0x92, true), 1);
+    let peer_off = post(&mut peer, &mut relay, &opt_in(0x93, false), 1);
+    me.sync(&relay);
+    let mut want = vec![(peer.user, false, peer_off), (other.user, true, other_on)];
+    want.sort();
+    assert_eq!(opt_ins(&me), want);
+
+    let peer_on = post(&mut peer, &mut relay, &opt_in(0x94, true), 1);
+    me.sync(&relay);
+    let mut want = vec![(peer.user, true, peer_on), (other.user, true, other_on)];
+    want.sort();
+    assert_eq!(opt_ins(&me), want);
+
+    // The host deletes the peer's latest "on": the peer is off, never back to an older state.
+    relay.delete_message(peer_on);
+    me.core
+        .message_deleted(&GROUP, peer_on)
+        .expect("message_deleted");
+    let mut want = vec![(peer.user, false, peer_on), (other.user, true, other_on)];
+    want.sort();
+    assert_eq!(opt_ins(&me), want);
+
+    // Another group's opt-ins are not this group's; an unknown group is not found.
+    assert_eq!(
+        code(me.core.history_opt_ins(&[0x5e; 16])),
+        "E_CORE_NOT_FOUND"
+    );
+}
+
+/// The archive backs up what a member reads. A type 7 (a bundle key for one joiner, expiring in
+/// 30 days) and a type 8 (an opt-in, which a restored copy must never stand in for) are not
+/// archived: the pending size is the post's alone.
+#[test]
+fn history_and_opt_in_rows_are_never_archived() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    post(
+        &mut peer,
+        &mut relay,
+        &fold_envelope([0xa1; 16], EnvelopeType::Message, None, "keep me"),
+        0,
+    );
+    me.sync(&relay);
+    let post_only = me.core.archive_pending_bytes().expect("pending");
+    assert!(post_only > 0);
+    post(
+        &mut peer,
+        &mut relay,
+        &history_envelope(0xa2, [0xb0; 16]),
+        2,
+    );
+    post(&mut peer, &mut relay, &opt_in(0xa3, true), 1);
+    me.sync(&relay);
+    assert_eq!(me.core.archive_pending_bytes().expect("pending"), post_only);
+}
+
+// --- Fix round 1 (R70): the opt-in fails closed, and refused history rows stay hidden. ---
+
+/// Bob (user 0xb2, device 0xb3, SSK seed 0xf2) is listed by v1; his second device 0xd4 (same UMK
+/// and SSK) joined the group but is listed only by `v2`, which me has not ingested: its rows are
+/// held for the list until `v2` arrives.
+fn two_devices() -> (
+    Instance,
+    Relay,
+    Core,
+    RawPeer,
+    RawPeer,
+    DeviceList,
+    DeviceList,
+) {
+    let instance = Instance::generate();
+    let mut relay = Relay::new(GROUP);
+    let mut me = ready_core(0xa1, "alice");
+    me.create_and_register(&mut relay, &instance);
+    let mut bob = RawPeer::new(0xb2, 0xb3);
+    bob.join_external(&mut relay);
+    me.sync(&relay);
+    let body = bob.device_list_body();
+    ingest_list_body(&mut me, &relay, bob.user, bob.device, &body);
+    let blob = decode_strict(&body, |d| {
+        d.array(4)?;
+        d.uint()?;
+        let blob = d.bytes()?.to_vec();
+        d.skip()?;
+        d.skip()?;
+        Ok(blob)
+    })
+    .expect("list body");
+    let v1 = DeviceList::decode(&blob).expect("v1");
+    let mut second = RawPeer::new_with_keys(0xb2, 0xd4, 0xb2, 0xf2);
+    let join = second.join_external(&mut relay);
+    bob.apply_commit(&relay, join);
+    me.sync(&relay);
+    let v2 = sec_next(
+        &v1,
+        vec![v1.unsigned.entries[0].clone(), sec_entry(&second)],
+        0xf2,
+    );
+    (instance, relay, me, bob, second, v1, v2)
+}
+
+/// Ingests `lists` and releases the second device's held rows; answers how many were released.
+fn release(
+    me: &mut Core,
+    relay: &Relay,
+    bob: &RawPeer,
+    second: &RawPeer,
+    lists: &[&DeviceList],
+) -> u32 {
+    sec_ingest(me, relay, &bob.user, second.device, lists);
+    me.core
+        .revalidate_pending(&GROUP, relay.leaf_of(second.device), 256)
+        .expect("revalidate_pending")
+}
+
+/// Review 1: a withdrawal later retracted (its device dropped from the list) still reads as off;
+/// the earlier "on" from the user's other device never counts again.
+#[test]
+fn a_retracted_withdrawal_reads_as_off() {
+    let (_i, mut relay, mut me, mut bob, mut second, v1, v2) = two_devices();
+    sec_ingest(&mut me, &relay, &bob.user, second.device, &[&v1, &v2]);
+    post(&mut second, &mut relay, &opt_in(0xb1, true), 1);
+    let off = post(&mut bob, &mut relay, &opt_in(0xb2, false), 1);
+    me.sync(&relay);
+    assert_eq!(opt_ins(&me), vec![(bob.user, false, off)]);
+
+    // v3 drops 0xb3, so every row it signed is retracted.
+    let v3 = sec_next(&v2, vec![sec_entry(&second)], 0xf2);
+    sec_ingest(&mut me, &relay, &bob.user, second.device, &[&v2, &v3]);
+    let (status, _, ty) = stored(&me, off);
+    assert_eq!((status, ty), (1, Some(8)), "retracted, its type kept");
+    assert_eq!(opt_ins(&me), vec![(bob.user, false, off)]);
+}
+
+/// Review 2: a withdrawal held for its device's signed list reads as off while held (its user is
+/// the held row's claimed user) and after release.
+#[test]
+fn a_held_withdrawal_reads_as_off() {
+    let (_i, mut relay, mut me, mut bob, mut second, v1, v2) = two_devices();
+    post(&mut bob, &mut relay, &opt_in(0xb3, true), 1);
+    let off = post(&mut second, &mut relay, &opt_in(0xb4, false), 1);
+    me.sync(&relay);
+    assert_eq!(stored(&me, off).0, 1, "held for the list");
+    assert_eq!(opt_ins(&me), vec![(bob.user, false, off)]);
+    assert_eq!(release(&mut me, &relay, &bob, &second, &[&v1, &v2]), 1);
+    assert_eq!(stored(&me, off), (0, String::new(), Some(8)));
+    assert_eq!(opt_ins(&me), vec![(bob.user, false, off)]);
+}
+
+/// Review 2, the reverse: a held "on" is not yet an "on"; it counts once released.
+#[test]
+fn a_held_opt_in_counts_only_once_released() {
+    let (_i, mut relay, mut me, mut bob, mut second, v1, v2) = two_devices();
+    post(&mut bob, &mut relay, &opt_in(0xb5, false), 1);
+    let on = post(&mut second, &mut relay, &opt_in(0xb6, true), 1);
+    me.sync(&relay);
+    assert_eq!(opt_ins(&me), vec![(bob.user, false, on)]);
+    assert_eq!(release(&mut me, &relay, &bob, &second, &[&v1, &v2]), 1);
+    assert_eq!(opt_ins(&me), vec![(bob.user, true, on)]);
+}
+
+/// Review 3: a withdrawal the host relays at the wrong class is dropped without its type; the
+/// member's earlier "on" no longer counts.
+#[test]
+fn a_class_lie_after_an_on_reads_as_off() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    let on = post(&mut peer, &mut relay, &opt_in(0xc1, true), 1);
+    me.sync(&relay);
+    assert_eq!(opt_ins(&me), vec![(peer.user, true, on)]);
+    let lie = post(&mut peer, &mut relay, &opt_in(0xc2, false), 2);
+    me.sync(&relay);
+    assert_eq!(stored(&me, lie).2, Some(255));
+    assert_eq!(opt_ins(&me), vec![(peer.user, false, on)]);
+}
+
+/// A row whose type this device cannot know, uploaded by `peer`: 0 the host deleted before this
+/// device synced it, 1 a corrupted blob, 2 an uploader the host lies about. Answers its seq.
+fn undecidable(peer: &mut RawPeer, relay: &mut Relay, msg: u8, kind: usize) -> u64 {
+    let env = fold_envelope([msg; 16], EnvelopeType::Message, None, "unknowable");
+    let seq = post(peer, relay, &env, 0);
+    match kind {
+        0 => relay.delete_message(seq),
+        1 => {
+            let row = relay.messages.last_mut().expect("the row");
+            let blob = row.blob.as_mut().expect("a blob");
+            let last = blob.len() - 1;
+            blob[last] ^= 0x01;
+        }
+        _ => relay.messages.last_mut().expect("the row").uploader = [0x99; 16],
+    }
+    seq
+}
+
+/// Review 4: a row of unknowable type after a member's "on" may have been that member's
+/// withdrawal, so the "on" no longer counts (fail closed; R70). A fresh "on" after it counts
+/// again: on, off, on.
+#[test]
+fn an_undecidable_row_after_an_on_reads_as_off() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    for (kind, name) in ["deleted unseen", "corrupt", "lied uploader"]
+        .into_iter()
+        .enumerate()
+    {
+        let on = post(&mut peer, &mut relay, &opt_in(0xd0 + kind as u8, true), 1);
+        me.sync(&relay);
+        assert_eq!(opt_ins(&me), vec![(peer.user, true, on)], "{name}: on");
+        let row = undecidable(&mut peer, &mut relay, 0xe0 + kind as u8, kind);
+        me.sync(&relay);
+        let (status, _, ty) = stored(&me, row);
+        assert!(status == 1 || status == 2, "{name}: unreadable");
+        assert_eq!(ty, None, "{name}: untyped");
+        assert_eq!(opt_ins(&me), vec![(peer.user, false, on)], "{name}: off");
+    }
+}
+
+/// Review 5, the control: the same rows before the "on" change nothing; the rule is ordered.
+#[test]
+fn an_undecidable_row_before_the_on_changes_nothing() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    for kind in 0..3 {
+        undecidable(&mut peer, &mut relay, 0xe0 + kind as u8, kind);
+    }
+    let on = post(&mut peer, &mut relay, &opt_in(0xd9, true), 1);
+    me.sync(&relay);
+    assert_eq!(opt_ins(&me), vec![(peer.user, true, on)]);
+}
+
+/// Review Minor 1: a decrypted type 7 or 8 refused as a sender mismatch keeps its type, so it never
+/// shows a "cannot be read" row; a post refused alike does. A mis-attributed opt-in is no one's.
+#[test]
+fn a_mis_attributed_history_envelope_shows_no_placeholder() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    let h = post(
+        &mut peer,
+        &mut relay,
+        &history_envelope(0xf1, [0xb0; 16]),
+        2,
+    );
+    relay.messages.last_mut().expect("type 7").uploader = [0x99; 16];
+    let o = post(&mut peer, &mut relay, &opt_in(0xf2, true), 1);
+    relay.messages.last_mut().expect("type 8").uploader = [0x99; 16];
+    let m = post(
+        &mut peer,
+        &mut relay,
+        &fold_envelope([0xf3; 16], EnvelopeType::Message, None, "lied"),
+        0,
+    );
+    relay.messages.last_mut().expect("post").uploader = [0x99; 16];
+    me.sync(&relay);
+    let mismatch = "E_SENDER_MISMATCH".to_owned();
+    assert_eq!(stored(&me, h), (1, mismatch.clone(), Some(7)));
+    assert_eq!(stored(&me, o), (1, mismatch.clone(), Some(8)));
+    assert_eq!(stored(&me, m), (1, mismatch, None));
+    let shown: Vec<u64> = me.timeline(&GROUP).iter().map(|r| r.seq).collect();
+    assert_eq!(shown, vec![m]);
+    assert_eq!(opt_ins(&me), vec![]);
+}
+
+/// Review Minor 1, revoked: a revoked device's type 7 and 8 keep their type and show nothing. Its
+/// opt-in has no attributable user, so it turns an earlier "on" off (fail closed).
+#[test]
+fn a_revoked_devices_history_envelope_shows_no_placeholder() {
+    let (_i, mut relay, mut me, mut bob, mut second, v1, v2) = two_devices();
+    sec_ingest(&mut me, &relay, &bob.user, second.device, &[&v1, &v2]);
+    let on = post(&mut bob, &mut relay, &opt_in(0xf4, true), 1);
+    me.sync(&relay);
+    assert_eq!(opt_ins(&me), vec![(bob.user, true, on)]);
+    let mut entries = v2.unsigned.entries.clone();
+    entries[1].revoked_at = Some(NOW + 4);
+    let v3 = sec_next(&v2, entries, 0xf2);
+    sec_ingest(&mut me, &relay, &bob.user, bob.device, &[&v2, &v3]);
+
+    let h = post(
+        &mut second,
+        &mut relay,
+        &history_envelope(0xf5, [0xb0; 16]),
+        2,
+    );
+    let o = post(&mut second, &mut relay, &opt_in(0xf6, false), 1);
+    let m = post(
+        &mut second,
+        &mut relay,
+        &fold_envelope([0xf7; 16], EnvelopeType::Message, None, "revoked"),
+        0,
+    );
+    me.sync(&relay);
+    let revoked = "E_DEVICE_REVOKED".to_owned();
+    assert_eq!(stored(&me, h), (1, revoked.clone(), Some(7)));
+    assert_eq!(stored(&me, o), (1, revoked.clone(), Some(8)));
+    assert_eq!(stored(&me, m), (1, revoked, None));
+    let shown: Vec<u64> = me.timeline(&GROUP).iter().map(|r| r.seq).collect();
+    assert_eq!(shown, vec![m]);
+    assert_eq!(opt_ins(&me), vec![(bob.user, false, on)]);
+}
+
+/// Review Minor 2: a thread never lists a type 7 or 8 (neither may carry a thread id), and the
+/// desktop notifier, which reads only timeline items (`features/notify.rs` `observe`), never sees
+/// one: the timeline holds the root alone.
+#[test]
+fn history_rows_never_reach_a_thread_or_the_notifier() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    const ROOT: [u8; 16] = [0x31; 16];
+    let root = post(
+        &mut peer,
+        &mut relay,
+        &fold_envelope(ROOT, EnvelopeType::Message, None, "root"),
+        0,
+    );
+    let mut reply = fold_envelope([0x32; 16], EnvelopeType::Message, None, "reply");
+    reply.thread_id = Some(MsgId::from_bytes(ROOT));
+    let reply = post(&mut peer, &mut relay, &reply, 0);
+    let h = post(
+        &mut peer,
+        &mut relay,
+        &history_envelope(0x33, [0xb0; 16]),
+        2,
+    );
+    let o = post(&mut peer, &mut relay, &opt_in(0x34, true), 1);
+    me.sync(&relay);
+    assert_eq!(stored(&me, h).2, Some(7));
+    assert_eq!(stored(&me, o).2, Some(8));
+    let (_, rows) = decode_thread_timeline(
+        &me.core
+            .thread_timeline(&GROUP, &ROOT, 0, 50)
+            .expect("thread_timeline"),
+    );
+    assert_eq!(rows.iter().map(|r| r.seq).collect::<Vec<_>>(), vec![reply]);
+    let shown: Vec<u64> = me.timeline(&GROUP).iter().map(|r| r.seq).collect();
+    assert_eq!(shown, vec![root]);
+}
+
+// --- Task 23: the sharer builds a capped, depth-bounded bundle (protocol/06 § History bundle). ---
+
+/// A text group of `B_CHANNEL` that `holder` holds rows of, with no MLS state: a bundle reads only
+/// the store.
+const B_GROUP: [u8; 16] = [0x5a; 16];
+const B_CHANNEL: [u8; 16] = [0x5b; 16];
+const B_PEER: [u8; 16] = [0x5c; 16];
+const B_PEER_DEVICE: [u8; 16] = [0x5d; 16];
+const SHARER: [u8; 16] = [0x5f; 16];
+const REQUEST: [u8; 16] = [0x0a; 16];
+const JOINER: [u8; 16] = [0xb0; 16];
+const DAY: u64 = 86_400;
+const MIB: usize = 1 << 20;
+
+fn holder() -> Core {
+    let me = ready_core(0xa1, "alice");
+    me.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_groups (group_id, kind, target_id, state) VALUES (?1, 0, ?2, 2)",
+            rusqlite::params![B_GROUP.as_slice(), B_CHANNEL.as_slice()],
+        )
+        .expect("group row");
+    me
+}
+
+/// One stored row of `B_GROUP`, as `insert_message` and the archive restore leave it.
+struct Seed {
+    seq: u64,
+    recv_ts: u64,
+    ty: Option<i64>,
+    status: i64,
+    envelope: Option<Vec<u8>>,
+    provenance: i64,
+    shared_by: Option<[u8; 16]>,
+}
+
+/// A live, readable type-0 row at `seq`, received at `NOW - 100_000 + seq`, with an opaque
+/// `len`-byte envelope (a bundle copies the stored bytes; it never decodes them).
+fn seed(seq: u64, len: usize) -> Seed {
+    Seed {
+        seq,
+        recv_ts: NOW - 100_000 + seq,
+        ty: Some(0),
+        status: 0,
+        envelope: Some(vec![seq as u8; len]),
+        provenance: 0,
+        shared_by: None,
+    }
+}
+
+fn plant(me: &Core, rows: &[Seed]) {
+    let c = me.probe.lock().expect("lock");
+    c.execute_batch("BEGIN").expect("begin");
+    for s in rows {
+        c.execute(
+            "INSERT INTO app_messages (group_id, seq, epoch, recv_ts, status, sender_user, \
+             sender_device, msg_id, type, envelope, franking_tag, provenance, shared_by, archived) \
+             VALUES (?1, ?2, 3, ?3, ?4, ?5, ?6, ?7, ?8, ?9, x'00', ?10, ?11, ?12)",
+            rusqlite::params![
+                B_GROUP.as_slice(),
+                s.seq as i64,
+                s.recv_ts as i64,
+                s.status,
+                B_PEER.as_slice(),
+                B_PEER_DEVICE.as_slice(),
+                (s.seq as u128).to_be_bytes().as_slice(),
+                s.ty,
+                s.envelope,
+                s.provenance,
+                s.shared_by.as_ref().map(<[u8; 16]>::as_slice),
+                i64::from(s.provenance == 1),
+            ],
+        )
+        .expect("message row");
+    }
+    c.execute_batch("COMMIT").expect("commit");
+}
+
+fn channel_groups(ids: &[[u8; 16]]) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.array(ids.len());
+    for id in ids {
+        e.bytes(id);
+    }
+    e.into_vec()
+}
+
+struct Part {
+    stored: Vec<u8>,
+    blob_id: [u8; 32],
+    key: [u8; 32],
+    nonce: [u8; 12],
+    size: u64,
+}
+
+/// `[[part_stored, blob_id, key, nonce, size]…], lo, hi, entries]`.
+struct Built {
+    raw: Vec<u8>,
+    parts: Vec<Part>,
+    lo: u64,
+    hi: u64,
+    entries: u64,
+}
+
+fn decode_built(raw: Vec<u8>) -> Built {
+    let (parts, lo, hi, entries) = decode_strict(&raw, |d| {
+        d.array(4)?;
+        let n = d.array_len()?;
+        let mut parts = Vec::with_capacity(n);
+        for _ in 0..n {
+            d.array(5)?;
+            parts.push(Part {
+                stored: d.bytes()?.to_vec(),
+                blob_id: d.bytes_exact()?,
+                key: d.bytes_exact()?,
+                nonce: d.bytes_exact()?,
+                size: d.uint()?,
+            });
+        }
+        Ok((parts, d.uint()?, d.uint()?, d.uint()?))
+    })
+    .expect("[parts, lo, hi, entries]");
+    Built {
+        raw,
+        parts,
+        lo,
+        hi,
+        entries,
+    }
+}
+
+fn try_build(
+    me: &mut Core,
+    groups: &[[u8; 16]],
+    depth_days: i64,
+    max_part: u64,
+) -> Result<Built, dilla_core::client::ClientError> {
+    me.core
+        .history_bundle_build(&REQUEST, &channel_groups(groups), depth_days, NOW, max_part)
+        .map(decode_built)
+}
+
+fn build(me: &mut Core, depth_days: i64, max_part: u64) -> Built {
+    try_build(me, &[B_GROUP], depth_days, max_part).expect("history_bundle_build")
+}
+
+/// Every part opens (`04` § Attachments: blob id, key, nonce, size); their plaintexts in order.
+fn plaintext(b: &Built) -> Vec<u8> {
+    let mut plain = Vec::new();
+    for p in &b.parts {
+        plain.extend(
+            open_blob(&p.key, &p.nonce, &p.blob_id, p.size, &p.stored).expect("the part opens"),
+        );
+    }
+    plain
+}
+
+#[derive(Debug, PartialEq)]
+struct BEntry {
+    group_id: [u8; 16],
+    channel_id: [u8; 16],
+    epoch: u64,
+    seq: u64,
+    sender_user: Option<[u8; 16]>,
+    sender_device: [u8; 16],
+    recv_ts: u64,
+    envelope: Vec<u8>,
+    provenance: u64,
+    shared_by: Option<[u8; 16]>,
+}
+
+/// `[v = 1, request_id, channel_id, entries]`, each entry in the archive's layout.
+fn bundle(b: &Built) -> ([u8; 16], [u8; 16], Vec<BEntry>) {
+    decode_strict(&plaintext(b), |d| {
+        d.array(4)?;
+        assert_eq!(d.uint()?, 1, "v = 1");
+        let (request, channel) = (d.bytes_exact()?, d.bytes_exact()?);
+        let n = d.array_len()?;
+        let mut entries = Vec::with_capacity(n);
+        for _ in 0..n {
+            d.array(10)?;
+            entries.push(BEntry {
+                group_id: d.bytes_exact()?,
+                channel_id: d.bytes_exact()?,
+                epoch: d.uint()?,
+                seq: d.uint()?,
+                sender_user: d.opt_bytes_exact()?,
+                sender_device: d.bytes_exact()?,
+                recv_ts: d.uint()?,
+                envelope: d.bytes()?.to_vec(),
+                provenance: d.uint()?,
+                shared_by: d.opt_bytes_exact()?,
+            });
+        }
+        Ok((request, channel, entries))
+    })
+    .expect("[v, request_id, channel_id, entries]")
+}
+
+fn seqs(b: &Built) -> Vec<u64> {
+    let (request, channel, entries) = bundle(b);
+    assert_eq!((request, channel), (REQUEST, B_CHANNEL));
+    assert_eq!(b.entries, entries.len() as u64);
+    let seqs: Vec<u64> = entries.iter().map(|e| e.seq).collect();
+    assert_eq!(
+        (b.lo, b.hi),
+        (
+            *seqs.iter().min().expect("entries"),
+            *seqs.iter().max().expect("entries")
+        )
+    );
+    seqs
+}
+
+/// The cap counts entries: 10 000, the newest, newest first.
+#[test]
+fn a_bundle_stops_at_ten_thousand_entries() {
+    let mut me = holder();
+    let rows: Vec<Seed> = (1..=10_005).map(|s| seed(s, 8)).collect();
+    plant(&me, &rows);
+    let b = build(&mut me, -1, 8 << 20);
+    assert_eq!(b.entries, 10_000);
+    let want: Vec<u64> = (6..=10_005).rev().collect();
+    assert_eq!(seqs(&b), want);
+}
+
+/// The cap counts plaintext bytes: the whole bundle stays within 64 MiB, and the next newest entry
+/// would not have fit.
+#[test]
+fn a_bundle_stops_at_sixty_four_mebibytes() {
+    let mut me = holder();
+    let rows: Vec<Seed> = (1..=70).map(|s| seed(s, MIB)).collect();
+    plant(&me, &rows);
+    let b = build(&mut me, -1, 8 << 20);
+    let plain = plaintext(&b);
+    let n = b.entries as usize;
+    assert!(n < 70, "capped by size: {n}");
+    assert!(plain.len() <= 64 * MIB, "{}", plain.len());
+    // The average entry stands for the next one only because every seeded entry is the same size
+    // (`seed(s, MIB)`): seeding entries of differing sizes would make this check vacuous.
+    assert!(
+        plain.len() + plain.len() / n > 64 * MIB,
+        "one more entry would not fit"
+    );
+    let want: Vec<u64> = (71 - n as u64..=70).rev().collect();
+    assert_eq!(seqs(&b), want);
+}
+
+/// Only rows received inside the depth go: `now − days`, the bound included; −1 is no bound, and 0
+/// (sharing off) is refused, as is any other negative. A depth holding no row is refused too: a
+/// joiner never receives an empty bundle.
+#[test]
+fn a_bundle_keeps_only_the_depth() {
+    let mut me = holder();
+    let at = |seq: u64, ago: u64| Seed {
+        recv_ts: NOW - ago,
+        ..seed(seq, 16)
+    };
+    plant(
+        &me,
+        &[
+            at(1, 40 * DAY),
+            at(2, 30 * DAY),
+            at(3, 30 * DAY + 1),
+            at(4, 20 * DAY),
+            at(5, 7 * DAY),
+            at(6, 7 * DAY + 1),
+            at(7, DAY),
+        ],
+    );
+    assert_eq!(seqs(&build(&mut me, 7, 1 << 20)), vec![7, 5]);
+    assert_eq!(seqs(&build(&mut me, 30, 1 << 20)), vec![7, 5, 6, 4, 2]);
+    assert_eq!(
+        seqs(&build(&mut me, -1, 1 << 20)),
+        vec![7, 5, 6, 4, 2, 3, 1]
+    );
+    for depth in [0, -2, i64::MIN] {
+        assert_eq!(
+            code(try_build(&mut me, &[B_GROUP], depth, 1 << 20).map(|_| ())),
+            "E_CORE_INPUT",
+            "depth {depth}"
+        );
+    }
+
+    let mut old = holder();
+    plant(&old, &[at(1, 8 * DAY)]);
+    assert_eq!(
+        code(try_build(&mut old, &[B_GROUP], 7, 1 << 20).map(|_| ())),
+        "E_CORE_NOT_FOUND",
+        "no empty bundle"
+    );
+}
+
+/// A deleted row (status 2), a purged one (`app_purges`), a row not readable (status 1, a class
+/// lie's type 255 included) and a history envelope or opt-in (types 7 and 8) never go.
+#[test]
+fn purged_and_deleted_messages_are_left_out() {
+    let mut me = holder();
+    plant(
+        &me,
+        &[
+            seed(1, 16),
+            Seed {
+                status: 2,
+                envelope: None,
+                ..seed(2, 0)
+            },
+            seed(3, 16),
+            Seed {
+                ty: Some(7),
+                ..seed(4, 16)
+            },
+            Seed {
+                ty: Some(8),
+                ..seed(5, 16)
+            },
+            Seed {
+                status: 1,
+                ..seed(6, 16)
+            },
+            Seed {
+                status: 1,
+                ty: Some(255),
+                ..seed(7, 16)
+            },
+            Seed {
+                ty: None,
+                ..seed(8, 16)
+            },
+            seed(9, 16),
+        ],
+    );
+    me.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_purges (group_id, seq, channel_id, blob_ids) VALUES (?1, 3, ?2, x'80')",
+            rusqlite::params![B_GROUP.as_slice(), B_CHANNEL.as_slice()],
+        )
+        .expect("purge row");
+    assert_eq!(seqs(&build(&mut me, -1, 1 << 20)), vec![9, 1]);
+}
+
+/// Edits, deletes, reactions and pins go as their own entries, each the original envelope with its
+/// `k_f`, sender, epoch and receive time; the message a delete removed does not.
+#[test]
+fn edits_and_deletes_travel_as_their_own_entries() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    const A: [u8; 16] = [0x51; 16];
+    const B: [u8; 16] = [0x55; 16];
+    let sent = [
+        fold_envelope(A, EnvelopeType::Message, None, "hello"),
+        fold_envelope([0x52; 16], EnvelopeType::Edit, Some(A), "hello, world"),
+        fold_envelope([0x53; 16], EnvelopeType::ReactionAdd, Some(A), "+"),
+        fold_envelope([0x54; 16], EnvelopeType::Pin, Some(A), ""),
+        fold_envelope(B, EnvelopeType::Message, None, "oops"),
+        fold_envelope([0x56; 16], EnvelopeType::Delete, Some(B), ""),
+    ];
+    let at: Vec<u64> = sent
+        .iter()
+        .map(|env| {
+            let class = if env.kind == EnvelopeType::Message {
+                0
+            } else {
+                1
+            };
+            post(&mut peer, &mut relay, env, class)
+        })
+        .collect();
+    me.sync(&relay);
+    assert_eq!(stored(&me, at[4]).0, 2, "B is deleted");
+
+    let b = try_build(&mut me, &[GROUP], -1, 1 << 20).expect("history_bundle_build");
+    let (_, channel, entries) = bundle(&b);
+    assert_eq!(channel, CHANNEL);
+    let want: Vec<(u64, EnvelopeType, [u8; 16])> = [5, 3, 2, 1, 0]
+        .into_iter()
+        .map(|i| (at[i], sent[i].kind, *sent[i].msg_id.as_bytes()))
+        .collect();
+    let got: Vec<(u64, EnvelopeType, [u8; 16])> = entries
+        .iter()
+        .map(|e| {
+            let env = Envelope::decode(&e.envelope).expect("the original envelope");
+            assert_eq!(env.k_f, [0x06; 32], "with its k_f");
+            (e.seq, env.kind, *env.msg_id.as_bytes())
+        })
+        .collect();
+    assert_eq!(got, want);
+    for e in &entries {
+        assert_eq!(e.group_id, GROUP);
+        assert_eq!(e.sender_user, Some(peer.user));
+        assert_eq!(e.sender_device, peer.device);
+        assert_eq!(e.recv_ts, NOW + e.seq, "the relay's receive time");
+        assert_eq!((e.provenance, e.shared_by), (0, None));
+    }
+    assert_eq!((b.lo, b.hi), (at[0], at[5]));
+}
+
+/// A row this device holds as shared history keeps its original sharer; a live row and a row
+/// restored from its own archive go as live (0). A shared row with no sharer stops the build.
+#[test]
+fn a_reshared_row_keeps_its_original_sharer() {
+    let mut me = holder();
+    plant(
+        &me,
+        &[
+            seed(1, 16),
+            Seed {
+                provenance: 2,
+                shared_by: Some(SHARER),
+                ..seed(2, 16)
+            },
+            Seed {
+                provenance: 1,
+                ..seed(3, 16)
+            },
+        ],
+    );
+    let b = build(&mut me, -1, 1 << 20);
+    let (_, _, entries) = bundle(&b);
+    let got: Vec<(u64, u64, Option<[u8; 16]>)> = entries
+        .iter()
+        .map(|e| (e.seq, e.provenance, e.shared_by))
+        .collect();
+    assert_eq!(got, vec![(3, 0, None), (2, 2, Some(SHARER)), (1, 0, None)]);
+    assert_eq!(
+        entries[1],
+        BEntry {
+            group_id: B_GROUP,
+            channel_id: B_CHANNEL,
+            epoch: 3,
+            seq: 2,
+            sender_user: Some(B_PEER),
+            sender_device: B_PEER_DEVICE,
+            recv_ts: NOW - 100_000 + 2,
+            envelope: vec![2; 16],
+            provenance: 2,
+            shared_by: Some(SHARER),
+        }
+    );
+
+    plant(
+        &me,
+        &[Seed {
+            provenance: 2,
+            shared_by: None,
+            ..seed(4, 16)
+        }],
+    );
+    assert_eq!(
+        code(try_build(&mut me, &[B_GROUP], -1, 1 << 20).map(|_| ())),
+        "E_CORE_STORAGE"
+    );
+}
+
+/// Every sealed part is at most `max_part` bytes, at most 10 parts go, each under its own key and
+/// nonce; a limit too small for one entry, or for a tag, is refused.
+#[test]
+fn parts_never_exceed_the_blob_limit() {
+    let mut me = holder();
+    let rows: Vec<Seed> = (1..=40).map(|s| seed(s, 3_000)).collect();
+    plant(&me, &rows);
+
+    for max_part in [16 << 10, 4_096] {
+        let b = build(&mut me, -1, max_part);
+        assert!(
+            (1..=10).contains(&b.parts.len()),
+            "{max_part}: {} parts",
+            b.parts.len()
+        );
+        for p in &b.parts {
+            assert!(p.stored.len() as u64 <= max_part, "{max_part}");
+            assert_eq!(p.size + 16, p.stored.len() as u64);
+        }
+        let mut keys: Vec<_> = b.parts.iter().map(|p| p.key).collect();
+        let mut nonces: Vec<_> = b.parts.iter().map(|p| p.nonce).collect();
+        keys.sort();
+        keys.dedup();
+        nonces.sort();
+        nonces.dedup();
+        assert_eq!(keys.len(), b.parts.len(), "a fresh key per part");
+        assert_eq!(nonces.len(), b.parts.len(), "a fresh nonce per part");
+        let got = seqs(&b);
+        let want: Vec<u64> = (41 - b.entries..=40).rev().collect();
+        assert_eq!(got, want, "{max_part}: the newest");
+        if max_part == 16 << 10 {
+            assert_eq!(b.entries, 40, "everything fits ten 16 KiB parts");
+            assert!(b.parts.len() > 1, "split");
+        } else {
+            assert!(b.entries < 40, "ten 4 KiB parts hold fewer");
+            assert!(
+                plaintext(&b).len() + 3_100 > 10 * (4_096 - 16),
+                "the next entry would not fit ten parts"
+            );
+        }
+    }
+    assert_eq!(
+        code(try_build(&mut me, &[B_GROUP], -1, 300).map(|_| ())),
+        "E_CORE_LIMIT",
+        "the newest entry fits no ten parts"
+    );
+    for max_part in [0, 16] {
+        assert_eq!(
+            code(try_build(&mut me, &[B_GROUP], -1, max_part).map(|_| ())),
+            "E_CORE_INPUT",
+            "{max_part}"
+        );
+    }
+}
+
+/// The channel's groups are named by the caller: each must be a held text group, all of one
+/// channel, none twice.
+#[test]
+fn the_bundle_reads_only_named_groups_of_one_channel() {
+    let mut me = holder();
+    plant(&me, &[seed(1, 16)]);
+    me.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_groups (group_id, kind, target_id, state) VALUES (?1, 0, ?2, 2)",
+            rusqlite::params![[0x5eu8; 16].as_slice(), [0x77u8; 16].as_slice()],
+        )
+        .expect("group row");
+    let refused =
+        |me: &mut Core, groups: &[[u8; 16]]| code(try_build(me, groups, -1, 1 << 20).map(|_| ()));
+    assert_eq!(refused(&mut me, &[]), "E_CORE_INPUT");
+    assert_eq!(refused(&mut me, &[B_GROUP, B_GROUP]), "E_CORE_INPUT");
+    assert_eq!(refused(&mut me, &[B_GROUP, [0x5e; 16]]), "E_CORE_INPUT");
+    assert_eq!(refused(&mut me, &[[0x5f; 16]]), "E_CORE_NOT_FOUND");
+    assert_eq!(
+        code(
+            me.core
+                .history_bundle_build(&REQUEST, &[0x80, 0x00], -1, NOW, 1 << 20)
+                .map(|_| ())
+        ),
+        "E_CORE_INPUT",
+        "trailing bytes"
+    );
+    assert_eq!(seqs(&build(&mut me, -1, 1 << 20)), vec![1]);
+}
+
+/// The start fixture (me holds GROUP, a group of CHANNEL) with three peer posts synced.
+fn sharing() -> (Instance, Relay, Core, RawPeer) {
+    let (i, mut relay, mut me, mut peer) = start();
+    for m in 0..3u8 {
+        let env = fold_envelope([0x61 + m; 16], EnvelopeType::Message, None, "hi");
+        post(&mut peer, &mut relay, &env, 0);
+    }
+    me.sync(&relay);
+    (i, relay, me, peer)
+}
+
+/// Review Important 1: every member of the group a type 7 goes to receives the part keys, so a
+/// bundle sealed for one channel is refused in another channel's group, and nothing is queued.
+#[test]
+fn a_bundle_offered_to_another_channels_group_is_refused() {
+    let (_i, _relay, mut me, _peer) = sharing();
+    me.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_groups (group_id, kind, target_id, state) VALUES (?1, 0, ?2, 2)",
+            rusqlite::params![B_GROUP.as_slice(), B_CHANNEL.as_slice()],
+        )
+        .expect("group row");
+    plant(&me, &[seed(1, 16)]);
+    let other = try_build(&mut me, &[B_GROUP], -1, 1 << 20).expect("a B_CHANNEL bundle");
+    assert_eq!(
+        code(
+            me.core
+                .history_envelope(&GROUP, &REQUEST, &JOINER, &other.raw)
+        ),
+        "E_CORE_INPUT"
+    );
+    assert!(me.outbox(&GROUP).is_empty(), "nothing is queued");
+
+    // The same channel's bundle goes.
+    let own = try_build(&mut me, &[GROUP], -1, 1 << 20).expect("a CHANNEL bundle");
+    me.core
+        .history_envelope(&GROUP, &REQUEST, &JOINER, &own.raw)
+        .expect("history_envelope");
+    assert_eq!(me.outbox(&GROUP).len(), 1);
+}
+
+/// Review Important 1: a bundle built for one request is never sent as the answer to another.
+#[test]
+fn a_bundle_offered_with_another_request_id_is_refused() {
+    let (_i, _relay, mut me, _peer) = sharing();
+    let b = try_build(&mut me, &[GROUP], -1, 1 << 20).expect("history_bundle_build");
+    assert_eq!(
+        code(
+            me.core
+                .history_envelope(&GROUP, &[0x0b; 16], &JOINER, &b.raw)
+        ),
+        "E_CORE_INPUT"
+    );
+    assert!(me.outbox(&GROUP).is_empty(), "nothing is queued");
+}
+
+/// `history_envelope` queues a type 7 naming the request, the joiner and the bundle's range, with
+/// one history part per sealed part; `send_encrypt` uploads it as class 2 and `send_confirm`
+/// stores it out of sight. `send_prepare` still refuses type 7.
+#[test]
+fn a_built_bundle_goes_out_as_a_class_two_history_envelope() {
+    let (_i, mut relay, mut me, mut peer) = start();
+    for m in 0..3u8 {
+        let env = fold_envelope([0x61 + m; 16], EnvelopeType::Message, None, "hi");
+        post(&mut peer, &mut relay, &env, 0);
+    }
+    me.sync(&relay);
+    let b = try_build(&mut me, &[GROUP], -1, 1 << 20).expect("history_bundle_build");
+    assert_eq!(b.entries, 3);
+
+    assert_eq!(
+        code(
+            me.core
+                .send_prepare(&GROUP, &request(7, None, "v1", &[]), NOW)
+        ),
+        "E_CORE_INPUT",
+        "the public send path refuses type 7"
+    );
+    for bad in [Vec::new(), vec![0x80], b.raw[..b.raw.len() - 1].to_vec()] {
+        assert_eq!(
+            code(me.core.history_envelope(&GROUP, &REQUEST, &JOINER, &bad)),
+            "E_CORE_INPUT"
+        );
+    }
+    assert_eq!(
+        code(
+            me.core
+                .history_envelope(&[0x5e; 16], &REQUEST, &JOINER, &b.raw)
+        ),
+        "E_CORE_NOT_FOUND"
+    );
+
+    let out = me
+        .core
+        .history_envelope(&GROUP, &REQUEST, &JOINER, &b.raw)
+        .expect("history_envelope");
+    let msg_id = decode_strict(&out, |d| {
+        d.array(1)?;
+        d.bytes_exact::<16>()
+    })
+    .expect("[msg_id]");
+    let queued = me.outbox(&GROUP);
+    assert_eq!(queued.len(), 1);
+    assert_eq!((queued[0].msg_id, queued[0].ty), (msg_id, 7));
+
+    let (_, upload) = me.encrypt(&msg_id);
+    let (epoch, blob, class) = decode_strict(&upload, |d| {
+        d.array(3)?;
+        Ok((d.uint()?, d.bytes()?.to_vec(), d.uint()?))
+    })
+    .expect("[epoch, private_message, class]");
+    assert_eq!(class, 2, "uploaded as class 2");
+    let answer = relay.push_message(me.device, epoch, Some(blob), false);
+    relay.messages.last_mut().expect("the upload").class = Some(2);
+    let seq = seq_of_answer(&answer);
+    me.core
+        .send_confirm(&msg_id, &answer)
+        .expect("send_confirm");
+    assert!(me.outbox(&GROUP).is_empty());
+    assert_eq!(stored(&me, seq), (0, String::new(), Some(7)));
+    assert!(me.timeline(&GROUP).iter().all(|r| r.seq != seq));
+
+    let envelope: Vec<u8> = me
+        .probe
+        .lock()
+        .expect("lock")
+        .query_row(
+            "SELECT envelope FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+            rusqlite::params![GROUP.as_slice(), seq as i64],
+            |r| r.get(0),
+        )
+        .expect("the stored type 7");
+    let env = Envelope::decode(&envelope).expect("a valid envelope");
+    assert_eq!(env.kind, EnvelopeType::History);
+    assert_eq!(*env.msg_id.as_bytes(), msg_id);
+    assert_eq!(
+        HistoryBody::parse(&env.body).expect("the history body"),
+        HistoryBody {
+            request_id: REQUEST,
+            joiner_device: JOINER,
+            group_id: GROUP,
+            lo_seq: b.lo,
+            hi_seq: b.hi,
+            entries: 3,
+        }
+    );
+    let want: Vec<Attachment> = b
+        .parts
+        .iter()
+        .map(|p| Attachment {
+            blob_id: p.blob_id,
+            key: p.key,
+            nonce: p.nonce,
+            size: p.size,
+            mime: HISTORY_MIME.to_owned(),
+            w: None,
+            h: None,
+            thumb: None,
+            name: String::new(),
+        })
+        .collect();
+    assert_eq!(env.attachments, want);
+
+    // The echo of its own upload changes nothing; the archive never takes it.
+    me.sync(&relay);
+    assert_eq!(stored(&me, seq), (0, String::new(), Some(7)));
+    assert!(me.timeline(&GROUP).iter().all(|r| r.seq != seq));
+}
+
+// --- Task 28: this device sends its own DM opt-in through `send_prepare`. ---
+
+/// Me alone in a DM's text group (no community): the group a type 8 belongs in.
+fn dm() -> (Instance, Relay, Core) {
+    let instance = Instance::generate();
+    let mut relay = Relay::new(DM_GROUP);
+    let mut me = ready_core(0xa1, "alice");
+    me.create_and_register_in(&mut relay, &instance, None, &DM_CHANNEL);
+    (instance, relay, me)
+}
+
+fn dm_opt_ins(me: &Core) -> Vec<([u8; 16], bool, u64)> {
+    let bytes = me.core.history_opt_ins(&DM_GROUP).expect("history_opt_ins");
+    decode_strict(&bytes, |d| {
+        let n = d.array_len()?;
+        let mut rows = Vec::with_capacity(n);
+        for _ in 0..n {
+            d.array(3)?;
+            let user = d.bytes_exact::<16>()?;
+            let on = d.uint()? == 1;
+            rows.push((user, on, d.uint()?));
+        }
+        Ok(rows)
+    })
+    .expect("history_opt_ins shape")
+}
+
+/// `send_prepare` queues a type 8 of body "on" or "off" in a DM's group; `send_encrypt` uploads it
+/// as class 1, `send_confirm` stores it out of sight, and it is the sender's own latest opt-in.
+#[test]
+fn an_opt_in_goes_out_as_a_class_one_row_out_of_sight() {
+    let (_i, mut relay, mut me) = dm();
+    let msg_id = me.prepare_request(&DM_GROUP, &request(8, None, "on", &[]), NOW);
+    let queued = me.outbox(&DM_GROUP);
+    assert_eq!(queued.len(), 1);
+    assert_eq!((queued[0].msg_id, queued[0].ty), (msg_id, 8));
+
+    let (_, upload) = me.encrypt(&msg_id);
+    let (epoch, blob, class) = decode_strict(&upload, |d| {
+        d.array(3)?;
+        Ok((d.uint()?, d.bytes()?.to_vec(), d.uint()?))
+    })
+    .expect("[epoch, private_message, class]");
+    assert_eq!(class, 1, "uploaded as class 1");
+    let answer = relay.push_message(me.device, epoch, Some(blob), false);
+    relay.messages.last_mut().expect("the upload").class = Some(1);
+    let on = seq_of_answer(&answer);
+    me.core
+        .send_confirm(&msg_id, &answer)
+        .expect("send_confirm");
+    assert!(me.outbox(&DM_GROUP).is_empty());
+    assert!(me.timeline(&DM_GROUP).iter().all(|r| r.seq != on));
+    assert_eq!(dm_opt_ins(&me), vec![(me.user, true, on)]);
+
+    let (_, off) = me.send_request(&mut relay, &DM_GROUP, &request(8, None, "off", &[]), NOW);
+    assert_eq!(dm_opt_ins(&me), vec![(me.user, false, off)]);
+    me.sync(&relay);
+    assert_eq!(dm_opt_ins(&me), vec![(me.user, false, off)]);
+    assert!(me.timeline(&DM_GROUP).is_empty(), "no opt-in is shown");
+}
+
+/// A type 8 keeps its strict shape on the send path, and only in a DM; type 7 and any type above
+/// 8 stay refused. Every refusal writes nothing.
+#[test]
+fn send_prepare_refuses_a_malformed_or_misplaced_opt_in() {
+    let (_i, _relay, mut me) = dm();
+    let target = [0x5a; 16];
+    let cases: Vec<(Vec<u8>, &str)> = vec![
+        (request(8, None, "", &[]), "the body is on or off"),
+        (request(8, None, "yes", &[]), "the body is on or off"),
+        (request(8, None, "On", &[]), "the body is on or off"),
+        (
+            request(8, Some(&target), "on", &[]),
+            "an opt-in names no message",
+        ),
+        (
+            request(8, None, "on", &[attachment(0x31)]),
+            "only a message carries attachments",
+        ),
+        (
+            thread_request(8, None, "on", Some(&target)),
+            "only a message starts or joins a thread",
+        ),
+        (request(7, None, "on", &[]), "type is out of range"),
+        (request(9, None, "on", &[]), "type is out of range"),
+    ];
+    for (req, detail) in cases {
+        let err = me
+            .core
+            .send_prepare(&DM_GROUP, &req, NOW)
+            .expect_err(detail);
+        assert_eq!((err.code, err.detail.as_str()), ("E_CORE_INPUT", detail));
+    }
+    assert!(me.outbox(&DM_GROUP).is_empty(), "nothing is queued");
+
+    // A server channel's group takes no opt-in: sharing there is the channel's setting.
+    let (_i, _relay, mut me, _peer) = start();
+    let err = me
+        .core
+        .send_prepare(&GROUP, &request(8, None, "on", &[]), NOW)
+        .expect_err("not a DM");
+    assert_eq!(
+        (err.code, err.detail.as_str()),
+        ("E_CORE_INPUT", "an opt-in is for a DM")
+    );
+    assert!(me.outbox(&GROUP).is_empty(), "nothing is queued");
+}
+
+// --- Task 24: the joiner verifies a bundle against the instance's fingerprints and imports it. ---
+
+/// A text group of CHANNEL the sharer and the joiner both hold before GROUP (a gone predecessor,
+/// state 4): a bundle may span more than one group of the channel.
+const OLD_GROUP: [u8; 16] = [0x47; 16];
+const GAP: &str = "E_HISTORY_GAP";
+
+fn said(m: u8) -> String {
+    format!("before the join {m}")
+}
+
+/// One fingerprint row as the instance serves it: `[seq, epoch, uploader_user, uploader_device, C,
+/// T, recv_ts]`.
+#[derive(Clone, Copy)]
+struct Print {
+    seq: u64,
+    epoch: u64,
+    user: [u8; 16],
+    device: [u8; 16],
+    c: [u8; 32],
+    t: [u8; 32],
+    recv_ts: u64,
+}
+
+/// `[[group_id, [[seq, epoch, uploader_user, uploader_device, C, T, recv_ts]…]]…]`.
+fn fingerprints(groups: &[([u8; 16], Vec<Print>)]) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.array(groups.len());
+    for (group, rows) in groups {
+        e.array(2).bytes(group).array(rows.len());
+        for p in rows {
+            e.array(7)
+                .uint(p.seq)
+                .uint(p.epoch)
+                .bytes(&p.user)
+                .bytes(&p.device)
+                .bytes(&p.c)
+                .bytes(&p.t)
+                .uint(p.recv_ts);
+        }
+    }
+    e.into_vec()
+}
+
+/// `[stored…]`: the downloaded parts, in the type 7's order.
+fn parts_of(b: &Built) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.array(b.parts.len());
+    for p in &b.parts {
+        e.bytes(&p.stored);
+    }
+    e.into_vec()
+}
+
+/// `[imported, dropped, [[group_id, lo, hi]…]]`.
+type Outcome = (u64, u64, Vec<([u8; 16], u64, u64)>);
+
+fn decode_outcome(bytes: &[u8]) -> Outcome {
+    decode_strict(bytes, |d| {
+        d.array(3)?;
+        let (imported, dropped) = (d.uint()?, d.uint()?);
+        let n = d.array_len()?;
+        let mut gaps = Vec::with_capacity(n);
+        for _ in 0..n {
+            d.array(3)?;
+            gaps.push((d.bytes_exact()?, d.uint()?, d.uint()?));
+        }
+        Ok((imported, dropped, gaps))
+    })
+    .expect("[imported, dropped, gaps]")
+}
+
+/// The sharer (alice) and the peer, as `start`, then `n` peer posts; then the joiner (bob, user
+/// 0xb2) joins by external commit. The sharer and the joiner hold each other's signed lists, and
+/// the joiner the peer's: the joiner holds none of the posts.
+struct Share {
+    _instance: Instance,
+    relay: Relay,
+    sharer: Core,
+    peer: RawPeer,
+    joiner: Core,
+    /// The peer's posts before the join, oldest first.
+    posts: Vec<u64>,
+}
+
+fn joined(n: u8) -> Share {
+    let (instance, mut relay, mut sharer, mut peer) = start();
+    let posts = (0..n)
+        .map(|m| {
+            let env = fold_envelope([0x40 + m; 16], EnvelopeType::Message, None, &said(m));
+            post(&mut peer, &mut relay, &env, 0)
+        })
+        .collect();
+    sharer.sync(&relay);
+    let mut joiner = ready_core(0xb2, "bob");
+    joiner.join_external(&mut relay);
+    let join = relay.handshakes.last().expect("the join commit").seq;
+    peer.apply_commit(&relay, join);
+    sharer.sync(&relay);
+    ingest_core_list(&mut sharer, &relay, &joiner);
+    ingest_core_list(&mut joiner, &relay, &sharer);
+    ingest_list_body(
+        &mut joiner,
+        &relay,
+        peer.user,
+        peer.device,
+        &peer.device_list_body(),
+    );
+    assert!(
+        joiner.timeline(&GROUP).is_empty(),
+        "the joiner holds no post"
+    );
+    Share {
+        _instance: instance,
+        relay,
+        sharer,
+        peer,
+        joiner,
+        posts,
+    }
+}
+
+impl Share {
+    /// Builds a bundle of `groups` from the sharer's store, as `history_bundle_build` reads it.
+    fn build(&mut self, groups: &[[u8; 16]]) -> Built {
+        try_build(&mut self.sharer, groups, -1, 1 << 20).expect("history_bundle_build")
+    }
+
+    /// Sends `b`'s type 7 for REQUEST to the joiner, who syncs it; answers its seq.
+    fn send(&mut self, b: &Built) -> u64 {
+        let out = self
+            .sharer
+            .core
+            .history_envelope(&GROUP, &REQUEST, &self.joiner.device, &b.raw)
+            .expect("history_envelope");
+        let msg_id = decode_strict(&out, |d| {
+            d.array(1)?;
+            d.bytes_exact::<16>()
+        })
+        .expect("[msg_id]");
+        let (_, upload) = self.sharer.encrypt(&msg_id);
+        let (epoch, blob) = decode_strict(&upload, |d| {
+            d.array(3)?;
+            let epoch = d.uint()?;
+            let blob = d.bytes()?.to_vec();
+            d.uint()?;
+            Ok((epoch, blob))
+        })
+        .expect("[epoch, private_message, class]");
+        let answer = self
+            .relay
+            .push_message(self.sharer.device, epoch, Some(blob), false);
+        self.relay.messages.last_mut().expect("the upload").class = Some(2);
+        self.sharer
+            .core
+            .send_confirm(&msg_id, &answer)
+            .expect("send_confirm");
+        self.joiner.sync(&self.relay);
+        let seq = seq_of_answer(&answer);
+        assert_eq!(stored(&self.joiner, seq), (0, String::new(), Some(7)));
+        seq
+    }
+
+    /// The instance's fingerprint rows of GROUP at `seqs`, from what the relay stored.
+    fn prints(&self, seqs: &[u64]) -> Vec<Print> {
+        seqs.iter()
+            .map(|s| {
+                let m = self
+                    .relay
+                    .messages
+                    .iter()
+                    .find(|m| m.seq == *s)
+                    .expect("a message row");
+                // The instance knows each uploading session's user.
+                let user = [
+                    (self.peer.device, self.peer.user),
+                    (self.sharer.device, self.sharer.user),
+                    (self.joiner.device, self.joiner.user),
+                ]
+                .into_iter()
+                .find(|(d, _)| *d == m.uploader)
+                .expect("a known uploader")
+                .1;
+                Print {
+                    seq: m.seq,
+                    epoch: m.epoch,
+                    user,
+                    device: m.uploader,
+                    c: m.commitment.expect("a commitment"),
+                    t: m.franking_tag,
+                    recv_ts: m.recv_ts,
+                }
+            })
+            .collect()
+    }
+
+    fn try_import(
+        &mut self,
+        b: &Built,
+        prints: &[([u8; 16], Vec<Print>)],
+    ) -> Result<Vec<u8>, dilla_core::client::ClientError> {
+        let sharer = self.sharer.user;
+        self.joiner.core.history_import(
+            &REQUEST,
+            &GROUP,
+            &sharer,
+            &parts_of(b),
+            &fingerprints(prints),
+        )
+    }
+
+    fn import(&mut self, b: &Built, prints: &[([u8; 16], Vec<Print>)]) -> Outcome {
+        decode_outcome(&self.try_import(b, prints).expect("history_import"))
+    }
+
+    /// Sets `set` on the sharer's stored row of GROUP at `seq`, before a build reads it.
+    fn tamper(&self, seq: u64, set: &str, value: &dyn rusqlite::ToSql) {
+        let n = self
+            .sharer
+            .probe
+            .lock()
+            .expect("lock")
+            .execute(
+                &format!("UPDATE app_messages SET {set} = ?3 WHERE group_id = ?1 AND seq = ?2"),
+                rusqlite::params![GROUP.as_slice(), seq as i64, value],
+            )
+            .expect("tamper");
+        assert_eq!(n, 1);
+    }
+
+    /// The joiner's shown rows of GROUP, `(seq, body, provenance, shared_by)`, gap rows aside.
+    fn shown(&self) -> Vec<(u64, String, u64, Option<[u8; 16]>)> {
+        self.joiner
+            .timeline(&GROUP)
+            .into_iter()
+            .filter(|r| r.reason != GAP)
+            .map(|r| (r.seq, r.body, r.provenance, r.shared_by))
+            .collect()
+    }
+
+    fn shown_seqs(&self) -> Vec<u64> {
+        self.shown().iter().map(|r| r.0).collect()
+    }
+
+    /// The joiner's gap rows of `group`, oldest first.
+    fn gap_rows(&self, group: &[u8; 16]) -> Vec<TimelineRow> {
+        self.joiner
+            .timeline(group)
+            .into_iter()
+            .filter(|r| r.reason == GAP)
+            .collect()
+    }
+
+    fn gap_seqs(&self, group: &[u8; 16]) -> Vec<u64> {
+        self.gap_rows(group).iter().map(|r| r.seq).collect()
+    }
+}
+
+/// The happy path: every entry matches its fingerprint and is stored as shared history (provenance
+/// 2, shared by the sharer), although the sharer sent it as live (0). It is history, not news:
+/// nothing unread, no mention. `history_offer` describes the held type 7 before any download.
+#[test]
+fn a_bundle_whose_every_fingerprint_matches_is_imported_as_shared() {
+    let mut s = joined(3);
+    let b = s.build(&[GROUP]);
+    let (_, _, entries) = bundle(&b);
+    assert!(entries.iter().all(|e| e.provenance == 0), "sent as live");
+    let h = s.send(&b);
+
+    let offer = s
+        .joiner
+        .core
+        .history_offer(&GROUP, h)
+        .expect("history_offer");
+    type Offer = (
+        [u8; 16],
+        [u8; 16],
+        u64,
+        u64,
+        u64,
+        Vec<([u8; 32], u64)>,
+        [u8; 16],
+        [u8; 16],
+    );
+    let got: Offer = decode_strict(&offer, |d| {
+        d.array(8)?;
+        let (request, joiner) = (d.bytes_exact()?, d.bytes_exact()?);
+        let (lo, hi, total) = (d.uint()?, d.uint()?, d.uint()?);
+        let n = d.array_len()?;
+        let mut parts = Vec::with_capacity(n);
+        for _ in 0..n {
+            d.array(2)?;
+            parts.push((d.bytes_exact()?, d.uint()?));
+        }
+        Ok((
+            request,
+            joiner,
+            lo,
+            hi,
+            total,
+            parts,
+            d.bytes_exact()?,
+            d.bytes_exact()?,
+        ))
+    })
+    .expect("the offer's shape");
+    let want_parts: Vec<([u8; 32], u64)> = b.parts.iter().map(|p| (p.blob_id, p.size)).collect();
+    let total: u64 = b.parts.iter().map(|p| p.stored.len() as u64).sum();
+    assert_eq!(
+        got,
+        (
+            REQUEST,
+            s.joiner.device,
+            b.lo,
+            b.hi,
+            total,
+            want_parts,
+            s.sharer.user,
+            s.sharer.device
+        )
+    );
+    assert_eq!(
+        code(s.joiner.core.history_offer(&GROUP, s.posts[0])),
+        "E_CORE_NOT_FOUND",
+        "not a held type 7"
+    );
+
+    let prints = s.prints(&s.posts);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]), (3, 0, vec![]));
+    let by = Some(s.sharer.user);
+    let want: Vec<_> = s
+        .posts
+        .iter()
+        .enumerate()
+        .map(|(m, seq)| (*seq, said(m as u8), 2, by))
+        .collect();
+    assert_eq!(s.shown(), want);
+    assert!(s.gap_rows(&GROUP).is_empty());
+    let a = activity(&s.joiner.core)
+        .into_iter()
+        .find(|a| a.group_id == GROUP)
+        .expect("activity");
+    assert_eq!((a.unread, a.mentions), (0, 0), "history, not news");
+}
+
+/// One held type 7: seq, request id, sender user, sender device, imported.
+type Held = (u64, [u8; 16], [u8; 16], [u8; 16], u64);
+
+fn held(core: &Core) -> Vec<Held> {
+    let raw = core.core.history_held(&GROUP).expect("history_held");
+    decode_strict(&raw, |d| {
+        let n = d.array_len()?;
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            d.array(5)?;
+            out.push((
+                d.uint()?,
+                d.bytes_exact()?,
+                d.bytes_exact()?,
+                d.bytes_exact()?,
+                d.uint()?,
+            ));
+        }
+        Ok(out)
+    })
+    .expect("the held rows' shape")
+}
+
+/// Task 26, the joiner's trigger: `history_held` lists the type 7s naming this device, with their
+/// authenticated sender, and says once their import ran; another member's store lists none.
+#[test]
+fn history_held_lists_the_type_sevens_naming_this_device() {
+    let mut s = joined(2);
+    assert!(held(&s.joiner).is_empty());
+    let b = s.build(&[GROUP]);
+    let h = s.send(&b);
+    assert_eq!(
+        held(&s.joiner),
+        vec![(h, REQUEST, s.sharer.user, s.sharer.device, 0)]
+    );
+    assert!(held(&s.sharer).is_empty(), "names another device");
+    let prints = s.prints(&s.posts);
+    s.import(&b, &[(GROUP, prints)]);
+    assert_eq!(
+        held(&s.joiner),
+        vec![(h, REQUEST, s.sharer.user, s.sharer.device, 1)]
+    );
+}
+
+/// Review Focus 2: an entry whose envelope is not what was sent (its `C` differs from the
+/// fingerprint's) is dropped and counted, never stored; its seq is a gap.
+#[test]
+fn an_altered_body_is_dropped() {
+    let mut s = joined(3);
+    let forged = fold_envelope([0x41; 16], EnvelopeType::Message, None, "forged")
+        .encode()
+        .expect("encode");
+    s.tamper(s.posts[1], "envelope", &forged);
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (2, 1, vec![(GROUP, s.posts[1], s.posts[1])])
+    );
+    assert_eq!(s.shown_seqs(), vec![s.posts[0], s.posts[2]]);
+    assert!(s.shown().iter().all(|r| r.1 != "forged"));
+    assert_eq!(s.gap_seqs(&GROUP), vec![s.posts[1]]);
+}
+
+/// Review Focus 2: an entry naming another sender device than the one the instance saw upload
+/// it, or another user whose signed list does not list that device, is dropped.
+#[test]
+fn a_reattributed_entry_is_dropped() {
+    let mut s = joined(4);
+    let other_device = s.sharer.device;
+    s.tamper(s.posts[1], "sender_device", &other_device.as_slice());
+    let other_user = s.sharer.user;
+    s.tamper(s.posts[2], "sender_user", &other_user.as_slice());
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (2, 2, vec![(GROUP, s.posts[1], s.posts[2])])
+    );
+    assert_eq!(s.shown_seqs(), vec![s.posts[0], s.posts[3]]);
+}
+
+/// Review Focus 2 (decision 11): an entry whose receive time or epoch differs from the instance's
+/// row is dropped.
+#[test]
+fn a_redated_entry_is_dropped() {
+    let mut s = joined(4);
+    let later = (NOW + s.posts[1] + 60) as i64;
+    s.tamper(s.posts[1], "recv_ts", &later);
+    s.tamper(s.posts[3], "epoch", &7i64);
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (
+            2,
+            2,
+            vec![
+                (GROUP, s.posts[1], s.posts[1]),
+                (GROUP, s.posts[3], s.posts[3])
+            ]
+        )
+    );
+    assert_eq!(s.shown_seqs(), vec![s.posts[0], s.posts[2]]);
+}
+
+/// The sender device must be in its user's signed device-list history even where the instance's
+/// row agrees with the entry (a colluding instance): an unlisted device is dropped, and so is an
+/// entry of a user whose signed list this device does not hold (fail closed).
+#[test]
+fn a_sender_device_outside_the_list_history_is_dropped() {
+    let mut s = joined(3);
+    s.tamper(s.posts[0], "sender_device", &[0x77u8; 16].as_slice());
+    s.tamper(s.posts[2], "sender_user", &[0x78u8; 16].as_slice());
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let mut prints = s.prints(&s.posts);
+    prints[0].device = [0x77; 16];
+    prints[2].user = [0x78; 16];
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (
+            1,
+            2,
+            vec![
+                (GROUP, s.posts[0], s.posts[0]),
+                (GROUP, s.posts[2], s.posts[2])
+            ]
+        )
+    );
+    assert_eq!(s.shown_seqs(), vec![s.posts[1]]);
+}
+
+/// Review Focus 4: a live row is never replaced by a shared copy of the same seq. It keeps its
+/// provenance 0, and its entry counts as neither imported nor dropped.
+#[test]
+fn a_live_row_beats_a_shared_copy_of_the_same_seq() {
+    let mut s = joined(2);
+    let live = post(
+        &mut s.peer,
+        &mut s.relay,
+        &fold_envelope([0x4f; 16], EnvelopeType::Message, None, "after the join"),
+        0,
+    );
+    s.sharer.sync(&s.relay);
+    s.joiner.sync(&s.relay);
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let mut seqs = s.posts.clone();
+    seqs.push(live);
+    let prints = s.prints(&seqs);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 0, vec![]));
+    let by = Some(s.sharer.user);
+    assert_eq!(
+        s.shown(),
+        vec![
+            (s.posts[0], said(0), 2, by),
+            (s.posts[1], said(1), 2, by),
+            (live, "after the join".to_owned(), 0, None),
+        ]
+    );
+}
+
+/// Review Focus 4, the fold (`RESOLVE_SQL`): a shared copy at an earlier seq naming a live
+/// message's msg id never makes the live message a repeat. The live row stays the target and keeps
+/// the reaction a member added to it live.
+#[test]
+fn a_shared_copy_never_takes_a_live_messages_place() {
+    let mut s = joined(2);
+    let live = post(
+        &mut s.peer,
+        &mut s.relay,
+        &fold_envelope([0x40; 16], EnvelopeType::Message, None, "live, same id"),
+        0,
+    );
+    post(
+        &mut s.peer,
+        &mut s.relay,
+        &fold_envelope([0x7e; 16], EnvelopeType::ReactionAdd, Some([0x40; 16]), "+"),
+        1,
+    );
+    s.sharer.sync(&s.relay);
+    s.joiner.sync(&s.relay);
+    let reactions = |s: &Share| {
+        s.joiner
+            .timeline(&GROUP)
+            .into_iter()
+            .find(|r| r.seq == live)
+            .expect("the live row")
+            .reactions
+    };
+    assert_eq!(reactions(&s), vec![("+".to_owned(), 1, 0)]);
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]).0, 2);
+    assert_eq!(
+        reactions(&s),
+        vec![("+".to_owned(), 1, 0)],
+        "the live row is still the target"
+    );
+}
+
+/// A fingerprint row inside the bundle's range with no entry is a gap, stored and shown in the
+/// timeline as one gap row in the 21-element shape (status 1, `E_HISTORY_GAP`, provenance 2, no
+/// sharer, at the gap's highest seq). A row below the range is no gap: the bundle stops there.
+#[test]
+fn withheld_messages_become_a_gap() {
+    let mut s = joined(5);
+    for seq in [s.posts[0], s.posts[2], s.posts[3]] {
+        s.tamper(seq, "status", &1i64);
+    }
+    let b = s.build(&[GROUP]);
+    let taken: Vec<u64> = bundle(&b).2.iter().map(|e| e.seq).collect();
+    assert_eq!(taken, vec![s.posts[4], s.posts[1]]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (2, 0, vec![(GROUP, s.posts[2], s.posts[3])])
+    );
+    let rows = s.joiner.timeline(&GROUP);
+    assert_eq!(
+        rows.iter().map(|r| r.seq).collect::<Vec<_>>(),
+        vec![s.posts[1], s.posts[3], s.posts[4]],
+        "the gap sits between the rows it separates"
+    );
+    let gap = &rows[1];
+    assert_eq!(
+        (
+            gap.status,
+            gap.reason.as_str(),
+            gap.sender_user,
+            gap.msg_id,
+            gap.ty,
+            gap.body.as_str(),
+            gap.provenance,
+            gap.shared_by
+        ),
+        (1, GAP, None, None, None, "", 2, None)
+    );
+    let stored_gaps: i64 = s
+        .joiner
+        .probe
+        .lock()
+        .expect("lock")
+        .query_row(
+            "SELECT COUNT(*) FROM app_history_gaps WHERE group_id = ?1 AND lo = ?2 AND hi = ?3",
+            rusqlite::params![GROUP.as_slice(), s.posts[2] as i64, s.posts[3] as i64],
+            |r| r.get(0),
+        )
+        .expect("app_history_gaps");
+    assert_eq!(stored_gaps, 1);
+    assert_eq!(mine(&s.joiner).unread, 0, "a gap is not news");
+}
+
+/// A second bundle for the same request (a replacement claimant's) fills what the first left out:
+/// the imports merge by seq, an entry already held is neither imported nor dropped, and the gap
+/// it fills goes.
+#[test]
+fn two_partial_imports_merge_by_seq() {
+    let mut s = joined(5);
+    for seq in [s.posts[1], s.posts[2]] {
+        s.tamper(seq, "status", &1i64);
+    }
+    let first = s.build(&[GROUP]);
+    s.send(&first);
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        s.import(&first, &[(GROUP, prints.clone())]),
+        (3, 0, vec![(GROUP, s.posts[1], s.posts[2])])
+    );
+    assert_eq!(s.gap_seqs(&GROUP), vec![s.posts[2]]);
+
+    for seq in [s.posts[1], s.posts[2]] {
+        s.tamper(seq, "status", &0i64);
+    }
+    let second = s.build(&[GROUP]);
+    s.send(&second);
+    // The first bundle's parts still name the first type 7 and import nothing new.
+    assert_eq!(
+        s.import(&first, &[(GROUP, prints.clone())]),
+        (0, 0, vec![(GROUP, s.posts[1], s.posts[2])])
+    );
+    assert_eq!(s.import(&second, &[(GROUP, prints)]), (2, 0, vec![]));
+    assert_eq!(s.shown_seqs(), s.posts);
+    assert!(s.gap_rows(&GROUP).is_empty());
+}
+
+/// Gaps are worked out for each group against its own entries: a bundle spans GROUP and its gone
+/// predecessor OLD_GROUP, and one `lo`/`hi` covers both. A fingerprint of GROUP above GROUP's own
+/// entries but inside the bundle's range is no gap; a missing row inside OLD_GROUP's entries is.
+#[test]
+fn gaps_are_worked_out_per_group() {
+    let mut s = joined(3);
+    for core in [&s.sharer, &s.joiner] {
+        core.probe
+            .lock()
+            .expect("lock")
+            .execute(
+                "INSERT INTO app_groups (group_id, kind, target_id, state) VALUES (?1, 0, ?2, 4)",
+                rusqlite::params![OLD_GROUP.as_slice(), CHANNEL.as_slice()],
+            )
+            .expect("the old group");
+    }
+    // OLD_GROUP's rows are older than GROUP's, at higher seqs; 102 is withheld (unreadable).
+    let mut old_prints = Vec::new();
+    for seq in 100..=103u64 {
+        let env = fold_envelope(
+            [0x90 + seq as u8; 16],
+            EnvelopeType::Message,
+            None,
+            &format!("old {seq}"),
+        );
+        let recv_ts = NOW - 50_000 + seq;
+        s.sharer
+            .probe
+            .lock()
+            .expect("lock")
+            .execute(
+                "INSERT INTO app_messages (group_id, seq, epoch, recv_ts, status, sender_user, \
+                 sender_device, msg_id, type, body, envelope, franking_tag) \
+                 VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, x'00')",
+                rusqlite::params![
+                    OLD_GROUP.as_slice(),
+                    seq as i64,
+                    recv_ts as i64,
+                    i64::from(seq == 102),
+                    s.peer.user.as_slice(),
+                    s.peer.device.as_slice(),
+                    env.msg_id.as_bytes().as_slice(),
+                    env.body,
+                    env.encode().expect("encode")
+                ],
+            )
+            .expect("an old row");
+        old_prints.push(Print {
+            seq,
+            epoch: 1,
+            user: s.peer.user,
+            device: s.peer.device,
+            c: env.commitment().expect("C"),
+            t: [0x01; 32],
+            recv_ts,
+        });
+    }
+    let b = s.build(&[GROUP, OLD_GROUP]);
+    assert_eq!((b.lo, b.hi), (s.posts[0], 103));
+    s.send(&b);
+    let mut prints = s.prints(&s.posts);
+    // A fingerprint of GROUP past its own entries, inside the bundle's single range.
+    let mut stray = prints[0];
+    stray.seq = 60;
+    prints.push(stray);
+    let (imported, dropped, gaps) = s.import(&b, &[(GROUP, prints), (OLD_GROUP, old_prints)]);
+    assert_eq!((imported, dropped), (6, 0));
+    assert_eq!(gaps, vec![(OLD_GROUP, 102, 102)]);
+    assert!(s.gap_rows(&GROUP).is_empty());
+    assert_eq!(s.gap_seqs(&OLD_GROUP), vec![102]);
+}
+
+/// A bundle whose sealed header names another request than its type 7 is refused whole, with
+/// nothing stored; so is a sharer other than the type 7's sender, and parts no held type 7 names.
+#[test]
+fn a_bundle_whose_header_names_another_request_is_refused_whole() {
+    let mut s = joined(2);
+    let b = try_build(&mut s.sharer, &[GROUP], -1, 1 << 20).expect("build");
+    let h = s.send(&b);
+    // A second build for another request, under its own keys; a dishonest sharer's type 7 names
+    // REQUEST but points at it.
+    let other = s
+        .sharer
+        .core
+        .history_bundle_build(&[0x0b; 16], &channel_groups(&[GROUP]), -1, NOW, 1 << 20)
+        .map(decode_built)
+        .expect("another request's bundle");
+    let mut env = Envelope::decode(&{
+        let probe = s.joiner.probe.lock().expect("lock");
+        probe
+            .query_row(
+                "SELECT envelope FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+                rusqlite::params![GROUP.as_slice(), h as i64],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .expect("the held type 7")
+    })
+    .expect("a type 7");
+    env.msg_id = MsgId::from_bytes([0x6d; 16]);
+    env.attachments = other
+        .parts
+        .iter()
+        .map(|p| Attachment {
+            blob_id: p.blob_id,
+            key: p.key,
+            nonce: p.nonce,
+            size: p.size,
+            mime: HISTORY_MIME.to_owned(),
+            w: None,
+            h: None,
+            thumb: None,
+            name: String::new(),
+        })
+        .collect();
+    s.joiner
+        .probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_messages (group_id, seq, epoch, recv_ts, status, sender_user, \
+             sender_device, msg_id, type, body, envelope, franking_tag) \
+             VALUES (?1, 900, 1, ?2, 0, ?3, ?4, ?5, 7, ?6, ?7, x'00')",
+            rusqlite::params![
+                GROUP.as_slice(),
+                NOW as i64,
+                s.sharer.user.as_slice(),
+                s.sharer.device.as_slice(),
+                [0x6du8; 16].as_slice(),
+                env.body,
+                env.encode().expect("encode")
+            ],
+        )
+        .expect("the dishonest type 7");
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        code(s.try_import(&other, &[(GROUP, prints.clone())])),
+        "E_CORE_INPUT"
+    );
+    assert!(s.shown().is_empty(), "nothing is stored");
+
+    // The honest bundle, from someone else than its sender, is refused too: the peer sent no
+    // type 7 naming these parts, the sharer did.
+    let fps = fingerprints(&[(GROUP, prints.clone())]);
+    assert_eq!(
+        code(
+            s.joiner
+                .core
+                .history_import(&REQUEST, &GROUP, &s.peer.user, &parts_of(&b), &fps)
+        ),
+        "E_CORE_INPUT"
+    );
+    // Parts no held type 7 names.
+    let mut stray = decode_built(b.raw.clone());
+    stray.parts[0].stored[0] ^= 1;
+    assert_eq!(
+        code(s.try_import(&stray, &[(GROUP, prints.clone())])),
+        "E_CORE_NOT_FOUND"
+    );
+    assert!(s.shown().is_empty(), "nothing is stored");
+    assert_eq!(s.import(&b, &[(GROUP, prints)]).0, 2);
+}
+
+// --- Task 24 fix round 1: the uploader user is bound (R78), the sharer is the authenticated one
+// (R79), a re-sent type 7 cannot block an import, and entries stay inside the type 7's range. ---
+
+/// The joiner's held type 7 at `h`, decoded.
+fn held_envelope(s: &Share, h: u64) -> Envelope {
+    let probe = s.joiner.probe.lock().expect("lock");
+    let bytes = probe
+        .query_row(
+            "SELECT envelope FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+            rusqlite::params![GROUP.as_slice(), h as i64],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+        .expect("the held type 7");
+    Envelope::decode(&bytes).expect("a type 7")
+}
+
+/// Mallory (user 0xc5, device 0xc6), another member, joins after the joiner; the joiner holds her
+/// signed list v1, and with `naming_peer` a v2 that also lists the peer's device id as hers (a
+/// user signs only her own list, and may name any device id in it).
+fn mallory(s: &mut Share, naming_peer: bool) -> RawPeer {
+    let mut m = RawPeer::new(0xc5, 0xc6);
+    let join = m.join_external(&mut s.relay);
+    s.peer.apply_commit(&s.relay, join);
+    s.sharer.sync(&s.relay);
+    s.joiner.sync(&s.relay);
+    let body = m.device_list_body();
+    ingest_list_body(&mut s.joiner, &s.relay, m.user, m.device, &body);
+    if naming_peer {
+        let blob = decode_strict(&body, |d| {
+            d.array(4)?;
+            d.uint()?;
+            let blob = d.bytes()?.to_vec();
+            d.skip()?;
+            d.skip()?;
+            Ok(blob)
+        })
+        .expect("list body");
+        let v1 = DeviceList::decode(&blob).expect("v1");
+        let v2 = sec_next(
+            &v1,
+            vec![v1.unsigned.entries[0].clone(), sec_entry(&s.peer)],
+            0xc5u8.wrapping_add(0x40),
+        );
+        sec_ingest(&mut s.joiner, &s.relay, &m.user, m.device, &[&v1, &v2]);
+    }
+    m
+}
+
+/// `from` re-sends the joiner's held type 7 at `h` as its own message (a new msg id, class 2), as
+/// any member who decrypted it can; the joiner syncs and accepts it. Answers its seq.
+fn resend(s: &mut Share, from: &mut RawPeer, h: u64) -> u64 {
+    let mut env = held_envelope(s, h);
+    env.msg_id = MsgId::from_bytes([0x6e; 16]);
+    let seq = post(from, &mut s.relay, &env, 2);
+    s.joiner.sync(&s.relay);
+    assert_eq!(stored(&s.joiner, seq), (0, String::new(), Some(7)));
+    seq
+}
+
+/// Ruling R78: a sharer whose own signed list names another user's device id, and who attributes
+/// that user's real message to herself, gets the entry dropped: the instance's fingerprint row
+/// names the user who uploaded it. Mallory sends the type 7 as her own, so she is its
+/// MLS-authenticated sharer: she re-sends it, and the joiner holds no earlier copy (the original
+/// row is taken out of its store, as if Mallory had sealed the bundle herself).
+#[test]
+fn a_sharer_listing_another_users_device_cannot_take_its_message() {
+    let mut s = joined(3);
+    let mut m = mallory(&mut s, true);
+    let thief = m.user;
+    s.tamper(s.posts[1], "sender_user", &thief.as_slice());
+    let b = s.build(&[GROUP]);
+    let h = s.send(&b);
+    resend(&mut s, &mut m, h);
+    s.joiner
+        .probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "DELETE FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+            rusqlite::params![GROUP.as_slice(), h as i64],
+        )
+        .expect("only Mallory's envelope is held");
+    let prints = s.prints(&s.posts);
+    let out = s
+        .joiner
+        .core
+        .history_import(
+            &REQUEST,
+            &GROUP,
+            &thief,
+            &parts_of(&b),
+            &fingerprints(&[(GROUP, prints)]),
+        )
+        .expect("history_import");
+    assert_eq!(
+        decode_outcome(&out),
+        (2, 1, vec![(GROUP, s.posts[1], s.posts[1])])
+    );
+    let by = Some(thief);
+    assert_eq!(
+        s.shown(),
+        vec![(s.posts[0], said(0), 2, by), (s.posts[2], said(2), 2, by)]
+    );
+}
+
+/// Review I2: every member decrypts the type 7, and another member re-sending a copy at a newer
+/// seq cannot block the import from the real sharer's row.
+#[test]
+fn a_re_sent_history_envelope_cannot_block_the_import() {
+    let mut s = joined(2);
+    let mut m = mallory(&mut s, false);
+    let b = s.build(&[GROUP]);
+    let h = s.send(&b);
+    let copy = resend(&mut s, &mut m, h);
+    assert!(copy > h, "the copy is newer");
+    let prints = s.prints(&s.posts);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 0, vec![]));
+    let by = Some(s.sharer.user);
+    assert!(s.shown().iter().all(|r| r.3 == by));
+}
+
+/// Task 26 review I2 (the earliest-sender ruling): Mallory re-sends the sharer's type 7, and a
+/// colluding instance names her the request's claimant, so a client would pass her as the sharer.
+/// The earliest envelope with these parts is the sharer's: the import under Mallory is refused
+/// whole, nothing is stored, and the sharer's own import still labels every row with the sharer.
+#[test]
+fn a_re_sent_copy_never_takes_the_sharers_label() {
+    let mut s = joined(2);
+    let mut m = mallory(&mut s, false);
+    let b = s.build(&[GROUP]);
+    let h = s.send(&b);
+    resend(&mut s, &mut m, h);
+    let prints = s.prints(&s.posts);
+    let copier = m.user;
+    let refused = s.joiner.core.history_import(
+        &REQUEST,
+        &GROUP,
+        &copier,
+        &parts_of(&b),
+        &fingerprints(&[(GROUP, prints.clone())]),
+    );
+    assert_eq!(code(refused), "E_CORE_INPUT");
+    assert!(s.shown().is_empty(), "nothing is stored");
+    assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 0, vec![]));
+    let by = Some(s.sharer.user);
+    assert!(s.shown().iter().all(|r| r.3 == by));
+}
+
+/// Task 26 re-review N1: a member who decrypted the sharer's type 7 re-posts it with its group
+/// rewritten into another channel's group, where it lands at a lower seq (seqs are per group). The
+/// earliest-sender decision is taken in the importing group only: the copy elsewhere neither
+/// blocks the sharer's import nor decides it.
+#[test]
+fn a_copy_in_another_group_cannot_block_the_import() {
+    const ELSEWHERE: [u8; 16] = [0x3c; 16];
+    let mut s = joined(2);
+    let b = s.build(&[GROUP]);
+    let h = s.send(&b);
+    let mut env = held_envelope(&s, h);
+    let mut body = HistoryBody::parse(&env.body).expect("a history body");
+    body.group_id = ELSEWHERE;
+    env.body = body.to_body();
+    env.msg_id = MsgId::from_bytes([0x3d; 16]);
+    s.joiner
+        .probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_messages (group_id, seq, epoch, recv_ts, status, sender_user, \
+             sender_device, msg_id, type, body, envelope, franking_tag) \
+             VALUES (?1, 1, 1, ?2, 0, ?3, ?4, ?5, 7, ?6, ?7, x'00')",
+            rusqlite::params![
+                ELSEWHERE.as_slice(),
+                NOW as i64,
+                [0xc5u8; 16].as_slice(),
+                [0xc6u8; 16].as_slice(),
+                [0x3du8; 16].as_slice(),
+                env.body,
+                env.encode().expect("encode")
+            ],
+        )
+        .expect("the copy in another group");
+    assert!(h > 1, "the copy's seq is lower");
+    let prints = s.prints(&s.posts);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 0, vec![]));
+    let by = Some(s.sharer.user);
+    assert!(s.shown().iter().all(|r| r.3 == by));
+}
+
+/// Ruling R79: an entry the sharer held as shared already is labelled with the sharer that sent
+/// it (MLS-authenticated), never with the unverifiable first sharer the bundle names.
+#[test]
+fn a_reshared_entry_is_labelled_with_its_authenticated_sharer() {
+    let mut s = joined(2);
+    s.tamper(s.posts[0], "provenance", &2i64);
+    s.tamper(s.posts[0], "shared_by", &[0x5au8; 16].as_slice());
+    let b = s.build(&[GROUP]);
+    assert!(
+        bundle(&b)
+            .2
+            .iter()
+            .any(|e| e.provenance == 2 && e.shared_by == Some([0x5a; 16])),
+        "the bundle names a first sharer"
+    );
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 0, vec![]));
+    let by = Some(s.sharer.user);
+    assert_eq!(
+        s.shown(),
+        vec![(s.posts[0], said(0), 2, by), (s.posts[1], said(1), 2, by)]
+    );
+}
+
+/// Review M5 (defence in depth): an entry outside the type 7's `[lo, hi]` is dropped even when
+/// its fingerprint matches, and marks no gap. The sharer's type 7 here claims a narrower range
+/// than its bundle holds.
+#[test]
+fn an_entry_outside_the_type_sevens_range_is_dropped() {
+    let mut s = joined(3);
+    let b = s.build(&[GROUP]);
+    let h = s.send(&b);
+    let mut env = held_envelope(&s, h);
+    let mut body = HistoryBody::parse(&env.body).expect("a history body");
+    body.lo_seq = s.posts[1];
+    env.body = body.to_body();
+    env.msg_id = MsgId::from_bytes([0x6f; 16]);
+    // The narrower type 7 is the only one held (the earliest envelope with these parts decides).
+    s.joiner
+        .probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "DELETE FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+            rusqlite::params![GROUP.as_slice(), h as i64],
+        )
+        .expect("the wide type 7 taken out");
+    s.joiner
+        .probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_messages (group_id, seq, epoch, recv_ts, status, sender_user, \
+             sender_device, msg_id, type, body, envelope, franking_tag) \
+             VALUES (?1, 900, 1, ?2, 0, ?3, ?4, ?5, 7, ?6, ?7, x'00')",
+            rusqlite::params![
+                GROUP.as_slice(),
+                NOW as i64,
+                s.sharer.user.as_slice(),
+                s.sharer.device.as_slice(),
+                [0x6fu8; 16].as_slice(),
+                env.body,
+                env.encode().expect("encode")
+            ],
+        )
+        .expect("the narrower type 7");
+    let prints = s.prints(&s.posts);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 1, vec![]));
+    assert_eq!(s.shown_seqs(), vec![s.posts[1], s.posts[2]]);
+}

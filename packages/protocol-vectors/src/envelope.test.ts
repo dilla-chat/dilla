@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { encodeEnvelope, decodeEnvelope, frankingCommitment, frankingTag, EnvelopeType, type Envelope } from './envelope.ts';
+import { encodeEnvelope, decodeEnvelope, frankingCommitment, frankingTag, EnvelopeType, HISTORY_MIME, type Envelope } from './envelope.ts';
 import { encode, decode, type CborValue } from './cbor.ts';
 import { hex, fromHex } from './bytes.ts';
 import { VECTORS_DIR } from './generate.ts';
@@ -130,6 +130,33 @@ describe('envelope', () => {
     }
     expect(decodeEnvelope(encodeEnvelope({ ...sample, replyTo: null })).replyTo).toBeNull();
   });
+  it('round trips a history envelope (7) and an opt-in (8) and refuses their wrong shapes (Part C wave 4)', () => {
+    const part = { blobId: new Uint8Array(32), key: new Uint8Array(32), nonce: new Uint8Array(12), size: 1, mime: HISTORY_MIME, w: null, h: null, thumb: null, name: '' };
+    const body = `v1 ${'0a'.repeat(16)} ${'0b'.repeat(16)} ${'0c'.repeat(16)} 2 40 17`;
+    const history: Envelope = { ...sample, type: EnvelopeType.History, replyTo: null, body, attachments: [part], previews: [] };
+    expect(decodeEnvelope(encodeEnvelope(history))).toEqual(history);
+    const ten = { ...history, attachments: Array.from({ length: 10 }, () => part) };
+    expect(decodeEnvelope(encodeEnvelope(ten)).attachments.length).toBe(10);
+    expect(() => decodeEnvelope(encodeEnvelope({ ...history, attachments: Array.from({ length: 11 }, () => part) }))).toThrowError(/limit exceeded/);
+    expect(() => decodeEnvelope(encodeEnvelope({ ...history, replyTo: id(2) }))).toThrowError(/envelope: shape/);
+    expect(() => decodeEnvelope(encodeEnvelope({ ...history, threadId: id(2) }))).toThrowError(/envelope: shape/);
+    expect(() => decodeEnvelope(encodeEnvelope({ ...history, attachments: [] }))).toThrowError(/envelope: shape/);
+    expect(() => decodeEnvelope(encodeEnvelope({ ...history, attachments: [{ ...part, name: 'x' }] }))).toThrowError(/envelope: shape/);
+    expect(() => decodeEnvelope(encodeEnvelope({ ...history, attachments: [{ ...part, mime: 'image/png' }] }))).toThrowError(/envelope: shape/);
+    for (const bad of ['', body.replace('v1', 'v2'), body.replace(' 17', ' 0'), body.replace(' 2 40', ' 40 2'), body.replace(' 2 40', ' 02 40'), body.toUpperCase(), body + ' 9']) {
+      expect(() => decodeEnvelope(encodeEnvelope({ ...history, body: bad }))).toThrowError(/envelope: shape/);
+    }
+    expect(() => decodeEnvelope(encodeEnvelope({ ...history, body: 'v'.repeat(161) }))).toThrowError(/limit exceeded/);
+    for (const on of ['on', 'off']) {
+      const optIn: Envelope = { ...sample, type: EnvelopeType.HistoryOptIn, replyTo: null, body: on, attachments: [], previews: [] };
+      expect(decodeEnvelope(encodeEnvelope(optIn))).toEqual(optIn);
+      expect(() => decodeEnvelope(encodeEnvelope({ ...optIn, replyTo: id(2) }))).toThrowError(/envelope: shape/);
+      expect(() => decodeEnvelope(encodeEnvelope({ ...optIn, attachments: [part] }))).toThrowError(/envelope: shape/);
+    }
+    const optIn: Envelope = { ...sample, type: EnvelopeType.HistoryOptIn, replyTo: null, body: 'yes', attachments: [], previews: [] };
+    expect(() => decodeEnvelope(encodeEnvelope(optIn))).toThrowError(/envelope: shape/);
+    expect(() => decodeEnvelope(encodeEnvelope({ ...optIn, body: 'true' }))).toThrowError(/limit exceeded/);
+  });
   it('refuses an attachment name over 255 bytes and keeps one at 255', () => {
     const at = (name: string): Envelope => ({ ...sample, attachments: [{ ...sample.attachments[0]!, name }] });
     expect(decodeEnvelope(encodeEnvelope(at('n'.repeat(255)))).attachments[0]?.name).toBe('n'.repeat(255));
@@ -162,8 +189,10 @@ describe('envelope rejects (protocol/vectors/envelope.json)', () => {
     E_ENVELOPE_SHAPE: 'envelope: shape',
   };
 
-  it('drives the thirteen reject cases', () => {
-    expect(file.rejects).toHaveLength(13);
+  // Thirteen until Part C wave 4 (Task 22) added a history envelope with a reply_to and an opt-in
+  // that is neither on nor off.
+  it('drives the fifteen reject cases', () => {
+    expect(file.rejects).toHaveLength(15);
   });
 
   for (const c of file.rejects) {

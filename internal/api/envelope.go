@@ -2,6 +2,8 @@ package api
 
 import (
 	"regexp"
+	"strconv"
+	"strings"
 
 	"github.com/fxamacker/cbor/v2"
 
@@ -19,6 +21,10 @@ const (
 	EnvReactionRemove uint8 = 4
 	EnvPin            uint8 = 5
 	EnvUnpin          uint8 = 6
+	// Part C wave 4 (protocol/04 § History envelopes): never shown, counted or
+	// folded, so a readable channel never stores one (readable.go).
+	EnvHistory      uint8 = 7
+	EnvHistoryOptIn uint8 = 8
 )
 
 // The limits of protocol/04 as amended by interfaces.md §2.8. Every one of them
@@ -26,6 +32,9 @@ const (
 const (
 	maxBodyMessage     = 4000
 	maxBodyReaction    = 32
+	maxBodyHistory     = 160
+	maxBodyOptIn       = 3
+	historyMime        = "application/vnd.dilla.history"
 	maxAttachments     = 10
 	maxPreviews        = 2
 	maxMimeBytes       = 255
@@ -96,7 +105,8 @@ type Envelope struct {
 //
 //	400 E_ENVELOPE_SHAPE  the envelope is not a 9-element deterministic CBOR array,
 //	                      or a field has the wrong type or length,
-//	                      or a type 1..6 envelope has no reply_to or carries files
+//	                      or a type 1..6 envelope has no reply_to or carries files,
+//	                      or a type 7 or 8 breaks protocol/04 § History envelopes
 //	400 E_ENVELOPE_TYPE  the type byte names no envelope type this version knows
 //	400 E_ENVELOPE_LIMIT  a field or list exceeds a protocol/04 § Limits bound
 func envErr(code server.Code, format string, a ...any) error {
@@ -132,7 +142,7 @@ func ParseEnvelope(b []byte) (Envelope, error) {
 	if err != nil {
 		return Envelope{}, shapeErr("type must be a uint")
 	}
-	if typ > uint64(EnvUnpin) {
+	if typ > uint64(EnvHistoryOptIn) {
 		return Envelope{}, envErr(server.CodeEnvelopeType, "unknown type %d", typ)
 	}
 	e.Type = uint8(typ)
@@ -154,6 +164,14 @@ func ParseEnvelope(b []byte) (Envelope, error) {
 		if len(e.Body) > maxBodyReaction {
 			return Envelope{}, limitErr("a reaction body is %d bytes, at most %d", len(e.Body), maxBodyReaction)
 		}
+	case EnvHistory:
+		if len(e.Body) > maxBodyHistory {
+			return Envelope{}, limitErr("a history body is %d bytes, at most %d", len(e.Body), maxBodyHistory)
+		}
+	case EnvHistoryOptIn:
+		if len(e.Body) > maxBodyOptIn {
+			return Envelope{}, limitErr("an opt-in body is %d bytes, at most %d", len(e.Body), maxBodyOptIn)
+		}
 	default: // delete, pin, unpin
 		if len(e.Body) != 0 {
 			return Envelope{}, limitErr("type %d carries no body", e.Type)
@@ -168,7 +186,21 @@ func ParseEnvelope(b []byte) (Envelope, error) {
 	if e.KF, err = decodeBytes(raw[8]); err != nil || len(e.KF) != frankingKeyBytes {
 		return Envelope{}, shapeErr("k_f must be %d bytes", frankingKeyBytes)
 	}
-	if e.Type != EnvMessage {
+	switch e.Type {
+	case EnvMessage:
+	case EnvHistory:
+		// protocol/04 § History envelopes: names no message, carries 1 to 10
+		// history parts and nothing else, and a body of the v1 form.
+		if !historyShaped(e) {
+			return Envelope{}, shapeErr("a history envelope breaks its rule")
+		}
+	case EnvHistoryOptIn:
+		// protocol/04 § History envelopes: names nothing, carries nothing, says on or off.
+		if e.ReplyTo != nil || e.ThreadID != nil || len(e.Attachments) > 0 || len(e.Previews) > 0 ||
+			(e.Body != "on" && e.Body != "off") {
+			return Envelope{}, shapeErr("a history opt-in breaks its rule")
+		}
+	default:
 		// protocol/04 § Envelope (web-2b task 1): a fold names its target and carries no files.
 		if e.ReplyTo == nil {
 			return Envelope{}, shapeErr("type %d names its target in reply_to", e.Type)
@@ -183,6 +215,75 @@ func ParseEnvelope(b []byte) (Envelope, error) {
 		e.MentionCount = countMentions(e.Body)
 	}
 	return e, nil
+}
+
+// historyShaped is the core's type-7 rule (Envelope::validate): reply_to and
+// thread_id null, no previews, 1 to 10 parts (the 10 is a limit, checked
+// before), every part of the history mime with an empty name and null w, h and
+// thumb, and a body HistoryBody::parse accepts.
+func historyShaped(e Envelope) bool {
+	if e.ReplyTo != nil || e.ThreadID != nil || len(e.Previews) > 0 || len(e.Attachments) == 0 {
+		return false
+	}
+	for _, a := range e.Attachments {
+		if a.Mime != historyMime || a.Name != "" || a.W != nil || a.H != nil || a.Thumb != nil {
+			return false
+		}
+	}
+	return validHistoryBody(e.Body)
+}
+
+// validHistoryBody mirrors HistoryBody::parse: "v1 <request_id> <joiner_device>
+// <group_id> <lo_seq> <hi_seq> <entries>", single spaces, the ids 32 lowercase
+// hex digits, the numbers canonical decimal uint64, lo_seq <= hi_seq and
+// entries >= 1.
+func validHistoryBody(body string) bool {
+	tok := strings.Split(body, " ")
+	if len(tok) != 7 || tok[0] != "v1" {
+		return false
+	}
+	for _, h := range tok[1:4] {
+		if !isLowerHex32(h) {
+			return false
+		}
+	}
+	var n [3]uint64
+	for i, s := range tok[4:7] {
+		v, ok := canonicalUint(s)
+		if !ok {
+			return false
+		}
+		n[i] = v
+	}
+	return n[0] <= n[1] && n[2] >= 1
+}
+
+func isLowerHex32(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// canonicalUint reads ASCII digits only, no sign, no leading zero but "0"
+// itself, within uint64.
+func canonicalUint(s string) (uint64, bool) {
+	if s == "" || (len(s) > 1 && s[0] == '0') {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	v, err := strconv.ParseUint(s, 10, 64)
+	return v, err == nil
 }
 
 // decodeAttachments reads element 6. The list's length is bounded before any

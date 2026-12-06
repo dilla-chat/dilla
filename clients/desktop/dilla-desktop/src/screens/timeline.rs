@@ -502,18 +502,23 @@ fn author(state: &AppState, members: &[Member], item: &TimelineItem) -> String {
 /// [`author`] of a user with no message of their own to name: the requester a "started music" line names (the web's
 /// `authorName` with `senderDevice: null`).
 pub fn user_name(state: &AppState, members: &[Member], user: UserId) -> String {
+    named_user(state, members, user).unwrap_or_else(|| user.hex()[..8].to_owned())
+}
+
+/// The name [`user_name`] gives `user`, or `None` when nothing names them (the caller decides what to show).
+fn named_user(state: &AppState, members: &[Member], user: UserId) -> Option<String> {
     if let Some(m) = members.iter().find(|m| m.user_id == user) {
         if !m.display.is_empty() {
-            return m.display.clone();
+            return Some(m.display.clone());
         }
         if !m.username.is_empty() {
-            return m.username.clone();
+            return Some(m.username.clone());
         }
     }
     if state.account.user_id == Some(user) && !state.account.username.is_empty() {
-        return state.account.username.clone();
+        return Some(state.account.username.clone());
     }
-    user.hex()[..8].to_owned()
+    None
 }
 
 /// shell-model.ts `mentionPill`: what a mention token shows as.
@@ -933,6 +938,10 @@ fn spoken_item_of(
     live: bool,
     parts: Option<&[Body]>,
 ) -> String {
+    // The history gap marker is one sentence: it has no author, time or body.
+    if item.is_history_gap() {
+        return t("history.gap").to_owned();
+    }
     let name = author(state, members, item);
     let zone = |secs: i64| zone_of(clock, secs);
     let time = format::time_in(item.ts, &zone);
@@ -950,6 +959,10 @@ fn spoken_item_of(
     // The details of a row restored from the account's archive say so (R56); the painted row carries no label.
     if matches!(item.provenance, dilla_client::state::Provenance::Archive) {
         return format!("{said} ({})", t("archive.label"));
+    }
+    // A row another member shared says who (Part C wave 4); the painted caption is the same text.
+    if let Some(mark) = shared_mark(state, members, item) {
+        return format!("{said} ({mark})");
     }
     said
 }
@@ -1007,7 +1020,7 @@ pub fn arrival(
 /// A follow-up whose head shows a mark (a webhook's "via", edited, pinned, the send state) keeps a head line of its marks
 /// (MessageRow.css: a grouped head leaves the flow only when everything in it is for a screen reader).
 fn marks_head(state: &AppState, community: CommunityId, item: &TimelineItem) -> bool {
-    !head_marks(item).is_empty() || via_mark(state, community, item).is_some()
+    !head_marks(item).is_empty() || via_mark(state, community, item).is_some() || is_shared(item)
 }
 
 /// Where a row's body starts, below the row's top: a follow-up's at its padding, under its marks' line when it keeps one.
@@ -1324,6 +1337,62 @@ fn head_marks(item: &TimelineItem) -> Vec<String> {
     marks
 }
 
+/// Part C wave 4 (Task 29): the caption of a row another member shared, "Shared by <name>", else nothing. The sharer is
+/// named as an author is ([`named_user`]); one the book does not hold (they left) reads "a former member", never an id.
+pub(crate) fn shared_mark(
+    state: &AppState,
+    members: &[Member],
+    item: &TimelineItem,
+) -> Option<String> {
+    if !is_shared(item) {
+        return None;
+    }
+    let name = item
+        .shared_by()
+        .and_then(|by| named_user(state, members, by))
+        .unwrap_or_else(|| t("admin.member.former").to_owned());
+    Some(tf("history.sharedBy", &[("name", &name)]))
+}
+
+/// Whether `item` is a row another member shared: any provenance-2 row but the gap marker. A row whose store recorded no
+/// sharer is still shared (it reads "a former member").
+fn is_shared(item: &TimelineItem) -> bool {
+    matches!(
+        item.provenance,
+        dilla_client::state::Provenance::Shared { .. }
+    ) && !item.is_history_gap()
+}
+
+/// Whether the log draws `item` as one short line and nothing else: a blocked person's collapsed message
+/// ([`is_collapsed`]) or the history gap marker.
+pub(crate) fn is_one_line(
+    state: &AppState,
+    item: &TimelineItem,
+    revealed: &std::collections::HashSet<String>,
+) -> bool {
+    item.is_history_gap() || is_collapsed(state, item, revealed)
+}
+
+/// The outcome codes of an import that is parked and tried again later (receive.rs `Outcome::is_final`): not a failure.
+const IMPORT_WAITING: [&str; 4] = [
+    "NOT_CLAIMANT",
+    "REQUEST_UNREAD",
+    "DOWNLOAD_FAILED",
+    "FINGERPRINTS_FAILED",
+];
+
+/// The log's non-blocking line while history a member shared is on its way ("Getting earlier messages…"): while the
+/// import runs, and while it waits for a later try (`NOT_CLAIMANT`, `REQUEST_UNREAD` and the retried codes are not final,
+/// so they never read as a failure); nothing once it is done or has ended for good.
+pub(crate) fn import_line(state: &AppState, channel: ChannelId) -> Option<&'static str> {
+    use dilla_client::state::messages::SharedImport;
+    match state.shared_imports.get(&channel)? {
+        SharedImport::Importing { .. } => Some(t("history.loading")),
+        SharedImport::Failed(code) if IMPORT_WAITING.contains(code) => Some(t("history.loading")),
+        SharedImport::Failed(_) | SharedImport::Done { .. } => None,
+    }
+}
+
 /// What a row paints, in the row's own coordinates (its box's top is 0, and sits on a whole pixel).
 struct RowCx<'a> {
     state: &'a AppState,
@@ -1379,6 +1448,13 @@ fn draw_marks(
     if let Some(via) = via_mark(cx_row.state, cx_row.community, item) {
         let w = meta_width(window, &via);
         placer.line(line(via, text::META, meta, meta_color), x, meta_top);
+        x += w + HEAD_GAP;
+    }
+    // Part C wave 4: "Shared by <name>" for a row another member shared, in the head's muted meta style (`--fg-3`, the
+    // same token as the time and the other marks).
+    if let Some(shared) = shared_mark(cx_row.state, cx_row.members, item) {
+        let w = meta_width(window, &shared);
+        placer.line(line(shared, text::META, meta, meta_color), x, meta_top);
         x += w + HEAD_GAP;
     }
     let marks = head_marks(item);
@@ -1475,6 +1551,8 @@ fn draw_row(
         acts.as_ref().map(|a| (a, &*cx)),
     );
     let collapsed = shown.collapsed;
+    // The gap marker is drawn as the collapsed line, but nothing reveals: it is no one's message.
+    let gap = item.is_history_gap();
     let height = if collapsed {
         collapsed_height()
     } else {
@@ -1509,8 +1587,14 @@ fn draw_row(
     };
     if collapsed {
         // T15: one line, "Blocked message — show", where the body would start; a press (or Enter) shows this row only.
+        // The history gap marker is the same one line, in the muted token, with its own sentence.
+        let sentence = if gap {
+            t("history.gap")
+        } else {
+            t("block.collapsed")
+        };
         placer.line(
-            line(t("block.collapsed"), text::SM, body_line(), color::FG_3),
+            line(sentence, text::SM, body_line(), color::FG_3),
             CONTENT_X,
             local + ROW_TOP,
         );
@@ -1644,7 +1728,9 @@ fn draw_row(
     let flash = ui.update(cx, |u, cx| u.flash_of(&item.key, cx));
     // MessageRow.tsx's `<article>`: one node per message, named by its author, time and text. Its id is the message's
     // key, so a row keeps its node while earlier messages load above it.
-    let spoken = if collapsed {
+    let spoken = if gap {
+        t("history.gap").to_owned()
+    } else if collapsed {
         t("block.collapsed").to_owned()
     } else {
         spoken_item_of(
@@ -1677,7 +1763,7 @@ fn draw_row(
             if !own.is_focused(window) {
                 return;
             }
-            if collapsed && matches!(k.key.as_str(), "enter" | "space") {
+            if collapsed && !gap && matches!(k.key.as_str(), "enter" | "space") {
                 cx.stop_propagation();
                 show_blocked(&ui, &key, cx);
                 return;
@@ -1705,7 +1791,7 @@ fn draw_row(
     let mut row = div()
         .id(gpui::SharedString::from(format!("message-{}", item.key)))
         .a11y(
-            if collapsed {
+            if collapsed && !gap {
                 Role::Button
             } else {
                 Role::Article
@@ -1732,7 +1818,7 @@ fn draw_row(
     if focused_in {
         row = row.shadow(inset_ring());
     }
-    if collapsed {
+    if collapsed && !gap {
         let (ui, key) = (ui.clone(), item.key.clone());
         row = row
             .cursor_pointer()
@@ -1960,7 +2046,7 @@ pub fn render(
         let prev = n.checked_sub(1).map(|p| items[p]);
         // A blocked person's message draws one line until it is shown (T15): none of its text is parsed, laid out or
         // given extras, and nothing of it reaches a screen reader.
-        if is_collapsed(state, item, &revealed_blocked) {
+        if is_one_line(state, item, &revealed_blocked) {
             shown.push(Shown {
                 item,
                 grouped: false,
@@ -2501,7 +2587,39 @@ pub fn render(
                 None => content,
             }
         });
-    div().relative().size_full().child(log).children(pill)
+    // Part C wave 4: while history a member shared is on its way, a small non-blocking line over the log's foot, read out
+    // politely as it appears (as the archive's "Restoring your history"); the log keeps working under it.
+    let importing = import_line(state, channel.id).map(|said| {
+        div()
+            .absolute()
+            .bottom(px(PILL_TOP))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .id("history-importing")
+                    .a11y(Role::Status, said)
+                    .live(dilla_desktop_ui::a11y::Live::Polite)
+                    .px_3()
+                    .py_1()
+                    .rounded(radius::PILL)
+                    .bg(color::SURFACE_2)
+                    .child(line(
+                        said,
+                        text::XS,
+                        dilla_desktop_ui::text::root_line_height(text::XS),
+                        color::FG_2,
+                    )),
+            )
+    });
+    div()
+        .relative()
+        .size_full()
+        .child(log)
+        .children(pill)
+        .children(importing)
 }
 
 gpui::actions!(
@@ -2588,6 +2706,194 @@ mod tests {
         );
         let (shared, _) = spoken(Provenance::Shared { by: None });
         assert!(!shared.contains(t("archive.label")), "{shared}");
+    }
+
+    fn mira() -> Member {
+        Member {
+            user_id: UserId([3; 16]),
+            username: "mira".into(),
+            display: "Mira".into(),
+            kind: 0,
+            role_ids: Vec::new(),
+            status_msg: String::new(),
+            bio: String::new(),
+        }
+    }
+
+    /// A row as the store keeps one a member shared: provenance 2, `by` the sharer.
+    fn shared_row(sender: u8, ts: u64, by: Option<u8>) -> TimelineItem {
+        let mut row = item(sender, ts);
+        row.provenance = dilla_client::state::Provenance::Shared {
+            by: by.map(|b| UserId([b; 16])),
+        };
+        row
+    }
+
+    /// The core's gap row: unreadable, `E_HISTORY_GAP`, no sender, provenance 2 with no sharer.
+    fn gap_row(ts: u64) -> TimelineItem {
+        let mut row = shared_row(1, ts, None);
+        row.state = TimelineItemState::CannotRead;
+        row.reason = dilla_client::state::messages::HISTORY_GAP.to_owned();
+        row.sender_user = None;
+        row.sender_device = None;
+        row.body = String::new();
+        row
+    }
+
+    /// Part C wave 4 (Task 29): a shared row carries "Shared by <name>", the sharer named as an author is; one the book
+    /// does not hold reads "a former member", and no row ever shows an id.
+    #[test]
+    fn a_shared_row_names_its_sharer() {
+        let state = AppState::default();
+        let members = [mira()];
+        let row = shared_row(7, 10, Some(3));
+        assert_eq!(
+            shared_mark(&state, &members, &row).as_deref(),
+            Some("Shared by Mira")
+        );
+        let left = shared_row(7, 10, Some(4));
+        let said = shared_mark(&state, &members, &left).expect("still labelled");
+        assert_eq!(
+            said,
+            tf("history.sharedBy", &[("name", t("admin.member.former"))])
+        );
+        assert!(!said.contains(&UserId([4; 16]).hex()[..8]), "{said}");
+        // The row's own author is a different person: the caption names the sharer, not the author.
+        assert!(!said.contains("Mira"));
+        assert!(
+            marks_head(&state, CommunityId([1; 16]), &row),
+            "a follow-up keeps a head line for it"
+        );
+    }
+
+    /// A shared row whose store recorded no sharer is still a shared row: the caption and the announcement say "Shared by
+    /// a former member", the existing string, never an id.
+    #[test]
+    fn a_shared_row_with_no_recorded_sharer_says_a_former_member() {
+        let state = AppState::default();
+        let members = [mira()];
+        let row = shared_row(7, 10, None);
+        let caption = tf("history.sharedBy", &[("name", t("admin.member.former"))]);
+        assert_eq!(
+            shared_mark(&state, &members, &row).as_deref(),
+            Some(caption.as_str())
+        );
+        assert!(marks_head(&state, CommunityId([1; 16]), &row));
+        let clock = Clock::Fixed { now: 30, utc: true };
+        let said = spoken_item(&state, &members, CommunityId([1; 16]), &row, clock, false);
+        assert!(said.contains(&format!("({caption})")), "{said}");
+    }
+
+    /// A live row and an archive row have no caption (the archive's is the screen reader's, R56).
+    #[test]
+    fn a_live_row_has_no_label() {
+        use dilla_client::state::Provenance;
+        let state = AppState::default();
+        let members = [mira()];
+        for p in [Provenance::Live, Provenance::Archive] {
+            let mut row = item(7, 10);
+            row.provenance = p;
+            assert_eq!(shared_mark(&state, &members, &row), None, "{p:?}");
+            assert!(!marks_head(&state, CommunityId([1; 16]), &row), "{p:?}");
+        }
+        assert_eq!(
+            shared_mark(&state, &members, &gap_row(10)),
+            None,
+            "the gap names nobody"
+        );
+    }
+
+    /// A shared row's details name the sharer (the painted caption is the same text), so a screen reader hears who
+    /// shared it; a live row's do not, and the gap row's name is its sentence.
+    #[test]
+    fn the_label_is_read_aloud() {
+        let state = AppState::default();
+        let members = [mira()];
+        let clock = Clock::Fixed { now: 30, utc: true };
+        let say = |row: &TimelineItem| {
+            spoken_item(&state, &members, CommunityId([1; 16]), row, clock, false)
+        };
+        assert!(say(&shared_row(7, 10, Some(3))).contains("(Shared by Mira)"));
+        assert!(!say(&item(7, 10)).contains("Shared by"));
+        assert_eq!(say(&gap_row(10)), t("history.gap"));
+    }
+
+    /// The gap row sits between the ranges, where the core put it, as one short line: it never groups with a row
+    /// either side, is one line tall like a collapsed row, and a blocked person's row is still one line too.
+    #[test]
+    fn a_gap_row_sits_between_the_ranges() {
+        let state = AppState::default();
+        let none = std::collections::HashSet::new();
+        let clock = Clock::Fixed { now: 30, utc: true };
+        let (before, gap, after) = (shared_row(7, 10, Some(3)), gap_row(11), item(7, 12));
+        assert!(is_one_line(&state, &gap, &none));
+        assert!(!is_one_line(&state, &before, &none));
+        assert!(!is_one_line(&state, &after, &none));
+        assert!(!grouped_with_above(Some(&before), &gap, clock));
+        assert!(
+            !grouped_with_above(Some(&gap), &after, clock),
+            "the next row keeps its head"
+        );
+        let shape = RowShape {
+            grouped: false,
+            marks: false,
+            last: false,
+            before: 0.0,
+            body: 0.0,
+            extras: 0.0,
+            divider: false,
+            new_divider: false,
+            collapsed: true,
+        };
+        assert_eq!(shape.height(Density::Regular), collapsed_height());
+        assert_eq!(t("history.gap"), "Some earlier messages weren’t shared");
+    }
+
+    /// The import's line is non-blocking and calm: while parts download and while it waits for another try it reads
+    /// "Getting earlier messages…"; done, or ended for good, it says nothing, and no code is ever shown.
+    #[test]
+    fn a_waiting_import_reads_as_loading_not_failed() {
+        use dilla_client::state::messages::SharedImport;
+        let ch = ChannelId([5; 16]);
+        let with = |s: Option<SharedImport>| {
+            let mut state = AppState::default();
+            if let Some(s) = s {
+                state.shared_imports.insert(ch, s);
+            }
+            import_line(&state, ch)
+        };
+        let loading = Some(t("history.loading"));
+        assert_eq!(
+            with(Some(SharedImport::Importing { done: 1, total: 3 })),
+            loading
+        );
+        for waiting in [
+            "NOT_CLAIMANT",
+            "REQUEST_UNREAD",
+            "DOWNLOAD_FAILED",
+            "FINGERPRINTS_FAILED",
+        ] {
+            assert_eq!(
+                with(Some(SharedImport::Failed(waiting))),
+                loading,
+                "{waiting}"
+            );
+        }
+        assert_eq!(with(Some(SharedImport::Failed("OVERSIZED"))), None);
+        assert_eq!(
+            with(Some(SharedImport::Done {
+                imported: 5,
+                gaps: 1
+            })),
+            None
+        );
+        assert_eq!(with(None), None);
+        let mut other = AppState::default();
+        other.shared_imports.insert(
+            ChannelId([6; 16]),
+            SharedImport::Importing { done: 0, total: 1 },
+        );
+        assert_eq!(import_line(&other, ch), None, "another channel's import");
     }
 
     /// T15: a blocked person's stored message is one collapsed line, whatever it says; the own, an unblocked person's, a

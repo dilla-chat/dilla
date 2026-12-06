@@ -18,13 +18,13 @@ const camel = (s: string): string => s.replace(/_([a-z])/g, (_, c: string) => c.
 const NAMES: Record<string, string> = { manage_community: 'manageCommunity', screen_share: 'screenShare' };
 
 describe('PERM', () => {
-  it('pins all 26 values of internal/api/perm.go', () => {
+  it('pins all 27 values of internal/api/perm.go', () => {
     expect(PERM).toEqual({
       viewChannel: 1, sendMessages: 2, manageMessages: 4, pinMessages: 8, attachFiles: 16, addReactions: 32, readHistory: 64,
       connect: 128, speak: 256, video: 512, screenShare: 1024, createInvite: 2048, kickMembers: 4096, banMembers: 8192,
       manageChannels: 16384, manageRoles: 32768, manageCommunity: 65536, viewAuditLog: 131072, mentionEveryone: 262144,
       bypassSlowmode: 524288, administrator: 1048576, muteMembers: 2097152, moveMembers: 4194304, manageNicknames: 8388608,
-      moderateMembers: 16777216, controlMusic: 33554432,
+      moderateMembers: 16777216, controlMusic: 33554432, shareHistory: 67108864,
     });
   });
   it('equals the bits map of the vector file', () => {
@@ -39,7 +39,8 @@ describe('PERM', () => {
     expect(keys).toHaveLength(26);
     expect(new Set(keys)).toEqual(new Set(Object.keys(PERM_BY_KEY) as PermKey[]));
     expect(new Set(Object.values(PERM_BY_KEY)).size).toBe(26);
-    expect(Object.values(PERM_BY_KEY).reduce((a, b) => a | b, 0)).toBe(PERM_ALL);
+    // Share history (bit 26) has no copy key here: the browser client is retired and gains no new row.
+    expect(Object.values(PERM_BY_KEY).reduce((a, b) => a | b, 0)).toBe(PERM_ALL & ~PERM.shareHistory);
   });
   it('ROLE_PERM_GROUPS is the prototype\'s General, Moderation, Voice and Music and covers all 26 keys exactly once', () => {
     expect(ROLE_PERM_GROUPS.map((g) => g.id)).toEqual(['general', 'moderation', 'voice', 'music']);

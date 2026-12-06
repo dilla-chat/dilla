@@ -245,6 +245,8 @@ pub struct AppState {
     pub restore: restore::RestoreState,
     /// Part C wave 3: the account's archive storage as the instance last reported it (`None`: not known yet).
     pub archive_usage: Option<restore::ArchiveUsage>,
+    /// Part C wave 4: the import of history shared with this device, per channel ([`messages::SharedImport`]).
+    pub shared_imports: HashMap<ChannelId, messages::SharedImport>,
 }
 
 impl AppState {

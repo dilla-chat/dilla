@@ -862,3 +862,61 @@ fn role_menu(w: WindowId, view: &RolesView, cx: &mut App) -> Option<AnyElement> 
         .into_any_element(),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Part C wave 4 (Task 28): the role editor lists Share history beside Read message history, with its own copy and
+    /// hint; toggling it on a role I may edit patches exactly that bit, and without it held it is locked.
+    #[test]
+    fn the_role_editor_lists_share_history() {
+        let view = |mine: u32| RolesView {
+            ordered: Vec::new(),
+            role: None,
+            everyone: None,
+            owner: false,
+            top: 10,
+            can_manage: true,
+            editable: true,
+            mine,
+        };
+        let editor = view(perm::PERM_ALL);
+        let rows = editor.permission_rows(perm::SHARE_HISTORY);
+        let (group, row) = rows
+            .iter()
+            .find_map(|(g, keys)| {
+                keys.iter()
+                    .find(|(k, _, _)| *k == PermKey::ShareHistory)
+                    .map(|r| (*g, *r))
+            })
+            .expect("a Share history row");
+        assert_eq!(group, "general");
+        assert_eq!(row, (PermKey::ShareHistory, true, None));
+        let general: Vec<PermKey> = rows[0].1.iter().map(|(k, _, _)| *k).collect();
+        let at = general.iter().position(|k| *k == PermKey::History).unwrap();
+        assert_eq!(
+            general[at + 1],
+            PermKey::ShareHistory,
+            "beside Read message history"
+        );
+        assert_eq!(
+            t(&format!("perm.{}", PermKey::ShareHistory.key())),
+            "Share history"
+        );
+        assert_eq!(
+            crate::screens::bot_admin::perm_hint(PermKey::ShareHistory.key(), "Bot"),
+            "Their devices can send a channel’s history to new members."
+        );
+        let patch = editor
+            .permission_patch(0, PermKey::ShareHistory, true)
+            .expect("a patch");
+        assert_eq!(patch.allow, Some(perm::SHARE_HISTORY));
+        let lacking = view(perm::PERM_ALL & !perm::SHARE_HISTORY);
+        assert_eq!(
+            lacking.permission_patch(0, PermKey::ShareHistory, true),
+            None,
+            "a bit I do not hold"
+        );
+    }
+}

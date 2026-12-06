@@ -26,6 +26,7 @@ use crate::seams::{Gateway, InstanceConfig, Keychain};
 use crate::state::channels::{
     channel_group, channel_group_state, decode_channels, decode_communities,
 };
+use crate::state::dms::decode_opt_ins;
 use crate::state::members::decode_members;
 use crate::state::messages::{TimelineItemState, TimelineUnavailable};
 use crate::state::messages::{build_timeline, decode_outbox, decode_timeline};
@@ -347,11 +348,20 @@ impl SyncHooks for Hooks {
         // A group seen for the first time may be the channel a synced mute waits for.
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
             crate::features::sync::group_seen(&inner, group);
+            // A share waiting for its type 7 to be stored looks at the outbox again (Part C wave 4).
+            inner.sharer.group_changed();
+            // A type 7 naming this device may have landed (or been released by a trust pass): the joiner looks.
+            crate::features::history::receive::on_group_changed(&inner, group);
         }
     }
     fn account_changed(&self) {
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
             inner.upkeep.sync_fetch();
+        }
+    }
+    fn history_wanted(&self, wanted: crate::gateway::frames::HistoryWantedFrame) {
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            crate::features::history::share::on_wanted(&inner, wanted);
         }
     }
     fn membership(&self, group: [u8; 16], status: Membership) {
@@ -371,6 +381,10 @@ impl SyncHooks for Hooks {
             // controller.ts: every ready reads the account's presence choice (the user panel's status).
             if matches!(event, ConnectionEvent::Ready(_)) {
                 crate::features::profile::refresh_presence_choice(&inner);
+                // Part C wave 4: the history requests raised while this device was away.
+                crate::features::history::share::on_ready(&inner);
+                // And the shared histories whose import may pass now.
+                crate::features::history::receive::on_ready(&inner);
             }
         }
         let _ = self.tx.send(Update::Connection(event));
@@ -478,6 +492,10 @@ pub(crate) struct Inner {
     blobs: Arc<crate::features::attachments::BlobCache>,
     /// The account record's settings: recorded and applied in order (`features::sync`).
     sync_applier: crate::features::sync::Applier,
+    /// Part C wave 4: the history requests this device is answering (`features::history::share`).
+    sharer: Arc<crate::features::history::share::Sharer>,
+    /// Part C wave 4: the history shared with this device, received and imported (`features::history::receive`).
+    receiver: Arc<crate::features::history::receive::Receiver>,
     #[cfg_attr(
         not(feature = "testing"),
         allow(
@@ -711,6 +729,8 @@ impl Client {
             self_removed: self_removed.clone(),
             blobs: Arc::default(),
             sync_applier: crate::features::sync::Applier::default(),
+            sharer: Arc::default(),
+            receiver: Arc::default(),
             taps: taps.clone(),
         });
         let _ = area_inner.set(Arc::downgrade(&inner));
@@ -1280,6 +1300,14 @@ impl Inner {
 
     pub(crate) fn engine(&self) -> &Arc<Engine> {
         &self.engine
+    }
+
+    pub(crate) fn sharer(&self) -> &Arc<crate::features::history::share::Sharer> {
+        &self.sharer
+    }
+
+    pub(crate) fn receiver(&self) -> &Arc<crate::features::history::receive::Receiver> {
+        &self.receiver
     }
 
     pub(crate) fn prefs(&self) -> &Prefs {
@@ -2906,6 +2934,43 @@ impl Publisher {
             let timeline = self.read_timeline(id, group_state, &group).await;
             if let Some(t) = timeline {
                 self.state.timelines.insert(id, t);
+            }
+            // Part C wave 4: a DM's history opt-ins (its group has no community), read with its timeline, so the
+            // DM's switch follows a type 8 sent from any of this account's devices.
+            if group.community_id.is_none() {
+                let g = group.group_id;
+                let read = try_core(&self.core, move |c| (c.history_opt_ins(&g), c.outbox(&g)))
+                    .await
+                    .ok();
+                let (rows, outbox) = match read {
+                    Some((rows, outbox)) => (rows.ok(), outbox.ok()),
+                    None => (None, None),
+                };
+                match rows.map(|raw| decode_opt_ins(&raw)) {
+                    Some(Ok(mut rows)) => {
+                        // A type 8 this device queued and has not sent yet is what its switch shows meanwhile, so a
+                        // second press never repeats the first one's envelope.
+                        let queued =
+                            outbox
+                                .and_then(|raw| decode_outbox(&raw).ok())
+                                .and_then(|o| {
+                                    o.into_iter().rev().find(|r| r.kind == 8 && r.state != 2)
+                                });
+                        if let Some(queued) = queued {
+                            let user = crate::state::UserId(self.own_user);
+                            let on = queued.body == "on";
+                            match rows.iter_mut().find(|r| r.user == user) {
+                                Some(r) => r.on = on,
+                                None => rows.push(crate::state::dms::OptIn { user, on, seq: 0 }),
+                            }
+                        }
+                        self.state.dms.opt_ins.insert(id, rows);
+                    }
+                    // Unreadable reads as off (fail closed), as the core's own answer does.
+                    _ => {
+                        self.state.dms.opt_ins.remove(&id);
+                    }
+                }
             }
         }
         let channel_of: HashMap<GroupId, ChannelId> = rows

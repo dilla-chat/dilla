@@ -1,0 +1,91 @@
+-- Part C wave 4, task 19 (wire 7): sessions admit wire 7, the only wire dillad offers from this
+-- release; a session that negotiated wire 6 stays readable until it renegotiates, and is told
+-- E_UPGRADE_REQUIRED meanwhile.
+ALTER TABLE sessions ADD COLUMN wire_version_next BIGINT NOT NULL DEFAULT 0 CHECK (wire_version_next IN (0, 2, 3, 4, 5, 6, 7));
+UPDATE sessions SET wire_version_next = wire_version;
+ALTER TABLE sessions DROP COLUMN wire_version;
+ALTER TABLE sessions RENAME COLUMN wire_version_next TO wire_version;
+-- Part C wave 4, task 19 (class 2): an application message's upload class admits 2, a history
+-- envelope (protocol/02 § Upload class), beside 0 (a post), 1 (anything else) and the legacy NULL.
+-- message_fingerprints is unaffected. Postgres swaps the CHECK in place; the new one is validated
+-- by one scan, and no row is rewritten.
+ALTER TABLE mls_app_messages DROP CONSTRAINT mls_app_messages_class_check;
+ALTER TABLE mls_app_messages ADD CONSTRAINT mls_app_messages_class_check CHECK (class IS NULL OR class IN (0, 1, 2));
+-- Part C wave 4, task 19 (policy): how far back a sharing device reaches for a channel's newcomer.
+-- depth_days is 0 (off), 7, 30 or -1 (all). A channel with no row reads 30, a DM or group DM too
+-- (shared only with every member's opt-in, dm_optins_required); no row is written at upgrade, so
+-- existing channels read 30 like new ones. The row goes with its channel. by_user is who set it.
+CREATE TABLE channel_history_policy (
+  channel_id         BYTEA  NOT NULL CHECK (octet_length(channel_id) = 16)
+                            REFERENCES channels(id) ON DELETE CASCADE PRIMARY KEY,
+  depth_days         BIGINT NOT NULL CHECK (depth_days IN (-1, 0, 7, 30)),
+  dm_optins_required BIGINT NOT NULL DEFAULT 1 CHECK (dm_optins_required IN (0, 1)),
+  updated            BIGINT NOT NULL,
+  by_user            BYTEA  NOT NULL CHECK (octet_length(by_user) = 16)
+);
+-- Part C wave 4, task 20 (requests): one row per device that gained a channel and wants its history
+-- (protocol/09 § History). It is raised in the transaction of the commit that adds the device to the
+-- channel's text group, for a person (joiner_user) whose channel_members row is membership_added;
+-- the unique key is what keeps a resync, a heal, a re-join or a second commit of one bulk grant from
+-- raising a second request for the same device and membership. state is 0 open, 1 claimed, 2 done,
+-- 3 expired. A claim names the claimant's user and device, when it was taken (claimed, which the
+-- sharer's daily limits count from) and when it lapses (claim_expires); a lapsed claim is open again.
+-- parts_bytes is what the claimant reported uploading when it was done. The row goes with its
+-- channel. No content, key or envelope is ever stored here.
+CREATE TABLE history_requests (
+  request_id       BYTEA  NOT NULL CHECK (octet_length(request_id) = 16) PRIMARY KEY,
+  channel_id       BYTEA  NOT NULL CHECK (octet_length(channel_id) = 16)
+                          REFERENCES channels(id) ON DELETE CASCADE,
+  group_id         BYTEA  NOT NULL CHECK (octet_length(group_id) = 16),
+  joiner_user      BYTEA  NOT NULL CHECK (octet_length(joiner_user) = 16),
+  joiner_device    BYTEA  NOT NULL CHECK (octet_length(joiner_device) = 16),
+  join_epoch       BIGINT NOT NULL CHECK (join_epoch >= 0),
+  membership_added BIGINT NOT NULL,
+  created          BIGINT NOT NULL,
+  state            BIGINT NOT NULL DEFAULT 0 CHECK (state IN (0, 1, 2, 3)),
+  claimant_user    BYTEA  CHECK (claimant_user IS NULL OR octet_length(claimant_user) = 16),
+  claimant_device  BYTEA  CHECK (claimant_device IS NULL OR octet_length(claimant_device) = 16),
+  claim_expires    BIGINT,
+  claimed          BIGINT,
+  parts_bytes      BIGINT CHECK (parts_bytes IS NULL OR parts_bytes >= 0),
+  UNIQUE (channel_id, joiner_device, membership_added),
+  CHECK (state NOT IN (1, 2) OR (claimant_user IS NOT NULL AND claimant_device IS NOT NULL
+                                 AND claim_expires IS NOT NULL AND claimed IS NOT NULL)),
+  CHECK (state <> 2 OR parts_bytes IS NOT NULL)
+);
+CREATE INDEX history_requests_by_join ON history_requests(group_id, join_epoch);
+CREATE INDEX history_requests_by_state ON history_requests(state, channel_id);
+-- One row per claim taken (Task 20 fix round 1, M4): what a sharer's daily share count reads. A
+-- lapsed claim reopens its request and clears the request's claim columns; its row here stays, so
+-- churning claims still counts. The sweep prunes rows older than two days. bytes (Task 21) is what
+-- the claim spent of the sharer's daily volume: the sizes the instance measured of the history blobs
+-- it stored and the history envelopes it accepted under the claim, never a size a client reported.
+CREATE TABLE history_claims (
+  request_id      BYTEA  NOT NULL CHECK (octet_length(request_id) = 16)
+                         REFERENCES history_requests(request_id) ON DELETE CASCADE,
+  channel_id      BYTEA  NOT NULL CHECK (octet_length(channel_id) = 16),
+  claimant_user   BYTEA  NOT NULL CHECK (octet_length(claimant_user) = 16),
+  claimant_device BYTEA  NOT NULL CHECK (octet_length(claimant_device) = 16),
+  claimed         BIGINT NOT NULL,
+  bytes           BIGINT NOT NULL DEFAULT 0 CHECK (bytes >= 0),
+  PRIMARY KEY (request_id, claimant_device, claimed)
+);
+CREATE INDEX history_claims_by_sharer ON history_claims(channel_id, claimant_user, claimed);
+-- Part C wave 4, task 21 (fingerprints, ruling R78): a fingerprint row names the uploading user as
+-- well as the device, taken from the uploading session when the row is written, so the row stays the
+-- instance's word on who sent the message after the device row is gone. Rows written before are
+-- filled from their device's user; a row whose device is gone keeps the all-zero id, which matches no
+-- sender. class is the upload's class (NULL in a row written before, which is never 2): the
+-- fingerprint route leaves history envelopes, class 2, out (ruling R80).
+ALTER TABLE message_fingerprints ADD COLUMN uploader_user BYTEA NOT NULL
+  DEFAULT '\x00000000000000000000000000000000'::bytea CHECK (octet_length(uploader_user) = 16);
+ALTER TABLE message_fingerprints ADD COLUMN class BIGINT CHECK (class IS NULL OR class IN (0, 1, 2));
+UPDATE message_fingerprints f SET uploader_user = d.user_id FROM devices d WHERE d.id = f.uploader_device;
+-- Part C wave 4, task 21 (history blobs): the reference of a history bundle part, PUT by the device
+-- holding a live claim (protocol/09 § History). It is confirmed when written and expires at
+-- history_expires, 30 days on, when the blob sweeper drops it like any expired reference; an
+-- attachment's reference holds NULL. Its bytes count against the claim's daily volume
+-- (history_claims.bytes) and, like an attachment's, toward blobs.quota_bytes_per_user; a claim
+-- that lapses without done loses its parts at the next sweep (final review I1).
+ALTER TABLE blob_refs ADD COLUMN history_expires BIGINT;
+CREATE INDEX blob_refs_history_expiry ON blob_refs(history_expires) WHERE history_expires IS NOT NULL;

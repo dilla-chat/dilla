@@ -6,8 +6,9 @@
 #[path = "client_support/mod.rs"]
 mod client_support;
 
-use client_support::{GROUP, Instance, OTHER_GROUP, RawPeer, Relay, text_binding};
+use client_support::{GROUP, Instance, OTHER_GROUP, RawPeer, Relay, fold_envelope, text_binding};
 use dilla_core::cbor::{Encoder, decode_strict};
+use dilla_core::envelope::{Attachment, EnvelopeType, HISTORY_MIME, HistoryBody};
 use std::{
     fs,
     path::PathBuf,
@@ -113,6 +114,47 @@ fn bridge_public_cbor_peer() {
                 let from = relay.through() + 1;
                 peer.send(&mut relay, "native peer message one");
                 peer.send(&mut relay, "native peer message two");
+                let mut e = Encoder::new();
+                e.array(4)
+                    .bytes(&relay.handshakes_from(from))
+                    .bytes(&relay.messages_from(from))
+                    .uint(relay.through())
+                    .uint(relay.leaf_of(peer.device) as u64);
+                e.into_vec()
+            }
+            4 => {
+                // Part C wave 4 (Task 22b): a history envelope (type 7, class 2), an opt-in
+                // (type 8, class 1) and a post, for the Go side to apply and journal only the post.
+                let from = relay.through() + 1;
+                let body = HistoryBody {
+                    request_id: [0x0a; 16],
+                    joiner_device: [0x0b; 16],
+                    group_id: GROUP,
+                    lo_seq: 1,
+                    hi_seq: 2,
+                    entries: 2,
+                }
+                .to_body();
+                let mut history = fold_envelope([0x61; 16], EnvelopeType::History, None, &body);
+                history.attachments = vec![Attachment {
+                    blob_id: [0x0d; 32],
+                    key: [0x0e; 32],
+                    nonce: [0x0f; 12],
+                    size: 64,
+                    mime: HISTORY_MIME.to_owned(),
+                    w: None,
+                    h: None,
+                    thumb: None,
+                    name: String::new(),
+                }];
+                peer.send_envelope(&mut relay, &history);
+                relay.messages.last_mut().expect("type 7").class = Some(2);
+                peer.send_envelope(
+                    &mut relay,
+                    &fold_envelope([0x62; 16], EnvelopeType::HistoryOptIn, None, "on"),
+                );
+                relay.messages.last_mut().expect("type 8").class = Some(1);
+                peer.send(&mut relay, "native peer message three");
                 let mut e = Encoder::new();
                 e.array(4)
                     .bytes(&relay.handshakes_from(from))

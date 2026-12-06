@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/dilla-chat/dilla/internal/auth"
 	"github.com/dilla-chat/dilla/internal/server"
 )
 
@@ -81,7 +82,7 @@ func (d Deps) InstanceDocument(w http.ResponseWriter, r *http.Request) {
 	wire := d.WireVersions
 	if len(wire) == 0 {
 		// Match dillad's production offer when a focused handler test omits composition wiring.
-		wire = []uint64{6}
+		wire = []uint64{auth.WireVersion}
 	}
 	e2ee := d.E2EEVersions
 	if len(e2ee) == 0 {

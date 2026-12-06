@@ -31,7 +31,8 @@ type Messages struct {
 	// meters nothing.
 	Limiter *server.RateLimiter
 	// AfterUpload runs after an accepted upload with the uploader's user and the group (AW2, Q1: a
-	// message takes the sender out of the community's AFK list); nil does nothing.
+	// message takes the sender out of the community's AFK list), except a history envelope (class
+	// 2), which the person never performed; nil does nothing.
 	AfterUpload func(ctx context.Context, user, group id.ID)
 }
 
@@ -100,7 +101,9 @@ func (h *Messages) upload(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, dsError(err))
 		return
 	}
-	if h.AfterUpload != nil {
+	// A history envelope (class 2) is a background share the person never performed, so it does not
+	// take them off the AFK list (Part C wave 4 final review M1).
+	if h.AfterUpload != nil && class != 2 {
 		h.AfterUpload(r.Context(), session.UserID, groupID)
 	}
 	if err := server.EncodeBody(w, http.StatusOK, uploadResponse{
@@ -138,16 +141,16 @@ func (h *Messages) decodeUpload(w http.ResponseWriter, r *http.Request) (uploadR
 		return body, 0, shape(err)
 	}
 	// A null decodes into a uint64 without error, so it is refused by its bytes first: the wire
-	// is uint 0 or 1 (SB1 fix round 1).
+	// is uint 0, 1 or 2 (SB1 fix round 1; 2 since Task 21).
 	if bytes.Equal(raw[2], []byte{0xf6}) {
-		return body, 0, server.Errorf(server.CodeInvalidRequest, "class must be 0 or 1")
+		return body, 0, server.Errorf(server.CodeInvalidRequest, "class must be 0, 1 or 2")
 	}
 	var c uint64
 	if err := cborx.Unmarshal(raw[2], &c); err != nil {
 		return body, 0, shape(err)
 	}
-	if c > 1 {
-		return body, 0, server.Errorf(server.CodeInvalidRequest, "class must be 0 or 1")
+	if c > 2 {
+		return body, 0, server.Errorf(server.CodeInvalidRequest, "class must be 0, 1 or 2")
 	}
 	return body, uint8(c), nil
 }

@@ -1054,6 +1054,7 @@ mod card {
                 name: "Ada".into(),
                 group: ChannelGroupState::Unsupported,
             }]),
+            ..DmState::default()
         };
         s.trust.contacts.push(TrustSummary {
             user_id: ADA,

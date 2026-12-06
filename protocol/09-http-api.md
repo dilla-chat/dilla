@@ -31,7 +31,7 @@ chain an HTTP request would take, with the connection's own session in place of 
 by `id`, in any order. A connection has at most 64 requests in flight. A 65th, or one that would take
 the connection's request and response bytes past 32 MiB, is answered `429 E_BUSY` at once and the client
 queues it. A client whose socket is down queues its requests, keeps each mutation's `idem`, and sends
-them in order after it reconnects. A connection that is not on wire 6 is answered `426 E_UPGRADE_REQUIRED`
+them in order after it reconnects. A connection that is not on wire 7 is answered `426 E_UPGRADE_REQUIRED`
 to every request, and an `identify` or `POST /v1/sessions/negotiate` that offers only older wires is
 refused with the same code (`07` § Versions).
 
@@ -52,7 +52,8 @@ Bot send and its receipts, the moderation removals), `/v1/dms`, `/v1/reports`, t
 /v1/channels/{id}/messages`, `PATCH`/`DELETE …/messages/{seq}`, `GET …/search`, `PUT …/read-state`),
 the call routes (`POST /v1/channels/{id}/calls`, `GET /v1/channels/{id}/call`,
 `GET /v1/communities/{id}/calls`, `DELETE /v1/calls/{call_id}`, `…/share`, `…/rtt`, `…/decline`,
-`…/stats`). The blob routes (`/v1/channels/{id}/blobs/…`) carry binary bodies above a frame and
+`…/stats`), and the history requests (`GET /v1/history/requests`, `GET /v1/history/requests/{id}`,
+`POST …/claim`, `POST …/done`; § History). The blob routes (`/v1/channels/{id}/blobs/…`) carry binary bodies above a frame and
 stay on HTTP. A message send's idempotency key derives from its message id and its ciphertext, so a
 send written again after a reconnect to the same dillad process within four minutes of its first write
 is answered from the instance's five-minute in-memory replay record and stores one message. Past four
@@ -737,6 +738,8 @@ answers `404 E_NOT_FOUND` exactly as an unknown or deleted one does. Creating a 
 | `GET /v1/communities/{id}/channels` | — | `200 [[channel_id, kind, mode, visibility, parent_id(bstr16\|null), name, topic, position, slowmode_seconds, seq, text_group_id(bstr16\|null)]]`: the live channels the caller may view (`view_channel`, overwrites applied) by `position` then `channel_id`; a channel whose category the caller cannot view is listed with `parent_id` null; a category is listed only when the caller can view it; `404` for a non-member |
 | `PATCH /v1/channels/{id}` | `[name(tstr\|null), topic(tstr\|null), mode(uint\|null), visibility(uint\|null), parent_id(bstr16\|null), position(uint\|null), slowmode_seconds(uint\|null)]` | `204`; `404 E_NOT_FOUND` when `parent_id` names a category the caller cannot view, ahead of the `400` parent rules, as for a hidden channel |
 | `DELETE /v1/channels/{id}` | — | `204` |
+| `GET /v1/channels/{id}/history-policy` | — | `200 [depth_days(uint)]`: the channel's history policy (below); `404 E_NOT_FOUND` when the caller cannot view the channel |
+| `PUT /v1/channels/{id}/history-policy` | `[depth_days(uint)]` | `204`; `manage_channels` in that channel; `403 E_FORBIDDEN` on a DM or group DM; `400 E_INVALID_REQUEST` on a voice channel or a category (no text history; `GET` still answers) and for any other `depth_days` |
 
 | field | values |
 |---|---|
@@ -803,6 +806,15 @@ answers `404 E_NOT_FOUND` exactly as an unknown or deleted one does. Creating a 
   not fit after the highest position below `2^30`, it renumbers every channel of the community
   except the AFK channel `0..n-1` in that order instead.
 - `seq` is the channel's own sequence, which the server-readable message path advances.
+- The **history policy** (Part C wave 4) is how far back a device holding `share_history`
+  (§ Permissions) reaches when it shares the channel's history with a newcomer: `depth_days` is
+  `0` (off), `7`, `30` or `4294967295` (all; the CBOR subset has no negative integers, so the
+  store's `-1` is sent as the largest 32-bit day count). The instance stores and serves it, and the
+  sharing client enforces it. A channel that never had one set reads `30`, existing channels
+  included (no row is written at upgrade). A DM or group DM reads `30` too, and shares only when
+  every participant has opted in; nobody manages its policy, so a `PUT` on one is `403`. A `PUT`
+  records a `channel.update` audit row with detail `history.depth:<n>` (`-1` for all) and sends
+  `community_changed` (`02`) once. The policy goes with its channel.
 - `text_group_id` is the `group_id` of the channel's oldest open `text` group (`01` § Group kinds),
   an epoch-unknown one included (`02` invariant 11), for a channel that carries one: kind `0`, `3`
   or `4` in mode `0`. It is `null` while no such group is open — the client then registers one
@@ -1050,8 +1062,9 @@ channel — an end-to-end encrypted one, a voice channel or a category — every
   type or length — `msg_id` and a non-null `thread_id` or `reply_to` 16 bytes, `k_f` 32, an
   attachment's `blob_id` 32, `key` 32 and `nonce` 12, an attachment a nine-element and a preview a
   four-element array — and an envelope of type 1 to 6 whose `reply_to` is null or that carries an
-  attachment or a preview (`04` § Envelope) is `400 E_ENVELOPE_SHAPE`; a `type` above 6 is
-  `400 E_ENVELOPE_TYPE`; and any bound of `04`'s § Envelope limits (`body` per type, 10 attachments,
+  attachment or a preview (`04` § Envelope), or a type 7 or 8 that breaks `04` § History envelopes,
+  is `400 E_ENVELOPE_SHAPE`; a type 7 or 8 that passes `04`'s rules, or a `type` above 8, is
+  `400 E_ENVELOPE_TYPE` (a readable channel stores no history envelope); and any bound of `04`'s § Envelope limits (`body` per type, 10 attachments,
   2 previews, `mime`, `name`, `thumb`, `url`, `title`, `description`, preview `image`) is
   `400 E_ENVELOPE_LIMIT`. The envelope of a `PATCH` is refused by the same rules. The body cap is
   `max_ciphertext_bytes` (§ Rate limits). Only a message's (type 0) or an edit's (type 1) `body` is search content,
@@ -1127,6 +1140,7 @@ are CBOR as everywhere else.
 | `HEAD /v1/channels/{id}/blobs/{blob_id}` | — | `200` with the `GET` headers and no body | `read_history` |
 | `DELETE /v1/channels/{id}/blobs/{blob_id}` | — | `204` | `view_channel`, and the uploading user only (`403 E_NOT_UPLOADER` for anyone else) |
 | `POST /v1/channels/{id}/blobs/{blob_id}/confirm` | — (no body) | `204` | `view_channel`, and the uploading user only (`403 E_NOT_UPLOADER` for anyone else) |
+| `PUT /v1/channels/{id}/history-blobs/{blob_id}?request=<hex>` | a history bundle part | `201 [blob_id(bstr 32), size(uint)]` when the bytes are new, `200` with the same body when they were already stored | the device holding the live claim on `request` in this channel (below) |
 
 - **Uploading.** The instance hashes the body while it writes it and keeps it only when the digest
   equals `{blob_id}`; otherwise the answer is `422 E_INVALID_REQUEST` and nothing is stored. The
@@ -1179,6 +1193,27 @@ are CBOR as everywhere else.
   re-uploads the bytes inside that window keeps them.
   A client deletes the references of a message it discards before sending it and of a message it
   deletes for everyone (`04` § Semantics).
+- **History blobs** (Part C wave 4). A part of a sealed history bundle (`06` § History bundle) is
+  stored by `PUT /v1/channels/{id}/history-blobs/{blob_id}?request=<request_id hex>` from the
+  device holding a claim on that history request (§ History) that has not lapsed, in this channel,
+  by a user who may answer it: `share_history` and `view_channel` in a community channel,
+  participation in a DM or group DM, and not under a timeout. A missing or malformed `request` is
+  `400 E_INVALID_REQUEST`; any other caller, request, channel or a lapsed claim is
+  `403 E_FORBIDDEN`, before a byte of the body is read. Hashing, `blobs.max_blob_bytes`, the
+  `Content-Type`, purged bytes, `blobs.store_max_bytes` and the upload rate are as for an
+  attachment. The reference is **confirmed** at once and expires **30 days** after it was stored,
+  when the instance removes it and the blob follows the deletion rule above. A part whose claim
+  lapsed without `done` (§ History) is removed sooner, at the instance's first sweep after the
+  claim's expiry: a part is kept past its claim only when its device reported that request done
+  under the claim it was stored in. A part counts toward its uploader's
+  `blobs.quota_bytes_per_user` exactly as an attachment does (`507 E_STORAGE_FULL` past it, before
+  the body is read when the `Content-Length` says so, and the part is not referenced), and its size
+  also spends the claim's daily volume (§ History, `429 E_RATE_LIMITED` past
+  `history.share_bytes_per_day`, and the part is not referenced). A re-`PUT` by the same device of
+  a part it already stored in the channel is `200`, spends nothing again, and makes the part the
+  live claim's, stored now and expiring 30 days on; bytes the channel already references as an
+  attachment, or another device's part, are `409 E_NOT_UPLOADER`. The joiner reads the part through `GET
+  /v1/channels/{id}/blobs/{blob_id}` (`read_history`), like an attachment.
 - **Retention.** An attachment's retention is its community's archival retention: a reference
   older than the community policy's `retention_days` (§ Communities) is removed, and the blob then
   follows the deletion rule above. A community without `retention_days`, a DM and a group DM keep
@@ -1362,6 +1397,81 @@ other route here.
 
   With the replaced object deleted at once, one device's `PUT`s hold at most one object of each
   replaced kind on disk.
+
+### History
+
+A person who gains an end-to-end encrypted text channel they did not already have asks its members
+for its recent history (Part C wave 4). The instance raises a **history request** per device and
+picks no sharer: it tells the members who may answer, and the first of their devices to claim the
+request seals a bundle of what it holds (`04`, envelope types 7 and 8) to the joiner, within the
+channel's history policy (§ Channels). The instance stores ids, an epoch and a state, never content.
+
+**Who may answer.** In a community channel, the members who hold `view_channel` and
+`share_history` (§ Permissions). In a DM or group DM, every current participant but the joiner: no
+one there holds `share_history`, and the instance cannot read the participants' opt-ins (type 8 is
+end-to-end encrypted), so the sharing client shares only when every member has opted in.
+
+**Raising.** A request is raised in the transaction of the commit that adds the device to the
+channel's text group, for each device the commit adds that was not a current member before it, when
+all of these hold (`02` § Gateway frames, op 22):
+
+- the channel is a community text channel, a DM or a group DM, in E2EE mode, and its history policy
+  is not `0` (a channel with no stored policy reads `30`);
+- the device's person is not a Bot, and holds `view_channel` and `read_history` in the channel;
+- the person gained the channel with this membership. The **membership start** is the person's
+  `channel_members` row for the channel when there is one (taken no earlier than their community
+  membership), else when they joined the community. It must be no earlier than the creation of the
+  text group (someone who held the channel before its group existed already had it), and later than
+  the conversation's creation for a DM or group DM (its founding participants had it from the
+  start). And no other device of the person held a leaf of the group before the commit, unless
+  this membership already raised a request: a sibling device of the same new membership joins it;
+- the device existed when its person gained the channel: its creation is no later than the
+  membership start. A device added later is a new device of a member, and restores from its own
+  archive (`06`).
+
+The commit that raises a person's first request in a community channel whose audience is derived
+from roles writes their `channel_members` row at the membership start, so a later re-derivation of
+the channel's members, which stamps a missing row with its own time, does not move it. At most one
+request exists per channel, device and membership: a resync, a heal, a re-sent `Add` or a role
+granted to many people at once, split over several commits, raises one request per device and
+channel; leaving the community and joining again, or losing a channel and regaining it, is a new
+membership and raises a new one.
+
+**States.** `0` open, `1` claimed, `2` done, `3` expired. A claim lasts
+`history.claim_seconds` (default 600); a claim that lapsed is open again, and the device that held
+it can no longer report it done. A request still open or claimed 30 days after it was raised
+expires, and so does one whose joiner no longer holds the membership it was raised for (left the
+community or the conversation, lost `view_channel` or `read_history`, or lost the channel and
+regained it), one whose channel was deleted, and every open or claimed request of a channel whose
+policy is set to `0`. The instance sweeps them hourly; a claim also checks the policy and the
+joiner first.
+
+| Method and path | Auth | Request | Response |
+|---|---|---|---|
+| `GET /v1/history/requests` | E | — | `200 [[request_id(bstr16), channel_id(bstr16), joiner_user(bstr16), joiner_device(bstr16), join_epoch(uint), depth_days(uint)]]`: at most 100 open requests (a lapsed claim's included), in channels the caller may answer (above) and whose policy is not `0`, never the caller's own; `depth_days` is the channel's current policy, `4294967295` for all |
+| `GET /v1/history/requests/{id}` | E | — | `200 [state(uint), claimant_user(bstr16\|null), claimant_device(bstr16\|null), depth_days(uint)]`, to the joiner's own device only, while the joiner holds the membership it was raised for; every other caller, and an unknown request, is `404 E_NOT_FOUND`. A lapsed claim reads `0` with no claimant |
+| `POST /v1/history/requests/{id}/claim` | E | — | `200 [claim_expires(uint)]`, a unix second. `404 E_NOT_FOUND` for an unknown request or a channel the caller cannot view; `403 E_FORBIDDEN` to a caller who may not answer it (above) and to the joiner; `409 E_CONFLICT` when another device holds a live claim, or the request is done or expired, or the channel's policy is `0` or the joiner no longer holds the membership (both expire it here); `429 E_RATE_LIMITED` with `retry_after_ms` when the channel already has `history.max_claims_per_channel` (default 2) live claims, the wait until the first lapses, or when the claims the caller took in the channel over the last 24 hours, a lapsed claim's included, reach `history.shares_per_day` (default 20) or the bytes the instance measured on them (history envelopes and history blobs, below) reach `history.share_bytes_per_day` (default 256 MiB), the wait until its oldest counted claim is a day old. The limits and the claim are one step: of racing claims exactly one is answered `200`, and concurrent claims never pass a limit |
+| `POST /v1/history/requests/{id}/done` | E | `[parts_bytes(uint)]`: the bytes of the bundle the claimant sent, as information only (no limit counts it) | `204`, from the claimant device of a live claim. `403 E_FORBIDDEN` from any other device or a caller who may not answer it; `409 E_CONFLICT` when the request is done or expired, or the caller's claim lapsed; `400 E_INVALID_REQUEST` for any other body |
+| `GET /v1/history/requests/{id}/fingerprints?group=<hex>&from=<seq>&limit=<n>` | E | — | `200 [[seq(uint), epoch(uint), uploader_user(bstr16), uploader_device(bstr16), C(bstr32), T(bstr32), recv_ts(uint)]]`, the fingerprint rows (`02` § Retention) the joiner checks a bundle against (`04` § Joiner check), to the joiner's own device only, while the request is claimed with a claim that has not lapsed, or done, and the joiner holds the membership it was raised for; every other caller, an unknown request, an open or expired one, and a channel whose policy is `0` get `404 E_NOT_FOUND`. `group` is the request's text group, whose rows stop below the join commit's epoch, or an earlier text group of the channel that closed before the request was raised; any other group is `404 E_NOT_FOUND`, a missing or malformed one `400 E_INVALID_REQUEST`. The rows start at the channel's depth counted back from when the request was raised (`recv_ts` ≥ that time − `depth_days` days; every row for all), from seq `from` (default 0), at most `limit` (1 to 1000, default 1000) in seq order. Rows of history envelopes (class 2) are left out. The rows outlive the ciphertext |
+
+**Volume.** A claim's daily volume is spent by what the instance measures: the size of each class-2
+upload the claimant makes (`02` § Upload class) and of each history blob it stores (§ Blobs), never
+by `parts_bytes`. A class-2 upload or a history blob that would take the sharer's bytes in the
+channel over the last 24 hours past `history.share_bytes_per_day` is `429 E_RATE_LIMITED` with
+`retry_after_ms` until the oldest counted claim is a day old, and spends nothing.
+
+**Quota.** A history blob also counts toward its uploader's `blobs.quota_bytes_per_user`, with
+their attachments and backup objects, exactly as an attachment does (§ Blobs, `507
+E_STORAGE_FULL`); the daily volume above is spent on top of it. A sharer at their quota therefore
+cannot share until they free room. The parts of a claim that lapsed without `done` are removed at
+the instance's first sweep after the claim's expiry, which frees their quota; the parts of a done
+request stay for their 30 days. A history envelope (class 2) is a group message, not a blob, and
+counts toward no quota.
+
+A sharer that was not connected when op 22 went out reads `GET /v1/history/requests` after its next
+`ready`. The joiner's device learns its request id from the bundle (`04`, the bundle's
+`request_id`) and reads `GET /v1/history/requests/{id}` to follow the request; nothing it reads
+there is needed to open the bundle.
 
 ### Voice
 
@@ -2030,6 +2140,7 @@ are stored in a signed 64-bit integer on Postgres. A stored bit outside this tab
 | 23 | `manage_nicknames` | community |
 | 24 | `moderate_members` | community |
 | 25 | `control_music` | channel |
+| 26 | `share_history` | channel |
 
 `control_music` lets a member control the managed Bot's music in a voice channel: play,
 queue, skip, stop, seek and volume. The Bot resolves it for the call's voice channel with
@@ -2037,6 +2148,14 @@ that channel's overwrites (the actor must also hold `view_channel` there and be 
 call), so an overwrite can grant or deny DJ in one channel. Owners and administrators hold
 it as they hold every bit. A Bot account never holds it. New communities do not give it to
 `@everyone`.
+
+`share_history` lets a member's devices answer a newcomer's history request in a channel (Part C
+wave 4): only a device whose user holds it in that channel, overwrites applied, may claim the
+request and share the channel's history, as deep as the channel's history policy (§ Channels)
+allows. Owners and administrators hold it as they hold every bit. A Bot account never holds it,
+whatever its roles, overwrites or approved capabilities say: the instance clears it from a Bot's
+resolved permissions (R74). An older client masks the bit out
+when it reads a role, so an older admin client that saves a role drops it.
 
 `moderate_members` allows warning a member and applying or removing a text timeout. It is a
 community permission, so channel overwrites cannot grant or remove it. In a community that

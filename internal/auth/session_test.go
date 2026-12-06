@@ -313,7 +313,7 @@ func TestManagedBotSessionIsAtomicallyBoundAndResolved(t *testing.T) {
 		Sig: loginSig, Login: []byte("assertion")}); err == nil {
 		t.Fatal("bot account received an assertion/login session")
 	}
-	if err := s.RecordCapabilities(ctx, auth.TokenHash(tok.Token), 6, 1, 1); err != nil {
+	if err := s.RecordCapabilities(ctx, auth.TokenHash(tok.Token), 7, 1, 1); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -429,7 +429,7 @@ func TestManagedBotSessionIsAtomicallyBoundAndResolved(t *testing.T) {
 	if !negotiationReached || negotiationRec.Code != http.StatusOK {
 		t.Fatalf("capability negotiation was refused before wire selection: reached=%v status=%d body=%x", negotiationReached, negotiationRec.Code, negotiationRec.Body.Bytes())
 	}
-	if err := s.RecordCapabilities(ctx, auth.TokenHash(tok.Token), 6, 1, 1); err != nil {
+	if err := s.RecordCapabilities(ctx, auth.TokenHash(tok.Token), 7, 1, 1); err != nil {
 		t.Fatal(err)
 	}
 	// Resolve succeeds through this wrapper; the subsequent route-specific group

@@ -50,8 +50,8 @@ pub use crate::auth::AuthToken;
 /// reading. One frame is always accepted on an empty queue (a request frame may be up to `MAX_RESPONSE_FRAME`).
 pub const WRITER_QUEUE_CAP: usize = 32 << 20;
 
-/// gateway.ts `WIRE_PREFERENCE`: wire 6 (Bot v2) is the only wire this client speaks.
-pub const WIRE_PREFERENCE: &[u64] = &[6];
+/// gateway.ts `WIRE_PREFERENCE`: wire 7 (Part C wave 4: history envelopes) is the only wire this client speaks.
+pub const WIRE_PREFERENCE: &[u64] = &[7];
 /// gateway.ts `highestCommon(versions[1], [1n])`.
 pub const E2EE_PREFERENCE: &[u64] = &[1];
 /// gateway.ts `highestCommon(versions[2], [1n])`.
@@ -997,6 +997,7 @@ impl Conn {
                 | Op::CALL_RING
                 | Op::COMMUNITY_CHANGED
                 | Op::ACCOUNT_CHANGED
+                | Op::HISTORY_WANTED
                 | Op::AFK_AWAY
                 | Op::BOT_CATALOG
                 | Op::BOT_REPLY
@@ -1163,12 +1164,13 @@ mod tests {
 
     #[test]
     fn negotiation_mirrors_gateway_ts() {
-        assert_eq!(highest_common(&[5, 6, 7], WIRE_PREFERENCE), Some(6));
-        assert_eq!(highest_common(&[7], WIRE_PREFERENCE), None);
-        assert!(newer_than_all(&[7, 8], WIRE_PREFERENCE));
+        assert_eq!(highest_common(&[5, 6, 7, 8], WIRE_PREFERENCE), Some(7));
+        assert_eq!(highest_common(&[6], WIRE_PREFERENCE), None);
+        assert_eq!(highest_common(&[8], WIRE_PREFERENCE), None);
+        assert!(newer_than_all(&[8, 9], WIRE_PREFERENCE));
         assert!(!newer_than_all(&[], WIRE_PREFERENCE));
-        assert!(older_than_all(&[4, 5], WIRE_PREFERENCE));
-        assert!(!older_than_all(&[5, 7], WIRE_PREFERENCE));
+        assert!(older_than_all(&[5, 6], WIRE_PREFERENCE));
+        assert!(!older_than_all(&[6, 8], WIRE_PREFERENCE));
     }
 
     #[test]
@@ -1179,7 +1181,7 @@ mod tests {
             queued: Arc::default(),
             phase: Phase::Ready,
             hello: None,
-            selected: (6, 1, 1),
+            selected: (7, 1, 1),
             last_n: 0,
             refused_upgrade: false,
             handshake_by: Instant::now(),

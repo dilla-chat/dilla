@@ -22,6 +22,9 @@ use gpui::Pixels;
 
 use crate::screens::channel_list::css as head;
 use dilla_desktop_ui::components::row::Person;
+use dilla_desktop_ui::components::settings::row::SettingsRow;
+use dilla_desktop_ui::components::toggle::{Fit, Toggle};
+use gpui::{ParentElement, Styled, div};
 
 use crate::slots::SlotCx;
 use crate::strings::{t, tf};
@@ -278,6 +281,39 @@ pub fn empty_view(community: Option<CommunityId>, client: Option<Rc<Client>>) ->
     .into_any_element()
 }
 
+/// Part C wave 4: the open DM's history opt-in as its switch shows it, this account's latest (`history_opt_ins`, a
+/// type 8 queued on this device included); `None` until the DM's opt-ins are read, when the switch is not drawn.
+pub fn opt_in_shown(state: &AppState, dm: ChannelId) -> Option<bool> {
+    state
+        .dms
+        .opt_ins
+        .contains_key(&dm)
+        .then(|| state.dms.opted_in(dm, state.account.user_id))
+}
+
+/// The open DM's details under its list: "Share this conversation's history with people added later", a switch named
+/// by that label and described by its hint. Each change sends one type-8 envelope ([`Dms::set_history_opt_in`]).
+///
+/// [`Dms::set_history_opt_in`]: dilla_client::features::dms::Dms::set_history_opt_in
+pub fn opt_in_details(dm: ChannelId, on: bool, client: Option<Rc<Client>>) -> AnyElement {
+    crate::tracked_box(
+        "dm-history",
+        SettingsRow::new("dm-history-row", t("history.dmOptIn"))
+            .hint(t("history.dmOptIn.hint"))
+            .child(
+                Toggle::new("dm-history-opt-in", t("history.dmOptIn"), on)
+                    .fit(Fit::Row)
+                    .on_change(move |on, _window, _cx| {
+                        if let Some(client) = &client {
+                            // The answer is not awaited: the switch follows the DM's opt-ins as they are read again.
+                            drop(client.dms().set_history_opt_in(dm, on));
+                        }
+                    }),
+            ),
+    )
+    .into_any_element()
+}
+
 /// The Home sidebar.
 pub fn sidebar(
     ctx: &SlotCx,
@@ -300,8 +336,12 @@ pub fn sidebar(
         tf("shell.dms.count", &[("n", &n.to_string())])
     };
     let ids: Vec<ChannelId> = listed_dms(&state).map(|d| d.id).collect();
+    // Part C wave 4: the open DM's details (its history opt-in) under the list, once its opt-ins are read.
+    let details = selected.filter(|dm| ids.contains(dm)).and_then(|dm| {
+        opt_in_shown(&state, dm).map(|on| opt_in_details(dm, on, ctx.client.clone()))
+    });
     let (client, community) = (ctx.client.clone(), ctx.community);
-    DmList::new(
+    let list = DmList::new(
         t("shell.dms.title"),
         vec![
             tf("shell.dms.online", &[("n", &online.to_string())]).into(),
@@ -352,7 +392,18 @@ pub fn sidebar(
         .on_open_change(move |open, window, cx| on_open(open, window, cx))
         .on_select(move |item, window, cx| on_pick(item, window, cx))
     })
-    .into_any_element()
+    .into_any_element();
+    match details {
+        // The list keeps the column; the details sit under it.
+        Some(details) => div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(div().flex_1().min_h_0().child(list))
+            .child(div().flex_none().child(details))
+            .into_any_element(),
+        None => list,
+    }
 }
 
 #[cfg(test)]
@@ -410,6 +461,7 @@ mod tests {
                 dm(5, DM_KIND_PAIR, vec![ME, MIRA], "Mira"),
                 dm(6, DM_KIND_GROUP, vec![ME, MIRA, BJORN], "Mira, Björn"),
             ]),
+            ..DmState::default()
         };
         s
     }
@@ -493,6 +545,29 @@ mod tests {
         assert_eq!(online_count(&s), 0);
         s.blocked.remove(&MIRA);
         assert_eq!(items(&s, None).len(), 2);
+    }
+
+    /// Part C wave 4 (Task 28): the open DM's switch shows this account's latest opt-in, off without one, and is not
+    /// drawn before the DM's opt-ins are read; another member's "on" is not this account's.
+    #[test]
+    fn the_dm_switch_shows_my_latest_opt_in() {
+        use dilla_client::state::dms::OptIn;
+        let mut s = world("");
+        let pair = ChannelId([5; 16]);
+        assert_eq!(opt_in_shown(&s, pair), None, "not read yet");
+        let row = |user, on, seq| OptIn { user, on, seq };
+        s.dms.opt_ins.insert(pair, vec![row(MIRA, true, 4)]);
+        assert_eq!(opt_in_shown(&s, pair), Some(false), "Mira's on is not mine");
+        s.dms
+            .opt_ins
+            .insert(pair, vec![row(ME, true, 6), row(MIRA, true, 4)]);
+        assert_eq!(opt_in_shown(&s, pair), Some(true));
+        s.dms.opt_ins.insert(pair, vec![row(ME, false, 9)]);
+        assert_eq!(opt_in_shown(&s, pair), Some(false));
+        assert_eq!(
+            t("history.dmOptIn"),
+            "Share this conversation’s history with people added later"
+        );
     }
 
     /// Shell.tsx `dmsMenu`: the device-wide default, checked as stored (nothing stored: direct messages and mentions).

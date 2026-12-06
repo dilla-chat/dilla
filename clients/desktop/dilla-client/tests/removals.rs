@@ -115,12 +115,21 @@ async fn removal_reaches_live_client_as_tombstone() {
 
 #[cfg(feature = "testing")]
 /// Bob's device, with the message in its store, goes away; Alice removes it. Answers `(host, bob, channel, seq)`.
+///
+/// The channel shares no history (policy off, Part C wave 4): otherwise Alice, its owner, answers Bob's join with a
+/// type 7 that the instance may store after Bob last read the group, and his restart's catch-up applies it and reads
+/// the removal feed on the way (`apply_hook`), a second read the feed tests here do not count on.
 async fn removed_while_bob_is_away(tag: &str) -> (Host, Person, ChannelId, u64) {
     let (host, alice, bob, c) = two_people(tag).await;
     let a = start(&alice).await;
     let b = start(&bob).await;
     let channel = general(&a, c).await;
     general(&b, c).await;
+    a.server_admin()
+        .set_history_policy(channel, 0)
+        .wait()
+        .await
+        .expect("the channel shares no history");
     both_in(&a, &b, channel).await;
     b.send_text(channel, BODY.into())
         .await

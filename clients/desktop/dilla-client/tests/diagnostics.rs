@@ -33,7 +33,7 @@ async fn a_running_client_records_codes_routes_and_facts() {
     })
     .await;
     // The connection facts the section shows come from the connection slice.
-    assert_eq!(state.connection.wire_version, Some(6));
+    assert_eq!(state.connection.wire_version, Some(7));
     assert!(state.connection.generation.is_some());
 
     let diag = client.diagnostics();

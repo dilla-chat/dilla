@@ -220,6 +220,28 @@ the send block for that group alone; it does not verify the changed key or relea
   previous key; `08` § Residual trust states the window.
   The call goes on for the other members either way.
 
+### History after the join
+
+A joiner holds keys from its join epoch on, so the messages before it reach the joiner only as
+shared history (Part C wave 4). When a device gains a text channel its person did not already
+have, the instance records a history request for that channel and joiner device. A member device
+holding the channel's **share history** permission claims it, builds a **history bundle** from
+its own store (`06-backup-archive.md` § History bundle), uploads the bundle's sealed parts as
+history blobs, and sends a **type-7 history envelope** into the channel's group after the joiner's
+join commit (`04-envelope-and-franking.md` § History envelopes), uploaded as class 2. The
+envelope names the request, the joiner device, the group and the bundle's `seq` range and entry
+count, and carries one attachment per part, so every current member receives the parts' keys:
+they already hold that history, so nothing new leaks to them, and they never show the envelope.
+
+- The sharer builds only for a channel whose depth is not off (`0`): 7 or 30 days, or all
+  (`-1`). A DM or group DM shares only when every current member's history opt-in (type 8) is
+  `on`.
+- The sharer sends only to a joiner device listed and unrevoked in its person's signed device
+  list, whose trust state is neither pending nor a changed key.
+- A bundle is never empty: with no row inside the depth, nothing is sent.
+- The joiner checks every entry against the instance's fingerprint rows before it imports it
+  (`04-envelope-and-franking.md` § Franking), and shows imported rows as shared by the sharer.
+
 ## Cadence
 
 - **Update cadence (post-compromise security):** a device in a `text` group sends an `Update`

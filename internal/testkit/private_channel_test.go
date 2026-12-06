@@ -4,7 +4,6 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/store"
@@ -41,28 +40,27 @@ func TestRegisteringAChannelGroupThroughTheInstanceProposesItsMembers(t *testing
 		t.Fatalf("bob's devices = %v, %v; want one", bobDevices, err)
 	}
 
-	// The hook runs after the answer, so the Add may land a moment after the scenario ended.
-	deadline := time.Now().Add(15 * time.Second)
+	// The hook runs after the answer, on its own goroutine, so its Add may land after the scenario
+	// ended. DrainHooks returns once that run has returned: the drain has then stored the Add AND
+	// taken bob's device out of pending_joins. Polling for the Add alone was the flake (CI run
+	// 47622982244): drainSlice stores the Add before it deletes the queue row, so a poll landing
+	// between the two saw the Add with the row still queued.
+	if err := h.Server().DrainHooks(ctx); err != nil {
+		t.Fatalf("DrainHooks: %v", err)
+	}
+	row, err := repo.GetGroup(ctx, group)
+	if err != nil {
+		t.Fatalf("GetGroup: %v", err)
+	}
+	proposals, err := repo.ListProposals(ctx, group, row.Epoch, false)
+	if err != nil {
+		t.Fatalf("ListProposals: %v", err)
+	}
 	var adds []store.ProposalRow
-	for {
-		row, err := repo.GetGroup(ctx, group)
-		if err != nil {
-			t.Fatalf("GetGroup: %v", err)
+	for _, p := range proposals {
+		if p.Origin == 0 && p.Kind == 1 && p.VoidAt == nil && p.TargetDevice != nil {
+			adds = append(adds, p)
 		}
-		proposals, err := repo.ListProposals(ctx, group, row.Epoch, false)
-		if err != nil {
-			t.Fatalf("ListProposals: %v", err)
-		}
-		adds = adds[:0]
-		for _, p := range proposals {
-			if p.Origin == 0 && p.Kind == 1 && p.VoidAt == nil && p.TargetDevice != nil {
-				adds = append(adds, p)
-			}
-		}
-		if len(adds) > 0 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
 	}
 	if len(adds) != 1 || *adds[0].TargetDevice != bobDevices[0].ID {
 		t.Fatalf("outstanding instance Adds = %+v, want exactly one, for bob's device %s: the "+

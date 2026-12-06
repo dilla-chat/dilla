@@ -118,6 +118,13 @@ var DumpTables = []string{
 	// no foreign key onto the messages it fingerprints, which retention deletes before it. A restore
 	// that dropped it would leave every message older than the ciphertext's retention unverifiable.
 	"message_fingerprints",
+	// 054_history_requests.sql (Part C wave 4, task 19): a channel's history depth. Its parent is channels
+	// (the cascade); a restore that dropped it would put every channel back to the 30-day default.
+	"channel_history_policy",
+	// 054_history_requests.sql (Part C wave 4, task 20): the open, claimed and finished history requests.
+	// Their parent is channels (the cascade); a restore that dropped them would leave each newcomer's
+	// request unraised, since a resync or re-join never raises it again.
+	"history_requests", "history_claims",
 	// 020_bot_installations.sql: runtime before installation, then claim/operation/session children.
 	"bot_runtimes", "bot_installations", "bot_join_role_policy", "bot_join_role_grant_receipts", "bot_claims", "bot_operations", "bot_session_bindings",
 	// 032_role_panels.sql: panels reference both channels and installations;

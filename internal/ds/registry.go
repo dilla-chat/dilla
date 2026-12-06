@@ -686,6 +686,10 @@ type memberView struct {
 	// after it — read before mls_members is rewritten, because a removed device has no row
 	// afterwards and a resync's Remove of a device's old leaf is not a removal of the device (G29).
 	removed []id.ID
+	// added is the member rows written for devices that held no leaf of the group before this write
+	// (Part C wave 4, task 20: what a commit hands Options.Joins). A resync's device held one, so it
+	// is not here, whatever leaf it lands on.
+	added []store.MemberRow
 }
 
 // replaceMembersTx rewrites mls_members from the PublicGroup's own view inside the caller's
@@ -705,9 +709,11 @@ func (d *DS) replaceMembersTx(ctx context.Context, tx store.Repository, groupID 
 	// holds the same leaf: it is what tells a membership from a later one at the same index
 	// (ProposeRemoveOfMember). A device that left and came back starts a new membership.
 	since := make(map[uint32]store.MemberRow, len(before))
+	held := make(map[id.ID]bool, len(before))
 	for _, m := range before {
 		if m.RemovedEpoch == nil {
 			since[m.LeafIndex] = m
+			held[m.DeviceID] = true
 		}
 	}
 	rows := make([]store.MemberRow, 0, len(state.Members))
@@ -749,6 +755,9 @@ func (d *DS) replaceMembersTx(ctx context.Context, tx store.Repository, groupID 
 			SignatureKey: m.SignatureKey,
 			AddedEpoch:   added,
 		})
+		if !held[deviceID] {
+			view.added = append(view.added, rows[len(rows)-1])
+		}
 		view.devices = append(view.devices, deviceID)
 		view.leaves[deviceID] = m.LeafIndex
 	}

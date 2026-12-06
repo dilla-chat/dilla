@@ -294,8 +294,8 @@ does.
 
 | op | label | dir | payload |
 |---|---|---|---|
-| 0 | `hello` | S→C | `[wire_versions([uint]), e2ee_versions([uint]), media_versions([uint]), heartbeat_ms(uint), max_frame_bytes(uint), instance_id(bstr 16), generation(uint), backoff_ms(uint), backoff_jitter_ms(uint)]` — the last two are invariant 7's back-off window: a device that is not sent `mls.commit_needed` waits `backoff_ms + random(0..backoff_jitter_ms)` before volunteering a commit. `wire_versions` is `[6]`: wire 6 (Bot v2) is the only wire, with no compatibility with older ones (`07` § Versions). An `identify` that offers nothing at or above 6 gets `E_UPGRADE_REQUIRED` and close 4006. Every upload names its class (§ Upload class), and `GET /v1/instance` advertises the same list (`09` § Instance) |
-| 1 | `identify` | C→S | `[session_token(tstr), wire_version(uint), e2ee_version(uint), media_version(uint), caps(uint)]` — each version is one the `hello` offered; any other, wire version 1 included, is an `error` naming `E_VERSION` and close 4006 (`version_unsupported`), except a wire version older than every one offered, which is an `error` naming `E_UPGRADE_REQUIRED` and close 4006 whose reason is that code (Bot v2: wire 6, no older clients) |
+| 0 | `hello` | S→C | `[wire_versions([uint]), e2ee_versions([uint]), media_versions([uint]), heartbeat_ms(uint), max_frame_bytes(uint), instance_id(bstr 16), generation(uint), backoff_ms(uint), backoff_jitter_ms(uint)]` — the last two are invariant 7's back-off window: a device that is not sent `mls.commit_needed` waits `backoff_ms + random(0..backoff_jitter_ms)` before volunteering a commit. `wire_versions` is `[7]`: wire 7 (Part C wave 4) is the only wire, with no compatibility with older ones (`07` § Versions). An `identify` that offers nothing at or above 7 gets `E_UPGRADE_REQUIRED` and close 4006. Every upload names its class (§ Upload class), and `GET /v1/instance` advertises the same list (`09` § Instance) |
+| 1 | `identify` | C→S | `[session_token(tstr), wire_version(uint), e2ee_version(uint), media_version(uint), caps(uint)]` — each version is one the `hello` offered; any other, wire version 1 included, is an `error` naming `E_VERSION` and close 4006 (`version_unsupported`), except a wire version older than every one offered, which is an `error` naming `E_UPGRADE_REQUIRED` and close 4006 whose reason is that code (Part C wave 4: wire 7, no older clients) |
 | 2 | `resume` | C→S | `[session_token(tstr), resume_token(bstr 32), generation(uint), last_n(uint)]` |
 | 3 | `ready` | S→C | `[device_id(bstr 16), user_id(bstr 16), generation(uint), resume_token(bstr 32), wire_version(uint), e2ee_version(uint), media_version(uint), keypackages_remaining(uint), groups([[group_id(bstr 16), epoch(uint), last_seq(uint), proposals_outstanding(uint)]]), boot_id(bstr 16)]` — `boot_id` is random per dillad process and never persisted: a client that wrote a request and lost the socket does not write a mutation again on a ready with another `boot_id`, `generation` or instance id (the process that took it, and its replay record, is gone), and treats the outcome as unknown. `epoch` and `last_seq` are the device's own acknowledged cursor for the group (`POST …/cursor`; `0, 0` before the first), not the group head |
 | 4 | `resumed` | S→C | `[replayed_from(uint), replayed_to(uint), resume_token(bstr 32)]` — the token rotates on every `resumed`, so the frame that announces a resume also issues the credential for the next one; a client that keeps the token from `ready` after resuming is refused |
@@ -340,6 +340,7 @@ the new token with its last durable acknowledgement.
 | 19 | `message.ct` | ≠ 0 | `[seq(uint), epoch(uint), uploader_device(bstr 16), blob(bstr), franking_tag(bstr 32), recv_ts(uint), class(uint\|null)]` |
 | 20 | `mls.welcome` | ≠ 0 | `[welcome_id(uint), epoch(uint), commit_seq(uint), blob(bstr), ratchet_tree(bstr), tree_hash(bstr 32)]` |
 | 21 | `message.deleted` | ≠ 0 | `[seq(uint), deleted_at(uint)]` |
+| 22 | `history_wanted` | 0 | `[request_id(bstr 16), channel_id(bstr 16), joiner_user(bstr 16), joiner_device(bstr 16), join_epoch(uint)]` — S→C, the one frame of this range with `group_id = null`. Not replayed and not persisted |
 
 `mls.commit_needed` carries `deadline_ms` **relative to the moment the frame is handed to the
 connection's writer**; the instance re-bases it at that moment and the client starts its timer on
@@ -348,6 +349,21 @@ was away is stale by definition, and the instance re-elects.
 
 `message.ct` is fanned out to **every** member device including the uploader's, so the per-group
 `seq` stream is dense on every device.
+
+`history_wanted` (Part C wave 4) follows the commit that added a device to the text group of a
+community text channel, a DM or a group DM when that commit raised a history request for it (`09`
+§ History): the request is written **in the commit's transaction**, so a commit that fails raises
+nothing and a request never outlives a refused commit. A request is raised only for a device the
+commit adds that was not a current member before it (a resync, a heal or a re-sent `Add` of a
+device that already held a leaf adds nobody), of a person who did not already have the channel (no
+other device of theirs held a leaf before, and their membership is newer than the group, unless it
+is a sibling device of a membership that already raised one), who is not a Bot and holds
+`view_channel` and `read_history` there, whose device was created no later than they gained the
+channel, and only when the channel's history policy is not `0`. At most one request exists per
+channel, device and membership. After the commit the frame goes to the connections of the members
+who may answer — in a community channel those who hold `share_history` there, in a DM or group DM
+every other participant — never to the joiner's own; it is never replayed, and a member that was
+away reads `GET /v1/history/requests`. An older client ignores it (an unknown opcode).
 
 `mls.welcome` is a convenience, not the delivery: every Welcome is durably queued and served by
 `GET /v1/welcomes`. The instance sends the frame only when the Welcome blob and the welcoming
@@ -435,7 +451,7 @@ overshot by at most one in-flight frame read (a request frame is read whole befo
 and one body answered from the replay record. An admitted request frame does not spend the
 connection's inbound frame allowance (the bucket that closes a connection with 4008 when a client floods it);
 the 64 in flight, the byte budget and the route's own rate limit bound it instead. That covers the cheap
-answers the dispatcher gives without running a handler: `426` for a connection not on wire 6, `400` for a
+answers the dispatcher gives without running a handler: `426` for a connection not on wire 7, `400` for a
 malformed route or body, `404` for a route that is not on the socket table, and the guard's `401`. None of
 them is charged to that allowance, and at most 64 of them can be in flight at once. A frame the instance
 refuses before admitting it (`E_BUSY`, no dispatcher, shutting down) is charged to the allowance. A request frame may be
@@ -734,11 +750,24 @@ An application message upload names its **upload class**, the third element of
 read the envelope, so the class is what lets it enforce a channel's posting rules on end-to-end
 encrypted messages without throttling the folds. It stores the class with the message and relays
 it as the 9th element of a `GET /v1/groups/{id}/messages` row and the 7th of `message.ct`, `null`
-for a row a two-element legacy upload stored before wire version 2. A class other than the uint 0
-or 1 (a null third element included), or a body of any length but 3, is `400 E_INVALID_REQUEST`:
+for a row a two-element legacy upload stored before wire version 2. A class other than the uint 0,
+1 or 2 (a null third element included), or a body of any length but 3, is `400 E_INVALID_REQUEST`:
 the two-element body is refused, and so is every other length. A client reads a row of eight
 elements and a `message.ct` of six, from an instance before the class, as carrying a null class; a
 class other than 0, 1 or null is a shape error (`E_FRAME_SHAPE` for the frame).
+Class **2** is a history envelope (Part C wave 4, envelope type 7, `06` § History bundle): since
+migration 00061 (wire 7) the store admits it and a wire-7 client reads it, and the route takes it
+from the device holding a **live claim** on a history request in the group's channel (`09` §
+History). Only a text group of a live text channel, DM or group DM takes one, never from a bot nor
+from a member under a timeout. The uploader must be able to answer the channel's requests:
+`share_history` (and `view_channel`) in a community channel, participation in a DM or group DM;
+and this device must be the claimant of a request in the channel whose claim has not lapsed.
+Anything else is `403 E_FORBIDDEN`. A class-2 upload is never checked for `send_messages` nor
+slowed and never raises the slow-mode mark. Its size, the bytes of the `private_message` the
+instance stores, spends the claim's daily volume (`history.share_bytes_per_day`, `09` § History):
+past it, `429 E_RATE_LIMITED` with `retry_after_ms` until the sharer's oldest counted claim in
+the channel is a day old, and nothing is stored or spent. Its fingerprint row carries the class,
+and the history fingerprint route leaves it out (`09` § History).
 
 The host's two rules apply to text groups of community channels only; direct messages, group DMs
 and call groups are unchecked. They are decided under the group's lock, after the current-leaf
@@ -987,7 +1016,8 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
     makes newer messages expire before older ones), so a high-water raised to an expired `seq`
     would stand above messages that still exist and refuse a catch-up the instance can serve. A
     catch-up across an archivally deleted message simply does not return it. Neither half, nor a
-    delete, removes a message's **fingerprint row** `(seq, epoch, uploader_device, C, T, recv_ts)`:
+    delete, removes a message's **fingerprint row** `(seq, epoch, uploader_user, uploader_device, C,
+    T, recv_ts)`:
     the instance writes it with the upload of every message in a text group whose channel (a text
     channel, DM or group DM) is live, and keeps it until that channel is removed (§ Retention).
 11. **Restore.** `dillad restore` bumps the instance `generation`; every group becomes
@@ -1168,6 +1198,7 @@ three-element array.
 | 409 | `E_NOT_BOT_CHANNEL` | a webhook's channel is not a Bot channel of its community: when the webhook is created, or on a POST after the channel was unmarked | pick a Bot channel, or mark the channel again |
 | 409 | `E_BOT_NOT_MOVABLE` | a moderator's move (`09` § Voice moderation) names the managed Bot, whose runtime does not follow a move; nothing is cut | disconnect or mute the Bot instead |
 | 409 | `E_BACKUP_CONFLICT` | a compare-and-swap `PUT` of a backup kind `3`–`7` (`09` § Backups) whose `If-Match` or `If-None-Match` does not hold; the extra element is the stored version, `0` when none is stored | fetch that version, merge, reseal and send it again with `If-Match` naming it |
+| 409 | `E_CONFLICT` | a history request (`09` § History) another device holds a live claim on, or one that is done or expired; or a `done` of a claim that lapsed | read the request again; another sharer has it, or nobody needs it |
 | 410 | `E_PRUNED` | delivery retention has deleted a row of the requested stream at or above `from` (`from` is the first `seq` wanted; the instance records the highest `seq` delivery retention deleted from each stream, so the answer is exact; an archival deletion is not recorded, invariant 10) | resync; mark older messages "undecryptable (too old)" |
 | 410 | `E_INVITE_INVALID` | the invite is expired, exhausted or revoked | none |
 | 410 | `E_BOT_KEY_STALE` | a sealed Bot command names a `key_id` that is neither the community's published command key nor, for 24 hours after a rotation, the key it replaced | read the catalog once (the new publication) and resend the same `request_id` sealed to it |
@@ -1175,7 +1206,7 @@ three-element array.
 | 422 | `E_COMMIT_INVALID` | structural or policy failure; `rule` names the clause. Two rules are timing, not the commit: `"epoch"` (the group changed while the commit was prepared; on `POST /resync`, an external commit framed for an epoch the group has left) and `"outstanding_proposals"` (for an external commit, invariant 5's freeze met inside the commit) | do not retry unchanged; resync if behind. On `"epoch"`, stage the commit again on the group as it is now; on `"outstanding_proposals"`, wait for a member's commit as for `425 E_COMMIT_REQUIRED`. Every other rule is final |
 | 422 | `E_COMMITMENT_INVALID` | `private_message.authenticated_data` is not exactly 32 bytes | recompute `C` and resend |
 | 425 | `E_COMMIT_REQUIRED` | outstanding DS proposals must be committed first | commit them (or wait for `mls.commit_needed`), then resend |
-| 426 | `E_UPGRADE_REQUIRED` | the client offered only wire versions older than every one the instance supports (wire 6; older clients are not served) | stop retrying and tell the user to update the app |
+| 426 | `E_UPGRADE_REQUIRED` | the client offered only wire versions older than every one the instance supports (wire 7; older clients are not served) | stop retrying and tell the user to update the app |
 | 429 | `E_RATE_LIMITED` | a token bucket is empty | wait `retry_after_ms`; a `Retry-After` header in whole seconds carries the same value |
 | 429 | `E_BUSY` | the instance or the managed Bot is at capacity for this kind of work | retry later |
 | 500 | `E_INTERNAL` | an unexpected server fault; the detail is always empty | retry with backoff |
@@ -1268,9 +1299,12 @@ indefinite) and never the 30-day window, because a device restoring an archive n
 far older than that.
 
 Fingerprint rows: with each message in a text group whose channel is live, the instance stores
-the message's fingerprint row, `(seq, epoch, uploader_device, C, T, recv_ts)` and the id of the
-franking key `T` was made under: about 150 bytes of data a message, 200 to 300 bytes on disk with
-its indexes, and no content. It outlives the ciphertext. Neither retention half nor a delete
+the message's fingerprint row, `(seq, epoch, uploader_user, uploader_device, C, T, recv_ts)`, the
+upload class and the id of the franking key `T` was made under: about 170 bytes of data a message,
+200 to 300 bytes on disk with its indexes, and no content. `uploader_user` is the user of the
+session the instance saw upload the message, recorded at the upload, so it survives the device's
+deletion (rows stored before Part C wave 4 Task 21 took their device's user at migration 00061, or
+the all-zero id when the device was already gone). It outlives the ciphertext. Neither retention half nor a delete
 (`DELETE /v1/groups/{id}/messages/{seq}`) touches it; it is kept until the channel is removed (deleted, or its community deleted), and goes with it.
 A newcomer's shared history is checked against these rows after the ciphertext has expired.
 

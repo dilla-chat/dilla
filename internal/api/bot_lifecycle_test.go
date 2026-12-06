@@ -201,7 +201,7 @@ func testManagedBotIdentityLifecycle(t *testing.T, repo store.Repository, remove
 
 	owner, ownerDevice, humanToken := seedAPISession(t, deps)
 	cid := seedBotCommunity(t, deps, owner.ID)
-	negotiate, err := cborx.Marshal([]any{[]any{uint64(6)}, []any{uint64(1)}, []any{uint64(1)}})
+	negotiate, err := cborx.Marshal([]any{[]any{uint64(7)}, []any{uint64(1)}, []any{uint64(1)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,8 +302,8 @@ func testManagedBotIdentityLifecycle(t *testing.T, repo store.Repository, remove
 	if result.Session == nil {
 		t.Fatal("Ensure returned no scoped device session")
 	}
-	negotiated, err := result.Session.Negotiate(context.Background(), []uint64{6}, []uint64{1}, []uint64{1})
-	if err != nil || negotiated != (client.Negotiated{Wire: 6, E2EE: 1, Media: 1}) {
+	negotiated, err := result.Session.Negotiate(context.Background(), []uint64{7}, []uint64{1}, []uint64{1})
+	if err != nil || negotiated != (client.Negotiated{Wire: 7, E2EE: 1, Media: 1}) {
 		t.Fatalf("returned session negotiated %+v, %v", negotiated, err)
 	}
 	scoped, err := deps.Sessions.Resolve(context.Background(), result.Session.BearerToken())

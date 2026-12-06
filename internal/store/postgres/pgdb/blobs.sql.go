@@ -210,9 +210,18 @@ type GetBlobRefParams struct {
 	ChannelID id.ID
 }
 
-func (q *Queries) GetBlobRef(ctx context.Context, arg GetBlobRefParams) (BlobRefs, error) {
+type GetBlobRefRow struct {
+	BlobID         []byte
+	ChannelID      id.ID
+	UploaderDevice id.ID
+	Mime           string
+	Created        int64
+	Confirmed      int64
+}
+
+func (q *Queries) GetBlobRef(ctx context.Context, arg GetBlobRefParams) (GetBlobRefRow, error) {
 	row := q.db.QueryRowContext(ctx, getBlobRef, arg.BlobID, arg.ChannelID)
-	var i BlobRefs
+	var i GetBlobRefRow
 	err := row.Scan(
 		&i.BlobID,
 		&i.ChannelID,
@@ -418,17 +427,26 @@ type ListBlobRefsOfDeletedChannelsParams struct {
 	MaxRows int64
 }
 
+type ListBlobRefsOfDeletedChannelsRow struct {
+	BlobID         []byte
+	ChannelID      id.ID
+	UploaderDevice id.ID
+	Mime           string
+	Created        int64
+	Confirmed      int64
+}
+
 // Channels are tombstoned, never removed, so the ON DELETE CASCADE on blob_refs never fires:
 // the sweeper drops a deleted channel's references itself.
-func (q *Queries) ListBlobRefsOfDeletedChannels(ctx context.Context, arg ListBlobRefsOfDeletedChannelsParams) ([]BlobRefs, error) {
+func (q *Queries) ListBlobRefsOfDeletedChannels(ctx context.Context, arg ListBlobRefsOfDeletedChannelsParams) ([]ListBlobRefsOfDeletedChannelsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listBlobRefsOfDeletedChannels, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []BlobRefs{}
+	items := []ListBlobRefsOfDeletedChannelsRow{}
 	for rows.Next() {
-		var i BlobRefs
+		var i ListBlobRefsOfDeletedChannelsRow
 		if err := rows.Scan(
 			&i.BlobID,
 			&i.ChannelID,
@@ -595,16 +613,25 @@ type ListExpiredBlobRefsParams struct {
 	MaxRows     int64
 }
 
+type ListExpiredBlobRefsRow struct {
+	BlobID         []byte
+	ChannelID      id.ID
+	UploaderDevice id.ID
+	Mime           string
+	Created        int64
+	Confirmed      int64
+}
+
 // A community's references created strictly before the retention cutoff, oldest first.
-func (q *Queries) ListExpiredBlobRefs(ctx context.Context, arg ListExpiredBlobRefsParams) ([]BlobRefs, error) {
+func (q *Queries) ListExpiredBlobRefs(ctx context.Context, arg ListExpiredBlobRefsParams) ([]ListExpiredBlobRefsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listExpiredBlobRefs, arg.CommunityID, arg.Before, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []BlobRefs{}
+	items := []ListExpiredBlobRefsRow{}
 	for rows.Next() {
-		var i BlobRefs
+		var i ListExpiredBlobRefsRow
 		if err := rows.Scan(
 			&i.BlobID,
 			&i.ChannelID,
@@ -640,17 +667,26 @@ type ListPendingBlobRefsParams struct {
 	MaxRows int64
 }
 
+type ListPendingBlobRefsRow struct {
+	BlobID         []byte
+	ChannelID      id.ID
+	UploaderDevice id.ID
+	Mime           string
+	Created        int64
+	Confirmed      int64
+}
+
 // dilla-web-2b (L-SQL-31): references their uploader never confirmed, created strictly before the
 // cutoff, oldest first; the sweeper drops them after blobs.pending_ttl.
-func (q *Queries) ListPendingBlobRefs(ctx context.Context, arg ListPendingBlobRefsParams) ([]BlobRefs, error) {
+func (q *Queries) ListPendingBlobRefs(ctx context.Context, arg ListPendingBlobRefsParams) ([]ListPendingBlobRefsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listPendingBlobRefs, arg.Before, arg.MaxRows)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []BlobRefs{}
+	items := []ListPendingBlobRefsRow{}
 	for rows.Next() {
-		var i BlobRefs
+		var i ListPendingBlobRefsRow
 		if err := rows.Scan(
 			&i.BlobID,
 			&i.ChannelID,
@@ -891,7 +927,8 @@ type UserBlobBytesParams struct {
 // channels they published it into, and the user's own backup objects with them (dilla-web-2a
 // boundary ruling 2): a replaced state object leaves the count with its row. SUM over BIGINT is
 // NUMERIC on Postgres; the cast keeps it int64 like the SQLite twin. The archive (kinds 2 and 3)
-// is not counted here but by UserArchiveBytes (Part C wave 3).
+// is not counted here but by UserArchiveBytes (Part C wave 3). A history blob's reference counts
+// like an attachment's, on top of the claim's daily volume (Part C wave 4 final review I1).
 func (q *Queries) UserBlobBytes(ctx context.Context, arg UserBlobBytesParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, userBlobBytes, arg.UserID)
 	var column_1 int64
@@ -911,7 +948,8 @@ type UserReferencesBlobParams struct {
 }
 
 // Whether the user already references the blob in some channel, so the bytes already count
-// toward their quota. COUNT, not EXISTS, for the reason GetBlobTombstone gives.
+// toward their quota. COUNT, not EXISTS, for the reason GetBlobTombstone gives. A history blob's
+// reference is one: it counts toward the quota too (Part C wave 4 final review I1).
 func (q *Queries) UserReferencesBlob(ctx context.Context, arg UserReferencesBlobParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, userReferencesBlob, arg.BlobID, arg.UserID)
 	var count int64

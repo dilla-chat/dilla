@@ -486,6 +486,33 @@ type recordingPostPolicy struct {
 	mu    sync.Mutex
 	calls []postPolicyCall
 	err   error
+	// history and historyErr are the history rule's questions (class 2, Part C wave 4 Task 21) and
+	// its one answer.
+	history    []historyCall
+	historyErr error
+}
+
+type historyCall struct {
+	group  store.GroupRow
+	user   id.ID
+	device id.ID
+	size   uint64
+	now    int64
+}
+
+func (p *recordingPostPolicy) CheckHistoryTx(_ context.Context, _ store.Repository, g store.GroupRow, userID, deviceID id.ID, size uint64, now int64) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.history = append(p.history, historyCall{group: g, user: userID, device: deviceID, size: size, now: now})
+	return p.historyErr
+}
+
+func (p *recordingPostPolicy) takeHistory() []historyCall {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := p.history
+	p.history = nil
+	return out
 }
 
 type postPolicyCall struct {
@@ -584,10 +611,11 @@ func TestUploadAsksThePostPolicyAndItsRefusalIsTheAnswer(t *testing.T) {
 	}
 }
 
-// S1 fix round 1 (m4): Upload range-checks the class itself, not only the route: 2 and 255 are
-// 400 E_INVALID_REQUEST before the policy is asked or anything is stored. The control is class 1
-// into the same group, which is accepted.
-func TestUploadRefusesAClassOutsideZeroAndOne(t *testing.T) {
+// S1 fix round 1 (m4): Upload range-checks the class itself, not only the route: 3 and 255 are
+// 400 E_INVALID_REQUEST before the policy is asked or anything is stored (class 2 is a history
+// envelope since Part C wave 4, Task 21). The control is class 1 into the same group, which is
+// accepted.
+func TestUploadRefusesAClassOutsideZeroToTwo(t *testing.T) {
 	h := newDSHarness(t)
 	g := h.group(t)
 	ctx := context.Background()
@@ -595,7 +623,7 @@ func TestUploadRefusesAClassOutsideZeroAndOne(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetGroup: %v", err)
 	}
-	for _, class := range []uint8{2, 255} {
+	for _, class := range []uint8{3, 255} {
 		_, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), h.message(t, g, g.Epoch()), class)
 		var dsErr *ds.Error
 		if !errors.As(err, &dsErr) || dsErr.Code != "E_INVALID_REQUEST" || dsErr.Status != 400 {
@@ -604,6 +632,9 @@ func TestUploadRefusesAClassOutsideZeroAndOne(t *testing.T) {
 	}
 	if calls := h.postPolicy.take(); len(calls) != 0 {
 		t.Fatalf("an out-of-range class reached the post policy %d times", len(calls))
+	}
+	if calls := h.postPolicy.takeHistory(); len(calls) != 0 {
+		t.Fatalf("an out-of-range class reached the history rule %d times", len(calls))
 	}
 	if after, err := h.repo.GetGroup(ctx, g.id); err != nil || after.Seq != before.Seq {
 		t.Fatalf("a refused class moved the group's seq from %d to %d (%v)", before.Seq, after.Seq, err)
@@ -646,5 +677,93 @@ func TestAnUploadIntoAClosedGroupIsRefused(t *testing.T) {
 	}
 	if calls := h.postPolicy.take(); len(calls) != 0 {
 		t.Fatalf("the post policy was asked %d times about a closed group", len(calls))
+	}
+}
+
+// Part C wave 4 (Task 21): a class-2 upload, a history envelope, is decided by the host's history
+// rule (in production api.PostPolicy.CheckHistoryTx: a live claim by this device in the channel),
+// asked with the group, the session's user and device, the envelope's size and now. Its refusal is
+// the answer unchanged and nothing is stored, fingerprinted or delivered; the post rule is never
+// asked, so a history envelope is never checked for send_messages nor slowed.
+func TestClassTwoNeedsALiveClaim(t *testing.T) {
+	h := newDSHarness(t)
+	g := h.group(t)
+	h.liveChannel(t, g)
+	ctx := context.Background()
+	before, err := h.repo.GetGroup(ctx, g.id)
+	if err != nil {
+		t.Fatalf("GetGroup: %v", err)
+	}
+	refusal := server.Errorf(server.CodeForbidden, "no live claim")
+	h.postPolicy.historyErr = refusal
+	pm := h.message(t, g, g.Epoch())
+	if _, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), pm, 2); err != refusal { //nolint:errorlint // identity: the rule's error comes back unchanged
+		t.Fatalf("a class-2 upload the history rule refuses = %v, want its error unchanged", err)
+	}
+	calls := h.postPolicy.takeHistory()
+	if len(calls) != 1 || calls[0].group.GroupID != g.id || calls[0].user != g.session.UserID ||
+		calls[0].device != g.session.DeviceID || calls[0].size != uint64(len(pm)) || calls[0].now != h.clk.Now().Unix() {
+		t.Fatalf("the history rule was asked %+v, want one call with the group, the user, the device, %d bytes and now", calls, len(pm))
+	}
+	if calls := h.postPolicy.take(); len(calls) != 0 {
+		t.Fatalf("a class-2 upload asked the post rule %+v", calls)
+	}
+	if after, err := h.repo.GetGroup(ctx, g.id); err != nil || after.Seq != before.Seq {
+		t.Fatalf("a refused class-2 upload moved the seq from %d to %d (%v)", before.Seq, after.Seq, err)
+	}
+	if rows, err := h.repo.ListFingerprints(ctx, g.id, 0, 0, 10); err != nil || len(rows) != 0 {
+		t.Fatalf("a refused class-2 upload left fingerprints %+v (%v)", rows, err)
+	}
+	// The rule relents: the same upload is accepted, and again only the history rule was asked.
+	h.postPolicy.historyErr = nil
+	if _, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), h.message(t, g, g.Epoch()), 2); err != nil {
+		t.Fatalf("a class-2 upload the history rule accepts: %v", err)
+	}
+	if n, m := len(h.postPolicy.takeHistory()), len(h.postPolicy.take()); n != 1 || m != 0 {
+		t.Fatalf("the accepted class-2 upload asked the history rule %d times and the post rule %d times, want 1 and 0", n, m)
+	}
+}
+
+// Part C wave 4 (Task 21): an accepted class-2 upload is stored as class 2, relayed as class 2 in
+// message.ct's 7th element, and fingerprinted like any other upload, with its class and the
+// uploading session's user (ruling R78). A class-0 upload's row names the user too.
+func TestClassTwoIsRelayedAsTwo(t *testing.T) {
+	h := newDSHarness(t)
+	g := h.group(t)
+	h.liveChannel(t, g)
+	ctx := context.Background()
+	h.online(g.device)
+	post, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), h.message(t, g, g.Epoch()), 0)
+	if err != nil {
+		t.Fatalf("Upload(class 0): %v", err)
+	}
+	h.waitDeviceFrame(t, g.device, "message.ct")
+	out, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), h.message(t, g, g.Epoch()), 2)
+	if err != nil {
+		t.Fatalf("Upload(class 2): %v", err)
+	}
+	if row, err := h.repo.GetAppMessage(ctx, g.id, out.Seq); err != nil || row.Class == nil || *row.Class != 2 {
+		t.Fatalf("the stored row's class = %v, %v; want 2", row.Class, err)
+	}
+	f := h.waitDeviceFrame(t, g.device, "message.ct")
+	var seq uint64
+	if len(f.payload) != 7 || cborx.Unmarshal(f.payload[0], &seq) != nil || seq != out.Seq ||
+		!bytes.Equal(f.payload[6], []byte{0x02}) {
+		t.Fatalf("message.ct = %x, want seq %d with class 2 as its 7th element", f.payload, out.Seq)
+	}
+	rows, err := h.repo.ListFingerprints(ctx, g.id, 0, 0, 10)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("ListFingerprints = %+v, %v; want the two uploads' rows", rows, err)
+	}
+	for i, want := range []struct {
+		seq   uint64
+		class uint8
+	}{{post.Seq, 0}, {out.Seq, 2}} {
+		r := rows[i]
+		if r.Seq != want.seq || r.Class == nil || *r.Class != want.class || r.UploaderUser != g.session.UserID ||
+			r.UploaderDevice != g.session.DeviceID {
+			t.Fatalf("fingerprint row %d = %+v, want seq %d, class %d, uploader %v on %v", i, r, want.seq, want.class,
+				g.session.UserID, g.session.DeviceID)
+		}
 	}
 }

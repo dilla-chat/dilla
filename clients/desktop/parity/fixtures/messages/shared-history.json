@@ -1,0 +1,93 @@
+{
+  "name": "messages/shared-history",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "ada",
+  "route": "/c/{midgard}/{midgard/general}",
+  "clock": 1794481800,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          },
+          {
+            "id": "afk",
+            "kind": "voice",
+            "name": "AFK",
+            "system": true,
+            "position": 1073741824
+          }
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "key": "m1",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481600,
+        "body": "the staging deploy is done",
+        "shared_by": "mira"
+      },
+      {
+        "key": "m2",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481610,
+        "body": "all green on my side",
+        "shared_by": "mira"
+      },
+      {
+        "key": "m3",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481620,
+        "body": "",
+        "gap": true
+      },
+      {
+        "key": "m4",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481700,
+        "body": "can you take a look at the failing e2e?"
+      },
+      {
+        "key": "m5",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794481730,
+        "body": "looking, it is the AFK test again"
+      }
+    ]
+  },
+  "steps": []
+}

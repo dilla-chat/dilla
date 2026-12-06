@@ -102,7 +102,7 @@ func TestTheHostsWireVersionsReachTheHelloAndTheInstanceDocument(t *testing.T) {
 		t.Fatalf("NewHost: %v", err)
 	}
 	t.Cleanup(func() { _ = d.Close(context.Background()) })
-	if hello, instance := wireLists(t, d); !slices.Equal(hello, []uint64{6}) || !slices.Equal(instance, []uint64{6}) {
+	if hello, instance := wireLists(t, d); !slices.Equal(hello, []uint64{7}) || !slices.Equal(instance, []uint64{7}) {
 		t.Fatalf("the default host: hello %v, instance %v; want [6] and [6]", hello, instance)
 	}
 }

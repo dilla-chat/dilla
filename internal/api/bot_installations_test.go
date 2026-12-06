@@ -63,7 +63,7 @@ func TestBotInstallationAbsentIsTypedNullAfterAuthorization(t *testing.T) {
 	h, deps := newTestAPI(t)
 	owner, _, token := seedAPISession(t, deps)
 	cid := seedBotCommunity(t, deps, owner.ID)
-	negotiate, err := cborx.Marshal([]any{[]any{uint64(6)}, []any{uint64(1)}, []any{uint64(1)}})
+	negotiate, err := cborx.Marshal([]any{[]any{uint64(7)}, []any{uint64(1)}, []any{uint64(1)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,8 +204,8 @@ func TestConfigureBotReplayPrecedesCurrentManagedRoleCeiling(t *testing.T) {
 			t.Fatalf("negotiate wire %d = %d (%x)", version, rec.Code, rec.Body.Bytes())
 		}
 	}
-	negotiate(managerToken, 6)
-	negotiate(ownerToken, 6)
+	negotiate(managerToken, 7)
+	negotiate(ownerToken, 7)
 	issueStepUp := func(user id.ID, token string) string {
 		t.Helper()
 		sess, err := deps.Sessions.Resolve(ctx, token)
@@ -331,7 +331,7 @@ func testBotInstallationEnableRequiresStepUpAndReplaysOnlyTheSameRequest(t *test
 	if err := deps.Repo.PutRole(ctx, store.RoleRow{ID: id.New(), CommunityID: cid, Name: "@everyone", Position: 0, Created: deps.Clock.Now().Unix()}); err != nil {
 		t.Fatal(err)
 	}
-	negotiate, _ := cborx.Marshal([]any{[]any{uint64(6)}, []any{uint64(1)}, []any{uint64(1)}})
+	negotiate, _ := cborx.Marshal([]any{[]any{uint64(7)}, []any{uint64(1)}, []any{uint64(1)}})
 	nonManager, _, nonManagerToken := seedAPISession(t, deps)
 	if err := deps.Repo.PutMember(ctx, store.MemberOfCommunityRow{CommunityID: cid, UserID: nonManager.ID, Joined: deps.Clock.Now().Unix()}); err != nil {
 		t.Fatal(err)
@@ -634,7 +634,7 @@ func TestRemoveManagedBotInstallationEmitsMembershipLeave(t *testing.T) {
 			h, deps := newTestAPIWithRepository(t, repo, nil)
 			owner, _, token := seedAPISession(t, deps)
 			cid := seedBotCommunity(t, deps, owner.ID)
-			negotiate, _ := cborx.Marshal([]any{[]any{uint64(6)}, []any{uint64(1)}, []any{uint64(1)}})
+			negotiate, _ := cborx.Marshal([]any{[]any{uint64(7)}, []any{uint64(1)}, []any{uint64(1)}})
 			if rec := postCBORAuth(h, "/v1/sessions/negotiate", negotiate, token); rec.Code != http.StatusOK {
 				t.Fatalf("negotiate wire 3 = %d (%x)", rec.Code, rec.Body.Bytes())
 			}
@@ -803,7 +803,7 @@ func testRuntimeClaimEnrollmentAndReplayUseVerifiedBotCredential(t *testing.T, r
 	})
 	owner, _, humanToken := seedAPISession(t, deps)
 	cid := seedBotCommunity(t, deps, owner.ID)
-	negotiate, _ := cborx.Marshal([]any{[]any{uint64(6)}, []any{uint64(1)}, []any{uint64(1)}})
+	negotiate, _ := cborx.Marshal([]any{[]any{uint64(7)}, []any{uint64(1)}, []any{uint64(1)}})
 	if rec := postCBORAuth(h, "/v1/sessions/negotiate", negotiate, humanToken); rec.Code != http.StatusOK {
 		t.Fatalf("negotiate wire 3 = %d (%x)", rec.Code, rec.Body.Bytes())
 	}

@@ -445,7 +445,7 @@ func TestRunRejectsChangedInstanceAndWireDowngrade(t *testing.T) {
 		wire          []uint64
 		want          error
 	}{
-		{name: "changed instance", helloInstance: testID(9), wire: []uint64{6}, want: ErrIdentity},
+		{name: "changed instance", helloInstance: testID(9), wire: []uint64{7}, want: ErrIdentity},
 		{name: "wire 2 only", helloInstance: testID(1), wire: []uint64{2}, want: ErrVersion},
 		{name: "wire 5 only", helloInstance: testID(1), wire: []uint64{5, 4, 3, 2}, want: ErrVersion},
 	} {
@@ -1186,7 +1186,7 @@ func sendServerFrame(ctx context.Context, ws *websocket.Conn, op Opcode, n uint6
 const testBackoffMS uint64 = 300
 
 func helloPayload(instance id.ID, generation uint64) []any {
-	return []any{[]any{uint64(6)}, []any{uint64(1)}, []any{uint64(1)}, uint64(1000), uint64(131584), instance, generation, testBackoffMS, testBackoffMS}
+	return []any{[]any{uint64(7)}, []any{uint64(1)}, []any{uint64(1)}, uint64(1000), uint64(131584), instance, generation, testBackoffMS, testBackoffMS}
 }
 func readyPayload(device, user id.ID, generation uint64, token []byte) []any {
 	return readyPayloadBoot(device, user, generation, token, testID(0x77))
@@ -1194,7 +1194,7 @@ func readyPayload(device, user id.ID, generation uint64, token []byte) []any {
 
 // readyPayloadBoot is a ready whose element 9 is the dillad process's boot id.
 func readyPayloadBoot(device, user id.ID, generation uint64, token []byte, boot id.ID) []any {
-	return []any{device, user, generation, token, uint64(6), uint64(1), uint64(1), uint64(0), []any{}, boot}
+	return []any{device, user, generation, token, uint64(7), uint64(1), uint64(1), uint64(0), []any{}, boot}
 }
 func testID(v byte) id.ID    { var x id.ID; x[0] = v; return x }
 func bytes32(v uint8) []byte { b := make([]byte, 32); b[0] = v; return b }

@@ -80,19 +80,21 @@ const envelopeVectors = "../../protocol/vectors/envelope.json"
 // Bot v2 task 12 adds the bot_event (op 65) frame case and task 13 the bot_webhook and bot_webhook_ack (ops 66/67)
 // frame cases: frames 41 -> 44, total 369 -> 372.
 // Part C sync adds the account_changed (op 13) frame case: frames 44 -> 45, total 372 -> 373.
+// Part C wave 4 (Task 22) adds envelope.json's history envelope and opt-in cases (3 fields each) and its two
+// history rejects: envelope 15 -> 21, rejects 102 -> 104, total 373 -> 381.
 var wantSuiteCases = map[string]int{
-	"envelope":   15,
+	"envelope":   21,
 	"franking":   4,
 	"sframe":     176,
 	"identity":   17,
 	"frames":     45,
 	"attachment": 14,
-	"rejects":    102,
+	"rejects":    104,
 }
 
 // wantTotalCases is the sum of the table above: the whole cross-target
 // conformance surface in one number.
-const wantTotalCases = 373
+const wantTotalCases = 381
 
 // The four case names run_identity emits, one per sub-object of identity.json.
 var wantIdentityCases = []string{"account_kind", "credential_identity", "recovery_key", "safety_number", "sas"}

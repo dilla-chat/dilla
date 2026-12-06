@@ -18,6 +18,36 @@ import (
 type PostPolicy struct {
 	Repo     store.Repository
 	Resolver *Resolver
+	// History is the [history] section: share_bytes_per_day bounds the class-2 uploads (Task 21).
+	History HistoryLimits
+}
+
+// CheckHistoryTx is the delivery service's ds.HistoryEnvelopePolicy (Part C wave 4 Task 21,
+// protocol/02 § Upload class): the rule for a class-2 upload, a history envelope, of size bytes by
+// deviceID of userID into g at now. It runs in the upload's transaction, under the community and
+// group fences. Only a text group of a live history-capable channel takes one, never from a bot or
+// a member under a timeout (sharerGate, through liveHistoryClaim, the check the claim, done and the
+// history blob run too); the uploader may answer the channel's requests (mayShare: participation
+// in a DM or group DM, share_history in a community channel, ruling R76) and this device holds a
+// live claim in the channel. The envelope then spends the claim's daily volume by its size, the
+// bytes the instance stores (429 past history.share_bytes_per_day). It is never checked for
+// send_messages nor slowed. Every refusal is 403, fail closed.
+func (p PostPolicy) CheckHistoryTx(ctx context.Context, tx store.Repository, g store.GroupRow, userID, deviceID id.ID, size uint64, now int64) error {
+	if g.Kind != GroupText {
+		return server.Errorf(server.CodeForbidden, "missing permission")
+	}
+	ch, err := tx.GetChannel(ctx, g.TargetID)
+	if errors.Is(err, store.ErrNotFound) {
+		return server.Errorf(server.CodeForbidden, "missing permission")
+	}
+	if err != nil {
+		return err
+	}
+	claim, err := liveHistoryClaim(ctx, tx, ch, userID, deviceID, now)
+	if err != nil {
+		return err
+	}
+	return spendHistoryBytes(ctx, tx, p.History, ch, userID, claim, size, now)
 }
 
 // Check decides one upload of class by userID into g at now (unix seconds). It remains available

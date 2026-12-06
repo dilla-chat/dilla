@@ -67,7 +67,7 @@ const (
 	CodeVersion     Code = "E_VERSION"
 	CodeInternal    Code = "E_INTERNAL"
 	// CodeUpgradeRequired is 426: the client speaks only wire versions older than every one the
-	// instance supports (Bot v2: wire 6, no older clients). The client stops and asks its user to update.
+	// instance supports (wire 7 since Part C wave 4, no older clients). The client stops and asks its user to update.
 	CodeUpgradeRequired Code = "E_UPGRADE_REQUIRED"
 	// CodeBusy is 429: the instance or the managed Bot is at capacity for this kind of work; retry later.
 	CodeBusy Code = "E_BUSY"
@@ -91,6 +91,10 @@ const (
 	// compare-and-swap PUT of backup kinds 3 to 7 whose If-Match or If-None-Match does not hold. The
 	// client fetches that version, merges, reseals and sends it again.
 	CodeBackupConflict Code = "E_BACKUP_CONFLICT"
+	// CodeConflict is 409 (Part C wave 4, protocol/09 § History): the object is in a state the
+	// request cannot move it from, a history request another device holds a live claim on or that is
+	// done or expired. Read it again; nothing changed.
+	CodeConflict Code = "E_CONFLICT"
 	// CodeProvisionalOutsidePairing is protocol/02 § Device sessions item 4:
 	// a provisional session reaching anything but its one pairing group.
 	CodeProvisionalOutsidePairing Code = "E_PROVISIONAL_OUTSIDE_PAIRING"
@@ -166,7 +170,7 @@ func (e *Error) Status() int {
 	case CodeNotFound, CodeKeyPackagesExhausted:
 		return http.StatusNotFound
 	case CodeGroupExists, CodeCommitConflict, CodeRemovePending, CodeCallFull, CodeCallSharersFull, CodeCallNotAlone, CodeGroupClosed, CodeBotDuplicate, CodeNotBotChannel, CodeBotNotMovable,
-		CodeBackupConflict:
+		CodeBackupConflict, CodeConflict:
 		return http.StatusConflict
 	case CodePruned, CodeInviteInvalid, CodeBotKeyStale:
 		return http.StatusGone

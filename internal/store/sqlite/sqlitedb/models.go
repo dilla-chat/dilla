@@ -46,6 +46,7 @@ type BlobRefs struct {
 	Mime           string
 	Created        int64
 	Confirmed      int64
+	HistoryExpires sql.NullInt64
 }
 
 type BlobTombstones struct {
@@ -261,6 +262,14 @@ type BotWebhooks struct {
 	RotatedAt     sql.NullInt64
 }
 
+type ChannelHistoryPolicy struct {
+	ChannelID        id.ID
+	DepthDays        int64
+	DmOptinsRequired int64
+	Updated          int64
+	ByUser           id.ID
+}
+
 type ChannelMembers struct {
 	ChannelID id.ID
 	UserID    id.ID
@@ -374,6 +383,32 @@ type ForkReports struct {
 	Created        int64
 }
 
+type HistoryClaims struct {
+	RequestID      id.ID
+	ChannelID      id.ID
+	ClaimantUser   id.ID
+	ClaimantDevice id.ID
+	Claimed        int64
+	Bytes          int64
+}
+
+type HistoryRequests struct {
+	RequestID       id.ID
+	ChannelID       id.ID
+	GroupID         id.ID
+	JoinerUser      id.ID
+	JoinerDevice    id.ID
+	JoinEpoch       int64
+	MembershipAdded int64
+	Created         int64
+	State           int64
+	ClaimantUser    *id.ID
+	ClaimantDevice  *id.ID
+	ClaimExpires    sql.NullInt64
+	Claimed         sql.NullInt64
+	PartsBytes      sql.NullInt64
+}
+
 type InstanceSettings struct {
 	Key     string
 	Value   []byte
@@ -470,6 +505,8 @@ type MessageFingerprints struct {
 	FrankingTag    []byte
 	RecvTs         int64
 	FrankingKeyID  id.ID
+	UploaderUser   id.ID
+	Class          sql.NullInt64
 }
 
 type MlsAppMessages struct {

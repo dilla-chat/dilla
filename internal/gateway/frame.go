@@ -52,6 +52,13 @@ const (
 	OpMessageCT       Op = 19
 	OpMLSWelcome      Op = 20
 	OpMessageDeleted  Op = 21
+	// OpHistoryWanted is history_wanted (Part C wave 4): [request_id, channel_id, joiner_user,
+	// joiner_device, join_epoch], after the commit that added a newcomer's device to a channel's text
+	// group raised a history request, to the connections of the members who may answer it (those who
+	// hold share_history in a community channel, the other participants of a DM or group DM). It
+	// names no group in element 2 and is never replayed: a sharer that missed it reads
+	// GET /v1/history/requests.
+	OpHistoryWanted Op = 22
 
 	OpMessagePlain Op = 32
 	OpInteraction  Op = 33
@@ -191,6 +198,8 @@ var opSpecs = map[Op]opSpec{
 	OpMessageCT:       {elements: 7, grouped: true, replayable: true},
 	OpMLSWelcome:      {elements: 6, grouped: true, replayable: true},
 	OpMessageDeleted:  {elements: 2, grouped: true, replayable: true},
+	// Server-to-client and never replayed, so a client op 22 is E_FRAME_TYPE at the opcode check.
+	OpHistoryWanted: {elements: 5},
 
 	OpMessagePlain: {elements: 7, replayable: true},
 	OpInteraction:  {elements: 4, replayable: true},

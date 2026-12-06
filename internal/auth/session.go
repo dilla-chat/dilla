@@ -1002,9 +1002,11 @@ func (s *Sessions) currentBotBinding(ctx context.Context, session store.SessionR
 	return binding, true, nil
 }
 
-// WireVersion is the one wire version this instance speaks (Bot v2: wire 6 for people and managed
-// Bots alike; older clients are refused with E_UPGRADE_REQUIRED).
-const WireVersion = 6
+// WireVersion is the one wire version this instance speaks (Part C wave 4: wire 7 for people and
+// managed Bots alike; older clients are refused with E_UPGRADE_REQUIRED). Wire 7 is forced because
+// an alpha.12 core refuses a class-2 (history envelope) messages row, and that refusal stops the
+// whole group syncing.
+const WireVersion = 7
 
 // RecordCapabilities persists a negotiated selection against the exact bearer session hash.
 // The caller must first resolve the bearer; a deleted/revoked row then makes this write fail.

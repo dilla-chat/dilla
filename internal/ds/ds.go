@@ -243,6 +243,29 @@ type Options struct {
 	// channel_group events for Bot channels and the calls the Bot is in). It runs under the group lock,
 	// before the fan-out returns, so it must only queue; nil means nobody is told.
 	OnEpoch func(EpochChange)
+
+	// Joins hears the devices a commit adds to a group (Part C wave 4, task 20: a device that gains a
+	// channel raises a history request). nil means nobody is told. See JoinObserver.
+	Joins JoinObserver
+}
+
+// JoinObserver is told, inside the transaction of every accepted commit, the devices it added to the
+// group: the member rows the commit wrote for devices that held no leaf of the group before it. Both
+// an external commit (a device joining on its own) and a member commit carrying the instance's Adds
+// count; an own-leaf resync does not, since its device already held a leaf. g is the group row the
+// commit was checked against and epoch the epoch it moved the group to. tx is the commit's
+// transaction: an error rolls the commit back and it is refused, so the observer fails closed with
+// it. JoinedTx runs under the group lock and must not take that group's lock or open a transaction.
+type JoinObserver interface {
+	JoinedTx(ctx context.Context, tx store.Repository, g store.GroupRow, epoch uint64, devices []store.MemberRow) error
+}
+
+// JoinCommitObserver is the optional second half of a JoinObserver: after a commit whose JoinedTx
+// was called has committed, the delivery service calls JoinsCommitted with the same group and epoch,
+// on the committer's request goroutine with the group lock still held. A commit that rolled back is
+// never reported. It is where the observer tells anyone about what JoinedTx wrote.
+type JoinCommitObserver interface {
+	JoinsCommitted(ctx context.Context, g store.GroupRow, epoch uint64)
 }
 
 // EpochChange is one committed epoch of a group (Options.OnEpoch).
@@ -270,6 +293,15 @@ type PostPolicy interface {
 // that holds the group fence and will commit the accepted message.
 type TransactionalPostPolicy interface {
 	CheckTx(ctx context.Context, tx store.Repository, g store.GroupRow, userID id.ID, class uint8, now int64) error
+}
+
+// HistoryEnvelopePolicy is the host's rule for a class-2 upload, a history envelope (Part C wave 4,
+// Task 21; protocol/02 § Upload class). Upload asks it, in place of the post rule, inside the
+// upload's transaction, with the uploading session's user and device and the envelope's size in
+// bytes; the rule may write in tx (the claim's measured volume), which commits or rolls back with
+// the message. A PostPolicy that does not implement it takes no class-2 upload (403, fail closed).
+type HistoryEnvelopePolicy interface {
+	CheckHistoryTx(ctx context.Context, tx store.Repository, g store.GroupRow, userID, deviceID id.ID, size uint64, now int64) error
 }
 
 type DS struct {

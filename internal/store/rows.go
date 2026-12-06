@@ -372,7 +372,9 @@ type AppMessageRow struct {
 // FingerprintRow mirrors `message_fingerprints` (Part C wave 1, 053_history_prereqs.sql): the six
 // values a message is checked against, (Seq, Epoch, UploaderDevice, CommitmentC, FrankingTag,
 // RecvTS), with the channel the row goes with and the franking key the tag was made under. It
-// outlives the ciphertext and carries no content.
+// outlives the ciphertext and carries no content. Part C wave 4 (Task 21, ruling R78): UploaderUser
+// is the uploading session's user, written with the row (the all-zero id for a row backfilled after
+// its device was gone), and Class the upload's class (nil for a row written before Task 21).
 type FingerprintRow struct {
 	GroupID        id.ID
 	Seq            uint64
@@ -383,6 +385,8 @@ type FingerprintRow struct {
 	FrankingTag    []byte
 	RecvTS         int64
 	FrankingKeyID  id.ID
+	UploaderUser   id.ID
+	Class          *uint8
 }
 
 // CursorRow mirrors `device_cursors`.

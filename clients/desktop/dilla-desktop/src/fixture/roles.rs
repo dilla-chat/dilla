@@ -54,6 +54,7 @@ pub(super) fn bit_of(name: &str) -> Option<u32> {
         "manage_nicknames" => perm::MANAGE_NICKNAMES,
         "moderate_members" => perm::MODERATE_MEMBERS,
         "control_music" => perm::CONTROL_MUSIC,
+        "share_history" => perm::SHARE_HISTORY,
         _ => return None,
     })
 }

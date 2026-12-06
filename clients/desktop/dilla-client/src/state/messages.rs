@@ -77,6 +77,22 @@ pub enum Provenance {
     Shared { by: Option<UserId> },
 }
 
+/// The reason the core gives a history gap row (protocol/06 § History bundle): fingerprinted rows of the instance that
+/// the shared bundle did not carry, shown as one row at the gap's newest seq.
+pub const HISTORY_GAP: &str = "E_HISTORY_GAP";
+
+/// Part C wave 4, Task 26: a newcomer's import of the history a member shared with it, per channel
+/// ([`crate::features::history::receive`]). Codes and counts only: what the UI renders (Task 29 owns the labels).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharedImport {
+    /// The bundle's parts are downloading: `done` of `total`.
+    Importing { done: u32, total: u32 },
+    /// Imported: the rows stored and the gaps left in the shared range.
+    Done { imported: u64, gaps: u32 },
+    /// Stopped, with its outcome code ([`crate::features::history::receive::Outcome::code`]).
+    Failed(&'static str),
+}
+
 /// `TimelineItem`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct TimelineItem {
@@ -107,6 +123,21 @@ pub struct TimelineItem {
     pub actions: Vec<PendingAction>,
     /// Ruling R56: where a stored row came from; `Live` for an outbox item.
     pub provenance: Provenance,
+}
+
+impl TimelineItem {
+    /// A history gap row: earlier messages the instance fingerprinted that the shared bundle did not carry.
+    pub fn is_history_gap(&self) -> bool {
+        self.state == TimelineItemState::CannotRead && self.reason == HISTORY_GAP
+    }
+
+    /// The member who shared this row (ruling R79: the type 7's authenticated sender); `None` for any other row.
+    pub fn shared_by(&self) -> Option<UserId> {
+        match self.provenance {
+            Provenance::Shared { by } if !self.is_history_gap() => by,
+            _ => None,
+        }
+    }
 }
 
 /// `TimelineState`.
@@ -370,7 +401,9 @@ pub(crate) fn decode_outbox(raw: &[u8]) -> Result<Vec<OutboxRow>, DecodeError> {
             let a = arr(row, 8)?;
             let state = u53(&a[1])?;
             let kind = u53(&a[5])?;
-            if state > 2 || kind > 6 {
+            // Types 7 and 8 (a history envelope, a DM's opt-in) are queued like any other row; `build_timeline` makes
+            // a bubble of type 0 only.
+            if state > 2 || kind > 8 {
                 return Err(DecodeError("outbox state or type"));
             }
             Ok(OutboxRow {
@@ -635,6 +668,45 @@ mod tests {
         }
     }
 
+    /// Task 26: a shared row names its sharer; the core's gap row (status 1, `E_HISTORY_GAP`, no sender, no msg id, no
+    /// type, provenance 2 with no sharer) is one unreadable item that says it is a gap and names nobody.
+    #[test]
+    fn a_gap_row_is_a_gap_and_a_shared_row_names_its_sharer() {
+        let shared = wire_row(
+            3,
+            vec![Value::Null, Value::Uint(2), Value::Bytes(vec![7; 16])],
+        );
+        let Value::Array(mut gap) = wire_row(5, vec![Value::Null, Value::Uint(2), Value::Null])
+        else {
+            unreachable!()
+        };
+        gap[3] = Value::Uint(1);
+        gap[4] = Value::Text(HISTORY_GAP.into());
+        gap[5] = Value::Null;
+        gap[6] = Value::Bytes(vec![0; 16]);
+        gap[9] = Value::Null;
+        gap[10] = Value::Null;
+        gap[11] = Value::Text(String::new());
+        let rows = Value::Array(vec![shared, Value::Array(gap)]);
+        let rows = decode_timeline(&rows.encode()).expect("decodes");
+        let t = build_timeline(
+            ChannelId([9; 16]),
+            ChannelGroupState::Active,
+            &rows,
+            &[],
+            [1; 16],
+            [1; 16],
+            100,
+        );
+        assert_eq!(t.items.len(), 2);
+        assert!(!t.items[0].is_history_gap());
+        assert_eq!(t.items[0].shared_by(), Some(UserId([7; 16])));
+        assert!(t.items[1].is_history_gap());
+        assert_eq!(t.items[1].shared_by(), None);
+        assert_eq!(t.items[1].key, "s5");
+        assert!(t.items[1].body.is_empty());
+    }
+
     fn queued(msg: u8, body: &str) -> OutboxRow {
         OutboxRow {
             msg_id: [msg; 16],
@@ -852,6 +924,69 @@ mod tests {
             ),
             (5, true, "E_FORBIDDEN")
         );
+    }
+
+    /// Part C wave 4: a queued history envelope (type 7) or DM opt-in (type 8), pending or failed, is never a bubble and
+    /// never a pending action on a message: the core's `outbox()` still lists it, as the sender drains through it.
+    #[test]
+    fn a_queued_history_row_is_never_a_bubble() {
+        let ch = ChannelId([9; 16]);
+        let me = [1; 16];
+        let row = |msg: u8, kind: u8, body: &str, state: u8| OutboxRow {
+            kind,
+            state,
+            ..queued(msg, body)
+        };
+        let t = build_timeline(
+            ch,
+            ChannelGroupState::Active,
+            &[stored(1, 1, Some(5), "hi")],
+            &[
+                row(7, 7, "v1 history", 0),
+                row(8, 8, "on", 0),
+                row(9, 8, "off", 2),
+                queued(10, "mine"),
+            ],
+            me,
+            me,
+            100,
+        );
+        assert_eq!(t.bodies(), ["hi", "mine"]);
+        assert!(t.items.iter().all(|i| i.actions.is_empty()));
+    }
+
+    /// Part C wave 4 (Task 28): the core's outbox (`[msg_id, state, error, created, body, type, reply_to, parts]`)
+    /// holds a queued type 7 or 8 beside the texts. It still decodes, so the timeline still follows the texts queued
+    /// after it, and only the texts become bubbles; a type above 8 is still refused.
+    #[test]
+    fn an_outbox_holding_history_rows_decodes_and_shows_only_the_texts() {
+        let row = |msg: u8, kind: u64, body: &str| {
+            Value::Array(vec![
+                Value::Bytes(vec![msg; 16]),
+                Value::Uint(0),
+                Value::Text(String::new()),
+                Value::Uint(100),
+                Value::Text(body.into()),
+                Value::Uint(kind),
+                Value::Null,
+                Value::Array(Vec::new()),
+            ])
+        };
+        let raw = Value::Array(vec![row(7, 7, "v1"), row(8, 8, "on"), row(9, 0, "after")]).encode();
+        let outbox = decode_outbox(&raw).expect("an outbox with history rows decodes");
+        assert_eq!(outbox.iter().map(|r| r.kind).collect::<Vec<_>>(), [7, 8, 0]);
+        let me = [1; 16];
+        let t = build_timeline(
+            ChannelId([9; 16]),
+            ChannelGroupState::Active,
+            &[],
+            &outbox,
+            me,
+            me,
+            100,
+        );
+        assert_eq!(t.bodies(), ["after"]);
+        assert!(decode_outbox(&Value::Array(vec![row(1, 9, "x")]).encode()).is_err());
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2351] = [
+pub static STRINGS: [(&str, &str); 2367] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -901,6 +901,20 @@ pub static STRINGS: [(&str, &str); 2351] = [
     ("gif.settings.title", "GIFs (Giphy)"),
     ("gif.unavailable", "GIFs aren't available here"),
     ("gif.untitled", "gif"),
+    ("history.attachmentExpired", "This file is no longer available."),
+    ("history.dmOptIn", "Share this conversation’s history with people added later"),
+    ("history.dmOptIn.hint", "History is shared only if everyone here turns this on."),
+    ("history.gap", "Some earlier messages weren’t shared"),
+    ("history.loading", "Getting earlier messages…"),
+    ("history.optInOff", "{name} turned off sharing history"),
+    ("history.optInOn", "{name} turned on sharing history"),
+    ("history.setting", "History for new members"),
+    ("history.setting.30", "Last 30 days"),
+    ("history.setting.7", "Last 7 days"),
+    ("history.setting.all", "All"),
+    ("history.setting.hint", "New members see this much history, checked against the server’s fingerprints."),
+    ("history.setting.off", "Off"),
+    ("history.sharedBy", "Shared by {name}"),
     ("home.empty.body", "Direct messages stay between you and the people in them."),
     ("home.empty.title", "Pick a conversation or start one"),
     ("home.tab", "Home"),
@@ -1239,7 +1253,7 @@ pub static STRINGS: [(&str, &str); 2351] = [
     ("perm.group.text", "Text"),
     ("perm.group.voice", "Voice"),
     ("perm.history", "Read message history"),
-    ("perm.history.hint", "Open the files sent in a channel. Messages sent before someone joins a channel are never shown to them, whatever their roles."),
+    ("perm.history.hint", "Open the files sent in a channel. Messages from before someone joined reach them only if a member’s device shares them, within the channel’s history setting."),
     ("perm.inherit", "Default"),
     ("perm.invite", "Create invites"),
     ("perm.invite.hint", "Make invite links to the server."),
@@ -1272,6 +1286,8 @@ pub static STRINGS: [(&str, &str); 2351] = [
     ("perm.screen.hint", "Share a screen or a tab in calls."),
     ("perm.send", "Send messages"),
     ("perm.send.hint", "Post in text channels"),
+    ("perm.shareHistory", "Share history"),
+    ("perm.shareHistory.hint", "Their devices can send a channel’s history to new members."),
     ("perm.slowmode", "Bypass slow mode"),
     ("perm.slowmode.hint", "Send without waiting in channels with slow mode."),
     ("perm.speak", "Speak"),

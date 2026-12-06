@@ -133,7 +133,7 @@ func seedKeyedSession(t *testing.T, d api.Deps) (store.UserRow, store.DeviceRow,
 	if err != nil {
 		t.Fatalf("Establish: %v", err)
 	}
-	if err := d.Repo.SetSessionVersions(ctx, auth.TokenHash(tok.Token), 6, 1, 1); err != nil {
+	if err := d.Repo.SetSessionVersions(ctx, auth.TokenHash(tok.Token), 7, 1, 1); err != nil {
 		t.Fatal(err)
 	}
 	return u, dev, priv, tok.Token
@@ -241,7 +241,7 @@ func newCatalogFixtureOn(t *testing.T, repo store.Repository, wire func(*api.Dep
 	if err := repo.CreateSession(ctx, store.SessionRow{TokenHash: auth.TokenHash(f.botTok), DeviceID: f.botDevice, UserID: f.botUser, Scope: uint8(auth.ScopeEnrolled), Created: now, Expires: now + 3600, IdleExpires: now + 3600}); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.SetSessionVersions(ctx, auth.TokenHash(f.botTok), 6, 1, 1); err != nil {
+	if err := repo.SetSessionVersions(ctx, auth.TokenHash(f.botTok), 7, 1, 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.CreateBotSessionBinding(ctx, store.BotSessionBindingRow{TokenHash: auth.TokenHash(f.botTok), InstallationID: installation, UserID: f.botUser, DeviceID: f.botDevice, Created: now}); err != nil {

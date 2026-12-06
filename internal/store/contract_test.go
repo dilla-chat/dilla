@@ -136,6 +136,8 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			"TombstoneAppMessage",
 			// Part C wave 1: the fingerprint rows kept past the ciphertext until the channel goes.
 			"DeleteChannelFingerprints", "ListFingerprints", "PutFingerprint",
+			// Part C wave 4 Task 21: what the history fingerprint route serves.
+			"ListHistoryFingerprints",
 		}},
 		{"Cursors", reflect.TypeOf((*store.Cursors)(nil)).Elem(), []string{
 			"GetCursor", "MinCursor", "PutCursor",
@@ -154,6 +156,8 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			// §4.1 plus two more, reached through the embedded Channels: P2-D8's
 			// one-statement community tombstone and per-channel sequencer.
 			"DeleteChannelsOfCommunity", "NextChannelSeq",
+			// Part C wave 4 task 19: a channel's history policy, reached through the embedded Channels.
+			"GetChannelHistoryPolicy", "SetChannelHistoryPolicy",
 			// §4.1 plus P2-D9's two deletes (task 3), reached through the embedded
 			// Communities (DeleteRole) and Overwrites (DeleteOverwrite).
 			"DeleteOverwrite", "DeleteRole",
@@ -208,6 +212,20 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			"GetVoiceModeration", "ListVoiceModeration", "ListVoiceModerationEvents", "PutVoiceModeration",
 			"PutVoiceModerationEvent",
 		}},
+		// Part C wave 4 task 20: the history requests, and the membership time a request belongs to.
+		{"HistoryRequests", reflect.TypeOf((*store.HistoryRequests)(nil)).Elem(), []string{
+			"ClaimHistoryRequest", "CountLiveHistoryClaims", "ExpireHistoryRequest", "ExpireHistoryRequests",
+			"FinishHistoryRequest", "GetChannelMemberAdded", "GetHistoryRequest", "HistoryShareUsage",
+			"ListJoinHistoryRequests", "ListOpenHistoryRequests", "ListPendingHistoryRequests", "PutHistoryRequest",
+			"LockHistoryChannel", "PutHistoryClaim", "PruneHistoryClaims", "CountMembershipHistoryRequests",
+			"ExpireChannelHistoryRequests",
+			"ReopenLapsedHistoryClaims",
+			// Task 21: the measured bytes of a claim, a device's live claim, and the history blobs.
+			"ChargeHistoryClaim", "GetLiveHistoryClaim", "PutHistoryBlobRef", "GetBlobRefHistoryExpires",
+			"ListExpiredHistoryBlobRefs",
+			// Final review I1: a part PUT again under a later claim, and a lapsed claim's parts.
+			"RenewHistoryBlobRef", "ListLapsedHistoryBlobRefs", "HistoryBlobRefLapsed",
+		}},
 		{"ManualWarningActions", reflect.TypeOf((*store.ManualWarningActions)(nil)).Elem(), []string{
 			"GetManualWarningAction", "PutManualWarningAction",
 		}},
@@ -234,6 +252,8 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 		{"Channels", reflect.TypeOf((*store.Channels)(nil)).Elem(), []string{
 			"CreateChannel", "DeleteChannel", "DeleteChannelsOfCommunity", "GetChannel",
 			"ListChannels", "NextChannelSeq", "UpdateChannel",
+			// Part C wave 4 (00061_history_requests.sql): a channel's history policy.
+			"GetChannelHistoryPolicy", "SetChannelHistoryPolicy",
 		}},
 		// Communities is the slice of Structure Plan 2 task 1's tables support; it
 		// is what Repository embeds until the rest of Structure exists (P2-D23).
@@ -391,6 +411,8 @@ func TestRepositoryEmbedsOnlyThe1aSubInterfaces(t *testing.T) {
 		reflect.TypeOf((*store.BotV2)(nil)).Elem(),
 		// Batch 4: 00059_voice_moderation.sql.
 		reflect.TypeOf((*store.VoiceModeration)(nil)).Elem(),
+		// Part C wave 4 task 20: 00061_history_requests.sql.
+		reflect.TypeOf((*store.HistoryRequests)(nil)).Elem(),
 	} {
 		for i := range embedded.NumMethod() {
 			want = append(want, embedded.Method(i).Name)
@@ -453,6 +475,9 @@ func TestDeferredRowTypesAreDeclared(t *testing.T) {
 		// Part C wave 1: 00060_history_prereqs.sql.
 		"BackupIndexRow":    store.BackupIndexRow{},
 		"BackupIndexCursor": store.BackupIndexCursor{},
+		// Part C wave 4 task 20: 00061_history_requests.sql.
+		"HistoryRequestRow": store.HistoryRequestRow{},
+		"HistoryShareUsage": store.HistoryShareUsage{},
 	}
 	for name, v := range rows {
 		if k := reflect.TypeOf(v).Kind(); k != reflect.Struct {

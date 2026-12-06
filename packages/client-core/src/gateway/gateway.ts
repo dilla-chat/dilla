@@ -60,8 +60,8 @@ export const CLIENT_CLOSE = {
 } as const;
 
 const DEFAULT_MAX_FRAME_BYTES = 131584;
-/** Bot v2: wire 6 is the only wire this client speaks. */
-const WIRE_PREFERENCE = [6n] as const;
+/** Part C wave 4: wire 7 is the only wire this client speaks. */
+const WIRE_PREFERENCE = [7n] as const;
 const UPGRADE_REQUIRED = 'E_UPGRADE_REQUIRED';
 type TimerName = 'reconnectTimer' | 'handshakeTimer' | 'heartbeatTimer' | 'ackTimer';
 type HelloInfo = Pick<ReadyInfo, 'heartbeatMs' | 'maxFrameBytes' | 'backoffMs' | 'backoffJitterMs'> & {

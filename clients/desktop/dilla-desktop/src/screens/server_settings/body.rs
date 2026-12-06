@@ -267,6 +267,9 @@ pub struct Body {
     edit_topic: Entity<InputState>,
     edit_parent: String,
     edit_slow: String,
+    /// Part C wave 4: the "History for new members" choice (a depth in days, -1 all); empty while the channel's own is
+    /// shown as read ([`dilla_client::state::server_admin::ServerAdminState::history`]).
+    edit_history: String,
     category_name: Entity<InputState>,
     typed: Entity<InputState>,
     transfer_to: Option<UserId>,
@@ -432,6 +435,7 @@ impl Body {
             edit_topic,
             edit_parent: "top".into(),
             edit_slow: "0".into(),
+            edit_history: String::new(),
             category_name,
             typed,
             transfer_to: None,
@@ -1064,6 +1068,7 @@ impl Body {
             _ => "top".into(),
         };
         self.edit_slow = c.slowmode.to_string();
+        self.edit_history.clear();
         self.dialogue_error = None;
         self.dialogue_busy = false;
         self.perm_added.clear();
@@ -1076,6 +1081,12 @@ impl Body {
             self.run(reply, window, cx, |this, result, _, cx| {
                 this.access_read(result, cx)
             });
+            // Part C wave 4: the channel's history depth, read each time the editor opens (the setting shows once read;
+            // a failed read leaves it out). The read needs only view_channel; the setting shows to who manages channels.
+            if c.kind == 0 {
+                let reply = client.server_admin().load_history_policy(channel);
+                self.run(reply, window, cx, |_, _, _, cx| cx.notify());
+            }
         }
         cx.notify();
     }
@@ -1184,7 +1195,11 @@ impl Body {
         let slowmode = (kind == 0 && self.edit_slow != c.slowmode.to_string())
             .then(|| self.edit_slow.parse::<u32>().ok())
             .flatten();
-        if name.is_none() && topic.is_none() && parent == Parent::Keep && slowmode.is_none() {
+        // Part C wave 4: the history setting, when it was offered and moved off the channel's own depth.
+        let history = self.history_change(&c);
+        let fields =
+            name.is_some() || topic.is_some() || parent != Parent::Keep || slowmode.is_some();
+        if !fields && history.is_none() {
             self.dialogue = Dialogue::None;
             cx.notify();
             return;
@@ -1194,35 +1209,51 @@ impl Body {
         };
         self.dialogue_busy = true;
         self.dialogue_error = None;
-        let reply = client.server_admin().update_channel(
-            channel,
-            name.as_deref(),
-            topic.as_deref(),
-            parent,
-            slowmode,
-        );
-        self.run(reply, window, cx, |this, result, _, cx| {
-            this.dialogue_busy = false;
-            match result {
-                Ok(()) => this.dialogue = Dialogue::None,
-                Err(e) => {
-                    this.dialogue_error = Some(
-                        if e.forbidden() {
-                            t("admin.channel.error.forbidden").to_owned()
-                        } else if e.status_is(404) {
-                            t("admin.channel.error.gone").to_owned()
-                        } else if e.refused() {
-                            t("admin.channel.error.refused").to_owned()
-                        } else {
-                            tf("admin.channel.error.other", &[("code", &e.code)])
-                        }
-                        .into(),
-                    );
-                }
-            }
-            cx.notify();
+        let admin = client.server_admin();
+        let update = fields.then(|| {
+            admin.update_channel(channel, name.as_deref(), topic.as_deref(), parent, slowmode)
         });
+        // The fields first, then the history depth (its own request), so a refused rename sends no depth.
+        cx.spawn_in(window, async move |this, cx| {
+            let mut result = Ok(());
+            if let Some(update) = update {
+                result = update.wait().await;
+            }
+            if let (Ok(()), Some(depth)) = (&result, history) {
+                result = admin.set_history_policy(channel, depth).wait().await;
+            }
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.dialogue_busy = false;
+                match result {
+                    Ok(()) => this.dialogue = Dialogue::None,
+                    Err(e) => this.dialogue_error = Some(edit_failure(&e).into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
+    }
+
+    /// The history depth to save for `c`: the editor's choice when the setting is offered, the channel's own depth is
+    /// read, and the choice differs from it.
+    fn history_change(&self, c: &Channel) -> Option<i64> {
+        if !model::can_set_history(c, &self.access()) {
+            return None;
+        }
+        let base = *self.state.server_admin.history.get(&c.id)?;
+        let chosen = self.edit_history.parse::<i64>().ok()?;
+        (chosen != base).then_some(chosen)
+    }
+
+    /// The history setting's value as the editor shows it: the choice, else the channel's own depth once read.
+    pub(super) fn history_value(&self, c: &Channel) -> Option<String> {
+        let base = self.state.server_admin.history.get(&c.id)?;
+        Some(if self.edit_history.is_empty() {
+            base.to_string()
+        } else {
+            self.edit_history.clone()
+        })
     }
 
     fn delete_channel(&mut self, channel: ChannelId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1645,6 +1676,19 @@ fn dialogue_failure(e: &AdminError, otherwise: impl FnOnce() -> String) -> Strin
         failure_text(&e.code)
     } else {
         otherwise()
+    }
+}
+
+/// ChannelEditFlow.tsx `submit`'s refusal, for the fields and the history depth alike.
+fn edit_failure(e: &AdminError) -> String {
+    if e.forbidden() {
+        t("admin.channel.error.forbidden").to_owned()
+    } else if e.status_is(404) {
+        t("admin.channel.error.gone").to_owned()
+    } else if e.refused() {
+        t("admin.channel.error.refused").to_owned()
+    } else {
+        tf("admin.channel.error.other", &[("code", &e.code)])
     }
 }
 

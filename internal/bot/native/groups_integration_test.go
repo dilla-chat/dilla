@@ -237,6 +237,27 @@ func TestCompiledHelperWithRealRustPeerExternalJoinTrustAndJournal(t *testing.T)
 		t.Fatalf("journal after ack: %#v %v", remaining, err)
 	}
 
+	// Part C wave 4 (Task 22b): a history envelope (type 7, class 2) and an opt-in (type 8, class 1) from the
+	// trusted peer, then a post. The Bot applies all three, stays usable, and journals only the post.
+	response = exchangePeerFixture(t, fixtureDir, mustCBOR(t, []any{uint64(4), mustBytesCBOR(t, nil)}))
+	if err = cborx.Unmarshal(response, &delivery); err != nil || len(delivery) != 4 {
+		t.Fatalf("peer history delivery shape: %v", err)
+	}
+	var historyRows [][]any
+	if err = cborx.Unmarshal(delivery[1].([]byte), &historyRows); err != nil || len(historyRows) != 3 || len(historyRows[0]) != 9 || historyRows[0][8] != uint64(2) {
+		t.Fatalf("peer history rows: %d %v", len(historyRows), err)
+	}
+	if _, err = c.ApplyGroup(ctx, group, delivery[0].([]byte), delivery[1].([]byte), delivery[2].(uint64)); err != nil || !c.Usable() {
+		t.Fatalf("apply a history envelope, an opt-in and a post: usable=%v err=%v", c.Usable(), err)
+	}
+	afterHistory, err := c.ReadGroupEvents(ctx, page.Next, 10)
+	if err != nil || len(afterHistory.Events) != 1 || afterHistory.Events[0].EnvelopeType != 0 || afterHistory.Events[0].Body == nil || *afterHistory.Events[0].Body != "native peer message three" {
+		t.Fatalf("journal after a history envelope and an opt-in: events=%d err=%v", len(afterHistory.Events), err)
+	}
+	if err = c.AcknowledgeGroupEvents(ctx, afterHistory.Next); err != nil {
+		t.Fatalf("ack the post after history: %v", err)
+	}
+
 	// Publish one real helper KeyPackage to a second Rust peer and apply its MLS Welcome.
 	kpIntent := protocol.KeyPackageIntent{OperationID: fillID(0x58), Count: 1, ExpectedGeneration: 0}
 	kp, err := c.KeyPackageIntent(ctx, kpIntent)

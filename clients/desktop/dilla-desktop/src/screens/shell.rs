@@ -1835,7 +1835,7 @@ impl Render for ShellView {
         #[cfg(feature = "automation")]
         let sidebar = sidebar.child(crate::automation::bounds_probe("shell-sidebar"));
 
-        // The log wraps its bodies to its own width: the window less the rail, the sidebar and a column aside.
+        // The log wraps its bodies to its own width: the window less the rail, the sidebar and the aside.
         // The members aside reads the slot context the shell holds (its hook takes none of its own; Task 14).
         crate::screens::members::sync(window.window_handle().window_id(), &ctx, cx);
         // Shell.tsx `channelAside`: a voice channel's stage (and the AFK page) has no aside beside it.
@@ -1844,8 +1844,10 @@ impl Render for ShellView {
         } else {
             slots::aside(self.route(), window, cx)
         };
-        // `.d-app-shell__aside`: the pane's width is its content's; its 1px border-left is outside it.
-        let aside_width = if aside.is_some() && column {
+        // `.d-app-shell__aside`: the pane's width is its content's; its 1px border-left is outside it. The shell draws the
+        // aside as a column beside main at every width (no guest draws an overlay of its own under 64rem), so the log is
+        // narrower by it at every width too (Jonas 2026-12-06: under 64rem the rows ran under the members pane).
+        let aside_width = if aside.is_some() {
             panes.aside + HAIRLINE_W
         } else {
             0.0
@@ -2200,7 +2202,8 @@ impl Render for ShellView {
             .relative()
             .child(crate::automation::bounds_probe("shell-main"));
 
-        // The aside is a column from 64rem of window; narrower it is the slot guest's own overlay.
+        // The aside is a column beside main at every width; from 64rem of window it also takes a splitter and counts in the
+        // panes' clamps.
         let aside_column = aside.map(|a| {
             div()
                 .id("shell-aside")

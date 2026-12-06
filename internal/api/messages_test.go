@@ -449,7 +449,7 @@ func (h *groupsAPI) listen(t *testing.T, token string) func() []cbor.RawMessage 
 		t.Fatalf("first frame op %d, want hello", op)
 	}
 	identify, err := gateway.Encode(gateway.Frame{Op: gateway.OpIdentify,
-		Payload: cborx.Raw(mustCBOR(t, []any{"", uint64(6), uint64(1), uint64(1), uint64(0)}))}, 1)
+		Payload: cborx.Raw(mustCBOR(t, []any{"", uint64(7), uint64(1), uint64(1), uint64(0)}))}, 1)
 	if err != nil {
 		t.Fatalf("encode identify: %v", err)
 	}
@@ -540,6 +540,49 @@ func TestAnUploadCarriesItsClassToTheRowAndTheFrame(t *testing.T) {
 	}
 }
 
+// historyPostPolicy is fakePostPolicy that also takes every class-2 upload.
+type historyPostPolicy struct{ fakePostPolicy }
+
+func (*historyPostPolicy) CheckHistoryTx(context.Context, store.Repository, store.GroupRow, id.ID, id.ID, uint64, int64) error {
+	return nil
+}
+
+// A history envelope (class 2) is a background share the person never performed, so it does not
+// count as activity: AfterUpload, the AFK hook, runs for a post (class 0) and anything else (class
+// 1) but not for class 2 (Part C wave 4 final review M1).
+func TestAHistoryEnvelopeIsNotActivity(t *testing.T) {
+	h := newGroupsAPIWith(t, func(store.Repository) ds.Channels { return openChannels{} }, &historyPostPolicy{})
+	h.mustCreate(t)
+	member := h.memberToken(t)
+	var mu sync.Mutex
+	var active []id.ID
+	bare := server.NewMux()
+	(&api.Messages{DS: h.ds, AfterUpload: func(_ context.Context, user, _ id.ID) {
+		mu.Lock()
+		defer mu.Unlock()
+		active = append(active, user)
+	}}).Register(bare, h.deps.Sessions)
+	mux := sockettest.NewBridge(bare, bare, api.NewSocketDispatcher(bare, api.SocketDispatchOptions{Clock: h.deps.Clock}),
+		h.deps.Repo, h.deps.Clock.Now)
+	for _, c := range []struct {
+		class uint64
+		hook  int
+	}{{2, 0}, {0, 1}, {1, 2}} {
+		epoch := h.groupEpoch(t)
+		res := doOn(t, mux, http.MethodPost, "/v1/groups/"+h.groupID.String()+"/message", member,
+			mustCBOR(t, []any{epoch, apiPrivateMessage(t, epoch, 64), c.class}))
+		if res.Code != http.StatusOK {
+			t.Fatalf("class %d: status = %d, want 200: %s", c.class, res.Code, res.Body.String())
+		}
+		mu.Lock()
+		got := len(active)
+		mu.Unlock()
+		if got != c.hook {
+			t.Fatalf("after a class %d upload the AFK hook ran %d times, want %d", c.class, got, c.hook)
+		}
+	}
+}
+
 // web3.8 S1: a two-element body (the legacy upload web3.7 accepted, R28 there) is refused with
 // 400 E_INVALID_REQUEST before the policy is asked, and nothing is stored. The control is the same
 // body plus class 0 from the same member, which is accepted.
@@ -614,7 +657,7 @@ func TestAnUploadOfAnyOtherShapeIsRefused(t *testing.T) {
 	}{
 		{"one element", []any{epoch}, ""},
 		{"four elements", []any{epoch, pm, uint64(0), uint64(0)}, ""},
-		{"class 2", []any{epoch, pm, uint64(2)}, "class must be 0 or 1"},
+		{"class 3", []any{epoch, pm, uint64(3)}, "class must be 0, 1 or 2"},
 		{"a text class", []any{epoch, pm, "0"}, ""},
 		// SB1 fix round 1: the wire is uint 0 or 1; a null third element is not a legacy upload.
 		{"a null class", []any{epoch, pm, nil}, ""},
@@ -632,6 +675,14 @@ func TestAnUploadOfAnyOtherShapeIsRefused(t *testing.T) {
 	}
 	if got := policy.take(); len(got) != 0 {
 		t.Fatalf("a refused shape reached the policy %d times", len(got))
+	}
+	// Class 2 (a history envelope, Part C wave 4 Task 21) passes the route; a delivery service whose
+	// post policy has no history rule refuses it, fail closed, and never asks the post rule.
+	if res := h.post(t, member, []any{epoch, pm, uint64(2)}); res.Code != http.StatusForbidden || errorCode(t, res) != "E_FORBIDDEN" {
+		t.Fatalf("class 2 without a history rule: %d %s, want 403 E_FORBIDDEN", res.Code, res.Body.String())
+	}
+	if got := policy.take(); len(got) != 0 {
+		t.Fatalf("class 2 reached the post rule %d times", len(got))
 	}
 	// Control: the well-formed three-element body is accepted.
 	if res := h.post(t, member, []any{epoch, pm, uint64(0)}); res.Code != http.StatusOK {

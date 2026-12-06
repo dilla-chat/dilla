@@ -183,7 +183,7 @@ fn stage(
     Ok(stored)
 }
 
-fn ready_record(u: &UnitScope<'_>) -> Result<IdentityRecord, ClientError> {
+pub(super) fn ready_record(u: &UnitScope<'_>) -> Result<IdentityRecord, ClientError> {
     let (identity, signup, enrol) = u.with_conn(load_phase)?;
     ready(decode_phase(identity, signup, enrol)?)
 }
@@ -335,7 +335,41 @@ struct Row {
     entry: Zeroizing<Vec<u8>>,
 }
 
-fn blob16(v: Option<Vec<u8>>) -> Result<Option<[u8; 16]>, ()> {
+/// The fields of one entry of the `protocol/06` § Archive layout, which the history bundle
+/// (`history.rs`, protocol/06 § History bundle) carries too.
+pub(super) struct EntryFields<'a> {
+    pub group_id: &'a [u8; 16],
+    pub channel_id: &'a [u8; 16],
+    pub epoch: u64,
+    pub seq: u64,
+    pub sender_user: Option<&'a [u8; 16]>,
+    pub sender_device: &'a [u8; 16],
+    pub recv_ts: u64,
+    /// The envelope, or `None` on a deletion entry (the archive's alone).
+    pub envelope: Option<&'a [u8]>,
+    pub provenance: u64,
+    pub shared_by: Option<&'a [u8; 16]>,
+}
+
+/// `[group_id, channel_id, epoch, seq, sender_user, sender_device, recv_ts, envelope, provenance,
+/// shared_by]`: the one entry encoder of the archive chunk and the history bundle.
+pub(super) fn encode_entry(f: &EntryFields<'_>) -> Zeroizing<Vec<u8>> {
+    let mut e = Encoder::with_capacity(f.envelope.map_or(0, <[u8]>::len) + 128);
+    e.array(10)
+        .bytes(f.group_id)
+        .bytes(f.channel_id)
+        .uint(f.epoch)
+        .uint(f.seq)
+        .opt_bytes(f.sender_user.map(<[u8; 16]>::as_slice))
+        .bytes(f.sender_device)
+        .uint(f.recv_ts)
+        .opt_bytes(f.envelope)
+        .uint(f.provenance)
+        .opt_bytes(f.shared_by.map(<[u8; 16]>::as_slice));
+    Zeroizing::new(e.into_vec())
+}
+
+pub(super) fn blob16(v: Option<Vec<u8>>) -> Result<Option<[u8; 16]>, ()> {
     v.map(|b| <[u8; 16]>::try_from(b.as_slice()).map_err(|_| ()))
         .transpose()
 }
@@ -345,7 +379,9 @@ fn blob16(v: Option<Vec<u8>>) -> Result<Option<[u8; 16]>, ()> {
 /// entries, and the deleted rows (status 2, any provenance) as deletion entries, whose envelope
 /// is null (ruling R55). A deletion entry keeps the row's sender fields as stored (its
 /// `sender_user` may be null) and its original provenance: a restored row's (1) was live in the
-/// archive, so it goes as 0.
+/// archive, so it goes as 0. A history envelope or opt-in (types 7 and 8, Part C wave 4) is never
+/// a content entry: the one carries a bundle key for another device that expires in 30 days, the
+/// other an opt-in only its live copy may stand for (`history_opt_ins`).
 fn take_rows(c: &rusqlite::Connection, limit: usize) -> Result<Vec<Row>, ClientError> {
     let mut stmt = c
         .prepare(
@@ -353,7 +389,7 @@ fn take_rows(c: &rusqlite::Connection, limit: usize) -> Result<Vec<Row>, ClientE
              m.recv_ts, m.envelope, m.provenance, m.shared_by, m.provenance FROM app_messages m \
              JOIN app_groups g ON g.group_id = m.group_id \
              WHERE m.archived = 0 AND m.status = 0 AND m.envelope IS NOT NULL \
-             AND m.provenance IN (0, 2) AND m.sender_user IS NOT NULL \
+             AND m.provenance IN (0, 2) AND m.sender_user IS NOT NULL AND m.type NOT IN (7, 8) \
              UNION ALL \
              SELECT m.group_id, g.target_id, m.epoch, m.seq, m.sender_user, m.sender_device, \
              m.recv_ts, NULL, CASE m.provenance WHEN 2 THEN 2 ELSE 0 END, \
@@ -387,19 +423,18 @@ fn take_rows(c: &rusqlite::Connection, limit: usize) -> Result<Vec<Row>, ClientE
         if (provenance == 2) != shared_by.is_some() {
             return Err(broken());
         }
-        let mut e = Encoder::with_capacity(envelope.as_ref().map_or(0, |v| v.len()) + 128);
-        e.array(10)
-            .bytes(&group_id)
-            .bytes(&channel_id)
-            .uint(epoch)
-            .uint(seq)
-            .opt_bytes(sender_user.as_ref().map(<[u8; 16]>::as_slice))
-            .bytes(&sender_device)
-            .uint(recv_ts)
-            .opt_bytes(envelope.as_ref().map(|v| v.as_slice()))
-            .uint(provenance)
-            .opt_bytes(shared_by.as_ref().map(<[u8; 16]>::as_slice));
-        let entry = Zeroizing::new(e.into_vec());
+        let entry = encode_entry(&EntryFields {
+            group_id: &group_id,
+            channel_id: &channel_id,
+            epoch,
+            seq,
+            sender_user: sender_user.as_ref(),
+            sender_device: &sender_device,
+            recv_ts,
+            envelope: envelope.as_ref().map(|v| v.as_slice()),
+            provenance,
+            shared_by: shared_by.as_ref(),
+        });
         // A first entry past a small budget still goes, alone.
         if used + entry.len() > limit && !out.is_empty() {
             break;
@@ -494,27 +529,28 @@ fn chunk_aad(device: &[u8; 16], chunk_seq: u64) -> [u8; 40] {
     a
 }
 
-/// One entry of an opened chunk, its envelope borrowed from the plaintext.
-struct Entry<'a> {
-    group_id: [u8; 16],
-    channel_id: [u8; 16],
-    epoch: u64,
-    seq: u64,
+/// One entry of an opened chunk or history bundle (`history.rs`), its envelope borrowed from the
+/// plaintext.
+pub(super) struct Entry<'a> {
+    pub group_id: [u8; 16],
+    pub channel_id: [u8; 16],
+    pub epoch: u64,
+    pub seq: u64,
     /// Null only on a deletion entry, whose row may never have named its user.
-    sender_user: Option<[u8; 16]>,
-    sender_device: [u8; 16],
-    recv_ts: u64,
+    pub sender_user: Option<[u8; 16]>,
+    pub sender_device: [u8; 16],
+    pub recv_ts: u64,
     /// The envelope, or `None` on a deletion entry (ruling R55).
-    envelope: Option<&'a [u8]>,
+    pub envelope: Option<&'a [u8]>,
     /// 0 live or 2 shared, as the writer held it.
-    provenance: u8,
-    shared_by: Option<[u8; 16]>,
+    pub provenance: u8,
+    pub shared_by: Option<[u8; 16]>,
 }
 
 /// The strict inverse of one `take_rows` entry. Provenance and `shared_by` agree: 0 with null, 2
 /// with a 16-byte sharer; any other provenance (1 is never archived) is refused. A null envelope
 /// is accepted only as a deletion entry, and only a deletion entry may carry a null `sender_user`.
-fn decode_entry<'a>(d: &mut Decoder<'a>) -> Result<Entry<'a>, CborError> {
+pub(super) fn decode_entry<'a>(d: &mut Decoder<'a>) -> Result<Entry<'a>, CborError> {
     d.array(10)?;
     let (group_id, channel_id) = (d.bytes_exact()?, d.bytes_exact()?);
     let (epoch, seq) = (d.uint()?, d.uint()?);
@@ -1014,7 +1050,7 @@ impl ClientCore {
                  m.shared_by IS NOT NULL FROM app_messages m \
                  JOIN app_groups g ON g.group_id = m.group_id \
                  WHERE m.archived = 0 AND m.status = 0 AND m.envelope IS NOT NULL \
-                 AND m.provenance IN (0, 2) AND m.sender_user IS NOT NULL \
+                 AND m.provenance IN (0, 2) AND m.sender_user IS NOT NULL AND m.type NOT IN (7, 8) \
                  UNION ALL \
                  SELECT m.epoch, m.seq, m.sender_user IS NOT NULL, m.recv_ts, NULL, \
                  m.provenance = 2 AND m.shared_by IS NOT NULL FROM app_messages m \

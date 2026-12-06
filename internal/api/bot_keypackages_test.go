@@ -116,7 +116,7 @@ func TestManagedKeyPackageRoutesCheckAuthorityBeforeWireAndIgnoreForgedHeaders(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec := postCBORAuth(h.handler, "/v1/sessions/negotiate", mustCBOR(t, []any{[]any{uint64(6)}, []any{uint64(1)}, []any{uint64(1)}}), newSession.Token); rec.Code != http.StatusOK {
+	if rec := postCBORAuth(h.handler, "/v1/sessions/negotiate", mustCBOR(t, []any{[]any{uint64(7)}, []any{uint64(1)}, []any{uint64(1)}}), newSession.Token); rec.Code != http.StatusOK {
 		t.Fatalf("managed Bot wire-3 negotiation = %d (%x)", rec.Code, rec.Body.Bytes())
 	}
 	get := httptest.NewRequestWithContext(ctx, http.MethodGet, inventoryPath, nil)

@@ -35,14 +35,14 @@ const USER = new Uint8Array(16).fill(0x09);
 const GROUP = new Uint8Array(16).fill(0x07);
 
 function hello(over: { wire?: number[]; e2ee?: number[]; media?: number[]; heartbeatMs?: number; maxFrameBytes?: number } = {}): Uint8Array {
-  return encodeFrame(Op.hello, 0, null, [over.wire ?? [6], over.e2ee ?? [1], over.media ?? [1], over.heartbeatMs ?? 30000,
+  return encodeFrame(Op.hello, 0, null, [over.wire ?? [7], over.e2ee ?? [1], over.media ?? [1], over.heartbeatMs ?? 30000,
     over.maxFrameBytes ?? 131584, INSTANCE, 1, 300, 300]);
 }
 
 const BOOT = new Uint8Array(16).fill(0x5b);
 
 function ready(over: { wire?: number; e2ee?: number; media?: number } = {}): Uint8Array {
-  return encodeFrame(Op.ready, 1, null, [DEVICE, USER, 7, new Uint8Array(32).fill(0x0b), over.wire ?? 6, over.e2ee ?? 1,
+  return encodeFrame(Op.ready, 1, null, [DEVICE, USER, 7, new Uint8Array(32).fill(0x0b), over.wire ?? 7, over.e2ee ?? 1,
     over.media ?? 1, 32, [[GROUP, 6, 4127, 2]], BOOT]);
 }
 
@@ -212,16 +212,16 @@ describe('Gateway connect', () => {
     expect(s.sent).toHaveLength(0);
     expect(h.gw.acceptedVersions).toBeNull();
     s.receive(hello());
-    expect(s.sent).toEqual([encodeFrame(Op.identify, 1, null, ['', 6, 1, 1, 0])]);
+    expect(s.sent).toEqual([encodeFrame(Op.identify, 1, null, ['', 7, 1, 1, 0])]);
     s.receive(ready());
     expect(h.gw.status).toBe('ready');
-    expect(h.gw.acceptedVersions).toEqual({ wire: 6n, e2ee: 1n, media: 1n });
+    expect(h.gw.acceptedVersions).toEqual({ wire: 7n, e2ee: 1n, media: 1n });
     expect(h.events.find((e) => e.type === 'ready')).toEqual({
       type: 'ready',
       info: {
         deviceId: DEVICE, userId: USER, generation: 7n, instanceId: INSTANCE, bootId: BOOT, keypackagesRemaining: 32,
         groups: [{ groupId: GROUP, epoch: 6n, lastSeq: 4127n, proposalsOutstanding: 2 }],
-        versions: { wire: 6n, e2ee: 1n, media: 1n },
+        versions: { wire: 7n, e2ee: 1n, media: 1n },
         heartbeatMs: 30000, maxFrameBytes: 131584, backoffMs: 300, backoffJitterMs: 300,
       },
     });
@@ -234,21 +234,21 @@ describe('Gateway connect', () => {
     await flush();
     const s = h.last();
     s.open();
-    s.receive(hello({ wire: [7, 2, 6] }));
-    expect(s.sent).toEqual([encodeFrame(Op.identify, 1, null, ['', 6, 1, 1, 0])]);
+    s.receive(hello({ wire: [8, 2, 7] }));
+    expect(s.sent).toEqual([encodeFrame(Op.identify, 1, null, ['', 7, 1, 1, 0])]);
     expect(h.events.some((e) => e.type === 'ready')).toBe(false);
-    s.receive(ready({ wire: 6 }));
-    expect(h.events.find((e) => e.type === 'ready')).toMatchObject({ info: { versions: { wire: 6n, e2ee: 1n, media: 1n } } });
+    s.receive(ready({ wire: 7 }));
+    expect(h.events.find((e) => e.type === 'ready')).toMatchObject({ info: { versions: { wire: 7n, e2ee: 1n, media: 1n } } });
   });
 
-  // Bot v2: wire 6 is the only wire this client speaks; an older instance's hello (wire 5 down to 2) is refused.
-  it('refuses a hello without wire version 6', async () => {
+  // Part C wave 4: wire 7 is the only wire this client speaks; an older instance's hello (wire 6 down to 2) is refused.
+  it('refuses a hello without wire version 7', async () => {
     const h = harness();
     h.gw.start();
     await flush();
     const s = h.last();
     s.open();
-    s.receive(hello({ wire: [5, 4, 3, 2] }));
+    s.receive(hello({ wire: [6, 5, 4, 3, 2] }));
     expect(s.closedWith?.code).toBe(4006);
     expect(s.sent).toHaveLength(0);
     expect(h.gw.status).toBe('idle');
@@ -264,33 +264,33 @@ describe('Gateway connect', () => {
     await flush();
     const f = fallback.last();
     f.open();
-    f.receive(hello({ wire: [6] }));
-    expect(f.sent).toEqual([encodeFrame(Op.identify, 1, null, ['', 6, 1, 1, 0])]);
+    f.receive(hello({ wire: [7] }));
+    expect(f.sent).toEqual([encodeFrame(Op.identify, 1, null, ['', 7, 1, 1, 0])]);
   });
 
   it('rejects ready when the server echoes a different selected version', async () => {
-    for (const echo of [{ wire: 5 }, { e2ee: 2 }, { media: 2 }]) {
+    for (const echo of [{ wire: 6 }, { e2ee: 2 }, { media: 2 }]) {
       const h = harness();
       h.gw.start();
       await flush();
       const s = h.last();
       s.open();
-      s.receive(hello({ wire: [6, 5] }));
+      s.receive(hello({ wire: [7, 6] }));
       s.receive(ready(echo));
       expect(s.closedWith?.code).toBe(CLIENT_CLOSE.undecodable);
       expect(h.events.some((e) => e.type === 'ready')).toBe(false);
     }
   });
 
-  it('identifies with wire 6 when the hello offers it among others, and refuses one without e2ee or media version 1', async () => {
+  it('identifies with wire 7 when the hello offers it among others, and refuses one without e2ee or media version 1', async () => {
     const h = harness();
     h.gw.start();
     await flush();
     const s = h.last();
     s.open();
-    s.receive(hello({ wire: [1, 6, 7] }));
-    expect(s.sent).toEqual([encodeFrame(Op.identify, 1, null, ['', 6, 1, 1, 0])]);
-    for (const bad of [[[6], [2], [1]], [[6], [1], [2]]]) {
+    s.receive(hello({ wire: [1, 7, 8] }));
+    expect(s.sent).toEqual([encodeFrame(Op.identify, 1, null, ['', 7, 1, 1, 0])]);
+    for (const bad of [[[7], [2], [1]], [[7], [1], [2]]]) {
       const g = harness();
       g.gw.start();
       await flush();
@@ -605,7 +605,7 @@ describe('Gateway reconnect', () => {
   it('honours reconnect.after_ms and treats invalid_session as a reconnect', async () => {
     const h = harness();
     const s1 = await connected(h);
-    expect(h.gw.acceptedVersions).toEqual({ wire: 6n, e2ee: 1n, media: 1n });
+    expect(h.gw.acceptedVersions).toEqual({ wire: 7n, e2ee: 1n, media: 1n });
     s1.receive(encodeFrame(Op.reconnect, 0, null, ['going away', 2500]));
     expect(h.gw.acceptedVersions).toBeNull();
     expect(s1.closedWith?.code).toBe(1000);
@@ -615,10 +615,10 @@ describe('Gateway reconnect', () => {
     await flush();
     const s2 = h.last();
     s2.open();
-    s2.receive(hello({ wire: [7, 6] }));
+    s2.receive(hello({ wire: [8, 7] }));
     expect(h.gw.acceptedVersions).toBeNull();
-    s2.receive(ready({ wire: 6 }));
-    expect(h.gw.acceptedVersions).toEqual({ wire: 6n, e2ee: 1n, media: 1n });
+    s2.receive(ready({ wire: 7 }));
+    expect(h.gw.acceptedVersions).toEqual({ wire: 7n, e2ee: 1n, media: 1n });
     s2.receive(encodeFrame(Op.invalidSession, 0, null, [0, 'unknown resume token']));
     expect(s2.closedWith?.code).toBe(1000);
     expect(h.clock.pending()).toEqual([500]);
@@ -687,7 +687,7 @@ describe('Gateway reconnect', () => {
     h.gw.commitAck(GROUP, 3n);
     const ops = [...s1.sentFrames(), ...s2.sentFrames()].map((f) => f.op);
     expect(ops).toEqual([Op.identify, Op.heartbeat, Op.identify, Op.commitAck]);
-    expect(s2.sent[0]).toEqual(encodeFrame(Op.identify, 1, null, ['', 6, 1, 1, 0]));
+    expect(s2.sent[0]).toEqual(encodeFrame(Op.identify, 1, null, ['', 7, 1, 1, 0]));
     expect(s2.protocols).toEqual(['dilla.v1', 'dilla.ticket.t2']);
   });
 });
@@ -746,7 +746,7 @@ describe('Gateway server version close', () => {
     expect(h.minted()).toBe(1);
   });
 
-  // Bot v2 Task 1: a wire 6 instance refuses an older identify with an error frame naming E_UPGRADE_REQUIRED and
+  // Bot v2 Task 1: a current-wire instance refuses an older identify with an error frame naming E_UPGRADE_REQUIRED and
   // close 4006 whose reason is that code. The client stays down and tells the app to update.
   it('an upgrade-required refusal stops reconnecting and emits upgradeRequired', async () => {
     const h = harness();
@@ -774,7 +774,7 @@ describe('Gateway server version close', () => {
     await flush();
     const s = h.last();
     s.open();
-    s.receive(hello({ wire: [7] }));
+    s.receive(hello({ wire: [8] }));
     expect(s.closedWith?.code).toBe(4006);
     expect(s.sent).toHaveLength(0);
     expect(h.events.slice(-2)).toEqual([{ type: 'status', status: 'idle', closeCode: 4006 }, { type: 'upgradeRequired' }]);
@@ -787,7 +787,7 @@ describe('Gateway server version close', () => {
   // Final review M5: an instance whose hello offers only older wires is the side to update; the page must not tell this
   // client to reload or update itself.
   it('a hello offering only older wires goes idle 4006 and emits instanceOutdated', async () => {
-    for (const wire of [[5, 4, 3, 2], [1]]) {
+    for (const wire of [[6, 5, 4, 3, 2], [1]]) {
       const h = harness();
       h.gw.start();
       await flush();
@@ -805,7 +805,7 @@ describe('Gateway server version close', () => {
     await flush();
     const s = h.last();
     s.open();
-    s.receive(hello({ wire: [5, 7] }));
+    s.receive(hello({ wire: [6, 8] }));
     expect(h.events.at(-1)).toEqual({ type: 'status', status: 'idle', closeCode: 4006 });
     expect(h.events.some((e) => e.type === 'upgradeRequired' || e.type === 'instanceOutdated')).toBe(false);
   });
@@ -973,10 +973,10 @@ describe('Gateway revocation and stop', () => {
 });
 
 
-it('passes build notices on wire 6', async () => {
+it('passes build notices on wire 7', async () => {
   const h = harness(); h.gw.start(); await flush();
-  const s = h.last(); s.open(); s.receive(hello({ wire: [6] })); s.receive(ready({ wire: 6 }));
-  expect(h.gw.acceptedVersions?.wire).toBe(6n);
+  const s = h.last(); s.open(); s.receive(hello({ wire: [7] })); s.receive(ready({ wire: 7 }));
+  expect(h.gw.acceptedVersions?.wire).toBe(7n);
   s.receive(encode([56, 0, null, ['/assets/../bad.js']]));
   expect(h.gw.status).toBe('ready');
   s.receive(encode([56, 0, null, ['/assets/new.js']]));
@@ -984,9 +984,9 @@ it('passes build notices on wire 6', async () => {
   h.gw.stop(); expect(h.gw.acceptedVersions).toBeNull();
 });
 
-it('coalesces real activity on wire 6, drops congestion and never replays it', async () => {
+it('coalesces real activity on wire 7, drops congestion and never replays it', async () => {
   const h = harness(); h.gw.start(); await flush(); const s = h.last(); s.open();
-  s.receive(hello({ wire: [6] })); s.receive(ready({ wire: 6 }));
+  s.receive(hello({ wire: [7] })); s.receive(ready({ wire: 7 }));
   expect(h.gw.sendPresenceActivity()).toBe(true);
   h.gw.sendPresenceActivity(); h.clock.advance(4999); h.gw.sendPresenceActivity();
   expect(s.sentFrames().filter(f => f.op === 57)).toHaveLength(1);
@@ -997,9 +997,9 @@ it('coalesces real activity on wire 6, drops congestion and never replays it', a
   s.serverClose(1006); expect(h.gw.sendPresenceActivity()).toBe(false);
 });
 
-it('sends ninety current call samples over wire 6 in fifteen minutes, bounded and never replayed', async () => {
+it('sends ninety current call samples over wire 7 in fifteen minutes, bounded and never replayed', async () => {
   const h = harness(); h.gw.start(); await flush(); const s = h.last(); s.open();
-  s.receive(hello({ wire: [6] })); s.receive(ready({ wire: 6 }));
+  s.receive(hello({ wire: [7] })); s.receive(ready({ wire: 7 }));
   for (let i = 0; i < 90; i++) {
     expect(h.gw.sendCallStats(GROUP, [1,null,25,0,0,20])).toBe(true);
     h.gw.sendCallStats(GROUP, [1,null,26,0,0,20]);

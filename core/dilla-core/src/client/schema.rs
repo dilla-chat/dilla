@@ -574,6 +574,51 @@ CREATE TABLE IF NOT EXISTS app_thread_read_state (
 ) WITHOUT ROWID;
 ";
 
+/// Part C wave 4: the seq ranges of a group that a shared-history import found missing, each the
+/// run `[lo, hi]` of fingerprint rows no entry matched (`history::history_import`). Ranges of one
+/// group never overlap or touch; `timeline` answers each as one gap row at `hi`.
+pub(super) const HISTORY_GAPS_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS app_history_gaps (
+  group_id BLOB    NOT NULL CHECK (length(group_id) = 16),
+  lo       INTEGER NOT NULL CHECK (lo >= 1),
+  hi       INTEGER NOT NULL CHECK (hi >= lo),
+  PRIMARY KEY (group_id, hi)
+) WITHOUT ROWID;
+";
+
+/// Part C wave 4 (Task 25 fix round 1): when this device first saw each leaf of a group, keyed by
+/// the leaf's user, device and signature key (`history::record_leaves`). `observed` is 1 only for a
+/// leaf this device saw a commit add (absent from the tree before it, its user holding no leaf
+/// there); a leaf first met in a Welcome, an external join or an earlier tree is 0 at the epoch it
+/// was met, so it never proves a join (`history_joined_at`). Rows outlive the leaf, so a user who
+/// held the group once is never new to it again. Additive: an older client ignores the table, and
+/// the leaves of a store from before it have no rows, which proves nothing.
+pub(super) const LEAF_SEEN_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS app_leaf_seen (
+  group_id      BLOB    NOT NULL CHECK (length(group_id) = 16),
+  user_id       BLOB    NOT NULL CHECK (length(user_id) = 16),
+  device_id     BLOB    NOT NULL CHECK (length(device_id) = 16),
+  signature_key BLOB    NOT NULL CHECK (length(signature_key) = 32),
+  first_epoch   INTEGER NOT NULL CHECK (first_epoch >= 0),
+  observed      INTEGER NOT NULL CHECK (observed IN (0, 1)),
+  PRIMARY KEY (group_id, user_id, device_id, signature_key)
+) WITHOUT ROWID;
+";
+
+/// Part C wave 4 (Task 25 fix round 2): every epoch at which a user came into a group, one row per
+/// add event (`history::record_leaves`): a commit whose tree gained a leaf of a user who held none
+/// before it, or a tree this device met whole (a Welcome, an external join), where every user
+/// counts as come in. Unlike `app_leaf_seen`'s first sightings, a user removed and added back
+/// gets a new row, so a re-add is never hidden behind an old one. Additive like it.
+pub(super) const LEAF_ADDED_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS app_leaf_added (
+  group_id BLOB    NOT NULL CHECK (length(group_id) = 16),
+  user_id  BLOB    NOT NULL CHECK (length(user_id) = 16),
+  epoch    INTEGER NOT NULL CHECK (epoch >= 0),
+  PRIMARY KEY (group_id, user_id, epoch)
+) WITHOUT ROWID;
+";
+
 /// The device-local block list (see the doc block above `APP_SCHEMA`).
 pub(super) const BLOCKED_USERS_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS app_blocked_users (
@@ -875,6 +920,15 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     super::account_record::seed_sync_keys(c)?;
     // Part C wave 3: the archive cursor and provenance columns, added once (`seed_archive`).
     seed_archive(c)?;
+    // Part C wave 4: the gaps a shared-history import found (`history.rs`). Additive, with no
+    // schema bump: an older client ignores the table and shows no gap marker.
+    c.execute_batch(HISTORY_GAPS_SCHEMA)?;
+    // Part C wave 4 (Task 25 fix round 1): the leaves each group's commits added
+    // (`LEAF_SEEN_SCHEMA`). Additive, with no schema bump and no seed: a leaf with no row proves
+    // nothing, so the sharer fails closed for a store from before it.
+    c.execute_batch(LEAF_SEEN_SCHEMA)?;
+    // Fix round 2: the add events beside the first sightings (`LEAF_ADDED_SCHEMA`), additive the same way.
+    c.execute_batch(LEAF_ADDED_SCHEMA)?;
     if found < 13 {
         meta_put(c, SCHEMA, &[13])?;
     }

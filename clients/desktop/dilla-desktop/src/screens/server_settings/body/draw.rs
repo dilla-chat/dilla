@@ -596,6 +596,23 @@ impl Body {
                 })),
             );
         }
+        // Part C wave 4: "History for new members", once the channel's own depth is read; saved with the form.
+        if model::can_set_history(&c, &access)
+            && let Some(value) = self.history_value(&c)
+        {
+            let options = model::history_options();
+            let pairs: Vec<(&str, &str)> = options.iter().map(|(v, l)| (v.as_str(), *l)).collect();
+            body = body.child(
+                Select::new("edit-history", t("history.setting"), &pairs, value)
+                    .hint(t("history.setting.hint"))
+                    .hint_width(measure)
+                    .disabled(self.dialogue_busy)
+                    .on_change(act_value(cx, |this, value, _w, cx| {
+                        this.edit_history = value.to_owned();
+                        cx.notify();
+                    })),
+            );
+        }
         // Bot v2 Task 22 (integration 3, step 5): the "Bot channel" switch, beside the form.
         if model::can_mark_bot_channel(&c, afk, &access) {
             let id = c.id;

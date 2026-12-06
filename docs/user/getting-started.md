@@ -340,8 +340,14 @@ read. The rest work, with these notes:
   without **send messages**, and in a channel with slow mode it makes everyone without **bypass slow mode** wait. See
   [Slow mode, announcement channels and threads](#slow-mode-announcement-channels-and-threads). Pins and
   @everyone are still checked only by members' apps ([Who checks the rules](#who-checks-the-rules)).
-- **read message history** opens the files sent in a channel. It never shows someone messages sent before they
-  joined the channel.
+- **read message history** opens the files sent in a channel. It does not show someone messages sent before they
+  joined the channel; those reach a new member only when a member's device shares them
+  ([History for new members](#history-for-new-members)).
+- **share history** lets a person's devices send a channel's recent history to people who have just gained it. It is
+  in the same group as read message history, directly below it. The owner and administrators hold it; a new server does
+  not give it to @everyone, and the Bot never holds it. Give it to a role only for people you would trust with what
+  the channel has said. A role saved from an older version of the app loses this permission, so update the apps of the
+  people who edit roles.
 
 **administrator** gives every permission in every channel, whatever the channel's settings say. Give it only to people
 you would trust with the whole server.
@@ -391,6 +397,44 @@ entry chooses **allow**, **default** or **deny**. Each role or person row opens 
 refusal shows in the section: "You cannot change this. The role or person is at or above your highest role, or the
 change names a permission you do not hold here.", "This channel no longer exists." or "Could not read who can see
 this channel. Close this and open it again."
+
+### History for new members
+
+![#general for a new member: Björn's two earlier messages each carry "Shared by Mira", followed by the note "Some earlier messages weren’t shared"](screenshots/messages-shared-history.png)
+
+Someone who gains a channel, by joining the server, by getting a role that opens a private channel or by being
+added to a conversation, is shown the channel's recent past. A member's device sends it to them, so the messages come
+from a person and not from the server. They appear in the timeline with the line "Shared by {name}", and while they
+arrive the channel says "Getting earlier messages…". A message from a member who has since left says it was shared too,
+under a former member's name. A file in shared history that the server no longer keeps says "This file is no longer
+available."
+
+**Who shares.** The devices of people who hold **share history** in that channel ([Make and edit roles](#make-and-edit-roles)):
+the owner and administrators, unless you gave the permission to another role. The device has to be online: a newcomer
+who joins while every sharer is offline sees "Getting earlier messages…" until one of them opens the app, and the
+history then arrives. A device sends only what it holds itself, so the past it shares can have holes.
+
+**Gaps.** Where a stretch of earlier messages could not be shared, the timeline says "Some earlier messages weren’t
+shared". That is not a failure of the new member's device: the sharing device never had those messages, or the
+history setting stopped short of them.
+
+![Server settings, Edit #dev: Slow mode, then "History for new members" set to "Last 7 days", and the Bot channel switch](screenshots/server-settings-channel-history.png)
+
+**The setting, per channel.** **Edit channel** (in the channel's row menu, or **server settings** → **channels** →
+**edit**) has **History for new members**: **Off**, **Last 7 days**, **Last 30 days** or **All**. New members see
+this much history and no more. You need the right to manage channels. A new channel starts at 30 days, and so does
+every channel that existed when your instance was upgraded to this version, so a server that never changes the
+setting shares 30 days. Choose **Off** and nothing is shared. A voice channel and a category have no such setting.
+
+**Direct messages.** A direct message or group conversation shares its history only when everyone in it agrees. Under
+the list of direct messages, in the Home sidebar, a switch reads "Share this conversation’s history with people added
+later" ("History is shared only if everyone here turns this on."). Each person has their own switch, which starts off.
+When someone turns theirs on or off, the others see "{name} turned on sharing history" or "{name} turned off sharing
+history". Nothing is shared with a person added later unless every person already in the conversation has it on.
+
+A person you have never compared safety numbers with still receives history, but a person whose safety number has
+changed, or is still waiting to be accepted, does not
+([Contacts and safety numbers](#contacts-and-safety-numbers)).
 
 ### A channel you cannot post in
 
@@ -874,7 +918,8 @@ Close the app and come back: the app opens without the sign-up, with your server
 your channels and the messages this device has received. They are read back from this device's storage,
 not from the instance, and the newest 100 messages of a channel are shown first; **load earlier** shows more.
 "nothing here yet. Messages sent before this device joined are not shown." is what an empty channel says:
-a channel's history starts when this device joined it.
+a channel's history starts when this device joined it, unless a member's device shares the earlier messages with it
+([History for new members](#history-for-new-members)).
 
 ## 5. When something is wrong
 

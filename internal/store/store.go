@@ -76,6 +76,8 @@ type Repository interface {
 	BotV2
 	// Batch 4 voice moderation — 00059_voice_moderation.sql
 	VoiceModeration
+	// Part C wave 4 task 20 — 00061_history_requests.sql
+	HistoryRequests
 }
 
 // VoiceModeration is a member's server mute and deafen per community and the voice moderation feed
@@ -596,6 +598,10 @@ type Messages interface {
 	// ListFingerprints answers a group's fingerprint rows with seq >= fromSeq and recv_ts >= since,
 	// in seq order, at most limit of them.
 	ListFingerprints(ctx context.Context, groupID id.ID, fromSeq uint64, since int64, limit int32) ([]FingerprintRow, error)
+	// ListHistoryFingerprints is ListFingerprints for the history fingerprint route (Part C wave 4,
+	// Task 21): only rows whose epoch is below belowEpoch, and never a class-2 row (a history
+	// envelope's, ruling R80).
+	ListHistoryFingerprints(ctx context.Context, groupID id.ID, fromSeq uint64, since int64, belowEpoch uint64, limit int32) ([]FingerprintRow, error)
 	// DeleteChannelFingerprints removes every fingerprint row of a channel.
 	DeleteChannelFingerprints(ctx context.Context, channelID id.ID) error
 }
@@ -829,7 +835,18 @@ type Channels interface {
 	// channels.seq by one and returns the new value. ErrNotFound is an unknown or
 	// deleted channel.
 	NextChannelSeq(ctx context.Context, channelID id.ID) (uint64, error)
+	// GetChannelHistoryPolicy (Part C wave 4, 00061_history_requests.sql) is how many days back a
+	// sharing device reaches for the channel's newcomer: 0 off, 7, 30 or -1 all. A channel with no
+	// channel_history_policy row reads HistoryPolicyDefaultDays; it does not check the channel.
+	GetChannelHistoryPolicy(ctx context.Context, channelID id.ID) (int64, error)
+	// SetChannelHistoryPolicy upserts the channel's depth, set by user at the unix time at. A depth
+	// outside the four values, or a channel that does not exist, is refused by the table.
+	SetChannelHistoryPolicy(ctx context.Context, channelID id.ID, depthDays int64, user id.ID, at int64) error
 }
+
+// HistoryPolicyDefaultDays is the depth of a channel with no history policy row (Part C decision
+// 1, and decision 3 for the channels that existed before 00061): the last 30 days.
+const HistoryPolicyDefaultDays int64 = 30
 
 // Overwrites is the part of Structure whose table is 00006_overwrites.sql (Plan
 // 2 task 3): §4.1's two overwrite methods plus P2-D9's delete.

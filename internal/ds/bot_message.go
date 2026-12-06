@@ -224,7 +224,7 @@ func (d *DS) AcceptBotMessage(ctx context.Context, r BotMessageRequest) (BotMess
 		// Upload orders them, and the channel and community deletes take the same row's lock first;
 		// TestABotSendRacingAChannelDeleteLeavesNoFingerprint pins it on Postgres.
 		if group.Kind == groupKindText {
-			if err := d.putFingerprint(ctx, tx, store.FingerprintRow{GroupID: r.GroupID, Seq: seq, ChannelID: group.TargetID, Epoch: group.Epoch, UploaderDevice: r.Session.DeviceID, CommitmentC: meta.AuthenticatedData, FrankingTag: tag, RecvTS: recvAt, FrankingKeyID: d.opts.Keys.FrankingKeyID}); err != nil {
+			if err := d.putFingerprint(ctx, tx, store.FingerprintRow{GroupID: r.GroupID, Seq: seq, ChannelID: group.TargetID, Epoch: group.Epoch, UploaderDevice: r.Session.DeviceID, CommitmentC: meta.AuthenticatedData, FrankingTag: tag, RecvTS: recvAt, FrankingKeyID: d.opts.Keys.FrankingKeyID, UploaderUser: r.Session.UserID, Class: &r.Class}); err != nil {
 				return err
 			}
 		}

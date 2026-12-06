@@ -43,6 +43,10 @@ type Server struct {
 	o Options
 	// lastEventPrune is when the maintenance tick last pruned the Bot structural events (sweep; Task 23 fix round 1).
 	lastEventPrune time.Time
+	// history raises and serves history requests; lastHistorySweep is when the maintenance tick last
+	// swept them (Part C wave 4, Task 20).
+	history          *api.HistoryRequests
+	lastHistorySweep time.Time
 	// calls is the call route group; the maintenance tick runs its post-boot AFK clear (AW2).
 	calls *api.Calls
 	mux   *server.Mux
@@ -415,6 +419,9 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	// Its workers outlive New's context: Shutdown stops them.
 	botFeed = api.NewBotFeed(context.WithoutCancel(ctx), api.BotFeedOptions{Repo: o.Repo, Gateway: gw, Log: o.Log, Skipped: o.Metrics.BotFeedSkip})
 	channels, acl := deliverySeams(o)
+	// Part C wave 4 (Task 20): a commit that adds a device to a community text group raises its
+	// history request in the commit's transaction, and op 22 tells the sharers after it.
+	history := api.NewHistoryRequests(o.Repo, gw, o.Clock, historyLimitsFromConfig(o.Config), o.Log)
 	delivery, err = ds.New(ds.Options{
 		Store:         o.Repo,
 		BotCapability: botCapability,
@@ -428,8 +435,8 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		Channels:      channels,
 		ACL:           acl,
 		// send_messages and slow mode on end-to-end encrypted posts, by the upload class (web3.7
-		// SB1, protocol/02 § Upload class).
-		PostPolicy: api.PostPolicy{Repo: o.Repo, Resolver: api.NewResolver(o.Repo)},
+		// SB1, protocol/02 § Upload class), and the history envelopes of class 2 (Part C wave 4 Task 21).
+		PostPolicy: api.PostPolicy{Repo: o.Repo, Resolver: api.NewResolver(o.Repo), History: historyLimitsFromConfig(o.Config)},
 		// The device lists are verified in the guest (NV-B8, deviation B32).
 		DeviceLists: deviceLists,
 		// A fork-quarantined device is queued to be cut from every live call; the hook only enqueues,
@@ -447,6 +454,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		// Bot v2 task 12: an epoch of a Bot channel's group or of a call the Bot is in reaches the Bot's
 		// event feed as channel_group. The feed only queues; it runs under the group lock.
 		OnEpoch: botFeed.GroupEpoch,
+		Joins:   history,
 	})
 	if err != nil {
 		return nil, err
@@ -668,7 +676,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	callRoutes, roles := mountPlanTwo(mux, planTwo{
 		ctx: ctx, o: o, instance: instance, sessions: sessions, limiter: limiter, delivery: delivery, gw: gw,
 		blobs: blobs, uploads: deps.UploadMeter, keys: franking, calls: calls, diagnose: diagnostics(o, wasm, blobs),
-		botEvents: deps.BotChannelEvents, botFeed: botFeed,
+		botEvents: deps.BotChannelEvents, botFeed: botFeed, history: history,
 	})
 	stopAFK = callRoutes.StopAFK
 	(&api.Messages{
@@ -755,7 +763,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	s := &Server{
 		o: o, mux: mux, requests: requests, handler: h, sessions: sessions, instance: instance,
 		wasm: wasm, ownsWasm: ownsWasm, gw: gw, cutDevice: cutFromCalls, ds: delivery, groups: groups, presence: presence, events: events,
-		calls: callRoutes,
+		calls: callRoutes, history: history,
 		blobs: blobs, ownsBlobs: ownsBlobs,
 		throttle: throttle, limiter: limiter, passkeys: passkeys, botFeed: botFeed,
 	}
@@ -825,6 +833,14 @@ func (s *Server) sweep(ctx context.Context) {
 			return err
 		}); err != nil {
 			s.o.Log.Warn("pruning old bot structural events failed", "err", err)
+		}
+	}
+	// Part C wave 4 (Task 20): lapsed history claims reopen, and requests 30 days old or whose joiner
+	// lost the channel expire, at most once an hour.
+	if now := s.o.Clock.Now(); s.history != nil && now.Sub(s.lastHistorySweep) >= time.Hour {
+		s.lastHistorySweep = now
+		if err := s.history.Sweep(ctx); err != nil {
+			s.o.Log.Warn("sweeping history requests failed", "err_code", "store")
 		}
 	}
 	// R-AW5: once, after the boot grace, the away rows of users with no gateway connection go, and a

@@ -3,6 +3,7 @@
 use super::error::{E_CORE_INPUT, E_CORE_LIMIT, E_CORE_RELOAD, E_CORE_STATE, E_CORE_STORAGE};
 use super::{ClientCore, ClientError, bot_identity, schema, trust};
 use crate::cbor::Encoder;
+use crate::envelope::EnvelopeType;
 use crate::identity::CredentialIdentity;
 use crate::mls::{DillaGroup, GroupKind, StorageError};
 use rusqlite::{OptionalExtension, params};
@@ -86,10 +87,15 @@ pub(super) fn record_accepted(
     reply_to: Option<&[u8; 16]>,
     thread_id: Option<&[u8; 16]>,
 ) -> Result<(), StorageError> {
+    // Part C wave 4: a history envelope (7) or opt-in (8) is no event a Bot acts on.
     if own.kind != 1
         || own.tier != 0
         || sender.user_id.as_bytes() == &own.user_id
         || sender_sig_key.len() != 32
+        || matches!(
+            EnvelopeType::from_u64(u64::from(envelope_type)),
+            Ok(EnvelopeType::History | EnvelopeType::HistoryOptIn)
+        )
     {
         return Ok(());
     }

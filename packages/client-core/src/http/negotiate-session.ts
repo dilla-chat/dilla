@@ -8,8 +8,8 @@ export interface SessionCapabilities {
   botAvailable: boolean;
 }
 
-/** Bot v2: wire 6 is the only wire this client speaks, for people and managed Bots alike. */
-export const WIRE_VERSION = 6;
+/** Part C wave 4: wire 7 is the only wire this client speaks, for people and managed Bots alike. */
+export const WIRE_VERSION = 7;
 
 /** Negotiate this authenticated bearer session's protocol capabilities. Server refusals, including an
  * unsupported endpoint on an older instance and 426 E_UPGRADE_REQUIRED from a newer one, are passed through as

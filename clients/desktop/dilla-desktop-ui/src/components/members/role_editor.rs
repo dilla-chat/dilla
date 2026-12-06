@@ -703,12 +703,19 @@ mod tests {
 
     /// A row with one line of description (the roles fixture: 31.046875px of text, an odd number of layout units, so
     /// Chromium's centring truncates) lifts its switch; a row of two lines (45.21875px) or none centres exactly and does not.
+    /// The parity is what counts: Read history's hint (Part C wave 4) runs to three lines and lifts like one.
     #[test]
     fn a_single_line_switch_centres_on_its_label() {
         let hint = "See text and voice channels";
         assert_eq!(switch_nudge(hint, TEXT_COLUMN_W), SWITCH_NUDGE);
-        let long = "Open the files sent in a channel. Messages sent before someone joins a channel are never shown to them, whatever their roles.";
-        assert_eq!(switch_nudge(long, TEXT_COLUMN_W), 0.0);
+        let two = "Open the files sent in a channel. Members see them only as their roles allow, in every channel they can read.";
+        assert_eq!(
+            crate::text::wrap_mono(two, crate::text::columns(text::META, TEXT_COLUMN_W)).len(),
+            2
+        );
+        assert_eq!(switch_nudge(two, TEXT_COLUMN_W), 0.0);
+        let three = "Open the files sent in a channel. Messages from before someone joined reach them only if a member’s device shares them, within the channel’s history setting.";
+        assert_eq!(switch_nudge(three, TEXT_COLUMN_W), SWITCH_NUDGE);
         assert_eq!(switch_nudge("", TEXT_COLUMN_W), 0.0);
     }
 }

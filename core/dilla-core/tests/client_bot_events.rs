@@ -623,6 +623,54 @@ fn uploader_or_class_mismatch_cannot_create_a_journal_event() {
     assert_eq!(n, 0);
 }
 
+/// Part C wave 4 (Task 22): a history envelope (type 7, class 2) and a history opt-in (type 8,
+/// class 1) are accepted by the Bot's core like any member's, and never reach its journal.
+#[test]
+fn history_envelopes_and_opt_ins_never_reach_the_bot_journal() {
+    let (mut bot, _connection, mut relay, mut peer) = bot_with_trusted_peer();
+    let before = peer.send(&mut relay, "before");
+    let body = dilla_core::envelope::HistoryBody {
+        request_id: [0x0a; 16],
+        joiner_device: [0x0b; 16],
+        group_id: GROUP,
+        lo_seq: 2,
+        hi_seq: 2,
+        entries: 1,
+    }
+    .to_body();
+    let mut history = fold_envelope([0x61; 16], EnvelopeType::History, None, &body);
+    history.attachments = vec![dilla_core::envelope::Attachment {
+        blob_id: [0x0d; 32],
+        key: [0x0e; 32],
+        nonce: [0x0f; 12],
+        size: 64,
+        mime: dilla_core::envelope::HISTORY_MIME.to_owned(),
+        w: None,
+        h: None,
+        thumb: None,
+        name: String::new(),
+    }];
+    peer.send_envelope(&mut relay, &history);
+    relay.messages.last_mut().expect("type 7").class = Some(2);
+    peer.send_envelope(
+        &mut relay,
+        &fold_envelope([0x62; 16], EnvelopeType::HistoryOptIn, None, "on"),
+    );
+    relay.messages.last_mut().expect("type 8").class = Some(1);
+    let after = peer.send(&mut relay, "after");
+    let rows = relay.messages.iter().collect::<Vec<_>>();
+    bot.group_apply(&GROUP, &[0x80], &encode_rows(&rows), after)
+        .expect("apply a post, a history envelope, an opt-in and a post");
+    assert_eq!(
+        decode_events(&bot.bot_events_read(0, 10).expect("journal"))
+            .into_iter()
+            .map(|row| (row.1, row.2))
+            .collect::<Vec<_>>(),
+        vec![(before, 0), (after, 0)],
+        "only the two posts are events"
+    );
+}
+
 #[test]
 fn corrupt_real_mls_ciphertext_never_creates_a_journal_event() {
     let (mut bot, connection, mut relay, mut peer) = bot_with_trusted_peer();

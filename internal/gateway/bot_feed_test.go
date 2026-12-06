@@ -49,7 +49,7 @@ func (b *botStreams) next(t *testing.T) *BotStream {
 // connectBot identifies a managed Bot on wire 6 and returns its connection; streams hears the identify.
 func (h *harness) connectBot(t *testing.T, device id.ID, streams *botStreams) *conn {
 	t.Helper()
-	h.gw.opts.WireVersions = []uint64{6}
+	h.gw.opts.WireVersions = []uint64{7}
 	h.gw.opts.Auth = &capabilityRecordingAuth{Authenticator: h}
 	if streams != nil {
 		h.gw.opts.OnBotIdentified = streams.identified
@@ -57,12 +57,12 @@ func (h *harness) connectBot(t *testing.T, device id.ID, streams *botStreams) *c
 	bot := auth.BotSessionBinding{InstallationID: id.New(), CommunityID: id.New(), State: store.BotInstallationReady}
 	hash := make([]byte, 32)
 	copy(hash, device[:])
-	session := auth.Session{DeviceID: device, UserID: id.New(), Scope: auth.ScopeEnrolled, WireVersion: 6, TokenHash: hash, Bot: &bot}
+	session := auth.Session{DeviceID: device, UserID: id.New(), Scope: auth.ScopeEnrolled, WireVersion: 7, TokenHash: hash, Bot: &bot}
 	h.mu.Lock()
 	h.tokens[h.tokenFor(device)] = session
 	h.mu.Unlock()
 	sink := newRecordingSink(1024, false)
-	c, err := h.gw.registerVersions(context.Background(), session, sink, [3]uint64{6, 1, 1})
+	c, err := h.gw.registerVersions(context.Background(), session, sink, [3]uint64{7, 1, 1})
 	if err != nil {
 		t.Fatalf("register Bot: %v", err)
 	}
@@ -503,16 +503,16 @@ func (h *harness) onBotSocket(in Inbound) Inbound {
 func TestManagedBotIsRefusedOnThePublicGateway(t *testing.T) {
 	for _, supervised := range []bool{true, false} {
 		h := newHarness(t)
-		h.gw.opts.WireVersions = []uint64{6}
+		h.gw.opts.WireVersions = []uint64{7}
 		h.gw.opts.Auth = &capabilityRecordingAuth{Authenticator: h}
 		if supervised {
 			h.gw.opts.BotLaunch = staticLaunch{}
 		}
 		device := id.New()
 		bot := auth.BotSessionBinding{InstallationID: id.New(), CommunityID: id.New(), State: store.BotInstallationReady}
-		token := scopedSession(h, device, auth.Session{Scope: auth.ScopeEnrolled, WireVersion: 6, TokenHash: []byte("01234567890123456789012345678901"), Bot: &bot})
+		token := scopedSession(h, device, auth.Session{Scope: auth.ScopeEnrolled, WireVersion: 7, TokenHash: []byte("01234567890123456789012345678901"), Bot: &bot})
 		sink := newRecordingSink(16, false)
-		if _, ok := h.gw.identifyConnection(context.Background(), sink, identifyInbound(t, token, 6)); ok {
+		if _, ok := h.gw.identifyConnection(context.Background(), sink, identifyInbound(t, token, 7)); ok {
 			t.Fatalf("supervised %v: a public identify of a managed Bot was admitted", supervised)
 		}
 		if in := h.readFrom(t, sink); in.Op != OpError {

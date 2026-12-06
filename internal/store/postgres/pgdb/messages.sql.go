@@ -162,7 +162,7 @@ func (q *Queries) ListAppMessages(ctx context.Context, arg ListAppMessagesParams
 }
 
 const listFingerprints = `-- name: ListFingerprints :many
-SELECT group_id, seq, channel_id, epoch, uploader_device, commitment_c, franking_tag, recv_ts, franking_key_id FROM message_fingerprints
+SELECT group_id, seq, channel_id, epoch, uploader_device, commitment_c, franking_tag, recv_ts, franking_key_id, uploader_user, class FROM message_fingerprints
  WHERE group_id = $1 AND seq >= $2 AND recv_ts >= $3
 ORDER BY seq LIMIT $4::bigint
 `
@@ -199,6 +199,67 @@ func (q *Queries) ListFingerprints(ctx context.Context, arg ListFingerprintsPara
 			&i.FrankingTag,
 			&i.RecvTs,
 			&i.FrankingKeyID,
+			&i.UploaderUser,
+			&i.Class,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listHistoryFingerprints = `-- name: ListHistoryFingerprints :many
+SELECT group_id, seq, channel_id, epoch, uploader_device, commitment_c, franking_tag, recv_ts, franking_key_id, uploader_user, class FROM message_fingerprints
+ WHERE group_id = $1 AND seq >= $2 AND recv_ts >= $3
+   AND epoch < $4 AND (class IS NULL OR class <> 2)
+ORDER BY seq LIMIT $5::bigint
+`
+
+type ListHistoryFingerprintsParams struct {
+	GroupID    id.ID
+	FromSeq    int64
+	Since      int64
+	BelowEpoch int64
+	MaxRows    int64
+}
+
+// Part C wave 4 (Task 21): what the history fingerprint route serves of a group, its rows from
+// from_seq on, received at or after since, in an epoch below below_epoch, oldest first, and never a
+// history envelope's (class 2, ruling R80).
+func (q *Queries) ListHistoryFingerprints(ctx context.Context, arg ListHistoryFingerprintsParams) ([]MessageFingerprints, error) {
+	rows, err := q.db.QueryContext(ctx, listHistoryFingerprints,
+		arg.GroupID,
+		arg.FromSeq,
+		arg.Since,
+		arg.BelowEpoch,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MessageFingerprints{}
+	for rows.Next() {
+		var i MessageFingerprints
+		if err := rows.Scan(
+			&i.GroupID,
+			&i.Seq,
+			&i.ChannelID,
+			&i.Epoch,
+			&i.UploaderDevice,
+			&i.CommitmentC,
+			&i.FrankingTag,
+			&i.RecvTs,
+			&i.FrankingKeyID,
+			&i.UploaderUser,
+			&i.Class,
 		); err != nil {
 			return nil, err
 		}
@@ -381,8 +442,8 @@ func (q *Queries) PutCursor(ctx context.Context, arg PutCursorParams) error {
 
 const putFingerprint = `-- name: PutFingerprint :exec
 INSERT INTO message_fingerprints (group_id, seq, channel_id, epoch, uploader_device, commitment_c,
-                                  franking_tag, recv_ts, franking_key_id)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                                  franking_tag, recv_ts, franking_key_id, uploader_user, class)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 `
 
 type PutFingerprintParams struct {
@@ -395,11 +456,14 @@ type PutFingerprintParams struct {
 	FrankingTag    []byte
 	RecvTs         int64
 	FrankingKeyID  id.ID
+	UploaderUser   id.ID
+	Class          sql.NullInt64
 }
 
 // Part C wave 1 (053_history_prereqs.sql): a message's fingerprint row, written in the upload's own
 // transaction beside its mls_app_messages row. It outlives the ciphertext: neither a tombstone nor
-// a retention prune touches it, only the channel's removal.
+// a retention prune touches it, only the channel's removal. Part C wave 4 (Task 21): it names the
+// uploading session's user and the upload's class too.
 func (q *Queries) PutFingerprint(ctx context.Context, arg PutFingerprintParams) error {
 	_, err := q.db.ExecContext(ctx, putFingerprint,
 		arg.GroupID,
@@ -411,6 +475,8 @@ func (q *Queries) PutFingerprint(ctx context.Context, arg PutFingerprintParams) 
 		arg.FrankingTag,
 		arg.RecvTs,
 		arg.FrankingKeyID,
+		arg.UploaderUser,
+		arg.Class,
 	)
 	return err
 }

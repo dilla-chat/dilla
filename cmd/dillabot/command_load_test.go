@@ -245,7 +245,7 @@ func newLoadWorld(t testing.TB, members int, cancel bool) *loadWorld {
 	// HTTPS serves only discovery; anything else on it is counted as a request and fails the frame count.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/instance" {
-			data, _ := cborx.Marshal([]any{[]any{uint64(6)}, []any{uint64(1)}, []any{uint64(1)}, instance, uint64(1), "test.local", uint64(0), []any{uint64(0)}, uint64(1), id.New(), make([]byte, 32)})
+			data, _ := cborx.Marshal([]any{[]any{uint64(7)}, []any{uint64(1)}, []any{uint64(1)}, instance, uint64(1), "test.local", uint64(0), []any{uint64(0)}, uint64(1), id.New(), make([]byte, 32)})
 			w.Header().Set("Content-Type", "application/cbor")
 			_, _ = w.Write(data)
 			return

@@ -11,7 +11,7 @@ func TestDecodeServerFrameValidatesOpcodeShapeAndScope(t *testing.T) {
 	instance := make([]byte, 16)
 	instance[0] = 1
 	validHello, err := cborx.Marshal([]any{uint64(OpHello), uint64(0), nil, []any{
-		[]any{uint64(6)}, []any{uint64(1)}, []any{uint64(1)}, uint64(30000), uint64(131584), instance, uint64(1), uint64(300), uint64(300),
+		[]any{uint64(7)}, []any{uint64(1)}, []any{uint64(1)}, uint64(30000), uint64(131584), instance, uint64(1), uint64(300), uint64(300),
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -26,7 +26,7 @@ func TestDecodeServerFrameValidatesOpcodeShapeAndScope(t *testing.T) {
 		{"unknown opcode", []any{uint64(13), uint64(0), nil, []any{}}},
 		{"wrong arity", []any{uint64(OpHeartbeatAck), uint64(0), nil, []any{uint64(1), uint64(2)}}},
 		{"wrong scope", []any{uint64(OpHeartbeatAck), uint64(0), make([]byte, 16), []any{uint64(1)}}},
-		{"server rejects client opcode", []any{uint64(OpIdentify), uint64(0), nil, []any{"", uint64(6), uint64(1), uint64(1), uint64(0)}}},
+		{"server rejects client opcode", []any{uint64(OpIdentify), uint64(0), nil, []any{"", uint64(7), uint64(1), uint64(1), uint64(0)}}},
 		{"heartbeat ack requires uint", []any{uint64(OpHeartbeatAck), uint64(0), nil, []any{"1"}}},
 	}
 	for _, tc := range tests {
@@ -58,6 +58,32 @@ func TestDecodeAcceptsConfiguredCiphertextAboveDefaultFrameSize(t *testing.T) {
 	}
 	if _, err := DecodeServerFrame(raw, 131584); err == nil {
 		t.Fatal("frame above advertised limit accepted")
+	}
+}
+
+// Part C wave 4 (Task 22b): a history envelope travels as upload class 2, so an op 19 frame of class 2 decodes
+// like any other; the Bot's core ignores the envelope inside. A class above 2 names no class and is refused.
+func TestMessageCTAcceptsTheHistoryClass(t *testing.T) {
+	group, uploader := make([]byte, 16), make([]byte, 16)
+	group[0], uploader[0] = 1, 2
+	frame := func(class any) []byte {
+		raw, err := cborx.Marshal([]any{uint64(OpMessageCT), uint64(1), group, []any{uint64(1), uint64(0), uploader, []byte{1}, make([]byte, 32), uint64(1), class}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	for _, class := range []uint64{0, 1, 2} {
+		got, err := DecodeServerFrame(frame(class), MaxGatewayFrameBytes)
+		if err != nil || got.MessageCT == nil || got.MessageCT.Class != class || got.MessageCT.ClassNull {
+			t.Fatalf("class %d: %#v %v", class, got.MessageCT, err)
+		}
+	}
+	if got, err := DecodeServerFrame(frame(nil), MaxGatewayFrameBytes); err != nil || got.MessageCT == nil || !got.MessageCT.ClassNull {
+		t.Fatalf("a null class: %#v %v", got.MessageCT, err)
+	}
+	if _, err := DecodeServerFrame(frame(uint64(3)), MaxGatewayFrameBytes); err == nil {
+		t.Fatal("class 3 accepted")
 	}
 }
 

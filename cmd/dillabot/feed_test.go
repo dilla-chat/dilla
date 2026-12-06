@@ -177,7 +177,7 @@ func (d *fakeDillad) serve(w http.ResponseWriter, r *http.Request) {
 	defer ws.CloseNow()
 	ws.SetReadLimit(1 << 20)
 	ctx := r.Context()
-	hello := []any{[]any{uint64(6)}, []any{uint64(1)}, []any{uint64(1)}, uint64(1000), uint64(131584), d.instance, uint64(7), uint64(10), uint64(10)}
+	hello := []any{[]any{uint64(7)}, []any{uint64(1)}, []any{uint64(1)}, uint64(1000), uint64(131584), d.instance, uint64(7), uint64(10), uint64(10)}
 	if d.send(ctx, ws, gatewayclient.OpHello, 0, hello) != nil {
 		return
 	}
@@ -219,7 +219,7 @@ func (d *fakeDillad) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		ready := []any{d.dev, d.user, uint64(7), token, uint64(6), uint64(1), uint64(1), uint64(0), []any{}, feedID(0x77)}
+		ready := []any{d.dev, d.user, uint64(7), token, uint64(7), uint64(1), uint64(1), uint64(0), []any{}, feedID(0x77)}
 		if d.send(ctx, ws, gatewayclient.OpReady, 1, ready) != nil {
 			return
 		}

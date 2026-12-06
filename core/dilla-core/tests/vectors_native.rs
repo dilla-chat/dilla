@@ -30,7 +30,9 @@ fn each_suite_reports_the_expected_number_of_cases() {
     // section 2.9), plus 4 account-kind cases (a human and a Bot attestation, message and
     // signature each, Task S1 part 2) and fix round 1's 2 re-encode checks and 3 shape rejects;
     // the reject corpus.
-    assert_eq!(run_envelope().cases.len(), 15);
+    // Five envelopes, and Part C wave 4's history envelope and opt-in: cbor, length and
+    // commitment each.
+    assert_eq!(run_envelope().cases.len(), 21);
     assert_eq!(run_franking().cases.len(), 4);
     assert_eq!(run_sframe().cases.len(), 176);
     assert_eq!(run_identity().cases.len(), 17);
@@ -55,10 +57,12 @@ fn each_suite_reports_the_expected_number_of_cases() {
     // sframe.json's 37 `rejects` (13 non-minimal or truncated headers, 3 headers with a KID of
     // 2^24 or more, 5 AEAD, 1 codec prefix, 1 frame sealed under a non-canonical KID, and
     // CRYPTO-2's 14 H.264 prefix refusals) and its 7 `sender_rejects`. web-2b task 1 adds
-    // envelope.json's four new rejects and attachment.json's six (92 + 4 + 6).
+    // envelope.json's four new rejects and attachment.json's six (92 + 4 + 6). Part C wave 4
+    // adds envelope.json's history envelope with a `reply_to` and its opt-in that is neither on
+    // nor off (102 + 2).
     // A `>=` here would let a vector-file reject case silently stop being run.
     let rejects = run_rejects();
-    assert_eq!(rejects.cases.len(), 102);
+    assert_eq!(rejects.cases.len(), 104);
     for (name, code) in [
         (
             "sframe sender reject: h264 sps a libwebrtc receiver would rewrite",
@@ -97,6 +101,14 @@ fn each_suite_reports_the_expected_number_of_cases() {
         (
             "envelope reject: an attachment name one byte over 255",
             "E_ENVELOPE_LIMIT",
+        ),
+        (
+            "envelope reject: a history envelope with a reply_to",
+            "E_ENVELOPE_SHAPE",
+        ),
+        (
+            "envelope reject: a history opt-in that is neither on nor off",
+            "E_ENVELOPE_SHAPE",
         ),
         ("attachment reject: blob_id does not match", "E_BLOB_HASH"),
         ("attachment reject: tag bit flipped", "E_BLOB_OPEN"),

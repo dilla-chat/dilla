@@ -1,0 +1,1403 @@
+//! The sharer (Part C wave 4, Task 25): answers a newcomer's history request when every check passes.
+//!
+//! A request reaches this device by op 22 `history_wanted` ([`on_wanted`]) or, for a device that was offline, by
+//! `GET /v1/history/requests` after a ready ([`on_ready`]). Each request is checked in this order; the first "no" drops it
+//! silently, with its [`Outcome`] counted in diagnostics only:
+//!
+//! 1. this device may answer: `share_history` in a community channel (the role view, else the instance's own answer
+//!    for the channel), participation in a DM or group DM (ruling R76: no permission bit there);
+//! 2. the joiner's device is listed, unrevoked, in the joiner's signed device list this device trusts
+//!    (`trusted_device_list`), read again from the instance first; a served list the core refused for one of the
+//!    joiner's leaves (the trust refresh's unlisted users) or could not read fails this check too, because the core
+//!    keeps the last list it accepted;
+//! 3. the joiner's trust state is neither pending (never pinned, or a failed leaf) nor a changed key;
+//! 4. the channel's policy depth is not 0 (off), and is one this client knows;
+//! 5. in a DM or group DM only, every current member (the participants and every user holding a leaf of the group) has
+//!    a history opt-in that is on (`history_opt_ins`, which fails closed). The joiner is exempt only when the core saw
+//!    a commit add their device at the join epoch, the joiner holding no earlier leaf (`history_joined_at`): the
+//!    instance names the joiner, and could otherwise name an existing member who opted out (`JOINER_NOT_NEW`);
+//! 6. this device holds rows inside the depth (the bundle builds).
+//!
+//! Then, in order: claim, build, `PUT` every part as a history blob, read the group up to the joiner's join epoch, read
+//! the opt-ins again as the last step (5: a withdrawal stops a share not yet sent), queue the type 7, wait until the
+//! instance stored it, and
+//! report the request done. A 429 anywhere (the claim, a part, the type 7) drops the request until the next signal or
+//! ready pass: nothing sleeps and nothing retries. Any failure past the claim leaves the claim to lapse, and a share
+//! whose parts were not all stored never queues a type 7.
+//!
+//! Part keys stay in the core's zeroized answer and are never decoded here; errors and diagnostics carry codes only.
+
+use std::collections::{BTreeSet, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use dilla_core::cbor::{Decoder, Encoder, decode_strict};
+use dilla_core::identity::DeviceList;
+use dilla_core::ids::DeviceId;
+use zeroize::Zeroizing;
+
+use crate::client::Inner;
+use crate::features::roles::{perm, viewer_channel_bits};
+use crate::features::server_admin::history_depth_of;
+use crate::gateway::frames::{HistoryWantedFrame, Value};
+use crate::http::routes::{self as r, NoBody, Raw};
+use crate::state::dms::{OptIn, decode_opt_ins};
+use crate::state::{ChannelId, hex};
+use crate::sync::api::with_core;
+use crate::sync::requests::random_idem;
+use crate::sync::value::{Rows, at_least, bin16, uint};
+use crate::sync::{GroupRow, Source};
+
+/// The most groups of one channel a bundle names (the core's own bound).
+const MAX_CHANNEL_GROUPS: usize = 64;
+/// The longest a share waits for its type 7 to be stored when the claim's expiry is unknown or already near.
+const STORE_WAIT_FLOOR: Duration = Duration::from_secs(5);
+
+/// Why a request was answered or dropped: the only thing that leaves this module, as a code and a count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Outcome {
+    /// Every check passed, the type 7 was stored and the request reported done.
+    Shared,
+    /// Check 1, a community channel: this account does not hold `share_history` there.
+    NoShareHistory,
+    /// Check 1, a DM or group DM: this account is not one of its participants.
+    NotAParticipant,
+    /// This device holds no active text group of the channel.
+    NoGroup,
+    /// The group could not be read up to the joiner's join epoch.
+    EpochBehind,
+    /// Check 2: this device trusts no signed list of the joiner.
+    JoinerListUntrusted,
+    /// Check 2: the joiner's signed list does not name the joiner's device.
+    JoinerDeviceUnlisted,
+    /// Check 2: the joiner's signed list revokes the joiner's device.
+    JoinerDeviceRevoked,
+    /// Checks 2 and 3: the joiner's key changed and is not verified again.
+    JoinerKeyChanged,
+    /// Check 3: the joiner was never pinned, or a leaf of theirs failed its check.
+    JoinerUntrusted,
+    /// Check 4: the channel shares no history.
+    PolicyOff,
+    /// Check 4: the channel's depth is not one this client knows.
+    PolicyUnknown,
+    /// Check 5: a current member has no history opt-in that is on.
+    OptInMissing,
+    /// Check 5: a member's opt-in is not on, and the joiner the instance named is not one this device saw a commit add
+    /// at the join epoch (an existing member, or a join from before this device recorded leaves): the joiner stayed
+    /// among the members whose opt-in is needed.
+    JoinerNotNew,
+    /// Check 6: this device holds no row inside the depth.
+    NoRows,
+    /// The claim was refused: another device holds it, or the request is done or expired.
+    ClaimConflict,
+    /// The claim was refused: this device may not answer it.
+    ClaimForbidden,
+    /// The claim was refused for the channel's or this sharer's limits.
+    ClaimRateLimited,
+    /// The request or its channel is gone.
+    ClaimGone,
+    /// The claim failed otherwise (the network, an undecodable answer).
+    ClaimFailed,
+    /// The bundle did not build.
+    BuildFailed,
+    /// A part was refused for this sharer's daily volume.
+    UploadRateLimited,
+    /// A part was not stored.
+    UploadFailed,
+    /// Check 5 again, after the parts: a member withdrew their opt-in before the type 7 was sent.
+    OptInWithdrawn,
+    /// The type 7 was not queued, or not stored.
+    SendFailed,
+    /// The type 7 was stored, but the request was not reported done.
+    DoneFailed,
+}
+
+impl Outcome {
+    /// The stable code the diagnostics slice counts the outcome under.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Shared => "SHARED",
+            Self::NoShareHistory => "NO_SHARE_HISTORY",
+            Self::NotAParticipant => "NOT_A_PARTICIPANT",
+            Self::NoGroup => "NO_GROUP",
+            Self::EpochBehind => "EPOCH_BEHIND",
+            Self::JoinerListUntrusted => "JOINER_LIST_UNTRUSTED",
+            Self::JoinerDeviceUnlisted => "JOINER_DEVICE_UNLISTED",
+            Self::JoinerDeviceRevoked => "JOINER_DEVICE_REVOKED",
+            Self::JoinerKeyChanged => "JOINER_KEY_CHANGED",
+            Self::JoinerUntrusted => "JOINER_UNTRUSTED",
+            Self::PolicyOff => "POLICY_OFF",
+            Self::PolicyUnknown => "POLICY_UNKNOWN",
+            Self::OptInMissing => "OPT_IN_MISSING",
+            Self::JoinerNotNew => "JOINER_NOT_NEW",
+            Self::NoRows => "NO_ROWS",
+            Self::ClaimConflict => "CLAIM_CONFLICT",
+            Self::ClaimForbidden => "CLAIM_FORBIDDEN",
+            Self::ClaimRateLimited => "CLAIM_RATE_LIMITED",
+            Self::ClaimGone => "CLAIM_GONE",
+            Self::ClaimFailed => "CLAIM_FAILED",
+            Self::BuildFailed => "BUILD_FAILED",
+            Self::UploadRateLimited => "UPLOAD_RATE_LIMITED",
+            Self::UploadFailed => "UPLOAD_FAILED",
+            Self::OptInWithdrawn => "OPT_IN_WITHDRAWN",
+            Self::SendFailed => "SEND_FAILED",
+            Self::DoneFailed => "DONE_FAILED",
+        }
+    }
+}
+
+/// One history request, as op 22 or `GET /v1/history/requests` named it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Wanted {
+    pub request_id: [u8; 16],
+    pub channel_id: [u8; 16],
+    pub joiner_user: [u8; 16],
+    pub joiner_device: [u8; 16],
+    pub join_epoch: u64,
+    /// The channel's depth on the wire, when the list named it; op 22 does not, so the policy is read.
+    pub depth_wire: Option<u64>,
+}
+
+impl From<HistoryWantedFrame> for Wanted {
+    fn from(f: HistoryWantedFrame) -> Self {
+        Self {
+            request_id: f.request_id,
+            channel_id: f.channel_id,
+            joiner_user: f.joiner_user,
+            joiner_device: f.joiner_device,
+            join_epoch: f.join_epoch,
+            depth_wire: None,
+        }
+    }
+}
+
+/// `GET /v1/history/requests`: `[[request_id, channel_id, joiner_user, joiner_device, join_epoch, depth_days]]`. A row
+/// that does not read is skipped, never guessed at.
+pub(crate) fn decode_requests(raw: &[u8]) -> Vec<Wanted> {
+    let Ok(rows) = Rows::of(raw) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(|row| {
+            let a = at_least(row, 6).ok()?;
+            Some(Wanted {
+                request_id: bin16(&a[0]).ok()?,
+                channel_id: bin16(&a[1]).ok()?,
+                joiner_user: bin16(&a[2]).ok()?,
+                joiner_device: bin16(&a[3]).ok()?,
+                join_epoch: uint(&a[4]).ok()?,
+                depth_wire: Some(uint(&a[5]).ok()?),
+            })
+        })
+        .collect()
+}
+
+/// The joiner's row of the core's `trust_state`: a changed key and a stored block code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TrustRow {
+    pub changed: bool,
+    pub blocked: Option<String>,
+}
+
+/// `user`'s row of the core's `trust_state` (`[[user, umk, first_seen, verified, changed_umk|null, block|null]]`);
+/// `Err` when the answer does not read (the caller fails closed).
+fn trust_row(raw: &[u8], user: &[u8; 16]) -> Result<Option<TrustRow>, ()> {
+    let rows = Rows::of(raw).map_err(|_| ())?;
+    for row in rows.iter() {
+        let a = at_least(row, 6).map_err(|_| ())?;
+        if bin16(&a[0]).map_err(|_| ())? != *user {
+            continue;
+        }
+        let changed = !matches!(a[4], Value::Null);
+        let blocked = match &a[5] {
+            Value::Null => None,
+            Value::Text(code) => Some(code.clone()),
+            _ => return Err(()),
+        };
+        return Ok(Some(TrustRow { changed, blocked }));
+    }
+    Ok(None)
+}
+
+/// What the checks read, gathered before they run (so the order and the verdicts are one pure function).
+pub(crate) struct Facts<'a> {
+    /// The channel is a DM or group DM.
+    pub dm: bool,
+    /// A community channel: this account's bits there, `None` when unknown (fails closed).
+    pub bits: Option<u64>,
+    /// A DM or group DM: this account is a participant.
+    pub participant: bool,
+    pub joiner_device: [u8; 16],
+    /// The joiner's signed list this device trusts (`trusted_device_list`). It is the last list the core accepted: a
+    /// newer list the core refused for one of the joiner's leaves stays out of it, so the two flags below say so.
+    pub list: Option<&'a DeviceList>,
+    /// The trust refresh just read the joiner's served list and the core refused it with a leaf verdict (unlisted,
+    /// revoked, a bad credential or tier): the served list no longer vouches for a leaf of theirs.
+    pub list_refused: bool,
+    /// The trust refresh could not read the joiner's served list, or the core never accepted one.
+    pub list_pending: bool,
+    /// The joiner's trust row; `None` when the core never pinned them.
+    pub trust: Option<&'a TrustRow>,
+    /// The channel's depth (`-1` all, `0` off, a day count); `None` when unknown.
+    pub depth: Option<i64>,
+    /// A DM or group DM: the core saw a commit add the joiner's device at the join epoch, the joiner holding no earlier
+    /// leaf (`history_joined_at`). Only then is the joiner left out of `required`.
+    pub joiner_new: bool,
+    /// A DM or group DM: the users whose opt-in must be on.
+    pub required: &'a BTreeSet<[u8; 16]>,
+    pub opt_ins: &'a [OptIn],
+}
+
+/// Checks 1 to 5, in order: the depth to build at, or the first "no".
+pub(crate) fn eligible(f: &Facts<'_>) -> Result<i64, Outcome> {
+    // 1. Who may answer.
+    if f.dm {
+        if !f.participant {
+            return Err(Outcome::NotAParticipant);
+        }
+    } else if f
+        .bits
+        .is_none_or(|b| b & u64::from(perm::SHARE_HISTORY) == 0)
+    {
+        return Err(Outcome::NoShareHistory);
+    }
+    // 2. The joiner's device in the joiner's signed list.
+    let Some(list) = f.list else {
+        return Err(if f.trust.is_some_and(|t| t.changed) {
+            Outcome::JoinerKeyChanged
+        } else {
+            Outcome::JoinerListUntrusted
+        });
+    };
+    if f.trust.is_some_and(|t| t.changed) {
+        return Err(Outcome::JoinerKeyChanged);
+    }
+    if f.list_refused {
+        return Err(Outcome::JoinerDeviceUnlisted);
+    }
+    if f.list_pending {
+        return Err(Outcome::JoinerListUntrusted);
+    }
+    match list.lookup(&DeviceId::from_bytes(f.joiner_device)) {
+        None => return Err(Outcome::JoinerDeviceUnlisted),
+        Some(entry) if entry.revoked_at.is_some() => return Err(Outcome::JoinerDeviceRevoked),
+        Some(_) => {}
+    }
+    // 3. The joiner's trust state: pinned, not changed, nothing blocked.
+    match f.trust {
+        None => return Err(Outcome::JoinerUntrusted),
+        Some(t) if t.changed || t.blocked.as_deref() == Some("E_UMK_CHANGED") => {
+            return Err(Outcome::JoinerKeyChanged);
+        }
+        Some(t) if t.blocked.is_some() => return Err(Outcome::JoinerUntrusted),
+        Some(_) => {}
+    }
+    // 4. The policy.
+    let depth = match f.depth {
+        None => return Err(Outcome::PolicyUnknown),
+        Some(0) => return Err(Outcome::PolicyOff),
+        Some(d) => d,
+    };
+    // 5. Every current member opted in (DMs and group DMs only).
+    if f.dm && !all_opted_in(f.required, f.opt_ins) {
+        // A joiner the core never saw join is kept among the required members: when that leaves the set short of an
+        // opt-in, the instance named someone who is not new (or this device cannot tell), and nothing is shared.
+        return Err(if f.joiner_new {
+            Outcome::OptInMissing
+        } else {
+            Outcome::JoinerNotNew
+        });
+    }
+    Ok(depth)
+}
+
+/// Every user of `required` has an opt-in that is on; an empty set is never "all" (fail closed).
+pub(crate) fn all_opted_in(required: &BTreeSet<[u8; 16]>, opt_ins: &[OptIn]) -> bool {
+    !required.is_empty()
+        && required
+            .iter()
+            .all(|u| opt_ins.iter().any(|o| o.user.0 == *u && o.on))
+}
+
+/// The sharer's memory: the requests being worked on, and what waits for a group's outbox to change.
+#[derive(Default)]
+pub(crate) struct Sharer {
+    busy: Mutex<HashSet<[u8; 16]>>,
+    /// Woken whenever a group's rows or outbox changed: a share waiting for its type 7 to be stored looks again.
+    changed: tokio::sync::Notify,
+    #[cfg(feature = "testing")]
+    hold: HoldSlot,
+    /// Feature `testing`: a share whose type 7 was stored waits here before it reports the request done.
+    #[cfg(feature = "testing")]
+    done_hold: HoldSlot,
+}
+
+impl Sharer {
+    fn begin(&self, request: [u8; 16]) -> bool {
+        self.busy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(request)
+    }
+
+    fn end(&self, request: [u8; 16]) {
+        self.busy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&request);
+    }
+
+    /// A group's rows or outbox changed (the engine's hook).
+    pub(crate) fn group_changed(&self) {
+        self.changed.notify_waiters();
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn hold(&self) -> Hold {
+        self.hold.set()
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn hold_done(&self) -> Hold {
+        self.done_hold.set()
+    }
+}
+
+#[cfg(feature = "testing")]
+struct HoldState {
+    reached: tokio::sync::watch::Sender<u32>,
+    open: tokio::sync::watch::Sender<bool>,
+}
+
+/// Feature `testing`: where a task may be held until a test releases it ([`Hold`]).
+#[cfg(feature = "testing")]
+#[derive(Default)]
+pub(crate) struct HoldSlot(Mutex<Option<Arc<HoldState>>>);
+
+#[cfg(feature = "testing")]
+impl HoldSlot {
+    /// From now on, a task reaching [`Self::wait`] waits until the answered hold is released.
+    pub(crate) fn set(&self) -> Hold {
+        let state = Arc::new(HoldState {
+            reached: tokio::sync::watch::channel(0).0,
+            open: tokio::sync::watch::channel(false).0,
+        });
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(state.clone());
+        Hold(state)
+    }
+
+    /// Waits while a hold is set and not released.
+    pub(crate) async fn wait(&self) {
+        let held = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(state) = held {
+            let mut open = state.open.subscribe();
+            state.reached.send_modify(|n| *n += 1);
+            let _ = open.wait_for(|o| *o).await;
+        }
+    }
+}
+
+/// Feature `testing`: holds a task at a fixed point until released: a share between its uploaded parts and its last
+/// opt-in read ([`super::History::hold_before_send`]), a share between its stored type 7 and its `done`
+/// ([`super::History::hold_before_done`]), a newcomer's import before it reads the request
+/// ([`super::History::hold_before_receive`]).
+#[cfg(feature = "testing")]
+pub struct Hold(Arc<HoldState>);
+
+#[cfg(feature = "testing")]
+impl Hold {
+    /// Waits until a share reached the hold.
+    pub async fn reached(&self) {
+        let mut rx = self.0.reached.subscribe();
+        let _ = rx.wait_for(|n| *n > 0).await;
+    }
+
+    /// Lets every held share, and every later one, go on.
+    pub fn release(&self) {
+        self.0.open.send_replace(true);
+    }
+}
+
+/// Counts `outcome` in the diagnostics slice.
+fn record(inner: &Inner, outcome: Outcome) {
+    let code = outcome.code();
+    inner.publish(move |s| {
+        *s.diagnostics
+            .history_shares
+            .entry(code.to_owned())
+            .or_default() += 1;
+    });
+}
+
+/// op 22: one request, answered on its own task.
+pub(crate) fn on_wanted(inner: &Arc<Inner>, wanted: HistoryWantedFrame) {
+    let inner2 = inner.clone();
+    drop(inner.spawn(async move {
+        answer(&inner2, wanted.into()).await;
+        Ok::<(), crate::ClientError>(())
+    }));
+}
+
+/// After a ready: the open requests this device may answer, one at a time.
+pub(crate) fn on_ready(inner: &Arc<Inner>) {
+    let inner2 = inner.clone();
+    drop(inner.spawn(async move {
+        let raw = match socket(&inner2, "GET", "/v1/history/requests".to_owned(), None).await {
+            Some((200, raw)) => raw,
+            _ => return Ok(()),
+        };
+        for wanted in decode_requests(&raw) {
+            answer(&inner2, wanted).await;
+        }
+        Ok::<(), crate::ClientError>(())
+    }));
+}
+
+/// One request, start to end, unless another task is already on it.
+async fn answer(inner: &Arc<Inner>, wanted: Wanted) {
+    let sharer = inner.sharer().clone();
+    if !sharer.begin(wanted.request_id) {
+        return;
+    }
+    let outcome = share(inner, &sharer, &wanted).await;
+    sharer.end(wanted.request_id);
+    record(inner, outcome);
+}
+
+/// One socket request: its status and body, `None` when it was not answered.
+pub(super) async fn socket(
+    inner: &Inner,
+    method: &'static str,
+    route: String,
+    body: Option<Vec<u8>>,
+) -> Option<(u16, Vec<u8>)> {
+    let idem = if method == "GET" {
+        None
+    } else {
+        Some(random_idem()?)
+    };
+    let answer = inner
+        .socket_requests()
+        .request(
+            method,
+            route,
+            Zeroizing::new(body.unwrap_or_default()),
+            idem,
+        )
+        .await
+        .ok()?;
+    Some((answer.status, answer.body))
+}
+
+/// The checks, then the share: the outcome to count.
+async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
+    let engine = inner.engine().clone();
+    let channel = ChannelId(w.channel_id);
+    let held: Vec<GroupRow> = engine
+        .groups()
+        .await
+        .into_iter()
+        .filter(|g| g.kind == 0 && g.target_id == w.channel_id)
+        .collect();
+    let Some(active) = held.iter().find(|g| g.state == 2).cloned() else {
+        return Outcome::NoGroup;
+    };
+    let g = active.group_id;
+    let dm = active.community_id.is_none();
+
+    // Check 1 first: nothing is read from the instance for a request this device may not answer.
+    let (bits, participant) = if dm {
+        (None, participant(inner, channel).await)
+    } else {
+        (channel_bits(inner, channel).await, false)
+    };
+    if dm && !participant {
+        return Outcome::NotAParticipant;
+    }
+    if !dm && bits.is_none_or(|b| b & u64::from(perm::SHARE_HISTORY) == 0) {
+        return Outcome::NoShareHistory;
+    }
+
+    // The joiner's leaf is in the group from its join epoch on; read up to it, then the group's signed lists again.
+    if !reached(&engine, g, w.join_epoch).await {
+        return Outcome::EpochBehind;
+    }
+    engine.refresh_group_trust(g).await;
+    let depth = match w.depth_wire {
+        Some(wire) => history_depth_of(wire),
+        None => policy(inner, channel).await,
+    };
+    // What the refresh just learnt of the joiner's served list (the core keeps the last list it accepted).
+    let memory = crate::sync::trust::annotations_of(&engine).await;
+    let Ok(facts) = read_facts(inner, g, w, dm).await else {
+        return Outcome::JoinerUntrusted;
+    };
+    let required = if dm {
+        required_members(
+            inner,
+            channel,
+            &facts.leaf_users,
+            w.joiner_user,
+            facts.joiner_new,
+        )
+    } else {
+        BTreeSet::new()
+    };
+    let depth = match eligible(&Facts {
+        dm,
+        bits,
+        participant,
+        joiner_device: w.joiner_device,
+        list: facts.list.as_ref(),
+        list_refused: memory.unlisted.contains(&w.joiner_user),
+        list_pending: memory.pending.contains(&w.joiner_user),
+        trust: facts.trust.as_ref(),
+        depth,
+        joiner_new: facts.joiner_new,
+        required: &required,
+        opt_ins: &facts.opt_ins,
+    }) {
+        Ok(depth) => depth,
+        Err(no) => return no,
+    };
+
+    // Check 6: the rows inside the depth (a build that finds none is E_CORE_NOT_FOUND). Its bundle is dropped: the one
+    // sent is built after the claim (claim, then build).
+    let Some(max_part) = max_part(inner).await else {
+        return Outcome::BuildFailed;
+    };
+    let groups = group_list(&held);
+    match build(inner, w.request_id, &groups, depth, max_part).await {
+        Ok(_) => {}
+        Err("E_CORE_NOT_FOUND") => return Outcome::NoRows,
+        Err(_) => return Outcome::BuildFailed,
+    }
+
+    // Claim.
+    let expires = match claim(inner, w.request_id).await {
+        Ok(expires) => expires,
+        Err(no) => return no,
+    };
+    // Build. From here on any failure leaves the claim to lapse.
+    let built = match build(inner, w.request_id, &groups, depth, max_part).await {
+        Ok(built) => built,
+        Err("E_CORE_NOT_FOUND") => return Outcome::NoRows,
+        Err(_) => return Outcome::BuildFailed,
+    };
+    // Every part is stored before the type 7 exists: the drain may send it at once.
+    let parts_bytes = match upload(inner, w, &built).await {
+        Ok(bytes) => bytes,
+        Err(no) => return no,
+    };
+
+    #[cfg(feature = "testing")]
+    sharer.hold.wait().await;
+
+    // The joiner holds the group from its join epoch on: the type 7 is sealed at or after it. This may read the group
+    // on, applying newer opt-ins, so it runs before the last opt-in read.
+    if !reached(&engine, g, w.join_epoch).await {
+        return Outcome::EpochBehind;
+    }
+    // Check 5 again, the last step before the type 7 is queued: a member who withdrew stops a share not yet sent.
+    if dm {
+        let Ok(again) = read_facts(inner, g, w, true).await else {
+            return Outcome::OptInWithdrawn;
+        };
+        let required = required_members(
+            inner,
+            channel,
+            &again.leaf_users,
+            w.joiner_user,
+            again.joiner_new,
+        );
+        if !all_opted_in(&required, &again.opt_ins) {
+            return Outcome::OptInWithdrawn;
+        }
+    }
+    let msg = match engine
+        .queue_history(g, w.request_id, w.joiner_device, built)
+        .await
+    {
+        Ok(msg) => msg,
+        Err(_) => return Outcome::SendFailed,
+    };
+    if !stored(inner, sharer, g, msg, expires).await {
+        return Outcome::SendFailed;
+    }
+    #[cfg(feature = "testing")]
+    sharer.done_hold.wait().await;
+    let body = Value::Array(vec![Value::Uint(parts_bytes)]).encode();
+    match socket(
+        inner,
+        "POST",
+        format!("/v1/history/requests/{}/done", hex(&w.request_id)),
+        Some(body),
+    )
+    .await
+    {
+        Some((204, _)) => Outcome::Shared,
+        _ => Outcome::DoneFailed,
+    }
+}
+
+/// This account is a participant of the DM `channel` (the instance's DM list, read again once when it is not known).
+async fn participant(inner: &Arc<Inner>, channel: ChannelId) -> bool {
+    let me = |inner: &Inner| {
+        let s = inner.snapshot();
+        let me = s.account.user_id?;
+        s.dms.get(channel).map(|d| d.members.contains(&me))
+    };
+    if let Some(known) = me(inner) {
+        return known;
+    }
+    if crate::features::dms::reload(inner).await.is_err() {
+        return false;
+    }
+    // The reload publishes its list on the publisher's loop: read the snapshot once that publish landed.
+    if inner.publish_settled(|_| {}).await.is_err() {
+        return false;
+    }
+    me(inner).unwrap_or(false)
+}
+
+/// This account's bits in the community channel: the role view, else the instance's `GET /v1/channels/{id}/permissions`.
+async fn channel_bits(inner: &Inner, channel: ChannelId) -> Option<u64> {
+    if let Some(bits) = viewer_channel_bits(&inner.snapshot(), channel) {
+        return Some(bits);
+    }
+    let (status, raw) = socket(
+        inner,
+        "GET",
+        format!("/v1/channels/{}/permissions", channel.hex()),
+        None,
+    )
+    .await?;
+    if status != 200 {
+        return None;
+    }
+    Value::decode(&raw).ok()?.as_uint()
+}
+
+/// The channel's depth (`GET /v1/channels/{id}/history-policy` → `[depth_days]`), `None` when it is not one this client
+/// knows or was not read.
+async fn policy(inner: &Inner, channel: ChannelId) -> Option<i64> {
+    let (status, raw) = socket(
+        inner,
+        "GET",
+        format!("/v1/channels/{}/history-policy", channel.hex()),
+        None,
+    )
+    .await?;
+    if status != 200 {
+        return None;
+    }
+    match Value::decode(&raw).ok()? {
+        Value::Array(items) => match items.as_slice() {
+            [Value::Uint(wire)] => history_depth_of(*wire),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The group is active at `epoch` or later, reading it to the end once when it is behind.
+async fn reached(engine: &Arc<crate::sync::Engine>, g: [u8; 16], epoch: u64) -> bool {
+    let at = |row: Option<GroupRow>| row.is_some_and(|r| r.state == 2 && r.epoch >= epoch);
+    if at(engine.row(g).await) {
+        return true;
+    }
+    engine.clone().catch_up_now(g, Source::CatchUp).await;
+    at(engine.row(g).await)
+}
+
+/// What [`read_facts`] answers: the joiner's trusted list and trust row, and for a DM the group's opt-ins, the users
+/// holding its leaves and whether the core saw a commit add the joiner at the join epoch (a newcomer).
+struct FactsRead {
+    list: Option<DeviceList>,
+    trust: Option<TrustRow>,
+    opt_ins: Vec<OptIn>,
+    leaf_users: Vec<[u8; 16]>,
+    joiner_new: bool,
+}
+
+/// The core's word on the joiner (their trusted list and trust row) and, for a DM, the group's opt-ins, the users
+/// holding its leaves and the joiner's proof of newness (`history_joined_at`: `[1, 0]`, a commit this device applied
+/// at the join epoch added the joiner's device, the joiner holding no earlier leaf). `Err` when any of them does not
+/// read: the caller fails closed.
+async fn read_facts(inner: &Inner, g: [u8; 16], w: &Wanted, dm: bool) -> Result<FactsRead, ()> {
+    let (joiner, device, epoch) = (w.joiner_user, w.joiner_device, w.join_epoch);
+    let (list, trust, opt_ins, leaves, joined) = with_core(inner.engine().core(), move |c| {
+        (
+            c.trusted_device_list(&joiner),
+            c.trust_state(),
+            dm.then(|| c.history_opt_ins(&g)),
+            dm.then(|| c.pending_leaves()),
+            dm.then(|| c.history_joined_at(&g, &joiner, &device, epoch)),
+        )
+    })
+    .await;
+    let joiner_new = match joined {
+        Some(raw) => joined_new(&raw.map_err(|_| ())?)?,
+        None => false,
+    };
+    let list = list.map_err(|_| ())?;
+    let trust = trust_row(&trust.map_err(|_| ())?, &joiner)?;
+    let opt_ins = match opt_ins {
+        Some(raw) => decode_opt_ins(&raw.map_err(|_| ())?).map_err(|_| ())?,
+        None => Vec::new(),
+    };
+    let leaves = match leaves {
+        Some(raw) => leaf_users(&raw.map_err(|_| ())?, &g)?,
+        None => Vec::new(),
+    };
+    Ok(FactsRead {
+        list,
+        trust,
+        opt_ins,
+        leaf_users: leaves,
+        joiner_new,
+    })
+}
+
+/// The core's `history_joined_at` answer `[added_at_epoch, held_before, joined_after]`: the joiner is new only on
+/// `[1, 0, 0]` (a commit added them at the join epoch, they held no earlier leaf, and nobody joined after them).
+fn joined_new(raw: &[u8]) -> Result<bool, ()> {
+    match Value::decode(raw).map_err(|_| ())? {
+        Value::Array(a) => match a.as_slice() {
+            [Value::Uint(added), Value::Uint(before), Value::Uint(after)]
+                if *added <= 1 && *before <= 1 && *after <= 1 =>
+            {
+                Ok(*added == 1 && *before == 0 && *after == 0)
+            }
+            _ => Err(()),
+        },
+        _ => Err(()),
+    }
+}
+
+/// The users holding a current leaf of `g`, from the core's `pending_leaves` (`[[group, leaf, user, version, reason]]`,
+/// every current leaf of every active group for a person's device).
+fn leaf_users(raw: &[u8], g: &[u8; 16]) -> Result<Vec<[u8; 16]>, ()> {
+    let rows = Rows::of(raw).map_err(|_| ())?;
+    let mut out = Vec::new();
+    for row in rows.iter() {
+        let a = at_least(row, 3).map_err(|_| ())?;
+        if bin16(&a[0]).map_err(|_| ())? == *g {
+            out.push(bin16(&a[2]).map_err(|_| ())?);
+        }
+    }
+    Ok(out)
+}
+
+/// The DM's current members whose opt-in must be on: its participants as the instance lists them and every user holding
+/// a leaf of its group (either alone could leave someone out). The joiner is left out only when the core proved them
+/// new (`joiner_new`): the joiner is named by the instance, and a server naming an existing member who opted out would
+/// otherwise share that member's history against their opt-out.
+fn required_members(
+    inner: &Inner,
+    channel: ChannelId,
+    leaf_users: &[[u8; 16]],
+    joiner: [u8; 16],
+    joiner_new: bool,
+) -> BTreeSet<[u8; 16]> {
+    let s = inner.snapshot();
+    let dm = s.dms.get(channel).map(|d| d.members.as_slice());
+    required_of(leaf_users, dm.unwrap_or_default(), joiner, joiner_new)
+}
+
+/// [`required_members`] on what it read.
+fn required_of(
+    leaf_users: &[[u8; 16]],
+    participants: &[crate::state::UserId],
+    joiner: [u8; 16],
+    joiner_new: bool,
+) -> BTreeSet<[u8; 16]> {
+    let mut users: BTreeSet<[u8; 16]> = leaf_users.iter().copied().collect();
+    users.extend(participants.iter().map(|u| u.0));
+    if joiner_new {
+        users.remove(&joiner);
+    }
+    users
+}
+
+/// The channel's held text groups, as the core's `history_bundle_build` takes them: `[group_id…]`.
+fn group_list(held: &[GroupRow]) -> Vec<u8> {
+    let ids: Vec<&GroupRow> = held.iter().take(MAX_CHANNEL_GROUPS).collect();
+    let mut e = Encoder::new();
+    e.array(ids.len());
+    for row in ids {
+        e.bytes(&row.group_id);
+    }
+    e.into_vec()
+}
+
+/// `blobs.max_blob_bytes` (`GET /v1/instance/limits`, the second element): the most one part may be.
+async fn max_part(inner: &Inner) -> Option<u64> {
+    let Raw(raw) = inner
+        .api()
+        .http_call::<r::GetLimits>(&[], NoBody, true)
+        .await
+        .ok()?;
+    match Value::decode(&raw).ok()? {
+        Value::Array(items) => items.get(1)?.as_uint(),
+        _ => None,
+    }
+}
+
+/// The core's bundle for the request, held zeroized (it carries the part keys); `Err` the core's code.
+async fn build(
+    inner: &Inner,
+    request: [u8; 16],
+    groups: &[u8],
+    depth: i64,
+    max_part: u64,
+) -> Result<Zeroizing<Vec<u8>>, &'static str> {
+    let groups = groups.to_vec();
+    let now = inner.api().server_now_s();
+    with_core(inner.engine().core(), move |c| {
+        c.history_bundle_build(&request, &groups, depth, now, max_part)
+    })
+    .await
+    .map(Zeroizing::new)
+    .map_err(|e| e.code)
+}
+
+/// `POST /v1/history/requests/{id}/claim` → `200 [claim_expires]`.
+async fn claim(inner: &Inner, request: [u8; 16]) -> Result<u64, Outcome> {
+    let Some((status, raw)) = socket(
+        inner,
+        "POST",
+        format!("/v1/history/requests/{}/claim", hex(&request)),
+        None,
+    )
+    .await
+    else {
+        return Err(Outcome::ClaimFailed);
+    };
+    match status {
+        200 => Value::decode(&raw)
+            .ok()
+            .and_then(|v| v.as_array()?.first()?.as_uint())
+            .ok_or(Outcome::ClaimFailed),
+        409 => Err(Outcome::ClaimConflict),
+        403 => Err(Outcome::ClaimForbidden),
+        404 => Err(Outcome::ClaimGone),
+        429 => Err(Outcome::ClaimRateLimited),
+        _ => Err(Outcome::ClaimFailed),
+    }
+}
+
+/// The stored bytes and blob id of each part of a built bundle (`[[[part_stored, blob_id, key, nonce, size]…], lo, hi,
+/// entries]`); the keys and nonces are skipped, never copied out of the zeroized answer.
+fn parts(built: &[u8]) -> Option<Vec<(Vec<u8>, [u8; 32])>> {
+    decode_strict(built, |d: &mut Decoder<'_>| {
+        d.array(4)?;
+        let n = d.array_len()?;
+        let mut out = Vec::new();
+        for _ in 0..n {
+            d.array(5)?;
+            let stored = d.bytes()?.to_vec();
+            let blob = d.bytes_exact::<32>()?;
+            d.skip()?;
+            d.skip()?;
+            d.skip()?;
+            out.push((stored, blob));
+        }
+        d.skip()?;
+        d.skip()?;
+        d.skip()?;
+        Ok(out)
+    })
+    .ok()
+}
+
+/// `PUT` every part as a history blob of the request; the stored bytes in all.
+async fn upload(inner: &Inner, w: &Wanted, built: &[u8]) -> Result<u64, Outcome> {
+    let parts = parts(built).ok_or(Outcome::BuildFailed)?;
+    if parts.is_empty() {
+        return Err(Outcome::BuildFailed);
+    }
+    let (channel, request) = (hex(&w.channel_id), hex(&w.request_id));
+    let mut bytes = 0u64;
+    for (stored, blob) in parts {
+        bytes = bytes.saturating_add(stored.len() as u64);
+        // No 429 is waited out: a sharer past its daily volume drops the request until its next signal.
+        match inner
+            .api()
+            .http_call_with_headers::<r::PutHistoryBlob>(
+                &[&channel, &hex(&blob), &request],
+                Raw(stored),
+                true,
+                &[],
+            )
+            .await
+        {
+            Ok(reply) if reply.status == 200 || reply.status == 201 => {}
+            Ok(_) => return Err(Outcome::UploadFailed),
+            Err(e) if e.status == 429 => return Err(Outcome::UploadRateLimited),
+            Err(_) => return Err(Outcome::UploadFailed),
+        }
+    }
+    Ok(bytes)
+}
+
+/// Waits until the type 7 `msg` left `g`'s outbox stored, at most until the claim expires: `false` when it failed or
+/// was not stored in time (a row still queued then is discarded, so it never goes out after the claim lapsed).
+async fn stored(inner: &Inner, sharer: &Sharer, g: [u8; 16], msg: [u8; 16], expires: u64) -> bool {
+    let engine = inner.engine();
+    let left = expires.saturating_sub(inner.api().server_now_s());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(left).max(STORE_WAIT_FLOOR);
+    loop {
+        let changed = sharer.changed.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        match engine.outbox(g).await.into_iter().find(|r| r.msg_id == msg) {
+            None => return true,
+            Some(row) if row.state == 2 => {
+                let _ = engine.discard_send(msg).await;
+                return false;
+            }
+            Some(_) => {}
+        }
+        if tokio::time::timeout_at(deadline, changed).await.is_err() {
+            if engine
+                .outbox(g)
+                .await
+                .iter()
+                .any(|r| r.msg_id == msg && r.state != 1)
+            {
+                let _ = engine.discard_send(msg).await;
+            }
+            return false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::UserId;
+    use dilla_core::identity::{DeviceEntry, DeviceListUnsigned, Tier};
+    use dilla_core::ids::UserId as CoreUserId;
+
+    const JOINER: [u8; 16] = [9; 16];
+    const DEVICE: [u8; 16] = [8; 16];
+
+    fn list(entries: Vec<DeviceEntry>) -> DeviceList {
+        DeviceList {
+            unsigned: DeviceListUnsigned {
+                v: 1,
+                user_id: CoreUserId::from_bytes(JOINER),
+                version: 1,
+                prev_hash: [0; 32],
+                entries,
+            },
+            sig_ssk: [0; 64],
+        }
+    }
+
+    fn entry(device: [u8; 16], revoked_at: Option<u64>) -> DeviceEntry {
+        DeviceEntry {
+            device_id: DeviceId::from_bytes(device),
+            dsk_pub: [1; 32],
+            tier: Tier::Native,
+            added_at: 1,
+            revoked_at,
+        }
+    }
+
+    fn on(user: [u8; 16], on: bool) -> OptIn {
+        OptIn {
+            user: UserId(user),
+            on,
+            seq: 1,
+        }
+    }
+
+    fn verdict(
+        dm: bool,
+        bits: Option<u64>,
+        list: Option<&DeviceList>,
+        trust: Option<&TrustRow>,
+        depth: Option<i64>,
+        required: &BTreeSet<[u8; 16]>,
+        opt_ins: &[OptIn],
+    ) -> Result<i64, Outcome> {
+        eligible(&Facts {
+            dm,
+            bits,
+            participant: true,
+            joiner_device: DEVICE,
+            list,
+            list_refused: false,
+            list_pending: false,
+            trust,
+            depth,
+            joiner_new: true,
+            required,
+            opt_ins,
+        })
+    }
+
+    /// Each check's "no", in the order they run: the first failing check names the outcome.
+    #[test]
+    fn every_check_answers_its_own_no_in_order() {
+        let good = list(vec![entry(DEVICE, None)]);
+        let clean = TrustRow {
+            changed: false,
+            blocked: None,
+        };
+        let none = BTreeSet::new();
+        let share = Some(u64::from(perm::SHARE_HISTORY));
+        // All pass: the depth to build at.
+        assert_eq!(
+            verdict(
+                false,
+                share,
+                Some(&good),
+                Some(&clean),
+                Some(30),
+                &none,
+                &[]
+            ),
+            Ok(30)
+        );
+        // 1: no bit, or the bits unknown.
+        let no_bit = Some(u64::from(perm::VIEW_CHANNEL | perm::READ_HISTORY));
+        for bits in [no_bit, None] {
+            assert_eq!(
+                verdict(false, bits, None, None, Some(0), &none, &[]),
+                Err(Outcome::NoShareHistory)
+            );
+        }
+        assert_eq!(
+            eligible(&Facts {
+                dm: true,
+                bits: None,
+                participant: false,
+                joiner_device: DEVICE,
+                list: Some(&good),
+                list_refused: false,
+                list_pending: false,
+                trust: Some(&clean),
+                depth: Some(30),
+                joiner_new: true,
+                required: &none,
+                opt_ins: &[],
+            }),
+            Err(Outcome::NotAParticipant)
+        );
+        // 2: the refresh's newer served list was refused for a leaf of the joiner's, or never read: the older list the
+        // core still trusts does not vouch for the device.
+        for (refused, pending, no) in [
+            (true, false, Outcome::JoinerDeviceUnlisted),
+            (false, true, Outcome::JoinerListUntrusted),
+        ] {
+            assert_eq!(
+                eligible(&Facts {
+                    dm: false,
+                    bits: share,
+                    participant: false,
+                    joiner_device: DEVICE,
+                    list: Some(&good),
+                    list_refused: refused,
+                    list_pending: pending,
+                    trust: Some(&clean),
+                    depth: Some(30),
+                    joiner_new: true,
+                    required: &none,
+                    opt_ins: &[],
+                }),
+                Err(no)
+            );
+        }
+        // 2: no trusted list, the device absent, the device revoked, a changed key.
+        assert_eq!(
+            verdict(false, share, None, Some(&clean), Some(30), &none, &[]),
+            Err(Outcome::JoinerListUntrusted)
+        );
+        let changed = TrustRow {
+            changed: true,
+            blocked: None,
+        };
+        assert_eq!(
+            verdict(false, share, None, Some(&changed), Some(30), &none, &[]),
+            Err(Outcome::JoinerKeyChanged)
+        );
+        let other = list(vec![entry([7; 16], None)]);
+        assert_eq!(
+            verdict(
+                false,
+                share,
+                Some(&other),
+                Some(&clean),
+                Some(30),
+                &none,
+                &[]
+            ),
+            Err(Outcome::JoinerDeviceUnlisted)
+        );
+        let revoked = list(vec![entry(DEVICE, Some(5))]);
+        assert_eq!(
+            verdict(
+                false,
+                share,
+                Some(&revoked),
+                Some(&clean),
+                Some(30),
+                &none,
+                &[]
+            ),
+            Err(Outcome::JoinerDeviceRevoked)
+        );
+        // 3: never pinned, a changed-key block, any other block.
+        assert_eq!(
+            verdict(false, share, Some(&good), None, Some(30), &none, &[]),
+            Err(Outcome::JoinerUntrusted)
+        );
+        let umk = TrustRow {
+            changed: false,
+            blocked: Some("E_UMK_CHANGED".into()),
+        };
+        assert_eq!(
+            verdict(false, share, Some(&good), Some(&umk), Some(30), &none, &[]),
+            Err(Outcome::JoinerKeyChanged)
+        );
+        let unlisted = TrustRow {
+            changed: false,
+            blocked: Some("E_DEVICE_UNLISTED".into()),
+        };
+        assert_eq!(
+            verdict(
+                false,
+                share,
+                Some(&good),
+                Some(&unlisted),
+                Some(30),
+                &none,
+                &[]
+            ),
+            Err(Outcome::JoinerUntrusted)
+        );
+        // 4: off, or unknown.
+        assert_eq!(
+            verdict(false, share, Some(&good), Some(&clean), Some(0), &none, &[]),
+            Err(Outcome::PolicyOff)
+        );
+        assert_eq!(
+            verdict(false, share, Some(&good), Some(&clean), None, &none, &[]),
+            Err(Outcome::PolicyUnknown)
+        );
+        // "All" travels as -1.
+        assert_eq!(
+            verdict(
+                false,
+                share,
+                Some(&good),
+                Some(&clean),
+                Some(-1),
+                &none,
+                &[]
+            ),
+            Ok(-1)
+        );
+    }
+
+    /// Check 5 runs in DMs only, and only when every required member has an opt-in that is on.
+    #[test]
+    fn a_dm_shares_only_when_every_member_opted_in() {
+        let good = list(vec![entry(DEVICE, None)]);
+        let clean = TrustRow {
+            changed: false,
+            blocked: None,
+        };
+        let (a, b) = ([1; 16], [2; 16]);
+        let both: BTreeSet<[u8; 16]> = [a, b].into_iter().collect();
+        let dm = |opt_ins: &[OptIn], required: &BTreeSet<[u8; 16]>| {
+            verdict(
+                true,
+                None,
+                Some(&good),
+                Some(&clean),
+                Some(30),
+                required,
+                opt_ins,
+            )
+        };
+        assert_eq!(dm(&[on(a, true), on(b, true)], &both), Ok(30));
+        assert_eq!(
+            dm(&[on(a, true), on(b, false)], &both),
+            Err(Outcome::OptInMissing)
+        );
+        assert_eq!(dm(&[on(a, true)], &both), Err(Outcome::OptInMissing));
+        // No member known is never "everyone opted in".
+        assert_eq!(
+            dm(&[on(a, true)], &BTreeSet::new()),
+            Err(Outcome::OptInMissing)
+        );
+        // A community channel never reads opt-ins.
+        assert_eq!(
+            verdict(
+                false,
+                Some(u64::from(perm::SHARE_HISTORY)),
+                Some(&good),
+                Some(&clean),
+                Some(7),
+                &both,
+                &[]
+            ),
+            Ok(7)
+        );
+    }
+
+    /// Fix round 1 (I1): the instance names the joiner, so the joiner leaves the required members only on the core's
+    /// proof that a commit added them at the join epoch. A server naming an existing member who opted out gets nothing.
+    #[test]
+    fn a_joiner_the_core_never_saw_join_stays_required() {
+        let good = list(vec![entry(DEVICE, None)]);
+        let clean = TrustRow {
+            changed: false,
+            blocked: None,
+        };
+        let (a, b, d) = ([1; 16], [2; 16], [4; 16]);
+        let participants = [UserId(a), UserId(b), UserId(d)];
+        // Bea (b) opted out; the server names her as the joiner.
+        let opt_ins = [on(a, true), on(b, false), on(d, true)];
+        let forged = required_of(&[a, b, d], &participants, b, false);
+        assert!(forged.contains(&b));
+        let facts = |required: &BTreeSet<[u8; 16]>, joiner_new: bool| {
+            eligible(&Facts {
+                dm: true,
+                bits: None,
+                participant: true,
+                joiner_device: DEVICE,
+                list: Some(&good),
+                list_refused: false,
+                list_pending: false,
+                trust: Some(&clean),
+                depth: Some(30),
+                joiner_new,
+                required,
+                opt_ins: &opt_ins,
+            })
+        };
+        assert_eq!(facts(&forged, false), Err(Outcome::JoinerNotNew));
+        // A newcomer the core saw join (Eir, e) is exempt and needs no opt-in of her own; every other member does.
+        let e = [5; 16];
+        let with_eir = [UserId(a), UserId(d), UserId(e)];
+        let honest = required_of(&[a, d, e], &with_eir, e, true);
+        assert_eq!(honest, [a, d].into_iter().collect());
+        assert_eq!(facts(&honest, true), Ok(30));
+        // The same newcomer unproven stays required, and without her opt-in nothing is shared.
+        let unproven = required_of(&[a, d, e], &with_eir, e, false);
+        assert_eq!(facts(&unproven, false), Err(Outcome::JoinerNotNew));
+        // The core's answer reads strictly: only [1, 0, 0] is new.
+        let answer = |x: u64, y: u64, z: u64| {
+            Value::Array(vec![Value::Uint(x), Value::Uint(y), Value::Uint(z)]).encode()
+        };
+        assert_eq!(joined_new(&answer(1, 0, 0)), Ok(true));
+        for (x, y, z) in [(0, 0, 0), (1, 1, 0), (0, 1, 0), (1, 0, 1)] {
+            assert_eq!(joined_new(&answer(x, y, z)), Ok(false));
+        }
+        assert!(joined_new(&answer(2, 0, 0)).is_err());
+        let two = Value::Array(vec![Value::Uint(1), Value::Uint(0)]).encode();
+        assert!(joined_new(&two).is_err());
+        assert!(joined_new(&Value::Uint(1).encode()).is_err());
+    }
+
+    #[test]
+    fn the_request_list_and_the_trust_row_decode_strictly() {
+        let row = |depth: Value| {
+            Value::Array(vec![
+                Value::Bytes(vec![1; 16]),
+                Value::Bytes(vec![2; 16]),
+                Value::Bytes(vec![3; 16]),
+                Value::Bytes(vec![4; 16]),
+                Value::Uint(6),
+                depth,
+            ])
+        };
+        let raw =
+            Value::Array(vec![row(Value::Uint(30)), row(Value::Null), Value::Uint(1)]).encode();
+        assert_eq!(
+            decode_requests(&raw),
+            vec![Wanted {
+                request_id: [1; 16],
+                channel_id: [2; 16],
+                joiner_user: [3; 16],
+                joiner_device: [4; 16],
+                join_epoch: 6,
+                depth_wire: Some(30),
+            }]
+        );
+        let trust = Value::Array(vec![
+            Value::Array(vec![
+                Value::Bytes(vec![1; 16]),
+                Value::Bytes(vec![0; 32]),
+                Value::Uint(1),
+                Value::Uint(0),
+                Value::Null,
+                Value::Null,
+            ]),
+            Value::Array(vec![
+                Value::Bytes(JOINER.to_vec()),
+                Value::Bytes(vec![0; 32]),
+                Value::Uint(1),
+                Value::Uint(0),
+                Value::Bytes(vec![5; 32]),
+                Value::Text("E_UMK_CHANGED".into()),
+            ]),
+        ])
+        .encode();
+        assert_eq!(
+            trust_row(&trust, &JOINER),
+            Ok(Some(TrustRow {
+                changed: true,
+                blocked: Some("E_UMK_CHANGED".into()),
+            }))
+        );
+        assert_eq!(trust_row(&trust, &[6; 16]), Ok(None));
+        assert!(trust_row(&Value::Uint(1).encode(), &JOINER).is_err());
+    }
+
+    #[test]
+    fn every_outcome_code_is_a_stable_code() {
+        for o in [
+            Outcome::Shared,
+            Outcome::NoShareHistory,
+            Outcome::JoinerDeviceUnlisted,
+            Outcome::OptInWithdrawn,
+            Outcome::DoneFailed,
+        ] {
+            assert_eq!(
+                crate::features::diagnostics::stable_code(o.code()),
+                o.code()
+            );
+        }
+    }
+
+    #[test]
+    fn a_built_bundle_yields_its_parts_without_their_keys() {
+        let mut e = Encoder::new();
+        e.array(4).array(2);
+        for k in 0..2u8 {
+            e.array(5)
+                .bytes(&[k; 20])
+                .bytes(&[k + 1; 32])
+                .bytes(&[k + 2; 32])
+                .bytes(&[k + 3; 12])
+                .uint(4);
+        }
+        e.uint(1).uint(9).uint(3);
+        let read = parts(&e.into_vec()).expect("parts");
+        assert_eq!(read, vec![(vec![0; 20], [1; 32]), (vec![1; 20], [2; 32])]);
+        assert!(parts(&Value::Uint(1).encode()).is_none());
+    }
+}

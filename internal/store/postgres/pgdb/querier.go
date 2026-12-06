@@ -22,6 +22,9 @@ type Querier interface {
 	BumpGroupSeq(ctx context.Context, arg BumpGroupSeqParams) (int64, error)
 	// Fix round 2 (security L1): a change writes the new hash and its change time in one statement.
 	ChangePasswordCredential(ctx context.Context, arg ChangePasswordCredentialParams) error
+	// Task 21: adds bytes the instance stored under a claim to the claim's record.
+	ChargeHistoryClaim(ctx context.Context, arg ChargeHistoryClaimParams) (int64, error)
+	ClaimHistoryRequest(ctx context.Context, arg ClaimHistoryRequestParams) (int64, error)
 	ClearAFKAway(ctx context.Context, arg ClearAFKAwayParams) (int64, error)
 	ClearAFKAwayUser(ctx context.Context, arg ClearAFKAwayUserParams) ([]id.ID, error)
 	ClearBlobUnreferenced(ctx context.Context, arg ClearBlobUnreferencedParams) error
@@ -43,12 +46,17 @@ type Querier interface {
 	CountBlobRefs(ctx context.Context, arg CountBlobRefsParams) (int64, error)
 	CountForkReporters(ctx context.Context, arg CountForkReportersParams) (int64, error)
 	CountKeyPackages(ctx context.Context, arg CountKeyPackagesParams) (int64, error)
+	// Final review I1: ListLapsedHistoryBlobRefs for one reference, 1 when it is lapsed: the sweeper's
+	// re-check under the channel's history lock.
+	CountLapsedHistoryBlobRef(ctx context.Context, arg CountLapsedHistoryBlobRefParams) (int64, error)
 	// dilla-web-2a (L-SQL-21, Q04): the per-user device cap counts unrevoked devices only.
 	CountLiveDevicesByUser(ctx context.Context, arg CountLiveDevicesByUserParams) (int64, error)
+	CountLiveHistoryClaims(ctx context.Context, arg CountLiveHistoryClaimsParams) (CountLiveHistoryClaimsRow, error)
 	// The gauge counts current-epoch instance proposals in open groups and all epochs in closed
 	// groups, whose rows the closed-group void clears. Old open-group rows cannot be committed.
 	CountLiveInstanceProposals(ctx context.Context) ([]CountLiveInstanceProposalsRow, error)
 	CountLoginFailures(ctx context.Context, arg CountLoginFailuresParams) (int64, error)
+	CountMembershipHistoryRequests(ctx context.Context, arg CountMembershipHistoryRequestsParams) (int64, error)
 	CountOpenDiscoverableLogins(ctx context.Context, arg CountOpenDiscoverableLoginsParams) (int64, error)
 	CountOpenUserCeremonies(ctx context.Context, arg CountOpenUserCeremoniesParams) (int64, error)
 	CountPendingJoins(ctx context.Context, arg CountPendingJoinsParams) (int64, error)
@@ -143,13 +151,19 @@ type Querier interface {
 	EndVoiceSession(ctx context.Context, arg EndVoiceSessionParams) (int64, error)
 	EvictOldestDiscoverableLogins(ctx context.Context, arg EvictOldestDiscoverableLoginsParams) (int64, error)
 	EvictOldestUserCeremonies(ctx context.Context, arg EvictOldestUserCeremoniesParams) (int64, error)
+	ExpireChannelHistoryRequests(ctx context.Context, arg ExpireChannelHistoryRequestsParams) (int64, error)
+	ExpireHistoryRequest(ctx context.Context, arg ExpireHistoryRequestParams) (int64, error)
+	ExpireHistoryRequests(ctx context.Context, arg ExpireHistoryRequestsParams) (int64, error)
 	FinalizeBotDeviceCredential(ctx context.Context, arg FinalizeBotDeviceCredentialParams) (int64, error)
+	FinishHistoryRequest(ctx context.Context, arg FinishHistoryRequestParams) (int64, error)
 	GetActiveBotInstallationByCommunity(ctx context.Context, arg GetActiveBotInstallationByCommunityParams) (BotInstallations, error)
 	GetAppMessage(ctx context.Context, arg GetAppMessageParams) (MlsAppMessages, error)
 	GetBackup(ctx context.Context, arg GetBackupParams) (Backups, error)
 	GetBan(ctx context.Context, arg GetBanParams) (Bans, error)
 	GetBlob(ctx context.Context, arg GetBlobParams) (Blobs, error)
-	GetBlobRef(ctx context.Context, arg GetBlobRefParams) (BlobRefs, error)
+	GetBlobRef(ctx context.Context, arg GetBlobRefParams) (GetBlobRefRow, error)
+	// Task 21: when a reference expires as a history blob's; NULL for an attachment's.
+	GetBlobRefHistoryExpires(ctx context.Context, arg GetBlobRefHistoryExpiresParams) (sql.NullInt64, error)
 	// COUNT, not EXISTS: EXISTS is int64 on SQLite and bool on Postgres, and the two Querier
 	// interfaces must stay identical.
 	GetBlobTombstone(ctx context.Context, arg GetBlobTombstoneParams) (int64, error)
@@ -164,6 +178,8 @@ type Querier interface {
 	GetBotWebhook(ctx context.Context, arg GetBotWebhookParams) (BotWebhooks, error)
 	GetCeremony(ctx context.Context, arg GetCeremonyParams) (WebauthnCeremonies, error)
 	GetChannel(ctx context.Context, arg GetChannelParams) (Channels, error)
+	GetChannelHistoryPolicy(ctx context.Context, arg GetChannelHistoryPolicyParams) (int64, error)
+	GetChannelMemberAdded(ctx context.Context, arg GetChannelMemberAddedParams) (int64, error)
 	GetCommitAtEpoch(ctx context.Context, arg GetCommitAtEpochParams) (MlsHandshakes, error)
 	GetCommunity(ctx context.Context, arg GetCommunityParams) (Communities, error)
 	GetCommunityAFK(ctx context.Context, arg GetCommunityAFKParams) (GetCommunityAFKRow, error)
@@ -171,9 +187,12 @@ type Querier interface {
 	GetDevice(ctx context.Context, arg GetDeviceParams) (Devices, error)
 	GetDeviceList(ctx context.Context, arg GetDeviceListParams) (DeviceLists, error)
 	GetGroup(ctx context.Context, arg GetGroupParams) (MlsGroups, error)
+	GetHistoryRequest(ctx context.Context, arg GetHistoryRequestParams) (HistoryRequests, error)
 	GetInstance(ctx context.Context) (Instances, error)
 	GetInviteByHash(ctx context.Context, arg GetInviteByHashParams) (Invites, error)
 	GetLastResortKeyPackage(ctx context.Context, arg GetLastResortKeyPackageParams) (KeyPackages, error)
+	// Task 21: the device's oldest claim in the channel that has not lapsed at now.
+	GetLiveHistoryClaim(ctx context.Context, arg GetLiveHistoryClaimParams) (HistoryRequests, error)
 	GetMember(ctx context.Context, arg GetMemberParams) (Members, error)
 	GetOIDCIdentity(ctx context.Context, arg GetOIDCIdentityParams) (id.ID, error)
 	GetPasswordChangedAt(ctx context.Context, arg GetPasswordChangedAtParams) (sql.NullInt64, error)
@@ -199,6 +218,9 @@ type Querier interface {
 	// mls_groups_by_target. A membership change finds the text and call groups of a channel
 	// here instead of scanning every open group of the instance.
 	GroupsForTarget(ctx context.Context, arg GroupsForTargetParams) ([]MlsGroups, error)
+	// Task 21: the bytes are what the instance measured and charged to the claims (history_claims.bytes),
+	// never the parts_bytes a claimant reported done.
+	HistoryShareUsage(ctx context.Context, arg HistoryShareUsageParams) (HistoryShareUsageRow, error)
 	InsertAudit(ctx context.Context, arg InsertAuditParams) error
 	// dilla-web-2a (L-SQL-21, F3, Q27): the root object is written once. No ON CONFLICT: a taken
 	// (user_id, kind, device_id, chunk_seq) is a unique violation, which the adapters map to ErrConflict.
@@ -229,7 +251,7 @@ type Querier interface {
 	ListBarredMembers(ctx context.Context, arg ListBarredMembersParams) ([]MlsMembers, error)
 	// Channels are tombstoned, never removed, so the ON DELETE CASCADE on blob_refs never fires:
 	// the sweeper drops a deleted channel's references itself.
-	ListBlobRefsOfDeletedChannels(ctx context.Context, arg ListBlobRefsOfDeletedChannelsParams) ([]BlobRefs, error)
+	ListBlobRefsOfDeletedChannels(ctx context.Context, arg ListBlobRefsOfDeletedChannelsParams) ([]ListBlobRefsOfDeletedChannelsRow, error)
 	// Plan 2 task 11, R28: the policy of every live community that still holds a reference in a
 	// live channel, so the sweeper parses one policy per community rather than one per reference.
 	ListBlobRetentionPolicies(ctx context.Context) ([]ListBlobRetentionPoliciesRow, error)
@@ -265,7 +287,9 @@ type Querier interface {
 	ListDeviceListsAfter(ctx context.Context, arg ListDeviceListsAfterParams) ([]DeviceLists, error)
 	ListDevicesByUser(ctx context.Context, arg ListDevicesByUserParams) ([]Devices, error)
 	// A community's references created strictly before the retention cutoff, oldest first.
-	ListExpiredBlobRefs(ctx context.Context, arg ListExpiredBlobRefsParams) ([]BlobRefs, error)
+	ListExpiredBlobRefs(ctx context.Context, arg ListExpiredBlobRefsParams) ([]ListExpiredBlobRefsRow, error)
+	// Task 21: the history blob references that expired at or before now, the oldest expiry first.
+	ListExpiredHistoryBlobRefs(ctx context.Context, arg ListExpiredHistoryBlobRefsParams) ([]ListExpiredHistoryBlobRefsRow, error)
 	// A group's fingerprint rows from from_seq on, received at or after since, oldest first.
 	ListFingerprints(ctx context.Context, arg ListFingerprintsParams) ([]MessageFingerprints, error)
 	// The retention walk, and deliberately NOT `ListOpenGroups`: invariant 10 caps application
@@ -276,22 +300,33 @@ type Querier interface {
 	// moment the group stops being useful.
 	ListGroupsForRetention(ctx context.Context, arg ListGroupsForRetentionParams) ([]MlsGroups, error)
 	ListHandshakes(ctx context.Context, arg ListHandshakesParams) ([]MlsHandshakes, error)
+	// Part C wave 4 (Task 21): what the history fingerprint route serves of a group, its rows from
+	// from_seq on, received at or after since, in an epoch below below_epoch, oldest first, and never a
+	// history envelope's (class 2, ruling R80).
+	ListHistoryFingerprints(ctx context.Context, arg ListHistoryFingerprintsParams) ([]MessageFingerprints, error)
 	// web-3 (L-HTTP-105, RV-2): the idle call-group close. The open call groups (kind 1) that no live
 	// voice session names and that were created at or before the cutoff, oldest first; the caller
 	// closes at most max_rows of them per pass.
 	ListIdleCallGroups(ctx context.Context, arg ListIdleCallGroupsParams) ([]MlsGroups, error)
 	ListInvites(ctx context.Context) ([]Invites, error)
 	ListInvitesByCommunity(ctx context.Context, arg ListInvitesByCommunityParams) ([]Invites, error)
+	ListJoinHistoryRequests(ctx context.Context, arg ListJoinHistoryRequestsParams) ([]HistoryRequests, error)
+	// Final review I1: the history blob references no claim stands behind at now, oldest first: no
+	// live claim of their device in their channel, and no done request their device claimed there
+	// whose claim they were stored under. A claim that lapsed without done leaves its parts here.
+	ListLapsedHistoryBlobRefs(ctx context.Context, arg ListLapsedHistoryBlobRefsParams) ([]ListLapsedHistoryBlobRefsRow, error)
 	ListLiveProposals(ctx context.Context, arg ListLiveProposalsParams) ([]MlsPendingProposals, error)
 	ListLiveVoiceSessions(ctx context.Context, arg ListLiveVoiceSessionsParams) ([]VoiceSessions, error)
 	ListMemberRoles(ctx context.Context, arg ListMemberRolesParams) ([]id.ID, error)
 	ListMembers(ctx context.Context, arg ListMembersParams) ([]MlsMembers, error)
 	ListMembersOfCommunity(ctx context.Context, arg ListMembersOfCommunityParams) ([]Members, error)
 	ListOpenGroups(ctx context.Context, arg ListOpenGroupsParams) ([]MlsGroups, error)
+	ListOpenHistoryRequests(ctx context.Context, arg ListOpenHistoryRequestsParams) ([]HistoryRequests, error)
 	ListOverwrites(ctx context.Context, arg ListOverwritesParams) ([]ChannelOverwrites, error)
 	// dilla-web-2b (L-SQL-31): references their uploader never confirmed, created strictly before the
 	// cutoff, oldest first; the sweeper drops them after blobs.pending_ttl.
-	ListPendingBlobRefs(ctx context.Context, arg ListPendingBlobRefsParams) ([]BlobRefs, error)
+	ListPendingBlobRefs(ctx context.Context, arg ListPendingBlobRefsParams) ([]ListPendingBlobRefsRow, error)
+	ListPendingHistoryRequests(ctx context.Context, arg ListPendingHistoryRequestsParams) ([]HistoryRequests, error)
 	ListPendingJoinGroups(ctx context.Context, arg ListPendingJoinGroupsParams) ([]id.ID, error)
 	ListPendingJoins(ctx context.Context, arg ListPendingJoinsParams) ([]id.ID, error)
 	// Who message.plain reaches: the channel's materialised members (task 7's channel_members, which
@@ -374,6 +409,7 @@ type Querier interface {
 	PruneAppMessages(ctx context.Context, arg PruneAppMessagesParams) (int64, error)
 	PruneCeremonies(ctx context.Context, arg PruneCeremoniesParams) (int64, error)
 	PruneHandshakes(ctx context.Context, arg PruneHandshakesParams) (int64, error)
+	PruneHistoryClaims(ctx context.Context, arg PruneHistoryClaimsParams) (int64, error)
 	PruneSessions(ctx context.Context, arg PruneSessionsParams) (int64, error)
 	PruneWelcomes(ctx context.Context, arg PruneWelcomesParams) (int64, error)
 	PurgeAllKeyPackages(ctx context.Context) (int64, error)
@@ -406,10 +442,16 @@ type Querier interface {
 	PutEpochTree(ctx context.Context, arg PutEpochTreeParams) error
 	// Part C wave 1 (053_history_prereqs.sql): a message's fingerprint row, written in the upload's own
 	// transaction beside its mls_app_messages row. It outlives the ciphertext: neither a tombstone nor
-	// a retention prune touches it, only the channel's removal.
+	// a retention prune touches it, only the channel's removal. Part C wave 4 (Task 21): it names the
+	// uploading session's user and the upload's class too.
 	PutFingerprint(ctx context.Context, arg PutFingerprintParams) error
 	PutForkReport(ctx context.Context, arg PutForkReportParams) error
 	PutGroupState(ctx context.Context, arg PutGroupStateParams) error
+	// Task 21: a history bundle part's reference, confirmed, expiring at history_expires. A repeat
+	// keeps the first row, whatever it is.
+	PutHistoryBlobRef(ctx context.Context, arg PutHistoryBlobRefParams) (int64, error)
+	PutHistoryClaim(ctx context.Context, arg PutHistoryClaimParams) error
+	PutHistoryRequest(ctx context.Context, arg PutHistoryRequestParams) (int64, error)
 	PutInviteSignup(ctx context.Context, arg PutInviteSignupParams) error
 	PutKeyPackage(ctx context.Context, arg PutKeyPackageParams) error
 	PutMember(ctx context.Context, arg PutMemberParams) error
@@ -472,6 +514,10 @@ type Querier interface {
 	RaisePrunedBelow(ctx context.Context, arg RaisePrunedBelowParams) error
 	RecordLoginAttempt(ctx context.Context, arg RecordLoginAttemptParams) error
 	RedeemInvite(ctx context.Context, arg RedeemInviteParams) (Invites, error)
+	// Final review I1: a part its device PUTs again under a later claim is that claim's part, stored
+	// now and expiring 30 days on.
+	RenewHistoryBlobRef(ctx context.Context, arg RenewHistoryBlobRefParams) (int64, error)
+	ReopenLapsedHistoryClaims(ctx context.Context, arg ReopenLapsedHistoryClaimsParams) (int64, error)
 	RequestBotRestart(ctx context.Context, arg RequestBotRestartParams) (int64, error)
 	RevokeBotRuntime(ctx context.Context, arg RevokeBotRuntimeParams) (int64, error)
 	RevokeDevice(ctx context.Context, arg RevokeDeviceParams) error
@@ -481,6 +527,7 @@ type Querier interface {
 	SetAFKAway(ctx context.Context, arg SetAFKAwayParams) (int64, error)
 	SetBotMusicSettings(ctx context.Context, arg SetBotMusicSettingsParams) (int64, error)
 	SetBotRuntimeStatus(ctx context.Context, arg SetBotRuntimeStatusParams) (int64, error)
+	SetChannelHistoryPolicy(ctx context.Context, arg SetChannelHistoryPolicyParams) error
 	SetCommunityAFK(ctx context.Context, arg SetCommunityAFKParams) error
 	// POST /v1/communities/{id}/owner (dilla-web-3-4 S5): the hand-over, under LockCommunity.
 	SetCommunityOwner(ctx context.Context, arg SetCommunityOwnerParams) error
@@ -529,10 +576,12 @@ type Querier interface {
 	// channels they published it into, and the user's own backup objects with them (dilla-web-2a
 	// boundary ruling 2): a replaced state object leaves the count with its row. SUM over BIGINT is
 	// NUMERIC on Postgres; the cast keeps it int64 like the SQLite twin. The archive (kinds 2 and 3)
-	// is not counted here but by UserArchiveBytes (Part C wave 3).
+	// is not counted here but by UserArchiveBytes (Part C wave 3). A history blob's reference counts
+	// like an attachment's, on top of the claim's daily volume (Part C wave 4 final review I1).
 	UserBlobBytes(ctx context.Context, arg UserBlobBytesParams) (int64, error)
 	// Whether the user already references the blob in some channel, so the bytes already count
-	// toward their quota. COUNT, not EXISTS, for the reason GetBlobTombstone gives.
+	// toward their quota. COUNT, not EXISTS, for the reason GetBlobTombstone gives. A history blob's
+	// reference is one: it counts toward the quota too (Part C wave 4 final review I1).
 	UserReferencesBlob(ctx context.Context, arg UserReferencesBlobParams) (int64, error)
 	VoidProposal(ctx context.Context, arg VoidProposalParams) error
 }

@@ -3225,7 +3225,7 @@ describe('Controller in the ready phase', () => {
     const w = world({ phase: 0 });
     w.routes.getInvite.mockImplementationOnce(() => Promise.resolve({ communityId: COMMUNITY, communityName: 'friends', expires: 0n }));
     const ordering: string[] = [];
-    const negotiation = vi.fn(() => { ordering.push('negotiate'); return Promise.resolve({ wire: 6, e2ee: 1, media: 1, botAvailable: true }); });
+    const negotiation = vi.fn(() => { ordering.push('negotiate'); return Promise.resolve({ wire: 7, e2ee: 1, media: 1, botAvailable: true }); });
     (w.routes as unknown as { negotiateSession: typeof negotiation }).negotiateSession = negotiation;
     w.routes.joinCommunity.mockImplementationOnce(() => { ordering.push('join'); w.state.joined = true; return Promise.resolve(); });
     await toKeys(w);

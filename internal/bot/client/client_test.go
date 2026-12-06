@@ -36,7 +36,7 @@ func reply(w http.ResponseWriter, status int, v any) {
 	}
 }
 func discovery(idv id.ID) any {
-	return []any{[]any{uint64(6)}, []any{uint64(1)}, []any{uint64(1)}, idv, uint64(1), "chat.example", uint64(0), []any{uint64(0)}, uint64(1), testID(44), make([]byte, 32)}
+	return []any{[]any{uint64(7)}, []any{uint64(1)}, []any{uint64(1)}, idv, uint64(1), "chat.example", uint64(0), []any{uint64(0)}, uint64(1), testID(44), make([]byte, 32)}
 }
 func newTestClient(t *testing.T, handler http.HandlerFunc, timeout time.Duration) *Client {
 	t.Helper()
@@ -176,14 +176,14 @@ func TestRuntimeAndSessionTokensNeverCrossScopes(t *testing.T) {
 			reply(w, 200, []any{testID(9), testID(8), uint64(100)})
 			return
 		}
-		reply(w, 200, []any{uint64(6), uint64(1), uint64(1)})
+		reply(w, 200, []any{uint64(7), uint64(1), uint64(1)})
 	}, time.Second)
 	r, _ := c.Runtime("runtime-A")
 	s, _ := c.Session("device-B")
 	if _, e := r.Claim(context.Background(), testID(9), testID(7)); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := s.Negotiate(context.Background(), []uint64{6}, []uint64{1}, []uint64{1}); e != nil {
+	if _, e := s.Negotiate(context.Background(), []uint64{7}, []uint64{1}, []uint64{1}); e != nil {
 		t.Fatal(e)
 	}
 	if len(seen) != 2 || seen[0] != "/v1/bot-runtime/installations/"+testID(9).String()+"/claim Bearer runtime-A" || seen[1] != "/v1/sessions/negotiate Bearer device-B" {

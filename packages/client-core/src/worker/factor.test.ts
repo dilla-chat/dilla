@@ -40,7 +40,7 @@ const plain = (v: unknown): string => JSON.stringify(v, (_k, x: unknown) => (typ
 describe('the factor-setup phase (web3.6 C2)', () => {
   it('a signup owing a factor stops at factor-setup; factorSetupDone refuses while owed, then enters ready and joins', async () => {
     const w = world({ phase: 0, owed: true });
-    const negotiation = vi.fn(() => Promise.resolve({ wire: 6, e2ee: 1, media: 1, botAvailable: true }));
+    const negotiation = vi.fn(() => Promise.resolve({ wire: 7, e2ee: 1, media: 1, botAvailable: true }));
     (w.routes as unknown as { negotiateSession: typeof negotiation }).negotiateSession = negotiation;
     w.routes.getInvite.mockImplementation(() => Promise.resolve({ communityId: COMMUNITY, communityName: 'friends', expires: 0n }));
     await toKeys(w);
@@ -229,8 +229,8 @@ class Sock {
   private emit(type: string, event: unknown): void { for (const fn of this.listeners.get(type) ?? []) fn(event); }
 }
 
-const HELLO = encodeFrame(Op.hello, 0, null, [[6], [1], [1], 30_000, 131_584, INSTANCE_ID, 1, 300, 300]);
-const READY = encodeFrame(Op.ready, 1, null, [DEVICE, USER, 7, new Uint8Array(32).fill(0x0b), 6, 1, 1, 32, [], new Uint8Array(16).fill(0x5b)]);
+const HELLO = encodeFrame(Op.hello, 0, null, [[7], [1], [1], 30_000, 131_584, INSTANCE_ID, 1, 300, 300]);
+const READY = encodeFrame(Op.ready, 1, null, [DEVICE, USER, 7, new Uint8Array(32).fill(0x0b), 7, 1, 1, 32, [], new Uint8Array(16).fill(0x5b)]);
 
 /** A world on the real Gateway, whose tickets go through the real HttpClient to `ticket` (the n-th request, 1-based). */
 function socketWorld(ticket: (n: number) => Promise<Response>) {
@@ -331,7 +331,7 @@ describe('the global E_FACTOR_REQUIRED hook (web3.6 C2)', () => {
 // web3.8 (R2): an instance whose hello offers only wire 1 is one this client cannot speak to. The real gateway closes
 // 4006 without an identify, with no reconnect, and the worker publishes reason 'instance' (final review M5: the instance
 // is older than this client, so it is the side to update, not this client).
-describe('wire version 6 (web3.8 C2, Bot v2)', () => {
+describe('wire version 7 (web3.8 C2, Bot v2, Part C wave 4)', () => {
   it('a hello offering only wire 1 leaves the connection offline with reason instance and sends nothing', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { w, tickets } = socketWorld(minted);
@@ -382,7 +382,7 @@ describe('wire version 6 (web3.8 C2, Bot v2)', () => {
     expect(tickets.n).toBe(1);
   });
 
-  it('control: a hello offering wire 6 gets an identify with 6 and goes online', async () => {
+  it('control: a hello offering wire 7 gets an identify with 7 and goes online', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const { w } = socketWorld(minted);
     w.call(1, { m: 'start' });
@@ -390,7 +390,7 @@ describe('wire version 6 (web3.8 C2, Bot v2)', () => {
     const socket = Sock.all[0];
     socket.open();
     socket.receive(HELLO);
-    expect(socket.sent).toEqual([encodeFrame(Op.identify, 1, null, ['', 6, 1, 1, 0])]);
+    expect(socket.sent).toEqual([encodeFrame(Op.identify, 1, null, ['', 7, 1, 1, 0])]);
     socket.receive(READY);
     await until(() => w.connection()?.status === 'online');
     expect(w.connection()?.reason).toBeUndefined();

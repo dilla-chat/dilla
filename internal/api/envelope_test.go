@@ -91,7 +91,11 @@ func TestEveryTightenedLimitIsEnforced(t *testing.T) {
 		{"a delete with a body is refused", env9(2, "x", nil, nil), "E_ENVELOPE_LIMIT"},
 		{"a pin with a body is refused", env9(5, "x", nil, nil), "E_ENVELOPE_LIMIT"},
 		{"an unpin with a body is refused", env9(6, "x", nil, nil), "E_ENVELOPE_LIMIT"},
-		{"an unknown type is refused", env9(7, "", nil, nil), "E_ENVELOPE_TYPE"},
+		{"body 160 for a history envelope is allowed", histEnv(histBody160, []api.Attachment{histPart()}), ""},
+		{"body 161 for a history envelope is refused", histEnv(histBody160+"0", []api.Attachment{histPart()}), "E_ENVELOPE_LIMIT"},
+		{"body 3 for an opt-in is allowed", env9(8, "off", nil, nil), ""},
+		{"body 4 for an opt-in is refused", env9(8, "offf", nil, nil), "E_ENVELOPE_LIMIT"},
+		{"an unknown type is refused", env9(9, "", nil, nil), "E_ENVELOPE_TYPE"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -224,9 +228,10 @@ func TestTheRejectVectorsAreRefused(t *testing.T) {
 		t.Fatalf("parse %s: %v", path, err)
 	}
 	// protocol/04 § Vectors: the delete tombstone Plan 1 shipped, the eight
-	// interfaces.md §2.8 added and web-2b's four — thirteen cases.
-	if len(doc.Rejects) != 13 {
-		t.Fatalf("rejects = %d, want 13 (protocol/04 § Vectors)", len(doc.Rejects))
+	// interfaces.md §2.8 added, web-2b's four and Part C wave 4's two (a history
+	// envelope with a reply_to, an opt-in neither on nor off) — fifteen cases.
+	if len(doc.Rejects) != 15 {
+		t.Fatalf("rejects = %d, want 15 (protocol/04 § Vectors)", len(doc.Rejects))
 	}
 	e, cid, ownerTok := readableEnv(t)
 	ch := readableChannel(t, e, cid, ownerTok)
@@ -465,6 +470,195 @@ func TestReactionsArePostedAndNotIndexed(t *testing.T) {
 	if len(rows) != 1 || rows[0].Body != "" || rows[0].MentionCount != 0 {
 		t.Fatalf("reaction row = %+v", rows)
 	}
+}
+
+// ---- Part C wave 4 (Task 22b): the history envelope (7) and the history opt-in (8) ----
+
+const (
+	histHexR = "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+	histHexJ = "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+	histHexG = "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+	histBody = "v1 " + histHexR + " " + histHexJ + " " + histHexG + " 2 40 17"
+	// histBody160 is a legal body of exactly 160 bytes, protocol/04's type-7 limit.
+	histBody160 = "v1 " + histHexR + " " + histHexJ + " " + histHexG +
+		" 18446744073709551615 18446744073709551615 1000000000000000"
+)
+
+// histPart is one part as protocol/04 § History envelopes requires: the history
+// mime, an empty name, and null w, h and thumb.
+func histPart() api.Attachment {
+	return api.Attachment{
+		BlobID: make([]byte, 32), Key: make([]byte, 32), Nonce: make([]byte, 12),
+		Size: 1, Mime: "application/vnd.dilla.history",
+	}
+}
+
+func histEnv(body string, parts []api.Attachment) []byte {
+	return env9(7, body, parts, nil)
+}
+
+// The core's rules (core/dilla-core/src/envelope/mod.rs, Envelope::validate),
+// mirrored: a type 7 names nothing, carries 1 to 10 history parts and a body of
+// HistoryBody's form; a type 8 names nothing, carries nothing, and says on or off.
+func TestHistoryEnvelopesFollowTheirRules(t *testing.T) {
+	if len(histBody160) != 160 {
+		t.Fatalf("histBody160 is %d bytes", len(histBody160))
+	}
+	part := histPart()
+	ten := []api.Attachment{part, part, part, part, part, part, part, part, part, part}
+	patched := func(mut func(*api.Attachment)) []api.Attachment { p := histPart(); mut(&p); return []api.Attachment{p} }
+	one := uint64(1)
+	prev := api.Preview{URL: "https://x", Title: "t", Description: "d"}
+	malformed := []string{
+		"",
+		"v2 " + histHexR + " " + histHexJ + " " + histHexG + " 2 40 17",
+		"v1 " + histHexR + " " + histHexJ + " " + histHexG + " 2 40",
+		"v1 " + histHexR + " " + histHexJ + " " + histHexG + " 2 40 17 9",
+		"v1  " + histHexR + " " + histHexJ + " " + histHexG + " 2 40 17",
+		"v1 " + histHexR + " " + histHexJ + " " + histHexG + " 2 40 17 ",
+		"v1 " + strings.ToUpper(histHexR) + " " + histHexJ + " " + histHexG + " 2 40 17",
+		"v1 " + histHexR[:30] + " " + histHexJ + " " + histHexG + " 2 40 17",
+		"v1 " + histHexR + "0a " + histHexJ + " " + histHexG + " 2 40 17",
+		"v1 " + histHexR + " " + histHexJ + " " + histHexG + " 02 40 17",
+		"v1 " + histHexR + " " + histHexJ + " " + histHexG + " +2 40 17",
+		"v1 " + histHexR + " " + histHexJ + " " + histHexG + " 40 2 17",
+		"v1 " + histHexR + " " + histHexJ + " " + histHexG + " 2 40 0",
+		"v1 " + histHexR + " " + histHexJ + " " + histHexG + " 2 40 18446744073709551616",
+		"v1 " + histHexR + " " + histHexJ + " " + histHexG + " 2 40 1é",
+		"v1\t" + histHexR + " " + histHexJ + " " + histHexG + " 2 40 17",
+	}
+	cases := []struct {
+		name string
+		b    []byte
+		code string
+	}{
+		{"a history envelope with one part", histEnv(histBody, []api.Attachment{part}), ""},
+		{"a history envelope with ten parts", histEnv(histBody, ten), ""},
+		{"a history envelope of lo = hi = 0", histEnv("v1 "+histHexR+" "+histHexJ+" "+histHexG+" 0 0 1", []api.Attachment{part}), ""},
+		{"an opt-in on", env9(8, "on", nil, nil), ""},
+		{"an opt-in off", env9(8, "off", nil, nil), ""},
+		{"a history envelope with no part", histEnv(histBody, nil), "E_ENVELOPE_SHAPE"},
+		{"a history envelope with eleven parts", histEnv(histBody, append(ten, part)), "E_ENVELOPE_LIMIT"},
+		{"a history envelope with a reply_to", envWith(7, histBody, seqRef(1), []api.Attachment{part}, nil), "E_ENVELOPE_SHAPE"},
+		{"a history envelope with a thread_id", envThread(7, histBody, []api.Attachment{part}), "E_ENVELOPE_SHAPE"},
+		{"a history envelope with a preview", env9(7, histBody, []api.Attachment{part}, []api.Preview{prev}), "E_ENVELOPE_SHAPE"},
+		{"a part of another mime", histEnv(histBody, patched(func(a *api.Attachment) { a.Mime = "image/png" })), "E_ENVELOPE_SHAPE"},
+		{"a part with a name", histEnv(histBody, patched(func(a *api.Attachment) { a.Name = "history.bin" })), "E_ENVELOPE_SHAPE"},
+		{"a part with a width", histEnv(histBody, patched(func(a *api.Attachment) { a.W = &one })), "E_ENVELOPE_SHAPE"},
+		{"a part with a height", histEnv(histBody, patched(func(a *api.Attachment) { a.H = &one })), "E_ENVELOPE_SHAPE"},
+		{"a part with a thumbnail", histEnv(histBody, patched(func(a *api.Attachment) { a.Thumb = make([]byte, 16) })), "E_ENVELOPE_SHAPE"},
+		{"a part with an empty thumbnail", histEnv(histBody, patched(func(a *api.Attachment) { a.Thumb = []byte{} })), "E_ENVELOPE_SHAPE"},
+		{"a history body over the limit is a limit first", histEnv(strings.Repeat("v", 161), []api.Attachment{part}), "E_ENVELOPE_LIMIT"},
+		{"an opt-in with a reply_to", envWith(8, "on", seqRef(1), nil, nil), "E_ENVELOPE_SHAPE"},
+		{"an opt-in with a thread_id", envThread(8, "on", nil), "E_ENVELOPE_SHAPE"},
+		{"an opt-in with a part", env9(8, "on", []api.Attachment{part}, nil), "E_ENVELOPE_SHAPE"},
+		{"an opt-in with a preview", env9(8, "on", nil, []api.Preview{prev}), "E_ENVELOPE_SHAPE"},
+		{"an opt-in of true is a limit first", env9(8, "true", nil, nil), "E_ENVELOPE_LIMIT"},
+	}
+	for i, body := range malformed {
+		if len(body) > 160 {
+			t.Fatalf("malformed body %d is %d bytes", i, len(body))
+		}
+		cases = append(cases, struct {
+			name string
+			b    []byte
+			code string
+		}{fmt.Sprintf("malformed history body %d", i), histEnv(body, []api.Attachment{part}), "E_ENVELOPE_SHAPE"})
+	}
+	for _, body := range []string{"", "On", "yes", "of", "no"} {
+		cases = append(cases, struct {
+			name string
+			b    []byte
+			code string
+		}{fmt.Sprintf("an opt-in of %q", body), env9(8, body, nil, nil), "E_ENVELOPE_SHAPE"})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, err := api.ParseEnvelope(tc.b)
+			if tc.code == "" {
+				if err != nil {
+					t.Fatalf("ParseEnvelope: %v", err)
+				}
+				if e.MentionCount != 0 {
+					t.Fatalf("a history envelope counted %d mentions", e.MentionCount)
+				}
+				return
+			}
+			if got := codeOf(err); got != tc.code {
+				t.Fatalf("code = %s (%v), want %s", got, err, tc.code)
+			}
+		})
+	}
+}
+
+// Every case in protocol/vectors/envelope.json, the history envelope and the
+// opt-in among them, parses: the Go receiver and the core accept the same set.
+func TestTheEnvelopeVectorCasesParse(t *testing.T) {
+	path := filepath.Join(repoRoot(t), "protocol", "vectors", "envelope.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var doc struct {
+		Cases []struct {
+			Name string `json:"name"`
+			CBOR string `json:"cbor"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	if len(doc.Cases) != 7 {
+		t.Fatalf("cases = %d, want 7 (protocol/04 § Vectors)", len(doc.Cases))
+	}
+	types := map[uint8]bool{}
+	for _, c := range doc.Cases {
+		b, err := hex.DecodeString(c.CBOR)
+		if err != nil {
+			t.Fatalf("%s: hex: %v", c.Name, err)
+		}
+		e, err := api.ParseEnvelope(b)
+		if err != nil {
+			t.Fatalf("%s: ParseEnvelope: %v", c.Name, err)
+		}
+		types[e.Type] = true
+	}
+	if !types[api.EnvHistory] || !types[api.EnvHistoryOptIn] {
+		t.Fatalf("the vectors' types = %v, want a type 7 and a type 8 among them", types)
+	}
+}
+
+// A readable channel's instance stores what it can show; a history envelope or
+// an opt-in is never shown, so the readable POST refuses both before anything is
+// stored (protocol/09 § Readable channels).
+func TestTheReadablePostRefusesHistoryEnvelopes(t *testing.T) {
+	e, cid, ownerTok := readableEnv(t)
+	ch := readableChannel(t, e, cid, ownerTok)
+	for name, b := range map[string][]byte{
+		"a history envelope": histEnv(histBody, []api.Attachment{histPart()}),
+		"an opt-in":          env9(8, "on", nil, nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			status, body := e.Do(http.MethodPost, "/v1/channels/"+ch.String()+"/messages", ownerTok, []any{b})
+			if status != http.StatusBadRequest || e.ErrCode(body) != "E_ENVELOPE_TYPE" {
+				t.Fatalf("POST = %d %s, want 400 E_ENVELOPE_TYPE", status, e.ErrCode(body))
+			}
+		})
+	}
+	if rows, _ := e.Repo.ListReadableMessages(t.Context(), ch, 0, 100); len(rows) != 0 {
+		t.Fatalf("%d history envelopes were stored", len(rows))
+	}
+}
+
+// envThread is env9 with thread_id set.
+func envThread(typ uint8, body string, atts []api.Attachment) []byte {
+	b, err := cborx.Marshal([]any{
+		uint64(1), id.New(), uint64(typ), id.New(), nil, body, attsToAny(atts), []any{}, make([]byte, 32),
+	})
+	if err != nil {
+		panic(err)
+	}
+	return b
 }
 
 // envWith is env9 with reply_to set.

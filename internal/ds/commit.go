@@ -325,6 +325,10 @@ func (d *DS) commitLocked(ctx context.Context, s Session, groupID id.ID, c Commi
 		var handshakeKind uint8
 		// The welcoming epoch's tree, carried out of the transaction to the fan-out below.
 		var welcomeTree, welcomeTreeHash []byte
+		// joinsHeard is whether Options.Joins heard this commit's added devices, and joinsGroup the
+		// group row it heard them with: JoinsCommitted is told only once the transaction committed.
+		var joinsHeard bool
+		var joinsGroup store.GroupRow
 		mergeRan := false
 		txErr := d.opts.Store.Tx(ctx, func(tx store.Repository) error {
 			if err := tx.LockGroup(ctx, groupID); err != nil {
@@ -411,6 +415,17 @@ func (d *DS) commitLocked(ctx context.Context, s Session, groupID id.ID, c Commi
 			if err != nil {
 				return err
 			}
+			// The devices this commit added (an external joiner, or the instance's Adds a member
+			// committed) go to the join observer in this transaction (Part C wave 4, task 20): a
+			// history request is raised with the commit or not at all, and an observer error refuses
+			// the commit.
+			joinsHeard = false
+			if d.opts.Joins != nil && len(members.added) > 0 {
+				if err := d.opts.Joins.JoinedTx(ctx, tx, lockedGroup, epoch, members.added); err != nil {
+					return err
+				}
+				joinsHeard, joinsGroup = true, lockedGroup
+			}
 			// The applied refs, and every instance Remove a member's Remove of the same leaf
 			// satisfied (clause 1): that row is done with exactly as if it had been referenced, and
 			// left non-void at the old epoch it would be read by a later re-issue (reissueAll,
@@ -461,6 +476,14 @@ func (d *DS) commitLocked(ctx context.Context, s Session, groupID id.ID, c Commi
 		if d.opts.OnEpoch != nil {
 			d.opts.OnEpoch(EpochChange{GroupID: groupID, Kind: row.Kind, CommunityID: row.CommunityID, TargetID: row.TargetID,
 				Epoch: result.Epoch, Devices: append([]id.ID(nil), members.devices...)})
+		}
+		// The join observer's second half, only for a commit whose added devices it heard and whose
+		// transaction committed. The committer's request context is not the observer's: the commit
+		// is durable, and a client that hangs up now must not cut the signal short.
+		if joinsHeard {
+			if j, ok := d.opts.Joins.(JoinCommitObserver); ok {
+				j.JoinsCommitted(context.WithoutCancel(ctx), joinsGroup, result.Epoch)
+			}
 		}
 		return nil
 	})

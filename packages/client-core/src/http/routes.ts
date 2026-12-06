@@ -149,11 +149,11 @@ export interface ChannelPatch { name?: string; topic?: string; parent?: Uint8Arr
 
 // ---- wave 2a: roles and private channels (flow 09) ----
 /** The instance's own bounds (internal/api roles.go, channels.go): overwrites per community, a role name, a role colour,
- *  the 26 permission bits, and overwrites in one channel create. */
+ *  the 27 permission bits, and overwrites in one channel create. */
 export const OVERWRITES_MAX = 10_000;
 export const ROLE_NAME_MAX_BYTES = 100;
 export const ROLE_COLOR_MAX = 0xffffff;
-export const PERM_ALL = 0x3ffffff;
+export const PERM_ALL = 0x7ffffff;
 export const OVERWRITES_PER_CREATE_MAX = 100;
 export interface OverwriteRow { channelId: Uint8Array; kind: 0 | 1; targetId: Uint8Array; allow: number; deny: number }
 export interface NewOverwrite { kind: 0 | 1; targetId: Uint8Array; allow: number; deny: number }
@@ -1258,6 +1258,13 @@ export class Routes {
   async putBlob(channelId: Uint8Array, blobId: Uint8Array, stored: Uint8Array): Promise<{ created: boolean; size: number }> {
     const response = await this.send({ method: 'PUT', path: blobPath(channelId, blobId), body: stored,
       contentType: 'application/octet-stream', bucket: 'upload', idempotent: true, ok: [200, 201], timeoutMs: null });
+    const a = atLeast(decode(response.body), 2);
+    return { created: response.status === 201, size: u53(a[1]) };
+  }
+  async putHistoryBlob(channelId: Uint8Array, blobId: Uint8Array, requestId: Uint8Array, stored: Uint8Array): Promise<{ created: boolean; size: number }> {
+    const response = await this.send({ method: 'PUT',
+      path: `/v1/channels/${id('channelId', channelId)}/history-blobs/${digest('blobId', blobId)}?request=${id('request', requestId)}`,
+      body: stored, contentType: 'application/octet-stream', bucket: 'upload', idempotent: true, ok: [200, 201], timeoutMs: null });
     const a = atLeast(decode(response.body), 2);
     return { created: response.status === 201, size: u53(a[1]) };
   }

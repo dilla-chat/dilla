@@ -533,6 +533,50 @@ list. With no such list cached, a restored row stays shown until a list decides:
 the account's own archive, signed by one of its own devices and sealed under `K_backup`, and its
 sender was checked when the message first arrived.
 
+## History bundle
+
+A sharing member's device sends a channel's recent history to a new member's device as a
+**bundle** (`01-groups.md` § Joining, "History after the join"). The bundle reuses the archive's
+entry layout (§ Archive) and is sealed like an attachment (`04-envelope-and-franking.md` §
+Attachments), never under `K_backup`:
+
+```
+bundle plaintext = CBOR [
+  v,              ; uint, = 1
+  request_id,     ; bstr 16: the history request it answers
+  channel_id,     ; bstr 16: the channel (the groups' target)
+  entries         ; array of entry (§ Archive), newest first; never a deletion entry
+]
+part stored = AES-256-GCM(key, nonce, aad = "dilla attachment v1", plaintext = one slice of the
+              bundle plaintext), as ciphertext ‖ tag; blob_id = SHA-256(part stored)
+```
+
+**Entries.** The sharer takes the rows of the channel's groups that it holds readable (status
+ok, with an envelope and a sender user) and received at or after `now − depth` (no bound for a
+depth of all), newest first by `recv_ts`, then `seq`. Each is the original envelope with its
+`k_f`, `epoch`, `seq`, sender and `recv_ts`, so the joiner can recompute its franking commitment
+and compare sender, epoch and time with the instance's fingerprint row. Edits, deletes, reactions
+and pins are rows of their own and go as their own entries. A deleted row (its envelope is gone),
+a purged one (the sharer's own delete whose blobs it is removing), a row held or refused, and a
+history envelope or opt-in (types 7 and 8) never go. A row the sharer received live, or restored
+from its own archive, goes as provenance 0; a row it holds as shared history keeps provenance 2
+and its original `shared_by`. The joiner cannot verify that claim and ignores it: it labels every
+imported row with the sharer that sent the type 7 (`04` § Franking, the joiner's check). A
+shared row with no sharer stops the build (fail closed).
+
+**Caps.** A bundle holds at most **10 000 entries** and **64 MiB** of plaintext, frame included.
+The sharer stops at the first entry that would pass either cap, so a bundle is one unbroken run of
+the newest rows. It is never empty: with no row inside the depth, nothing is built or sent.
+
+**Parts.** The plaintext is cut into consecutive slices of at most `blobs.max_blob_bytes − 16`
+bytes, so every stored part is at most `blobs.max_blob_bytes` (`09` § Blobs). Each slice is sealed
+under its own fresh random key and nonce. A history envelope carries 1 to 10 parts, so the
+plaintext also stops at ten slices; a limit too small for the newest entry in ten parts builds
+nothing. The parts are uploaded as history blobs that expire after 30 days, and the type-7
+envelope lists them in order as its attachments (`mime = "application/vnd.dilla.history"`, `name`
+empty, no `w`, `h` or `thumb`), with `size` each slice's length. Its body's `lo_seq` and `hi_seq`
+are the least and greatest `seq` among the entries, and `entries` their count.
+
 ## Operator note: the instance backup
 
 Informative. Everything above is the per-user backup, which clients encrypt and the instance

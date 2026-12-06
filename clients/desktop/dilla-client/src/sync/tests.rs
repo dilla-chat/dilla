@@ -71,7 +71,7 @@ fn hello() -> Message {
         0,
         None,
         vec![
-            Value::Array(vec![Value::Uint(6)]),
+            Value::Array(vec![Value::Uint(7)]),
             Value::Array(vec![Value::Uint(1)]),
             Value::Array(vec![Value::Uint(1)]),
             Value::Uint(400),
@@ -94,7 +94,7 @@ fn ready() -> Message {
             Value::Bytes(vec![3; 16]),
             Value::Uint(1),
             Value::Bytes(vec![4; 32]),
-            Value::Uint(6),
+            Value::Uint(7),
             Value::Uint(1),
             Value::Uint(1),
             Value::Uint(10),

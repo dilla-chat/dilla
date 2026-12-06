@@ -374,6 +374,10 @@ pub struct ChannelSpec {
     /// The ids of the server's roles a private channel admits: each has an overwrite allowing it to view the channel.
     #[serde(default)]
     pub allow_roles: Vec<String>,
+    /// Part C wave 4: the text channel's history depth for new members as read (-1 all, 0 off, 7 or 30 days); absent,
+    /// not read (a GPUI-only fixture: the web's world sets none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_days: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -402,6 +406,13 @@ pub struct MessageSpec {
     pub attachments: Vec<AttachmentSpec>,
     #[serde(default)]
     pub poll: Option<PollSpec>,
+    /// Part C wave 4: the person who shared this row with the viewer (provenance "shared"); live when absent.
+    #[serde(default)]
+    pub shared_by: Option<String>,
+    /// Part C wave 4: the history gap marker the core puts where a shared range left rows out; `sender` and `body` are
+    /// then only placeholders (the marker has neither).
+    #[serde(default)]
+    pub gap: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

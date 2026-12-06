@@ -28,8 +28,14 @@ pub(super) struct Target {
 /// lower seq already names it (a fold, or a reply's `reply_to`): that type 0 is a repeat of an
 /// original this device does not hold (deleted before it was fetched, undecryptable, or sent
 /// before this device joined), and a repeat is never a target (protocol/04 § Semantics, Target).
-/// Every later candidate has the same lower-seq row before it, so only the earliest is checked.
-pub(super) const RESOLVE_SQL: &str = "SELECT m.seq, m.status, m.sender_user, COALESCE(m.edit_body, m.body), m.provenance FROM (SELECT seq, status, sender_user, edit_body, body, provenance FROM app_messages INDEXED BY app_messages_by_msg WHERE group_id = ?1 AND msg_id = ?2 AND type = 0 AND status IN (0, 2) ORDER BY seq LIMIT 1) AS m WHERE NOT EXISTS (SELECT 1 FROM app_messages AS r INDEXED BY app_messages_by_pin WHERE r.group_id = ?1 AND r.reply_to = ?2 AND r.type IN (0, 1, 2, 3, 4, 5, 6) AND r.seq < m.seq)";
+///
+/// Part C wave 4 (T24, the parked T13 M5): the rule is applied by rank. A row is a repeat only
+/// of a row at its own rank or a more trusted one (`provenance <=`: live 0, restored 1, shared
+/// 2), and the most trusted candidate that is no repeat is the target, the earliest of its rank.
+/// Restored or shared history at a lower seq so never makes a live message a repeat nor takes its
+/// folds; with one rank only, this is the earliest candidate, as before. A deletion (status 2)
+/// keeps its row's rank, so a deleted live row stays the target over any copy.
+pub(super) const RESOLVE_SQL: &str = "SELECT m.seq, m.status, m.sender_user, COALESCE(m.edit_body, m.body), m.provenance FROM app_messages AS m INDEXED BY app_messages_by_msg WHERE m.group_id = ?1 AND m.msg_id = ?2 AND m.type = 0 AND m.status IN (0, 2) AND NOT EXISTS (SELECT 1 FROM app_messages AS e INDEXED BY app_messages_by_msg WHERE e.group_id = ?1 AND e.msg_id = ?2 AND e.type = 0 AND e.status IN (0, 2) AND e.seq < m.seq AND e.provenance <= m.provenance) AND NOT EXISTS (SELECT 1 FROM app_messages AS r INDEXED BY app_messages_by_pin WHERE r.group_id = ?1 AND r.reply_to = ?2 AND r.type IN (0, 1, 2, 3, 4, 5, 6) AND r.seq < m.seq AND r.provenance <= m.provenance) ORDER BY m.provenance, m.seq LIMIT 1";
 
 pub(super) fn resolve(
     c: &rusqlite::Connection,
@@ -470,8 +476,8 @@ mod tests {
             (
                 "RESOLVE_SQL",
                 RESOLVE_SQL,
-                "SEARCH app_messages USING INDEX app_messages_by_msg (group_id=? AND msg_id=?",
-                "SEARCH app_messages USING PRIMARY KEY (group_id=?)",
+                "SEARCH m USING INDEX app_messages_by_msg (group_id=? AND msg_id=?",
+                "SEARCH m USING PRIMARY KEY (group_id=?)",
             ),
             (
                 "TIMELINE_SQL",
@@ -489,16 +495,23 @@ mod tests {
                 !p.contains(forbidden),
                 "{name} scans the group primary key: {p}"
             );
-            // The repeat rule: one bounded probe per type for a lower-seq row naming the id.
+            // The repeat rule, by rank (T24): one bounded probe per type for a lower-seq row
+            // naming the id, and one for a lower-seq type 0 with it; each reads the probed row's
+            // provenance, so neither index covers it.
             assert!(
                 p.contains(
-                    "SEARCH r USING COVERING INDEX app_messages_by_pin (group_id=? AND reply_to=? AND type=? AND seq<?)"
+                    "SEARCH r USING INDEX app_messages_by_pin (group_id=? AND reply_to=? AND type=? AND seq<?)"
                 ),
                 "{name} does not bound the repeat check by seq: {p}"
             );
-            // `SCAN m` in RESOLVE_SQL reads the one-row co-routine of the earliest candidate.
             assert!(
-                p.lines().all(|l| !l.starts_with("SCAN") || l == "SCAN m"),
+                p.contains(
+                    "SEARCH e USING INDEX app_messages_by_msg (group_id=? AND msg_id=? AND seq<?)"
+                ),
+                "{name} does not bound the earlier-copy check by seq: {p}"
+            );
+            assert!(
+                p.lines().all(|l| !l.starts_with("SCAN")),
                 "{name} scans: {p}"
             );
         }
@@ -563,6 +576,18 @@ mod tests {
             plan(&c, &thread).contains(summary),
             "THREAD_SQL's summary does not search app_messages_by_thread"
         );
+    }
+
+    /// Part C wave 4 (Task 22): a history envelope (7) or an opt-in (8) has no target and is no
+    /// target, whatever its msg id: neither ever folds.
+    #[test]
+    fn history_and_opt_in_envelopes_never_fold() {
+        use crate::envelope::EnvelopeType::{History, HistoryOptIn};
+        for ty in [History, HistoryOptIn] {
+            let ty = Some(i64::from(ty.as_u8()));
+            assert_eq!(target_of(ty, Some([0x01; 16]), Some([0x02; 16])), None);
+            assert_eq!(target_of(ty, Some([0x01; 16]), None), None);
+        }
     }
 
     #[test]

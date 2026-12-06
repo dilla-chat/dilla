@@ -172,6 +172,7 @@ var stayOnHTTP = []string{
 	"PUT /v1/channels/{id}/blobs/{blob_id}",
 	"DELETE /v1/channels/{id}/blobs/{blob_id}",
 	"POST /v1/channels/{id}/blobs/{blob_id}/confirm",
+	"PUT /v1/channels/{id}/history-blobs/{blob_id}", // a history bundle part (Part C wave 4 Task 21)
 	"GET /v1/backups",
 	"GET /v1/backups/{kind}/{chunk_seq}",
 	"PUT /v1/backups/{kind}/{chunk_seq}",

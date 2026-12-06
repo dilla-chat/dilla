@@ -41,6 +41,7 @@ import { desktopUpdate } from './desktopUpdate.ts';
 import { batch4 } from './batch4.ts';
 import { sync } from './sync.ts';
 import { restore } from './restore.ts';
+import { sharedHistory } from './sharedHistory.ts';
 import { archive } from './archive.ts';
 export const en = {
   'privateResult.dismiss': 'Dismiss: {text}',
@@ -105,6 +106,7 @@ export const en = {
   ...sync,
   ...restore,
   ...archive,
+  ...sharedHistory,
   'settings.nav.privacy': 'Privacy',
   'settings.nav.keyboard': 'Keyboard',
   'settings.nav.diagnostics': 'Diagnostics',

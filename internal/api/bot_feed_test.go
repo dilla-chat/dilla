@@ -742,7 +742,7 @@ func TestStructuralEventRoutesAreGone(t *testing.T) {
 	if err := f.deps.Repo.CreateSession(ctx, store.SessionRow{TokenHash: auth.TokenHash(botTok), DeviceID: f.botDevice, UserID: f.botUser, Scope: uint8(auth.ScopeEnrolled), Created: now, Expires: now + 3600, IdleExpires: now + 3600}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.deps.Repo.SetSessionVersions(ctx, auth.TokenHash(botTok), 6, 1, 1); err != nil {
+	if err := f.deps.Repo.SetSessionVersions(ctx, auth.TokenHash(botTok), 7, 1, 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.deps.Repo.CreateBotSessionBinding(ctx, store.BotSessionBindingRow{TokenHash: auth.TokenHash(botTok), InstallationID: f.install, UserID: f.botUser, DeviceID: f.botDevice, Created: now}); err != nil {
@@ -772,7 +772,7 @@ func TestAutomodRoutesAreGone(t *testing.T) {
 	if err := f.deps.Repo.CreateSession(ctx, store.SessionRow{TokenHash: auth.TokenHash(botTok), DeviceID: f.botDevice, UserID: f.botUser, Scope: uint8(auth.ScopeEnrolled), Created: now, Expires: now + 3600, IdleExpires: now + 3600}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.deps.Repo.SetSessionVersions(ctx, auth.TokenHash(botTok), 6, 1, 1); err != nil {
+	if err := f.deps.Repo.SetSessionVersions(ctx, auth.TokenHash(botTok), 7, 1, 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.deps.Repo.CreateBotSessionBinding(ctx, store.BotSessionBindingRow{TokenHash: auth.TokenHash(botTok), InstallationID: f.install, UserID: f.botUser, DeviceID: f.botDevice, Created: now}); err != nil {

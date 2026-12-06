@@ -116,6 +116,28 @@ fn wrap(cards: Vec<Card>, width: f32, gap: f32) -> (AnyElement, f32) {
     (column.into_any_element(), total)
 }
 
+/// A card's state line, and whether it is a failure: too large to open, opening, or the code an open stopped with. A file
+/// of a shared row is referenced, not copied (Part C wave 4): once it is past the server's retention the open stops with
+/// `E_ATTACHMENT_MISSING` and the card says so here; the row itself still shows.
+pub(crate) fn card_state_text(
+    status: Option<&CardStatus>,
+    too_large: bool,
+    shared: bool,
+) -> Option<(String, bool)> {
+    match (status, too_large) {
+        (_, true) => Some((t("shell.attachment.tooLarge").to_owned(), false)),
+        // Expected, not a fault: the file of a shared row outlived its retention. Muted, and no code on screen.
+        (Some(CardStatus::Failed(code)), _) if shared && code == "E_ATTACHMENT_MISSING" => {
+            Some((t("history.attachmentExpired").to_owned(), false))
+        }
+        (Some(CardStatus::Loading), _) => Some((t("shell.attachment.opening").to_owned(), false)),
+        (Some(CardStatus::Failed(code)), _) => {
+            Some((tf("shell.attachment.failed", &[("code", code)]), true))
+        }
+        (None, false) => None,
+    }
+}
+
 /// A card with its state line under it.
 fn with_state(element: AnyElement, width: f32, height: f32, state: Option<(String, bool)>) -> Card {
     match state {
@@ -234,16 +256,14 @@ pub fn attachment_cards(
             index: a.index,
         });
         let status = key.and_then(|k| ui::ui(cx).cards.get(&k).cloned());
-        let state_text = match (&status, too_large) {
-            (_, true) => Some((t("shell.attachment.tooLarge").to_owned(), false)),
-            (Some(CardStatus::Loading), _) => {
-                Some((t("shell.attachment.opening").to_owned(), false))
-            }
-            (Some(CardStatus::Failed(code)), _) => {
-                Some((tf("shell.attachment.failed", &[("code", code)]), true))
-            }
-            (None, false) => None,
-        };
+        let state_text = card_state_text(
+            status.as_ref(),
+            too_large,
+            matches!(
+                item.provenance,
+                dilla_client::state::Provenance::Shared { .. }
+            ),
+        );
         let id = format!("attachment-{}-{}", item.key, a.index);
         match kind {
             AttachmentKind::Image if too_large => {
@@ -1231,6 +1251,44 @@ pub fn tray_busy(ctx: &SlotCx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Part C wave 4 (Task 29): the attachments of shared history are referenced, not copied. One past the server's
+    /// retention is gone for everyone: its open stops with `E_ATTACHMENT_MISSING`, and its card shows that as a failed
+    /// state under it (never a spinner for good, never an open row without a word); the others show nothing or opening.
+    #[test]
+    fn an_attachment_past_its_retention_shows_unavailable() {
+        let gone = CardStatus::Failed("E_ATTACHMENT_MISSING".to_owned());
+        let (text, failed) = card_state_text(Some(&gone), false, true).expect("a state line");
+        assert!(
+            !failed,
+            "expiry is expected, so the muted tone, not the danger one"
+        );
+        assert_eq!(text, t("history.attachmentExpired"));
+        assert_eq!(text, "This file is no longer available.");
+        assert!(!text.contains("E_ATTACHMENT"), "never the raw code");
+        // A file that is missing from a row nobody shared keeps the failure line with its code.
+        let (other, failed) = card_state_text(Some(&gone), false, false).expect("a state line");
+        assert!(failed);
+        assert_eq!(
+            other,
+            tf(
+                "shell.attachment.failed",
+                &[("code", "E_ATTACHMENT_MISSING")]
+            )
+        );
+        // Another failure of a shared row is still a failure.
+        let broken = CardStatus::Failed("E_BLOB_HASH".to_owned());
+        assert!(card_state_text(Some(&broken), false, true).is_some_and(|(_, f)| f));
+        assert_eq!(
+            card_state_text(Some(&CardStatus::Loading), false, true),
+            Some((t("shell.attachment.opening").to_owned(), false))
+        );
+        assert_eq!(card_state_text(None, false, true), None);
+        assert_eq!(
+            card_state_text(None, true, false),
+            Some((t("shell.attachment.tooLarge").to_owned(), false))
+        );
+    }
 
     #[test]
     fn a_file_is_over_the_cap_only_past_25_mb() {

@@ -2297,6 +2297,10 @@ func (r *Repo) PutFingerprint(ctx context.Context, f store.FingerprintRow) error
 	if err != nil {
 		return err
 	}
+	var class sql.NullInt64
+	if f.Class != nil {
+		class = sql.NullInt64{Int64: int64(*f.Class), Valid: true}
+	}
 	return wrap(r.w.PutFingerprint(ctx, pgdb.PutFingerprintParams{
 		GroupID:        f.GroupID,
 		Seq:            seq,
@@ -2307,6 +2311,8 @@ func (r *Repo) PutFingerprint(ctx context.Context, f store.FingerprintRow) error
 		FrankingTag:    f.FrankingTag,
 		RecvTs:         f.RecvTS,
 		FrankingKeyID:  f.FrankingKeyID,
+		UploaderUser:   f.UploaderUser,
+		Class:          class,
 	}))
 }
 
@@ -2321,9 +2327,31 @@ func (r *Repo) ListFingerprints(ctx context.Context, groupID id.ID, fromSeq uint
 	if err != nil {
 		return nil, wrap(err)
 	}
+	return fingerprintRows(rows), nil
+}
+
+func (r *Repo) ListHistoryFingerprints(ctx context.Context, groupID id.ID, fromSeq uint64, since int64, belowEpoch uint64, limit int32) ([]store.FingerprintRow, error) {
+	from, err := checkedInt64(fromSeq, "fingerprint sequence")
+	if err != nil {
+		return nil, err
+	}
+	below := int64(math.MaxInt64)
+	if belowEpoch < math.MaxInt64 {
+		below = int64(belowEpoch)
+	}
+	rows, err := r.r.ListHistoryFingerprints(ctx, pgdb.ListHistoryFingerprintsParams{
+		GroupID: groupID, FromSeq: from, Since: since, BelowEpoch: below, MaxRows: int64(limit),
+	})
+	if err != nil {
+		return nil, wrap(err)
+	}
+	return fingerprintRows(rows), nil
+}
+
+func fingerprintRows(rows []pgdb.MessageFingerprints) []store.FingerprintRow {
 	out := make([]store.FingerprintRow, 0, len(rows))
 	for _, f := range rows {
-		out = append(out, store.FingerprintRow{
+		row := store.FingerprintRow{
 			GroupID:        f.GroupID,
 			Seq:            uint64(f.Seq),
 			ChannelID:      f.ChannelID,
@@ -2333,9 +2361,15 @@ func (r *Repo) ListFingerprints(ctx context.Context, groupID id.ID, fromSeq uint
 			FrankingTag:    f.FrankingTag,
 			RecvTS:         f.RecvTs,
 			FrankingKeyID:  f.FrankingKeyID,
-		})
+			UploaderUser:   f.UploaderUser,
+		}
+		if f.Class.Valid {
+			c := uint8(f.Class.Int64)
+			row.Class = &c
+		}
+		out = append(out, row)
 	}
-	return out, nil
+	return out
 }
 
 func (r *Repo) DeleteChannelFingerprints(ctx context.Context, channelID id.ID) error {
@@ -3054,6 +3088,20 @@ func (r *Repo) NextChannelSeq(ctx context.Context, channelID id.ID) (uint64, err
 	return uint64(seq), nil
 }
 
+func (r *Repo) GetChannelHistoryPolicy(ctx context.Context, channelID id.ID) (int64, error) {
+	depth, err := r.r.GetChannelHistoryPolicy(ctx, pgdb.GetChannelHistoryPolicyParams{ChannelID: channelID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.HistoryPolicyDefaultDays, nil
+	}
+	return depth, wrap(err)
+}
+
+func (r *Repo) SetChannelHistoryPolicy(ctx context.Context, channelID id.ID, depthDays int64, user id.ID, at int64) error {
+	return wrap(r.w.SetChannelHistoryPolicy(ctx, pgdb.SetChannelHistoryPolicyParams{
+		ChannelID: channelID, DepthDays: depthDays, Updated: at, ByUser: user,
+	}))
+}
+
 func (r *Repo) DeleteRole(ctx context.Context, communityID, roleID id.ID) error {
 	n, err := r.w.DeleteRole(ctx, pgdb.DeleteRoleParams{ID: roleID, CommunityID: communityID})
 	if err != nil {
@@ -3651,9 +3699,21 @@ func (r *Repo) ListPendingBlobRefs(ctx context.Context, before int64, limit int3
 	return blobRefRows(rows), nil
 }
 
-func blobRefRows(rows []pgdb.BlobRefs) []store.BlobRefRow {
+// blobRefFields is the column list every blob_refs listing selects: sqlc gives each listing its own
+// row type of this shape (the table's model also carries history_expires, Part C wave 4 Task 21).
+type blobRefFields = struct {
+	BlobID         []byte
+	ChannelID      id.ID
+	UploaderDevice id.ID
+	Mime           string
+	Created        int64
+	Confirmed      int64
+}
+
+func blobRefRows[T ~blobRefFields](rows []T) []store.BlobRefRow {
 	out := make([]store.BlobRefRow, 0, len(rows))
-	for _, row := range rows {
+	for _, r := range rows {
+		row := blobRefFields(r)
 		out = append(out, store.BlobRefRow{
 			BlobID:         row.BlobID,
 			ChannelID:      row.ChannelID,
