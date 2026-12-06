@@ -31,7 +31,7 @@ use crate::envelope::{
 };
 use crate::identity::{DeviceList, sha256};
 use crate::ids::MsgId;
-use crate::mls::StorageError;
+use crate::mls::{StorageError, UnitScope};
 use openmls_traits::OpenMlsProvider;
 use openmls_traits::random::OpenMlsRand;
 use rusqlite::{OptionalExtension, params, params_from_iter};
@@ -1395,10 +1395,24 @@ fn store_shared(
 }
 
 /// Settles the shared entries that waited for their sender's kind (`Fate::Awaiting`), in the
-/// caller's write unit, now that `account_kind_ingest` stored it. Every check but the sender rule
-/// passed at the import; the rank rule is judged again. A stored entry leaves its gap.
+/// caller's write unit, now that `account_kind_ingest` stored it. Every check passed at the
+/// import; those that can change while it waits run again (the group still held as its text
+/// group, the sender's device still listed), then the sender rule and the rank rule. A stored
+/// entry leaves its gap; any other is dropped.
 pub(super) fn release_shared(
+    u: &UnitScope<'_>,
+    rows: &[super::account_kind::AwaitingRow],
+) -> Result<(), ClientError> {
+    let rec = ready_record(u)?;
+    let own_list = DeviceList::decode(&rec.device_list).map_err(|_| malformed(schema::IDENTITY))?;
+    u.with_conn(|c| release_shared_rows(c, &rec.user_id, &own_list, rows))?;
+    Ok(())
+}
+
+fn release_shared_rows(
     c: &rusqlite::Connection,
+    own_user: &[u8; 16],
+    own_list: &DeviceList,
     rows: &[super::account_kind::AwaitingRow],
 ) -> Result<(), StorageError> {
     let mut imported = false;
@@ -1422,6 +1436,17 @@ pub(super) fn release_shared(
         let Ok(env) = Envelope::decode(envelope) else {
             continue;
         };
+        // The import's checks that can change while the entry waits, run again: the group is
+        // still held as the entry's text group, and the sender's device still listed (a signed
+        // list may have revoked it meanwhile). The fingerprint binding cannot change.
+        let listed = if user == own_user {
+            super::trust::list_refusal(own_list, &entry.sender_device).is_none()
+        } else {
+            super::trust::shared_sender_listed(c, user, &entry.sender_device)?
+        };
+        if !listed || !held_text_group(c, &entry.group_id, &entry.channel_id)? {
+            continue;
+        }
         let fate =
             match super::account_kind::stored_body_verdict(c, env.kind, env.body.len(), user)? {
                 StoredBody::Allowed => {

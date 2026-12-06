@@ -786,3 +786,38 @@ fn a_later_change_after_following_unverifies_again() {
     let (k3, _) = rotate(&mut call, &mut alice, &bob, &[&v2], 0xd6, 0xd7);
     assert_eq!(pin_of(&alice, &bob.user), Some((k2, 0, Some(k3))));
 }
+
+/// Task 12 fix round 2 (R1): a forgotten group's entries waiting for their sender's attested kind
+/// hold decrypted envelopes, so they go with the group. `forget_group_row`, the gone path behind
+/// both `call_group_forget` and the Bot's `bot_group_forget` of a text group, purges them.
+#[test]
+fn forgetting_a_group_clears_its_waiting_posts() {
+    let (_call, mut alice, _bob, _) = call_raw_bob();
+    let waiting = |alice: &Core| -> i64 {
+        alice
+            .probe
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM app_awaiting_kind WHERE group_id=?1",
+                [CALL.as_slice()],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    for origin in [1i64, 2] {
+        alice
+            .probe
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO app_awaiting_kind (origin,group_id,seq,user_id,entry) \
+                 VALUES (?1,?2,7,?3,x'00')",
+                rusqlite::params![origin, CALL.as_slice(), [0xb2u8; 16].as_slice()],
+            )
+            .unwrap();
+    }
+    assert_eq!(waiting(&alice), 2);
+    alice.core.call_group_forget(&CALL).expect("forget");
+    assert_eq!(waiting(&alice), 0, "no waiting entry outlives its group");
+}

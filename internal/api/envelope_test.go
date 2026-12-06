@@ -672,6 +672,24 @@ func TestTheReadablePostRefusesABodyOver4000(t *testing.T) {
 	postReadable(t, e, ch, ownerTok, env9(0, strings.Repeat("a", 4000), nil, nil))
 }
 
+// The readable PATCH, which takes a type 0 as well as a type 1, keeps the same
+// 4 000 bytes: ParseEnvelope now admits a type 0 of 16 000 (Task 12 fix round 2).
+func TestTheReadablePatchRefusesABodyOver4000(t *testing.T) {
+	e, cid, ownerTok := readableEnv(t)
+	ch := readableChannel(t, e, cid, ownerTok)
+	seq := postReadable(t, e, ch, ownerTok, env9(0, "hello", nil, nil))
+	path := fmt.Sprintf("/v1/channels/%s/messages/%d", ch, seq)
+	status, body := e.Do(http.MethodPatch, path, ownerTok,
+		[]any{env9(0, strings.Repeat("a", 4001), nil, nil)})
+	if status != http.StatusBadRequest || e.ErrCode(body) != "E_ENVELOPE_LIMIT" {
+		t.Fatalf("PATCH 4001 = %d %s, want 400 E_ENVELOPE_LIMIT", status, e.ErrCode(body))
+	}
+	if status, body := e.Do(http.MethodPatch, path, ownerTok,
+		[]any{env9(0, strings.Repeat("a", 4000), nil, nil)}); status != http.StatusNoContent {
+		t.Fatalf("PATCH 4000 = %d %s, want 204", status, e.ErrCode(body))
+	}
+}
+
 // A readable channel's instance stores what it can show; a history envelope or
 // an opt-in is never shown, so the readable POST refuses both before anything is
 // stored (protocol/09 § Readable channels).

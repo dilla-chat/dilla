@@ -2690,3 +2690,92 @@ fn a_shared_bot_post_waits_for_the_attestation_then_shows() {
     assert!(s.gap_seqs(&GROUP).is_empty(), "the gap closed");
     assert_eq!(awaiting(&s.joiner), 0);
 }
+
+/// The Bot's verified long post, imported by a joiner that holds no attestation for the Bot: it
+/// waits (fix round 2 builds on it).
+fn waiting_bot_post() -> Share {
+    let bodies = [said(0), "a".repeat(16_000)];
+    let mut s = joined_with(RawPeer::new_bot(0xe5, 0xe6), &bodies, Some(1));
+    let peer = s.peer.user;
+    s.joiner
+        .probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "DELETE FROM app_account_kinds WHERE user_id = ?1",
+            [peer.as_slice()],
+        )
+        .expect("the joiner has not met the Bot's attestation yet");
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (1, 0, vec![(GROUP, s.posts[1], s.posts[1])])
+    );
+    assert_eq!(awaiting(&s.joiner), 1);
+    s
+}
+
+/// Whether the joiner stores any row of GROUP at `seq`.
+fn stored_at(me: &Core, seq: u64) -> bool {
+    me.probe
+        .lock()
+        .expect("lock")
+        .query_row(
+            "SELECT COUNT(*) FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+            rusqlite::params![GROUP.as_slice(), seq as i64],
+            |r| r.get::<_, i64>(0),
+        )
+        .expect("count")
+        > 0
+}
+
+/// Fix round 2 (R1): the release runs the import's group check again. A group this device no
+/// longer holds as the entry's text group (its row gone, here without the purge) never gets the
+/// post back.
+#[test]
+fn a_shared_long_post_released_after_its_group_is_forgotten_is_dropped() {
+    let mut s = waiting_bot_post();
+    s.joiner
+        .probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "DELETE FROM app_groups WHERE group_id = ?1",
+            [GROUP.as_slice()],
+        )
+        .expect("the group row is gone");
+    let peer = s.peer.user;
+    s.joiner
+        .core
+        .account_kind_ingest(&peer, &account_kind_attestation(&peer, 1))
+        .expect("attested");
+    assert!(!stored_at(&s.joiner, s.posts[1]), "never stored");
+    assert_eq!(awaiting(&s.joiner), 0);
+}
+
+/// Fix round 2 (R1): the release runs the import's list check again. A signed list that revokes
+/// the sender's device between the wait and the attestation drops the post.
+#[test]
+fn a_shared_long_post_from_a_device_refused_meanwhile_is_dropped() {
+    let mut s = waiting_bot_post();
+    // The peer's second device joins, and its list v2 revokes the first, the post's sender.
+    let ssk = s.peer.user[0].wrapping_add(0x40);
+    let mut second = RawPeer::new_with_keys(s.peer.user[0], 0xd4, s.peer.user[0], ssk);
+    second.join_external(&mut s.relay);
+    s.joiner.sync(&s.relay);
+    let v1 = list_of(&s.peer.device_list_body());
+    let mut revoked = v1.unsigned.entries[0].clone();
+    revoked.revoked_at = Some(NOW + 4);
+    let v2 = sec_next(&v1, vec![revoked, sec_entry(&second)], ssk);
+    let peer = s.peer.user;
+    sec_ingest(&mut s.joiner, &s.relay, &peer, second.device, &[&v1, &v2]);
+    s.joiner
+        .core
+        .account_kind_ingest(&peer, &account_kind_attestation(&peer, 1))
+        .expect("attested");
+    assert!(!stored_at(&s.joiner, s.posts[1]), "never stored");
+    assert_eq!(s.shown_seqs(), vec![s.posts[0]]);
+    assert_eq!(awaiting(&s.joiner), 0);
+}

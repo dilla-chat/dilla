@@ -2550,3 +2550,28 @@ fn a_restored_entry_of_16000_from_the_bot_is_imported() {
     assert_eq!(held_row(&b, &GROUP, 1).expect("restored").body, long);
     assert_eq!(awaiting(&b), 0);
 }
+
+/// Fix round 2 (R1): a removal takes the waiting copy of its seq with it, as it takes the held
+/// evidence (`app_pending_history`): nothing decrypted outlives a moderator's removal.
+#[test]
+fn a_removal_clears_a_waiting_restored_post() {
+    let (_instance, mut relay, mut alice, mut bob) = alice_and_bob_trusted();
+    let (_, seq) = bob.send(&mut relay, &MLS_GROUP, "live comet", NOW + 1);
+    let mut w = Writer::new();
+    let long = "a".repeat(16_000);
+    assert_eq!(
+        archive_into(&mut alice, &mut w, seq, (bob.user, bob.device), &long),
+        (0, 1, 0, None),
+        "waiting, counted as skipped"
+    );
+    assert_eq!(awaiting(&alice), 1);
+    let entry = signed_removal(&mut bob, 1, seq);
+    assert_eq!(
+        alice
+            .core
+            .ingest_removals(&MLS_GROUP, &[entry])
+            .expect("remove"),
+        1
+    );
+    assert_eq!(awaiting(&alice), 0, "the removal took the waiting copy");
+}

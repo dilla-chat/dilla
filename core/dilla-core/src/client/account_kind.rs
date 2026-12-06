@@ -378,7 +378,7 @@ impl ClientCore {
                     super::archive::release_restored(u, &entries)?;
                 }
                 if !shared.is_empty() {
-                    u.with_conn(|c| super::history::release_shared(c, &shared))?;
+                    super::history::release_shared(u, &shared)?;
                 }
                 u.with_conn(super::trust::bump_generation)?;
             }
