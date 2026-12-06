@@ -1373,6 +1373,53 @@ fn restoring_fills_an_empty_store() {
     assert_eq!(import(&mut b, &stored, &blob), (0, 2, 0, None));
 }
 
+/// Ruling R56: a timeline row carries its provenance and sharer, so the UI can say "From your archive" (1) or name
+/// who shared it (2); a live row says 0.
+#[test]
+fn a_timeline_row_carries_its_provenance() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let sender = (PEER, PEER_DEVICE);
+    put_message(
+        &a,
+        &GROUP,
+        1,
+        sender,
+        &env(1, EnvelopeType::Message, None, "lived"),
+        0,
+        None,
+    );
+    put_message(
+        &a,
+        &GROUP,
+        2,
+        sender,
+        &env(2, EnvelopeType::Message, None, "shared"),
+        2,
+        Some(SHARER),
+    );
+    let live: Vec<(u64, u64, Option<[u8; 16]>)> = a
+        .timeline(&GROUP)
+        .into_iter()
+        .map(|r| (r.seq, r.provenance, r.shared_by))
+        .collect();
+    assert_eq!(live, vec![(1, 0, None), (2, 2, Some(SHARER))]);
+    let mut w = Writer::new();
+    let (stored, blob) = w.chunk(&mut a);
+    let mut b = restorer(&a, &rk, &w);
+    assert_eq!(import(&mut b, &stored, &blob), (2, 0, 0, None));
+    let restored: Vec<(u64, u64, Option<[u8; 16]>)> = b
+        .timeline(&GROUP)
+        .into_iter()
+        .map(|r| (r.seq, r.provenance, r.shared_by))
+        .collect();
+    assert_eq!(
+        restored,
+        vec![(1, 1, None), (2, 2, Some(SHARER))],
+        "from your archive; still shared"
+    );
+}
+
 #[test]
 fn restoring_never_upgrades_shared_to_live() {
     let (mut a, rk) = ready_core_with_key(0x42, "alice");

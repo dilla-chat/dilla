@@ -74,6 +74,7 @@ pub(super) fn apply(
             .iter()
             .filter(|m| m.channel == path)
             .map(|m| TimelineItem {
+                provenance: Default::default(),
                 key: m.key.clone(),
                 state: TimelineItemState::Ok,
                 reason: String::new(),

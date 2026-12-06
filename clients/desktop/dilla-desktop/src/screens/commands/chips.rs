@@ -2334,6 +2334,7 @@ mod tests {
     ) -> dilla_client::state::TimelineItem {
         let stored = state == dilla_client::state::TimelineItemState::Ok;
         dilla_client::state::TimelineItem {
+            provenance: Default::default(),
             key: format!("s{n}"),
             state,
             reason: String::new(),

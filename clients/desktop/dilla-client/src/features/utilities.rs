@@ -722,6 +722,7 @@ mod tests {
 
     fn post(sender: UserId, body: &str) -> TimelineItem {
         TimelineItem {
+            provenance: Default::default(),
             key: "m".into(),
             state: TimelineItemState::Ok,
             reason: String::new(),

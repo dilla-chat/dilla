@@ -128,7 +128,31 @@ fn launch(tag: &str, listen: &str, web_root: Option<&Path>, with_bot: bool) -> H
     launch_with(tag, listen, web_root, with_bot, Sfu::Off)
 }
 
+/// [`start_host`] whose account archive quota (`backups.archive_quota_bytes_per_user`) is `bytes`: an archive test
+/// meets its `507 E_STORAGE_FULL` (Part C wave 3).
+pub fn start_host_with_archive_quota(tag: &str, bytes: u64) -> Host {
+    launch_with_args(
+        tag,
+        "127.0.0.1:0",
+        None,
+        false,
+        Sfu::Off,
+        &["-archive-quota".to_owned(), bytes.to_string()],
+    )
+}
+
 fn launch_with(tag: &str, listen: &str, web_root: Option<&Path>, with_bot: bool, sfu: Sfu) -> Host {
+    launch_with_args(tag, listen, web_root, with_bot, sfu, &[])
+}
+
+fn launch_with_args(
+    tag: &str,
+    listen: &str,
+    web_root: Option<&Path>,
+    with_bot: bool,
+    sfu: Sfu,
+    extra: &[String],
+) -> Host {
     let root = repo_root();
     let bin = std::env::var_os("DILLA_TESTHOST")
         .map_or_else(|| root.join("target/dilla-testhost"), PathBuf::from);
@@ -178,6 +202,7 @@ fn launch_with(tag: &str, listen: &str, web_root: Option<&Path>, with_bot: bool,
     .arg(&wasm)
     .arg("-data-dir")
     .arg(&data);
+    cmd.args(extra);
     if let Some(web) = web_root {
         cmd.arg("-web-root").arg(web).arg("-parity-fixture");
     }

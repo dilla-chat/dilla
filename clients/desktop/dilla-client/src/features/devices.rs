@@ -382,6 +382,9 @@ impl Inner {
     ) -> Result<SignedLists, ClientError> {
         let (user, me) = self.own_ids()?;
         let flat: Vec<u8> = ids.iter().flatten().copied().collect();
+        // Part C wave 3: the revocation rewrites the archive manifest this device holds, so the newest one is opened
+        // first (best effort: the archive never fails a revocation).
+        self.upkeep().archive_open_before_revoke().await;
         for attempt in 0.. {
             let root = self
                 .api()

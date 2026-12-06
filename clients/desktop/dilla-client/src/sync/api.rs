@@ -152,21 +152,37 @@ impl ApiError {
         e
     }
 
-    fn of_http(e: &HttpError) -> Self {
+    pub(crate) fn of_http(e: &HttpError) -> Self {
         match e {
             HttpError::Status {
                 status,
                 code,
                 retry_after_ms,
+                usage,
                 ..
             } => {
                 let mut e = Self::local(*status, code.as_deref().unwrap_or("E_HTTP"), "");
                 e.retry_after_ms = *retry_after_ms;
+                if let Some((used, quota)) = usage {
+                    e.extra = vec![Value::Uint(*used), Value::Uint(*quota)];
+                }
                 e
             }
             HttpError::Transport(d) => Self::local(0, "E_NETWORK", d),
             HttpError::Decode(d) => Self::local(0, "E_DECODE", d),
             HttpError::Unanswered { code, detail } => Self::local(0, code, detail),
+        }
+    }
+
+    /// `507 E_STORAGE_FULL`'s `[used, quota]` (an archive `PUT` over the account's archive quota, protocol/09 § Backups):
+    /// both extra elements, as unsigned integers; `None` for any other refusal.
+    pub fn storage_usage(&self) -> Option<(u64, u64)> {
+        if self.code != "E_STORAGE_FULL" {
+            return None;
+        }
+        match self.extra.as_slice() {
+            [Value::Uint(used), Value::Uint(quota), ..] => Some((*used, *quota)),
+            _ => None,
         }
     }
 

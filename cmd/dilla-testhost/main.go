@@ -64,6 +64,8 @@ type options struct {
 	// rtcTLS is a second public listener over TLS (-rtc-tls-listen, -rtc-tls-cert, -rtc-tls-key): with -sfu its
 	// address is the LiveKit URL (wss://), so a call's room is reached over TLS as on a real instance (macOS CI plan).
 	rtcTLS rtcTLSOptions
+	// archiveQuota is backups.archive_quota_bytes_per_user (-archive-quota, Part C wave 3); 0 keeps the default.
+	archiveQuota int64
 }
 
 // rtcTLSOptions are the -rtc-tls-* flags: the TLS listener's address and its PEM certificate chain and key.
@@ -98,6 +100,7 @@ func parseFlags(args []string) (options, error) {
 	botHelper := fs.String("bot-helper", "", "with -bot: the dilla-bot-core binary")
 	botWasi := fs.String("bot-wasi", "", "with -bot: the dilla_core_wasi.wasm the Bot loads")
 	botStateDir := fs.String("bot-state-dir", "", "with -bot: the Bot's state directory (default <data-dir>/bot-state)")
+	archiveQuota := fs.Int64("archive-quota", 0, "test only: backups.archive_quota_bytes_per_user in bytes (0: the instance default), so a client test meets the archive's 507")
 	rtcTLSListen := fs.String("rtc-tls-listen", "", "a second public listener over TLS (host:port); with -sfu, call starts name it as the LiveKit URL (wss://)")
 	rtcTLSCert := fs.String("rtc-tls-cert", "", "with -rtc-tls-listen: the PEM certificate chain")
 	rtcTLSKey := fs.String("rtc-tls-key", "", "with -rtc-tls-listen: the PEM private key")
@@ -139,6 +142,7 @@ func parseFlags(args []string) (options, error) {
 	return options{public: *public, control: *control, dataDir: *dataDir, core: *core,
 		logLevel: *logLevel, webRoot: root, productionACL: *productionACL, webauthnOrigin: *webauthnOrigin,
 		botRuntimeSecret: *botRuntimeSecret, adminInvite: *adminInvite,
+		archiveQuota:  *archiveQuota,
 		wire:          *wire,
 		parityFixture: *parityFixtureFlag,
 		rtcTLS:        rtcTLSOptions{listen: *rtcTLSListen, cert: *rtcTLSCert, key: *rtcTLSKey},
@@ -167,6 +171,7 @@ func (o options) hostOptions(dataDir, core, scrapeToken string) dilladtest.HostO
 		SFUNoInternalIP: o.sfu.noInternalIP, SFUEnableAV1: o.sfu.av1, SFUDepartureTimeout: o.sfu.departure,
 		ScrapeToken: scrapeToken, WebRoot: o.webRoot, ProductionACL: o.productionACL,
 		WebAuthnOrigin: o.webauthnOrigin, AdminInvite: o.adminInvite,
+		ArchiveQuotaBytesPerUser: o.archiveQuota,
 	}
 	if o.wire != 0 {
 		ho.WireVersions = []uint64{o.wire}

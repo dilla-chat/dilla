@@ -50,6 +50,7 @@ use zeroize::Zeroizing;
 use crate::state::account::{SyncReport, SyncStatus};
 use crate::sync::api::{ApiError, CoreHandle, try_core};
 
+use super::archive::Writer;
 use super::backups::ReadyPort;
 
 /// How often dirty sections are uploaded: every 60 s from the engine's start.
@@ -128,15 +129,17 @@ impl SyncEngine {
     /// `core` must hold K_backup (else every pass fails with the core's `E_CORE_STATE`).
     pub fn start(core: CoreHandle, port: Arc<dyn ReadyPort>, sink: Arc<dyn SyncSink>) -> Self {
         let (report, _) = watch::channel(SyncReport::default());
-        Self::start_reporting(core, port, sink, report)
+        Self::start_reporting(core, port, sink, report, None)
     }
 
-    /// [`SyncEngine::start`], reporting through `report` (the client's, which outlives one engine).
+    /// [`SyncEngine::start`], reporting through `report` (the client's, which outlives one engine). `archive`: the
+    /// history archive's writer, run on the same tick after the sections (Part C wave 3).
     pub(crate) fn start_reporting(
         core: CoreHandle,
         port: Arc<dyn ReadyPort>,
         sink: Arc<dyn SyncSink>,
         report: watch::Sender<SyncReport>,
+        archive: Option<Writer>,
     ) -> Self {
         report.send_modify(|r| r.status = SyncStatus::Syncing);
         let (cmds, rx) = mpsc::unbounded_channel();
@@ -154,6 +157,7 @@ impl SyncEngine {
             index_failed: None,
             dirty_failed: None,
             synced_at: SystemTime::now(),
+            archive,
         };
         let task = tokio::spawn(worker.run(rx, ticks)).abort_handle();
         Self {
@@ -278,6 +282,8 @@ struct Worker {
     /// When an upload pass last left nothing of this device's waiting (the engine's start before one): the `Idle`
     /// status's time, never restamped while a change made here waits.
     synced_at: SystemTime,
+    /// The history archive's writer (Part C wave 3): told every index read, run at the end of every upload pass.
+    archive: Option<Writer>,
 }
 
 fn now_ms() -> u64 {
@@ -372,6 +378,9 @@ impl Worker {
         if upload {
             self.publish(|r| r.uploads_started += 1);
             self.upload_pending().await;
+            if let Some(archive) = self.archive.as_mut() {
+                archive.tick().await;
+            }
         } else {
             self.publish(|r| r.status = SyncStatus::Syncing);
             self.fetch().await;
@@ -430,6 +439,9 @@ impl Worker {
         let rows = match self.port.index().await {
             Ok(rows) => {
                 self.index_failed = None;
+                if let Some(archive) = self.archive.as_mut() {
+                    archive.note_index(&rows);
+                }
                 rows
             }
             Err(e) => {
@@ -785,6 +797,7 @@ mod tests {
             index_failed: None,
             dirty_failed: Some("E_CORE_STORAGE".into()),
             synced_at: SystemTime::now(),
+            archive: None,
         };
         assert_eq!(worker.status(), SyncStatus::Failed("E_CORE_STORAGE".into()));
         worker.upload_pending().await;
@@ -885,6 +898,7 @@ mod tests {
             index_failed: None,
             dirty_failed: None,
             synced_at: SystemTime::UNIX_EPOCH,
+            archive: None,
         };
         worker.upload_pending().await;
         let synced = worker.synced_at;
@@ -919,6 +933,7 @@ mod tests {
             index_failed: None,
             dirty_failed: None,
             synced_at: SystemTime::now(),
+            archive: None,
         };
         late.publish(|r| {
             r.status = SyncStatus::Idle {

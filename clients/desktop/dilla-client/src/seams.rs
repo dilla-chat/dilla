@@ -49,6 +49,9 @@ pub enum HttpError {
         code: Option<String>,
         retry_after_ms: Option<u64>,
         rule: Option<String>,
+        /// `507 E_STORAGE_FULL`'s two extra elements `[used, quota]`, the account's archive storage in bytes: carried
+        /// only by an archive `PUT` (backup kinds 2 and 3) over its quota (protocol/02 § Errors).
+        usage: Option<(u64, u64)>,
     },
     #[error("transport failure: {0}")]
     Transport(String),

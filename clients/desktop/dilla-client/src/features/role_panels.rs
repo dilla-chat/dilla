@@ -689,6 +689,7 @@ mod tests {
             has_earlier: false,
         };
         t.items.push(TimelineItem {
+            provenance: Default::default(),
             key: "s7".into(),
             state: panel_state,
             reason: String::new(),

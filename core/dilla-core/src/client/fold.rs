@@ -381,10 +381,11 @@ mod tests {
             .join("\n")
     }
 
-    /// The archive's provenance column (Part C wave 3), which the fold's rank rule reads.
+    /// The archive's provenance and sharer columns (Part C wave 3), which the fold's rank rule and the timeline read.
     fn provenance(c: &rusqlite::Connection) {
         c.execute_batch(
-            "ALTER TABLE app_messages ADD COLUMN provenance INTEGER NOT NULL DEFAULT 0;",
+            "ALTER TABLE app_messages ADD COLUMN provenance INTEGER NOT NULL DEFAULT 0; \
+             ALTER TABLE app_messages ADD COLUMN shared_by BLOB;",
         )
         .expect("provenance column");
     }

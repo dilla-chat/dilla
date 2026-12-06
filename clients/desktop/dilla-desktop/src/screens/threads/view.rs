@@ -1473,6 +1473,7 @@ mod tests {
         );
         state.account.user_id = Some(UserId([1; 16]));
         let item = |msg: MessageId, bot: bool, body: String| TimelineItem {
+            provenance: Default::default(),
             key: format!("k{}", msg.0[0]),
             state: TimelineItemState::Ok,
             reason: String::new(),
@@ -1596,6 +1597,7 @@ mod tests {
     fn post(sender: u8, bot: bool, msg: u8, body: &str) -> TimelineItem {
         use dilla_client::state::UserId;
         TimelineItem {
+            provenance: Default::default(),
             key: format!("k{msg}"),
             state: TimelineItemState::Ok,
             reason: String::new(),
@@ -1755,6 +1757,7 @@ mod tests {
         };
         let members = [member(1, 0), member(9, 1)];
         let post = |sender: u8, bot: bool| TimelineItem {
+            provenance: Default::default(),
             key: "k".into(),
             state: TimelineItemState::Ok,
             reason: String::new(),

@@ -444,6 +444,7 @@ fn items_of(
                 })
             });
             TimelineItem {
+                provenance: Default::default(),
                 key: m.key.clone(),
                 state: TimelineItemState::Ok,
                 reason: String::new(),

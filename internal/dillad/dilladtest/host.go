@@ -132,6 +132,9 @@ type HostOptions struct {
 	// dilla-testhost sets it from -wire, so a browser test can meet an instance its client is too
 	// old for.
 	WireVersions []uint64
+	// ArchiveQuotaBytesPerUser, when positive, is backups.archive_quota_bytes_per_user (Part C wave 3): a
+	// client test fills a small archive to meet its 507 E_STORAGE_FULL. 0 keeps the default.
+	ArchiveQuotaBytesPerUser int64
 	// BotLaunch is the Bot supervisor's launch gate (dillad.Options.BotLaunch): dilla-testhost -bot passes its
 	// supervisor, so the Bot it starts can connect over BotHandler's socket. Nil admits nobody there.
 	BotLaunch gateway.BotLaunch
@@ -324,6 +327,9 @@ func hostConfig(o HostOptions) *config.Config {
 	// The harness runs no TURN relay, and writes no turn.shared_secret_file for one: the call
 	// routes New mounts would otherwise read that file to mint relay credentials.
 	c.TURN.Enabled = false
+	if o.ArchiveQuotaBytesPerUser > 0 {
+		c.Backups.ArchiveQuotaBytesPerUser = o.ArchiveQuotaBytesPerUser
+	}
 	if u, err := url.Parse(o.WebAuthnOrigin); o.WebAuthnOrigin != "" && err == nil && u.Hostname() != "" {
 		c.Auth.WebAuthn.RPID = u.Hostname()
 		c.Auth.WebAuthn.RPOrigins = []string{o.WebAuthnOrigin}

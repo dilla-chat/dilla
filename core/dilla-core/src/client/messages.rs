@@ -156,7 +156,8 @@ pub(super) const TIMELINE_SELECT: &str = "SELECT m.seq,m.epoch,m.recv_ts,m.statu
      WHERE s.group_id=m.group_id AND s.thread_id=m.msg_id AND s.type=0 AND s.seq>m.seq AND s.status=0) ELSE 0 END, \
      CASE WHEN m.type=0 AND m.thread_id IS NULL AND NOT EXISTS (SELECT 1 FROM app_messages f INDEXED BY app_messages_by_msg \
      WHERE f.group_id=m.group_id AND f.msg_id=m.msg_id AND f.type=0 AND f.seq<m.seq) THEN (SELECT MAX(s.recv_ts) FROM app_messages s INDEXED BY app_messages_by_thread \
-     WHERE s.group_id=m.group_id AND s.thread_id=m.msg_id AND s.type=0 AND s.seq>m.seq AND s.status=0) END \
+     WHERE s.group_id=m.group_id AND s.thread_id=m.msg_id AND s.type=0 AND s.seq>m.seq AND s.status=0) END, \
+     m.provenance,m.shared_by \
      FROM app_messages m ";
 
 /// `m.thread_id` names a held root before `m`: the first type-0 row with that msg id (in the
@@ -1069,6 +1070,8 @@ struct RawRow {
     thread_id: Option<[u8; 16]>,
     thread_count: i64,
     thread_last: Option<i64>,
+    provenance: i64,
+    shared_by: Option<[u8; 16]>,
 }
 
 /// The views of a `timeline_select!` query's rows, in the query's order: one non-generic
@@ -1105,6 +1108,8 @@ fn timeline_views(
             thread_id: r.get(18)?,
             thread_count: r.get(19)?,
             thread_last: r.get(20)?,
+            provenance: r.get(21)?,
+            shared_by: r.get(22)?,
         })
     })?;
     let raw: Vec<RawRow> = it.collect::<Result<_, _>>()?;
@@ -1113,7 +1118,7 @@ fn timeline_views(
         .collect()
 }
 
-/// The 19-element view of one stored row: the folded body, the reply reference, reactions, the
+/// The 21-element view of one stored row: the folded body, the reply reference, reactions, the
 /// pin flag, attachment summaries and, on a held thread root with a shown reply, its summary.
 fn view_of(
     c: &rusqlite::Connection,
@@ -1224,6 +1229,9 @@ fn view_of(
         attachments,
         mention: r.mention != 0,
         thread,
+        provenance: r.provenance.clamp(0, 2) as u64,
+        // Only a shared row names its sharer (ruling R56).
+        shared_by: r.shared_by.filter(|_| r.provenance == 2),
     })
 }
 
@@ -2407,7 +2415,7 @@ impl ClientCore {
     /// web3.7 (R25): `[root_row|null, [row…]]`. The root row is the held type-0 root of `root`
     /// (one without a `thread_id`), else null; the rows are the type-0 rows whose `thread_id` is
     /// `root`, newest first, below `before_seq` (0 = from the newest), at most `limit` (1..=200).
-    /// Both in the 19-element timeline shape.
+    /// Both in the 21-element timeline shape.
     pub fn thread_timeline(
         &self,
         id: &[u8; 16],

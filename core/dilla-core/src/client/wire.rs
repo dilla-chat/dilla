@@ -250,6 +250,10 @@ pub(crate) struct TimelineView {
     pub mention: bool,
     /// `(count, last_ts)` of a held thread root with at least one shown reply (web3.7).
     pub thread: Option<(u64, u64)>,
+    /// Ruling R56: 0 live, 1 restored from this account's archive, 2 shared by another member.
+    pub provenance: u64,
+    /// The sharer of a provenance-2 row; `None` otherwise.
+    pub shared_by: Option<[u8; 16]>,
 }
 pub(crate) struct PinView {
     pub target_seq: u64,
@@ -315,10 +319,11 @@ pub(crate) fn encode_threads(rows: &[ThreadView]) -> Vec<u8> {
     e.into_vec()
 }
 
-/// One 19-element timeline row (18 before web3.7; the 19th is the thread summary).
+/// One 21-element timeline row (18 before web3.7, whose 19th is the thread summary; 19 before ruling R56, whose 20th
+/// and 21st are the provenance and the sharer).
 fn timeline_row(e: &mut Encoder, r: &TimelineView) {
     {
-        e.array(19)
+        e.array(21)
             .uint(r.seq)
             .uint(r.epoch)
             .uint(r.recv_ts)
@@ -367,6 +372,8 @@ fn timeline_row(e: &mut Encoder, r: &TimelineView) {
                 e.null();
             }
         }
+        e.uint(r.provenance)
+            .opt_bytes(r.shared_by.as_ref().map(|u| u.as_slice()));
     }
 }
 

@@ -444,6 +444,7 @@ impl ReqwestHttp {
                     code: Some("E_BODY_TOO_LARGE".to_owned()),
                     retry_after_ms: None,
                     rule: None,
+                    usage: None,
                 })
                 .await?
             }
@@ -490,6 +491,9 @@ pub(crate) fn refused(status: u16, body: Option<&[u8]>) -> HttpError {
             .and_then(|e| e.extra.first())
             .and_then(|v| v.as_text())
             .map(str::to_owned),
+        usage: e
+            .as_ref()
+            .and_then(crate::sync::api::ApiError::storage_usage),
         retry_after_ms: e.and_then(|e| e.retry_after_ms),
     }
 }
@@ -595,5 +599,41 @@ mod refusal_tests {
             refused(422, Some(&bare)),
             HttpError::Status { rule: None, .. }
         ));
+    }
+
+    /// Part C wave 3: an archive PUT over the account's archive quota is `507 E_STORAGE_FULL` with two extra elements,
+    /// `[used, quota]` (protocol/02 § Errors); both reach the caller, and through it the UI's "{used} of {quota} used".
+    /// Any other refusal, a plain `E_STORAGE_FULL` included, carries none.
+    #[test]
+    fn a_storage_full_refusal_carries_used_and_quota() {
+        let full = body(&Value::Array(vec![
+            Value::Text("E_STORAGE_FULL".into()),
+            Value::Text("archive quota".into()),
+            Value::Null,
+            Value::Integer(150_000.into()),
+            Value::Integer(200_000.into()),
+        ]));
+        let e = refused(507, Some(&full));
+        assert!(e.is(507, "E_STORAGE_FULL"));
+        assert!(matches!(
+            e,
+            HttpError::Status {
+                usage: Some((150_000, 200_000)),
+                ..
+            }
+        ));
+        let api = crate::sync::api::ApiError::of_http(&e);
+        assert_eq!(api.storage_usage(), Some((150_000, 200_000)));
+        let plain = body(&Value::Array(vec![
+            Value::Text("E_STORAGE_FULL".into()),
+            Value::Text(String::new()),
+            Value::Null,
+        ]));
+        let e = refused(507, Some(&plain));
+        assert!(matches!(e, HttpError::Status { usage: None, .. }));
+        assert_eq!(
+            crate::sync::api::ApiError::of_http(&e).storage_usage(),
+            None
+        );
     }
 }

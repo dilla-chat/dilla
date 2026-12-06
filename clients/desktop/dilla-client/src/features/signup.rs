@@ -1854,6 +1854,7 @@ mod tests {
             code: Some(code.into()),
             retry_after_ms: None,
             rule: None,
+            usage: None,
         };
         assert_eq!(
             refusal(&st(404, "E_INVITE_INVALID"), true),
@@ -1880,6 +1881,7 @@ mod tests {
                     code: Some("E_RATE_LIMITED".into()),
                     retry_after_ms: Some(2500),
                     rule: None,
+                    usage: None,
                 },
                 true
             ),
