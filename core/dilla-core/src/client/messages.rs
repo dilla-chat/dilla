@@ -258,12 +258,14 @@ type FoldShape = (Option<i64>, Option<[u8; 16]>, Option<[u8; 16]>);
 /// § Restore), but only a live row that was decrypted and authenticated replaces a restored or
 /// shared copy held at the same `(group_id, seq)`: status ok with the kind its MLS credential gave
 /// (a member's row, validated against its leaf, or this device's own adopted upload). A marker, a
-/// pruned row, a deletion or a row that failed brings no content to trust and keeps the copy and
-/// its provenance (rulings R50, security review #4). A replaced copy's fold target is refolded.
+/// pruned row or a row that failed brings no content to trust and keeps the copy and its
+/// provenance (rulings R50, security review #4). A deletion or removal marker (status 2) always
+/// wins: it only lowers trust, so it blanks the copy in place (ruling R54). A replaced or blanked
+/// copy's fold target is refolded. Answers whether the live row was stored.
 pub(super) fn insert_message(
     c: &rusqlite::Connection,
     m: &StoredMessage<'_>,
-) -> Result<(), StorageError> {
+) -> Result<bool, StorageError> {
     let key = params![m.group_id.as_slice(), m.seq as i64];
     let replaced: Option<FoldShape> = c
         .query_row(
@@ -273,9 +275,18 @@ pub(super) fn insert_message(
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    if replaced.is_some() {
+    if let Some(shape) = replaced {
         if !(m.status == STATUS_OK && m.sender_kind.is_some()) {
-            return Ok(());
+            if m.status == STATUS_DELETED {
+                c.execute(
+                    "UPDATE app_messages SET status=2,body='',envelope=NULL,reason='', \
+                     edit_body=NULL,edit_seq=0 WHERE group_id=?1 AND seq=?2",
+                    key,
+                )?;
+                super::search::index_fold(c, m.group_id, m.seq)?;
+                refold_shape(c, m.group_id, shape)?;
+            }
+            return Ok(false);
         }
         c.execute("DELETE FROM app_messages WHERE group_id=?1 AND seq=?2", key)?;
     }
@@ -311,12 +322,22 @@ pub(super) fn insert_message(
         ],
     )?;
     super::search::index_fold(c, m.group_id, m.seq)?;
-    if let Some((ty, msg_id, reply_to)) = replaced
-        && let Some(target) = fold::target_of(ty, msg_id, reply_to)
-    {
-        fold::refold(c, m.group_id, &target, &fold::FoldScope::Full, None, None)?;
-        if let Some(row) = fold::resolve(c, m.group_id, &target)? {
-            super::search::index_fold(c, m.group_id, row.seq)?;
+    if let Some(shape) = replaced {
+        refold_shape(c, m.group_id, shape)?;
+    }
+    Ok(true)
+}
+
+/// Refolds the target of a row of this shape in full, and indexes it again.
+fn refold_shape(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    (ty, msg_id, reply_to): FoldShape,
+) -> Result<(), StorageError> {
+    if let Some(target) = fold::target_of(ty, msg_id, reply_to) {
+        fold::refold(c, group_id, &target, &fold::FoldScope::Full, None, None)?;
+        if let Some(row) = fold::resolve(c, group_id, &target)? {
+            super::search::index_fold(c, group_id, row.seq)?;
         }
     }
     Ok(())

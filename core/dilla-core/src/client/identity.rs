@@ -1457,6 +1457,8 @@ impl ClientCore {
                 schema::meta_put(c, schema::STATE_SEALED, &state)?;
                 schema::meta_put(c, schema::STATE_LIST, &state_list(next.unsigned.version))?;
                 schema::meta_put(c, schema::IDENTITY, &rec.encode())?;
+                // Restored history from the revoked devices is retracted with them.
+                retract_own_restored(c, &rec.user_id, &next)?;
                 keep_k_backup(c, &recovered.k_backup)
             })?;
             // The same pass rewrites the archive manifest this device holds, so the revoked
@@ -1519,7 +1521,10 @@ impl ClientCore {
                     }
                 }
                 rec.device_list = newest.encode();
-                u.with_conn(|c| schema::meta_put(c, schema::IDENTITY, &rec.encode()))?;
+                u.with_conn(|c| {
+                    schema::meta_put(c, schema::IDENTITY, &rec.encode())?;
+                    retract_own_restored(c, &rec.user_id, &newest)
+                })?;
             }
             let listed = newest
                 .lookup(&DeviceId::from_bytes(rec.device_id))
@@ -1565,6 +1570,19 @@ impl ClientCore {
             Ok(())
         })
     }
+}
+
+/// The own account's newest list judges the restored and shared rows of its own devices
+/// (protocol/06 § Restore): those of a device it revokes or no longer names are retracted.
+fn retract_own_restored(
+    c: &rusqlite::Connection,
+    user: &[u8; 16],
+    list: &DeviceList,
+) -> Result<(), StorageError> {
+    if super::trust::retract_refused_restored(c, user, list)? > 0 {
+        super::trust::bump_generation(c)?;
+    }
+    Ok(())
 }
 
 /// Keeps `key` as this device's K_backup unless one is held already (protocol/03 § Custody by

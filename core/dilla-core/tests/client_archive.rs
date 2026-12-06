@@ -8,7 +8,7 @@
 use aes_gcm::aead::{Aead, Payload};
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use dilla_core::cbor::{Encoder, decode_strict};
-use dilla_core::client::{ClientCore, ClientError};
+use dilla_core::client::{ClientCore, ClientError, RemovalFeedEntry};
 use dilla_core::envelope::{Envelope, EnvelopeType};
 use dilla_core::identity::{k_backup, recovery_key_from_base32, sha256};
 use dilla_core::ids::DeviceId;
@@ -16,9 +16,9 @@ use ed25519_dalek::{Signature, VerifyingKey};
 
 mod client_support;
 use client_support::{
-    Core, GROUP as MLS_GROUP, Instance, NOW, RawPeer, Relay, activity, code, enrolled_core,
-    fold_envelope, ingest_list_body, list_of, ready_core, ready_core_with_key, sec_entry,
-    sec_ingest, sec_next,
+    Core, GROUP as MLS_GROUP, Instance, NOW, RawPeer, Relay, activity, alice_and_bob_trusted, code,
+    enrolled_core, fold_envelope, ingest_list_body, list_of, ready_core, ready_core_with_key,
+    sec_entry, sec_ingest, sec_next,
 };
 
 /// SHA-256 of the staged manifest's stored bytes: what a client hashes over the object it PUT.
@@ -1223,24 +1223,25 @@ impl Writer {
     }
 }
 
-/// `[imported, skipped, gap]`, the gap `[device_id, chunk_seq]` or null.
-type Outcome = (u64, u64, Option<([u8; 16], u64)>);
+/// `[imported, skipped, unheld_group, gap]`, the gap `[device_id, chunk_seq]` or null.
+type Outcome = (u64, u64, u64, Option<([u8; 16], u64)>);
 
 fn import(core: &mut Core, stored: &[u8], blob: &[u8; 32]) -> Outcome {
     let bytes = core.core.archive_import(stored, blob).expect("import");
     decode_strict(&bytes, |d| {
-        d.array(3)?;
+        d.array(4)?;
         let imported = d.uint()?;
         let skipped = d.uint()?;
+        let unheld = d.uint()?;
         let gap = if d.try_null()? {
             None
         } else {
             d.array(2)?;
             Some((d.bytes_exact()?, d.uint()?))
         };
-        Ok((imported, skipped, gap))
+        Ok((imported, skipped, unheld, gap))
     })
-    .expect("[imported, skipped, gap]")
+    .expect("[imported, skipped, unheld_group, gap]")
 }
 
 #[derive(Debug, PartialEq)]
@@ -1322,7 +1323,7 @@ fn restoring_fills_an_empty_store() {
         .expect("lock")
         .execute("UPDATE app_groups SET state = 2", [])
         .expect("joined");
-    assert_eq!(import(&mut b, &stored, &blob), (2, 0, None));
+    assert_eq!(import(&mut b, &stored, &blob), (2, 0, 0, None));
     let first = held_row(&b, &GROUP, 1).expect("restored");
     assert_eq!(
         (
@@ -1369,7 +1370,7 @@ fn restoring_fills_an_empty_store() {
     assert_eq!((row.unread, row.mentions, row.last_seq), (0, 0, 0));
     assert_eq!(b.core.archive_chunk_build(4 << 20).expect("build"), None);
     // The same chunk again (a repeated download) changes nothing.
-    assert_eq!(import(&mut b, &stored, &blob), (0, 2, None));
+    assert_eq!(import(&mut b, &stored, &blob), (0, 2, 0, None));
 }
 
 #[test]
@@ -1390,7 +1391,7 @@ fn restoring_never_upgrades_shared_to_live() {
     // B already holds seq 2 and 3 as history another member shared.
     put_message(&b, &GROUP, 2, sender, &again, 2, Some(other));
     put_message(&b, &GROUP, 3, sender, &lived, 2, Some(other));
-    assert_eq!(import(&mut b, &stored, &blob), (2, 1, None));
+    assert_eq!(import(&mut b, &stored, &blob), (2, 1, 0, None));
     let provenance = |seq| {
         let r = held_row(&b, &GROUP, seq).expect("row");
         (r.provenance, r.shared_by, r.sig_key)
@@ -1431,7 +1432,7 @@ fn a_live_row_is_never_replaced_by_its_archive_copy() {
         )
         .expect("live trust");
     let before = held_row(&b, &GROUP, 1);
-    assert_eq!(import(&mut b, &stored, &blob), (0, 1, None));
+    assert_eq!(import(&mut b, &stored, &blob), (0, 1, 0, None));
     assert_eq!(held_row(&b, &GROUP, 1), before, "the live row is untouched");
 }
 
@@ -1485,16 +1486,16 @@ fn a_tampered_chunk_is_a_gap_and_the_rest_imports() {
     tampered[last] ^= 1;
     assert_eq!(
         import(&mut b, &tampered, &second_blob),
-        (0, 0, Some((a.device, 2)))
+        (0, 0, 0, Some((a.device, 2)))
     );
     // The listed object, whose signature does not verify: a gap.
     assert_eq!(
         import(&mut b, &forged, &forged_blob),
-        (0, 0, Some((a.device, 1)))
+        (0, 0, 0, Some((a.device, 1)))
     );
     assert_eq!(held_row(&b, &GROUP, 1), None, "nothing of a refused chunk");
     // The rest imports.
-    assert_eq!(import(&mut b, &second, &second_blob), (1, 0, None));
+    assert_eq!(import(&mut b, &second, &second_blob), (1, 0, 0, None));
     assert_eq!(
         held_row(&b, &GROUP, 2).expect("restored").body,
         "second comet"
@@ -1524,8 +1525,8 @@ fn an_edit_and_a_delete_in_the_archive_fold() {
     let (folds, folds_blob) = w.chunk(&mut a);
     let mut b = restorer(&a, &rk, &w);
     // The folds arrive first: the fold is the same in any order.
-    assert_eq!(import(&mut b, &folds, &folds_blob), (2, 0, None));
-    assert_eq!(import(&mut b, &targets, &targets_blob), (2, 0, None));
+    assert_eq!(import(&mut b, &folds, &folds_blob), (2, 0, 0, None));
+    assert_eq!(import(&mut b, &targets, &targets_blob), (2, 0, 0, None));
     let edited = b.row_at(&GROUP, 1);
     assert_eq!(
         (edited.body.as_str(), edited.edited_seq),
@@ -1549,11 +1550,22 @@ fn restore_into(
     sender: ([u8; 16], [u8; 16]),
     body: &str,
 ) {
+    assert_eq!(archive_into(alice, w, seq, sender, body), (1, 0, 0, None));
+}
+
+/// `restore_into`, answering the import's outcome.
+fn archive_into(
+    alice: &mut Core,
+    w: &mut Writer,
+    seq: u64,
+    sender: ([u8; 16], [u8; 16]),
+    body: &str,
+) -> Outcome {
     let envelope = env(seq as u8, EnvelopeType::Message, None, body);
     put_message(alice, &MLS_GROUP, seq, sender, &envelope, 0, None);
     let (stored, blob) = w.chunk(alice);
     drop_message(alice, &MLS_GROUP, seq);
-    assert_eq!(import(alice, &stored, &blob), (1, 0, None));
+    import(alice, &stored, &blob)
 }
 
 #[test]
@@ -1685,9 +1697,30 @@ fn a_pruned_live_marker_keeps_the_restored_content() {
 }
 
 /// Security review #4: only a live row that decrypted and was authenticated replaces a restored
-/// copy. A row that fails (here its uploader is not its MLS sender), or a deletion, keeps it.
+/// copy. A row that fails (here its uploader is not its MLS sender) keeps it.
 #[test]
 fn a_failed_live_row_keeps_the_restored_copy() {
+    let (_instance, mut relay, mut alice, mut bob) = alice_and_raw_bob(true);
+    let mismatched = bob.send(&mut relay, "live comet");
+    relay
+        .messages
+        .iter_mut()
+        .find(|m| m.seq == mismatched)
+        .expect("the row")
+        .uploader = [0x99; 16];
+    let mut w = Writer::new();
+    let pair = (bob.user, bob.device);
+    restore_into(&mut alice, &mut w, mismatched, pair, "archived comet");
+    alice.sync(&relay);
+    let row = held_row(&alice, &MLS_GROUP, mismatched).expect("row");
+    assert_eq!(
+        (row.status, row.provenance, row.body.as_str()),
+        (0, 1, "archived comet")
+    );
+}
+
+/// Alice holding the MLS group with Bob, a raw member; his list is cached when `listed`.
+fn alice_and_raw_bob(listed: bool) -> (Instance, Relay, Core, RawPeer) {
     let instance = Instance::generate();
     let mut relay = Relay::new(MLS_GROUP);
     let mut alice = ready_core(0xa1, "alice");
@@ -1695,32 +1728,304 @@ fn a_failed_live_row_keeps_the_restored_copy() {
     let mut bob = RawPeer::new(0xb2, 0xb3);
     bob.join_external(&mut relay);
     alice.sync(&relay);
-    let list = bob.device_list_body();
-    ingest_list_body(&mut alice, &relay, bob.user, bob.device, &list);
-    let mismatched = bob.send(&mut relay, "live comet");
+    if listed {
+        let list = bob.device_list_body();
+        ingest_list_body(&mut alice, &relay, bob.user, bob.device, &list);
+    }
+    (instance, relay, alice, bob)
+}
+
+/// The restored row at `seq` is blanked: deleted, with no body left to show or find.
+fn assert_blanked(alice: &Core, seq: u64, words: &str) {
+    let row = held_row(alice, &MLS_GROUP, seq).expect("row");
+    assert_eq!((row.status, row.body.as_str()), (2, ""), "seq {seq}");
+    assert_eq!(
+        alice.core.search(2, None, words, None, 50).expect("search"),
+        [0x80],
+        "seq {seq}"
+    );
+}
+
+/// Ruling R54 and fix round 1 #2: a sender's deletion wins over any provenance, whether catch-up
+/// delivers it or the server reports it (op 21).
+#[test]
+fn a_deletion_blanks_a_restored_copy_on_both_paths() {
+    let (_instance, mut relay, mut alice, mut bob) = alice_and_raw_bob(true);
     let deleted = bob.send(&mut relay, "deleted comet");
-    relay
-        .messages
-        .iter_mut()
-        .find(|m| m.seq == mismatched)
-        .expect("the row")
-        .uploader = [0x99; 16];
     relay.delete_message(deleted);
     let mut w = Writer::new();
     let pair = (bob.user, bob.device);
-    restore_into(&mut alice, &mut w, mismatched, pair, "archived comet");
     restore_into(&mut alice, &mut w, deleted, pair, "archived deletion");
     alice.sync(&relay);
-    for (seq, body) in [
-        (mismatched, "archived comet"),
-        (deleted, "archived deletion"),
-    ] {
-        let row = held_row(&alice, &MLS_GROUP, seq).expect("row");
-        assert_eq!(
-            (row.status, row.provenance, row.body.as_str()),
-            (0, 1, body)
-        );
+    assert_blanked(&alice, deleted, "archived deletion");
+    // Op 21 on a restored copy the relay never served.
+    restore_into(&mut alice, &mut w, 100, pair, "reported deletion");
+    alice.core.message_deleted(&MLS_GROUP, 100).expect("op 21");
+    assert_blanked(&alice, 100, "reported deletion");
+}
+
+/// A moderator's removal of `target`, signed by `actor`, as the removal feed serves it.
+fn signed_removal(actor: &mut Core, revision: u64, target: u64) -> RemovalFeedEntry {
+    let signed = actor
+        .core
+        .sign_removal(
+            &[revision as u8 + 90; 16],
+            &MLS_GROUP,
+            target,
+            NOW + 30,
+            NOW,
+        )
+        .expect("sign proof");
+    let (proof, signature) = decode_strict(&signed, |d| {
+        d.array(2)?;
+        Ok((d.bytes()?.to_vec(), d.bytes_exact::<64>()?))
+    })
+    .expect("signed removal shape");
+    RemovalFeedEntry {
+        revision,
+        proof,
+        signature,
+        accepted_at: NOW + 1,
     }
+}
+
+/// Ruling R54: a removal always wins. A removed seq is never restored.
+#[test]
+fn a_removed_message_is_not_restored() {
+    let (_instance, mut relay, mut alice, mut bob) = alice_and_bob_trusted();
+    let (_, seq) = bob.send(&mut relay, &MLS_GROUP, "removed comet", NOW + 1);
+    let entry = signed_removal(&mut bob, 1, seq);
+    assert_eq!(
+        alice
+            .core
+            .ingest_removals(&MLS_GROUP, &[entry])
+            .expect("remove"),
+        1
+    );
+    let mut w = Writer::new();
+    let pair = (bob.user, bob.device);
+    assert_eq!(
+        archive_into(&mut alice, &mut w, seq, pair, "removed comet"),
+        (0, 1, 0, None),
+        "skipped"
+    );
+    assert_eq!(held_row(&alice, &MLS_GROUP, seq), None);
+}
+
+/// Ruling R54: the removal feed blanks a restored copy it finds.
+#[test]
+fn a_removal_after_a_restore_blanks_the_copy() {
+    let (_instance, mut relay, mut alice, mut bob) = alice_and_bob_trusted();
+    let (_, seq) = bob.send(&mut relay, &MLS_GROUP, "live comet", NOW + 1);
+    let mut w = Writer::new();
+    restore_into(
+        &mut alice,
+        &mut w,
+        seq,
+        (bob.user, bob.device),
+        "restored comet",
+    );
+    let entry = signed_removal(&mut bob, 1, seq);
+    assert_eq!(
+        alice
+            .core
+            .ingest_removals(&MLS_GROUP, &[entry])
+            .expect("remove"),
+        1
+    );
+    assert_blanked(&alice, seq, "restored comet");
+}
+
+/// Ruling R54: a live row whose seq a removal took is stored as a deleted marker, which blanks the
+/// restored copy it meets (the tombstone is written straight into the store here, as one that
+/// landed while the copy was held).
+#[test]
+fn a_tombstone_marker_blanks_a_restored_copy() {
+    let (_instance, mut relay, mut alice, mut bob) = alice_and_bob_trusted();
+    let (_, seq) = bob.send(&mut relay, &MLS_GROUP, "live comet", NOW + 1);
+    let mut w = Writer::new();
+    restore_into(
+        &mut alice,
+        &mut w,
+        seq,
+        (bob.user, bob.device),
+        "restored comet",
+    );
+    alice
+        .probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_removal_tombstones (group_id, seq, revision) VALUES (?1, ?2, 1)",
+            rusqlite::params![MLS_GROUP.as_slice(), seq as i64],
+        )
+        .expect("tombstone");
+    alice.sync(&relay);
+    assert_blanked(&alice, seq, "restored comet");
+    assert_blanked(&alice, seq, "live comet");
+}
+
+/// Fix round 1 #3 (R52 for a target not held): a shared delete never blanks a live edit. The
+/// live target arrives pruned, so the edit meets no held target.
+#[test]
+fn a_shared_delete_never_blanks_a_live_edit_of_an_unheld_target() {
+    let (_instance, mut relay, mut alice, mut bob) = alice_and_raw_bob(true);
+    let pair = (bob.user, bob.device);
+    let delete = env(0x40, EnvelopeType::Delete, Some(0x31), "");
+    put_message(&alice, &MLS_GROUP, 100, pair, &delete, 2, Some(SHARER));
+    let mut w = Writer::new();
+    let (stored, blob) = w.chunk(&mut alice);
+    drop_message(&alice, &MLS_GROUP, 100);
+    assert_eq!(import(&mut alice, &stored, &blob), (1, 0, 0, None));
+    let target = bob.send_envelope(&mut relay, &env(0x31, EnvelopeType::Message, None, "live"));
+    let edit = bob.send_envelope(
+        &mut relay,
+        &env(0x32, EnvelopeType::Edit, Some(0x31), "edited live"),
+    );
+    relay
+        .messages
+        .iter_mut()
+        .find(|m| m.seq == target)
+        .expect("the target")
+        .blob = None;
+    alice.sync(&relay);
+    assert_eq!(
+        held_row(&alice, &MLS_GROUP, edit).expect("edit").body,
+        "edited live",
+        "the live edit keeps its body"
+    );
+}
+
+/// Fix round 1 #4: a live row held for its sender's list that a restored copy keeps out leaves no
+/// pending evidence: the restored row is never released as live.
+#[test]
+fn a_held_live_row_kept_out_by_a_restored_copy_leaves_no_evidence() {
+    let (_instance, mut relay, mut alice, mut bob) = alice_and_raw_bob(false);
+    let seq = bob.send(&mut relay, "live comet");
+    let mut w = Writer::new();
+    restore_into(
+        &mut alice,
+        &mut w,
+        seq,
+        (bob.user, bob.device),
+        "archived comet",
+    );
+    alice.sync(&relay);
+    let pending: i64 = alice
+        .probe
+        .lock()
+        .expect("lock")
+        .query_row(
+            "SELECT COUNT(*) FROM app_pending_history WHERE group_id = ?1 AND seq = ?2",
+            rusqlite::params![MLS_GROUP.as_slice(), seq as i64],
+            |r| r.get(0),
+        )
+        .expect("count");
+    assert_eq!(pending, 0, "no evidence for a row not stored");
+    let list = bob.device_list_body();
+    ingest_list_body(&mut alice, &relay, bob.user, bob.device, &list);
+    let row = held_row(&alice, &MLS_GROUP, seq).expect("row");
+    assert_eq!(
+        (row.status, row.provenance, row.body.as_str(), row.sig_key),
+        (0, 1, "archived comet", None),
+        "the restored copy stays restored"
+    );
+}
+
+/// Fix round 1 #6: the own account's list judges its own devices' restored rows. A revocation,
+/// made here or adopted from another device, retracts them.
+#[test]
+fn a_revoked_own_device_s_restored_rows_are_retracted() {
+    let (mut a, mut b, rk, _) = pair();
+    add_group(&a);
+    add_group(&b);
+    let own = env(1, EnvelopeType::Message, None, "own comet");
+    put_message(&b, &GROUP, 1, (b.user, b.device), &own, 0, None);
+    let mut w = Writer::new();
+    let (stored, blob) = w.chunk(&mut b);
+    // C enrols from B, so its list names A, B and C.
+    let mut c = restorer(&b, &rk, &w);
+    let put_v3 = c.core.device_list_body().expect("C's list");
+    a.core
+        .own_device_list_update(&history(&put_v3))
+        .expect("A adopts v3");
+    a.core
+        .archive_manifest_open(&w.manifest, w.version)
+        .expect("open")
+        .expect("taken");
+    assert_eq!(import(&mut a, &stored, &blob), (1, 0, 0, None));
+    assert_eq!(import(&mut c, &stored, &blob), (1, 0, 0, None));
+    revoke(&mut a, &b, &rk, &put_v3).expect("A revokes B");
+    a.core.device_list_published().expect("published");
+    let retracted = |core: &Core| {
+        let row = held_row(core, &GROUP, 1).expect("row");
+        (row.status, row.reason, row.body)
+    };
+    let gone = (1, "E_DEVICE_REVOKED".to_owned(), String::new());
+    assert_eq!(retracted(&a), gone, "revoked here");
+    let put_v4 = a.core.device_list_body().expect("A's list");
+    c.core
+        .own_device_list_update(&history(&put_v4))
+        .expect("C adopts v4");
+    assert_eq!(retracted(&c), gone, "revoked by another device");
+}
+
+/// Fix round 1 #7 (R51): a held shared row whose commitment `C` disagrees with the signed entry's
+/// is not raised, though it names the same sender and epoch.
+#[test]
+fn a_shared_row_with_another_commitment_is_not_raised() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let sender = (PEER, PEER_DEVICE);
+    put_message(
+        &a,
+        &GROUP,
+        1,
+        sender,
+        &env(1, EnvelopeType::Message, None, "one comet"),
+        0,
+        None,
+    );
+    let mut w = Writer::new();
+    let (stored, blob) = w.chunk(&mut a);
+    let mut b = restorer(&a, &rk, &w);
+    let other = [0x67; 16];
+    let forged = env(1, EnvelopeType::Message, None, "forged comet");
+    put_message(&b, &GROUP, 1, sender, &forged, 2, Some(other));
+    assert_eq!(import(&mut b, &stored, &blob), (0, 1, 0, None));
+    let row = held_row(&b, &GROUP, 1).expect("row");
+    assert_eq!(
+        (row.provenance, row.shared_by, row.body.as_str()),
+        (2, Some(other), "forged comet")
+    );
+}
+
+/// Fix round 1 #5: an entry of a group this device does not hold is counted apart, so a restore
+/// can import its chunk again after joining.
+#[test]
+fn an_entry_of_an_unheld_group_is_counted_apart() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let sender = (PEER, PEER_DEVICE);
+    put_message(
+        &a,
+        &GROUP,
+        1,
+        sender,
+        &env(1, EnvelopeType::Message, None, "one comet"),
+        0,
+        None,
+    );
+    let mut w = Writer::new();
+    let (stored, blob) = w.chunk(&mut a);
+    let mut b = enrolled_core(&a, &rk, NOW + 60);
+    b.core
+        .archive_manifest_open(&w.manifest, w.version)
+        .expect("open")
+        .expect("taken");
+    assert_eq!(import(&mut b, &stored, &blob), (0, 0, 1, None));
+    add_group(&b);
+    assert_eq!(import(&mut b, &stored, &blob), (1, 0, 0, None));
 }
 
 /// Ruling R51: a held shared row is raised to the archive's rank only when it names the signed
@@ -1745,7 +2050,7 @@ fn a_shared_row_with_another_sender_is_not_raised() {
         .expect("lock")
         .execute("UPDATE app_messages SET epoch = 4 WHERE seq = 2", [])
         .expect("another epoch");
-    assert_eq!(import(&mut b, &stored, &blob), (0, 2, None));
+    assert_eq!(import(&mut b, &stored, &blob), (0, 2, 0, None));
     for seq in [1, 2] {
         let row = held_row(&b, &GROUP, seq).expect("row");
         assert_eq!((row.provenance, row.shared_by), (2, Some(other)));
@@ -1765,7 +2070,7 @@ fn edit_onto_live_target(provenance: u8) {
     let mut b = restorer(&a, &rk, &w);
     let target = env(1, EnvelopeType::Message, None, "first comet");
     put_message(&b, &GROUP, 1, sender, &target, 0, None);
-    assert_eq!(import(&mut b, &stored, &blob), (1, 0, None));
+    assert_eq!(import(&mut b, &stored, &blob), (1, 0, 0, None));
     let row = b.row_at(&GROUP, 1);
     assert_eq!((row.body.as_str(), row.edited_seq), ("first comet", 0));
 }

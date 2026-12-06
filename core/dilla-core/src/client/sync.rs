@@ -199,11 +199,11 @@ fn apply_message(
 ) -> Result<(bool, bool), StorageError> {
     if row.deleted {
         let stored = stored_kind(c, id, row.seq)?;
-        // A deletion is no authenticated row: a restored or shared copy keeps its content
-        // (`insert_message` keeps it too when the marker below is stored).
+        // A sender's deletion wins over any provenance, as `message_deleted` (op 21) does
+        // (protocol/04, "Delete wins").
         let changed = c.execute(
             "UPDATE app_messages SET status=2,body='',envelope=NULL,reason='' \
-             WHERE group_id=?1 AND seq=?2 AND provenance=0",
+             WHERE group_id=?1 AND seq=?2",
             params![id.as_slice(), row.seq as i64],
         )?;
         if changed > 0 {
@@ -1030,8 +1030,12 @@ impl ClientCore {
                                         if reason == REASON_CLASS_MISMATCH {
                                             empty.ty = Some(TYPE_CLASS_MISMATCH as u8);
                                         }
-                                        insert_message(c, &empty)?;
-                                        if let Some(r) = pending_application.as_ref() {
+                                        // A row held for its sender's list that a restored copy
+                                        // kept out leaves no evidence behind: the copy stays the
+                                        // row (fix round 1 #4; protocol/06 § Restore).
+                                        if insert_message(c, &empty)?
+                                            && let Some(r) = pending_application.as_ref()
+                                        {
                                             c.execute("INSERT INTO app_pending_history(group_id,user_id,device_id,seq,ciphertext,envelope,sender_leaf,sender_credential) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
                                                 params![id.as_slice(),r.sender.user_id.as_bytes(),r.sender.device_id.as_bytes(),m.seq as i64,m.blob.as_deref().unwrap_or_default(),
                                                     r.envelope.encode().map_err(|e| StorageError::Codec(e.to_string()))?,

@@ -83,6 +83,17 @@ fn stored_blob_ids(envelope: &[u8]) -> Vec<[u8; 32]> {
     .unwrap_or_default()
 }
 
+/// The provenance of the row at `seq` (0 live, 1 restored, 2 shared); 0 when none is held.
+fn row_rank(c: &rusqlite::Connection, group_id: &[u8; 16], seq: u64) -> Result<i64, StorageError> {
+    Ok(c.query_row(
+        "SELECT provenance FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+        params![group_id.as_slice(), seq as i64],
+        |r| r.get(0),
+    )
+    .optional()?
+    .unwrap_or(0))
+}
+
 pub(super) fn target_of(
     ty: Option<i64>,
     msg_id: Option<[u8; 16]>,
@@ -123,13 +134,13 @@ pub(super) fn scope_of(ty: Option<i64>, sender_user: Option<[u8; 16]>, body: &st
     }
 }
 
-pub(super) const UNHELD_DELETERS: &str = "SELECT DISTINCT sender_user FROM app_messages INDEXED BY app_messages_by_reply WHERE group_id = ?1 AND reply_to = ?2 AND type = 2 AND status = 0 AND sender_user IS NOT NULL";
-pub(super) const BLANK_EDITS_OF: &str = "UPDATE app_messages INDEXED BY app_messages_by_reply SET body = '', envelope = NULL WHERE group_id = ?1 AND reply_to = ?2 AND type = 1 AND status = 0 AND sender_user = ?3";
+pub(super) const UNHELD_DELETERS: &str = "SELECT sender_user, MIN(provenance) FROM app_messages INDEXED BY app_messages_by_reply WHERE group_id = ?1 AND reply_to = ?2 AND type = 2 AND status = 0 AND sender_user IS NOT NULL GROUP BY sender_user";
+pub(super) const BLANK_EDITS_OF: &str = "UPDATE app_messages INDEXED BY app_messages_by_reply SET body = '', envelope = NULL WHERE group_id = ?1 AND reply_to = ?2 AND type = 1 AND status = 0 AND sender_user = ?3 AND provenance >= ?4";
 // The statements that read or blank the fold rows of a held target carry its seq as their last
 // parameter: a fold counts only when it was sequenced after its target (`seq > target seq`). On a
 // target never held (`AUTHOR_DELETED` there) there is no bound (`i64::MIN`).
 pub(super) const AUTHOR_DELETED: &str = "SELECT 1 FROM app_messages INDEXED BY app_messages_by_reply WHERE group_id = ?1 AND reply_to = ?2 AND type = 2 AND sender_user = ?3 AND seq > ?4 AND status = 0 AND provenance <= ?5 LIMIT 1";
-pub(super) const FIRST_UNHELD_DELETE: &str = "SELECT seq FROM app_messages INDEXED BY app_messages_by_reply WHERE group_id = ?1 AND reply_to = ?2 AND type = 2 AND sender_user = ?3 AND status = 0 ORDER BY seq LIMIT 1";
+pub(super) const FIRST_UNHELD_DELETE: &str = "SELECT seq FROM app_messages INDEXED BY app_messages_by_reply WHERE group_id = ?1 AND reply_to = ?2 AND type = 2 AND sender_user = ?3 AND status = 0 AND provenance <= ?4 ORDER BY seq LIMIT 1";
 pub(super) const BLANK_EDITS: &str = "UPDATE app_messages INDEXED BY app_messages_by_reply SET body = '', envelope = NULL WHERE group_id = ?1 AND reply_to = ?2 AND type = 1 AND sender_user = ?3 AND seq > ?4";
 pub(super) const LATEST_EDIT: &str = "SELECT body, seq FROM app_messages INDEXED BY app_messages_by_reply WHERE group_id = ?1 AND reply_to = ?2 AND type = 1 AND sender_user = ?3 AND seq > ?4 AND status = 0 AND provenance <= ?5 ORDER BY seq DESC LIMIT 1";
 pub(super) const REACTIONS_FULL: &str = "INSERT INTO app_reactions (group_id, target, user_id, emoji, seq) SELECT ?1, ?2, u, b, s FROM (SELECT sender_user AS u, body AS b, type AS t, MAX(seq) AS s FROM app_messages INDEXED BY app_messages_by_reaction WHERE group_id = ?1 AND reply_to = ?2 AND seq > ?3 AND status = 0 AND provenance <= ?4 AND type IN (3, 4) AND sender_user IS NOT NULL GROUP BY sender_user, body) WHERE t = 3";
@@ -155,11 +166,14 @@ pub(super) fn refold(
     let id = target.as_slice();
     let Some(t) = resolve(c, group_id, target)? else {
         match (scope, trigger) {
+            // With no target held, a delete blanks only edits at its own rank or a less trusted
+            // one (ruling R52): shared history never blanks a restored or live edit.
             (FoldScope::Edit, Some(tr)) => {
+                let rank = row_rank(c, group_id, tr.seq)?;
                 let deleted = c
                     .query_row(
                         AUTHOR_DELETED,
-                        params![g, id, tr.sender_user.as_slice(), i64::MIN, 2],
+                        params![g, id, tr.sender_user.as_slice(), i64::MIN, rank],
                         |_| Ok(()),
                     )
                     .optional()?
@@ -170,26 +184,29 @@ pub(super) fn refold(
                 }
             }
             (FoldScope::Delete { user }, Some(tr)) => {
+                let rank = row_rank(c, group_id, tr.seq)?;
                 let first: Option<i64> = c
-                    .query_row(FIRST_UNHELD_DELETE, params![g, id, user.as_slice()], |r| {
-                        r.get(0)
-                    })
+                    .query_row(
+                        FIRST_UNHELD_DELETE,
+                        params![g, id, user.as_slice(), rank],
+                        |r| r.get(0),
+                    )
                     .optional()?;
                 if first == Some(tr.seq as i64) {
-                    c.execute(BLANK_EDITS_OF, params![g, id, user.as_slice()])?;
+                    c.execute(BLANK_EDITS_OF, params![g, id, user.as_slice(), rank])?;
                     super::bot_events::suppress_edits_of(c, group_id, target, user, None)?;
                 }
             }
             // A type 0 that is no target (a repeat) leaves every parked row as it is: its insert
             // writes only its own row (S1).
             (FoldScope::Full, None) | (FoldScope::Edit, None) => {
-                let users: Vec<[u8; 16]> = {
+                let users: Vec<([u8; 16], i64)> = {
                     let mut q = c.prepare(UNHELD_DELETERS)?;
-                    q.query_map(params![g, id], |r| r.get(0))?
+                    q.query_map(params![g, id], |r| Ok((r.get(0)?, r.get(1)?)))?
                         .collect::<Result<_, _>>()?
                 };
-                for user in users {
-                    c.execute(BLANK_EDITS_OF, params![g, id, user.as_slice()])?;
+                for (user, rank) in users {
+                    c.execute(BLANK_EDITS_OF, params![g, id, user.as_slice(), rank])?;
                     super::bot_events::suppress_edits_of(c, group_id, id, &user, None)?;
                 }
             }

@@ -683,7 +683,7 @@ pub(super) fn retract_restored(
 /// A list ingest under the user's pinned key retracts, in every group, the restored and shared
 /// rows of that user's devices the new list refuses (`list_refusal`). Only a store that holds a
 /// restored row is read (`archive::RESTORED`).
-fn retract_refused_restored(
+pub(super) fn retract_refused_restored(
     c: &rusqlite::Connection,
     user: &[u8; 16],
     list: &DeviceList,

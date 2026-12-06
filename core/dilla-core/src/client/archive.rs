@@ -564,10 +564,10 @@ fn decode_chunk<'a>(
     Ok((entries, sig, message))
 }
 
-/// `[imported, skipped, gap]`: the gap `[device_id, chunk_seq]`, or null.
-fn import_outcome(imported: u64, skipped: u64, gap: Option<(&[u8; 16], u64)>) -> Vec<u8> {
+/// `[imported, skipped, unheld_group, gap]`: the gap `[device_id, chunk_seq]`, or null.
+fn import_outcome(counts: [u64; 3], gap: Option<(&[u8; 16], u64)>) -> Vec<u8> {
     let mut e = Encoder::new();
-    e.array(3).uint(imported).uint(skipped);
+    e.array(4).uint(counts[0]).uint(counts[1]).uint(counts[2]);
     match gap {
         Some((device, seq)) => e.array(2).bytes(device).uint(seq),
         None => e.null(),
@@ -577,22 +577,29 @@ fn import_outcome(imported: u64, skipped: u64, gap: Option<(&[u8; 16], u64)>) ->
 
 /// Stores the entries of one verified chunk under the rank rule (live 0 beats archive 1, which
 /// beats shared 2, for one `(group_id, seq)`; an equal or lower rank never replaces), then retracts
-/// the restored rows of senders a signed list refuses. Answers `(imported, skipped)`.
+/// the restored rows of senders a signed list refuses. Answers `[imported, skipped, unheld]`.
 fn restore_entries(
     c: &rusqlite::Connection,
     rec: &IdentityRecord,
     own_list: &DeviceList,
     entries: &[Entry<'_>],
-) -> Result<(u64, u64), StorageError> {
-    let (mut imported, mut skipped) = (0u64, 0u64);
+) -> Result<[u64; 3], StorageError> {
+    let (mut imported, mut skipped, mut unheld) = (0u64, 0u64, 0u64);
     // `(group_id, sender_user, sender_device)` → the list's refusal, retracted once per pair.
     type Sender = ([u8; 16], [u8; 16], [u8; 16]);
     let mut refused: std::collections::BTreeMap<Sender, &'static str> =
         std::collections::BTreeMap::new();
     for entry in entries {
-        if !restore_entry(c, entry)? {
-            skipped += 1;
-            continue;
+        match restore_entry(c, entry)? {
+            Fate::Imported => {}
+            Fate::Skipped => {
+                skipped += 1;
+                continue;
+            }
+            Fate::Unheld => {
+                unheld += 1;
+                continue;
+            }
         }
         imported += 1;
         // The sender is judged by its user's own signed word on the device: no MLS leaf
@@ -615,14 +622,23 @@ fn restore_entries(
     for ((group, user, device), code) in refused {
         super::trust::retract_restored(c, &group, &user, &device, code)?;
     }
-    Ok((imported, skipped))
+    Ok([imported, skipped, unheld])
 }
 
-/// One entry: `true` when it was stored (a new row, or a shared row raised to the archive's rank),
-/// `false` when it was skipped: its group is not held or its channel is not the group's, its
-/// envelope does not decode strictly, a row of equal or higher rank is held, or the held shared
-/// copy's commitment `C` disagrees with the one recomputed from this envelope and its `k_f`.
-fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<bool, StorageError> {
+/// What became of one entry.
+enum Fate {
+    /// Stored: a new row, or a shared row raised to the archive's rank.
+    Imported,
+    /// Not stored: its channel is not the group's, a removal took its seq, its envelope does not
+    /// decode strictly, a row of equal or higher rank is held, or the held shared copy is another
+    /// sender's or epoch's, or its commitment `C` disagrees with this envelope's.
+    Skipped,
+    /// Not stored: this device does not hold its group (yet); a later import may take it.
+    Unheld,
+}
+
+/// One entry under the rank rule (`Fate`).
+fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<Fate, StorageError> {
     use rusqlite::{OptionalExtension, params};
     let target: Option<Vec<u8>> = c
         .query_row(
@@ -631,14 +647,21 @@ fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<bool, St
             |r| r.get(0),
         )
         .optional()?;
-    if target.as_deref() != Some(entry.channel_id.as_slice()) {
-        return Ok(false);
+    let Some(target) = target else {
+        return Ok(Fate::Unheld);
+    };
+    if target != entry.channel_id {
+        return Ok(Fate::Skipped);
+    }
+    // A removal always wins (ruling R54): a removed message is never restored.
+    if super::removals::is_tombstoned(c, &entry.group_id, entry.seq)? {
+        return Ok(Fate::Skipped);
     }
     let Ok(env) = Envelope::decode(entry.envelope) else {
-        return Ok(false);
+        return Ok(Fate::Skipped);
     };
     let Ok(commitment) = env.commitment() else {
-        return Ok(false);
+        return Ok(Fate::Skipped);
     };
     // A restored row is "your archive" (1), or stays shared (2): never live.
     let rank: i64 = if entry.provenance == 2 { 2 } else { 1 };
@@ -665,7 +688,7 @@ fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<bool, St
         // carry the same message (the same C) from the same sender at the same epoch as the
         // signed entry (ruling R51): the raise never launders another sender's row.
         if provenance <= rank || status != 0 {
-            return Ok(false);
+            return Ok(Fate::Skipped);
         }
         let agrees = envelope
             .as_deref()
@@ -676,7 +699,7 @@ fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<bool, St
             && device == entry.sender_device
             && u64::try_from(epoch).ok() == Some(entry.epoch);
         if !agrees || !same_sender {
-            return Ok(false);
+            return Ok(Fate::Skipped);
         }
         c.execute(
             "UPDATE app_messages SET provenance = ?3, shared_by = NULL, archived = 1 \
@@ -694,7 +717,7 @@ fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<bool, St
             &entry.sender_device,
             None,
         )?;
-        return Ok(true);
+        return Ok(Fate::Imported);
     }
     insert_message(
         c,
@@ -743,22 +766,24 @@ fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<bool, St
         &entry.sender_device,
         None,
     )?;
-    Ok(true)
+    Ok(Fate::Imported)
 }
 
 impl ClientCore {
     /// Imports one downloaded archive chunk (protocol/06 § Restore) and returns
-    /// `[imported, skipped, gap]`.
+    /// `[imported, skipped, unheld_group, gap]`.
     ///
     /// `expected_blob_id` names the chunk in the manifest this device holds, which gives its
     /// `device_id` and `chunk_seq`; a blob id it does not list is `E_CORE_INPUT`, and no held
-    /// manifest is `E_CORE_STATE`. A chunk that fails a check is a gap, `[0, 0, [device_id,
+    /// manifest is `E_CORE_STATE`. A chunk that fails a check is a gap, `[0, 0, 0, [device_id,
     /// chunk_seq]]`, with nothing stored from it, and the restore goes on with the next: its bytes
     /// are past the cap or their SHA-256 is not the blob id, it does not open under K_backup and
     /// its aad, its plaintext is not the strict layout (`decode_chunk`), or its signature does not
     /// verify under the DSK the newest own device list this device accepted lists for its writer
     /// (a revoked entry included). Otherwise the gap is null, and each entry is stored
-    /// (`imported`) or skipped (`skipped`) under the rank rule: a restored row is provenance 1, or
+    /// (`imported`), skipped (`skipped`), or left for later because this device does not hold its
+    /// group (`unheld_group`: import the chunk again after joining) under the rank rule and the
+    /// removals: a removed seq is never restored. A restored row is provenance 1, or
     /// keeps 2 when it was shared, and is never archived again. Restored rows are folded, never
     /// count as unread or as a mention, and are retracted when their sender's signed list refuses
     /// the device (here, or at a later list ingest).
@@ -777,7 +802,7 @@ impl ClientCore {
             else {
                 return Err(input("the held manifest does not list this chunk"));
             };
-            let gap = import_outcome(0, 0, Some((&device, chunk_seq)));
+            let gap = import_outcome([0; 3], Some((&device, chunk_seq)));
             if stored_chunk.len() > MAX_CHUNK_STORED || sha256(stored_chunk) != *expected_blob_id {
                 return Ok(gap);
             }
@@ -792,9 +817,8 @@ impl ClientCore {
             }
             let own_list =
                 DeviceList::decode(&rec.device_list).map_err(|_| malformed(schema::IDENTITY))?;
-            let (imported, skipped) =
-                u.with_conn(|c| restore_entries(c, &rec, &own_list, &entries))?;
-            Ok(import_outcome(imported, skipped, None))
+            let counts = u.with_conn(|c| restore_entries(c, &rec, &own_list, &entries))?;
+            Ok(import_outcome(counts, None))
         })
     }
 
