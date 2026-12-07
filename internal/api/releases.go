@@ -20,7 +20,9 @@ import (
 // The route writes everything the channel needs in one transaction, the AFK way (plan decision): the server-written
 // marker in settings_json, the Bot-channel mark (the caller is MarkedBy), an @everyone overwrite that denies
 // send_messages, an allow overwrite for the Bot's managed role and the history policy All. The Bot-channel route
-// keeps its own authority (manage_community); this route needs only manage_channels, as the design says.
+// keeps its own authority (manage_community); the rights this route takes depend on the target (ruling R9) and are
+// listed on PutReleases: manage_channels in the stored releases channel, community-wide manage_channels to create
+// one, and manage_community as well to turn it on into another existing channel.
 //
 // The marker fixes the channel's posting rights for as long as it is there, on or off: only the community's ready
 // Bot posts a class-0 upload (postpolicy.go), no overwrite's send_messages bit moves (roles.go), and the channel
