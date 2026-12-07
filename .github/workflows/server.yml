@@ -122,6 +122,8 @@ jobs:
           key: rust-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        # A failed download of sccache (the runner cannot reach GitHub) must not fail the job: the next step builds without it.
+        continue-on-error: true
       - name: sccache server, with a local-only fallback
         run: bash scripts/ci-sccache-start.sh
       # The lint and test steps need the core area; the job itself runs for any code, because go-harness and the
@@ -154,7 +156,8 @@ jobs:
           if-no-files-found: error
       - name: sccache statistics
         if: always()
-        run: sccache --show-stats
+        shell: bash
+        run: if command -v sccache >/dev/null 2>&1; then sccache --show-stats; else echo "sccache is not installed in this job"; fi
 
   rust-wasi:
     needs: [changes]
@@ -176,6 +179,8 @@ jobs:
           key: rust-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        # A failed download of sccache (the runner cannot reach GitHub) must not fail the job: the next step builds without it.
+        continue-on-error: true
       - name: sccache server, with a local-only fallback
         run: bash scripts/ci-sccache-start.sh
       - run: cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked
@@ -186,7 +191,8 @@ jobs:
           if-no-files-found: error
       - name: sccache statistics
         if: always()
-        run: sccache --show-stats
+        shell: bash
+        run: if command -v sccache >/dev/null 2>&1; then sccache --show-stats; else echo "sccache is not installed in this job"; fi
 
   vectors:
     needs: [changes]
@@ -216,12 +222,15 @@ jobs:
           key: rust-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        # A failed download of sccache (the runner cannot reach GitHub) must not fail the job: the next step builds without it.
+        continue-on-error: true
       - name: sccache server, with a local-only fallback
         run: bash scripts/ci-sccache-start.sh
       - run: cargo run -p dilla-testkit --bin dilla-testkit --locked -- vectors
       - name: sccache statistics
         if: always()
-        run: sccache --show-stats
+        shell: bash
+        run: if command -v sccache >/dev/null 2>&1; then sccache --show-stats; else echo "sccache is not installed in this job"; fi
 
   deny:
     needs: [changes]
@@ -349,6 +358,8 @@ jobs:
       - run: npm ci
       - name: sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        # A failed download of sccache (the runner cannot reach GitHub) must not fail the job: the next step builds without it.
+        continue-on-error: true
       - name: sccache server, with a local-only fallback
         run: bash scripts/ci-sccache-start.sh
       # The adapter starts this peer through cargo, then allows 90 s for readiness. Compile before
@@ -363,7 +374,8 @@ jobs:
           DILLA_BOT_HELPER_BIN: ${{ github.workspace }}/target/release/dilla-bot-core
       - name: sccache statistics
         if: always()
-        run: sccache --show-stats
+        shell: bash
+        run: if command -v sccache >/dev/null 2>&1; then sccache --show-stats; else echo "sccache is not installed in this job"; fi
 
   go-ds:
     name: go-ds-${{ matrix.shard }}

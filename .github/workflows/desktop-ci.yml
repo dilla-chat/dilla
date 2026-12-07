@@ -227,6 +227,8 @@ jobs:
       - run: bash scripts/install-ci-tool.sh binaryen
       - name: sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        # A failed download of sccache (the runner cannot reach GitHub) must not fail the job: the next step builds without it.
+        continue-on-error: true
       - name: sccache server, with a local-only fallback
         run: bash scripts/ci-sccache-start.sh
       - name: wasm-bindgen-cli must equal the Cargo.lock crate version
@@ -248,7 +250,8 @@ jobs:
       - run: npm run check:schema -w @dilla/media
       - name: sccache statistics
         if: always()
-        run: sccache --show-stats
+        shell: bash
+        run: if command -v sccache >/dev/null 2>&1; then sccache --show-stats; else echo "sccache is not installed in this job"; fi
 
   rust-native:
     needs: [changes]
@@ -270,6 +273,8 @@ jobs:
           key: rust-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        # A failed download of sccache (the runner cannot reach GitHub) must not fail the job: the next step builds without it.
+        continue-on-error: true
       - name: sccache server, with a local-only fallback
         run: bash scripts/ci-sccache-start.sh
       # The lint and test steps need the core area; the job itself runs for any code, because go-harness and the
@@ -302,7 +307,8 @@ jobs:
           if-no-files-found: error
       - name: sccache statistics
         if: always()
-        run: sccache --show-stats
+        shell: bash
+        run: if command -v sccache >/dev/null 2>&1; then sccache --show-stats; else echo "sccache is not installed in this job"; fi
 
   rust-wasi:
     needs: [changes]
@@ -324,6 +330,8 @@ jobs:
           key: rust-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        # A failed download of sccache (the runner cannot reach GitHub) must not fail the job: the next step builds without it.
+        continue-on-error: true
       - name: sccache server, with a local-only fallback
         run: bash scripts/ci-sccache-start.sh
       - run: cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked
@@ -334,7 +342,8 @@ jobs:
           if-no-files-found: error
       - name: sccache statistics
         if: always()
-        run: sccache --show-stats
+        shell: bash
+        run: if command -v sccache >/dev/null 2>&1; then sccache --show-stats; else echo "sccache is not installed in this job"; fi
 
   browser-spike:
     name: encrypted-store-integration
@@ -383,6 +392,8 @@ jobs:
       - run: bash scripts/install-ci-tool.sh binaryen
       - name: sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        # A failed download of sccache (the runner cannot reach GitHub) must not fail the job: the next step builds without it.
+        continue-on-error: true
       - name: sccache server, with a local-only fallback
         run: bash scripts/ci-sccache-start.sh
       - run: wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir spike/pkg
@@ -413,7 +424,8 @@ jobs:
       - run: npm run test:e2e:matrix -w @dilla/e2e
       - name: sccache statistics
         if: always()
-        run: sccache --show-stats
+        shell: bash
+        run: if command -v sccache >/dev/null 2>&1; then sccache --show-stats; else echo "sccache is not installed in this job"; fi
 
   browser-media:
     name: media-protocol-integration
@@ -480,6 +492,8 @@ jobs:
       - run: chmod +x artifacts/dilla-testkit
       - name: sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        # A failed download of sccache (the runner cannot reach GitHub) must not fail the job: the next step builds without it.
+        continue-on-error: true
       - name: sccache server, with a local-only fallback
         run: bash scripts/ci-sccache-start.sh
       - run: wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm
@@ -523,7 +537,8 @@ jobs:
           if-no-files-found: error
       - name: sccache statistics
         if: always()
-        run: sccache --show-stats
+        shell: bash
+        run: if command -v sccache >/dev/null 2>&1; then sccache --show-stats; else echo "sccache is not installed in this job"; fi
 
   core-harness:
     needs: [changes]
@@ -572,6 +587,8 @@ jobs:
       - run: bash scripts/install-ci-tool.sh binaryen
       - name: sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        # A failed download of sccache (the runner cannot reach GitHub) must not fail the job: the next step builds without it.
+        continue-on-error: true
       - name: sccache server, with a local-only fallback
         run: bash scripts/ci-sccache-start.sh
       - run: wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/core-wasm/pkg
@@ -589,7 +606,8 @@ jobs:
           if-no-files-found: error
       - name: sccache statistics
         if: always()
-        run: sccache --show-stats
+        shell: bash
+        run: if command -v sccache >/dev/null 2>&1; then sccache --show-stats; else echo "sccache is not installed in this job"; fi
 
   core-integration:
     needs: [changes, rust-native, rust-wasi, core-harness]
