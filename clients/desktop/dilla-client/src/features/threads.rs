@@ -382,7 +382,10 @@ impl Threads {
 
     // ---- sending ----
 
-    /// Posts `text` in `channel` as a reply to `to`. Answers the message id once the post is in the outbox.
+    /// Posts `text` in `channel` as a reply to `to`. Answers the message id once the post is in the outbox and the
+    /// published timeline shows it ([`Inner::spawn_send`]). A thread reply ([`Self::send_in_thread`],
+    /// [`Self::reply_in_thread`]) answers once the snapshot after this client's own read of the open thread is published:
+    /// the pane shows it when its thread is the open one.
     pub fn reply(&self, channel: ChannelId, to: MessageId, text: String) -> Done<MessageId> {
         self.send(channel, Some(to), None, text)
     }
@@ -426,7 +429,7 @@ impl Threads {
         text: String,
     ) -> Done<MessageId> {
         let (inner, me) = (self.inner.clone(), self.me.clone());
-        self.inner.spawn(async move {
+        self.inner.spawn_send(async move {
             let group = group_of(&inner, channel).await?;
             let request = request_of(0, reply_to, &text, thread);
             let msg = prepare(&inner, group, request).await?;
@@ -444,7 +447,7 @@ impl Threads {
 
     fn fold(&self, channel: ChannelId, kind: u64, msg: MessageId, text: String) -> Done<()> {
         let inner = self.inner.clone();
-        self.inner.spawn(async move {
+        self.inner.spawn_send(async move {
             let group = group_of(&inner, channel).await?;
             prepare(&inner, group, request_of(kind, Some(msg), &text, None)).await?;
             inner.engine().request_drain(group);

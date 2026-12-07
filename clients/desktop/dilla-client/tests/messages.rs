@@ -128,6 +128,110 @@ async fn text_both_ways_mls_sender_and_once_after_update() {
     }
 }
 
+/// The desktop-gpui nightly of 2026-12-07 (#238): `text_both_ways_mls_sender_and_once_after_update` found bob's own
+/// "hello alice" missing from bob's timeline after alice already showed it. The send answered once the post was in the
+/// outbox, while bob's publisher was still busy and had published no snapshot with it. A send now answers once the
+/// snapshot showing its pending post is published. The publisher is held here so it stays busy for as long as the
+/// test wants.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_send_answers_with_its_post_shown() {
+    let (_host, _pa, _pb, a, b, channel) = both("msg-send-shown").await;
+    answers_once_shown(&a, &b, channel, "hello bob", |a| {
+        a.send_text(channel, "hello bob".into())
+    })
+    .await;
+}
+
+/// #238's review: a reply aimed at a message (the composer's reply without files, `Threads::reply`) is a post of the
+/// channel's timeline, sent on its own path; it answers once shown as a post does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn an_aimed_reply_answers_with_its_post_shown() {
+    let (_host, _pa, _pb, a, b, channel) = both("msg-reply-shown").await;
+    let to = a.send_text(channel, "first".into()).await.unwrap().unwrap();
+    // A reply is aimed at a stored message: the instance stores the target first.
+    until(&a, channel, to, "a's first post stored", |i| {
+        i.state == TimelineItemState::Ok && i.seq.is_some()
+    })
+    .await;
+    answers_once_shown(&a, &b, channel, "a reply", |a| {
+        a.threads().reply(channel, to, "a reply".into())
+    })
+    .await;
+}
+
+/// #238's review: a client shut down while a queued send waits to be shown (the desktop's sign-out or Forget drops the
+/// runtime) still answers the send it queued, never Stopped: its post is in the outbox and goes out on the next start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_send_cut_short_by_a_stop_still_answers_queued() {
+    let (_host, _pa, _pb, a, b, channel) = both("msg-send-stopped").await;
+    let _release = a.hold_publisher();
+    let reply = a.send_text(channel, "hello bob".into());
+    // Bob reads it: the post was queued and sent, and alice's send waits for her held publisher.
+    wait_for(&b, SHORT, "b to read a's text", |s| {
+        shows(s, channel, "hello bob")
+    })
+    .await;
+    a.stop();
+    let answer = tokio::time::timeout(SHORT, reply)
+        .await
+        .expect("answered once the client stopped");
+    assert!(
+        matches!(answer, Ok(Ok(_))),
+        "a queued send answers its id, not Stopped: {answer:?}"
+    );
+}
+
+/// Whether `s` shows `body` as a readable item of `channel`.
+fn shows(s: &AppState, channel: ChannelId, body: &str) -> bool {
+    s.timelines.get(&channel).is_some_and(|t| {
+        t.items
+            .iter()
+            .any(|i| i.state == TimelineItemState::Ok && i.body == body)
+    })
+}
+
+/// `a` sends `body` with `send` while its publisher is held. Once `b` reads it, `a`'s send was queued and sent, and has
+/// not answered: a send that answered before its post was published would have answered by now (#238). Let go, the
+/// send answers with the published timeline showing the post.
+async fn answers_once_shown(
+    a: &Client,
+    b: &Client,
+    channel: ChannelId,
+    body: &'static str,
+    send: impl FnOnce(
+        &Client,
+    )
+        -> tokio::sync::oneshot::Receiver<Result<MessageId, dilla_client::ClientError>>,
+) {
+    let release = a.hold_publisher();
+    let sent = {
+        let reply = send(a);
+        let state = a.state();
+        tokio::spawn(async move {
+            let id = reply.await.unwrap().expect("sent");
+            let s = state.borrow().clone();
+            (id, s)
+        })
+    };
+    wait_for(b, SHORT, "b to read a's post", |s| shows(s, channel, body)).await;
+    assert!(
+        !sent.is_finished(),
+        "a send answers only once its post is published, and a's publisher is held"
+    );
+    drop(release);
+    let (id, s) = tokio::time::timeout(SHORT, sent)
+        .await
+        .expect("answered once the publisher is free")
+        .expect("the send's task");
+    assert!(
+        item(&s, channel, id).is_some_and(|i| i.body == body),
+        "once the send answers, the published timeline shows its post"
+    );
+}
+
 /// e2e/web/conversation.spec.ts "edit, reply, react, pin and delete" (its edit, pin and delete parts).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]

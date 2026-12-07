@@ -191,6 +191,9 @@ enum Update {
     Unlisted,
     /// A session established again over HTTP met an instance that fails the signer pin ([`Api::on_pin_refused`]).
     SignerPinRefused,
+    /// Feature `testing` ([`Client::hold_publisher`]): the publisher waits here until the sender answers or drops.
+    #[cfg(feature = "testing")]
+    Hold(oneshot::Receiver<()>),
 }
 
 /// The client's Api (`Client::start` builds it here, and so do the client's own tests, re-review N3): every refused call
@@ -948,15 +951,20 @@ impl Client {
     }
 
     /// Queues `text` as a post in `channel` (opening the channel's text group first: a Welcome, a join, or a new group).
-    /// Answers the message id once the post is in the outbox; the timeline shows it pending until the instance stored
-    /// it.
+    /// Answers the message id once the post is in the outbox and the published timeline shows it ([`spawn_send_on`]);
+    /// the timeline shows it pending until the instance stored it.
     pub fn send_text(
         &self,
         channel: ChannelId,
         text: String,
     ) -> oneshot::Receiver<Result<MessageId, ClientError>> {
         let inner = self.inner.clone();
-        self.spawn(async move {
+        let Some(rt) = &self.runtime else {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(Err(ClientError::Stopped));
+            return rx;
+        };
+        spawn_send_on(rt.handle(), self.inner.updates.clone(), async move {
             let g = inner.open(channel).await?;
             let msg = inner.engine.send_text(g, text).await?;
             Ok(MessageId(msg))
@@ -1152,6 +1160,15 @@ impl Client {
         self.inner.upkeep.sync_hold_nudges(on);
     }
 
+    /// Feature `testing`: the publisher stays busy until the answered sender is sent to or dropped: the updates sent
+    /// meanwhile wait, and no snapshot is published. Holding it does not hold the core, so a send still queues.
+    #[cfg(feature = "testing")]
+    pub fn hold_publisher(&self) -> oneshot::Sender<()> {
+        let (tx, rx) = oneshot::channel();
+        let _ = self.inner.updates.send(Update::Hold(rx));
+        tx
+    }
+
     /// Feature `testing`: this client's core, for a test that records or reads what the UI does not reach yet.
     #[cfg(feature = "testing")]
     pub fn core_handle(&self) -> crate::sync::api::CoreHandle {
@@ -1335,6 +1352,15 @@ impl Inner {
             .send(Update::ApplyPublished(Box::new(f), tx))
             .map_err(|_| ClientError::Stopped)?;
         rx.await.unwrap_or(Err(ClientError::Stopped))
+    }
+
+    /// [`Inner::spawn`] for a send: `f` queues it and answers, and the answer comes once it is shown
+    /// ([`spawn_send_on`]).
+    pub(crate) fn spawn_send<T: Send + 'static>(
+        &self,
+        f: impl std::future::Future<Output = Result<T, ClientError>> + Send + 'static,
+    ) -> oneshot::Receiver<Result<T, ClientError>> {
+        spawn_send_on(&self.runtime, self.updates.clone(), f)
     }
 
     /// Reads `group`'s badges again (a marker moved).
@@ -1688,6 +1714,66 @@ tokio::task_local! {
 fn refusal_recorded(code: &str) {
     let code = crate::features::diagnostics::stable_code(code).to_owned();
     let _ = REFUSAL_RECORDED.try_with(|r| *r.borrow_mut() = Some(code));
+}
+
+/// Spawns a send on `rt` ([`Client::send_text`], [`Inner::spawn_send`]). `f` queues the send (the engine puts it in the
+/// outbox and tells the publisher its group changed, [`SyncHooks::group_changed`]) and answers. A queued send answers
+/// once the publisher published the snapshot after that re-read (asked after it, on the same channel): a caller reading
+/// the state after the answer sees its pending post or action (#238: the sender's own post was missing from its
+/// timeline while its publisher was busy). The send was queued whatever happens next, so a wait cut short (the client
+/// shut its runtime down and the task is dropped, or the publisher stopped) still answers what `f` answered, never
+/// [`ClientError::Stopped`]. `f` is scoped here, on the caller's thread, so a send made inside [`waited`] keeps the
+/// dialog's deadline ([`dialog_scoped`]).
+fn spawn_send_on<T: Send + 'static>(
+    rt: &tokio::runtime::Handle,
+    updates: mpsc::UnboundedSender<Update>,
+    f: impl std::future::Future<Output = Result<T, ClientError>> + Send + 'static,
+) -> oneshot::Receiver<Result<T, ClientError>> {
+    let (tx, rx) = oneshot::channel();
+    let f = dialog_scoped(f);
+    rt.spawn(send_task(updates, tx, f));
+    rx
+}
+
+/// [`spawn_send_on`]'s task.
+async fn send_task<T>(
+    updates: mpsc::UnboundedSender<Update>,
+    tx: oneshot::Sender<Result<T, ClientError>>,
+    f: impl std::future::Future<Output = Result<T, ClientError>>,
+) {
+    let answer = guarded(f, &updates).await;
+    let queued = answer.is_ok();
+    let answer = AnswerOnDrop {
+        tx: Some(tx),
+        answer: Some(answer),
+    };
+    if queued {
+        let (done, published) = oneshot::channel();
+        if updates
+            .send(Update::ApplyPublished(
+                Box::new(|_: &mut AppState| {}),
+                done,
+            ))
+            .is_ok()
+        {
+            let _ = published.await;
+        }
+    }
+    drop(answer);
+}
+
+/// An answer sent when it drops: at the end of [`send_task`], or when the task is dropped while it waits.
+struct AnswerOnDrop<T> {
+    tx: Option<oneshot::Sender<Result<T, ClientError>>>,
+    answer: Option<Result<T, ClientError>>,
+}
+
+impl<T> Drop for AnswerOnDrop<T> {
+    fn drop(&mut self) {
+        if let (Some(tx), Some(answer)) = (self.tx.take(), self.answer.take()) {
+            let _ = tx.send(answer);
+        }
+    }
 }
 
 /// An action's answer, also when it unwinds: then [`ClientError::Stopped`], never a dropped oneshot. The unwind is also
@@ -2383,6 +2469,10 @@ impl Publisher {
                     Update::ApplyPublished(f, done) => {
                         f(&mut self.state);
                         earlier.push(done);
+                    }
+                    #[cfg(feature = "testing")]
+                    Update::Hold(released) => {
+                        let _ = released.await;
                     }
                     Update::FactorCompleted => self.check_factor(),
                     Update::FactorChecked(owed) => self.factor_completed(owed),

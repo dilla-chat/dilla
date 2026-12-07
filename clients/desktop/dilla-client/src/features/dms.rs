@@ -240,7 +240,7 @@ impl Dms {
         text: String,
     ) -> oneshot::Receiver<Result<MessageId, ClientError>> {
         let inner = self.inner.clone();
-        self.inner.spawn(async move {
+        self.inner.spawn_send(async move {
             let g = open_group(&inner, channel).await?;
             let msg = inner.engine().send_text(g, text).await?;
             Ok(MessageId(msg))
@@ -256,7 +256,7 @@ impl Dms {
         on: bool,
     ) -> oneshot::Receiver<Result<MessageId, ClientError>> {
         let inner = self.inner.clone();
-        self.inner.spawn(async move {
+        self.inner.spawn_send(async move {
             let g = open_group(&inner, channel).await?;
             let msg = inner
                 .engine()

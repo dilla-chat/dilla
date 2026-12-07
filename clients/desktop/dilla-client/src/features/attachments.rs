@@ -1402,7 +1402,7 @@ impl Attachments {
     ) -> tokio::sync::oneshot::Receiver<Result<MessageId, ClientError>> {
         let inner = self.inner.clone();
         let routes = self.routes();
-        self.inner.spawn(async move {
+        self.inner.spawn_send(async move {
             Self::post(&inner, routes.as_ref(), channel, body, attachments, reply).await
         })
     }
@@ -1455,7 +1455,7 @@ impl Attachments {
         let inner = self.inner.clone();
         let routes = self.routes();
         let tray = Tray::new(channel, routes.clone(), |_| {});
-        self.inner.spawn(async move {
+        self.inner.spawn_send(async move {
             let ids = tray.add(vec![file]).await?;
             let failed = tray
                 .entries()
