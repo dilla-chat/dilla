@@ -1438,6 +1438,7 @@ impl Attachments {
             .send_with_trust_retry(g, request)
             .await
             .map_err(|e| ClientError::Sync(e.code()))?;
+        inner.shown().await;
         Ok(MessageId(msg))
     }
 

@@ -203,6 +203,7 @@ impl Messages {
                 .engine()
                 .send_request(g, kind, Some(msg.0), body)
                 .await?;
+            inner.shown().await;
             Ok(())
         })
     }
@@ -249,6 +250,7 @@ impl Messages {
                 .engine()
                 .send_request(g, DELETE, Some(msg.0), String::new())
                 .await?;
+            inner.shown().await;
             Ok(())
         })
     }

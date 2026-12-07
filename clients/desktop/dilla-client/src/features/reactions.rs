@@ -95,6 +95,7 @@ impl Reactions {
                 .send_with_trust_retry(g, zeroize::Zeroizing::new(request))
                 .await
                 .map_err(|e| ClientError::Sync(e.code()))?;
+            inner.shown().await;
             Ok(())
         })
     }

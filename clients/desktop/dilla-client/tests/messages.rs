@@ -128,6 +128,43 @@ async fn text_both_ways_mls_sender_and_once_after_update() {
     }
 }
 
+/// The desktop-gpui nightly of 2026-12-07 (#238): `text_both_ways_mls_sender_and_once_after_update` found bob's own
+/// "hello alice" missing from bob's timeline after alice already showed it. The send answered once the post was in the
+/// outbox, while bob's publisher was still busy and had published no snapshot with it. A send now answers once the
+/// snapshot showing its pending post is published. The publisher is held here so it stays busy for as long as the
+/// test wants.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_send_answers_with_its_post_shown() {
+    let (_host, _pa, _pb, a, _b, channel) = both("msg-send-shown").await;
+    let release = a.hold_publisher();
+    let sent = {
+        let reply = a.send_text(channel, "hello bob".into());
+        let state = a.state();
+        tokio::spawn(async move {
+            let id = reply.await.unwrap().expect("sent");
+            let s = state.borrow().clone();
+            (id, s)
+        })
+    };
+    // A send that answers before its post is published answers now, while the publisher is held. One that waits for
+    // its snapshot does not answer until the publisher is let go.
+    let mut sent = sent;
+    let early = tokio::time::timeout(Duration::from_secs(1), &mut sent).await;
+    drop(release);
+    let (id, s) = match early {
+        Ok(answered) => answered.expect("the send's task"),
+        Err(_) => tokio::time::timeout(SHORT, sent)
+            .await
+            .expect("answered once the publisher is free")
+            .expect("the send's task"),
+    };
+    assert!(
+        item(&s, channel, id).is_some_and(|i| i.body == "hello bob"),
+        "once the send answers, the published timeline shows its post"
+    );
+}
+
 /// e2e/web/conversation.spec.ts "edit, reply, react, pin and delete" (its edit, pin and delete parts).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]

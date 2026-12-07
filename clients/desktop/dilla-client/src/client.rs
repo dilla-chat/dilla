@@ -191,6 +191,9 @@ enum Update {
     Unlisted,
     /// A session established again over HTTP met an instance that fails the signer pin ([`Api::on_pin_refused`]).
     SignerPinRefused,
+    /// Feature `testing` ([`Client::hold_publisher`]): the publisher waits here until the sender answers or drops.
+    #[cfg(feature = "testing")]
+    Hold(oneshot::Receiver<()>),
 }
 
 /// The client's Api (`Client::start` builds it here, and so do the client's own tests, re-review N3): every refused call
@@ -948,8 +951,8 @@ impl Client {
     }
 
     /// Queues `text` as a post in `channel` (opening the channel's text group first: a Welcome, a join, or a new group).
-    /// Answers the message id once the post is in the outbox; the timeline shows it pending until the instance stored
-    /// it.
+    /// Answers the message id once the post is in the outbox and the published timeline shows it ([`Inner::shown`]); the
+    /// timeline shows it pending until the instance stored it.
     pub fn send_text(
         &self,
         channel: ChannelId,
@@ -959,6 +962,7 @@ impl Client {
         self.spawn(async move {
             let g = inner.open(channel).await?;
             let msg = inner.engine.send_text(g, text).await?;
+            inner.shown().await;
             Ok(MessageId(msg))
         })
     }
@@ -1152,6 +1156,15 @@ impl Client {
         self.inner.upkeep.sync_hold_nudges(on);
     }
 
+    /// Feature `testing`: the publisher stays busy until the answered sender is sent to or dropped: the updates sent
+    /// meanwhile wait, and no snapshot is published. Holding it does not hold the core, so a send still queues.
+    #[cfg(feature = "testing")]
+    pub fn hold_publisher(&self) -> oneshot::Sender<()> {
+        let (tx, rx) = oneshot::channel();
+        let _ = self.inner.updates.send(Update::Hold(rx));
+        tx
+    }
+
     /// Feature `testing`: this client's core, for a test that records or reads what the UI does not reach yet.
     #[cfg(feature = "testing")]
     pub fn core_handle(&self) -> crate::sync::api::CoreHandle {
@@ -1335,6 +1348,15 @@ impl Inner {
             .send(Update::ApplyPublished(Box::new(f), tx))
             .map_err(|_| ClientError::Stopped)?;
         rx.await.unwrap_or(Err(ClientError::Stopped))
+    }
+
+    /// Waits until a send the engine queued is shown: answered once the publisher published the snapshot after the
+    /// group's re-read the queue asked for ([`SyncHooks::group_changed`], sent before this on the same channel), so a
+    /// caller reading the state after its send's answer sees the pending post or action (#238: the sender's own post was
+    /// missing while its publisher was busy). A client that stops first shows nothing: the send was queued all the same,
+    /// so its answer stands.
+    pub(crate) async fn shown(&self) {
+        let _ = self.publish_settled(|_| {}).await;
     }
 
     /// Reads `group`'s badges again (a marker moved).
@@ -2383,6 +2405,10 @@ impl Publisher {
                     Update::ApplyPublished(f, done) => {
                         f(&mut self.state);
                         earlier.push(done);
+                    }
+                    #[cfg(feature = "testing")]
+                    Update::Hold(released) => {
+                        let _ = released.await;
                     }
                     Update::FactorCompleted => self.check_factor(),
                     Update::FactorChecked(owed) => self.factor_completed(owed),

@@ -243,6 +243,7 @@ impl Dms {
         self.inner.spawn(async move {
             let g = open_group(&inner, channel).await?;
             let msg = inner.engine().send_text(g, text).await?;
+            inner.shown().await;
             Ok(MessageId(msg))
         })
     }
@@ -262,6 +263,7 @@ impl Dms {
                 .engine()
                 .send_with_trust_retry(g, zeroize::Zeroizing::new(opt_in_request(on)))
                 .await?;
+            inner.shown().await;
             Ok(MessageId(msg))
         })
     }
