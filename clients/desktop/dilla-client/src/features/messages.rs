@@ -197,13 +197,12 @@ impl Messages {
         body: String,
     ) -> oneshot::Receiver<Result<(), ClientError>> {
         let inner = self.inner.clone();
-        self.inner.spawn(async move {
+        self.inner.spawn_send(async move {
             let g = Self::group_of(&inner, channel).await?;
             inner
                 .engine()
                 .send_request(g, kind, Some(msg.0), body)
                 .await?;
-            inner.shown().await;
             Ok(())
         })
     }
@@ -232,7 +231,7 @@ impl Messages {
         msg: MessageId,
     ) -> oneshot::Receiver<Result<(), ClientError>> {
         let inner = self.inner.clone();
-        self.inner.spawn(async move {
+        self.inner.spawn_send(async move {
             let g = Self::group_of(&inner, channel).await?;
             // controller.ts `deleteMessage` (Task 28 item 13): a member timed out in the channel's community may still
             // remove their own message. The instance refuses every upload of theirs while the timeout lasts, a delete
@@ -250,7 +249,6 @@ impl Messages {
                 .engine()
                 .send_request(g, DELETE, Some(msg.0), String::new())
                 .await?;
-            inner.shown().await;
             Ok(())
         })
     }

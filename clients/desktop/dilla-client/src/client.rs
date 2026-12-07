@@ -951,7 +951,7 @@ impl Client {
     }
 
     /// Queues `text` as a post in `channel` (opening the channel's text group first: a Welcome, a join, or a new group).
-    /// Answers the message id once the post is in the outbox and the published timeline shows it ([`Inner::shown`]); the
+    /// Answers the message id once the post is in the outbox and the published timeline shows it ([`send_task`]); the
     /// timeline shows it pending until the instance stored it.
     pub fn send_text(
         &self,
@@ -959,12 +959,17 @@ impl Client {
         text: String,
     ) -> oneshot::Receiver<Result<MessageId, ClientError>> {
         let inner = self.inner.clone();
-        self.spawn(async move {
+        let (tx, rx) = oneshot::channel();
+        let Some(rt) = &self.runtime else {
+            let _ = tx.send(Err(ClientError::Stopped));
+            return rx;
+        };
+        rt.spawn(send_task(self.inner.updates.clone(), tx, async move {
             let g = inner.open(channel).await?;
             let msg = inner.engine.send_text(g, text).await?;
-            inner.shown().await;
             Ok(MessageId(msg))
-        })
+        }));
+        rx
     }
 
     /// Opens `channel`'s text group (join or register), so its timeline is kept.
@@ -1350,13 +1355,14 @@ impl Inner {
         rx.await.unwrap_or(Err(ClientError::Stopped))
     }
 
-    /// Waits until a send the engine queued is shown: answered once the publisher published the snapshot after the
-    /// group's re-read the queue asked for ([`SyncHooks::group_changed`], sent before this on the same channel), so a
-    /// caller reading the state after its send's answer sees the pending post or action (#238: the sender's own post was
-    /// missing while its publisher was busy). A client that stops first shows nothing: the send was queued all the same,
-    /// so its answer stands.
-    pub(crate) async fn shown(&self) {
-        let _ = self.publish_settled(|_| {}).await;
+    /// [`Inner::spawn`] for a send: `f` queues it and answers, and the answer comes once it is shown ([`send_task`]).
+    pub(crate) fn spawn_send<T: Send + 'static>(
+        &self,
+        f: impl std::future::Future<Output = Result<T, ClientError>> + Send + 'static,
+    ) -> oneshot::Receiver<Result<T, ClientError>> {
+        let (tx, rx) = oneshot::channel();
+        self.runtime.spawn(send_task(self.updates.clone(), tx, f));
+        rx
     }
 
     /// Reads `group`'s badges again (a marker moved).
@@ -1716,6 +1722,53 @@ fn refusal_recorded(code: &str) {
 /// reported to the publisher ([`Update::Panicked`]): a core call on a poisoned core is the publisher's `Failed`
 /// already, and any other panic means engine code stopped half way (a lane, a timer, an outbox row), so the client fails
 /// as for a poisoned core instead of carrying on as if nothing happened.
+/// The task of a send ([`Client::send_text`], [`Inner::spawn_send`]). `f` queues the send (the engine puts it in the
+/// outbox and tells the publisher its group changed, [`SyncHooks::group_changed`]) and answers. A queued send answers
+/// once the publisher published the snapshot after that re-read (asked after it, on the same channel): a caller reading
+/// the state after the answer sees its pending post or action (#238: the sender's own post was missing from its
+/// timeline while its publisher was busy). The send was queued whatever happens next, so a wait cut short (the client
+/// shut its runtime down and the task is dropped, or the publisher stopped) still answers what `f` answered, never
+/// [`ClientError::Stopped`].
+async fn send_task<T>(
+    updates: mpsc::UnboundedSender<Update>,
+    tx: oneshot::Sender<Result<T, ClientError>>,
+    f: impl std::future::Future<Output = Result<T, ClientError>>,
+) {
+    let answer = guarded(dialog_scoped(f), &updates).await;
+    let queued = answer.is_ok();
+    let answer = AnswerOnDrop {
+        tx: Some(tx),
+        answer: Some(answer),
+    };
+    if queued {
+        let (done, published) = oneshot::channel();
+        if updates
+            .send(Update::ApplyPublished(
+                Box::new(|_: &mut AppState| {}),
+                done,
+            ))
+            .is_ok()
+        {
+            let _ = published.await;
+        }
+    }
+    drop(answer);
+}
+
+/// An answer sent when it drops: at the end of [`send_task`], or when the task is dropped while it waits.
+struct AnswerOnDrop<T> {
+    tx: Option<oneshot::Sender<Result<T, ClientError>>>,
+    answer: Option<Result<T, ClientError>>,
+}
+
+impl<T> Drop for AnswerOnDrop<T> {
+    fn drop(&mut self) {
+        if let (Some(tx), Some(answer)) = (self.tx.take(), self.answer.take()) {
+            let _ = tx.send(answer);
+        }
+    }
+}
+
 async fn guarded<T>(
     f: impl std::future::Future<Output = Result<T, ClientError>>,
     updates: &mpsc::UnboundedSender<Update>,

@@ -67,7 +67,7 @@ impl Reactions {
     ) -> oneshot::Receiver<Result<(), ClientError>> {
         let inner = self.inner.clone();
         let emoji = emoji.to_owned();
-        self.inner.spawn(async move {
+        self.inner.spawn_send(async move {
             if emoji.is_empty() || emoji.len() > MAX_EMOJI_BYTES {
                 return Err(ClientError::Sync("E_BAD_INPUT".to_owned()));
             }
@@ -95,7 +95,6 @@ impl Reactions {
                 .send_with_trust_retry(g, zeroize::Zeroizing::new(request))
                 .await
                 .map_err(|e| ClientError::Sync(e.code()))?;
-            inner.shown().await;
             Ok(())
         })
     }
