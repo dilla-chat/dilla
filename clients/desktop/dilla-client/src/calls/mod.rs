@@ -25,6 +25,7 @@ use dilla_core::client::{ClientCore, ClientError};
 use zeroize::Zeroizing;
 
 use crate::seams::{Http, HttpError};
+pub use crate::sync::CatchUpEnd;
 use crate::sync::requests::SocketHttp;
 
 pub use controller::{
@@ -324,9 +325,9 @@ pub trait CallRoutes: Send + Sync {
 pub trait CallCatchUp: Send + Sync {
     /// Reads the group from this device's cursor to the instance's end and applies it (the sync
     /// engine's catch-up): a pending commit of this device is adopted as its own when it arrives
-    /// (confirmed), and another member's commit of that epoch clears it. True when the read reached
-    /// the instance's end with the group still active.
-    async fn catch_up(&self, group: &[u8; 16]);
+    /// (confirmed), and another member's commit of that epoch clears it. Answers how it ended: read
+    /// to the end, refused because this device holds no leaf of the group, or otherwise.
+    async fn catch_up(&self, group: &[u8; 16]) -> CatchUpEnd;
 }
 
 /// [`CallRoutes`] over the client's gateway socket ([`SocketHttp`]: every call route is a socket

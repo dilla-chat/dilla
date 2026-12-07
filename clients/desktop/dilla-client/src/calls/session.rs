@@ -26,7 +26,7 @@ use super::{
 use crate::client::{Client, ClientError, Inner};
 use crate::seams::{Http, HttpError, Route};
 use crate::sync::requests::SocketHttp;
-use crate::sync::{Engine, Source};
+use crate::sync::{CatchUpEnd, Engine, Source};
 
 /// controller.ts `WAIT_LIST_MS`: the bound on the join's trust refresh of a group's leaves.
 pub const WAIT_LIST: Duration = Duration::from_millis(10_000);
@@ -185,8 +185,8 @@ struct EngineCatchUp(Arc<Engine>);
 
 #[async_trait::async_trait]
 impl CallCatchUp for EngineCatchUp {
-    async fn catch_up(&self, group: &[u8; 16]) {
-        self.0.clone().catch_up_now(*group, Source::CatchUp).await;
+    async fn catch_up(&self, group: &[u8; 16]) -> CatchUpEnd {
+        self.0.clone().catch_up_ended(*group, Source::CatchUp).await
     }
 }
 

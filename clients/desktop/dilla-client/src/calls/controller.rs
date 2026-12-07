@@ -7,7 +7,9 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::wire::{GroupSummary, decode_commit_body, decode_media_epoch};
-use super::{CallCatchUp, CallCore, CallRoutes, CoreRefusal, MediaEpoch, RouteError, lock};
+use super::{
+    CallCatchUp, CallCore, CallRoutes, CatchUpEnd, CoreRefusal, MediaEpoch, RouteError, lock,
+};
 
 /// The call group's current epoch keys through the core's call gate (`call_media_epoch`): a
 /// refusal (`E_DEVICE_UNLISTED`, `E_UMK_CHANGED`, `E_DEVICE_LIST_STALE`, ...) derives no key. The
@@ -30,8 +32,8 @@ pub struct Left {
     /// This device was alone and the instance ended the call.
     pub ended: bool,
     /// The instance acknowledged the self-Remove: it took it, or answered 409 `E_REMOVE_PENDING` (a Remove of this
-    /// leaf stands there already). False: refused otherwise, its answer lost, nothing to post, or not posted because
-    /// `ended` (the group is closed).
+    /// leaf stands there already), or holds no leaf of this device any more (another member committed its Remove).
+    /// False: refused otherwise, its answer lost, nothing to post, or not posted because `ended` (the group is closed).
     pub proposed: bool,
 }
 
@@ -71,8 +73,9 @@ const STATE_REMOVED: u64 = 4;
 /// no longer the one the Remove was built on (the catch-up, or the sync engine meanwhile, applied a
 /// commit), the self-Remove is built and posted again (at most [`LEAVE_REBUILDS`] times), so the
 /// others see this device go at once rather than whenever the instance notices it gone. A catch-up
-/// that shows this device's leaf removed already (state 4) is an acknowledged leave. Any other
-/// refusal, or one the catch-up does not explain, is final.
+/// that shows this device's leaf removed already (state 4), or that the instance refuses because
+/// this device holds no leaf of the group ([`CatchUpEnd::NotMember`]), is an acknowledged leave.
+/// Any other refusal, or one the catch-up does not explain, is final.
 pub async fn leave_call_caught_up<C: CallCore, R: CallRoutes + ?Sized>(
     core: &Mutex<C>,
     routes: &R,
@@ -129,7 +132,19 @@ pub async fn leave_call_caught_up<C: CallCore, R: CallRoutes + ?Sized>(
                 // The timeout may cut the catch-up between a page's apply and the engine's apply hook (its cursor step,
                 // membership report and cursor timer). That is safe here only because this group is forgotten just
                 // below; do not reuse this cut for a group that lives on.
-                let _ = tokio::time::timeout(LEAVE_CATCH_UP, catch_up.catch_up(group)).await;
+                let caught_up =
+                    tokio::time::timeout(LEAVE_CATCH_UP, catch_up.catch_up(group)).await;
+                // #238: the leave cut the media first, so the room's leave report had the instance propose the Remove
+                // of this leaf, and the other member committed it before the self-Remove was posted. The instance
+                // neither sends that commit to the removed device nor lets it read the group (404 `E_NOT_FOUND`), so
+                // no catch-up can show the leaf removed: that refusal is the instance saying it is.
+                if matches!(caught_up, Ok(CatchUpEnd::NotMember)) {
+                    log::info!(
+                        "calls: leave: the self-Remove built at epoch {built} was refused for its epoch; the \
+                         instance holds no leaf of this device any more"
+                    );
+                    break true;
+                }
                 let now = row_of(core, group);
                 // State 4 is also the row of a group this core forgot, which would answer "acknowledged" with no
                 // Remove landed. Nothing forgets it meanwhile: `Voice::removed` is generation-gated and the join that

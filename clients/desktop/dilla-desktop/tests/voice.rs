@@ -2665,6 +2665,59 @@ fn quitting_leaves_the_live_call(cx: &mut TestAppContext) {
     ));
 }
 
+/// #238 (the nightly of 2026-12-07, run 47910616707, `quitting_leaves_the_live_call`): a leave cuts the media first,
+/// so the room reports the device gone and the instance proposes the Remove of its leaf at once; the call's other
+/// member may commit that Remove before the leave posts its own self-Remove. That self-Remove is then refused for its
+/// epoch, and the leave's catch-up cannot show the removal: the instance sends the commit only to the members left and
+/// answers the removed device's reads 404 `E_NOT_FOUND`. The leaf is out all the same, so the leave answers `Ok`. The
+/// leave is held at its self-Remove until bob has committed the Remove.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_leave_whose_leaf_was_removed_first_answers_ok(cx: &mut TestAppContext) {
+    let w = call_world("t-leave-removed");
+    cx.update(dilla_desktop::install);
+    let a = window_for(cx, &w.alice);
+    let wa = a.window_id();
+    cx.update(|cx| voice::join(w.voice, wa, cx));
+    cx.run_until_parked();
+    // Her media is in the room, so its leave there is reported.
+    w.rt.block_on(until(&w.alice, "alice's media is up", |s| {
+        s.voice.call.phase == CallPhase::In && s.voice.call.ping_ms.is_some()
+    }));
+    w.rt.block_on(w.bob.voice().join(w.voice))
+        .unwrap()
+        .expect("bob joins");
+    let alice_device = DeviceId(w.alice.state().borrow().account.device_id.unwrap().0);
+    w.rt.block_on(until(&w.bob, "bob keys alice's leaf", |s| {
+        s.voice.call.roster.iter().any(|r| r.1 == alice_device)
+    }));
+    let (reached, release) = w.alice.voice().hold_next_leave();
+    let mut left = w.alice.voice().leave();
+    w.rt.block_on(async {
+        tokio::time::timeout(CALL_WAIT, reached)
+            .await
+            .expect("the leave reaches its self-Remove")
+            .unwrap();
+    });
+    // Her media left the room: the instance proposes the Remove of her leaf, and bob commits it.
+    w.rt.block_on(until(
+        &w.bob,
+        "bob commits the Remove of alice's leaf",
+        |s| !s.voice.call.roster.iter().any(|r| r.1 == alice_device),
+    ));
+    let _ = release.send(());
+    let answer = w.rt.block_on(async {
+        tokio::time::timeout(CALL_WAIT, &mut left)
+            .await
+            .expect("the leave answers once let go")
+    });
+    assert!(
+        matches!(answer, Ok(Ok(()))),
+        "a leave whose leaf another member removed first is acknowledged: {answer:?}"
+    );
+    assert_eq!(phase_of(&w.alice), CallPhase::Idle);
+}
+
 /// Re-review N1: removing an instance from the manager while its window is in a call leaves the call first, as Forget
 /// and Sign out do: the others see the device go at once (its voice Remove), not after the instance notices a silent
 /// device.
