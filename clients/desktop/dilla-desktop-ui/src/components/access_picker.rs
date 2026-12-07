@@ -222,13 +222,37 @@ impl RenderOnce for AccessPicker {
             let _ = h.clone().tab_stop(true);
         }
 
-        let mut access_row = row();
-        access_row = access_row.child(self.chip(&self.fixed, &handles[0], window, cx));
-        for (i, chip) in self.access.iter().enumerate() {
-            access_row = access_row.child(self.chip(chip, &handles[1 + i], window, cx));
-        }
         // Nothing to add (an AFK channel is `Everyone, always`; no handler; no options): no Add at all.
         let can_add = self.on_add.is_some() && !self.options.is_empty();
+        let opened = window.use_keyed_state((self.id.clone(), "except-open"), cx, |_, _| false);
+        let show_row = !except_chips.is_empty() || (can_add && *opened.read(cx));
+
+        // WCAG 2.4.3: where the focus goes when a chip is removed. A chip with another after it in its row needs nothing:
+        // the handles are by position, so the next chip takes its handle. The last chip of a row hands the focus to that
+        // row's Add (or, with no Add, to the chip before it); the last exception of a row shown only for its chips hands
+        // it to "Add exception", which takes the row's place.
+        let access_add = can_add.then(|| self.add_memory(false, window, cx).read(cx).field.clone());
+        let except_add = can_add.then(|| self.add_memory(true, window, cx).read(cx).field.clone());
+        let add_exception = can_add.then(|| self.add_exception_handle(window, cx));
+        let base = 1 + self.access.len();
+        let after_access = access_add
+            .clone()
+            .or_else(|| Some(handles[base - 1].clone()));
+        let after_except = if except_chips.len() > 1 || *opened.read(cx) {
+            except_add.or_else(|| Some(handles[base + except_chips.len() - 1].clone()))
+        } else {
+            add_exception.or_else(|| Some(handles[base - 1].clone()))
+        };
+        let after = |i: usize, len: usize, last: &Option<FocusHandle>| {
+            if i + 1 == len { last.clone() } else { None }
+        };
+
+        let mut access_row = row();
+        access_row = access_row.child(self.chip(&self.fixed, &handles[0], None, window, cx));
+        for (i, chip) in self.access.iter().enumerate() {
+            let next = after(i, self.access.len(), &after_access);
+            access_row = access_row.child(self.chip(chip, &handles[1 + i], next, window, cx));
+        }
         if can_add {
             access_row = access_row.child(self.add(false, window, cx));
         }
@@ -240,8 +264,6 @@ impl RenderOnce for AccessPicker {
             .flex_col()
             .gap(px(CHIP_GAP))
             .child(access_row);
-        let opened = window.use_keyed_state((self.id.clone(), "except-open"), cx, |_, _| false);
-        let show_row = !except_chips.is_empty() || (can_add && *opened.read(cx));
         if self.except.is_some() && !show_row && can_add {
             root = root.child(self.open_except(&opened, window, cx));
         }
@@ -254,9 +276,10 @@ impl RenderOnce for AccessPicker {
                     root_line_height(text::XS),
                     color::FG_3,
                 )));
-            let base = 1 + self.access.len();
             for (i, chip) in except_chips.iter().enumerate() {
-                except_row = except_row.child(self.chip(chip, &handles[base + i], window, cx));
+                let next = after(i, except_chips.len(), &after_except);
+                except_row =
+                    except_row.child(self.chip(chip, &handles[base + i], next, window, cx));
             }
             if can_add {
                 except_row = except_row.child(self.add(true, window, cx));
@@ -277,14 +300,25 @@ fn row() -> gpui::Div {
 }
 
 impl AccessPicker {
+    /// A chip; `after_remove` is where the focus goes once it is removed (`None`: it stays on the chip's handle, which the
+    /// next chip of the row takes).
     fn chip(
         &self,
         chip: &PickerChip,
         handle: &FocusHandle,
+        after_remove: Option<FocusHandle>,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
         let removable = chip.removable;
+        let on_remove: Option<OnRemove> = match (self.on_remove.clone(), after_remove) {
+            (Some(f), Some(next)) => Some(Rc::new(move |key, window, cx| {
+                f(key, window, cx);
+                next.focus(window, cx);
+            })),
+            (f, None) => f,
+            (None, Some(_)) => None,
+        };
         let (fg, bg, edge) = if removable {
             (color::FG, color::SURFACE_2, color::HAIRLINE_2)
         } else {
@@ -304,7 +338,7 @@ impl AccessPicker {
         let focused = handle.is_focused(window);
         let shown = !chip.hover.is_empty() && track_focus_tip(&tip, focused, window, cx);
 
-        let (key, on_remove) = (chip.key.clone(), self.on_remove.clone());
+        let key = chip.key.clone();
         let (key_down, key_tip) = (chip.key.clone(), tip.clone());
         let on_remove_key = on_remove.clone();
         let mut el = div()
@@ -361,7 +395,7 @@ impl AccessPicker {
                 }
             });
         if removable {
-            let (key, on_remove) = (chip.key.clone(), self.on_remove.clone());
+            let (key, on_remove) = (chip.key.clone(), on_remove.clone());
             el = el.a11y_activate(move |window, cx| {
                 if let Some(f) = &on_remove {
                     f(&key, window, cx);
@@ -389,6 +423,17 @@ impl AccessPicker {
         }
     }
 
+    /// The focus handle of "Add exception", made on first use (also before the button is drawn: removing the last exception
+    /// focuses it).
+    fn add_exception_handle(&self, window: &mut Window, cx: &mut App) -> FocusHandle {
+        window
+            .use_keyed_state((self.id.clone(), "add-exception"), cx, |_, cx| {
+                cx.focus_handle().tab_stop(true)
+            })
+            .read(cx)
+            .clone()
+    }
+
     /// "Add exception": a quiet text button that shows the Except row and puts the focus on its Add.
     fn open_except(
         &self,
@@ -408,12 +453,7 @@ impl AccessPicker {
             }
         };
         let (click, key) = (open.clone(), open.clone());
-        let handle = window
-            .use_keyed_state((self.id.clone(), "add-exception"), cx, |_, cx| {
-                cx.focus_handle().tab_stop(true)
-            })
-            .read(cx)
-            .clone();
+        let handle = self.add_exception_handle(window, cx);
         div()
             .id((self.id.clone(), "add-exception"))
             .a11y(Role::Button, self.open_except_label.clone())

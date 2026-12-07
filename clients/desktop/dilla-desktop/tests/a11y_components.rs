@@ -545,6 +545,136 @@ fn an_afk_row_has_no_add(cx: &mut TestAppContext) {
     assert_eq!(tree.lint(), Vec::new());
 }
 
+/// A picker whose removals take effect, as the screen's do: the removed chip is gone in the next frame.
+struct LiveHost {
+    root: FocusHandle,
+    access: Vec<&'static str>,
+    except: Vec<&'static str>,
+}
+
+impl Render for LiveHost {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let remove = cx.entity();
+        let chips = |keys: &[&str]| -> Vec<PickerChip> {
+            keys.iter()
+                .map(|k| chip(k, &format!("{k}, remove"), true, &[]))
+                .collect()
+        };
+        div()
+            .id("live-host")
+            .track_focus(&self.root)
+            .on_action(|_: &dilla_desktop::screens::FocusNext, window, cx| window.focus_next(cx))
+            .size_full()
+            .child(
+                AccessPicker::new(
+                    "live",
+                    "Who can access #lobby".into(),
+                    chip("fixed", "Owner and admins, always", false, &[]),
+                )
+                .access(chips(&self.access))
+                .except(Some(chips(&self.except)))
+                .options(
+                    vec![option("staff", false), option("ana", true)],
+                    "Add".into(),
+                    "Except".into(),
+                )
+                .except_add("Hide from".into(), "Add exception".into())
+                .on_add(|_, _, _, _| {})
+                .on_remove(move |key, _, cx| {
+                    let key = key.to_string();
+                    remove.update(cx, |h, cx| {
+                        h.access.retain(|k| *k != key);
+                        h.except.retain(|k| *k != key);
+                        cx.notify();
+                    });
+                }),
+            )
+    }
+}
+
+fn live_host<'a>(
+    cx: &'a mut TestAppContext,
+    access: &[&'static str],
+    except: &[&'static str],
+) -> &'a mut VisualTestContext {
+    install(cx);
+    let (access, except) = (access.to_vec(), except.to_vec());
+    let (host, cx) = cx.add_window_view(move |_, cx| LiveHost {
+        root: cx.focus_handle(),
+        access,
+        except,
+    });
+    let root = host.read_with(cx, |h, _| h.root.clone());
+    cx.update(|window, cx| root.focus(window, cx));
+    cx
+}
+
+/// The focused control's role and name.
+fn focus_of(tree: &Tree) -> (String, Option<String>) {
+    let focus = tree.focused().expect("a focus");
+    (focus.role.clone(), focus.name().map(str::to_owned))
+}
+
+/// WCAG 2.4.3: a removed chip hands the focus to the chip that takes its place in the same row.
+#[gpui::test]
+fn removing_a_chip_focuses_the_one_that_takes_its_place(cx: &mut TestAppContext) {
+    let cx = live_host(cx, &["mods", "crew"], &["eve"]);
+    cx.simulate_keystrokes("tab tab");
+    assert_eq!(focus_of(&draw(cx)).1.as_deref(), Some("mods, remove"));
+    cx.simulate_keystrokes("delete");
+    assert_eq!(
+        focus_of(&draw(cx)),
+        ("Button".to_owned(), Some("crew, remove".to_owned()))
+    );
+}
+
+/// WCAG 2.4.3: the last chip of the access row hands the focus to that row's Add, not to the first exception in the row
+/// below.
+#[gpui::test]
+fn removing_the_last_access_chip_focuses_the_rows_add(cx: &mut TestAppContext) {
+    let cx = live_host(cx, &["mods", "crew"], &["eve"]);
+    cx.simulate_keystrokes("tab tab tab");
+    assert_eq!(focus_of(&draw(cx)).1.as_deref(), Some("crew, remove"));
+    cx.simulate_keystrokes("backspace");
+    assert_eq!(
+        focus_of(&draw(cx)),
+        ("ComboBox".to_owned(), Some("Add".to_owned()))
+    );
+}
+
+/// WCAG 2.4.3: the last exception of a row shown only for its chips closes the row, and the focus goes to the "Add
+/// exception" button that takes its place.
+#[gpui::test]
+fn removing_the_last_exception_focuses_add_exception(cx: &mut TestAppContext) {
+    let cx = live_host(cx, &["mods"], &["eve"]);
+    // fixed, mods, the access row's Add, eve.
+    cx.simulate_keystrokes("tab tab tab tab");
+    assert_eq!(focus_of(&draw(cx)).1.as_deref(), Some("eve, remove"));
+    cx.simulate_keystrokes("delete");
+    let tree = draw(cx);
+    assert!(
+        tree.find("ComboBox", "Hide from").is_none(),
+        "the Except row closed"
+    );
+    assert_eq!(
+        focus_of(&tree),
+        ("Button".to_owned(), Some("Add exception".to_owned()))
+    );
+}
+
+/// WCAG 2.4.3: the last of several exceptions hands the focus to the Except row's own Add.
+#[gpui::test]
+fn removing_the_last_of_several_exceptions_focuses_the_except_add(cx: &mut TestAppContext) {
+    let cx = live_host(cx, &["mods"], &["eve", "kim"]);
+    cx.simulate_keystrokes("tab tab tab tab tab");
+    assert_eq!(focus_of(&draw(cx)).1.as_deref(), Some("kim, remove"));
+    cx.simulate_keystrokes("delete");
+    assert_eq!(
+        focus_of(&draw(cx)),
+        ("ComboBox".to_owned(), Some("Hide from".to_owned()))
+    );
+}
+
 #[gpui::test]
 fn enter_with_no_match_keeps_the_search_open(cx: &mut TestAppContext) {
     let (host, cx) = picker_host(cx);
