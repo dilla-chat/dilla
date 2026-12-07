@@ -264,6 +264,37 @@ async fn a_removal_retry_keeps_the_trust_annotations() {
     engine.stop();
 }
 
+/// The trust retry timer (fix round 1, M2): a later due time never replaces an earlier armed one, an earlier one does,
+/// and once the engine stopped nothing is armed (the timer registered before is aborted with the rest).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_trust_retry_keeps_the_earliest_due_time_and_none_after_stop() {
+    let hooks = Arc::new(NoHooks {
+        ready: AtomicUsize::new(0),
+        down: AtomicUsize::new(0),
+    });
+    let engine = engine(hooks);
+    let hour = Duration::from_secs(3600);
+    let t = tokio::time::Instant::now() + hour;
+    engine.arm_trust_retry_for_test(t + Duration::from_secs(60));
+    assert_eq!(engine.trust_retry_due(), Some(t + Duration::from_secs(60)));
+    engine.arm_trust_retry_for_test(t + Duration::from_secs(120));
+    assert_eq!(
+        engine.trust_retry_due(),
+        Some(t + Duration::from_secs(60)),
+        "a later due time never replaces an earlier one"
+    );
+    engine.arm_trust_retry_for_test(t);
+    assert_eq!(engine.trust_retry_due(), Some(t), "an earlier one does");
+    engine.stop();
+    assert_eq!(engine.trust_retry_due(), None, "stop cancels the timer");
+    engine.arm_trust_retry_for_test(t);
+    assert_eq!(
+        engine.trust_retry_due(),
+        None,
+        "nothing is armed after stop"
+    );
+}
+
 // ---- an opened channel's external join refused 425 E_COMMIT_REQUIRED or 422 E_COMMIT_INVALID ----
 
 fn refused(status: u16, code: &str, retry_after_ms: Option<u64>) -> SyncError {

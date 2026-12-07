@@ -2778,6 +2778,10 @@ impl Engine {
     /// A leaf whose read or ingest failed is tried again once its backoff is due (`trust::TrustMemory::failed`): one
     /// timer, for the earliest such leaf, runs another pass then; that pass arms the next. Nothing is armed once every
     /// leaf read succeeded, or after [`Engine::stop`] (which cancels the timer).
+    ///
+    /// The compare (the earliest due time is kept), the stop check and the registration happen under one lock of `st`:
+    /// [`Engine::stop`] sets `stopped` before it takes that lock to drain, so either this sees `stopped` and arms
+    /// nothing, or `stop` drains (aborts) the timer registered here.
     fn arm_trust_retry(&self, due: Option<Instant>) {
         let Some(due) = due else {
             return;
@@ -2785,22 +2789,24 @@ impl Engine {
         let Some(this) = self.me.upgrade() else {
             return;
         };
+        let mut st = self.st();
         if self.stopped() {
             return;
         }
+        if let Some((at, t)) = &st.trust_retry
+            && !t.is_finished()
+            && *at <= due
         {
-            let mut st = self.st();
-            match &st.trust_retry {
-                Some((at, t)) if !t.is_finished() && *at <= due => return,
-                _ => {}
-            }
-            if let Some((_, t)) = st.trust_retry.take() {
-                t.abort();
-            }
+            return;
         }
         let after = due.saturating_duration_since(Instant::now());
-        let handle = this.arm(after, move |e| -> BoxFut<()> {
-            Box::pin(async move {
+        let handle = tokio::spawn(this.watched({
+            let e = Arc::clone(&this);
+            async move {
+                tokio::time::sleep(after).await;
+                if e.stopped() {
+                    return;
+                }
                 // This timer has fired: the pass below arms the next one.
                 {
                     let mut st = e.st();
@@ -2809,12 +2815,28 @@ impl Engine {
                     }
                 }
                 e.refresh_trust().await;
-            })
-        });
-        let replaced = self.st().trust_retry.replace((due, handle));
-        if let Some((_, t)) = replaced {
+            }
+        }))
+        .abort_handle();
+        if let Some((_, t)) = st.trust_retry.replace((due, handle)) {
             t.abort();
         }
+    }
+
+    /// Tests: when the armed trust retry runs, if one is armed.
+    #[cfg(test)]
+    pub(crate) fn trust_retry_due(&self) -> Option<Instant> {
+        self.st()
+            .trust_retry
+            .as_ref()
+            .filter(|(_, t)| !t.is_finished())
+            .map(|(at, _)| *at)
+    }
+
+    /// Tests: [`Engine::arm_trust_retry`].
+    #[cfg(test)]
+    pub(crate) fn arm_trust_retry_for_test(&self, due: Instant) {
+        self.arm_trust_retry(Some(due));
     }
 
     /// controller.ts `refreshGroupTrust`: forgets which leaves of `g` were already fetched and waits for a trust pass

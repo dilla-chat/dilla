@@ -337,17 +337,23 @@ pub struct Annotations {
     pub own_refused: bool,
 }
 
-/// A failed leaf's next try: 5 s after the first failure, doubling to 5 min (the key-package backoff,
-/// [`crate::account::keypackages::next_delay_ms`]), or later when the instance asked for a longer wait (`E_RATE_LIMITED`'s
-/// `retry_after_ms`, at most [`RETRY_AFTER_MAX_MS`]).
-#[derive(Clone, Copy, Debug)]
+/// A failed leaf's next try: 5 s after the first failure, doubling (the key-package backoff's steps,
+/// [`crate::account::keypackages::RETRY_MIN_MS`]) to 5 min for a failed read or a stale one, or to
+/// [`VERDICT_RETRY_MAX_MS`] for a leaf verdict's refusal; or later when the instance asked for a longer wait
+/// (`E_RATE_LIMITED`'s `retry_after_ms`, at most [`RETRY_AFTER_MAX_MS`]).
+#[derive(Clone, Debug)]
 struct Retry {
     delay_ms: u64,
     due: tokio::time::Instant,
+    /// The last failure's outcome code: a failure is logged only when it is new for the leaf.
+    code: String,
 }
 
 /// The longest wait an instance's `retry_after_ms` can ask of a leaf's next read.
 const RETRY_AFTER_MAX_MS: u64 = 900_000;
+/// The longest wait after a leaf verdict's refusal ([`LEAF_VERDICTS`]): the list was read and judged, so it is read
+/// again only now and then, in case the user's list changed.
+const VERDICT_RETRY_MAX_MS: u64 = 1_800_000;
 
 impl TrustMemory {
     /// Whether a pass reads the leaf `key` at `now`: not once a read of it was ingested, and not before a failed one's
@@ -362,25 +368,39 @@ impl TrustMemory {
         self.fetched.insert(key);
     }
 
-    /// The leaf's read or ingest failed at `now`: it stays unfetched and is tried again after the next backoff step,
-    /// or after `retry_after_ms` if the instance asked for longer. Answers the wait, in ms.
+    /// The leaf's read or ingest failed at `now` with `code`: it stays unfetched and is tried again after the next
+    /// backoff step (capped at 5 min, or [`VERDICT_RETRY_MAX_MS`] for a leaf verdict), or after `retry_after_ms` if the
+    /// instance asked for longer. Answers the wait in ms, and whether the failure is new for the leaf (its first since
+    /// it was last read, or another code than the last one): only a new one is logged.
     fn failed(
         &mut self,
         key: String,
         now: tokio::time::Instant,
         retry_after_ms: Option<u64>,
-    ) -> u64 {
-        let previous = self.retry.get(&key).map_or(0, |r| r.delay_ms);
-        let delay_ms = crate::account::keypackages::next_delay_ms(previous)
+        code: &str,
+    ) -> (u64, bool) {
+        use crate::account::keypackages::{RETRY_MAX_MS, RETRY_MIN_MS};
+        let last = self.retry.get(&key);
+        let new = last.is_none_or(|r| r.code != code);
+        let previous = last.map_or(0, |r| r.delay_ms);
+        let cap = if LEAF_VERDICTS.contains(&code) {
+            VERDICT_RETRY_MAX_MS
+        } else {
+            RETRY_MAX_MS
+        };
+        let delay_ms = previous
+            .saturating_mul(2)
+            .clamp(RETRY_MIN_MS, cap)
             .max(retry_after_ms.unwrap_or(0).min(RETRY_AFTER_MAX_MS));
         self.retry.insert(
             key,
             Retry {
                 delay_ms,
                 due: now + std::time::Duration::from_millis(delay_ms),
+                code: code.to_owned(),
             },
         );
-        delay_ms
+        (delay_ms, new)
     }
 
     /// When the earliest failed leaf is due again, if any.
@@ -575,6 +595,8 @@ pub async fn refresh_once(
     let mut histories: HashMap<[u8; 16], Result<Signed, ReadFailure>> = HashMap::new();
     let mut ingested = false;
     let now = tokio::time::Instant::now();
+    // The outcome codes logged this pass: one line per code, however many leaves share it.
+    let mut logged: HashSet<String> = HashSet::new();
     {
         // A failed leaf the core no longer reports (judged since, gone, or under a new cached version or reason) has no
         // retry left: its new key, if any, is read at once.
@@ -589,18 +611,15 @@ pub async fn refresh_once(
         let user = leaf.user_id;
         if let std::collections::hash_map::Entry::Vacant(slot) = histories.entry(user) {
             let from = oldest.get(&user).copied().unwrap_or(leaf.cached_version);
+            #[cfg(feature = "testing")]
+            faults::trust_read_gate(core, &user).await;
             let read = read_history(api, &user, from).await;
             let mut m = memory.lock().await;
             match &read {
                 Ok(_) => {
                     m.history_failed.remove(&user);
                 }
-                Err(e) => {
-                    // The outcome code only: no user, device, group or key.
-                    log::warn!(
-                        "trust: a signed device-list read failed: {}; tried again on a backoff",
-                        e.code()
-                    );
+                Err(_) => {
                     m.history_failed.insert(user);
                 }
             }
@@ -611,8 +630,14 @@ pub async fn refresh_once(
         let (head, history) = match histories.get(&user) {
             Some(Ok(signed)) => signed.clone(),
             Some(Err(e)) => {
-                let wait = e.retry_after_ms();
-                memory.lock().await.failed(key, now, wait);
+                let (wait, code) = (e.retry_after_ms(), e.code().to_owned());
+                let (_, new) = memory.lock().await.failed(key, now, wait, &code);
+                if new && logged.insert(code.clone()) {
+                    // The outcome code only: no user, device, group or key.
+                    log::warn!(
+                        "trust: a signed device-list read failed: {code}; tried again on a backoff"
+                    );
+                }
                 #[cfg(feature = "testing")]
                 faults::trust_read_failed(core, &user).await;
                 continue;
@@ -620,10 +645,13 @@ pub async fn refresh_once(
             None => continue,
         };
         let Ok(head_list) = signed_head_list(&head) else {
-            log::warn!(
-                "trust: a signed device-list read failed: E_DEVICE_LIST_STALE; tried again on a backoff"
-            );
-            memory.lock().await.failed(key, now, None);
+            let code = "E_DEVICE_LIST_STALE";
+            let (_, new) = memory.lock().await.failed(key, now, None, code);
+            if new && logged.insert(code.to_owned()) {
+                log::warn!(
+                    "trust: a signed device-list read failed: {code}; tried again on a backoff"
+                );
+            }
             continue;
         };
         ingest_account_kind(core, user, &head).await;
@@ -638,10 +666,6 @@ pub async fn refresh_once(
         let verdict = match verdict {
             Ok(v) => v,
             Err(e) => {
-                log::warn!(
-                    "trust: a signed device-list ingest was refused: {}; tried again on a backoff",
-                    e.code
-                );
                 let mut m = memory.lock().await;
                 if LEAF_VERDICTS.contains(&e.code) {
                     m.unlisted.insert(user);
@@ -649,7 +673,13 @@ pub async fn refresh_once(
                 if e.code == "E_UMK_CHANGED" && own == Some(user) {
                     m.own_refused.insert((g, index));
                 }
-                m.failed(key, now, None);
+                let (_, new) = m.failed(key, now, None, e.code);
+                if new && logged.insert(e.code.to_owned()) {
+                    log::warn!(
+                        "trust: a signed device-list ingest was refused: {}; tried again on a backoff",
+                        e.code
+                    );
+                }
                 continue;
             }
         };
@@ -706,13 +736,21 @@ pub mod faults {
 
     use super::super::api::{ApiError, CoreHandle, Identity, with_core};
 
-    /// What an armed fault saw.
+    /// One armed fault's state and what it saw.
     #[derive(Clone, Copy, Default)]
     struct Seen {
         /// Reads of the list it refused (any reader: the trust pass, an Add check, the Bot catalog's pin).
         refused: u32,
         /// Trust passes whose read of the list failed (each recorded the leaf's failure before this counts it).
         trust_failed: u32,
+        /// Trust passes waiting at [`trust_read_gate`] now.
+        trust_waiting: u32,
+        /// A trust pass's read of the list waits at the gate ([`DeviceListFault::hold_trust_reads`]).
+        hold: bool,
+        /// The next failed trust read ends the fault ([`DeviceListFault::fail_held_then_lift`]).
+        lift_after_trust_failure: bool,
+        /// Reads go through again.
+        lifted: bool,
     }
 
     /// The reading device and the read user.
@@ -720,7 +758,7 @@ pub mod faults {
     type Faults = HashMap<Key, Seen>;
 
     static FAIL: Mutex<Option<Faults>> = Mutex::new(None);
-    /// Moves on every count, so a test waits on it instead of polling.
+    /// Moves on every change, so tests and the gate wait on it instead of polling.
     static CHANGED: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> =
         std::sync::LazyLock::new(|| tokio::sync::watch::channel(0).0);
 
@@ -729,12 +767,17 @@ pub mod faults {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn changed() {
+        CHANGED.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
     /// Every read of `user`'s device list by `device` is refused until the answered guard is dropped or
     /// [`DeviceListFault::lift`]ed.
     pub fn fail_device_list_reads(device: [u8; 16], user: [u8; 16]) -> DeviceListFault {
         faults()
             .get_or_insert_with(HashMap::new)
             .insert((device, user), Seen::default());
+        changed();
         DeviceListFault { device, user }
     }
 
@@ -752,18 +795,57 @@ pub mod faults {
                 .unwrap_or_default()
         }
 
+        fn update(&self, f: impl FnOnce(&mut Seen)) {
+            if let Some(seen) = faults()
+                .as_mut()
+                .and_then(|m| m.get_mut(&(self.device, self.user)))
+            {
+                f(seen);
+            }
+            changed();
+        }
+
+        async fn wait(&self, within: std::time::Duration, until: impl Fn(Seen) -> bool) -> bool {
+            let mut rx = CHANGED.subscribe();
+            tokio::time::timeout(within, rx.wait_for(|_| until(self.seen())))
+                .await
+                .is_ok_and(|r| r.is_ok())
+        }
+
         /// How many reads it refused so far.
         pub fn refused(&self) -> u32 {
             self.seen().refused
         }
 
+        /// How many trust passes failed to read the list so far.
+        pub fn trust_failures(&self) -> u32 {
+            self.seen().trust_failed
+        }
+
+        /// A trust pass's read of the list waits (before any request) until [`Self::fail_held_then_lift`]: so no pass
+        /// can read it while the test sets up what a failed read must not release. Other readers are refused at once.
+        pub fn hold_trust_reads(&self) {
+            self.update(|s| s.hold = true);
+        }
+
+        /// Waits up to `within` until a trust pass waits at the held read. Answers whether one does.
+        pub async fn trust_read_waiting(&self, within: std::time::Duration) -> bool {
+            self.wait(within, |s| s.trust_waiting > 0).await
+        }
+
+        /// The held trust reads go on and fail (refused, as every read still is), and the first such failure ends the
+        /// fault: from then on every read goes through, as a rate-limit window ending right after it refused a pass.
+        pub fn fail_held_then_lift(&self) {
+            self.update(|s| {
+                s.lift_after_trust_failure = true;
+                s.hold = false;
+            });
+        }
+
         /// Waits up to `within` until a trust pass of the device has failed to read the list at least once (the pass
         /// recorded the leaf's failure first). Answers whether one has.
         pub async fn trust_pass_failed(&self, within: std::time::Duration) -> bool {
-            let mut rx = CHANGED.subscribe();
-            tokio::time::timeout(within, rx.wait_for(|_| self.seen().trust_failed > 0))
-                .await
-                .is_ok_and(|r| r.is_ok())
+            self.wait(within, |s| s.trust_failed > 0).await
         }
 
         /// The reads go through again, as a rate-limit window ending.
@@ -775,6 +857,7 @@ pub mod faults {
             if let Some(m) = faults().as_mut() {
                 m.remove(&(self.device, self.user));
             }
+            changed();
         }
     }
 
@@ -790,17 +873,50 @@ pub mod faults {
             .and_then(|i| i.device_id)
     }
 
-    /// The refusal for this read, if one is armed for the reading device (the core's own) and `user`.
+    /// The refusal for this read, if one is armed (not lifted) for the reading device (the core's own) and `user`.
     pub(in crate::sync) async fn device_list_read(
         core: &CoreHandle,
         user: &[u8; 16],
     ) -> Option<ApiError> {
         let device = own_device(core).await?;
-        faults().as_mut()?.get_mut(&(device, *user))?.refused += 1;
-        CHANGED.send_modify(|n| *n = n.wrapping_add(1));
+        {
+            let mut fail = faults();
+            let seen = fail.as_mut()?.get_mut(&(device, *user))?;
+            if seen.lifted {
+                return None;
+            }
+            seen.refused += 1;
+        }
+        changed();
         let mut e = ApiError::local(429, "E_RATE_LIMITED", "injected device-list read failure");
         e.retry_after_ms = Some(1000);
         Some(e)
+    }
+
+    /// A trust pass about to read `user`'s list waits here while the fault holds trust reads.
+    pub(super) async fn trust_read_gate(core: &CoreHandle, user: &[u8; 16]) {
+        let Some(device) = own_device(core).await else {
+            return;
+        };
+        let key = (device, *user);
+        let held =
+            |f: &Option<Faults>| f.as_ref().and_then(|m| m.get(&key)).is_some_and(|s| s.hold);
+        let mut rx = CHANGED.subscribe();
+        {
+            let mut fail = faults();
+            if !held(&fail) {
+                return;
+            }
+            if let Some(s) = fail.as_mut().and_then(|m| m.get_mut(&key)) {
+                s.trust_waiting += 1;
+            }
+        }
+        changed();
+        let _ = rx.wait_for(|_| !held(&faults())).await;
+        if let Some(s) = faults().as_mut().and_then(|m| m.get_mut(&key)) {
+            s.trust_waiting -= 1;
+        }
+        changed();
     }
 
     /// A trust pass of this device recorded a failed read of `user`'s list.
@@ -810,8 +926,11 @@ pub mod faults {
         };
         if let Some(seen) = faults().as_mut().and_then(|m| m.get_mut(&(device, *user))) {
             seen.trust_failed += 1;
+            if seen.lift_after_trust_failure {
+                seen.lifted = true;
+            }
         }
-        CHANGED.send_modify(|n| *n = n.wrapping_add(1));
+        changed();
     }
 }
 
@@ -1082,10 +1201,11 @@ mod tests {
             crate::state::hex(&[1; 16]),
             crate::state::hex(&[9; 16])
         );
+        const NET: &str = "E_NETWORK";
         let mut m = TrustMemory::default();
         let t0 = tokio::time::Instant::now();
         assert!(m.due(&key, t0), "the first pass reads the leaf");
-        assert_eq!(m.failed(key.clone(), t0, None), 5_000);
+        assert_eq!(m.failed(key.clone(), t0, None, NET), (5_000, true));
         assert!(
             !m.due(&key, t0 + s(4)),
             "a pass inside the backoff leaves it"
@@ -1096,18 +1216,26 @@ mod tests {
             "the next pass once due reads it again"
         );
         let t1 = t0 + s(5);
-        assert_eq!(m.failed(key.clone(), t1, None), 10_000, "the wait doubles");
         assert_eq!(
-            m.failed(key.clone(), t1, Some(60_000)),
-            60_000,
-            "a rate limit's longer wait wins"
+            m.failed(key.clone(), t1, None, NET),
+            (10_000, false),
+            "the wait doubles; the same failure again is not logged again"
+        );
+        assert_eq!(
+            m.failed(key.clone(), t1, Some(60_000), "E_RATE_LIMITED"),
+            (60_000, true),
+            "a rate limit's longer wait wins; another code is logged"
         );
         for _ in 0..8 {
-            m.failed(key.clone(), t1, None);
+            m.failed(key.clone(), t1, None, NET);
         }
-        assert_eq!(m.failed(key.clone(), t1, None), 300_000, "capped at 5 min");
         assert_eq!(
-            m.failed(key.clone(), t1, Some(u64::MAX)),
+            m.failed(key.clone(), t1, None, NET),
+            (300_000, false),
+            "a failed read is capped at 5 min"
+        );
+        assert_eq!(
+            m.failed(key.clone(), t1, Some(u64::MAX), NET).0,
             RETRY_AFTER_MAX_MS,
             "an instance's wait is bounded too"
         );
@@ -1117,13 +1245,54 @@ mod tests {
             "an ingested read is not read again"
         );
         assert_eq!(m.next_retry(), None, "the retry stops once it succeeds");
+        assert!(
+            m.failed(key.clone(), t1, None, NET).1,
+            "a failure after a success is new again"
+        );
 
         // An epoch change (or a ready) reads a failed leaf at once, as before.
         let mut m = TrustMemory::default();
-        m.failed(key.clone(), t0, None);
+        m.failed(key.clone(), t0, None, NET);
         m.forget_group(&[1; 16]);
         assert!(m.due(&key, t0));
         assert_eq!(m.next_retry(), None);
+    }
+
+    /// A leaf verdict's refusal (the list was read and judged) backs off to 30 min; a failed or stale read to 5 min.
+    /// Each is logged once, not on every retry, and again only when its code changes.
+    #[test]
+    fn a_verdict_refusal_backs_off_longer_and_is_logged_once() {
+        let key = format!(
+            "{}:2:{}:4:ready-refresh",
+            crate::state::hex(&[1; 16]),
+            crate::state::hex(&[9; 16])
+        );
+        let t = tokio::time::Instant::now();
+        let mut m = TrustMemory::default();
+        let mut logged = 0;
+        let mut last = 0;
+        for _ in 0..12 {
+            let (delay, new) = m.failed(key.clone(), t, None, "E_DEVICE_UNLISTED");
+            logged += usize::from(new);
+            last = delay;
+        }
+        assert_eq!(
+            last, VERDICT_RETRY_MAX_MS,
+            "a verdict's refusal is capped at 30 min"
+        );
+        assert_eq!(logged, 1, "logged once, not on every retry");
+        let (delay, new) = m.failed(key.clone(), t, None, "E_DEVICE_REVOKED");
+        assert!(new, "another verdict code is logged");
+        assert_eq!(delay, VERDICT_RETRY_MAX_MS);
+        let mut m = TrustMemory::default();
+        for _ in 0..12 {
+            last = m.failed(key.clone(), t, None, "E_DEVICE_LIST_STALE").0;
+        }
+        assert_eq!(
+            last,
+            crate::account::keypackages::RETRY_MAX_MS,
+            "a stale read is capped at 5 min"
+        );
     }
 
     #[test]

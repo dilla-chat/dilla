@@ -607,9 +607,12 @@ async fn a_16000_byte_post_is_shown_and_a_members_4001_is_not() {
 
 /// The owner's #releases looked empty until an unrelated commit (fix/releases-bot-channel-sync): a member device's read
 /// of the Bot's signed device list failed (a cold start's rate limit), the trust pass kept the Bot's leaf as read anyway,
-/// and the long posts it held stayed unreadable until an epoch change made the pass read it again. Here a member's
-/// reads of the Bot's list are refused from before its start, so the posts wait held; once the reads go through, the
-/// posts show with nothing else done: no toggle, no send, no reconnect.
+/// and the long posts it held stayed unreadable until an epoch change made the pass read it again.
+///
+/// Here every read of the Bot's list by a member is refused from before its start, and its trust pass's read waits held,
+/// so the posts are stored held. Then that one read fails and the refusals end at once, as a rate-limit window ending
+/// right after it refused the pass. The posts must show with nothing else done (no toggle, no send, no reconnect), by the
+/// first retry of the failed leaf: one minimum backoff step after the only failure, whenever the test gets there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs dillad with its Bot: target/dilla-testhost (-tags dilla_testhost), target/dillabot, dilla-bot-core and the wasi core"]
 async fn a_held_bot_post_shows_once_the_bot_list_reads_again() {
@@ -624,6 +627,7 @@ async fn a_held_bot_post_shows_once_the_bot_list_reads_again() {
             .expect("the Bot user the owner pinned")
             .0;
     let fault = fail_device_list_reads(w.bob.device_id, bot);
+    fault.hold_trust_reads();
     let b = start(&w.bob).await;
     // Notes over 4 000 bytes, as the incident's were: only an attested Bot may send them.
     let long: String = (0..150)
@@ -658,17 +662,25 @@ async fn a_held_bot_post_shows_once_the_bot_list_reads_again() {
         bot_posts(&b.state().borrow(), channel).is_empty(),
         "nothing shows while the Bot's list cannot be read"
     );
-    // The member's trust pass tried the Bot's leaf and failed (a pass the held posts asked for, or an earlier one): from
-    // here only a pass that reads that leaf again releases them.
+    assert!(
+        fault.trust_read_waiting(WAIT).await,
+        "a trust pass of the member waits on the Bot's list"
+    );
+    assert_eq!(fault.trust_failures(), 0, "no trust read failed yet");
+
+    fault.fail_held_then_lift();
     assert!(
         fault.trust_pass_failed(WAIT).await,
-        "a trust pass of the member read the Bot's list"
+        "the member's trust read of the Bot's list failed"
     );
-
-    fault.lift();
     let s = wait_for(&b, WAIT, "the two release posts", |s| {
         bot_posts(s, channel).len() >= 2
     })
     .await;
     assert_eq!(held(&s), 0, "{:?}", rows(&s, channel));
+    assert_eq!(
+        fault.trust_failures(),
+        1,
+        "released by the first retry after the only failed read"
+    );
 }
