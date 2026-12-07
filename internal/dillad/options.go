@@ -3,6 +3,7 @@ package dillad
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -109,6 +110,13 @@ type Options struct {
 	// A start on a release version the releases channel has not announced queues its "running" post (Task 17); a dev
 	// build, and "", queue none.
 	Version string
+
+	// ReleasesFeedKeys and ReleasesFeedClient replace the releases feed poller's keys and HTTP client
+	// (releasefeed.Options.Keys and Client). `dillad serve` never sets them: nil keeps the pinned release metadata keys
+	// and a plain client. The test host built with -tags dilla_testhost passes a throwaway key and a client that trusts
+	// only its own in-process TLS feed, so no test reaches the network.
+	ReleasesFeedKeys   []ed25519.PublicKey
+	ReleasesFeedClient *http.Client
 
 	// BotLaunch is the Bot supervisor's launch gate (internal/botsupervisor.Supervisor): who may connect to the Bot's
 	// Unix socket (ServeBot), and its single-use launch token. Nil, as without [bot], admits nobody there.

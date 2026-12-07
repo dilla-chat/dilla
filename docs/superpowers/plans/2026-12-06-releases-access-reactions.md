@@ -103,7 +103,7 @@ builder", this plan decides it and says so ("**Plan decides**").
 - Real-server Rust tests (T5, T19, T21) need, once per session, from the repo root:
   ```sh
   cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked
-  go build -o target/dilla-testhost ./cmd/dilla-testhost
+  go build -tags dilla_testhost -o target/dilla-testhost ./cmd/dilla-testhost
   go build -tags dilla_testhost -o target/dillabot ./cmd/dillabot
   cargo build -p dilla-bot-core --release --locked
   export DILLA_TESTHOST="$PWD/target/dilla-testhost" DILLA_CORE_WASI="$PWD/target/wasm32-wasip1/release/dilla_core_wasi.wasm"

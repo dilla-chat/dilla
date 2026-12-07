@@ -102,6 +102,8 @@ type Server struct {
 	// stopReleases stops the releases feed poller (Task 17) and waits for its poll in flight; Shutdown calls it before
 	// the Bot feed it queues release posts for stops.
 	stopReleases func()
+	// wakeReleases makes the releases feed poller poll now, as a turn-on does (WakeReleases).
+	wakeReleases func()
 
 	// throttle and limiter are swept by the gateway's maintenance loop, whose stop function
 	// Shutdown calls before it stops the gateway.
@@ -435,6 +437,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	// (P15), once at start and every 30 minutes; a turn-on or turn-off wakes it (P14). [releases] feed_url "" stops it.
 	releasesPoller := releasefeed.NewPoller(releasefeed.Options{
 		URL: o.Config.Releases.FeedURL, Clock: o.Clock, Log: o.Log,
+		Keys: o.ReleasesFeedKeys, Client: o.ReleasesFeedClient,
 		Active: func(ctx context.Context) (bool, error) {
 			if !o.Config.Bot.Enabled {
 				return false, nil
@@ -847,6 +850,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		stopPoll()
 		<-polled
 	}
+	s.wakeReleases = releasesPoller.Wake
 	return s, nil
 }
 
@@ -916,7 +920,15 @@ func (s *Server) DS() *ds.DS { return s.ds }
 func (s *Server) CallEvents() *api.CallEvents { return s.events }
 
 func (s *Server) Gateway() *gateway.Gateway { return s.gw }
-func (s *Server) Now() time.Time            { return s.o.Clock.Now() }
+
+// WakeReleases makes the releases feed poller poll now instead of at its next time, as turning the releases channel on
+// does (releasefeed.Poller.Wake). It never blocks. The test host calls it after it publishes a feed of its own.
+func (s *Server) WakeReleases() {
+	if s.wakeReleases != nil {
+		s.wakeReleases()
+	}
+}
+func (s *Server) Now() time.Time { return s.o.Clock.Now() }
 
 // DrainHooks waits until every post-answer hook the group routes started (AfterRegister and
 // AfterKeyPackages) has returned, or ctx ends. Shutdown does the same before it

@@ -98,7 +98,7 @@ export const EXTRA_JOBS = {
       'node --test scripts/behaviour-gates.test.mjs',
       // The test host and WASI core dilla-client's real-server tests start (desktop-gpui.yml's "Build the test host" step).
       'cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked',
-      'go build -o target/dilla-testhost ./cmd/dilla-testhost',
+      'go build -tags dilla_testhost -o target/dilla-testhost ./cmd/dilla-testhost',
       'export DILLA_TESTHOST="$PWD/target/dilla-testhost" DILLA_CORE_WASI="$PWD/target/wasm32-wasip1/release/dilla_core_wasi.wasm"',
       'cargo build -p dilla-client -p dilla-media -p dilla-desktop-ui -p dilla-desktop -p dilla-parity --all-targets --locked',
       'cargo clippy -p dilla-client -p dilla-media -p dilla-desktop-ui -p dilla-desktop -p dilla-parity --all-targets --locked -- -D warnings',
@@ -112,7 +112,7 @@ export const EXTRA_JOBS = {
       'cargo test -p dilla-client --test http_sign_in --locked -- --ignored',
       'cargo test -p dilla-client --test calls --locked -- --ignored',
       'cargo test -p dilla-client --test removals --test keypackages --test backups --test lifecycle --test readmit --test send_after_new_device --locked -- --ignored',
-      'cargo test -p dilla-client --test attachments --test bot --test bot_admin --test diagnostics --test factors --test members --test messages --test onboarding --test reactions --test search --test server_settings --test threads --test user_settings --test voice_settings --locked -- --ignored',
+      'cargo test -p dilla-client --test attachments --test bot --test bot_admin --test diagnostics --test factors --test members --test messages --test onboarding --test reactions --test releases --test search --test server_settings --test threads --test user_settings --test voice_settings --locked -- --ignored',
       'cargo test -p dilla-client --test notify --locked -- --ignored',
       'cargo test -p dilla-client --test unread --locked -- --ignored',
       'cargo test -p dilla-client --test account_sync --locked -- --ignored',

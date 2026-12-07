@@ -138,7 +138,26 @@ type HostOptions struct {
 	// BotLaunch is the Bot supervisor's launch gate (dillad.Options.BotLaunch): dilla-testhost -bot passes its
 	// supervisor, so the Bot it starts can connect over BotHandler's socket. Nil admits nobody there.
 	BotLaunch gateway.BotLaunch
+	// Version is the release the instance runs (dillad.Options.Version): a start on a release version queues the releases
+	// channel's "running" post. "" is a dev build, which queues none. Restart starts the instance on another.
+	Version string
+	// ReleasesFeedURL, when set, is [releases] feed_url; "" keeps the default (the real feed), which the host never
+	// fetches: without ReleasesFeedClient every feed request is refused before it leaves the process.
+	ReleasesFeedURL string
+	// ReleasesFeedKeys and ReleasesFeedClient are dillad.Options' releases feed seam: dilla-testhost built with -tags
+	// dilla_testhost passes the key it signs its own feed with and a client that trusts only that feed's TLS server.
+	ReleasesFeedKeys   []ed25519.PublicKey
+	ReleasesFeedClient *http.Client
 }
+
+// offline is the releases feed client of a host given none: it refuses every request, so no test reaches the network.
+var offline = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+	return nil, errors.New("dilladtest: the test host makes no network requests")
+})}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // AllowEveryone is the harness's channel ACL: every enrolled user is eligible for every group.
 //
@@ -329,6 +348,9 @@ func hostConfig(o HostOptions) *config.Config {
 	c.TURN.Enabled = false
 	// A host that supervises the Bot (-bot) runs one: GET …/releases reads availability from this switch.
 	c.Bot.Enabled = o.BotLaunch != nil
+	if o.ReleasesFeedURL != "" {
+		c.Releases.FeedURL = o.ReleasesFeedURL
+	}
 	if o.ArchiveQuotaBytesPerUser > 0 {
 		c.Backups.ArchiveQuotaBytesPerUser = o.ArchiveQuotaBytesPerUser
 	}
@@ -431,6 +453,13 @@ func (h *Host) newServer(ctx context.Context) (*dillad.Server, error) {
 		WireVersions:  h.o.WireVersions,
 		SocketObserve: h.observeSocket,
 		BotLaunch:     h.o.BotLaunch,
+		Version:       h.o.Version,
+		// The default releases feed client is offline: a host never fetches the real feed.
+		ReleasesFeedKeys:   h.o.ReleasesFeedKeys,
+		ReleasesFeedClient: h.o.ReleasesFeedClient,
+	}
+	if o.ReleasesFeedClient == nil {
+		o.ReleasesFeedClient = offline
 	}
 	// Left nil under ProductionACL, so New wires api.ResolverACL and api.StructureChannels. (An
 	// interface holding a nil *ChannelModes would not be nil; the fields are simply not set.)
@@ -1056,6 +1085,29 @@ func (h *Host) Restore(ctx context.Context, name string) error {
 	h.current.Store(server)
 	return nil
 }
+
+// Restart stops the instance and starts it again over the same data directory, running version: what an operator's
+// upgrade (or a plain restart, on the same version) does to a dillad process. The clients keep their base URL, as
+// across Restore, and reconnect.
+func (h *Host) Restart(ctx context.Context, version string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.current.Store(nil)
+	if err := h.server.Shutdown(ctx); err != nil {
+		return fmt.Errorf("dilladtest: stop the instance for the restart: %w", err)
+	}
+	h.o.Version = version
+	server, err := h.newServer(ctx)
+	if err != nil {
+		return fmt.Errorf("dilladtest: start the instance again: %w", err)
+	}
+	h.server = server
+	h.current.Store(server)
+	return nil
+}
+
+// WakeReleases makes the instance's releases feed poller poll now (dillad.Server.WakeReleases).
+func (h *Host) WakeReleases() { h.Server().WakeReleases() }
 
 // Close stops the SFU and its webhook receiver, then the server and, when NewHost compiled it, the wasm runtime: no
 // webhook reaches the instance as it shuts down (task-10 review M9).

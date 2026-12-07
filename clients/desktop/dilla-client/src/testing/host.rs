@@ -4,8 +4,9 @@
 //! keeps the recovery key their sign-up showed, so a new device can sign in. Taken out of `tests/sync.rs` and the
 //! desktop's `tests/support/world.rs`, which now both use this one.
 //!
-//! Needs `target/dilla-testhost` (`go build -o target/dilla-testhost ./cmd/dilla-testhost`, or `DILLA_TESTHOST`) and the
-//! WASI core (`DILLA_CORE_WASI`, else `target/wasm32-wasip1/release/dilla_core_wasi.wasm`).
+//! Needs `target/dilla-testhost` (`go build -tags dilla_testhost -o target/dilla-testhost ./cmd/dilla-testhost`, or
+//! `DILLA_TESTHOST`; the tag adds the releases feed seam, `-version` and `/debug/releases/…`) and the WASI core
+//! (`DILLA_CORE_WASI`, else `target/wasm32-wasip1/release/dilla_core_wasi.wasm`).
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -80,7 +81,13 @@ pub fn start_host_with_sfu(tag: &str, web_root: Option<&Path>) -> Host {
 /// [`start_host`] with dilla's real Bot supervised beside the instance (`-bot`, see [`bot`]): the Bot is started and
 /// healthy when this answers, and the host's fake clock follows the wall clock. Blocking.
 pub fn start_bot_host(tag: &str, listen: &str) -> Host {
-    let host = launch(tag, listen, None, true);
+    start_bot_host_with(tag, listen, &[])
+}
+
+/// [`start_bot_host`] with more host flags (`extra`), for example the `-version` of a `-tags dilla_testhost` host.
+/// Blocking.
+pub fn start_bot_host_with(tag: &str, listen: &str, extra: &[String]) -> Host {
+    let host = launch_with_args(tag, listen, None, true, Sfu::Off, extra);
     host.start_bot();
     host
 }
@@ -162,7 +169,7 @@ fn launch_with_args(
     );
     assert!(
         bin.exists(),
-        "{} missing: go build -o target/dilla-testhost ./cmd/dilla-testhost",
+        "{} missing: go build -tags dilla_testhost -o target/dilla-testhost ./cmd/dilla-testhost",
         bin.display()
     );
     assert!(

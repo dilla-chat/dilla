@@ -2386,7 +2386,7 @@ const indent = (block) => block.split('\n').map((l) => `      ${l}`).join('\n');
 
 test('the desktop-gpui workflow as committed has no problems', () => {
   assert.deepEqual(checkDesktopGpuiWorkflow(REPO_ROOT), []);
-  const cli = spawnSync(process.execPath, [SCRIPT_PATH, releaseRoot({ [GPUI]: (text) => text.replace('go build -o "target/dilla-testhost$exe"', 'true') })], { encoding: 'utf8' });
+  const cli = spawnSync(process.execPath, [SCRIPT_PATH, releaseRoot({ [GPUI]: (text) => text.replace('go build -tags dilla_testhost -o "target/dilla-testhost$exe"', 'true') })], { encoding: 'utf8' });
   assert.notEqual(cli.status, 0, 'wired into the CLI');
   assert.match(cli.stderr, /desktop-gpui\.yml/);
 });
