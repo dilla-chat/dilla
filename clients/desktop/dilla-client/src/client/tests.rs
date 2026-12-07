@@ -1209,6 +1209,98 @@ async fn a_stale_read_after_an_own_leave_tells_no_removal() {
     assert!(p.state.removal_notices.is_empty());
 }
 
+/// The release run of desktop-gpui-v0.2.0-alpha.16 (`releases::a_rename_from_the_setting_renames_the_channel`): a
+/// structure read that read the list before a rename the instance took, and lands after the rename's own write, is not
+/// applied over it (it would show the old name until the next read), and the structure is read again, since that read may
+/// also have carried another change. A read started after the write lands as usual.
+#[tokio::test]
+async fn a_stale_read_after_an_own_rename_keeps_the_new_name() {
+    use crate::state::{Channel, ChannelGroupState, Community};
+    let (mut p, rx, state_rx, _core, _engine) = offline_publisher();
+    let midgard = CommunityId([7; 16]);
+    let general = ChannelId([8; 16]);
+    let listed = |name: &str| Loaded {
+        communities: vec![Community {
+            id: midgard,
+            name: "Midgard".into(),
+            owner: UserId([1; 16]),
+            policy_version: 1,
+        }],
+        channels: vec![Channel {
+            id: general,
+            community_id: midgard,
+            kind: 0,
+            mode: 0,
+            name: name.into(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            slowmode: 0,
+            text_group_id: None,
+            group: ChannelGroupState::None,
+            private: false,
+        }],
+        members: HashMap::new(),
+        private: HashMap::new(),
+        due: Some(HashSet::new()),
+    };
+    let first = p.structure.start();
+    assert!(p.structure.lands(first));
+    p.on_loaded(listed("general")).await;
+    // A read starts (an op 54) and reads the old name; the rename goes through and is written; then the read lands.
+    let stale = p.structure.start();
+    let updates = p.updates.clone();
+    tokio::spawn(p.run(rx));
+    updates
+        .send(Update::Written(Box::new(move |s: &mut AppState| {
+            if let Some(c) = s.channels.iter_mut().find(|c| c.id == general) {
+                c.name = "ship-talk".into();
+            }
+        })))
+        .unwrap();
+    updates
+        .send(Update::Loaded(stale, Box::new(listed("general"))))
+        .unwrap();
+    let settled = || async {
+        let (tx, done) = oneshot::channel();
+        updates
+            .send(Update::ApplyPublished(Box::new(|_: &mut AppState| {}), tx))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), done)
+            .await
+            .expect("answered")
+            .expect("the publisher answers")
+            .expect("applied");
+    };
+    settled().await;
+    let name = |s: &AppState| s.channel(general).map(|c| c.name.clone());
+    assert_eq!(
+        name(&state_rx.borrow()).as_deref(),
+        Some("ship-talk"),
+        "the read that began before the rename is not applied over it"
+    );
+    // A read that started after the write lands (its number is past every one started so far).
+    updates
+        .send(Update::Loaded(
+            stale + 100,
+            Box::new(listed("release-notes")),
+        ))
+        .unwrap();
+    settled().await;
+    assert_eq!(
+        name(&state_rx.borrow()).as_deref(),
+        Some("release-notes"),
+        "a newer read lands"
+    );
+
+    // The write asks for the structure again only while a read may be in flight.
+    let mut order = StructureOrder::default();
+    let read = order.start();
+    assert!(order.written(), "a read was in flight: read again");
+    assert!(!order.lands(read), "and it is not applied");
+    assert!(!order.written(), "nothing in flight: no read");
+}
+
 /// A client on the offline parts, on a runtime of its own (dropped with it), and its data directory: one of its own per
 /// test, removed when the returned guard drops.
 fn offline_client() -> (Client, tempfile::TempDir) {

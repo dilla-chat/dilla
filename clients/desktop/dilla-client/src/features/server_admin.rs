@@ -1489,7 +1489,7 @@ impl ServerAdmin {
                 ..ChannelPatch::default()
             };
             patch_channel(&inner, channel, &patch).await?;
-            inner.publish(move |s| {
+            inner.publish_written(move |s| {
                 if let Some(c) = s.channels.iter_mut().find(|c| c.id == channel) {
                     c.name = typed;
                 }
@@ -1514,7 +1514,7 @@ impl ServerAdmin {
             ])
             .encode();
             request::<r::PatchCommunity>(&inner, &[&id_hex(community)], Some(body), &[]).await?;
-            inner.publish(move |s| {
+            inner.publish_written(move |s| {
                 if let Some(c) = s.communities.iter_mut().find(|c| c.id == community) {
                     c.name = name;
                 }
@@ -1556,7 +1556,7 @@ impl ServerAdmin {
         self.run(async move {
             let body = Value::Array(vec![Value::Bytes(user.0.to_vec())]).encode();
             request::<r::TransferOwnership>(&inner, &[&id_hex(community)], Some(body), &[]).await?;
-            inner.publish(move |s| {
+            inner.publish_written(move |s| {
                 if let Some(c) = s.communities.iter_mut().find(|c| c.id == community) {
                     c.owner = user;
                 }
@@ -1604,7 +1604,7 @@ impl ServerAdmin {
             let a = at_least(&value, 3)?;
             let id = ChannelId(bin16(&a[0])?);
             let mode = u8::try_from(u53(&a[1])?).unwrap_or(0);
-            inner.publish(move |s| {
+            inner.publish_written(move |s| {
                 s.channels.push(Channel {
                     id,
                     community_id: community,
@@ -1657,7 +1657,7 @@ impl ServerAdmin {
                 slowmode,
             };
             patch_channel(&inner, channel, &patch).await?;
-            inner.publish(move |s| {
+            inner.publish_written(move |s| {
                 if let Some(c) = s.channels.iter_mut().find(|c| c.id == channel) {
                     if let Some(n) = name {
                         c.name = n;
@@ -1756,7 +1756,7 @@ impl ServerAdmin {
                     }
                 }
             }
-            inner.publish(move |s| {
+            inner.publish_written(move |s| {
                 for (id, position) in sent {
                     if let Some(c) = s.channels.iter_mut().find(|c| c.id == id) {
                         c.position = position;
@@ -1772,7 +1772,7 @@ impl ServerAdmin {
         let inner = self.inner.clone();
         self.run(async move {
             request::<r::DeleteChannel>(&inner, &[&channel.hex()], None, &[]).await?;
-            inner.publish(move |s| {
+            inner.publish_written(move |s| {
                 s.channels.retain(|c| c.id != channel);
                 for c in &mut s.channels {
                     if c.parent_id == Some(channel) {

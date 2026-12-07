@@ -59,6 +59,14 @@ impl History {
         self.inner.receiver().hold.set()
     }
 
+    /// Feature `testing`: from now on, this device's import of a held type 7 waits once it ended (its rows imported and
+    /// read again, when it imported) and before it publishes its progress and counts its outcome, until the answered
+    /// [`share::Hold`] is released.
+    #[cfg(feature = "testing")]
+    pub fn hold_before_outcome(&self) -> share::Hold {
+        self.inner.receiver().outcome_hold.set()
+    }
+
     /// Feature `testing`: holds offers to `bytes` of plaintext (plus each part's tag) instead of 64 MiB, so a test's small
     /// bundle counts as oversized.
     #[cfg(feature = "testing")]

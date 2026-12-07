@@ -306,6 +306,9 @@ pub(crate) struct Receiver {
     st: Mutex<RxState>,
     #[cfg(feature = "testing")]
     pub(crate) hold: super::share::HoldSlot,
+    /// Feature `testing`: an import waits here once it ended, before its outcome is published.
+    #[cfg(feature = "testing")]
+    pub(crate) outcome_hold: super::share::HoldSlot,
     /// Feature `testing`: a lower plaintext bound than the 64 MiB an honest bundle stops at.
     #[cfg(feature = "testing")]
     pub(crate) limit: Mutex<Option<u64>>,
@@ -568,6 +571,8 @@ async fn receive(
     };
     let channel = ChannelId(row.target_id);
     let outcome = steps(inner, receiver, g, channel, h, earlier).await;
+    #[cfg(feature = "testing")]
+    receiver.outcome_hold.wait().await;
     match outcome {
         Ok((imported, gaps)) => {
             progress(inner, channel, SharedImport::Done { imported, gaps });
