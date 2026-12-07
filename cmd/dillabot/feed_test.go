@@ -334,6 +334,9 @@ func (f *recordingFeed) VoiceModeration(_ context.Context, ev VoiceModerationEve
 	f.note("voice:" + ev.Event.String())
 	return nil
 }
+func (f *recordingFeed) Release(_ context.Context, ev releaseEvent) {
+	f.note("release:" + ev.Tag)
+}
 func (f *recordingFeed) SnapshotDone(context.Context) {
 	f.mu.Lock()
 	f.done++

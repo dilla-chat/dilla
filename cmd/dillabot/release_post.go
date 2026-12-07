@@ -1,0 +1,318 @@
+//go:build linux
+
+package main
+
+// The releases channel (Task 18): the Bot posts what dillad hands it as feed kind 12 (feed.go) into the community's
+// releases channel, and confirms each post once it is sent.
+//
+// Each post is an episode in state area 8 under releaseStatePrefix, keyed by its operation id (the community, channel,
+// tag and event). It is written before the send, holding the text, the reply and the time, so a repeat of the post (a
+// restart, a replay by dillad) sends the same immutable attempt: the coordinator finds the server's receipt and posts
+// nothing again. Its value is the canonical CBOR array
+//
+//	[status (0 frozen, 1 sent), message_id|null, original_now, reply_to|null, text]
+//
+// where message_id is the post's message id when the Bot sealed it. A crash between the send and the write that records
+// it leaves the id unknown (null): a running post then carries the notes itself instead of replying.
+//
+// The Bot confirms to dillad only after the post is sent and recorded; a post refused (not a Bot channel, the group not
+// joined yet, busy) stays unconfirmed and is tried again. Logs carry outcomes only: never an id, a URL or a text.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"net/url"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/dilla-chat/dilla/internal/bot/client"
+	"github.com/dilla-chat/dilla/internal/bot/native"
+	"github.com/dilla-chat/dilla/internal/bot/service"
+	botstrings "github.com/dilla-chat/dilla/internal/bot/strings"
+	"github.com/dilla-chat/dilla/internal/cborx"
+	"github.com/dilla-chat/dilla/internal/id"
+)
+
+// maxReleaseBody is the longest release post: what a Bot-authored message may carry (native groups.go).
+const maxReleaseBody = service.MaxReleaseText
+
+const (
+	releaseStateArea   uint64 = 8
+	releaseStatePrefix        = "dilla.bot.releases.v1/"
+	releaseFrozen      uint64 = 0
+	releaseSent        uint64 = 1
+	releaseRunningKind uint64 = 1 // event: 0 published, 1 running
+)
+
+// releaseEvent is a kind 12: one release post dillad owes the channel. Event is 0 published or 1 running, Kind is 0
+// server or 1 desktop. A running post whose tag dillad's feed does not list has an empty Title and Body.
+type releaseEvent struct {
+	Community, Channel id.ID
+	Event, Kind        uint64
+	Tag, Title, Body   string
+	Snapshot           bool
+}
+
+// releaseOperationID names one post: SHA-256("dilla.bot.release.v1\x00" || community || channel || tag || 0x00 ||
+// event)[:16], the event as 8 big-endian bytes.
+func releaseOperationID(community, channel id.ID, tag string, event uint64) id.ID {
+	var n [8]byte
+	binary.BigEndian.PutUint64(n[:], event)
+	h := sha256.New()
+	h.Write([]byte("dilla.bot.release.v1\x00"))
+	h.Write(community[:])
+	h.Write(channel[:])
+	h.Write([]byte(tag))
+	h.Write([]byte{0})
+	h.Write(n[:])
+	var out id.ID
+	copy(out[:], h.Sum(nil)[:id.Size])
+	return out
+}
+
+// releaseDefang makes release text inert: it pings no member, role or everyone, and carries no marker a client draws a
+// card from.
+func releaseDefang(s string) string {
+	return service.DefangMarkers(webhookMentions(s, false))
+}
+
+// releaseText is a release's head and notes, defanged: "# {title}\n\n{body}". The release-page link is not part of it;
+// fitRelease appends it, once.
+func releaseText(e releaseEvent) string {
+	title, body := releaseDefang(e.Title), releaseDefang(e.Body)
+	switch {
+	case title == "":
+		return body
+	case body == "":
+		return "# " + title
+	}
+	return "# " + title + "\n\n" + body
+}
+
+// releaseFooter is the release-page link, set apart by a blank line.
+func releaseFooter(tag string) string {
+	return "\n\n[Release page](https://github.com/dilla-chat/dilla/releases/tag/" + url.PathEscape(tag) + ")"
+}
+
+// fitRelease is text followed by footer when they fit one post. Otherwise text is cut at the last line break that
+// leaves room for the rest, a code fence the cut left open is closed, and ReleaseCut and the footer follow. With no
+// line break to cut at, the cut is at a rune boundary.
+func fitRelease(text, footer string) string {
+	if len(text)+len(footer) <= maxReleaseBody {
+		return text + footer
+	}
+	const closeFence = "\n```"
+	cutLine := "\n\n" + botstrings.ReleaseCut()
+	budget := max(maxReleaseBody-len(footer)-len(cutLine)-len(closeFence), 0)
+	budget = min(budget, len(text))
+	head := text[:budget]
+	switch i := strings.LastIndexByte(head, '\n'); {
+	case budget < len(text) && text[budget] == '\n':
+		// the line ends exactly at the budget: keep it whole
+	case i >= 0:
+		head = head[:i]
+	default:
+		for budget > 0 && budget < len(text) && !utf8.RuneStart(text[budget]) {
+			budget--
+		}
+		head = text[:budget]
+	}
+	head = strings.TrimRight(head, " \t\n")
+	if head == "" {
+		return strings.TrimPrefix(cutLine, "\n\n") + footer
+	}
+	if openFence(head) {
+		head += closeFence
+	}
+	return head + cutLine + footer
+}
+
+// openFence reports whether text ends inside a fenced code block.
+func openFence(text string) bool {
+	open := false
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(strings.TrimLeft(line, " "), "```") {
+			open = !open
+		}
+	}
+	return open
+}
+
+// releaseSender is service.ReleaseSender as the poster uses it.
+type releaseSender interface {
+	Send(context.Context, service.ReleaseSendRequest) (service.ReleaseSendResult, error)
+}
+
+// releaseConfirmer is client.Session's confirm route.
+type releaseConfirmer interface {
+	ConfirmReleasePost(ctx context.Context, community, channel id.ID, tag string, event uint64) error
+}
+
+// releaseStore is the helper's state, as native.Client serves it.
+type releaseStore interface {
+	StateGet(context.Context, uint64, []byte) (native.StateValue, error)
+	StateTransaction(context.Context, id.ID, []native.StateChange) ([]uint64, error)
+}
+
+// newReleaseHandler is the feed's release handler for one installation: the post, then the confirmation. The send goes
+// through the same coordinator as every Bot post (the native outbox keeps its ciphertext), and a channel that is not a
+// Bot channel, or whose group the Bot has not joined, refuses before anything is sealed.
+func newReleaseHandler(n *native.Client, session *client.Session, authority *client.Client, community id.ID) (func(context.Context, releaseEvent) error, error) {
+	if n == nil || session == nil || authority == nil || community.IsZero() {
+		return nil, errors.New("missing release runtime dependency")
+	}
+	sender := service.ReleaseSender{Native: n, Authority: authority, Session: session, Community: community,
+		Destination: service.WelcomeDestinationResolver{Session: session, Native: n, Feature: "releases"}}
+	poster := newReleasePoster(community, n, sender, session, time.Now)
+	return poster.post, nil
+}
+
+// releasePoster posts release events one at a time (the feed serializes its runs).
+type releasePoster struct {
+	community id.ID
+	store     releaseStore
+	sender    releaseSender
+	confirm   releaseConfirmer
+	now       func() time.Time
+}
+
+func newReleasePoster(community id.ID, store releaseStore, sender releaseSender, confirm releaseConfirmer, now func() time.Time) *releasePoster {
+	return &releasePoster{community: community, store: store, sender: sender, confirm: confirm, now: now}
+}
+
+type releaseEpisode struct {
+	revision    uint64
+	status      uint64
+	message     *id.ID
+	originalNow uint64
+	reply       *id.ID
+	text        string
+}
+
+var errReleaseEpisode = errors.New("release episode is malformed")
+
+func releaseKey(op id.ID) []byte { return []byte(releaseStatePrefix + op.String()) }
+
+func (p *releasePoster) load(ctx context.Context, op id.ID) (releaseEpisode, bool, error) {
+	v, err := p.store.StateGet(ctx, releaseStateArea, releaseKey(op))
+	if err != nil {
+		return releaseEpisode{}, false, err
+	}
+	if v.Revision == 0 || v.Tombstone || v.Value == nil {
+		return releaseEpisode{revision: v.Revision}, false, nil
+	}
+	var row []any
+	if cborx.Unmarshal(v.Value, &row) != nil || len(row) != 5 {
+		return releaseEpisode{}, false, errReleaseEpisode
+	}
+	status, ok1 := row[0].(uint64)
+	now, ok2 := row[2].(uint64)
+	text, ok3 := row[4].(string)
+	message, ok4 := optionalID(row[1])
+	reply, ok5 := optionalID(row[3])
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || status > releaseSent {
+		return releaseEpisode{}, false, errReleaseEpisode
+	}
+	return releaseEpisode{revision: v.Revision, status: status, message: message, originalNow: now, reply: reply, text: text}, true, nil
+}
+
+func optionalID(v any) (*id.ID, bool) {
+	if v == nil {
+		return nil, true
+	}
+	b, ok := v.([]byte)
+	if !ok || len(b) != id.Size {
+		return nil, false
+	}
+	var out id.ID
+	copy(out[:], b)
+	return &out, true
+}
+
+func (p *releasePoster) write(ctx context.Context, op id.ID, ep releaseEpisode, expected uint64) (uint64, error) {
+	var message, reply any
+	if ep.message != nil {
+		message = append([]byte(nil), ep.message[:]...)
+	}
+	if ep.reply != nil {
+		reply = append([]byte(nil), ep.reply[:]...)
+	}
+	value, err := cborx.Marshal([]any{ep.status, message, ep.originalNow, reply, ep.text})
+	if err != nil {
+		return 0, err
+	}
+	revisions, err := p.store.StateTransaction(ctx, id.New(), []native.StateChange{{Area: releaseStateArea, Key: releaseKey(op), ExpectedRevision: expected, Value: value}})
+	if err != nil {
+		return 0, err
+	}
+	if len(revisions) != 1 {
+		return 0, errReleaseEpisode
+	}
+	return revisions[0], nil
+}
+
+// compose decides what a post says and what it answers, once: the choice is then kept in the episode.
+func (p *releasePoster) compose(ctx context.Context, ev releaseEvent) (text string, reply *id.ID, err error) {
+	footer := releaseFooter(ev.Tag)
+	notes := releaseText(ev)
+	if ev.Event != releaseRunningKind {
+		if notes == "" {
+			return strings.TrimPrefix(footer, "\n\n"), nil, nil
+		}
+		return fitRelease(notes, footer), nil, nil
+	}
+	running := releaseDefang(botstrings.ReleaseRunning(ev.Tag))
+	// The upgrade line answers the publish post when the Bot made it and knows its id.
+	published, found, err := p.load(ctx, releaseOperationID(ev.Community, ev.Channel, ev.Tag, 0))
+	if err != nil && !errors.Is(err, errReleaseEpisode) {
+		return "", nil, err
+	}
+	if found && published.status == releaseSent && published.message != nil {
+		return running, published.message, nil
+	}
+	if notes == "" {
+		return running, nil, nil
+	}
+	return fitRelease(running+"\n\n"+notes, footer), nil, nil
+}
+
+// post sends ev and confirms it. It returns nil once dillad has the confirmation, and an error while the post is still
+// owed (the caller tries it again).
+func (p *releasePoster) post(ctx context.Context, ev releaseEvent) error {
+	if ev.Community != p.community || ev.Channel.IsZero() || ev.Tag == "" {
+		return errors.New("release event is not for this community")
+	}
+	op := releaseOperationID(ev.Community, ev.Channel, ev.Tag, ev.Event)
+	ep, found, err := p.load(ctx, op)
+	if err != nil {
+		return err
+	}
+	if !found {
+		text, reply, err := p.compose(ctx, ev)
+		if err != nil {
+			return err
+		}
+		ep = releaseEpisode{status: releaseFrozen, originalNow: uint64(max(p.now().Unix(), 1)), reply: reply, text: text}
+		if ep.revision, err = p.write(ctx, op, ep, 0); err != nil {
+			return err
+		}
+	}
+	if ep.status == releaseFrozen {
+		sent, err := p.sender.Send(ctx, service.ReleaseSendRequest{OperationID: op, Channel: ev.Channel, Text: ep.text, ReplyTo: ep.reply, OriginalNow: ep.originalNow})
+		if err != nil {
+			return err
+		}
+		ep.status = releaseSent
+		if !sent.MessageID.IsZero() {
+			message := sent.MessageID
+			ep.message = &message
+		}
+		if _, err = p.write(ctx, op, ep, ep.revision); err != nil {
+			return err
+		}
+	}
+	return p.confirm.ConfirmReleasePost(ctx, ev.Community, ev.Channel, ev.Tag, ev.Event)
+}

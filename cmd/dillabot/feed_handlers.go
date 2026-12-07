@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"maps"
 	"math"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -44,6 +46,9 @@ type feedDeps struct {
 	// voice seals a voice moderation action into a voice case (batch 4): the installation's helper state, bound with
 	// the helper.
 	voice voiceCaseRecorder
+	// release posts one release event into the releases channel (Task 18, release_post.go): nil until a pass binds it
+	// with the helper, the session and the send coordinator. It returns nil once dillad has the confirmation.
+	release func(context.Context, releaseEvent) error
 }
 
 // voiceCaseRecorder is service.VoiceCaseSink as the feed uses it.
@@ -113,7 +118,30 @@ type installationFeed struct {
 	welcomeRunning atomic.Bool
 	welcomeMu      sync.Mutex
 	closed         atomic.Bool
+	// releases is the release posts dillad handed over that are not confirmed yet, by operation id (Task 18). They run
+	// off the feed's worker (kickReleases): the handler may not be bound yet, and a post into a channel the Bot has not
+	// joined waits. dillad hands every pending post over again until it is confirmed, so this set is a cache of work,
+	// not the record of it. releaseForce is set by a kick (a new post, a bound handler, a channel group commit).
+	releases       map[id.ID]*pendingRelease
+	releaseForce   bool
+	releaseRunning atomic.Bool
 }
+
+// pendingRelease is one release post waiting to be posted and confirmed.
+type pendingRelease struct {
+	ev    releaseEvent
+	tries int
+	last  time.Time
+}
+
+// releaseRetryMin and releaseRetryCap bound the wait before a refused post is tried again (doubling per try);
+// releaseLimit keeps the set from growing without end, and releaseRunTimeout bounds one run.
+const (
+	releaseRetryMin   = 2 * time.Second
+	releaseRetryCap   = time.Minute
+	releaseLimit      = 64
+	releaseRunTimeout = 2 * time.Minute
+)
 
 // welcomeRetry is one deferred join: the member, how many retries ran, and when the last run was.
 type welcomeRetry struct {
@@ -144,7 +172,7 @@ var feedTrustRetry = trust.DefaultRetry
 
 func newInstallationFeed(installation, community, botUser id.ID, log *slog.Logger, requestPass func()) *installationFeed {
 	f := &installationFeed{installation: installation, community: community, botUser: botUser, log: log, requestPass: requestPass, now: time.Now,
-		state: newFeedState(), firstSeen: map[id.ID]uint64{}, welcomeRetries: map[id.ID]*welcomeRetry{}}
+		state: newFeedState(), firstSeen: map[id.ID]uint64{}, welcomeRetries: map[id.ID]*welcomeRetry{}, releases: map[id.ID]*pendingRelease{}}
 	f.trust = trust.New(feedTrustCore{f}, feedTrustRetry).WithLogger(log).WithGroups(f.inTrustGroup)
 	return f
 }
@@ -190,9 +218,15 @@ func (f *installationFeed) setDeps(d feedDeps) {
 	if d.voice != nil {
 		f.deps.voice = d.voice
 	}
+	if d.release != nil {
+		f.deps.release = d.release
+	}
 	f.mu.Unlock()
 	if rebound {
 		f.trust.Kick()
+	}
+	if d.release != nil {
+		f.kickReleases(true) // posts that arrived before the handler was bound
 	}
 	if d.welcome != nil {
 		// A pass bound the welcome handler, after its membership work: a Bot channel's group it joined just now can take
@@ -519,7 +553,121 @@ func (f *installationFeed) ChannelGroup(_ context.Context, ev ChannelGroupEvent)
 	if !ev.Snapshot {
 		// A commit moved a channel group on: a newcomer's Add, which held a deferred welcome, may be committed now.
 		f.kickWelcomes(true)
+		f.kickReleases(true) // the Bot's join of the releases channel's group may have just committed
 	}
+}
+
+// Release queues a release post (Task 18) and runs it off the feed's worker. It is acknowledged at once: dillad hands
+// the post over again, live or in a snapshot, until the Bot confirms it, so a crash before the post loses nothing. A
+// post already queued is not queued twice.
+func (f *installationFeed) Release(_ context.Context, ev releaseEvent) {
+	op := releaseOperationID(ev.Community, ev.Channel, ev.Tag, ev.Event)
+	f.mu.Lock()
+	if _, queued := f.releases[op]; !queued {
+		if len(f.releases) >= releaseLimit {
+			f.mu.Unlock()
+			f.log.Warn("bot release post not queued", "reason", "queue_full")
+			return
+		}
+		f.releases[op] = &pendingRelease{ev: ev}
+	}
+	f.mu.Unlock()
+	f.kickReleases(true)
+}
+
+// pendingReleases is how many release posts wait (tests).
+func (f *installationFeed) pendingReleases() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.releases)
+}
+
+// kickReleases starts a run off the caller's goroutine when posts are waiting and none is running. force lets the run
+// take each post after releaseRetryMin instead of its full backoff; a force that finds a run in flight is kept for the
+// run after it.
+func (f *installationFeed) kickReleases(force bool) {
+	if f.closed.Load() {
+		return
+	}
+	f.mu.Lock()
+	waiting := len(f.releases)
+	if force && waiting > 0 {
+		f.releaseForce = true
+	}
+	f.mu.Unlock()
+	if waiting == 0 || !f.releaseRunning.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), releaseRunTimeout)
+		defer cancel()
+		f.runReleases(ctx)
+		f.releaseRunning.Store(false)
+		f.mu.Lock()
+		again := f.releaseForce && len(f.releases) > 0
+		f.mu.Unlock()
+		if again {
+			f.kickReleases(false)
+		}
+	}()
+}
+
+// runReleases runs every waiting post whose backoff passed, published posts before running ones (a running post
+// replies to its published post), and drops each that dillad has confirmed. A refused post stays for a later run.
+func (f *installationFeed) runReleases(ctx context.Context) {
+	d := f.current()
+	if d.release == nil {
+		return
+	}
+	now := f.now()
+	f.mu.Lock()
+	force := f.releaseForce
+	f.releaseForce = false
+	var due []*pendingRelease
+	for _, r := range f.releases {
+		wait := min(releaseRetryMin<<min(r.tries, 5), releaseRetryCap)
+		if force {
+			wait = releaseRetryMin
+		}
+		if r.tries == 0 || now.Sub(r.last) >= wait {
+			due = append(due, r)
+		}
+	}
+	f.mu.Unlock()
+	slices.SortFunc(due, func(a, b *pendingRelease) int { return cmp.Compare(a.ev.Event, b.ev.Event) })
+	for _, r := range due {
+		if ctx.Err() != nil || f.closed.Load() {
+			return
+		}
+		err := d.release(ctx, r.ev)
+		f.mu.Lock()
+		if err == nil {
+			delete(f.releases, releaseOperationID(r.ev.Community, r.ev.Channel, r.ev.Tag, r.ev.Event))
+		} else {
+			r.tries++
+			r.last = f.now()
+		}
+		f.mu.Unlock()
+		if err != nil {
+			// The class only: never an id, a tag, a URL or a text.
+			f.log.Info("bot release post waiting", "event", r.ev.Event, "tries", r.tries, "class", releaseFailureClass(err))
+		}
+	}
+}
+
+// releaseFailureClass names why a post is still owed, without any detail of the post.
+func releaseFailureClass(err error) string {
+	switch {
+	case errors.Is(err, service.ErrNeedsBotChannel):
+		return "needs_bot_channel"
+	case errors.Is(err, service.ErrBotNotJoined):
+		return "not_joined"
+	case errors.Is(err, service.ErrGroupBusy):
+		return "group_busy"
+	case errors.Is(err, service.ErrReleaseNotAccepted):
+		return "not_accepted"
+	}
+	return "failed"
 }
 
 // BotChannel records a mark. A live mark asks for a pass, which joins the channel's group (applies its Welcome and syncs

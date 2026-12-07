@@ -161,6 +161,7 @@ func (r *botGatewayRuntime) maintainDue(ctx context.Context) error {
 	r.mu.Unlock()
 	for _, f := range feeds {
 		f.kickWelcomes(false)
+		f.kickReleases(false)
 	}
 	return r.maintainEach(ctx, map[id.ID]bool{}, maintenanceDue)
 }

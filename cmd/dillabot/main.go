@@ -655,8 +655,13 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 								if result.Installation.BotUser != nil {
 									botUser = *result.Installation.BotUser
 								}
+								// Task 18: the releases channel's posts, through this pass's session.
+								releaseHandler, releaseErr := newReleaseHandler(nativeClient, result.Session, api, installation.CommunityID)
+								if releaseErr != nil {
+									logger.Warn("bot release posts unavailable", "installation_id", installation.ID.String(), "error", releaseErr.Error())
+								}
 								gateways.feedFor(installation.ID, installation.CommunityID, botUser, feedDeps{
-									core: nativeClient, episodes: members, welcome: welcomeHandler,
+									core: nativeClient, episodes: members, welcome: welcomeHandler, release: releaseHandler,
 								})
 							}
 							var musicDeferred error
