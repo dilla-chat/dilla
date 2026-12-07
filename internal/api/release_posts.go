@@ -11,13 +11,14 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/fxamacker/cbor/v2"
+
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/clock"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/releasefeed"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
-	"github.com/fxamacker/cbor/v2"
 )
 
 // The releases channel's posts (docs/superpowers/specs/2026-12-06-releases-channel-design.md, Task 17). dillad
