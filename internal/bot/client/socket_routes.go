@@ -61,6 +61,8 @@ var SocketRoutes = []string{
 	// list, claim, enroll and status, and the device session's credential finalize while enrolling) stays on HTTP.
 	"PUT /v1/bot-runtime/communities/{community}/catalog",
 	"PUT /v1/bot-runtime/communities/{community}/command-key",
+	// The releases channel (Task 17): the Bot confirms each release post it made.
+	"POST /v1/bot-runtime/communities/{community}/release-posts",
 	"POST /v1/bot-runtime/installations/{installation}/groups",
 	"GET /v1/bot-runtime/installations/{installation}/groups/{operation}",
 	"GET /v1/bot-runtime/installations/{installation}/keypackages",

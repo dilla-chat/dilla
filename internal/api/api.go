@@ -214,6 +214,9 @@ type Deps struct {
 	// ReleasesWake wakes the releases feed poller after a community turns its releases channel on or off, so it
 	// starts or stops polling at once (Task 17 wires releasefeed.Poller.Wake). Nil wakes nothing.
 	ReleasesWake func()
+	// ReleasesPosted hears that the community's Bot confirmed a release post (POST …/release-posts, Task 17), so the
+	// Bot feed hands over a running post that waited behind it (BotFeed.ReleasesChanged). Nil tells nobody.
+	ReleasesPosted func(community id.ID)
 	// BotFeed hears, after the commit, a device-list publish (Bot v2 Task 12): the Bot's event feed
 	// pushes the user's list to the Bot of each community they share with one. Nil tells nobody.
 	BotFeed BotFeedHooks
@@ -308,6 +311,7 @@ func Register(m *server.Mux, d Deps) {
 	registerBotCatalog(m, d)
 	registerBotChannels(m, d)
 	registerReleases(m, d)
+	registerReleasePosts(m, d)
 	registerBotCommands(m, d)
 	registerBotWebhooks(m, d)
 	registerModerationRemovals(m, d)

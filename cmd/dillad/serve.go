@@ -348,6 +348,7 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 		Metrics: metrics, Health: health, ScrapeToken: os.Getenv(metricsTokenEnv),
 		Blobs: blobStore, Relay: relayRev,
 		DesktopDownloadChannel: channel,
+		Version:                Version,
 	}
 	var bot *botsupervisor.Supervisor
 	if keeper != nil {

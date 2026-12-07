@@ -329,6 +329,40 @@ command key and webhooks).
 | `GET /v1/communities/{community}/releases` | E (any member), socket | — | `[enabled(uint), channel_id(bstr16\|null), availability(uint)]`: availability `0` available, `1` no Bot on this instance or its releases feed is off, `2` the Bot is not installed and ready; `channel_id` is null when none was chosen, it is deleted, or the caller cannot view it; `404` for a non-member |
 | `PUT /v1/communities/{community}/releases` | E (a human member; the rights below), socket, audited | `[enabled(uint), channel_id(bstr16\|null)]` | `204`. Rights, checked under the community lock: turning it on into the stored live releases channel (`channel_id` null or that channel) needs `manage_channels` **in that channel**, overwrites applied; `channel_id` null with no live releases channel makes the server **create** a fresh end-to-end text channel named `releases` in the same transaction, on community-wide `manage_channels` (a member's client then creates its group, as for any new channel); any other existing channel also needs `manage_community`, the Bot-channel mark's authority; every overwrite bit the turn-on changes must be one the caller holds in the channel (`403` otherwise); turning it off needs `manage_channels` in the stored live channel, else community-wide. Turning it on needs availability `0` (else `409 E_RELEASES_UNAVAILABLE`) and a live end-to-end text channel of the community that is not the AFK channel (`400`; `404` outside the community or unviewable) while no other live channel is the releases channel (`409 E_CONFLICT`). It writes the server-only marker, the Bot-channel mark, an `@everyone` overwrite denying `send_messages`, the Bot role's overwrite allowing `view_channel` and `send_messages` and the history policy All, then sends op 54. Turning it off sets enabled to 0 only. In a releases channel only the Bot posts a class-0 upload; no overwrite's `send_messages` bit changes, the Bot role's `view_channel` bits stay, no overwrite on the Bot's user denies it `view_channel` or `send_messages` (`403`), and the mode and visibility stay |
 
+### Release posts
+
+While a community has the releases channel on, its Bot posts dilla's release notes there. The instance decides what
+is owed and records it in `release_posts`, one row per `(community, channel, tag, event)`: that key is the
+exactly-once guarantee. `event` is `0` for a release published and `1` for the version this instance now runs;
+`kind` is `0` for a server release (tag `v<version>`) and `1` for a desktop release (tag `desktop-gpui-v<version>`).
+
+What is queued:
+
+- **Turning the channel on, or moving it,** queues the newest server release and the newest desktop release the
+  instance's verified releases feed lists (the first feed after the turn-on does, when none was fetched yet). It also
+  writes the running version's row already posted, so the version that is running when it is turned on is never
+  announced.
+- **A verified feed** (polled every 30 minutes, only while a community has the channel on and the instance's Bot is
+  enabled, and at once on a turn-on) queues, for each community whose channel is on and live, every entry published at
+  or after the moment the channel was last turned on, and the newest of each kind. Older entries are not backfilled.
+- **A start on a release version** queues the running post for tag `v<version>` in each such community, once: a second
+  start on the same version queues nothing. A dev build (`0.0.0-dev`, or any prerelease naming `dev`) queues nothing.
+- A community whose channel is off, was never on, or is deleted gets nothing queued; a channel deleted and recreated
+  gets the newest posts again, because the key includes the channel. Turning it on into another channel retires the
+  old channel's pending rows.
+
+The hand-off is Bot feed kind 12 `release` (`02` § Bot runtime): every pending post the Bot should post now, live when
+the community's pending posts change and in every snapshot, until the Bot confirms it. A published post goes out only
+while the verified feed lists its tag; a running post waits while its release's published post is pending, so the Bot
+can post it as a reply to that post, and carries an empty title and body when the feed does not list its tag (the Bot
+posts the upgrade line alone). Nothing is posted while the Bot is uninstalled: the rows wait and go out after its next
+identify. The Bot posts each idempotently, with an operation id derived from `(community, channel, tag, event)`, then
+confirms it:
+
+| Method and path | Auth | Request | Response |
+|---|---|---|---|
+| `POST /v1/bot-runtime/communities/{community}/release-posts` | B (ready, path community), socket | `[channel_id(bstr16), tag(tstr, 1 to 64 bytes), event(uint 0\|1)]` | `204`; the pending row is stamped posted and is not sent again; a repeat, or a row that is not pending, is also `204`; `400` for another shape; `403` for a human session or another community's Bot |
+
 ## Webhooks
 
 An incoming webhook lets anything that can send an HTTPS POST (a game server, a weather feed,

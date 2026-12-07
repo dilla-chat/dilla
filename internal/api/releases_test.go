@@ -48,17 +48,33 @@ func (g *releasesGateway) count() int {
 	return g.frames
 }
 
-// releasesHooks records ReleasesHooks.Enabled.
+// releasesHooks records ReleasesHooks.Enabled, and hands it and Deps.ReleasesPosted on to the release posts when a
+// Task 17 test set them.
 type releasesHooks struct {
-	mu    sync.Mutex
-	calls []string
+	mu     sync.Mutex
+	calls  []string
+	next   api.ReleasesHooks
+	posted func(id.ID)
 }
 
-func (h *releasesHooks) Enabled(_ context.Context, community, channel id.ID) error {
+func (h *releasesHooks) Enabled(ctx context.Context, community, channel id.ID) error {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.calls = append(h.calls, community.String()+" "+channel.String())
+	next := h.next
+	h.mu.Unlock()
+	if next != nil {
+		return next.Enabled(ctx, community, channel)
+	}
 	return nil
+}
+
+func (h *releasesHooks) releasePosted(community id.ID) {
+	h.mu.Lock()
+	posted := h.posted
+	h.mu.Unlock()
+	if posted != nil {
+		posted(community)
+	}
 }
 
 func (h *releasesHooks) list() []string {
@@ -93,6 +109,7 @@ func newReleasesFixture(t *testing.T, repo store.Repository, tune func(*config.C
 	}, func(d *api.Deps) {
 		d.ReleasesWake = func() { rf.wakes.Add(1) }
 		d.ReleasesHooks = rf.hooks
+		d.ReleasesPosted = rf.hooks.releasePosted
 		d.BotChannelsNotify = api.NewStructureNotifier(rf.gw, d.Repo, d.Log)
 	}, func(m *server.Mux, d api.Deps) {
 		routes := m.Wrapped(api.SessionRoute(d.Sessions, d.Limiter))

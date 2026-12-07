@@ -32,6 +32,7 @@ export const SOCKET_ROUTES: readonly SocketRoute[] = [
   // The Bot runtime's device-session routes (Bot v2 task 14): the Bot sends them on its socket; the app never calls them.
   { method: 'PUT', pattern: '/v1/bot-runtime/communities/{community}/catalog' },
   { method: 'PUT', pattern: '/v1/bot-runtime/communities/{community}/command-key' },
+  { method: 'POST', pattern: '/v1/bot-runtime/communities/{community}/release-posts' },
   { method: 'POST', pattern: '/v1/bot-runtime/installations/{installation}/groups' },
   { method: 'GET', pattern: '/v1/bot-runtime/installations/{installation}/groups/{operation}' },
   { method: 'GET', pattern: '/v1/bot-runtime/installations/{installation}/keypackages' },

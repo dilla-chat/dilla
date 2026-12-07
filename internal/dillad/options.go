@@ -105,6 +105,11 @@ type Options struct {
 	E2EEVersions  []uint64
 	MediaVersions []uint64
 
+	// Version is the release this binary is, cmd/dillad's Version without the leading v ("0.0.0-dev" when not stamped).
+	// A start on a release version the releases channel has not announced queues its "running" post (Task 17); a dev
+	// build, and "", queue none.
+	Version string
+
 	// BotLaunch is the Bot supervisor's launch gate (internal/botsupervisor.Supervisor): who may connect to the Bot's
 	// Unix socket (ServeBot), and its single-use launch token. Nil, as without [bot], admits nobody there.
 	BotLaunch gateway.BotLaunch
