@@ -56,3 +56,9 @@ pub use avatar::{Avatar, AvatarShape, AvatarSize, Presence};
 pub use badge::{Badge, BadgeKind};
 pub use button::{Button, ButtonSize, ButtonVariant};
 pub use row::{Row, RowKind};
+
+/// The layer (`deferred` priority) of a popover drawn inside a settings page or a dialog: an open select's or access picker's list, an action menu. GPUI paints every deferred draw by its
+/// priority alone, a nested one too, so a popover deferred inside a dialog (10) or the settings frame (8) at a lower
+/// priority is painted under them, while its hitboxes still take the clicks: an open popup nobody sees (Jonas 2026-12-07,
+/// Edit channel's Category, Slow mode and History). It sits above every layer a popover is drawn in.
+pub const POPOVER_PRIORITY: usize = 20;

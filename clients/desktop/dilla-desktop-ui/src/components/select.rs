@@ -27,12 +27,6 @@ struct Memory {
     cursor: usize,
 }
 
-/// The layer (`deferred` priority) of an open select's or access picker's list. GPUI paints every deferred draw by its
-/// priority alone, a nested one too, so a list deferred inside a dialog (10) or the settings frame (8) at a lower
-/// priority is painted under them, while its hitboxes still take the clicks: an open list nobody sees (Jonas 2026-12-07,
-/// Edit channel's Category, Slow mode and History). It sits above every layer a select is drawn in.
-pub const LIST_PRIORITY: usize = 20;
-
 /// The start padding Chromium's `<select>` gives its value on top of the field's own.
 const SELECT_VALUE_INSET: f32 = 4.0;
 
@@ -310,7 +304,7 @@ impl RenderOnce for Select {
                         .pt(px(2.0))
                         .child(list),
                 )
-                .with_priority(LIST_PRIORITY),
+                .with_priority(super::POPOVER_PRIORITY),
             );
         }
 

@@ -627,6 +627,64 @@ fn native_bot_admin_installed() {
     native("bot-admin/installed", "bot-admin-installed");
 }
 
+/// A settings row's "More actions" menu (the Bot row) draws its popup over the settings frame: the frame is deferred at
+/// priority 8, so a menu left at the default 5 is painted under it while its hitboxes still take the clicks (the select
+/// lists had the same bug, Jonas 2026-12-07). The popup's box must differ from the shot taken before it opened.
+#[test]
+#[cfg(feature = "automation")]
+fn a_settings_rows_more_actions_menu_is_drawn_over_the_frame() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../parity/fixtures/bot-admin/installed.json");
+    let mut app = dilla_parity::Driver::launch_fixture(&path, None, &[]);
+    app.wait_idle();
+    let mut reached = false;
+    for _ in 0..60 {
+        app.press("tab");
+        let tree = app.a11y_tree();
+        if tree.focused().is_some_and(|n| {
+            n.role == "Button" && n.name().is_some_and(|n| n.starts_with("More actions for"))
+        }) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches the Bot row's More actions button");
+    let before = app.screenshot();
+    app.press("down");
+    app.wait_idle();
+    let tree = app.a11y_tree();
+    let state = tree
+        .by_role("Button")
+        .filter(|n| n.name().is_some_and(|n| n.starts_with("More actions for")))
+        .map(|n| format!("{:?} {:?}", n.name(), n.expanded))
+        .collect::<Vec<_>>();
+    let menu = tree
+        .by_role("Menu")
+        .next()
+        .unwrap_or_else(|| panic!("the menu is open: {state:?}"));
+    let [mx, my, mw, mh] = menu
+        .bounds
+        .expect("the menu's bounds")
+        .map(|v| (v * 2.0).round() as u32);
+    let after = app.screenshot();
+    let (mut changed, mut all) = (0u32, 0u32);
+    for py in my..(my + mh).min(after.height()) {
+        for px in mx..(mx + mw).min(after.width()) {
+            all += 1;
+            let (a, b) = (before.get_pixel(px, py).0, after.get_pixel(px, py).0);
+            if a.iter().zip(b).any(|(p, q)| p.abs_diff(q) > 8) {
+                changed += 1;
+            }
+        }
+    }
+    let share = f64::from(changed) / f64::from(all.max(1));
+    assert!(
+        share > 0.05,
+        "the menu is drawn over the settings frame (only {:.0} % of its box changed)",
+        share * 100.0
+    );
+}
+
 /// Live bug (alpha.9 on dilla.chat): a member in a voice call runs `/play`, the Bot joins the call and plays and
 /// `/nowplaying` answers, but the dock's now-playing row never draws. The dock draws from the window's player feed
 /// (`player::feed_of`: this device's call, phase In, with the community's pinned Bot user among its participants) and the

@@ -304,6 +304,7 @@ impl RenderOnce for SettingsRow {
         if let Some(menu) = &self.menu {
             let on_select = menu.on_select.clone();
             let close = set.clone();
+            let more_set = set.clone();
             // The context menu (right click, Shift+F10, the Menu key): no trigger, anchored under the row or at the pointer.
             let mut context = ActionMenu::new(
                 (self.id.clone(), "context"),
@@ -311,7 +312,8 @@ impl RenderOnce for SettingsRow {
                 menu.items.clone(),
             )
             .no_trigger(Some(&focus))
-            .open(open)
+            .priority(super::super::POPOVER_PRIORITY)
+            .open(open && (at.is_some() || menu.button_label.is_none()))
             .on_select({
                 let on_select = on_select.clone();
                 move |id, window, cx| on_select(id, window, cx)
@@ -328,7 +330,10 @@ impl RenderOnce for SettingsRow {
                         button.clone(),
                         menu.items.clone(),
                     )
-                    .on_select(move |id, window, cx| on_select(id, window, cx)),
+                    .priority(super::super::POPOVER_PRIORITY)
+                    .open(open && at.is_none())
+                    .on_select(move |id, window, cx| on_select(id, window, cx))
+                    .on_open_change(move |open, _, cx| more_set(open, None, cx)),
                 );
             }
         }

@@ -155,7 +155,8 @@ pub struct ActionMenu {
     /// The popup opens above the trigger, this far from it (`data-placement="top"` plus the caller's margin).
     above: Option<Pixels>,
     look: MenuLook,
-    /// The popup's layer (`deferred` priority): 5 unless the menu opens over a higher layer.
+    /// The popup's layer (`deferred` priority): 5 unless the menu opens over a higher layer (`POPOVER_PRIORITY` inside a
+    /// settings page or a dialog).
     priority: usize,
     on_open_change: Option<OpenHandler>,
     on_select: Option<SelectHandler>,

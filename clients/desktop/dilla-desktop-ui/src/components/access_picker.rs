@@ -708,7 +708,7 @@ impl AccessPicker {
                     .pt(px(2.0))
                     .child(list),
             )
-            .with_priority(super::select::LIST_PRIORITY),
+            .with_priority(super::POPOVER_PRIORITY),
         );
         div().relative().flex_none().child(combo).into_any_element()
     }
