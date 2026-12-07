@@ -15,9 +15,9 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div,
-    px,
+    InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Pixels, Point, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, canvas, div, px,
 };
 
 use dilla_desktop_ui::a11y::{Accessible as _, Role};
@@ -57,6 +57,8 @@ struct TableState {
     /// The focused link the table was last scrolled to: it is scrolled to once, when the focus arrives, so a scroll by
     /// the pointer afterwards stays.
     revealed: Rc<Cell<Option<usize>>>,
+    /// The scrollbar's thumb is held by the pointer: where in the thumb it was pressed (px from its left edge).
+    grab: Rc<Cell<Option<f32>>>,
 }
 
 /// The log's links and code cards (a part of [`MessageUi`]).
@@ -125,6 +127,7 @@ impl LinkUi {
                 focus: cx.focus_handle(),
                 scroll: ScrollHandle::new(),
                 revealed: Rc::default(),
+                grab: Rc::default(),
             });
         }
         tables.truncate(n);
@@ -291,6 +294,10 @@ impl Acts {
 
     /// Table `table`'s scroll box `boxed` (holding `content`): when it scrolls it is a tab stop named `name` with a focus
     /// ring, and Left and Right scroll it ([`TABLE_STEP`] px a press).
+    ///
+    /// Only horizontal input scrolls it (Jonas 2026-12-07): the x part of a wheel or trackpad delta, or Shift with a
+    /// vertical wheel. A vertical delta always goes on to the log. GPUI's own `overflow_x_scroll` turns a vertical wheel
+    /// into a sideways scroll of a box that scrolls on x only, so the box clips (`overflow_x_hidden`) and scrolls here.
     pub(super) fn table_box(
         &self,
         table: usize,
@@ -302,12 +309,30 @@ impl Acts {
         let mut el = boxed
             .id(ElementId::Name(format!("message-table-{table}").into()))
             .debug_selector(move || selector.clone())
-            .overflow_x_scroll()
+            .overflow_x_hidden()
             .child(content);
         if let Some(TableState { focus, scroll, .. }) = self.tables.get(table) {
-            let handle = scroll.clone();
+            let (handle, wheel) = (scroll.clone(), scroll.clone());
             el = el
                 .track_scroll(scroll)
+                .on_scroll(move |event, window, cx| {
+                    let d = event.delta.pixel_delta(window.line_height());
+                    let (dx, dy) = (f32::from(d.x), f32::from(d.y));
+                    let (dx, rest) = if dx != 0.0 {
+                        (dx, dy)
+                    } else if event.modifiers.shift {
+                        // Shift turns a vertical wheel sideways (the platforms' convention; X11 already does it).
+                        (dy, 0.0)
+                    } else {
+                        return;
+                    };
+                    scroll_to(&wheel, f32::from(wheel.offset().x) + dx);
+                    window.refresh();
+                    if rest == 0.0 {
+                        // All of it was the table's: the log would read a sideways delta as a vertical one.
+                        cx.stop_propagation();
+                    }
+                })
                 .track_focus(&focus.clone().tab_stop(self.tab))
                 .a11y(Role::Group, name)
                 .focus_visible(|s| s.shadow(focus_ring()))
@@ -328,6 +353,82 @@ impl Acts {
                 });
         }
         el.into_any_element()
+    }
+
+    /// Table `table`'s horizontal scrollbar at `top` in the body, under a box `view` wide showing a table `width` wide:
+    /// its thumb shows the scroll, and a press or drag on it scrolls the table (a press beside the thumb centres it there).
+    pub(super) fn table_bar(&self, table: usize, top: f32, view: f32, width: f32) -> AnyElement {
+        let Some(t) = self.tables.get(table) else {
+            return bar(top, view, width, 0.0, None).into_any_element();
+        };
+        let (_, thumb_w) = thumb(view, width, 0.0);
+        let selector = format!("message-table-bar-{}-{table}", self.row);
+        let thumb_selector = format!("message-table-thumb-{}-{table}", self.row);
+        let laid: Rc<Cell<Bounds<Pixels>>> = Rc::default();
+        // The thumb's left edge `x` px into the bar, as a scroll position.
+        let to = move |scroll: &ScrollHandle, x: f32| {
+            let travel = (view - thumb_w).max(1.0);
+            scroll_to(scroll, -(x / travel) * (width - view).max(0.0));
+        };
+        let (down_laid, down_scroll, down_grab, down_focus) = (
+            laid.clone(),
+            t.scroll.clone(),
+            t.grab.clone(),
+            t.focus.clone(),
+        );
+        let (move_laid, move_scroll, move_grab, up_grab) = (
+            laid.clone(),
+            t.scroll.clone(),
+            t.grab.clone(),
+            t.grab.clone(),
+        );
+        let offset = f32::from(t.scroll.offset().x);
+        bar(top, view, width, offset, Some(thumb_selector))
+            .id(ElementId::Name(format!("message-table-bar-{table}").into()))
+            .debug_selector(move || selector.clone())
+            // The press is the bar's: the row does not take it, the table takes the focus (its arrow keys then scroll).
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+                down_focus.focus(window, cx);
+                let x = f32::from(event.position.x - down_laid.get().origin.x);
+                let (left, w) = thumb(view, width, f32::from(down_scroll.offset().x));
+                let grab = if (left..=left + w).contains(&x) {
+                    x - left
+                } else {
+                    w / 2.0
+                };
+                down_grab.set(Some(grab));
+                to(&down_scroll, x - grab);
+                window.refresh();
+            })
+            .child(
+                canvas(
+                    move |b, _, _| laid.set(b),
+                    move |_, (), window, _| {
+                        let (move_laid, move_scroll, move_grab) =
+                            (move_laid.clone(), move_scroll.clone(), move_grab.clone());
+                        window.on_mouse_event(move |event: &MouseMoveEvent, _, window, _| {
+                            if let Some(grab) = move_grab.get()
+                                && event.dragging()
+                            {
+                                let x = f32::from(event.position.x - move_laid.get().origin.x);
+                                to(&move_scroll, x - grab);
+                                window.refresh();
+                            }
+                        });
+                        let up_grab = up_grab.clone();
+                        window.on_mouse_event(move |_: &MouseUpEvent, _, _, _| {
+                            up_grab.set(None);
+                        });
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .into_any_element()
     }
 
     /// A heading's node over its box (`top`, `height`; `width` wide): the role and level a reader navigates by.
@@ -509,6 +610,65 @@ impl Acts {
 
 /// How far Left and Right scroll a table: four columns of text.
 const TABLE_STEP: f32 = 31.2;
+
+/// The gap between a scrolling table and its scrollbar.
+pub(super) const TABLE_BAR_GAP: f32 = 2.0;
+/// A table scrollbar's height (its press area); the thumb is drawn [`TABLE_BAR_INSET`] in from its top and bottom.
+pub(super) const TABLE_BAR: f32 = 8.0;
+const TABLE_BAR_INSET: f32 = 1.0;
+/// The shortest thumb, so a very wide table's stays easy to grab.
+const TABLE_THUMB_MIN: f32 = 24.0;
+/// The thumb's colour: `--fg-3` is at least 3:1 against the log's background, a row's hover and its active fill (WCAG
+/// 1.4.11; the track is transparent, as the Mesh handoff's `::-webkit-scrollbar-track`).
+const TABLE_THUMB: gpui::Hsla = dilla_desktop_ui::tokens::color::FG_3;
+
+/// A scrollbar's thumb in a box `view` wide over content `width` wide scrolled to `offset` (0 or negative): its left
+/// edge and width, in px from the bar's left.
+fn thumb(view: f32, width: f32, offset: f32) -> (f32, f32) {
+    let w = if width > 0.0 {
+        (view * view / width).clamp(TABLE_THUMB_MIN.min(view), view)
+    } else {
+        view
+    };
+    let most = (width - view).max(0.0);
+    let at = if most > 0.0 {
+        (-offset / most).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (at * (view - w), w)
+}
+
+/// A table's scrollbar at `top`, its thumb at `offset` (the thumb has the automation selector `thumb_selector`). Drawn
+/// only: [`Acts::table_bar`] makes it act.
+pub(super) fn bar(
+    top: f32,
+    view: f32,
+    width: f32,
+    offset: f32,
+    thumb_selector: Option<String>,
+) -> Div {
+    let (left, w) = thumb(view, width, offset);
+    let mut knob = div();
+    if let Some(s) = thumb_selector {
+        knob = knob.debug_selector(move || s.clone());
+    }
+    div()
+        .absolute()
+        .left(len(0.))
+        .top(px(top))
+        .w(px(view))
+        .h(px(TABLE_BAR))
+        .child(
+            knob.absolute()
+                .left(px(left))
+                .top(px(TABLE_BAR_INSET))
+                .w(px(w))
+                .h(px(TABLE_BAR - 2.0 * TABLE_BAR_INSET))
+                .rounded_full()
+                .bg(TABLE_THUMB),
+        )
+}
 
 /// Scrolls `scroll` to `x` (px, 0 or negative), within its content.
 fn scroll_to(scroll: &ScrollHandle, x: f32) {
@@ -721,6 +881,72 @@ mod tests {
                 ok,
                 "{href}"
             );
+        }
+    }
+
+    /// A table scrollbar's thumb is the box's share of the table, at the scroll's share of the travel.
+    #[test]
+    fn the_thumb_shows_the_scroll() {
+        assert_eq!(
+            thumb(300.0, 600.0, 0.0),
+            (0.0, 150.0),
+            "half the table shows"
+        );
+        assert_eq!(
+            thumb(300.0, 600.0, -300.0),
+            (150.0, 150.0),
+            "scrolled to the end"
+        );
+        assert_eq!(thumb(300.0, 600.0, -150.0), (75.0, 150.0));
+        let (_, w) = thumb(300.0, 30_000.0, 0.0);
+        assert_eq!(
+            w, TABLE_THUMB_MIN,
+            "a very wide table's thumb stays grabbable"
+        );
+        assert_eq!(thumb(300.0, 30_000.0, -29_700.0).0, 300.0 - TABLE_THUMB_MIN);
+    }
+
+    /// WCAG 1.4.11: the thumb keeps 3:1 against every fill a message row is drawn on (the track is transparent).
+    #[test]
+    fn the_thumb_contrasts_with_the_row() {
+        use dilla_desktop_ui::tokens::color;
+        fn over(fg: gpui::Hsla, bg: gpui::Hsla) -> gpui::Rgba {
+            let (f, b) = (gpui::Rgba::from(fg), gpui::Rgba::from(bg));
+            let mix = |x: f32, y: f32| x * f.a + y * (1.0 - f.a);
+            gpui::Rgba {
+                r: mix(f.r, b.r),
+                g: mix(f.g, b.g),
+                b: mix(f.b, b.b),
+                a: 1.0,
+            }
+        }
+        fn luminance(c: gpui::Rgba) -> f32 {
+            let lin = |v: f32| {
+                if v <= 0.040_45 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+        }
+        let thumb = luminance(gpui::Rgba::from(TABLE_THUMB));
+        for (name, fill) in [
+            ("bg", over(color::BG, color::BG)),
+            ("bg-3 (hover, focused)", over(color::BG_3, color::BG)),
+            (
+                "accent-faint (replying)",
+                over(color::ACCENT_FAINT, color::BG),
+            ),
+            ("warn-soft (mention)", over(color::WARN_SOFT, color::BG)),
+            (
+                "accent-flash (jumped to)",
+                over(color::ACCENT_FLASH, color::BG),
+            ),
+        ] {
+            let l = luminance(fill);
+            let ratio = (thumb.max(l) + 0.05) / (thumb.min(l) + 0.05);
+            assert!(ratio >= 3.0, "{name}: {ratio:.2}:1");
         }
     }
 }

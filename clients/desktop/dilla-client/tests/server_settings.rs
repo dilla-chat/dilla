@@ -1227,4 +1227,103 @@ mod releases {
         let s = a.state().borrow().clone();
         assert_eq!(s.channel(channel).unwrap().name, "release-notes");
     }
+
+    /// Whether this device's Bot catalog lists `channel` as a Bot channel (what Edit channel's Bot channel switch reads).
+    fn bot_channel(s: &AppState, community: CommunityId, channel: ChannelId) -> bool {
+        s.bot
+            .catalogs
+            .get(&community)
+            .and_then(|k| k.bot_channels.as_ref())
+            .is_some_and(|v| v.contains(&channel))
+    }
+
+    /// The instance marks the releases channel as a Bot channel; the device that turned it on lists it so at once, with no
+    /// restart and no manual mark. Turning it off leaves the mark (the off path never unmarks), and on again keeps it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn turning_releases_on_shows_the_channel_as_a_bot_channel() {
+        let (_host, a, c) = owner("releases-botch").await;
+        // The Bot channels were read before the turn-on (enable_bot waits for the catalog), so a stale list is held.
+        assert!(
+            a.state()
+                .borrow()
+                .bot
+                .catalogs
+                .get(&c)
+                .is_some_and(|k| k.bot_channels.is_some()),
+            "the Bot channels were read"
+        );
+        let admin = a.server_admin();
+        admin
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .expect("on");
+        let channel = admin
+            .load_releases(c)
+            .wait()
+            .await
+            .expect("read")
+            .channel
+            .expect("the channel");
+        wait_for(&a, Duration::from_secs(15), "a Bot channel", |s| {
+            bot_channel(s, c, channel)
+        })
+        .await;
+        admin
+            .set_releases(c, false, "releases")
+            .wait()
+            .await
+            .expect("off");
+        assert!(
+            bot_channel(&a.state().borrow(), c, channel),
+            "off leaves it a Bot channel"
+        );
+        admin
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .expect("on again");
+        assert!(
+            bot_channel(&a.state().borrow(), c, channel),
+            "on again keeps it a Bot channel"
+        );
+    }
+
+    /// Another device of the owner learns of the turn-on only through the instance's notice (op 54): it lists the releases
+    /// channel as a Bot channel too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn a_second_device_sees_the_releases_channel_as_a_bot_channel() {
+        let tag = "releases-botch2";
+        let (host, a, c, mut alice, _bob) = owner_person(tag).await;
+        let (a2, root) = dilla_client::testing::host::second_device(&host, &mut alice, tag).await;
+        // The second device's own read at ready, before the turn-on: what it holds is the old list.
+        wait_for(&a2, Duration::from_secs(30), "the Bot channels read", |s| {
+            s.bot
+                .catalogs
+                .get(&c)
+                .is_some_and(|k| k.bot_channels.is_some())
+        })
+        .await;
+        a.server_admin()
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .expect("on");
+        let channel = a
+            .server_admin()
+            .load_releases(c)
+            .wait()
+            .await
+            .expect("read")
+            .channel
+            .expect("the channel");
+        wait_for(&a2, Duration::from_secs(15), "a Bot channel", |s| {
+            bot_channel(s, c, channel)
+        })
+        .await;
+        a2.stop();
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

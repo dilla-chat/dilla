@@ -354,6 +354,9 @@ pub struct Sealed {
     /// One catalog read at a time per community (catalog.ts `inFlight`): a later read lands after an earlier one, so an
     /// older status never overwrites a newer one.
     reads: Mutex<HashMap<CommunityId, Arc<tokio::sync::Mutex<()>>>>,
+    /// The communities whose notice-driven read ([`Sealed::refresh_after_notice`]) waits for its turn: a notice that
+    /// finds its community here is served by that read.
+    queued: Mutex<HashSet<CommunityId>>,
     connection: std::sync::atomic::AtomicU64,
     /// The command memory of this client (Task 30): kept beside the pins, and gone with them at sign-out.
     memory: Arc<Mutex<super::memory::CommandMemory>>,
@@ -372,6 +375,7 @@ impl Sealed {
             generation: std::sync::atomic::AtomicU64::new(1),
             held: Mutex::default(),
             reads: Mutex::default(),
+            queued: Mutex::default(),
             connection: std::sync::atomic::AtomicU64::new(0),
             memory: Arc::default(),
         })
@@ -472,6 +476,27 @@ impl Sealed {
     pub async fn refresh(&self, community: CommunityId) -> Result<(), Refusal> {
         let gate = lock(&self.reads).entry(community).or_default().clone();
         let _one_at_a_time = gate.lock().await;
+        self.read(community).await
+    }
+
+    /// [`Sealed::refresh`] for a notice (op 54), coalesced: while a notice's read of `community` still waits for its turn,
+    /// a later notice adds no read (the waiting one starts after it and sees its change). Once a read has its turn, the
+    /// next notice queues one more. So a storm of notices costs at most one read running and one waiting.
+    pub async fn refresh_after_notice(&self, community: CommunityId) -> Result<(), Refusal> {
+        /// Takes the community off the queue when the read gets its turn, or when the wait is dropped before it.
+        struct Unqueue<'a>(&'a Mutex<HashSet<CommunityId>>, CommunityId);
+        impl Drop for Unqueue<'_> {
+            fn drop(&mut self) {
+                lock(self.0).remove(&self.1);
+            }
+        }
+        if !lock(&self.queued).insert(community) {
+            return Ok(());
+        }
+        let unqueue = Unqueue(&self.queued, community);
+        let gate = lock(&self.reads).entry(community).or_default().clone();
+        let _one_at_a_time = gate.lock().await;
+        drop(unqueue);
         self.read(community).await
     }
 

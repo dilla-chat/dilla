@@ -1,0 +1,367 @@
+{
+  "name": "messages/wide-table-log",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "ada",
+  "route": "/c/{midgard}/{midgard/general}",
+  "clock": 1794481738,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      },
+      {
+        "id": "dillabot",
+        "display": "Dilla Bot",
+        "bot": true
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn",
+          "dillabot"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          },
+          {
+            "id": "afk",
+            "kind": "voice",
+            "name": "AFK",
+            "system": true,
+            "position": 1073741824
+          }
+        ],
+        "bot": {
+          "capabilities": [
+            "polls"
+          ],
+          "botChannels": [
+            "general"
+          ]
+        }
+      }
+    ],
+    "messages": [
+      {
+        "key": "f00",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794477730,
+        "body": "earlier message 1"
+      },
+      {
+        "key": "f01",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794477790,
+        "body": "earlier message 2"
+      },
+      {
+        "key": "f02",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794477850,
+        "body": "earlier message 3"
+      },
+      {
+        "key": "f03",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794477910,
+        "body": "earlier message 4"
+      },
+      {
+        "key": "f04",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794477970,
+        "body": "earlier message 5"
+      },
+      {
+        "key": "f05",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794478030,
+        "body": "earlier message 6"
+      },
+      {
+        "key": "f06",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794478090,
+        "body": "earlier message 7"
+      },
+      {
+        "key": "f07",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794478150,
+        "body": "earlier message 8"
+      },
+      {
+        "key": "f08",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794478210,
+        "body": "earlier message 9"
+      },
+      {
+        "key": "f09",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794478270,
+        "body": "earlier message 10"
+      },
+      {
+        "key": "f10",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794478330,
+        "body": "earlier message 11"
+      },
+      {
+        "key": "f11",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794478390,
+        "body": "earlier message 12"
+      },
+      {
+        "key": "f12",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794478450,
+        "body": "earlier message 13"
+      },
+      {
+        "key": "f13",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794478510,
+        "body": "earlier message 14"
+      },
+      {
+        "key": "f14",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794478570,
+        "body": "earlier message 15"
+      },
+      {
+        "key": "f15",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794478630,
+        "body": "earlier message 16"
+      },
+      {
+        "key": "f16",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794478690,
+        "body": "earlier message 17"
+      },
+      {
+        "key": "f17",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794478750,
+        "body": "earlier message 18"
+      },
+      {
+        "key": "f18",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794478810,
+        "body": "earlier message 19"
+      },
+      {
+        "key": "f19",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794478870,
+        "body": "earlier message 20"
+      },
+      {
+        "key": "f20",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794478930,
+        "body": "earlier message 21"
+      },
+      {
+        "key": "f21",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794478990,
+        "body": "earlier message 22"
+      },
+      {
+        "key": "f22",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794479050,
+        "body": "earlier message 23"
+      },
+      {
+        "key": "f23",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794479110,
+        "body": "earlier message 24"
+      },
+      {
+        "key": "f24",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794479170,
+        "body": "earlier message 25"
+      },
+      {
+        "key": "f25",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794479230,
+        "body": "earlier message 26"
+      },
+      {
+        "key": "f26",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794479290,
+        "body": "earlier message 27"
+      },
+      {
+        "key": "f27",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794479350,
+        "body": "earlier message 28"
+      },
+      {
+        "key": "f28",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794479410,
+        "body": "earlier message 29"
+      },
+      {
+        "key": "f29",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794479470,
+        "body": "earlier message 30"
+      },
+      {
+        "key": "f30",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794479530,
+        "body": "earlier message 31"
+      },
+      {
+        "key": "f31",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794479590,
+        "body": "earlier message 32"
+      },
+      {
+        "key": "f32",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794479650,
+        "body": "earlier message 33"
+      },
+      {
+        "key": "f33",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794479710,
+        "body": "earlier message 34"
+      },
+      {
+        "key": "f34",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794479770,
+        "body": "earlier message 35"
+      },
+      {
+        "key": "f35",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794479830,
+        "body": "earlier message 36"
+      },
+      {
+        "key": "f36",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794479890,
+        "body": "earlier message 37"
+      },
+      {
+        "key": "f37",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794479950,
+        "body": "earlier message 38"
+      },
+      {
+        "key": "f38",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794480010,
+        "body": "earlier message 39"
+      },
+      {
+        "key": "f39",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794480070,
+        "body": "earlier message 40"
+      },
+      {
+        "key": "m1",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794481730,
+        "body": "a table wider than the column\n| first | second | third |\n|---|---|---|\n| xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx | xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx | [docs](https://docs.example/) xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx |\nafter the table"
+      },
+      {
+        "key": "m2",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481735,
+        "body": "a table that fits\n| a | b |\n|---|---|\n| 1 | 2 |"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "do": "settle"
+    }
+  ]
+}

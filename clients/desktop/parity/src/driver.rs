@@ -312,6 +312,12 @@ impl Driver {
         self.expect_ok(&format!("click {id}"));
     }
 
+    /// Clicks the point (`x`, `y`), logical px: a control that has no element id, placed by its accessibility bounds (a
+    /// select's field or option).
+    pub fn click_at(&mut self, x: f32, y: f32) {
+        self.expect_ok(&format!("click-at {x} {y}"));
+    }
+
     /// Attaches a file of `bytes` bytes named `name` to the open conversation's composer (the tray's card and the toast a
     /// file over the cap gets): the `attach` step's GPUI side.
     pub fn attach(&mut self, name: &str, bytes: u64) {

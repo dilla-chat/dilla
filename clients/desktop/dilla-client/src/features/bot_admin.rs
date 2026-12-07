@@ -1205,9 +1205,10 @@ impl BotAdmin {
     }
 }
 
-/// After a mark or an unmark: the community's catalog and Bot channels again (the sealed path's read publishes them,
-/// and Task 21's catalog verdict with them). A failed read keeps what is held; the next op 63 reads again.
-async fn re_read_bot_channels(inner: &Arc<Inner>, community: CommunityId) {
+/// After a mark or an unmark, or a releases change (the instance marks the releases channel): the community's catalog and
+/// Bot channels again (the sealed path's read publishes them, and Task 21's catalog verdict with them). A failed read
+/// keeps what is held; the next op 54 or op 63 reads again.
+pub(crate) async fn re_read_bot_channels(inner: &Arc<Inner>, community: CommunityId) {
     if let Err(r) = crate::features::bot::Bot::of(inner)
         .sync_catalog(community)
         .await

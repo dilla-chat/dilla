@@ -850,6 +850,7 @@ fn role_menu(w: WindowId, view: &RolesView, cx: &mut App) -> Option<AnyElement> 
             items,
         )
         .no_trigger(None)
+        .priority(dilla_desktop_ui::components::POPOVER_PRIORITY)
         .open(true)
         .at(at)
         .on_open_change(move |open, _w, cx| {

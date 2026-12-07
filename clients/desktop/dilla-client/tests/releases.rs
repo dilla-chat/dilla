@@ -16,6 +16,7 @@ use dilla_client::state::channels::ChannelGroupState;
 use dilla_client::state::{
     AppState, ChannelId, CommunityId, TimelineItem, TimelineItemState, UserId,
 };
+use dilla_client::sync::trust::faults::fail_device_list_reads;
 use dilla_client::testing::host::bot::{cap, enable_bot};
 use dilla_client::testing::host::{
     Host, Person, clear_session, community, second_device, sign_up, start, start_bot_host_with,
@@ -602,4 +603,84 @@ async fn a_16000_byte_post_is_shown_and_a_members_4001_is_not() {
     );
     drop(a2);
     let _ = std::fs::remove_dir_all::<PathBuf>(root2);
+}
+
+/// The owner's #releases looked empty until an unrelated commit (fix/releases-bot-channel-sync): a member device's read
+/// of the Bot's signed device list failed (a cold start's rate limit), the trust pass kept the Bot's leaf as read anyway,
+/// and the long posts it held stayed unreadable until an epoch change made the pass read it again.
+///
+/// Here every read of the Bot's list by a member is refused from before its start, and its trust pass's read waits held,
+/// so the posts are stored held. Then that one read fails and the refusals end at once, as a rate-limit window ending
+/// right after it refused the pass. The posts must show with nothing else done (no toggle, no send, no reconnect), by the
+/// first retry of the failed leaf: one minimum backoff step after the only failure, whenever the test gets there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad with its Bot: target/dilla-testhost (-tags dilla_testhost), target/dillabot, dilla-bot-core and the wasi core"]
+async fn a_held_bot_post_shows_once_the_bot_list_reads_again() {
+    let w = world("rel-held", "1.2.0").await;
+    let bot =
+        w.a.state()
+            .borrow()
+            .bot
+            .catalogs
+            .get(&w.c)
+            .and_then(|c| c.bot_user)
+            .expect("the Bot user the owner pinned")
+            .0;
+    let fault = fail_device_list_reads(w.bob.device_id, bot);
+    fault.hold_trust_reads();
+    let b = start(&w.bob).await;
+    // Notes over 4 000 bytes, as the incident's were: only an attested Bot may send them.
+    let long: String = (0..150)
+        .map(|i| format!("- change number {i:04} is in this release\n"))
+        .collect();
+    assert!(long.len() > 4_000);
+    let t = now(&w.host).await;
+    publish(
+        &w.host,
+        &[
+            server("1.2.0", t - 86_400, &long),
+            desktop("0.9.0", t - 2 * 86_400),
+        ],
+    )
+    .await;
+    let channel = turn_on(&w.a, w.c, "releases").await;
+    wait_for(&w.a, WAIT, "the owner's two release posts", |s| {
+        bot_posts(s, channel).len() >= 2
+    })
+    .await;
+    opened(&b, channel).await;
+    let held = |s: &AppState| {
+        s.timelines.get(&channel).map_or(0, |t| {
+            t.items
+                .iter()
+                .filter(|i| i.state == TimelineItemState::CannotRead)
+                .count()
+        })
+    };
+    wait_for(&b, WAIT, "the two release posts held", |s| held(s) >= 2).await;
+    assert!(
+        bot_posts(&b.state().borrow(), channel).is_empty(),
+        "nothing shows while the Bot's list cannot be read"
+    );
+    assert!(
+        fault.trust_read_waiting(WAIT).await,
+        "a trust pass of the member waits on the Bot's list"
+    );
+    assert_eq!(fault.trust_failures(), 0, "no trust read failed yet");
+
+    fault.fail_held_then_lift();
+    assert!(
+        fault.trust_pass_failed(WAIT).await,
+        "the member's trust read of the Bot's list failed"
+    );
+    let s = wait_for(&b, WAIT, "the two release posts", |s| {
+        bot_posts(s, channel).len() >= 2
+    })
+    .await;
+    assert_eq!(held(&s), 0, "{:?}", rows(&s, channel));
+    assert_eq!(
+        fault.trust_failures(),
+        1,
+        "released by the first retry after the only failed read"
+    );
 }

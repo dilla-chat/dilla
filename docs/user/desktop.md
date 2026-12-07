@@ -60,6 +60,8 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
   host is shown as `xn--...`. Right-click a link (or press the menu key or Shift+F10 on it) for **Open link** and
   **Copy link**. From a message, Tab reaches its links and Enter opens one. A code block's **Copy** copies the code and
   says **Copied** for a moment.
+- A table wider than the message scrolls sideways: Shift+wheel, a sideways swipe, the arrow keys or the thin scrollbar
+  under it. The mouse wheel over a table scrolls the conversation, as anywhere else.
 - **Load earlier** at the top of a channel or a direct message fetches older messages (a long thread's pane has it too). A search result older
   than what is shown jumps to it.
 - A channel row's menu (right-click or Shift+F10) sets how it notifies you (default, all messages, mentions or nothing) and has

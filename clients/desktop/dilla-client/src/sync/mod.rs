@@ -331,11 +331,15 @@ struct St {
     volunteer: HashMap<Gid, AbortHandle>,
     cursor_timer: HashMap<Gid, AbortHandle>,
     timers: Vec<AbortHandle>,
+    /// The trust pass armed for the earliest failed leaf's retry ([`Engine::arm_trust_retry`]), and when it runs.
+    trust_retry: Option<(Instant, AbortHandle)>,
     join_all: JoinAllState,
 }
 
 /// The sync engine of one client.
 pub struct Engine {
+    /// This engine, for the timers a `&self` method arms ([`Engine::arm_trust_retry`]).
+    me: std::sync::Weak<Engine>,
     core: CoreHandle,
     api: Arc<Api>,
     lanes: Arc<Lanes>,
@@ -379,7 +383,8 @@ impl Engine {
         hooks: Arc<dyn SyncHooks>,
         instance: InstanceInfo,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
+            me: me.clone(),
             core,
             api,
             lanes: Arc::default(),
@@ -435,6 +440,9 @@ impl Engine {
             t.abort();
         }
         if let Some(t) = st.join_all.retry.take() {
+            t.abort();
+        }
+        if let Some((_, t)) = st.trust_retry.take() {
             t.abort();
         }
     }
@@ -2763,7 +2771,72 @@ impl Engine {
     /// The controller's `refreshTrust`: reads the signed device lists of the leaves the core cannot judge yet, and
     /// releases the rows they held.
     pub async fn refresh_trust(&self) {
-        trust::refresh(self, now_s()).await;
+        let due = trust::refresh(self, now_s()).await;
+        self.arm_trust_retry(due);
+    }
+
+    /// A leaf whose read or ingest failed is tried again once its backoff is due (`trust::TrustMemory::failed`): one
+    /// timer, for the earliest such leaf, runs another pass then; that pass arms the next. Nothing is armed once every
+    /// leaf read succeeded, or after [`Engine::stop`] (which cancels the timer).
+    ///
+    /// The compare (the earliest due time is kept), the stop check and the registration happen under one lock of `st`:
+    /// [`Engine::stop`] sets `stopped` before it takes that lock to drain, so either this sees `stopped` and arms
+    /// nothing, or `stop` drains (aborts) the timer registered here.
+    fn arm_trust_retry(&self, due: Option<Instant>) {
+        let Some(due) = due else {
+            return;
+        };
+        let Some(this) = self.me.upgrade() else {
+            return;
+        };
+        let mut st = self.st();
+        if self.stopped() {
+            return;
+        }
+        if let Some((at, t)) = &st.trust_retry
+            && !t.is_finished()
+            && *at <= due
+        {
+            return;
+        }
+        let after = due.saturating_duration_since(Instant::now());
+        let handle = tokio::spawn(this.watched({
+            let e = Arc::clone(&this);
+            async move {
+                tokio::time::sleep(after).await;
+                if e.stopped() {
+                    return;
+                }
+                // This timer has fired: the pass below arms the next one.
+                {
+                    let mut st = e.st();
+                    if st.trust_retry.as_ref().is_some_and(|(at, _)| *at == due) {
+                        st.trust_retry = None;
+                    }
+                }
+                e.refresh_trust().await;
+            }
+        }))
+        .abort_handle();
+        if let Some((_, t)) = st.trust_retry.replace((due, handle)) {
+            t.abort();
+        }
+    }
+
+    /// Tests: when the armed trust retry runs, if one is armed.
+    #[cfg(test)]
+    pub(crate) fn trust_retry_due(&self) -> Option<Instant> {
+        self.st()
+            .trust_retry
+            .as_ref()
+            .filter(|(_, t)| !t.is_finished())
+            .map(|(at, _)| *at)
+    }
+
+    /// Tests: [`Engine::arm_trust_retry`].
+    #[cfg(test)]
+    pub(crate) fn arm_trust_retry_for_test(&self, due: Instant) {
+        self.arm_trust_retry(Some(due));
     }
 
     /// controller.ts `refreshGroupTrust`: forgets which leaves of `g` were already fetched and waits for a trust pass

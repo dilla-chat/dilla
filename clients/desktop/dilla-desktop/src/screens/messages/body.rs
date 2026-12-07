@@ -10,10 +10,7 @@
 //!
 //! Em is drawn upright: the embedded mono family has no italic face.
 
-use gpui::{
-    AnyElement, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement,
-    StatefulInteractiveElement as _, Styled, div, px,
-};
+use gpui::{AnyElement, FontWeight, Hsla, IntoElement, ParentElement, Styled, div, px};
 
 use dilla_desktop_ui::text::{
     Face, MONO_ADVANCE, ascent_descent, chromium_baseline, line, line_height,
@@ -24,7 +21,7 @@ use std::sync::OnceLock;
 
 use super::cache::{Lru, Shared};
 use super::highlight::{TokenKind, highlight_cached};
-use super::links::Acts;
+use super::links::{self, Acts};
 use super::markdown::{Body, Pill};
 use crate::screens::messages::css::len;
 use crate::strings::{t, tf};
@@ -957,19 +954,25 @@ fn layout_table(
         .w(px(b.view))
         .h(px(b.height));
     d.tables += 1;
+    let scrolls = b.width > avail;
     out.push(match d.acts {
-        Some(acts) if b.width > avail => {
+        Some(acts) if scrolls => {
             let heads: Vec<String> = head.iter().map(|c| spoken(c)).collect();
             acts.table_box(k, boxed, heads.join(", "), content)
         }
-        _ if b.width > avail => boxed
-            .id(gpui::ElementId::Name(format!("message-table-{k}").into()))
-            .overflow_x_scroll()
-            .child(content)
-            .into_any_element(),
+        _ if scrolls => boxed.overflow_x_hidden().child(content).into_any_element(),
         _ => boxed.child(content).into_any_element(),
     });
-    b.height
+    if !scrolls {
+        return b.height;
+    }
+    // A table wider than the column has a horizontal scrollbar under it (Jonas 2026-12-07).
+    let bar_top = top.round() + b.height + links::TABLE_BAR_GAP;
+    out.push(match d.acts {
+        Some(acts) => acts.table_bar(k, bar_top, b.view, b.width),
+        None => links::bar(bar_top, b.view, b.width, 0.0, None).into_any_element(),
+    });
+    b.height + links::TABLE_BAR_GAP + links::TABLE_BAR
 }
 
 /// The body as a screen reader reads it: the text with each mention as its pill's label (`@name`), code as written, a
@@ -1727,9 +1730,9 @@ mod tests {
             narrow.view, narrow.width,
             "a table that fits does not scroll"
         );
-        // The whole body, drawn, is as tall as the table and no wider elements are asked of it.
+        // The whole body, drawn, is as tall as the table and its scrollbar, and no wider elements are asked of it.
         let h = layout(&parts(wide), 300.0, color::FG_BODY).height;
-        assert_eq!(h, b.height);
+        assert_eq!(h, b.height + links::TABLE_BAR_GAP + links::TABLE_BAR);
     }
 
     /// The links a body registers when drawn are the ones `links::hrefs` lists, in the same order and number.

@@ -223,6 +223,15 @@ pub fn bot_error(e: &ApiError) -> String {
     }
 }
 
+/// The Edit channel dialog's select choices as Save sends them: the parent, the slow-mode seconds and the history depth,
+/// each `Keep`/`None` while it is the channel's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditChoices {
+    pub parent: Parent,
+    pub slowmode: Option<u32>,
+    pub history: Option<i64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Dialogue {
     None,
@@ -1380,31 +1389,11 @@ impl Body {
         }
         let name = (shown != c.name).then_some(shown);
         let topic = (kind == 0 && topic_text != c.topic).then_some(topic_text);
-        let initial_parent = c
-            .parent_id
-            .filter(|p| {
-                self.state
-                    .channels
-                    .iter()
-                    .any(|x| x.id == *p && x.kind == 2)
-            })
-            .map_or_else(|| "top".to_owned(), |p| p.hex());
-        let parent = if kind == 2 || self.edit_parent == initial_parent {
-            Parent::Keep
-        } else if self.edit_parent == "top" {
-            Parent::Top
-        } else {
-            self.state
-                .channels
-                .iter()
-                .find(|x| x.id.hex() == self.edit_parent)
-                .map_or(Parent::Keep, |x| Parent::Category(x.id))
-        };
-        let slowmode = (kind == 0 && self.edit_slow != c.slowmode.to_string())
-            .then(|| self.edit_slow.parse::<u32>().ok())
-            .flatten();
-        // Part C wave 4: the history setting, when it was offered and moved off the channel's own depth.
-        let history = self.history_change(&c);
+        let EditChoices {
+            parent,
+            slowmode,
+            history,
+        } = self.choices_for(&c);
         // Task 8: the access picker's draft, when it changes anything; one that would hide the channel is held.
         let access = self.access_change(channel);
         if access.is_some() && self.access_hides(channel) {
@@ -1464,6 +1453,47 @@ impl Body {
         })
         .detach();
         cx.notify();
+    }
+
+    /// What the open Edit channel dialog's three selects would save (Category, Slow mode, History for new members), each
+    /// only when it moved off the channel's own value; `None` without an open edit.
+    pub fn edit_choices(&self) -> Option<EditChoices> {
+        let Dialogue::Edit(channel) = self.dialogue else {
+            return None;
+        };
+        Some(self.choices_for(self.state.channel(channel)?))
+    }
+
+    fn choices_for(&self, c: &Channel) -> EditChoices {
+        let initial_parent = c
+            .parent_id
+            .filter(|p| {
+                self.state
+                    .channels
+                    .iter()
+                    .any(|x| x.id == *p && x.kind == 2)
+            })
+            .map_or_else(|| "top".to_owned(), |p| p.hex());
+        let parent = if c.kind == 2 || self.edit_parent == initial_parent {
+            Parent::Keep
+        } else if self.edit_parent == "top" {
+            Parent::Top
+        } else {
+            self.state
+                .channels
+                .iter()
+                .find(|x| x.id.hex() == self.edit_parent)
+                .map_or(Parent::Keep, |x| Parent::Category(x.id))
+        };
+        let slowmode = (c.kind == 0 && self.edit_slow != c.slowmode.to_string())
+            .then(|| self.edit_slow.parse::<u32>().ok())
+            .flatten();
+        EditChoices {
+            parent,
+            slowmode,
+            // Part C wave 4: the history setting, when it was offered and moved off the channel's own depth.
+            history: self.history_change(c),
+        }
     }
 
     /// The history depth to save for `c`: the editor's choice when the setting is offered, the channel's own depth is

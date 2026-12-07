@@ -7,6 +7,8 @@
 //! ```text
 //! element <id>            -> ok <x> <y> <w> <h> | none         (logical pixels, window coordinates)
 //! click <id>              -> ok | err <why>                     (left click at the element's centre)
+//! click-at <x> <y>        -> ok | err <why>                     (left click at a point, logical px: a control without an
+//!                                                                id, placed by its accessibility bounds)
 //! hover <id>              -> ok | err <why>                     (the pointer moves to the element's centre)
 //! type <id> <hex>         -> ok | err <why>                     (click to focus, then the UTF-8 text typed; id `-`: no click)
 //! key <chord>             -> ok | err <why>                     (one keystroke to the focused element: enter, tab, shift-tab,
@@ -1269,6 +1271,13 @@ fn handle(session: &mut Session, line: &str) -> Option<String> {
             None => "none".to_owned(),
         },
         (Some("click"), Some(id), None) => done(session.click(id)),
+        (Some("click-at"), Some(x), Some(y)) => match (x.parse::<f32>(), y.parse::<f32>()) {
+            (Ok(x), Ok(y)) if x.is_finite() && y.is_finite() => {
+                session.click_at(point(px(x), px(y)));
+                "ok".to_owned()
+            }
+            _ => "err bad point".to_owned(),
+        },
         (Some("hover"), Some(id), None) => done(session.hover(id)),
         (Some("advance"), Some(ms), None) => match ms.parse::<u64>() {
             Ok(ms) if ms <= 60_000 => {

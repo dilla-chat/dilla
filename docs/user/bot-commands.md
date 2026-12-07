@@ -44,7 +44,8 @@ shows a **Bot** tag in the channel list, and the Bot is in its member list.
 
 To mark one, open **Server settings → Channels**, choose **edit** on a text channel and turn on **Bot channel**.
 It takes effect at once. You need the permission to manage the server. **Server settings → Bot** lists every Bot
-channel. Turning the switch off removes the Bot from that channel.
+channel. Turning the switch off removes the Bot from that channel. Turning on the **Releases channel** (Server
+settings → Channels) makes its channel a Bot channel by itself, on all your devices.
 
 Commands work in any channel or direct message. What needs a Bot channel is anything the Bot posts: welcome
 messages, scheduled announcements, role panels, polls, the "Music started" card and webhook posts. Pick the Bot

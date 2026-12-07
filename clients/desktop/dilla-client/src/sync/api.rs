@@ -694,6 +694,10 @@ impl Api {
         &self,
         user: &[u8; 16],
     ) -> Result<Option<DeviceListHead>, ApiError> {
+        #[cfg(feature = "testing")]
+        if let Some(e) = super::trust::faults::device_list_read(&self.core, user).await {
+            return Err(e);
+        }
         let reply = self
             .http_call::<r::GetDeviceList>(&[&hex(user)], NoBody, true)
             .await?;

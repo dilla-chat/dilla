@@ -304,7 +304,7 @@ impl RenderOnce for Select {
                         .pt(px(2.0))
                         .child(list),
                 )
-                .with_priority(5),
+                .with_priority(super::POPOVER_PRIORITY),
             );
         }
 

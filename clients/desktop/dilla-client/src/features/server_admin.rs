@@ -1469,6 +1469,9 @@ impl ServerAdmin {
             ])
             .encode();
             request::<r::PutReleases>(&inner, &[&id_hex(community)], Some(body), &[204]).await?;
+            // The instance marked the channel as a Bot channel (on; off leaves the mark): the Bot catalog's list is read
+            // again, so Edit channel shows the mark at once. Only a read; a failure is logged there and the setting stands.
+            crate::features::bot_admin::re_read_bot_channels(&inner, community).await;
             // The instance sends op 54 too; reading here makes the answer's state current (and opens the channel).
             let settings = reload_releases(&inner, community).await?;
             let Some(channel) = settings.channel.filter(|_| on && settings.enabled) else {

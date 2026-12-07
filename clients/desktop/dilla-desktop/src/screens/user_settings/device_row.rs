@@ -259,6 +259,7 @@ impl RenderOnce for DeviceRow {
                 menu.items.clone(),
             )
             .no_trigger(Some(&focus))
+            .priority(dilla_desktop_ui::components::POPOVER_PRIORITY)
             .open(open)
             .on_select(move |id, window, cx| on_select(id, window, cx))
             .on_open_change(move |open, _, cx| close(open, None, cx));

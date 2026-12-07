@@ -415,6 +415,28 @@ impl SyncHooks for Hooks {
                 .await;
                 Ok::<(), ClientError>(())
             }));
+            // op 54 also says the Bot channels changed (a releases turn-on marks its channel): the Bot catalog of the named
+            // community is read again when it has a Bot, coalesced so a storm of notices adds one read. A community without
+            // a Bot (or whose catalog was not read yet: the ready read covers it) is not read.
+            let community = crate::state::CommunityId(community);
+            let has_bot = inner
+                .snapshot()
+                .bot
+                .catalogs
+                .get(&community)
+                .is_some_and(|k| k.status.state != crate::state::bot::BotStatusState::Absent);
+            if has_bot {
+                let reading = inner.clone();
+                drop(inner.spawn(async move {
+                    if let Err(r) = crate::features::bot::Bot::of(&reading)
+                        .sync_catalog_after_notice(community)
+                        .await
+                    {
+                        log::warn!("bot: the Bot catalog read after op 54 failed: {}", r.code);
+                    }
+                    Ok::<(), ClientError>(())
+                }));
+            }
         }
     }
     fn area_frame(&self, area: Area, frame: Frame) {
