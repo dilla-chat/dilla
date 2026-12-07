@@ -649,15 +649,15 @@ func TestTheDailyVolumeLimitHolds(t *testing.T) {
 	x.Clk.Advance(time.Minute)
 	x.commit(x.group, 7, joiners...)
 	rows := x.requests()
-	// A share stores a part of n bytes and reports done with a size of its own choosing (Task 21):
-	// only the bytes the instance stored count, never the reported ones.
-	share := func(rid id.ID, n int, reported uint64) {
+	// A share stores part and reports done with a size of its own choosing (Task 21): only the bytes
+	// the instance stored count, never the reported ones.
+	share := func(rid id.ID, part []byte, reported uint64) {
 		t.Helper()
 		if status, body := x.claim(rid, samTok); status != http.StatusOK {
 			t.Fatalf("claim = %d (%x)", status, body)
 		}
-		if status, body := x.putHistoryPart(x.ch, rid, samTok, randomPart(t, n)); status != http.StatusCreated {
-			t.Fatalf("history part = %d (%s)", status, x.ErrCode(body))
+		if status, body := x.putHistoryPart(x.ch, rid, samTok, part); status != http.StatusCreated {
+			t.Fatalf("history part = %d (%x)", status, body)
 		}
 		if status, _ := x.Do(http.MethodPost, requestPath(rid, "done"), samTok, []any{reported}); status != http.StatusNoContent {
 			t.Fatalf("done = %d", status)
@@ -665,7 +665,7 @@ func TestTheDailyVolumeLimitHolds(t *testing.T) {
 	}
 	// The bytes: 1000 stored in one share fill the day, whatever the claimant reported.
 	start := x.Clk.Now()
-	share(rows[0].RequestID, 1000, 1)
+	share(rows[0].RequestID, randomPart(t, 1000), 1)
 	x.Clk.Advance(time.Hour)
 	status, body := x.claim(rows[1].RequestID, samTok)
 	if status != http.StatusTooManyRequests || x.ErrCode(body) != "E_RATE_LIMITED" {
@@ -679,12 +679,14 @@ func TestTheDailyVolumeLimitHolds(t *testing.T) {
 		t.Fatalf("the owner's claim = %d, want 200", status)
 	}
 	// A day after the first share, sam shares again, reporting far more than the day's volume, which
-	// spends nothing; the count of shares then holds at three.
+	// spends nothing; the count of shares then holds at three. The one-byte parts differ by
+	// construction: equal bytes would be a re-PUT of a stored part (200, not 201), which random single
+	// bytes were about one run in eighty-five.
 	x.Clk.Advance(start.Add(24 * time.Hour).Sub(x.Clk.Now()))
-	share(rows[2].RequestID, 1, 1<<40)
-	share(rows[3].RequestID, 1, 1<<40)
+	share(rows[2].RequestID, []byte{2}, 1<<40)
+	share(rows[3].RequestID, []byte{3}, 1<<40)
 	x.Clk.Advance(time.Minute)
-	share(rows[4].RequestID, 1, 0)
+	share(rows[4].RequestID, []byte{4}, 0)
 	_, d, _ := x.member("eva")
 	x.Clk.Advance(time.Minute)
 	x.commit(x.group, 8, d)

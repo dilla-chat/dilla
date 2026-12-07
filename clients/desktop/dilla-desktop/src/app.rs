@@ -66,6 +66,9 @@ pub struct Launch {
     pub after_signup: bool,
     /// The sign-up's backup codes on their way to the done step, when a sign-up's window hands its client over.
     pub signup_codes: SignupCodes,
+    /// The handed-over client's factor was just set up on the forced screen (`ForcedEvent::Completed`): the workspace
+    /// window goes on to the shell, whatever phase the client still shows.
+    pub factor_done: bool,
     #[cfg(feature = "automation")]
     pub fixture: Option<crate::fixture::Fixture>,
 }
@@ -89,6 +92,7 @@ impl Launch {
             handoff: None,
             after_signup: false,
             signup_codes: SignupCodes::default(),
+            factor_done: false,
             #[cfg(feature = "automation")]
             fixture: None,
         }
@@ -107,6 +111,7 @@ impl Launch {
             handoff: None,
             after_signup: false,
             signup_codes: SignupCodes::default(),
+            factor_done: false,
             #[cfg(feature = "automation")]
             fixture: None,
         }
@@ -202,6 +207,12 @@ pub struct AppView {
     after_signup: bool,
     /// The backup codes the sign-up's factor step was given, held (zeroizing) until its done step shows them.
     signup_codes: Option<BackupCodes>,
+    /// The forced screen's set-up just completed (`ForcedEvent::Completed`), for the shell it hands the client to. The
+    /// client's own read of the factor is still out then: its phase shows `FactorSetup` for a while, then `Loading`, and
+    /// may reach `Ready` before the shell looks at it. Neither is the shell's to read as "owed again" or "ready from the
+    /// start": a kept sign-up join is looked for whatever the phase, and `FactorSetup` sends the shell back to the forced
+    /// screen only once the client has left it.
+    factor_done: bool,
     shell: Option<Entity<ShellView>>,
     /// The shell's way to the user settings (`ShellView`'s `OpenSettings`): the host opens over it.
     shell_sub: Option<Subscription>,
@@ -219,6 +230,9 @@ pub struct AppView {
     forget_note: Option<String>,
     /// Package 10d: the failure splash's reset confirmation is open.
     boot_confirming: bool,
+    /// Tests: the next shell waits for its client's ready before it looks at it ([`AppView::hold_shell_until_ready`]).
+    #[cfg(feature = "test-hooks")]
+    hold_shell: bool,
 }
 
 impl AppView {
@@ -232,6 +246,7 @@ impl AppView {
             bounds_sub: None,
             after_signup: false,
             signup_codes: None,
+            factor_done: false,
             shell: None,
             shell_sub: None,
             root_focus: cx.focus_handle(),
@@ -255,6 +270,8 @@ impl AppView {
             _subscriptions: Vec::new(),
             forget_note: None,
             boot_confirming: false,
+            #[cfg(feature = "test-hooks")]
+            hold_shell: false,
         };
         if this.launch.shipping {
             this.keep_bounds(window, cx);
@@ -423,11 +440,15 @@ impl AppView {
         if let Some(client) = this.launch.handoff.take() {
             this.after_signup = std::mem::take(&mut this.launch.after_signup);
             this.signup_codes = this.launch.signup_codes.take();
+            this.factor_done = std::mem::take(&mut this.launch.factor_done);
             // Task 26: the factor area follows the client into the workspace window.
             crate::screens::factor::register_window_client(&client, window, cx);
             // A client that still owes its factor shows the factor step first, as `started` does: for a new account
             // that is the sign-up's step 4 (`after_signup` is kept for it, and the shell after it finishes the join).
-            if client.state().borrow().account.phase == AccountPhase::FactorSetup {
+            // A factor the forced screen just set up is not owed: the client's read of it may still be out.
+            if client.state().borrow().account.phase == AccountPhase::FactorSetup
+                && !this.factor_done
+            {
                 this.show_factor(client, window, cx);
             } else {
                 this.show_shell(client, window, cx);
@@ -1019,6 +1040,7 @@ impl AppView {
         let mut launch = self.launch.clone();
         launch.handoff = Some(client);
         launch.after_signup = std::mem::take(&mut self.after_signup);
+        launch.factor_done = std::mem::take(&mut self.factor_done);
         // The codes ride in the launch; this window keeps a handle on the same holder, so a window that does not open
         // (the launch dropped with it) hands them back instead of losing them.
         let codes = SignupCodes::new(self.signup_codes.take());
@@ -1074,6 +1096,7 @@ impl AppView {
                     if let Some(codes) = view.update(cx, |v, _| v.take_codes()) {
                         this.signup_codes = Some(codes);
                     }
+                    this.factor_done = true;
                     let client = held.clone();
                     if this.launch.shipping && this.screen.mode().is_compact() {
                         this.open_workspace(client, window, cx);
@@ -1286,6 +1309,14 @@ impl AppView {
         .detach();
     }
 
+    /// Tests: the next shell this window shows waits (blocking this thread, at most 30 s) until its client is ready
+    /// before it reads the client's phase: a window slow to draw its shell while the instance answers at once (a loaded
+    /// machine), deterministically.
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_shell_until_ready(&mut self) {
+        self.hold_shell = true;
+    }
+
     /// Tests: the failure splash's reset, confirmed (Package 10d).
     #[cfg(feature = "test-hooks")]
     pub fn confirm_boot_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1470,6 +1501,7 @@ impl AppView {
 
     // ROUTE: the shell, for a running client.
     fn show_shell(&mut self, client: Rc<Client>, window: &mut Window, cx: &mut Context<Self>) {
+        let factor_done = std::mem::take(&mut self.factor_done);
         let mut states = client.state();
         let first = states.borrow_and_update().clone();
         crate::density::follow(window, &first, cx);
@@ -1482,6 +1514,9 @@ impl AppView {
         let weak = shell.downgrade();
         // Held weakly: a Forget or a sign-out releases the client while this loop waits (integration 3, step 0 item 1).
         let factor_client = Rc::downgrade(&client);
+        // A factor just set up: the client's `FactorSetup` is its read of the factor still out, not a factor owed, until
+        // the phase has left it once.
+        let mut settling = factor_done;
         cx.spawn_in(window, async move |this, cx| {
             while states.changed().await.is_ok() {
                 let next = states.borrow_and_update().clone();
@@ -1495,7 +1530,8 @@ impl AppView {
                     break;
                 }
                 // Task 26: a renewal or a refusal found a factor owed: the forced screen.
-                if next.account.phase == dilla_client::state::AccountPhase::FactorSetup {
+                settling &= next.account.phase == AccountPhase::FactorSetup;
+                if next.account.phase == AccountPhase::FactorSetup && !settling {
                     if let Some(client) = factor_client.upgrade() {
                         let _ = this
                             .update_in(cx, |this, window, cx| this.show_factor(client, window, cx));
@@ -1561,11 +1597,22 @@ impl AppView {
         if !after_signup && let Some(invite) = self.launch.invite.take() {
             crate::screens::create::open_join_in(window, Some(invite), cx);
         }
+        #[cfg(feature = "test-hooks")]
+        if std::mem::take(&mut self.hold_shell) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while client.state().borrow().account.phase != AccountPhase::Ready
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
         let starts_ready = client.state().borrow().account.phase == AccountPhase::Ready;
-        if after_signup || !starts_ready {
+        if after_signup || factor_done || !starts_ready {
             // A new account, or any client that starts before it is ready (the app closed at the factor step and opened
             // again): once its factor is in place (Task 26's screens) it is ready, and if a sign-up's join is kept in the
             // store, the invite's server is joined (a refused join is the result, not a failure) and the done step shows.
+            // A factor the forced screen just set up looks too, whatever the phase says by now: the client's read of the
+            // factor and its ready race this shell, and a client that is already ready still owes the kept join.
             let mut ready = client.state();
             // Held weakly while it waits: a Forget or a sign-out meanwhile releases the client (step 0 item 1).
             let held = Rc::downgrade(&client);
