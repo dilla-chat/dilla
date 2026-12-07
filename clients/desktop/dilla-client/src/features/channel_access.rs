@@ -882,8 +882,15 @@ mod tests {
         let draft = draft_of(&view);
         let plan = save_plan(CH, &rows, EVERYONE, &AccessDraft::default());
         let out = format!("{view:?} {:?} {draft:?} {plan:?}", view.access);
-        for leak in ["crew", "Kim", "0808", "0303"] {
+        for leak in ["crew", "Kim"] {
             assert!(!out.contains(leak), "{leak} in {out}");
+        }
+        // An id in either form it could print in: hex, or the byte array's own Debug.
+        for id in [CREW, MODS, EVERYONE, KIM.0, ME.0, CH.0] {
+            let hex: String = id.iter().map(|b| format!("{b:02x}")).collect();
+            for leak in [hex, format!("{id:?}")] {
+                assert!(!out.contains(&leak), "an id in the Debug output");
+            }
         }
     }
 }
