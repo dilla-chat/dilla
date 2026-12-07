@@ -2645,6 +2645,29 @@ fn a_shared_history_entry_of_16000_from_the_bot_is_imported() {
     assert_eq!(shown[1].1, long);
 }
 
+/// A shared row carries no credential, so its sender's kind is the instance's attestation of the
+/// account: the Bot's shared post shows as the Bot's (releases plan, Task 21: a newcomer's past
+/// releases posts), a member's as a member's, and a sender with none held shows no kind.
+#[test]
+fn a_shared_post_shows_its_senders_attested_kind() {
+    let kinds = |peer: RawPeer, kind: Option<u8>| {
+        let mut s = joined_with(peer, &[said(0)], kind);
+        let b = s.build(&[GROUP]);
+        s.send(&b);
+        let prints = s.prints(&s.posts);
+        assert_eq!(s.import(&b, &[(GROUP, prints)]), (1, 0, vec![]));
+        s.joiner
+            .timeline(&GROUP)
+            .into_iter()
+            .filter(|r| r.reason != GAP)
+            .map(|r| (r.provenance, r.sender_kind))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(RawPeer::new_bot(0xe5, 0xe6), Some(1)), [(2, Some(1))]);
+    assert_eq!(kinds(RawPeer::new(0xe5, 0xe6), Some(0)), [(2, Some(0))]);
+    assert_eq!(kinds(RawPeer::new(0xe5, 0xe6), None), [(2, None)]);
+}
+
 /// A joiner that holds no attestation for the Bot yet keeps its verified long post waiting, then
 /// shows it as shared history once the attestation arrives, and the gap closes.
 #[test]

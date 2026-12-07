@@ -1238,6 +1238,19 @@ fn view_of(
     let thread =
         (r.ty == Some(0) && r.thread_id.is_none() && r.msg_id.is_some() && r.thread_count > 0)
             .then(|| (r.thread_count as u64, r.thread_last.unwrap_or(0) as u64));
+    // A restored or shared row carries no credential: its sender's kind is the instance's
+    // attestation of the account when one is held (as for its body limit, protocol/04 § Envelope
+    // limits), so the Bot's shared post shows as the Bot's. A live row keeps its credential's kind.
+    let sender_kind = match (r.sender_kind, r.sender_user.as_deref()) {
+        (Some(kind), _) => Some(kind as u64),
+        (None, Some(user)) if r.provenance != 0 && r.status == STATUS_OK => {
+            match <[u8; 16]>::try_from(user) {
+                Ok(user) => super::account_kind::attested_kind(c, &user)?.map(u64::from),
+                Err(_) => None,
+            }
+        }
+        _ => None,
+    };
     Ok(wire::TimelineView {
         seq: r.seq as u64,
         epoch: r.epoch as u64,
@@ -1246,7 +1259,7 @@ fn view_of(
         reason: r.reason,
         sender_user: r.sender_user,
         sender_device: r.sender_device,
-        sender_kind: r.sender_kind.map(|v| v as u64),
+        sender_kind,
         sender_tier: r.sender_tier.map(|v| v as u64),
         msg_id: r.msg_id.map(|m| m.to_vec()),
         ty: r.ty.map(|v| v as u64),
