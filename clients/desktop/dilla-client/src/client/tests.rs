@@ -1522,6 +1522,11 @@ fn waited_reaches_the_spawned_task() {
     let spawn = || client.spawn(async { Ok(waited_now()) });
     let inner = || client.inner.spawn(async { Ok(waited_now()) });
     let holding = || client.inner.spawn_holding((), async { Ok(waited_now()) });
+    // #238 fix round 2: a send's task (Client::send_text spawns the same way) answers after the snapshot showing it;
+    // the dialog's deadline still reaches it.
+    let send = || client.inner.spawn_send(async { Ok(waited_now()) });
+    assert!(seen(waited(send)), "Inner::spawn_send inside");
+    assert!(!seen(send()), "Inner::spawn_send outside");
     assert!(seen(waited(spawn)), "Client::spawn inside");
     assert!(seen(waited(inner)), "Inner::spawn inside");
     assert!(seen(waited(holding)), "Inner::spawn_holding inside");

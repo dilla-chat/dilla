@@ -951,25 +951,24 @@ impl Client {
     }
 
     /// Queues `text` as a post in `channel` (opening the channel's text group first: a Welcome, a join, or a new group).
-    /// Answers the message id once the post is in the outbox and the published timeline shows it ([`send_task`]); the
-    /// timeline shows it pending until the instance stored it.
+    /// Answers the message id once the post is in the outbox and the published timeline shows it ([`spawn_send_on`]);
+    /// the timeline shows it pending until the instance stored it.
     pub fn send_text(
         &self,
         channel: ChannelId,
         text: String,
     ) -> oneshot::Receiver<Result<MessageId, ClientError>> {
         let inner = self.inner.clone();
-        let (tx, rx) = oneshot::channel();
         let Some(rt) = &self.runtime else {
+            let (tx, rx) = oneshot::channel();
             let _ = tx.send(Err(ClientError::Stopped));
             return rx;
         };
-        rt.spawn(send_task(self.inner.updates.clone(), tx, async move {
+        spawn_send_on(rt.handle(), self.inner.updates.clone(), async move {
             let g = inner.open(channel).await?;
             let msg = inner.engine.send_text(g, text).await?;
             Ok(MessageId(msg))
-        }));
-        rx
+        })
     }
 
     /// Opens `channel`'s text group (join or register), so its timeline is kept.
@@ -1355,14 +1354,13 @@ impl Inner {
         rx.await.unwrap_or(Err(ClientError::Stopped))
     }
 
-    /// [`Inner::spawn`] for a send: `f` queues it and answers, and the answer comes once it is shown ([`send_task`]).
+    /// [`Inner::spawn`] for a send: `f` queues it and answers, and the answer comes once it is shown
+    /// ([`spawn_send_on`]).
     pub(crate) fn spawn_send<T: Send + 'static>(
         &self,
         f: impl std::future::Future<Output = Result<T, ClientError>> + Send + 'static,
     ) -> oneshot::Receiver<Result<T, ClientError>> {
-        let (tx, rx) = oneshot::channel();
-        self.runtime.spawn(send_task(self.updates.clone(), tx, f));
-        rx
+        spawn_send_on(&self.runtime, self.updates.clone(), f)
     }
 
     /// Reads `group`'s badges again (a marker moved).
@@ -1718,23 +1716,32 @@ fn refusal_recorded(code: &str) {
     let _ = REFUSAL_RECORDED.try_with(|r| *r.borrow_mut() = Some(code));
 }
 
-/// An action's answer, also when it unwinds: then [`ClientError::Stopped`], never a dropped oneshot. The unwind is also
-/// reported to the publisher ([`Update::Panicked`]): a core call on a poisoned core is the publisher's `Failed`
-/// already, and any other panic means engine code stopped half way (a lane, a timer, an outbox row), so the client fails
-/// as for a poisoned core instead of carrying on as if nothing happened.
-/// The task of a send ([`Client::send_text`], [`Inner::spawn_send`]). `f` queues the send (the engine puts it in the
+/// Spawns a send on `rt` ([`Client::send_text`], [`Inner::spawn_send`]). `f` queues the send (the engine puts it in the
 /// outbox and tells the publisher its group changed, [`SyncHooks::group_changed`]) and answers. A queued send answers
 /// once the publisher published the snapshot after that re-read (asked after it, on the same channel): a caller reading
 /// the state after the answer sees its pending post or action (#238: the sender's own post was missing from its
 /// timeline while its publisher was busy). The send was queued whatever happens next, so a wait cut short (the client
 /// shut its runtime down and the task is dropped, or the publisher stopped) still answers what `f` answered, never
-/// [`ClientError::Stopped`].
+/// [`ClientError::Stopped`]. `f` is scoped here, on the caller's thread, so a send made inside [`waited`] keeps the
+/// dialog's deadline ([`dialog_scoped`]).
+fn spawn_send_on<T: Send + 'static>(
+    rt: &tokio::runtime::Handle,
+    updates: mpsc::UnboundedSender<Update>,
+    f: impl std::future::Future<Output = Result<T, ClientError>> + Send + 'static,
+) -> oneshot::Receiver<Result<T, ClientError>> {
+    let (tx, rx) = oneshot::channel();
+    let f = dialog_scoped(f);
+    rt.spawn(send_task(updates, tx, f));
+    rx
+}
+
+/// [`spawn_send_on`]'s task.
 async fn send_task<T>(
     updates: mpsc::UnboundedSender<Update>,
     tx: oneshot::Sender<Result<T, ClientError>>,
     f: impl std::future::Future<Output = Result<T, ClientError>>,
 ) {
-    let answer = guarded(dialog_scoped(f), &updates).await;
+    let answer = guarded(f, &updates).await;
     let queued = answer.is_ok();
     let answer = AnswerOnDrop {
         tx: Some(tx),
@@ -1769,6 +1776,10 @@ impl<T> Drop for AnswerOnDrop<T> {
     }
 }
 
+/// An action's answer, also when it unwinds: then [`ClientError::Stopped`], never a dropped oneshot. The unwind is also
+/// reported to the publisher ([`Update::Panicked`]): a core call on a poisoned core is the publisher's `Failed`
+/// already, and any other panic means engine code stopped half way (a lane, a timer, an outbox row), so the client fails
+/// as for a poisoned core instead of carrying on as if nothing happened.
 async fn guarded<T>(
     f: impl std::future::Future<Output = Result<T, ClientError>>,
     updates: &mpsc::UnboundedSender<Update>,
