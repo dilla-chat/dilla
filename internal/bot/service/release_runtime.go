@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 
 	"github.com/dilla-chat/dilla/internal/bot/native"
@@ -22,8 +23,11 @@ var ErrReleaseNotAccepted = errors.New("release post was not accepted")
 type ReleaseSendRequest struct {
 	OperationID, Channel id.ID
 	// Text is already defanged and fitted. ReplyTo is the message the post answers, or nil.
-	Text        string
-	ReplyTo     *id.ID
+	Text    string
+	ReplyTo *id.ID
+	// Attempt is how many attempts the server closed without accepting: 0 is the first, and attempt n > 0 names attempt
+	// n-1 as its predecessor.
+	Attempt     uint32
 	OriginalNow uint64
 }
 
@@ -46,11 +50,21 @@ type ReleaseSender struct {
 	Community   id.ID
 }
 
-// releaseAttemptID is the one attempt of an operation: a repeat of the operation is a repeat of this attempt.
-func releaseAttemptID(operation id.ID) id.ID {
+// releaseAttemptID is the operation's attempt n (0 when omitted): a repeat of the operation is a repeat of its current
+// attempt, and a successor n >= 1 is the attempt that follows one the server closed. Attempt 0 hashes the v1 domain; a
+// successor hashes the v2 domain, the operation and n as a big-endian uint32 (the welcome worker's scheme).
+func releaseAttemptID(operation id.ID, n ...uint32) id.ID {
 	h := sha256.Sum256(append([]byte("dilla.bot.release.attempt.v1\x00"), operation[:]...))
+	if len(n) > 0 && n[0] > 0 {
+		var counter [4]byte
+		binary.BigEndian.PutUint32(counter[:], n[0])
+		h = sha256.Sum256(append(append([]byte("dilla.bot.release.attempt.v2\x00"), operation[:]...), counter[:]...))
+	}
 	var out id.ID
 	copy(out[:], h[:id.Size])
+	if out.IsZero() {
+		out[15] = 1
+	}
 	return out
 }
 
@@ -98,8 +112,13 @@ func (s ReleaseSender) Send(ctx context.Context, req ReleaseSendRequest) (Releas
 	if err != nil {
 		return ReleaseSendResult{}, err
 	}
-	receipt, err := coordinator.WithoutSettleWait().send(ctx, s.Session, SendInput{OperationID: req.OperationID, AttemptID: releaseAttemptID(req.OperationID),
-		GroupID: group, RequestBody: body, OriginalNow: req.OriginalNow, ExpectedGeneration: discovery.Generation})
+	var predecessor *id.ID
+	if req.Attempt > 0 {
+		previous := releaseAttemptID(req.OperationID, req.Attempt-1)
+		predecessor = &previous
+	}
+	receipt, err := coordinator.WithoutSettleWait().send(ctx, s.Session, SendInput{OperationID: req.OperationID, AttemptID: releaseAttemptID(req.OperationID, req.Attempt),
+		PredecessorAttemptID: predecessor, GroupID: group, RequestBody: body, OriginalNow: req.OriginalNow, ExpectedGeneration: discovery.Generation})
 	if err != nil {
 		return ReleaseSendResult{}, err
 	}

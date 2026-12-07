@@ -31,6 +31,16 @@ type fakeReleaseSender struct {
 	seen    map[id.ID]bool
 	err     error // returned before anything is posted
 	message id.ID
+	// closeFirst closes the first n attempts of an operation, as the server closes a lost one: a closed attempt answers
+	// closed on every repeat (it never clears), and only a successor can post.
+	closeFirst uint32
+	closed     map[releaseAttemptKey]bool
+	terminal   bool // every send answers ErrSendTerminal (unknown after a restore)
+}
+
+type releaseAttemptKey struct {
+	op      id.ID
+	attempt uint32
 }
 
 func (f *fakeReleaseSender) Send(_ context.Context, req service.ReleaseSendRequest) (service.ReleaseSendResult, error) {
@@ -39,6 +49,19 @@ func (f *fakeReleaseSender) Send(_ context.Context, req service.ReleaseSendReque
 	f.calls = append(f.calls, req)
 	if f.err != nil {
 		return service.ReleaseSendResult{}, f.err
+	}
+	if f.terminal {
+		return service.ReleaseSendResult{}, service.ErrSendTerminal
+	}
+	key := releaseAttemptKey{req.OperationID, req.Attempt}
+	if f.closed == nil {
+		f.closed = map[releaseAttemptKey]bool{}
+	}
+	if req.Attempt < f.closeFirst {
+		f.closed[key] = true
+	}
+	if f.closed[key] {
+		return service.ReleaseSendResult{}, service.ErrReleaseNotAccepted
 	}
 	if f.seen == nil {
 		f.seen = map[id.ID]bool{}
@@ -190,9 +213,33 @@ func TestACutInsideACodeFenceClosesTheFence(t *testing.T) {
 }
 
 func TestFitReleaseCutsAtARuneWhenThereIsNoLineBreak(t *testing.T) {
-	got := fitRelease("# t\n\n"+strings.Repeat("é", 20_000), "\n\n"+releaseLink)
-	if len(got) > maxReleaseBody || !utf8.ValidString(got) || !strings.HasSuffix(got, releaseLink) {
-		t.Fatalf("%d bytes, valid %v", len(got), utf8.ValidString(got))
+	// No line break at all: the cut falls inside the run of two-byte runes, so it must walk back to a rune start.
+	got := fitRelease(strings.Repeat("é", 20_000), "\n\n"+releaseLink)
+	tail := "\n\n" + botstrings.ReleaseCut() + "\n\n" + releaseLink
+	kept := strings.TrimSuffix(got, tail)
+	if len(got) > maxReleaseBody || !utf8.ValidString(got) || kept == got || len(kept) < 15_000 || strings.Trim(kept, "é") != "" {
+		t.Fatalf("%d bytes, valid %v, kept %d bytes of runes", len(got), utf8.ValidString(got), len(kept))
+	}
+}
+
+func TestACutInsideOtherFencesClosesThemToo(t *testing.T) {
+	for name, fence := range map[string]string{"tilde": "~~~", "four backticks": "````", "indented": "   ```"} {
+		closer := strings.TrimLeft(fence, " ")
+		got := fitRelease("# t\n\n"+fence+"\n"+strings.Repeat("code line here\n", 2000), "\n\n"+releaseLink)
+		if len(got) > maxReleaseBody {
+			t.Fatalf("%s: %d bytes", name, len(got))
+		}
+		body := strings.TrimSuffix(got, "\n\n"+botstrings.ReleaseCut()+"\n\n"+releaseLink)
+		if !strings.HasSuffix(body, "\n"+closer) {
+			t.Fatalf("%s: the cut left the fence open: ...%q", name, body[max(0, len(body)-30):])
+		}
+	}
+	// Fences that are not open at the cut are left alone, and a ``` inside a longer fence does not close it.
+	if openFence("```x```\ntext") != "" || openFence("````\n```\n````") != "" || openFence("````\n```\ntext") != "\n````" {
+		t.Fatal("fence tracking is wrong")
+	}
+	if openFence("    ```\ntext") != "" {
+		t.Fatal("an indented code line was taken for a fence")
 	}
 }
 
@@ -265,7 +312,6 @@ func TestTheBotConfirmsOnlyAFinalReceipt(t *testing.T) {
 	for name, refuse := range map[string]error{
 		"not a bot channel": service.ErrNeedsBotChannel,
 		"not joined":        service.ErrBotNotJoined,
-		"not accepted":      service.ErrReleaseNotAccepted,
 		"a failed send":     errors.New("transport"),
 	} {
 		p, sender, confirm, _ := releaseFixture()
@@ -281,6 +327,84 @@ func TestTheBotConfirmsOnlyAFinalReceipt(t *testing.T) {
 		if err := p.post(t.Context(), publishedEvent("t", "b")); err != nil || len(confirm.got) != 1 {
 			t.Fatalf("%s: retry = %v, confirmed %d", name, err, len(confirm.got))
 		}
+	}
+}
+
+// The server closed attempt 0 (a lost POST). Repeating it can only be closed again, so the episode moves to attempt 1,
+// which posts once and is confirmed once.
+func TestAClosedReleasePostMovesToAFreshAttempt(t *testing.T) {
+	p, sender, confirm, _ := releaseFixture()
+	sender.closeFirst = 1
+	ev := publishedEvent("t", "b")
+	if err := p.post(t.Context(), ev); err == nil || errors.Is(err, errReleaseGaveUp) {
+		t.Fatalf("a closed attempt = %v, want a retryable error", err)
+	}
+	if len(confirm.got) != 0 || len(sender.posts) != 0 {
+		t.Fatalf("a closed attempt posted %d, confirmed %d", len(sender.posts), len(confirm.got))
+	}
+	if err := p.post(t.Context(), ev); err != nil {
+		t.Fatal(err)
+	}
+	if len(sender.posts) != 1 || sender.posts[0].Attempt != 1 || len(confirm.got) != 1 {
+		t.Fatalf("posts %+v, confirmed %d; want one post as attempt 1 and one confirmation", sender.posts, len(confirm.got))
+	}
+	// The text and time stay the ones the first attempt froze.
+	if sender.calls[0].Text != sender.calls[1].Text || sender.calls[0].OriginalNow != sender.calls[1].OriginalNow {
+		t.Fatal("the successor changed the text or the time")
+	}
+	// A repeat of the settled post asks nobody again.
+	if err := p.post(t.Context(), ev); err != nil || len(sender.calls) != 2 {
+		t.Fatalf("settled post ran again: %v, %d calls", err, len(sender.calls))
+	}
+}
+
+func TestSuccessorAttemptsAreBoundedAndThenGiveUp(t *testing.T) {
+	p, sender, confirm, _ := releaseFixture()
+	sender.closeFirst = 1000
+	ev := publishedEvent("t", "b")
+	var last error
+	for i := 0; i < releaseMaxAttempts; i++ {
+		last = p.post(t.Context(), ev)
+		if last == nil {
+			t.Fatal("a closed attempt reported done")
+		}
+	}
+	if !errors.Is(last, errReleaseGaveUp) || len(sender.calls) != releaseMaxAttempts {
+		t.Fatalf("after %d closed attempts: %v, %d calls", releaseMaxAttempts, last, len(sender.calls))
+	}
+	if err := p.post(t.Context(), ev); !errors.Is(err, errReleaseGaveUp) || len(sender.calls) != releaseMaxAttempts {
+		t.Fatalf("a given-up post ran again: %v, %d calls", err, len(sender.calls))
+	}
+	if len(confirm.got) != 0 || len(sender.posts) != 0 {
+		t.Fatal("a given-up post was confirmed or posted")
+	}
+}
+
+func TestAnUnknownReceiptAfterARestoreIsGivenUp(t *testing.T) {
+	p, sender, confirm, _ := releaseFixture()
+	sender.terminal = true
+	if err := p.post(t.Context(), publishedEvent("t", "b")); !errors.Is(err, errReleaseGaveUp) {
+		t.Fatalf("a terminal receipt = %v, want the post given up", err)
+	}
+	if len(confirm.got) != 0 {
+		t.Fatal("a given-up post was confirmed")
+	}
+}
+
+// The publish post went out but its message id was lost (the crash window): the running post is only the running line,
+// never the notes a second time.
+func TestARunningReleaseWhoseNotesWerePostedDoesNotRepeatThem(t *testing.T) {
+	p, sender, _, _ := releaseFixture()
+	sender.message = id.ID{} // a replay that only found the receipt does not know the id
+	if err := p.post(t.Context(), publishedEvent("dilla 1.2.3", "notes")); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.post(t.Context(), runningEvent("dilla 1.2.3", "notes")); err != nil {
+		t.Fatal(err)
+	}
+	got := sender.posts[1]
+	if got.Text != botstrings.ReleaseRunning("v1.2.3") || got.ReplyTo != nil {
+		t.Fatalf("running post = %q, want only the running line", got.Text)
 	}
 }
 

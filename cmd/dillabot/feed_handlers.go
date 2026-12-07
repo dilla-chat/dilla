@@ -641,14 +641,18 @@ func (f *installationFeed) runReleases(ctx context.Context) {
 		}
 		err := d.release(ctx, r.ev)
 		f.mu.Lock()
-		if err == nil {
+		if err == nil || errors.Is(err, errReleaseGaveUp) {
+			// Confirmed, or given up for good: either way nothing more to try (dillad hands a given-up post over again,
+			// and it is refused at once from its stored episode).
 			delete(f.releases, releaseOperationID(r.ev.Community, r.ev.Channel, r.ev.Tag, r.ev.Event))
 		} else {
 			r.tries++
 			r.last = f.now()
 		}
 		f.mu.Unlock()
-		if err != nil {
+		if errors.Is(err, errReleaseGaveUp) {
+			f.log.Warn("bot release post given up", "event", r.ev.Event)
+		} else if err != nil {
 			// The class only: never an id, a tag, a URL or a text.
 			f.log.Info("bot release post waiting", "event", r.ev.Event, "tries", r.tries, "class", releaseFailureClass(err))
 		}

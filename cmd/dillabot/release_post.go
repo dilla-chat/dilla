@@ -10,9 +10,10 @@ package main
 // restart, a replay by dillad) sends the same immutable attempt: the coordinator finds the server's receipt and posts
 // nothing again. Its value is the canonical CBOR array
 //
-//	[status (0 frozen, 1 sent), message_id|null, original_now, reply_to|null, text]
+//	[status (0 frozen, 1 sent, 2 given up), message_id|null, original_now, reply_to|null, text, attempt]
 //
-// where message_id is the post's message id when the Bot sealed it. A crash between the send and the write that records
+// where attempt counts the attempts the server closed without accepting (a closed one moves the post to a successor
+// that names it, up to releaseMaxAttempts) and message_id is the post's message id when the Bot sealed it. A crash between the send and the write that records
 // it leaves the id unknown (null): a running post then carries the notes itself instead of replying.
 //
 // The Bot confirms to dillad only after the post is sent and recorded; a post refused (not a Bot channel, the group not
@@ -44,6 +45,9 @@ const (
 	releaseStatePrefix        = "dilla.bot.releases.v1/"
 	releaseFrozen      uint64 = 0
 	releaseSent        uint64 = 1
+	releaseFailed      uint64 = 2
+	// releaseMaxAttempts bounds the attempts of one post, as the welcome worker bounds its own.
+	releaseMaxAttempts        = 8
 	releaseRunningKind uint64 = 1 // event: 0 published, 1 running
 )
 
@@ -104,9 +108,8 @@ func fitRelease(text, footer string) string {
 	if len(text)+len(footer) <= maxReleaseBody {
 		return text + footer
 	}
-	const closeFence = "\n```"
 	cutLine := "\n\n" + botstrings.ReleaseCut()
-	budget := max(maxReleaseBody-len(footer)-len(cutLine)-len(closeFence), 0)
+	budget := max(maxReleaseBody-len(footer)-len(cutLine)-maxFenceCloser, 0)
 	budget = min(budget, len(text))
 	head := text[:budget]
 	switch i := strings.LastIndexByte(head, '\n'); {
@@ -124,21 +127,55 @@ func fitRelease(text, footer string) string {
 	if head == "" {
 		return strings.TrimPrefix(cutLine, "\n\n") + footer
 	}
-	if openFence(head) {
-		head += closeFence
-	}
-	return head + cutLine + footer
+	return head + openFence(head) + cutLine + footer
 }
 
-// openFence reports whether text ends inside a fenced code block.
-func openFence(text string) bool {
-	open := false
+// maxFenceRun is the longest fence run openFence recognises; maxFenceCloser is the room fitRelease keeps for the
+// closer it may add ("\n" and a full run).
+const (
+	maxFenceRun    = 32
+	maxFenceCloser = 1 + maxFenceRun
+)
+
+// fenceLine reads a line as a fence (CommonMark): at most three spaces of indent, then a run of at least three
+// backticks or tildes. rest is what follows the run.
+func fenceLine(line string) (char byte, run int, rest string, ok bool) {
+	trimmed := strings.TrimLeft(line, " ")
+	if len(line)-len(trimmed) > 3 || len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
+		return 0, 0, "", false
+	}
+	char = trimmed[0]
+	for run < len(trimmed) && trimmed[run] == char {
+		run++
+	}
+	if run < 3 || run > maxFenceRun {
+		return 0, 0, "", false
+	}
+	return char, run, trimmed[run:], true
+}
+
+// openFence is the line that closes the fenced code block text ends inside ("\n" and the fence's run), or "" when
+// text ends outside one. A fence closes only with the same character and at least as long a run, and a backtick fence's
+// opening line may not carry a backtick after its run (so a ```x``` line is code in a line, not a fence).
+func openFence(text string) string {
+	var char byte
+	var length int
 	for _, line := range strings.Split(text, "\n") {
-		if strings.HasPrefix(strings.TrimLeft(line, " "), "```") {
-			open = !open
+		c, run, rest, ok := fenceLine(line)
+		switch {
+		case !ok:
+		case length == 0:
+			if c != '`' || !strings.Contains(rest, "`") {
+				char, length = c, run
+			}
+		case c == char && run >= length && strings.TrimSpace(rest) == "":
+			length = 0
 		}
 	}
-	return open
+	if length == 0 {
+		return ""
+	}
+	return "\n" + strings.Repeat(string(char), length)
 }
 
 // releaseSender is service.ReleaseSender as the poster uses it.
@@ -190,9 +227,15 @@ type releaseEpisode struct {
 	originalNow uint64
 	reply       *id.ID
 	text        string
+	// attempt is how many attempts the server closed without accepting: the attempt the next send uses.
+	attempt uint32
 }
 
 var errReleaseEpisode = errors.New("release episode is malformed")
+
+// errReleaseGaveUp is a post that can never be sent: every attempt was closed, or its receipt is unknown after a
+// restore. It is not confirmed (dillad still owes it), and the feed drops it from its queue.
+var errReleaseGaveUp = errors.New("release post given up")
 
 func releaseKey(op id.ID) []byte { return []byte(releaseStatePrefix + op.String()) }
 
@@ -205,18 +248,19 @@ func (p *releasePoster) load(ctx context.Context, op id.ID) (releaseEpisode, boo
 		return releaseEpisode{revision: v.Revision}, false, nil
 	}
 	var row []any
-	if cborx.Unmarshal(v.Value, &row) != nil || len(row) != 5 {
+	if cborx.Unmarshal(v.Value, &row) != nil || len(row) != 6 {
 		return releaseEpisode{}, false, errReleaseEpisode
 	}
+	attempt, ok6 := row[5].(uint64)
 	status, ok1 := row[0].(uint64)
 	now, ok2 := row[2].(uint64)
 	text, ok3 := row[4].(string)
 	message, ok4 := optionalID(row[1])
 	reply, ok5 := optionalID(row[3])
-	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || status > releaseSent {
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || status > releaseFailed || attempt > releaseMaxAttempts {
 		return releaseEpisode{}, false, errReleaseEpisode
 	}
-	return releaseEpisode{revision: v.Revision, status: status, message: message, originalNow: now, reply: reply, text: text}, true, nil
+	return releaseEpisode{revision: v.Revision, status: status, message: message, originalNow: now, reply: reply, text: text, attempt: uint32(attempt)}, true, nil
 }
 
 func optionalID(v any) (*id.ID, bool) {
@@ -240,7 +284,7 @@ func (p *releasePoster) write(ctx context.Context, op id.ID, ep releaseEpisode, 
 	if ep.reply != nil {
 		reply = append([]byte(nil), ep.reply[:]...)
 	}
-	value, err := cborx.Marshal([]any{ep.status, message, ep.originalNow, reply, ep.text})
+	value, err := cborx.Marshal([]any{ep.status, message, ep.originalNow, reply, ep.text, uint64(ep.attempt)})
 	if err != nil {
 		return 0, err
 	}
@@ -270,7 +314,9 @@ func (p *releasePoster) compose(ctx context.Context, ev releaseEvent) (text stri
 	if err != nil && !errors.Is(err, errReleaseEpisode) {
 		return "", nil, err
 	}
-	if found && published.status == releaseSent && published.message != nil {
+	if found && published.status == releaseSent {
+		// The notes are already in the channel. Without the id (a replay that only found the receipt) the line stands
+		// alone rather than repeating them.
 		return running, published.message, nil
 	}
 	if notes == "" {
@@ -295,14 +341,40 @@ func (p *releasePoster) post(ctx context.Context, ev releaseEvent) error {
 		if err != nil {
 			return err
 		}
-		ep = releaseEpisode{status: releaseFrozen, originalNow: uint64(max(p.now().Unix(), 1)), reply: reply, text: text}
-		if ep.revision, err = p.write(ctx, op, ep, 0); err != nil {
+		// A tombstone's revision is the one the new row must replace.
+		ep = releaseEpisode{revision: ep.revision, status: releaseFrozen, originalNow: uint64(max(p.now().Unix(), 1)), reply: reply, text: text}
+		if ep.revision, err = p.write(ctx, op, ep, ep.revision); err != nil {
 			return err
 		}
 	}
+	if ep.status == releaseFailed {
+		return errReleaseGaveUp
+	}
 	if ep.status == releaseFrozen {
-		sent, err := p.sender.Send(ctx, service.ReleaseSendRequest{OperationID: op, Channel: ev.Channel, Text: ep.text, ReplyTo: ep.reply, OriginalNow: ep.originalNow})
-		if err != nil {
+		sent, err := p.sender.Send(ctx, service.ReleaseSendRequest{OperationID: op, Channel: ev.Channel, Text: ep.text, ReplyTo: ep.reply, Attempt: ep.attempt, OriginalNow: ep.originalNow})
+		switch {
+		case errors.Is(err, service.ErrReleaseNotAccepted):
+			// The server closed this attempt (a lost POST): repeating it can only be closed again, so the episode moves
+			// to a successor that names it, up to releaseMaxAttempts (the welcome worker's bound).
+			ep.attempt++
+			if ep.attempt >= releaseMaxAttempts {
+				ep.status = releaseFailed
+			}
+			if _, werr := p.write(ctx, op, ep, ep.revision); werr != nil {
+				return werr
+			}
+			if ep.status == releaseFailed {
+				return errReleaseGaveUp
+			}
+			return err
+		case errors.Is(err, service.ErrSendTerminal):
+			// Unknown after a restore: no successor can follow it.
+			ep.status = releaseFailed
+			if _, werr := p.write(ctx, op, ep, ep.revision); werr != nil {
+				return werr
+			}
+			return errReleaseGaveUp
+		case err != nil:
 			return err
 		}
 		ep.status = releaseSent

@@ -68,6 +68,28 @@ func TestAReleasePostTheServerClosedIsNotAccepted(t *testing.T) {
 	}
 }
 
+// After the server closed attempt 0, attempt 1 is a different attempt that names attempt 0 as its predecessor.
+func TestASuccessorReleaseAttemptNamesTheClosedOne(t *testing.T) {
+	sender, n, s, req := releaseSenderFixture(t)
+	first := releaseAttemptID(req.OperationID, 0)
+	second := releaseAttemptID(req.OperationID, 1)
+	if first == second || releaseAttemptID(req.OperationID, 2) == second {
+		t.Fatal("attempt ids are not distinct")
+	}
+	s.receipts[first] = sendReceipt(req.OperationID, first, n.group.ID, 12, 9, protocol.ReceiptClosedNotAccepted)
+	accepted := sendReceipt(req.OperationID, second, n.group.ID, 12, 9, protocol.ReceiptAccepted)
+	accepted.PredecessorAttemptID = &first
+	s.postReceipt = &accepted
+	s.postErr = errors.New("the response was lost")
+	req.Attempt = 1
+	if _, err := sender.Send(context.Background(), req); err != nil {
+		t.Fatalf("successor Send: %v", err)
+	}
+	if len(s.uploads) != 1 || s.uploads[0].AttemptID != second || s.uploads[0].PredecessorAttemptID == nil || *s.uploads[0].PredecessorAttemptID != first {
+		t.Fatalf("uploads = %+v, want attempt 1 naming attempt 0", s.uploads)
+	}
+}
+
 func TestAReleasePostBeyondTheLimitIsRefused(t *testing.T) {
 	sender, _, _, req := releaseSenderFixture(t)
 	req.Text = string(bytes.Repeat([]byte("a"), MaxReleaseText+1))
