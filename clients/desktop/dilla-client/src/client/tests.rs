@@ -1252,11 +1252,14 @@ async fn a_stale_read_after_an_own_rename_keeps_the_new_name() {
     let updates = p.updates.clone();
     tokio::spawn(p.run(rx));
     updates
-        .send(Update::Written(Box::new(move |s: &mut AppState| {
-            if let Some(c) = s.channels.iter_mut().find(|c| c.id == general) {
-                c.name = "ship-talk".into();
-            }
-        })))
+        .send(Update::Written(
+            Box::new(move |s: &mut AppState| {
+                if let Some(c) = s.channels.iter_mut().find(|c| c.id == general) {
+                    c.name = "ship-talk".into();
+                }
+            }),
+            oneshot::channel().0,
+        ))
         .unwrap();
     updates
         .send(Update::Loaded(stale, Box::new(listed("general"))))
@@ -1299,6 +1302,155 @@ async fn a_stale_read_after_an_own_rename_keeps_the_new_name() {
     assert!(order.written(), "a read was in flight: read again");
     assert!(!order.lands(read), "and it is not applied");
     assert!(!order.written(), "nothing in flight: no read");
+}
+
+/// An instance that takes every request (204, no body) and reports each route it was asked.
+struct Takes {
+    socket: Arc<SocketRequests>,
+    asked: mpsc::UnboundedSender<String>,
+}
+
+impl crate::sync::requests::RequestSink for Takes {
+    fn send_now(&self, frame: Vec<u8>) -> Result<(), crate::seams::GatewayError> {
+        use crate::gateway::frames::{self, Op, Value};
+        let f = frames::decode(&frame).expect("a request frame");
+        let id = f.payload[0].as_uint().expect("an id");
+        let _ = self
+            .asked
+            .send(f.payload[2].as_text().expect("a route").to_owned());
+        let reply = frames::encode(&frames::Frame {
+            op: Op::RESPONSE,
+            n: 0,
+            group_id: None,
+            payload: vec![Value::Uint(id), Value::Uint(204), Value::Bytes(Vec::new())],
+        })
+        .expect("a response frame");
+        let socket = self.socket.clone();
+        tokio::spawn(async move { socket.on_response(&reply) });
+        Ok(())
+    }
+}
+
+/// The release run of desktop-gpui-v0.2.0-alpha.17 (`releases::a_rename_from_the_setting_renames_the_channel`, after
+/// #235): the rename's answer came before the snapshot carrying it was published. The publisher was busy (a group the
+/// Bot was joining changed, and its re-read waited for the core), so a caller reading the state after the answer still
+/// saw the old name. The answer of a write now comes once the snapshot carrying it is published. The core is held here
+/// as the commit held it there, so the publisher stays busy for as long as the test wants.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_renames_answer_comes_with_the_renamed_channel_published() {
+    use crate::features::server_admin::Parent;
+    use crate::state::{Channel, ChannelGroupState};
+    let (mut p, rx, state_rx, core, engine) = offline_publisher();
+    let midgard = CommunityId([7; 16]);
+    let general = ChannelId([8; 16]);
+    p.state.channels.push(Channel {
+        id: general,
+        community_id: midgard,
+        kind: 0,
+        mode: 0,
+        name: "general".into(),
+        topic: String::new(),
+        parent_id: None,
+        position: 0,
+        slowmode: 0,
+        text_group_id: None,
+        group: ChannelGroupState::None,
+        private: false,
+    });
+    let (asked_tx, mut asked) = mpsc::unbounded_channel();
+    let socket = p.link.socket.clone();
+    socket.attach_sink(Some(Arc::new(Takes {
+        socket: socket.clone(),
+        asked: asked_tx,
+    })));
+    socket.on_ready("one".into());
+    let dir = tempfile::tempdir().unwrap();
+    let inner = Arc::new(Inner {
+        link: p.link.clone(),
+        engine,
+        api: p.api.clone(),
+        updates: p.updates.clone(),
+        state: state_rx.clone(),
+        runtime: tokio::runtime::Handle::current(),
+        prefs: Prefs::instance(dir.path()),
+        upkeep: Upkeep::new(
+            core.clone(),
+            p.api.clone(),
+            tokio::runtime::Handle::current(),
+            [1; 16],
+            [2; 16],
+        ),
+        self_removed: Arc::default(),
+        blobs: Arc::default(),
+        sync_applier: crate::features::sync::Applier::default(),
+        sharer: Arc::default(),
+        receiver: Arc::default(),
+        taps: Taps::default(),
+    });
+    let client = Client {
+        runtime: None,
+        inner,
+        instance: InstanceConfig {
+            id: crate::seams::InstanceId(1),
+            server: url::Url::parse("http://127.0.0.1:9").unwrap(),
+            data_dir: dir.path().to_path_buf(),
+        },
+        serial: 0,
+    };
+    let updates = p.updates.clone();
+    tokio::spawn(p.run(rx));
+    // The channel is published under its old name first.
+    let (tx, shown) = oneshot::channel();
+    updates
+        .send(Update::ApplyPublished(Box::new(|_: &mut AppState| {}), tx))
+        .unwrap();
+    shown.await.unwrap().unwrap();
+    let name = move |s: &AppState| s.channel(general).map(|c| c.name.clone());
+    assert_eq!(name(&state_rx.borrow()).as_deref(), Some("general"));
+    // The publisher gets busy: a group changed, and its re-read waits for the core, which a thread of its own holds until
+    // it is let go.
+    let (locked, is_locked) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let holder = {
+        let core = core.clone();
+        std::thread::spawn(move || {
+            let _held = core.lock().unwrap();
+            locked.send(()).unwrap();
+            let _ = released.recv();
+        })
+    };
+    is_locked.recv().unwrap();
+    updates.send(Update::Group([9; 16])).unwrap();
+    let admin = client.server_admin();
+    let renamed = {
+        let state = state_rx.clone();
+        let reply = admin.update_channel(general, Some("ship-talk"), None, Parent::Keep, None);
+        tokio::spawn(async move {
+            reply.wait().await.expect("renamed");
+            name(&state.borrow())
+        })
+    };
+    let route = asked.recv().await.expect("the rename was sent");
+    assert!(route.starts_with("/v1/channels/"), "a channel route");
+    // A write that answers before it is published answers now, while the publisher is still busy. One that waits for
+    // its snapshot does not answer until the core is let go.
+    let mut renamed = renamed;
+    let early = tokio::time::timeout(Duration::from_secs(1), &mut renamed).await;
+    drop(release);
+    holder.join().unwrap();
+    let seen = match early {
+        Ok(answered) => answered.expect("the rename's task"),
+        Err(_) => tokio::time::timeout(Duration::from_secs(5), renamed)
+            .await
+            .expect("answered once the publisher is free")
+            .expect("the rename's task"),
+    };
+    assert_eq!(
+        seen.as_deref(),
+        Some("ship-talk"),
+        "once the rename answers, the published state carries it"
+    );
+    drop(client);
 }
 
 /// A client on the offline parts, on a runtime of its own (dropped with it), and its data directory: one of its own per

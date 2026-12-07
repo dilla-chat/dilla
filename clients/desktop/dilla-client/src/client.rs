@@ -159,8 +159,11 @@ enum Update {
     /// An area's change to its own slice ([`Inner::publish`]).
     Apply(Box<dyn FnOnce(&mut AppState) + Send>),
     /// A local write of the communities or channels the instance took ([`Inner::publish_written`]): a structure read
-    /// started before it is not applied over it.
-    Written(Box<dyn FnOnce(&mut AppState) + Send>),
+    /// started before it is not applied over it. Answered once the snapshot carrying it is published.
+    Written(
+        Box<dyn FnOnce(&mut AppState) + Send>,
+        oneshot::Sender<Result<(), ClientError>>,
+    ),
     /// [`Update::Apply`] answered once the snapshot carrying it is published ([`Inner::publish_settled`]).
     ApplyPublished(
         Box<dyn FnOnce(&mut AppState) + Send>,
@@ -1281,8 +1284,21 @@ impl Inner {
     /// [`Inner::publish`] for a change to the communities or channels (a rename, a move, a delete) the instance has
     /// taken: a structure read that started before it read the list without it, and landing after it would put the old
     /// list back. Such a read is not applied, and the structure is read again ([`StructureOrder::written`]).
-    pub(crate) fn publish_written(&self, f: impl FnOnce(&mut AppState) + Send + 'static) {
-        let _ = self.updates.send(Update::Written(Box::new(f)));
+    ///
+    /// Answered, as [`Inner::publish_settled`], once the snapshot carrying `f` is published: the write's own answer
+    /// comes after it, so a caller reading the state after that answer sees its change. The publisher may be busy for a
+    /// while first (a changed group's re-read waits for the core while a commit holds it: the alpha.17 release run).
+    /// [`ClientError::Stopped`] when the client stops first; the instance took the write all the same, and no state is
+    /// left to show it in, so the writers ignore it.
+    pub(crate) async fn publish_written(
+        &self,
+        f: impl FnOnce(&mut AppState) + Send + 'static,
+    ) -> Result<(), ClientError> {
+        let (tx, rx) = oneshot::channel();
+        self.updates
+            .send(Update::Written(Box::new(f), tx))
+            .map_err(|_| ClientError::Stopped)?;
+        rx.await.unwrap_or(Err(ClientError::Stopped))
     }
 
     /// [`Inner::publish`], answered once the snapshot carrying `f` is published: a caller that reads the snapshot after
@@ -2337,9 +2353,10 @@ impl Publisher {
                         earlier.push(done);
                     }
                     Update::Apply(f) => f(&mut self.state),
-                    Update::Written(f) => {
+                    Update::Written(f, done) => {
                         structure |= self.structure.written();
                         f(&mut self.state);
+                        earlier.push(done);
                     }
                     Update::ApplyPublished(f, done) => {
                         f(&mut self.state);
@@ -2386,7 +2403,8 @@ impl Publisher {
                     if let Update::MarkRead(_, done)
                     | Update::MarkUnread(_, _, done)
                     | Update::LoadEarlier(_, done)
-                    | Update::ApplyPublished(_, done) = update
+                    | Update::ApplyPublished(_, done)
+                    | Update::Written(_, done) = update
                     {
                         let _ = done.send(Err(ClientError::Stopped));
                     }

@@ -1489,11 +1489,13 @@ impl ServerAdmin {
                 ..ChannelPatch::default()
             };
             patch_channel(&inner, channel, &patch).await?;
-            inner.publish_written(move |s| {
-                if let Some(c) = s.channels.iter_mut().find(|c| c.id == channel) {
-                    c.name = typed;
-                }
-            });
+            let _ = inner
+                .publish_written(move |s| {
+                    if let Some(c) = s.channels.iter_mut().find(|c| c.id == channel) {
+                        c.name = typed;
+                    }
+                })
+                .await;
             Ok(())
         })
     }
@@ -1514,11 +1516,13 @@ impl ServerAdmin {
             ])
             .encode();
             request::<r::PatchCommunity>(&inner, &[&id_hex(community)], Some(body), &[]).await?;
-            inner.publish_written(move |s| {
-                if let Some(c) = s.communities.iter_mut().find(|c| c.id == community) {
-                    c.name = name;
-                }
-            });
+            let _ = inner
+                .publish_written(move |s| {
+                    if let Some(c) = s.communities.iter_mut().find(|c| c.id == community) {
+                        c.name = name;
+                    }
+                })
+                .await;
             Ok(())
         })
     }
@@ -1556,12 +1560,14 @@ impl ServerAdmin {
         self.run(async move {
             let body = Value::Array(vec![Value::Bytes(user.0.to_vec())]).encode();
             request::<r::TransferOwnership>(&inner, &[&id_hex(community)], Some(body), &[]).await?;
-            inner.publish_written(move |s| {
-                if let Some(c) = s.communities.iter_mut().find(|c| c.id == community) {
-                    c.owner = user;
-                }
-                s.roles.access.remove(&community);
-            });
+            let _ = inner
+                .publish_written(move |s| {
+                    if let Some(c) = s.communities.iter_mut().find(|c| c.id == community) {
+                        c.owner = user;
+                    }
+                    s.roles.access.remove(&community);
+                })
+                .await;
             Ok(())
         })
     }
@@ -1604,22 +1610,24 @@ impl ServerAdmin {
             let a = at_least(&value, 3)?;
             let id = ChannelId(bin16(&a[0])?);
             let mode = u8::try_from(u53(&a[1])?).unwrap_or(0);
-            inner.publish_written(move |s| {
-                s.channels.push(Channel {
-                    id,
-                    community_id: community,
-                    kind: 2,
-                    mode,
-                    name,
-                    topic: String::new(),
-                    parent_id: None,
-                    position,
-                    slowmode: 0,
-                    text_group_id: None,
-                    group: crate::state::ChannelGroupState::Unsupported,
-                    private: false,
-                });
-            });
+            let _ = inner
+                .publish_written(move |s| {
+                    s.channels.push(Channel {
+                        id,
+                        community_id: community,
+                        kind: 2,
+                        mode,
+                        name,
+                        topic: String::new(),
+                        parent_id: None,
+                        position,
+                        slowmode: 0,
+                        text_group_id: None,
+                        group: crate::state::ChannelGroupState::Unsupported,
+                        private: false,
+                    });
+                })
+                .await;
             Ok(id)
         })
     }
@@ -1657,24 +1665,26 @@ impl ServerAdmin {
                 slowmode,
             };
             patch_channel(&inner, channel, &patch).await?;
-            inner.publish_written(move |s| {
-                if let Some(c) = s.channels.iter_mut().find(|c| c.id == channel) {
-                    if let Some(n) = name {
-                        c.name = n;
+            let _ = inner
+                .publish_written(move |s| {
+                    if let Some(c) = s.channels.iter_mut().find(|c| c.id == channel) {
+                        if let Some(n) = name {
+                            c.name = n;
+                        }
+                        if let Some(t) = topic {
+                            c.topic = t;
+                        }
+                        if let Some(sm) = slowmode {
+                            c.slowmode = sm;
+                        }
+                        match parent {
+                            Parent::Keep => {}
+                            Parent::Top => c.parent_id = None,
+                            Parent::Category(p) => c.parent_id = Some(p),
+                        }
                     }
-                    if let Some(t) = topic {
-                        c.topic = t;
-                    }
-                    if let Some(sm) = slowmode {
-                        c.slowmode = sm;
-                    }
-                    match parent {
-                        Parent::Keep => {}
-                        Parent::Top => c.parent_id = None,
-                        Parent::Category(p) => c.parent_id = Some(p),
-                    }
-                }
-            });
+                })
+                .await;
             Ok(())
         })
     }
@@ -1756,13 +1766,15 @@ impl ServerAdmin {
                     }
                 }
             }
-            inner.publish_written(move |s| {
-                for (id, position) in sent {
-                    if let Some(c) = s.channels.iter_mut().find(|c| c.id == id) {
-                        c.position = position;
+            let _ = inner
+                .publish_written(move |s| {
+                    for (id, position) in sent {
+                        if let Some(c) = s.channels.iter_mut().find(|c| c.id == id) {
+                            c.position = position;
+                        }
                     }
-                }
-            });
+                })
+                .await;
             failure.map_or(Ok(()), Err)
         })
     }
@@ -1772,14 +1784,16 @@ impl ServerAdmin {
         let inner = self.inner.clone();
         self.run(async move {
             request::<r::DeleteChannel>(&inner, &[&channel.hex()], None, &[]).await?;
-            inner.publish_written(move |s| {
-                s.channels.retain(|c| c.id != channel);
-                for c in &mut s.channels {
-                    if c.parent_id == Some(channel) {
-                        c.parent_id = None;
+            let _ = inner
+                .publish_written(move |s| {
+                    s.channels.retain(|c| c.id != channel);
+                    for c in &mut s.channels {
+                        if c.parent_id == Some(channel) {
+                            c.parent_id = None;
+                        }
                     }
-                }
-            });
+                })
+                .await;
             Ok(())
         })
     }
