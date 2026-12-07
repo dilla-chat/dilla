@@ -1152,7 +1152,8 @@ func (s *Session) groupPageAt(ctx context.Context, base string, group id.ID, kin
 				return Page{}, ErrProtocol
 			}
 			if v[8] != nil {
-				if n, yes := asUint(v[8]); !yes || n > 1 {
+				// The upload class: 0 post, 1 other, 2 history envelope (protocol/02 § Upload class).
+				if n, yes := asUint(v[8]); !yes || n > 2 {
 					return Page{}, ErrProtocol
 				}
 			}
