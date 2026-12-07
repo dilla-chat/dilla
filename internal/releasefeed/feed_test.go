@@ -353,10 +353,13 @@ func TestEveryEntryIsChecked(t *testing.T) {
 		"a leading zero":          {func(d *testDoc) { d.Releases[0].Tag, d.Releases[0].Version = "v0.01.0", "0.01.0" }, false},
 		"a version not the tag's": {func(d *testDoc) { d.Releases[0].Version = "0.1.9" }, false},
 		"an empty title":          {func(d *testDoc) { d.Releases[0].Title = "" }, false},
-		"a body of 64 KiB":        {func(d *testDoc) { d.Releases[0].Body = strings.Repeat("a", 64<<10) }, true},
-		"a body over 64 KiB":      {func(d *testDoc) { d.Releases[0].Body = strings.Repeat("a", 64<<10+1) }, false},
-		"a duplicate tag":         {func(d *testDoc) { d.Releases[1] = d.Releases[0] }, false},
-		"not newest first":        {func(d *testDoc) { d.Releases[0], d.Releases[1] = d.Releases[1], d.Releases[0] }, false},
+		// The Bot refuses a kind 12 whose title is over MaxTitleBytes, so a longer one is never queued.
+		"a title of 4 KiB":   {func(d *testDoc) { d.Releases[0].Title = strings.Repeat("t", releasefeed.MaxTitleBytes) }, true},
+		"a title over 4 KiB": {func(d *testDoc) { d.Releases[0].Title = strings.Repeat("t", releasefeed.MaxTitleBytes+1) }, false},
+		"a body of 64 KiB":   {func(d *testDoc) { d.Releases[0].Body = strings.Repeat("a", 64<<10) }, true},
+		"a body over 64 KiB": {func(d *testDoc) { d.Releases[0].Body = strings.Repeat("a", 64<<10+1) }, false},
+		"a duplicate tag":    {func(d *testDoc) { d.Releases[1] = d.Releases[0] }, false},
+		"not newest first":   {func(d *testDoc) { d.Releases[0], d.Releases[1] = d.Releases[1], d.Releases[0] }, false},
 		"a tie broken by tag": {func(d *testDoc) {
 			d.Releases[1].PublishedAt = d.Releases[0].PublishedAt
 			d.Releases[0], d.Releases[1] = d.Releases[1], d.Releases[0]

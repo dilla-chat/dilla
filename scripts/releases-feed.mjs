@@ -18,7 +18,7 @@
 //     finishing while it starts the releases-only run), or the desktop-gpui-release.yml run (desktop; its keyed half,
 //     desktop-gpui-sign.yml, is the run signing this feed).
 // Accepted trust assumption: anyone with write access can still edit a vetted release's notes after publication.
-// `title` is the release's name (its tag when it has none) and `body` its notes exactly as GitHub holds them (the REST
+// `title` is the release's name (its tag when it has none or the name is over 4 KiB, which dillad and the Bot refuse) and `body` its notes exactly as GitHub holds them (the REST
 // `body`, which is what `gh release view --json body` prints; none is ""). A body over 64 KiB of UTF-8 is cut at a
 // character and ends in "\n\n…" (cutBody): Task 14's verifier refuses a longer one, because a post must fit the
 // gateway's frame.
@@ -57,6 +57,7 @@ export const FEED_FILES = Object.freeze([`releases/${FEED_NAME}`, `releases/${FE
 export const FEED_URL = `${FEED_BASE}/${FEED_FILES[0]}`;
 export const MAX_RELEASES = 20;
 export const MAX_BODY_BYTES = 64 * 1024;
+export const MAX_TITLE_BYTES = 4 * 1024; // internal/releasefeed.MaxTitleBytes, the Bot's bound on a release title
 export const MAX_FEED_BYTES = 4 << 20; // internal/releasefeed.MaxFeedBytes
 export const VALIDITY_MS = 90 * 86400000;
 const MAX_VALIDITY_MS = 93 * 86400000;
@@ -99,6 +100,12 @@ export function cutBody(body) {
   return text.slice(0, end) + CUT_MARK;
 }
 
+/** A release's title: its name, or its tag when it has none or the name is over MAX_TITLE_BYTES of UTF-8. */
+function titleOf(name, tag) {
+  const text = name ? name.toWellFormed() : '';
+  return text && Buffer.byteLength(text) <= MAX_TITLE_BYTES ? text : tag;
+}
+
 const byNewest = (a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt) || (a.tag < b.tag ? 1 : a.tag > b.tag ? -1 : 0);
 
 /**
@@ -127,7 +134,7 @@ export function candidatesFrom(releases) {
       tag,
       kind: kind.kind,
       version: kind.version,
-      title: release.name ? release.name.toWellFormed() : tag,
+      title: titleOf(release.name, tag),
       publishedAt: release.published_at,
       body: cutBody(release.body ?? ''),
     };
@@ -260,7 +267,7 @@ export function verify(json, sig, trust, { now = new Date() } = {}) {
     if (entry.version !== kind.version) throw new Error(`feed entry ${i}: version is not its tag's`);
     if (tags.has(entry.tag)) throw new Error(`feed lists ${entry.tag} twice`);
     tags.add(entry.tag);
-    if (typeof entry.title !== 'string' || entry.title.length === 0 || !entry.title.isWellFormed()) throw new Error(`feed entry ${i}: invalid title`);
+    if (typeof entry.title !== 'string' || entry.title.length === 0 || !entry.title.isWellFormed() || Buffer.byteLength(entry.title) > MAX_TITLE_BYTES) throw new Error(`feed entry ${i}: invalid title`);
     if (!validDate(entry.publishedAt)) throw new Error(`feed entry ${i}: publishedAt is not a UTC timestamp`);
     if (typeof entry.body !== 'string' || !entry.body.isWellFormed()) throw new Error(`feed entry ${i}: invalid body`);
     if (Buffer.byteLength(entry.body) > MAX_BODY_BYTES) throw new Error(`feed entry ${i}: body is over 64 KiB`);

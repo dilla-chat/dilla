@@ -1,15 +1,16 @@
 // Tests for scripts/releases-feed.mjs (releases channel plan, Task 13). Every key is a throwaway generated here; the
 // GitHub API is a fake `gh`.
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 
+import { entries as fixtureEntries, NOW as FIXTURE_NOW } from '../internal/releasefeed/testdata/gen.mjs';
 import { assetNames, build as buildDesktopFeed, parseTrust, verify as verifyDesktopFeed } from './desktop-gpui-feed.mjs';
 import {
-  CHANNEL, FEED_FILES, FEED_URL, MAX_BODY_BYTES, MAX_RELEASES, VALIDITY_MS, build, buildCommand, cutBody, entriesFrom,
+  CHANNEL, FEED_FILES, FEED_URL, MAX_BODY_BYTES, MAX_RELEASES, MAX_TITLE_BYTES, VALIDITY_MS, build, buildCommand, cutBody, entriesFrom,
   fetchCommand, fetchReleases, githubApi, kindOf, PROVENANCE, sourceOfTruth, verify, vetReleases,
 } from './releases-feed.mjs';
 
@@ -150,6 +151,17 @@ test('skips drafts and unknown tags', () => {
   assert.throws(() => entriesFrom([{ ...release('v0.1.0-gpui15', 5), published_at: 'yesterday' }]), /publication time/);
 });
 
+test('a name over 4 KiB is listed under its tag, so the feed still signs and the Bot can post it', () => {
+  assert.equal(MAX_TITLE_BYTES, 4 * 1024); // internal/releasefeed.MaxTitleBytes, the Bot's own bound
+  const { privateKey, trust } = testKey();
+  const entries = entriesFrom([
+    release('v0.1.0', 1, { name: 'é'.repeat(MAX_TITLE_BYTES / 2) }),
+    release('v0.1.1', 2, { name: 'é'.repeat(MAX_TITLE_BYTES / 2) + 'x' }),
+  ]);
+  assert.deepEqual(entries.map((e) => [e.tag, Buffer.byteLength(e.title)]), [['v0.1.1', 6], ['v0.1.0', MAX_TITLE_BYTES]]);
+  assert.equal(verify(...Object.values(build(entries, { privateKey, trust, now: NOW })), trust, { now: NOW }).releases.length, 2);
+});
+
 test('keeps each body byte for byte', () => {
   const { privateKey, trust } = testKey();
   const bodies = [
@@ -210,6 +222,7 @@ test('verify refuses an unsigned, tampered, expired or non-releases document', (
   refuses((d) => { d.releases[0].kind = 'desktop'; }, /tag .* is not a desktop release/);
   refuses((d) => { d.releases[0].version = '0.1.0-gpui15'; }, /version/);
   refuses((d) => { d.releases[0].body = 'x'.repeat(MAX_BODY_BYTES + 1); }, /body .* over 64 KiB/);
+  refuses((d) => { d.releases[0].title = 't'.repeat(MAX_TITLE_BYTES + 1); }, /title/);
   refuses((d) => { d.releases[0].extra = true; }, /entry .* fields/);
   refuses((d) => { d.releases[0].publishedAt = 'now'; }, /UTC/);
   refuses((d) => { d.releases = Array.from({ length: 21 }, (_, i) => ({ ...d.releases[0], tag: `v0.1.${i}`, version: `0.1.${i}` })); }, /more than 20/);
@@ -365,5 +378,17 @@ test('the source of truth is the newest 20 vetted tags and the newest vetted des
     publishedAt: { 'v0.1.0-gpui15': '2026-12-01T00:05:00Z', 'desktop-gpui-v0.2.0-alpha.14': '2026-12-01T00:03:00Z', 'v0.1.0-gpui14': '2026-12-01T00:02:00Z' },
   });
   assert.deepEqual(await sourceOfTruth({ repo: REPO, api: fakeApi([release('v0.1.0', 1)]).api }), { releaseTags: ['v0.1.0'], desktopVersion: null, desktopTag: null, publishedAt: { 'v0.1.0': '2026-12-01T00:01:00Z' } });
+});
+
+// The Go verifier's fixture (internal/releasefeed/testdata) is what this signer writes today, byte for byte. A signer
+// change that alters the canonical form fails here, not in production, where every dillad would refuse the feed and no
+// release would post. Rebuild the fixture with `node internal/releasefeed/testdata/gen.mjs` when the change is meant.
+test('the Go fixture is byte for byte what the signer writes today', async () => {
+  const dir = new URL('../internal/releasefeed/testdata/', import.meta.url);
+  const privateKey = createPrivateKey(await readFile(new URL('throwaway-test-key.pem', dir)));
+  const trust = { keys: [createPublicKey(await readFile(new URL('throwaway-test-key.pub.pem', dir)))] };
+  const { json, sig } = build(fixtureEntries(), { privateKey, trust, now: FIXTURE_NOW });
+  assert.ok(json.equals(await readFile(new URL('releases.json', dir))), 'releases.json differs from the signer\'s output: rerun gen.mjs');
+  assert.ok(sig.equals(await readFile(new URL('releases.json.sig', dir))), 'releases.json.sig differs from the signer\'s output: rerun gen.mjs');
 });
 

@@ -31,6 +31,10 @@ const (
 	// MaxBodyBytes bounds one entry's notes (preflight P13): the signer cuts a longer body at a character and ends it
 	// in "\n\n…", so a post still fits the gateway's frame.
 	MaxBodyBytes = 64 << 10
+	// MaxTitleBytes bounds one entry's title. It is the Bot's own bound on a kind 12 title (cmd/dillabot feed.go
+	// maxReleaseTitle is this constant), so a feed entry the Bot would refuse is refused here and never queued
+	// (scripts/releases-feed.mjs MAX_TITLE_BYTES is the same value).
+	MaxTitleBytes = 4 << 10
 
 	maxSignatureBytes = 128
 	clockSkew         = 5 * time.Minute
@@ -96,8 +100,9 @@ var (
 // It refuses a bad, missing or unpinned signature; a document other than the signer's canonical bytes; a format other
 // than 1 or a channel other than "releases"; a publication more than 5 minutes in the future, an expiry at or before
 // now or before publication, or one more than 93 days after it; more than MaxReleases entries; and an entry whose
-// kind is not server or desktop, whose tag is not its kind's, whose version is not its tag's, whose title is empty,
-// whose body is over MaxBodyBytes or not UTF-8, which repeats a tag, or which is out of the newest-first order.
+// kind is not server or desktop, whose tag is not its kind's, whose version is not its tag's, whose title is empty or
+// over MaxTitleBytes, whose body is over MaxBodyBytes or not UTF-8, which repeats a tag, or which is out of the
+// newest-first order.
 func Verify(feed, sig []byte, keys []ed25519.PublicKey, now time.Time) (Feed, error) {
 	if len(keys) == 0 {
 		return Feed{}, errNoKey
@@ -164,7 +169,7 @@ func Verify(feed, sig []byte, keys []ed25519.PublicKey, now time.Time) (Feed, er
 			return Feed{}, fmt.Errorf("releasefeed: entry %d repeats a tag", i)
 		}
 		tags[e.Tag] = true
-		if e.Title == "" || !utf8.ValidString(e.Title) {
+		if e.Title == "" || len(e.Title) > MaxTitleBytes || !utf8.ValidString(e.Title) {
 			return Feed{}, fmt.Errorf("releasefeed: entry %d: invalid title", i)
 		}
 		if len(e.Body) > MaxBodyBytes || !utf8.ValidString(e.Body) {

@@ -42,6 +42,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/bot/gatewayclient"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/id"
+	"github.com/dilla-chat/dilla/internal/releasefeed"
 )
 
 // The op 65 kinds (internal/gateway codec.go).
@@ -318,7 +319,7 @@ func (ev feedEvent) apply(ctx context.Context, h Feed) error {
 // Bounds of a kind 12 (dillad's tag is 1 to 64 bytes; the notes are cut to one post before they are sent).
 const (
 	maxReleaseTag   = 64
-	maxReleaseTitle = 4 << 10
+	maxReleaseTitle = releasefeed.MaxTitleBytes // dillad refuses a longer title when it verifies the feed
 	maxReleaseNotes = 256 << 10
 )
 
