@@ -16,9 +16,16 @@ VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (community_id, channel_id, tag, event) DO NOTHING;
 
 -- name: ListPendingReleasePosts :many
-SELECT * FROM release_posts WHERE community_id = ? AND posted_at IS NULL
+SELECT * FROM release_posts WHERE community_id = ? AND posted_at IS NULL AND given_up_at IS NULL
 ORDER BY created_at, channel_id, tag, event;
 
 -- name: MarkReleasePosted :execrows
 UPDATE release_posts SET posted_at = ?
 WHERE community_id = ? AND channel_id = ? AND tag = ? AND event = ? AND posted_at IS NULL;
+
+-- name: MarkReleaseGivenUp :execrows
+UPDATE release_posts SET given_up_at = ?
+WHERE community_id = ? AND channel_id = ? AND tag = ? AND event = ? AND posted_at IS NULL AND given_up_at IS NULL;
+
+-- name: CountGivenUpReleasePosts :one
+SELECT count(*) FROM release_posts WHERE given_up_at IS NOT NULL AND posted_at IS NULL;

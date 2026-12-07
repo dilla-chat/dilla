@@ -14,7 +14,8 @@ CREATE TABLE community_releases (
 -- posts: event 0 is a release published, 1 is the running server's version (what the instance now runs).
 -- kind is the release kind, 0 server or 1 desktop, so the Bot knows which notes it posts; created_at orders
 -- the pending rows. posted_at is NULL until the Bot confirms the post; the baseline row written when the
--- feature is enabled is written already posted.
+-- feature is enabled is written already posted. given_up_at is set instead when the Bot gave the post up
+-- (it can never be sent): the row is retired, not posted, and no longer pending.
 CREATE TABLE release_posts (
   community_id BLOB    NOT NULL CHECK (length(community_id) = 16)
                           REFERENCES communities(id) ON DELETE CASCADE,
@@ -24,6 +25,7 @@ CREATE TABLE release_posts (
   kind         INTEGER NOT NULL CHECK (kind IN (0, 1)),
   created_at   INTEGER NOT NULL,
   posted_at    INTEGER,
+  given_up_at  INTEGER,
   PRIMARY KEY (community_id, channel_id, tag, event)
 ) STRICT;
-CREATE INDEX release_posts_pending ON release_posts(community_id) WHERE posted_at IS NULL;
+CREATE INDEX release_posts_pending ON release_posts(community_id) WHERE posted_at IS NULL AND given_up_at IS NULL;

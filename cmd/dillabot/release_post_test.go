@@ -81,9 +81,10 @@ type confirmedRelease struct {
 }
 
 type fakeReleaseConfirmer struct {
-	mu   sync.Mutex
-	got  []confirmedRelease
-	fail error
+	mu      sync.Mutex
+	got     []confirmedRelease
+	givenUp []confirmedRelease // the posts confirmed with the given_up outcome (R11)
+	fail    error
 }
 
 func (f *fakeReleaseConfirmer) ConfirmReleasePost(_ context.Context, _, channel id.ID, tag string, event uint64) error {
@@ -93,6 +94,16 @@ func (f *fakeReleaseConfirmer) ConfirmReleasePost(_ context.Context, _, channel 
 		return f.fail
 	}
 	f.got = append(f.got, confirmedRelease{channel, tag, event})
+	return nil
+}
+
+func (f *fakeReleaseConfirmer) GiveUpReleasePost(_ context.Context, _, channel id.ID, tag string, event uint64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail != nil {
+		return f.fail
+	}
+	f.givenUp = append(f.givenUp, confirmedRelease{channel, tag, event})
 	return nil
 }
 
@@ -378,6 +389,11 @@ func TestSuccessorAttemptsAreBoundedAndThenGiveUp(t *testing.T) {
 	if len(confirm.got) != 0 || len(sender.posts) != 0 {
 		t.Fatal("a given-up post was confirmed or posted")
 	}
+	// R11: dillad is told the post was given up, so it retires it instead of handing it over forever.
+	want := confirmedRelease{ev.Channel, ev.Tag, ev.Event}
+	if len(confirm.givenUp) == 0 || confirm.givenUp[0] != want {
+		t.Fatalf("given up = %+v, want %+v", confirm.givenUp, want)
+	}
 }
 
 func TestAnUnknownReceiptAfterARestoreIsGivenUp(t *testing.T) {
@@ -388,6 +404,51 @@ func TestAnUnknownReceiptAfterARestoreIsGivenUp(t *testing.T) {
 	}
 	if len(confirm.got) != 0 {
 		t.Fatal("a given-up post was confirmed")
+	}
+	if len(confirm.givenUp) != 1 {
+		t.Fatalf("given up = %+v, want one give-up", confirm.givenUp)
+	}
+}
+
+// R11: a give-up dillad did not take stays owed (a retryable error), and the next run tells it again without sending.
+func TestAGiveUpDilladDidNotTakeIsToldAgain(t *testing.T) {
+	p, sender, confirm, _ := releaseFixture()
+	sender.terminal = true
+	confirm.fail = errors.New("dillad unreachable")
+	ev := publishedEvent("t", "b")
+	if err := p.post(t.Context(), ev); err == nil || errors.Is(err, errReleaseGaveUp) {
+		t.Fatalf("an untold give-up = %v, want a retryable error", err)
+	}
+	confirm.fail = nil
+	if err := p.post(t.Context(), ev); !errors.Is(err, errReleaseGaveUp) {
+		t.Fatalf("the retry = %v, want the post given up", err)
+	}
+	if len(sender.calls) != 1 || len(confirm.givenUp) != 1 || len(confirm.got) != 0 {
+		t.Fatalf("calls %d, given up %d, confirmed %d; want 1, 1, 0", len(sender.calls), len(confirm.givenUp), len(confirm.got))
+	}
+}
+
+// R11: once the published post is given up, dillad hands over the running post held behind it, and the Bot posts it
+// with the notes (nothing of them is in the channel) and confirms it.
+func TestARunningPostAfterAGivenUpPublishedPostCarriesTheNotes(t *testing.T) {
+	p, sender, confirm, _ := releaseFixture()
+	sender.terminal = true
+	if err := p.post(t.Context(), publishedEvent("dilla 1.2.3", "notes")); !errors.Is(err, errReleaseGaveUp) {
+		t.Fatalf("published = %v, want given up", err)
+	}
+	sender.terminal = false
+	if err := p.post(t.Context(), runningEvent("dilla 1.2.3", "notes")); err != nil {
+		t.Fatalf("running = %v", err)
+	}
+	if len(sender.posts) != 1 {
+		t.Fatalf("posts = %d, want the running post", len(sender.posts))
+	}
+	post := sender.posts[0]
+	if post.ReplyTo != nil || !strings.Contains(post.Text, "notes") || !strings.Contains(post.Text, "# dilla 1.2.3") {
+		t.Fatalf("running post = %+v, want the notes and no reply", post)
+	}
+	if len(confirm.got) != 1 || confirm.got[0].event != 1 {
+		t.Fatalf("confirmed = %+v, want the running post", confirm.got)
 	}
 }
 

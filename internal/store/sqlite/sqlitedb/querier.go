@@ -45,6 +45,7 @@ type Querier interface {
 	ConsumeTOTPCounter(ctx context.Context, arg ConsumeTOTPCounterParams) (int64, error)
 	CountBlobRefs(ctx context.Context, arg CountBlobRefsParams) (int64, error)
 	CountForkReporters(ctx context.Context, arg CountForkReportersParams) (int64, error)
+	CountGivenUpReleasePosts(ctx context.Context) (int64, error)
 	CountKeyPackages(ctx context.Context, arg CountKeyPackagesParams) (int64, error)
 	// Final review I1: ListLapsedHistoryBlobRefs for one reference, 1 when it is lapsed: the sweeper's
 	// re-check under the channel's history lock.
@@ -377,6 +378,7 @@ type Querier interface {
 	// The boot reconcile's first half (web3.6 S1): every live human account that holds no confirmed
 	// TOTP secret and no passkey registered for the instance's rp_id owes a second factor.
 	MarkFactorOwedWithoutFactor(ctx context.Context, arg MarkFactorOwedWithoutFactorParams) (int64, error)
+	MarkReleaseGivenUp(ctx context.Context, arg MarkReleaseGivenUpParams) (int64, error)
 	MarkReleasePosted(ctx context.Context, arg MarkReleasePostedParams) (int64, error)
 	// The highest seq PruneAppMessages' DELIVERY triggers are about to delete with the same arguments,
 	// or 0. The store runs it in PruneAppMessages' transaction and raises pruned_below to it before the

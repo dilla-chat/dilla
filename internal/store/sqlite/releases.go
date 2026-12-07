@@ -81,6 +81,18 @@ func (r *Repo) MarkReleasePosted(ctx context.Context, community, channel id.ID, 
 	return n == 1, wrap(err)
 }
 
+func (r *Repo) MarkReleaseGivenUp(ctx context.Context, community, channel id.ID, tag string, event uint8, at int64) (bool, error) {
+	n, err := r.w.MarkReleaseGivenUp(ctx, sqlitedb.MarkReleaseGivenUpParams{
+		GivenUpAt: sql.NullInt64{Int64: at, Valid: true}, CommunityID: community, ChannelID: channel, Tag: tag, Event: int64(event),
+	})
+	return n == 1, wrap(err)
+}
+
+func (r *Repo) CountGivenUpReleasePosts(ctx context.Context) (int64, error) {
+	n, err := r.r.CountGivenUpReleasePosts(ctx)
+	return n, wrap(err)
+}
+
 func communityReleasesRow(row sqlitedb.CommunityReleases) store.CommunityReleasesRow {
 	return store.CommunityReleasesRow{
 		CommunityID: row.CommunityID, Enabled: row.Enabled == 1, ChannelID: row.ChannelID,

@@ -31,7 +31,8 @@ type CommunityReleasesRow struct {
 	UpdatedAt   int64
 }
 
-// ReleasePostRow mirrors release_posts. A nil PostedAt is NULL: the Bot has not confirmed the post.
+// ReleasePostRow mirrors release_posts. A nil PostedAt is NULL: the Bot has not confirmed the post. A row the
+// Bot gave up (given_up_at) is never pending, so ListPendingReleasePosts never answers one.
 type ReleasePostRow struct {
 	CommunityID id.ID
 	ChannelID   id.ID
@@ -62,4 +63,10 @@ type Releases interface {
 	// MarkReleasePosted stamps one pending row posted at the unix time at and reports whether it did:
 	// false for a row that is already posted or does not exist, so a repeated confirm is harmless.
 	MarkReleasePosted(ctx context.Context, community, channel id.ID, tag string, event uint8, at int64) (bool, error)
+	// MarkReleaseGivenUp retires one pending row the Bot gave up (it can never be sent) at the unix time at,
+	// without stamping it posted, and reports whether it did: false for a row that is posted, already given
+	// up or does not exist. The row keeps its key, so it is never queued or handed over again.
+	MarkReleaseGivenUp(ctx context.Context, community, channel id.ID, tag string, event uint8, at int64) (bool, error)
+	// CountGivenUpReleasePosts answers how many rows, across communities, the Bot gave up (dillad doctor).
+	CountGivenUpReleasePosts(ctx context.Context) (int64, error)
 }

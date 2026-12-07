@@ -709,6 +709,7 @@ type ReleasePosts struct {
 	Kind        int64
 	CreatedAt   int64
 	PostedAt    sql.NullInt64
+	GivenUpAt   sql.NullInt64
 }
 
 type Reports struct {

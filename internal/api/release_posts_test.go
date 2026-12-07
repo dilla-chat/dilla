@@ -383,6 +383,66 @@ func TestTheRunningPostFollowsItsPublishedPost(t *testing.T) {
 	})
 }
 
+// giveUp is the Bot's confirm with the given_up outcome (ruling R11).
+func (p *postsFixture) giveUp(t *testing.T, community, channel id.ID, tag string, event uint8, token string) int {
+	t.Helper()
+	return postCBORAuth(p.h, p.confirmPath(community), mustCBOR(t, []any{channel, tag, uint64(event), uint64(1)}), token).Code
+}
+
+// R11: a published post the Bot gave up is retired, not posted. It is never handed over again, the running post held
+// behind it goes out, a second give-up is harmless, and doctor's count sees it. An explicit posted outcome (0) is the
+// same as none, and any other outcome is a 400.
+func TestAGivenUpPublishedPostFreesItsRunningPost(t *testing.T) {
+	eachReleasesEngine(t, nil, func(t *testing.T, f *releasesFixture) {
+		p := newPostsFixture(t, f)
+		ctx := context.Background()
+		if err := p.posts.Started(ctx, "1.0.0"); err != nil {
+			t.Fatal(err)
+		}
+		f.turnOn(t)
+		p.identify(t)
+		p.clk.Advance(2 * time.Minute)
+		if err := p.posts.Started(ctx, "1.1.0"); err != nil {
+			t.Fatal(err)
+		}
+		p.drain(t)
+		p.fgw.take(p.botDevice)
+		p.posts.FeedArrived(ctx, feedOf(rel("v1.1.0", "server", "1.1.0", p.clk.Now().Add(-time.Minute))))
+		p.drain(t)
+		if got := tagsOf(releasesIn(t, p.fgw.take(p.botDevice))); !slices.Equal(got, []string{"v1.1.0/0"}) {
+			t.Fatalf("with the published post pending: %v, want it alone", got)
+		}
+		if rec := postCBORAuth(p.h, p.confirmPath(f.community), mustCBOR(t, []any{f.text, "v1.1.0", uint64(0), uint64(2)}), f.botTok); rec.Code != http.StatusBadRequest {
+			t.Fatalf("outcome 2 = %d, want 400", rec.Code)
+		}
+		for range 2 {
+			if code := p.giveUp(t, f.community, f.text, "v1.1.0", store.ReleaseEventPublished, f.botTok); code != http.StatusNoContent {
+				t.Fatalf("give up = %d, want 204 (twice)", code)
+			}
+		}
+		p.drain(t)
+		got := releasesIn(t, p.fgw.take(p.botDevice))
+		if len(got) != 1 || got[0].tag != "v1.1.0" || got[0].event != 1 || got[0].title != "dilla v1.1.0" || got[0].body == "" {
+			t.Fatalf("after the give-up: %+v, want the running post with the notes", got)
+		}
+		if got := tagsOf(releasesIn(t, p.identify(t).sent)); !slices.Equal(got, []string{"v1.1.0/1"}) {
+			t.Fatalf("snapshot after the give-up = %v, want the running post only", got)
+		}
+		if n, err := p.deps.Repo.CountGivenUpReleasePosts(ctx); err != nil || n != 1 {
+			t.Fatalf("given up = %d, %v; want 1", n, err)
+		}
+		p.fgw.take(p.botDevice)
+		if rec := postCBORAuth(p.h, p.confirmPath(f.community), mustCBOR(t, []any{f.text, "v1.1.0", uint64(1), uint64(0)}), f.botTok); rec.Code != http.StatusNoContent {
+			t.Fatalf("confirm running with outcome posted = %d, want 204", rec.Code)
+		}
+		wantKeys(t, "pending after the running post", p.pending(t))
+		p.drain(t)
+		if got := releasesIn(t, p.identify(t).sent); len(got) != 0 {
+			t.Fatalf("snapshot at the end = %v, want nothing owed", tagsOf(got))
+		}
+	})
+}
+
 func TestOnlyTheCommunitysBotConfirms(t *testing.T) {
 	eachReleasesEngine(t, nil, func(t *testing.T, f *releasesFixture) {
 		p := newPostsFixture(t, f)

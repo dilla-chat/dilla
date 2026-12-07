@@ -12,6 +12,17 @@ import (
 	id "github.com/dilla-chat/dilla/internal/id"
 )
 
+const countGivenUpReleasePosts = `-- name: CountGivenUpReleasePosts :one
+SELECT count(*) FROM release_posts WHERE given_up_at IS NOT NULL AND posted_at IS NULL
+`
+
+func (q *Queries) CountGivenUpReleasePosts(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countGivenUpReleasePosts)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const getCommunityReleases = `-- name: GetCommunityReleases :one
 SELECT community_id, enabled, channel_id, enabled_at, updated_by, updated_at FROM community_releases WHERE community_id = ?
 `
@@ -69,7 +80,7 @@ func (q *Queries) ListEnabledReleaseCommunities(ctx context.Context) ([]Communit
 }
 
 const listPendingReleasePosts = `-- name: ListPendingReleasePosts :many
-SELECT community_id, channel_id, tag, event, kind, created_at, posted_at FROM release_posts WHERE community_id = ? AND posted_at IS NULL
+SELECT community_id, channel_id, tag, event, kind, created_at, posted_at, given_up_at FROM release_posts WHERE community_id = ? AND posted_at IS NULL AND given_up_at IS NULL
 ORDER BY created_at, channel_id, tag, event
 `
 
@@ -94,6 +105,7 @@ func (q *Queries) ListPendingReleasePosts(ctx context.Context, arg ListPendingRe
 			&i.Kind,
 			&i.CreatedAt,
 			&i.PostedAt,
+			&i.GivenUpAt,
 		); err != nil {
 			return nil, err
 		}
@@ -106,6 +118,33 @@ func (q *Queries) ListPendingReleasePosts(ctx context.Context, arg ListPendingRe
 		return nil, err
 	}
 	return items, nil
+}
+
+const markReleaseGivenUp = `-- name: MarkReleaseGivenUp :execrows
+UPDATE release_posts SET given_up_at = ?
+WHERE community_id = ? AND channel_id = ? AND tag = ? AND event = ? AND posted_at IS NULL AND given_up_at IS NULL
+`
+
+type MarkReleaseGivenUpParams struct {
+	GivenUpAt   sql.NullInt64
+	CommunityID id.ID
+	ChannelID   id.ID
+	Tag         string
+	Event       int64
+}
+
+func (q *Queries) MarkReleaseGivenUp(ctx context.Context, arg MarkReleaseGivenUpParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markReleaseGivenUp,
+		arg.GivenUpAt,
+		arg.CommunityID,
+		arg.ChannelID,
+		arg.Tag,
+		arg.Event,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const markReleasePosted = `-- name: MarkReleasePosted :execrows

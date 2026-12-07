@@ -230,6 +230,8 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 		{"Releases", reflect.TypeOf((*store.Releases)(nil)).Elem(), []string{
 			"GetCommunityReleases", "ListEnabledReleaseCommunities", "ListPendingReleasePosts",
 			"MarkReleasePosted", "PutCommunityReleases", "PutReleasePost",
+			// Ruling R11: a post the Bot gave up is retired, and doctor counts those.
+			"CountGivenUpReleasePosts", "MarkReleaseGivenUp",
 		}},
 		{"ManualWarningActions", reflect.TypeOf((*store.ManualWarningActions)(nil)).Elem(), []string{
 			"GetManualWarningAction", "PutManualWarningAction",

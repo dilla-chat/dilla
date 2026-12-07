@@ -642,8 +642,8 @@ func (f *installationFeed) runReleases(ctx context.Context) {
 		err := d.release(ctx, r.ev)
 		f.mu.Lock()
 		if err == nil || errors.Is(err, errReleaseGaveUp) {
-			// Confirmed, or given up for good: either way nothing more to try (dillad hands a given-up post over again,
-			// and it is refused at once from its stored episode).
+			// Confirmed, or given up for good and dillad told so (R11): either way nothing more to try, and dillad
+			// hands neither over again.
 			delete(f.releases, releaseOperationID(r.ev.Community, r.ev.Channel, r.ev.Tag, r.ev.Event))
 		} else {
 			r.tries++

@@ -361,7 +361,12 @@ confirms it:
 
 | Method and path | Auth | Request | Response |
 |---|---|---|---|
-| `POST /v1/bot-runtime/communities/{community}/release-posts` | B (ready, path community), socket | `[channel_id(bstr16), tag(tstr, 1 to 64 bytes), event(uint 0\|1)]` | `204`; the pending row is stamped posted and is not sent again; a repeat, or a row that is not pending, is also `204`; `400` for another shape; `403` for a human session or another community's Bot |
+| `POST /v1/bot-runtime/communities/{community}/release-posts` | B (ready, path community), socket | `[channel_id(bstr16), tag(tstr, 1 to 64 bytes), event(uint 0\|1)]` or `[channel_id, tag, event, outcome(uint 0 posted\|1 given_up)]`; a missing outcome is `0` | `204`; posted stamps the pending row posted; given_up retires it without a stamp. Either way it is not sent again, and a running post held behind it goes out; a repeat, or a row that is not pending, is also `204`; `400` for another shape; `403` for a human session or another community's Bot |
+
+The Bot confirms a post `given_up` when it can never send it: after 8 attempts the instance closed without accepting,
+or when its receipt is unknown after a restore. The row keeps its key, so the post is never queued or handed over
+again; that release is missing from the channel. A published post given up no longer holds its running post, which
+then carries the notes itself. `dillad doctor`'s `release_posts` leg counts the given-up rows, as a warning.
 
 ## Webhooks
 

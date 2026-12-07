@@ -17,7 +17,8 @@ package main
 // it leaves the id unknown (null): a running post then carries the notes itself instead of replying.
 //
 // The Bot confirms to dillad only after the post is sent and recorded; a post refused (not a Bot channel, the group not
-// joined yet, busy) stays unconfirmed and is tried again. Logs carry outcomes only: never an id, a URL or a text.
+// joined yet, busy) stays unconfirmed and is tried again. A post given up (status 2) is confirmed to dillad as given
+// up instead (ruling R11), so dillad retires it. Logs carry outcomes only: never an id, a URL or a text.
 
 import (
 	"context"
@@ -183,9 +184,10 @@ type releaseSender interface {
 	Send(context.Context, service.ReleaseSendRequest) (service.ReleaseSendResult, error)
 }
 
-// releaseConfirmer is client.Session's confirm route.
+// releaseConfirmer is client.Session's confirm route, with its two outcomes: posted, or given up (ruling R11).
 type releaseConfirmer interface {
 	ConfirmReleasePost(ctx context.Context, community, channel id.ID, tag string, event uint64) error
+	GiveUpReleasePost(ctx context.Context, community, channel id.ID, tag string, event uint64) error
 }
 
 // releaseStore is the helper's state, as native.Client serves it.
@@ -234,7 +236,8 @@ type releaseEpisode struct {
 var errReleaseEpisode = errors.New("release episode is malformed")
 
 // errReleaseGaveUp is a post that can never be sent: every attempt was closed, or its receipt is unknown after a
-// restore. It is not confirmed (dillad still owes it), and the feed drops it from its queue.
+// restore. dillad has been told it was given up (R11), so it retires the post and lets the running post held behind it
+// go, and the feed drops it from its queue.
 var errReleaseGaveUp = errors.New("release post given up")
 
 func releaseKey(op id.ID) []byte { return []byte(releaseStatePrefix + op.String()) }
@@ -348,7 +351,7 @@ func (p *releasePoster) post(ctx context.Context, ev releaseEvent) error {
 		}
 	}
 	if ep.status == releaseFailed {
-		return errReleaseGaveUp
+		return p.giveUp(ctx, ev)
 	}
 	if ep.status == releaseFrozen {
 		sent, err := p.sender.Send(ctx, service.ReleaseSendRequest{OperationID: op, Channel: ev.Channel, Text: ep.text, ReplyTo: ep.reply, Attempt: ep.attempt, OriginalNow: ep.originalNow})
@@ -364,7 +367,7 @@ func (p *releasePoster) post(ctx context.Context, ev releaseEvent) error {
 				return werr
 			}
 			if ep.status == releaseFailed {
-				return errReleaseGaveUp
+				return p.giveUp(ctx, ev)
 			}
 			return err
 		case errors.Is(err, service.ErrSendTerminal):
@@ -373,7 +376,7 @@ func (p *releasePoster) post(ctx context.Context, ev releaseEvent) error {
 			if _, werr := p.write(ctx, op, ep, ep.revision); werr != nil {
 				return werr
 			}
-			return errReleaseGaveUp
+			return p.giveUp(ctx, ev)
 		case err != nil:
 			return err
 		}
@@ -387,4 +390,13 @@ func (p *releasePoster) post(ctx context.Context, ev releaseEvent) error {
 		}
 	}
 	return p.confirm.ConfirmReleasePost(ctx, ev.Community, ev.Channel, ev.Tag, ev.Event)
+}
+
+// giveUp tells dillad a stored given-up post was given up (R11) and answers errReleaseGaveUp once it has, or the
+// error while it has not: the post then stays owed, and the next run tells dillad again without sending anything.
+func (p *releasePoster) giveUp(ctx context.Context, ev releaseEvent) error {
+	if err := p.confirm.GiveUpReleasePost(ctx, ev.Community, ev.Channel, ev.Tag, ev.Event); err != nil {
+		return err
+	}
+	return errReleaseGaveUp
 }

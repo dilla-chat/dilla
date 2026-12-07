@@ -11,19 +11,22 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/clock"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/releasefeed"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
+	"github.com/fxamacker/cbor/v2"
 )
 
 // The releases channel's posts (docs/superpowers/specs/2026-12-06-releases-channel-design.md, Task 17). dillad
 // decides what the Bot owes each community's releases channel and records it in release_posts, one row per
 // (community, channel, tag, event): the key is the exactly-once guarantee. A pending row (no posted_at) is handed to
 // the Bot as Bot feed kind 12, live when anything about it changes and again in every cold-start snapshot, until the
-// Bot confirms it with POST /v1/bot-runtime/communities/{community}/release-posts. The Bot posts idempotently, with an
-// operation id derived from (community, channel, tag, event), so a post handed over twice is still posted once.
+// Bot confirms it with POST /v1/bot-runtime/communities/{community}/release-posts, as posted or as given up (R11: a
+// post it can never send is retired, not left to hold the running post behind it). The Bot posts idempotently, with
+// an operation id derived from (community, channel, tag, event), so a post handed over twice is still posted once.
 //
 // What is queued:
 //   - turning the channel on (or moving it) queues the newest server release and the newest desktop release the
@@ -333,17 +336,22 @@ func registerReleasePosts(m *server.Mux, d Deps) {
 	m.SocketAuthed(pattern, botSocketChain(d.Sessions, d.Limiter, pattern), http.HandlerFunc(d.ConfirmReleasePost))
 }
 
-type confirmReleasePostReq struct {
-	_       struct{} `cbor:",toarray"`
-	Channel id.ID
-	Tag     string
-	Event   uint64
-}
+// The confirm's outcome (ruling R11): the Bot posted the post, or gave it up because it can never be sent (every
+// attempt closed, or its receipt unknown after a restore).
+const (
+	releaseOutcomePosted  uint64 = 0
+	releaseOutcomeGivenUp uint64 = 1
+)
 
-// ConfirmReleasePost is POST /v1/bot-runtime/communities/{community}/release-posts [channel_id, tag, event]: 204. Only
-// the community's ready Bot calls it (the session's Bot allow-list and this check); it stamps the pending row posted,
-// and a second call, or one for a row that is not pending, is also 204. A stamp tells the Bot feed, so a running post
-// held behind the published one goes out.
+// ConfirmReleasePost is POST /v1/bot-runtime/communities/{community}/release-posts [channel_id, tag, event] or
+// [channel_id, tag, event, outcome]: 204. A missing outcome is posted (0), as an older Bot sends it. Only the
+// community's ready Bot calls it (the session's Bot allow-list and this check).
+//   - posted stamps the pending row posted;
+//   - given_up (1) retires it without a stamp: it is no longer pending, so it is never handed over again, and
+//     `dillad doctor` counts it.
+//
+// A second call, or one for a row that is not pending, is also 204. Either change tells the Bot feed, so a running
+// post held behind the published one goes out.
 func (d Deps) ConfirmReleasePost(w http.ResponseWriter, r *http.Request) {
 	s, ok := session(r)
 	if !ok || s.Bot == nil || s.Bot.State != store.BotInstallationReady {
@@ -363,17 +371,34 @@ func (d Deps) ConfirmReleasePost(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, err)
 		return
 	}
-	var req confirmReleasePostReq
-	if err := server.DecodeBody(w, r, maxCBORBody, &req); err != nil {
+	var body []cbor.RawMessage
+	if err := server.DecodeBody(w, r, maxCBORBody, &body); err != nil {
 		server.WriteError(w, err)
 		return
 	}
-	if req.Event > uint64(store.ReleaseEventRunning) || req.Tag == "" || len(req.Tag) > maxReleaseTag || req.Channel.IsZero() {
-		server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "the body is [channel_id, tag (1 to 64 bytes), event (0 or 1)]"))
+	var (
+		channel id.ID
+		tag     string
+		event   uint64
+		outcome = releaseOutcomePosted
+	)
+	bad := len(body) != 3 && len(body) != 4
+	if !bad {
+		bad = cborx.Unmarshal(body[0], &channel) != nil || cborx.Unmarshal(body[1], &tag) != nil || cborx.Unmarshal(body[2], &event) != nil
+	}
+	if !bad && len(body) == 4 {
+		bad = cborx.Unmarshal(body[3], &outcome) != nil
+	}
+	if bad || event > uint64(store.ReleaseEventRunning) || outcome > releaseOutcomeGivenUp || tag == "" || len(tag) > maxReleaseTag || channel.IsZero() {
+		server.WriteError(w, server.Errorf(server.CodeInvalidRequest, "the body is [channel_id, tag (1 to 64 bytes), event (0 or 1), outcome (0 or 1, optional)]"))
 		return
 	}
 	ctx := r.Context()
-	marked, err := d.Repo.MarkReleasePosted(ctx, cid, req.Channel, req.Tag, uint8(req.Event), d.Clock.Now().Unix())
+	mark := d.Repo.MarkReleasePosted
+	if outcome == releaseOutcomeGivenUp {
+		mark = d.Repo.MarkReleaseGivenUp
+	}
+	marked, err := mark(ctx, cid, channel, tag, uint8(event), d.Clock.Now().Unix())
 	if err != nil {
 		server.WriteError(w, d.storeError(r, err))
 		return

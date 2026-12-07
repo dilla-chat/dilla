@@ -95,6 +95,50 @@ func TestMarkReleasePostedIsIdempotent(t *testing.T) {
 	}
 }
 
+// A give-up (ruling R11) retires a pending row without stamping it posted: it is no longer pending, a
+// repeat and an unknown key change nothing, a posted row cannot be given up, and the count sees it.
+func TestMarkReleaseGivenUpRetiresTheRow(t *testing.T) {
+	for engine, repo := range engines(t) {
+		t.Run(engine, func(t *testing.T) {
+			ctx := context.Background()
+			community := seedCommunity(ctx, t, repo)
+			channel := id.New()
+			mustPutRelease(ctx, t, repo, releasePost(community, channel, "v1", store.ReleaseEventPublished, 10))
+			mustPutRelease(ctx, t, repo, releasePost(community, channel, "v1", store.ReleaseEventRunning, 11))
+			mustPutRelease(ctx, t, repo, releasePost(community, channel, "v0", store.ReleaseEventPublished, 9))
+			if n, err := repo.CountGivenUpReleasePosts(ctx); err != nil || n != 0 {
+				t.Fatalf("given up before = %d, %v; want 0", n, err)
+			}
+			if ok, err := repo.MarkReleaseGivenUp(ctx, community, channel, "v1", store.ReleaseEventPublished, 500); err != nil || !ok {
+				t.Fatalf("first give-up = %v, %v; want true", ok, err)
+			}
+			if ok, err := repo.MarkReleaseGivenUp(ctx, community, channel, "v1", store.ReleaseEventPublished, 900); err != nil || ok {
+				t.Fatalf("second give-up = %v, %v; want false", ok, err)
+			}
+			if ok, err := repo.MarkReleaseGivenUp(ctx, community, channel, "v9", store.ReleaseEventPublished, 500); err != nil || ok {
+				t.Fatalf("an unknown tag = %v, %v; want false", ok, err)
+			}
+			if ok, err := repo.MarkReleasePosted(ctx, community, channel, "v0", store.ReleaseEventPublished, 500); err != nil || !ok {
+				t.Fatalf("mark v0 posted = %v, %v", ok, err)
+			}
+			if ok, err := repo.MarkReleaseGivenUp(ctx, community, channel, "v0", store.ReleaseEventPublished, 600); err != nil || ok {
+				t.Fatalf("a posted row given up = %v, %v; want false", ok, err)
+			}
+			rows, err := repo.ListPendingReleasePosts(ctx, community)
+			if err != nil || len(rows) != 1 || rows[0].Event != store.ReleaseEventRunning {
+				t.Fatalf("pending = %+v, %v; want only the running row", rows, err)
+			}
+			if n, err := repo.CountGivenUpReleasePosts(ctx); err != nil || n != 1 {
+				t.Fatalf("given up = %d, %v; want 1", n, err)
+			}
+			// The key stays: the row put again is not inserted, so it is never handed over again.
+			if inserted, err := repo.PutReleasePost(ctx, releasePost(community, channel, "v1", store.ReleaseEventPublished, 12)); err != nil || inserted {
+				t.Fatalf("re-put of a given-up row = %v, %v; want not inserted", inserted, err)
+			}
+		})
+	}
+}
+
 // Pending rows come back oldest first, only the community's own, and a row stored posted is not pending.
 func TestPendingPostsAreOldestFirst(t *testing.T) {
 	for engine, repo := range engines(t) {
