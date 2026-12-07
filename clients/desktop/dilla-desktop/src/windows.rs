@@ -291,10 +291,7 @@ fn begin_headless(
     let guard = match guard {
         Ok(guard) => guard,
         Err(e) => {
-            log::info!(
-                "dilla-desktop: instance {} not started in the background: {e}",
-                id.0
-            );
+            log::info!("dilla-desktop: an instance was not started in the background: {e}");
             return None;
         }
     };
@@ -345,10 +342,7 @@ fn end_headless(
                     client.diagnostics().set_instance_name(host);
                 }
                 client.dms().start();
-                log::info!(
-                    "dilla-desktop: instance {} connected in the background",
-                    id.0
-                );
+                log::info!("dilla-desktop: an instance connected in the background");
             } else {
                 // Released meanwhile (a removal): the client stops here, before the hold goes with the token.
                 client.halt();
@@ -357,10 +351,7 @@ fn end_headless(
             false
         }
         Err(e) => {
-            log::info!(
-                "dilla-desktop: instance {} not started in the background: {e}",
-                id.0
-            );
+            log::info!("dilla-desktop: an instance was not started in the background: {e}");
             finish_starting(cx, id);
             // Nothing of the instance is open: its hold goes. A window opened meanwhile keeps it, and starts its own
             // client now that this start ended (`ShellApp::start_client` waits for it).

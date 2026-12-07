@@ -1173,18 +1173,14 @@ impl Engine {
                     true
                 }
                 Err(e) => {
-                    // Visible, by the group's id and the failure's status and code only: a catch-up that keeps failing
+                    // Visible, by the failure's status and code only (never a group id): a catch-up that keeps failing
                     // leaves the group behind its members' commits (a call's keys at an old epoch) with no other trace.
                     // A group no longer active (forgotten, removed, lost) or a stopped engine ends it quietly.
                     if matches!(e, SyncError::Stopped) {
-                        log::debug!(
-                            "sync: catch-up of {} ended: E_SYNC_STOPPED",
-                            crate::state::hex(&g)
-                        );
+                        log::debug!("sync: a catch-up ended: E_SYNC_STOPPED");
                     } else {
                         log::warn!(
-                            "sync: catch-up of {} failed: status {} code {}",
-                            crate::state::hex(&g),
+                            "sync: a catch-up failed: status {} code {}",
                             e.api().map_or(0, |a| a.status),
                             e.code()
                         );
