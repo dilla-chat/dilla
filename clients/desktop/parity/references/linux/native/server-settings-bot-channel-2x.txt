@@ -24,27 +24,27 @@ Appearance
 Shown under the channel name. Up to 1024 characters (fewer for	some letters). The host can read it.
 Privacy
 #dev
-Category
+Slow mode
 Diagnostics
-No category
+Off
 AFK
 MIDGARD CREW
-Slow mode
-Overview
-Off
-Roles
 How long each person waits between messages. People who may	bypass slow mode do not wait.
-Invites
-Bot
+Overview
+Roles
 Bot channel
 The Bot joins this channel and can post here.
-Music
+Invites
 Permissions
-Channels
+Bot
 Owner and admins · always
 Everyone · 4
-GIFs
+Music
 Add role or person
+Channels
+Add exception
+GIFs
+Advanced permissions
 Members
 Cancel
 Save

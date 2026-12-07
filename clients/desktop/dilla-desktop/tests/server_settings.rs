@@ -1043,6 +1043,326 @@ fn the_category_dialog_has_one_cancel_and_its_hint_wraps_inside_it() {
     }
 }
 
+// ---- Edit channel's selects (Jonas 2026-12-07: "i cant click the dropdowns?") ----
+
+/// channel-history (#dev at "Last 7 days", slow mode off) with one category, "Text", that #dev is not in: the Edit channel
+/// dialog then shows all three selects.
+#[cfg(feature = "automation")]
+fn history_with_a_category() -> PathBuf {
+    let mut spec: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("channel-history")).unwrap())
+            .unwrap();
+    spec["world"]["servers"][0]["channels"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"id": "text", "kind": "category", "name": "Text", "position": 5}));
+    let dir = tempfile_dir("edit-selects");
+    let path = dir.join("edit-selects.json");
+    std::fs::write(&path, serde_json::to_string(&spec).unwrap()).unwrap();
+    path
+}
+
+/// The three selects of Edit channel, each with the option a test picks (a value other than the channel's own).
+#[cfg(feature = "automation")]
+fn edit_selects() -> [(&'static str, &'static str); 3] {
+    use dilla_desktop::strings::t;
+    [
+        (t("admin.channel.category"), "Text"),
+        (t("slow.label"), t("slow.s30")),
+        (t("history.setting"), t("history.setting.30")),
+    ]
+}
+
+/// The centre of an accessibility node's bounds, logical px.
+#[cfg(feature = "automation")]
+fn centre_of(node: &dilla_parity::a11y::Node) -> (f32, f32) {
+    let [x, y, w, h] = node.bounds.expect("bounds");
+    ((x + w / 2.0) as f32, (y + h / 2.0) as f32)
+}
+
+/// The open list of the select `name` and its option `label`.
+#[cfg(feature = "automation")]
+fn option_in<'a>(
+    tree: &'a dilla_parity::a11y::Tree,
+    name: &str,
+    label: &str,
+) -> &'a dilla_parity::a11y::Node {
+    let list = tree
+        .find("ListBox", name)
+        .unwrap_or_else(|| panic!("{name}'s options are open"));
+    list.children
+        .iter()
+        .filter_map(|id| tree.node(*id))
+        .find(|n| n.name() == Some(label))
+        .unwrap_or_else(|| panic!("{name} offers {label}"))
+}
+
+/// The share of device pixels inside `bounds` (logical px, the shot at scale 2) that differ between two shots.
+#[cfg(feature = "automation")]
+fn changed_share(before: &image::RgbaImage, after: &image::RgbaImage, bounds: [f64; 4]) -> f64 {
+    let [x, y, w, h] = bounds.map(|v| (v * 2.0).round() as u32);
+    let (mut changed, mut all) = (0u32, 0u32);
+    for py in y..(y + h).min(after.height()) {
+        for px in x..(x + w).min(after.width()) {
+            all += 1;
+            let (a, b) = (before.get_pixel(px, py).0, after.get_pixel(px, py).0);
+            if a.iter().zip(b).any(|(p, q)| p.abs_diff(q) > 8) {
+                changed += 1;
+            }
+        }
+    }
+    f64::from(changed) / f64::from(all.max(1))
+}
+
+/// The open list of `name` is drawn over the dialog: its box differs from the shot taken before it opened (a list drawn
+/// under the dialog changes none of it; one on top changes its options' text and edges, its fill being close to the
+/// dialog's).
+#[cfg(feature = "automation")]
+fn assert_list_drawn(
+    app: &mut dilla_parity::Driver,
+    before: &image::RgbaImage,
+    tree: &dilla_parity::a11y::Tree,
+    name: &str,
+) {
+    let list = tree
+        .find("ListBox", name)
+        .unwrap_or_else(|| panic!("{name}'s options are open"));
+    let after = app.screenshot();
+    let share = changed_share(before, &after, list.bounds.expect("the list's bounds"));
+    assert!(
+        share > 0.05,
+        "{name}'s open list is drawn over the dialog (only {:.0} % of its box changed)",
+        share * 100.0
+    );
+}
+
+/// Each select of Edit channel opens on a click with its list drawn over the dialog, a click on another option picks it,
+/// and the field shows it.
+#[test]
+#[cfg(feature = "automation")]
+fn a_click_opens_each_edit_channel_select_and_picks_an_option() {
+    let mut app = dilla_parity::Driver::launch_fixture(&history_with_a_category(), None, &[]);
+    app.wait_idle();
+    app.click("edit-dev");
+    app.wait_idle();
+    for (name, pick) in edit_selects() {
+        let tree = app.a11y_tree();
+        let field = tree
+            .find("ComboBox", name)
+            .unwrap_or_else(|| panic!("the {name} select"));
+        assert_ne!(
+            field.value.as_deref(),
+            Some(pick),
+            "{name} starts elsewhere"
+        );
+        let (x, y) = centre_of(field);
+        let before = app.screenshot();
+        app.click_at(x, y);
+        app.wait_idle();
+        let tree = app.a11y_tree();
+        assert_eq!(
+            tree.find("ComboBox", name).unwrap().expanded,
+            Some(true),
+            "a click opens {name}"
+        );
+        assert_list_drawn(&mut app, &before, &tree, name);
+        let (x, y) = centre_of(option_in(&tree, name, pick));
+        app.click_at(x, y);
+        app.wait_idle();
+        let tree = app.a11y_tree();
+        let field = tree.find("ComboBox", name).unwrap();
+        assert_eq!(field.value.as_deref(), Some(pick), "{name} shows the pick");
+        assert_eq!(field.expanded, Some(false), "and closes");
+        assert!(tree.find("ListBox", name).is_none());
+    }
+}
+
+/// A select on a settings page (the GIFs rating, inside the settings frame's own layer) draws its open list over the page.
+#[test]
+#[cfg(feature = "automation")]
+fn a_settings_page_select_draws_its_list_over_the_page() {
+    let name = dilla_desktop::strings::t("gif.settings.rating");
+    let mut app = dilla_parity::Driver::launch_fixture(&fixture("gifs"), None, &[]);
+    app.wait_idle();
+    let tree = app.a11y_tree();
+    let (x, y) = centre_of(tree.find("ComboBox", name).expect("the rating select"));
+    let before = app.screenshot();
+    app.click_at(x, y);
+    app.wait_idle();
+    let tree = app.a11y_tree();
+    assert_list_drawn(&mut app, &before, &tree, name);
+}
+
+/// The same with the keyboard: Tab reaches each select, Enter opens it (drawn over the dialog), Down moves to the next
+/// option and Enter picks it.
+#[test]
+#[cfg(feature = "automation")]
+fn the_keyboard_opens_each_edit_channel_select_and_picks_an_option() {
+    use dilla_desktop::strings::t;
+    let mut app = dilla_parity::Driver::launch_fixture(&history_with_a_category(), None, &[]);
+    app.wait_idle();
+    app.click("edit-dev");
+    app.wait_idle();
+    // Down from the channel's own value: No category -> Text, Off -> 5 seconds, Last 7 days -> Last 30 days.
+    let picks = [
+        (t("admin.channel.category"), "Text"),
+        (t("slow.label"), t("slow.s5")),
+        (t("history.setting"), t("history.setting.30")),
+    ];
+    for (name, pick) in picks {
+        let mut reached = false;
+        for _ in 0..20 {
+            app.press("tab");
+            let tree = app.a11y_tree();
+            if tree
+                .focused()
+                .is_some_and(|n| n.role == "ComboBox" && n.name() == Some(name))
+            {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab reaches {name}");
+        let before = app.screenshot();
+        app.press("enter");
+        app.wait_idle();
+        let tree = app.a11y_tree();
+        assert_eq!(
+            tree.find("ComboBox", name).unwrap().expanded,
+            Some(true),
+            "Enter opens {name}"
+        );
+        assert_list_drawn(&mut app, &before, &tree, name);
+        app.press("down");
+        app.press("enter");
+        app.wait_idle();
+        let tree = app.a11y_tree();
+        let field = tree.find("ComboBox", name).unwrap();
+        assert_eq!(field.value.as_deref(), Some(pick), "{name} shows the pick");
+        assert_eq!(field.expanded, Some(false), "and closes");
+    }
+}
+
+/// Jonas's ruling: with no category in the server, Edit channel has no Category field (a select with nothing to choose);
+/// with one, it shows.
+#[test]
+#[cfg(feature = "automation")]
+fn the_category_field_shows_only_when_a_category_exists() {
+    use dilla_desktop::strings::t;
+    for (path, shown) in [
+        (fixture("channel-history"), false),
+        (history_with_a_category(), true),
+    ] {
+        let mut app = dilla_parity::Driver::launch_fixture(&path, None, &[]);
+        app.wait_idle();
+        app.click("edit-dev");
+        app.wait_idle();
+        let tree = app.a11y_tree();
+        assert_eq!(
+            tree.find("ComboBox", t("admin.channel.category")).is_some(),
+            shown,
+            "Category shown: {shown}"
+        );
+        assert!(
+            tree.find("ComboBox", t("slow.label")).is_some()
+                && tree.find("ComboBox", t("history.setting")).is_some(),
+            "Slow mode and History always show"
+        );
+    }
+}
+
+/// The window's accessibility tree, in-process (its bounds in logical px).
+#[cfg(feature = "automation")]
+fn tree_now(vcx: &mut gpui::VisualTestContext) -> dilla_parity::a11y::Tree {
+    use gpui::accesskit::Action;
+    vcx.update(|window, cx| {
+        window.activate_a11y_for_test();
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scale = f64::from(window.scale_factor());
+        let update = window
+            .a11y_tree_update()
+            .expect("a frame with accessibility on");
+        dilla_parity::a11y::Tree {
+            root: update.tree.as_ref().map(|t| t.root.0),
+            focus: update.focus.0,
+            nodes: update
+                .nodes
+                .iter()
+                .map(|(id, n)| dilla_parity::a11y::Node {
+                    id: id.0,
+                    role: format!("{:?}", n.role()),
+                    label: n.label().map(str::to_owned),
+                    value: n.value().map(str::to_owned),
+                    description: None,
+                    placeholder: None,
+                    children: n.children().iter().map(|c| c.0).collect(),
+                    bounds: n.bounds().map(|r| {
+                        [
+                            r.x0 / scale,
+                            r.y0 / scale,
+                            (r.x1 - r.x0) / scale,
+                            (r.y1 - r.y0) / scale,
+                        ]
+                    }),
+                    click: n.supports_action(Action::Click),
+                    focus: n.supports_action(Action::Focus),
+                    modal: n.is_modal(),
+                    live: None,
+                    toggled: None,
+                    selected: n.is_selected(),
+                    expanded: n.is_expanded(),
+                    disabled: n.is_disabled(),
+                })
+                .collect(),
+        }
+    })
+}
+
+/// What Save sends follows the clicks: the category, the slow mode and the history depth picked in the dialog.
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn the_picked_options_are_what_save_sends(cx: &mut gpui::TestAppContext) {
+    use dilla_client::features::server_admin::Parent;
+    use dilla_desktop::screens::server_settings::body::EditChoices;
+    let (body, vcx, _, _, state) = access_body(cx, &history_with_a_category());
+    let community = state.communities[0].id;
+    let category = state
+        .channel_named(community, "Text")
+        .expect("the category")
+        .id;
+    assert_eq!(
+        body.read_with(vcx, |b, _| b.edit_choices()),
+        Some(EditChoices {
+            parent: Parent::Keep,
+            slowmode: None,
+            history: None
+        }),
+        "nothing moved yet"
+    );
+    for (name, pick) in edit_selects() {
+        let tree = tree_now(vcx);
+        let (x, y) = centre_of(tree.find("ComboBox", name).expect("the select"));
+        person_click(vcx, gpui::point(gpui::px(x), gpui::px(y)));
+        let tree = tree_now(vcx);
+        let (x, y) = centre_of(option_in(&tree, name, pick));
+        person_click(vcx, gpui::point(gpui::px(x), gpui::px(y)));
+    }
+    assert_eq!(
+        body.read_with(vcx, |b, _| b.edit_choices()),
+        Some(EditChoices {
+            parent: Parent::Category(category),
+            slowmode: Some(30),
+            history: Some(30)
+        })
+    );
+}
+
 // ---- keyboard (S6) ----
 
 /// The nav is one tab stop whose arrows move between the sections the permissions allow, in the registry's order.

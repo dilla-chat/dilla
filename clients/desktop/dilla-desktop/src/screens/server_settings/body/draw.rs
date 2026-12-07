@@ -657,12 +657,13 @@ impl Body {
                     .disabled(self.dialogue_busy),
             );
         }
-        if c.kind != 2 {
-            let categories: Vec<&Channel> = self
-                .channels()
-                .into_iter()
-                .filter(|x| x.kind == 2)
-                .collect();
+        let categories: Vec<&Channel> = self
+            .channels()
+            .into_iter()
+            .filter(|x| x.kind == 2)
+            .collect();
+        // With no category in the server there is nothing to choose: no Category field (Jonas 2026-12-07).
+        if c.kind != 2 && !categories.is_empty() {
             let mut options: Vec<(String, String)> =
                 vec![("top".into(), t("admin.channels.noCategory").to_owned())];
             options.extend(categories.iter().map(|x| (x.id.hex(), x.name.clone())));
