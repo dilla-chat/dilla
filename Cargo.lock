@@ -2124,6 +2124,7 @@ name = "dilla-bot-core"
 version = "0.1.0"
 dependencies = [
  "dilla-core",
+ "ed25519-dalek",
  "libc",
  "libsqlite3-sys",
  "openmls",

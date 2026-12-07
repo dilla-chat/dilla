@@ -23,6 +23,8 @@ openmls_basic_credential = "=0.6.0"
 openmls_rust_crypto = "=0.6.0"
 openmls_traits = "=0.6.0"
 tls_codec = { version = "=0.5.0", features = ["derive", "serde", "mls"] }
+# dilla-core's tests/client_support (included by path) signs account-kind attestations with it.
+ed25519-dalek = { version = "3.0", default-features = false, features = ["zeroize"] }
 
 [lints]
 workspace = true
