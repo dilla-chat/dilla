@@ -433,3 +433,180 @@ fn a_pointer_scroll_is_not_undone_while_the_link_keeps_the_focus(cx: &mut TestAp
         "the table stays where the pointer left it"
     );
 }
+
+// Jonas 2026-12-07: "tables in markdown becomes strange when using scroll because we scroll in the app and then it
+// scrolls in the table, and there's no visual scroll for a table". The fixture `messages/wide-table-log` is a log taller
+// than the window: forty short messages, m1 with the wide table, then m2 with a table that fits.
+
+const WIDE: &str = "message-table-m1-0";
+const WIDE_BAR: &str = "message-table-bar-m1-0";
+const WIDE_THUMB: &str = "message-table-thumb-m1-0";
+
+fn long_log(cx: &mut TestAppContext) -> &mut VisualTestContext {
+    app_of(cx, "messages/wide-table-log")
+}
+
+fn bounds(vcx: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
+    vcx.debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is drawn"))
+}
+
+/// A wheel or trackpad delta (`dx`, `dy` px) at `at`, with `modifiers`.
+fn wheel(
+    vcx: &mut VisualTestContext,
+    at: gpui::Point<Pixels>,
+    dx: f32,
+    dy: f32,
+    modifiers: Modifiers,
+) {
+    vcx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(dx), gpui::px(dy))),
+        modifiers,
+        ..Default::default()
+    });
+    vcx.run_until_parked();
+}
+
+/// The log scrolled up a little by a wheel over the messages above the table, so it can move either way.
+fn log_off_the_end(vcx: &mut VisualTestContext) {
+    let table = bounds(vcx, WIDE);
+    wheel(
+        vcx,
+        gpui::point(table.center().x, table.top() - gpui::px(60.0)),
+        0.0,
+        120.0,
+        Modifiers::none(),
+    );
+    let moved = bounds(vcx, WIDE);
+    assert!(
+        moved.top() > table.top(),
+        "a wheel over the messages scrolls the log: {table:?} -> {moved:?}"
+    );
+}
+
+/// A vertical wheel over a table that overflows scrolls the log, never the table.
+#[gpui::test]
+fn a_vertical_wheel_over_a_wide_table_scrolls_the_log(cx: &mut TestAppContext) {
+    let vcx = long_log(cx);
+    for dy in [80.0, -50.0] {
+        let table = bounds(vcx, WIDE);
+        wheel(vcx, table.center(), 0.0, dy, Modifiers::none());
+        assert_eq!(
+            table_offset(vcx),
+            0.0,
+            "a {dy}px wheel left the table alone"
+        );
+        let moved = bounds(vcx, WIDE);
+        assert_eq!(
+            f32::from(moved.top() - table.top()),
+            dy,
+            "a {dy}px wheel over the table scrolled the log"
+        );
+    }
+}
+
+/// A horizontal wheel, or Shift with a vertical one, scrolls the table and not the log.
+#[gpui::test]
+fn a_horizontal_or_shift_wheel_scrolls_only_the_table(cx: &mut TestAppContext) {
+    let vcx = long_log(cx);
+    log_off_the_end(vcx);
+    let table = bounds(vcx, WIDE);
+    wheel(vcx, table.center(), -60.0, 0.0, Modifiers::none());
+    assert_eq!(
+        table_offset(vcx),
+        -60.0,
+        "a horizontal wheel scrolls the table"
+    );
+    assert_eq!(bounds(vcx, WIDE).top(), table.top(), "the log stays");
+    wheel(vcx, table.center(), 0.0, -40.0, Modifiers::shift());
+    assert_eq!(table_offset(vcx), -100.0, "Shift+wheel scrolls the table");
+    assert_eq!(bounds(vcx, WIDE).top(), table.top(), "the log stays");
+}
+
+/// A diagonal trackpad gesture splits: its x part scrolls the table, its y part the log.
+#[gpui::test]
+fn a_diagonal_gesture_splits_between_table_and_log(cx: &mut TestAppContext) {
+    let vcx = long_log(cx);
+    let table = bounds(vcx, WIDE);
+    wheel(vcx, table.center(), -30.0, 50.0, Modifiers::none());
+    assert_eq!(table_offset(vcx), -30.0, "the x part scrolls the table");
+    assert_eq!(
+        f32::from(bounds(vcx, WIDE).top() - table.top()),
+        50.0,
+        "the y part scrolls the log"
+    );
+}
+
+/// A table that overflows has a horizontal scrollbar under it whose thumb shows the scroll; one that fits has none and
+/// takes no wheel.
+#[gpui::test]
+fn only_an_overflowing_table_has_a_scrollbar(cx: &mut TestAppContext) {
+    let vcx = long_log(cx);
+    let (table, bar, thumb) = (
+        bounds(vcx, WIDE),
+        bounds(vcx, WIDE_BAR),
+        bounds(vcx, WIDE_THUMB),
+    );
+    assert!(bar.top() >= table.bottom(), "the bar is under the table");
+    assert_eq!(bar.left(), table.left());
+    assert_eq!(bar.size.width, table.size.width, "the bar spans the box");
+    assert!(
+        bar.size.height > gpui::px(0.0) && bar.size.height <= gpui::px(8.0),
+        "the bar is thin: {bar:?}"
+    );
+    assert_eq!(thumb.left(), bar.left(), "the thumb starts at the left");
+    assert!(
+        thumb.size.width < bar.size.width,
+        "the thumb is as much of the bar as the box is of the table"
+    );
+    assert!(
+        vcx.debug_bounds("message-table-bar-m2-0").is_none(),
+        "a table that fits has no scrollbar"
+    );
+    assert!(
+        vcx.debug_bounds("message-table-m2-0").is_none(),
+        "a table that fits is no scroll box"
+    );
+    wheel(vcx, table.center(), -10_000.0, 0.0, Modifiers::none());
+    let end = bounds(vcx, WIDE_THUMB);
+    assert!(
+        (f32::from(end.right() - bar.right())).abs() < 0.5,
+        "scrolled to the end, the thumb is at the right: {end:?} in {bar:?}"
+    );
+}
+
+/// Dragging the thumb scrolls the table; the log stays.
+#[gpui::test]
+fn dragging_the_thumb_scrolls_the_table(cx: &mut TestAppContext) {
+    let vcx = long_log(cx);
+    let (table, thumb) = (bounds(vcx, WIDE), bounds(vcx, WIDE_THUMB));
+    let from = thumb.center();
+    let to = gpui::point(from.x + gpui::px(40.0), from.y);
+    vcx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    vcx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+    let moved = bounds(vcx, WIDE_THUMB);
+    assert!(
+        (f32::from(moved.left() - thumb.left()) - 40.0).abs() < 0.5,
+        "the thumb follows the pointer: {thumb:?} -> {moved:?}"
+    );
+    assert!(table_offset(vcx) < 0.0, "the drag scrolled the table");
+    assert_eq!(bounds(vcx, WIDE).top(), table.top(), "the log stays");
+}
+
+/// The arrow keys still scroll the table in the long log, and the thumb follows.
+#[gpui::test]
+fn the_arrow_keys_still_scroll_a_table_in_a_long_log(cx: &mut TestAppContext) {
+    let vcx = long_log(cx);
+    let thumb = bounds(vcx, WIDE_THUMB);
+    tab_until(vcx, table_focused);
+    vcx.simulate_keystrokes("right right");
+    vcx.run_until_parked();
+    assert!(table_offset(vcx) < 0.0, "Right scrolls the table sideways");
+    assert!(
+        bounds(vcx, WIDE_THUMB).left() > thumb.left(),
+        "the thumb follows the keys"
+    );
+}
