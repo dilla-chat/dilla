@@ -1013,12 +1013,28 @@ fn abandoned_factor_choice_meets_forced_screen(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn forced_setup_then_joins_invited_server(cx: &mut gpui::TestAppContext) {
+    forced_setup_joins(cx, "t28-cleo-joins", false);
+}
+
+/// [`forced_setup_then_joins_invited_server`] on a window slow to draw the shell the set-up hands over to (a loaded
+/// machine) while the instance answers at once: the client is ready before the shell looks at it
+/// ([`dilla_desktop::app::AppView::hold_shell_until_ready`]). The alpha.17 release run met this by chance: the shell
+/// took the ready client for one that was ready from its start, never looked for the kept join, and the done step
+/// never came.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn forced_setup_on_a_slow_window_still_joins_invited_server(cx: &mut gpui::TestAppContext) {
+    forced_setup_joins(cx, "t28-cleo-slow", true);
+}
+
+/// Cleo's forced set-up to the done step and the invited server listed; `slow`: the shell holds until the client's ready.
+fn forced_setup_joins(cx: &mut gpui::TestAppContext, tag: &str, slow: bool) {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
-    let (host, community, root, kc) = cleo_left_at_the_choice(&rt, "t28-cleo-joins");
+    let (host, community, root, kc) = cleo_left_at_the_choice(&rt, tag);
     let (app, vcx) = reopen(cx, &root, &kc);
     pump_until(vcx, "the forced screen", |vcx| {
         app.read_with(vcx, |a, _| a.screen_name() == "factor")
@@ -1049,11 +1065,37 @@ fn forced_setup_then_joins_invited_server(cx: &mut gpui::TestAppContext) {
     pump_until(vcx, "the set-up's done step", |vcx| {
         setup.read_with(vcx, |s, _| s.step_name()) == "Done"
     });
+    if slow {
+        app.update(vcx, |a, _| a.hold_shell_until_ready());
+    }
+    let forced = app.read_with(vcx, |a, _| a.factor().map(|f| f.entity_id()));
     setup.update_in(vcx, |s, window, cx| s.press_primary(window, cx));
-    // The app goes on: the invite's server is joined and the done step shows.
+    // The app goes on: the invite's server is joined and the done step shows. The screens on the way are kept: the
+    // client's read of the factor, still out when the shell takes over, never brings a new forced screen back, and the
+    // done step, once shown, stays.
+    let mut screens = vec![];
     pump_until(vcx, "the done step", |vcx| {
-        app.read_with(vcx, |a, _| a.screen_name() == "done")
+        let now = app.read_with(vcx, |a, _| match a.factor().map(|f| f.entity_id()) {
+            Some(view) if Some(view) != forced => "factor again",
+            _ => a.screen_name(),
+        });
+        if screens.last() != Some(&now) {
+            screens.push(now);
+        }
+        now == "done"
     });
+    assert!(
+        !screens.contains(&"factor again"),
+        "the forced screen came back after the set-up's Done: {screens:?}"
+    );
+    for _ in 0..20 {
+        pump(vcx);
+        assert_eq!(
+            app.read_with(vcx, |a, _| a.screen_name()),
+            "done",
+            "the done step stays ({screens:?})"
+        );
+    }
     let client = app
         .read_with(vcx, |a, cx| {
             a.shell().and_then(|s| s.read(cx).client().cloned())
