@@ -67,6 +67,38 @@ pub(super) fn apply_history(world: &WorldSpec, ids: Ids<'_>, state: &mut AppStat
     }
 }
 
+/// Each server's releases channel setting: the spec's, else the setting of an instance with no releases feed (off, and
+/// unavailable), which is what a fixture is.
+pub(super) fn apply_releases(world: &WorldSpec, ids: Ids<'_>, state: &mut AppState) {
+    use dilla_client::state::server_admin::{ReleasesAvailability, ReleasesSettings};
+    for server in &world.servers {
+        let community = ids.community(&server.id);
+        let settings = match &server.releases {
+            Some(r) => ReleasesSettings {
+                enabled: r.enabled,
+                channel: r
+                    .channel
+                    .as_ref()
+                    .map(|c| ids.channel(&format!("{}/{c}", server.id))),
+                availability: match r.availability.as_str() {
+                    "available" => ReleasesAvailability::Available,
+                    "noBot" => ReleasesAvailability::NoBot,
+                    _ => ReleasesAvailability::Unavailable,
+                },
+            },
+            None => ReleasesSettings {
+                enabled: false,
+                channel: None,
+                availability: ReleasesAvailability::Unavailable,
+            },
+        };
+        if let Some(channel) = settings.channel {
+            state.threads.releases_channels.insert(channel);
+        }
+        state.server_admin.releases.insert(community, settings);
+    }
+}
+
 /// Maps the facet into `state`.
 pub(super) fn apply(_world: &WorldSpec, _viewer: &str, state: &mut AppState) {
     let account = state.account.user_id;

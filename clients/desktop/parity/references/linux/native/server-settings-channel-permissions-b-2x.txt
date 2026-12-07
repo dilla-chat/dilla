@@ -6,48 +6,51 @@ New category
 Sign-in
 Edit Lounge
 Devices
-No category
+Releases ch
+releases
+Release posts
 Channel name
 Sync
-#announcem
 Lounge
 Notifications
+No category
 Up to 100 characters (fewer for some letters).
-#general
 Voice
+#announcem
 Category
 Keyboard
-AFK
 Voice
+#general
 Appearance
 Permissions
 Privacy
-Text channel
+AFK
 Owner and admins · always
 Everyone · 3
 Diagnostics
-#dev
 Add role or person
+Text channel
 MIDGARD CREW
 Add exception
-#design
 Overview
+#dev
 Advanced permissions
 Roles
-#qa
+#design
 Invites
 Cancel
 Save
-Voice
 Bot
+#qa
 Music
-Lounge
+Voice
 Channels
-Daily standup
 GIFs
+Lounge
 Members
-Archive
+Daily standup
 Self-service roles
 Welcome messages
+Archive
 Join roles
 Moderation log

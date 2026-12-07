@@ -211,6 +211,22 @@ pub struct ServerSpec {
     /// GPUI fixtures only: the host's world does not make anyone away.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub away: Vec<String>,
+    /// The server's releases channel setting as a GPUI fixture holds it; none is a server whose instance runs no releases
+    /// feed (the setting reads off and unavailable). GPUI fixtures only: the host's world does not set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub releases: Option<ReleasesSpec>,
+}
+
+/// A server's releases channel setting (see [`ServerSpec::releases`]).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ReleasesSpec {
+    pub enabled: bool,
+    /// The id of the server's text channel the setting points at.
+    #[serde(default)]
+    pub channel: Option<String>,
+    /// `available`, `unavailable` or `noBot`.
+    pub availability: String,
 }
 
 /// The capability names a [`BotSpec`] may list and the bits they set (`host::bot::cap`, internal/api/bot_installations.go

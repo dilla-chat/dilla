@@ -233,6 +233,8 @@ enum Dialogue {
     DeleteServer,
     Transfer,
     PrivateAsk(ChannelId, bool),
+    /// Turning the releases channel off asks first.
+    ReleasesOff,
 }
 
 /// A link made and not yet copied (shown once).
@@ -269,6 +271,12 @@ pub struct Body {
     /// The edit dialog's "Bot channel" switch (ChannelEditFlow.tsx): a mark in flight, and why the last one failed.
     bot_marking: bool,
     bot_mark_error: Option<String>,
+    /// The Channels section's "Releases channel" setting: its name field, the name the field shows untouched, a change in
+    /// flight, and why the last one failed.
+    pub(super) releases_name: Entity<InputState>,
+    pub(super) releases_name_base: String,
+    releases_busy: bool,
+    releases_error: Option<String>,
     pub edit_name: Entity<InputState>,
     edit_topic: Entity<InputState>,
     edit_parent: String,
@@ -394,6 +402,11 @@ impl Body {
         let initial = community_name(&state, community);
         name.update(cx, |s, cx| s.set_value(initial.clone(), window, cx));
         let overview = Rc::new(RefCell::new(OverviewDraft::new(&initial)));
+        let releases_name = field("", false, window, cx);
+        let releases_name_base = model::releases_name_base(&state, community);
+        releases_name.update(cx, |s, cx| {
+            s.set_value(releases_name_base.clone(), window, cx)
+        });
         let edit_name = field("", false, window, cx);
         let edit_topic = field("", false, window, cx);
         let category_name = field("", false, window, cx);
@@ -420,6 +433,18 @@ impl Body {
                 },
             ));
         }
+        subscriptions.push(cx.subscribe_in(
+            &releases_name,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.releases_error = None;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.rename_releases(window, cx),
+                _ => {}
+            },
+        ));
         subscriptions.push(cx.subscribe_in(
             &edit_name,
             window,
@@ -491,6 +516,10 @@ impl Body {
             dialogue_error: None,
             bot_marking: false,
             bot_mark_error: None,
+            releases_name,
+            releases_name_base,
+            releases_busy: false,
+            releases_error: None,
             edit_name,
             edit_topic,
             edit_parent: "top".into(),
@@ -688,6 +717,10 @@ impl Body {
                 self.run(reply, window, cx, |this, result, _, cx| {
                     this.access_read(result, cx)
                 });
+                // The Releases channel setting reads again each time the section opens (a failed read leaves what the
+                // sign-in read, or the fixture, showed).
+                let reply = admin.load_releases(community);
+                self.run(reply, window, cx, |_, _, _, cx| cx.notify());
             }
             ServerSection::JoinRoles => self.load_join_role(cx),
             // The Welcome page reads on its Load button; what it depends on is the installation and the catalog.
@@ -1152,6 +1185,113 @@ impl Body {
                 self.run(reply, window, cx, |_, _, _, cx| cx.notify());
             }
         }
+        cx.notify();
+    }
+
+    /// The "Releases channel" switch: on at once (the instance makes the channel, a typed name then renames it), off after
+    /// the confirm.
+    pub(super) fn switch_releases(
+        &mut self,
+        on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.releases_busy {
+            return;
+        }
+        if on {
+            self.set_releases(true, window, cx);
+        } else {
+            self.dialogue = Dialogue::ReleasesOff;
+            self.dialogue_error = None;
+            cx.notify();
+        }
+    }
+
+    /// Turns the setting on or off, then (on, with a name typed that is not the channel's) renames the channel.
+    pub(super) fn set_releases(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if self.releases_busy {
+            return;
+        }
+        self.releases_busy = true;
+        self.releases_error = None;
+        let name = self.releases_name.read(cx).value().to_string();
+        let reply = dilla_client::waited(|| {
+            client
+                .server_admin()
+                .set_releases(self.community, on, &name)
+        });
+        self.run(reply, window, cx, move |this, result, window, cx| {
+            this.releases_busy = false;
+            match result {
+                Ok(()) => {
+                    if this.dialogue == Dialogue::ReleasesOff {
+                        this.dialogue = Dialogue::None;
+                    }
+                    if on {
+                        this.rename_releases(window, cx);
+                    }
+                }
+                Err(e) => {
+                    this.releases_error =
+                        Some(tf("admin.releases.error.other", &[("code", &e.code)]));
+                    if this.dialogue == Dialogue::ReleasesOff {
+                        this.dialogue_error = this.releases_error.clone().map(Into::into);
+                    }
+                }
+            }
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Enter in the name field, or a switch just turned on: a different name than the channel's renames it. Nothing
+    /// happens while the setting is off (the instance names the channel it makes) or the name is the channel's.
+    fn rename_releases(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        // The client's own state: the answer that turned the setting on is newer than the snapshot this body holds.
+        let (channel, current) = {
+            let live = client.state();
+            let live = live.borrow();
+            let Some(settings) = live.server_admin.releases.get(&self.community) else {
+                return;
+            };
+            let Some(channel) = settings.channel.filter(|_| settings.enabled) else {
+                return;
+            };
+            let Some(current) = live.channel(channel).map(|c| c.name.clone()) else {
+                return;
+            };
+            (channel, current)
+        };
+        let typed = dilla_client::features::signup::slug_while_typing(
+            self.releases_name.read(cx).value().as_ref(),
+        );
+        if typed.is_empty() || typed == current {
+            return;
+        }
+        self.releases_busy = true;
+        let reply =
+            client
+                .server_admin()
+                .update_channel(channel, Some(&typed), None, Parent::Keep, None);
+        cx.spawn(async move |this, cx| {
+            let answer = reply.wait().await;
+            let _ = this.update(cx, |this, cx| {
+                this.releases_busy = false;
+                this.releases_error = match answer {
+                    Ok(()) => None,
+                    Err(e) => Some(tf("admin.releases.error.other", &[("code", &e.code)])),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 

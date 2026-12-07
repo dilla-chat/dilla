@@ -301,6 +301,16 @@ impl Body {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let density = Density::of(window, cx);
+        // The releases name field follows the channel's name until it is edited (the read, or a rename elsewhere, moves it).
+        let base = model::releases_name_base(&self.state, self.community);
+        if base != self.releases_name_base {
+            let untouched = self.releases_name.read(cx).value().as_ref() == self.releases_name_base;
+            self.releases_name_base = base.clone();
+            if untouched {
+                self.releases_name
+                    .update(cx, |s, cx| s.set_value(base, window, cx));
+            }
+        }
         let afk = self.afk_channel();
         let all = self.channels();
         let groups = model::grouped(&all);
@@ -327,6 +337,7 @@ impl Body {
                 ))
                 .into_any_element(),
         );
+        out.push(self.releases_row(cx));
         if let Some(e) = &self.move_error {
             out.push(alert(e.clone()));
         }
@@ -414,7 +425,89 @@ impl Body {
         out.push(self.delete_dialog(cx));
         out.push(self.category_dialog(window, cx));
         out.push(self.private_dialog(cx));
+        out.push(self.releases_dialog(cx));
         out
+    }
+
+    /// The "Releases channel" setting: the switch with its name field, held with its reason when the instance cannot post
+    /// releases here. Its state is the switch's own (on or off, held or not), which a screen reader announces as it changes.
+    fn releases_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let settings = self.state.server_admin.releases.get(&self.community);
+        let on = settings.is_some_and(|s| s.enabled);
+        let reason = model::releases_reason(settings);
+        let held = settings.is_none() || reason.is_some() || self.releases_busy;
+        let hint = self
+            .releases_error
+            .clone()
+            .unwrap_or_else(|| t(reason.unwrap_or("admin.releases.hint")).to_owned());
+        // The name is the field's accessible name only, as the Overview's is: out of sight, unless a refusal needs room.
+        let field = TextField::new(
+            "releases-name",
+            t("admin.releases.name"),
+            &self.releases_name,
+        )
+        .disabled(held);
+        let framed = div()
+            .w(layout::text_input_width())
+            .h(layout::FIELD_H)
+            .overflow_hidden()
+            .child(div().mt(layout::hidden_label_offset()).child(field));
+        let switch = crate::tracked_box(
+            "releases-switch",
+            Toggle::new("releases-toggle", t("admin.releases.label"), on)
+                .fit(Fit::Row)
+                .backdrop(color::SURFACE)
+                .disabled(held)
+                .on_change(act_bool_in(cx, |this, on, window, cx| {
+                    this.switch_releases(on, window, cx)
+                })),
+        );
+        div()
+            .flex()
+            .pb(layout::SECTION_GAP)
+            .child(
+                div().flex_1().min_w_0().child(
+                    SettingsRow::new("releases-row", t("admin.releases.label"))
+                        .hint(hint)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(layout::INVITE_GAP)
+                                .child(framed)
+                                .child(switch),
+                        ),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// The confirm before the releases channel stops: the channel stays, as a read-only channel.
+    fn releases_dialog(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let name = model::releases_name_base(&self.state, self.community);
+        ConfirmDialog::new(
+            "releases-off-dialog",
+            t("admin.releases.off.title"),
+            tf("admin.releases.off.body", &[("name", &name)]),
+            t("admin.releases.off.confirm"),
+            t("admin.releases.off.confirm"),
+            t("admin.cancel"),
+        )
+        .tone(Tone::Accent)
+        .open(self.dialogue == Dialogue::ReleasesOff)
+        .busy(self.releases_busy)
+        .error(self.dialogue_error.clone())
+        .on_confirm(act(cx, |this, window, cx| {
+            this.set_releases(false, window, cx)
+        }))
+        .on_close(act(cx, |this, _, cx| {
+            if !this.releases_busy {
+                this.dialogue = Dialogue::None;
+                this.dialogue_error = None;
+                cx.notify();
+            }
+        }))
+        .into_any_element()
     }
 
     /// The four fixed trailing slots of a row: up, down, edit, delete (the ManageList grammar). The AFK row keeps its
@@ -2047,6 +2140,17 @@ pub(in crate::screens::server_settings) fn act_value(
     cx: &Context<Body>,
     f: impl Fn(&mut Body, &str, &mut Window, &mut Context<Body>) + 'static,
 ) -> impl Fn(&str, &mut Window, &mut App) + 'static {
+    let view = cx.entity().downgrade();
+    move |value, window, app| {
+        let _ = view.update(app, |this, cx| f(this, value, window, cx));
+    }
+}
+
+/// [`act_bool`] for a handler that needs the window.
+fn act_bool_in(
+    cx: &Context<Body>,
+    f: impl Fn(&mut Body, bool, &mut Window, &mut Context<Body>) + 'static,
+) -> impl Fn(bool, &mut Window, &mut App) + 'static {
     let view = cx.entity().downgrade();
     move |value, window, app| {
         let _ = view.update(app, |this, cx| f(this, value, window, cx));

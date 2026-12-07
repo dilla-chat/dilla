@@ -1792,3 +1792,154 @@ fn native_server_settings_welcome_b() {
     )
     .unwrap_or_else(|e| panic!("server-settings/welcome-b differs from its golden shot: {e}"));
 }
+
+// ---- The Releases channel setting (Task 20) ----
+
+/// The text on screen, line by line.
+#[cfg(feature = "automation")]
+fn lines_of(app: &mut dilla_parity::Driver) -> Vec<String> {
+    app.text_lines().into_iter().map(|l| l.text).collect()
+}
+
+/// A server that cannot post releases says why the switch is held: the switch is off and disabled, and the reason is on
+/// the row (the Bot is not installed; the instance runs no feed).
+#[test]
+#[cfg(feature = "automation")]
+fn the_switch_shows_the_reason_when_unavailable() {
+    use dilla_desktop::strings::t;
+    let mut app = dilla_parity::Driver::launch_fixture(&fixture("releases-unavailable"), None, &[]);
+    app.wait_idle();
+    let tree = app.a11y_tree();
+    let switch = tree
+        .find("Switch", t("admin.releases.label"))
+        .expect("the releases switch");
+    assert!(switch.disabled, "the switch is held");
+    assert_eq!(switch.toggled.as_deref(), Some("False"));
+    assert!(lines_of(&mut app).contains(&t("admin.releases.noBot").to_owned()));
+    drop(app);
+    let mut app = dilla_parity::Driver::launch_fixture(&fixture("channels"), None, &[]);
+    app.wait_idle();
+    let held = app
+        .a11y_tree()
+        .find("Switch", t("admin.releases.label"))
+        .map(|n| n.disabled);
+    assert_eq!(held, Some(true));
+    assert!(lines_of(&mut app).contains(&t("admin.releases.unavailable").to_owned()));
+}
+
+/// Turning the channel off asks first (the channel stays, the confirm says so), and cancelling keeps the switch on.
+#[test]
+#[cfg(feature = "automation")]
+fn turning_off_asks_first_and_keeps_the_channel() {
+    use dilla_desktop::strings::{t, tf};
+    let mut app = dilla_parity::Driver::launch_fixture(&fixture("releases"), None, &[]);
+    app.wait_idle();
+    let on = |app: &mut dilla_parity::Driver| {
+        app.a11y_tree()
+            .find("Switch", t("admin.releases.label"))
+            .and_then(|n| n.toggled.clone())
+    };
+    assert_eq!(on(&mut app).as_deref(), Some("True"));
+    app.click("releases-switch");
+    app.wait_idle();
+    let said = lines_of(&mut app);
+    assert!(said.contains(&t("admin.releases.off.title").to_owned()));
+    assert!(
+        said.iter().any(|l| {
+            tf("admin.releases.off.body", &[("name", "releases")]).starts_with(l.as_str())
+                && l.starts_with("#releases stays")
+        }),
+        "the confirm names the channel that stays: {said:?}"
+    );
+    app.press("escape");
+    app.wait_idle();
+    assert!(!lines_of(&mut app).contains(&t("admin.releases.off.title").to_owned()));
+    assert_eq!(
+        on(&mut app).as_deref(),
+        Some("True"),
+        "a cancelled confirm changes nothing"
+    );
+    assert!(
+        lines_of(&mut app).iter().any(|l| l == "releases"),
+        "the channel is still in the list"
+    );
+}
+
+/// Off, the name field starts as `releases`.
+#[test]
+#[cfg(feature = "automation")]
+fn the_name_field_defaults_to_releases() {
+    use dilla_desktop::strings::t;
+    let mut app = dilla_parity::Driver::launch_fixture(&fixture("releases-unavailable"), None, &[]);
+    app.wait_idle();
+    let tree = app.a11y_tree();
+    let field = tree
+        .find("TextInput", t("admin.releases.name"))
+        .expect("the name field");
+    assert_eq!(field.value.as_deref(), Some("releases"));
+}
+
+/// The switch is a tab stop with a name and its state: Tab reaches it (on), Enter acts on it (it asks to stop).
+#[test]
+#[cfg(feature = "automation")]
+fn the_switch_is_keyboard_operable_and_announced() {
+    use dilla_desktop::strings::t;
+    let mut app = dilla_parity::Driver::launch_fixture(&fixture("releases"), None, &[]);
+    app.wait_idle();
+    let mut reached = None;
+    for _ in 0..40 {
+        app.press("tab");
+        let tree = app.a11y_tree();
+        if let Some(n) = tree.focused()
+            && n.role == "Switch"
+            && n.name() == Some(t("admin.releases.label"))
+        {
+            reached = Some(n.toggled.clone());
+            break;
+        }
+    }
+    assert_eq!(
+        reached,
+        Some(Some("True".to_owned())),
+        "Tab reaches the switch, which says it is on"
+    );
+    app.press("space");
+    app.wait_idle();
+    let said = lines_of(&mut app);
+    assert!(
+        said.contains(&t("admin.releases.off.title").to_owned()),
+        "{said:?}"
+    );
+}
+
+/// The Releases channel setting, on: a GPUI-only reference (`native/server-settings-releases`).
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_server_settings_releases() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("releases"),
+        "server-settings-releases",
+        |_| {},
+    )
+    .unwrap_or_else(|e| panic!("server-settings/releases differs from its golden shot: {e}"));
+}
+
+/// The setting where the Bot is not installed: held, with its reason.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_server_settings_releases_unavailable() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("releases-unavailable"),
+        "server-settings-releases-unavailable",
+        |_| {},
+    )
+    .unwrap_or_else(|e| {
+        panic!("server-settings/releases-unavailable differs from its golden shot: {e}")
+    });
+}

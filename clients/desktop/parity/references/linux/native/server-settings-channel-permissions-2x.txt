@@ -6,41 +6,44 @@ New category
 Sign-in
 Edit #dev
 Devices
-No category
+Releases ch
+releases
+Release posts
 Channel name
 Sync
 dev
-#ship-talk
 Notifications
+No category
 Lowercase letters, numbers, - and _. Spaces become -.
-#general
 Voice
 Topic
+#ship-talk
 Keyboard
-AFK
+#general
 Appearance
 Shown under the channel name. Up to 1024 characters (fewer for	some letters). The host can read it.
 Privacy
-Text
+AFK
 Category
 Diagnostics
 Text
-#dev
+Text
 MIDGARD CREW
 Slow mode
-#design
 Overview
 Off
+#dev
 Roles
 How long each person waits between messages. People who may	bypass slow mode do not wait.
-Voice
+#design
 Invites
-Lounge
 Bot
 Bot channel
+Voice
 The Bot joins this channel and can post here.
 Music
 Permissions
+Lounge
 Channels
 Owner and admins · always
 Everyone · 3

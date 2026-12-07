@@ -5,34 +5,37 @@ Profile
 New category
 Sign-in
 Devices
-No category
+Releases channel
+releases
+Release posts aren’t available on this server.
 Sync
-#announcements-and-release-notes-for-the-whole-crew-of-the-northern-lights
 Notifications
-#general
+No category
 Voice
+#announcements-and-release-notes-for-the-whole-crew-of-the-northern-lights
 Keyboard
-AFK
+#general
 Appearance
 Privacy
-Text channels for the long winter nights
+AFK
 Diagnostics
-#dev
+Text channels for the long winter nights
 MIDGARD CREW OF THE	NORTHERN LIGHTS AND THE	VERY LONG WINTER NIGHTS	SOCIETY
-#design
-#qa
+#dev
 Overview
+#design
 Roles
-Voice
+#qa
 Invites
 Bot
-Lounge
+Voice
 Music
-Daily standup
 Channels
+Lounge
 GIFs
-Archive
+Daily standup
 Members
 Self-service roles
+Archive
 Welcome messages
 Join roles
