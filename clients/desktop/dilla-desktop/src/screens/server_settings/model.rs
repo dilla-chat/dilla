@@ -65,6 +65,22 @@ pub fn releases_name_base(
         .map_or_else(|| RELEASES_DEFAULT_NAME.to_owned(), |c| c.name.clone())
 }
 
+/// What the name field asks for once the setting is on: the channel the setting holds (by id, so a channel that has not
+/// reached the state yet is still renamed) and the slugged name, or `None` when there is nothing to change: the setting is
+/// off or has no channel, the name is empty, is the channel's own name, or (the channel not yet known) is the default
+/// name the instance gave it.
+pub fn releases_rename(
+    settings: Option<&dilla_client::state::server_admin::ReleasesSettings>,
+    current: Option<&str>,
+    typed: &str,
+) -> Option<(ChannelId, String)> {
+    let settings = settings.filter(|s| s.enabled)?;
+    let channel = settings.channel?;
+    let name = dilla_client::features::signup::slug_while_typing(typed);
+    let held = current.unwrap_or(RELEASES_DEFAULT_NAME);
+    (!name.is_empty() && name != held).then_some((channel, name))
+}
+
 /// Why the releases switch is held (a string key), or `None` when it can be turned. A setting not yet read holds it too,
 /// with no reason (the read is in flight).
 pub fn releases_reason(

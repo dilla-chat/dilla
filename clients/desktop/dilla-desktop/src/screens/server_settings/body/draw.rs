@@ -4,11 +4,12 @@ use dilla_client::features::server_admin::{AFK_TIMEOUTS, Direction, SLOW_STEPS, 
 use dilla_client::state::Channel;
 use dilla_client::state::server_admin::GifRating;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, IntoElement, ParentElement, SharedString, Styled, Window,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, App, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement,
+    SharedString, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use dilla_desktop_ui::IconName;
+use dilla_desktop_ui::a11y::{Accessible, Live, Role};
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::dialog::{Dialog, DialogKind};
@@ -436,10 +437,7 @@ impl Body {
         let on = settings.is_some_and(|s| s.enabled);
         let reason = model::releases_reason(settings);
         let held = settings.is_none() || reason.is_some() || self.releases_busy;
-        let hint = self
-            .releases_error
-            .clone()
-            .unwrap_or_else(|| t(reason.unwrap_or("admin.releases.hint")).to_owned());
+        let hint = t(reason.unwrap_or("admin.releases.hint")).to_owned();
         // The name is the field's accessible name only, as the Overview's is: out of sight, unless a refusal needs room.
         let field = TextField::new(
             "releases-name",
@@ -458,27 +456,46 @@ impl Body {
                 .fit(Fit::Row)
                 .backdrop(color::SURFACE)
                 .disabled(held)
+                .description(hint.clone())
                 .on_change(act_bool_in(cx, |this, on, window, cx| {
                     this.switch_releases(on, window, cx)
                 })),
         );
+        // `role="alert"`: a refusal is read out as it arrives, and stays beside the row's own hint.
+        let refusal = self.releases_error.clone().map(|e| {
+            div()
+                .id("releases-error")
+                .a11y(Role::Alert, e.clone())
+                .live(Live::Assertive)
+                .pt(layout::INVITE_GAP)
+                .child(line(
+                    e,
+                    text::SM,
+                    dilla_desktop_ui::text::root_line_height(text::SM),
+                    color::DANGER,
+                ))
+        });
         div()
             .flex()
+            .flex_col()
             .pb(layout::SECTION_GAP)
             .child(
-                div().flex_1().min_w_0().child(
-                    SettingsRow::new("releases-row", t("admin.releases.label"))
-                        .hint(hint)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(layout::INVITE_GAP)
-                                .child(framed)
-                                .child(switch),
-                        ),
+                div().flex().child(
+                    div().flex_1().min_w_0().child(
+                        SettingsRow::new("releases-row", t("admin.releases.label"))
+                            .hint(hint)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(layout::INVITE_GAP)
+                                    .child(framed)
+                                    .child(switch),
+                            ),
+                    ),
                 ),
             )
+            .children(refusal)
             .into_any_element()
     }
 

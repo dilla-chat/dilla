@@ -1236,8 +1236,7 @@ impl Body {
                     }
                 }
                 Err(e) => {
-                    this.releases_error =
-                        Some(tf("admin.releases.error.other", &[("code", &e.code)]));
+                    this.fail_releases(&e.code, cx);
                     if this.dialogue == Dialogue::ReleasesOff {
                         this.dialogue_error = this.releases_error.clone().map(Into::into);
                     }
@@ -1254,27 +1253,29 @@ impl Body {
         let Some(client) = self.client.clone() else {
             return;
         };
-        // The client's own state: the answer that turned the setting on is newer than the snapshot this body holds.
-        let (channel, current) = {
-            let live = client.state();
-            let live = live.borrow();
-            let Some(settings) = live.server_admin.releases.get(&self.community) else {
-                return;
-            };
-            let Some(channel) = settings.channel.filter(|_| settings.enabled) else {
-                return;
-            };
-            let Some(current) = live.channel(channel).map(|c| c.name.clone()) else {
-                return;
-            };
-            (channel, current)
-        };
-        let typed = dilla_client::features::signup::slug_while_typing(
-            self.releases_name.read(cx).value().as_ref(),
-        );
-        if typed.is_empty() || typed == current {
+        if self.releases_busy {
             return;
         }
+        // The client's own state: the answer that turned the setting on is newer than the snapshot this body holds. The
+        // channel is renamed by the id the setting holds: it need not have reached the channel list yet.
+        let rename = {
+            let live = client.state();
+            let live = live.borrow();
+            let current = live
+                .server_admin
+                .releases
+                .get(&self.community)
+                .and_then(|s| s.channel)
+                .and_then(|c| live.channel(c).map(|c| c.name.clone()));
+            model::releases_rename(
+                live.server_admin.releases.get(&self.community),
+                current.as_deref(),
+                self.releases_name.read(cx).value().as_ref(),
+            )
+        };
+        let Some((channel, typed)) = rename else {
+            return;
+        };
         self.releases_busy = true;
         let reply =
             client
@@ -1284,14 +1285,20 @@ impl Body {
             let answer = reply.wait().await;
             let _ = this.update(cx, |this, cx| {
                 this.releases_busy = false;
-                this.releases_error = match answer {
-                    Ok(()) => None,
-                    Err(e) => Some(tf("admin.releases.error.other", &[("code", &e.code)])),
-                };
+                match answer {
+                    Ok(()) => this.releases_error = None,
+                    Err(e) => this.fail_releases(&e.code, cx),
+                }
                 cx.notify();
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    /// A releases change was refused: the row's alert says so (a screen reader reads it as it appears).
+    pub fn fail_releases(&mut self, code: &str, cx: &mut Context<Self>) {
+        self.releases_error = Some(tf("admin.releases.error.other", &[("code", code)]));
         cx.notify();
     }
 

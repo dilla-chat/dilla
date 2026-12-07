@@ -1865,6 +1865,88 @@ fn turning_off_asks_first_and_keeps_the_channel() {
     );
 }
 
+/// The typed name is applied once the setting is on, by the channel id the setting holds, whether or not the channel has
+/// reached the state yet (it arrives by event); a name that is the channel's own, or the default of a channel not yet
+/// known, or empty, is not a rename.
+#[test]
+fn a_typed_name_is_applied_when_releases_turns_on() {
+    use dilla_client::state::ChannelId;
+    use dilla_client::state::server_admin::{ReleasesAvailability, ReleasesSettings};
+    let on = ReleasesSettings {
+        enabled: true,
+        channel: Some(ChannelId([5; 16])),
+        availability: ReleasesAvailability::Available,
+    };
+    let rename = |s: Option<&ReleasesSettings>, current: Option<&str>, typed: &str| {
+        model::releases_rename(s, current, typed)
+    };
+    // The channel is not in the state yet: the id from the setting is used, the name is not dropped.
+    assert_eq!(
+        rename(Some(&on), None, "Release Notes"),
+        Some((ChannelId([5; 16]), "release-notes".to_owned()))
+    );
+    assert_eq!(rename(Some(&on), None, "releases"), None);
+    assert_eq!(
+        rename(Some(&on), Some("releases"), "news"),
+        Some((ChannelId([5; 16]), "news".to_owned()))
+    );
+    assert_eq!(rename(Some(&on), Some("news"), "news"), None);
+    assert_eq!(rename(Some(&on), Some("news"), ""), None);
+    let off = ReleasesSettings {
+        enabled: false,
+        ..on
+    };
+    assert_eq!(rename(Some(&off), None, "news"), None);
+    assert_eq!(rename(None, None, "news"), None);
+}
+
+/// A refusal of the switch is announced (an alert), not only worded in the hint; the held switch carries its reason as its
+/// description.
+#[gpui::test]
+fn a_failed_turn_on_is_announced(cx: &mut gpui::TestAppContext) {
+    use dilla_desktop::strings::tf;
+    let (body, vcx) = body_in(cx, ServerSection::Channels);
+    body.update(vcx, |b, cx| b.fail_releases("E_FORBIDDEN", cx));
+    let said = tf("admin.releases.error.other", &[("code", "E_FORBIDDEN")]);
+    vcx.update(|window, cx| {
+        window.activate_a11y_for_test();
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    vcx.run_until_parked();
+    let alerts: Vec<String> = vcx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window
+            .a11y_tree_update()
+            .expect("a frame with accessibility on")
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == gpui::accesskit::Role::Alert)
+            .filter_map(|(_, n)| n.label().map(str::to_owned))
+            .collect()
+    });
+    assert!(alerts.contains(&said), "an alert says it: {alerts:?}");
+}
+
+/// The held switch carries its reason as its description.
+#[test]
+#[cfg(feature = "automation")]
+fn the_held_switch_is_described_by_its_reason() {
+    use dilla_desktop::strings::t;
+    let mut app = dilla_parity::Driver::launch_fixture(&fixture("releases-unavailable"), None, &[]);
+    app.wait_idle();
+    let tree = app.a11y_tree();
+    let switch = tree
+        .find("Switch", t("admin.releases.label"))
+        .expect("the switch");
+    assert_eq!(
+        switch.description.as_deref(),
+        Some(t("admin.releases.noBot")),
+        "the held switch says why"
+    );
+}
+
 /// Off, the name field starts as `releases`.
 #[test]
 #[cfg(feature = "automation")]
