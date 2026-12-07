@@ -650,9 +650,12 @@ func (f *installationFeed) runReleases(ctx context.Context) {
 			r.last = f.now()
 		}
 		f.mu.Unlock()
-		if errors.Is(err, errReleaseGaveUp) {
+		if err == nil {
+			// The outcome and a count only, so the log tells a sent post from a stuck one: never an id, a tag or a text.
+			f.log.Info("bot release post sent", "feature", "releases", "tries", r.tries)
+		} else if errors.Is(err, errReleaseGaveUp) {
 			f.log.Warn("bot release post given up", "event", r.ev.Event)
-		} else if err != nil {
+		} else {
 			// The class only: never an id, a tag, a URL or a text.
 			f.log.Info("bot release post waiting", "event", r.ev.Event, "tries", r.tries, "class", releaseFailureClass(err))
 		}

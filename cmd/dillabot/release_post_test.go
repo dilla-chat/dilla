@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -594,5 +595,50 @@ func TestARefusedReleaseStaysQueuedAndPublishedGoesFirst(t *testing.T) {
 	defer mu.Unlock()
 	if len(order) != 2 || order[0] != 0 || order[1] != 1 {
 		t.Fatalf("order = %v, want published (0) before running (1)", order)
+	}
+}
+
+// A post that went through logs one Info line, so the log tells a sent post from a stuck one. It carries the feature
+// and the tries only: no id, tag, title or text.
+func TestASentReleaseLogsOneLineWithoutDetail(t *testing.T) {
+	logs := &lockedLog{}
+	f := newInstallationFeed(feedID(9), feedID(1), feedID(8), slog.New(slog.NewTextHandler(logs, nil)), func() {})
+	now := time.Unix(1_800_000_000, 0)
+	f.now = func() time.Time { return now }
+	answers := []error{service.ErrBotNotJoined, nil}
+	f.setDeps(feedDeps{release: func(context.Context, releaseEvent) error {
+		err := answers[0]
+		answers = answers[1:]
+		return err
+	}})
+	ev := publishedEvent("Secret title", "secret body")
+	f.mu.Lock()
+	f.releases[releaseOperationID(ev.Community, ev.Channel, ev.Tag, ev.Event)] = &pendingRelease{ev: ev}
+	f.mu.Unlock()
+
+	f.runReleases(t.Context())
+	if logs.count("bot release post sent") != 0 || logs.count("bot release post waiting") != 1 {
+		t.Fatalf("after a refusal: log %q, want one waiting line and no sent line", logs.String())
+	}
+	now = now.Add(time.Hour)
+	f.runReleases(t.Context())
+	if f.pendingReleases() != 0 {
+		t.Fatalf("pending = %d, want the post confirmed", f.pendingReleases())
+	}
+	if logs.count("bot release post sent") != 1 {
+		t.Fatalf("log %q, want one sent line", logs.String())
+	}
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		if !strings.Contains(line, "bot release post sent") {
+			continue
+		}
+		if !strings.Contains(line, "level=INFO") || !strings.Contains(line, "feature=releases") {
+			t.Fatalf("sent line %q, want Info with feature=releases", line)
+		}
+		for _, leak := range []string{"v1.2.3", "Secret title", "secret body", feedID(1).String(), feedID(2).String(), feedID(8).String(), feedID(9).String(), "event=", "community", "channel"} {
+			if strings.Contains(line, leak) {
+				t.Fatalf("sent line %q carries %q", line, leak)
+			}
+		}
 	}
 }
