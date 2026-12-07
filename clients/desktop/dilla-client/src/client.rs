@@ -158,6 +158,9 @@ enum Update {
     PageClosed(ChannelId),
     /// An area's change to its own slice ([`Inner::publish`]).
     Apply(Box<dyn FnOnce(&mut AppState) + Send>),
+    /// A local write of the communities or channels the instance took ([`Inner::publish_written`]): a structure read
+    /// started before it is not applied over it.
+    Written(Box<dyn FnOnce(&mut AppState) + Send>),
     /// [`Update::Apply`] answered once the snapshot carrying it is published ([`Inner::publish_settled`]).
     ApplyPublished(
         Box<dyn FnOnce(&mut AppState) + Send>,
@@ -1275,6 +1278,13 @@ impl Inner {
         let _ = self.updates.send(Update::Apply(Box::new(f)));
     }
 
+    /// [`Inner::publish`] for a change to the communities or channels (a rename, a move, a delete) the instance has
+    /// taken: a structure read that started before it read the list without it, and landing after it would put the old
+    /// list back. Such a read is not applied, and the structure is read again ([`StructureOrder::written`]).
+    pub(crate) fn publish_written(&self, f: impl FnOnce(&mut AppState) + Send + 'static) {
+        let _ = self.updates.send(Update::Written(Box::new(f)));
+    }
+
     /// [`Inner::publish`], answered once the snapshot carrying `f` is published: a caller that reads the snapshot after
     /// the answer sees its own change (an [`Inner::publish`] is applied a moment later, on the publisher's loop). Answers
     /// [`ClientError::Stopped`] when the client stops first.
@@ -2054,11 +2064,14 @@ impl StructureOrder {
         self.started
     }
 
-    /// A local write of the community list (controller.ts `listWritten`): every read started so far counts as older
-    /// than it, so one still in flight is not applied over it.
-    fn written(&mut self) {
+    /// A local write of the community or channel list (controller.ts `listWritten`): every read started so far counts as
+    /// older than it, so one still in flight is not applied over it. Answers whether one may be in flight (started after
+    /// the last one shown): it may also carry another change than this write, so the structure is to be read again.
+    fn written(&mut self) -> bool {
+        let pending = self.started > self.shown;
         self.started += 1;
         self.shown = self.started;
+        pending
     }
 
     /// Whether read `seq`'s answer is shown (no newer one is); if so, it is the one shown.
@@ -2324,6 +2337,10 @@ impl Publisher {
                         earlier.push(done);
                     }
                     Update::Apply(f) => f(&mut self.state),
+                    Update::Written(f) => {
+                        structure |= self.structure.written();
+                        f(&mut self.state);
+                    }
                     Update::ApplyPublished(f, done) => {
                         f(&mut self.state);
                         earlier.push(done);
