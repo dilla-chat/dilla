@@ -179,15 +179,16 @@ struct CatchUp {
 
 #[async_trait::async_trait]
 impl CallCatchUp for CatchUp {
-    async fn catch_up(&self, _group: &[u8; 16]) {
+    async fn catch_up(&self, _group: &[u8; 16]) -> CatchUpEnd {
         self.runs.fetch_add(1, Ordering::SeqCst);
         if !self.reachable.load(Ordering::SeqCst) {
-            return;
+            return CatchUpEnd::Failed;
         }
         let mut core = self.core.lock().unwrap();
         for row in self.held.lock().unwrap().iter() {
             core.apply(row);
         }
+        CatchUpEnd::Read
     }
 }
 

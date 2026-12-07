@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 
 use dilla_client::calls::wire::{decode_call_started, decode_channel_call, decode_media_epoch};
 use dilla_client::calls::{
-    CallCatchUp, CallCore, CallPhase, CallRoutes, CallStarted, ChannelCall, CoreRefusal,
-    FROZEN_RETRY, GroupSummary, HandshakePage, JoinHooks, JoinTarget, REJOIN_STEP, REJOIN_WAIT,
-    RouteError, join_call, leave_call, leave_call_caught_up, media_epoch, rotate_call,
+    CallCatchUp, CallCore, CallPhase, CallRoutes, CallStarted, CatchUpEnd, ChannelCall,
+    CoreRefusal, FROZEN_RETRY, GroupSummary, HandshakePage, JoinHooks, JoinTarget, REJOIN_STEP,
+    REJOIN_WAIT, RouteError, join_call, leave_call, leave_call_caught_up, media_epoch, rotate_call,
 };
 use dilla_core::cbor::Encoder;
 use zeroize::Zeroizing;
@@ -245,7 +245,7 @@ struct NoCatchUp;
 
 #[async_trait::async_trait]
 impl CallCatchUp for NoCatchUp {
-    async fn catch_up(&self, _group: &[u8; 16]) {
+    async fn catch_up(&self, _group: &[u8; 16]) -> CatchUpEnd {
         panic!("no catch-up expected")
     }
 }
@@ -779,7 +779,7 @@ fn epoch_refused() -> RouteError {
 
 #[async_trait::async_trait]
 impl CallCatchUp for AppliesCommits<'_> {
-    async fn catch_up(&self, group: &[u8; 16]) {
+    async fn catch_up(&self, group: &[u8; 16]) -> CatchUpEnd {
         self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut core = self.core.lock().unwrap();
         for row in core.groups.iter_mut().filter(|r| r.group_id == *group) {
@@ -788,6 +788,7 @@ impl CallCatchUp for AppliesCommits<'_> {
                 row.state = 4;
             }
         }
+        CatchUpEnd::Read
     }
 }
 
@@ -946,6 +947,45 @@ async fn a_catch_up_showing_the_leaf_removed_is_an_acknowledged_leave() {
     assert_eq!(core.lock().unwrap().log.last().unwrap(), "forget 44");
 }
 
+/// A catch-up the instance refuses because this device holds no leaf of the group any more (404 `E_NOT_FOUND` on its
+/// reads): the group's row is left as it was.
+struct NotAMember;
+
+#[async_trait::async_trait]
+impl CallCatchUp for NotAMember {
+    async fn catch_up(&self, _group: &[u8; 16]) -> CatchUpEnd {
+        CatchUpEnd::NotMember
+    }
+}
+
+/// #238 (the nightly of 2026-12-07): the leave cut the media first, the instance proposed the Remove of this leaf from
+/// the room's leave report, and the other member committed it before the self-Remove was posted. The self-Remove is
+/// refused for its epoch, and the catch-up cannot show the removal: the instance no longer lets this device read the
+/// group, nor sends it the commit. That refusal is the instance saying the leaf is gone, so the leave is acknowledged,
+/// with nothing built again.
+#[tokio::test]
+async fn a_catch_up_refused_as_not_a_member_is_an_acknowledged_leave() {
+    let core = Mutex::new(FakeCore {
+        groups: vec![call_row(0)],
+        ..Default::default()
+    });
+    let routes = FakeRoutes::default();
+    routes
+        .proposal
+        .lock()
+        .unwrap()
+        .push_back(Err(epoch_refused()));
+    let left =
+        leave_call_caught_up(&core, &routes, Some(&NotAMember), &GROUP, &CHANNEL, false).await;
+    assert!(left.proposed, "the instance holds no leaf of this device");
+    assert_eq!(
+        routes.posted(),
+        ["post_proposal remove"],
+        "nothing built again"
+    );
+    assert_eq!(core.lock().unwrap().log.last().unwrap(), "forget 44");
+}
+
 /// Round 1 (M1): an unreadable group row rules out a rebuild only; the self-Remove still goes out.
 #[tokio::test]
 async fn an_unreadable_group_row_still_posts_the_self_remove() {
@@ -966,8 +1006,8 @@ struct Hangs;
 
 #[async_trait::async_trait]
 impl CallCatchUp for Hangs {
-    async fn catch_up(&self, _group: &[u8; 16]) {
-        std::future::pending::<()>().await;
+    async fn catch_up(&self, _group: &[u8; 16]) -> CatchUpEnd {
+        std::future::pending().await
     }
 }
 

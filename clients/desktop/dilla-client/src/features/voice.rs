@@ -966,9 +966,9 @@ impl Voice {
     /// nothing is sent while the Remove is in flight. The instance's own leave report covers a Remove that fails.)
     ///
     /// Review HL I2: it answers `Ok` only once the instance acknowledged the leave (it took the self-Remove, a Remove
-    /// of this leaf stands there already, or it ended the call this device was alone in), or when there was no call to
-    /// leave; a Remove refused otherwise, or whose answer was lost, answers `E_LEAVE_UNACKNOWLEDGED` (the call is left
-    /// here all the same).
+    /// of this leaf stands there already or was committed by another member, or it ended the call this device was alone
+    /// in), or when there was no call to leave; a Remove refused otherwise, or whose answer was lost, answers
+    /// `E_LEAVE_UNACKNOWLEDGED` (the call is left here all the same).
     pub fn leave(&self) -> oneshot::Receiver<Result<(), ClientError>> {
         let this = self.clone();
         self.inner.spawn(async move {
