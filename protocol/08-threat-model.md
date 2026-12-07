@@ -219,7 +219,9 @@ Stated plainly in the product's documentation and onboarding:
   stores an attestation from its instance (only ever wire 2 or 3) its core does not check kind.
   The attestation states the account's kind, not a key's (it binds the instance and the account
   only), so it holds for every key the account presents; trust in each key stays with the pins and
-  the person's verification.
+  the person's verification. A shared or restored history row carries no credential, so the kind it
+  shows is the instance's attestation of its sender alone, checked under the pinned attestation key;
+  with no attestation held for that account it shows as a person.
 - **Account sync** (`06-backup-archive.md` § Account record). The settings, read markers, blocks and verifications of
   an account are stored by the instance as sealed objects (backup kinds 4 to 7) under `K_backup`:
   - The instance reads none of their content. It sees that a device wrote a section of one of four padded sizes (4,

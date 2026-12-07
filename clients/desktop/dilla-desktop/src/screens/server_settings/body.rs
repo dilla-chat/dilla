@@ -11,13 +11,19 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use dilla_client::Client;
+use dilla_client::features::channel_access::{
+    AccessDraft, AccessView, ChipTarget, access_view, draft_of, save_plan, would_hide,
+};
+use dilla_client::features::server_admin::PermContext;
 use dilla_client::features::server_admin::{
     AFK_DEFAULT_TIMEOUT, AdminError, CHANNEL_NAME_MAX_BYTES, COMMUNITY_NAME_MAX_BYTES, Direction,
     NameProblem, Parent, Reply, TOPIC_MAX_BYTES, Tri, gif_key_valid, name_problem, nfc,
 };
 use dilla_client::state::roles::RoleId;
-use dilla_client::state::server_admin::{GifRating, InviteId};
-use dilla_client::state::{AppState, Channel, ChannelId, CommunityId, UserId};
+use dilla_client::state::server_admin::{AdminRole, GifRating, InviteId, Overwrite};
+use dilla_client::state::{AppState, Channel, ChannelId, CommunityId, Member, UserId};
+
+use crate::screens::access_chips;
 use dilla_client::sync::api::ApiError;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement, Render,
@@ -227,6 +233,8 @@ enum Dialogue {
     DeleteServer,
     Transfer,
     PrivateAsk(ChannelId, bool),
+    /// Turning the releases channel off asks first.
+    ReleasesOff,
 }
 
 /// A link made and not yet copied (shown once).
@@ -263,6 +271,12 @@ pub struct Body {
     /// The edit dialog's "Bot channel" switch (ChannelEditFlow.tsx): a mark in flight, and why the last one failed.
     bot_marking: bool,
     bot_mark_error: Option<String>,
+    /// The Channels section's "Releases channel" setting: its name field, the name the field shows untouched, a change in
+    /// flight, and why the last one failed.
+    pub(super) releases_name: Entity<InputState>,
+    pub(super) releases_name_base: String,
+    releases_busy: bool,
+    releases_error: Option<String>,
     pub edit_name: Entity<InputState>,
     edit_topic: Entity<InputState>,
     edit_parent: String,
@@ -290,6 +304,11 @@ pub struct Body {
     perm_choice: Option<(u8, [u8; 16])>,
     perm_busy: bool,
     perm_error: Option<SharedString>,
+    /// The access picker's chips as the manager left them (Task 8): `None` while untouched, written by the edit view's
+    /// Save ([`dilla_client::features::server_admin::ServerAdmin::save_access`]).
+    access_draft: Option<AccessDraft>,
+    /// The Advanced permissions disclosure (the grid and its Custom permissions list) is open.
+    perm_advanced: bool,
     gif_error: Option<SharedString>,
     // Invites.
     ttl: u64,
@@ -302,6 +321,55 @@ pub struct Body {
     host: String,
     requested: Vec<ServerSection>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What the access picker reads of a server: its overwrites, roles and members, and who this account is.
+pub(super) struct AccessInputs {
+    pub rows: Vec<Overwrite>,
+    pub everyone: [u8; 16],
+    pub owner: bool,
+    pub top: u64,
+    pub community_owner: UserId,
+    pub me: UserId,
+    pub roles: Vec<AdminRole>,
+    pub members: Vec<Member>,
+}
+
+impl AccessInputs {
+    pub fn ctx(&self) -> PermContext<'_> {
+        PermContext {
+            everyone: self.everyone,
+            owner: self.owner,
+            top: self.top,
+            community_owner: self.community_owner,
+            me: self.me,
+            roles: &self.roles,
+            members: &self.members,
+        }
+    }
+}
+
+/// The overwrites `draft`'s Save would leave: `rows` with [`save_plan`]'s writes applied (both masks 0 deletes).
+fn drafted_rows(
+    channel: ChannelId,
+    rows: &[Overwrite],
+    everyone: [u8; 16],
+    draft: &AccessDraft,
+) -> Vec<Overwrite> {
+    let mut out = rows.to_vec();
+    for w in save_plan(channel, rows, everyone, draft) {
+        out.retain(|o| !(o.channel == channel && o.kind == w.kind && o.target == w.target));
+        if w.allow != 0 || w.deny != 0 {
+            out.push(Overwrite {
+                channel,
+                kind: w.kind,
+                target: w.target,
+                allow: w.allow,
+                deny: w.deny,
+            });
+        }
+    }
+    out
 }
 
 fn community_name(state: &AppState, community: CommunityId) -> String {
@@ -334,6 +402,11 @@ impl Body {
         let initial = community_name(&state, community);
         name.update(cx, |s, cx| s.set_value(initial.clone(), window, cx));
         let overview = Rc::new(RefCell::new(OverviewDraft::new(&initial)));
+        let releases_name = field("", false, window, cx);
+        let releases_name_base = model::releases_name_base(&state, community);
+        releases_name.update(cx, |s, cx| {
+            s.set_value(releases_name_base.clone(), window, cx)
+        });
         let edit_name = field("", false, window, cx);
         let edit_topic = field("", false, window, cx);
         let category_name = field("", false, window, cx);
@@ -360,6 +433,18 @@ impl Body {
                 },
             ));
         }
+        subscriptions.push(cx.subscribe_in(
+            &releases_name,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    this.releases_error = None;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.rename_releases(window, cx),
+                _ => {}
+            },
+        ));
         subscriptions.push(cx.subscribe_in(
             &edit_name,
             window,
@@ -431,6 +516,10 @@ impl Body {
             dialogue_error: None,
             bot_marking: false,
             bot_mark_error: None,
+            releases_name,
+            releases_name_base,
+            releases_busy: false,
+            releases_error: None,
             edit_name,
             edit_topic,
             edit_parent: "top".into(),
@@ -451,6 +540,8 @@ impl Body {
             perm_choice: None,
             perm_busy: false,
             perm_error: None,
+            access_draft: None,
+            perm_advanced: false,
             gif_error: None,
             ttl: model::DEFAULT_TTL_S,
             uses: model::DEFAULT_USES,
@@ -626,6 +717,10 @@ impl Body {
                 self.run(reply, window, cx, |this, result, _, cx| {
                     this.access_read(result, cx)
                 });
+                // The Releases channel setting reads again each time the section opens (a failed read leaves what the
+                // sign-in read, or the fixture, showed).
+                let reply = admin.load_releases(community);
+                self.run(reply, window, cx, |_, _, _, cx| cx.notify());
             }
             ServerSection::JoinRoles => self.load_join_role(cx),
             // The Welcome page reads on its Load button; what it depends on is the installation and the catalog.
@@ -1075,6 +1170,8 @@ impl Body {
         self.perm_open = None;
         self.perm_choice = None;
         self.perm_error = None;
+        self.access_draft = None;
+        self.perm_advanced = false;
         self.dialogue = Dialogue::Edit(channel);
         if let Some(client) = self.client.clone() {
             let reply = client.server_admin().load_access(self.community);
@@ -1088,6 +1185,117 @@ impl Body {
                 self.run(reply, window, cx, |_, _, _, cx| cx.notify());
             }
         }
+        cx.notify();
+    }
+
+    /// The "Releases channel" switch: on at once (the instance makes the channel, and the same call names it as typed), off after
+    /// the confirm.
+    pub(super) fn switch_releases(
+        &mut self,
+        on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.releases_busy {
+            return;
+        }
+        if on {
+            self.set_releases(true, window, cx);
+        } else {
+            self.dialogue = Dialogue::ReleasesOff;
+            self.dialogue_error = None;
+            cx.notify();
+        }
+    }
+
+    /// Turns the setting on or off. On, the client names the channel with what the field holds, in the same call.
+    pub(super) fn set_releases(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if self.releases_busy {
+            return;
+        }
+        self.releases_busy = true;
+        self.releases_error = None;
+        let name = self.releases_name.read(cx).value().to_string();
+        let reply = dilla_client::waited(|| {
+            client
+                .server_admin()
+                .set_releases(self.community, on, &name)
+        });
+        self.run(reply, window, cx, move |this, result, _window, cx| {
+            this.releases_busy = false;
+            match result {
+                Ok(()) => {
+                    if this.dialogue == Dialogue::ReleasesOff {
+                        this.dialogue = Dialogue::None;
+                    }
+                }
+                Err(e) => {
+                    this.fail_releases(&e.code, cx);
+                    if this.dialogue == Dialogue::ReleasesOff {
+                        this.dialogue_error = this.releases_error.clone().map(Into::into);
+                    }
+                }
+            }
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Enter in the name field: a different name than the channel's renames it. Nothing
+    /// happens while the setting is off (the instance names the channel it makes) or the name is the channel's.
+    fn rename_releases(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        if self.releases_busy {
+            return;
+        }
+        // The client's own state: the answer that turned the setting on is newer than the snapshot this body holds. The
+        // channel is renamed by the id the setting holds: it need not have reached the channel list yet.
+        let rename = {
+            let live = client.state();
+            let live = live.borrow();
+            let current = live
+                .server_admin
+                .releases
+                .get(&self.community)
+                .and_then(|s| s.channel)
+                .and_then(|c| live.channel(c).map(|c| c.name.clone()));
+            model::releases_rename(
+                live.server_admin.releases.get(&self.community),
+                current.as_deref(),
+                self.releases_name.read(cx).value().as_ref(),
+            )
+        };
+        let Some((channel, typed)) = rename else {
+            return;
+        };
+        self.releases_busy = true;
+        let reply =
+            client
+                .server_admin()
+                .update_channel(channel, Some(&typed), None, Parent::Keep, None);
+        cx.spawn(async move |this, cx| {
+            let answer = reply.wait().await;
+            let _ = this.update(cx, |this, cx| {
+                this.releases_busy = false;
+                match answer {
+                    Ok(()) => this.releases_error = None,
+                    Err(e) => this.fail_releases(&e.code, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// A releases change was refused: the row's alert says so (a screen reader reads it as it appears).
+    pub fn fail_releases(&mut self, code: &str, cx: &mut Context<Self>) {
+        self.releases_error = Some(tf("admin.releases.error.other", &[("code", code)]));
         cx.notify();
     }
 
@@ -1197,9 +1405,14 @@ impl Body {
             .flatten();
         // Part C wave 4: the history setting, when it was offered and moved off the channel's own depth.
         let history = self.history_change(&c);
+        // Task 8: the access picker's draft, when it changes anything; one that would hide the channel is held.
+        let access = self.access_change(channel);
+        if access.is_some() && self.access_hides(channel) {
+            return;
+        }
         let fields =
             name.is_some() || topic.is_some() || parent != Parent::Keep || slowmode.is_some();
-        if !fields && history.is_none() {
+        if !fields && history.is_none() && access.is_none() {
             self.dialogue = Dialogue::None;
             cx.notify();
             return;
@@ -1213,7 +1426,9 @@ impl Body {
         let update = fields.then(|| {
             admin.update_channel(channel, name.as_deref(), topic.as_deref(), parent, slowmode)
         });
-        // The fields first, then the history depth (its own request), so a refused rename sends no depth.
+        let said = tf("chperm.saved", &[("name", &c.name)]);
+        // The fields first, then the history depth (its own request), then the access (`save_access`, the one write of the
+        // picker's draft), so a refused rename sends nothing else. An access refusal is worded as the permissions' own.
         cx.spawn_in(window, async move |this, cx| {
             let mut result = Ok(());
             if let Some(update) = update {
@@ -1222,11 +1437,27 @@ impl Body {
             if let (Ok(()), Some(depth)) = (&result, history) {
                 result = admin.set_history_policy(channel, depth).wait().await;
             }
+            let result = result.map_err(|e| edit_failure(&e));
+            let saved_access = access.is_some();
+            let result = match (result, access) {
+                (Ok(()), Some(draft)) => admin
+                    .save_access(channel, draft)
+                    .wait()
+                    .await
+                    .map_err(|e| permission_error(&e)),
+                (result, _) => result,
+            };
             let _ = this.update_in(cx, |this, _, cx| {
                 this.dialogue_busy = false;
                 match result {
-                    Ok(()) => this.dialogue = Dialogue::None,
-                    Err(e) => this.dialogue_error = Some(edit_failure(&e).into()),
+                    Ok(()) => {
+                        this.dialogue = Dialogue::None;
+                        this.access_draft = None;
+                        if saved_access {
+                            this.say(said, cx);
+                        }
+                    }
+                    Err(e) => this.dialogue_error = Some(e.into()),
                 }
                 cx.notify();
             });
@@ -1330,47 +1561,231 @@ impl Body {
         cx.notify();
     }
 
-    fn set_private(
+    // ---- the access picker (Task 8): a draft of chips, written by the edit view's Save ----
+
+    /// What the access picker reads of this server; `None` while the overwrites or `@everyone` are not read, or this
+    /// account or the server's owner is unknown.
+    pub(super) fn access_inputs(&self) -> Option<AccessInputs> {
+        let access = self.access();
+        let (Some(everyone), true) = (access.everyone, access.overwrites_loaded) else {
+            return None;
+        };
+        let community_owner = self
+            .state
+            .communities
+            .iter()
+            .find(|x| x.id == self.community)
+            .map(|x| x.owner)?;
+        let me = self.state.account.user_id?;
+        Some(AccessInputs {
+            rows: dilla_client::state::server_admin::overwrites_in(&self.state, self.community)
+                .unwrap_or_default(),
+            everyone,
+            owner: access.owner,
+            top: access.top,
+            community_owner,
+            me,
+            roles: self
+                .state
+                .server_admin
+                .roles
+                .get(&self.community)
+                .cloned()
+                .unwrap_or_default(),
+            members: self
+                .state
+                .members
+                .get(&self.community)
+                .cloned()
+                .unwrap_or_default(),
+        })
+    }
+
+    /// The channel's access as read.
+    pub(super) fn access_now(&self, channel: ChannelId, inputs: &AccessInputs) -> AccessView {
+        let afk = self.afk_channel() == Some(channel);
+        access_view(channel, &inputs.rows, &inputs.ctx(), afk)
+    }
+
+    /// The channel's access as the draft would make it: the chips, counts and locks of the overwrites its Save would
+    /// leave.
+    pub(super) fn access_drafted(&self, channel: ChannelId, inputs: &AccessInputs) -> AccessView {
+        let Some(draft) = &self.access_draft else {
+            return self.access_now(channel, inputs);
+        };
+        let afk = self.afk_channel() == Some(channel);
+        let rows = drafted_rows(channel, &inputs.rows, inputs.everyone, draft);
+        access_view(channel, &rows, &inputs.ctx(), afk)
+    }
+
+    /// The picker's draft; `None` while no chip was changed.
+    pub fn access_draft(&self) -> Option<AccessDraft> {
+        self.access_draft.clone()
+    }
+
+    /// The channel's chips as read (what Save would change), `None` while they cannot be read.
+    pub fn access_saved(&self, channel: ChannelId) -> Option<AccessDraft> {
+        let inputs = self.access_inputs()?;
+        Some(draft_of(&self.access_now(channel, &inputs)))
+    }
+
+    /// The private-channel question on show: the channel, and whether it asks to make it private.
+    pub fn asking_private(&self) -> Option<(ChannelId, bool)> {
+        match self.dialogue {
+            Dialogue::PrivateAsk(c, on) => Some((c, on)),
+            _ => None,
+        }
+    }
+
+    /// The draft, when saving it would write anything.
+    pub(super) fn access_change(&self, channel: ChannelId) -> Option<AccessDraft> {
+        let draft = self.access_draft.clone()?;
+        let inputs = self.access_inputs()?;
+        (!save_plan(channel, &inputs.rows, inputs.everyone, &draft).is_empty()).then_some(draft)
+    }
+
+    /// Whether saving the draft would hide the channel from this account (`chperm.access.wouldHide`, Save held).
+    pub fn access_hides(&self, channel: ChannelId) -> bool {
+        let (Some(draft), Some(inputs)) = (self.access_change(channel), self.access_inputs())
+        else {
+            return false;
+        };
+        would_hide(channel, &inputs.rows, &draft, &inputs.ctx())
+    }
+
+    /// The name a target's announcement gives it.
+    fn target_name(&self, target: ChipTarget, inputs: &AccessInputs) -> String {
+        let label = match target {
+            ChipTarget::Everyone => String::new(),
+            ChipTarget::Role(id) => inputs
+                .roles
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| r.name.clone())
+                .unwrap_or_default(),
+            ChipTarget::Member(user) => inputs
+                .members
+                .iter()
+                .find(|m| m.user_id == user)
+                .map(access_chips::member_name)
+                .unwrap_or_default(),
+        };
+        access_chips::spoken_name(target, &label)
+    }
+
+    /// Changes the draft (made from the channel's chips as read the first time) and says what the change does.
+    fn edit_access(
         &mut self,
         channel: ChannelId,
-        make_private: bool,
-        window: &mut Window,
+        target: ChipTarget,
+        now_sees: bool,
         cx: &mut Context<Self>,
+        change: impl FnOnce(&mut AccessDraft),
     ) {
-        // One action at a time: a second press while the first is in flight is ignored.
-        if self.dialogue_busy {
-            return;
-        }
-        let Some(client) = self.client.clone() else {
+        let Some(inputs) = self.access_inputs() else {
             return;
         };
-        self.dialogue_busy = true;
-        self.dialogue_error = None;
-        let name = self
+        let mut draft = self
+            .access_draft
+            .take()
+            .unwrap_or_else(|| draft_of(&self.access_now(channel, &inputs)));
+        change(&mut draft);
+        self.access_draft = Some(draft);
+        let name = self.target_name(target, &inputs);
+        let channel_name = self
             .state
             .channel(channel)
             .map_or_else(String::new, |c| c.name.clone());
-        let reply = dilla_client::waited(|| {
-            client
-                .server_admin()
-                .set_channel_private(channel, make_private)
-        });
-        self.run(reply, window, cx, move |this, result, _, cx| {
-            this.dialogue_busy = false;
-            match result {
-                Ok(()) => {
-                    this.dialogue = Dialogue::Edit(channel);
-                    this.say(tf("chperm.saved", &[("name", &name)]), cx);
-                }
-                Err(e) => {
-                    this.dialogue = Dialogue::Edit(channel);
-                    this.dialogue_error =
-                        Some(dialogue_failure(&e, || permission_error(&e)).into());
-                }
-            }
-            cx.notify();
-        });
+        let key = if now_sees {
+            "chperm.access.added"
+        } else {
+            "chperm.access.removed"
+        };
+        self.say(tf(key, &[("name", &name), ("channel", &channel_name)]), cx);
         cx.notify();
+    }
+
+    /// A chip's remove (its ×, or Delete or Backspace on it). The Everyone chip asks the make-private confirm first.
+    pub fn access_remove(
+        &mut self,
+        channel: ChannelId,
+        key: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = access_chips::target_of(key) else {
+            return;
+        };
+        if self.dialogue_busy || self.afk_channel() == Some(channel) {
+            return;
+        }
+        if target == ChipTarget::Everyone {
+            self.dialogue = Dialogue::PrivateAsk(channel, true);
+            self.dialogue_error = None;
+            cx.notify();
+            return;
+        }
+        let excepted = self
+            .access_draft
+            .clone()
+            .or_else(|| self.access_saved(channel))
+            .is_some_and(|d| d.except.contains(&target));
+        self.edit_access(channel, target, excepted, cx, |d| {
+            d.access.retain(|t| *t != target);
+            d.except.retain(|t| *t != target);
+        });
+    }
+
+    /// An Add choice: to the access row, or (`except`) to the Except row. Everyone, added back, asks the make-public
+    /// confirm first; it is never an exception.
+    pub fn access_add(
+        &mut self,
+        channel: ChannelId,
+        key: &str,
+        except: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = access_chips::target_of(key) else {
+            return;
+        };
+        if self.dialogue_busy || self.afk_channel() == Some(channel) {
+            return;
+        }
+        if target == ChipTarget::Everyone {
+            if !except {
+                self.dialogue = Dialogue::PrivateAsk(channel, false);
+                self.dialogue_error = None;
+                cx.notify();
+            }
+            return;
+        }
+        self.edit_access(channel, target, !except, cx, |d| {
+            d.access.retain(|t| *t != target);
+            d.except.retain(|t| *t != target);
+            if except {
+                d.except.push(target);
+            } else {
+                d.access.push(target);
+            }
+        });
+    }
+
+    /// The private-channel question's confirm: the Everyone chip goes (private) or comes back first (public), in the
+    /// draft. Save writes it, with the rest of the draft.
+    pub fn confirm_private(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Dialogue::PrivateAsk(channel, make_private) = self.dialogue else {
+            return;
+        };
+        self.dialogue = Dialogue::Edit(channel);
+        self.dialogue_error = None;
+        self.edit_access(channel, ChipTarget::Everyone, !make_private, cx, |d| {
+            d.private = make_private;
+            d.access.retain(|t| *t != ChipTarget::Everyone);
+            if !make_private {
+                d.access.insert(0, ChipTarget::Everyone);
+            }
+        });
     }
 
     // ---- a channel's own permissions ----

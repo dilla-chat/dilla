@@ -47,7 +47,22 @@ func main() {
 	}
 }
 
+// releasesSeam is the test-only releases feed (releases_feed.go): its flags, what it sets on the host, and its control
+// routes.
+type releasesSeam interface {
+	flags(fs *flag.FlagSet)
+	apply(ho *dilladtest.HostOptions) error
+	control(host *dilladtest.Host, next http.Handler) http.Handler
+	close()
+}
+
+// newReleasesSeam is set only in a -tags dilla_testhost build (preflight C11): without the tag the host has no feed key
+// or endpoint of its own, and its feed client refuses every request (dilladtest's offline client).
+var newReleasesSeam func() releasesSeam
+
 type options struct {
+	// releases is the releases feed seam; nil without -tags dilla_testhost.
+	releases                                          releasesSeam
 	public, control, dataDir, core, logLevel, webRoot string
 	webauthnOrigin                                    string
 	botRuntimeSecret                                  string
@@ -104,6 +119,11 @@ func parseFlags(args []string) (options, error) {
 	rtcTLSListen := fs.String("rtc-tls-listen", "", "a second public listener over TLS (host:port); with -sfu, call starts name it as the LiveKit URL (wss://)")
 	rtcTLSCert := fs.String("rtc-tls-cert", "", "with -rtc-tls-listen: the PEM certificate chain")
 	rtcTLSKey := fs.String("rtc-tls-key", "", "with -rtc-tls-listen: the PEM private key")
+	var releases releasesSeam
+	if newReleasesSeam != nil {
+		releases = newReleasesSeam()
+		releases.flags(fs)
+	}
 	if err := fs.Parse(args); err != nil {
 		return options{}, err
 	}
@@ -139,7 +159,7 @@ func parseFlags(args []string) (options, error) {
 		}
 		root = abs
 	}
-	return options{public: *public, control: *control, dataDir: *dataDir, core: *core,
+	return options{releases: releases, public: *public, control: *control, dataDir: *dataDir, core: *core,
 		logLevel: *logLevel, webRoot: root, productionACL: *productionACL, webauthnOrigin: *webauthnOrigin,
 		botRuntimeSecret: *botRuntimeSecret, adminInvite: *adminInvite,
 		archiveQuota:  *archiveQuota,
@@ -253,6 +273,12 @@ func run(o options) error {
 		}
 		hostOpts.BotLaunch = bot.sup
 	}
+	if o.releases != nil {
+		if err := o.releases.apply(&hostOpts); err != nil {
+			return fmt.Errorf("releases feed: %w", err)
+		}
+		defer o.releases.close()
+	}
 	host, err := dilladtest.NewHost(ctx, hostOpts)
 	if err != nil {
 		return err
@@ -284,6 +310,9 @@ func run(o options) error {
 		mux.Handle("GET /debug/bot/installations", host.BotRuntimeInstallations())
 		mux.Handle("/", control)
 		control = mux
+	}
+	if o.releases != nil {
+		control = o.releases.control(host, control)
 	}
 	if o.parityFixture {
 		// The parity world's call and ring seeding (parity_calls.go): this host's control listener only.

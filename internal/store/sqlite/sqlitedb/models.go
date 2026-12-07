@@ -341,6 +341,15 @@ type CommunityMemberTimeouts struct {
 	Expires     int64
 }
 
+type CommunityReleases struct {
+	CommunityID id.ID
+	Enabled     int64
+	ChannelID   *id.ID
+	EnabledAt   int64
+	UpdatedBy   id.ID
+	UpdatedAt   int64
+}
+
 type DeviceCursors struct {
 	DeviceID  id.ID
 	GroupID   id.ID
@@ -694,6 +703,17 @@ type RecoveryCodes struct {
 	CodeHash []byte
 	Created  int64
 	UsedAt   sql.NullInt64
+}
+
+type ReleasePosts struct {
+	CommunityID id.ID
+	ChannelID   id.ID
+	Tag         string
+	Event       int64
+	Kind        int64
+	CreatedAt   int64
+	PostedAt    sql.NullInt64
+	GivenUpAt   sql.NullInt64
 }
 
 type Reports struct {

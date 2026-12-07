@@ -4,8 +4,9 @@
 //! keeps the recovery key their sign-up showed, so a new device can sign in. Taken out of `tests/sync.rs` and the
 //! desktop's `tests/support/world.rs`, which now both use this one.
 //!
-//! Needs `target/dilla-testhost` (`go build -o target/dilla-testhost ./cmd/dilla-testhost`, or `DILLA_TESTHOST`) and the
-//! WASI core (`DILLA_CORE_WASI`, else `target/wasm32-wasip1/release/dilla_core_wasi.wasm`).
+//! Needs `target/dilla-testhost` (`go build -tags dilla_testhost -o target/dilla-testhost ./cmd/dilla-testhost`, or
+//! `DILLA_TESTHOST`; the tag adds the releases feed seam, `-version` and `/debug/releases/…`) and the WASI core
+//! (`DILLA_CORE_WASI`, else `target/wasm32-wasip1/release/dilla_core_wasi.wasm`).
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -80,7 +81,13 @@ pub fn start_host_with_sfu(tag: &str, web_root: Option<&Path>) -> Host {
 /// [`start_host`] with dilla's real Bot supervised beside the instance (`-bot`, see [`bot`]): the Bot is started and
 /// healthy when this answers, and the host's fake clock follows the wall clock. Blocking.
 pub fn start_bot_host(tag: &str, listen: &str) -> Host {
-    let host = launch(tag, listen, None, true);
+    start_bot_host_with(tag, listen, &[])
+}
+
+/// [`start_bot_host`] with more host flags (`extra`), for example the `-version` of a `-tags dilla_testhost` host.
+/// Blocking.
+pub fn start_bot_host_with(tag: &str, listen: &str, extra: &[String]) -> Host {
+    let host = launch_with_args(tag, listen, None, true, Sfu::Off, extra);
     host.start_bot();
     host
 }
@@ -162,7 +169,7 @@ fn launch_with_args(
     );
     assert!(
         bin.exists(),
-        "{} missing: go build -o target/dilla-testhost ./cmd/dilla-testhost",
+        "{} missing: go build -tags dilla_testhost -o target/dilla-testhost ./cmd/dilla-testhost",
         bin.display()
     );
     assert!(
@@ -785,6 +792,58 @@ pub async fn set_channel_bits_and_wait(
         |s| s.threads.channel_bits.get(&channel).copied() == bits,
     )
     .await
+}
+
+/// `PUT /v1/communities/{id}/releases` `[on, null]` as `client`, straight over the socket: the setting changes as the
+/// instance answers it, without `ServerAdmin::set_releases`' own open of the channel, as when that open failed.
+pub async fn put_releases_raw(client: &Client, community: crate::state::CommunityId, on: bool) {
+    use crate::gateway::frames::Value;
+    let body = Value::Array(vec![Value::Uint(u64::from(on)), Value::Null]).encode();
+    let answer = client
+        .inner()
+        .socket_requests()
+        .request(
+            "PUT",
+            format!("/v1/communities/{}/releases", community.hex()),
+            zeroize::Zeroizing::new(body),
+            crate::sync::requests::random_idem(),
+        )
+        .await
+        .expect("PUT releases");
+    assert_eq!(answer.status, 204, "PUT releases");
+}
+
+/// `GET /v1/channels/{id}/members` as `client` (a socket route the client's route table has no row for): the channel's
+/// members as the instance derives them from its permissions, sorted.
+pub async fn channel_members(client: &Client, channel: crate::state::ChannelId) -> Vec<[u8; 16]> {
+    use crate::gateway::frames::Value;
+    let answer = client
+        .inner()
+        .socket_requests()
+        .request(
+            "GET",
+            format!("/v1/channels/{}/members", channel.hex()),
+            zeroize::Zeroizing::new(Vec::new()),
+            None,
+        )
+        .await
+        .expect("GET channel members");
+    assert_eq!(answer.status, 200, "GET channel members");
+    let Ok(Value::Array(rows)) = Value::decode(&answer.body) else {
+        panic!("channel members: not an array");
+    };
+    let mut out: Vec<[u8; 16]> = rows
+        .iter()
+        .map(|row| {
+            row.as_array()
+                .and_then(|a| a.first())
+                .and_then(Value::as_bytes)
+                .and_then(|b| <[u8; 16]>::try_from(b).ok())
+                .expect("channel members: a 16-byte id")
+        })
+        .collect();
+    out.sort_unstable();
+    out
 }
 
 /// Waits (at most `within`) until `pred` holds for the client's state, answering that state.

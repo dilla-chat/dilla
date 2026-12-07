@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { encodeEnvelope, decodeEnvelope, frankingCommitment, frankingTag, EnvelopeType, HISTORY_MIME, type Envelope } from './envelope.ts';
+import { encodeEnvelope, decodeEnvelope, frankingCommitment, frankingTag, senderAllows, EnvelopeType, HISTORY_MIME, type Envelope } from './envelope.ts';
 import { encode, decode, type CborValue } from './cbor.ts';
 import { hex, fromHex } from './bytes.ts';
 import { VECTORS_DIR } from './generate.ts';
@@ -64,9 +64,17 @@ describe('envelope', () => {
     withTrailer[bytes.length] = 0x00;
     expect(() => decodeEnvelope(withTrailer)).toThrow();
   });
-  it('rejects a body over the 4000-byte limit for type 0/1', () => {
-    const long: Envelope = { ...sample, body: 'a'.repeat(4001) };
-    expect(() => decodeEnvelope(encodeEnvelope(long))).toThrow();
+  // 04 § Envelope: a type 0 holds up to the Bot's 16 000 bytes (who may send more than 4 000 is
+  // the sender rule, `senderAllows`); an edit stays at 4 000.
+  it('takes a type-0 body of 16000 bytes and rejects one of 16001', () => {
+    const atLimit: Envelope = { ...sample, body: 'a'.repeat(16000) };
+    expect(decodeEnvelope(encodeEnvelope(atLimit)).body).toHaveLength(16000);
+    const long: Envelope = { ...sample, body: 'a'.repeat(16001) };
+    expect(() => decodeEnvelope(encodeEnvelope(long))).toThrow('limit exceeded');
+  });
+  it('rejects an edit body over 4000 bytes', () => {
+    const edit: Envelope = { ...sample, type: EnvelopeType.Edit, attachments: [], body: 'a'.repeat(4001) };
+    expect(() => decodeEnvelope(encodeEnvelope(edit))).toThrow('limit exceeded');
   });
   it('rejects a body over the 32-byte limit for type 3/4', () => {
     const reaction: Envelope = { ...sample, type: EnvelopeType.ReactionAdd, body: 'a'.repeat(33), attachments: [] };
@@ -190,9 +198,9 @@ describe('envelope rejects (protocol/vectors/envelope.json)', () => {
   };
 
   // Thirteen until Part C wave 4 (Task 22) added a history envelope with a reply_to and an opt-in
-  // that is neither on nor off.
-  it('drives the fifteen reject cases', () => {
-    expect(file.rejects).toHaveLength(15);
+  // that is neither on nor off; sixteen since Task 12 added a message body one byte over 16000.
+  it('drives the sixteen reject cases', () => {
+    expect(file.rejects).toHaveLength(16);
   });
 
   for (const c of file.rejects) {
@@ -200,6 +208,24 @@ describe('envelope rejects (protocol/vectors/envelope.json)', () => {
       const fragment = MESSAGE_FRAGMENT[c.error];
       expect(fragment, `no decodeEnvelope message fragment mapped for ${c.error} — add one to MESSAGE_FRAGMENT`).toBeDefined();
       expect(() => decodeEnvelope(fromHex(c.cbor))).toThrowError(new RegExp(fragment));
+    });
+  }
+});
+
+/**
+ * 04 § Envelope, the sender rule: `vectors/envelope.json`'s `sender_limits` rows,
+ * `[sender_kind, type, body_len, accepted]`, answered by the reference `senderAllows`. The Rust
+ * core runs the same rows (`vectors::run_envelope`), and so does the Go server
+ * (`TestTheSenderLimitVectorsHold`).
+ */
+describe('envelope sender limits (protocol/vectors/envelope.json)', () => {
+  const file = JSON.parse(readFileSync(join(VECTORS_DIR, 'envelope.json'), 'utf8')) as { sender_limits: [number, number, number, number][] };
+  it('carries the five rows', () => {
+    expect(file.sender_limits).toHaveLength(5);
+  });
+  for (const [kind, type, len, accepted] of file.sender_limits) {
+    it(`kind ${kind} type ${type} ${len} bytes is ${accepted ? 'accepted' : 'refused'}`, () => {
+      expect(senderAllows(type as EnvelopeType, len, kind)).toBe(accepted === 1);
     });
   }
 });

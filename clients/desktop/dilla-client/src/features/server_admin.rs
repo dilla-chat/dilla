@@ -14,13 +14,15 @@ use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
 use crate::client::{Client, ClientError, Inner};
+use crate::features::channel_access::{AccessDraft, save_plan, would_hide};
 use crate::gateway::frames::Value;
 use crate::http::fill_path;
 use crate::http::routes as r;
 use crate::seams::Route;
+use crate::state::channels::ChannelGroupState;
 use crate::state::server_admin::{
     Access, AdminRole, AfkSettings, GifRating, GifSettings, Invite, InviteCreated, InviteId,
-    Overwrite, WelcomeSettings,
+    Overwrite, ReleasesAvailability, ReleasesSettings, WelcomeSettings,
 };
 use crate::state::{Channel, ChannelId, CommunityId, UserId};
 use crate::sync::api::ApiError;
@@ -32,6 +34,8 @@ use crate::sync::value::{DecodeError, Rows, at_least, bin16, decode, opt, text, 
 pub const COMMUNITY_NAME_MAX_BYTES: usize = 255;
 /// internal/api maxChannelNameBytes.
 pub const CHANNEL_NAME_MAX_BYTES: usize = 100;
+/// The name the instance gives the releases channel it makes.
+pub const RELEASES_DEFAULT_NAME: &str = "releases";
 /// internal/api topic bound.
 pub const TOPIC_MAX_BYTES: usize = 1024;
 /// routes.ts `INVITE_USES_MAX`.
@@ -846,7 +850,8 @@ pub struct PermContext<'a> {
     pub members: &'a [crate::state::Member],
 }
 
-fn shown_name(m: &crate::state::Member) -> String {
+/// A member's name as the settings show it: the display name, else the username.
+pub(crate) fn shown_name(m: &crate::state::Member) -> String {
     if m.display.is_empty() {
         m.username.clone()
     } else {
@@ -1000,9 +1005,10 @@ pub fn my_channel_bits(channel_overwrites: &[Overwrite], ctx: &PermContext<'_>) 
     Some(resolve::channel(&input, channel_overwrites, ctx.me.0))
 }
 
-/// The bits a channel's grid offers: every right a channel overwrite can neither grant nor remove is left out.
+/// The bits a channel's grid offers: every right a channel overwrite can neither grant nor remove is left out, and so is
+/// viewing, which only the access picker sets (`features::channel_access`), so the two never disagree.
 pub fn channel_grid_bits(bit: u32) -> bool {
-    bit & perm::COMMUNITY_BITS == 0
+    bit & (perm::COMMUNITY_BITS | perm::VIEW_CHANNEL) == 0
 }
 
 // ---- a channel's history policy (Part C wave 4, protocol/09 § Channels) ----
@@ -1134,6 +1140,108 @@ fn id_hex(community: CommunityId) -> String {
     community.hex()
 }
 
+/// Reads `community`'s releases setting and keeps it (and the composer's closed channel) in the state. Also the read op 54
+/// (`community_changed`) and the first structure read start. A setting that is on, read by a client that manages its
+/// channel while this device holds no group for it, opens the channel ([`open_releases_channel`]).
+pub(crate) async fn reload_releases(
+    inner: &Arc<Inner>,
+    community: CommunityId,
+) -> Result<ReleasesSettings, AdminError> {
+    // Reads run concurrently (a set, and the op 54 it causes): the one that started last is the one kept, whenever the
+    // answers land.
+    static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let ticket = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let raw = request::<r::GetReleases>(inner, &[&id_hex(community)], None, &[200]).await?;
+    let value = decode(&raw)?;
+    let a = at_least(&value, 3)?;
+    let availability = match uint(&a[2])? {
+        0 => ReleasesAvailability::Available,
+        1 => ReleasesAvailability::Unavailable,
+        2 => ReleasesAvailability::NoBot,
+        _ => return Err(AdminError::local("E_DECODE")),
+    };
+    let settings = ReleasesSettings {
+        enabled: uint(&a[0])? == 1,
+        channel: opt(&a[1], bin16)?.map(ChannelId),
+        availability,
+    };
+    inner.publish(move |s| {
+        if s.server_admin
+            .releases_read
+            .get(&community)
+            .is_some_and(|&t| t > ticket)
+        {
+            return;
+        }
+        s.server_admin.releases_read.insert(community, ticket);
+        // Whatever this community's releases channel was, it is the new one now (or none: the member cannot view it).
+        if let Some(old) = s
+            .server_admin
+            .releases
+            .get(&community)
+            .and_then(|o| o.channel)
+        {
+            s.threads.releases_channels.remove(&old);
+        }
+        if let Some(channel) = settings.channel {
+            s.threads.releases_channels.insert(channel);
+        }
+        s.server_admin.releases.insert(community, settings);
+    });
+    if settings.enabled
+        && let Some(channel) = settings.channel
+        && !group_registered(inner, channel)
+    {
+        // A task of its own: the open's future is large, and the read does not wait for it.
+        let opening = inner.clone();
+        drop(inner.spawn(async move {
+            open_releases_channel(&opening, community, channel).await;
+            Ok::<(), ClientError>(())
+        }));
+    }
+    Ok(settings)
+}
+
+/// Whether this device holds a group for `channel` (or is opening one).
+fn group_registered(inner: &Inner, channel: ChannelId) -> bool {
+    inner
+        .snapshot()
+        .channel(channel)
+        .is_some_and(|c| c.group != ChannelGroupState::None)
+}
+
+/// Ruling R10: the instance makes the releases channel without a group, and nobody opens an empty, read-only channel.
+/// Opening it registers its group, which the Bot is proposed into. The client that turned the setting on opens it; when
+/// that open never ran or failed, the next read of the setting by a client that manages the channel opens it. Opening an
+/// active group changes nothing (the channel's lane runs one open at a time). A failure is logged and left to the next
+/// read.
+async fn open_releases_channel(inner: &Arc<Inner>, community: CommunityId, channel: ChannelId) {
+    let manages = |s: &crate::state::AppState| {
+        crate::features::roles::viewer_bits_in(s, community, channel)
+            .map(|bits| bits & u64::from(perm::MANAGE_CHANNELS) != 0)
+    };
+    let mut decided = manages(&inner.snapshot());
+    if decided.is_none() {
+        // The roles were not read on this device yet: read them once (they stay in the state for the next read).
+        if crate::features::roles::load_access(inner, community)
+            .await
+            .is_err()
+            || inner.publish_settled(|_| {}).await.is_err()
+        {
+            return;
+        }
+        decided = manages(&inner.snapshot());
+    }
+    if decided != Some(true) || group_registered(inner, channel) {
+        return;
+    }
+    if inner.open(channel).await.is_err() {
+        log::warn!(
+            "releases: the releases channel did not open; the next read of the setting tries again"
+        );
+    }
+}
+
 impl ServerAdmin {
     fn run<T: Send + 'static>(
         &self,
@@ -1158,7 +1266,7 @@ impl ServerAdmin {
             let Some(community) = inner.snapshot().channel(channel).map(|c| c.community_id) else {
                 return Err(AdminError::local("E_BAD_INPUT"));
             };
-            let (access, rows) = read_access_with(inner, community).await?;
+            let (access, rows, _) = read_access_with(inner, community).await?;
             let (Some(rows), Some(everyone)) = (rows, access.everyone) else {
                 return Err(AdminError::local("E_BAD_INPUT"));
             };
@@ -1204,6 +1312,77 @@ impl ServerAdmin {
             }
             read_access(inner, community).await?;
             Ok(())
+        })
+    }
+
+    /// The access picker's Save (docs/superpowers/specs/2026-12-06-channel-access-picker-design.md). Reads the access
+    /// again; refuses, before any write, overwrites it cannot read (`E_BAD_INPUT`) and a draft that would hide the channel
+    /// from this account after any of its writes (`E_WOULD_HIDE`, [`would_hide`]); then writes [`save_plan`]'s list in
+    /// order and reads the access again. A failed write stops the save and the access is read again: the writes already
+    /// made stay, and as the plan widens before it narrows (preflight P4) they only widen access. The instance's own
+    /// self-lockout refusal of a write (`keepsView`, a 400) reads as `E_WOULD_HIDE` (preflight P5/S6).
+    pub fn save_access(&self, channel: ChannelId, draft: AccessDraft) -> Reply<()> {
+        let admin = self.clone();
+        self.run(async move {
+            let inner = &admin.inner;
+            let bad = || AdminError::local("E_BAD_INPUT");
+            let Some(community) = inner.snapshot().channel(channel).map(|c| c.community_id) else {
+                return Err(bad());
+            };
+            let (access, rows, roles) = read_access_with(inner, community).await?;
+            let (Some(rows), Some(everyone)) = (rows, access.everyone) else {
+                return Err(bad());
+            };
+            let snapshot = inner.snapshot();
+            let community_owner = snapshot
+                .communities
+                .iter()
+                .find(|c| c.id == community)
+                .map(|c| c.owner);
+            let (Some(me), Some(community_owner)) = (snapshot.account.user_id, community_owner)
+            else {
+                return Err(bad());
+            };
+            let members = snapshot
+                .members
+                .get(&community)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let ctx = PermContext {
+                everyone,
+                owner: access.owner,
+                top: access.top,
+                community_owner,
+                me,
+                roles: &roles,
+                members,
+            };
+            if would_hide(channel, &rows, &draft, &ctx) {
+                return Err(AdminError::local("E_WOULD_HIDE"));
+            }
+            let mut failed = None;
+            for w in save_plan(channel, &rows, everyone, &draft) {
+                let written = admin
+                    .set_overwrite(community, channel, w.kind, w.target, w.allow, w.deny)
+                    .wait()
+                    .await;
+                if let Err(e) = written {
+                    failed = Some(if e.status_is(400) {
+                        AdminError {
+                            status: 400,
+                            code: "E_WOULD_HIDE".to_owned(),
+                        }
+                    } else {
+                        e
+                    });
+                    break;
+                }
+            }
+            let reread = read_access(inner, community).await;
+            match failed {
+                Some(e) => Err(e),
+                None => reread.map(|_| ()),
+            }
         })
     }
 
@@ -1254,6 +1433,66 @@ impl ServerAdmin {
                         timeout_seconds,
                     },
                 );
+            });
+            Ok(())
+        })
+    }
+
+    /// `GET /v1/communities/{id}/releases` → `[enabled, channel_id|null, availability]`, kept in
+    /// [`crate::state::server_admin::ServerAdminState::releases`]. The channel is `None` for a member who cannot view it.
+    pub fn load_releases(&self, community: CommunityId) -> Reply<ReleasesSettings> {
+        let inner = self.inner.clone();
+        self.run(async move { reload_releases(&inner, community).await })
+    }
+
+    /// Turns the releases channel on or off. On: with a live channel chosen the setting points at it (`PUT [1, channel]`);
+    /// otherwise `PUT [1, null]` and the instance makes the channel (without a group), which the re-read then shows and
+    /// opens ([`reload_releases`]: the first open registers the group, so the Bot can be proposed in). On, `name` (as typed:
+    /// it is slugged here) then names the channel the setting holds, by its id, when it is not empty and not the channel's
+    /// name already (a channel not listed yet holds the name the instance gave it, `releases`). Off: `PUT [0, null]`, the
+    /// channel stays. The instance answers 403 `E_FORBIDDEN` for a member without the permission (a fresh channel needs
+    /// `manage_channels`, an existing one `manage_community` too), 409 `E_RELEASES_UNAVAILABLE` when it runs no Bot feed,
+    /// and 409 `E_CONFLICT` when the old releases channel is still live. A name the rename refuses answers its error with
+    /// the setting already on.
+    pub fn set_releases(&self, community: CommunityId, on: bool, name: &str) -> Reply<()> {
+        let inner = self.inner.clone();
+        let typed = crate::features::signup::slug_while_typing(name);
+        self.run(async move {
+            let channel = if on {
+                reload_releases(&inner, community).await?.channel
+            } else {
+                None
+            };
+            let body = Value::Array(vec![
+                Value::Uint(u64::from(on)),
+                channel.map_or(Value::Null, |c| Value::Bytes(c.0.to_vec())),
+            ])
+            .encode();
+            request::<r::PutReleases>(&inner, &[&id_hex(community)], Some(body), &[204]).await?;
+            // The instance sends op 54 too; reading here makes the answer's state current (and opens the channel).
+            let settings = reload_releases(&inner, community).await?;
+            let Some(channel) = settings.channel.filter(|_| on && settings.enabled) else {
+                return Ok(());
+            };
+            let held = inner
+                .snapshot()
+                .channel(channel)
+                .map_or_else(|| RELEASES_DEFAULT_NAME.to_owned(), |c| c.name.clone());
+            if typed.is_empty() || typed == held {
+                return Ok(());
+            }
+            if name_problem(&typed, CHANNEL_NAME_MAX_BYTES).is_some() {
+                return Err(AdminError::local("E_BAD_INPUT"));
+            }
+            let patch = ChannelPatch {
+                name: Some(typed.clone()),
+                ..ChannelPatch::default()
+            };
+            patch_channel(&inner, channel, &patch).await?;
+            inner.publish(move |s| {
+                if let Some(c) = s.channels.iter_mut().find(|c| c.id == channel) {
+                    c.name = typed;
+                }
             });
             Ok(())
         })
@@ -1803,15 +2042,15 @@ async fn patch_channel(
 
 /// The access read of [`ServerAdmin::load_access`].
 async fn read_access(inner: &Arc<Inner>, community: CommunityId) -> Result<Access, AdminError> {
-    read_access_with(inner, community).await.map(|(a, _)| a)
+    read_access_with(inner, community).await.map(|(a, ..)| a)
 }
 
-/// [`read_access`], with the overwrites it read (what the published state will hold: a publish lands on the publisher's
-/// loop, so a caller that acts on what it just read must not read the snapshot back).
+/// [`read_access`], with the overwrites and the roles it read (what the published state will hold: a publish lands on the
+/// publisher's loop, so a caller that acts on what it just read must not read the snapshot back).
 async fn read_access_with(
     inner: &Arc<Inner>,
     community: CommunityId,
-) -> Result<(Access, Option<Vec<Overwrite>>), AdminError> {
+) -> Result<(Access, Option<Vec<Overwrite>>, Vec<AdminRole>), AdminError> {
     let hex = id_hex(community);
     let args = [hex.as_str()];
     let (perms, roles, overwrites) = tokio::join!(
@@ -1841,6 +2080,7 @@ async fn read_access_with(
         ..Access::from(&one)
     };
     let published = overwrites.clone();
+    let read_roles = roles.clone();
     inner.publish(move |s| {
         // Landed after the server was left or deleted (`forget`): nothing of it comes back (as roles.rs `load_access`).
         if !s.communities.iter().any(|c| c.id == community) {
@@ -1852,7 +2092,7 @@ async fn read_access_with(
             put_overwrites(s, community, &rows);
         }
     });
-    Ok((access, overwrites))
+    Ok((access, overwrites, read_roles))
 }
 
 /// A server this account left or deleted: gone from the lists and from this slice.
@@ -2799,6 +3039,8 @@ mod tests {
         // Community-scoped bits are not on offer in a channel's grid.
         assert!(!channel_grid_bits(perm::KICK_MEMBERS));
         assert!(channel_grid_bits(perm::SEND_MESSAGES));
+        // Only the access picker sets viewing (channel_access); the grid leaves it out.
+        assert!(!channel_grid_bits(perm::VIEW_CHANNEL));
     }
 
     #[test]

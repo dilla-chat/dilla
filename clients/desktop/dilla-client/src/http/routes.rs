@@ -529,6 +529,8 @@ routes! {
     EndCallIfAlone { "end_call_if_alone", DELETE, "/v1/calls/{call_id}?if_alone=1", None, None, true, [204], None, Socket, NoBody => () }
     GetAccountMe { "get_account_me", GET, "/v1/accounts/me", None, Body, true, [], None, Http, NoBody => Raw }
     GetAfk { "get_afk", GET, "/v1/communities/{community_id}/afk", None, Body, true, [], None, Socket, NoBody => Raw }
+    GetReleases { "get_releases", GET, "/v1/communities/{community_id}/releases", None, Body, true, [], None, Socket, NoBody => Raw }
+    PutReleases { "put_releases", PUT, "/v1/communities/{community_id}/releases", Cbor, None, true, [204], None, Socket, Raw => () }
     GetAfkSettings { "get_afk_settings", GET, "/v1/communities/{community_id}/afk/settings", None, Body, true, [], None, Socket, NoBody => Raw }
     GetArchiveChunk { "get_archive_chunk", GET, "/v1/backups/2/{seq}?device={device}", None, Status, true, [200, 404], None, Http, NoBody => Reply }
     GetArchiveManifest { "get_archive_manifest", GET, "/v1/backups/3/0", None, Status, true, [200, 404], None, Http, NoBody => Reply }

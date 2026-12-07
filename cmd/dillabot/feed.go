@@ -13,6 +13,7 @@ package main
 //	6 snapshot_begin, 7 snapshot_end  [community_id]
 //	8 community     [community_id, owner_user_id]
 //	11 voice_moderation [community_id, event_id, actor, target, action(uint 1..6), channel_id, to_channel_id|null, at]
+//	12 release      [community_id, channel_id, event(uint 0 published|1 running), kind(uint 0 server|1 desktop), tag, title, body]
 //
 // Kinds 9 and 10 are feed_authz.go's. A kind this Bot does not know is refused by decodeFeedEvent, then acknowledged and
 // skipped (deliver), so a newer dillad's kinds never stall an older Bot.
@@ -41,6 +42,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/bot/gatewayclient"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/id"
+	"github.com/dilla-chat/dilla/internal/releasefeed"
 )
 
 // The op 65 kinds (internal/gateway codec.go).
@@ -55,6 +57,8 @@ const (
 	feedCommunity     uint64 = 8
 	// feedVoiceModeration (batch 4) is one voice moderation action; the Bot seals it into a voice case.
 	feedVoiceModeration uint64 = 11
+	// feedRelease (Task 18) is one release post dillad owes the releases channel; release_post.go posts it.
+	feedRelease uint64 = 12
 )
 
 // VoiceModerationEvent is a voice_moderation kind: Channel is all zero for the community-wide mute and deafen, To is set
@@ -115,6 +119,9 @@ type Feed interface {
 	// VoiceModeration returns an error only for a transient failure (the helper's state unavailable): the feed then
 	// applies it again on a backoff.
 	VoiceModeration(ctx context.Context, ev VoiceModerationEvent) error
+	// Release takes a release post the Bot owes the releases channel. It returns at once: the post runs off the feed's
+	// worker, and dillad hands it over again (live or in a snapshot) until the Bot confirms it.
+	Release(ctx context.Context, ev releaseEvent)
 	SnapshotDone(ctx context.Context)
 }
 
@@ -133,6 +140,7 @@ type feedEvent struct {
 	fromSnapshot bool
 	authz        authzFeedEvent // kinds 9 and 10 (Task 15, feed_authz.go)
 	voice        VoiceModerationEvent
+	release      releaseEvent
 }
 
 var errFeedShape = errors.New("bot feed: malformed bot_event")
@@ -173,6 +181,9 @@ func decodeFeedEvent(payload []cbor.RawMessage) (feedEvent, error) {
 	}
 	if kind == feedVoiceModeration {
 		return decodeVoiceFeedEvent(body)
+	}
+	if kind == feedRelease {
+		return decodeReleaseFeedEvent(body)
 	}
 	want := map[uint64]int{feedDeviceList: 2, feedMember: 4, feedRole: 4, feedChannelGroup: 4, feedBotChannel: 3,
 		feedSnapshotBegin: 1, feedSnapshotEnd: 1, feedCommunity: 2}[kind]
@@ -297,8 +308,59 @@ func (ev feedEvent) apply(ctx context.Context, h Feed) error {
 		v := ev.voice
 		v.Snapshot = ev.fromSnapshot
 		return h.VoiceModeration(ctx, v)
+	case feedRelease:
+		r := ev.release
+		r.Snapshot = ev.fromSnapshot
+		h.Release(ctx, r)
 	}
 	return nil
+}
+
+// Bounds of a kind 12 (dillad's tag is 1 to 64 bytes; the notes are cut to one post before they are sent).
+const (
+	maxReleaseTag   = 64
+	maxReleaseTitle = releasefeed.MaxTitleBytes // dillad refuses a longer title when it verifies the feed
+	maxReleaseNotes = 256 << 10
+)
+
+// decodeReleaseFeedEvent reads a kind 12 body strictly: two non-zero ids, an event and a kind of 0 or 1, a tag of 1 to
+// 64 bytes, and a title and notes that are strings of bounded size.
+func decodeReleaseFeedEvent(body []cbor.RawMessage) (feedEvent, error) {
+	ev := feedEvent{kind: feedRelease}
+	if len(body) != 7 {
+		return ev, fmt.Errorf("%w: kind %d with %d elements", errFeedShape, feedRelease, len(body))
+	}
+	var named [2]id.ID
+	for i, raw := range body[:2] {
+		v, err := feedField[id.ID](raw)
+		if err != nil || v.IsZero() {
+			return ev, errFeedShape
+		}
+		named[i] = v
+	}
+	event, err := feedField[uint64](body[2])
+	if err != nil || event > 1 {
+		return ev, errFeedShape
+	}
+	kind, err := feedField[uint64](body[3])
+	if err != nil || kind > 1 {
+		return ev, errFeedShape
+	}
+	tag, err := feedField[string](body[4])
+	if err != nil || len(tag) < 1 || len(tag) > maxReleaseTag {
+		return ev, errFeedShape
+	}
+	title, err := feedField[string](body[5])
+	if err != nil || len(title) > maxReleaseTitle {
+		return ev, errFeedShape
+	}
+	notes, err := feedField[string](body[6])
+	if err != nil || len(notes) > maxReleaseNotes {
+		return ev, errFeedShape
+	}
+	ev.community = named[0]
+	ev.release = releaseEvent{Community: named[0], Channel: named[1], Event: event, Kind: kind, Tag: tag, Title: title, Body: notes}
+	return ev, nil
 }
 
 // decodeVoiceFeedEvent reads a kind 11 body strictly: 16-byte ids (only the channel may be all zero), an action 1..6, a

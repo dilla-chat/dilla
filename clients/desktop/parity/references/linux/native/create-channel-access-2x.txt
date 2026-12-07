@@ -1,0 +1,56 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+3
+Members
+Midgard Crew
+1 online
+·
+0 in voice
+ONLINE — 1
+New channel in Midgard Crew
+general
+Ada
+AD
+idle
+AFK
+MC
+text
+voice
+announcement
+OFFLINE — 2
+Björn
+Channel name
+BJ
+offline
+Mira
+MI
+offline
+Lowercase letters, numbers, - and _. Spaces become -.
+Owner and admins · always
+Björn
+Add role or person
+Only the roles and people you add can see it, with the owner and	administrators. The host still knows who is in it.
+Close
+Create
+Welcome to #general
+This is the start of #general.
+TODAY
+Mira
+MI
+11:07
+morning, crew
+Björn
+BJ
+11:08
+morning! who is on watch today?
+›
+Message #general
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

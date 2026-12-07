@@ -541,6 +541,7 @@ impl ClientCore {
                         "app_authority",
                         "app_authority_known",
                         "app_authority_mentionable",
+                        "app_awaiting_kind",
                     ] {
                         c.execute(
                             &format!("DELETE FROM {table} WHERE group_id=?1"),

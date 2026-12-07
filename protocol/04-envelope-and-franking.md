@@ -23,7 +23,8 @@ Every application message in a `text` or `interaction` group is one **envelope**
 ]
 ```
 
-Limits: `body` ≤ 4 000 UTF-8 bytes for type 0/1; ≤ 32 bytes for type 3/4; **0 bytes for type
+Limits: `body` ≤ **16 000** UTF-8 bytes for type 0 (more than 4 000 only from a Bot: the sender
+rule below); ≤ 4 000 bytes for type 1; ≤ 32 bytes for type 3/4; **0 bytes for type
 2/5/6**; ≤ **160** bytes for type 7; ≤ **3** bytes for type 8. At most **10** attachments; at most
 **2** previews. In an attachment: `mime` ≤ **255**
 bytes, `name` ≤ **255** bytes, `thumb` ≤ **8 192** bytes. In a preview: `url` ≤ **2 048** bytes,
@@ -34,6 +35,28 @@ empty. Types 7 and 8 follow § History envelopes. A receiver rejects an envelope
 (`E_ENVELOPE_SHAPE`), or with an unknown `type` (`E_ENVELOPE_TYPE`); it MUST NOT render a partially
 valid envelope. The limits are checked before the shape, so a type-7 body over 160 bytes is
 `E_ENVELOPE_LIMIT` and a shorter one of the wrong form `E_ENVELOPE_SHAPE`.
+
+**Sender rule** (the releases channel: a release's notes). A type-0 `body` over 4 000 bytes is
+accepted only from the community's Bot; from anyone else the limit stays 4 000. An edit (type 1)
+stays at 4 000 bytes from every sender. Who counts as the Bot:
+
+- **A live row** (an MLS application message): the sender's MLS credential says `kind` 1 (Bot),
+  **and** the instance's account-kind attestation (03 § Account kind attestation) the receiver
+  holds for the sender's user says Bot. The credential's kind alone is the user's own claim, so a
+  receiver with no attestation for the sender refuses the long body (fail closed), even inside the
+  attestation transition window. A refused row is kept as unreadable with reason
+  `E_ENVELOPE_LIMIT`; it is final. A row held for its sender's signed list is judged by the same
+  rule when it is released.
+- **A shared history entry or a restored archive entry** (06): it carries no credential, so the
+  receiver's attestation for the entry's sender user decides. One that says Bot stores it; one that
+  says anything else drops it (a shared entry) or skips it (a restored entry), as a failed check
+  is, for good. With no attestation held yet the entry, once every other check has passed, waits
+  unseen (a shared entry's seq stays a gap) until the receiver holds one for that user, and is then
+  stored or dropped by the same rule.
+- A sender whose kind is unknown is a member.
+
+A sender refuses to queue a type-0 body over 4 000 bytes unless its own account is a Bot
+(`E_ENVELOPE_LIMIT`), and a Bot refuses one over 16 000.
 
 ### History envelopes
 
@@ -71,7 +94,9 @@ envelope in the clear and keys each message by the channel's own `seq`, not by `
 envelope's `reply_to` and `thread_id` carry the target's channel `seq` as a big-endian uint64 in the
 low eight bytes, with the high eight bytes zero; in an end-to-end encrypted group they carry the
 target's `msg_id` unchanged, because there the server has no key to resolve. The element's shape
-(a 16-byte `bstr` or null) is the same in both.
+(a 16-byte `bstr` or null) is the same in both. A server-readable channel keeps a type-0 `body` at
+4 000 bytes from every sender (`E_ENVELOPE_LIMIT`): the Bot's 16 000 is for its end-to-end
+encrypted posts.
 
 ## Attachments
 
@@ -297,15 +322,17 @@ instance ever reading content and without the reporter being able to forge it.
 
 ## Vectors
 
-`vectors/envelope.json` (seven envelopes: CBOR bytes, length, commitment; the sixth a type-7
-history envelope with two parts and the seventh a type-8 opt-in, Part C wave 4), `vectors/franking.json`
+`vectors/envelope.json` (eight envelopes: CBOR bytes, length, commitment; the sixth a type-7
+history envelope with two parts, the seventh a type-8 opt-in (Part C wave 4) and the eighth a
+type 0 with a body of 16 000 bytes, which every decoder accepts), `vectors/franking.json`
 (three tags under a fixed instance key) and `vectors/attachment.json` (four attachments: the stored
 bytes, `blob_id`, and for one the sealed thumbnail). An implementation conforms when it reproduces
 `cbor`, `commitment` and `tag` for every case and `stored`, `blob_id`, `thumb` and both openings for
 every attachment, and rejects: the wrong element count; an unknown `type`; `msg_id` or `k_f` of the
 wrong length; non-minimal CBOR or trailing bytes; an attachment that is not a nine-element array; an
 envelope of type 1 to 6 without `reply_to` or with attachments or previews; a type 7 or 8 that breaks
-its rule (§ History envelopes); and any limit exceeded (`body` over 4 000 bytes for type 0/1, over 32
+its rule (§ History envelopes); and any limit exceeded (`body` over 16 000 bytes for type 0 or over
+4 000 for type 1, over 32
 bytes for type 3/4, non-empty for type 2/5/6, over 160 bytes for type 7 or over 3 for type 8; more
 than 10 attachments; more than 2 previews; `mime` or `name` over 255 bytes; `url` over 2 048 bytes;
 `title` over 256 bytes; `description` over 1 024 bytes; a preview `image` over 16 384 bytes; a
@@ -313,12 +340,19 @@ than 10 attachments; more than 2 previews; `mime` or `name` over 255 bytes; `url
 
 `vectors/envelope.json` also carries a `rejects` array: each entry is well-formed deterministic
 CBOR that a conforming decoder must nevertheless refuse, with the `error` code it must refuse it
-with. It holds fifteen cases: a delete tombstone with a non-empty body, `mime` at 256, `thumb` at
+with. It holds sixteen cases: a delete tombstone with a non-empty body, `mime` at 256, `thumb` at
 8 193, eleven attachments, three previews, a preview `url` at 2 049, `title` at 257, `description` at
-1 025, a preview `image` at 16 385 and an attachment `name` at 256 — each refused with
-`E_ENVELOPE_LIMIT` — and an edit with no `reply_to`, a reaction carrying an attachment, an
-attachment of eight elements, a history envelope with a `reply_to` and a history opt-in that is
+1 025, a preview `image` at 16 385, an attachment `name` at 256 and a message `body` at 16 001 — each
+refused with `E_ENVELOPE_LIMIT` — and an edit with no `reply_to`, a reaction carrying an attachment,
+an attachment of eight elements, a history envelope with a `reply_to` and a history opt-in that is
 neither `on` nor `off`, each refused with `E_ENVELOPE_SHAPE`.
+
+`vectors/envelope.json` also carries `sender_limits`, the sender rule as
+`[sender_kind, type, body_len, accepted]` rows (`sender_kind` 0 a member, 1 a Bot; `accepted` 1 or
+0): a member's type 0 at 4 000 (accepted) and 4 001 (refused), a Bot's type 0 at 16 000 (accepted)
+and 16 001 (refused), and a Bot's type 1 at 4 001 (refused). An implementation conforms when its
+sender rule answers each row; `sender_kind` there is the kind the receiver trusts (on a live row the
+credential and the attestation together).
 
 `vectors/attachment.json` carries a `rejects` array too: six stored blobs or thumbnails a receiver
 must refuse, each with its code — a `blob_id` that does not match (`E_BLOB_HASH`); a flipped tag

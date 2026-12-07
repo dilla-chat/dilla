@@ -58,6 +58,9 @@ sql:
           - { column: "history_claims.claimant_device", go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID" } }
           # 054_history_requests.sql (Part C wave 4, task 21, ruling R78): the fingerprint row's user.
           - { column: "message_fingerprints.uploader_user", go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID" } }
+          # 055_releases.sql: the releases channel is NULL until one is chosen, and who changed it last.
+          - { column: "community_releases.channel_id", go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID", pointer: true } }
+          - { column: "community_releases.updated_by", go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID" } }
           # 2. nullable ids: a `column` override IGNORES nullability, so each is
           #    named explicitly with pointer: true, BEFORE the wildcards.
           - { column: "invites.community_id",
@@ -140,6 +143,9 @@ sql:
           - { column: "history_claims.claimant_device", go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID" } }
           # 054_history_requests.sql (Part C wave 4, task 21, ruling R78): the fingerprint row's user.
           - { column: "message_fingerprints.uploader_user", go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID" } }
+          # 055_releases.sql: the releases channel is NULL until one is chosen, and who changed it last.
+          - { column: "community_releases.channel_id", go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID", pointer: true } }
+          - { column: "community_releases.updated_by", go_type: { import: "github.com/dilla-chat/dilla/internal/id", package: "id", type: "ID" } }
           # 1b. the SMALLINT enum columns. §4.2 spells every enum SMALLINT on
           #     Postgres, which sqlc types int16, while the same column is
           #     INTEGER (int64) on SQLite — so the two Querier interfaces would

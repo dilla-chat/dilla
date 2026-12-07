@@ -658,6 +658,7 @@ it is emitted only after the change committed. The kinds:
 | 9 | `channel_overwrites` | `[community_id, channel_id, [[target_kind(uint 0 @everyone, 1 role, 2 member), target_id, allow(uint), deny(uint)]…], deleted(uint 0\|1)]`: the permission overwrites of a Bot channel or a voice channel, and of no other channel, so the Bot authorises a sealed command in its channel as the instance resolves it. Sent when the overwrites change and when a channel becomes a Bot or voice channel; `deleted = 1` (no entries) when it is deleted or stops being one. |
 | 10 | `member_timeout` | `[community_id, user_id, until_unix(uint) \| 0]`: a member's timeout end, `0` once cleared. The Bot refuses a timed-out member's commands (not its sealed reads) until then. |
 | 11 | `voice_moderation` | `[community_id, event_id(bstr 16), actor, target, action(uint 1..6), channel_id, to_channel_id(bstr 16)\|null, at(uint unix s)]`: one voice moderation action (`09` § Voice moderation), from the instance's event table: action 1 mute, 2 unmute, 3 deafen, 4 undeafen, 5 move, 6 disconnect; `channel_id` is all zero for the community-wide mute and deafen; `to_channel_id` is set for a move only. Ids and the action only, never a name or content. Sent live after each action, the events after the last one the Bot was told of, and replayed in the snapshot, so an action taken while the Bot was offline still reaches it. The Bot seals each into a voice moderation case (`10` § App surfaces on sealed commands) and de-duplicates by `event_id`. |
+| 12 | `release` | `[community_id, channel_id, event(uint 0 published, 1 running), kind(uint 0 server, 1 desktop), tag(tstr), title(tstr), body(tstr)]`: one post the Bot owes the community's releases channel (`10` § Release posts). Sent for a pending post only: live whenever the community's pending posts change (one queued, a verified feed arriving, a post confirmed) and again in every snapshot, until the Bot confirms it, as posted or as given up, with `POST /v1/bot-runtime/communities/{community}/release-posts`, so the same post can arrive many times and the Bot posts it once, under an operation id over `(community_id, channel_id, tag, event)`. A published post is sent only while the instance's verified feed lists its tag, with the feed's title and body; a running post waits while the published post of the same channel and tag is pending, and carries an empty title and body when the feed does not list its tag. Only the community's live releases channel is named. The payload stays within 192 KiB (a body is at most 64 KiB); a larger one is left out and logged. |
 
 A Bot that does not know a kind (one that predates it) refuses the event, acknowledges it and skips it, and goes on
 with the frames behind it: a new kind never stalls an older Bot.
@@ -666,8 +667,8 @@ On a Bot identify (not a resume) the instance streams a cold-start snapshot: `sn
 the device list of every member, every member, every role, the owner, every Bot channel and the
 `channel_group` of each Bot channel's open text group and of each open call group the Bot's device is
 in, the `channel_overwrites` of every Bot and voice channel, the `member_timeout` of every timed-out
-member and the community's `voice_moderation` events of the last 30 days (at most the newest 200, oldest first), then
-`snapshot_end`. It is one pass per Bot start, never per command or on a timer. The body frames are
+member and the community's `voice_moderation` events of the last 30 days (at most the newest 200, oldest first), every
+pending `release` post the Bot should post now (oldest first), then `snapshot_end`. It is one pass per Bot start, never per command or on a timer. The body frames are
 sent with `n = 0` and are not ringed; `snapshot_end` is ringed. A Bot connection may resume only from
 an `n` at or above its `snapshot_end`: a drop before it is answered `invalid_session` on resume, and
 the Bot's next identify streams a fresh snapshot. Live commands and events that arrive while the
@@ -1197,6 +1198,7 @@ three-element array.
 | 409 | `E_BOT_DUPLICATE` | a sealed Bot command's `request_id` was sent by another device in the last five minutes | mint a new `request_id` |
 | 409 | `E_NOT_BOT_CHANNEL` | a webhook's channel is not a Bot channel of its community: when the webhook is created, or on a POST after the channel was unmarked | pick a Bot channel, or mark the channel again |
 | 409 | `E_BOT_NOT_MOVABLE` | a moderator's move (`09` § Voice moderation) names the managed Bot, whose runtime does not follow a move; nothing is cut | disconnect or mute the Bot instead |
+| 409 | `E_RELEASES_UNAVAILABLE` | turning the releases channel on (`PUT /v1/communities/{community}/releases`) while the instance runs no Bot, its releases feed is off, or the community's Bot is not installed and ready | read the availability from `GET …/releases`; install the Bot first |
 | 409 | `E_BACKUP_CONFLICT` | a compare-and-swap `PUT` of a backup kind `3`–`7` (`09` § Backups) whose `If-Match` or `If-None-Match` does not hold; the extra element is the stored version, `0` when none is stored | fetch that version, merge, reseal and send it again with `If-Match` naming it |
 | 409 | `E_CONFLICT` | a history request (`09` § History) another device holds a live claim on, or one that is done or expired; or a `done` of a claim that lapsed | read the request again; another sharer has it, or nobody needs it |
 | 410 | `E_PRUNED` | delivery retention has deleted a row of the requested stream at or above `from` (`from` is the first `seq` wanted; the instance records the highest `seq` delivery retention deleted from each stream, so the answer is exact; an archival deletion is not recorded, invariant 10) | resync; mark older messages "undecryptable (too old)" |
@@ -1262,7 +1264,8 @@ disconnect or a mute of the Bot is not. It is not a delivery-service code. `E_BA
 (409) came with Part C's account sync: a backup section or the archive manifest is written by
 compare-and-swap (`09` § Backups), and the refusal carries the stored version as its one extra
 element, so the losing device knows which version to fetch and merge. It is not a delivery-service
-code.
+code. `E_RELEASES_UNAVAILABLE` (409) came with the releases channel: a turn-on while the feature is
+unavailable on the instance or in the community. It is not a delivery-service code.
 
 The four Plan 2 consumes are declared **here**, in the one task that owns the vocabulary, even though their
 only call sites are Plan 2's. The three `E_ENVELOPE_*` codes are 400 and mirror the Rust envelope

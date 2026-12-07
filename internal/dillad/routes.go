@@ -141,6 +141,11 @@ func mountPlanTwo(mux *server.Mux, p planTwo) (*api.Calls, *api.Roles) {
 	if _, err := api.EnsureAFKChannels(p.ctx, repo, p.delivery, clk, log); err != nil {
 		log.ErrorContext(p.ctx, "afk backfill", "err", err)
 	}
+	// The releases channel (Task 16): each enabled community's releases channel gets back its marker, its
+	// Bot-channel mark and its two send overwrites, once, before any listener exists. The name is never reset.
+	if _, err := api.EnsureReleasesChannels(p.ctx, repo, p.delivery, clk, log); err != nil {
+		log.ErrorContext(p.ctx, "the releases channel restore could not list the communities", "err", err)
+	}
 	api.NewCommunities(repo, p.delivery, clk, log).
 		WithInviteMeter(p.limiter, cfg.Server.TrustedProxyCIDRs).WithCalls(calls).WithNotifier(notify).WithBotChannelEvents(p.botEvents).Register(m)
 	roles := api.NewRoles(repo, clk, cfg.Auth.WebAuthn.RPID, log).WithDS(p.delivery).WithCalls(tokens, calls).WithNotifier(notify)

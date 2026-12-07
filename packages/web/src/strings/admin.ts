@@ -282,4 +282,14 @@ export const admin = {
   'admin.transfer.error.forbidden': 'Only the owner can hand over this server.',
   'admin.transfer.error.gone': 'That member is no longer in {server}. Choose another.',
   'admin.transfer.error.other': 'Could not hand over the server ({code}). Try again.',
+  // Releases task 10: the Releases channel setting (the Bot posts the release notes; nobody else writes in it).
+  'admin.releases.label': 'Releases channel',
+  'admin.releases.hint': 'The Bot posts dilla’s release notes here. Nobody else can write in it.',
+  'admin.releases.name': 'Channel name',
+  'admin.releases.unavailable': 'Release posts aren’t available on this server.',
+  'admin.releases.noBot': 'Install the Bot in this server to turn this on.',
+  'admin.releases.off.title': 'Stop release posts?',
+  'admin.releases.off.body': '#{name} stays as a read-only channel. You can delete it like any channel.',
+  'admin.releases.off.confirm': 'Stop posting',
+  'admin.releases.error.other': 'Could not change the releases channel ({code}). Try again.',
 } as const;

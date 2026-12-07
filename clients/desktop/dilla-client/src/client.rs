@@ -399,6 +399,16 @@ impl SyncHooks for Hooks {
                 let _ = moderation.load(crate::state::CommunityId(community)).await;
                 Ok::<(), ClientError>(())
             }));
+            // The releases setting moved (the instance sends op 54 after its PUT commits): read it again.
+            let reading = inner.clone();
+            drop(inner.spawn(async move {
+                let _ = crate::features::server_admin::reload_releases(
+                    &reading,
+                    crate::state::CommunityId(community),
+                )
+                .await;
+                Ok::<(), ClientError>(())
+            }));
         }
     }
     fn area_frame(&self, area: Area, frame: Frame) {
@@ -1372,7 +1382,7 @@ impl Inner {
     }
 
     /// The channel's text group, opened.
-    async fn open(&self, channel: ChannelId) -> Result<[u8; 16], ClientError> {
+    pub(crate) async fn open(&self, channel: ChannelId) -> Result<[u8; 16], ClientError> {
         let known = self.state.borrow().channel(channel).cloned();
         let known = match known {
             Some(c) => c,
@@ -2834,6 +2844,21 @@ impl Publisher {
         // left out is one joined again.
         for c in rejoined {
             self.engine.rejoined(c.0);
+        }
+        // The releases channel is known from the first frame: the composer's gate and the notify default need it before
+        // any op 54. A community not read yet (a first sign-in, a restart, a join) is read now; a failed read is tried again
+        // with the next structure read.
+        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+            for c in &loaded.communities {
+                if !self.state.server_admin.releases.contains_key(&c.id) {
+                    let (reading, community) = (inner.clone(), c.id);
+                    drop(inner.spawn(async move {
+                        let _ = crate::features::server_admin::reload_releases(&reading, community)
+                            .await;
+                        Ok::<(), ClientError>(())
+                    }));
+                }
+            }
         }
         self.state.communities = loaded.communities;
         self.state.communities_loaded = true;

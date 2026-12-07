@@ -54,6 +54,8 @@ openmls_rust_crypto = "=0.6.0"
 openmls_traits = "=0.6.0"
 openmls_basic_credential = "=0.6.0"
 tls_codec = { version = "=0.5.0", features = ["derive", "serde", "mls"] }
+# The fixtures' account-kind attestation (client_support::account_kind_attestation) signs with it, as dilla-core does.
+ed25519-dalek = { version = "3.0", default-features = false, features = ["zeroize"] }
 # examples/call-peer.rs (the live tests' participant): its stdin/stdout line protocol.
 serde_json = "1.0.151"
 # tests/e2e_call.rs (screens wave 1, Task 3): two desktop clients' call signalling through a real dillad, the accounts

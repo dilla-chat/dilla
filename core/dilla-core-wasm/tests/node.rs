@@ -698,8 +698,9 @@ const ENVELOPE_JSON: &str = include_str!("../../../protocol/vectors/envelope.jso
 fn the_wasm_bindgen_surface_round_trips_every_envelope_vector_with_its_name() {
     let doc: serde_json::Value = serde_json::from_str(ENVELOPE_JSON).unwrap();
     let cases = doc["cases"].as_array().unwrap();
-    // Five, and Part C wave 4's history envelope (type 7) and opt-in (type 8).
-    assert_eq!(cases.len(), 7);
+    // Five, Part C wave 4's history envelope (type 7) and opt-in (type 8), and the 16 000-byte body the
+    // envelope allows structurally (who may send it is the sender rule's, not the decoder's).
+    assert_eq!(cases.len(), 8);
     for case in cases {
         let cbor = case["cbor"].as_str().unwrap();
         let json = envelope_decode_json(&unhex(cbor)).unwrap();

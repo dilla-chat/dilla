@@ -5,60 +5,60 @@ Profile
 New category
 Sign-in
 Devices
+Releases ch
 Edit #dev
-No category
+releases
+Release posts
 Sync
 Channel name
-#ship-talk
 Notifications
+No category
 dev
-#general
 Voice
 Lowercase letters, numbers, - and _. Spaces become -.
+#ship-talk
 Keyboard
 Topic
-AFK
+#general
 Appearance
-Text
 Shown under the channel name. Up to 1024 characters (fewer for	some letters). The host can read it.
 Privacy
+AFK
 Diagnostics
-#dev
 Category
-PRIVATE
+Text
 MIDGARD CREW
 Text
-#design
 Overview
+#dev
 Slow mode
+PRIVATE
 Roles
 Off
-Voice
+#design
 Invites
 How long each person waits between messages. People who may	bypass slow mode do not wait.
-Lounge
 Bot
+Voice
 Bot channel
 Music
 The Bot joins this channel and can post here.
+Lounge
 Channels
 Permissions
 GIFs
-private channel
+Owner and admins · always
+crew · 1
 Members
-Only the roles and people you add can see it, with the owner	and administrators. The host still knows who is in it.
+Add role or person
 Self-service roles
+Add exception
 Welcome messages
-Who has settings here
+Only the roles and people you add can see it, with the owner and	administrators. The host still knows who is in it.
 Join roles
-@everyone
 Moderation log
-crew
-remove
+Advanced permissions
 Bans
-Role or person
-Ownership / Leave
-Mira
-add a role or person
 Cancel
 Save
+Ownership / Leave

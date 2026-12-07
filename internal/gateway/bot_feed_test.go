@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"sync"
 	"testing"
@@ -588,5 +589,32 @@ func TestANewerBotConnectionReplacesTheOlderOne(t *testing.T) {
 	h.gw.suspend(first)
 	if _, parked := h.gw.suspended.Load(string(firstToken)); parked {
 		t.Fatal("the replaced Bot connection is parked in the resume window")
+	}
+}
+
+// Task 17 (the releases channel): kind 12 `release` is `[community_id, channel_id, event(uint 0 published, 1 running),
+// kind(uint 0 server, 1 desktop), tag(tstr), title(tstr), body(tstr)]` inside op 65's `[kind, payload]`, as protocol/02
+// documents it.
+func TestKind12IsEncodedAsDocumented(t *testing.T) {
+	if BotEventRelease != 12 {
+		t.Fatalf("BotEventRelease = %d, want 12", BotEventRelease)
+	}
+	var community, channel id.ID
+	for i := range community {
+		community[i], channel[i] = 0x11, 0x22
+	}
+	got, err := BotEventPayload(BotEventRelease, []any{community, channel, uint64(1), uint64(0), "v1.2.0", "T", "B"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []byte{0x82, 0x0c, 0x87, 0x50}
+	want = append(want, community[:]...)
+	want = append(want, 0x50)
+	want = append(want, channel[:]...)
+	want = append(want, 0x01, 0x00, 0x66)
+	want = append(want, "v1.2.0"...)
+	want = append(want, 0x61, 'T', 0x61, 'B')
+	if !bytes.Equal(got, want) {
+		t.Fatalf("kind 12 = %x, want %x", []byte(got), want)
 	}
 }

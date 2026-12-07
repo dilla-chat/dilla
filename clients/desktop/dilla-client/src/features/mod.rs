@@ -8,6 +8,7 @@ pub mod blocks;
 pub mod bot;
 pub mod bot_admin;
 pub mod browser_auth;
+pub mod channel_access;
 pub mod collate;
 pub mod devices;
 pub mod diagnostics;

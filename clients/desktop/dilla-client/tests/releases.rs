@@ -1,0 +1,605 @@
+//! Task 21 (releases channel plan): the releases channel end to end, against a real dillad that runs dilla's Bot and
+//! serves a signed releases feed of its own (`dilla-testhost` built with `-tags dilla_testhost`: the feed, its throwaway
+//! key, `-version` and the `/debug/releases/…` control routes; no test reaches the network).
+//!
+//! Needs `target/dilla-testhost` (`go build -tags dilla_testhost -o target/dilla-testhost ./cmd/dilla-testhost`),
+//! `target/dillabot`, `dilla-bot-core` and the WASI core, like the Bot tests in `tests/bot.rs`.
+//!
+//! "Nothing more" is never waited out: each such test has the feed publish a later release (a sentinel) and waits for
+//! its post. The Bot posts in the order dillad queues, so once the sentinel shows, a post queued before it would have.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use dilla_client::Client;
+use dilla_client::state::channels::ChannelGroupState;
+use dilla_client::state::{
+    AppState, ChannelId, CommunityId, TimelineItem, TimelineItemState, UserId,
+};
+use dilla_client::testing::host::bot::{cap, enable_bot};
+use dilla_client::testing::host::{
+    Host, Person, clear_session, community, second_device, sign_up, start, start_bot_host_with,
+    wait_for,
+};
+use serde_json::{Value, json};
+
+const WAIT: Duration = Duration::from_secs(120);
+const NOTES: &str = "## Fixes\n\n- Calls reconnect after a network change.\n\nRead [the upgrade notes](https://dilla.example/docs/upgrade) first.";
+const RUNNING: &str = "This server now runs";
+const PAGE: &str = "[Release page](https://github.com/dilla-chat/dilla/releases/tag/";
+
+/// A host on `version`, the owner Alice (started, the Bot enabled) and a member Bob, in one community.
+struct World {
+    host: Host,
+    alice: Person,
+    bob: Person,
+    a: Client,
+    c: CommunityId,
+    tag: String,
+}
+
+async fn world(tag: &str, version: &str) -> World {
+    let host = tokio::task::spawn_blocking({
+        let (tag, version) = (tag.to_owned(), version.to_owned());
+        move || start_bot_host_with(&tag, "127.0.0.1:0", &["-version".to_owned(), version])
+    })
+    .await
+    .unwrap();
+    let invite = host.invites.last().unwrap().clone();
+    let alice = sign_up(&host, &invite, "alice", "alice", tag).await;
+    let bob = sign_up(&host, &invite, "bob", "bob", tag).await;
+    let (host, alice, bob, c) = tokio::task::spawn_blocking(move || {
+        let c = community(&host, &alice, "Midgard", &[&bob]);
+        clear_session(&alice);
+        clear_session(&bob);
+        (host, alice, bob, c)
+    })
+    .await
+    .unwrap();
+    let a = start(&alice).await;
+    enable_bot(&a, c, cap::ANNOUNCEMENTS).await;
+    World {
+        host,
+        alice,
+        bob,
+        a,
+        c: CommunityId(c),
+        tag: tag.to_owned(),
+    }
+}
+
+/// POST `path` on the host's control listener with a JSON `body`.
+async fn control(host: &Host, path: &str, body: Value) {
+    let r = reqwest::Client::new()
+        .post(format!("{}{path}", host.control))
+        .header("content-type", "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{path}: {}", r.status());
+}
+
+/// The host's clock, in unix seconds.
+async fn now(host: &Host) -> i64 {
+    let body = reqwest::get(format!("{}/debug/clock", host.control))
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    serde_json::from_slice::<Value>(&body).unwrap()["now"]
+        .as_i64()
+        .unwrap()
+}
+
+fn server(version: &str, at: i64, body: &str) -> Value {
+    json!({"tag": format!("v{version}"), "kind": "server", "version": version,
+        "title": format!("dilla {version}"), "published_at": at, "body": body})
+}
+
+fn desktop(version: &str, at: i64) -> Value {
+    json!({"tag": format!("desktop-gpui-v{version}"), "kind": "desktop", "version": version,
+        "title": format!("dilla desktop {version}"), "published_at": at, "body": NOTES})
+}
+
+/// Signs and serves `releases` as the host's feed.
+async fn publish(host: &Host, releases: &[Value]) {
+    control(
+        host,
+        "/debug/releases/feed",
+        json!({ "releases": releases }),
+    )
+    .await;
+}
+
+/// The poller fetches the feed now.
+async fn wake(host: &Host) {
+    control(host, "/debug/releases/wake", json!({})).await;
+}
+
+/// The instance stops and starts again on `version`.
+async fn restart(host: &Host, version: &str) {
+    control(
+        host,
+        "/debug/releases/restart",
+        json!({ "version": version }),
+    )
+    .await;
+}
+
+/// The feed every test starts from: the newest server release 1.2.0 (an older 1.1.0 under it) and desktop 0.9.0.
+async fn first_feed(host: &Host) -> Vec<Value> {
+    let t = now(host).await;
+    let feed = vec![
+        server("1.1.0", t - 3 * 86_400, NOTES),
+        desktop("0.9.0", t - 2 * 86_400),
+        server("1.2.0", t - 86_400, NOTES),
+    ];
+    publish(host, &feed).await;
+    feed
+}
+
+/// The owner turns the releases channel on (Server settings → Channels), as the desktop does: one call, which also names
+/// the channel as typed. Answers the channel.
+async fn turn_on(a: &Client, c: CommunityId, name: &str) -> ChannelId {
+    let admin = a.server_admin();
+    admin.set_releases(c, true, name).wait().await.expect("on");
+    admin
+        .load_releases(c)
+        .wait()
+        .await
+        .expect("read")
+        .channel
+        .expect("the channel")
+}
+
+/// The Bot's posts `client` shows in `channel`, oldest first.
+fn bot_posts(s: &AppState, channel: ChannelId) -> Vec<TimelineItem> {
+    s.timelines
+        .get(&channel)
+        .map(|t| {
+            t.items
+                .iter()
+                .filter(|i| i.bot && i.state == TimelineItemState::Ok)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn heading(s: &AppState, channel: ChannelId, title: &str) -> Vec<TimelineItem> {
+    let head = format!("# {title}\n");
+    bot_posts(s, channel)
+        .into_iter()
+        .filter(|i| i.body.starts_with(&head) || i.body == format!("# {title}"))
+        .collect()
+}
+
+/// Waits until `client` shows a Bot post headed `title` in `channel`, answering it.
+async fn post_titled(client: &Client, channel: ChannelId, title: &str) -> TimelineItem {
+    let mut rx = client.state();
+    let found = tokio::time::timeout(
+        WAIT,
+        rx.wait_for(|s| !heading(s, channel, title).is_empty()),
+    )
+    .await;
+    match found {
+        Ok(Ok(s)) => heading(&s, channel, title).remove(0),
+        _ => panic!(
+            "no post of {title}; the channel shows {:?}",
+            rows(&client.state().borrow(), channel)
+        ),
+    }
+}
+
+/// What `channel` shows, for a failure: each row's author kind, state, reason and length.
+fn rows(s: &AppState, channel: ChannelId) -> Vec<(bool, TimelineItemState, String, usize)> {
+    s.timelines
+        .get(&channel)
+        .map(|t| {
+            t.items
+                .iter()
+                .map(|i| (i.bot, i.state, i.reason.clone(), i.body.len()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Joins `person` to `c` by a fresh invite of the owner's.
+async fn join(host: &Host, owner: &Person, person: &Person, c: CommunityId) {
+    let public = host.public.clone();
+    let (owner_dev, owner_token) = (owner.device_id, owner.token.clone());
+    let (dev, token) = (person.device_id, person.token.clone());
+    tokio::task::spawn_blocking(move || {
+        use dilla_core::ids::DeviceId;
+        let mut ds = dilla_testkit::HttpDs::with_session(
+            &public,
+            DeviceId::from_bytes(owner_dev),
+            owner_token,
+        )
+        .unwrap();
+        let code = ds.create_invite(&c.0, 8, 3600).unwrap();
+        let mut ds =
+            dilla_testkit::HttpDs::with_session(&public, DeviceId::from_bytes(dev), token).unwrap();
+        ds.join_community(&c.0, &code).unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// A newcomer, Carol, who joins after the channel was turned on; started, with the community listed.
+async fn newcomer(w: &World) -> (Person, Client) {
+    let invite = w.host.invites.last().unwrap().clone();
+    let carol = sign_up(&w.host, &invite, "carol", "carol", &w.tag).await;
+    join(&w.host, &w.alice, &carol, w.c).await;
+    clear_session(&carol);
+    let client = start(&carol).await;
+    (carol, client)
+}
+
+/// Opens `channel` on `client` once it is listed there, and waits for its group to be active.
+async fn opened(client: &Client, channel: ChannelId) {
+    wait_for(client, WAIT, "the channel listed", |s| {
+        s.channel(channel).is_some()
+    })
+    .await;
+    client
+        .open_channel(channel)
+        .await
+        .unwrap()
+        .expect("the channel opens");
+    wait_for(client, WAIT, "the group active", |s| {
+        s.channel(channel)
+            .is_some_and(|ch| ch.group == ChannelGroupState::Active)
+    })
+    .await;
+}
+
+/// Turning the channel on posts the newest server and the newest desktop release, each a heading, the notes and a
+/// named link to its release page, with nobody opening the channel by hand; the older server release is not posted.
+/// The name the owner typed is the channel's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad with its Bot: target/dilla-testhost (-tags dilla_testhost), target/dillabot, dilla-bot-core and the wasi core"]
+async fn turning_the_channel_on_posts_the_newest_server_and_desktop_release() {
+    let w = world("rel-on", "1.2.0").await;
+    first_feed(&w.host).await;
+    let channel = turn_on(&w.a, w.c, "release-notes").await;
+    let s = wait_for(&w.a, WAIT, "the two release posts", |s| {
+        bot_posts(s, channel).len() >= 2
+    })
+    .await;
+    let posts = bot_posts(&s, channel);
+    assert_eq!(
+        posts.len(),
+        2,
+        "{:?}",
+        posts.iter().map(|p| &p.body).collect::<Vec<_>>()
+    );
+    for (title, tag) in [
+        ("dilla 1.2.0", "v1.2.0"),
+        ("dilla desktop 0.9.0", "desktop-gpui-v0.9.0"),
+    ] {
+        let post = posts
+            .iter()
+            .find(|p| p.body.starts_with(&format!("# {title}\n")))
+            .unwrap_or_else(|| panic!("no post headed {title}"));
+        assert_eq!(
+            post.body,
+            format!("# {title}\n\n{NOTES}\n\n{PAGE}{tag})"),
+            "the heading, the notes and the named link"
+        );
+    }
+    assert!(
+        posts.iter().all(|p| !p.body.contains("1.1.0")),
+        "the older release is not posted"
+    );
+    assert_eq!(
+        s.channel(channel).map(|c| c.name.as_str()),
+        Some("release-notes"),
+        "the typed name is the channel's"
+    );
+    assert!(
+        !s.threads.can_send(channel),
+        "the owner's composer is closed"
+    );
+}
+
+/// A release the feed lists later is posted once, however often the feed is fetched again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad with its Bot: target/dilla-testhost (-tags dilla_testhost), target/dillabot, dilla-bot-core and the wasi core"]
+async fn a_new_feed_entry_is_posted_once() {
+    let w = world("rel-new", "1.2.0").await;
+    let mut feed = first_feed(&w.host).await;
+    let channel = turn_on(&w.a, w.c, "releases").await;
+    wait_for(&w.a, WAIT, "the two release posts", |s| {
+        bot_posts(s, channel).len() >= 2
+    })
+    .await;
+
+    feed.push(server("1.3.0", now(&w.host).await, NOTES));
+    publish(&w.host, &feed).await;
+    wake(&w.host).await;
+    post_titled(&w.a, channel, "dilla 1.3.0").await;
+    // Fetched again, twice: nothing new is queued.
+    wake(&w.host).await;
+    wake(&w.host).await;
+
+    feed.push(desktop("0.9.1", now(&w.host).await));
+    publish(&w.host, &feed).await;
+    wake(&w.host).await;
+    post_titled(&w.a, channel, "dilla desktop 0.9.1").await;
+    let s = w.a.state().borrow().clone();
+    assert_eq!(heading(&s, channel, "dilla 1.3.0").len(), 1, "posted once");
+    assert_eq!(bot_posts(&s, channel).len(), 4);
+}
+
+/// A start on a new version posts "now runs" as a reply to that release's post.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad with its Bot: target/dilla-testhost (-tags dilla_testhost), target/dillabot, dilla-bot-core and the wasi core"]
+async fn starting_a_new_version_posts_a_reply_to_its_release() {
+    let w = world("rel-upgrade", "1.2.0").await;
+    let mut feed = first_feed(&w.host).await;
+    let channel = turn_on(&w.a, w.c, "releases").await;
+    wait_for(&w.a, WAIT, "the two release posts", |s| {
+        bot_posts(s, channel).len() >= 2
+    })
+    .await;
+    feed.push(server("1.3.0", now(&w.host).await, NOTES));
+    publish(&w.host, &feed).await;
+    wake(&w.host).await;
+    let release = post_titled(&w.a, channel, "dilla 1.3.0").await;
+    let release_id = release.msg_id.expect("the release post's id");
+
+    restart(&w.host, "1.3.0").await;
+    let s = wait_for(&w.a, WAIT, "the running post", |s| {
+        bot_posts(s, channel)
+            .iter()
+            .any(|p| p.body.starts_with(RUNNING))
+    })
+    .await;
+    let running: Vec<_> = bot_posts(&s, channel)
+        .into_iter()
+        .filter(|p| p.body.starts_with(RUNNING))
+        .collect();
+    assert_eq!(running.len(), 1);
+    assert_eq!(running[0].body, format!("{RUNNING} v1.3.0"));
+    assert_eq!(
+        running[0].reply.as_ref().map(|r| r.msg_id),
+        Some(release_id),
+        "it answers the release's post"
+    );
+}
+
+/// A restart on the version already announced posts nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad with its Bot: target/dilla-testhost (-tags dilla_testhost), target/dillabot, dilla-bot-core and the wasi core"]
+async fn a_restart_on_the_same_version_posts_nothing() {
+    let w = world("rel-same", "1.2.0").await;
+    let mut feed = first_feed(&w.host).await;
+    let channel = turn_on(&w.a, w.c, "releases").await;
+    wait_for(&w.a, WAIT, "the two release posts", |s| {
+        bot_posts(s, channel).len() >= 2
+    })
+    .await;
+
+    restart(&w.host, "1.2.0").await;
+    feed.push(desktop("0.9.1", now(&w.host).await));
+    publish(&w.host, &feed).await;
+    wake(&w.host).await;
+    post_titled(&w.a, channel, "dilla desktop 0.9.1").await;
+    let s = w.a.state().borrow().clone();
+    let bodies: Vec<_> = bot_posts(&s, channel).into_iter().map(|p| p.body).collect();
+    assert!(bodies.iter().all(|b| !b.starts_with(RUNNING)), "{bodies:?}");
+    assert_eq!(bodies.len(), 3, "{bodies:?}");
+}
+
+/// Off and on again: nothing already posted is posted again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad with its Bot: target/dilla-testhost (-tags dilla_testhost), target/dillabot, dilla-bot-core and the wasi core"]
+async fn turning_the_channel_off_and_on_posts_nothing_new() {
+    let w = world("rel-offon", "1.2.0").await;
+    let mut feed = first_feed(&w.host).await;
+    let channel = turn_on(&w.a, w.c, "releases").await;
+    wait_for(&w.a, WAIT, "the two release posts", |s| {
+        bot_posts(s, channel).len() >= 2
+    })
+    .await;
+
+    let admin = w.a.server_admin();
+    admin
+        .set_releases(w.c, false, "releases")
+        .wait()
+        .await
+        .expect("off");
+    assert_eq!(
+        turn_on(&w.a, w.c, "releases").await,
+        channel,
+        "the same channel"
+    );
+    feed.push(desktop("0.9.1", now(&w.host).await));
+    publish(&w.host, &feed).await;
+    wake(&w.host).await;
+    post_titled(&w.a, channel, "dilla desktop 0.9.1").await;
+    let s = w.a.state().borrow().clone();
+    let bodies: Vec<_> = bot_posts(&s, channel).into_iter().map(|p| p.body).collect();
+    assert_eq!(bodies.len(), 3, "{bodies:?}");
+}
+
+/// A member who joins later gets the posts made before they came, shared by the owner's device (the channel's history
+/// depth is All).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad with its Bot: target/dilla-testhost (-tags dilla_testhost), target/dillabot, dilla-bot-core and the wasi core"]
+async fn a_newcomer_gets_past_posts_from_an_admins_device() {
+    let w = world("rel-newcomer", "1.2.0").await;
+    first_feed(&w.host).await;
+    let channel = turn_on(&w.a, w.c, "releases").await;
+    let s = wait_for(&w.a, WAIT, "the two release posts", |s| {
+        bot_posts(s, channel).len() >= 2
+    })
+    .await;
+    let posted: Vec<String> = bot_posts(&s, channel).into_iter().map(|p| p.body).collect();
+
+    let (_carol, c) = newcomer(&w).await;
+    opened(&c, channel).await;
+    let alice = UserId(w.alice.user_id);
+    let mut rx = c.state();
+    let shared = tokio::time::timeout(
+        WAIT,
+        rx.wait_for(|s| {
+            let shown = bot_posts(s, channel);
+            posted.iter().all(|b| {
+                shown
+                    .iter()
+                    .any(|p| &p.body == b && p.shared_by() == Some(alice))
+            })
+        }),
+    )
+    .await;
+    if !matches!(shared, Ok(Ok(_))) {
+        let s = c.state().borrow().clone();
+        panic!(
+            "the newcomer shows {:?}; import {:?}; the owner's shares {:?}",
+            rows(&s, channel),
+            s.shared_imports.get(&channel),
+            w.a.state().borrow().diagnostics.history_shares
+        );
+    }
+}
+
+/// Neither a member nor the owner can post there: the composer is closed, and a post sent anyway is refused and never
+/// reaches anyone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad with its Bot: target/dilla-testhost (-tags dilla_testhost), target/dillabot, dilla-bot-core and the wasi core"]
+async fn a_member_and_the_owner_cannot_send_there() {
+    let w = world("rel-send", "1.2.0").await;
+    let mut feed = first_feed(&w.host).await;
+    let channel = turn_on(&w.a, w.c, "releases").await;
+    wait_for(&w.a, WAIT, "the two release posts", |s| {
+        bot_posts(s, channel).len() >= 2
+    })
+    .await;
+    let b = start(&w.bob).await;
+    opened(&b, channel).await;
+    wait_for(&b, WAIT, "the member knows the channel", |s| {
+        s.threads.releases_channels.contains(&channel)
+    })
+    .await;
+    for (who, client) in [("owner", &w.a), ("member", &b)] {
+        let s = client.state().borrow().clone();
+        assert!(
+            !s.threads.can_send(channel),
+            "{who}: the composer is closed"
+        );
+        let text = format!("from the {who}");
+        // Sent anyway (a client that ignored the closed composer): the instance refuses it.
+        let _ = client.send_text(channel, text.clone()).await.unwrap();
+        wait_for(client, WAIT, "the refusal", |s| {
+            s.timelines.get(&channel).is_some_and(|t| {
+                t.items
+                    .iter()
+                    .any(|i| i.body == text && i.state == TimelineItemState::Failed)
+            })
+        })
+        .await;
+    }
+    feed.push(desktop("0.9.1", now(&w.host).await));
+    publish(&w.host, &feed).await;
+    wake(&w.host).await;
+    for client in [&w.a, &b] {
+        post_titled(client, channel, "dilla desktop 0.9.1").await;
+        let s = client.state().borrow().clone();
+        let stored: Vec<_> = s.timelines[&channel]
+            .items
+            .iter()
+            .filter(|i| i.state == TimelineItemState::Ok && !i.bot)
+            .map(|i| i.body.clone())
+            .collect();
+        assert!(stored.is_empty(), "nobody's post was stored: {stored:?}");
+    }
+}
+
+/// Release notes cut to the Bot's 16 000 bytes show on every device: the owner's, the owner's second device and a
+/// newcomer's (each holds the Bot's attestation, so none waits on it); a member's 4 001 bytes are not sent and never
+/// shown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad with its Bot: target/dilla-testhost (-tags dilla_testhost), target/dillabot, dilla-bot-core and the wasi core"]
+async fn a_16000_byte_post_is_shown_and_a_members_4001_is_not() {
+    let mut w = world("rel-long", "1.2.0").await;
+    let mut feed = first_feed(&w.host).await;
+    let channel = turn_on(&w.a, w.c, "releases").await;
+    wait_for(&w.a, WAIT, "the two release posts", |s| {
+        bot_posts(s, channel).len() >= 2
+    })
+    .await;
+
+    let (a2, root2) = second_device(&w.host, &mut w.alice, &w.tag).await;
+    opened(&a2, channel).await;
+    let (_carol, c) = newcomer(&w).await;
+    opened(&c, channel).await;
+
+    let long: String = (0..1200)
+        .map(|i| format!("- change number {i:04} is in this release\n"))
+        .collect();
+    assert!(long.len() > 20_000);
+    feed.push(server("1.3.0", now(&w.host).await, &long));
+    publish(&w.host, &feed).await;
+    wake(&w.host).await;
+    for (who, client) in [("owner", &w.a), ("second device", &a2), ("newcomer", &c)] {
+        let post = post_titled(client, channel, "dilla 1.3.0").await;
+        assert!(
+            post.body.len() > 15_000 && post.body.len() <= 16_000,
+            "{who}: {} bytes",
+            post.body.len()
+        );
+        assert!(
+            post.body.ends_with(&format!("{PAGE}v1.3.0)")),
+            "{who}: the link stays"
+        );
+        assert!(
+            post.body
+                .contains("The full notes are on the release page."),
+            "{who}: the cut is said"
+        );
+    }
+
+    // A member's 4 001 bytes in #general: refused before anything is sent; their next post shows and it never does.
+    let general =
+        w.a.state()
+            .borrow()
+            .channel_named(w.c, "general")
+            .map(|c| c.id)
+            .expect("general");
+    let b = start(&w.bob).await;
+    opened(&b, general).await;
+    opened(&w.a, general).await;
+    let over = "x".repeat(4_001);
+    let refused = b
+        .send_text(general, over.clone())
+        .await
+        .unwrap()
+        .expect_err("a member's 4 001 bytes are refused before they are sent");
+    assert!(
+        format!("{refused:?}").contains("E_ENVELOPE_LIMIT"),
+        "{refused:?}"
+    );
+    b.send_text(general, "short".to_owned())
+        .await
+        .unwrap()
+        .expect("a short post is queued");
+    let s = wait_for(&w.a, WAIT, "the member's short post", |s| {
+        s.timelines
+            .get(&general)
+            .is_some_and(|t| t.items.iter().any(|i| i.body == "short"))
+    })
+    .await;
+    assert!(
+        s.timelines[&general]
+            .items
+            .iter()
+            .all(|i| i.body.len() <= 4_000),
+        "the 4 001 bytes never show"
+    );
+    drop(a2);
+    let _ = std::fs::remove_dir_all::<PathBuf>(root2);
+}

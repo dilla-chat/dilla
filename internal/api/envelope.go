@@ -31,6 +31,7 @@ const (
 // has a reject vector in protocol/vectors/envelope.json.
 const (
 	maxBodyMessage     = 4000
+	maxBodyBot         = 16000
 	maxBodyReaction    = 32
 	maxBodyHistory     = 160
 	maxBodyOptIn       = 3
@@ -99,6 +100,32 @@ type Envelope struct {
 	MentionCount int
 }
 
+// SenderAllows is protocol/04 § Envelope's sender rule: whether a sender of kind
+// (0 a member, 1 a Bot) may send a body of n bytes in an envelope of type typ. A
+// type 0 over 4 000 bytes is the Bot's alone, up to 16 000; every other body is
+// bounded by its type alone.
+func SenderAllows(typ uint8, n int, kind uint8) bool {
+	limit := -1
+	switch typ {
+	case EnvMessage:
+		limit = maxBodyMessage
+		if kind == 1 {
+			limit = maxBodyBot
+		}
+	case EnvEdit:
+		limit = maxBodyMessage
+	case EnvDelete, EnvPin, EnvUnpin:
+		limit = 0
+	case EnvReactionAdd, EnvReactionRemove:
+		limit = maxBodyReaction
+	case EnvHistory:
+		limit = maxBodyHistory
+	case EnvHistoryOptIn:
+		limit = maxBodyOptIn
+	}
+	return n <= limit
+}
+
 // envErr builds a refusal carrying one of protocol/04's three receiver codes.
 // The three rows are in protocol/02's § Errors table and the constants in
 // internal/server (P2-D30); all three are 400.
@@ -156,7 +183,14 @@ func ParseEnvelope(b []byte) (Envelope, error) {
 		return Envelope{}, shapeErr("body must be a text string")
 	}
 	switch e.Type {
-	case EnvMessage, EnvEdit:
+	case EnvMessage:
+		// The envelope admits the Bot's 16 000 bytes (protocol/04 § Envelope); who
+		// may send more than 4 000 is the sender rule (SenderAllows), and a
+		// server-readable channel keeps 4 000 (readable.go).
+		if len(e.Body) > maxBodyBot {
+			return Envelope{}, limitErr("body is %d bytes, at most %d", len(e.Body), maxBodyBot)
+		}
+	case EnvEdit:
 		if len(e.Body) > maxBodyMessage {
 			return Envelope{}, limitErr("body is %d bytes, at most %d", len(e.Body), maxBodyMessage)
 		}

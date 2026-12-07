@@ -1,0 +1,748 @@
+//! `AccessPicker`: a channel's access drawn as rows of chips. The first row is the fixed chip (muted, never removable), the
+//! chips of whoever was added, and the Add field. A second row, the exceptions, starts on its own line with its label
+//! and ends in its own Add field, which has its own visible label (it takes access away). It shows only when it has
+//! chips, or once its "Add exception" button (a quiet control under the first row while the row is hidden) opened it,
+//! with the focus on its Add.
+//!
+//! The component takes plain view types ([`PickerChip`], [`PickerOption`]): `dilla-desktop-ui` does not depend on
+//! `dilla-client`, and the screen turns its access model into them.
+//!
+//! - Tab walks the chips (each a button named by its `name`, described by its `detail`); Backspace or Delete on a removable
+//!   chip removes it; the fixed chip never answers them.
+//! - Hovering a chip, or focusing it with the keyboard, shows its `hover` lines (who is behind it) in a tooltip; Escape
+//!   dismisses a shown tooltip.
+//! - Add is a combo box on the model of `select.rs` (the same role, expanded state, listbox and option rows, the same Up and
+//!   Down, Enter, Escape and Tab): Enter opens it, typing filters the options by substring (roles before people), Enter
+//!   chooses, Escape closes it and the focus stays on Add.
+
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, AnyView, App, AppContext as _, Context, ElementId, FocusHandle, InteractiveElement,
+    IntoElement, ParentElement, Render, RenderOnce, SharedString, StatefulInteractiveElement,
+    Styled, Window, deferred, div, px,
+};
+
+use super::reactions::bar::{FocusTipState, track_focus_tip};
+use super::tooltip::{Placement, SHOW_DELAY, tip_layer};
+use crate::a11y::{Accessible, Role};
+use crate::icon::Icon;
+use crate::icon_names::IconName;
+use crate::metrics::{focus_ring, shadow_1, shadow_menu};
+use crate::roving::{focus_handles, menu_next};
+use crate::text::{line, root_line_height};
+use crate::tokens::{color, radius, text};
+
+/// A chip's height, and the gap between chips and between rows.
+pub const CHIP_HEIGHT: f32 = 24.0;
+pub const CHIP_GAP: f32 = 8.0;
+
+type OnRemove = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+type OnAdd = Rc<dyn Fn(&SharedString, bool, &mut Window, &mut App)>;
+
+/// One chip: a role, a person, or the fixed one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickerChip {
+    /// What `on_remove` is given.
+    pub key: SharedString,
+    pub label: SharedString,
+    /// The accessible description (the member count).
+    pub detail: SharedString,
+    /// The accessible name (says it can be removed, or that it is always there).
+    pub name: SharedString,
+    pub removable: bool,
+    /// The people behind the chip, one per line of its tooltip.
+    pub hover: Vec<SharedString>,
+}
+
+/// One entry of Add's list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PickerOption {
+    pub key: SharedString,
+    pub label: SharedString,
+    pub person: bool,
+}
+
+/// The options that match `query` (a substring, any case), roles before people and each group in the order given.
+pub fn matching(options: &[PickerOption], query: &str) -> Vec<PickerOption> {
+    let query = query.to_lowercase();
+    let mut hits: Vec<PickerOption> = options
+        .iter()
+        .filter(|o| o.label.to_lowercase().contains(&query))
+        .cloned()
+        .collect();
+    hits.sort_by_key(|o| o.person);
+    hits
+}
+
+/// The text a keystroke types into the search: its character when it has one and no shortcut modifier is down.
+fn typed(event: &gpui::KeyDownEvent) -> Option<String> {
+    let k = &event.keystroke;
+    if k.modifiers.control || k.modifiers.platform || k.modifiers.alt {
+        return None;
+    }
+    if k.key == "space" {
+        return Some(" ".to_owned());
+    }
+    k.key_char
+        .as_ref()
+        .filter(|c| c.chars().count() == 1 && !c.chars().all(char::is_control))
+        .cloned()
+}
+
+/// The tooltip of a chip: who is behind it, a line each.
+struct MembersTip {
+    key: SharedString,
+    names: Vec<SharedString>,
+}
+
+impl Render for MembersTip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let key = self.key.clone();
+        let mut root = div()
+            .flex()
+            .flex_col()
+            .max_w(px(320.0))
+            .px(px(8.0))
+            .py(px(4.0))
+            .bg(color::SURFACE_2)
+            .border_1()
+            .border_color(color::LINE_STRONG)
+            .rounded(radius::MD)
+            .shadow(shadow_1())
+            .debug_selector(move || format!("access-tip-{key}"));
+        for name in &self.names {
+            root = root.child(line(name.clone(), text::XS, 16.0, color::FG));
+        }
+        root
+    }
+}
+
+fn members_tip(key: &SharedString, names: &[SharedString], cx: &mut App) -> AnyView {
+    let (key, names) = (key.clone(), names.to_vec());
+    cx.new(|_| MembersTip { key, names }).into()
+}
+
+#[derive(IntoElement)]
+pub struct AccessPicker {
+    id: ElementId,
+    title: SharedString,
+    fixed: PickerChip,
+    access: Vec<PickerChip>,
+    except: Option<Vec<PickerChip>>,
+    options: Vec<PickerOption>,
+    add_label: SharedString,
+    except_label: SharedString,
+    except_add_label: SharedString,
+    open_except_label: SharedString,
+    on_remove: Option<OnRemove>,
+    on_add: Option<OnAdd>,
+}
+
+impl AccessPicker {
+    pub fn new(id: impl Into<ElementId>, title: SharedString, fixed: PickerChip) -> Self {
+        Self {
+            id: id.into(),
+            title,
+            fixed,
+            access: Vec::new(),
+            except: None,
+            options: Vec::new(),
+            add_label: SharedString::default(),
+            except_label: SharedString::default(),
+            except_add_label: SharedString::default(),
+            open_except_label: SharedString::default(),
+            on_remove: None,
+            on_add: None,
+        }
+    }
+
+    pub fn access(mut self, chips: Vec<PickerChip>) -> Self {
+        self.access = chips;
+        self
+    }
+
+    /// The exceptions row; `None` leaves it out, with its "Add exception". An empty row stays hidden behind "Add
+    /// exception" until that is used.
+    pub fn except(mut self, chips: Option<Vec<PickerChip>>) -> Self {
+        self.except = chips;
+        self
+    }
+
+    /// What Add offers, the name of Add, and the label of the Except row.
+    pub fn options(
+        mut self,
+        options: Vec<PickerOption>,
+        add_label: SharedString,
+        except_label: SharedString,
+    ) -> Self {
+        self.options = options;
+        self.add_label = add_label;
+        self.except_label = except_label;
+        self
+    }
+
+    /// The Except row's Add (the text it shows, and its name) and the button that opens an empty Except row.
+    pub fn except_add(mut self, add_label: SharedString, open_label: SharedString) -> Self {
+        self.except_add_label = add_label;
+        self.open_except_label = open_label;
+        self
+    }
+
+    pub fn on_remove(mut self, f: impl Fn(&SharedString, &mut Window, &mut App) + 'static) -> Self {
+        self.on_remove = Some(Rc::new(f));
+        self
+    }
+
+    pub fn on_add(
+        mut self,
+        f: impl Fn(&SharedString, bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_add = Some(Rc::new(f));
+        self
+    }
+}
+
+/// What Add remembers while its search is open.
+struct AddMemory {
+    field: FocusHandle,
+    open: bool,
+    query: String,
+    cursor: usize,
+}
+
+impl RenderOnce for AccessPicker {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let except_chips = self.except.clone().unwrap_or_default();
+        let total = 1 + self.access.len() + except_chips.len();
+        let handles = focus_handles((self.id.clone(), "chips"), total, window, cx);
+        // The handle's own flag is what the tab order reads: every chip is a tab stop.
+        for h in &handles {
+            let _ = h.clone().tab_stop(true);
+        }
+
+        // Nothing to add (an AFK channel is `Everyone, always`; no handler; no options): no Add at all.
+        let can_add = self.on_add.is_some() && !self.options.is_empty();
+        let opened = window.use_keyed_state((self.id.clone(), "except-open"), cx, |_, _| false);
+        let show_row = !except_chips.is_empty() || (can_add && *opened.read(cx));
+
+        // WCAG 2.4.3: where the focus goes when a chip is removed. A chip with another after it in its row needs nothing:
+        // the handles are by position, so the next chip takes its handle. The last chip of a row hands the focus to that
+        // row's Add (or, with no Add, to the chip before it); the last exception of a row shown only for its chips hands
+        // it to "Add exception", which takes the row's place.
+        let access_add = can_add.then(|| self.add_memory(false, window, cx).read(cx).field.clone());
+        let except_add = can_add.then(|| self.add_memory(true, window, cx).read(cx).field.clone());
+        let add_exception = can_add.then(|| self.add_exception_handle(window, cx));
+        let base = 1 + self.access.len();
+        let after_access = access_add
+            .clone()
+            .or_else(|| Some(handles[base - 1].clone()));
+        let after_except = if except_chips.len() > 1 || *opened.read(cx) {
+            except_add.or_else(|| Some(handles[base + except_chips.len() - 1].clone()))
+        } else {
+            add_exception.or_else(|| Some(handles[base - 1].clone()))
+        };
+        let after = |i: usize, len: usize, last: &Option<FocusHandle>| {
+            if i + 1 == len { last.clone() } else { None }
+        };
+
+        let mut access_row = row();
+        access_row = access_row.child(self.chip(&self.fixed, &handles[0], None, window, cx));
+        for (i, chip) in self.access.iter().enumerate() {
+            let next = after(i, self.access.len(), &after_access);
+            access_row = access_row.child(self.chip(chip, &handles[1 + i], next, window, cx));
+        }
+        if can_add {
+            access_row = access_row.child(self.add(false, window, cx));
+        }
+
+        let mut root = div()
+            .id(self.id.clone())
+            .a11y(Role::List, self.title.clone())
+            .flex()
+            .flex_col()
+            .gap(px(CHIP_GAP))
+            .child(access_row);
+        if self.except.is_some() && !show_row && can_add {
+            root = root.child(self.open_except(&opened, window, cx));
+        }
+        if self.except.is_some() && show_row {
+            let mut except_row = row()
+                .debug_selector(|| "access-except-row".to_owned())
+                .child(div().flex_none().child(line(
+                    self.except_label.clone(),
+                    text::XS,
+                    root_line_height(text::XS),
+                    color::FG_3,
+                )));
+            for (i, chip) in except_chips.iter().enumerate() {
+                let next = after(i, except_chips.len(), &after_except);
+                except_row =
+                    except_row.child(self.chip(chip, &handles[base + i], next, window, cx));
+            }
+            if can_add {
+                except_row = except_row.child(self.add(true, window, cx));
+            }
+            root = root.child(except_row);
+        }
+        root
+    }
+}
+
+fn row() -> gpui::Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(CHIP_GAP))
+        .w_full()
+}
+
+impl AccessPicker {
+    /// A chip; `after_remove` is where the focus goes once it is removed (`None`: it stays on the chip's handle, which the
+    /// next chip of the row takes).
+    fn chip(
+        &self,
+        chip: &PickerChip,
+        handle: &FocusHandle,
+        after_remove: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let removable = chip.removable;
+        let on_remove: Option<OnRemove> = match (self.on_remove.clone(), after_remove) {
+            (Some(f), Some(next)) => Some(Rc::new(move |key, window, cx| {
+                f(key, window, cx);
+                next.focus(window, cx);
+            })),
+            (f, None) => f,
+            (None, Some(_)) => None,
+        };
+        let (fg, bg, edge) = if removable {
+            (color::FG, color::SURFACE_2, color::HAIRLINE_2)
+        } else {
+            (color::FG_3, color::SURFACE, color::HAIRLINE_2)
+        };
+        let remove =
+            |on: &Option<OnRemove>, key: &SharedString, window: &mut Window, cx: &mut App| {
+                if let Some(f) = on {
+                    f(key, window, cx);
+                }
+            };
+        let tip = window.use_keyed_state(
+            (self.id.clone(), format!("tip-{}", chip.key)),
+            cx,
+            |_, _| FocusTipState::default(),
+        );
+        let focused = handle.is_focused(window);
+        let shown = !chip.hover.is_empty() && track_focus_tip(&tip, focused, window, cx);
+
+        let key = chip.key.clone();
+        let (key_down, key_tip) = (chip.key.clone(), tip.clone());
+        let on_remove_key = on_remove.clone();
+        let mut el = div()
+            .id((self.id.clone(), format!("chip-{}", chip.key)))
+            .a11y(Role::Button, chip.name.clone())
+            .aria_description(chip.detail.clone())
+            .track_focus(handle)
+            .tab_stop(true)
+            .debug_selector({
+                let key = chip.key.clone();
+                move || format!("access-chip-{key}")
+            })
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(CHIP_HEIGHT))
+            .px(px(8.0))
+            .bg(bg)
+            .border_1()
+            .border_color(edge)
+            .rounded(radius::ROW)
+            .focus_visible(|s| s.shadow(focus_ring()))
+            .child(line(
+                chip.label.clone(),
+                text::SM,
+                root_line_height(text::SM),
+                fg,
+            ))
+            .when(removable, |c| {
+                let on_remove = on_remove.clone();
+                c.child(
+                    div()
+                        .id((self.id.clone(), format!("remove-{}", chip.key)))
+                        .flex_none()
+                        .cursor_pointer()
+                        .child(Icon::new(IconName::X).size(px(12.0)).color(color::FG_3))
+                        .on_click(move |_, window, cx| remove(&on_remove, &key, window, cx)),
+                )
+            })
+            .on_key_down(move |event, window, cx| {
+                let k = event.keystroke.key.as_str();
+                if k == "escape" && key_tip.read(cx).shown {
+                    key_tip.update(cx, |st, cx| {
+                        st.shown = false;
+                        cx.notify();
+                    });
+                    cx.stop_propagation();
+                } else if removable && matches!(k, "backspace" | "delete") {
+                    cx.stop_propagation();
+                    if let Some(f) = &on_remove_key {
+                        f(&key_down, window, cx);
+                    }
+                }
+            });
+        if removable {
+            let (key, on_remove) = (chip.key.clone(), on_remove.clone());
+            el = el.a11y_activate(move |window, cx| {
+                if let Some(f) = &on_remove {
+                    f(&key, window, cx);
+                }
+            });
+        }
+        if !chip.hover.is_empty() {
+            let (key, names) = (chip.key.clone(), chip.hover.clone());
+            el = el
+                .tooltip(move |_, cx| members_tip(&key, &names, cx))
+                .tooltip_show_delay(SHOW_DELAY);
+        }
+        if shown {
+            div()
+                .relative()
+                .flex_none()
+                .child(el)
+                .child(tip_layer(
+                    members_tip(&chip.key, &chip.hover, cx),
+                    Placement::Top,
+                ))
+                .into_any_element()
+        } else {
+            el.into_any_element()
+        }
+    }
+
+    /// The focus handle of "Add exception", made on first use (also before the button is drawn: removing the last exception
+    /// focuses it).
+    fn add_exception_handle(&self, window: &mut Window, cx: &mut App) -> FocusHandle {
+        window
+            .use_keyed_state((self.id.clone(), "add-exception"), cx, |_, cx| {
+                cx.focus_handle().tab_stop(true)
+            })
+            .read(cx)
+            .clone()
+    }
+
+    /// "Add exception": a quiet text button that shows the Except row and puts the focus on its Add.
+    fn open_except(
+        &self,
+        opened: &gpui::Entity<bool>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let field = self.add_memory(true, window, cx).read(cx).field.clone();
+        let open = {
+            let opened = opened.clone();
+            move |window: &mut Window, cx: &mut App| {
+                opened.update(cx, |o, cx| {
+                    *o = true;
+                    cx.notify();
+                });
+                field.focus(window, cx);
+            }
+        };
+        let (click, key) = (open.clone(), open.clone());
+        let handle = self.add_exception_handle(window, cx);
+        div()
+            .id((self.id.clone(), "add-exception"))
+            .a11y(Role::Button, self.open_except_label.clone())
+            .a11y_activate(move |window, cx| open(window, cx))
+            .track_focus(&handle)
+            .tab_stop(true)
+            .debug_selector(|| "access-add-exception".to_owned())
+            .flex()
+            .flex_none()
+            .self_start()
+            .items_center()
+            .gap(px(4.0))
+            .h(px(CHIP_HEIGHT))
+            .px(px(4.0))
+            .rounded(radius::ROW)
+            .cursor_pointer()
+            .hover(|s| s.bg(color::SURFACE_HI))
+            .focus_visible(|s| s.shadow(focus_ring()))
+            .child(Icon::new(IconName::Plus).size(px(12.0)).color(color::FG_3))
+            .child(line(
+                self.open_except_label.clone(),
+                text::XS,
+                root_line_height(text::XS),
+                color::FG_3,
+            ))
+            .on_click(move |event, window, cx| {
+                // The keyboard is `on_key_down`'s.
+                if !event.is_keyboard() {
+                    click(window, cx);
+                }
+            })
+            .on_key_down(move |event, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    key(window, cx);
+                }
+            })
+            .into_any_element()
+    }
+
+    /// What a row's Add remembers, made on first use.
+    fn add_memory(
+        &self,
+        except: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::Entity<AddMemory> {
+        let slot = if except { "except" } else { "access" };
+        window.use_keyed_state((self.id.clone(), format!("add-{slot}")), cx, |_, cx| {
+            AddMemory {
+                field: cx.focus_handle().tab_stop(true),
+                open: false,
+                query: String::new(),
+                cursor: 0,
+            }
+        })
+    }
+
+    /// The Add field of a row, a combo box on `select.rs`'s model with a search in it. Each row's Add shows its own label
+    /// and is named by it: the Except row's takes access away.
+    fn add(&self, except: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+        let name: SharedString = if except {
+            self.except_add_label.clone()
+        } else {
+            self.add_label.clone()
+        };
+        let slot = if except { "except" } else { "access" };
+        let memory = self.add_memory(except, window, cx);
+        let (field, open, query, cursor) = memory.read_with(cx, |m, _| {
+            (m.field.clone(), m.open, m.query.clone(), m.cursor)
+        });
+        let hits = matching(&self.options, &query);
+        let count = hits.len();
+
+        let set = {
+            let memory = memory.clone();
+            move |open: bool, query: String, cursor: usize, cx: &mut App| {
+                memory.update(cx, |m, cx| {
+                    m.open = open;
+                    m.query = query;
+                    m.cursor = cursor;
+                    cx.notify();
+                });
+            }
+        };
+        let pick = {
+            let (set, field, hits, on_add) = (
+                set.clone(),
+                field.clone(),
+                hits.clone(),
+                self.on_add.clone(),
+            );
+            move |index: usize, window: &mut Window, cx: &mut App| {
+                // Enter with no match leaves the search open.
+                let Some(o) = hits.get(index) else { return };
+                set(false, String::new(), 0, cx);
+                field.focus(window, cx);
+                if let Some(f) = &on_add {
+                    f(&o.key, except, window, cx);
+                }
+            }
+        };
+
+        let (click_set, key_set, key_pick, key_field, query_key) = (
+            set.clone(),
+            set.clone(),
+            pick.clone(),
+            field.clone(),
+            query.clone(),
+        );
+        let edge = if open {
+            color::ACCENT
+        } else {
+            color::CONTROL_EDGE_FIELD
+        };
+        let shown_text: (SharedString, gpui::Hsla) = if open && !query.is_empty() {
+            (query.clone().into(), color::FG)
+        } else {
+            (name.clone(), color::FG_3)
+        };
+        let mut combo = div()
+            .id((self.id.clone(), format!("add-{slot}")))
+            .a11y(Role::ComboBox, name.clone())
+            .aria_placeholder(name.clone())
+            .aria_value(query.clone())
+            .aria_expanded(open)
+            .track_focus(&field)
+            .tab_stop(true)
+            .debug_selector(move || format!("access-add-{slot}"))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.0))
+            .h(px(CHIP_HEIGHT))
+            .px(px(8.0))
+            .when(open, |c| c.min_w(px(160.0)))
+            .border_1()
+            .border_dashed()
+            .border_color(edge)
+            .rounded(radius::ROW)
+            .cursor_pointer()
+            .hover(|s| s.border_color(color::ACCENT))
+            .focus_visible(|s| s.shadow(focus_ring()))
+            .child(Icon::new(IconName::Plus).size(px(12.0)).color(color::FG_3))
+            .child(line(
+                shown_text.0,
+                text::SM,
+                root_line_height(text::SM),
+                shown_text.1,
+            ))
+            .on_click(move |event, _, cx| {
+                // The keyboard is `on_key_down`'s: a key-up must not undo what its key-down did.
+                if !event.is_keyboard() {
+                    click_set(!open, String::new(), 0, cx);
+                }
+            })
+            .on_key_down(move |event, window, cx| {
+                let key = event.keystroke.key.as_str();
+                if !open {
+                    if matches!(key, "enter" | "space" | "down" | "up") {
+                        cx.stop_propagation();
+                        key_set(true, String::new(), 0, cx);
+                    }
+                    return;
+                }
+                match key {
+                    "escape" => {
+                        cx.stop_propagation();
+                        key_set(false, String::new(), 0, cx);
+                        key_field.focus(window, cx);
+                    }
+                    "tab" => key_set(false, String::new(), 0, cx),
+                    "enter" => {
+                        cx.stop_propagation();
+                        key_pick(cursor, window, cx);
+                    }
+                    "backspace" => {
+                        cx.stop_propagation();
+                        let mut q = query_key.clone();
+                        q.pop();
+                        key_set(true, q, 0, cx);
+                    }
+                    "up" | "down" | "home" | "end" => {
+                        if let Some(next) = menu_next(key, Some(cursor), count) {
+                            cx.stop_propagation();
+                            key_set(true, query_key.clone(), next, cx);
+                        }
+                    }
+                    _ => {
+                        if let Some(c) = typed(event) {
+                            cx.stop_propagation();
+                            key_set(true, format!("{query_key}{c}"), 0, cx);
+                        }
+                    }
+                }
+            });
+        if !open {
+            return combo.into_any_element();
+        }
+
+        let down_out = set.clone();
+        let mut list = div()
+            .id((self.id.clone(), format!("list-{slot}")))
+            .a11y(Role::ListBox, name.clone())
+            .flex()
+            .flex_col()
+            .w(px(220.0))
+            .p(px(4.0))
+            .bg(color::SURFACE_2)
+            .border_1()
+            .border_color(color::LINE_STRONG)
+            .rounded(radius::MENU)
+            .shadow(shadow_menu())
+            .occlude()
+            .on_mouse_down_out(move |_, _, cx| down_out(false, String::new(), 0, cx));
+        for (i, option) in hits.iter().enumerate() {
+            let pick = pick.clone();
+            list = list.child(
+                div()
+                    .id((self.id.clone(), format!("option-{slot}-{}", option.key)))
+                    .a11y(Role::ListBoxOption, option.label.clone())
+                    .aria_selected(i == cursor)
+                    .aria_position_in_set(i + 1)
+                    .aria_size_of_set(count)
+                    .flex()
+                    .items_center()
+                    .h(px(28.0))
+                    .px(px(8.0))
+                    .rounded(radius::ROW)
+                    .cursor_pointer()
+                    .when(i == cursor, |o| o.bg(color::SURFACE_HI))
+                    .hover(|s| s.bg(color::SURFACE_HI))
+                    .child(line(
+                        option.label.clone(),
+                        text::SM,
+                        root_line_height(text::SM),
+                        if option.person {
+                            color::FG
+                        } else {
+                            color::ACCENT
+                        },
+                    ))
+                    .on_click(move |_, window, cx| pick(i, window, cx)),
+            );
+        }
+        combo = combo.child(
+            deferred(
+                div()
+                    .absolute()
+                    .top_full()
+                    .left(px(-1.0))
+                    .pt(px(2.0))
+                    .child(list),
+            )
+            .with_priority(5),
+        );
+        div().relative().flex_none().child(combo).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn option(label: &str, person: bool) -> PickerOption {
+        PickerOption {
+            key: label.to_owned().into(),
+            label: label.to_owned().into(),
+            person,
+        }
+    }
+
+    #[test]
+    fn search_matches_a_substring_and_puts_roles_first() {
+        let all = [
+            option("Ana", true),
+            option("Staff", false),
+            option("Hana", true),
+            option("Moderators", false),
+        ];
+        let labels = |q: &str| -> Vec<String> {
+            matching(&all, q)
+                .iter()
+                .map(|o| o.label.to_string())
+                .collect()
+        };
+        assert_eq!(labels(""), ["Staff", "Moderators", "Ana", "Hana"]);
+        assert_eq!(labels("an"), ["Ana", "Hana"]);
+        assert_eq!(labels("MOD"), ["Moderators"]);
+        assert!(labels("zzz").is_empty());
+    }
+}

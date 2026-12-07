@@ -610,6 +610,10 @@ func expectedStatus(method, path string) (int, bool) {
 			return 204, true
 		}
 	}
+	// The releases channel (Task 18): confirming a release post answers 204.
+	if len(parts) == 4 && parts[0] == "bot-runtime" && parts[1] == "communities" && parts[3] == "release-posts" && method == http.MethodPost {
+		return 204, true
+	}
 	// Bot v2 Task 17: a health report answers 204.
 	if len(parts) == 2 && parts[0] == "bot-runtime" && parts[1] == "health" && method == http.MethodPut {
 		return 204, true

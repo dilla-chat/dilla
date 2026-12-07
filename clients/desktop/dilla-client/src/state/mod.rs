@@ -19,7 +19,6 @@ pub mod members;
 pub mod messages;
 pub mod onboarding;
 pub mod profile;
-pub mod reactions;
 pub mod removed;
 pub mod restore;
 pub mod ring;
@@ -186,8 +185,6 @@ pub struct AppState {
     // file, published through the client's publisher; each task adds fields to its own type, never a field here.
     /// Task 9: typing, pins, slow mode.
     pub messages: messages::MessagesState,
-    /// Task 10.
-    pub reactions: reactions::ReactionState,
     /// Task 11.
     pub threads: threads::ThreadState,
     /// Task 12 (attachments and GIFs).

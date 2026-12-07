@@ -714,6 +714,17 @@ export class Routes {
       'write', true, { maxBodyBytes: 64 })), 1);
     return oneOf(a[0], [0, 1] as const);
   }
+  /** GET …/releases → [enabled, channel_id|null, availability]: availability 0 available, 1 unavailable, 2 no Bot. The
+   *  channel is null for a member who cannot view it. */
+  async getReleases(communityId: Uint8Array): Promise<{ enabled: boolean; channelId: Uint8Array | null; availability: 0 | 1 | 2 }> {
+    const a = atLeast(decode(await this.body('GET', `/v1/communities/${id('communityId', communityId)}/releases`, 'read', true)), 3);
+    return { enabled: oneOf(a[0], [0, 1] as const) === 1, channelId: opt(a[1], v => bin(v, 16)), availability: oneOf(a[2], [0, 1, 2] as const) };
+  }
+  /** PUT …/releases [enabled, channel_id|null]: 204; the instance sends op 54 once it commits. */
+  async putReleases(communityId: Uint8Array, enabled: boolean, channelId: Uint8Array | null): Promise<void> {
+    await this.body('PUT', `/v1/communities/${id('communityId', communityId)}/releases`, 'write', true,
+      { body: encode([enabled ? 1 : 0, channelId === null ? null : inputId('channelId', channelId)]), ok: [204] });
+  }
   /** GET …/bot/webhooks: the raw list (decodeBotWebhooks). */
   listBotWebhooks(communityId: Uint8Array): Promise<Uint8Array> {
     return this.body('GET', `/v1/communities/${id('communityId', communityId)}/bot/webhooks`, 'read', true, { maxBodyBytes: 65_536 });

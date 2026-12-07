@@ -91,7 +91,7 @@ attestation. The signed feed is served at
 
 | Secret | Where it lives | Used by (the only step that names it) |
 |---|---|---|
-| `DESKTOP_METADATA_KEY_A` | `desktop-release` environment | `sign`: "Sign the feed" (beta.5's metadata key slot A, D8; the `channel` field keeps the GPUI feed apart from beta.5's) |
+| `DESKTOP_METADATA_KEY_A` | `desktop-release` environment | `sign`: "Sign the feed" (beta.5's metadata key slot A, D8; the `channel` field keeps the GPUI feed apart from beta.5's), and `releases-sign`: "Sign the releases feed" (channel `releases`; that step has no token and no network) |
 | `CSC_LINK`, `CSC_KEY_PASSWORD` | repository secrets today | `build-mac`: "Package, sign and notarize" (the base64 Developer ID Application `.p12` and its password, as beta.5) |
 | `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` | repository secrets today | `build-mac`: the same step (the App Store Connect API key for `notarytool`) |
 
@@ -147,10 +147,57 @@ gh release delete desktop-gpui-v0.0.0-alpha.0 --yes
 git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
 ```
 
+### The releases feed
+
+`desktop-gpui-sign.yml` also signs `releases/releases.json`: dilla's newest 20 server (`v*`) and desktop
+(`desktop-gpui-v*`) release notes, which dillad polls so the Bot can post them (`scripts/releases-feed.mjs`).
+
+- **When it is signed.**
+  - On a desktop release, `releases-sign` runs after `publish`, so the release is public before it is listed.
+  - After a server release, `release.yml`'s `releases-feed` job dispatches this workflow on `main` with
+    `releases_only=true`. Then only `releases-gate` (a dispatch on `main` only), `releases-sign` and `feed` run, and
+    `feed` keeps the live `beta/` and `gpui-alpha/` files byte for byte after checking them.
+- **What is listed.** A keyless step lists only vetted releases, and skips any other with a warning naming its tag. A
+  release is vetted when all of these hold:
+  - it was made by `github-actions[bot]`;
+  - its tag's commit is on `main`;
+  - the release workflow succeeded for that tag and commit (`release.yml`'s `release` job, or the
+    `desktop-gpui-release.yml` run).
+
+  A separate step that has only the key, and no network, then signs that list.
+- **Accepted trust assumptions**, both at the trust level of write access:
+  - Anyone with write access can still edit a vetted release's notes after publication, and the next signing run lists
+    the edit.
+  - A maintainer who publishes a bot-made draft by hand gets it listed. One example is a desktop draft whose sign run
+    failed. The draft was made by `github-actions[bot]` from a commit on `main` with a green release run, so the
+    vetting cannot tell a hand publication apart.
+- **Dispatching it by hand.** Any time, run
+  `gh workflow run desktop-gpui-sign.yml --ref main -f releases_only=true`. That re-signs the list from the API and
+  changes nothing else.
+
+#### When a feed was dropped
+
+All `feed` jobs share the `desktop-release-feed` concurrency group, and a newly queued job cancels the pending one. A
+deploy can therefore lack a feed that another run signed. Every `feed` job checks the live site against the API after
+it deploys, and fails loudly, naming the recovery:
+
+- **"gpui-alpha serves X, but the newest vetted desktop release is Y".** The cancelled job was the desktop release's
+  `feed`. Re-run that run's `feed` job (Actions → that run → `feed` → Re-run) within 3 days, while its signed-feed
+  artifact still exists. After 3 days the only fix is the next desktop release.
+- **"releases.json does not list the newest vetted releases".** A releases-only `feed` was cancelled. Dispatch a
+  releases-only run as above.
+
+A release published after the run signed its list (one that landed mid-run) is only a warning, never a failure. Its
+own feed job is queued after this one, and if a newer feed job cancels that one, the newer job runs the same check.
+
 ### When the sign run fails
 
-- Every job but `feed` refuses a re-run (`GITHUB_RUN_ATTEMPT` must be 1): a partial re-run would reuse the gate's
-  outputs without re-checking them. `feed` alone may be re-run (it deploys the same signed files).
+- Every job but `releases-sign` and `feed` refuses a re-run (`GITHUB_RUN_ATTEMPT` must be 1): a partial re-run would
+  reuse the gate's outputs without re-checking them. `feed` may be re-run (it deploys the same signed files).
+- `releases-sign` may be re-run: it reuses no gate output but `dry_run`, and re-derives the list from the API. If it
+  failed after `publish` (the release is public, but `feed` was skipped), re-run the failed jobs. That re-runs
+  `releases-sign` and then `feed`, which deploys the release's signed desktop feed. A releases-only dispatch does
+  **not** do this, because it keeps the old `gpui-alpha/`.
 - Anything that failed before `publish`'s last step left the release a **draft**. Fix the cause on `main`, delete the
   draft (`gh release delete <tag> --yes`, keeping the tag), and run `desktop-gpui-release.yml` by hand from the tag
   (Milestone 1, "When a run fails"); its success starts a fresh sign run, which runs main's current file.

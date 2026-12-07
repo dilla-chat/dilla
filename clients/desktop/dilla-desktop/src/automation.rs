@@ -16,7 +16,9 @@
 //! rest                    -> ok                                 (pointer to the window's corner, focus cleared: the web shooter's
 //!                                                                last move before its frame)
 //! pointer                 -> ok <x> <y>                         (the pointer's position, logical px)
-//! scroll <id> <dy>        -> ok | err <why>                     (a wheel step of `dy` logical px over the element's centre)
+//! advance <ms>            -> ok | err <why>                     (the session's clock moves on `ms` (at most a minute): its timers, a
+//!                                                                tooltip's show delay say, run; the session has no real time)
+//! scroll <id> <dy>        -> ok | err <why>                    (a wheel step of `dy` logical px over the element's centre)
 //! wait-idle               -> ok <frames> | err not idle         (frames drawn until nothing on screen changed twice running;
 //!                                                                60 frames without that is an error)
 //! text-bounds             -> ok <json>                          (every painted text line as `[x, y, w, h, group, "text"]`,
@@ -1268,6 +1270,16 @@ fn handle(session: &mut Session, line: &str) -> Option<String> {
         },
         (Some("click"), Some(id), None) => done(session.click(id)),
         (Some("hover"), Some(id), None) => done(session.hover(id)),
+        (Some("advance"), Some(ms), None) => match ms.parse::<u64>() {
+            Ok(ms) if ms <= 60_000 => {
+                session
+                    .cx
+                    .advance_clock(std::time::Duration::from_millis(ms));
+                session.frame();
+                "ok".to_owned()
+            }
+            _ => "err bad duration".to_owned(),
+        },
         (Some("scroll"), Some(id), Some(dy)) => match dy.parse::<f32>() {
             Ok(dy) if dy.is_finite() => done(session.scroll(id, dy)),
             _ => "err bad scroll distance".to_owned(),

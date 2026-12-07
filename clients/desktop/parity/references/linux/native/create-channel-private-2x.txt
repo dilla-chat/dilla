@@ -30,11 +30,10 @@ Mira
 MI
 offline
 Lowercase letters, numbers, - and _. Spaces become -.
-Private	channel
-Only you, the owner, administrators and the	roles you tick can see it.
-ROLES THAT CAN SEE IT
-night watch
-crew
+Owner and admins · always
+crew · 1
+Add role or person
+Only the roles and people you add can see it, with the owner and	administrators. The host still knows who is in it.
 Close
 Create
 Welcome to #general

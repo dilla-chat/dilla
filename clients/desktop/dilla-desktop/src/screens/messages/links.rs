@@ -16,7 +16,8 @@ use std::time::Duration;
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div, px,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div,
+    px,
 };
 
 use dilla_desktop_ui::a11y::{Accessible as _, Role};
@@ -25,6 +26,7 @@ use dilla_desktop_ui::metrics::focus_ring;
 use dilla_desktop_ui::roving::opens_context_menu;
 use dilla_desktop_ui::tokens::radius;
 
+use super::css::len;
 use super::markdown::{self, Body};
 use super::ui::MessageUi;
 use crate::strings::t;
@@ -47,6 +49,16 @@ pub struct LinkMenu {
     keyboard: bool,
 }
 
+/// One scrolling table's keyboard state: its focus stop, its scroll position, and the link last scrolled into view.
+#[derive(Clone)]
+struct TableState {
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    /// The focused link the table was last scrolled to: it is scrolled to once, when the focus arrives, so a scroll by
+    /// the pointer afterwards stays.
+    revealed: Rc<Cell<Option<usize>>>,
+}
+
 /// The log's links and code cards (a part of [`MessageUi`]).
 #[derive(Default)]
 pub struct LinkUi {
@@ -54,6 +66,8 @@ pub struct LinkUi {
     focus: HashMap<String, Vec<FocusHandle>>,
     /// Each row's code cards' Copy focus handles, in the body's order, by the row's key.
     cards: HashMap<String, Vec<FocusHandle>>,
+    /// Each row's scrolling tables' focus stop and scroll position, in the body's order, by the row's key.
+    tables: HashMap<String, Vec<TableState>>,
     menu: Option<LinkMenu>,
     /// The code card whose button says "Copied" (its row, its place among the body's cards) and which copy it was.
     copied: Option<(String, usize, u64)>,
@@ -65,6 +79,7 @@ impl LinkUi {
     pub fn retain(&mut self, order: &[String]) {
         self.focus.retain(|k, _| order.contains(k));
         self.cards.retain(|k, _| order.contains(k));
+        self.tables.retain(|k, _| order.contains(k));
         if self.menu.as_ref().is_some_and(|m| !order.contains(&m.row)) {
             self.menu = None;
         }
@@ -84,6 +99,36 @@ impl LinkUi {
             .get(row)?
             .iter()
             .position(|h| h.is_focused(window))
+    }
+
+    /// Which of row `row`'s tables holds the focus.
+    pub fn table_focused(&self, row: &str, window: &Window) -> Option<usize> {
+        self.tables
+            .get(row)?
+            .iter()
+            .position(|t| t.focus.is_focused(window))
+    }
+
+    /// How far row `row`'s table `table` is scrolled sideways (0, or negative), in px.
+    pub fn table_offset(&self, row: &str, table: usize) -> f32 {
+        self.tables
+            .get(row)
+            .and_then(|t| t.get(table))
+            .map_or(0.0, |t| f32::from(t.scroll.offset().x))
+    }
+
+    /// Row `row` draws `n` tables: their focus handles and scroll handles (made on first use).
+    fn row_tables(&mut self, row: &str, n: usize, cx: &mut App) -> Vec<TableState> {
+        let tables = self.tables.entry(row.to_owned()).or_default();
+        while tables.len() < n {
+            tables.push(TableState {
+                focus: cx.focus_handle(),
+                scroll: ScrollHandle::new(),
+                revealed: Rc::default(),
+            });
+        }
+        tables.truncate(n);
+        tables.clone()
     }
 
     /// Whether a link menu is open.
@@ -152,7 +197,23 @@ pub fn hrefs(parts: &[Body]) -> Vec<SharedString> {
         for p in parts {
             match p {
                 Body::Link { href } => out.push(href.clone().into()),
+                Body::NamedLink { href, .. } => out.push(href.clone().into()),
                 Body::Strong(c) | Body::Em(c) | Body::Strike(c) | Body::Quote(c) => walk(c, out),
+                Body::Heading { children, .. } => walk(children, out),
+                Body::List { items, .. } => {
+                    for item in items {
+                        walk(&item.children, out);
+                        walk(
+                            item.nested.as_deref().map_or(&[], std::slice::from_ref),
+                            out,
+                        );
+                    }
+                }
+                Body::Table { head, rows } => {
+                    for cell in head.iter().chain(rows.iter().flatten()) {
+                        walk(cell, out);
+                    }
+                }
                 _ => {}
             }
         }
@@ -170,12 +231,24 @@ fn cards(parts: &[Body]) -> usize {
         .count()
 }
 
+/// How many tables `parts` hold (each is drawn as a block of its own).
+fn tables(parts: &[Body]) -> usize {
+    parts
+        .iter()
+        .filter(|p| matches!(p, Body::Table { .. }))
+        .count()
+}
+
 /// What one row's drawn body acts through.
 pub struct Acts {
     ui: Entity<MessageUi>,
     row: SharedString,
     handles: Vec<FocusHandle>,
     copy_handles: Vec<FocusHandle>,
+    /// The row's tables' focus stops and scroll positions.
+    tables: Vec<TableState>,
+    /// The table being drawn: the links in its cells scroll it to themselves when focused.
+    in_table: Cell<Option<usize>>,
     /// The focus is in the row: its links and code cards' Copy are tab stops.
     tab: bool,
     focused: Option<usize>,
@@ -193,15 +266,90 @@ impl Acts {
     ) -> Self {
         let (hrefs, cards) = (hrefs(parts), cards(parts));
         let (handles, copy_handles) = ui.update(cx, |u, cx| u.links.row(row, &hrefs, cards, cx));
+        let tables = ui.update(cx, |u, cx| u.links.row_tables(row, tables(parts), cx));
         let focused = handles.iter().position(|h| h.is_focused(window));
+        if focused.is_none() {
+            // No link holds the focus: the next one to get it is scrolled to again.
+            tables.iter().for_each(|t| t.revealed.set(None));
+        }
         Self {
             ui: ui.clone(),
             row: row.to_owned().into(),
             handles,
             copy_handles,
+            tables,
+            in_table: Cell::new(None),
             tab,
             focused,
         }
+    }
+
+    /// The links drawn from now on are in table `table` (`None`: in none).
+    pub(super) fn in_table(&self, table: Option<usize>) {
+        self.in_table.set(table);
+    }
+
+    /// Table `table`'s scroll box `boxed` (holding `content`): when it scrolls it is a tab stop named `name` with a focus
+    /// ring, and Left and Right scroll it ([`TABLE_STEP`] px a press).
+    pub(super) fn table_box(
+        &self,
+        table: usize,
+        boxed: Div,
+        name: String,
+        content: Div,
+    ) -> AnyElement {
+        let selector = format!("message-table-{}-{table}", self.row);
+        let mut el = boxed
+            .id(ElementId::Name(format!("message-table-{table}").into()))
+            .debug_selector(move || selector.clone())
+            .overflow_x_scroll()
+            .child(content);
+        if let Some(TableState { focus, scroll, .. }) = self.tables.get(table) {
+            let handle = scroll.clone();
+            el = el
+                .track_scroll(scroll)
+                .track_focus(&focus.clone().tab_stop(self.tab))
+                .a11y(Role::Group, name)
+                .focus_visible(|s| s.shadow(focus_ring()))
+                .on_key_down(move |event, window, cx| {
+                    let k = &event.keystroke;
+                    let dir = match k.key.as_str() {
+                        "left" => 1.0,
+                        "right" => -1.0,
+                        _ => return,
+                    };
+                    if k.modifiers.modified() {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    let at = f32::from(handle.offset().x) + dir * TABLE_STEP;
+                    scroll_to(&handle, at);
+                    window.refresh();
+                });
+        }
+        el.into_any_element()
+    }
+
+    /// A heading's node over its box (`top`, `height`; `width` wide): the role and level a reader navigates by.
+    pub(super) fn heading(
+        &self,
+        n: usize,
+        level: u8,
+        name: String,
+        top: f32,
+        width: f32,
+        height: f32,
+    ) -> AnyElement {
+        div()
+            .id(ElementId::Name(format!("message-heading-{n}").into()))
+            .absolute()
+            .left(len(0.))
+            .top(px(top))
+            .w(px(width))
+            .h(px(height))
+            .a11y(Role::Heading, name)
+            .aria_level(usize::from(level))
+            .into_any_element()
     }
 
     /// Whether this row's code card `card` says "Copied".
@@ -216,6 +364,7 @@ impl Acts {
         link: usize,
         frag: usize,
         href: &SharedString,
+        name: &SharedString,
         x: f32,
         top: f32,
         width: f32,
@@ -255,6 +404,22 @@ impl Acts {
                     show_menu(&ui, &row, link, &href, e.position, false, cx);
                 }
             });
+        if self.focused == Some(link)
+            && let Some(table) = self.in_table.get().and_then(|t| self.tables.get(t))
+            && table.revealed.get() != Some(link)
+        {
+            // A link newly focused in a table's hidden column scrolls the table to it, once.
+            let (scroll, view) = (&table.scroll, f32::from(table.scroll.bounds().size.width));
+            let at = f32::from(scroll.offset().x);
+            if view > 0.0 {
+                if x + at < 0.0 {
+                    scroll_to(scroll, -x);
+                } else if x + width + at > view {
+                    scroll_to(scroll, view - (x + width));
+                }
+                table.revealed.set(Some(link));
+            }
+        }
         if self.focused == Some(link) {
             // The focus ring on every line the link is drawn on.
             el = el.rounded(radius::TAG).shadow(focus_ring());
@@ -267,7 +432,7 @@ impl Acts {
             let record = laid.clone();
             let (ui, row, href_key) = (self.ui.clone(), self.row.clone(), href.clone());
             el = el
-                .a11y(Role::Link, href.clone())
+                .a11y(Role::Link, name.clone())
                 .track_focus(&handle.clone().tab_stop(self.tab))
                 .on_key_down(move |event, window, cx| {
                     let k = &event.keystroke;
@@ -340,6 +505,15 @@ impl Acts {
         }
         el.into_any_element()
     }
+}
+
+/// How far Left and Right scroll a table: four columns of text.
+const TABLE_STEP: f32 = 31.2;
+
+/// Scrolls `scroll` to `x` (px, 0 or negative), within its content.
+fn scroll_to(scroll: &ScrollHandle, x: f32) {
+    let most = f32::from(scroll.max_offset().x).max(0.0);
+    scroll.set_offset(gpui::point(px(x.clamp(-most, 0.0)), Pixels::ZERO));
 }
 
 /// Code card `card` of row `row` copies `code`: the clipboard, "Copied" on the button, and the same word read out
@@ -445,6 +619,34 @@ pub fn menu(ui: &Entity<MessageUi>, row: &str, cx: &App) -> Option<AnyElement> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Named links, in headings, lists and table cells too, are links: the link menu and the open action reach them.
+    #[test]
+    fn hrefs_include_named_links() {
+        let parts = markdown::parse_markdown(
+            "# [h](https://h.example/)\n- [i](https://i.example/)\n| [c](https://c.example/) |\n|---|\n| [d](https://d.example/) |\n[t](https://t.example/) https://u.example/",
+            &|t| markdown::Pill {
+                label: t.into(),
+                me: false,
+                broadcast: false,
+                user: None,
+            },
+        );
+        assert_eq!(
+            hrefs(&parts)
+                .iter()
+                .map(AsRef::as_ref)
+                .collect::<Vec<&str>>(),
+            [
+                "https://h.example/",
+                "https://i.example/",
+                "https://c.example/",
+                "https://d.example/",
+                "https://t.example/",
+                "https://u.example/"
+            ]
+        );
+    }
 
     #[test]
     fn a_body_counts_its_links_in_reading_order() {

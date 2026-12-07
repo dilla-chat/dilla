@@ -105,7 +105,7 @@ func TestDoctorExitsZeroOnAYellowOnlyReport(t *testing.T) {
 	}
 	// No certificate has been issued on a fresh instance, and UDP is never
 	// probed: both are yellow, and neither fails the command.
-	for _, want := range []string{"WARN  certificate", "WARN  udp", "OK    config", "OK    clock", "OK    wasi"} {
+	for _, want := range []string{"WARN  certificate", "WARN  udp", "OK    config", "OK    clock", "OK    wasi", "OK    release_posts"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("report lacks %q:\n%s", want, out)
 		}
@@ -121,6 +121,36 @@ func TestDoctorExitsZeroOnAYellowOnlyReport(t *testing.T) {
 	median := regexp.MustCompile(`\(median [^)]*\)`)
 	if median.ReplaceAllString(again, "(median)") != median.ReplaceAllString(out, "(median)") {
 		t.Fatalf("two runs differ:\n%s\n---\n%s", out, again)
+	}
+}
+
+// givenUpCount is the count doctorReleasesLeg reads.
+type givenUpCount struct {
+	n   int64
+	err error
+}
+
+func (g givenUpCount) CountGivenUpReleasePosts(context.Context) (int64, error) { return g.n, g.err }
+
+// R11: the release_posts leg counts the posts the Bot gave up. It warns and never fails, so a container
+// health check on doctor --quiet never restarts dillad for it.
+func TestDoctorReleasesLegCountsGivenUpPosts(t *testing.T) {
+	ctx := context.Background()
+	if leg := doctorReleasesLeg(ctx, givenUpCount{}); leg.Status != ops.Green || leg.Name != "release_posts" {
+		t.Fatalf("none given up = %+v, want green release_posts", leg)
+	}
+	leg := doctorReleasesLeg(ctx, givenUpCount{n: 2})
+	if leg.Status != ops.Yellow || !strings.Contains(leg.Detail, "2 release posts") || leg.Fix == "" {
+		t.Fatalf("two given up = %+v, want a warning counting 2 with a fix", leg)
+	}
+	if leg := doctorReleasesLeg(ctx, givenUpCount{n: 1}); leg.Status != ops.Yellow || !strings.Contains(leg.Detail, "1 release post ") {
+		t.Fatalf("one given up = %+v, want a warning counting 1", leg)
+	}
+	if leg := doctorReleasesLeg(ctx, givenUpCount{err: errors.New("boom")}); leg.Status != ops.Yellow {
+		t.Fatalf("a failed count = %+v, want a warning", leg)
+	}
+	if leg := doctorReleasesLeg(ctx, nil); leg.Status != ops.Yellow {
+		t.Fatalf("no database = %+v, want a warning", leg)
 	}
 }
 

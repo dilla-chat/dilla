@@ -332,6 +332,7 @@ fn remove_interaction_groups(provider: &DillaProvider) -> Result<u64, ClientErro
                         "app_quarantine",
                         "app_trust_audit",
                         "app_pending_history",
+                        "app_awaiting_kind",
                         "app_messages",
                         "app_outbox",
                         "app_read_state",

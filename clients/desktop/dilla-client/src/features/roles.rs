@@ -1594,8 +1594,17 @@ pub fn members_of(members: &[crate::state::Member]) -> Vec<([u8; 16], Vec<RoleId
 /// `can_send` reads (`Threads::set_channel_bits`). `None` while any input is not read yet (the access, @everyone's id,
 /// the overwrites, the roles or the viewer's own roles): the threads area then allows, as the web does.
 pub fn viewer_channel_bits(state: &crate::state::AppState, channel: ChannelId) -> Option<u64> {
-    let ch = state.channel(channel)?;
-    let community = ch.community_id;
+    let community = state.channel(channel)?.community_id;
+    viewer_bits_in(state, community, channel)
+}
+
+/// [`viewer_channel_bits`] for a channel of `community` that need not be listed yet (one the instance made a moment ago):
+/// its overwrites are read with the community's.
+pub fn viewer_bits_in(
+    state: &crate::state::AppState,
+    community: crate::state::CommunityId,
+    channel: ChannelId,
+) -> Option<u64> {
     let me = state.account.user_id?;
     let owner = state.communities.iter().find(|c| c.id == community)?.owner;
     if owner == me {

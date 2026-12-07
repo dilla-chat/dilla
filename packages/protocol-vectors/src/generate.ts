@@ -54,6 +54,11 @@ export async function envelopeVectors() {
     { name: 'history opt-in on', envelope: {
       v: 1, msgId: fill(16, 0x61), type: EnvelopeType.HistoryOptIn, threadId: null, replyTo: null,
       body: 'on', attachments: [], previews: [], kf: fill(32, 0x66) } },
+    // Releases channel (Task 12): a type 0 at the Bot's 16 000 bytes is a valid envelope; any
+    // decoder still at 4 000 refuses it. Who may send it is the sender rule (sender_limits).
+    { name: 'a message body of 16000 bytes', envelope: {
+      v: 1, msgId: fill(16, 0x71), type: EnvelopeType.Message, threadId: null, replyTo: null,
+      body: 'r'.repeat(16000), attachments: [], previews: [], kf: fill(32, 0x76) } },
   ];
   const out = [];
   for (const c of cases) {
@@ -95,8 +100,19 @@ export async function envelopeVectors() {
     // Part C wave 4 (Task 22): a type 7 names no message; a type 8 says "on" or "off".
     rejectCase('a history envelope with a reply_to', { ...historyEnvelope(), replyTo: fill(16, 0x01) }, 'E_ENVELOPE_SHAPE'),
     rejectCase('a history opt-in that is neither on nor off', { ...rejectBase, type: EnvelopeType.HistoryOptIn, body: 'yes', attachments: [], previews: [] }, 'E_ENVELOPE_SHAPE'),
+    // Releases channel (Task 12): a type 0 holds up to the Bot's 16 000 bytes, never more.
+    rejectCase('a message body one byte over 16000', { ...rejectBase, body: 'a'.repeat(16001), attachments: [], previews: [] }),
   ];
-  return { version: 1, description: 'dilla envelope encodings (04-envelope-and-franking.md). cbor = deterministic CBOR of the 9-element array; commitment = HMAC-SHA256(k_f, "dilla frank v1" || CBOR with k_f blanked). rejects = well-formed CBOR that a conforming decoder must still refuse with the named error code.', cases: out, rejects };
+  // 04 § Envelope limits, the sender rule: [sender_kind, type, body_len, accepted]. A type-0 body
+  // over 4000 bytes is accepted only from a Bot (kind 1), up to 16000; an edit stays at 4000.
+  const sender_limits = [
+    [0, 0, 4000, 1],
+    [0, 0, 4001, 0],
+    [1, 0, 16000, 1],
+    [1, 0, 16001, 0],
+    [1, 1, 4001, 0],
+  ];
+  return { version: 1, description: 'dilla envelope encodings (04-envelope-and-franking.md). cbor = deterministic CBOR of the 9-element array; commitment = HMAC-SHA256(k_f, "dilla frank v1" || CBOR with k_f blanked). rejects = well-formed CBOR that a conforming decoder must still refuse with the named error code. sender_limits = [sender_kind, type, body_len, accepted] for the sender rule (kind 0 a person, 1 a Bot).', cases: out, rejects, sender_limits };
 }
 
 export async function frankingVectors() {

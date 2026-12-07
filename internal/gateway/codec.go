@@ -182,6 +182,11 @@ const (
 	// moderation case. Live ones are ringed; a snapshot replays the community's last 30 days (at most the newest 200).
 	// channel_id is all zero for the community-wide mute and deafen; to_channel_id is set for a move only.
 	BotEventVoiceModeration uint64 = 11
+	// BotEventRelease is `[community_id, channel_id, event(uint 0 published, 1 running), kind(uint 0 server, 1
+	// desktop), tag(tstr), title(tstr), body(tstr)]` (the releases channel, Task 17): one release post the Bot owes
+	// the community's releases channel, sent until the Bot confirms it (POST …/release-posts). A running post whose
+	// tag the verified feed does not list has an empty title and body.
+	BotEventRelease uint64 = 12
 )
 
 // BotEventPayload is op 65 bot_event's `[kind, payload]` (Bot v2 task 12).

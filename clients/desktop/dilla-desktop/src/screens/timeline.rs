@@ -894,19 +894,7 @@ fn row_text(
 
 /// The body as a screen reader reads it: the text with each mention as its pill's label (`@name`), code as written.
 pub fn spoken_body(parts: &[Body]) -> String {
-    fn walk(parts: &[Body], out: &mut String) {
-        for p in parts {
-            match p {
-                Body::Text(s) | Body::Code(s) | Body::CodeBlock { text: s, .. } => out.push_str(s),
-                Body::Link { href } => out.push_str(href),
-                Body::Mention(pill) => out.push_str(&pill.label),
-                Body::Strong(c) | Body::Em(c) | Body::Strike(c) | Body::Quote(c) => walk(c, out),
-            }
-        }
-    }
-    let mut out = String::new();
-    walk(parts, &mut out);
-    out
+    body::spoken(parts)
 }
 
 /// A message row's accessible name: MessageRow.tsx labels the `<article>` by its head (the author and the time), then

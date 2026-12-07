@@ -226,6 +226,13 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			// Final review I1: a part PUT again under a later claim, and a lapsed claim's parts.
 			"RenewHistoryBlobRef", "ListLapsedHistoryBlobRefs", "HistoryBlobRefLapsed",
 		}},
+		// 00062_releases.sql: the releases channel setting and its exactly-once posts.
+		{"Releases", reflect.TypeOf((*store.Releases)(nil)).Elem(), []string{
+			"GetCommunityReleases", "ListEnabledReleaseCommunities", "ListPendingReleasePosts",
+			"MarkReleasePosted", "PutCommunityReleases", "PutReleasePost",
+			// Ruling R11: a post the Bot gave up is retired, and doctor counts those.
+			"CountGivenUpReleasePosts", "MarkReleaseGivenUp",
+		}},
 		{"ManualWarningActions", reflect.TypeOf((*store.ManualWarningActions)(nil)).Elem(), []string{
 			"GetManualWarningAction", "PutManualWarningAction",
 		}},
@@ -413,6 +420,8 @@ func TestRepositoryEmbedsOnlyThe1aSubInterfaces(t *testing.T) {
 		reflect.TypeOf((*store.VoiceModeration)(nil)).Elem(),
 		// Part C wave 4 task 20: 00061_history_requests.sql.
 		reflect.TypeOf((*store.HistoryRequests)(nil)).Elem(),
+		// 00062_releases.sql.
+		reflect.TypeOf((*store.Releases)(nil)).Elem(),
 	} {
 		for i := range embedded.NumMethod() {
 			want = append(want, embedded.Method(i).Name)
@@ -478,6 +487,9 @@ func TestDeferredRowTypesAreDeclared(t *testing.T) {
 		// Part C wave 4 task 20: 00061_history_requests.sql.
 		"HistoryRequestRow": store.HistoryRequestRow{},
 		"HistoryShareUsage": store.HistoryShareUsage{},
+		// 00062_releases.sql.
+		"CommunityReleasesRow": store.CommunityReleasesRow{},
+		"ReleasePostRow":       store.ReleasePostRow{},
 	}
 	for name, v := range rows {
 		if k := reflect.TypeOf(v).Kind(); k != reflect.Struct {

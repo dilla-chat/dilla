@@ -16,9 +16,11 @@ import (
 	"github.com/dilla-chat/dilla/internal/api"
 	"github.com/dilla-chat/dilla/internal/auth"
 	"github.com/dilla-chat/dilla/internal/cborx"
+	"github.com/dilla-chat/dilla/internal/config"
 	"github.com/dilla-chat/dilla/internal/gateway"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
+	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
 )
 
@@ -150,13 +152,21 @@ func newCatalogFixture(t *testing.T) *catalogFixture {
 // newCatalogFixtureOn is newCatalogFixture over a caller-owned repository, with one more Deps hook.
 func newCatalogFixtureOn(t *testing.T, repo store.Repository, wire func(*api.Deps)) *catalogFixture {
 	t.Helper()
+	return newCatalogFixtureMounted(t, repo, nil, wire, nil)
+}
+
+// newCatalogFixtureMounted is newCatalogFixtureOn with a configuration hook and more routes mounted on
+// the mux (the releases tests mount the channel and role routes dillad mounts outside api.Register).
+func newCatalogFixtureMounted(t *testing.T, repo store.Repository, tune func(*config.Config), wire func(*api.Deps),
+	mount func(*server.Mux, api.Deps)) *catalogFixture {
+	t.Helper()
 	f := &catalogFixture{
 		gw:     &catalogGateway{connected: map[id.ID]bool{}, frames: map[id.ID][]gateway.Frame{}},
 		pusher: api.NewBotCatalogPusher(),
 		events: &channelEvents{},
 		lists:  &catalogLists{entries: map[id.ID][]mlswasi.DeviceListEntry{}},
 	}
-	f.h, f.deps = newTestAPIFullWithRepo(t, repo, nil, func(d *api.Deps) {
+	h, deps := newTestAPIFullWithRepoAndMount(t, repo, tune, func(d *api.Deps) {
 		d.DeviceLists = f.lists
 		d.BotCatalogGateway = f.gw
 		d.BotCatalogPushes = f.pusher
@@ -164,7 +174,8 @@ func newCatalogFixtureOn(t *testing.T, repo store.Repository, wire func(*api.Dep
 		if wire != nil {
 			wire(d)
 		}
-	})
+	}, mount)
+	f.h, f.deps = viaSocket(t, h, deps), deps
 	ctx := context.Background()
 	now := f.deps.Clock.Now().Unix()
 	f.owner, _, _, f.ownerTok = seedKeyedSession(t, f.deps)

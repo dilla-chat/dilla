@@ -232,6 +232,28 @@ pub fn run_envelope() -> SuiteReport {
             hex(&env.commitment().unwrap_or_default()),
         ));
     }
+    // protocol/04 § Envelope limits, the sender rule: `[sender_kind, type, body_len, accepted]`.
+    for row in doc["sender_limits"].as_array().unwrap_or(&Vec::new()) {
+        let field = |i: usize| row[i].as_u64().unwrap_or(u64::MAX);
+        let (kind, ty, len) = (field(0), field(1), field(2));
+        let actual = match (kind, EnvelopeType::from_u64(ty), usize::try_from(len)) {
+            (0 | 1, Ok(ty), Ok(len)) => {
+                let kind = if kind == 1 {
+                    crate::identity::Kind::Bot
+                } else {
+                    crate::identity::Kind::User
+                };
+                u64::from(crate::envelope::sender_allows(ty, len, kind)).to_string()
+            }
+            _ => "malformed".to_owned(),
+        };
+        cases.push(CaseReport::compare(
+            format!("sender limit: kind {kind} type {ty} {len} bytes"),
+            "accepted",
+            expect_int(&row[3]),
+            actual,
+        ));
+    }
     SuiteReport {
         name: "envelope",
         cases,
@@ -853,9 +875,9 @@ pub fn run_rejects() -> SuiteReport {
     }
 
     let mut over_limit = env.clone();
-    over_limit.body = "a".repeat(crate::envelope::MAX_BODY_LONG + 1);
+    over_limit.body = "a".repeat(crate::envelope::MAX_BODY_BOT + 1);
     cases.push(CaseReport::compare(
-        "envelope body over 4000 bytes",
+        "envelope body over 16000 bytes",
         "validate",
         "rejected",
         if over_limit.validate().is_err() {

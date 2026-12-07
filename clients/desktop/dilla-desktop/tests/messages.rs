@@ -274,6 +274,29 @@ mod driven {
         .unwrap_or_else(|e| panic!("messages/webhook-post differs from its golden shot: {e}"));
     }
 
+    /// A GPUI-only reference (`native/messages-release-post`, the docs' release post): the Bot's post of a release's notes
+    /// (`docs/deploy/releases/v0.1.0-gpui14.md`) drawn with its headings, lists and code in the message column.
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn parity_messages_release_post() {
+        dilla_parity::screen::assert_native_screen(
+            &fixture("release-post"),
+            "messages-release-post",
+            |app| {
+                // The log opens at its newest message. Scrolled to the top of the post and then 700 px down, the shot
+                // opens mid-paragraph, in the paragraph above the "Before you upgrade" list, and shows the list's items
+                // (some wrapped onto a line that starts with a code span).
+                app.scroll("message-log", 100_000.0);
+                app.scroll("message-log", -700.0);
+                app.wait_idle();
+            },
+        )
+        .unwrap_or_else(|e| panic!("messages/release-post differs from its golden shot: {e}"));
+    }
+
     /// A GPUI-only reference (`native/messages-new-divider`): the channel opened with its read marker after Mira's third
     /// message, so the accent "NEW MESSAGES" rule sits above Björn's, the first of someone else's after it (Ada's own message
     /// at 4 does not open it).

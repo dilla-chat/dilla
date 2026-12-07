@@ -745,6 +745,8 @@ fn open_creates_app_schema_v13_and_reopens_idempotently() {
             "app_authority",
             "app_authority_known",
             "app_authority_mentionable",
+            "app_awaiting_kind",
+            "app_awaiting_kind_by_user",
             "app_blocked_users",
             "app_bot_event_state",
             "app_bot_events",

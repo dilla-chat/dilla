@@ -16,9 +16,9 @@ use ed25519_dalek::{Signature, VerifyingKey};
 
 mod client_support;
 use client_support::{
-    Core, GROUP as MLS_GROUP, Instance, NOW, RawPeer, Relay, activity, alice_and_bob_trusted, code,
-    enrolled_core, fold_envelope, ingest_list_body, list_of, ready_core, ready_core_with_key,
-    sec_entry, sec_ingest, sec_next,
+    Core, GROUP as MLS_GROUP, INSTANCE, INSTANCE_SIGNER_PUB, Instance, NOW, RawPeer, Relay,
+    account_kind_attestation, activity, alice_and_bob_trusted, code, enrolled_core, fold_envelope,
+    ingest_list_body, list_of, ready_core, ready_core_with_key, sec_entry, sec_ingest, sec_next,
 };
 
 /// SHA-256 of the staged manifest's stored bytes: what a client hashes over the object it PUT.
@@ -2456,4 +2456,171 @@ fn a_live_row_replacing_a_shared_copy_during_the_upload_is_archived() {
     w.chunk(&mut alice);
     let row = held_row(&alice, &MLS_GROUP, seq).expect("row");
     assert_eq!((row.status, row.provenance, row.archived), (0, 0, 1));
+}
+
+// ---- Releases channel (Task 12, protocol/04 § Envelope limits) ----
+//
+// A restored entry carries no credential, so a type-0 body over 4 000 bytes is shown only from an
+// account the instance attests as a Bot. Without an attestation the entry waits, never shown,
+// until the sender's kind is known: then it is restored (a Bot) or dropped (anyone else).
+
+/// The restoring device with the instance key pinned, as an enrolled device pins it from its
+/// authenticated session, and `posts` restored from one chunk: `(import outcome, device)`.
+fn restored_from(posts: &[(u64, &str)], attest: Option<u8>) -> (Outcome, Core) {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    for (seq, body) in posts {
+        let post = env(*seq as u8, EnvelopeType::Message, None, body);
+        put_message(&a, &GROUP, *seq, (PEER, PEER_DEVICE), &post, 0, None);
+    }
+    let mut w = Writer::new();
+    let (stored, blob) = w.chunk(&mut a);
+    let mut b = restorer(&a, &rk, &w);
+    b.core
+        .instance_signer_key_pin(&INSTANCE, &INSTANCE_SIGNER_PUB)
+        .expect("pinned");
+    if let Some(kind) = attest {
+        attest_peer(&mut b, kind);
+    }
+    (import(&mut b, &stored, &blob), b)
+}
+
+fn attest_peer(b: &mut Core, kind: u8) {
+    b.core
+        .account_kind_ingest(&PEER, &account_kind_attestation(&PEER, kind))
+        .expect("attested");
+}
+
+/// Entries waiting for their sender's attested kind.
+fn awaiting(core: &Core) -> i64 {
+    core.probe
+        .lock()
+        .expect("lock")
+        .query_row("SELECT COUNT(*) FROM app_awaiting_kind", [], |r| r.get(0))
+        .expect("count")
+}
+
+#[test]
+fn a_restored_bot_post_waits_for_the_attestation_then_shows() {
+    let long = "a".repeat(16_000);
+    let (outcome, mut b) = restored_from(&[(1, "short comet"), (2, &long)], None);
+    assert_eq!(
+        outcome,
+        (1, 1, 0, None),
+        "the long post is not restored yet"
+    );
+    assert_eq!(
+        held_row(&b, &GROUP, 2),
+        None,
+        "never shown while unattested"
+    );
+    assert_eq!(awaiting(&b), 1, "it waits for its sender's kind");
+    attest_peer(&mut b, 1);
+    let row = held_row(&b, &GROUP, 2).expect("restored once attested");
+    assert_eq!(
+        (row.status, row.body.as_str(), row.provenance, row.archived),
+        (0, long.as_str(), 1, 1)
+    );
+    assert_eq!(awaiting(&b), 0);
+}
+
+#[test]
+fn a_restored_long_post_from_an_attested_member_is_dropped() {
+    let long = "a".repeat(4_001);
+    let (outcome, b) = restored_from(&[(1, "short comet"), (2, &long)], Some(0));
+    assert_eq!(outcome, (1, 1, 0, None));
+    assert_eq!(held_row(&b, &GROUP, 2), None, "never stored");
+    assert_eq!(awaiting(&b), 0, "refused for good, nothing waits");
+
+    // Unattested at the restore, then attested as a person: it waited, and is dropped for good.
+    let (outcome, mut b) = restored_from(&[(1, "short comet"), (2, &long)], None);
+    assert_eq!(outcome, (1, 1, 0, None));
+    assert_eq!(awaiting(&b), 1);
+    attest_peer(&mut b, 0);
+    assert_eq!(held_row(&b, &GROUP, 2), None, "never shown");
+    assert_eq!(awaiting(&b), 0, "dropped once the kind is known");
+}
+
+/// The Bot's long post, attested as the Bot's at the restoring device, is restored at once.
+#[test]
+fn a_restored_entry_of_16000_from_the_bot_is_imported() {
+    let long = "a".repeat(16_000);
+    let (outcome, b) = restored_from(&[(1, &long)], Some(1));
+    assert_eq!(outcome, (1, 0, 0, None));
+    assert_eq!(held_row(&b, &GROUP, 1).expect("restored").body, long);
+    assert_eq!(awaiting(&b), 0);
+}
+
+/// Fix round 2 (R1): a removal takes the waiting copy of its seq with it, as it takes the held
+/// evidence (`app_pending_history`): nothing decrypted outlives a moderator's removal.
+#[test]
+fn a_removal_clears_a_waiting_restored_post() {
+    let (_instance, mut relay, mut alice, mut bob) = alice_and_bob_trusted();
+    let (_, seq) = bob.send(&mut relay, &MLS_GROUP, "live comet", NOW + 1);
+    let mut w = Writer::new();
+    let long = "a".repeat(16_000);
+    assert_eq!(
+        archive_into(&mut alice, &mut w, seq, (bob.user, bob.device), &long),
+        (0, 1, 0, None),
+        "waiting, counted as skipped"
+    );
+    assert_eq!(awaiting(&alice), 1);
+    let entry = signed_removal(&mut bob, 1, seq);
+    assert_eq!(
+        alice
+            .core
+            .ingest_removals(&MLS_GROUP, &[entry])
+            .expect("remove"),
+        1
+    );
+    assert_eq!(awaiting(&alice), 0, "the removal took the waiting copy");
+}
+
+/// Fix round 3 (N1): "Delete wins" reaches a copy still waiting for its sender's kind. A
+/// deletion the server reports (op 21) between the wait and the attestation leaves nothing to
+/// release.
+#[test]
+fn a_post_deleted_while_it_waits_is_never_shown() {
+    let long = "a".repeat(16_000);
+    let (outcome, mut b) = restored_from(&[(1, "short comet"), (2, &long)], None);
+    assert_eq!(outcome, (1, 1, 0, None));
+    assert_eq!(awaiting(&b), 1);
+    b.core.message_deleted(&GROUP, 2).expect("op 21");
+    attest_peer(&mut b, 1);
+    let row = held_row(&b, &GROUP, 2);
+    assert!(
+        row.as_ref()
+            .is_none_or(|r| r.status == 2 && r.body.is_empty()),
+        "never shown"
+    );
+    assert_eq!(awaiting(&b), 0);
+}
+
+/// Fix round 3 (N1): the same through catch-up, which serves the deleted row.
+#[test]
+fn a_post_deleted_while_it_waits_is_never_shown_after_catch_up() {
+    let (_instance, mut relay, mut alice, mut bob) = alice_and_raw_bob(true);
+    let seq = bob.send(&mut relay, "live comet");
+    relay.delete_message(seq);
+    let mut w = Writer::new();
+    let long = "a".repeat(16_000);
+    let pair = (bob.user, bob.device);
+    assert_eq!(
+        archive_into(&mut alice, &mut w, seq, pair, &long),
+        (0, 1, 0, None),
+        "waiting"
+    );
+    assert_eq!(awaiting(&alice), 1);
+    alice.sync(&relay);
+    alice
+        .core
+        .account_kind_ingest(&bob.user, &account_kind_attestation(&bob.user, 1))
+        .expect("attested");
+    let row = held_row(&alice, &MLS_GROUP, seq);
+    assert!(
+        row.as_ref()
+            .is_none_or(|r| r.status == 2 && r.body.is_empty()),
+        "never shown"
+    );
+    assert_eq!(awaiting(&alice), 0);
 }

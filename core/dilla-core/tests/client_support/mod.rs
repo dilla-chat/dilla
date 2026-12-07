@@ -320,6 +320,8 @@ pub struct TimelineRow {
     pub edited_seq: u64,
     pub reply: Option<Reply>,
     pub reactions: Vec<(String, u64, u64)>,
+    /// The (at most three) reactors of each entry of `reactions`, in the wire's order.
+    pub reactors: Vec<Vec<[u8; 16]>>,
     pub pinned: u64,
     pub attachments: Vec<AttachmentSummary>,
     pub mention: u64,
@@ -384,12 +386,19 @@ pub fn decode_timeline_row(
             };
             let k = d.array_len()?;
             let mut reactions = Vec::with_capacity(k);
+            let mut reactors = Vec::with_capacity(k);
             for _ in 0..k {
-                d.array(3)?;
+                d.array(4)?;
                 let emoji = d.text()?.to_owned();
                 let count = d.uint()?;
                 let mine = d.uint()?;
+                let n = d.array_len()?;
+                let mut who = Vec::with_capacity(n);
+                for _ in 0..n {
+                    who.push(d.bytes_exact::<16>()?);
+                }
                 reactions.push((emoji, count, mine));
+                reactors.push(who);
             }
             let pinned = d.uint()?;
             let k = d.array_len()?;
@@ -438,6 +447,7 @@ pub fn decode_timeline_row(
                 edited_seq,
                 reply,
                 reactions,
+                reactors,
                 pinned,
                 attachments,
                 mention,
@@ -836,6 +846,21 @@ pub fn ready_core(user: u8, username: &str) -> Core {
         user: [user; 16],
         device: device.expect("a device id in phase 2"),
     }
+}
+
+/// The instance's account-kind attestation that `user`'s account is of `kind` (0 a person, 1 a
+/// Bot), signed with the key `INSTANCE_SIGNER_PUB` names, for `ClientCore::account_kind_ingest`.
+pub fn account_kind_attestation(user: &[u8; 16], kind: u8) -> Vec<u8> {
+    use ed25519_dalek::Signer;
+    let key = ed25519_dalek::SigningKey::from_bytes(&[0x41; 32]);
+    assert_eq!(key.verifying_key().to_bytes(), INSTANCE_SIGNER_PUB);
+    let message = dilla_core::identity::account_kind_message(&INSTANCE, user, kind);
+    dilla_core::identity::AccountKindAttestation {
+        key_id: [0x53; 16],
+        kind,
+        signature: key.sign(&message).to_bytes(),
+    }
+    .encode()
 }
 
 impl Core {
@@ -1877,8 +1902,18 @@ impl RawPeer {
         Self::new_with_keys(user, device, user, user.wrapping_add(0x40))
     }
 
+    /// A native-tier device whose credential claims `Kind::Bot`: the claim alone, which the
+    /// instance's account-kind attestation (`account_kind_attestation`) may or may not back.
+    pub fn new_bot(user: u8, device: u8) -> Self {
+        Self::new_with_kind(user, device, user, user.wrapping_add(0x40), Kind::Bot)
+    }
+
     /// A new real MLS device for the same user with rotated identity keys.
     pub fn new_with_keys(user: u8, device: u8, umk_seed: u8, ssk_seed: u8) -> Self {
+        Self::new_with_kind(user, device, umk_seed, ssk_seed, Kind::User)
+    }
+
+    fn new_with_kind(user: u8, device: u8, umk_seed: u8, ssk_seed: u8, kind: Kind) -> Self {
         let umk = UmkSigner::from_bytes(&[umk_seed; 32]);
         let ssk = SskSigner::from_bytes(&[ssk_seed; 32]);
         let signer = SignatureKeyPair::new(CIPHERSUITE.signature_algorithm()).expect("keygen");
@@ -1888,7 +1923,7 @@ impl RawPeer {
             umk_pub: umk.public(),
             user_id: UserId::from_bytes([user; 16]),
             device_id: DeviceId::from_bytes([device; 16]),
-            kind: Kind::User,
+            kind,
             tier: Tier::Native,
             signer_tier: SignerTier::Native,
             ssk_pub: ssk.public(),
@@ -1896,7 +1931,7 @@ impl RawPeer {
             sig_ssk_dev: ssk.sign_device(
                 &DeviceId::from_bytes([device; 16]),
                 &dsk_pub,
-                Kind::User,
+                kind,
                 Tier::Native,
                 SignerTier::Native,
             ),

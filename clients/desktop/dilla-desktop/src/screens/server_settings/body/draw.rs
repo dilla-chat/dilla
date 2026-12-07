@@ -4,11 +4,12 @@ use dilla_client::features::server_admin::{AFK_TIMEOUTS, Direction, SLOW_STEPS, 
 use dilla_client::state::Channel;
 use dilla_client::state::server_admin::GifRating;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, IntoElement, ParentElement, SharedString, Styled, Window,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, App, ClickEvent, Context, InteractiveElement as _, IntoElement, ParentElement,
+    SharedString, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use dilla_desktop_ui::IconName;
+use dilla_desktop_ui::a11y::{Accessible, Live, Role};
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::dialog::{Dialog, DialogKind};
@@ -301,6 +302,16 @@ impl Body {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let density = Density::of(window, cx);
+        // The releases name field follows the channel's name until it is edited (the read, or a rename elsewhere, moves it).
+        let base = model::releases_name_base(&self.state, self.community);
+        if base != self.releases_name_base {
+            let untouched = self.releases_name.read(cx).value().as_ref() == self.releases_name_base;
+            self.releases_name_base = base.clone();
+            if untouched {
+                self.releases_name
+                    .update(cx, |s, cx| s.set_value(base, window, cx));
+            }
+        }
         let afk = self.afk_channel();
         let all = self.channels();
         let groups = model::grouped(&all);
@@ -327,6 +338,7 @@ impl Body {
                 ))
                 .into_any_element(),
         );
+        out.push(self.releases_row(cx));
         if let Some(e) = &self.move_error {
             out.push(alert(e.clone()));
         }
@@ -414,7 +426,105 @@ impl Body {
         out.push(self.delete_dialog(cx));
         out.push(self.category_dialog(window, cx));
         out.push(self.private_dialog(cx));
+        out.push(self.releases_dialog(cx));
         out
+    }
+
+    /// The "Releases channel" setting: the switch with its name field, held with its reason when the instance cannot post
+    /// releases here. Its state is the switch's own (on or off, held or not), which a screen reader announces as it changes.
+    fn releases_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let settings = self.state.server_admin.releases.get(&self.community);
+        let on = settings.is_some_and(|s| s.enabled);
+        let reason = model::releases_reason(settings);
+        let held = settings.is_none() || reason.is_some() || self.releases_busy;
+        let hint = t(reason.unwrap_or("admin.releases.hint")).to_owned();
+        // The name is the field's accessible name only, as the Overview's is: out of sight, unless a refusal needs room.
+        let field = TextField::new(
+            "releases-name",
+            t("admin.releases.name"),
+            &self.releases_name,
+        )
+        .disabled(held);
+        let framed = div()
+            .w(layout::text_input_width())
+            .h(layout::FIELD_H)
+            .overflow_hidden()
+            .child(div().mt(layout::hidden_label_offset()).child(field));
+        let switch = crate::tracked_box(
+            "releases-switch",
+            Toggle::new("releases-toggle", t("admin.releases.label"), on)
+                .fit(Fit::Row)
+                .backdrop(color::SURFACE)
+                .disabled(held)
+                .description(hint.clone())
+                .on_change(act_bool_in(cx, |this, on, window, cx| {
+                    this.switch_releases(on, window, cx)
+                })),
+        );
+        // `role="alert"`: a refusal is read out as it arrives, and stays beside the row's own hint.
+        let refusal = self.releases_error.clone().map(|e| {
+            div()
+                .id("releases-error")
+                .a11y(Role::Alert, e.clone())
+                .live(Live::Assertive)
+                .pt(layout::INVITE_GAP)
+                .child(line(
+                    e,
+                    text::SM,
+                    dilla_desktop_ui::text::root_line_height(text::SM),
+                    color::DANGER,
+                ))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .pb(layout::SECTION_GAP)
+            .child(
+                div().flex().child(
+                    div().flex_1().min_w_0().child(
+                        SettingsRow::new("releases-row", t("admin.releases.label"))
+                            .hint(hint)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(layout::INVITE_GAP)
+                                    .child(framed)
+                                    .child(switch),
+                            ),
+                    ),
+                ),
+            )
+            .children(refusal)
+            .into_any_element()
+    }
+
+    /// The confirm before the releases channel stops: the channel stays, as a read-only channel.
+    fn releases_dialog(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let name = model::releases_name_base(&self.state, self.community);
+        ConfirmDialog::new(
+            "releases-off-dialog",
+            t("admin.releases.off.title"),
+            tf("admin.releases.off.body", &[("name", &name)]),
+            t("admin.releases.off.confirm"),
+            t("admin.releases.off.confirm"),
+            t("admin.cancel"),
+        )
+        .tone(Tone::Accent)
+        .open(self.dialogue == Dialogue::ReleasesOff)
+        .busy(self.releases_busy)
+        .error(self.dialogue_error.clone())
+        .on_confirm(act(cx, |this, window, cx| {
+            this.set_releases(false, window, cx)
+        }))
+        .on_close(act(cx, |this, _, cx| {
+            if !this.releases_busy {
+                this.dialogue = Dialogue::None;
+                this.dialogue_error = None;
+                cx.notify();
+            }
+        }))
+        .into_any_element()
     }
 
     /// The four fixed trailing slots of a row: up, down, edit, delete (the ManageList grammar). The AFK row keeps its
@@ -642,11 +752,28 @@ impl Body {
         if afk {
             body = body.child(dim(t("afk.channel.note")));
         }
-        if c.kind != 2 && !afk && access.manage_roles {
-            body = body.child(self.permissions_panel(&c, Density::of(window, cx), cx));
+        if c.kind != 2 && access.manage_roles {
+            body =
+                body.child(self.permissions_panel(&c, afk, measure, Density::of(window, cx), cx));
         }
         if let Some(e) = &self.dialogue_error {
             body = body.child(alert(e.clone()));
+        }
+        // Task 8: a draft whose Save would hide the channel from this account says so above Save, which is held.
+        let hides = self.access_hides(channel_id);
+        if hides {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(dilla_desktop_ui::text::paragraph(
+                        &tf("chperm.access.wouldHide", &[("name", &c.name)]),
+                        text::SM,
+                        dilla_desktop_ui::text::root_line_height(text::SM),
+                        color::DANGER,
+                        measure,
+                    )),
+            );
         }
         let footer_cancel = Button::new("edit-cancel", t("admin.cancel"))
             .size(ButtonSize::Dialog)
@@ -667,7 +794,7 @@ impl Body {
         )
         .variant(ButtonVariant::Accent)
         .size(ButtonSize::Dialog)
-        .disabled(self.dialogue_busy)
+        .disabled(self.dialogue_busy || hides)
         .on_click(act_click(cx, move |this, window, cx| {
             this.save_edit(channel_id, window, cx)
         }));
@@ -683,14 +810,119 @@ impl Body {
             .into_any_element()
     }
 
-    /// ChannelPermissions.tsx: the private switch, who has settings of their own here (each a disclosure over a tri-state grid
-    /// of the channel's rights, rank-gated), and the Add select. While the overwrites are unknown nothing is called public.
-    fn permissions_panel(&self, c: &Channel, density: Density, cx: &Context<Self>) -> AnyElement {
+    /// The access picker (Task 8, docs/superpowers/specs/2026-12-06-channel-access-picker-design.md): who can access the
+    /// channel as chips (the draft's, when there is one), the private hint under them for a private channel, then the
+    /// collapsed Advanced permissions. The AFK channel shows its fixed Everyone and nothing else.
+    fn access_picker(
+        &self,
+        c: &Channel,
+        inputs: &super::AccessInputs,
+        cx: &Context<Self>,
+    ) -> (AnyElement, bool) {
+        use crate::screens::access_chips::{fixed_chip, model_chip, option};
+        use dilla_client::features::channel_access::ChipTarget;
+        use dilla_client::features::server_admin::add_options;
+        use dilla_desktop_ui::components::access_picker::AccessPicker;
+
+        let id = c.id;
+        let view = self.access_drafted(id, inputs);
+        let ctx = inputs.ctx();
+        let access: Vec<_> = view
+            .access
+            .iter()
+            .map(|chip| model_chip(chip, &inputs.members, false))
+            .collect();
+        // Keyed by the channel: an Except row opened in one channel's view stays shut in the next.
+        let mut picker = AccessPicker::new(
+            SharedString::from(format!(
+                "channel-access-{}",
+                dilla_client::features::server_admin::hex_id(&id.0)
+            )),
+            tf("chperm.access.title", &[("name", &c.name)]).into(),
+            fixed_chip(view.fixed),
+        )
+        .access(access);
+        if !view.can_add {
+            return (picker.into_any_element(), false);
+        }
+        // A public or a private channel can have exceptions (spec: "crew, except muted"): the picker shows their row when
+        // there are any, and "Add exception" to open it when there are none. The AFK channel (nothing to add) returned
+        // above.
+        let except: Vec<_> = view
+            .except
+            .iter()
+            .map(|chip| model_chip(chip, &inputs.members, true))
+            .collect();
+        picker = picker.except(Some(except));
+        // One search over roles and people this account may name, never a chip already there; Everyone (to make the
+        // channel public again) after the roles, only while it is private.
+        let shown: Vec<ChipTarget> = view
+            .access
+            .iter()
+            .chain(&view.except)
+            .map(|chip| chip.target)
+            .collect();
+        let mut options = Vec::new();
+        let mut people = Vec::new();
+        for o in add_options(&[], &ctx) {
+            let target = match (o.kind, o.is_everyone) {
+                (_, true) => continue,
+                (0, _) => ChipTarget::Role(o.target),
+                _ => ChipTarget::Member(dilla_client::state::UserId(o.target)),
+            };
+            if shown.contains(&target) {
+                continue;
+            }
+            if o.kind == 0 {
+                options.push(option(target, &o.label));
+            } else {
+                people.push(option(target, &o.label));
+            }
+        }
+        if view.private {
+            options.push(option(ChipTarget::Everyone, ""));
+        }
+        options.extend(people);
+        let picker = picker
+            .options(
+                options,
+                t("chperm.access.add").into(),
+                t("chperm.access.except").into(),
+            )
+            .except_add(
+                t("chperm.access.addExcept").into(),
+                t("chperm.access.addException").into(),
+            )
+            .on_remove({
+                let view = cx.entity().downgrade();
+                move |key: &SharedString, window: &mut Window, app: &mut App| {
+                    let _ = view.update(app, |this, cx| this.access_remove(id, key, window, cx));
+                }
+            })
+            .on_add({
+                let view = cx.entity().downgrade();
+                move |key: &SharedString, except: bool, window: &mut Window, app: &mut App| {
+                    let _ =
+                        view.update(app, |this, cx| this.access_add(id, key, except, window, cx));
+                }
+            });
+        (picker.into_any_element(), view.private)
+    }
+
+    /// ChannelPermissions.tsx, with Task 8's access picker on top: the chips, then the collapsed Advanced permissions over
+    /// what had been the panel (Custom permissions: each entry a disclosure over a tri-state grid of the channel's rights
+    /// but View channel, rank-gated, and the Add select). While the overwrites are unknown nothing is called public.
+    fn permissions_panel(
+        &self,
+        c: &Channel,
+        afk: bool,
+        measure: f32,
+        density: Density,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         use dilla_client::features::server_admin::{
-            PERM_GROUPS, PermContext, Tri, add_options, channel_grid_bits, my_channel_bits,
-            perm_entries, tri_of,
+            PERM_GROUPS, Tri, add_options, channel_grid_bits, my_channel_bits, perm_entries, tri_of,
         };
-        let access = self.access();
         let id = c.id;
         // The section's `<h3>` keeps the user agent's heading (only its margin is reset, `.dw-settings-section h3`): 1.17em of
         // the section's 12px, bold, in the text colour the section inherits (`--fg-2`, layout.json's rgb(140, 147, 158)),
@@ -705,7 +937,7 @@ impl Body {
             )
             .weight(font::WEIGHT_DISPLAY)
         };
-        let (Some(everyone), true) = (access.everyone, access.overwrites_loaded) else {
+        let Some(inputs) = self.access_inputs() else {
             // The unread state is the same `.dw-settings-section` (ChannelPermissions.tsx:200): `--group-gap`.
             return div()
                 .flex()
@@ -715,50 +947,16 @@ impl Body {
                 .child(alert(t("chperm.error.unread")))
                 .into_any_element();
         };
-        let all_rows =
-            dilla_client::state::server_admin::overwrites_in(&self.state, self.community)
-                .unwrap_or_default();
-        let mine: Vec<_> = all_rows
+        let ctx = inputs.ctx();
+        let mine: Vec<_> = inputs
+            .rows
             .iter()
             .filter(|o| o.channel == c.id)
             .copied()
             .collect();
-        let roles = self
-            .state
-            .server_admin
-            .roles
-            .get(&self.community)
-            .cloned()
-            .unwrap_or_default();
-        let members = self
-            .state
-            .members
-            .get(&self.community)
-            .cloned()
-            .unwrap_or_default();
-        let community_owner = self
-            .state
-            .communities
-            .iter()
-            .find(|x| x.id == self.community)
-            .map(|x| x.owner);
-        let me = self.state.account.user_id;
-        let (Some(community_owner), Some(me)) = (community_owner, me) else {
-            return div().child(heading()).into_any_element();
-        };
-        let ctx = PermContext {
-            everyone,
-            owner: access.owner,
-            top: access.top,
-            community_owner,
-            me,
-            roles: &roles,
-            members: &members,
-        };
         let entries = perm_entries(&mine, &self.perm_added, &ctx);
         let options = add_options(&entries, &ctx);
         let my_bits = my_channel_bits(&mine, &ctx);
-        let private = dilla_client::features::server_admin::is_private(&mine, c.id, everyone);
         let label_of = |name: &str, is_everyone: bool| {
             if is_everyone {
                 t("chperm.everyone").to_owned()
@@ -773,26 +971,50 @@ impl Body {
             .flex_col()
             .gap(density.group_gap())
             .child(heading());
-        panel = panel.child(
-            SettingsRow::new("channel-private-row", t("chperm.private"))
-                .hint(t("chperm.privateHint"))
-                .child(
-                    Toggle::new("channel-private", t("chperm.private"), private)
-                        .fit(Fit::Row)
-                        .backdrop(color::SURFACE)
-                        .disabled(self.dialogue_busy)
-                        .on_change(act_bool(cx, move |this, on, cx| {
-                            this.dialogue = Dialogue::PrivateAsk(id, on);
-                            this.dialogue_error = None;
-                            cx.notify();
-                        })),
+        // Task 8: the access picker at the top, the private hint under it while the draft is private.
+        let (picker, private) = self.access_picker(c, &inputs, cx);
+        panel = panel.child(picker);
+        if private {
+            // `.d-select__hint`: `--text-sm`, `--fg-3`, wrapped at the dialog body's width.
+            panel = panel.child(div().flex().flex_col().children(
+                dilla_desktop_ui::text::paragraph(
+                    t("chperm.privateHint"),
+                    text::SM,
+                    dilla_desktop_ui::text::root_line_height(text::SM),
+                    color::FG_3,
+                    measure,
                 ),
+            ));
+        }
+        // The AFK channel accepts no overwrites: no Advanced permissions.
+        if afk {
+            return panel.into_any_element();
+        }
+        // Advanced permissions: a disclosure, closed until opened, over the grid and its Custom permissions list.
+        let open = self.perm_advanced;
+        panel = panel.child(
+            div().flex().child(crate::tracked_box(
+                "perm-advanced",
+                Button::new("perm-advanced-button", t("chperm.advanced"))
+                    .variant(ButtonVariant::Ghost)
+                    .expanded(open)
+                    .on_click(act_click(cx, |this, _, cx| {
+                        this.perm_advanced = !this.perm_advanced;
+                        cx.notify();
+                    })),
+            )),
         );
+        if !open {
+            if let Some(e) = &self.perm_error {
+                panel = panel.child(alert(e.clone()));
+            }
+            return panel.into_any_element();
+        }
         // `h4.dw-admin-name`: the user agent's heading, bold at the section's 12px, its 1.33em block margins kept.
         panel = panel.child(
             div().my(px(f32::from(text::UI) * UA_H4_MARGIN_EM)).child(
                 line(
-                    t("chperm.who"),
+                    t("chperm.custom"),
                     text::UI,
                     dilla_desktop_ui::text::root_line_height(text::UI),
                     color::FG,
@@ -1019,10 +1241,9 @@ impl Body {
         .open(open)
         .busy(self.dialogue_busy)
         .error(self.dialogue_error.clone())
+        // Task 8: the confirm edits the picker's draft (the Everyone chip off or on); the edit view's Save writes it.
         .on_confirm(act(cx, move |this, window, cx| {
-            if let Dialogue::PrivateAsk(c, on) = this.dialogue {
-                this.set_private(c, on, window, cx);
-            }
+            this.confirm_private(window, cx)
         }))
         .on_close(act(cx, |this, _, cx| {
             if !this.dialogue_busy
@@ -1937,6 +2158,17 @@ pub(in crate::screens::server_settings) fn act_value(
     cx: &Context<Body>,
     f: impl Fn(&mut Body, &str, &mut Window, &mut Context<Body>) + 'static,
 ) -> impl Fn(&str, &mut Window, &mut App) + 'static {
+    let view = cx.entity().downgrade();
+    move |value, window, app| {
+        let _ = view.update(app, |this, cx| f(this, value, window, cx));
+    }
+}
+
+/// [`act_bool`] for a handler that needs the window.
+fn act_bool_in(
+    cx: &Context<Body>,
+    f: impl Fn(&mut Body, bool, &mut Window, &mut Context<Body>) + 'static,
+) -> impl Fn(bool, &mut Window, &mut App) + 'static {
     let view = cx.entity().downgrade();
     move |value, window, app| {
         let _ = view.update(app, |this, cx| f(this, value, window, cx));

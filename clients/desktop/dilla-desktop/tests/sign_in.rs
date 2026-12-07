@@ -261,26 +261,102 @@ fn parity_create_join() {
     parity("create/join");
 }
 
-/// Package 10b: the create-channel dialog of an owner, private on, one role ticked (Create.tsx).
-/// A GPUI reference since desktop polish 1 (Jonas 2026-11-29): the role check boxes are drawn from the design tokens.
+/// Package 10b: the create-channel dialog of an owner, private, one role added. A GPUI reference since desktop polish 1
+/// (Jonas 2026-11-29); since Task 8 the access picker's chips replace the switch and the role check boxes.
 #[test]
 fn parity_create_channel_private() {
     dilla_parity::screen::assert_native_screen(
         &fixture("create/channel-private"),
         "create-channel-private",
         |app| {
-            // The fixture's steps are not replayed: open the dialog, switch private on and tick a role.
-            app.click("channel-list-add-button");
-            app.wait_idle();
-            app.press("tab");
-            app.press("space");
-            app.wait_idle();
-            app.press("tab");
-            app.press("space");
+            // The fixture's steps are not replayed: open the dialog, make it private (the Everyone chip removed) and add
+            // Add's first option, crew.
+            make_private_and_open_add(app);
+            app.press("enter");
             app.wait_idle();
         },
     )
     .unwrap_or_else(|e| panic!("create/channel-private differs from its golden shot: {e}"));
+}
+
+/// The dialog's steps to a private channel for one person (Task 8): open it, remove the Everyone chip (Delete on the
+/// focused chip), then Add's search for "bj" and Enter.
+fn make_private_for_bjorn(app: &mut dilla_parity::Driver) {
+    make_private_and_open_add(app);
+    app.press("b");
+    app.press("j");
+    app.press("enter");
+    app.wait_idle();
+}
+
+/// The keyboard's way to the create dialog's Add with the channel made private: from the name field, Tab past the fixed
+/// chip to Everyone's, Delete; back in the name field, Tab past the fixed chip to Add, and Enter opens its search.
+fn make_private_and_open_add(app: &mut dilla_parity::Driver) {
+    app.click("channel-list-add-button");
+    app.wait_idle();
+    app.press("tab");
+    app.press("tab");
+    app.press("delete");
+    app.wait_idle();
+    app.click("create-channel-name");
+    app.press("tab");
+    app.press("tab");
+    app.press("enter");
+    app.wait_idle();
+}
+
+/// The access picker in the create-channel dialog (Task 8): Everyone removed and one person added, the chips the one create
+/// request would carry.
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
+fn parity_create_channel_access() {
+    dilla_parity::screen::assert_native_screen(
+        &fixture("create/channel-access"),
+        "create-channel-access",
+        make_private_for_bjorn,
+    )
+    .unwrap_or_else(|e| panic!("create/channel-access differs from its golden shot: {e}"));
+}
+
+/// Task 8: the create dialog's picker makes a private channel with a person: Everyone's chip goes, Björn's comes, and the
+/// draft is a private create naming him (the live create is `server_settings`' `create_private_channel_with_roles`).
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "the automation build is driven on Linux and macOS"
+)]
+fn the_create_dialog_makes_a_private_channel_with_a_person() {
+    use dilla_client::features::channel_access::ChipTarget;
+    use dilla_client::state::UserId;
+    use dilla_desktop::screens::create::flows::private_access;
+    use dilla_desktop::strings::t;
+    let mut app =
+        dilla_parity::Driver::launch_fixture(&fixture("create/channel-access"), None, &[]);
+    app.wait_idle();
+    make_private_for_bjorn(&mut app);
+    let tree = app.a11y_tree();
+    assert!(
+        tree.find("Switch", t("chperm.create.private")).is_none(),
+        "no private switch"
+    );
+    assert!(tree.find("Button", t("chperm.access.fixedChip")).is_some());
+    assert!(
+        !tree
+            .by_role("Button")
+            .any(|n| n.name().is_some_and(|n| n.starts_with("Everyone,"))),
+        "Everyone's chip is gone"
+    );
+    assert!(
+        tree.find("Button", "Björn, remove").is_some(),
+        "Björn's chip, removable"
+    );
+    let bjorn = UserId([9; 16]);
+    let access = private_access(true, &[ChipTarget::Member(bjorn)]).expect("private");
+    assert_eq!((access.roles.len(), access.members), (0, vec![bjorn]));
+    assert!(private_access(false, &[ChipTarget::Member(bjorn)]).is_none());
 }
 
 /// The sign-in's recovery-key step on a new device, "Step 3 of 4" (a GPUI-only reference, plan "Desktop docs

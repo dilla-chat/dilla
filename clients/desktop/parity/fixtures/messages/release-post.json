@@ -1,0 +1,87 @@
+{
+  "name": "messages/release-post",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "ada",
+  "route": "/c/{midgard}/{midgard/general}",
+  "clock": 1794481738,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      },
+      {
+        "id": "dillabot",
+        "display": "Dilla Bot",
+        "bot": true
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn",
+          "dillabot"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          },
+          {
+            "id": "afk",
+            "kind": "voice",
+            "name": "AFK",
+            "system": true,
+            "position": 1073741824
+          }
+        ],
+        "bot": {
+          "capabilities": [
+            "polls"
+          ],
+          "botChannels": [
+            "general"
+          ]
+        }
+      }
+    ],
+    "messages": [
+      {
+        "key": "m1",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794481730,
+        "body": "the release branch is green, tagging after lunch"
+      },
+      {
+        "key": "m2",
+        "channel": "midgard/general",
+        "sender": "dillabot",
+        "ts": 1794481730,
+        "body": "# dilla v0.1.0-gpui14\n\nWhat changes for someone who runs the server or the Bot on their own server, and what desktop alpha.14\n(`desktop-gpui-v0.2.0-alpha.14`) changes for the people who use it.\n\nThis release adds the **history backup**. Each device keeps an encrypted copy of the messages it has received on your\ninstance, and a person who signs in on a new device with their recovery key gets their history back. The server stores\nthe backup as sealed objects it cannot read.\n\n## Before you upgrade\n\nThere is no database migration. This release has no migration 00061, and the last migration is still 00060. Upgrade\n`dillad` and the Bot as usual:\n\n```sh\nsudo sh install.sh --upgrade\nsudo sh install-bot.sh --upgrade\n```\n\nThe Bot's behaviour did not change, but the shared WASI core module it carries was rebuilt from the changed core and\ndiffers byte for byte, so run both commands. `dillad` takes its own copy of the database only before a migration, and this release has none. If\nyou want a backup from just before this upgrade, take one by hand with `dillad backup` (deploy README §4).\n\n- **One new setting, optional: `backups.archive_quota_bytes_per_user`.** It bounds one person's history backup, across\n  all their devices, in bytes of what the instance stores. Unset, it is the smaller of 2 GiB (`2147483648`) and\n  `blobs.store_max_bytes`; with no store cap, that is 2 GiB. `0` turns the bound off. A value you write yourself must not\n  be larger than a set `blobs.store_max_bytes`, or `dillad` refuses to start (exit 78) and names both keys. Leaving the\n  key out never stops an upgrade from starting. The backup does not count toward `blobs.quota_bytes_per_user`, so it\n  never blocks a person's attachments. See deploy README, the storage limits table.\n- **Storage grows per person, up to the quota.** Only devices with Sync on upload. A device uploads once 1 MiB of new messages waits, or at a fixed daily time of its own once a day has passed since new messages arrived, in chunks of 64 KiB up to 4 MiB. After a person's devices have\n  kept the history of years of chat, that person's backup can reach the quota; a person with a small history uses far\n  less. Plan for `users x quota` at most. It all counts toward `blobs.store_max_bytes` when you set that. An upload that\n  would pass the quota is refused with `507 E_STORAGE_FULL`: the device then removes just enough of its own oldest\n  chunks from the backup in one write and tries once more, and otherwise stops backing up until the app is next\n  started. Chunks no manifest lists any more are swept from the instance.\n- **No migration, and nothing to run by hand.** There is no new table or column. Existing backup rows, the state\n  object and the synced settings are untouched.\n- **Server code changed.** Besides the quota, the instance now answers `507 E_STORAGE_FULL` with two extra elements\n  (`used` and `quota`) when an upload meets the archive quota. Every other `E_STORAGE_FULL` is as before.\n- **Rolling back** needs nothing by hand, with one exception: if you set `backups.archive_quota_bytes_per_user` in\n  `dilla.toml`, remove it first, because gpui13's `dillad` refuses to start on a setting it does not know. Then\n  `install.sh --upgrade --version v0.1.0-gpui13` and `install-bot.sh --upgrade --version v0.1.0-gpui13` put the previous\n  binaries back. The database, the wire, e2ee and media versions are unchanged. Archive chunks already stored stay in\n  the database and are used again when you upgrade. Which files changed in this release, and what each `.prev` rollback\n  file means, is listed in the section the release workflow appends below these notes.\n- **Older desktop apps** (alpha.13 and earlier) keep working with this server. They do not back up or restore history,\n  and they leave the stored chunks alone.\n\n## Needs you after upgrading\n\nTwo checks that need a real second machine, and that only you can run:\n\n1. Sign in on a fresh machine with your recovery key while your laptop is off. Your history appears.\n2. Remove an old device. Your history still restores on a new one.\n\n## Desktop alpha.14\n\n- **A new device brings your history back.** Sign in with your recovery key and the app shows \"Restoring your history\"\n  with a count (\"3 of 10\") once you are in. You can use the app while it restores, and the newest messages come back\n  first. Restored messages never count as unread or as a mention, and make no notification. Screen readers read\n  \"From your archive\" on restored messages; a visible marker comes later.\n- **Gaps are said once.** A piece of the backup that cannot be read or is missing is reported once, in a toast: \"Some of\n  your history couldn’t be restored.\". The rest still comes back.\n- **Deleted stays deleted.** A message you or a moderator deleted, and a removed message, is not brought back by an\n  older copy in the backup.\n- **Settings → Sync has a History backup row, shown when Sync is on.** It says \"Your messages are backed up, encrypted, so a new device can\n  restore them.\" Once your instance has told the device its limit, it adds \"{used} of {quota} used\".\n- **When it backs up.** Only a device with Sync on backs up; one signed in without the recovery key does not. It uploads\n  when 1 MiB of new messages is waiting, or at a fixed daily time of its own once a day has passed since new messages\n  arrived, and only on its regular sync check (about a minute). A quiet device can be up to a day behind.\n- Parked: the \"From your archive\" label is not drawn on screen yet (it needs a design, to be settled with the history\n  work for 1.0), and a person whose archive is full gets no message about it yet.\n\n## Protocol\n\nWire 6, e2ee 1 and media 1 do not change. [protocol 06](../../../protocol/06-backup-archive.md) § Archive and § Restore\nspecify the chunks, the manifest and the restore; [protocol 09](../../../protocol/09-http-api.md) § Backups has the quota\nand the `507` shape; [protocol 08](../../../protocol/08-threat-model.md) states what the instance sees and the known\nlimits (a revoked device reads the backup up to its revocation, and can make the manifest unreadable until a current\ndevice writes; the instance can withhold chunks, which a restore reports as gaps, or roll the manifest back within a\nbound)."
+      }
+    ]
+  },
+  "steps": [
+    {
+      "do": "settle"
+    }
+  ]
+}

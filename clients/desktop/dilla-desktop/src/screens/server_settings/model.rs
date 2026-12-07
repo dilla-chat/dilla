@@ -48,6 +48,52 @@ pub fn is_bot_channel(state: &dilla_client::state::AppState, channel: &Channel) 
         .is_some_and(|ids| ids.contains(&channel.id))
 }
 
+/// The releases channel's default name (the name field's, and the instance's own).
+pub use dilla_client::features::server_admin::RELEASES_DEFAULT_NAME;
+
+/// The name the releases field shows when untouched: the setting's channel while the viewer can see one, else the default.
+pub fn releases_name_base(
+    state: &dilla_client::state::AppState,
+    community: dilla_client::state::CommunityId,
+) -> String {
+    state
+        .server_admin
+        .releases
+        .get(&community)
+        .and_then(|r| r.channel)
+        .and_then(|id| state.channel(id))
+        .map_or_else(|| RELEASES_DEFAULT_NAME.to_owned(), |c| c.name.clone())
+}
+
+/// What the name field asks for once the setting is on: the channel the setting holds (by id, so a channel that has not
+/// reached the state yet is still renamed) and the slugged name, or `None` when there is nothing to change: the setting is
+/// off or has no channel, the name is empty, is the channel's own name, or (the channel not yet known) is the default
+/// name the instance gave it.
+pub fn releases_rename(
+    settings: Option<&dilla_client::state::server_admin::ReleasesSettings>,
+    current: Option<&str>,
+    typed: &str,
+) -> Option<(ChannelId, String)> {
+    let settings = settings.filter(|s| s.enabled)?;
+    let channel = settings.channel?;
+    let name = dilla_client::features::signup::slug_while_typing(typed);
+    let held = current.unwrap_or(RELEASES_DEFAULT_NAME);
+    (!name.is_empty() && name != held).then_some((channel, name))
+}
+
+/// Why the releases switch is held (a string key), or `None` when it can be turned. A setting not yet read holds it too,
+/// with no reason (the read is in flight).
+pub fn releases_reason(
+    settings: Option<&dilla_client::state::server_admin::ReleasesSettings>,
+) -> Option<&'static str> {
+    use dilla_client::state::server_admin::ReleasesAvailability::*;
+    match settings.map(|s| s.availability) {
+        Some(Unavailable) => Some("admin.releases.unavailable"),
+        Some(NoBot) => Some("admin.releases.noBot"),
+        Some(Available) | None => None,
+    }
+}
+
 /// registry.ts `server(..)` `visible`: a section is offered when the permissions are read and allow it.
 pub fn visible(section: ServerSection, access: &Access) -> bool {
     if !access.loaded {

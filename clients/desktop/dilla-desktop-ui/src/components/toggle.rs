@@ -31,6 +31,7 @@ pub struct Toggle {
     label: SharedString,
     checked: bool,
     hint: Option<SharedString>,
+    description: Option<SharedString>,
     disabled: bool,
     show_label: bool,
     fit: Fit,
@@ -59,6 +60,7 @@ impl Toggle {
             label: label.into(),
             checked,
             hint: None,
+            description: None,
             disabled: false,
             show_label: false,
             fit: Fit::Target,
@@ -69,6 +71,12 @@ impl Toggle {
 
     pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
         self.hint = Some(hint.into());
+        self
+    }
+
+    /// The switch's accessible description when its text is drawn elsewhere (a settings row's hint): drawn nowhere here.
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
         self
     }
 
@@ -150,7 +158,9 @@ impl RenderOnce for Toggle {
             .id(self.id.clone())
             .a11y(Role::Switch, self.label.clone())
             .toggled(on)
-            .when_some(self.hint.clone(), |s, hint| s.aria_description(hint))
+            .when_some(self.hint.clone().or(self.description.clone()), |s, hint| {
+                s.aria_description(hint)
+            })
             .flex()
             .items_center()
             .justify_center()

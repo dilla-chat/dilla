@@ -33,6 +33,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/gateway"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
+	"github.com/dilla-chat/dilla/internal/releasefeed"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
 	"github.com/dilla-chat/dilla/internal/web"
@@ -98,6 +99,11 @@ type Server struct {
 	// stopBotHealth stops the Bot health watcher, which tells members (op 54) when a Bot falls silent long enough to be
 	// offline; Shutdown calls it before the gateway the op goes through stops.
 	stopBotHealth func()
+	// stopReleases stops the releases feed poller (Task 17) and waits for its poll in flight; Shutdown calls it before
+	// the Bot feed it queues release posts for stops.
+	stopReleases func()
+	// wakeReleases makes the releases feed poller poll now, as a turn-on does (WakeReleases).
+	wakeReleases func()
 
 	// throttle and limiter are swept by the gateway's maintenance loop, whose stop function
 	// Shutdown calls before it stops the gateway.
@@ -416,8 +422,33 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	})
 	presence = api.NewPresenceService(o.Repo, gw, o.Clock, o.Log)
 	deps.Presence = presence
+	// The releases channel's posts (Task 17): what each community's Bot owes its releases channel, handed over as Bot
+	// feed kind 12 until the Bot confirms it.
+	releasePosts := api.NewReleasePosts(api.ReleasePostsOptions{Repo: o.Repo, Clock: o.Clock, Log: o.Log,
+		Notify: func(community id.ID) {
+			if botFeed != nil {
+				botFeed.ReleasesChanged(community)
+			}
+		}})
 	// Its workers outlive New's context: Shutdown stops them.
-	botFeed = api.NewBotFeed(context.WithoutCancel(ctx), api.BotFeedOptions{Repo: o.Repo, Gateway: gw, Log: o.Log, Skipped: o.Metrics.BotFeedSkip})
+	botFeed = api.NewBotFeed(context.WithoutCancel(ctx), api.BotFeedOptions{Repo: o.Repo, Gateway: gw, Log: o.Log, Skipped: o.Metrics.BotFeedSkip,
+		Releases: releasePosts})
+	// The signed releases feed is polled only while a community has the releases channel on and the Bot is enabled
+	// (P15), once at start and every 30 minutes; a turn-on or turn-off wakes it (P14). [releases] feed_url "" stops it.
+	releasesPoller := releasefeed.NewPoller(releasefeed.Options{
+		URL: o.Config.Releases.FeedURL, Clock: o.Clock, Log: o.Log,
+		Keys: o.ReleasesFeedKeys, Client: o.ReleasesFeedClient,
+		Active: func(ctx context.Context) (bool, error) {
+			if !o.Config.Bot.Enabled {
+				return false, nil
+			}
+			return releasePosts.Active(ctx)
+		},
+		OnFeed: releasePosts.FeedArrived,
+	})
+	deps.ReleasesHooks = releasePosts
+	deps.ReleasesWake = releasesPoller.Wake
+	deps.ReleasesPosted = botFeed.ReleasesChanged
 	channels, acl := deliverySeams(o)
 	// Part C wave 4 (Task 20): a commit that adds a device to a community text group raises its
 	// history request in the commit's transaction, and op 22 tells the sharers after it.
@@ -804,6 +835,22 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	s.stopIdleClose = callRoutes.StartIdleClose(api.CallRetryInterval)
 	s.stopAvatars = deps.WebhookAvatars.Start()
 	s.stopBotHealth = deps.BotHealth.Watch()
+	// Task 17: a start on a release version not yet announced queues its running post in each enabled community (a dev
+	// build queues none); then the poller fetches once and goes on every 30 minutes.
+	if err := releasePosts.Started(ctx, o.Version); err != nil {
+		o.Log.ErrorContext(ctx, "the running version's release posts could not be queued", "outcome", "started_failed")
+	}
+	pollCtx, stopPoll := context.WithCancel(context.WithoutCancel(ctx))
+	polled := make(chan struct{})
+	go func() {
+		defer close(polled)
+		releasesPoller.Run(pollCtx)
+	}()
+	s.stopReleases = func() {
+		stopPoll()
+		<-polled
+	}
+	s.wakeReleases = releasesPoller.Wake
 	return s, nil
 }
 
@@ -873,7 +920,15 @@ func (s *Server) DS() *ds.DS { return s.ds }
 func (s *Server) CallEvents() *api.CallEvents { return s.events }
 
 func (s *Server) Gateway() *gateway.Gateway { return s.gw }
-func (s *Server) Now() time.Time            { return s.o.Clock.Now() }
+
+// WakeReleases makes the releases feed poller poll now instead of at its next time, as turning the releases channel on
+// does (releasefeed.Poller.Wake). It never blocks. The test host calls it after it publishes a feed of its own.
+func (s *Server) WakeReleases() {
+	if s.wakeReleases != nil {
+		s.wakeReleases()
+	}
+}
+func (s *Server) Now() time.Time { return s.o.Clock.Now() }
 
 // DrainHooks waits until every post-answer hook the group routes started (AfterRegister and
 // AfterKeyPackages) has returned, or ctx ends. Shutdown does the same before it
@@ -1050,6 +1105,10 @@ func (s *Server) shutdown(ctx context.Context) error {
 	}
 	if perr := s.presence.Drain(ctx); perr != nil {
 		keep(fmt.Errorf("dillad: drain profile hints: %w", perr))
+	}
+	// The releases poller queues release posts and pokes the Bot feed: it stops first.
+	if s.stopReleases != nil {
+		s.stopReleases()
 	}
 	// No write path can queue Bot feed work any more; its workers stop before the store closes.
 	if s.botFeed != nil {

@@ -8,6 +8,7 @@
 //! state or epoch secret is ever archived. Envelopes, K_backup and the DSK never reach an error, a
 //! log or a `Debug` rendering.
 
+use super::account_kind::{AWAITING_RESTORED, StoredBody};
 use super::account_record::pad_for;
 use super::error::{
     E_CORE_INPUT, E_CORE_LIMIT, E_CORE_MLS, E_CORE_ROLLBACK, E_CORE_STATE, E_CORE_STORAGE,
@@ -665,7 +666,7 @@ fn restore_entries(
     for entry in entries {
         match restore_entry(c, entry)? {
             Fate::Imported => {}
-            Fate::Skipped => {
+            Fate::Skipped | Fate::Awaiting => {
                 skipped += 1;
                 continue;
             }
@@ -699,12 +700,36 @@ fn restore_entries(
     Ok([imported, skipped, unheld])
 }
 
+/// Restores the archive entries that waited for their sender's kind (`Fate::Awaiting`), in the
+/// caller's write unit, now that `account_kind_ingest` stored it: each runs `restore_entry` again,
+/// so the rank rule, the removals and the sender's signed list judge it as at the first import.
+pub(super) fn release_restored(u: &UnitScope<'_>, stored: &[Vec<u8>]) -> Result<(), ClientError> {
+    let rec = ready_record(u)?;
+    let own_list = DeviceList::decode(&rec.device_list)
+        .map_err(|_| super::identity::malformed(schema::IDENTITY))?;
+    let mut entries = Vec::with_capacity(stored.len());
+    for bytes in stored {
+        let mut d = Decoder::new(bytes);
+        if let Ok(entry) = decode_entry(&mut d)
+            && d.finish().is_ok()
+        {
+            entries.push(entry);
+        }
+    }
+    u.with_conn(|c| restore_entries(c, &rec, &own_list, &entries))?;
+    Ok(())
+}
+
 /// What became of one entry.
 enum Fate {
     /// Stored: a new row, or a shared row raised to the archive's rank.
     Imported,
+    /// Not stored yet: a body over 4 000 bytes from an account this device holds no attestation
+    /// for. It waits in `app_awaiting_kind`, unseen, and is counted as skipped.
+    Awaiting,
     /// Not stored: its channel is not the group's, a removal took its seq, its envelope does not
-    /// decode strictly, a row of equal or higher rank is held, or the held shared copy is another
+    /// decode strictly, its body is over 4 000 bytes from an account attested as not a Bot, a row
+    /// of equal or higher rank is held, or the held shared copy is another
     /// sender's or epoch's, or its commitment `C` disagrees with this envelope's.
     Skipped,
     /// Not stored: this device does not hold its group (yet); a later import may take it.
@@ -737,6 +762,38 @@ fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<Fate, St
     let Ok(env) = Envelope::decode(envelope) else {
         return Ok(Fate::Skipped);
     };
+    // protocol/04 § Envelope limits: an entry carries no credential, so a type-0 body over 4 000
+    // bytes needs the instance's attestation that its sender is a Bot. Without one yet, the entry
+    // waits unseen for it (`account_kind_ingest` settles it); another kind refuses it for good.
+    match super::account_kind::stored_body_verdict(c, env.kind, env.body.len(), sender_user)? {
+        StoredBody::Allowed => {}
+        StoredBody::Refused => return Ok(Fate::Skipped),
+        StoredBody::Unknown => {
+            let encoded = encode_entry(&EntryFields {
+                group_id: &entry.group_id,
+                channel_id: &entry.channel_id,
+                epoch: entry.epoch,
+                seq: entry.seq,
+                sender_user: Some(sender_user),
+                sender_device: &entry.sender_device,
+                recv_ts: entry.recv_ts,
+                envelope: Some(envelope),
+                provenance: u64::from(entry.provenance),
+                shared_by: entry.shared_by.as_ref(),
+            });
+            super::account_kind::await_kind(
+                c,
+                AWAITING_RESTORED,
+                &entry.group_id,
+                entry.seq,
+                sender_user,
+                &encoded,
+                None,
+                None,
+            )?;
+            return Ok(Fate::Awaiting);
+        }
+    }
     let Ok(commitment) = env.commitment() else {
         return Ok(Fate::Skipped);
     };
@@ -927,7 +984,10 @@ impl ClientCore {
     /// removals: a removed seq is never restored. A restored row is provenance 1, or
     /// keeps 2 when it was shared, and is never archived again. Restored rows are folded, never
     /// count as unread or as a mention, and are retracted when their sender's signed list refuses
-    /// the device (here, or at a later list ingest).
+    /// the device (here, or at a later list ingest). A type-0 body over 4 000 bytes from an account
+    /// this device holds no attestation for is counted as skipped but kept, unseen, until
+    /// `account_kind_ingest` learns the kind: then it is restored (a Bot) or dropped (protocol/04
+    /// § Envelope, the sender rule).
     pub fn archive_import(
         &mut self,
         stored_chunk: &[u8],

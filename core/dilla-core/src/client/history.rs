@@ -13,6 +13,7 @@
 //!
 //! Envelopes, part keys and entry contents never reach an error, a log or a `Debug` rendering.
 
+use super::account_kind::{AWAITING_SHARED, StoredBody};
 use super::archive::{
     Entry, EntryFields, RESTORED, blob16, decode_entry, encode_entry, ready_record,
 };
@@ -30,7 +31,7 @@ use crate::envelope::{
 };
 use crate::identity::{DeviceList, sha256};
 use crate::ids::MsgId;
-use crate::mls::StorageError;
+use crate::mls::{StorageError, UnitScope};
 use openmls_traits::OpenMlsProvider;
 use openmls_traits::random::OpenMlsRand;
 use rusqlite::{OptionalExtension, params, params_from_iter};
@@ -663,7 +664,11 @@ impl ClientCore {
     /// user's signed device-list history (`trust::shared_sender_listed`, fail closed). A verified
     /// entry is stored as shared history: provenance 2, `shared_by` the authenticated sharer
     /// (ruling R79; the bundle's own `shared_by` is ignored), the fingerprint's `T` as its
-    /// franking tag, never unread and never a mention, and folded.
+    /// franking tag, never unread and never a mention, and folded. The sender rule (protocol/04
+    /// § Envelope) comes last: a type-0 body over 4 000 bytes is stored only from an account the
+    /// instance attests as a Bot, dropped from one attested as anything else, and, with no
+    /// attestation held yet, kept unseen (counted as neither, its seq a gap) until
+    /// `account_kind_ingest` learns the kind.
     /// It never replaces a held row of any rank (live and restored outrank shared; a removal or
     /// deletion always wins), so an entry at a seq already held counts as neither.
     ///
@@ -1141,6 +1146,9 @@ enum Fate {
     Held,
     /// A check failed: never stored.
     Dropped,
+    /// Verified, but a body only a Bot may send from an account this device holds no
+    /// attestation for: kept unseen in `app_awaiting_kind` (counted as neither, its seq a gap).
+    Awaiting,
 }
 
 /// Judges and stores the entries in the caller's write unit, then works out each group's gaps;
@@ -1173,7 +1181,7 @@ fn import_entries(
         }
         match import_entry(c, imp, own_list, &entry)? {
             Fate::Imported => imported += 1,
-            Fate::Held => {}
+            Fate::Held | Fate::Awaiting => {}
             Fate::Dropped => dropped += 1,
         }
     }
@@ -1271,17 +1279,69 @@ fn import_entry(
     if !listed {
         return Ok(Fate::Dropped);
     }
-    // The rank rule: shared is the lowest rank, and an equal rank never replaces; a removal
-    // always wins (ruling R54).
+    // protocol/04 § Envelope limits: an entry carries no credential, so a type-0 body over 4 000
+    // bytes needs the instance's attestation that its sender is a Bot. Without one yet, the
+    // verified entry waits unseen for it (`account_kind_ingest` settles it, `release_shared`);
+    // another kind refuses it for good.
+    match super::account_kind::stored_body_verdict(c, env.kind, env.body.len(), user)? {
+        StoredBody::Allowed => store_shared(c, entry, &env, envelope, user, &print.t, imp.sharer),
+        StoredBody::Refused => Ok(Fate::Dropped),
+        StoredBody::Unknown => {
+            if seq_held(c, &entry.group_id, entry.seq)? {
+                return Ok(Fate::Held);
+            }
+            let encoded = encode_entry(&EntryFields {
+                group_id: &entry.group_id,
+                channel_id: &entry.channel_id,
+                epoch: entry.epoch,
+                seq: entry.seq,
+                sender_user: Some(user),
+                sender_device: &entry.sender_device,
+                recv_ts: entry.recv_ts,
+                envelope: Some(envelope),
+                provenance: u64::from(entry.provenance),
+                shared_by: entry.shared_by.as_ref(),
+            });
+            super::account_kind::await_kind(
+                c,
+                AWAITING_SHARED,
+                &entry.group_id,
+                entry.seq,
+                user,
+                &encoded,
+                Some(imp.sharer),
+                Some(&print.t),
+            )?;
+            Ok(Fate::Awaiting)
+        }
+    }
+}
+
+/// Whether `seq` of `group` is held: a row of any rank, or a removal (ruling R54).
+fn seq_held(c: &rusqlite::Connection, group: &[u8; 16], seq: u64) -> Result<bool, StorageError> {
     let held = c
         .query_row(
             "SELECT 1 FROM app_messages WHERE group_id = ?1 AND seq = ?2",
-            params![entry.group_id.as_slice(), entry.seq as i64],
+            params![group.as_slice(), seq as i64],
             |_| Ok(()),
         )
         .optional()?
         .is_some();
-    if held || super::removals::is_tombstoned(c, &entry.group_id, entry.seq)? {
+    Ok(held || super::removals::is_tombstoned(c, group, seq)?)
+}
+
+/// Stores one verified entry as shared history under the rank rule: shared is the lowest rank, and
+/// an equal rank never replaces; a removal always wins (ruling R54).
+fn store_shared(
+    c: &rusqlite::Connection,
+    entry: &Entry<'_>,
+    env: &Envelope,
+    envelope: &[u8],
+    user: &[u8; 16],
+    tag: &[u8; 32],
+    sharer: &[u8; 16],
+) -> Result<Fate, StorageError> {
+    if seq_held(c, &entry.group_id, entry.seq)? {
         return Ok(Fate::Held);
     }
     insert_message(
@@ -1306,7 +1366,7 @@ fn import_entry(
             body: &env.body,
             envelope: Some(envelope),
             // The instance's tag T, as its fingerprint row carries it, so the row can be reported.
-            franking_tag: &print.t,
+            franking_tag: tag,
             // History, not news: a shared row never counts as a mention.
             mention: false,
         },
@@ -1319,19 +1379,125 @@ fn import_entry(
         params![
             entry.group_id.as_slice(),
             entry.seq as i64,
-            imp.sharer.as_slice()
+            sharer.as_slice()
         ],
     )?;
     refold_insert(
         c,
         &entry.group_id,
         entry.seq,
-        &env,
+        env,
         user,
         &entry.sender_device,
         None,
     )?;
     Ok(Fate::Imported)
+}
+
+/// Settles the shared entries that waited for their sender's kind (`Fate::Awaiting`), in the
+/// caller's write unit, now that `account_kind_ingest` stored it. Every check passed at the
+/// import; those that can change while it waits run again (the group still held as its text
+/// group, the sender's device still listed), then the sender rule and the rank rule. A stored
+/// entry leaves its gap; any other is dropped.
+pub(super) fn release_shared(
+    u: &UnitScope<'_>,
+    rows: &[super::account_kind::AwaitingRow],
+) -> Result<(), ClientError> {
+    let rec = ready_record(u)?;
+    let own_list = DeviceList::decode(&rec.device_list).map_err(|_| malformed(schema::IDENTITY))?;
+    u.with_conn(|c| release_shared_rows(c, &rec.user_id, &own_list, rows))?;
+    Ok(())
+}
+
+fn release_shared_rows(
+    c: &rusqlite::Connection,
+    own_user: &[u8; 16],
+    own_list: &DeviceList,
+    rows: &[super::account_kind::AwaitingRow],
+) -> Result<(), StorageError> {
+    let mut imported = false;
+    for (_, bytes, sharer, tag) in rows {
+        let mut d = Decoder::new(bytes);
+        let Ok(entry) = decode_entry(&mut d) else {
+            continue;
+        };
+        if d.finish().is_err() {
+            continue;
+        }
+        let (Some(envelope), Some(user)) = (entry.envelope, entry.sender_user.as_ref()) else {
+            continue;
+        };
+        let (Ok(Some(sharer)), Some(Ok(tag))) = (
+            blob16(sharer.clone()),
+            tag.as_deref().map(<[u8; 32]>::try_from),
+        ) else {
+            continue;
+        };
+        let Ok(env) = Envelope::decode(envelope) else {
+            continue;
+        };
+        // The import's checks that can change while the entry waits, run again: the group is
+        // still held as the entry's text group, and the sender's device still listed (a signed
+        // list may have revoked it meanwhile). The fingerprint binding cannot change. A gone group
+        // (state 4: removed, its history kept) counts as held on purpose, as at the import.
+        let listed = if user == own_user {
+            super::trust::list_refusal(own_list, &entry.sender_device).is_none()
+        } else {
+            super::trust::shared_sender_listed(c, user, &entry.sender_device)?
+        };
+        if !listed || !held_text_group(c, &entry.group_id, &entry.channel_id)? {
+            continue;
+        }
+        let fate =
+            match super::account_kind::stored_body_verdict(c, env.kind, env.body.len(), user)? {
+                StoredBody::Allowed => {
+                    store_shared(c, &entry, &env, envelope, user, &tag, &sharer)?
+                }
+                StoredBody::Refused | StoredBody::Unknown => Fate::Dropped,
+            };
+        // Stored now, or held meanwhile (a live copy or a removal arrived): no longer a gap.
+        match fate {
+            Fate::Imported => {
+                imported = true;
+                close_gap(c, &entry.group_id, entry.seq)?;
+            }
+            Fate::Held => close_gap(c, &entry.group_id, entry.seq)?,
+            Fate::Dropped | Fate::Awaiting => {}
+        }
+    }
+    if imported {
+        schema::meta_put(c, RESTORED, &[1])?;
+    }
+    Ok(())
+}
+
+/// Takes `seq` out of `group`'s stored gaps, splitting the gap that holds it.
+fn close_gap(c: &rusqlite::Connection, group: &[u8; 16], seq: u64) -> Result<(), StorageError> {
+    let g = group.as_slice();
+    let s = seq as i64;
+    let around: Option<(i64, i64)> = c
+        .query_row(
+            "SELECT lo, hi FROM app_history_gaps WHERE group_id = ?1 AND lo <= ?2 AND hi >= ?2",
+            params![g, s],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((lo, hi)) = around else {
+        return Ok(());
+    };
+    c.execute(
+        "DELETE FROM app_history_gaps WHERE group_id = ?1 AND lo = ?2 AND hi = ?3",
+        params![g, lo, hi],
+    )?;
+    let mut put =
+        c.prepare("INSERT INTO app_history_gaps (group_id, lo, hi) VALUES (?1, ?2, ?3)")?;
+    if lo < s {
+        put.execute(params![g, lo, s - 1])?;
+    }
+    if s < hi {
+        put.execute(params![g, s + 1, hi])?;
+    }
+    Ok(())
 }
 
 /// `group`'s gaps after an import whose entries of `group` span `[lo, hi]`: each run of its

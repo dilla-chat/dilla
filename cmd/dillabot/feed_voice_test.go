@@ -81,7 +81,7 @@ func voiceBody(community, event, actor, target id.ID, action uint64, channel id.
 }
 
 // An older Bot meets a kind it does not know (as every Bot before this one meets kind 11): the feed refuses it,
-// acknowledges it and skips it, and the event behind it applies. This Bot knows kind 11; kind 12 stands in for the
+// acknowledges it and skips it, and the event behind it applies. This Bot knows kind 11; kind 13 stands in for the
 // next one.
 func TestAnUnknownFeedKindIsAcknowledgedAndSkipped(t *testing.T) {
 	if gateway.BotEventVoiceModeration != feedVoiceModeration {
@@ -93,7 +93,7 @@ func TestAnUnknownFeedKindIsAcknowledgedAndSkipped(t *testing.T) {
 	h := &recordingFeed{}
 	var d *fakeDillad
 	d = newFakeDillad(t, func(ctx context.Context, ws *websocket.Conn, _ uint64, _ bool) {
-		_ = d.sendRaw(ctx, ws, 2, botEventRaw(t, 12, []any{community, feedID(3)}))
+		_ = d.sendRaw(ctx, ws, 2, botEventRaw(t, 13, []any{community, feedID(3)}))
 		_ = d.sendRaw(ctx, ws, 3, botEventRaw(t, gateway.BotEventVoiceModeration,
 			voiceBody(community, event, feedID(4), feedID(5), 6, feedID(6), nil, 1_800_000_000)))
 		<-ctx.Done()

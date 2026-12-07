@@ -248,6 +248,15 @@ struct TipLayer {
     placement: Placement,
 }
 
+/// A layer that draws `tip` above its parent (the parent is positioned), placed as [`place`] places a tooltip: the tooltip
+/// of a control that shows without the pointer (keyboard focus).
+pub(crate) fn tip_layer(tip: impl IntoElement, placement: Placement) -> impl IntoElement {
+    TipLayer {
+        tip: Some(tip.into_any_element()),
+        placement,
+    }
+}
+
 impl IntoElement for TipLayer {
     type Element = Self;
 

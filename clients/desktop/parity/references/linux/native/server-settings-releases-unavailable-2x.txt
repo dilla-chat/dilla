@@ -1,0 +1,31 @@
+Channels
+YOU
+ESC
+Profile
+New category
+Sign-in
+Devices
+Releases channel
+releases
+Install the Bot in this server to turn this on.
+Sync
+Notifications
+No category
+Voice
+Lounge
+Keyboard
+#general
+Appearance
+Privacy
+AFK
+Diagnostics
+MIDGARD CREW
+Overview
+Roles
+Invites
+Bot
+Music
+Channels
+GIFs
+Members
+Self-service roles

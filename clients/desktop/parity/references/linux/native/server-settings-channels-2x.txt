@@ -5,28 +5,31 @@ Profile
 New category
 Sign-in
 Devices
-No category
+Releases channel
+releases
+Release posts aren’t available on this server.
 Sync
-#ship-talk
 Notifications
-#general
+No category
 Voice
+#ship-talk
 Keyboard
-AFK
+#general
 Appearance
 Privacy
-Text
+AFK
 Diagnostics
-#dev
+Text
 MIDGARD CREW
-#design
 Overview
+#dev
 Roles
-Voice
+#design
 Invites
-Lounge
 Bot
+Voice
 Music
+Lounge
 Channels
 GIFs
 Members

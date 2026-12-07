@@ -103,6 +103,7 @@ func Default() *Config {
 		Executable: "/usr/local/bin/dillabot", HelperExecutable: "/usr/local/lib/dilla/dilla-bot-core",
 		StateDir: "/var/lib/dillabot", User: "dillabot", SocketDir: "/run/dillad/bot",
 	}
+	c.Releases = Releases{FeedURL: DefaultReleasesFeedURL}
 	return c
 }
 

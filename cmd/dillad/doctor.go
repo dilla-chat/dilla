@@ -200,6 +200,7 @@ func runDoctor(args []string, stdout, stderr io.Writer) error {
 	add(doctorBlobsLeg(ctx, cfg, repo))
 	add(doctorBotLeg(cfg))
 	add(doctorBotHealthLeg(cfg))
+	add(doctorReleasesLeg(ctx, repo))
 
 	return finish()
 }
@@ -235,6 +236,36 @@ func doctorBotHealthLeg(cfg *config.Config) ops.Leg {
 	}
 	return ops.Leg{Name: name, Status: ops.Yellow, Detail: strings.Join(lines, "; "),
 		Fix: "read the Bot's lines in the service journal (journalctl -u dilla); stage and error_class name the failing step"}
+}
+
+// givenUpReleasePosts is the count doctorReleasesLeg reads (store.Releases).
+type givenUpReleasePosts interface {
+	CountGivenUpReleasePosts(ctx context.Context) (int64, error)
+}
+
+// doctorReleasesLeg counts the release posts the Bot gave up (ruling R11): each could never be sent (every attempt
+// was closed, or its receipt was unknown after a restore), so that release is missing from a releases channel. Yellow,
+// not red: it is not a fault of the server, and a container health check on doctor --quiet must not restart dillad
+// for it.
+func doctorReleasesLeg(ctx context.Context, repo givenUpReleasePosts) ops.Leg {
+	const name = "release_posts"
+	if repo == nil {
+		return ops.Leg{Name: name, Status: ops.Yellow, Detail: "skipped: the database did not open"}
+	}
+	n, err := repo.CountGivenUpReleasePosts(ctx)
+	switch {
+	case err != nil:
+		return ops.Leg{Name: name, Status: ops.Yellow, Detail: err.Error()}
+	case n == 0:
+		return ops.Leg{Name: name, Status: ops.Green, Detail: "no release post was given up"}
+	}
+	noun := "release posts were"
+	if n == 1 {
+		noun = "release post was"
+	}
+	return ops.Leg{Name: name, Status: ops.Yellow,
+		Detail: fmt.Sprintf("%d %s given up by the Bot and will not appear in a releases channel", n, noun),
+		Fix:    "read the Bot's \"bot release post given up\" lines in the service journal (journalctl -u dilla)"}
 }
 
 // doctorCertificateLeg looks at the certificate certmagic holds on disk. It

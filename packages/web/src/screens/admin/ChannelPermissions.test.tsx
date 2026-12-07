@@ -63,7 +63,7 @@ describe('the channel permissions section', () => {
     expect(toggle()).toHaveAttribute('aria-checked', 'false');
     await user.click(toggle());
     const dialog = screen.getByRole('dialog', { name: 'Make #lobby private?' });
-    expect(dialog).toHaveTextContent('People who are not given access leave the channel now.');
+    expect(dialog).toHaveTextContent('When you save, people who are not given access leave the channel.');
     await user.click(within(dialog).getByRole('button', { name: 'Make private' }));
     await waitFor(() => expect(fake.callsOf('setChannelPrivate')).toEqual([{ m: 'setChannelPrivate', channelId: CH, private: true }]));
     await waitFor(() => expect(toggle()).toHaveAttribute('aria-checked', 'true'));
@@ -73,7 +73,7 @@ describe('the channel permissions section', () => {
     expect(toggle()).toHaveAttribute('aria-checked', 'true');
     await user.click(toggle());
     const dialog = screen.getByRole('dialog', { name: 'Open #lobby to everyone?' });
-    expect(dialog).toHaveTextContent('Everyone in Midgard joins the channel.');
+    expect(dialog).toHaveTextContent('When you save, everyone in Midgard joins the channel.');
     await user.click(within(dialog).getByRole('button', { name: 'Open to everyone' }));
     await waitFor(() => expect(fake.callsOf('setChannelPrivate')).toEqual([{ m: 'setChannelPrivate', channelId: CH, private: false }]));
   });

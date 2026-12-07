@@ -3,6 +3,14 @@
 # succeeds, this workflow builds and notarizes the macOS app, builds the Windows installer, signs the update feed over
 # every asset, attaches the new files to the draft, publishes it and deploys the feed to Pages.
 #
+# It also signs the releases feed (releases channel plan, Task 13): releases.json, the newest 20 published server
+# (v*) and desktop (desktop-gpui-v*) releases with their notes, which dillad polls so the Bot can post them
+# (scripts/releases-feed.mjs). It is re-signed in two ways:
+#   - after a desktop release is published (releases-sign needs publish: a draft is never listed);
+#   - releases only: release.yml dispatches this workflow on main with releases_only=true after it publishes a server
+#     release. Then only releases-gate, releases-sign and feed run; the gate is skipped, and every build job with it.
+#     releases-gate admits only a dispatch of main's file on main (C10), so the key never signs a branch's code.
+#
 # Why a separate workflow: a tag run uses the workflow file at the tagged commit, which anyone who can push a tag can
 # edit. GitHub always runs main's copy of a workflow_run workflow, so only main's code ever enters the desktop-release
 # environment (deployment policy: main only). The triggering run is an untrusted hint; the gate re-derives the tag, its
@@ -10,7 +18,8 @@
 #
 # Secrets (Review Focus 3): each is named in exactly one step's env, in a job that enters `environment: desktop-release`:
 #   build-mac  "Package, sign and notarize ..."  CSC_LINK, CSC_KEY_PASSWORD, APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER
-#   sign       "Sign the feed ..."              DESKTOP_METADATA_KEY_A
+#   sign            "Sign the feed ..."              DESKTOP_METADATA_KEY_A
+#   releases-sign   "Sign the releases feed ..."     DESKTOP_METADATA_KEY_A
 # DESKTOP_METADATA_KEY_A lives in the environment; the Apple and certificate secrets are repository secrets today (as
 # beta.5 left them) and work the same if they move into the environment. Pinned by scripts/check-ci-workflow.mjs
 # (checkDesktopGpuiSignWorkflow).
@@ -25,20 +34,34 @@
 #   sign       desktop-release: the signed feed over all eight assets (scripts/desktop-gpui-feed.mjs)
 #   publish    attaches the macOS and Windows files to the draft, completes SHA256SUMS, re-downloads and checks every
 #              file against it and the signed feed, then takes the release out of draft
-#   feed       github-pages: the Pages site keeping beta.5's beta/ files byte for byte plus gpui-alpha/
-#              (scripts/desktop-gpui-pages.mjs), then the live site is checked
+#   releases-gate   releases only: a first-attempt dispatch of main's file on main, with releases_only=true
+#   releases-sign   desktop-release: after publish (never on the dry run), or after releases-gate: a keyless step
+#              vets the published releases through the API (made by github-actions[bot], commit on main, green release
+#              run), then a network-free step signs releases.json over them (scripts/releases-feed.mjs)
+#   feed       github-pages: the Pages site keeping beta.5's beta/ files byte for byte plus gpui-alpha/ (on releases only,
+#              the live gpui-alpha/ files byte for byte) and releases/ (scripts/desktop-gpui-pages.mjs), then the live
+#              site is checked
 # No AUR job: the recipe is a release asset only (D4).
 #
-# Only the first attempt runs (every job but feed refuses a re-run: a partial re-run would reuse the gate's outputs
-# without re-running it). Recovery and the dry-run tag desktop-gpui-v0.0.0-alpha.0 (D9: everything but the publish
-# step and the feed job) are in clients/desktop/RELEASING.md.
+# Only the first attempt runs (every job but releases-sign and feed refuses a re-run: a partial re-run would reuse the
+# gate's outputs without re-running it; releases-sign re-derives everything from the API). Recovery and the dry-run tag
+# desktop-gpui-v0.0.0-alpha.0 (D9: everything but the publish step and the feed job) are in
+# clients/desktop/RELEASING.md. A releases-only run is recovered by dispatching it again.
 name: desktop gpui sign
 on:
   workflow_run:
     workflows: ['desktop gpui release']
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      releases_only:
+        description: re-sign and deploy the releases feed only (beta/ and gpui-alpha/ are kept byte for byte)
+        required: true
+        type: boolean
+        default: true
 # No workflow concurrency group: GitHub keeps one pending run per group and silently cancels it when a third arrives.
-# Every run starts, and the gate fails loudly while another run of this workflow is queued or in progress.
+# Every run starts, and the gate fails loudly while another desktop run of this workflow is queued or in progress
+# (a releases-only run does not count: it releases nothing, and its feed job shares the feed group below).
 permissions: {}
 jobs:
   gate:
@@ -421,13 +444,71 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release edit "$TAG" --draft=false
 
+  # Releases only: main's file, dispatched on main (C10). The input reaches the shell through env only.
+  releases-gate:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: First attempt only
+        run: test "$GITHUB_RUN_ATTEMPT" = 1
+      - name: Releases only, main's workflow file on main
+        env:
+          RELEASES_ONLY: ${{ inputs.releases_only }}
+        run: |
+          test "$RELEASES_ONLY" = true
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/desktop-gpui-sign.yml@refs/heads/main"
+
+  # One job in both modes (P25): on a desktop release it follows publish, so the release it lists is public; on releases
+  # only it follows releases-gate. It reads the published releases from the API with a read-only token.
+  releases-sign:
+    needs: [gate, publish, releases-gate]
+    if: ${{ !cancelled() && ((needs.publish.result == 'success' && needs.gate.outputs.dry_run == 'false') || needs.releases-gate.result == 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: desktop-release
+    permissions:
+      contents: read
+    # No first-attempt rule: this job reuses no gate output but dry_run and re-derives the list from the API, so
+    # "Re-run failed jobs" recovers it (and feed after it) when it failed after publish (clients/desktop/RELEASING.md).
+    steps:
+      # main's code: the default checkout of a workflow_run, and of a dispatch releases-gate held to main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      # Keyless: lists only releases made by a release workflow, from a commit on main, whose run succeeded.
+      - name: Vet the published releases (no key)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/releases-feed.mjs fetch "$RUNNER_TEMP/releases-list.json"
+      # No network: signs the vetted list only.
+      - name: Sign the releases feed (the only step in this job with DESKTOP_METADATA_KEY_A)
+        env:
+          DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_A }}
+        run: node scripts/releases-feed.mjs build "$RUNNER_TEMP/releases-list.json" "$RUNNER_TEMP/releases"
+      - name: The signed releases feed verifies
+        run: node scripts/releases-feed.mjs verify "$RUNNER_TEMP/releases/releases.json" "$RUNNER_TEMP/releases/releases.json.sig"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: releases-signed-feed
+          path: ${{ runner.temp }}/releases
+          if-no-files-found: error
+          retention-days: 3
+
   feed:
-    needs: [gate, sign, publish]
-    if: needs.gate.outputs.dry_run == 'false'
+    needs: [gate, releases-sign]
+    if: ${{ !cancelled() && needs.releases-sign.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: github-pages
-    # Pages deploys never overlap (beta.5's feed job used the same group).
+    # Pages deploys never overlap (beta.5's feed job used the same group). A newly queued feed job cancels the pending
+    # one, so the last step checks the deploy against the API and fails loudly when a feed was dropped.
     concurrency:
       group: desktop-release-feed
       cancel-in-progress: false
@@ -445,23 +526,42 @@ jobs:
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
+      # A desktop release (workflow_run) deploys its new gpui-alpha/; releases only (workflow_dispatch) keeps the live one.
       - name: Fetch the signed feed
+        if: github.event_name == 'workflow_run'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: desktop-gpui-signed-feed
           path: ${{ runner.temp }}/signed
           digest-mismatch: error
       - name: The signed feed verifies and is this release's
+        if: github.event_name == 'workflow_run'
         run: |
           node scripts/desktop-gpui-feed.mjs verify "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig"
           test "$(jq -r .version "$RUNNER_TEMP/signed/desktop-gpui-alpha.json")" = "$VERSION"
-      - name: Build the Pages site (beta.5's beta/ files byte for byte, plus gpui-alpha/)
+      - name: Fetch the signed releases feed
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: releases-signed-feed
+          path: ${{ runner.temp }}/signed
+          digest-mismatch: error
+      - name: The signed releases feed verifies
+        run: node scripts/releases-feed.mjs verify "$RUNNER_TEMP/signed/releases.json" "$RUNNER_TEMP/signed/releases.json.sig"
+      - name: Build the Pages site (beta.5's beta/ files byte for byte, plus gpui-alpha/ and releases/)
+        if: github.event_name == 'workflow_run'
         run: node scripts/desktop-gpui-pages.mjs build "$RUNNER_TEMP/signed" "$RUNNER_TEMP/site"
+      - name: Build the Pages site, releases only (the live beta/ and gpui-alpha/ files byte for byte, plus releases/)
+        if: github.event_name == 'workflow_dispatch'
+        run: node scripts/desktop-gpui-pages.mjs build-releases "$RUNNER_TEMP/signed" "$RUNNER_TEMP/site"
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: ${{ runner.temp }}/site
       - name: Deploy the feed to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
-      - name: The live site serves the built files
+      # Feed jobs share one concurrency group, where a queued job cancels the pending one: this fails loudly when the
+      # deploy lacks the newest vetted desktop feed or releases (a cancelled feed job), naming the recovery.
+      - name: The live site serves the built files and the newest vetted releases
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/signed" "$RUNNER_TEMP/site"

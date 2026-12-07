@@ -211,6 +211,22 @@ pub struct ServerSpec {
     /// GPUI fixtures only: the host's world does not make anyone away.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub away: Vec<String>,
+    /// The server's releases channel setting as a GPUI fixture holds it; none is a server whose instance runs no releases
+    /// feed (the setting reads off and unavailable). GPUI fixtures only: the host's world does not set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub releases: Option<ReleasesSpec>,
+}
+
+/// A server's releases channel setting (see [`ServerSpec::releases`]).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ReleasesSpec {
+    pub enabled: bool,
+    /// The id of the server's text channel the setting points at.
+    #[serde(default)]
+    pub channel: Option<String>,
+    /// `available`, `unavailable` or `noBot`.
+    pub availability: String,
 }
 
 /// The capability names a [`BotSpec`] may list and the bits they set (`host::bot::cap`, internal/api/bot_installations.go
@@ -374,6 +390,13 @@ pub struct ChannelSpec {
     /// The ids of the server's roles a private channel admits: each has an overwrite allowing it to view the channel.
     #[serde(default)]
     pub allow_roles: Vec<String>,
+    /// The people (ids of `people`) a channel admits by name: each has a member overwrite allowing it to view the channel
+    /// (a GPUI-only fixture, the access picker's person chips).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_people: Vec<String>,
+    /// The ids of the server's roles denied viewing the channel: the access picker's Except row (a GPUI-only fixture).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deny_roles: Vec<String>,
     /// Part C wave 4: the text channel's history depth for new members as read (-1 all, 0 off, 7 or 30 days); absent,
     /// not read (a GPUI-only fixture: the web's world sets none).
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -86,7 +86,21 @@ type BotFeedOptions struct {
 	Skipped func(reason string)
 	// Clock is the time member timeouts are read at (Task 15, fix round 1 M-5); nil is the system clock.
 	Clock clock.Clock
+	// Releases answers each community's pending release posts (the releases channel, Task 17's ReleasePosts), sent as
+	// kind 12 when ReleasesChanged pokes and in every snapshot. Nil sends none.
+	Releases ReleaseSource
 }
+
+// ReleaseSource is what the feed needs of the release posts: the posts the community's Bot should post now, oldest
+// first. *ReleasePosts is one.
+type ReleaseSource interface {
+	Pending(ctx context.Context, community id.ID) ([]PendingRelease, error)
+}
+
+// BotFeedMaxReleaseBytes is the largest kind 12 payload the feed sends, inside the gateway's default max_frame_bytes
+// (197 120) with room for the frame around it. The feed's verifier caps a body at 64 KiB; a post whose title would
+// still take it over is left out and logged (outcome release_too_large), and the rest go on.
+const BotFeedMaxReleaseBytes = 192 << 10
 
 // BotFeed is the feed of every installed Bot of the instance.
 type BotFeed struct {
@@ -156,6 +170,8 @@ type feedBot struct {
 	// Bot was told of, its snapshot's or a live one's.
 	voice    bool
 	voiceSeq int64
+	// releases is set when the community's pending release posts changed (Task 17): they are all sent again.
+	releases bool
 }
 
 // BotFeedVoiceSnapshotMax is the most voice moderation events a snapshot replays: the newest of the last 30 days.
@@ -293,6 +309,21 @@ func (f *BotFeed) VoiceModerationChanged(community id.ID) {
 	})
 }
 
+// ReleasesChanged queues the community's pending release posts for its Bot (Task 17): the release posts call it when
+// they queue one or a feed arrives, and the confirm route when the Bot confirmed one. Every pending post the Bot
+// should post now is sent again, live; an offline Bot gets them in its next snapshot.
+func (f *BotFeed) ReleasesChanged(community id.ID) {
+	f.each(community, func(b *feedBot) {
+		b.mu.Lock()
+		queue := !b.offline
+		b.releases = b.releases || queue
+		b.mu.Unlock()
+		if queue {
+			b.poke()
+		}
+	})
+}
+
 // BotChannelMarked and BotChannelUnmarked are the feed's BotChannelEvents: they queue a Bot-channel diff.
 func (f *BotFeed) BotChannelMarked(community, _ id.ID)   { f.channelsChanged(community) }
 func (f *BotFeed) BotChannelUnmarked(community, _ id.ID) { f.channelsChanged(community) }
@@ -360,7 +391,7 @@ func (f *BotFeed) Drain(ctx context.Context) error {
 type feedBatch struct {
 	snapshot           BotFeedStream
 	structure, channel bool
-	voice              bool
+	voice, releases    bool
 	users              []id.ID
 	timeouts           []id.ID
 	groups             []ds.EpochChange
@@ -370,7 +401,8 @@ type feedBatch struct {
 func (b *feedBot) take() (feedBatch, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	batch := feedBatch{snapshot: b.snapshot, structure: b.structure, channel: b.channels, voice: b.voice, groups: b.groups, barriers: b.barriers}
+	batch := feedBatch{snapshot: b.snapshot, structure: b.structure, channel: b.channels, voice: b.voice, releases: b.releases, groups: b.groups,
+		barriers: b.barriers}
 	b.snapshotting = batch.snapshot != nil
 	// A snapshot taken now supersedes any failure before it (fix round 1 I-1): a goOffline from the
 	// old connection's last send, landing after the Bot re-identified, must not leave the feed deaf for
@@ -384,10 +416,10 @@ func (b *feedBot) take() (feedBatch, bool) {
 	for u := range b.timeoutUsers {
 		batch.timeouts = append(batch.timeouts, u)
 	}
-	b.snapshot, b.structure, b.channels, b.voice, b.groups, b.barriers = nil, false, false, false, nil, nil
+	b.snapshot, b.structure, b.channels, b.voice, b.releases, b.groups, b.barriers = nil, false, false, false, false, nil, nil
 	clear(b.users)
 	clear(b.timeoutUsers)
-	empty := batch.snapshot == nil && !batch.structure && !batch.channel && !batch.voice && len(batch.users) == 0 && len(batch.groups) == 0 &&
+	empty := batch.snapshot == nil && !batch.structure && !batch.channel && !batch.voice && !batch.releases && len(batch.users) == 0 && len(batch.groups) == 0 &&
 		len(batch.timeouts) == 0
 	return batch, !empty || len(batch.barriers) > 0
 }
@@ -475,6 +507,11 @@ func (f *BotFeed) process(b *feedBot, batch feedBatch) {
 				return err
 			}
 		}
+		if batch.releases {
+			if err := f.releasePosts(ctx, b, f.liveSender(b)); err != nil {
+				return err
+			}
+		}
 		return nil
 	}()
 	switch {
@@ -499,7 +536,7 @@ func (f *BotFeed) goOffline(b *feedBot) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.offline, b.snapshotting = true, false
-	b.structure, b.channels, b.voice, b.groups = false, false, false, nil
+	b.structure, b.channels, b.voice, b.releases, b.groups = false, false, false, false, nil
 	clear(b.users)
 	clear(b.timeoutUsers)
 }
@@ -631,6 +668,11 @@ func (f *BotFeed) snapshot(ctx context.Context, b *feedBot, s BotFeedStream) err
 	// Batch 4: the voice moderation actions of the last 30 days, at most the newest 200. One committed after this read is
 	// queued by VoiceModerationChanged and sent once snapshot_end has gone out.
 	if err := f.snapshotVoiceModeration(ctx, b, send); err != nil {
+		return err
+	}
+	// Task 17: every release post the Bot should post now, after everything else. One queued after this read is sent
+	// once snapshot_end has gone out; one sent twice the Bot posts once, by its operation id.
+	if err := f.releasePosts(ctx, b, send); err != nil {
 		return err
 	}
 	end, err := event(gateway.BotEventSnapshotEnd, []any{b.community})
@@ -1217,5 +1259,35 @@ func (f *BotFeed) snapshotVoiceModeration(ctx context.Context, b *feedBot, send 
 		b.voiceSeq = after
 	}
 	b.mu.Unlock()
+	return nil
+}
+
+// releasePosts sends, as kind 12, every release post the community's Bot should post now (Task 17), oldest first.
+// They are sent until the Bot confirms each; the feed keeps no state of them. A payload over BotFeedMaxReleaseBytes is
+// left out and logged without ids, and the others go on.
+func (f *BotFeed) releasePosts(ctx context.Context, b *feedBot, send func(gateway.Frame) error) error {
+	if f.o.Releases == nil {
+		return nil
+	}
+	posts, err := f.o.Releases.Pending(ctx, b.community)
+	if err != nil {
+		return err
+	}
+	for _, p := range posts {
+		if p.Community != b.community {
+			continue
+		}
+		fr, err := event(gateway.BotEventRelease, []any{p.Community, p.Channel, uint64(p.Event), uint64(p.Kind), p.Tag, p.Title, p.Body})
+		if err != nil {
+			return err
+		}
+		if len(fr.Payload) > BotFeedMaxReleaseBytes {
+			f.o.Log.WarnContext(ctx, "bot feed: a release post is too large to send", "outcome", "release_too_large")
+			continue
+		}
+		if err := send(fr); err != nil {
+			return err
+		}
+	}
 	return nil
 }

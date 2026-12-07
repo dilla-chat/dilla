@@ -475,3 +475,756 @@ async fn gif_key_is_write_only_and_the_rating_is_kept() {
     let dump = format!("{:?}", a.state().borrow().server_admin);
     assert!(!dump.contains("abcDEF1234567890"));
 }
+
+/// Task 5 of the channel access picker (docs/superpowers/specs/2026-12-06-channel-access-picker-design.md): a draft of
+/// chips saved through the overwrite writes, and a private channel created with roles and people already in it.
+mod access {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use dilla_client::features::channel_access::{AccessDraft, ChipTarget};
+    use dilla_client::features::signup::{NewChannelKind, PrivateAccess};
+    use dilla_client::state::UserId;
+    use dilla_client::state::server_admin::{Overwrite, overwrites_in};
+    use dilla_client::testing::host::channel_members;
+
+    const V: u32 = perm::VIEW_CHANNEL;
+
+    type Managed = (
+        Host,
+        Vec<Person>,
+        Vec<Client>,
+        CommunityId,
+        ChannelId,
+        [u8; 16],
+        [u8; 16],
+    );
+
+    /// `names.len()` people in one community, the first its owner, each started and seeing the whole member list.
+    async fn people(tag: &str, names: &[&str]) -> (Host, Vec<Person>, Vec<Client>, CommunityId) {
+        let host = tokio::task::spawn_blocking({
+            let tag = tag.to_owned();
+            move || start_host(&tag, "127.0.0.1:0", None)
+        })
+        .await
+        .unwrap();
+        let invite = host.invites.last().unwrap().clone();
+        let mut ps = Vec::new();
+        for name in names {
+            ps.push(sign_up(&host, &invite, name, name, tag).await);
+        }
+        let (host, ps, c) = tokio::task::spawn_blocking(move || {
+            let others: Vec<&Person> = ps[1..].iter().collect();
+            let c = community(&host, &ps[0], "Midgard", &others);
+            for p in &ps {
+                clear_session(p);
+            }
+            (host, ps, CommunityId(c))
+        })
+        .await
+        .unwrap();
+        let mut clients = Vec::new();
+        for p in &ps {
+            let client = start(p).await;
+            wait_for(&client, Duration::from_secs(30), "the member list", |s| {
+                s.members.get(&c).is_some_and(|m| m.len() == names.len())
+            })
+            .await;
+            clients.push(client);
+        }
+        (host, ps, clients, c)
+    }
+
+    /// A role the owner makes, held by `holders`, seen held by every client in `watchers`.
+    async fn role(
+        owner: &Client,
+        c: CommunityId,
+        name: &str,
+        allow: u32,
+        holders: &[&Person],
+        watchers: &[&Client],
+    ) -> [u8; 16] {
+        let id = owner
+            .roles()
+            .create_role(c, name, 0, false, false, allow)
+            .await
+            .expect("create role");
+        for p in holders {
+            owner
+                .roles()
+                .grant_role(c, UserId(p.user_id), id)
+                .await
+                .expect("grant role");
+        }
+        for client in watchers {
+            wait_for(client, Duration::from_secs(20), "the role held", |s| {
+                s.members.get(&c).is_some_and(|ms| {
+                    holders.iter().all(|p| {
+                        ms.iter()
+                            .any(|m| m.user_id.0 == p.user_id && m.role_ids.contains(&id))
+                    })
+                })
+            })
+            .await;
+        }
+        id
+    }
+
+    /// `channel`'s overwrites as a fresh read publishes them, once `pred` holds of them (else the wait times out).
+    async fn overwrites_until(
+        client: &Client,
+        c: CommunityId,
+        channel: ChannelId,
+        what: &str,
+        pred: impl Fn(&[Overwrite]) -> bool,
+    ) -> Vec<Overwrite> {
+        client
+            .server_admin()
+            .load_access(c)
+            .wait()
+            .await
+            .expect("access");
+        let rows = |s: &AppState| -> Option<Vec<Overwrite>> {
+            overwrites_in(s, c)
+                .map(|rows| rows.into_iter().filter(|o| o.channel == channel).collect())
+        };
+        let s = wait_for(client, Duration::from_secs(10), what, |s| {
+            rows(s).is_some_and(|r| pred(&r))
+        })
+        .await;
+        rows(&s).unwrap()
+    }
+
+    fn row(rows: &[Overwrite], kind: u8, target: [u8; 16]) -> Option<(u32, u32)> {
+        rows.iter()
+            .find(|o| o.kind == kind && o.target == target)
+            .map(|o| (o.allow, o.deny))
+    }
+
+    fn sorted(mut ids: Vec<[u8; 16]>) -> Vec<[u8; 16]> {
+        ids.sort_unstable();
+        ids
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+    async fn saving_access_makes_a_channel_private_and_members_match_the_chips() {
+        let (_host, ps, cs, c) = people("access-save", &["olof", "ada", "bob", "kim"]).await;
+        let (owner, ada, kim) = (&ps[0], &ps[1], &ps[3]);
+        let general = channel_named(&cs[0], c, "general").await;
+        channel_named(&cs[2], c, "general").await;
+        let crew = role(&cs[0], c, "crew", V, &[ada], &[&cs[0]]).await;
+        // Everyone removed, crew and Kim added.
+        let draft = AccessDraft {
+            private: true,
+            access: vec![
+                ChipTarget::Role(crew),
+                ChipTarget::Member(UserId(kim.user_id)),
+            ],
+            except: vec![],
+        };
+        let admin = cs[0].server_admin();
+        admin
+            .save_access(general, draft)
+            .wait()
+            .await
+            .expect("save");
+        assert_eq!(
+            channel_members(&cs[0], general).await,
+            sorted(vec![owner.user_id, ada.user_id, kim.user_id]),
+            "the owner, crew's holder and Kim; bob is out"
+        );
+        let everyone = admin.load_access(c).wait().await.unwrap().everyone.unwrap();
+        let rows =
+            overwrites_until(&cs[0], c, general, "the saved overwrites", |r| r.len() == 3).await;
+        assert_eq!(row(&rows, 0, everyone), Some((0, V)));
+        assert_eq!(row(&rows, 0, crew), Some((V, 0)));
+        assert_eq!(row(&rows, 1, kim.user_id), Some((V, 0)));
+        wait_for(
+            &cs[2],
+            Duration::from_secs(20),
+            "bob to lose the channel",
+            |s| s.channel(general).is_none(),
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+    async fn an_exception_removed_deletes_the_overwrite() {
+        let (_host, ps, cs, c) = people("access-except", &["olof", "kim"]).await;
+        let kim = &ps[1];
+        let general = channel_named(&cs[0], c, "general").await;
+        let admin = cs[0].server_admin();
+        admin
+            .set_overwrite(c, general, 1, kim.user_id, 0, V)
+            .wait()
+            .await
+            .expect("Kim excepted");
+        assert!(
+            !channel_members(&cs[0], general)
+                .await
+                .contains(&kim.user_id)
+        );
+        // The Except chip removed: public, Everyone, no exceptions.
+        let draft = AccessDraft {
+            private: false,
+            access: vec![ChipTarget::Everyone],
+            except: vec![],
+        };
+        admin
+            .save_access(general, draft)
+            .wait()
+            .await
+            .expect("save");
+        overwrites_until(&cs[0], c, general, "Kim's overwrite gone", |r| {
+            row(r, 1, kim.user_id).is_none()
+        })
+        .await;
+        assert!(
+            channel_members(&cs[0], general)
+                .await
+                .contains(&kim.user_id)
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+    async fn a_private_create_admits_roles_and_people_in_one_request() {
+        let (_host, ps, cs, c) = people("access-create", &["olof", "ada", "bob", "kim"]).await;
+        let (owner, ada, kim) = (&ps[0], &ps[1], &ps[3]);
+        let crew = role(&cs[0], c, "crew", V, &[ada], &[&cs[0]]).await;
+        let creates = Arc::new(AtomicUsize::new(0));
+        cs[0].set_route_observer(Some(Arc::new({
+            let creates = creates.clone();
+            move |pattern: &str, _ms: f64| {
+                if pattern == "POST /v1/communities/{community_id}/channels" {
+                    creates.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        })));
+        let private = PrivateAccess {
+            roles: vec![crew],
+            members: vec![UserId(kim.user_id)],
+        };
+        let secret = cs[0]
+            .onboarding()
+            .create_channel_with(c, NewChannelKind::Text, "secret", None, &[], Some(&private))
+            .await
+            .expect("create");
+        assert_eq!(creates.load(Ordering::SeqCst), 1, "one create request");
+        // 1 (@everyone) + 1 role + 1 person: the owner needs no allow of her own.
+        let rows = overwrites_until(&cs[0], c, secret, "the new channel's overwrites", |r| {
+            !r.is_empty()
+        })
+        .await;
+        assert_eq!(rows.len(), 1 + 1 + 1);
+        assert_eq!(row(&rows, 0, crew), Some((V, 0)));
+        assert_eq!(row(&rows, 1, kim.user_id), Some((V, 0)));
+        assert_eq!(
+            channel_members(&cs[0], secret).await,
+            sorted(vec![owner.user_id, ada.user_id, kim.user_id])
+        );
+    }
+
+    /// The manager's world: olof owns, bob holds `mods` (view and manage roles, rank 1), `high` (rank 2) sits above
+    /// him, Kim is a plain member. #general is private to mods and high.
+    async fn managed(tag: &str) -> Managed {
+        let (host, ps, cs, c) = people(tag, &["olof", "bob", "kim"]).await;
+        let general = channel_named(&cs[0], c, "general").await;
+        let mods = role(
+            &cs[0],
+            c,
+            "mods",
+            V | perm::MANAGE_ROLES,
+            &[&ps[1]],
+            &[&cs[0], &cs[1]],
+        )
+        .await;
+        let high = role(&cs[0], c, "high", V, &[], &[]).await;
+        let admin = cs[0].server_admin();
+        for target in [mods, high] {
+            admin
+                .set_overwrite(c, general, 0, target, V, 0)
+                .wait()
+                .await
+                .expect("role allowed");
+        }
+        admin
+            .set_channel_private(general, true)
+            .wait()
+            .await
+            .expect("private");
+        wait_for(
+            &cs[1],
+            Duration::from_secs(20),
+            "bob to see #general",
+            |s| s.channel(general).is_some(),
+        )
+        .await;
+        (host, ps, cs, c, general, mods, high)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+    async fn a_save_that_would_hide_the_channel_is_refused_before_any_write() {
+        let (_host, ps, cs, c, general, mods, high) = managed("access-hide").await;
+        let kim = &ps[2];
+        // Kim in, mods out: bob would lose #general. The first write is an add the instance takes, so only the
+        // client's check, before any write, keeps it out.
+        let draft = AccessDraft {
+            private: true,
+            access: vec![
+                ChipTarget::Role(high),
+                ChipTarget::Member(UserId(kim.user_id)),
+            ],
+            except: vec![],
+        };
+        let refused = cs[1]
+            .server_admin()
+            .save_access(general, draft)
+            .wait()
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "E_WOULD_HIDE", "{refused}");
+        let rows = overwrites_until(&cs[0], c, general, "the overwrites", |r| r.len() == 3).await;
+        assert_eq!(row(&rows, 1, kim.user_id), None, "nothing was written");
+        assert_eq!(row(&rows, 0, mods), Some((V, 0)));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+    async fn a_failed_remove_leaves_access_wider_not_narrower() {
+        let (_host, ps, cs, c, general, mods, high) = managed("access-wider").await;
+        let kim = &ps[2];
+        // Kim added, high removed. high ranks above bob, so the instance refuses its removal (403, the rank rule): the
+        // last write fails on its own, with no seam.
+        let draft = AccessDraft {
+            private: true,
+            access: vec![
+                ChipTarget::Role(mods),
+                ChipTarget::Member(UserId(kim.user_id)),
+            ],
+            except: vec![],
+        };
+        let refused = cs[1]
+            .server_admin()
+            .save_access(general, draft)
+            .wait()
+            .await
+            .unwrap_err();
+        assert_eq!(refused.status, 403, "{refused}");
+        let rows = overwrites_until(&cs[0], c, general, "Kim's allow", |r| {
+            row(r, 1, kim.user_id).is_some()
+        })
+        .await;
+        assert_eq!(row(&rows, 1, kim.user_id), Some((V, 0)), "the add is kept");
+        assert_eq!(
+            row(&rows, 0, high),
+            Some((V, 0)),
+            "the removed role still sees it"
+        );
+        assert_eq!(row(&rows, 0, mods), Some((V, 0)));
+        assert!(
+            channel_members(&cs[0], general)
+                .await
+                .contains(&kim.user_id)
+        );
+    }
+}
+
+/// Task 19: the releases channel setting (docs/superpowers/specs/2026-12-06-releases-channel-design.md), against a real
+/// dillad that runs its Bot, enabled for the community.
+mod releases {
+    use dilla_client::features::server_admin::Parent;
+    use dilla_client::state::server_admin::{ReleasesAvailability, overwrites_in};
+    use dilla_client::testing::host::bot::{cap, enable_bot};
+
+    use super::*;
+
+    async fn owner(tag: &str) -> (Host, Client, CommunityId) {
+        let (host, client, c, _alice, _bob) = owner_person(tag).await;
+        (host, client, c)
+    }
+
+    /// [`owner`], its person (whose device can start again) and a plain member.
+    async fn owner_person(tag: &str) -> (Host, Client, CommunityId, Person, Person) {
+        let host = tokio::task::spawn_blocking({
+            let tag = tag.to_owned();
+            move || dilla_client::testing::host::start_bot_host(&tag, "127.0.0.1:0")
+        })
+        .await
+        .unwrap();
+        let invite = host.invites.last().unwrap().clone();
+        let a = sign_up(&host, &invite, "alice", "alice", tag).await;
+        let b = sign_up(&host, &invite, "bob", "bob", tag).await;
+        let (host, a, b, c) = tokio::task::spawn_blocking(move || {
+            let c = community(&host, &a, "Midgard", &[&b]);
+            clear_session(&a);
+            clear_session(&b);
+            (host, a, b, c)
+        })
+        .await
+        .unwrap();
+        let client = start(&a).await;
+        enable_bot(&client, c, cap::ANNOUNCEMENTS).await;
+        (host, client, CommunityId(c), a, b)
+    }
+
+    /// The instance made the channel; the list holds it once the structure is read again (op 54).
+    async fn listed(a: &Client, channel: ChannelId) {
+        wait_for(a, Duration::from_secs(15), "the channel listed", |s| {
+            s.channel(channel).is_some()
+        })
+        .await;
+    }
+
+    fn count(s: &AppState, community: CommunityId) -> usize {
+        s.channels
+            .iter()
+            .filter(|c| c.community_id == community)
+            .count()
+    }
+
+    /// A client that signs in after releases were turned on knows the channel before any op 54: the composer is closed for
+    /// the owner and the channel's notify default is mentions, from the first frame.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn a_fresh_client_knows_the_releases_channel_without_an_op_54() {
+        use dilla_client::features::notify::{KEY_DEFAULT, NotifyMode, effective_notify_mode};
+        let (_host, a, c, alice, _bob) = owner_person("releases-fresh").await;
+        a.server_admin()
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .expect("on");
+        let channel = a
+            .server_admin()
+            .load_releases(c)
+            .wait()
+            .await
+            .expect("read")
+            .channel
+            .expect("the channel");
+        a.stop();
+
+        let fresh = start(&alice).await;
+        let s = wait_for(&fresh, Duration::from_secs(30), "the setting read", |s| {
+            s.server_admin
+                .releases
+                .get(&c)
+                .is_some_and(|r| r.channel == Some(channel))
+        })
+        .await;
+        assert!(
+            !s.threads.can_send(channel),
+            "the owner's composer is closed"
+        );
+        let everything =
+            std::collections::HashMap::from([(KEY_DEFAULT.to_owned(), "everything".to_owned())]);
+        assert_eq!(
+            effective_notify_mode(
+                &everything,
+                channel,
+                0,
+                Some(c),
+                s.threads.releases_channels.contains(&channel)
+            ),
+            NotifyMode::Mentions
+        );
+    }
+
+    /// The instance makes the channel without a group; turning releases on opens it, so its group exists (and the Bot can
+    /// be proposed in) with nobody opening an empty, read-only channel by hand.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn turning_releases_on_registers_the_channels_group() {
+        use dilla_client::state::channels::ChannelGroupState;
+        let (_host, a, c) = owner("releases-group").await;
+        let admin = a.server_admin();
+        admin
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .expect("on");
+        let channel = admin
+            .load_releases(c)
+            .wait()
+            .await
+            .expect("read")
+            .channel
+            .expect("the channel");
+        wait_for(&a, Duration::from_secs(30), "the group active", |s| {
+            s.channel(channel)
+                .is_some_and(|ch| ch.group == ChannelGroupState::Active)
+        })
+        .await;
+        // Again: nothing is repeated, the group stays.
+        admin
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .expect("on again");
+        let s = a.state().borrow().clone();
+        assert_eq!(
+            s.channel(channel).map(|ch| ch.group),
+            Some(ChannelGroupState::Active)
+        );
+    }
+
+    /// Ruling R10: turning releases on opens the channel once, from the client that did it. When that open never ran (or
+    /// failed), the next read of the setting by a client that manages the channel opens it, so the group is registered
+    /// and the Bot can be proposed in without anyone opening the channel by hand. A read once the group is there opens
+    /// nothing new.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn a_managers_read_registers_a_releases_channel_left_without_a_group() {
+        use dilla_client::state::channels::ChannelGroupState;
+        use dilla_client::testing::host::put_releases_raw;
+        let (_host, a, c) = owner("releases-heal").await;
+        // The setting goes on without the client's own open: the instance makes the channel with no group.
+        put_releases_raw(&a, c, true).await;
+        let admin = a.server_admin();
+        let channel = admin
+            .load_releases(c)
+            .wait()
+            .await
+            .expect("read")
+            .channel
+            .expect("the channel");
+        wait_for(&a, Duration::from_secs(30), "the group active", |s| {
+            s.channel(channel)
+                .is_some_and(|ch| ch.group == ChannelGroupState::Active)
+        })
+        .await;
+        admin.load_releases(c).wait().await.expect("read again");
+        let s = a.state().borrow().clone();
+        assert_eq!(
+            s.channel(channel).map(|ch| ch.group),
+            Some(ChannelGroupState::Active),
+            "a second read keeps the group"
+        );
+    }
+
+    /// The name typed beside the switch is the channel's name once it is on: `set_releases` renames the channel it turned
+    /// on (by the id the setting holds), and a name that is already the channel's changes nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn turning_it_on_with_a_name_names_the_channel() {
+        let (_host, a, c) = owner("releases-named").await;
+        let admin = a.server_admin();
+        admin
+            .set_releases(c, true, "Release Notes")
+            .wait()
+            .await
+            .expect("on");
+        let channel = admin
+            .load_releases(c)
+            .wait()
+            .await
+            .expect("read")
+            .channel
+            .expect("the channel");
+        wait_for(&a, Duration::from_secs(15), "the typed name", |s| {
+            s.channel(channel)
+                .is_some_and(|ch| ch.name == "release-notes")
+        })
+        .await;
+        admin
+            .set_releases(c, true, "release-notes")
+            .wait()
+            .await
+            .expect("on again, same name");
+        let read = admin.load_releases(c).wait().await.expect("read");
+        assert_eq!(read.channel, Some(channel));
+        assert_eq!(
+            a.state()
+                .borrow()
+                .channel(channel)
+                .map(|ch| ch.name.clone()),
+            Some("release-notes".to_owned())
+        );
+    }
+
+    /// A member without `manage_channels` is refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn a_member_without_manage_channels_cannot_turn_releases_on() {
+        let (_host, _a, c, _alice, bob) = owner_person("releases-403").await;
+        let b = start(&bob).await;
+        let refused = b
+            .server_admin()
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .unwrap_err();
+        assert!(refused.forbidden(), "{refused}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn turning_it_on_creates_the_channel_and_locks_it() {
+        let (_host, a, c) = owner("releases-on").await;
+        let admin = a.server_admin();
+        let before = admin.load_releases(c).wait().await.expect("read");
+        assert!(!before.enabled && before.channel.is_none());
+        assert_eq!(before.availability, ReleasesAvailability::Available);
+
+        admin
+            .set_releases(c, true, "Releases")
+            .wait()
+            .await
+            .expect("on");
+        let settings = admin.load_releases(c).wait().await.expect("read");
+        assert!(settings.enabled);
+        let channel = settings.channel.expect("the channel is chosen");
+        wait_for(&a, Duration::from_secs(15), "the composer closed", |s| {
+            s.channel(channel).is_some() && !s.threads.can_send(channel)
+        })
+        .await;
+
+        admin.load_overwrites(c).wait().await.expect("overwrites");
+        let s = wait_for(&a, Duration::from_secs(15), "the overwrites", |s| {
+            overwrites_in(s, c).is_some()
+        })
+        .await;
+        let rows = overwrites_in(&s, c).expect("read");
+        assert!(
+            rows.iter()
+                .any(|o| o.channel == channel && o.deny & perm::SEND_MESSAGES != 0),
+            "@everyone may not send"
+        );
+        assert!(
+            rows.iter()
+                .any(|o| o.channel == channel && o.allow & perm::SEND_MESSAGES != 0),
+            "the Bot may"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn turning_it_on_again_reuses_the_marked_channel() {
+        let (_host, a, c) = owner("releases-again").await;
+        let admin = a.server_admin();
+        admin
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .expect("on");
+        let first = admin
+            .load_releases(c)
+            .wait()
+            .await
+            .expect("read")
+            .channel
+            .unwrap();
+        listed(&a, first).await;
+        let before = count(&a.state().borrow(), c);
+        admin
+            .set_releases(c, false, "releases")
+            .wait()
+            .await
+            .expect("off");
+        admin
+            .set_releases(c, true, "other-name")
+            .wait()
+            .await
+            .expect("on again");
+        let read = admin.load_releases(c).wait().await.expect("read");
+        assert_eq!(read.channel, Some(first));
+        assert_eq!(count(&a.state().borrow(), c), before, "no second channel");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn a_deleted_releases_channel_is_made_again() {
+        let (_host, a, c) = owner("releases-deleted").await;
+        let admin = a.server_admin();
+        admin
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .expect("on");
+        let first = admin
+            .load_releases(c)
+            .wait()
+            .await
+            .expect("read")
+            .channel
+            .unwrap();
+        admin.delete_channel(first).wait().await.expect("delete");
+        let read = admin.load_releases(c).wait().await.expect("read");
+        assert_eq!(read.channel, None, "a deleted channel reads as none");
+        admin
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .expect("on");
+        let now = admin.load_releases(c).wait().await.expect("read");
+        assert!(now.enabled);
+        let made = now.channel.expect("a new channel");
+        assert_ne!(made, first);
+        listed(&a, made).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn turning_it_off_keeps_the_channel() {
+        let (_host, a, c) = owner("releases-off").await;
+        let admin = a.server_admin();
+        admin
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .expect("on");
+        let channel = admin
+            .load_releases(c)
+            .wait()
+            .await
+            .expect("read")
+            .channel
+            .unwrap();
+        listed(&a, channel).await;
+        admin
+            .set_releases(c, false, "releases")
+            .wait()
+            .await
+            .expect("off");
+        let settings = admin.load_releases(c).wait().await.expect("read");
+        assert!(!settings.enabled);
+        assert_eq!(settings.channel, Some(channel), "the channel stays");
+        let s = a.state().borrow().clone();
+        assert!(s.channel(channel).is_some());
+        assert!(!s.threads.can_send(channel), "it stays locked");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn a_rename_from_the_setting_renames_the_channel() {
+        let (_host, a, c) = owner("releases-rename").await;
+        let admin = a.server_admin();
+        admin
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .expect("on");
+        let channel = admin
+            .load_releases(c)
+            .wait()
+            .await
+            .expect("read")
+            .channel
+            .unwrap();
+        listed(&a, channel).await;
+        admin
+            .update_channel(channel, Some("release-notes"), None, Parent::Keep, None)
+            .wait()
+            .await
+            .expect("rename");
+        let read = admin.load_releases(c).wait().await.expect("read");
+        assert_eq!(read.channel, Some(channel), "the same channel");
+        let s = a.state().borrow().clone();
+        assert_eq!(s.channel(channel).unwrap().name, "release-notes");
+    }
+}

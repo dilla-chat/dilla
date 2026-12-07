@@ -192,6 +192,18 @@ type postResponse struct {
 	RecvTS      uint64
 }
 
+// readableBodyLimit is a server-readable channel's body cap: a type 0 (or 1)
+// keeps the member's 4 000 bytes from every sender (protocol/04 § Envelope).
+// ParseEnvelope admits a type 0 up to the Bot's 16 000, which is for its
+// end-to-end encrypted posts only, so every readable route that stores a body
+// (POST and the edit paths) calls this after it.
+func readableBodyLimit(env Envelope) error {
+	if (env.Type == EnvMessage || env.Type == EnvEdit) && len(env.Body) > maxBodyMessage {
+		return limitErr("body is %d bytes, at most %d", len(env.Body), maxBodyMessage)
+	}
+	return nil
+}
+
 // post appends one envelope: POST /v1/channels/{id}/messages [envelope] ->
 // [seq, franking_tag, recv_ts]. A type-1 or type-2 envelope is the alias of
 // PATCH or DELETE on the seq its reply_to names (P2-D15) and answers 204.
@@ -208,6 +220,10 @@ func (h *Readable) post(w http.ResponseWriter, r *http.Request) {
 	}
 	env, err := ParseEnvelope(req.Envelope)
 	if err != nil {
+		h.fail(w, r, "post readable message", err)
+		return
+	}
+	if err := readableBodyLimit(env); err != nil {
 		h.fail(w, r, "post readable message", err)
 		return
 	}
@@ -525,6 +541,9 @@ func (h *Readable) target(ctx context.Context, repo store.Repository, ch store.C
 func (h *Readable) applyEdit(ctx context.Context, ch store.ChannelRow, s auth.Session, seq uint64, env Envelope, envelope []byte) error {
 	if env.Type != EnvMessage && env.Type != EnvEdit {
 		return server.Errorf(server.CodeEnvelopeType, "an edit carries a type-0 or type-1 envelope")
+	}
+	if err := readableBodyLimit(env); err != nil {
+		return err
 	}
 	if ch.CommunityID == nil {
 		return server.Errorf(server.CodeForbidden, "missing permission")

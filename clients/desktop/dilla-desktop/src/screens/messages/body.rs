@@ -10,7 +10,10 @@
 //!
 //! Em is drawn upright: the embedded mono family has no italic face.
 
-use gpui::{AnyElement, FontWeight, Hsla, IntoElement, ParentElement, Styled, div, px};
+use gpui::{
+    AnyElement, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement,
+    StatefulInteractiveElement as _, Styled, div, px,
+};
 
 use dilla_desktop_ui::text::{
     Face, MONO_ADVANCE, ascent_descent, chromium_baseline, line, line_height,
@@ -114,6 +117,11 @@ struct Flow {
     /// The number in the body of this flow's first link, and each of its links' address in order.
     first_link: usize,
     hrefs: Vec<gpui::SharedString>,
+    /// Each link's accessible name, parallel to `hrefs`: its address, or "text, host" for a named link.
+    names: Vec<gpui::SharedString>,
+    /// The flow's base font size and the height of its lines (a heading's are its own).
+    size: f32,
+    lh: f32,
 }
 
 impl Flow {
@@ -123,7 +131,24 @@ impl Flow {
             cells: Vec::new(),
             first_link,
             hrefs: Vec::new(),
+            names: Vec::new(),
+            size: body_size(),
+            lh: body_line(),
         }
+    }
+
+    /// A flow of text `size` px, its lines `lh` px.
+    fn sized(first_link: usize, size: f32, lh: f32) -> Self {
+        Self {
+            size,
+            lh,
+            ..Self::new(first_link)
+        }
+    }
+
+    /// The accessible name of the body's link `link` (one of this flow's).
+    fn name(&self, link: u16) -> &gpui::SharedString {
+        &self.names[usize::from(link) - self.first_link]
     }
 
     /// The address of the body's link `link` (one of this flow's).
@@ -131,7 +156,27 @@ impl Flow {
         &self.hrefs[usize::from(link) - self.first_link]
     }
 
+    /// The number the next link gets, or `None` past the 16-bit limit: such a link is drawn as plain text, so a click can
+    /// never open a different link than the one shown.
+    fn next_link(&self) -> Option<u16> {
+        u16::try_from(self.first_link + self.hrefs.len()).ok()
+    }
+
+    /// The index of a new style. It never wraps: the last slot (65535) is a plain, link-less copy of the style that
+    /// found the table full, and every style after that shares it, so no text can take another span's link.
     fn style(&mut self, s: Style) -> u16 {
+        const LAST: usize = u16::MAX as usize;
+        if self.styles.len() >= LAST {
+            if self.styles.len() == LAST {
+                self.styles.push(Style {
+                    underline: false,
+                    pill: None,
+                    link: None,
+                    ..s
+                });
+            }
+            return u16::MAX;
+        }
         self.styles.push(s);
         (self.styles.len() - 1) as u16
     }
@@ -191,11 +236,15 @@ fn add_inline(flow: &mut Flow, parts: &[Body], base: Style) {
                 flow.cells.push(Cell::Pad(CODE_PAD, st));
             }
             Body::Link { href } => {
-                let link = (flow.first_link + flow.hrefs.len()) as u16;
-                flow.hrefs.push(href.clone().into());
+                // Past the index limit a link is plain text, never another link's number.
+                let link = flow.next_link();
+                if link.is_some() {
+                    flow.hrefs.push(href.clone().into());
+                    flow.names.push(href.clone().into());
+                }
                 let st = flow.style(Style {
-                    underline: true,
-                    link: Some(link),
+                    underline: link.is_some(),
+                    link,
                     ..base
                 });
                 flow.text(href, st);
@@ -212,9 +261,102 @@ fn add_inline(flow: &mut Flow, parts: &[Body], base: Style) {
                 flow.text(&pill.label, st);
                 flow.cells.push(Cell::Pad(MENTION_PAD, st));
             }
+            Body::NamedLink { href, text, host } => {
+                let link = flow.next_link();
+                if link.is_some() {
+                    flow.hrefs.push(href.clone().into());
+                    flow.names.push(
+                        tf(
+                            "shell.message.namedLink",
+                            &[("text", &spoken(text)), ("host", host)],
+                        )
+                        .into(),
+                    );
+                }
+                let st = Style {
+                    underline: link.is_some(),
+                    link,
+                    ..base
+                };
+                add_inline(flow, text, st);
+                // The real destination is always in view, whatever the text says.
+                let host_st = flow.style(Style {
+                    color: color::FG_3,
+                    ..base
+                });
+                flow.text(&format!(" ({host})"), host_st);
+            }
+            // Until the block drawing lands these are drawn as their plain text, a line each.
+            Body::Heading { children, .. } => {
+                line_break(flow);
+                add_inline(
+                    flow,
+                    children,
+                    Style {
+                        weight: font::WEIGHT_DISPLAY,
+                        ..base
+                    },
+                );
+                flow.cells.push(Cell::Break);
+            }
+            Body::List {
+                ordered,
+                start,
+                items,
+            } => add_list(flow, *ordered, *start, items, "", base),
+            Body::Table { head, rows } => {
+                for row in std::iter::once(head).chain(rows) {
+                    line_break(flow);
+                    for (k, cell) in row.iter().enumerate() {
+                        if k > 0 {
+                            let st = flow.style(base);
+                            flow.text(" | ", st);
+                        }
+                        add_inline(flow, cell, base);
+                    }
+                }
+                flow.cells.push(Cell::Break);
+            }
             Body::Quote(_) | Body::CodeBlock { .. } => {}
         }
     }
+}
+
+/// Starts a new line unless the flow is empty or already at the start of one.
+fn line_break(flow: &mut Flow) {
+    if !matches!(flow.cells.last(), None | Some(Cell::Break)) {
+        flow.cells.push(Cell::Break);
+    }
+}
+
+fn add_list(
+    flow: &mut Flow,
+    ordered: bool,
+    start: u32,
+    items: &[super::markdown::BodyItem],
+    indent: &str,
+    base: Style,
+) {
+    for (k, item) in items.iter().enumerate() {
+        line_break(flow);
+        let marker = if ordered {
+            format!("{indent}{}. ", u64::from(start) + k as u64)
+        } else {
+            format!("{indent}- ")
+        };
+        let st = flow.style(base);
+        flow.text(&marker, st);
+        add_inline(flow, &item.children, base);
+        if let Some(Body::List {
+            ordered,
+            start,
+            items,
+        }) = item.nested.as_deref()
+        {
+            add_list(flow, *ordered, *start, items, "  ", base);
+        }
+    }
+    flow.cells.push(Cell::Break);
 }
 
 /// `.d-mention`: mine is the mention fill and ink (600); a broadcast is outlined (700 when mine); anyone else is quiet.
@@ -312,7 +454,7 @@ fn draw_line(
         end -= 1;
     }
     let cells = &cells[..end];
-    let parent_baseline = top + chromium_baseline(Face::Mono, body_size(), lh);
+    let parent_baseline = top + chromium_baseline(Face::Mono, flow.size, lh);
     let mut x = x0;
     let mut i = 0;
     while i < cells.len() {
@@ -390,7 +532,16 @@ fn draw_line(
         // Live bug T11: the link's press area over its part on this line, a line tall (a wrapped link has one a line).
         if let (Some(link), Some(acts)) = (st.link, acts) {
             let frag = frags.entry(link).or_insert(0);
-            out.push(acts.hit(usize::from(link), *frag, flow.href(link), x, top, width, lh));
+            out.push(acts.hit(
+                usize::from(link),
+                *frag,
+                flow.href(link),
+                flow.name(link),
+                x,
+                top,
+                width,
+                lh,
+            ));
             *frag += 1;
         }
         x += width;
@@ -454,6 +605,10 @@ struct Draw<'a> {
     acts: Option<&'a Acts>,
     links: usize,
     cards: usize,
+    /// The number the next table takes (its scroll box's id and focus stop).
+    tables: usize,
+    /// The number the next heading's node takes.
+    headings: usize,
 }
 
 impl<'a> Draw<'a> {
@@ -462,6 +617,8 @@ impl<'a> Draw<'a> {
             acts,
             links: 0,
             cards: 0,
+            tables: 0,
+            headings: 0,
         }
     }
 }
@@ -475,7 +632,7 @@ fn layout_inline(
     avail: f32,
     d: &mut Draw<'_>,
 ) -> f32 {
-    let lh = body_line();
+    let lh = flow.lh;
     let lines = break_lines(flow, avail);
     // The inline run's lines are one wrapped text: its spans share a group in the automation build's text report.
     let group = dilla_desktop_ui::text::next_group();
@@ -507,6 +664,7 @@ fn layout_run(
     d: &mut Draw<'_>,
 ) -> f32 {
     let mut y = top;
+    let mut after_block = false;
     let mut flow = Flow::new(d.links);
     let base = Style::base(fg);
     let flush = |out: &mut Vec<AnyElement>, flow: &mut Flow, y: &mut f32, d: &mut Draw<'_>| {
@@ -536,12 +694,398 @@ fn layout_run(
                     .into_any_element(),
             );
             y += h + 2.0 * QUOTE_MARGIN;
+        } else if matches!(
+            p,
+            Body::Heading { .. } | Body::List { .. } | Body::Table { .. }
+        ) {
+            flush(out, &mut flow, &mut y, d);
+            if y > top {
+                y += BLOCK_GAP;
+            }
+            y += match p {
+                Body::Heading { level, children } => {
+                    layout_heading(out, *level, children, y, avail, fg, d)
+                }
+                Body::List {
+                    ordered,
+                    start,
+                    items,
+                } => layout_list(out, *ordered, *start, items, 0.0, y, avail, fg, d),
+                Body::Table { head, rows } => layout_table(out, head, rows, y, avail, fg, d),
+                _ => 0.0,
+            };
+            after_block = true;
         } else {
+            if after_block {
+                after_block = false;
+                // The block ended its own line: a newline right after it is not a blank line, and the text takes a gap.
+                if let Body::Text(s) = p {
+                    let rest = s.strip_prefix('\n').unwrap_or(s);
+                    if rest.is_empty() {
+                        continue;
+                    }
+                    y += BLOCK_GAP;
+                    add_inline(&mut flow, &[Body::Text(rest.to_owned())], base);
+                    continue;
+                }
+                y += BLOCK_GAP;
+            }
             add_inline(&mut flow, std::slice::from_ref(p), base);
         }
     }
     flush(out, &mut flow, &mut y, d);
     y - top
+}
+
+/// A heading's text size: the text scale's three steps above the body.
+fn heading_size(level: u8) -> f32 {
+    f32::from(match level {
+        0 | 1 => text::TITLE,
+        2 => text::LG,
+        _ => text::MD,
+    })
+}
+
+/// A heading: its own lines, in display weight at its level's size. Its height.
+fn layout_heading(
+    out: &mut Vec<AnyElement>,
+    level: u8,
+    children: &[Body],
+    top: f32,
+    avail: f32,
+    fg: Hsla,
+    d: &mut Draw<'_>,
+) -> f32 {
+    let size = heading_size(level);
+    let mut flow = Flow::sized(d.links, size, line_height(px(size), 1.3));
+    let base = Style {
+        weight: font::WEIGHT_DISPLAY,
+        size,
+        ..Style::base(fg)
+    };
+    add_inline(&mut flow, children, base);
+    let height = layout_inline(out, &flow, 0.0, top, avail, d);
+    if let Some(acts) = d.acts {
+        // The heading is a node a reader can jump to, at its level.
+        out.push(acts.heading(
+            d.headings,
+            level.clamp(1, 3),
+            spoken(children),
+            top,
+            avail,
+            height,
+        ));
+        d.headings += 1;
+    }
+    height
+}
+
+/// A list at `x`: each item's marker (a bullet, or its number) in a gutter, its text hanging beside it, and a nested list
+/// one gutter further in. Its height.
+#[allow(clippy::too_many_arguments)]
+fn layout_list(
+    out: &mut Vec<AnyElement>,
+    ordered: bool,
+    start: u32,
+    items: &[super::markdown::BodyItem],
+    x: f32,
+    top: f32,
+    avail: f32,
+    fg: Hsla,
+    d: &mut Draw<'_>,
+) -> f32 {
+    let lh = body_line();
+    let markers: Vec<String> = (0..items.len())
+        .map(|k| {
+            if ordered {
+                format!("{}.", u64::from(start) + k as u64)
+            } else {
+                "\u{2022}".to_owned()
+            }
+        })
+        .collect();
+    let wide = markers.iter().map(|m| m.chars().count()).max().unwrap_or(1);
+    let gutter = (wide as f32 + 1.0) * body_size() * MONO_ADVANCE;
+    let inner = (avail - gutter).max(1.0);
+    let mut y = top;
+    for (item, marker) in items.iter().zip(markers) {
+        out.push(line(marker, px(body_size()), lh, color::FG_2).exact(x, y));
+        let mut flow = Flow::new(d.links);
+        add_inline(&mut flow, &item.children, Style::base(fg));
+        y += layout_inline(out, &flow, x + gutter, y, inner, d);
+        if let Some(Body::List {
+            ordered,
+            start,
+            items,
+        }) = item.nested.as_deref()
+        {
+            y += layout_list(out, *ordered, *start, items, x + gutter, y, inner, fg, d);
+        }
+    }
+    y - top
+}
+
+/// A table's cell padding (its rules are 1px).
+const CELL_PAD_X: f32 = 8.0;
+const CELL_PAD_Y: f32 = 4.0;
+
+/// A table's size: each column as wide as its widest cell, one line a row, and the box it is shown in.
+struct TableBox {
+    /// The width of each column, its left rule and padding included.
+    cols: Vec<f32>,
+    /// The table's whole width and height.
+    width: f32,
+    height: f32,
+    /// The pitch of a row.
+    row: f32,
+    /// The box's width: the table's, or the column's when the table is wider (it scrolls inside).
+    view: f32,
+}
+
+/// A cell as a flow numbered from `first_link`.
+fn cell_flow(cell: &[Body], first_link: usize, base: Style) -> Flow {
+    let mut flow = Flow::new(first_link);
+    add_inline(&mut flow, cell, base);
+    flow
+}
+
+fn table_box(head: &[Vec<Body>], rows: &[Vec<Vec<Body>>], avail: f32) -> TableBox {
+    let base = Style::base(color::FG_BODY);
+    let cols: Vec<f32> = (0..head.len())
+        .map(|k| {
+            std::iter::once(&head[k])
+                .chain(rows.iter().filter_map(|r| r.get(k)))
+                .map(|cell| {
+                    let flow = cell_flow(cell, 0, base);
+                    flow.cells.iter().map(|c| flow.width(c)).sum::<f32>()
+                })
+                .fold(0.0, f32::max)
+                + 2.0 * CELL_PAD_X
+                + 1.0
+        })
+        .collect();
+    let row = body_line() + 2.0 * CELL_PAD_Y + 1.0;
+    let width = cols.iter().sum::<f32>() + 1.0;
+    TableBox {
+        view: width.min(avail),
+        width,
+        height: (rows.len() + 1) as f32 * row + 1.0,
+        row,
+        cols,
+    }
+}
+
+/// A table in a box as wide as the column at most: a wider table scrolls sideways inside it. Its height.
+fn layout_table(
+    out: &mut Vec<AnyElement>,
+    head: &[Vec<Body>],
+    rows: &[Vec<Vec<Body>>],
+    top: f32,
+    avail: f32,
+    fg: Hsla,
+    d: &mut Draw<'_>,
+) -> f32 {
+    let b = table_box(head, rows, avail);
+    let k = d.tables;
+    if let Some(acts) = d.acts {
+        acts.in_table(Some(k));
+    }
+    let mut kids: Vec<AnyElement> = Vec::new();
+    let fill = |x: f32, y: f32, w: f32, h: f32, c: Hsla| {
+        div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(w))
+            .h(px(h))
+            .bg(c)
+            .into_any_element()
+    };
+    kids.push(fill(0.0, 0.0, b.width, b.row, color::BG_3));
+    for r in 0..=rows.len() + 1 {
+        kids.push(fill(0.0, r as f32 * b.row, b.width, 1.0, color::HAIRLINE_2));
+    }
+    // The column rules: the left edge, then the right edge of each column.
+    kids.push(fill(0.0, 0.0, 1.0, b.height, color::HAIRLINE_2));
+    let mut edge = 0.0;
+    for w in &b.cols {
+        edge += w;
+        kids.push(fill(edge, 0.0, 1.0, b.height, color::HAIRLINE_2));
+    }
+    for (r, row) in std::iter::once(head)
+        .chain(rows.iter().map(Vec::as_slice))
+        .enumerate()
+    {
+        let base = Style {
+            weight: if r == 0 {
+                font::WEIGHT_DISPLAY
+            } else {
+                font::WEIGHT_BODY
+            },
+            ..Style::base(fg)
+        };
+        let y = r as f32 * b.row + 1.0 + CELL_PAD_Y;
+        let mut left = 0.0;
+        for (k, w) in b.cols.iter().enumerate() {
+            if let Some(cell) = row.get(k) {
+                let flow = cell_flow(cell, d.links, base);
+                layout_inline(
+                    &mut kids,
+                    &flow,
+                    left + 1.0 + CELL_PAD_X,
+                    y,
+                    f32::MAX / 4.0,
+                    d,
+                );
+            }
+            left += w;
+        }
+    }
+    if let Some(acts) = d.acts {
+        acts.in_table(None);
+    }
+    let content = div()
+        .relative()
+        .flex_none()
+        .w(px(b.width))
+        .h(px(b.height))
+        .children(kids);
+    let boxed = div()
+        .absolute()
+        .left(len(0.))
+        .top(px(top.round()))
+        .w(px(b.view))
+        .h(px(b.height));
+    d.tables += 1;
+    out.push(match d.acts {
+        Some(acts) if b.width > avail => {
+            let heads: Vec<String> = head.iter().map(|c| spoken(c)).collect();
+            acts.table_box(k, boxed, heads.join(", "), content)
+        }
+        _ if b.width > avail => boxed
+            .id(gpui::ElementId::Name(format!("message-table-{k}").into()))
+            .overflow_x_scroll()
+            .child(content)
+            .into_any_element(),
+        _ => boxed.child(content).into_any_element(),
+    });
+    b.height
+}
+
+/// The body as a screen reader reads it: the text with each mention as its pill's label (`@name`), code as written, a
+/// heading with its level, a list with its item count, a table cell with its column header, and a named link as its text
+/// and host.
+pub fn spoken(parts: &[Body]) -> String {
+    let mut out = String::new();
+    let mut after_block = false;
+    speak(parts, &mut out, &mut after_block);
+    out
+}
+
+fn speak(parts: &[Body], out: &mut String, after_block: &mut bool) {
+    // A block is its own line: a newline before it, and one before whatever follows (unless the text has its own).
+    fn lead(out: &mut String, after_block: &mut bool, own_line: bool) {
+        if (*after_block || own_line) && !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        *after_block = false;
+    }
+    for p in parts {
+        match p {
+            Body::Text(s) => {
+                if *after_block && s.starts_with('\n') {
+                    *after_block = false;
+                } else {
+                    lead(out, after_block, false);
+                }
+                out.push_str(s);
+            }
+            Body::Code(s) | Body::CodeBlock { text: s, .. } => {
+                lead(out, after_block, false);
+                out.push_str(s);
+            }
+            Body::Link { href } => {
+                lead(out, after_block, false);
+                out.push_str(href);
+            }
+            Body::Mention(pill) => {
+                lead(out, after_block, false);
+                out.push_str(&pill.label);
+            }
+            Body::Strong(c) | Body::Em(c) | Body::Strike(c) | Body::Quote(c) => {
+                speak(c, out, after_block);
+            }
+            Body::NamedLink { text, host, .. } => {
+                lead(out, after_block, false);
+                out.push_str(&tf(
+                    "shell.message.namedLink",
+                    &[("text", &spoken(text)), ("host", host)],
+                ));
+            }
+            Body::Heading { level, children } => {
+                lead(out, after_block, true);
+                out.push_str(&tf(
+                    "shell.message.heading",
+                    &[("level", &level.to_string())],
+                ));
+                out.push_str(": ");
+                out.push_str(&spoken(children));
+                *after_block = true;
+            }
+            Body::List { .. } => {
+                lead(out, after_block, true);
+                out.push_str(&spoken_list(p));
+                *after_block = true;
+            }
+            Body::Table { head, rows } => {
+                lead(out, after_block, true);
+                let heads: Vec<String> = head.iter().map(|c| spoken(c)).collect();
+                out.push_str(&heads.join(", "));
+                for row in rows {
+                    let cells: Vec<String> = row
+                        .iter()
+                        .enumerate()
+                        .map(|(k, c)| {
+                            tf(
+                                "shell.message.cell",
+                                &[
+                                    ("header", heads.get(k).map_or("", String::as_str)),
+                                    ("text", &spoken(c)),
+                                ],
+                            )
+                        })
+                        .collect();
+                    out.push_str("; ");
+                    out.push_str(&cells.join(", "));
+                }
+                *after_block = true;
+            }
+        }
+    }
+}
+
+/// A list's reading: "list, 3 items: a; b; c", a nested list after its item's text.
+fn spoken_list(list: &Body) -> String {
+    let Body::List { items, .. } = list else {
+        return String::new();
+    };
+    let head = if items.len() == 1 {
+        t("shell.message.list.one").to_owned()
+    } else {
+        tf("shell.message.list.n", &[("n", &items.len().to_string())])
+    };
+    let items: Vec<String> = items
+        .iter()
+        .map(|item| {
+            let mut s = spoken(&item.children);
+            if let Some(nested) = item.nested.as_deref() {
+                s.push(' ');
+                s.push_str(&spoken_list(nested));
+            }
+            s
+        })
+        .collect();
+    format!("{head}: {}", items.join("; "))
 }
 
 /// The card's outer width in a body `body_w` wide: the whole body, up to `max-width: 40rem` of content plus the 1px frame on
@@ -763,6 +1307,48 @@ fn content_key(parts: &[Body], out: &mut String) {
                 text('l', lang.as_deref().unwrap_or(""), out);
             }
             Body::Link { href } => text('h', href, out),
+            Body::Heading { level, children } => {
+                let _ = write!(out, "H{level}{}(", children.len());
+                content_key(children, out);
+                out.push(')');
+            }
+            Body::List {
+                ordered,
+                start,
+                items,
+            } => {
+                let _ = write!(out, "L{}{start}:{}(", u8::from(*ordered), items.len());
+                for item in items {
+                    let _ = write!(out, "i{}(", item.children.len());
+                    content_key(&item.children, out);
+                    out.push(')');
+                    content_key(
+                        item.nested.as_deref().map_or(&[], std::slice::from_ref),
+                        out,
+                    );
+                }
+                out.push(')');
+            }
+            Body::Table { head, rows } => {
+                let _ = write!(out, "T{}:{}(", head.len(), rows.len());
+                for cell in head.iter().chain(rows.iter().flatten()) {
+                    let _ = write!(out, "c{}(", cell.len());
+                    content_key(cell, out);
+                    out.push(')');
+                }
+                out.push(')');
+            }
+            Body::NamedLink {
+                href,
+                text: t,
+                host,
+            } => {
+                text('n', href, out);
+                text('o', host, out);
+                let _ = write!(out, "{}(", t.len());
+                content_key(t, out);
+                out.push(')');
+            }
         }
     }
 }
@@ -862,6 +1448,62 @@ pub fn height_of(parts: &[Body], width: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::screens::messages::markdown::parse_markdown;
+
+    /// A link past the 16-bit index limit is plain text and registers no address (it must not wrap onto link 0).
+    #[test]
+    fn a_link_past_the_index_limit_is_plain_text() {
+        let mut flow = Flow::new(usize::from(u16::MAX));
+        let parts = [
+            Body::Link {
+                href: "https://a.example/".into(),
+            },
+            Body::Link {
+                href: "https://b.example/".into(),
+            },
+            Body::NamedLink {
+                href: "https://c.example/".into(),
+                text: vec![Body::Text("c".into())],
+                host: "c.example".into(),
+            },
+        ];
+        add_inline(&mut flow, &parts, Style::base(color::FG));
+        assert_eq!(
+            flow.hrefs.len(),
+            1,
+            "only the link that fits has an address"
+        );
+        let numbers: Vec<Option<u16>> = flow.styles.iter().map(|s| s.link).collect();
+        assert_eq!(numbers.iter().flatten().count(), 1);
+        assert_eq!(numbers.iter().flatten().next(), Some(&u16::MAX));
+        assert_eq!(flow.href(u16::MAX).as_ref(), "https://a.example/");
+    }
+
+    /// Review fix 1: the 16-bit style index saturates in a link-less style instead of wrapping onto an earlier link's.
+    #[test]
+    fn the_style_index_never_wraps_onto_a_links_style() {
+        let mut flow = Flow::new(0);
+        let link = Style {
+            link: Some(7),
+            underline: true,
+            ..Style::base(color::FG)
+        };
+        let plain = Style::base(color::FG);
+        let first = flow.style(link);
+        let mut last = 0;
+        for k in 0..70_000u32 {
+            last = flow.style(if k % 2 == 0 { plain } else { link });
+        }
+        assert_eq!(first, 0);
+        assert_eq!(
+            last,
+            u16::MAX,
+            "full: every later style shares the last slot"
+        );
+        assert_eq!(flow.style(link), u16::MAX);
+        assert!(flow.styles[usize::from(u16::MAX)].link.is_none());
+        assert!(!flow.styles[usize::from(u16::MAX)].underline);
+        assert!(flow.styles.len() <= usize::from(u16::MAX) + 1);
+    }
 
     fn parts(s: &str) -> Vec<Body> {
         parse_markdown(s, &|t| Pill {
@@ -999,6 +1641,107 @@ mod tests {
         let body = parts("> a quote\nsome text\n```rust\nfn main() {}\n```");
         let laid = layout(&body, 420.0, color::FG_BODY).height;
         assert_eq!(height_cached(&body, 420.0), laid);
+    }
+
+    fn spoken_of(s: &str) -> String {
+        spoken(&parts(s))
+    }
+
+    #[test]
+    fn a_heading_is_read_as_a_heading_with_its_level() {
+        assert_eq!(spoken_of("## Fixes"), "heading level 2: Fixes");
+        assert_eq!(spoken_of("# Title"), "heading level 1: Title");
+        // `####` and deeper are `###`.
+        assert_eq!(spoken_of("#### Deep"), "heading level 3: Deep");
+        let both = spoken_of("intro\n# T\nafter");
+        assert!(both.contains("heading level 1: T"), "{both:?}");
+        assert!(
+            both.starts_with("intro") && both.ends_with("after"),
+            "{both:?}"
+        );
+    }
+
+    #[test]
+    fn a_list_is_read_with_its_item_count() {
+        assert_eq!(spoken_of("- a\n- b\n- c"), "list, 3 items: a; b; c");
+        assert_eq!(spoken_of("- only"), "list, 1 item: only");
+        assert_eq!(spoken_of("1. x\n2. y"), "list, 2 items: x; y");
+        assert_eq!(
+            spoken_of("- a\n  - b\n  - c"),
+            "list, 1 item: a list, 2 items: b; c"
+        );
+    }
+
+    #[test]
+    fn a_hard_wrapped_list_is_read_as_one_list() {
+        assert_eq!(
+            spoken_of("- a\n  b\n- c\n  d\n- e\n  f"),
+            "list, 3 items: a b; c d; e f"
+        );
+    }
+
+    #[test]
+    fn a_table_cell_is_read_with_its_column_header() {
+        assert_eq!(
+            spoken_of("| Key | Value |\n|---|---|\n| a | 1 |\n| b | 2 |"),
+            "Key, Value; Key: a, Value: 1; Key: b, Value: 2"
+        );
+    }
+
+    /// Review Focus 4: the host is the address's, never the text's.
+    #[test]
+    fn a_named_link_is_read_as_text_and_host() {
+        let body = parts("[https://github.com](https://evil.example)");
+        assert_eq!(spoken(&body), "https://github.com, evil.example");
+        let mut flow = Flow::new(0);
+        add_inline(&mut flow, &body, Style::base(color::FG));
+        let shown: String = flow
+            .cells
+            .iter()
+            .filter_map(|c| match c {
+                Cell::Ch(ch, _) => Some(*ch),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, "https://github.com (evil.example)");
+        assert_eq!(flow.href(0).as_ref(), "https://evil.example/");
+        assert_eq!(
+            flow.name(0).as_ref(),
+            "https://github.com, evil.example",
+            "the link's accessible name"
+        );
+    }
+
+    /// A table wider than the column is as wide as the column and scrolls inside it.
+    #[test]
+    fn a_wide_table_scrolls_inside_the_message() {
+        let wide = "| a | b | c |\n|---|---|---|\n| aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb | cccccccccccccccccccccccccccccccc |";
+        let Body::Table { head, rows } = parts(wide).remove(0) else {
+            panic!("a table")
+        };
+        let b = table_box(&head, &rows, 300.0);
+        assert!(b.width > 300.0, "the content is wider than the column");
+        assert_eq!(b.view, 300.0, "the box never exceeds the column");
+        let narrow = table_box(&head, &rows, 4000.0);
+        assert_eq!(
+            narrow.view, narrow.width,
+            "a table that fits does not scroll"
+        );
+        // The whole body, drawn, is as tall as the table and no wider elements are asked of it.
+        let h = layout(&parts(wide), 300.0, color::FG_BODY).height;
+        assert_eq!(h, b.height);
+    }
+
+    /// The links a body registers when drawn are the ones `links::hrefs` lists, in the same order and number.
+    #[test]
+    fn blocks_register_their_links_like_hrefs() {
+        let text = "# [h](https://a.example) https://b.example\n- [i](https://c.example)\n  - https://d.example\n| [x](https://e.example) | y |\n|---|---|\n| https://f.example | [z](https://g.example) |\nhttps://h.example";
+        let body = parts(text);
+        let mut out = Vec::new();
+        let mut d = Draw::new(None);
+        layout_run(&mut out, &body, 0.0, 400.0, color::FG_BODY, &mut d);
+        assert_eq!(d.links, crate::screens::messages::links::hrefs(&body).len());
+        assert_eq!(d.links, 8);
     }
 
     #[test]

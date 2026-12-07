@@ -31,8 +31,9 @@ fn each_suite_reports_the_expected_number_of_cases() {
     // signature each, Task S1 part 2) and fix round 1's 2 re-encode checks and 3 shape rejects;
     // the reject corpus.
     // Five envelopes, and Part C wave 4's history envelope and opt-in: cbor, length and
-    // commitment each.
-    assert_eq!(run_envelope().cases.len(), 21);
+    // commitment each; and Task 12's five `sender_limits` rows, `accepted` each, and its type 0
+    // of 16000 bytes (cbor, length and commitment).
+    assert_eq!(run_envelope().cases.len(), 29);
     assert_eq!(run_franking().cases.len(), 4);
     assert_eq!(run_sframe().cases.len(), 176);
     assert_eq!(run_identity().cases.len(), 17);
@@ -59,10 +60,10 @@ fn each_suite_reports_the_expected_number_of_cases() {
     // CRYPTO-2's 14 H.264 prefix refusals) and its 7 `sender_rejects`. web-2b task 1 adds
     // envelope.json's four new rejects and attachment.json's six (92 + 4 + 6). Part C wave 4
     // adds envelope.json's history envelope with a `reply_to` and its opt-in that is neither on
-    // nor off (102 + 2).
+    // nor off (102 + 2). Task 12 adds its message body one byte over 16000 (104 + 1).
     // A `>=` here would let a vector-file reject case silently stop being run.
     let rejects = run_rejects();
-    assert_eq!(rejects.cases.len(), 104);
+    assert_eq!(rejects.cases.len(), 105);
     for (name, code) in [
         (
             "sframe sender reject: h264 sps a libwebrtc receiver would rewrite",
@@ -109,6 +110,10 @@ fn each_suite_reports_the_expected_number_of_cases() {
         (
             "envelope reject: a history opt-in that is neither on nor off",
             "E_ENVELOPE_SHAPE",
+        ),
+        (
+            "envelope reject: a message body one byte over 16000",
+            "E_ENVELOPE_LIMIT",
         ),
         ("attachment reject: blob_id does not match", "E_BLOB_HASH"),
         ("attachment reject: tag bit flipped", "E_BLOB_OPEN"),

@@ -1180,6 +1180,9 @@ func (h *Roles) putOverwrite(w http.ResponseWriter, r *http.Request) {
 		if err := checkBits(locked.have, allow, deny); err != nil {
 			return err
 		}
+		if err := releasesSendBitsFixed(r.Context(), tx, locked.ch, o.kind, o.tgt, &put); err != nil {
+			return err
+		}
 		if err := keepsView(r.Context(), tx, o.s.UserID, locked.ch, func(rows []store.OverwriteRow) []store.OverwriteRow {
 			return append(withoutOverwrite(rows, o.kind, o.tgt), put)
 		}); err != nil {
@@ -1224,6 +1227,9 @@ func (h *Roles) deleteOverwrite(w http.ResponseWriter, r *http.Request) {
 		}
 		locked, err := h.overwriteTarget(r, tx, true)
 		if err != nil {
+			return err
+		}
+		if err := releasesSendBitsFixed(r.Context(), tx, locked.ch, o.kind, o.tgt, nil); err != nil {
 			return err
 		}
 		if err := keepsView(r.Context(), tx, o.s.UserID, locked.ch, func(rows []store.OverwriteRow) []store.OverwriteRow {

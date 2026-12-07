@@ -241,7 +241,7 @@ jobs:
           exe=""
           if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
           cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked
-          go build -o "target/dilla-testhost$exe" ./cmd/dilla-testhost
+          go build -tags dilla_testhost -o "target/dilla-testhost$exe" ./cmd/dilla-testhost
           {
             echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost$exe"
             echo "DILLA_CORE_WASI=$GITHUB_WORKSPACE/target/wasm32-wasip1/release/dilla_core_wasi.wasm"
@@ -412,7 +412,7 @@ jobs:
           exe=""
           if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
           cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked
-          go build -o "target/dilla-testhost$exe" ./cmd/dilla-testhost
+          go build -tags dilla_testhost -o "target/dilla-testhost$exe" ./cmd/dilla-testhost
           {
             echo "DILLA_TESTHOST=$GITHUB_WORKSPACE/target/dilla-testhost$exe"
             echo "DILLA_CORE_WASI=$GITHUB_WORKSPACE/target/wasm32-wasip1/release/dilla_core_wasi.wasm"
@@ -538,7 +538,7 @@ jobs:
         shell: bash
         run: |
           export ALSA_CONFIG_PATH="$RUNNER_TEMP/asound-null.conf"
-          cargo test -p dilla-client --test attachments --test bot --test bot_admin --test diagnostics --test factors --test members --test messages --test onboarding --test reactions --test search --test server_settings --test threads --test user_settings --test voice_settings --locked -- --ignored --skip enter_to_first_answer_is_within_rtt_plus_100ms_at_p95
+          cargo test -p dilla-client --test attachments --test bot --test bot_admin --test diagnostics --test factors --test members --test messages --test onboarding --test reactions --test releases --test search --test server_settings --test threads --test user_settings --test voice_settings --locked -- --ignored --skip enter_to_first_answer_is_within_rtt_plus_100ms_at_p95
           # G2 is a latency budget: measured alone, not beside the other Bot tests' instances on the same four cores.
           cargo test -p dilla-client --test bot --locked -- --ignored --exact enter_to_first_answer_is_within_rtt_plus_100ms_at_p95
           cargo clippy -p dilla-desktop --all-targets --features automation --locked -- -D warnings

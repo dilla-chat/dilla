@@ -1,0 +1,50 @@
+DILLA
+Search or jump to…
+Ctrl K
+D
+general
+Threads
+4
+Members
+Midgard Crew
+was rebuilt from the changed core and	differs byte for byte, so run both commands. dillad takes its own copy of the	database only before a migration, and this release has none. If	you want a backup from just before this upgrade, take one by hand with dillad	backup (deploy README §4).
+1 online
+·
+0 in voice
+ONLINE — 1
+general
+BOT
+Ada
+AD
+idle
+AFK
+MC
+BOTS — 1
+•
+One new setting, optional: backups.archive_quota_bytes_per_user . It bounds one	person's history backup, across all their devices, in bytes of what the	instance stores. Unset, it is the smaller of 2 GiB ( 2147483648 ) and	blobs.store_max_bytes ; with no store cap, that is 2 GiB. 0 turns the bound off.	A value you write yourself must not be larger than a set blobs.store_max_bytes ,	or dillad refuses to start (exit 78) and names both keys. Leaving the key out	never stops an upgrade from starting. The backup does not count toward	blobs.quota_bytes_per_user , so it never blocks a person's attachments. See	deploy README, the storage limits table.
+Dilla Bot
+BOT
+DB
+idle
+OFFLINE — 2
+Björn
+BJ
+offline
+Mira
+MI
+offline
+•
+Storage grows per person, up to the quota. Only devices with Sync on upload. A	device uploads once 1 MiB of new messages waits, or at a fixed daily time of	its own once a day has passed since new messages arrived, in chunks of 64 KiB	up to 4 MiB. After a person's devices have kept the history of years of chat,	that person's backup can reach the quota; a person with a small history uses	far less. Plan for users x quota at most. It all counts toward	blobs.store_max_bytes when you set that. An upload that would pass the quota is	refused with 507 E_STORAGE_FULL : the device then removes just enough of its own	oldest chunks from the backup in one write and tries once more, and otherwise	stops backing up until the app is next started. Chunks no manifest lists any	more are swept from the instance.
+•
+No migration, and nothing to run by hand. There is no new table or column.	Existing backup rows, the state object and the synced settings are untouched.
+•
+Server code changed. Besides the quota, the instance now answers 507	E_STORAGE_FULL with two extra elements ( used and quota ) when an upload meets
+viewing older messages
+jump to present
+›
+Message #general
+send ↵
+Ada
+AD
+⇧↵ new line
+idle

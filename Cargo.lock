@@ -2124,6 +2124,7 @@ name = "dilla-bot-core"
 version = "0.1.0"
 dependencies = [
  "dilla-core",
+ "ed25519-dalek",
  "libc",
  "libsqlite3-sys",
  "openmls",
@@ -2247,7 +2248,7 @@ dependencies = [
 
 [[package]]
 name = "dilla-desktop"
-version = "0.2.0-alpha.15"
+version = "0.2.0-alpha.16"
 dependencies = [
  "ashpd",
  "block2 0.6.2",
@@ -2319,6 +2320,7 @@ dependencies = [
  "dilla-client",
  "dilla-core",
  "dilla-testkit",
+ "ed25519-dalek",
  "futures-util",
  "hmac 0.13.0",
  "libc",

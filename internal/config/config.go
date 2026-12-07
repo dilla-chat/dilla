@@ -88,6 +88,7 @@ type Config struct {
 	Metrics      Metrics      `toml:"metrics"`
 	Doctor       Doctor       `toml:"doctor"`
 	Bot          Bot          `toml:"bot"`
+	Releases     Releases     `toml:"releases"`
 
 	// turnExplicitlyEnabled records whether the operator wrote turn.enabled,
 	// set by Load from a second, non-strict decode (see write-up in defaults.go).
@@ -426,6 +427,17 @@ type Bot struct {
 	// by the server's user, and `dillad doctor` says so.
 	DevSameUser bool `toml:"dev_same_user"`
 }
+
+// Releases is the releases channel's signed feed (internal/releasefeed): the newest dilla server and desktop release
+// notes, which the Bot posts in communities that turned the channel on. dillad fetches it only while one has.
+type Releases struct {
+	// FeedURL defaults to DefaultReleasesFeedURL. "" turns the releases channel off for the whole instance; any other
+	// value must be an https:// URL, and the feed must still verify under the pinned release metadata keys.
+	FeedURL string `toml:"feed_url" comment:"The signed releases feed. Polled every 30 minutes, only while a community has the releases channel on and the Bot is enabled; the poll shows this instance's address to GitHub Pages. \"\" turns the releases channel off."`
+}
+
+// DefaultReleasesFeedURL is where CI publishes the signed releases feed (scripts/releases-feed.mjs FEED_URL).
+const DefaultReleasesFeedURL = "https://dilla-chat.github.io/dilla/releases/releases.json"
 
 // BotSocketName is the Bot listener's file name inside bot.socket_dir.
 const BotSocketName = "gateway.sock"

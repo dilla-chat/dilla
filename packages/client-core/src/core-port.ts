@@ -543,8 +543,10 @@ function readReply(v: CborValue): ReplyInfo {
   return { replyTo: bin(field(a, 0), 16), targetSeq: opt(field(a, 1), u64), targetUser: opt(field(a, 2), (x) => bin(x, 16)),
     excerpt: str(field(a, 3)), state: oneOf(field(a, 4), [0, 1, 2]), threadRoot: opt(field(a, 5), (x) => bin(x, 16)) };
 }
+/** A reaction: 4 elements since who-reacted (the 4th, up to three reactor ids, is ignored here); 3 before it. */
 function readReaction(v: CborValue): ReactionInfo {
-  const a = arr(v, 3);
+  const a = arr(v);
+  if (a.length !== 3 && a.length !== 4) throw new CborError('E_CBOR_SHAPE', `reaction of ${String(a.length)} elements`);
   return { emoji: str(field(a, 0)), count: u53(field(a, 1)), mine: oneOf(field(a, 2), [0, 1]) === 1 };
 }
 function readAttachmentInfo(v: CborValue): AttachmentInfo {

@@ -248,6 +248,8 @@ pub(super) fn ingest(
                     c.execute("UPDATE app_messages SET status=2,body='',edit_body=NULL,edit_seq=0,envelope=NULL,reason='',archived=CASE WHEN status=2 THEN archived ELSE 0 END WHERE group_id=?1 AND seq=?2",
                         params![group_id.as_slice(), target])?;
                     c.execute("DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2", params![group_id.as_slice(), target])?;
+                    // A copy waiting for its sender's attested kind holds the decrypted entry: it goes too.
+                    c.execute("DELETE FROM app_awaiting_kind WHERE group_id=?1 AND seq=?2", params![group_id.as_slice(), target])?;
                     super::bot_events::suppress_source(c, group_id, target)?;
                     if let Some((ty, msg, reply)) = stored
                         && let (Some(target_id), Some(ty)) = (msg.as_deref().and_then(|v| <[u8;16]>::try_from(v).ok()), ty)

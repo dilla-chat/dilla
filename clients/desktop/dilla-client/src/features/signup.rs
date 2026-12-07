@@ -29,7 +29,7 @@ use crate::gateway::frames::Value;
 use crate::http::ReqwestHttp;
 use crate::http::routes::{self as r, NoBody, Raw, Secret};
 use crate::seams::{Http, HttpError, InstanceConfig, Keychain, Route};
-use crate::state::{ChannelId, CommunityId};
+use crate::state::{ChannelId, CommunityId, UserId};
 use crate::store::{StoreError, open_store};
 use crate::sync::api::{ApiError, Identity};
 
@@ -1233,10 +1233,10 @@ impl Onboarding {
             .await
     }
 
-    /// [`Self::create_channel`], private from birth when `private_roles` is given (Create.tsx `private: { roleIds }`,
-    /// controller.ts `privateOverwrites`): @everyone may not view it, each listed role may, and so may the creator
-    /// when she is neither the owner nor an administrator. An announcement channel is never private (its own overwrites
-    /// win, as the worker refuses both).
+    /// [`Self::create_channel`], private from birth when `private` is given (Create.tsx `private: { roleIds }`,
+    /// controller.ts `privateOverwrites`, and the access picker's people): @everyone may not view it, each listed role
+    /// and person may, and so may the creator when she is neither the owner nor an administrator, all in the one create
+    /// request. An announcement channel is never private (its own overwrites win, as the worker refuses both).
     pub async fn create_channel_with(
         &self,
         community: CommunityId,
@@ -1244,9 +1244,9 @@ impl Onboarding {
         name: &str,
         parent: Option<ChannelId>,
         announce_roles: &[[u8; 16]],
-        private_roles: Option<&[[u8; 16]]>,
+        private: Option<&PrivateAccess>,
     ) -> Result<ChannelId, FlowError> {
-        if private_roles.is_some()
+        if private.is_some()
             && matches!(
                 kind,
                 NewChannelKind::Announcement | NewChannelKind::Category
@@ -1254,7 +1254,7 @@ impl Onboarding {
         {
             return Err(FlowError::local("E_BAD_INPUT"));
         }
-        let private = private_roles.map(<[[u8; 16]]>::to_vec);
+        let private = private.cloned();
         if name_problem(name, CHANNEL_NAME_MAX_BYTES).is_some()
             || (kind == NewChannelKind::Category && parent.is_some())
         {
@@ -1451,29 +1451,56 @@ async fn announcement_overwrites(
     Ok(out)
 }
 
-/// controller.ts `privateOverwrites`: @everyone denied viewing, each chosen role allowed to view (deduplicated, @everyone
-/// skipped), and the creator allowed to view when she holds neither ownership nor administrator, so she keeps the
-/// channel she made.
+/// Who a channel created private admits besides the owner and administrators: roles and people, each a `view_channel`
+/// allow of its own in the create request.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct PrivateAccess {
+    pub roles: Vec<[u8; 16]>,
+    pub members: Vec<UserId>,
+}
+
+/// Never the ids: only how many.
+impl std::fmt::Debug for PrivateAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrivateAccess")
+            .field("roles", &self.roles.len())
+            .field("members", &self.members.len())
+            .finish()
+    }
+}
+
+/// controller.ts `privateOverwrites`: @everyone denied viewing, each chosen role allowed to view (@everyone skipped),
+/// then each chosen person (kind 1), deduplicated, and the creator allowed to view when she holds neither ownership nor
+/// administrator and is not already listed, so she keeps the channel she made.
 async fn private_overwrites(
     inner: &Inner,
     api: &crate::sync::api::Api,
     community: CommunityId,
-    roles: &[[u8; 16]],
+    private: &PrivateAccess,
 ) -> Result<Vec<(u64, [u8; 16], u64, u64)>, FlowError> {
     let answer = api
         .socket_call::<r::ListRoles>(&[&community.hex()], None, None, true)
         .await?;
     let everyone = everyone_role(&answer.body).ok_or_else(|| FlowError::local("E_DECODE"))?;
     let mut out = vec![(0, everyone, 0, PERM_VIEW_CHANNEL)];
-    for role in roles {
-        if *role != everyone && !out.iter().any(|(_, t, _, _)| t == role) {
+    let listed = |out: &[(u64, [u8; 16], u64, u64)], kind: u64, target: &[u8; 16]| {
+        out.iter().any(|(k, t, _, _)| *k == kind && t == target)
+    };
+    for role in &private.roles {
+        if *role != everyone && !listed(&out, 0, role) {
             out.push((0, *role, PERM_VIEW_CHANNEL, 0));
+        }
+    }
+    for member in &private.members {
+        if !listed(&out, 1, &member.0) {
+            out.push((1, member.0, PERM_VIEW_CHANNEL, 0));
         }
     }
     if !is_owner(inner, community) {
         let bits = permission_bits(api, community).await?;
         if bits & PERM_ADMINISTRATOR == 0
             && let Some(me) = inner.snapshot().account.user_id
+            && !listed(&out, 1, &me.0)
         {
             out.push((1, me.0, PERM_VIEW_CHANNEL, 0));
         }

@@ -7,7 +7,9 @@ use super::fold::{self, FoldTrigger};
 use super::groups::{STATE_ACTIVE, STATE_GONE, checked, group_row};
 use super::{ClientCore, ClientError, Own, account_record, wire};
 use crate::cbor::{Encoder, decode_strict};
-use crate::envelope::{Envelope, EnvelopeType};
+use crate::envelope::{Envelope, EnvelopeType, sender_allows};
+use crate::error::ProtocolError;
+use crate::identity::Kind;
 use crate::ids::MsgId;
 use crate::mls::StorageError;
 use openmls_traits::OpenMlsProvider;
@@ -18,6 +20,8 @@ use sha2::{Digest, Sha256};
 pub(crate) const OUTBOX_QUEUED: i64 = 0;
 pub(crate) const OUTBOX_IN_FLIGHT: i64 = 1;
 pub(crate) const OUTBOX_FAILED: i64 = 2;
+/// The most reactor ids one reaction entry of the timeline view carries.
+pub(crate) const REACTORS_MAX: usize = 3;
 pub(crate) const STATUS_OK: i64 = 0;
 pub(crate) const STATUS_CANNOT_DECRYPT: i64 = 1;
 pub(crate) const STATUS_DELETED: i64 = 2;
@@ -1165,7 +1169,7 @@ fn view_of(
         && let Some(msg) = r.msg_id
     {
         let mut q = c.prepare("SELECT emoji, n, mine FROM (SELECT emoji, COUNT(*) AS n, MAX(user_id = ?3) AS mine, MIN(seq) AS first FROM app_reactions WHERE group_id = ?1 AND target = ?2 GROUP BY emoji ORDER BY n DESC, first, emoji LIMIT 20) ORDER BY first, emoji")?;
-        reactions = q
+        let chips: Vec<(String, u64, bool)> = q
             .query_map(
                 params![id.as_slice(), msg.as_slice(), own_user.as_slice()],
                 |x| {
@@ -1177,6 +1181,30 @@ fn view_of(
                 },
             )?
             .collect::<Result<_, _>>()?;
+        // One windowed query names up to REACTORS_MAX reactors per shown emoji: the viewer
+        // first, then the newest. The shown set is the same top 20 as above.
+        let mut who = c.prepare("SELECT emoji, user_id FROM (SELECT emoji, user_id, ROW_NUMBER() OVER (PARTITION BY emoji ORDER BY (user_id = ?3) DESC, seq DESC) AS rn FROM app_reactions WHERE group_id = ?1 AND target = ?2 AND emoji IN (SELECT emoji FROM app_reactions WHERE group_id = ?1 AND target = ?2 GROUP BY emoji ORDER BY COUNT(*) DESC, MIN(seq), emoji LIMIT 20)) WHERE rn <= ?4 ORDER BY emoji, rn")?;
+        let mut by_emoji: std::collections::HashMap<String, Vec<[u8; 16]>> =
+            std::collections::HashMap::new();
+        let mut rows = who.query(params![
+            id.as_slice(),
+            msg.as_slice(),
+            own_user.as_slice(),
+            REACTORS_MAX as i64
+        ])?;
+        while let Some(x) = rows.next()? {
+            let user: Vec<u8> = x.get(1)?;
+            if let Ok(user) = <[u8; 16]>::try_from(user.as_slice()) {
+                by_emoji.entry(x.get(0)?).or_default().push(user);
+            }
+        }
+        reactions = chips
+            .into_iter()
+            .map(|(emoji, n, mine)| {
+                let reactors = by_emoji.remove(&emoji).unwrap_or_default();
+                (emoji, n, mine, reactors)
+            })
+            .collect();
         pinned = c
             .query_row(
                 "SELECT 1 FROM app_pins WHERE group_id = ?1 AND target = ?2",
@@ -1210,6 +1238,19 @@ fn view_of(
     let thread =
         (r.ty == Some(0) && r.thread_id.is_none() && r.msg_id.is_some() && r.thread_count > 0)
             .then(|| (r.thread_count as u64, r.thread_last.unwrap_or(0) as u64));
+    // A restored or shared row carries no credential: its sender's kind is the instance's
+    // attestation of the account when one is held (as for its body limit, protocol/04 § Envelope
+    // limits), so the Bot's shared post shows as the Bot's. A live row keeps its credential's kind.
+    let sender_kind = match (r.sender_kind, r.sender_user.as_deref()) {
+        (Some(kind), _) => Some(kind as u64),
+        (None, Some(user)) if r.provenance != 0 && r.status == STATUS_OK => {
+            match <[u8; 16]>::try_from(user) {
+                Ok(user) => super::account_kind::attested_kind(c, &user)?.map(u64::from),
+                Err(_) => None,
+            }
+        }
+        _ => None,
+    };
     Ok(wire::TimelineView {
         seq: r.seq as u64,
         epoch: r.epoch as u64,
@@ -1218,7 +1259,7 @@ fn view_of(
         reason: r.reason,
         sender_user: r.sender_user,
         sender_device: r.sender_device,
-        sender_kind: r.sender_kind.map(|v| v as u64),
+        sender_kind,
         sender_tier: r.sender_tier.map(|v| v as u64),
         msg_id: r.msg_id.map(|m| m.to_vec()),
         ty: r.ty.map(|v| v as u64),
@@ -1468,7 +1509,14 @@ impl ClientCore {
         }
         checked("now", original_now)?;
         checked("expected_generation", expected_generation)?;
-        wire::decode_send_request(request_body)?;
+        let request = wire::decode_send_request(request_body)?;
+        // A body over the Bot's limit (`MAX_BODY_BOT`) is refused before the journal is written,
+        // so the refusal writes nothing; `send_prepare_with_id` checks the rest of the request.
+        if let Ok(ty) = EnvelopeType::from_u64(request.ty)
+            && !sender_allows(ty, request.body.len(), Kind::Bot)
+        {
+            return Err(ProtocolError::EnvelopeLimit.into());
+        }
         let binding = super::bot_intents::binding(self)?;
         let own = self.own()?;
         let request_hash: [u8; 32] = Sha256::digest(request_body).into();
@@ -1941,6 +1989,15 @@ impl ClientCore {
             k_f,
         };
         env.validate()?;
+        // protocol/04 § Envelope limits: a type-0 body over 4 000 bytes is the Bot's alone.
+        let kind = if own.kind == Kind::Bot.as_u8() {
+            Kind::Bot
+        } else {
+            Kind::User
+        };
+        if !sender_allows(env.kind, env.body.len(), kind) {
+            return Err(ProtocolError::EnvelopeLimit.into());
+        }
         let bytes = env.encode()?;
         self.write(|_, u| {
             u.with_conn(|c| {

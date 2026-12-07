@@ -111,12 +111,13 @@ list while the server has no categories. Once it has categories, each category h
 **+** is never on the direct messages list, and a person who may not manage channels has none. Press it.
 
 ![The dialog "New channel in Midgard Crew": text selected beside voice and announcement, the Channel name field,
-the private channel switch on, and under "Roles that can see it" night watch ticked and crew not; Close and
-Create](screenshots/create-channel-private.png)
+and under it the chips "Owner and admins · always" and "crew · 1" with "Add role or person" and the line "Only the
+roles and people you add can see it"; Close and Create](screenshots/create-channel-private.png)
 
 1. Under "Kind", choose **text**, **voice** or **announcement** ([Announcement channels](#announcement-channels)). The
-   arrow keys move between them. **private channel** keeps the channel to the owner, administrators and the roles you
-   tick ([Private channels](#private-channels)).
+   arrow keys move between them. Under the name, the chips say who can access the channel: it starts open to
+   **Everyone**, and taking that chip away makes it private, kept to the owner, administrators and whoever you add
+   ([Private channels](#private-channels)).
 2. Type a name under "Channel name". The line under the field shows how it will look: "Shown as #{name}. Up to 100
    characters (fewer for some letters)." for a text channel. A text or announcement channel's name is a slug, made as you type: lower-case letters (any alphabet),
    numbers, `-` and `_`, with spaces turned into `-`. "Fika på Fredag" becomes `#fika-på-fredag`, and "Jimbo's Guns"
@@ -224,6 +225,37 @@ commands](bot-commands.md#greyed-commands).
 ![Server settings → Bot: Glenn, "Managed bot · online", with Restart and ⋯, a switch for each part of the Bot (Polls,
 Reminders and Welcome messages on), Voice access, "Commands are working", the Bot channel #bot-log, and Webhooks with
 Create webhook](screenshots/bot-admin-installed.png)
+
+### The releases channel
+
+A server can have a channel where the Bot posts the release notes of dilla itself, so everyone sees what changed
+when the server or the app is updated. Nobody else can write in it. It needs the Bot to be installed in the server
+and ready, and your host to have left the feature on.
+
+![Server settings → Channels: "Releases channel", "The Bot posts dilla's release notes here. Nobody else can write in
+it.", the name "releases" and the switch on, and #releases listed among the channels](screenshots/server-settings-releases.png)
+
+- **Turning it on.** At the top of **Server settings → Channels**, the **Releases channel** row has a name field and a
+  switch. Type the name you want (it starts as "releases") and turn the switch on. The server makes the channel,
+  the Bot joins it, and within a short while the newest server and desktop notes appear there. The switch is held, with
+  the reason under it, when the Bot is not installed ("Install the Bot in this server to turn this on.") or your
+  host has turned release posts off ("Release posts aren’t available on this server."). You need the right to
+  manage channels in that channel; choosing a channel that already exists also needs the right to manage the server.
+- **What it looks like.** A release is a post from the Bot with headings, lists and links, like a release page. Each
+  new release is posted once, and a release that has already been posted is not posted again.
+  A desktop app from before alpha.16 cannot read a release post longer than 4 000 bytes and shows it as a message it
+  could not read ([A message could not be read](#a-message-could-not-be-read)); update the app.
+
+![#general with a release post from the Bot: a paragraph and a list of changes, scrolled
+down from the top](screenshots/messages-release-post.png)
+
+- **Renaming it.** Type another name in the row and press Enter while the switch is on. It is renamed like any channel.
+- **Turning it off.** Turn the switch off and confirm "Stop release posts?": "#{name} stays as a read-only channel.
+  You can delete it like any channel." **Stop posting** confirms. The Bot stops posting; the channel and the old posts
+  stay.
+- **Who sees it.** Everyone can read it by default. Nobody but the Bot can post, whatever their role, and the Bot can
+  always see and post in it. You can hide it from a role or person like any channel
+  ([Private channels](#private-channels)).
 
 ### Members
 
@@ -369,19 +401,36 @@ already have; people who gain one see only messages sent after they join it."
 A private channel can be seen only by the owner, administrators, and the roles and people you name. The host still
 knows who is in it.
 
-- **When you make it.** In the new-channel dialog, turn on **private channel**: "Only you, the owner, administrators
-  and the roles you tick can see it." Under "Roles that can see it" tick the roles to add; only roles below your own
-  are listed, or it says "There are no roles below yours to add. You can add people later in the channel's
-  permissions." A private channel can be opened to at most 98 roles at creation: "A private channel can be opened to
-  at most 98 roles. Untick some and try again." You keep seeing a private channel you made until someone removes
-  your entry, or you leave or are removed.
-- **Later.** In the channel's settings (**edit channel** in its row menu), "Permissions" has the **private channel** toggle. Turning
-  it on asks "Make #{name} private?": "People who are not given access leave the channel now. They keep the messages
-  they already have." Turning it off asks "Open #{name} to everyone?": "Everyone in {server} joins the channel. They
-  see only messages sent after they join." Both confirms start on **Cancel**. In server settings, under **channels**, a
-  private channel carries the tag "private". In the sidebar channel list it shows a lock after its name.
-- **A change that would hide the channel from you** is refused unless you are the owner or an administrator: "That
-  change would hide the channel from you. Give access to a role you hold first."
+- **Who can access a channel is a row of chips.** In the new-channel dialog, and in **Permissions** in a channel's
+  settings (**edit channel** in its row menu), each role or person who can see the channel is a chip: a role shows
+  how many members it has ("crew · 4"), a person shows their name, and the first chip, "Owner and admins · always",
+  cannot be removed. A chip that says "1 can't see" has a member who is hidden by another rule; point at it for the
+  reason. A channel open to everyone has one chip, **Everyone**. **Add role or person** opens a list you can search
+  and pick from; the arrow keys move, Enter picks, and each add or remove is read out. Only roles below your own
+  and people below you can be added, and a private channel can be opened to at most 98 roles at creation.
+![Edit #dev, Permissions: the chips "Owner and admins · always", "crew · 1" and "Björn", then "Add role or
+person", the line "Only the roles and people you add can see it, with the owner and administrators", and a collapsed
+Advanced permissions](screenshots/server-settings-channel-access-private.png)
+
+- **Making it private.** Remove the **Everyone** chip and add the roles and people who may see it. In the edit
+  view this asks "Make #{name} private?": "When you save, people who are not given access leave the channel. They keep
+  the messages they already have." Putting **Everyone** back asks "Open #{name} to everyone?": "When you save, everyone
+  in {server} joins the channel. They see only messages sent after they join." Both start on **Cancel**.
+- **Nothing is changed until you press Save.** In the edit view the chips are a draft: removing a chip or adding one
+  changes only what you see, and **Cancel** throws it away.
+- **Hide someone from a channel that is open to everyone.** Under the chips, **Except** lists roles and people the
+  channel is hidden from, and "Hide from a role or person" adds one. The row shows only when the channel has such an
+  exception or you start one.
+
+  ![Edit #dev for a channel open to everyone: the chips "Owner and admins · always" and "Everyone · 2", and under
+  them "Except", the chip "muted · 1" and "Hide from a role or
+  person"](screenshots/server-settings-channel-access-exceptions.png)
+- **Advanced permissions.** The per-person grid of allow, default and deny ([Per-channel settings](#per-channel-settings))
+  sits under a collapsed **Advanced permissions** heading, for anything beyond who can see the channel.
+- In server settings, under **channels**, a private channel carries the tag "private". In the sidebar channel list it
+  shows a lock after its name. The AFK channel is open to everyone and cannot be changed: it has no add.
+- **A change that would hide the channel from you** is refused unless you are the owner or an administrator. The
+  edit view says "Saving this would hide #{name} from you. Add a role you hold first." and Save waits.
 
 People who lose a channel keep the messages they already have. Someone who gains one sees only messages sent after
 they join it, whatever their roles. A channel that leaves your list, because it was hidden from you or deleted, is
@@ -390,7 +439,7 @@ which it was.
 
 ### Per-channel settings
 
-"Permissions" in a channel's settings has "Who has settings here": the entries that change what the channel's
+Under **Advanced permissions**, "Permissions" in a channel's settings has "Who has settings here": the entries that change what the channel's
 defaults allow, each a role (or "@everyone") or a person ("member"). **add a role or person** ("Role or person")
 adds an entry; **remove** drops it ("No role or person has settings of their own here yet."). For each permission an
 entry chooses **allow**, **default** or **deny**. Each role or person row opens with a chevron. It saves with "Saving…", then "Permissions of #{name} saved." A
@@ -1211,9 +1260,20 @@ the editor, always show what you typed.
   a link. It shows the address it opens (a name with letters outside a to z is shown in its `xn--` form, so a lookalike
   cannot pass for the real site) and opens outside dilla, in your system's browser. dilla never loads the page by itself. A `mailto:` link is the
   bare address; anything after a `?` is not linked.
+- A line that starts with `#`, `##` or `###` and a space is a heading; `####` and deeper show as `###`.
+- A line that starts with `- ` or `* ` is a bullet, and one that starts with `1. ` is a numbered item. A list can
+  nest one level (indent the inner line).
+- A table is a header row, a row of `---` marks, and rows below, with the cells split by `|`. Marks work inside a
+  cell. A table wider than the message scrolls sideways inside it, and you can scroll it with the arrow keys when it
+  has focus.
+- `[text](address)` shows the text as a link with the address's site beside it in a muted colour, and opens like a
+  plain link. Only `http://`, `https://` and `mailto:` addresses become links.
 - A backslash before a mark (`\*`) shows the mark as it is. A mark that is never closed is shown as typed.
-- Anything else stays as typed, including raw HTML and `[text](address)`. Other kinds of address, such as
+- Anything else stays as typed, including raw HTML and `![image](address)`. Other kinds of address, such as
   `javascript:`, are never links.
+
+Screen readers hear a heading as a heading with its level, a list with its item count, a table cell with its
+column header, and a link as "text, site".
 
 Mentions still work inside bold or a quote, and not inside code.
 
@@ -1223,6 +1283,14 @@ Mentions still work inside bold or a quote, and not inside code.
 a grid. The arrow keys move, Enter picks, Escape closes. Each reaction shows its emoji and how many people chose
 it; yours is highlighted, and selecting it again takes yours back. Each person counts once per emoji, whichever of
 their devices they use.
+
+![A message with the reactions 👍 5 and 🎉 1; the pointer rests on 👍 and a tooltip shows three faces and "You, Sven
+and 3 others reacted with 👍"](screenshots/reactions-who-reacted.png)
+
+**Who reacted.** Point at a reaction, or tab to it, and a tooltip names who chose it: "Mira reacted with 👍", "Mira
+and Ana reacted with 👍", or "Mira, Ana and 3 others reacted with 👍". You come first, as "You", when you reacted.
+It lists at most three people. A screen reader reads the same with the reaction: "👍, 5 reactions, Mira, Ana and 3
+others".
 
 ### Pins
 

@@ -70,6 +70,8 @@ func (p PostPolicy) CheckTx(ctx context.Context, tx store.Repository, g store.Gr
 }
 
 func (p PostPolicy) check(ctx context.Context, repo store.Repository, resolver *Resolver, g store.GroupRow, userID id.ID, class uint8, now int64) error {
+	// bot is the community's ready Bot: a managed Bot of another community, or one not ready, is refused below.
+	bot := false
 	if g.CommunityID == nil {
 		bot, err := botaccess.IsBotUser(ctx, repo, userID)
 		if err != nil {
@@ -79,16 +81,17 @@ func (p PostPolicy) check(ctx context.Context, repo store.Repository, resolver *
 			return server.Errorf(server.CodeForbidden, "managed bots cannot post outside their community")
 		}
 	} else {
-		binding, bot, err := botaccess.ForUserCommunity(ctx, repo, userID, *g.CommunityID)
+		binding, managed, err := botaccess.ForUserCommunity(ctx, repo, userID, *g.CommunityID)
 		if err != nil {
 			if errors.Is(err, botaccess.ErrIneligible) {
 				return server.Errorf(server.CodeForbidden, "managed bot installation is not eligible for this community")
 			}
 			return err
 		}
-		if bot && (binding.State != store.BotInstallationReady || binding.CommunityID != *g.CommunityID) {
+		if managed && (binding.State != store.BotInstallationReady || binding.CommunityID != *g.CommunityID) {
 			return server.Errorf(server.CodeForbidden, "managed bot installation is not ready for sends")
 		}
+		bot = managed
 	}
 	if g.Kind != GroupText || g.CommunityID == nil {
 		return nil
@@ -116,6 +119,11 @@ func (p PostPolicy) check(ctx context.Context, repo store.Repository, resolver *
 	}
 	if class == 1 {
 		return nil
+	}
+	// The releases channel (Task 16): only the community's ready Bot posts there, whatever anyone else's bits.
+	// Classes 1 and 2 are untouched, so reactions, pins and history sharing still work.
+	if class == 0 && isReleasesChannel(ch) && !bot {
+		return server.Errorf(server.CodeForbidden, "only the Bot posts in the releases channel")
 	}
 	if !bits.Has(PermSendMessages) {
 		return server.Errorf(server.CodeForbidden, "missing permission")

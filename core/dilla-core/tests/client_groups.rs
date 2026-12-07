@@ -153,6 +153,52 @@ fn a_registration_that_lost_is_discarded_and_leaves_nothing() {
     assert_eq!(a.group(&OTHER_GROUP).map(|g| g.state), Some(2));
 }
 
+/// The releases channel's final review (M7): a registration or join that is discarded takes the entries waiting for
+/// their sender's attested kind with it. They hold decrypted envelopes, so none may outlive the group on this device.
+#[test]
+fn a_discarded_group_leaves_no_waiting_posts() {
+    let instance = Instance::generate();
+    let mut a = ready_core(0xa1, "alice");
+    a.core
+        .group_create(
+            &GROUP,
+            Some(&COMMUNITY),
+            &CHANNEL,
+            POLICY,
+            &instance.public(),
+        )
+        .expect("create");
+    let waiting = |a: &Core, group: &[u8; 16]| -> i64 {
+        a.probe
+            .lock()
+            .expect("lock")
+            .query_row(
+                "SELECT count(*) FROM app_awaiting_kind WHERE group_id = ?1",
+                [group.as_slice()],
+                |r| r.get(0),
+            )
+            .expect("count")
+    };
+    {
+        let db = a.probe.lock().expect("lock");
+        for (group, origin) in [(GROUP, 1i64), (GROUP, 2), (OTHER_GROUP, 1)] {
+            db.execute(
+                "INSERT INTO app_awaiting_kind (origin, group_id, seq, user_id, entry) VALUES (?1, ?2, 7, ?3, x'00')",
+                rusqlite::params![origin, group.as_slice(), [0xb2u8; 16].as_slice()],
+            )
+            .expect("a waiting entry");
+        }
+    }
+    assert_eq!(waiting(&a, &GROUP), 2);
+    a.core.group_discard(&GROUP).expect("discard");
+    assert_eq!(
+        waiting(&a, &GROUP),
+        0,
+        "no waiting entry outlives its group"
+    );
+    assert_eq!(waiting(&a, &OTHER_GROUP), 1, "another group's entry stays");
+}
+
 /// web3.5 R1: a discarded group takes its role view with it, so a later group with the same id
 /// starts under the former rule until the view is pushed again.
 #[test]
@@ -1495,6 +1541,12 @@ fn a_stored_kind3_group_is_removed_at_open() {
                 "INSERT INTO app_bot_intents(operation_id,installation_id,group_id,kind,input_hash,state,result) VALUES(x'01010101010101010101010101010101',zeroblob(16),?1,2,zeroblob(32),0,x'80')",
             ),
             (
+                // The releases channel's final review (M7): an entry waiting for its sender's attested kind holds a
+                // decrypted envelope, so it goes with its group.
+                "awaiting",
+                "INSERT INTO app_awaiting_kind(origin,group_id,seq,user_id,entry) VALUES(1,?1,1,x'b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2',x'00')",
+            ),
+            (
                 "evidence",
                 "INSERT INTO app_manual_removal_evidence(proof_request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,group_id,channel_id,message_id,target_sequence,reason,excerpt,signed_body,state,created_at,expires) \
               VALUES(x'02020202020202020202020202020202',x'03030303030303030303030303030303',x'04040404040404040404040404040404',x'05050505050505050505050505050505',x'06060606060606060606060606060606',?1,x'07070707070707070707070707070707',x'08080808080808080808080808080808',1,'r','',x'01',0,1,2)",
@@ -1517,6 +1569,7 @@ fn a_stored_kind3_group_is_removed_at_open() {
             "app_removal_tombstones",
             "app_removal_entries",
             "app_manual_removal_evidence",
+            "app_awaiting_kind",
         ] {
             let n: i64 = c
                 .query_row(

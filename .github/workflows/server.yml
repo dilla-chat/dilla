@@ -300,6 +300,10 @@ jobs:
         run: CGO_ENABLED=0 go build -tags dillapins ./internal/deps
       - name: TURN permission timer backport regression
         run: go test -race github.com/pion/turn/v5/internal/allocation -run '^TestAddPermissionPublishesInitializedTimer$' -count=20
+      # The test host's tagged seams (the releases feed it serves the real-server tests) build only under the tag, so
+      # the go job's untagged run never reaches their tests.
+      - name: The test host's tagged seams
+        run: go test -tags dilla_testhost ./cmd/dilla-testhost/...
       # I8: these five video publishing tests are gated out of -race due to the pinned LiveKit race.
       # scripts/check-ci-workflow.mjs finds every raceEnabled-gated test and requires it here.
       - name: Video publishing tests without the upstream LiveKit race detector conflict

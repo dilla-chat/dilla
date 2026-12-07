@@ -915,6 +915,11 @@ func (c *Channels) patch(w http.ResponseWriter, r *http.Request) {
 		if req.SlowmodeSeconds != nil {
 			row.SlowmodeSeconds = *req.SlowmodeSeconds
 		}
+		// The releases channel (Task 16) keeps its mode and visibility, as the AFK channel does: it stays an
+		// end-to-end Bot channel. Its name, topic, place and slow mode may change.
+		if isReleasesChannel(before) && (row.Mode != before.Mode || row.Visibility != before.Visibility) {
+			return server.Errorf(server.CodeForbidden, "the releases channel keeps its mode and visibility")
+		}
 		if req.ParentID != nil {
 			if err := requireParentVisible(r.Context(), tx, s.UserID, row); err != nil {
 				return err

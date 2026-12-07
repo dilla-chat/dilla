@@ -401,6 +401,7 @@ impl ClientCore {
                     "app_quarantine",
                     "app_trust_audit",
                     "app_pending_history",
+                    "app_awaiting_kind",
                 ] {
                     c.execute(
                         &format!("DELETE FROM {table} WHERE group_id=?1"),

@@ -14,12 +14,13 @@
 use std::rc::Rc;
 
 use dilla_client::Client;
+use dilla_client::features::channel_access::{ChipTarget, Fixed};
 use dilla_client::features::signup::{
     self as su, CHANNEL_NAME_MAX_BYTES, FlowError, INVITE_MAX_USES, INVITE_TTL_DAYS, NameProblem,
-    NewChannelKind, SERVER_NAME_MAX_BYTES,
+    NewChannelKind, PrivateAccess, SERVER_NAME_MAX_BYTES,
 };
 use dilla_client::state::roles::{CommunityAccess, RoleId, RoleSummary};
-use dilla_client::state::{AppState, ChannelId, CommunityId};
+use dilla_client::state::{AppState, ChannelId, CommunityId, Member};
 use gpui::{
     AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable, IntoElement,
     ParentElement, Render, SharedString, Styled, Subscription, Window, div,
@@ -32,7 +33,6 @@ use dilla_desktop_ui::components::dialog::{Dialog as DialogPanel, InitialFocus};
 use dilla_desktop_ui::components::onboarding::{AddServerChoice, AddServerChoices, forms};
 use dilla_desktop_ui::components::segmented::Segmented;
 use dilla_desktop_ui::components::text_field::TextField;
-use dilla_desktop_ui::components::toggle::Toggle;
 use dilla_desktop_ui::components::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::text::{line, paragraph};
 use dilla_desktop_ui::tokens::{color, text};
@@ -99,6 +99,63 @@ pub fn toggle_role(list: &mut Vec<RoleId>, offered: &[&RoleSummary], key: &str, 
     }
 }
 
+/// The people a creator may name in a private channel (Task 8): every member but the server's owner and the creator, ranked
+/// below the creator's highest role (all of them for the owner), in the member list's order.
+pub fn offered_people<'a>(
+    state: &'a AppState,
+    community: CommunityId,
+    access: &CommunityAccess,
+) -> Vec<&'a Member> {
+    let owner = state
+        .communities
+        .iter()
+        .find(|c| c.id == community)
+        .map(|c| c.owner);
+    let me = state.account.user_id;
+    let roles = state.roles.roles_of(community);
+    let top_of = |m: &Member| {
+        roles
+            .iter()
+            .filter(|r| m.role_ids.contains(&r.id))
+            .map(|r| r.position)
+            .max()
+            .unwrap_or(0)
+    };
+    state
+        .members
+        .get(&community)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter(|m| {
+            Some(m.user_id) != owner
+                && Some(m.user_id) != me
+                && (access.owner || top_of(m) < access.top)
+        })
+        .collect()
+}
+
+/// The create request's access for the picker's draft: `None` for a public channel, else the roles and the people chosen
+/// (each a `view_channel` allow; the Everyone chip is the draft's `private`, never a target).
+pub fn private_access(private: bool, chosen: &[ChipTarget]) -> Option<PrivateAccess> {
+    private.then(|| PrivateAccess {
+        roles: chosen
+            .iter()
+            .filter_map(|t| match t {
+                ChipTarget::Role(id) => Some(*id),
+                _ => None,
+            })
+            .collect(),
+        members: chosen
+            .iter()
+            .filter_map(|t| match t {
+                ChipTarget::Member(user) => Some(*user),
+                _ => None,
+            })
+            .collect(),
+    })
+}
+
 /// A link whose answer took longer than this is not copied by itself (Create.tsx `AUTO_COPY_MS`).
 const AUTO_COPY_MS: u128 = 1000;
 
@@ -148,9 +205,10 @@ pub struct CreateFlows {
     can_announce: bool,
     /// The shell's newest state ([`super::overlay`]): what the dialog reads roles and access from.
     state: std::sync::Arc<AppState>,
-    /// The private-channel switch and the roles ticked under it; the roles ticked for an announcement channel.
+    /// The access picker's draft (Task 8): the Everyone chip removed (`private`) and the roles and people chosen; the roles
+    /// ticked for an announcement channel.
     private: bool,
-    ticked: Vec<RoleId>,
+    chosen: Vec<ChipTarget>,
     announce_ticked: Vec<RoleId>,
     error: Option<SharedString>,
     busy: bool,
@@ -218,7 +276,7 @@ impl CreateFlows {
             can_announce: false,
             state: std::sync::Arc::default(),
             private: false,
-            ticked: Vec::new(),
+            chosen: Vec::new(),
             announce_ticked: Vec::new(),
             error: None,
             busy: false,
@@ -334,7 +392,7 @@ impl CreateFlows {
         self.busy = false;
         self.kind = NewChannelKind::Text;
         self.private = false;
-        self.ticked.clear();
+        self.chosen.clear();
         self.announce_ticked.clear();
         self.invite_state = InviteState::Creating;
         self.invite_status = None;
@@ -627,9 +685,21 @@ impl CreateFlows {
                     .filter(|id| offered.iter().any(|r| r.id == *id))
                     .collect()
             };
-            let private =
-                (access.manage_roles && self.private && kind != NewChannelKind::Announcement)
-                    .then(|| keep(&self.ticked));
+            let people = offered_people(&state, community, &access);
+            let chosen: Vec<ChipTarget> = self
+                .chosen
+                .iter()
+                .copied()
+                .filter(|t| match t {
+                    ChipTarget::Role(id) => offered.iter().any(|r| r.id == *id),
+                    ChipTarget::Member(user) => people.iter().any(|m| m.user_id == *user),
+                    ChipTarget::Everyone => false,
+                })
+                .collect();
+            let private = private_access(
+                access.manage_roles && self.private && kind != NewChannelKind::Announcement,
+                &chosen,
+            );
             let announce = if kind == NewChannelKind::Announcement {
                 keep(&self.announce_ticked)
             } else {
@@ -641,14 +711,7 @@ impl CreateFlows {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let made = flow
-                .create_channel_with(
-                    community,
-                    kind,
-                    &shown,
-                    parent,
-                    &announce,
-                    private.as_deref(),
-                )
+                .create_channel_with(community, kind, &shown, parent, &announce, private.as_ref())
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 client.refresh();
@@ -753,57 +816,175 @@ impl CreateFlows {
         if !access.manage_roles {
             return out;
         }
-        let this = cx.entity().downgrade();
         out.push(
-            tracked_box(
-                "create-channel-private",
-                Toggle::new(
-                    "create-channel-private",
-                    t("chperm.create.private"),
-                    self.private,
-                )
-                .show_label(true)
-                .hint(t("chperm.create.privateHint"))
-                .on_change(move |on, _, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.private = on;
-                        this.error = None;
-                        cx.notify();
-                    });
-                }),
-            )
-            .into_any_element(),
+            tracked_box("create-channel-access", self.access_picker(community, cx))
+                .into_any_element(),
         );
         if self.private {
-            let rows = role_rows(
-                &refs,
-                &self.ticked,
-                PRIVATE_ROLES_MAX,
-                Some(t("chperm.create.tooMany")),
-            );
-            let this = cx.entity().downgrade();
-            let keys = offered.clone();
-            out.push(
-                tracked_box(
-                    "create-channel-private-roles",
-                    CheckList::new(
-                        "create-channel-private-roles",
-                        t("chperm.create.roles"),
-                        rows,
-                        t("chperm.create.noRoles"),
-                    )
-                    .on_toggle(move |id, on, _, cx| {
-                        let offered: Vec<&RoleSummary> = keys.iter().collect();
-                        let _ = this.update(cx, |this, cx| {
-                            toggle_role(&mut this.ticked, &offered, id, on);
-                            cx.notify();
-                        });
-                    }),
-                )
-                .into_any_element(),
-            );
+            out.push(hint(t("chperm.privateHint")));
         }
         out
+    }
+
+    /// Task 8: the access picker of a channel not made yet. Public, it shows the fixed chip and Everyone (removing it makes
+    /// the channel private); private, the roles and people chosen, and Add's one search over the roles below the creator,
+    /// Everyone (to make it public again) and the people below the creator, while fewer than [`PRIVATE_ROLES_MAX`] are
+    /// chosen. The one create request carries them ([`private_access`]).
+    fn access_picker(&self, community: CommunityId, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use crate::screens::access_chips::{ChipWords, fixed_chip, names_of, option, picker_chip};
+        use dilla_desktop_ui::components::access_picker::AccessPicker;
+
+        let state = self.state.clone();
+        let (offered, access) = Self::offered(&state, community);
+        let people = offered_people(&state, community, &access);
+        let members = state
+            .members
+            .get(&community)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let name_of = |t: ChipTarget| -> String {
+            match t {
+                ChipTarget::Everyone => String::new(),
+                ChipTarget::Role(id) => state
+                    .roles
+                    .roles_of(community)
+                    .iter()
+                    .find(|r| r.id == id)
+                    .map(|r| r.name.clone())
+                    .unwrap_or_default(),
+                ChipTarget::Member(user) => members
+                    .iter()
+                    .find(|m| m.user_id == user)
+                    .map(crate::screens::access_chips::member_name)
+                    .unwrap_or_default(),
+            }
+        };
+        let holders = |t: ChipTarget| -> Vec<&Member> {
+            members
+                .iter()
+                .filter(|m| match t {
+                    ChipTarget::Everyone => true,
+                    ChipTarget::Role(id) => m.role_ids.contains(&id),
+                    ChipTarget::Member(user) => m.user_id == user,
+                })
+                .collect()
+        };
+        let shown: Vec<ChipTarget> = if self.private {
+            self.chosen.clone()
+        } else {
+            vec![ChipTarget::Everyone]
+        };
+        let chips = shown
+            .iter()
+            .map(|&target| {
+                let held = holders(target);
+                let label = name_of(target);
+                picker_chip(ChipWords {
+                    target,
+                    label: &label,
+                    count: held.len(),
+                    cant_see: Vec::new(),
+                    names: names_of(held.into_iter()),
+                    locked: false,
+                })
+            })
+            .collect();
+        let mut options = Vec::new();
+        if self.private && self.chosen.len() < PRIVATE_ROLES_MAX {
+            for r in offered.iter().rev() {
+                let target = ChipTarget::Role(r.id);
+                if !self.chosen.contains(&target) {
+                    options.push(option(target, &r.name));
+                }
+            }
+            options.push(option(ChipTarget::Everyone, ""));
+            for m in &people {
+                let target = ChipTarget::Member(m.user_id);
+                if !self.chosen.contains(&target) {
+                    options.push(option(
+                        target,
+                        &crate::screens::access_chips::member_name(m),
+                    ));
+                }
+            }
+        }
+        let typed = su::channel_name(self.kind(), &self.channel_name.read(cx).value());
+        let picker = AccessPicker::new(
+            "create-channel-access",
+            tf("chperm.access.title", &[("name", &typed)]).into(),
+            fixed_chip(Fixed::OwnerAndAdmins),
+        )
+        .access(chips)
+        .options(
+            options,
+            t("chperm.access.add").into(),
+            t("chperm.access.except").into(),
+        )
+        .on_remove({
+            let this = cx.entity().downgrade();
+            move |key: &SharedString, window: &mut Window, cx: &mut gpui::App| {
+                let _ = this.update(cx, |this, cx| this.access_change(key, false, window, cx));
+            }
+        })
+        .on_add({
+            let this = cx.entity().downgrade();
+            move |key: &SharedString, _except: bool, window: &mut Window, cx: &mut gpui::App| {
+                let _ = this.update(cx, |this, cx| this.access_change(key, true, window, cx));
+            }
+        });
+        picker.into_any_element()
+    }
+
+    /// A chip added (`add`) or removed in the create dialog's picker, said aloud. Everyone removed makes the channel
+    /// private; added back, public again (the chips chosen go with it: a public create carries none).
+    fn access_change(&mut self, key: &str, add: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = crate::screens::access_chips::target_of(key) else {
+            return;
+        };
+        let Some(community) = self.community else {
+            return;
+        };
+        if target == ChipTarget::Everyone {
+            self.private = !add;
+            self.chosen.clear();
+        } else if add {
+            if !self.chosen.contains(&target) {
+                self.chosen.push(target);
+            }
+        } else {
+            self.chosen.retain(|t| *t != target);
+        }
+        self.error = None;
+        let name = match target {
+            ChipTarget::Everyone => t("chperm.access.everyone").to_owned(),
+            ChipTarget::Role(id) => self
+                .state
+                .roles
+                .roles_of(community)
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| r.name.clone())
+                .unwrap_or_default(),
+            ChipTarget::Member(user) => self
+                .state
+                .members
+                .get(&community)
+                .and_then(|ms| ms.iter().find(|m| m.user_id == user))
+                .map(crate::screens::access_chips::member_name)
+                .unwrap_or_default(),
+        };
+        let channel = su::channel_name(self.kind(), &self.channel_name.read(cx).value());
+        let key = if add {
+            "chperm.access.added"
+        } else {
+            "chperm.access.removed"
+        };
+        dilla_desktop_ui::a11y::announce(
+            tf(key, &[("name", &name), ("channel", &channel)]),
+            window,
+            cx,
+        );
+        cx.notify();
     }
 
     /// A text channel's name is a slug as it is typed: the field takes the slug's form (the caret ends up at its end).

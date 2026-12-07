@@ -832,6 +832,11 @@ degraded; otherwise `no Bot's commands are failing`. It answers whether the file
 command path is working. It does not look at the running Bot's capabilities: `install.sh` and `install-bot.sh` check
 that once, after they restart `dilla`.
 
+`release_posts` counts the release posts the Bot gave up: posts it could never send to a releases channel, after
+8 refused attempts or when it could not tell, after a restore, whether a post went out. That release is then missing
+from the channel, and the next one still posts. The count is a warning, not a failure; with none it says
+`no release post was given up`.
+
 Run it as `sudo -u dillad /usr/local/bin/dillad doctor --config=/etc/dilla/dilla.toml`. For the running Bot, use
 `systemctl status dilla` and `journalctl -u dilla`. The Bot logs there, one JSON line per event, and
 `bot installation identity and membership reconciled` with `ready=true` marks a ready installation.
@@ -1314,6 +1319,26 @@ history flows only when every participant has opted in. The instance only coordi
 
 A request nobody answers expires after 30 days. An upgrade needs no change: without a `[history]`
 table the defaults apply.
+
+## The releases channel
+
+A community can turn on a **releases channel** (Server settings, Channels). While it is on, the Bot posts the newest
+dilla server and desktop release notes there, and nobody else can post in it. It needs the Bot installed and ready on
+the instance ([Dilla Bot installation](#dilla-bot-installation)), and a Bot of the same release as `dillad`: an older
+Bot cannot post a release note.
+
+`dillad` finds the notes in a signed feed that CI publishes. One `dilla.toml` key in a `[releases]` table sets where:
+
+| key | default | bounds |
+|---|---|---|
+| `releases.feed_url` | `https://dilla-chat.github.io/dilla/releases/releases.json` | `""` turns the releases channel off for the whole instance; any other value must be a plain `https://` address with a host and a path, with no credentials, query or fragment |
+
+`dillad` checks the feed's signature before it believes a note, and refuses to start on a value that is not `""` or
+such an address. **What the poll reveals:** `dillad` fetches the feed once at start, then every 30 minutes, but only
+while at least one community has the releases channel on and the Bot is enabled. Each fetch shows this instance's
+network address to GitHub Pages, which serves the feed. With no `[releases]` table the default applies and nothing is
+fetched until a community turns the channel on. Set `feed_url = ""` to never contact it; the setting then shows as
+unavailable ("E_RELEASES_UNAVAILABLE" on the API) and communities cannot turn it on.
 
 ## Capacity
 

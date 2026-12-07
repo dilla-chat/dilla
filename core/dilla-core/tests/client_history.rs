@@ -20,11 +20,31 @@ use dilla_core::ids::MsgId;
 /// "me" (alice, 0xa1) created and registered GROUP; the raw peer (user 0xe5, device 0xe6) joined
 /// by external commit at seq 1; me applied it and ingested the peer's device list.
 fn start() -> (Instance, Relay, Core, RawPeer) {
+    start_with(RawPeer::new(0xe5, 0xe6), None)
+}
+
+/// The users `attest` stores attestations for: alice and the joiner (bob, 0xb2) as people.
+const PEOPLE: [[u8; 16]; 2] = [[0xa1; 16], [0xb2; 16]];
+
+/// Stores the instance's attestations in `me`: alice and bob as people, `peer` of `peer_kind`.
+fn attest(me: &mut Core, peer: &[u8; 16], peer_kind: u8) {
+    for (user, kind) in PEOPLE.iter().map(|u| (u, 0)).chain([(peer, peer_kind)]) {
+        me.core
+            .account_kind_ingest(user, &account_kind_attestation(user, kind))
+            .expect("attested");
+    }
+}
+
+/// `start` with `peer` for the raw peer; with `peer_kind`, me first stores the attestations
+/// (`attest`).
+fn start_with(mut peer: RawPeer, peer_kind: Option<u8>) -> (Instance, Relay, Core, RawPeer) {
     let instance = Instance::generate();
     let mut relay = Relay::new(GROUP);
     let mut me = ready_core(0xa1, "alice");
+    if let Some(kind) = peer_kind {
+        attest(&mut me, &peer.user, kind);
+    }
     me.create_and_register(&mut relay, &instance);
-    let mut peer = RawPeer::new(0xe5, 0xe6);
     assert_eq!(peer.join_external(&mut relay), 1);
     me.sync(&relay);
     ingest_list_body(
@@ -1552,15 +1572,27 @@ struct Share {
 }
 
 fn joined(n: u8) -> Share {
-    let (instance, mut relay, mut sharer, mut peer) = start();
-    let posts = (0..n)
-        .map(|m| {
-            let env = fold_envelope([0x40 + m; 16], EnvelopeType::Message, None, &said(m));
+    let bodies: Vec<String> = (0..n).map(said).collect();
+    joined_with(RawPeer::new(0xe5, 0xe6), &bodies, None)
+}
+
+/// `joined` with `peer` posting `bodies`; with `peer_kind`, the sharer and the joiner first store
+/// the instance's attestations (`attest`).
+fn joined_with(peer: RawPeer, bodies: &[String], peer_kind: Option<u8>) -> Share {
+    let (instance, mut relay, mut sharer, mut peer) = start_with(peer, peer_kind);
+    let posts = bodies
+        .iter()
+        .zip(0u8..)
+        .map(|(body, m)| {
+            let env = fold_envelope([0x40 + m; 16], EnvelopeType::Message, None, body);
             post(&mut peer, &mut relay, &env, 0)
         })
         .collect();
     sharer.sync(&relay);
     let mut joiner = ready_core(0xb2, "bob");
+    if let Some(kind) = peer_kind {
+        attest(&mut joiner, &peer.user, kind);
+    }
     joiner.join_external(&mut relay);
     let join = relay.handshakes.last().expect("the join commit").seq;
     peer.apply_commit(&relay, join);
@@ -2524,4 +2556,266 @@ fn an_entry_outside_the_type_sevens_range_is_dropped() {
     let prints = s.prints(&s.posts);
     assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 1, vec![]));
     assert_eq!(s.shown_seqs(), vec![s.posts[1], s.posts[2]]);
+}
+
+// ---- Releases channel (Task 12, protocol/04 § Envelope limits) ----
+//
+// A shared entry carries no credential, so a type-0 body over 4 000 bytes is shown only from an
+// account the instance attests as a Bot. Without an attestation the verified entry waits, never
+// shown and still a gap, until the sender's kind is known: then it is stored as shared history (a
+// Bot) or dropped (anyone else).
+
+/// Entries waiting for their sender's attested kind.
+fn awaiting(me: &Core) -> i64 {
+    me.probe
+        .lock()
+        .expect("lock")
+        .query_row("SELECT COUNT(*) FROM app_awaiting_kind", [], |r| r.get(0))
+        .expect("count")
+}
+
+/// A member's long post, which the sharer's own core refused on receipt and a sharer that skips
+/// the check put in its bundle anyway (the stored row tampered back to readable).
+fn member_long_post(peer_kind: Option<u8>) -> (Share, Built) {
+    let long = "a".repeat(4_001);
+    let bodies = [said(0), long.clone(), said(2)];
+    let mut s = joined_with(RawPeer::new(0xe5, 0xe6), &bodies, peer_kind);
+    assert_eq!(
+        stored(&s.sharer, s.posts[1]),
+        (1, "E_ENVELOPE_LIMIT".to_owned(), None),
+        "the sharer's core refused it on receipt"
+    );
+    let sent = fold_envelope([0x41; 16], EnvelopeType::Message, None, &long)
+        .encode()
+        .expect("encode");
+    s.tamper(s.posts[1], "status", &0i64);
+    s.tamper(s.posts[1], "type", &0i64);
+    s.tamper(s.posts[1], "sender_user", &s.peer.user.as_slice());
+    s.tamper(s.posts[1], "envelope", &sent);
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    (s, b)
+}
+
+#[test]
+fn a_shared_history_entry_over_4000_from_a_member_is_dropped() {
+    let (mut s, b) = member_long_post(Some(0));
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (2, 1, vec![(GROUP, s.posts[1], s.posts[1])])
+    );
+    assert_eq!(s.shown_seqs(), vec![s.posts[0], s.posts[2]]);
+    assert_eq!(awaiting(&s.joiner), 0, "refused for good, nothing waits");
+}
+
+/// Unattested at the import, then attested as a person: it waited unseen, and is dropped.
+#[test]
+fn a_shared_long_post_from_a_member_waits_then_is_dropped() {
+    let (mut s, b) = member_long_post(None);
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (2, 0, vec![(GROUP, s.posts[1], s.posts[1])]),
+        "neither stored nor dropped yet"
+    );
+    assert_eq!(awaiting(&s.joiner), 1);
+    let peer = s.peer.user;
+    s.joiner
+        .core
+        .account_kind_ingest(&peer, &account_kind_attestation(&peer, 0))
+        .expect("attested");
+    assert_eq!(s.shown_seqs(), vec![s.posts[0], s.posts[2]]);
+    assert_eq!(s.gap_seqs(&GROUP), vec![s.posts[1]], "still a gap");
+    assert_eq!(awaiting(&s.joiner), 0);
+}
+
+/// The Bot's long post, attested as the Bot's at the joiner, is imported whole.
+#[test]
+fn a_shared_history_entry_of_16000_from_the_bot_is_imported() {
+    let long = "a".repeat(16_000);
+    let bodies = [said(0), long.clone()];
+    let mut s = joined_with(RawPeer::new_bot(0xe5, 0xe6), &bodies, Some(1));
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 0, vec![]));
+    let shown = s.shown();
+    assert_eq!(shown.len(), 2);
+    assert_eq!(shown[1].1, long);
+}
+
+/// A shared row carries no credential, so its sender's kind is the instance's attestation of the
+/// account: the Bot's shared post shows as the Bot's (releases plan, Task 21: a newcomer's past
+/// releases posts), a member's as a member's, and a sender with none held shows no kind.
+#[test]
+fn a_shared_post_shows_its_senders_attested_kind() {
+    let kinds = |peer: RawPeer, kind: Option<u8>| {
+        let mut s = joined_with(peer, &[said(0)], kind);
+        let b = s.build(&[GROUP]);
+        s.send(&b);
+        let prints = s.prints(&s.posts);
+        assert_eq!(s.import(&b, &[(GROUP, prints)]), (1, 0, vec![]));
+        s.joiner
+            .timeline(&GROUP)
+            .into_iter()
+            .filter(|r| r.reason != GAP)
+            .map(|r| (r.provenance, r.sender_kind))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(RawPeer::new_bot(0xe5, 0xe6), Some(1)), [(2, Some(1))]);
+    assert_eq!(kinds(RawPeer::new(0xe5, 0xe6), Some(0)), [(2, Some(0))]);
+    assert_eq!(kinds(RawPeer::new(0xe5, 0xe6), None), [(2, None)]);
+}
+
+/// A joiner that holds no attestation for the Bot yet keeps its verified long post waiting, then
+/// shows it as shared history once the attestation arrives, and the gap closes.
+#[test]
+fn a_shared_bot_post_waits_for_the_attestation_then_shows() {
+    let long = "a".repeat(16_000);
+    let bodies = [said(0), long.clone()];
+    let mut s = joined_with(RawPeer::new_bot(0xe5, 0xe6), &bodies, Some(1));
+    let peer = s.peer.user;
+    s.joiner
+        .probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "DELETE FROM app_account_kinds WHERE user_id = ?1",
+            [peer.as_slice()],
+        )
+        .expect("the joiner has not met the Bot's attestation yet");
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (1, 0, vec![(GROUP, s.posts[1], s.posts[1])])
+    );
+    assert_eq!(
+        s.shown_seqs(),
+        vec![s.posts[0]],
+        "never shown while unattested"
+    );
+    assert_eq!(awaiting(&s.joiner), 1);
+    s.joiner
+        .core
+        .account_kind_ingest(&peer, &account_kind_attestation(&peer, 1))
+        .expect("attested");
+    let by = Some(s.sharer.user);
+    assert_eq!(
+        s.shown(),
+        vec![
+            (s.posts[0], said(0), 2, by),
+            (s.posts[1], long.clone(), 2, by)
+        ]
+    );
+    assert!(s.gap_seqs(&GROUP).is_empty(), "the gap closed");
+    assert_eq!(awaiting(&s.joiner), 0);
+}
+
+/// The Bot's verified long post, imported by a joiner that holds no attestation for the Bot: it
+/// waits (fix round 2 builds on it).
+fn waiting_bot_post() -> Share {
+    let bodies = [said(0), "a".repeat(16_000)];
+    let mut s = joined_with(RawPeer::new_bot(0xe5, 0xe6), &bodies, Some(1));
+    let peer = s.peer.user;
+    s.joiner
+        .probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "DELETE FROM app_account_kinds WHERE user_id = ?1",
+            [peer.as_slice()],
+        )
+        .expect("the joiner has not met the Bot's attestation yet");
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (1, 0, vec![(GROUP, s.posts[1], s.posts[1])])
+    );
+    assert_eq!(awaiting(&s.joiner), 1);
+    s
+}
+
+/// Whether the joiner stores any row of GROUP at `seq`.
+fn stored_at(me: &Core, seq: u64) -> bool {
+    me.probe
+        .lock()
+        .expect("lock")
+        .query_row(
+            "SELECT COUNT(*) FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+            rusqlite::params![GROUP.as_slice(), seq as i64],
+            |r| r.get::<_, i64>(0),
+        )
+        .expect("count")
+        > 0
+}
+
+/// Fix round 2 (R1): the release runs the import's group check again. A group this device no
+/// longer holds as the entry's text group (its row gone, here without the purge) never gets the
+/// post back.
+#[test]
+fn a_shared_long_post_released_after_its_group_is_forgotten_is_dropped() {
+    let mut s = waiting_bot_post();
+    s.joiner
+        .probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "DELETE FROM app_groups WHERE group_id = ?1",
+            [GROUP.as_slice()],
+        )
+        .expect("the group row is gone");
+    let peer = s.peer.user;
+    s.joiner
+        .core
+        .account_kind_ingest(&peer, &account_kind_attestation(&peer, 1))
+        .expect("attested");
+    assert!(!stored_at(&s.joiner, s.posts[1]), "never stored");
+    assert_eq!(awaiting(&s.joiner), 0);
+}
+
+/// Fix round 2 (R1): the release runs the import's list check again. A signed list that revokes
+/// the sender's device between the wait and the attestation drops the post.
+#[test]
+fn a_shared_long_post_from_a_device_refused_meanwhile_is_dropped() {
+    let mut s = waiting_bot_post();
+    // The peer's second device joins, and its list v2 revokes the first, the post's sender.
+    let ssk = s.peer.user[0].wrapping_add(0x40);
+    let mut second = RawPeer::new_with_keys(s.peer.user[0], 0xd4, s.peer.user[0], ssk);
+    second.join_external(&mut s.relay);
+    s.joiner.sync(&s.relay);
+    let v1 = list_of(&s.peer.device_list_body());
+    let mut revoked = v1.unsigned.entries[0].clone();
+    revoked.revoked_at = Some(NOW + 4);
+    let v2 = sec_next(&v1, vec![revoked, sec_entry(&second)], ssk);
+    let peer = s.peer.user;
+    sec_ingest(&mut s.joiner, &s.relay, &peer, second.device, &[&v1, &v2]);
+    s.joiner
+        .core
+        .account_kind_ingest(&peer, &account_kind_attestation(&peer, 1))
+        .expect("attested");
+    assert!(!stored_at(&s.joiner, s.posts[1]), "never stored");
+    assert_eq!(s.shown_seqs(), vec![s.posts[0]]);
+    assert_eq!(awaiting(&s.joiner), 0);
+}
+
+/// Fix round 3 (N1): "Delete wins" reaches a shared post still waiting for its sender's kind.
+#[test]
+fn a_shared_post_deleted_while_it_waits_is_never_shown() {
+    let mut s = waiting_bot_post();
+    s.joiner
+        .core
+        .message_deleted(&GROUP, s.posts[1])
+        .expect("op 21");
+    let peer = s.peer.user;
+    s.joiner
+        .core
+        .account_kind_ingest(&peer, &account_kind_attestation(&peer, 1))
+        .expect("attested");
+    assert_eq!(s.shown_seqs(), vec![s.posts[0]], "never shown");
+    assert_eq!(awaiting(&s.joiner), 0);
 }

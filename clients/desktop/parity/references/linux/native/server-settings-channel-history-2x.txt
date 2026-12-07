@@ -6,25 +6,28 @@ New category
 Sign-in
 Edit #dev
 Devices
-No category
+Releases ch
+releases
+Release posts
 Channel name
 Sync
 dev
-Lounge
 Notifications
+No category
 Lowercase letters, numbers, - and _. Spaces become -.
-#general
 Voice
 Topic
+Lounge
 Keyboard
-#dev
+#general
 Appearance
 Shown under the channel name. Up to 1024 characters (fewer for	some letters). The host can read it.
-AFK
 Privacy
+#dev
 Category
 Diagnostics
 No category
+AFK
 MIDGARD CREW
 Slow mode
 Overview

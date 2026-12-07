@@ -338,3 +338,98 @@ fn the_code_block_copy_is_reached_by_tab_and_copies_from_the_keyboard(cx: &mut T
     let said = vcx.update(|window, cx| dilla_desktop_ui::a11y::last_announcement(window, cx));
     assert_eq!(said.as_deref(), Some("Copied"));
 }
+
+/// The wide-table fixture's row m1, focused by a press on its text above the table, and Tab until `done`.
+fn tab_until(vcx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bool) {
+    let table = vcx
+        .debug_bounds("message-table-m1-0")
+        .expect("the wide table has a scroll box");
+    click(
+        vcx,
+        gpui::point(
+            table.origin.x + gpui::px(10.0),
+            table.origin.y - gpui::px(12.0),
+        ),
+    );
+    assert!(row_focused(vcx, "m1"), "the press took the row");
+    let mut presses = 0;
+    while !done(vcx) && presses < 12 {
+        vcx.simulate_keystrokes("tab");
+        vcx.run_until_parked();
+        presses += 1;
+    }
+    assert!(done(vcx), "Tab got there");
+}
+
+fn table_focused(vcx: &mut VisualTestContext) -> bool {
+    vcx.update(|window, cx| {
+        ui::handle(window, cx)
+            .is_some_and(|ui| ui.read(cx).links.table_focused("m1", window) == Some(0))
+    })
+}
+
+fn table_offset(vcx: &mut VisualTestContext) -> f32 {
+    vcx.update(|window, cx| {
+        ui::handle(window, cx).map_or(0.0, |ui| ui.read(cx).links.table_offset("m1", 0))
+    })
+}
+
+/// WCAG 2.1.1: a table wider than the message is a tab stop, and Right and Left scroll it.
+#[gpui::test]
+fn a_wide_table_scrolls_with_the_arrow_keys(cx: &mut TestAppContext) {
+    let vcx = app_of(cx, "messages/wide-table");
+    let table = vcx.debug_bounds("message-table-m1-0").expect("scroll box");
+    tab_until(vcx, table_focused);
+    assert_eq!(table_offset(vcx), 0.0);
+    vcx.simulate_keystrokes("right right");
+    vcx.run_until_parked();
+    assert!(table_offset(vcx) < 0.0, "Right scrolls the table sideways");
+    let scrolled = table_offset(vcx);
+    vcx.simulate_keystrokes("left");
+    vcx.run_until_parked();
+    assert!(table_offset(vcx) > scrolled, "Left scrolls back");
+    // It never leaves the column.
+    let after = vcx.debug_bounds("message-table-m1-0").expect("scroll box");
+    assert_eq!(after.size.width, table.size.width);
+}
+
+/// WCAG 2.4.7: a link focused in a hidden column scrolls into view.
+#[gpui::test]
+fn a_focused_link_in_a_hidden_column_scrolls_into_view(cx: &mut TestAppContext) {
+    let vcx = app_of(cx, "messages/wide-table");
+    let table = vcx.debug_bounds("message-table-m1-0").expect("scroll box");
+    let hidden = link(vcx, "m1", 0, 0).expect("the link's area");
+    assert!(
+        hidden.right() > table.right(),
+        "the link starts off-screen to the right: {hidden:?} in {table:?}"
+    );
+    tab_until(vcx, |vcx| focused_link(vcx, "m1") == Some(0));
+    let seen = link(vcx, "m1", 0, 0).expect("the link's area");
+    assert!(
+        seen.left() >= table.left() && seen.right() <= table.right() + gpui::px(1.0),
+        "the focused link is inside the box: {seen:?} in {table:?}"
+    );
+}
+
+/// A focused link is scrolled to once, when the focus arrives: a pointer scroll afterwards does not snap back.
+#[gpui::test]
+fn a_pointer_scroll_is_not_undone_while_the_link_keeps_the_focus(cx: &mut TestAppContext) {
+    let vcx = app_of(cx, "messages/wide-table");
+    tab_until(vcx, |vcx| focused_link(vcx, "m1") == Some(0));
+    let revealed = table_offset(vcx);
+    assert!(revealed < 0.0, "the link was scrolled to");
+    let table = vcx.debug_bounds("message-table-m1-0").expect("scroll box");
+    // A pointer scroll back to the start (a positive delta moves the content right).
+    vcx.simulate_event(gpui::ScrollEvent {
+        position: table.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(100_000.0), gpui::px(0.0))),
+        ..Default::default()
+    });
+    vcx.run_until_parked();
+    assert_eq!(focused_link(vcx, "m1"), Some(0), "the link keeps the focus");
+    assert_eq!(
+        table_offset(vcx),
+        0.0,
+        "the table stays where the pointer left it"
+    );
+}
