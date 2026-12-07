@@ -973,6 +973,80 @@ mod releases {
         );
     }
 
+    /// Ruling R10: turning releases on opens the channel once, from the client that did it. When that open never ran (or
+    /// failed), the next read of the setting by a client that manages the channel opens it, so the group is registered
+    /// and the Bot can be proposed in without anyone opening the channel by hand. A read once the group is there opens
+    /// nothing new.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn a_managers_read_registers_a_releases_channel_left_without_a_group() {
+        use dilla_client::state::channels::ChannelGroupState;
+        use dilla_client::testing::host::put_releases_raw;
+        let (_host, a, c) = owner("releases-heal").await;
+        // The setting goes on without the client's own open: the instance makes the channel with no group.
+        put_releases_raw(&a, c, true).await;
+        let admin = a.server_admin();
+        let channel = admin
+            .load_releases(c)
+            .wait()
+            .await
+            .expect("read")
+            .channel
+            .expect("the channel");
+        wait_for(&a, Duration::from_secs(30), "the group active", |s| {
+            s.channel(channel)
+                .is_some_and(|ch| ch.group == ChannelGroupState::Active)
+        })
+        .await;
+        admin.load_releases(c).wait().await.expect("read again");
+        let s = a.state().borrow().clone();
+        assert_eq!(
+            s.channel(channel).map(|ch| ch.group),
+            Some(ChannelGroupState::Active),
+            "a second read keeps the group"
+        );
+    }
+
+    /// The name typed beside the switch is the channel's name once it is on: `set_releases` renames the channel it turned
+    /// on (by the id the setting holds), and a name that is already the channel's changes nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn turning_it_on_with_a_name_names_the_channel() {
+        let (_host, a, c) = owner("releases-named").await;
+        let admin = a.server_admin();
+        admin
+            .set_releases(c, true, "Release Notes")
+            .wait()
+            .await
+            .expect("on");
+        let channel = admin
+            .load_releases(c)
+            .wait()
+            .await
+            .expect("read")
+            .channel
+            .expect("the channel");
+        wait_for(&a, Duration::from_secs(15), "the typed name", |s| {
+            s.channel(channel)
+                .is_some_and(|ch| ch.name == "release-notes")
+        })
+        .await;
+        admin
+            .set_releases(c, true, "release-notes")
+            .wait()
+            .await
+            .expect("on again, same name");
+        let read = admin.load_releases(c).wait().await.expect("read");
+        assert_eq!(read.channel, Some(channel));
+        assert_eq!(
+            a.state()
+                .borrow()
+                .channel(channel)
+                .map(|ch| ch.name.clone()),
+            Some("release-notes".to_owned())
+        );
+    }
+
     /// A member without `manage_channels` is refused.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]

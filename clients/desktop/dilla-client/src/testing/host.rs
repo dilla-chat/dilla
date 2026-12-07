@@ -794,6 +794,25 @@ pub async fn set_channel_bits_and_wait(
     .await
 }
 
+/// `PUT /v1/communities/{id}/releases` `[on, null]` as `client`, straight over the socket: the setting changes as the
+/// instance answers it, without `ServerAdmin::set_releases`' own open of the channel, as when that open failed.
+pub async fn put_releases_raw(client: &Client, community: crate::state::CommunityId, on: bool) {
+    use crate::gateway::frames::Value;
+    let body = Value::Array(vec![Value::Uint(u64::from(on)), Value::Null]).encode();
+    let answer = client
+        .inner()
+        .socket_requests()
+        .request(
+            "PUT",
+            format!("/v1/communities/{}/releases", community.hex()),
+            zeroize::Zeroizing::new(body),
+            crate::sync::requests::random_idem(),
+        )
+        .await
+        .expect("PUT releases");
+    assert_eq!(answer.status, 204, "PUT releases");
+}
+
 /// `GET /v1/channels/{id}/members` as `client` (a socket route the client's route table has no row for): the channel's
 /// members as the instance derives them from its permissions, sorted.
 pub async fn channel_members(client: &Client, channel: crate::state::ChannelId) -> Vec<[u8; 16]> {

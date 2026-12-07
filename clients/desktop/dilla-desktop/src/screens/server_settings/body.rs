@@ -1188,7 +1188,7 @@ impl Body {
         cx.notify();
     }
 
-    /// The "Releases channel" switch: on at once (the instance makes the channel, a typed name then renames it), off after
+    /// The "Releases channel" switch: on at once (the instance makes the channel, and the same call names it as typed), off after
     /// the confirm.
     pub(super) fn switch_releases(
         &mut self,
@@ -1208,7 +1208,7 @@ impl Body {
         }
     }
 
-    /// Turns the setting on or off, then (on, with a name typed that is not the channel's) renames the channel.
+    /// Turns the setting on or off. On, the client names the channel with what the field holds, in the same call.
     pub(super) fn set_releases(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {
             return;
@@ -1224,15 +1224,12 @@ impl Body {
                 .server_admin()
                 .set_releases(self.community, on, &name)
         });
-        self.run(reply, window, cx, move |this, result, window, cx| {
+        self.run(reply, window, cx, move |this, result, _window, cx| {
             this.releases_busy = false;
             match result {
                 Ok(()) => {
                     if this.dialogue == Dialogue::ReleasesOff {
                         this.dialogue = Dialogue::None;
-                    }
-                    if on {
-                        this.rename_releases(window, cx);
                     }
                 }
                 Err(e) => {
@@ -1247,7 +1244,7 @@ impl Body {
         cx.notify();
     }
 
-    /// Enter in the name field, or a switch just turned on: a different name than the channel's renames it. Nothing
+    /// Enter in the name field: a different name than the channel's renames it. Nothing
     /// happens while the setting is off (the instance names the channel it makes) or the name is the channel's.
     fn rename_releases(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else {

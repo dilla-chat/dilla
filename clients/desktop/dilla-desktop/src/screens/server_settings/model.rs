@@ -49,7 +49,7 @@ pub fn is_bot_channel(state: &dilla_client::state::AppState, channel: &Channel) 
 }
 
 /// The releases channel's default name (the name field's, and the instance's own).
-pub const RELEASES_DEFAULT_NAME: &str = "releases";
+pub use dilla_client::features::server_admin::RELEASES_DEFAULT_NAME;
 
 /// The name the releases field shows when untouched: the setting's channel while the viewer can see one, else the default.
 pub fn releases_name_base(

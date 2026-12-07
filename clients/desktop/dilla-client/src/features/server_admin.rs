@@ -19,6 +19,7 @@ use crate::gateway::frames::Value;
 use crate::http::fill_path;
 use crate::http::routes as r;
 use crate::seams::Route;
+use crate::state::channels::ChannelGroupState;
 use crate::state::server_admin::{
     Access, AdminRole, AfkSettings, GifRating, GifSettings, Invite, InviteCreated, InviteId,
     Overwrite, ReleasesAvailability, ReleasesSettings, WelcomeSettings,
@@ -33,6 +34,8 @@ use crate::sync::value::{DecodeError, Rows, at_least, bin16, decode, opt, text, 
 pub const COMMUNITY_NAME_MAX_BYTES: usize = 255;
 /// internal/api maxChannelNameBytes.
 pub const CHANNEL_NAME_MAX_BYTES: usize = 100;
+/// The name the instance gives the releases channel it makes.
+pub const RELEASES_DEFAULT_NAME: &str = "releases";
 /// internal/api topic bound.
 pub const TOPIC_MAX_BYTES: usize = 1024;
 /// routes.ts `INVITE_USES_MAX`.
@@ -1138,9 +1141,10 @@ fn id_hex(community: CommunityId) -> String {
 }
 
 /// Reads `community`'s releases setting and keeps it (and the composer's closed channel) in the state. Also the read op 54
-/// (`community_changed`) starts.
+/// (`community_changed`) and the first structure read start. A setting that is on, read by a client that manages its
+/// channel while this device holds no group for it, opens the channel ([`open_releases_channel`]).
 pub(crate) async fn reload_releases(
-    inner: &Inner,
+    inner: &Arc<Inner>,
     community: CommunityId,
 ) -> Result<ReleasesSettings, AdminError> {
     // Reads run concurrently (a set, and the op 54 it causes): the one that started last is the one kept, whenever the
@@ -1184,7 +1188,58 @@ pub(crate) async fn reload_releases(
         }
         s.server_admin.releases.insert(community, settings);
     });
+    if settings.enabled
+        && let Some(channel) = settings.channel
+        && !group_registered(inner, channel)
+    {
+        // A task of its own: the open's future is large, and the read does not wait for it.
+        let opening = inner.clone();
+        drop(inner.spawn(async move {
+            open_releases_channel(&opening, community, channel).await;
+            Ok::<(), ClientError>(())
+        }));
+    }
     Ok(settings)
+}
+
+/// Whether this device holds a group for `channel` (or is opening one).
+fn group_registered(inner: &Inner, channel: ChannelId) -> bool {
+    inner
+        .snapshot()
+        .channel(channel)
+        .is_some_and(|c| c.group != ChannelGroupState::None)
+}
+
+/// Ruling R10: the instance makes the releases channel without a group, and nobody opens an empty, read-only channel.
+/// Opening it registers its group, which the Bot is proposed into. The client that turned the setting on opens it; when
+/// that open never ran or failed, the next read of the setting by a client that manages the channel opens it. Opening an
+/// active group changes nothing (the channel's lane runs one open at a time). A failure is logged and left to the next
+/// read.
+async fn open_releases_channel(inner: &Arc<Inner>, community: CommunityId, channel: ChannelId) {
+    let manages = |s: &crate::state::AppState| {
+        crate::features::roles::viewer_bits_in(s, community, channel)
+            .map(|bits| bits & u64::from(perm::MANAGE_CHANNELS) != 0)
+    };
+    let mut decided = manages(&inner.snapshot());
+    if decided.is_none() {
+        // The roles were not read on this device yet: read them once (they stay in the state for the next read).
+        if crate::features::roles::load_access(inner, community)
+            .await
+            .is_err()
+            || inner.publish_settled(|_| {}).await.is_err()
+        {
+            return;
+        }
+        decided = manages(&inner.snapshot());
+    }
+    if decided != Some(true) || group_registered(inner, channel) {
+        return;
+    }
+    if inner.open(channel).await.is_err() {
+        log::warn!(
+            "releases: the releases channel did not open; the next read of the setting tries again"
+        );
+    }
 }
 
 impl ServerAdmin {
@@ -1391,14 +1446,17 @@ impl ServerAdmin {
     }
 
     /// Turns the releases channel on or off. On: with a live channel chosen the setting points at it (`PUT [1, channel]`);
-    /// otherwise `PUT [1, null]` and the instance makes the channel (without a group), which the re-read then shows and this opens (the
-    /// first open registers the group, so the Bot can be proposed in). Off:
-    /// `PUT [0, null]`, the channel stays. The instance answers 403 `E_FORBIDDEN` for a member without the permission
-    /// (a fresh channel needs `manage_channels`, an existing one `manage_community` too), 409 `E_RELEASES_UNAVAILABLE`
-    /// when it runs no Bot feed, and 409 `E_CONFLICT` when the old releases channel is still live. `_name` is unused: the
-    /// instance names the channel it makes, and a rename goes through [`Self::update_channel`].
-    pub fn set_releases(&self, community: CommunityId, on: bool, _name: &str) -> Reply<()> {
+    /// otherwise `PUT [1, null]` and the instance makes the channel (without a group), which the re-read then shows and
+    /// opens ([`reload_releases`]: the first open registers the group, so the Bot can be proposed in). On, `name` (as typed:
+    /// it is slugged here) then names the channel the setting holds, by its id, when it is not empty and not the channel's
+    /// name already (a channel not listed yet holds the name the instance gave it, `releases`). Off: `PUT [0, null]`, the
+    /// channel stays. The instance answers 403 `E_FORBIDDEN` for a member without the permission (a fresh channel needs
+    /// `manage_channels`, an existing one `manage_community` too), 409 `E_RELEASES_UNAVAILABLE` when it runs no Bot feed,
+    /// and 409 `E_CONFLICT` when the old releases channel is still live. A name the rename refuses answers its error with
+    /// the setting already on.
+    pub fn set_releases(&self, community: CommunityId, on: bool, name: &str) -> Reply<()> {
         let inner = self.inner.clone();
+        let typed = crate::features::signup::slug_while_typing(name);
         self.run(async move {
             let channel = if on {
                 reload_releases(&inner, community).await?.channel
@@ -1411,19 +1469,31 @@ impl ServerAdmin {
             ])
             .encode();
             request::<r::PutReleases>(&inner, &[&id_hex(community)], Some(body), &[204]).await?;
-            // The instance sends op 54 too; reading here makes the answer's state current.
+            // The instance sends op 54 too; reading here makes the answer's state current (and opens the channel).
             let settings = reload_releases(&inner, community).await?;
-            if on && let Some(channel) = settings.channel {
-                // The instance made the channel without a group, and nobody opens an empty, read-only channel: opening it
-                // registers its group, which the Bot is proposed into. Opening an active group changes nothing. The setting
-                // is already committed, so a failure here is not this call's.
-                // A task of its own: the open's future is large, and this answer does not wait for it.
-                let opening = inner.clone();
-                drop(inner.spawn(async move {
-                    let _ = opening.open(channel).await;
-                    Ok::<(), ClientError>(())
-                }));
+            let Some(channel) = settings.channel.filter(|_| on && settings.enabled) else {
+                return Ok(());
+            };
+            let held = inner
+                .snapshot()
+                .channel(channel)
+                .map_or_else(|| RELEASES_DEFAULT_NAME.to_owned(), |c| c.name.clone());
+            if typed.is_empty() || typed == held {
+                return Ok(());
             }
+            if name_problem(&typed, CHANNEL_NAME_MAX_BYTES).is_some() {
+                return Err(AdminError::local("E_BAD_INPUT"));
+            }
+            let patch = ChannelPatch {
+                name: Some(typed.clone()),
+                ..ChannelPatch::default()
+            };
+            patch_channel(&inner, channel, &patch).await?;
+            inner.publish(move |s| {
+                if let Some(c) = s.channels.iter_mut().find(|c| c.id == channel) {
+                    c.name = typed;
+                }
+            });
             Ok(())
         })
     }

@@ -12,7 +12,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use dilla_client::Client;
-use dilla_client::features::server_admin::Parent;
 use dilla_client::state::channels::ChannelGroupState;
 use dilla_client::state::{
     AppState, ChannelId, CommunityId, TimelineItem, TimelineItemState, UserId,
@@ -141,30 +140,18 @@ async fn first_feed(host: &Host) -> Vec<Value> {
     feed
 }
 
-/// The owner turns the releases channel on (Server settings → Channels), as the desktop does: the setting, then the
-/// typed name when it differs from the channel's. Answers the channel.
+/// The owner turns the releases channel on (Server settings → Channels), as the desktop does: one call, which also names
+/// the channel as typed. Answers the channel.
 async fn turn_on(a: &Client, c: CommunityId, name: &str) -> ChannelId {
     let admin = a.server_admin();
     admin.set_releases(c, true, name).wait().await.expect("on");
-    let channel = admin
+    admin
         .load_releases(c)
         .wait()
         .await
         .expect("read")
         .channel
-        .expect("the channel");
-    if name != "releases" {
-        wait_for(a, WAIT, "the channel listed", |s| {
-            s.channel(channel).is_some()
-        })
-        .await;
-        admin
-            .update_channel(channel, Some(name), None, Parent::Keep, None)
-            .wait()
-            .await
-            .expect("the typed name");
-    }
-    channel
+        .expect("the channel")
 }
 
 /// The Bot's posts `client` shows in `channel`, oldest first.
