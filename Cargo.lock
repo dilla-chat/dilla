@@ -2319,6 +2319,7 @@ dependencies = [
  "dilla-client",
  "dilla-core",
  "dilla-testkit",
+ "ed25519-dalek",
  "futures-util",
  "hmac 0.13.0",
  "libc",
