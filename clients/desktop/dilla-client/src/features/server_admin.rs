@@ -1391,7 +1391,8 @@ impl ServerAdmin {
     }
 
     /// Turns the releases channel on or off. On: with a live channel chosen the setting points at it (`PUT [1, channel]`);
-    /// otherwise `PUT [1, null]` and the instance makes the channel (and its group), which the re-read then shows. Off:
+    /// otherwise `PUT [1, null]` and the instance makes the channel (without a group), which the re-read then shows and this opens (the
+    /// first open registers the group, so the Bot can be proposed in). Off:
     /// `PUT [0, null]`, the channel stays. The instance answers 403 `E_FORBIDDEN` for a member without the permission
     /// (a fresh channel needs `manage_channels`, an existing one `manage_community` too), 409 `E_RELEASES_UNAVAILABLE`
     /// when it runs no Bot feed, and 409 `E_CONFLICT` when the old releases channel is still live. `_name` is unused: the
@@ -1411,7 +1412,18 @@ impl ServerAdmin {
             .encode();
             request::<r::PutReleases>(&inner, &[&id_hex(community)], Some(body), &[204]).await?;
             // The instance sends op 54 too; reading here makes the answer's state current.
-            reload_releases(&inner, community).await?;
+            let settings = reload_releases(&inner, community).await?;
+            if on && let Some(channel) = settings.channel {
+                // The instance made the channel without a group, and nobody opens an empty, read-only channel: opening it
+                // registers its group, which the Bot is proposed into. Opening an active group changes nothing. The setting
+                // is already committed, so a failure here is not this call's.
+                // A task of its own: the open's future is large, and this answer does not wait for it.
+                let opening = inner.clone();
+                drop(inner.spawn(async move {
+                    let _ = opening.open(channel).await;
+                    Ok::<(), ClientError>(())
+                }));
+            }
             Ok(())
         })
     }

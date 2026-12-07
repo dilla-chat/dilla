@@ -1382,7 +1382,7 @@ impl Inner {
     }
 
     /// The channel's text group, opened.
-    async fn open(&self, channel: ChannelId) -> Result<[u8; 16], ClientError> {
+    pub(crate) async fn open(&self, channel: ChannelId) -> Result<[u8; 16], ClientError> {
         let known = self.state.borrow().channel(channel).cloned();
         let known = match known {
             Some(c) => c,

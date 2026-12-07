@@ -935,6 +935,44 @@ mod releases {
         );
     }
 
+    /// The instance makes the channel without a group; turning releases on opens it, so its group exists (and the Bot can
+    /// be proposed in) with nobody opening an empty, read-only channel by hand.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn turning_releases_on_registers_the_channels_group() {
+        use dilla_client::state::channels::ChannelGroupState;
+        let (_host, a, c) = owner("releases-group").await;
+        let admin = a.server_admin();
+        admin
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .expect("on");
+        let channel = admin
+            .load_releases(c)
+            .wait()
+            .await
+            .expect("read")
+            .channel
+            .expect("the channel");
+        wait_for(&a, Duration::from_secs(30), "the group active", |s| {
+            s.channel(channel)
+                .is_some_and(|ch| ch.group == ChannelGroupState::Active)
+        })
+        .await;
+        // Again: nothing is repeated, the group stays.
+        admin
+            .set_releases(c, true, "releases")
+            .wait()
+            .await
+            .expect("on again");
+        let s = a.state().borrow().clone();
+        assert_eq!(
+            s.channel(channel).map(|ch| ch.group),
+            Some(ChannelGroupState::Active)
+        );
+    }
+
     /// A member without `manage_channels` is refused.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
