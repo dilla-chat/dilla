@@ -812,6 +812,20 @@ fn a_public_channel_without_exceptions_shows_add_exception_not_the_row(
     );
 }
 
+/// Spec: the Except row takes roles and people in private channels too. A private channel without exceptions offers "Add
+/// exception" as a public one does ("crew, except muted").
+#[cfg(feature = "automation")]
+#[gpui::test]
+fn a_private_channel_without_exceptions_offers_add_exception(cx: &mut gpui::TestAppContext) {
+    let (_body, vcx, _, _, _) = access_body(cx, &fixture("channel-access-private"));
+    draw_frame(vcx);
+    assert!(
+        vcx.debug_bounds("access-add-exception").is_some(),
+        "Add exception"
+    );
+    assert!(vcx.debug_bounds("access-except-row").is_none());
+}
+
 /// A channel that has exceptions shows the Except row, and no "Add exception" beside it.
 #[cfg(feature = "automation")]
 #[gpui::test]

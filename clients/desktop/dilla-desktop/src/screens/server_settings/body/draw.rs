@@ -845,14 +845,15 @@ impl Body {
         if !view.can_add {
             return (picker.into_any_element(), false);
         }
-        // A public channel can have exceptions: the picker shows their row when there are any, and "Add exception" to
-        // open it when there are none. A private channel has none.
+        // A public or a private channel can have exceptions (spec: "crew, except muted"): the picker shows their row when
+        // there are any, and "Add exception" to open it when there are none. The AFK channel (nothing to add) returned
+        // above.
         let except: Vec<_> = view
             .except
             .iter()
             .map(|chip| model_chip(chip, &inputs.members, true))
             .collect();
-        picker = picker.except((!except.is_empty() || !view.private).then_some(except));
+        picker = picker.except(Some(except));
         // One search over roles and people this account may name, never a chip already there; Everyone (to make the
         // channel public again) after the roles, only while it is private.
         let shown: Vec<ChipTarget> = view

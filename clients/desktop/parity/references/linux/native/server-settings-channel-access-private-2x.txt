@@ -53,12 +53,13 @@ Björn
 Members
 Add role or person
 Self-service roles
-Only the roles and people you add can see it, with the owner and	administrators. The host still knows who is in it.
+Add exception
 Welcome messages
+Only the roles and people you add can see it, with the owner and	administrators. The host still knows who is in it.
 Join roles
-Advanced permissions
 Moderation log
+Advanced permissions
+Bans
 Cancel
 Save
-Bans
 Ownership / Leave
