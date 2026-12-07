@@ -960,6 +960,9 @@ async fn a_newcomer_sees_history_labelled_with_its_sharer() {
 
     join_later(&host, &pa, &pb, c).await;
     let b = start(&pb).await;
+    // The import's rows show as soon as the core holds them; its outcome is published after (the release run of
+    // desktop-gpui-v0.2.0-alpha.16 read the count between the two). Held there, the rows show first every time.
+    let counted = b.history().hold_before_outcome();
     channel_named(&b, c, "general").await;
     open(&b, general).await;
 
@@ -971,8 +974,10 @@ async fn a_newcomer_sees_history_labelled_with_its_sharer() {
             .all(|body| shared_by(s, general, body) == Some(ada))
     })
     .await;
+    counted.reached().await;
+    counted.release();
     assert_eq!(
-        imports(&b),
+        import_outcome(&b, "IMPORTED").await,
         BTreeMap::from([("IMPORTED".to_owned(), 1)]),
         "one envelope, imported once"
     );
