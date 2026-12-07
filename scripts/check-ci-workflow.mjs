@@ -336,6 +336,8 @@ const REQUIRED_STEPS = {
     'roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && go vet $roots',
     'CGO_ENABLED=0 go build -tags dillapins ./internal/deps',
     "go test -race github.com/pion/turn/v5/internal/allocation -run '^TestAddPermissionPublishesInitializedTimer$' -count=20",
+    // The releases channel's final review (M9): the test host's tagged seam tests run nowhere else.
+    'go test -tags dilla_testhost ./cmd/dilla-testhost/...',
     NON_RACE_STEP,
     "CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' ./cmd/dillad",
   ],

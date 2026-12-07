@@ -376,6 +376,7 @@ ${goShardMatrix('go')}    steps:
       - run: roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && go vet $roots
       - run: CGO_ENABLED=0 go build -tags dillapins ./internal/deps
       - run: go test -race github.com/pion/turn/v5/internal/allocation -run '^TestAddPermissionPublishesInitializedTimer$' -count=20
+      - run: go test -tags dilla_testhost ./cmd/dilla-testhost/...
       - run: ${NON_RACE_STEP}
       - run: CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' ./cmd/dillad
 
