@@ -26,6 +26,7 @@ use dilla_desktop_ui::metrics::focus_ring;
 use dilla_desktop_ui::roving::opens_context_menu;
 use dilla_desktop_ui::tokens::radius;
 
+use super::css::len;
 use super::markdown::{self, Body};
 use super::ui::MessageUi;
 use crate::strings::t;
@@ -342,7 +343,7 @@ impl Acts {
         div()
             .id(ElementId::Name(format!("message-heading-{n}").into()))
             .absolute()
-            .left(px(0.0))
+            .left(len(0.))
             .top(px(top))
             .w(px(width))
             .h(px(height))
@@ -512,7 +513,7 @@ const TABLE_STEP: f32 = 31.2;
 /// Scrolls `scroll` to `x` (px, 0 or negative), within its content.
 fn scroll_to(scroll: &ScrollHandle, x: f32) {
     let most = f32::from(scroll.max_offset().x).max(0.0);
-    scroll.set_offset(gpui::point(px(x.clamp(-most, 0.0)), px(0.0)));
+    scroll.set_offset(gpui::point(px(x.clamp(-most, 0.0)), Pixels::ZERO));
 }
 
 /// Code card `card` of row `row` copies `code`: the clipboard, "Copied" on the button, and the same word read out

@@ -952,7 +952,7 @@ fn layout_table(
         .children(kids);
     let boxed = div()
         .absolute()
-        .left(px(0.0))
+        .left(len(0.))
         .top(px(top.round()))
         .w(px(b.view))
         .h(px(b.height));
