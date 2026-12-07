@@ -1809,6 +1809,15 @@ impl Bot {
         self.sealed().refresh(community).await
     }
 
+    /// [`Bot::sync_catalog`] for the instance's op 54 notice, coalesced per community
+    /// ([`Sealed::refresh_after_notice`]).
+    pub(crate) async fn sync_catalog_after_notice(
+        &self,
+        community: CommunityId,
+    ) -> Result<(), Refusal> {
+        self.sealed().refresh_after_notice(community).await
+    }
+
     /// The transport Task 21's Bot operations and this area's polls and reminders use.
     pub fn transport(&self) -> Arc<dyn crate::features::bot_admin::SealedBot> {
         Arc::new(Transport(self.sealed()))

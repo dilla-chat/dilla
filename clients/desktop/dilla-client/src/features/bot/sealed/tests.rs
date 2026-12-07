@@ -1072,6 +1072,42 @@ async fn the_commands_show_while_the_bot_channels_are_read() {
     );
 }
 
+/// A storm of op 54 notices while a read runs adds one read, not one per notice; a notice after that read had its turn
+/// reads again.
+#[tokio::test]
+async fn notices_while_a_read_runs_add_one_read() {
+    let fake = ready_fake();
+    *lock(&fake.catalog) = Some(catalog_with_remind(1));
+    let stall = Arc::new(tokio::sync::Semaphore::new(0));
+    *lock(&fake.channels_stalls) = vec![stall.clone()];
+    let sealed = Sealed::new(fake.clone());
+    let running = tokio::spawn({
+        let sealed = sealed.clone();
+        async move { sealed.refresh(COMMUNITY).await }
+    });
+    spin_until(|| lock(&fake.channels_stalls).is_empty()).await;
+    let queued = tokio::spawn({
+        let sealed = sealed.clone();
+        async move { sealed.refresh_after_notice(COMMUNITY).await }
+    });
+    spin_until(|| lock(&sealed.queued).contains(&COMMUNITY)).await;
+    for _ in 0..5 {
+        assert_eq!(sealed.refresh_after_notice(COMMUNITY).await, Ok(()));
+    }
+    *lock(&fake.channels) = vec![ChannelId([4; 16])];
+    stall.add_permits(1);
+    running.await.unwrap().unwrap();
+    queued.await.unwrap().unwrap();
+    assert_eq!(*lock(&fake.catalog_reads), 2, "one read for the storm");
+    assert_eq!(
+        sealed.view(COMMUNITY).unwrap().bot_channels,
+        Some(vec![ChannelId([4; 16])])
+    );
+    assert!(lock(&sealed.queued).is_empty());
+    sealed.refresh_after_notice(COMMUNITY).await.unwrap();
+    assert_eq!(*lock(&fake.catalog_reads), 3, "a later notice reads again");
+}
+
 /// Review fix round 1 (m3): a community whose members come in late is read at once, not after another community's
 /// backed-off retry (up to a minute).
 #[tokio::test(start_paused = true)]
