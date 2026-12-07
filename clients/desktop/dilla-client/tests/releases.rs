@@ -614,16 +614,15 @@ async fn a_16000_byte_post_is_shown_and_a_members_4001_is_not() {
 #[ignore = "needs dillad with its Bot: target/dilla-testhost (-tags dilla_testhost), target/dillabot, dilla-bot-core and the wasi core"]
 async fn a_held_bot_post_shows_once_the_bot_list_reads_again() {
     let w = world("rel-held", "1.2.0").await;
-    let bot = w
-        .a
-        .state()
-        .borrow()
-        .bot_admin
-        .installation
-        .get(&w.c)
-        .and_then(|i| i.user_id)
-        .expect("the Bot's user")
-        .0;
+    let bot =
+        w.a.state()
+            .borrow()
+            .bot
+            .catalogs
+            .get(&w.c)
+            .and_then(|c| c.bot_user)
+            .expect("the Bot user the owner pinned")
+            .0;
     let fault = fail_device_list_reads(w.bob.device_id, bot);
     let b = start(&w.bob).await;
     // Notes over 4 000 bytes, as the incident's were: only an attested Bot may send them.
@@ -659,7 +658,12 @@ async fn a_held_bot_post_shows_once_the_bot_list_reads_again() {
         bot_posts(&b.state().borrow(), channel).is_empty(),
         "nothing shows while the Bot's list cannot be read"
     );
-    assert!(fault.refused() > 0, "the member read the Bot's list");
+    // The member's trust pass tried the Bot's leaf and failed (a pass the held posts asked for, or an earlier one): from
+    // here only a pass that reads that leaf again releases them.
+    assert!(
+        fault.trust_pass_failed(WAIT).await,
+        "a trust pass of the member read the Bot's list"
+    );
 
     fault.lift();
     let s = wait_for(&b, WAIT, "the two release posts", |s| {
