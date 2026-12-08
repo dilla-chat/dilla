@@ -1393,6 +1393,8 @@ fn code_card(
     }
     // The copy-text offset of the line being drawn's first char: the text was added above, so count back from its end.
     let mut at = map.as_ref().map_or(0, |(d, _)| d.chars - code_chars(&rows));
+    // Where the last drawn line ends: the rows past the card's height are text with no room, mapped there (R29).
+    let mut last_end = (CARD_GUTTER, body_top);
     for (r, toks) in rows.iter().enumerate() {
         if r >= visible {
             break;
@@ -1443,9 +1445,27 @@ fn code_card(
             }
             x += w;
         }
+        last_end = (x, top);
         // The line ends with a `\n` in the copy text.
         at += 1;
         let _ = CARD_RIGHT;
+    }
+    if let Some((d, at_y)) = map.as_mut() {
+        for toks in rows.iter().skip(visible) {
+            let n: usize = toks.iter().map(|t| t.text.chars().count()).sum();
+            if n > 0 {
+                d.runs.push(GlyphRun {
+                    start: at,
+                    len: n,
+                    x: 1.0 + last_end.0,
+                    top: *at_y + 1.0 + last_end.1,
+                    height: ui_lh,
+                    advance: 0.0,
+                    scroller: None,
+                });
+            }
+            at += n + 1;
+        }
     }
     let card = div()
         .absolute()
@@ -2056,7 +2076,9 @@ mod tests {
         assert_eq!(copy_of("\u{1F44D}\u{1F3FD} ok"), "\u{1F44D}\u{1F3FD} ok");
     }
 
-    const CORPUS: [&str; 12] = [
+    const CORPUS: [&str; 14] = [
+        "\u{1F469}\u{200D}\u{1F4BB} codes",
+        "```\nl1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\nl13\nl14\nl15\nl16\nl17\nl18\nl19\nl20\n```",
         "plain words and more words to wrap around the width of the box",
         "**b** `c` [t](https://e.x) after",
         "a  b  c  d  e  f  g  h  i  j  k  l  m  n  o  p  q  r  s  t",
