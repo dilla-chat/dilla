@@ -11,7 +11,8 @@
 //!
 //! The device stream lives on the worker thread (cpal's streams are not `Send` everywhere). When
 //! the output device goes away the worker moves to the system default and sends
-//! [`MediaEvent::DevicesChanged`], or [`MediaEvent::SpeakerLost`] when there is none.
+//! [`MediaEvent::DevicesChanged`], or [`MediaEvent::SpeakerLost`] when there is none. A picked device whose stream
+//! failed while it is still there (a restarted sound server) is opened again, and nothing is said.
 //!
 //! A call's speaker ([`Speaker::open_waiting`]) never fails for want of a device: with none (a
 //! machine with no output, or one that lost its last), it plays nowhere as beta.5's call did, keeps
@@ -27,11 +28,11 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::MediaError;
-use crate::MediaEvent;
 use crate::apm::Apm;
 use crate::devices::{self, AudioHost, DeviceId, Running};
 use crate::noise::{FRAME_SAMPLES, RATE};
 use crate::ring::Ring;
+use crate::{MediaEvent, Side};
 
 /// The most a source may queue: 200 ms. A source that delivers faster than the device plays (a
 /// burst after a stall) loses its oldest samples instead of adding delay.
@@ -281,6 +282,9 @@ struct Worker {
     apm: Apm,
     ctl: mpsc::Sender<Ctl>,
     events: Option<UnboundedSender<MediaEvent>>,
+    /// The speaker the person picked (`None`: System default), whether or not it is the one open now: after a loss it
+    /// is tried first.
+    picked: Option<DeviceId>,
     generation: u64,
     stream: Option<Box<dyn Running>>,
     /// What the callback rendered, waiting to become the APM's echo reference.
@@ -332,7 +336,7 @@ impl Worker {
                 log::info!("dilla-media: an output device appeared: playing again");
                 self.retry = None;
                 if announce {
-                    self.send(MediaEvent::DevicesChanged);
+                    self.send(MediaEvent::DevicesChanged(Side::Output));
                 }
             }
             Err(_) => self.retry = Some((Instant::now(), announce)),
@@ -365,6 +369,7 @@ impl Worker {
                 Ok(Ctl::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Ok(Ctl::Switch(device, reply)) => {
+                    self.picked = device.clone();
                     let opened = self.open(device.as_ref());
                     if opened.is_ok() {
                         self.retry = None;
@@ -375,16 +380,21 @@ impl Worker {
                 }
                 Ok(Ctl::Lost(g)) if g == self.generation => {
                     // The device is gone, or the default it was on moved (no failure, no notice): the system default
-                    // takes over.
+                    // takes over. A picked speaker is opened again first (a restarted sound server fails every stream
+                    // while every device stays): back on it, nothing failed and nothing is said.
                     let followed = self.stream.as_ref().is_some_and(|s| s.followed());
-                    match self.open(None) {
-                        Ok(()) if followed => self.send(MediaEvent::DefaultFollowed),
-                        Ok(()) => self.send(MediaEvent::DevicesChanged),
-                        Err(e) => {
-                            log::warn!("dilla-media: no speaker after a device loss: {e}");
-                            self.send(MediaEvent::SpeakerLost);
-                            if waits {
-                                self.retry = Some((Instant::now(), true));
+                    let picked = if followed { None } else { self.picked.clone() };
+                    let reopened = picked.is_some_and(|d| self.open(Some(&d)).is_ok());
+                    if !reopened {
+                        match self.open(None) {
+                            Ok(()) if followed => self.send(MediaEvent::DefaultFollowed),
+                            Ok(()) => self.send(MediaEvent::DevicesChanged(Side::Output)),
+                            Err(e) => {
+                                log::warn!("dilla-media: no speaker after a device loss: {e}");
+                                self.send(MediaEvent::SpeakerLost);
+                                if waits {
+                                    self.retry = Some((Instant::now(), true));
+                                }
                             }
                         }
                     }
@@ -450,6 +460,7 @@ impl Speaker {
                     apm,
                     ctl: worker_ctl,
                     events,
+                    picked: device.clone(),
                     generation: 0,
                     stream: None,
                     reference: Arc::new(Ring::new(2)),

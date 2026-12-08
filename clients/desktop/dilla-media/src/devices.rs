@@ -531,9 +531,10 @@ impl DefaultFollower {
     }
 
     /// Calls, once, every live stream's callback whose default moved, or whose picked node has been missing from
-    /// `present` [`VANISHED_AFTER`] times in a row. A list without a default (a failed listing) or from the ALSA fallback
-    /// says nothing about the sound server's default and moves nothing; `present: None` says nothing about which nodes
-    /// exist, so it neither counts as a miss nor starts the count over. The callbacks run after the lock is released.
+    /// `present` [`VANISHED_AFTER`] times in a row. A list without a default (a failed listing) or from the ALSA
+    /// fallback says nothing about the sound server's default and moves nothing; `present: None` says nothing about
+    /// which nodes exist, so it neither counts as a miss nor starts the count over. The callbacks run after the lock is
+    /// released.
     pub(crate) fn observe_with(
         &self,
         list: &DeviceList,
@@ -1408,7 +1409,8 @@ mod slot_tests {
     #[cfg(target_os = "linux")]
     fn alsa_conn(fell_back: bool) -> Option<Conn> {
         // libasound is linked, but the host also needs alsa-lib's config (`alsa.conf`), which a minimal container can
-        // lack: such a machine gives nothing to check and says so. CI installs the full package, so there it must build.
+        // lack: such a machine gives nothing to check and says so. CI installs the full package, so there it must
+        // build.
         let host = match cpal::host_from_id(cpal::HostId::Alsa) {
             Ok(host) => host,
             Err(e) if std::env::var_os("CI").is_some() => panic!("ALSA host on CI: {e}"),
@@ -1808,7 +1810,10 @@ mod default_follower {
         ticker.step();
         present(Some(vec!["pulseaudio:a"]));
         ticker.step();
-        assert!(fired.try_recv().is_err(), "absent once at a time: nothing fires");
+        assert!(
+            fired.try_recv().is_err(),
+            "absent once at a time: nothing fires"
+        );
         // A listing that says nothing about presence neither counts nor starts over; the next absent one is the second.
         present(None);
         ticker.step();

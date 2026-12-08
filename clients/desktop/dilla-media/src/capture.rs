@@ -18,7 +18,9 @@
 //! - an enhanced frame that fails is silenced (never passed on un-suppressed) and
 //!   [`MediaEvent::EnhancedFailed`] is sent once per mode;
 //! - a device that is gone (unplugged, or never there) moves capture to the system default and
-//!   sends one [`MediaEvent::DevicesChanged`]; with no default either, [`MediaEvent::MicLost`].
+//!   sends one [`MediaEvent::DevicesChanged`]; with no default either, [`MediaEvent::MicLost`]. A
+//!   picked device whose stream failed while it is still there (a restarted sound server) is opened
+//!   again, and nothing is said.
 
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
@@ -27,12 +29,12 @@ use std::time::Duration;
 use tokio::sync::mpsc::{Receiver, UnboundedReceiver, UnboundedSender};
 
 use crate::MediaError;
-use crate::MediaEvent;
 use crate::apm::{Apm, ApmFlags};
 use crate::devices::{self, AudioHost, DeviceId, Running};
 use crate::noise::{FRAME_SAMPLES, ModelLoader, NoiseMode, NoiseProcessor, embedded_model};
 use crate::ring::Ring;
 use crate::voice::{MicFrame, Voice, VoiceDetector};
+use crate::{MediaEvent, Side};
 
 /// Capacity of the device-to-worker ring: 1 s. Beyond it new samples are dropped (the worker fell
 /// behind) rather than the delay growing.
@@ -88,6 +90,9 @@ struct Worker {
     frames: tokio::sync::mpsc::Sender<MicFrame>,
     events: UnboundedSender<MediaEvent>,
     mode: Arc<Mutex<NoiseMode>>,
+    /// The microphone the person picked (`None`: System default), whether or not it is the one open now: after a loss
+    /// it is tried first.
+    picked: Option<DeviceId>,
     generation: u64,
     stream: Option<Box<dyn Running>>,
     /// The current stream's ring (a new stream gets a new one).
@@ -113,7 +118,7 @@ impl Worker {
             Err(e) if device.is_some() => {
                 log::warn!("dilla-media: microphone unavailable ({e}); using the default");
                 self.try_open(None)?;
-                self.event(MediaEvent::DevicesChanged);
+                self.event(MediaEvent::DevicesChanged(Side::Input));
                 Ok(())
             }
             Err(e) => Err(e),
@@ -251,11 +256,15 @@ impl Worker {
                 }
                 Ok(Msg::Lost(g)) if g == self.generation => {
                     // The device is gone, or the default it was on moved: the system default takes over, once. A move
-                    // is no failure, so it says so without a notice.
+                    // is no failure, so it says so without a notice. A picked microphone is opened again first (a
+                    // restarted sound server fails every stream while every device stays): back on it, nothing
+                    // failed and nothing is said; when it cannot be, `open` falls back to the default and says so.
                     let followed = self.stream.as_ref().is_some_and(|s| s.followed());
-                    match self.open(None) {
+                    let picked = if followed { None } else { self.picked.clone() };
+                    match self.open(picked.as_ref()) {
                         Ok(()) if followed => self.event(MediaEvent::DefaultFollowed),
-                        Ok(()) => self.event(MediaEvent::DevicesChanged),
+                        Ok(()) if picked.is_some() => {}
+                        Ok(()) => self.event(MediaEvent::DevicesChanged(Side::Input)),
                         Err(e) => {
                             log::warn!("dilla-media: no microphone after a device loss: {e}");
                             self.event(MediaEvent::MicLost);
@@ -268,6 +277,7 @@ impl Worker {
                     mode,
                     reply,
                 }) => {
+                    self.picked = device.clone();
                     let result = self.open(device.as_ref()).map(|()| self.set_mode(mode));
                     let _ = reply.send(result);
                 }
@@ -305,6 +315,7 @@ impl Mic {
                     frames: frames_tx,
                     events: events_tx,
                     mode: worker_mode,
+                    picked: device.clone(),
                     generation: 0,
                     stream: None,
                     ring: Arc::new(Ring::new(2)),
