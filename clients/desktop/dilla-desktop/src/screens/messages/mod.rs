@@ -20,6 +20,7 @@ pub mod send_state;
 pub mod slow;
 pub mod toolbar;
 pub mod typing;
+pub mod selection;
 pub mod ui;
 
 use crate::slots::MessageAction;

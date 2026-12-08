@@ -2097,11 +2097,13 @@ pub fn render(
                     Plan::Editor(Laid {
                         height: editor::height(lines),
                         elements: vec![el],
+                        map: Default::default(),
                     })
                 }
                 None => Plan::Editor(Laid {
                     height: 0.0,
                     elements: Vec::new(),
+                    map: Default::default(),
                 }),
             }
         } else {
