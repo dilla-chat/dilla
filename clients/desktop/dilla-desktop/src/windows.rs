@@ -200,7 +200,8 @@ pub fn keep_client(cx: &mut App, id: InstanceId, client: Rc<Client>) {
     live.client = Some(client.clone());
     live.starting = None;
     // Before any call reads the saved devices: a raw-ALSA choice from an older build resets now, not when Settings
-    // opens. Only that migration: the sound server may not be up yet at login (`migrate_devices`).
+    // opens. One way only: the sound server may not be up yet at login, and an ALSA list resets nothing
+    // (`migrate_devices`).
     let voice = client.voice_prefs();
     drop(crate::screens::voice_settings::devices::check_saved(
         crate::screens::voice_settings::audio_host(),

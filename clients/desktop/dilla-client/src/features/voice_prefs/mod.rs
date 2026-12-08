@@ -71,46 +71,38 @@ impl VoicePrefs {
         self.inner.publish(move |s| s.voice_prefs.values = values);
     }
 
-    /// The devices the host lists now. A saved microphone or speaker chosen under another sound host than the one now
-    /// listing (an id of the old raw-ALSA list, once the sound server lists) is reset to System default, persisted, with
-    /// one notice (returned, so the caller showing its own notices adds it). A stopgap list, an empty list and a device of the same host that is merely unplugged reset nothing.
+    /// The devices the host lists now, published for the Voice section, and judged as [`migrate_devices`] judges them.
+    ///
+    /// [`migrate_devices`]: Self::migrate_devices
     pub fn set_devices(&self, devices: AudioDevices) -> Vec<AudioNotice> {
-        let reset = (!devices.fallback).then(|| self.judged(&devices, foreign));
+        let raised = self.migrate_devices(&devices);
         self.inner.publish(move |s| s.voice_prefs.devices = devices);
-        self.reset(reset)
+        raised
     }
 
-    /// The start-up check: only the migration. A saved raw-ALSA id resets when the sound server lists (a non-empty,
-    /// non-stopgap list holding `pulseaudio:` ids). Nothing else is judged: at login the server may not be up yet, and an
-    /// ALSA list then says nothing about a saved `pulseaudio:` choice. The Voice section's monitor judges the rest.
+    /// The saved choices against the devices the host lists now, without publishing the list (the start-up check). A
+    /// saved microphone or speaker chosen under another sound host than the one now listing (an id of the old raw-ALSA
+    /// list, once the sound server lists) is reset to System default, persisted, with one notice (returned, so the
+    /// caller showing its own notices adds it). The rule is [`stale`]: a stopgap list, an empty list, a raw-ALSA list
+    /// and a device of the same host that is merely unplugged reset nothing.
     pub fn migrate_devices(&self, devices: &AudioDevices) -> Vec<AudioNotice> {
-        let reset = (!devices.fallback).then(|| self.judged(devices, old_alsa));
-        self.reset(reset)
-    }
-
-    fn judged(
-        &self,
-        devices: &AudioDevices,
-        rule: fn(&str, &[AudioDevice]) -> bool,
-    ) -> (bool, bool) {
+        if devices.fallback {
+            return Vec::new();
+        }
         let values = self.values();
-        (
-            values
-                .input
-                .as_deref()
-                .is_some_and(|saved| rule(saved, &devices.inputs)),
-            values
-                .output
-                .as_deref()
-                .is_some_and(|saved| rule(saved, &devices.outputs)),
-        )
+        let input = values
+            .input
+            .as_deref()
+            .is_some_and(|saved| stale(saved, &devices.inputs));
+        let output = values
+            .output
+            .as_deref()
+            .is_some_and(|saved| stale(saved, &devices.outputs));
+        self.reset(input, output)
     }
 
-    fn reset(&self, reset: Option<(bool, bool)>) -> Vec<AudioNotice> {
+    fn reset(&self, input: bool, output: bool) -> Vec<AudioNotice> {
         let mut raised = Vec::new();
-        let Some((input, output)) = reset else {
-            return raised;
-        };
         for (wanted, setting, notice) in [
             (input, Setting::Input(None), AudioNotice::InputReset),
             (output, Setting::Output(None), AudioNotice::OutputReset),
@@ -162,19 +154,18 @@ pub(crate) fn answered_by(setting: &Setting) -> &'static [AudioNotice] {
     }
 }
 
-/// The migration's rule: `saved` is a raw-ALSA id and the sound server lists (`pulseaudio:` ids).
-fn old_alsa(saved: &str, listed: &[AudioDevice]) -> bool {
-    values::host_tag(saved) == Some("alsa")
-        && listed
-            .iter()
-            .any(|d| values::host_tag(&d.id) == Some("pulseaudio"))
-}
-
-/// Whether `saved` was chosen under a sound host that `listed` does not use: `listed` is not empty (a headless machine,
-/// or a server that is restarting, lists nothing and judges nothing) and none of its ids shares `saved`'s host.
-fn foreign(saved: &str, listed: &[AudioDevice]) -> bool {
+/// Whether `saved` was chosen under a sound host that `listed` does not use, and `listed` can tell: none of its ids
+/// shares `saved`'s host, and it is neither empty (a headless machine, or a server that is restarting, lists nothing)
+/// nor raw ALSA's. One way only: on Linux the raw-ALSA list is what the host falls back to while the sound server is
+/// not up (at login, or restarting without socket activation, when the list is not always flagged a stopgap), so it
+/// says nothing about a saved `pulseaudio:` choice; a saved `alsa:` id against the sound server's list is the
+/// migration from the old raw-ALSA picker.
+fn stale(saved: &str, listed: &[AudioDevice]) -> bool {
     let tag = values::host_tag(saved);
-    !listed.is_empty() && !listed.iter().any(|d| values::host_tag(&d.id) == tag)
+    let alsa = |d: &AudioDevice| values::host_tag(&d.id) == Some("alsa");
+    !listed.is_empty()
+        && !listed.iter().all(alsa)
+        && !listed.iter().any(|d| values::host_tag(&d.id) == tag)
 }
 
 /// Writes one setting (checked) and publishes the values after it: [`VoicePrefs::set`]'s path, and the path a synced

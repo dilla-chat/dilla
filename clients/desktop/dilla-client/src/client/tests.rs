@@ -2192,6 +2192,32 @@ fn an_empty_or_stopgap_list_resets_nothing() {
     assert_eq!(v.output.as_deref(), Some("pulseaudio:spk"));
 }
 
+/// Final review I2: the Voice section's list judges one way too. Without socket activation the sound server's socket is
+/// gone while it restarts, and the host lists raw ALSA without flagging a stopgap: a saved `pulseaudio:` choice stays,
+/// with no notice, for microphone and speaker alike.
+#[test]
+fn a_saved_sound_server_device_is_kept_against_an_alsa_list() {
+    use crate::features::voice_prefs::Setting;
+    use crate::state::voice_prefs::AudioDevices;
+    let (client, _dir, _conn) = client_holding(&[]);
+    let voice = client.voice_prefs();
+    voice
+        .set(Setting::Input(Some("pulseaudio:mic".into())))
+        .unwrap();
+    voice
+        .set(Setting::Output(Some("pulseaudio:spk".into())))
+        .unwrap();
+    let raised = voice.set_devices(AudioDevices {
+        inputs: listed(&["alsa:default", "alsa:sysdefault:CARD=A"]),
+        outputs: listed(&["alsa:default", "alsa:sysdefault:CARD=A"]),
+        fallback: false,
+    });
+    assert!(raised.is_empty());
+    let v = voice.values();
+    assert_eq!(v.input.as_deref(), Some("pulseaudio:mic"));
+    assert_eq!(v.output.as_deref(), Some("pulseaudio:spk"));
+}
+
 /// The speaker resets on its own list, with its own notice.
 #[test]
 fn a_foreign_saved_speaker_resets_with_its_own_notice() {
@@ -2248,10 +2274,11 @@ fn picking_a_device_answers_its_notice() {
     assert_eq!(apply(&mut rx), [MicLost]);
 }
 
-/// The start-up check is one-way: a saved raw-ALSA id resets when the sound server lists, and nothing else does. At
-/// login the server may not be up yet, so an ALSA list (not flagged a stopgap) must not wipe a `pulseaudio:` choice.
+/// The start-up check is one-way: a saved raw-ALSA id resets when the sound server lists, and an ALSA list resets
+/// nothing. At login the server may not be up yet, so an ALSA list (not flagged a stopgap) must not wipe a
+/// `pulseaudio:` choice. It judges by the Voice section's rule (final review I2: one rule for both).
 #[test]
-fn the_startup_migration_only_resets_an_alsa_id_against_a_pulseaudio_list() {
+fn the_startup_check_is_one_way() {
     use crate::features::voice_prefs::Setting;
     use crate::state::voice_prefs::{AudioDevices, AudioNotice};
     let run = |saved: &str, ids: &[&str], fallback: bool| {
@@ -2279,8 +2306,11 @@ fn the_startup_migration_only_resets_an_alsa_id_against_a_pulseaudio_list() {
     assert!(run("alsa:a", &["alsa:b"], false).0.is_empty());
     assert!(run("alsa:a", &["pulseaudio:a"], true).0.is_empty());
     assert!(run("alsa:a", &[], false).0.is_empty());
-    // Another host's id (not the old ALSA one) is the section's to judge, not the start-up's.
-    assert!(run("coreaudio:x", &["pulseaudio:a"], false).0.is_empty());
+    // Another host's id against the sound server's list resets, as in the Voice section.
+    assert_eq!(
+        run("coreaudio:x", &["pulseaudio:a"], false),
+        (vec![AudioNotice::InputReset], None)
+    );
 }
 
 #[test]
