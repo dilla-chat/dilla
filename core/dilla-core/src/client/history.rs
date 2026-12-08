@@ -428,7 +428,7 @@ impl ClientCore {
     /// the group's channel and the entry count (`check_header`, else `E_CORE_INPUT`): every
     /// member of the group receives the part keys. `send_encrypt` uploads the row as class 2 and
     /// `send_confirm` stores it out of sight like any type 7; `send_prepare` still refuses type 7.
-    /// The row is queued after the group's queued rows: its `created` is the newest of theirs.
+    /// The row is queued after the group's queued rows (`queue_seq`); its `created` is the newest of theirs.
     pub fn history_envelope(
         &mut self,
         group_id: &[u8; 16],

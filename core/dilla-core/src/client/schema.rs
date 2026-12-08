@@ -142,9 +142,10 @@ pub(super) const ARCHIVE_V1: &str = "archive_v1";
 /// - `app_authority`, `app_authority_known`, `app_authority_mentionable`: see `APP_AUTHORITY`.
 /// - `app_outbox.state`: 0 queued, 1 in_flight, 2 failed.
 /// - `app_outbox.epoch`: the epoch send_encrypt framed the message in; read by send_confirm.
-/// - `app_outbox.queue_seq`: insertion order, global and only rising (MAX + 1 in the inserting statement);
-///   every outbox read orders by `queue_seq, created, msg_id`. 0 for rows from before the column or queued by an
-///   older client (after a downgrade), which sort first.
+/// - `app_outbox.queue_seq`: insertion order: greater than every row in the outbox when inserted (MAX + 1 in the
+///   inserting statement). A number can be reused once the highest row leaves the outbox, so only the order among
+///   the rows still in it is guaranteed; every outbox read orders by `queue_seq, created, msg_id`. 0 for rows from
+///   before the column or queued by an older client (after a downgrade), which sort first.
 /// - `app_read_state`: the device-local read marker of a group's top-level rows; `mark_read`
 ///   never lowers it, `set_read_marker` may ("Mark unread").
 /// - `app_thread_read_state` (`THREAD_READ_SCHEMA`): the device-local read marker of one thread,
