@@ -543,3 +543,251 @@ fn a_delete_of_a_selected_row_clears_the_selection(cx: &mut TestAppContext) {
     ask(vcx, "s1");
     assert!(sel(vcx).is_none());
 }
+
+// Task 6: Ctrl/Cmd+C copies, Escape clears, "Copied" is announced.
+
+/// The platform's copy and select-all chords.
+const COPY: &str = if cfg!(target_os = "macos") {
+    "cmd-c"
+} else {
+    "ctrl-c"
+};
+const SELECT_ALL: &str = if cfg!(target_os = "macos") {
+    "cmd-a"
+} else {
+    "ctrl-a"
+};
+
+fn announced(vcx: &mut VisualTestContext) -> Option<String> {
+    vcx.update(|window, cx| {
+        dilla_desktop_ui::a11y::last_announcement(window, cx).map(|s| s.to_string())
+    })
+}
+
+/// The accessible names of the drawn message articles.
+fn article_names(vcx: &mut VisualTestContext) -> Vec<String> {
+    vcx.update(|window, cx| {
+        window.activate_a11y_for_test();
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window
+            .a11y_tree_update()
+            .expect("a frame with accessibility on")
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == gpui::accesskit::Role::Article)
+            .filter_map(|(_, n)| n.label().map(str::to_owned))
+            .collect()
+    })
+}
+
+/// The time in the name of the row whose name starts with `author`: the text between "{author}, " and ": ".
+fn time_of(names: &[String], author: &str) -> String {
+    let name = names
+        .iter()
+        .find(|n| n.starts_with(&format!("{author}, ")))
+        .unwrap_or_else(|| panic!("a row by {author}"));
+    let rest = &name[author.len() + 2..];
+    rest[..rest.find(": ").expect("a time before the body")].to_owned()
+}
+
+/// Copies with the platform's chord and lets the app settle.
+fn copy(vcx: &mut VisualTestContext) {
+    vcx.simulate_keystrokes(COPY);
+    vcx.run_until_parked();
+}
+
+/// Sets the selection's endpoint offsets, as a drag that landed there would.
+fn set_ends(vcx: &mut VisualTestContext, anchor: usize, head: usize) {
+    vcx.update(|window, cx| {
+        let ui = ui::handle(window, cx).expect("the log");
+        ui.update(cx, |u, _| {
+            let s = u.selection.as_mut().expect("selected");
+            s.anchor.offset = anchor;
+            s.head.offset = head;
+        });
+    });
+}
+
+#[gpui::test]
+fn dragging_across_words_and_ctrl_c_copies_them(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s1", 6), at(vcx, "s1", 15));
+    drag(vcx, from, to);
+    assert_eq!(clipboard(vcx), None, "a selection alone copies nothing");
+    copy(vcx);
+    assert_eq!(clipboard(vcx).as_deref(), Some("brave new"));
+    assert_eq!(announced(vcx).as_deref(), Some("Copied"));
+}
+
+#[gpui::test]
+fn a_selection_across_two_messages_copies_each_with_its_author_and_time(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let names = article_names(vcx);
+    let (t1, t2) = (time_of(&names, "Ada"), time_of(&names, "Björn"));
+    let (from, to) = (at(vcx, "s1", 6), at(vcx, "s2", 6));
+    drag(vcx, from, to);
+    copy(vcx);
+    assert_eq!(
+        clipboard(vcx),
+        Some(format!("Ada, {t1}\nbrave new world\nBjörn, {t2}\nsecond"))
+    );
+}
+
+#[gpui::test]
+fn a_double_clicked_word_copies(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let p = at(vcx, "s1", 8);
+    down(vcx, p, Modifiers::none(), 1);
+    up(vcx, p, 1);
+    down(vcx, p, Modifiers::none(), 2);
+    up(vcx, p, 2);
+    copy(vcx);
+    assert_eq!(clipboard(vcx).as_deref(), Some("brave"));
+}
+
+#[gpui::test]
+fn markdown_copies_as_shown(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s2", 0), at(vcx, "s2", 10));
+    drag(vcx, from, to);
+    // The whole row: its end is past the last glyph.
+    set_ends(vcx, 0, usize::MAX);
+    copy(vcx);
+    assert_eq!(clipboard(vcx).as_deref(), Some("second bold line"));
+}
+
+#[gpui::test]
+fn an_emoji_copies_whole(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s5", 0), at(vcx, "s5", 3));
+    drag(vcx, from, to);
+    // One char into the emoji's two codepoints: the copy still holds both.
+    set_ends(vcx, 0, 1);
+    copy(vcx);
+    assert_eq!(clipboard(vcx).as_deref(), Some("👍🏽"));
+}
+
+#[gpui::test]
+fn a_copy_includes_rows_that_are_no_longer_drawn(cx: &mut TestAppContext) {
+    let vcx = app_of(cx, "messages/selection-long");
+    let log = log_bounds(vcx);
+    vcx.simulate_mouse_move(log.center(), None, Modifiers::none());
+    vcx.run_until_parked();
+    for _ in 0..20 {
+        vcx.simulate_event(gpui::ScrollEvent {
+            position: log.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(300.))),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+    }
+    let first = at(vcx, "l01", 0);
+    down(vcx, first, Modifiers::none(), 1);
+    let below = gpui::point(log.center().x, log.bottom() + px(40.));
+    drag_move(vcx, below);
+    let mut frames = 0;
+    while !vcx
+        .update(|window, cx| selection::window_point_of(window, cx, "l60", 0))
+        .is_some_and(|p| p.y < log.bottom())
+    {
+        assert!(frames < 60 * 8, "the drag scrolled the last row into view");
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(16));
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        vcx.run_until_parked();
+        frames += 1;
+    }
+    up(vcx, below, 1);
+    let drawn = vcx.update(|window, cx| selection::drawn_rows(window, cx));
+    assert!(!drawn.iter().any(|k| k == "l02"), "line 02 is not drawn");
+    copy(vcx);
+    let copied = clipboard(vcx).expect("a copy");
+    assert!(copied.starts_with("Ada, "), "{} chars", copied.len());
+    assert!(copied.contains("line 01"));
+    assert!(copied.contains("line 02"), "a row that is not drawn");
+    assert!(copied.contains("line 60"));
+}
+
+#[gpui::test]
+fn escape_clears_the_selection_then_goes_to_the_composer(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s1", 6), at(vcx, "s1", 11));
+    drag(vcx, from, to);
+    assert_eq!(focused_row(vcx).as_deref(), Some("s1"));
+    press(vcx, "escape");
+    assert!(sel(vcx).is_none(), "Escape clears the selection");
+    assert_eq!(
+        focused_row(vcx).as_deref(),
+        Some("s1"),
+        "the row keeps the focus"
+    );
+    press(vcx, "escape");
+    assert_eq!(focused_row(vcx), None, "the second Escape leaves the row");
+    // The composer holds the focus: what is typed lands in it.
+    vcx.simulate_input("q");
+    vcx.simulate_keystrokes(SELECT_ALL);
+    copy(vcx);
+    assert_eq!(clipboard(vcx).as_deref(), Some("q"));
+}
+
+#[gpui::test]
+fn ctrl_c_in_the_composer_copies_the_composers_text(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s1", 6), at(vcx, "s1", 11));
+    drag(vcx, from, to);
+    assert!(sel(vcx).is_some());
+    let field = probed(vcx, "composer");
+    click(vcx, field.center());
+    assert!(sel(vcx).is_none(), "a press in the composer clears it");
+    vcx.simulate_input("abc");
+    vcx.simulate_keystrokes(SELECT_ALL);
+    copy(vcx);
+    assert_eq!(clipboard(vcx).as_deref(), Some("abc"));
+}
+
+#[gpui::test]
+fn a_press_in_the_sidebar_clears_the_selection(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s1", 6), at(vcx, "s1", 11));
+    drag(vcx, from, to);
+    assert!(sel(vcx).is_some());
+    let side = probed(vcx, "shell-sidebar");
+    click(vcx, gpui::point(side.center().x, side.bottom() - px(8.)));
+    assert!(sel(vcx).is_none(), "a press outside the log clears it");
+}
+
+#[gpui::test]
+fn ctrl_c_in_the_inline_editor_copies_the_editors_text(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    vcx.update(|window, cx| {
+        let ui = ui::handle(window, cx).expect("the log");
+        let ctx = ui.read(cx).ctx.clone().expect("drawn");
+        let channel = ctx.channel.expect("a channel");
+        let item = ctx.state.timelines[&channel]
+            .items
+            .iter()
+            .find(|i| i.key == "s4")
+            .cloned()
+            .expect("s4");
+        ui.update(cx, |u, cx| u.begin_edit(&ctx, &item, window, cx));
+    });
+    vcx.run_until_parked();
+    // Only the viewer's own message (s4, a code card) opens an editor; its field holds the raw markdown.
+    let (focused, value) = vcx.update(|window, cx| {
+        let ui = ui::handle(window, cx).expect("the log");
+        let e = ui.read(cx);
+        let e = e.editing.as_ref().expect("the editor is open");
+        (
+            gpui::Focusable::focus_handle(e.input.read(cx), cx).is_focused(window),
+            e.input.read(cx).value().to_string(),
+        )
+    });
+    assert!(focused, "the editor's field holds the focus");
+    assert!(!value.is_empty());
+    vcx.simulate_keystrokes(SELECT_ALL);
+    copy(vcx);
+    assert_eq!(clipboard(vcx), Some(value));
+}

@@ -2630,11 +2630,13 @@ pub fn render(
             ))
     });
     let jump_unread = (focus.clone(), ui.clone());
-    let clears = ui.clone();
+    let copier = (ui.clone(), state.clone(), channel.clone(), clock, live);
+    let escaper = ui.clone();
     let log = super::messages::ui::latch_modality(log, &ui, |u| &mut u.log_keyboard_focus)
-        // Decision D7: any left press clears the selection before the rows see it (a press on text starts a new one).
-        .capture_any_mouse_down(move |event, window, cx| {
-            selection::clear_on_press(&clears, event, window, cx)
+        // Decision D7 (R14): a window-level capture clears the selection on any left press (`press_clearer`, below).
+        // Escape with a selection clears it first; the row's Escape (to the composer) runs only without one.
+        .capture_key_down(move |event, _, cx| {
+            selection::escape_clears(&escaper, Pane::Log, event, cx);
         })
         .key_context("MessageLog")
         .track_focus(&focus)
@@ -2680,6 +2682,40 @@ pub fn render(
             }
         })
         .on_action(move |_: &PageUp, _, _| page(&pager, -1.0))
+        // Ctrl/Cmd+C with a selection in this log copies it (Decision D9); without one the chord goes on.
+        .on_action(move |_: &CopySelection, window, cx| {
+            let (ui, state, channel, clock, live) = &copier;
+            let text = {
+                let u = ui.read(cx);
+                let g = u.geometry.borrow();
+                u.selection
+                    .as_ref()
+                    .filter(|s| s.pane == Pane::Log && s.channel == channel.id)
+                    .and_then(|s| {
+                        let order = g.pane(Pane::Log)?.order.clone();
+                        let book = author_book(state, channel);
+                        let items: Vec<&TimelineItem> = state
+                            .timelines
+                            .get(&channel.id)
+                            .map(|t| t.items.iter().collect())
+                            .unwrap_or_default();
+                        selection_text(
+                            s,
+                            &order,
+                            state,
+                            &book,
+                            channel.community_id,
+                            &items,
+                            *clock,
+                            *live,
+                        )
+                    })
+            };
+            match text {
+                Some(text) => selection::copy_and_announce(text, window, cx),
+                None => cx.propagate(),
+            }
+        })
         // Shift+PageUp: the first unread message, from the log or a row of it (not from a field inside the log).
         .on_action(move |_: &JumpUnread, window, cx| {
             let (log, ui) = &jump_unread;
@@ -2773,12 +2809,48 @@ pub fn render(
         .children(pill)
         .children(importing)
         .child(selection::drag_tracker(&ui))
+        .child(selection::press_clearer(&ui))
 }
 
 gpui::actions!(
     message_log,
-    [PageUp, PageDown, LogTop, JumpUnread, FocusComposer]
+    [
+        PageUp,
+        PageDown,
+        LogTop,
+        JumpUnread,
+        FocusComposer,
+        CopySelection
+    ]
 );
+
+/// The selection's text (Decision D1) from the model: every row in the span, drawn or not. `order` is the pane's
+/// selectable rows ([`selection::PaneGeom::order`]); each row's author, time, day and copy text are made from `items` as
+/// the log draws them, then [`selection::selection_copy`] cuts and joins them.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn selection_text(
+    sel: &LogSelection,
+    order: &[String],
+    state: &AppState,
+    members: &[Member],
+    community: CommunityId,
+    items: &[&TimelineItem],
+    clock: Clock,
+    live: bool,
+) -> Option<String> {
+    let zone = zone_for(clock);
+    let at = |secs: i64| zone_of(clock, secs);
+    selection::selection_copy(sel, order, |key| {
+        let item = items.iter().find(|i| i.key == key)?;
+        let parts = body_parts(state, members, community, item, live, &zone);
+        Some(selection::RowSource {
+            author: author(state, members, item),
+            when: format::time_in(item.ts, &at),
+            day: day_label(item.ts, clock),
+            text: body::copy_text(&parts),
+        })
+    })
+}
 
 /// PageUp and PageDown scroll the log by a viewport less a few lines.
 fn page(scroll: &ScrollHandle, direction: f32) {

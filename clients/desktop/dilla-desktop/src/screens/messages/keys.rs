@@ -7,7 +7,7 @@
 
 use gpui::{App, KeyBinding};
 
-use crate::screens::timeline::{JumpUnread, LogTop, PageDown, PageUp};
+use crate::screens::timeline::{CopySelection, JumpUnread, LogTop, PageDown, PageUp};
 
 /// Registers this area's bindings.
 pub fn bind(cx: &mut App) {
@@ -21,6 +21,18 @@ pub fn bind(cx: &mut App) {
         // which the rows' own handler does here.
         KeyBinding::new("ctrl-home", LogTop, Some("MessageLog")),
     ]);
+    cx.bind_keys(copy_bindings(cfg!(target_os = "macos")));
+}
+
+/// Copies the message selection: Cmd+C on macOS, Ctrl+C elsewhere (one chord per OS, as `settings_bindings`), in the
+/// channel's log and in the thread pane's message area (Task 11). A field inside (the composer, the inline editor)
+/// keeps its own copy: the deeper context wins, and the composer is outside both.
+pub fn copy_bindings(mac: bool) -> Vec<KeyBinding> {
+    let chord = if mac { "cmd-c" } else { "ctrl-c" };
+    vec![
+        KeyBinding::new(chord, CopySelection, Some("MessageLog")),
+        KeyBinding::new(chord, CopySelection, Some("ThreadPaneLog")),
+    ]
 }
 
 #[cfg(test)]
@@ -53,6 +65,22 @@ mod tests {
                 .on_action(move |_: &JumpUnread, _, _| jump.set(jump.get() + 1))
                 .child("log")
         }
+    }
+
+    /// One chord per OS, in both panes' contexts.
+    #[test]
+    fn copy_is_cmd_c_on_macos_and_ctrl_c_elsewhere() {
+        let chord = |mac: bool| -> Vec<gpui::Keystroke> {
+            let bindings = copy_bindings(mac);
+            assert_eq!(bindings.len(), 2, "the log and the thread pane");
+            bindings
+                .iter()
+                .map(|b| b.keystrokes()[0].inner().clone())
+                .collect()
+        };
+        let want = |k: &'static str| vec![gpui::Keystroke::parse(k).unwrap(); 2];
+        assert_eq!(chord(true), want("cmd-c"));
+        assert_eq!(chord(false), want("ctrl-c"));
     }
 
     /// Shift+PageUp is the jump to the first unread; plain PageUp still scrolls the log and never jumps.

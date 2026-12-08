@@ -6,12 +6,14 @@ use std::rc::Rc;
 
 use dilla_client::state::{ChannelId, MessageId};
 use gpui::{
-    App, Bounds, DispatchPhase, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ScrollHandle, Styled as _, Window, canvas, point, px, size,
+    App, Bounds, ClipboardItem, DispatchPhase, Entity, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, Styled as _, Window,
+    canvas, point, px, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::ui::MessageUi;
+use crate::strings::t;
 
 /// A run of glyphs that are text: chars `start..start + len` of the copy text, one `advance` apart from `x`, on a line
 /// box `top..top + height` (body-local px). `scroller`: the index of the scroll box it sits in (T8), `None` in the body.
@@ -565,6 +567,28 @@ pub fn clear_on_press(
     }
 }
 
+/// A window-level capture of the left press (Decisions D7, R14): any left press in the window, in the log's text or out of
+/// it (the composer, the sidebar, the header), clears `ui`'s selection before any widget sees the press; a press on a
+/// body's text then starts a new one ([`press`]). Returned as a `canvas` element for a pane's root to add once.
+pub fn press_clearer(ui: &Entity<MessageUi>) -> impl IntoElement {
+    let ui = ui.clone();
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            let ui = ui.clone();
+            window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    clear_on_press(&ui, e, window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_0()
+}
+
 /// The autoscroll of a drag `d` px past a pane's edge, a frame: a quarter of it, 2 to 24 px.
 fn autoscroll_step(d: f32) -> f32 {
     (d / 4.0).clamp(2.0, 24.0)
@@ -731,6 +755,100 @@ pub fn drawn_rows(window: &Window, cx: &App) -> Vec<String> {
     };
     let g = ui.read(cx).geometry.clone();
     g.borrow().rows.iter().map(|r| r.key.clone()).collect()
+}
+
+/// Decision D9: writes `text` to the clipboard (only an explicit copy does; never the primary selection) and has screen
+/// readers announce "Copied". No toast. Shared by the log and the thread pane.
+pub fn copy_and_announce(text: String, window: &mut Window, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
+    dilla_desktop_ui::a11y::announce(t("shell.code.copied"), window, cx);
+}
+
+/// Escape with a non-empty selection in `pane`: clears it, and stops the key so the row's own Escape (to the composer)
+/// does not run; `false` (the key goes on) otherwise. For a pane root's `capture_key_down`.
+pub fn escape_clears(
+    ui: &Entity<MessageUi>,
+    pane: Pane,
+    event: &KeyDownEvent,
+    cx: &mut App,
+) -> bool {
+    let k = &event.keystroke;
+    if k.key != "escape" || k.modifiers.modified() {
+        return false;
+    }
+    let cleared = ui.update(cx, |u, _| {
+        let held = u
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.pane == pane && !s.is_empty());
+        if held {
+            u.selection = None;
+            u.drag_at = None;
+        }
+        held
+    });
+    if cleared {
+        cx.stop_propagation();
+    }
+    cleared
+}
+
+/// One row of a pane as a copy reads it (Task 11 gives the thread pane its own source of these).
+pub struct RowSource {
+    pub author: String,
+    pub when: String,
+    pub day: String,
+    pub text: String,
+}
+
+/// The grapheme boundary at or after char `offset` (a selection's end takes a whole emoji).
+fn snap_grapheme_up(text: &str, offset: usize) -> usize {
+    let mut at = 0;
+    for g in text.graphemes(true) {
+        at += g.chars().count();
+        if offset <= at {
+            return at;
+        }
+    }
+    offset
+}
+
+/// The text a selection copies (Decision D1) from the model, not from what is drawn: every row of `order` (the pane's
+/// selectable rows, top to bottom) the selection spans, each cut to its chars and widened to whole graphemes, joined by
+/// [`assemble`]. `row_of(key)` is the row's author, time, day and copy text (`None`: gone, skipped). `None` for an
+/// empty selection or one whose ends left `order`.
+pub fn selection_copy(
+    sel: &LogSelection,
+    order: &[String],
+    mut row_of: impl FnMut(&str) -> Option<RowSource>,
+) -> Option<String> {
+    if sel.is_empty() {
+        return None;
+    }
+    let (a, b) = sel.ordered(order)?;
+    let first = order.iter().position(|k| *k == a.key)?;
+    let last = order.iter().position(|k| *k == b.key)?;
+    let rows: Vec<(RowSource, Range<usize>)> = order[first..=last]
+        .iter()
+        .filter_map(|key| {
+            let row = row_of(key)?;
+            let r = sel.range_in(key, order, row.text.chars().count())?;
+            let range = snap_grapheme(&row.text, r.start)..snap_grapheme_up(&row.text, r.end);
+            Some((row, range))
+        })
+        .collect();
+    let copy: Vec<CopyRow<'_>> = rows
+        .iter()
+        .map(|(r, range)| CopyRow {
+            author: &r.author,
+            when: &r.when,
+            day: &r.day,
+            text: &r.text,
+            range: range.clone(),
+        })
+        .collect();
+    let text = assemble(&copy);
+    (!text.is_empty()).then_some(text)
 }
 
 /// One row of a copy: who wrote it, when, on which day, its copy text and the chars selected in it.
