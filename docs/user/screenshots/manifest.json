@@ -37,6 +37,7 @@
     "messages-new-divider.png": { "test": "messages::driven::native_messages_new_divider", "frame": "native-messages-new-divider-gpui-2x.png" },
     "messages-pins.png": { "test": "messages::driven::native_messages_pins", "frame": "native-messages-pins-gpui-2x.png" },
     "messages-release-post.png": { "test": "messages::driven::parity_messages_release_post", "frame": "messages-release-post-gpui-2x.png" },
+    "gpui-message-selection.png": { "test": "messages::driven::native_messages_selection", "frame": "native-messages-selection-gpui-2x.png" },
     "messages-shared-history.png": { "test": "messages::driven::native_messages_shared_history", "frame": "native-messages-shared-history-gpui-2x.png" },
     "messages-webhook-post.png": { "test": "messages::driven::native_messages_webhook_post", "frame": "native-messages-webhook-post-gpui-2x.png" },
     "notify-settings.png": { "test": "notify::parity_notify_settings", "frame": "native-notify-settings-gpui-2x.png" },

@@ -355,12 +355,8 @@ impl Music {
         spawn(&self.inner, async move {
             let out = this.refresh_now(channel).await;
             if let Err(e) = &out {
-                // Codes and the channel id only: never a title or the Bot's answer.
-                log::warn!(
-                    "music: player read of {} failed: {}",
-                    channel.hex(),
-                    e.code()
-                );
+                // The code only: never an id, a title or the Bot's answer.
+                log::warn!("music: player read failed: {}", e.code());
                 let started = this.published(channel);
                 this.publish(channel, MusicState::Unavailable, started)
                     .await;

@@ -1179,18 +1179,14 @@ impl Engine {
                     CatchUpEnd::Read
                 }
                 Err(e) => {
-                    // Visible, by the group's id and the failure's status and code only: a catch-up that keeps failing
+                    // Visible, by the failure's status and code only (never a group id): a catch-up that keeps failing
                     // leaves the group behind its members' commits (a call's keys at an old epoch) with no other trace.
                     // A group no longer active (forgotten, removed, lost) or a stopped engine ends it quietly.
                     if matches!(e, SyncError::Stopped) {
-                        log::debug!(
-                            "sync: catch-up of {} ended: E_SYNC_STOPPED",
-                            crate::state::hex(&g)
-                        );
+                        log::debug!("sync: a catch-up ended: E_SYNC_STOPPED");
                     } else {
                         log::warn!(
-                            "sync: catch-up of {} failed: status {} code {}",
-                            crate::state::hex(&g),
+                            "sync: a catch-up failed: status {} code {}",
                             e.api().map_or(0, |a| a.status),
                             e.code()
                         );
@@ -2286,23 +2282,34 @@ impl Engine {
     /// Part C wave 4: queues the type-7 history envelope of a built bundle (the core's `history_envelope`) in `g`'s outbox
     /// and asks for a drain, as a send is queued ([`Engine::queue_prepared`]). The sharer uploads every part first: the
     /// drain may send the row at once. No leaf-verdict retry: a share the core refuses is dropped, never queued again.
+    ///
+    /// `may_send` runs in the same core call, right before the envelope is written, under the prepare gate: it is the
+    /// sharer's last opt-in check. A type 8 queued before this step is in what it reads; one queued after it is ordered
+    /// after the type 7. `Ok(None)` when it said no: nothing was written.
     pub(crate) async fn queue_history(
         self: &Arc<Self>,
         g: Gid,
         request_id: Gid,
         joiner_device: Gid,
         built: zeroize::Zeroizing<Vec<u8>>,
-    ) -> Result<Gid, SyncError> {
+        may_send: impl FnOnce(&dilla_core::client::ClientCore) -> bool + Send + 'static,
+    ) -> Result<Option<Gid>, SyncError> {
         if self.stopped() {
             return Err(SyncError::Stopped);
         }
         let msg = self
-            .queue_prepared(with_core(&self.core, move |c| {
+            .queue_prepared_if(with_core(&self.core, move |c| {
+                if !may_send(c) {
+                    return Ok(None);
+                }
                 c.history_envelope(&g, &request_id, &joiner_device, &built)
+                    .map(Some)
             }))
             .await?;
-        self.hooks.group_changed(g);
-        self.request_drain(g);
+        if msg.is_some() {
+            self.hooks.group_changed(g);
+            self.request_drain(g);
+        }
         Ok(msg)
     }
 
@@ -2334,12 +2341,28 @@ impl Engine {
         &self,
         prepare: impl Future<Output = Result<Vec<u8>, CoreError>>,
     ) -> Result<Gid, SyncError> {
+        let msg = self
+            .queue_prepared_if(async { prepare.await.map(Some) })
+            .await?;
+        // `prepare` answers a row whenever it answers `Ok`.
+        msg.ok_or(SyncError::Decode(value::DecodeError(
+            "prepare answered no row",
+        )))
+    }
+
+    /// [`Engine::queue_prepared`] for a `prepare` that may write nothing (`Ok(None)`): nothing is queued then.
+    async fn queue_prepared_if(
+        &self,
+        prepare: impl Future<Output = Result<Option<Vec<u8>>, CoreError>>,
+    ) -> Result<Option<Gid>, SyncError> {
         let _gate = self.prepare_gate.lock().await;
-        let raw = prepare.await?;
+        let Some(raw) = prepare.await? else {
+            return Ok(None);
+        };
         let v = value::decode(&raw)?;
         let msg = bin16(&arr(&v, 1)?[0])?;
         self.st().queued.push(msg);
-        Ok(msg)
+        Ok(Some(msg))
     }
 
     /// send.ts `drainOne`'s `inQueueOrder` over `read` (the group's outbox), read under the prepare gate (see

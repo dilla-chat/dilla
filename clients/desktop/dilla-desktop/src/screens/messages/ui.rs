@@ -25,6 +25,7 @@ use super::markdown::Body;
 use super::mentions::{
     MentionMember, MentionRole, edit_roles, editable_text, encode_mentions, mention_roles,
 };
+use super::selection::{Geometry, LogSelection};
 use crate::slots::SlotCx;
 
 /// The message editor's budget (MessageEditor `maxLength`).
@@ -246,6 +247,65 @@ pub struct MessageUi {
     pub rows: RowMemo,
     /// Live bug T11: the bodies' links (their focus, their open menu) and the code cards' "Copied".
     pub links: super::links::LinkUi,
+    /// A message row's open context menu (right-click, Shift+F10): the row and where it floats.
+    pub row_menu: Option<super::row_menu::RowMenu>,
+    /// The focus in the log arrived by keyboard (latched; GPUI's own modality flips to Mouse on every mouse move). Only
+    /// the log's: the thread pane keeps its own.
+    pub log_keyboard_focus: bool,
+    /// The same latch for the thread pane's rows (Ruling R7: neither surface writes the other's).
+    pub pane_keyboard_focus: bool,
+    /// The row the last frame drew with the focus ring (test seam; no text).
+    pub ringed: Option<String>,
+    /// The thread pane's row the last frame drew with the focus ring (test seam; no text).
+    pub pane_ringed: Option<String>,
+    /// The subscriptions of [`MessageUi::latch_on_focus_in`].
+    focus_in: Vec<Subscription>,
+    /// The window's one text selection (Decisions D7, D11), in the log or a thread pane. It holds keys and offsets, no
+    /// text; selecting alone never writes the clipboard (D9).
+    pub selection: Option<LogSelection>,
+    /// Where the last frame drew the panes and rows that select text ([`Geometry::begin_frame`] each frame).
+    pub(crate) geometry: Rc<RefCell<Geometry>>,
+    /// A Shift+press's selection, kept aside by [`super::selection::clear_on_press`] for
+    /// [`super::selection::press`] to extend.
+    pub(crate) shift_from: Option<LogSelection>,
+    /// The last pointer position of a drag (window px): the autoscroll resolves it again each frame.
+    pub(crate) drag_at: Option<gpui::Point<gpui::Pixels>>,
+    /// A drag's autoscroll moved the log: the log asks its host again whether it follows its end.
+    pub(crate) drag_scrolled: bool,
+}
+
+/// Writers (b) and (c) of a surface's keyboard-focus latch (`field`) on `el`: a navigation key sets it, a mouse press
+/// clears it. Any other key (Ctrl+C, a letter) leaves it as it is.
+pub(crate) fn latch_modality<E: gpui::InteractiveElement>(
+    el: E,
+    ui: &Entity<MessageUi>,
+    field: fn(&mut MessageUi) -> &mut bool,
+) -> E {
+    let (down, press) = (ui.clone(), ui.clone());
+    el.capture_key_down(move |event, window, cx| {
+        let k = &event.keystroke;
+        let m = k.modifiers;
+        let nav = matches!(
+            k.key.as_str(),
+            "tab" | "up" | "down" | "home" | "end" | "escape"
+        ) && !(m.control || m.alt || m.platform);
+        if nav {
+            set_latch(&down, field, true, window, cx);
+        }
+    })
+    .capture_any_mouse_down(move |_, window, cx| set_latch(&press, field, false, window, cx))
+}
+
+fn set_latch(
+    ui: &Entity<MessageUi>,
+    field: fn(&mut MessageUi) -> &mut bool,
+    on: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if ui.update(cx, |u, _| std::mem::replace(field(u), on) != on) {
+        window.refresh();
+    }
 }
 
 /// A row's remembered body: its parts and its height, and what they were made from. The row is found by `item.key`; the
@@ -578,6 +638,9 @@ pub fn release(client: &Rc<Client>, cx: &mut App) {
             if ui.editing.as_ref().is_some_and(|e| holds(&e.client)) {
                 ui.editing = None;
             }
+            // The selection names rows of what is let go.
+            ui.selection = None;
+            ui.shift_from = None;
             cx.notify();
         });
     }
@@ -589,6 +652,51 @@ pub fn handle(window: &Window, cx: &App) -> Option<Entity<MessageUi>> {
 }
 
 impl MessageUi {
+    /// Writer (a) of a surface's latch (`field`): focus arriving in `focus` by keyboard (Tab from the composer, a
+    /// keyboard jump) turns it on, by anything else off. Made once per surface.
+    pub(crate) fn latch_on_focus_in(
+        &mut self,
+        focus: &gpui::FocusHandle,
+        field: fn(&mut MessageUi) -> &mut bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_in
+            .push(cx.on_focus_in(focus, window, move |u, window, cx| {
+                let keyboard = window.last_input_was_keyboard();
+                // The row's draw read the latch before this focus-in wrote it: draw again.
+                if std::mem::replace(field(u), keyboard) != keyboard {
+                    // Focus listeners run inside the draw, which ends by clearing any refresh asked for in it.
+                    window.defer(cx, |window, _| window.refresh());
+                }
+            }));
+    }
+
+    /// Decision D7: a selection with an endpoint in row `key` (being edited or deleted) is cleared.
+    pub fn drop_selection_at(&mut self, key: &str) {
+        if self
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.anchor.key == key || s.head.key == key)
+        {
+            self.selection = None;
+        }
+    }
+
+    /// The channel's log is not on screen (a stage took its place): it mounts anew when it comes back (see
+    /// [`LogEntrances::unmount`]), and its selection and its rows' geometry go (Ruling R12).
+    pub fn unmount_log(&mut self) {
+        self.log.unmount();
+        if self
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.pane == super::selection::Pane::Log)
+        {
+            self.selection = None;
+        }
+        self.geometry.borrow_mut().begin_frame();
+    }
+
     /// Whether the row `key` is the flashing one (a jump to it that has not run its course).
     pub fn flashing(&self, key: &str) -> bool {
         self.flash
@@ -672,6 +780,8 @@ impl MessageUi {
         window.focus(&focus, cx);
         let sub = cx.subscribe_in(&input, window, Self::on_edit_event);
         self.menu = None;
+        // Ruling R12: the row's body becomes the editor, so a selection ending in it goes (Decision D7).
+        self.drop_selection_at(&item.key);
         self.editing = Some(Editing {
             key: item.key.clone(),
             channel,
@@ -771,6 +881,16 @@ impl MessageUi {
             return;
         }
         self.menu = None;
+        // Ruling R12: a selection ending in the row asked about goes (Decision D7).
+        let key = self
+            .ctx
+            .as_ref()
+            .and_then(|c| c.state.timelines.get(&channel))
+            .and_then(|t| t.items.iter().find(|i| i.msg_id == Some(msg)))
+            .map(|i| i.key.clone());
+        if let Some(key) = key {
+            self.drop_selection_at(&key);
+        }
         self.deleting = Some(Deleting { channel, msg });
         self.deleting_busy = false;
         cx.notify();
@@ -1201,6 +1321,44 @@ mod entrance_tests {
         assert!(reduced.log.is_none() && !reduced.running);
         let on = ui.enter_log((a, true), &rows, t0 + Duration::from_millis(10), false);
         assert_eq!(on, LogMotion::STILL, "{on:?}");
+    }
+
+    /// Ruling R12: unmounting the channel log (a stage took its place) clears a log selection and the rows' geometry;
+    /// a row's edit or delete clears a selection that ends in it, and leaves one that does not.
+    #[test]
+    fn an_unmount_edit_or_delete_of_an_endpoint_row_clears_the_selection() {
+        use crate::screens::messages::selection::{Pane, TextPoint, Unit};
+        let point = |key: &str| TextPoint {
+            key: key.into(),
+            offset: 1,
+        };
+        let sel = |pane| LogSelection {
+            channel: ChannelId([1; 16]),
+            pane,
+            anchor: point("a"),
+            head: point("b"),
+            unit: Unit::Char,
+            dragging: false,
+            anchor_span: 1..1,
+            anchor_print: 0,
+            head_print: 0,
+        };
+        let mut ui = MessageUi {
+            selection: Some(sel(Pane::Log)),
+            ..Default::default()
+        };
+        ui.drop_selection_at("c");
+        assert!(ui.selection.is_some(), "a row with no endpoint keeps it");
+        ui.drop_selection_at("b");
+        assert!(ui.selection.is_none());
+        ui.selection = Some(sel(Pane::Log));
+        ui.unmount_log();
+        assert!(ui.selection.is_none());
+        assert!(ui.log.remounts((ChannelId([1; 16]), true)));
+        // A thread pane's selection is not the log's.
+        ui.selection = Some(sel(Pane::Thread(MessageId([2; 16]))));
+        ui.unmount_log();
+        assert!(ui.selection.is_some());
     }
 
     /// A thread's log is the same machine keyed by the root message: it mounts per thread, staggers its first paint, enters a

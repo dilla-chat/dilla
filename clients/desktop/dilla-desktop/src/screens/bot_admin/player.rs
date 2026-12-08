@@ -407,12 +407,8 @@ fn control(
         window
             .spawn(cx, async move |cx| {
                 if let Ok(Err(error)) = rx.await {
-                    // The code only, never a title or the Bot's answer.
-                    log::warn!(
-                        "music: control on {} refused: {}",
-                        channel.hex(),
-                        error.code()
-                    );
+                    // The code only, never an id, a title or the Bot's answer.
+                    log::warn!("music: control refused: {}", error.code());
                     let text = toast_text(&error, &bot);
                     cx.update(|window, cx| {
                         show_error_toast_in(Some(window.window_handle().window_id()), text, cx)
@@ -600,11 +596,7 @@ fn unavailable_row(feed: &MusicFeed, id: &'static str, paused: bool) -> AnyEleme
                     .ok();
                 }
                 Ok(Err(error)) => {
-                    log::warn!(
-                        "music: control on {} refused: {}",
-                        channel.hex(),
-                        error.code()
-                    );
+                    log::warn!("music: control refused: {}", error.code());
                     let text = toast_text(&error, &bot);
                     cx.update(|window, cx| {
                         show_error_toast_in(Some(window.window_handle().window_id()), text, cx)

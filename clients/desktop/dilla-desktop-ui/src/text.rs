@@ -703,18 +703,31 @@ pub fn grouped_key(key: &str, size: Pixels, line_height: f32, color: Hsla) -> gp
 /// overflow-wrap: anywhere`: at newlines, after spaces (a run of spaces hangs at the line's end), and inside a word that is
 /// longer than a line.
 pub fn wrap_mono(text: &str, columns: usize) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    wrap_mono_ranges(text, columns)
+        .into_iter()
+        .map(|r| chars[r].iter().collect())
+        .collect()
+}
+
+/// `wrap_mono`'s lines as char ranges of `text`: each the drawn chars (hanging spaces left out of the range, as
+/// `wrap_mono` trims them), in order; a hard break ends a line and is not in any range.
+pub fn wrap_mono_ranges(text: &str, columns: usize) -> Vec<std::ops::Range<usize>> {
     let columns = columns.max(1);
     let mut out = Vec::new();
+    // The char offset of the current hard line in `text`.
+    let mut base = 0;
     for hard in text.split('\n') {
         let chars: Vec<char> = hard.chars().collect();
         if chars.is_empty() {
-            out.push(String::new());
+            out.push(base..base);
+            base += 1;
             continue;
         }
         let mut start = 0;
         while start < chars.len() {
             if chars.len() - start <= columns {
-                out.push(chars[start..].iter().collect());
+                out.push(base + start..base + chars.len());
                 break;
             }
             // The last break opportunity (after a space) inside the line, else a break mid-word.
@@ -730,10 +743,14 @@ pub fn wrap_mono(text: &str, columns: usize) -> Vec<String> {
             while next < chars.len() && chars[next] == ' ' {
                 next += 1;
             }
-            let line: String = chars[start..end].iter().collect();
-            out.push(line.trim_end_matches(' ').to_owned());
+            let mut shown = end;
+            while shown > start && chars[shown - 1] == ' ' {
+                shown -= 1;
+            }
+            out.push(base + start..base + shown);
             start = next;
         }
+        base += chars.len() + 1;
     }
     out
 }
@@ -957,6 +974,39 @@ mod tests {
             std::mem::size_of::<Hooks>(),
             std::mem::size_of::<(Option<&'static str>, bool)>()
         );
+    }
+
+    /// The corpus' lines are the ranges' substrings: the drawn lines and a map built from the ranges share one break rule.
+    #[test]
+    fn wrap_mono_ranges_rebuild_wrap_mono() {
+        let long = "x".repeat(23);
+        let corpus = [
+            "one two three four five\nsecond  hard line",
+            "a  b  c  d  e  f  g  h",
+            "double  space  at  a  break  here",
+            long.as_str(),
+            "a\n\nb\n",
+            "",
+            "   ",
+            "ab   \ncd",
+            "emoji \u{1F469}\u{200D}\u{1F4BB} and \u{1F1F8}\u{1F1EA} flag here",
+        ];
+        for text in corpus {
+            let chars: Vec<char> = text.chars().collect();
+            for columns in [1, 2, 3, 5, 8, 13, 80] {
+                let ranges = wrap_mono_ranges(text, columns);
+                let lines = wrap_mono(text, columns);
+                assert_eq!(ranges.len(), lines.len(), "{text:?} at {columns}");
+                for (r, l) in ranges.iter().zip(&lines) {
+                    assert_eq!(&chars[r.clone()].iter().collect::<String>(), l);
+                    assert!(!chars[r.clone()].contains(&'\n'));
+                }
+                assert!(ranges.windows(2).all(|w| w[0].end <= w[1].start));
+            }
+        }
+        // Hanging spaces are outside the range, and a hard break is between two ranges.
+        assert_eq!(wrap_mono_ranges("ab  cd", 3), [0..2, 4..6]);
+        assert_eq!(wrap_mono_ranges("a\nb", 9), [0..1, 2..3]);
     }
 
     /// A hint of 45 columns at 12.5px is 337.5px wide: laid out at that width it is one line, and the box the layout snap paints

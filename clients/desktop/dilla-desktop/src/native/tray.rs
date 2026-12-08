@@ -394,7 +394,7 @@ pub fn show_instance(id: InstanceId, cx: &mut App) -> bool {
     match crate::windows::open_instance(cx, &host.launch, cfg, None, host.allow_loopback) {
         Ok(()) => true,
         Err(e) => {
-            log::warn!("dilla-desktop: instance {} did not open: {e}", id.0);
+            log::warn!("dilla-desktop: an instance did not open: {e}");
             false
         }
     }

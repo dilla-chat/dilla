@@ -20,13 +20,15 @@ use dilla_desktop_ui::tokens::{color, font, radius, text};
 use gpui::StatefulInteractiveElement as _;
 use gpui::{
     AppContext as _, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString, Styled,
-    Subscription, Window, div, px,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
+    SharedString, Styled, Subscription, Window, div, px,
 };
 use gpui_component::input::{Enter, InputEvent, Textarea, TextareaState};
 
 use super::{close_thread, current, name_of, open_of, time_of};
 use crate::screens::messages::composing::{self, Blocked};
+use crate::screens::messages::row_menu;
+use crate::screens::messages::selection::{self, LogSelection, Pane, TextMap};
 use crate::screens::timeline::{UnreadAt, unread_among};
 use crate::strings::{t, tf};
 use crate::{tracked_box, tracked_focus};
@@ -222,6 +224,15 @@ pub struct PaneView {
     jump_unread: bool,
     /// The pane's log mount and the entrances of its rows (Task 36c), per thread.
     log: crate::screens::messages::ui::LogEntrances<MessageId>,
+    /// The pane's message area (the root, the rule and the replies) as one focus container, for the keyboard-only ring's
+    /// focus-in latch (Ruling R23); the composer is outside it.
+    rows_focus: FocusHandle,
+    /// Each readable row's focus handle, by the message's key (kept while the row is in the pane).
+    row_focus: std::collections::HashMap<String, FocusHandle>,
+    /// The row that held the focus last (the roving stop while it is in the pane).
+    active: Option<String>,
+    /// The latch's focus-in subscription is made.
+    latched: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -247,6 +258,10 @@ impl PaneView {
             scroll: ScrollHandle::new(),
             jump_unread: false,
             log: Default::default(),
+            rows_focus: cx.focus_handle(),
+            row_focus: Default::default(),
+            active: None,
+            latched: false,
             _subscriptions: vec![sub],
         }
     }
@@ -445,6 +460,110 @@ impl PaneView {
         }
     }
 
+    /// The pane's readable rows as one roving stop ([`PaneRows`]): their focus handles are made and kept while the row is in
+    /// the pane, and the row that holds the focus becomes the active one.
+    #[allow(clippy::too_many_arguments)]
+    fn pane_rows(
+        &mut self,
+        data: Option<&ThreadData>,
+        lead: usize,
+        thread: MessageId,
+        ctx: &crate::slots::SlotCx,
+        ui: Option<&Entity<crate::screens::messages::ui::MessageUi>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PaneRows {
+        // The root, then the replies; a blocked person's collapsed row keeps its own tab stop and is no part of the order.
+        let keys: Vec<String> = data
+            .map(|d| {
+                d.root
+                    .iter()
+                    .chain(d.replies.iter())
+                    .filter(|i| !hidden_as_blocked(ctx, i, ui, cx))
+                    .map(|i| i.key.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.row_focus.retain(|k, _| keys.contains(k));
+        let mut order = Vec::with_capacity(keys.len());
+        for key in &keys {
+            let handle = self
+                .row_focus
+                .entry(key.clone())
+                .or_insert_with(|| cx.focus_handle())
+                .clone();
+            if handle.contains_focused(window, cx) {
+                self.active = Some(key.clone());
+            }
+            order.push((key.clone(), handle));
+        }
+        // The newest reply, else the root, until a row has held the focus.
+        let stop = self
+            .active
+            .clone()
+            .filter(|a| keys.contains(a))
+            .or_else(|| keys.last().cloned());
+        let at = data
+            .map(|d| {
+                d.replies
+                    .iter()
+                    .enumerate()
+                    .map(|(n, i)| (i.key.clone(), lead + n))
+                    .collect()
+            })
+            .unwrap_or_default();
+        // The rows with text to select: what the rows draw (`row_text`), less the one whose editor stands in its body.
+        let editing = ui.and_then(|ui| ui.read(cx).editing.as_ref().map(|e| e.key.clone()));
+        let select = data
+            .map(|d| {
+                d.root
+                    .iter()
+                    .chain(d.replies.iter())
+                    .filter(|i| keys.contains(&i.key) && editing.as_deref() != Some(i.key.as_str()))
+                    .filter(|i| {
+                        let (kind, body) = row_text(i, ctx, Some(thread));
+                        copyable(kind, &body)
+                    })
+                    .map(|i| i.key.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        PaneRows {
+            order: Rc::new(order),
+            select: Rc::new(select),
+            stop,
+            scroll: self.scroll.clone(),
+            at: Rc::new(at),
+        }
+    }
+
+    /// Closes the pane's open row menu and gives its row the focus again; `false` when no pane row menu is open.
+    fn close_row_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(ui) = crate::screens::messages::ui::handle(window, cx) else {
+            return false;
+        };
+        let open = ui.update(cx, |u, cx| {
+            let held = u
+                .row_menu
+                .as_ref()
+                .is_some_and(|m| matches!(m.pane, Pane::Thread(_)));
+            if held {
+                cx.notify();
+                u.row_menu.take()
+            } else {
+                None
+            }
+        });
+        let Some(open) = open else {
+            return false;
+        };
+        if let Some(handle) = self.row_focus.get(&open.row) {
+            window.focus(handle, cx);
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn row(
         &self,
         item: &TimelineItem,
@@ -452,37 +571,61 @@ impl PaneView {
         // The thread the pane shows (the root's id, also for the root row): where a poll must be held to be drawn.
         thread: Option<MessageId>,
         ctx: &crate::slots::SlotCx,
+        rows: &PaneRows,
         window: &mut Window,
         cx: &mut gpui::App,
     ) -> gpui::AnyElement {
         // T15: a blocked person's reply is one line, "Blocked message — show", until it is shown in this pane.
-        let reveal_key = format!("{THREAD_REVEAL}{}", item.key);
-        if crate::screens::timeline::from_blocked(&ctx.state, item)
-            && let Some(ui) = crate::screens::messages::ui::handle(window, cx)
-            && !ui.read(cx).revealed.contains(&reveal_key)
+        let ui = crate::screens::messages::ui::handle(window, cx);
+        if hidden_as_blocked(ctx, item, ui.as_ref(), cx)
+            && let Some(ui) = ui
         {
+            let reveal_key = format!("{THREAD_REVEAL}{}", item.key);
             return collapsed_row(item, spaced, ui, reveal_key, window, cx);
         }
         let author = name_of(&ctx.state, ctx.community, item.sender_user);
         let bot = is_bot_row(ctx, item);
-        let live = ctx.client.is_some();
-        let (kind, body) = match item.state {
-            TimelineItemState::Ok => (ThreadRowKind::Ok, thread_body(item, ctx, live, thread)),
-            TimelineItemState::Pending => (ThreadRowKind::Pending, item.body.clone()),
-            TimelineItemState::Failed => (ThreadRowKind::Failed, item.body.clone()),
-            TimelineItemState::CannotRead => (
-                ThreadRowKind::Note,
-                t("shell.message.cannotRead").to_owned(),
-            ),
-            TimelineItemState::Deleted => {
-                (ThreadRowKind::Note, t("shell.message.deleted").to_owned())
+        let (kind, body) = row_text(item, ctx, thread);
+        let spoken_body = body.clone();
+        let time = time_of(item.ts, ctx.clock);
+        let spoken = crate::screens::timeline::spoken_row(&author, &time, &body);
+        // The pane's width as drawn (`pane::width`): the rows wrap their bodies in it, and so does their text map.
+        let pane_width = f32::from(dilla_desktop_ui::components::threads::pane::width());
+        // Task 11: a row with text to select draws the selection behind its body, records where its glyphs are and takes
+        // the press that starts a selection (in the pane's own `Pane::Thread`, never the log's).
+        let underlay = match (&ui, thread, ctx.channel) {
+            (Some(ui), Some(root), Some(channel)) if rows.select.contains(&item.key) => {
+                let map = Rc::new(TextMap::paragraph(
+                    &body,
+                    thread_row::BODY_SIZE,
+                    thread_row::body_line(),
+                    thread_row::body_width(pane_width),
+                ));
+                let pane = Pane::Thread(root);
+                let range = ui
+                    .read(cx)
+                    .selection
+                    .as_ref()
+                    .filter(|s| s.pane == pane && !s.is_empty())
+                    .and_then(|s| s.range_in(&item.key, &rows.select, map.chars));
+                Some(selection::underlay(
+                    ui,
+                    channel,
+                    pane,
+                    &item.key,
+                    map,
+                    crate::screens::messages::ui::RowMemo::body_print(item),
+                    range,
+                    gpui_component::Theme::global(cx).selection,
+                    cx,
+                ))
             }
+            _ => None,
         };
-        let pane_width = f32::from(dilla_desktop_ui::tokens::layout::THREAD);
         let mut row = ThreadRow::new(
             SharedString::from(format!("thread-row-{}", item.key)),
             author,
-            time_of(item.ts, ctx.clock),
+            time,
             body,
             pane_width,
         )
@@ -490,6 +633,9 @@ impl PaneView {
         .spaced(spaced)
         .kind(kind)
         .bot(bot);
+        if let Some(underlay) = underlay {
+            row = row.underlay(underlay);
+        }
         // A Bot's poll post has its card under the body (MessageItem mounts `PollCard` in a thread as in the log).
         let column = dilla_desktop_ui::components::threads::thread_row::body_width(pane_width);
         if let Some(e) =
@@ -498,7 +644,6 @@ impl PaneView {
             row = row.extra(e.element, e.height);
         }
         // Task 28 item 12: the message being edited shows the messages area's editor in its body's place.
-        let ui = crate::screens::messages::ui::handle(window, cx);
         let editing = ui.as_ref().and_then(|ui| {
             ui.read(cx)
                 .editing
@@ -512,109 +657,355 @@ impl PaneView {
                 &input, used, ui, width, window, cx,
             ));
         }
-        let bits = ctx
-            .channel
-            .and_then(|c| dilla_client::features::roles::viewer_channel_bits(&ctx.state, c));
-        let mut actions = row_actions(item, bits);
-        if thread.is_some() && item.msg_id == thread {
-            actions.retain(|a| *a != crate::screens::messages::actions::MARK_UNREAD);
-        }
-        let open_channel = ctx.channel;
-        let (Some(channel), false) = (open_channel, actions.is_empty()) else {
+        // The row is a focusable article (the pane's one roving stop) with a context menu; the log's own surface must
+        // exist first (a frame before it is drawn leaves the plain row).
+        let (Some(ui), Some(handle), Some(root)) = (ui, rows.handle(&item.key), thread) else {
             return row.into_any_element();
         };
-        // MessageRow's hover toolbar, at the row's top right: Edit and Delete of the own message, or Remove for everyone
-        // of another person's.
+        let focused_in = handle.contains_focused(window, cx);
+        let ring =
+            crate::screens::timeline::shows_ring(focused_in, ui.read(cx).pane_keyboard_focus);
+        ui.update(cx, |u, _| {
+            if ring {
+                u.pane_ringed = Some(item.key.clone());
+            } else if u.pane_ringed.as_deref() == Some(item.key.as_str()) {
+                u.pane_ringed = None;
+            }
+        });
+        let actions = pane_actions(item, ctx, thread);
+        let offers = copyable(kind, &spoken_body) || !actions.is_empty();
         let group = SharedString::from(format!("thread-row-group-{}", item.key));
-        let mut toolbar = div()
-            .absolute()
-            .top_0()
-            .right_0()
-            .flex()
-            .gap(px(TOOL_GAP))
-            .invisible()
-            .group_hover(group.clone(), |s| s.visible());
-        // First, so the other buttons keep their places.
-        if let (Some(root), Some(seq), true) = (
-            thread,
-            item.seq,
-            actions.contains(&crate::screens::messages::actions::MARK_UNREAD),
-        ) {
-            let mark = format!("thread-mark-unread-{}", item.key);
-            let client = ctx.client.clone();
-            toolbar = toolbar.child(tool(
-                mark.clone(),
-                IconButton::new(
-                    SharedString::from(mark),
-                    IconName::Eye,
-                    t("shell.message.markUnread"),
-                )
-                .size(IconButtonSize::S28)
-                .on_click(move |_, window, cx| {
-                    if let Some(client) = &client {
-                        let done = client.threads().mark_unread(channel, root, seq);
-                        let id = window.window_handle().window_id();
-                        crate::screens::messages::actions::report_when_done(id, done, cx);
-                    }
-                }),
-            ));
-        }
-        if actions.contains(&"edit") {
-            let (edit_item, delete_item, edit_ctx) = (item.clone(), item.clone(), ctx.clone());
-            let edit = format!("thread-edit-{}", item.key);
-            let delete = format!("thread-delete-{}", item.key);
-            toolbar = toolbar
-                .child(tool(
-                    edit.clone(),
+        // MessageRow's hover toolbar, at the row's top right: Mark unread, then Edit and Delete of the own message, or
+        // Remove for everyone of another person's. It is shown while the row is hovered or holds the focus, and Tab
+        // reaches its buttons only then, so the keyboard walks past a toolbar nobody sees.
+        let toolbar = ctx.channel.filter(|_| !actions.is_empty()).map(|channel| {
+            let mut toolbar = div().absolute().top_0().right_0().flex().gap(px(TOOL_GAP));
+            toolbar = if focused_in {
+                toolbar
+            } else {
+                toolbar
+                    .invisible()
+                    .group_hover(group.clone(), |s| s.visible())
+            };
+            // First, so the other buttons keep their places.
+            if actions.contains(&crate::screens::messages::actions::MARK_UNREAD) {
+                let (ctx, item) = (ctx.clone(), item.clone());
+                toolbar = toolbar.child(tool(
+                    format!("thread-mark-unread-{}", item.key),
                     IconButton::new(
-                        SharedString::from(edit),
-                        IconName::Pencil,
-                        t("shell.message.edit"),
+                        SharedString::from(format!("thread-mark-unread-{}", item.key)),
+                        IconName::Eye,
+                        t("shell.message.markUnread"),
                     )
                     .size(IconButtonSize::S28)
-                    .on_click(move |_, window, cx| edit_row(&edit_ctx, &edit_item, window, cx)),
-                ))
-                .child(tool(
-                    delete.clone(),
-                    IconButton::new(
-                        SharedString::from(delete),
-                        IconName::Trash2,
-                        t("shell.message.delete"),
-                    )
-                    .size(IconButtonSize::S28)
-                    .on_click(move |_, window, cx| delete_row(channel, &delete_item, window, cx)),
+                    .tab_stop(focused_in)
+                    .on_click(move |_, window, cx| mark_unread_row(&ctx, root, &item, window, cx)),
                 ));
-        }
-        if actions.contains(&crate::screens::messages::actions::MODERATE_REMOVE) {
-            let (moderate_item, moderate_ctx) = (item.clone(), ctx.clone());
-            let moderate = format!("thread-moderate-{}", item.key);
-            toolbar = toolbar.child(tool(
-                moderate.clone(),
-                IconButton::new(
-                    SharedString::from(moderate),
-                    IconName::Trash2,
-                    t("shell.message.moderateRemove"),
-                )
-                .size(IconButtonSize::S28)
-                .on_click(move |_, window, cx| {
-                    crate::screens::messages::actions::ask_moderate_remove(
-                        &moderate_ctx,
-                        &moderate_item,
-                        window,
-                        cx,
+            }
+            if actions.contains(&"edit") {
+                let (edit_item, delete_item, edit_ctx) = (item.clone(), item.clone(), ctx.clone());
+                let (edit, delete) = (
+                    format!("thread-edit-{}", item.key),
+                    format!("thread-delete-{}", item.key),
+                );
+                toolbar = toolbar
+                    .child(tool(
+                        edit.clone(),
+                        IconButton::new(
+                            SharedString::from(edit),
+                            IconName::Pencil,
+                            t("shell.message.edit"),
+                        )
+                        .size(IconButtonSize::S28)
+                        .tab_stop(focused_in)
+                        .on_click(move |_, window, cx| edit_row(&edit_ctx, &edit_item, window, cx)),
+                    ))
+                    .child(tool(
+                        delete.clone(),
+                        IconButton::new(
+                            SharedString::from(delete),
+                            IconName::Trash2,
+                            t("shell.message.delete"),
+                        )
+                        .size(IconButtonSize::S28)
+                        .tab_stop(focused_in)
+                        .on_click(move |_, window, cx| {
+                            delete_row(channel, &delete_item, window, cx)
+                        }),
+                    ));
+            }
+            if actions.contains(&crate::screens::messages::actions::MODERATE_REMOVE) {
+                let (moderate_item, moderate_ctx) = (item.clone(), ctx.clone());
+                let moderate = format!("thread-moderate-{}", item.key);
+                toolbar = toolbar.child(tool(
+                    moderate.clone(),
+                    IconButton::new(
+                        SharedString::from(moderate),
+                        IconName::Trash2,
+                        t("shell.message.moderateRemove"),
                     )
-                }),
-            ));
-        }
+                    .size(IconButtonSize::S28)
+                    .tab_stop(focused_in)
+                    .on_click(move |_, window, cx| {
+                        crate::screens::messages::actions::ask_moderate_remove(
+                            &moderate_ctx,
+                            &moderate_item,
+                            window,
+                            cx,
+                        )
+                    }),
+                ));
+            }
+            // Over the body's first line: a press on a button is the button's, not a selection's.
+            toolbar.child(selection::not_text(&ui, cx))
+        });
         let selector = format!("thread-row-{}", item.key);
-        div()
+        let key = item.key.clone();
+        let stop = rows.stop.as_deref() == Some(item.key.as_str());
+        let geometry = ui.read(cx).geometry.clone();
+        let mut wrapper = div()
             .id(SharedString::from(format!("{selector}-hover")))
             .debug_selector(move || selector.clone())
             .group(group)
+            // MessageRow.tsx's `<article>`: named by its author, time and text.
+            .a11y(Role::Article, spoken)
+            .track_focus(&handle.clone().tab_stop(stop))
+            .on_key_down(pane_keys(key.clone(), offers, root, rows, ui.clone()))
             .relative()
             .child(row)
-            .child(toolbar)
-            .into_any_element()
+            // The row's box in its `RowGeom` (its body recorded it first): the keyboard menu's anchor and the press's
+            // rows. The spacing gap above it is between rows (Decision D5: the end of the row above).
+            .child(
+                gpui::canvas(
+                    {
+                        let key = key.clone();
+                        let gap = if spaced {
+                            px(thread_row::ROW_GAP)
+                        } else {
+                            gpui::Pixels::ZERO
+                        };
+                        move |bounds, _, _| {
+                            let row = gpui::Bounds::from_corners(
+                                bounds.origin + gpui::point(gpui::Pixels::ZERO, gap),
+                                bounds.bottom_right(),
+                            );
+                            geometry
+                                .borrow_mut()
+                                .set_row_box(Pane::Thread(root), &key, row)
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
+        if ring {
+            // MessageRow.css `:focus-visible`: the ring inside the row, under the gap that spaces it from the row above.
+            let gap = if spaced {
+                px(thread_row::ROW_GAP)
+            } else {
+                gpui::Pixels::ZERO
+            };
+            wrapper = wrapper.child(
+                div()
+                    .absolute()
+                    .top(gap)
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .shadow(crate::screens::timeline::inset_ring()),
+            );
+        }
+        if let Some(toolbar) = toolbar {
+            wrapper = wrapper.child(toolbar);
+        }
+        if offers {
+            // Right-click: the pointer's menu, with the focus on the row, so Copy and a closing menu return there.
+            let (ui_menu, key_menu, focus) = (ui.clone(), key.clone(), handle.clone());
+            wrapper = wrapper.on_mouse_down(MouseButton::Right, move |e, window, cx| {
+                window.focus(&focus, cx);
+                cx.stop_propagation();
+                row_menu::open(
+                    &ui_menu,
+                    Pane::Thread(root),
+                    &key_menu,
+                    e.position,
+                    false,
+                    cx,
+                );
+            });
+            let open_here = ui
+                .read(cx)
+                .row_menu
+                .as_ref()
+                .is_some_and(|m| m.pane == Pane::Thread(root) && m.row == item.key);
+            if open_here
+                && let Some(menu) = row_menu::menu(
+                    &ui,
+                    Pane::Thread(root),
+                    &item.key,
+                    super::pane_entries(item, ctx, thread),
+                    Some(&handle),
+                    cx,
+                )
+            {
+                wrapper = wrapper.child(menu);
+            }
+        }
+        wrapper.into_any_element()
+    }
+}
+
+/// What a pane row says: how it is drawn and the text it shows (also what Copy text copies). A stored row's body is
+/// [`thread_body`]; a pending or failed one's is its own; a note stands for a message that cannot be shown.
+pub(super) fn row_text(
+    item: &TimelineItem,
+    ctx: &crate::slots::SlotCx,
+    thread: Option<MessageId>,
+) -> (ThreadRowKind, String) {
+    match item.state {
+        TimelineItemState::Ok => (
+            ThreadRowKind::Ok,
+            thread_body(item, ctx, ctx.client.is_some(), thread),
+        ),
+        TimelineItemState::Pending => (ThreadRowKind::Pending, item.body.clone()),
+        TimelineItemState::Failed => (ThreadRowKind::Failed, item.body.clone()),
+        TimelineItemState::CannotRead => (
+            ThreadRowKind::Note,
+            t("shell.message.cannotRead").to_owned(),
+        ),
+        TimelineItemState::Deleted => (ThreadRowKind::Note, t("shell.message.deleted").to_owned()),
+    }
+}
+
+/// Whether a row of `kind` showing `body` has text to copy (a note stands for a message that cannot be shown).
+pub(super) fn copyable(kind: ThreadRowKind, body: &str) -> bool {
+    kind != ThreadRowKind::Note && !body.trim().is_empty()
+}
+
+/// What a pane row's toolbar and menu offer: [`row_actions`] without Mark unread on the root row (it is no reply of the
+/// thread). Both read it, so the toolbar and the menu never differ.
+pub(super) fn pane_actions(
+    item: &TimelineItem,
+    ctx: &crate::slots::SlotCx,
+    thread: Option<MessageId>,
+) -> Vec<&'static str> {
+    let bits = ctx
+        .channel
+        .and_then(|c| dilla_client::features::roles::viewer_channel_bits(&ctx.state, c));
+    let mut actions = row_actions(item, bits);
+    if thread.is_some() && item.msg_id == thread {
+        actions.retain(|a| *a != crate::screens::messages::actions::MARK_UNREAD);
+    }
+    actions
+}
+
+/// The pane's Mark unread on `item`, a reply of the thread `root`: the read marker of the thread goes to just before it.
+pub(super) fn mark_unread_row(
+    ctx: &crate::slots::SlotCx,
+    root: MessageId,
+    item: &TimelineItem,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) {
+    if let (Some(client), Some(channel), Some(seq)) = (&ctx.client, ctx.channel, item.seq) {
+        let done = client.threads().mark_unread(channel, root, seq);
+        let id = window.window_handle().window_id();
+        crate::screens::messages::actions::report_when_done(id, done, cx);
+    }
+}
+
+/// Whether the pane shows `item` as the one line "Blocked message — show" (a blocked person's, not shown yet).
+fn hidden_as_blocked(
+    ctx: &crate::slots::SlotCx,
+    item: &TimelineItem,
+    ui: Option<&Entity<crate::screens::messages::ui::MessageUi>>,
+    cx: &gpui::App,
+) -> bool {
+    crate::screens::timeline::from_blocked(&ctx.state, item)
+        && ui.is_none_or(|ui| {
+            !ui.read(cx)
+                .revealed
+                .contains(&format!("{THREAD_REVEAL}{}", item.key))
+        })
+}
+
+/// The pane's rows as one roving tab stop: each readable row's focus handle in the pane's order (the root, then the
+/// replies), which of them the Tab key reaches, and where the replies sit in the scroll.
+struct PaneRows {
+    order: Rc<Vec<(String, FocusHandle)>>,
+    /// The rows that hold text to select, in the pane's order (Task 11, the pane's `PaneGeom.order`): the readable rows
+    /// less a note, an empty body and the row being edited (Decision D1).
+    select: Rc<Vec<String>>,
+    /// The row that is the one tab stop: the one last focused, else the newest reply, else the root.
+    stop: Option<String>,
+    scroll: ScrollHandle,
+    /// Each reply's child index in the replies' scroll, to bring it into view when the arrows land on it.
+    at: Rc<std::collections::HashMap<String, usize>>,
+}
+
+impl PaneRows {
+    fn handle(&self, key: &str) -> Option<FocusHandle> {
+        self.order
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, h)| h.clone())
+    }
+}
+
+/// Key handling of pane row `key` (Up, Down, Home and End over the pane's rows from the focused one, and the menu key):
+/// Shift+F10 or Menu opens the row's context menu at the row's bounds when `offers`.
+fn pane_keys(
+    key: String,
+    offers: bool,
+    root: MessageId,
+    rows: &PaneRows,
+    ui: Entity<crate::screens::messages::ui::MessageUi>,
+) -> impl Fn(&gpui::KeyDownEvent, &mut Window, &mut gpui::App) + 'static {
+    let (order, scroll, at) = (rows.order.clone(), rows.scroll.clone(), rows.at.clone());
+    move |event, window, cx| {
+        let k = &event.keystroke;
+        let m = &k.modifiers;
+        if offers
+            && dilla_desktop_ui::roving::opens_context_menu(k)
+            && !(m.alt || m.control || m.platform)
+        {
+            cx.stop_propagation();
+            let place = ui
+                .read(cx)
+                .geometry
+                .borrow()
+                .row(Pane::Thread(root), &key)
+                .map(|r| r.row)
+                .map_or_else(
+                    || window.mouse_position(),
+                    crate::screens::channel_list::keyboard_menu_at,
+                );
+            row_menu::open(&ui, Pane::Thread(root), &key, place, true, cx);
+            return;
+        }
+        if m.alt || m.control || m.platform || m.shift || m.function {
+            return;
+        }
+        let Some(from) = order.iter().position(|(o, _)| *o == key) else {
+            return;
+        };
+        // Only the row itself navigates: a key on one of its toolbar buttons is the button's.
+        if !order[from].1.is_focused(window) {
+            return;
+        }
+        let Some(to) = crate::screens::timeline::arrow_target(k.key.as_str(), from, order.len())
+        else {
+            return;
+        };
+        cx.stop_propagation();
+        let (next, handle) = &order[to];
+        if let Some(ix) = at.get(next) {
+            scroll.scroll_to_item(*ix);
+        }
+        window.focus(handle, cx);
     }
 }
 
@@ -625,6 +1016,104 @@ pub(super) fn forget_revealed(window: &Window, cx: &mut gpui::App) {
             u.revealed.retain(|k| !k.starts_with(THREAD_REVEAL));
         });
     }
+}
+
+/// A selection in the thread pane goes when the pane closes (Ruling R27): the close action, and the shell's draw that
+/// finds no thread open (any other close). The log's selection stays.
+pub(super) fn forget_selection(window: &Window, cx: &mut gpui::App) {
+    if let Some(ui) = crate::screens::messages::ui::handle(window, cx) {
+        ui.update(cx, |u, cx| {
+            if u.selection
+                .as_ref()
+                .is_some_and(|s| matches!(s.pane, Pane::Thread(_)))
+            {
+                u.selection = None;
+                u.drag_at = None;
+                cx.notify();
+            }
+        });
+    }
+}
+
+/// The pane's message area (the root, the rule and the replies) as a selection surface, Task 11: it records the pane's
+/// `PaneGeom` (its box, the replies' `scroll` for a drag's autoscroll, the text rows `select` in order), adds the window's
+/// drag tracker and press clearer (one each a window, shared with the log), and copies a non-empty selection of the
+/// thread `root` on `CopySelection` (Ctrl/Cmd+C, the row menu's Copy); with none, the action goes on.
+fn selection_area(
+    area: gpui::Div,
+    ui: &Entity<crate::screens::messages::ui::MessageUi>,
+    geometry: Rc<std::cell::RefCell<selection::Geometry>>,
+    root: MessageId,
+    scroll: ScrollHandle,
+    select: Rc<Vec<String>>,
+    ctx: crate::slots::SlotCx,
+) -> gpui::Div {
+    let pane = Pane::Thread(root);
+    let order = select.clone();
+    let recorder = gpui::canvas(
+        move |bounds, _, _| {
+            geometry.borrow_mut().panes.push(selection::PaneGeom {
+                pane,
+                bounds,
+                scroll,
+                order,
+            });
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+    // Ctrl/Cmd+C and the row menu's Copy (`CopySelection`), and the macOS Edit menu's Copy (`input::Copy`, R35 and R41):
+    // one copy of the pane's selection; with none, the action goes on.
+    let copy: row_menu::Run = {
+        let ui = ui.clone();
+        Rc::new(move |window, cx| {
+            let text = ui
+                .read(cx)
+                .selection
+                .as_ref()
+                .filter(|s| s.pane == pane)
+                .and_then(|s| pane_selection_text(s, &select, &ctx, root));
+            match text {
+                Some(text) => selection::copy_and_announce(text, window, cx),
+                None => cx.propagate(),
+            }
+        })
+    };
+    let edit_copy = copy.clone();
+    area.relative()
+        .child(recorder)
+        .child(selection::drag_tracker(ui))
+        .child(selection::press_clearer(ui))
+        .on_action(move |_: &crate::screens::timeline::CopySelection, window, cx| copy(window, cx))
+        .on_action(move |_: &gpui_component::input::Copy, window, cx| edit_copy(window, cx))
+}
+
+/// The pane's selection text (Decision D1, R4: the log's assembly, [`selection::selection_copy`]): the rows of `order`
+/// (the root, then the replies) the selection spans, each with its author, time, day and the text it draws
+/// ([`super::pane_copy_text`], the raw body: the pane draws plain text, R38); a note row is left out.
+fn pane_selection_text(
+    sel: &LogSelection,
+    order: &[String],
+    ctx: &crate::slots::SlotCx,
+    root: MessageId,
+) -> Option<String> {
+    let data = ctx.state.threads.threads.get(&root)?;
+    selection::selection_copy(sel, order, |key| {
+        let item = data
+            .root
+            .iter()
+            .chain(data.replies.iter())
+            .find(|i| i.key == key)?;
+        Some(selection::RowSource {
+            author: name_of(&ctx.state, ctx.community, item.sender_user),
+            when: time_of(item.ts, ctx.clock),
+            day: crate::screens::timeline::day_label(item.ts, ctx.clock),
+            text: super::pane_copy_text(item, ctx, Some(root))?,
+        })
+    })
 }
 
 /// The prefix of a thread row's key in `MessageUi::revealed`, so showing a blocked message in the pane does not show it in
@@ -773,6 +1262,49 @@ impl Render for PaneView {
             .get(&open.root)
             .filter(|d| d.channel == open.channel);
         let unread_at = unread_of(&ctx.state, open);
+        // The pane's rows are one roving tab stop; their focus-in latches the keyboard-only ring (Ruling R7, R23).
+        let ui = crate::screens::messages::ui::handle(window, cx);
+        // The replies' children are the "load earlier" button, the note, then the replies.
+        let lead = usize::from(earlier_shown(data, self.loading_earlier).is_some())
+            + usize::from(data.is_some_and(|d| d.replies.is_empty()));
+        let rows = self.pane_rows(data, lead, open.root, &ctx, ui.as_ref(), window, cx);
+        if !self.latched
+            && let Some(ui) = &ui
+        {
+            self.latched = true;
+            let focus = self.rows_focus.clone();
+            ui.update(cx, |u, cx| {
+                u.latch_on_focus_in(&focus, |u| &mut u.pane_keyboard_focus, window, cx)
+            });
+        }
+        // Task 11 (Decision D7): a pane selection of another thread (the pane switched), or one whose endpoint row left the
+        // pane's text rows or changed its body (an edit, a delete), goes before any row is drawn. A close clears it in
+        // the close itself ([`forget_selection`]): a closed pane draws nothing.
+        let pane_select = rows.select.clone();
+        if let Some(ui) = &ui {
+            let items: Vec<&TimelineItem> = data
+                .map(|d| d.root.iter().chain(d.replies.iter()).collect())
+                .unwrap_or_default();
+            ui.update(cx, |u, _| {
+                let stale = u.selection.as_ref().is_some_and(|s| match s.pane {
+                    Pane::Thread(r) => {
+                        r != open.root
+                            || s.ordered(&pane_select).is_none()
+                            || s.prints_changed(|k| {
+                                items
+                                    .iter()
+                                    .find(|i| i.key == k)
+                                    .map(|i| crate::screens::messages::ui::RowMemo::body_print(i))
+                            })
+                    }
+                    Pane::Log => false,
+                });
+                if stale {
+                    u.selection = None;
+                    u.drag_at = None;
+                }
+            });
+        }
         let unread = ctx
             .state
             .threads
@@ -800,7 +1332,7 @@ impl Render for PaneView {
         let root = data.map(|d| match &d.root {
             // The web passes the root's id for the root row too (ThreadView `rootMsgId`): a channel poll that is a thread's root
             // is no card in the pane, its record is the log's.
-            Some(root) => self.row(root, false, Some(open.root), &ctx, window, cx),
+            Some(root) => self.row(root, false, Some(open.root), &ctx, &rows, window, cx),
             None => line(
                 t("thread.rootMissing"),
                 text::SM,
@@ -815,7 +1347,7 @@ impl Render for PaneView {
                     .iter()
                     .enumerate()
                     .map(|(n, item)| {
-                        let row = self.row(item, n > 0, Some(open.root), &ctx, window, cx);
+                        let row = self.row(item, n > 0, Some(open.root), &ctx, &rows, window, cx);
                         if unread_at == UnreadAt::Row(n) {
                             new_divider(row)
                         } else {
@@ -1203,12 +1735,48 @@ impl Render for PaneView {
             busy: self.loading_earlier,
             empty: empty.map(Into::into),
             composer,
+            // The message area: the rows' key context, their focus container and the pane's input modality.
+            area: Some(Box::new({
+                let focus = self.rows_focus.clone();
+                let (scroll, select, ctx) = (self.scroll.clone(), pane_select, ctx.clone());
+                let ui = ui.clone().map(|u| {
+                    let geometry = u.read(cx).geometry.clone();
+                    (u, geometry)
+                });
+                move |area| {
+                    let area = area.key_context("ThreadPaneLog").track_focus(&focus);
+                    match ui {
+                        Some((ui, geometry)) => {
+                            let area =
+                                crate::screens::messages::ui::latch_modality(area, &ui, |u| {
+                                    &mut u.pane_keyboard_focus
+                                });
+                            selection_area(area, &ui, geometry, open.root, scroll, select, ctx)
+                        }
+                        None => area,
+                    }
+                }
+            })),
         };
+        let root_id = open.root;
         div()
             .key_context("ThreadPane")
-            .on_action(cx.listener(|_, _: &super::keys::ClosePane, window, cx| {
-                close_thread(window, cx);
-            }))
+            .on_action(
+                cx.listener(move |this, _: &super::keys::ClosePane, window, cx| {
+                    // Escape dismisses the topmost layer first (Ruling R40): an open row menu (the focus goes back to its
+                    // row), then a selection in the pane (R28; the focus stays), then the thread.
+                    if this.close_row_menu(window, cx) {
+                        return;
+                    }
+                    if let Some(ui) = crate::screens::messages::ui::handle(window, cx)
+                        && selection::clear_in(&ui, Pane::Thread(root_id), cx)
+                    {
+                        window.refresh();
+                        return;
+                    }
+                    close_thread(window, cx);
+                }),
+            )
             .h_full()
             .child(pane(parts))
             .child(crate::screens::messages::probe("thread-pane-box"))

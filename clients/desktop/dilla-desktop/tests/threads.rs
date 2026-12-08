@@ -271,27 +271,35 @@ fn keyboard_threads_escape_closes_the_pane_and_returns_focus_to_the_chip() {
     );
 }
 
-/// Keyboard: the pane's focus order is the close button, then the composer; Enter on the chip opens the thread.
+/// Keyboard: the pane's focus order is the close button, the pane's messages (one tab stop, Task 10), then the composer;
+/// Enter on the chip opens the thread.
 #[test]
 fn keyboard_threads_focus_order() {
     let mut app = launch("pane-open");
     app.click("thread-chip");
     app.wait_for("thread-composer", SOON);
     app.click("thread-composer");
-    let mut seen = Vec::new();
-    for _ in 0..4 {
-        app.press("shift-tab");
-        seen.push(app.focused());
-    }
-    eprintln!("SHIFT-TAB SEQUENCE {seen:?}");
-    app.click("thread-composer");
+    app.press("shift-tab");
+    let row = app.focused();
+    assert!(
+        row.as_deref()
+            .is_some_and(|r| !matches!(r, "thread-close" | "thread-composer")),
+        "the pane's messages come between the close button and the composer: {row:?}"
+    );
     app.press("shift-tab");
     assert_eq!(
         app.focused().as_deref(),
         Some("thread-close"),
-        "the close button precedes the composer"
+        "the close button precedes the messages"
     );
     app.press("tab");
+    assert_eq!(app.focused(), row, "then the one message stop");
+    // Tab from the focused message walks its toolbar's buttons (shown while it holds the focus), then the composer.
+    let mut presses = 0;
+    while app.focused().as_deref() != Some("thread-composer") && presses < 6 {
+        app.press("tab");
+        presses += 1;
+    }
     assert_eq!(app.focused().as_deref(), Some("thread-composer"));
     // Closed from the keyboard, then opened from the keyboard: Enter on the focused chip.
     app.press("escape");

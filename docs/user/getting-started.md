@@ -1289,7 +1289,7 @@ and 3 others reacted with 👍"](screenshots/reactions-who-reacted.png)
 
 **Who reacted.** Point at a reaction, or tab to it, and a tooltip names who chose it: "Mira reacted with 👍", "Mira
 and Ana reacted with 👍", or "Mira, Ana and 3 others reacted with 👍". You come first, as "You", when you reacted.
-It lists at most three people. A screen reader reads the same with the reaction: "👍, 5 reactions, Mira, Ana and 3
+The tooltip is large, with faces and a sentence that are easy to read. It lists at most three people. A screen reader reads the same with the reaction: "👍, 5 reactions, Mira, Ana and 3
 others".
 
 ### Pins

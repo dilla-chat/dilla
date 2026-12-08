@@ -1,0 +1,106 @@
+{
+  "name": "messages/selection",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "mira",
+  "route": "/c/{midgard}/{midgard/general}",
+  "clock": 1794481738,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          },
+          {
+            "id": "random",
+            "kind": "text",
+            "name": "random"
+          },
+          {
+            "id": "afk",
+            "kind": "voice",
+            "name": "AFK",
+            "system": true,
+            "position": 1073741824
+          }
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "key": "s1",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794481700,
+        "body": "hello brave new world"
+      },
+      {
+        "key": "s2",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481706,
+        "body": "second **bold** line"
+      },
+      {
+        "key": "s3",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794481712,
+        "body": "see https://example.com/a now"
+      },
+      {
+        "key": "s4",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481718,
+        "body": "```bash\necho hi\n```"
+      },
+      {
+        "key": "s5",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794481724,
+        "body": "👍🏽 thumbs"
+      },
+      {
+        "key": "s6",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794481730,
+        "body": "and a follow-up under the toolbar"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "do": "settle"
+    }
+  ]
+}

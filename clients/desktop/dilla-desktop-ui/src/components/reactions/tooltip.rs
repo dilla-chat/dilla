@@ -1,6 +1,6 @@
 //! `ReactionTooltip` (packages/ui/src/ReactionTooltip): the who-reacted tooltip, the content of a tooltip over a reaction
-//! chip: the emoji at 22px, then up to six mini avatars (16px, overlapping by 4px, each ringed in the tooltip's colour)
-//! over the caller's sentence. The box is 240px at most, `--toast` with radius `--r-lg` and `--shadow-reaction`.
+//! chip: the emoji at 28px, then up to six mini avatars (22px, overlapping by 5px, each ringed in the tooltip's colour)
+//! over the caller's sentence. The box is 300px at most, `--toast` with radius `--r-lg` and `--shadow-reaction`.
 //!
 //! [`tooltip`] is the builder for `StatefulInteractiveElement::tooltip`, with the same 400 ms delay as the shared tooltip.
 
@@ -16,13 +16,18 @@ use crate::tokens::{color, font, radius, text};
 
 /// At most this many faces (`avatars.slice(0, 6)`).
 pub const MAX_FACES: usize = 6;
-/// The face's size (`1rem`), the overlap (`-0.25rem`), the ring (`2px`) and the initials (`0.40625rem`).
-pub const FACE: f32 = 16.0;
-pub const FACE_OVERLAP: f32 = 4.0;
+/// The face's size, the overlap, the ring and the initials. Larger than the web prototype's 16px faces with 6.5px
+/// initials, which were unreadable on the desktop (Jonas, 2026-12-08: "box to small").
+pub const FACE: f32 = 22.0;
+pub const FACE_OVERLAP: f32 = 5.0;
 pub const FACE_RING: f32 = 2.0;
-pub const FACE_INITIALS: f32 = 6.5;
-/// The box's widest (`15rem`), its padding (`0.5rem 0.625rem`) and the gap between emoji and body (`0.625rem`).
-pub const MAX_WIDTH: f32 = 240.0;
+pub const FACE_INITIALS: f32 = 9.0;
+/// The box's widest, its padding, the gap between emoji and body, and the emoji's size.
+pub const MAX_WIDTH: f32 = 300.0;
+pub const PAD_X: f32 = 14.0;
+pub const PAD_Y: f32 = 12.0;
+pub const GAP: f32 = 12.0;
+pub const EMOJI: f32 = 28.0;
 
 pub struct ReactionTooltip {
     emoji: SharedString,
@@ -96,12 +101,12 @@ impl Render for ReactionTooltip {
         let body = div()
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(px(6.0))
             .when(!self.names.is_empty(), |d| d.child(faces))
             .child(
                 div()
-                    .text_size(text::XS)
-                    .line_height(px(line_height(text::XS, 1.5)))
+                    .text_size(text::SM)
+                    .line_height(px(line_height(text::SM, 1.5)))
                     .font_family(font::MONO)
                     .text_color(color::FG_CHIP)
                     .child(self.text.clone()),
@@ -109,10 +114,10 @@ impl Render for ReactionTooltip {
         div()
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(px(GAP))
             .max_w(px(MAX_WIDTH))
-            .px(px(10.0))
-            .py(px(8.0))
+            .px(px(PAD_X))
+            .py(px(PAD_Y))
             .bg(color::TOAST)
             .rounded(radius::LG)
             .shadow(vec![gpui::BoxShadow {
@@ -125,7 +130,7 @@ impl Render for ReactionTooltip {
             .child(
                 div()
                     .flex_none()
-                    .child(super::emoji_text(self.emoji.clone(), px(22.0))),
+                    .child(super::emoji_text(self.emoji.clone(), px(EMOJI))),
             )
             .child(body)
     }

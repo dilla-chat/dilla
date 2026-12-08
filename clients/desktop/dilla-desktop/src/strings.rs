@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2414] = [
+pub static STRINGS: [(&str, &str); 2417] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1070,6 +1070,9 @@ pub static STRINGS: [(&str, &str); 2414] = [
     ("messages.link.copy", "Copy link"),
     ("messages.link.menu", "Link menu"),
     ("messages.link.open", "Open link"),
+    ("messages.menu.copy", "copy"),
+    ("messages.menu.copyText", "copy text"),
+    ("messages.menu.label", "message actions"),
     ("messages.newDivider", "New messages"),
     ("mobile.switchInstance", "Switch instance"),
     ("mod.ban.body", "{name} leaves every channel and call of {server} at once and cannot join again until the ban ends or is lifted. Messages they already received stay on their devices."),

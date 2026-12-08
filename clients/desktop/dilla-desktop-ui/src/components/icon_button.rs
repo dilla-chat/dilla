@@ -55,6 +55,7 @@ pub struct IconButton {
     tooltip: bool,
     disabled: bool,
     danger: bool,
+    tab_stop: bool,
     on_click: Option<ClickHandler>,
 }
 
@@ -70,6 +71,7 @@ impl IconButton {
             tooltip: true,
             disabled: false,
             danger: false,
+            tab_stop: true,
             on_click: None,
         }
     }
@@ -100,6 +102,13 @@ impl IconButton {
     /// A leave (VoiceDock.css `.d-voice-dock__leave`): the `--danger` glyph, the `--danger` fill under the pointer.
     pub fn danger(mut self, danger: bool) -> Self {
         self.danger = danger;
+        self
+    }
+
+    /// Whether Tab reaches the button (the default). A hover toolbar that is not shown turns it off, so the keyboard
+    /// walks past it until its row holds the focus; a press still works.
+    pub fn tab_stop(mut self, tab_stop: bool) -> Self {
+        self.tab_stop = tab_stop;
         self
     }
 
@@ -166,7 +175,6 @@ impl RenderOnce for IconButton {
         let refs: Vec<&str> = self.keys.iter().map(String::as_str).collect();
         let mut button = button
             .cursor_pointer()
-            .tab_index(0)
             .hover(move |s| {
                 if danger {
                     s.bg(color::DANGER).text_color(color::DANGER_INK)
@@ -175,6 +183,9 @@ impl RenderOnce for IconButton {
                 }
             })
             .focus_visible(|s| s.shadow(focus_ring()));
+        if self.tab_stop {
+            button = button.tab_index(0);
+        }
         if self.tooltip {
             button = button
                 .tooltip(tooltip(self.label, &refs))

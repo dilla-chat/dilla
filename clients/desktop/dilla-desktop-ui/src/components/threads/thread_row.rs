@@ -36,9 +36,13 @@ fn name_line() -> f32 {
 fn time_line() -> f32 {
     crate::text::root_line_height(text::MICRO)
 }
-fn body_line() -> f32 {
-    line_height(text::SM, 1.5)
+/// The body's line height, for a caller that maps the paragraph.
+pub fn body_line() -> f32 {
+    line_height(BODY_SIZE, 1.5)
 }
+
+/// The body's text size.
+pub const BODY_SIZE: gpui::Pixels = text::SM;
 
 /// The head's box and where the name and the time sit in it: a flex row aligned on the baseline, so the box is as high as
 /// the taller ascent plus the deeper descent.
@@ -97,6 +101,8 @@ pub struct ThreadRow {
     replace_body: Option<gpui::AnyElement>,
     /// What is drawn under the body (a poll's card) and its height.
     extra: Option<(gpui::AnyElement, f32)>,
+    /// What is drawn behind the body's lines, over the body's box.
+    underlay: Option<gpui::AnyElement>,
 }
 
 impl ThreadRow {
@@ -119,7 +125,15 @@ impl ThreadRow {
             width: body_width(pane_width),
             replace_body: None,
             extra: None,
+            underlay: None,
         }
+    }
+
+    /// Draws `element` behind the body's lines, over the body's box (the selection fill, the geometry recorder and the
+    /// press handlers of the thread pane's selection). Ignored when the body is replaced (the editor).
+    pub fn underlay(mut self, element: impl IntoElement) -> Self {
+        self.underlay = Some(element.into_any_element());
+        self
     }
 
     /// Draws `element` in the body's place (MessageItem's `editor`: the message being edited).
@@ -167,7 +181,7 @@ impl ThreadRow {
     pub fn lines(body: &str, pane_width: f32) -> usize {
         paragraph(
             body,
-            text::SM,
+            BODY_SIZE,
             body_line(),
             color::FG_BODY,
             body_width(pane_width),
@@ -186,13 +200,25 @@ impl RenderOnce for ThreadRow {
         };
         let body = match self.replace_body {
             Some(element) => div().flex().flex_col().child(element),
-            None => div().flex().flex_col().children(paragraph(
-                &self.body,
-                text::SM,
-                body_line(),
-                tone,
-                self.width,
-            )),
+            None => div()
+                .relative()
+                .flex()
+                .flex_col()
+                .debug_selector(|| "thread-body".to_owned())
+                .children(self.underlay.map(|u| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .child(u)
+                        .into_any_element()
+                }))
+                .children(
+                    paragraph(&self.body, BODY_SIZE, body_line(), tone, self.width)
+                        .into_iter()
+                        .map(IntoElement::into_any_element),
+                ),
         };
         let extra = self
             .extra
@@ -314,5 +340,39 @@ mod tests {
     fn a_followup_has_no_head() {
         assert_eq!(row_height(true, 2), FOLLOW_PAD + 2.0 * 18.75);
         assert!(row_height(false, 2) > row_height(true, 2));
+    }
+
+    struct Host(bool);
+    impl gpui::Render for Host {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let mut row = ThreadRow::new("r", "Ada", "now", "one two three four five six", 340.0)
+                .underlay(div().size_full().debug_selector(|| "underlay".to_owned()));
+            if self.0 {
+                row = row.replace_body(div().h(px(20.0)).w_full());
+            }
+            div().w(px(340.0)).child(row)
+        }
+    }
+
+    #[gpui::test]
+    fn an_underlay_sits_behind_the_body_lines(cx: &mut gpui::TestAppContext) {
+        let (_, vcx) = cx.add_window_view(|_, _| Host(false));
+        vcx.run_until_parked();
+        let body = vcx.debug_bounds("thread-body").expect("body box");
+        let under = vcx.debug_bounds("underlay").expect("underlay");
+        assert_eq!(under, body);
+        assert!(body.size.height > px(0.0));
+    }
+
+    #[gpui::test]
+    fn a_replaced_body_draws_no_underlay(cx: &mut gpui::TestAppContext) {
+        let (_, vcx) = cx.add_window_view(|_, _| Host(true));
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("underlay").is_none());
+        assert!(vcx.debug_bounds("thread-body").is_none());
     }
 }

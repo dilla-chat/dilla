@@ -37,6 +37,7 @@ use dilla_desktop_ui::components::tag::{Tag, TagKind, look};
 use dilla_desktop_ui::components::{Avatar, AvatarShape, AvatarSize};
 use dilla_desktop_ui::metrics::Density;
 use dilla_desktop_ui::motion;
+use dilla_desktop_ui::roving::opens_context_menu;
 use dilla_desktop_ui::text::{
     Face, Line, MONO_ADVANCE, chromium_baseline, line, line_height, paragraph,
 };
@@ -45,11 +46,13 @@ use dilla_desktop_ui::{Icon, IconName};
 
 use crate::format;
 use crate::screens::LABEL_TRACKING_WIDE;
+use crate::screens::channel_list::keyboard_menu_at;
 use crate::screens::messages::body::{self, Laid};
 use crate::screens::messages::css::len;
 use crate::screens::messages::markdown::{self, Body, Pill};
+use crate::screens::messages::selection::{self, LogSelection, Pane, PaneGeom, RowGeom};
 use crate::screens::messages::ui::{self, MessageUi};
-use crate::screens::messages::{editor, links, toolbar};
+use crate::screens::messages::{actions, editor, links, row_menu, toolbar};
 use crate::screens::shell::Clock;
 use crate::slots::{self, SlotCx};
 use crate::strings::{t, tf};
@@ -287,13 +290,15 @@ impl Plan {
         }
     }
 
-    /// The elements, laid out in `width`; the text's links and code cards act through `acts`.
+    /// The elements, laid out in `width`; the text's links and code cards act through `acts`; the chars `selected`
+    /// filled behind in its colour ([`selected_in`]).
     fn laid(
         self,
         width: f32,
         y0: f32,
         code_age: Option<std::time::Duration>,
         acts: Option<(&links::Acts, &App)>,
+        selected: Option<(std::ops::Range<usize>, gpui::Hsla)>,
     ) -> Laid {
         match self {
             Self::Editor(l) => l,
@@ -302,7 +307,8 @@ impl Plan {
                 color,
                 height,
             } => {
-                let mut laid = body::layout_entering(&parts, width, color, y0, code_age, acts);
+                let mut laid =
+                    body::layout_selecting(&parts, width, color, y0, code_age, acts, selected);
                 laid.height = height;
                 laid
             }
@@ -899,7 +905,7 @@ pub fn spoken_body(parts: &[Body]) -> String {
 
 /// A message row's accessible name: MessageRow.tsx labels the `<article>` by its head (the author and the time), then
 /// the body follows; here both are the name, as the row's text has no nodes of its own.
-fn spoken_row(name: &str, time: &str, body: &str) -> String {
+pub(crate) fn spoken_row(name: &str, time: &str, body: &str) -> String {
     format!("{name}, {time}: {body}")
 }
 
@@ -1399,6 +1405,27 @@ struct RowCx<'a> {
     density: Density,
     /// The clock the rows' entrances run on (Task 36c).
     now: std::time::Instant,
+    /// The log's channel: a press selects in it.
+    channel: ChannelId,
+    /// The rows that hold text to select, in the log's order (collapsed rows, the gap and the editor left out, D1).
+    selectable: std::rc::Rc<Vec<String>>,
+    /// The log's selection as this frame draws it, and the fill it is drawn in (`Theme::selection`, Ruling R10).
+    selection: Option<LogSelection>,
+    fill: gpui::Hsla,
+}
+
+/// The part of row `key` the log's selection fills, in `fill`: `None` with no selection, an empty one, another pane's, or
+/// a row outside it. The row's char count is not needed: past its last run a range fills nothing
+/// ([`selection::selection_rects`] keeps to the runs), so a row's "whole rest" is `usize::MAX`.
+fn selected_in(
+    sel: Option<&LogSelection>,
+    key: &str,
+    order: &[String],
+    fill: gpui::Hsla,
+) -> Option<(std::ops::Range<usize>, gpui::Hsla)> {
+    let s = sel.filter(|s| s.pane == Pane::Log && !s.is_empty())?;
+    let range = s.range_in(key, order, usize::MAX)?;
+    (!range.is_empty()).then_some((range, fill))
 }
 
 /// The shaped width of meta text (a webhook's name is the admin's: wide glyphs and emoji are measured, not counted;
@@ -1532,11 +1559,18 @@ fn draw_row(
     if parts.is_none() {
         ui.update(cx, |u, _| u.links.no_body(&item.key));
     }
+    let selected = selected_in(
+        cx_row.selection.as_ref(),
+        &item.key,
+        &cx_row.selectable,
+        cx_row.fill,
+    );
     let laid = shown.body.laid(
         cx_row.width - CONTENT_X - ROW_RIGHT,
         frac,
         code_age,
         acts.as_ref().map(|a| (a, &*cx)),
+        selected,
     );
     let collapsed = shown.collapsed;
     // The gap marker is drawn as the collapsed line, but nothing reveals: it is no one's message.
@@ -1695,13 +1729,62 @@ fn draw_row(
     let content_w = cx_row.width - CONTENT_X - ROW_RIGHT;
     let body_end = body_top + laid.height;
     if !collapsed {
-        placer.out.push(
-            div()
+        let mut body_box = div()
+            .absolute()
+            .left(px(CONTENT_X))
+            .top(px(snap_px(body_top)))
+            .w(px(content_w))
+            .h(px(snap_px(body_top + laid.height) - snap_px(body_top)));
+        // Task 5: a text body records where it is drawn, and a left press on it starts a selection (the press goes on to
+        // the row, which still takes the focus). The editor's row has no text to select.
+        if parts.is_some() {
+            let geometry = ui.read(cx).geometry.clone();
+            let (key, print) = (item.key.clone(), ui::RowMemo::body_print(item));
+            let map = std::rc::Rc::new(laid.map);
+            // The tables' scroll handles: a run in a table is hit-tested at where the table is scrolled to (Task 8).
+            let scrollers = acts
+                .as_ref()
+                .map(links::Acts::scrollers)
+                .unwrap_or_default();
+            // The row box, from the body box: the body sits `snap_px(body_top)` under the row's top, at `CONTENT_X`.
+            let (body_y, row_w, row_h) = (
+                snap_px(body_top),
+                cx_row.width,
+                snap_px(top + height) - base,
+            );
+            body_box = body_box.child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        let row = gpui::Bounds {
+                            origin: bounds.origin - gpui::point(px(CONTENT_X), px(body_y)),
+                            size: gpui::size(px(row_w), px(row_h)),
+                        };
+                        geometry.borrow_mut().rows.push(RowGeom {
+                            pane: Pane::Log,
+                            key,
+                            row,
+                            body: bounds,
+                            map,
+                            scrollers,
+                            print,
+                            // The log draws its rows in its one scroll box: a point in the log is in view.
+                            clip: None,
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
                 .absolute()
-                .left(px(CONTENT_X))
-                .top(px(snap_px(body_top)))
-                .w(px(content_w))
-                .h(px(snap_px(body_top + laid.height) - snap_px(body_top)))
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
+            let (ui, channel) = (ui.clone(), cx_row.channel);
+            body_box = body_box.on_mouse_down(gpui::MouseButton::Left, move |event, window, cx| {
+                selection::press(&ui, Pane::Log, channel, event, window, cx);
+            });
+        }
+        placer.out.push(
+            body_box
                 .child(div().relative().size_full().children(laid.elements))
                 .into_any_element(),
         );
@@ -1731,16 +1814,34 @@ fn draw_row(
             parts.as_deref().map(Vec::as_slice),
         )
     };
+    // A readable text row has a context menu (not a collapsed row, the gap marker or the inline editor's row).
+    let text_row = !collapsed && parts.is_some();
     let keys = {
         let (order, ui, own) = (cx_row.order.clone(), ui.clone(), handle.clone());
         move |event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App| {
             let k = &event.keystroke;
             let m = &k.modifiers;
+            if text_row && opens_context_menu(k) && !(m.alt || m.control || m.platform) {
+                cx.stop_propagation();
+                let at = ui
+                    .read(cx)
+                    .geometry
+                    .borrow()
+                    .row(Pane::Log, &key)
+                    .map_or_else(|| window.mouse_position(), |g| keyboard_menu_at(g.row));
+                row_menu::open(&ui, Pane::Log, &key, at, true, cx);
+                return;
+            }
             if m.alt || m.control || m.platform || m.shift || m.function {
                 return;
             }
             if k.key == "escape" {
                 cx.stop_propagation();
+                // R44: a menu or the inline editor took its Escape on the way here (they sit deeper in the path); a
+                // held selection goes next, and only then the composer (D7).
+                if selection::clear_in(&ui, Pane::Log, cx) {
+                    return;
+                }
                 if own.is_focused(window) {
                     window.dispatch_action(Box::new(FocusComposer), cx);
                 } else {
@@ -1786,7 +1887,7 @@ fn draw_row(
             },
             spoken,
         )
-        .track_focus(&handle.tab_stop(stop))
+        .track_focus(&handle.clone().tab_stop(stop))
         .on_key_down(keys)
         .absolute()
         .left(len(0.))
@@ -1803,7 +1904,16 @@ fn draw_row(
             motion::rise_after_at(elapsed, delay, token::ENTER, token::EASE_OUT);
         row = row.top(px(base + offset)).opacity(opacity);
     }
-    if focused_in {
+    // MessageRow.css `:focus-visible`: a press on the row focuses it but draws no ring.
+    let ring = shows_ring(focused_in, ui.read(cx).log_keyboard_focus);
+    ui.update(cx, |u, _| {
+        if ring {
+            u.ringed = Some(item.key.clone());
+        } else if u.ringed.as_deref() == Some(item.key.as_str()) {
+            u.ringed = None;
+        }
+    });
+    if ring {
         row = row.shadow(inset_ring());
     }
     if collapsed && !gap {
@@ -1878,6 +1988,33 @@ fn draw_row(
     if let Some(menu) = links::menu(ui, &item.key, cx) {
         row = row.child(menu);
     }
+    if text_row {
+        // Right-click on the row (a link's own handler stops it first): the pointer's menu. It keeps the selection (D7)
+        // and gives the row the focus, so Copy reaches the log.
+        let (ui_menu, key_menu, focus) = (ui.clone(), item.key.clone(), handle.clone());
+        row = row.on_mouse_down(gpui::MouseButton::Right, move |e, window, cx| {
+            window.focus(&focus, cx);
+            cx.stop_propagation();
+            row_menu::open(&ui_menu, Pane::Log, &key_menu, e.position, false, cx);
+        });
+        let open_here = ui
+            .read(cx)
+            .row_menu
+            .as_ref()
+            .is_some_and(|m| m.pane == Pane::Log && m.row == item.key);
+        if open_here
+            && let Some(menu) = row_menu::menu(
+                ui,
+                Pane::Log,
+                &item.key,
+                log_entries(item, ctx),
+                Some(&handle),
+                cx,
+            )
+        {
+            row = row.child(menu);
+        }
+    }
     row.children(placer.out).into_any_element()
 }
 
@@ -1950,8 +2087,13 @@ pub fn arrow_target(key: &str, from: usize, count: usize) -> Option<usize> {
     }
 }
 
+/// MessageRow.css `:focus-visible`: the ring shows for focus in the row that the keyboard put there.
+pub(crate) fn shows_ring(focused_in: bool, keyboard_focus: bool) -> bool {
+    focused_in && keyboard_focus
+}
+
 /// MessageRow.css `:focus-visible { outline-offset: -2px }`: the focus ring drawn inside the row.
-fn inset_ring() -> Vec<gpui::BoxShadow> {
+pub(crate) fn inset_ring() -> Vec<gpui::BoxShadow> {
     let mut ring = dilla_desktop_ui::metrics::focus_ring();
     for s in &mut ring {
         s.inset = true;
@@ -1991,6 +2133,8 @@ pub fn render(
                 // Review M10: a delete in flight at release must not block the next dialog (`ask_delete` waits for it).
                 u.deleting_busy = false;
                 u.menu = None;
+                u.selection = None;
+                u.shift_from = None;
             },
             cx,
         );
@@ -2083,11 +2227,13 @@ pub fn render(
                     Plan::Editor(Laid {
                         height: editor::height(lines),
                         elements: vec![el],
+                        map: Default::default(),
                     })
                 }
                 None => Plan::Editor(Laid {
                     height: 0.0,
                     elements: Vec::new(),
+                    map: Default::default(),
                 }),
             }
         } else {
@@ -2253,9 +2399,52 @@ pub fn render(
     // the arrows moved to brought into view with the least scroll.
     let order: std::rc::Rc<Vec<String>> =
         std::rc::Rc::new(shown.iter().map(|s| s.item.key.clone()).collect());
+    // Task 5 (Decision D7): the rows that hold text to select, and the selection checked against this frame before any
+    // row is drawn: another channel's goes, and a log selection whose endpoint row left the log or changed its body.
+    let selectable: std::rc::Rc<Vec<String>> = std::rc::Rc::new(
+        shown
+            .iter()
+            .filter(|s| !s.collapsed && !matches!(s.body, Plan::Editor(_)))
+            .map(|s| s.item.key.clone())
+            .collect(),
+    );
+    let (selection, drag_scrolled) = ui.update(cx, |u, _| {
+        u.geometry.borrow_mut().begin_frame();
+        let print_of = |key: &str| {
+            items
+                .iter()
+                .find(|i| i.key == key)
+                .map(|i| ui::RowMemo::body_print(i))
+        };
+        let stale = u.selection.as_ref().is_some_and(|s| {
+            s.channel != channel.id
+                || (s.pane == Pane::Log
+                    && (s.ordered(&selectable).is_none() || s.prints_changed(print_of)))
+        });
+        if stale {
+            u.selection = None;
+        }
+        (u.selection.clone(), std::mem::take(&mut u.drag_scrolled))
+    });
+    // A log drag's autoscroll moves the offset itself: the log does not snap back to its end under it, and once it has
+    // moved, the host learns whether the log is still at its end.
+    let dragging = selection
+        .as_ref()
+        .is_some_and(|s| s.dragging && s.pane == Pane::Log);
+    let pinned = pinned && !dragging;
+    if drag_scrolled {
+        let follow = on_wheel.clone();
+        cx.defer(move |cx| follow(false, cx));
+    }
     let active = ui.update(cx, |u, _| {
         u.row_focus.retain(|k, _| order.contains(k));
         u.links.retain(&order);
+        if u.row_menu
+            .as_ref()
+            .is_some_and(|m| m.pane == Pane::Log && !order.contains(&m.row))
+        {
+            u.row_menu = None;
+        }
         u.active
             .clone()
             .filter(|k| order.contains(k))
@@ -2363,6 +2552,10 @@ pub fn render(
         active: active.clone(),
         density,
         now,
+        channel: channel.id,
+        selectable: selectable.clone(),
+        selection,
+        fill: gpui_component::Theme::global(cx).selection,
     };
     // Only the rows near the viewport are drawn (a screen above and below it): the rest keep their height from the memo.
     let at = if jumped.is_some() || revealed.is_some() {
@@ -2449,7 +2642,12 @@ pub fn render(
     }
     let pager = scroll.clone();
     let focus = ui.update(cx, |u, cx| {
-        u.log_focus.get_or_insert_with(|| cx.focus_handle()).clone()
+        if u.log_focus.is_none() {
+            let made = cx.focus_handle();
+            u.latch_on_focus_in(&made, |u| &mut u.log_keyboard_focus, window, cx);
+            u.log_focus = Some(made);
+        }
+        u.log_focus.clone().expect("made above")
     });
     let to_focus = focus.clone();
     // MessageLog.tsx: `role="log"` named "messages in #general" (a DM's by its name). A new message from someone else
@@ -2492,7 +2690,15 @@ pub fn render(
             ))
     });
     let jump_unread = (focus.clone(), ui.clone());
-    let log = log
+    let copier: Copier = (ui.clone(), state.clone(), channel.clone(), clock, live);
+    let escaper = ui.clone();
+    let log = super::messages::ui::latch_modality(log, &ui, |u| &mut u.log_keyboard_focus)
+        // Decision D7 (R14): a window-level capture clears the selection on any left press (`press_clearer`, below).
+        // R44: Escape clears a selection in the bubble path, after a menu or the inline editor took theirs. A row's own
+        // key handler does it before its Escape to the composer; this one covers the log itself holding the focus.
+        .on_key_down(move |event, _, cx| {
+            selection::escape_clears(&escaper, Pane::Log, event, cx);
+        })
         .key_context("MessageLog")
         .track_focus(&focus)
         .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
@@ -2537,6 +2743,21 @@ pub fn render(
             }
         })
         .on_action(move |_: &PageUp, _, _| page(&pager, -1.0))
+        // Ctrl/Cmd+C with a selection in this log copies it (Decision D9); without one the chord goes on. The macOS Edit
+        // menu's Copy (`input::Copy`) does the same (R35), and the row menu's Copy dispatches `CopySelection`.
+        .on_action({
+            let copier = copier.clone();
+            move |_: &CopySelection, window, cx| {
+                if !copy_log_selection(&copier, window, cx) {
+                    cx.propagate();
+                }
+            }
+        })
+        .on_action(move |_: &gpui_component::input::Copy, window, cx| {
+            if !copy_log_selection(&copier, window, cx) {
+                cx.propagate();
+            }
+        })
         // Shift+PageUp: the first unread message, from the log or a row of it (not from a field inside the log).
         .on_action(move |_: &JumpUnread, window, cx| {
             let (log, ui) = &jump_unread;
@@ -2602,18 +2823,151 @@ pub fn render(
                     )),
             )
     });
+    // Task 5: the log's visible box and scroll, recorded for the drag (its autoscroll and its clamp), and the drag's
+    // window-level listeners.
+    let pane_geom = {
+        let (geometry, scroll) = (ui.read(cx).geometry.clone(), scroll.clone());
+        gpui::canvas(
+            move |bounds, _, _| {
+                geometry.borrow_mut().panes.push(PaneGeom {
+                    pane: Pane::Log,
+                    bounds,
+                    scroll,
+                    order: selectable,
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    };
     div()
         .relative()
         .size_full()
         .child(log)
+        .child(pane_geom)
         .children(pill)
         .children(importing)
+        .child(selection::drag_tracker(&ui))
+        .child(selection::press_clearer(&ui))
 }
 
 gpui::actions!(
     message_log,
-    [PageUp, PageDown, LogTop, JumpUnread, FocusComposer]
+    [
+        PageUp,
+        PageDown,
+        LogTop,
+        JumpUnread,
+        FocusComposer,
+        CopySelection
+    ]
 );
+
+/// What the log's copy needs: the window's message state, the open channel, the clock and whether a client runs.
+type Copier = (gpui::Entity<MessageUi>, Arc<AppState>, Channel, Clock, bool);
+
+/// Copies a non-empty selection of this log's channel as [`selection_text`] makes it and announces "Copied"
+/// ([`selection::copy_and_announce`]). `false` when there is nothing to copy (the key goes on).
+fn copy_log_selection(copier: &Copier, window: &mut Window, cx: &mut App) -> bool {
+    let (ui, state, channel, clock, live) = copier;
+    let text = {
+        let u = ui.read(cx);
+        let g = u.geometry.borrow();
+        u.selection
+            .as_ref()
+            .filter(|s| s.pane == Pane::Log && s.channel == channel.id)
+            .and_then(|s| {
+                let order = g.pane(Pane::Log)?.order.clone();
+                let book = author_book(state, channel);
+                let items: Vec<&TimelineItem> = state
+                    .timelines
+                    .get(&channel.id)
+                    .map(|t| t.items.iter().collect())
+                    .unwrap_or_default();
+                selection_text(
+                    s,
+                    &order,
+                    state,
+                    &book,
+                    channel.community_id,
+                    &items,
+                    *clock,
+                    *live,
+                )
+            })
+    };
+    match text {
+        Some(text) => {
+            selection::copy_and_announce(text, window, cx);
+            true
+        }
+        None => false,
+    }
+}
+
+/// `item`'s whole body as the log shows it (names for mentions, markdown as shown; [`body::copy_text`]): what Copy text
+/// copies. `None` when the channel is not known or the copy is empty.
+pub(crate) fn item_copy_text(ctx: &SlotCx, item: &TimelineItem) -> Option<String> {
+    let channel = ctx.state.channel(ctx.channel?)?;
+    let book = author_book(&ctx.state, channel);
+    let zone = zone_for(ctx.clock);
+    let parts = body_parts(
+        &ctx.state,
+        &book,
+        channel.community_id,
+        item,
+        ctx.client.is_some(),
+        &zone,
+    );
+    Some(body::copy_text(&parts)).filter(|t| !t.is_empty())
+}
+
+/// The log's row menu entries for `item`: every [`slots::message_actions`] entry, in order (Copy text first).
+fn log_entries(item: &TimelineItem, ctx: &SlotCx) -> Vec<row_menu::Entry> {
+    slots::message_actions(item, ctx)
+        .into_iter()
+        .map(|a| {
+            let (run, ctx) = (a.run.clone(), ctx.clone());
+            row_menu::Entry {
+                danger: a.id == "delete" || a.id == actions::MODERATE_REMOVE,
+                label: t(a.label).into(),
+                id: a.id,
+                run: std::rc::Rc::new(move |window, cx| run(&ctx, window, cx)),
+            }
+        })
+        .collect()
+}
+
+/// The selection's text (Decision D1) from the model: every row in the span, drawn or not. `order` is the pane's
+/// selectable rows ([`selection::PaneGeom::order`]); each row's author, time, day and copy text are made from `items` as
+/// the log draws them, then [`selection::selection_copy`] cuts and joins them.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn selection_text(
+    sel: &LogSelection,
+    order: &[String],
+    state: &AppState,
+    members: &[Member],
+    community: CommunityId,
+    items: &[&TimelineItem],
+    clock: Clock,
+    live: bool,
+) -> Option<String> {
+    let zone = zone_for(clock);
+    let at = |secs: i64| zone_of(clock, secs);
+    selection::selection_copy(sel, order, |key| {
+        let item = items.iter().find(|i| i.key == key)?;
+        let parts = body_parts(state, members, community, item, live, &zone);
+        Some(selection::RowSource {
+            author: author(state, members, item),
+            when: format::time_in(item.ts, &at),
+            day: day_label(item.ts, clock),
+            text: body::copy_text(&parts),
+        })
+    })
+}
 
 /// PageUp and PageDown scroll the log by a viewport less a few lines.
 fn page(scroll: &ScrollHandle, direction: f32) {
@@ -2629,6 +2983,14 @@ fn page(scroll: &ScrollHandle, direction: f32) {
 mod tests {
     use super::*;
     use dilla_client::state::{DeviceId, TimelineItemState, UserId};
+
+    /// The focus ring shows only for focus in the row that the keyboard put there (`:focus-visible`).
+    #[test]
+    fn the_ring_needs_keyboard_focus() {
+        assert!(shows_ring(true, true));
+        assert!(!shows_ring(true, false));
+        assert!(!shows_ring(false, true));
+    }
 
     /// A jump's flash beats everything else on the row, a pointer over the row included (a CSS animation beats `:hover`):
     /// only a row with nothing else to show gets a hover style, and a flashing row never does.
@@ -4151,5 +4513,65 @@ mod tests {
         let (with, _) = row_tops(0.0, &[one, marked], Density::Regular);
         assert_eq!(with[0], plain[0]);
         assert!((with[1] - plain[1] - divider_height(Density::Regular)).abs() < 1e-4);
+    }
+
+    /// Task 5 (Ruling R10): a row the log's selection covers lays out a fill behind exactly its selected chars, in the
+    /// colour it is given (the theme's `selection`, read at draw time); a row outside it, an empty selection and another
+    /// pane's draw nothing more.
+    #[test]
+    fn a_selected_row_lays_out_its_fill_in_the_theme_selection_colour() {
+        use crate::screens::messages::selection::{TextPoint, Unit, selection_rects};
+        let order: Vec<String> = vec!["a".into(), "b".into(), "c".into()];
+        let point = |key: &str, offset| TextPoint {
+            key: key.into(),
+            offset,
+        };
+        let mut sel = LogSelection {
+            channel: ChannelId([1; 16]),
+            pane: Pane::Log,
+            anchor: point("a", 6),
+            head: point("b", 6),
+            unit: Unit::Char,
+            dragging: false,
+            anchor_span: 6..6,
+            anchor_print: 0,
+            head_print: 0,
+        };
+        let fill = gpui::hsla(0.6, 0.5, 0.5, 0.4);
+        assert_eq!(
+            selected_in(Some(&sel), "b", &order, fill),
+            Some((0..6, fill))
+        );
+        assert_eq!(selected_in(Some(&sel), "c", &order, fill), None);
+        let laid_of = |selected| {
+            let parts = markdown::parse_markdown("hello brave new world", &|t| Pill {
+                label: t.to_owned(),
+                me: false,
+                broadcast: false,
+                user: None,
+            });
+            Plan::Text {
+                parts: Arc::new(parts),
+                color: color::FG_BODY,
+                height: body_line(),
+            }
+            .laid(600.0, 0.0, None, None, selected)
+        };
+        let plain = laid_of(None);
+        let first = selected_in(Some(&sel), "a", &order, fill);
+        let (range, colour) = first.clone().expect("the anchor's row");
+        assert_eq!(colour, fill);
+        let selected = laid_of(first);
+        // One fill behind "brave new world" (one run on one line), and the same map as unselected.
+        assert_eq!(selected.elements.len(), plain.elements.len() + 1);
+        assert_eq!(selection_rects(&selected.map.runs, &range).len(), 1);
+        assert_eq!(selected.map.text, plain.map.text);
+        // Nothing more for an empty selection or a thread pane's.
+        sel.head = point("a", 6);
+        assert_eq!(selected_in(Some(&sel), "a", &order, fill), None);
+        sel.head = point("b", 6);
+        sel.pane = Pane::Thread(dilla_client::state::MessageId([2; 16]));
+        assert_eq!(selected_in(Some(&sel), "a", &order, fill), None);
+        assert_eq!(selected_in(None, "a", &order, fill), None);
     }
 }

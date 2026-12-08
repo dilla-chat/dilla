@@ -120,7 +120,11 @@
     },
     {
       "do": "key",
-      "chord": "down"
+      "chord": "end"
+    },
+    {
+      "do": "key",
+      "chord": "up"
     },
     {
       "do": "key",

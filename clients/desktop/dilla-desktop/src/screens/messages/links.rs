@@ -87,6 +87,11 @@ impl LinkUi {
         }
     }
 
+    /// Closes the open link menu (another menu opens).
+    pub fn close_menu(&mut self) {
+        self.menu = None;
+    }
+
     /// Which of row `row`'s links holds the focus.
     pub fn focused(&self, row: &str, window: &Window) -> Option<usize> {
         self.focus
@@ -285,6 +290,12 @@ impl Acts {
             tab,
             focused,
         }
+    }
+
+    /// The row's tables' scroll handles, in the body's order: a glyph run's `scroller` indexes them (a table's offset is
+    /// 0, or negative once scrolled sideways).
+    pub fn scrollers(&self) -> Vec<ScrollHandle> {
+        self.tables.iter().map(|t| t.scroll.clone()).collect()
     }
 
     /// The links drawn from now on are in table `table` (`None`: in none).
@@ -584,6 +595,18 @@ impl Acts {
             .debug_selector(move || selector.clone())
             .a11y(Role::Button, label.to_owned())
             .cursor_pointer()
+            // The press is the button's, as a link's is: the body under it starts no selection (Task 5). The button still
+            // takes the focus as GPUI gives it on a press (its own focus listener runs after this one, so it is given here).
+            .on_mouse_down(MouseButton::Left, {
+                let focus = self.copy_handles.get(card).cloned();
+                move |_, window, cx| {
+                    if let Some(focus) = &focus {
+                        window.focus(focus, cx);
+                        window.prevent_default();
+                    }
+                    cx.stop_propagation();
+                }
+            })
             // The pointer's click; Enter and Space are the key handler's (one copy a press).
             .on_click(move |e: &gpui::ClickEvent, window, cx| {
                 if e.is_keyboard() {

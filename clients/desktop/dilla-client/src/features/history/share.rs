@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dilla_core::cbor::{Decoder, Encoder, decode_strict};
+use dilla_core::client::ClientCore;
 use dilla_core::identity::DeviceList;
 use dilla_core::ids::DeviceId;
 use zeroize::Zeroizing;
@@ -42,8 +43,9 @@ use crate::features::server_admin::history_depth_of;
 use crate::gateway::frames::{HistoryWantedFrame, Value};
 use crate::http::routes::{self as r, NoBody, Raw};
 use crate::state::dms::{OptIn, decode_opt_ins};
-use crate::state::{ChannelId, hex};
-use crate::sync::api::with_core;
+use crate::state::messages::{OutboxRow, decode_outbox};
+use crate::state::{ChannelId, UserId, hex};
+use crate::sync::api::{Identity, with_core};
 use crate::sync::requests::random_idem;
 use crate::sync::value::{Rows, at_least, bin16, uint};
 use crate::sync::{GroupRow, Source};
@@ -539,6 +541,11 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
     let Ok(facts) = read_facts(inner, g, w, dm).await else {
         return Outcome::JoinerUntrusted;
     };
+    // A DM's opt-ins that do not read (this device's outbox or its own identity included) withdraw nothing less than
+    // an "off" does: they are counted as one, never as a fact about the joiner.
+    let Ok(opt_ins) = facts.opt_ins else {
+        return Outcome::OptInWithdrawn;
+    };
     let required = if dm {
         required_members(
             inner,
@@ -562,7 +569,7 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
         depth,
         joiner_new: facts.joiner_new,
         required: &required,
-        opt_ins: &facts.opt_ins,
+        opt_ins: &opt_ins,
     }) {
         Ok(depth) => depth,
         Err(no) => return no,
@@ -605,7 +612,8 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
     if !reached(&engine, g, w.join_epoch).await {
         return Outcome::EpochBehind;
     }
-    // Check 5 again, the last step before the type 7 is queued: a member who withdrew stops a share not yet sent.
+    // Check 5 again, the last step before the type 7 is queued: a member who withdrew stops a share not yet sent, this
+    // account's withdrawal included while it still waits in the outbox.
     if dm {
         let Ok(again) = read_facts(inner, g, w, true).await else {
             return Outcome::OptInWithdrawn;
@@ -617,17 +625,46 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
             w.joiner_user,
             again.joiner_new,
         );
-        if !all_opted_in(&required, &again.opt_ins) {
+        if !again
+            .opt_ins
+            .is_ok_and(|rows| all_opted_in(&required, &rows))
+        {
             return Outcome::OptInWithdrawn;
         }
+        // The opt-ins once more, in the core call that writes the type 7: a withdrawal queued since the read above is
+        // seen there, and one queued after it is ordered after the type 7.
+        let gate = move |c: &ClientCore| {
+            opt_ins_now(c, &g).is_ok_and(|rows| all_opted_in(&required, &rows))
+        };
+        return match engine
+            .queue_history(g, w.request_id, w.joiner_device, built, gate)
+            .await
+        {
+            Ok(Some(msg)) => finish(inner, sharer, g, w, msg, expires, parts_bytes).await,
+            Ok(None) => Outcome::OptInWithdrawn,
+            Err(_) => Outcome::SendFailed,
+        };
     }
     let msg = match engine
-        .queue_history(g, w.request_id, w.joiner_device, built)
+        .queue_history(g, w.request_id, w.joiner_device, built, |_| true)
         .await
     {
-        Ok(msg) => msg,
-        Err(_) => return Outcome::SendFailed,
+        Ok(Some(msg)) => msg,
+        Ok(None) | Err(_) => return Outcome::SendFailed,
     };
+    finish(inner, sharer, g, w, msg, expires, parts_bytes).await
+}
+
+/// The type 7 is queued: waits until it was stored, then reports the request done.
+async fn finish(
+    inner: &Arc<Inner>,
+    sharer: &Sharer,
+    g: [u8; 16],
+    w: &Wanted,
+    msg: [u8; 16],
+    expires: u64,
+    parts_bytes: u64,
+) -> Outcome {
     if !stored(inner, sharer, g, msg, expires).await {
         return Outcome::SendFailed;
     }
@@ -722,22 +759,27 @@ async fn reached(engine: &Arc<crate::sync::Engine>, g: [u8; 16], epoch: u64) -> 
 struct FactsRead {
     list: Option<DeviceList>,
     trust: Option<TrustRow>,
-    opt_ins: Vec<OptIn>,
+    /// [`opt_ins_now`]; `Err` when it does not read (the caller counts a withdrawal), empty for a community channel.
+    opt_ins: Result<Vec<OptIn>, ()>,
     leaf_users: Vec<[u8; 16]>,
     joiner_new: bool,
 }
 
-/// The core's word on the joiner (their trusted list and trust row) and, for a DM, the group's opt-ins, the users
-/// holding its leaves and the joiner's proof of newness (`history_joined_at`: `[1, 0]`, a commit this device applied
-/// at the join epoch added the joiner's device, the joiner holding no earlier leaf). `Err` when any of them does not
-/// read: the caller fails closed.
+/// The core's word on the joiner (their trusted list and trust row) and, for a DM, the group's opt-ins
+/// ([`opt_ins_now`]), the users holding its leaves and the joiner's proof of newness (`history_joined_at`: `[1, 0]`, a
+/// commit this device applied at the join epoch added the joiner's device, the joiner holding no earlier leaf). `Err`
+/// when any of the joiner's facts does not read: the caller fails closed.
 async fn read_facts(inner: &Inner, g: [u8; 16], w: &Wanted, dm: bool) -> Result<FactsRead, ()> {
     let (joiner, device, epoch) = (w.joiner_user, w.joiner_device, w.join_epoch);
     let (list, trust, opt_ins, leaves, joined) = with_core(inner.engine().core(), move |c| {
         (
             c.trusted_device_list(&joiner),
             c.trust_state(),
-            dm.then(|| c.history_opt_ins(&g)),
+            if dm {
+                opt_ins_now(c, &g)
+            } else {
+                Ok(Vec::new())
+            },
             dm.then(|| c.pending_leaves()),
             dm.then(|| c.history_joined_at(&g, &joiner, &device, epoch)),
         )
@@ -749,10 +791,6 @@ async fn read_facts(inner: &Inner, g: [u8; 16], w: &Wanted, dm: bool) -> Result<
     };
     let list = list.map_err(|_| ())?;
     let trust = trust_row(&trust.map_err(|_| ())?, &joiner)?;
-    let opt_ins = match opt_ins {
-        Some(raw) => decode_opt_ins(&raw.map_err(|_| ())?).map_err(|_| ())?,
-        None => Vec::new(),
-    };
     let leaves = match leaves {
         Some(raw) => leaf_users(&raw.map_err(|_| ())?, &g)?,
         None => Vec::new(),
@@ -764,6 +802,32 @@ async fn read_facts(inner: &Inner, g: [u8; 16], w: &Wanted, dm: bool) -> Result<
         leaf_users: leaves,
         joiner_new,
     })
+}
+
+/// Check 5's opt-ins, read in one core call: the core's `history_opt_ins`, with this account's turned off while this
+/// device's outbox holds a withdrawal ([`withdraw_unsent`]). The instance storing a queued type 8 moves it from the
+/// outbox to the opt-ins in one core write, so one call never misses it between the two. This account is the core's own
+/// identity, read in the same call. `Err` when any of the three does not read.
+fn opt_ins_now(c: &ClientCore, g: &[u8; 16]) -> Result<Vec<OptIn>, ()> {
+    let mut rows = decode_opt_ins(&c.history_opt_ins(g).map_err(|_| ())?).map_err(|_| ())?;
+    let outbox = decode_outbox(&c.outbox(g).map_err(|_| ())?).map_err(|_| ())?;
+    let own = Identity::decode(&c.identity().map_err(|_| ())?)
+        .and_then(|i| i.user_id)
+        .ok_or(())?;
+    withdraw_unsent(&mut rows, UserId(own), &outbox);
+    Ok(rows)
+}
+
+/// This account's opt-in is off while any type 8 of this device's outbox says anything but "on", in any state (queued,
+/// in flight or failed) and in any order: the outbox's order is not the order of the presses (rows of one second sort
+/// by a random id), and a failed withdrawal stays the person's word until they retry or discard it. "Off" then "on",
+/// both unsent, blocks a share until the "on" is stored. A queued "on" turns nothing on.
+fn withdraw_unsent(opt_ins: &mut [OptIn], own: UserId, outbox: &[OutboxRow]) {
+    if outbox.iter().any(|r| r.kind == 8 && r.body != "on") {
+        for o in opt_ins.iter_mut().filter(|o| o.user == own) {
+            o.on = false;
+        }
+    }
 }
 
 /// The core's `history_joined_at` answer `[added_at_epoch, held_before, joined_after]`: the joiner is new only on
@@ -1399,5 +1463,71 @@ mod tests {
         let read = parts(&e.into_vec()).expect("parts");
         assert_eq!(read, vec![(vec![0; 20], [1; 32]), (vec![1; 20], [2; 32])]);
         assert!(parts(&Value::Uint(1).encode()).is_none());
+    }
+
+    /// An outbox row of type `kind` in `state` saying `body`.
+    fn outbox_row(kind: u8, state: u8, body: &str) -> OutboxRow {
+        OutboxRow {
+            msg_id: [0; 16],
+            state,
+            error: String::new(),
+            created: 0,
+            body: body.to_owned(),
+            kind,
+            reply_to: None,
+            attachments: Vec::new(),
+            blobs: Vec::new(),
+        }
+    }
+
+    /// Whether every required member reads as opted in once `outbox` is applied, this account's core row being `me_on`.
+    fn all_on_with(me_on: bool, outbox: &[OutboxRow]) -> bool {
+        let (me, other) = ([1; 16], [2; 16]);
+        let mut rows = vec![
+            OptIn {
+                user: UserId(me),
+                on: me_on,
+                seq: 3,
+            },
+            OptIn {
+                user: UserId(other),
+                on: true,
+                seq: 4,
+            },
+        ];
+        withdraw_unsent(&mut rows, UserId(me), outbox);
+        assert!(rows[1].on, "another member's row never changes");
+        all_opted_in(&[me, other].into(), &rows)
+    }
+
+    /// Review I1/I2: an "off" in this device's outbox reads as off in every state (queued, in flight, failed).
+    #[test]
+    fn an_unsent_off_in_any_state_reads_as_off() {
+        assert!(all_on_with(true, &[]), "nothing unsent");
+        assert!(all_on_with(true, &[outbox_row(0, 0, "off")]), "a post");
+        for state in [0, 1, 2] {
+            assert!(
+                !all_on_with(true, &[outbox_row(8, state, "off")]),
+                "an off in state {state}"
+            );
+        }
+        assert!(
+            !all_on_with(true, &[outbox_row(8, 0, "")]),
+            "anything but \"on\" is off"
+        );
+    }
+
+    /// Review I1: the outbox's order is not the order of the presses, so an "off" and an "on" read as off in either
+    /// order; an unsent "on" alone turns nothing on.
+    #[test]
+    fn an_unsent_off_and_on_read_as_off_in_either_order() {
+        let (off, on) = (outbox_row(8, 0, "off"), outbox_row(8, 1, "on"));
+        assert!(!all_on_with(true, &[off.clone(), on.clone()]));
+        assert!(!all_on_with(true, &[on.clone(), off]));
+        assert!(
+            all_on_with(true, std::slice::from_ref(&on)),
+            "an unsent on keeps an on"
+        );
+        assert!(!all_on_with(false, &[on]), "an unsent on is not stored yet");
     }
 }

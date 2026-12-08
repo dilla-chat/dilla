@@ -51,4 +51,8 @@ export const batch4 = {
   'messages.link.open': 'Open link',
   'messages.link.copy': 'Copy link',
   'messages.link.menu': 'Link menu',
+  // Native desktop only: the message right-click menu. Lowercase, as the toolbar's "mark unread" and "reply".
+  'messages.menu.copy': 'copy',
+  'messages.menu.copyText': 'copy text',
+  'messages.menu.label': 'message actions',
 } as const;

@@ -318,6 +318,19 @@ impl Driver {
         self.expect_ok(&format!("click-at {x} {y}"));
     }
 
+    /// Drags with the left button from char `from_offset` of the log message `from` to char `to_offset` of `to`: a
+    /// text selection.
+    pub fn select_text(&mut self, from: &str, from_offset: usize, to: &str, to_offset: usize) {
+        self.expect_ok(&format!(
+            "select-text {from} {from_offset} {to} {to_offset}"
+        ));
+    }
+
+    /// Right-clicks char `offset` of the log message `key`: its message menu.
+    pub fn right_click_text(&mut self, key: &str, offset: usize) {
+        self.expect_ok(&format!("right-click-text {key} {offset}"));
+    }
+
     /// Attaches a file of `bytes` bytes named `name` to the open conversation's composer (the tray's card and the toast a
     /// file over the cap gets): the `attach` step's GPUI side.
     pub fn attach(&mut self, name: &str, bytes: u64) {

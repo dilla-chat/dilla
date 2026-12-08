@@ -1,0 +1,277 @@
+{
+  "name": "threads/selection-pane-long",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "ada",
+  "route": "/c/{midgard}/{midgard/general}",
+  "clock": 1794481900,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          },
+          {
+            "id": "afk",
+            "kind": "voice",
+            "name": "AFK",
+            "system": true,
+            "position": 1073741824
+          }
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "key": "m1",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794481700,
+        "body": "release plan: cut on friday, voice e2e on all three platforms first"
+      },
+      {
+        "key": "m2",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481708,
+        "body": "I pushed the fix for the sealed-command retry"
+      },
+      {
+        "key": "t1",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481714,
+        "body": "friday works for me, I will watch the macos run",
+        "thread_of": "m1"
+      },
+      {
+        "key": "t2",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794481718,
+        "body": "**bold** start, then a [link](https://example.com/docs) and `inline code` too\nsecond line with more words so it wraps in the pane\n```\nlet x = 1;\n```",
+        "thread_of": "m1"
+      },
+      {
+        "key": "t3",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481722,
+        "body": "shipped 👩‍💻 on time, see you  all there",
+        "thread_of": "m1"
+      },
+      {
+        "key": "m3",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481726,
+        "body": "on it, give me ten minutes"
+      },
+      {
+        "key": "r04",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481746,
+        "body": "reply 4: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      },
+      {
+        "key": "r05",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481750,
+        "body": "reply 5: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      },
+      {
+        "key": "r06",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481754,
+        "body": "reply 6: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      },
+      {
+        "key": "r07",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481758,
+        "body": "reply 7: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      },
+      {
+        "key": "r08",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481762,
+        "body": "reply 8: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      },
+      {
+        "key": "r09",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481766,
+        "body": "reply 9: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      },
+      {
+        "key": "r10",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481770,
+        "body": "reply 10: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      },
+      {
+        "key": "r11",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481774,
+        "body": "reply 11: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      },
+      {
+        "key": "r12",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481778,
+        "body": "reply 12: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      },
+      {
+        "key": "r13",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481782,
+        "body": "reply 13: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      },
+      {
+        "key": "r14",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481786,
+        "body": "reply 14: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      },
+      {
+        "key": "r15",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481790,
+        "body": "reply 15: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      },
+      {
+        "key": "r16",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481794,
+        "body": "reply 16: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      },
+      {
+        "key": "r17",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481798,
+        "body": "reply 17: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      },
+      {
+        "key": "r18",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481802,
+        "body": "reply 18: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      },
+      {
+        "key": "r19",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481806,
+        "body": "reply 19: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      },
+      {
+        "key": "r20",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481810,
+        "body": "reply 20: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      },
+      {
+        "key": "r21",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481814,
+        "body": "reply 21: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      },
+      {
+        "key": "r22",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481818,
+        "body": "reply 22: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      },
+      {
+        "key": "r23",
+        "channel": "midgard/general",
+        "sender": "mira",
+        "ts": 1794481822,
+        "body": "reply 23: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      },
+      {
+        "key": "r24",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794481826,
+        "body": "reply 24: the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section the release notes need one more pass over the voice section",
+        "thread_of": "m1"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "do": "click",
+      "web": "role=button[name=\"3 replies\"s]",
+      "gpui": "thread-chip"
+    },
+    {
+      "do": "settle"
+    }
+  ]
+}

@@ -17,19 +17,23 @@ use dilla_desktop_ui::text::{
 };
 use dilla_desktop_ui::tokens::{color, font, motion as token, radius, text};
 
+use std::ops::Range;
 use std::sync::OnceLock;
 
 use super::cache::{Lru, Shared};
 use super::highlight::{TokenKind, highlight_cached};
 use super::links::{self, Acts};
 use super::markdown::{Body, Pill};
+use super::selection::{GlyphRun, TextMap, selection_rects};
 use crate::screens::messages::css::len;
 use crate::strings::{t, tf};
 
-/// What a laid-out body is: its height and its elements, absolutely placed in a box of the body's width.
+/// What a laid-out body is: its height, its elements absolutely placed in a box of the body's width, and its copy text
+/// with where each glyph of it is drawn.
 pub struct Laid {
     pub height: f32,
     pub elements: Vec<AnyElement>,
+    pub map: TextMap,
 }
 
 /// MessageRow.css: the body's grid gap when it holds a code card; a quote's margins; the quote's rule and padding.
@@ -186,6 +190,30 @@ impl Flow {
                 Cell::Ch(c, style)
             });
         }
+    }
+
+    /// The flow's text as copied: its chars, a line break as `\n`, padding as nothing.
+    fn plain(&self) -> String {
+        self.cells
+            .iter()
+            .filter_map(|c| match c {
+                Cell::Ch(ch, _) => Some(*ch),
+                Cell::Break => Some('\n'),
+                Cell::Pad(..) => None,
+            })
+            .collect()
+    }
+
+    /// Each cell's offset in [`Self::plain`] in chars, from `base`, and one past the last cell: the offset of the end.
+    fn offsets(&self, base: usize) -> Vec<usize> {
+        let mut at = base;
+        let mut out = Vec::with_capacity(self.cells.len() + 1);
+        for c in &self.cells {
+            out.push(at);
+            at += usize::from(!matches!(c, Cell::Pad(..)));
+        }
+        out.push(at);
+        out
     }
 
     fn width(&self, c: &Cell) -> f32 {
@@ -370,25 +398,34 @@ fn pill_look(p: &Pill) -> (PillStyle, Hsla, Option<FontWeight>) {
     }
 }
 
-/// The cells broken into lines of at most `avail` px (spaces hang at a line's end; a word wider than a line breaks inside).
-fn break_lines(flow: &Flow, avail: f32) -> Vec<Vec<Cell>> {
+/// The cells broken into lines of at most `avail` px (spaces hang at a line's end; a word wider than a line breaks inside):
+/// each line as the range of cell indices it holds. A break cell belongs to no line.
+fn break_lines(flow: &Flow, avail: f32) -> Vec<Range<usize>> {
     let eps = 0.01;
-    let mut lines: Vec<Vec<Cell>> = Vec::new();
-    let mut cur: Vec<Cell> = Vec::new();
+    let mut lines: Vec<Range<usize>> = Vec::new();
+    // The current line: its cells are contiguous, so a range is enough.
+    let mut cur = 0..0;
     let mut cur_w = 0.0f32;
     let is_space = |c: &Cell| matches!(c, Cell::Ch(' ', _));
+    let take = |cur: &mut Range<usize>, to: Range<usize>| {
+        if cur.start == cur.end {
+            *cur = to;
+        } else {
+            cur.end = to.end;
+        }
+    };
     let mut i = 0;
     let cells = &flow.cells;
     while i < cells.len() {
         match cells[i] {
             Cell::Break => {
-                lines.push(std::mem::take(&mut cur));
+                lines.push(std::mem::replace(&mut cur, 0..0));
                 cur_w = 0.0;
                 i += 1;
             }
             c if is_space(&c) => {
                 cur_w += flow.width(&c);
-                cur.push(c);
+                take(&mut cur, i..i + 1);
                 i += 1;
             }
             _ => {
@@ -398,27 +435,26 @@ fn break_lines(flow: &Flow, avail: f32) -> Vec<Vec<Cell>> {
                     w += flow.width(&cells[j]);
                     j += 1;
                 }
-                let word = &cells[i..j];
                 if cur_w + w <= avail + eps {
-                    cur.extend_from_slice(word);
+                    take(&mut cur, i..j);
                     cur_w += w;
                 } else {
-                    if !cur.is_empty() {
-                        lines.push(std::mem::take(&mut cur));
+                    if cur.start != cur.end {
+                        lines.push(std::mem::replace(&mut cur, 0..0));
                         cur_w = 0.0;
                     }
                     if w <= avail + eps {
-                        cur.extend_from_slice(word);
+                        take(&mut cur, i..j);
                         cur_w = w;
                     } else {
                         // Longer than a line: fill each line to its edge.
-                        for c in word {
+                        for (k, c) in cells.iter().enumerate().take(j).skip(i) {
                             let cw = flow.width(c);
-                            if cur_w + cw > avail + eps && !cur.is_empty() {
-                                lines.push(std::mem::take(&mut cur));
+                            if cur_w + cw > avail + eps && cur.start != cur.end {
+                                lines.push(std::mem::replace(&mut cur, 0..0));
                                 cur_w = 0.0;
                             }
-                            cur.push(*c);
+                            take(&mut cur, k..k + 1);
                             cur_w += cw;
                         }
                     }
@@ -431,8 +467,30 @@ fn break_lines(flow: &Flow, avail: f32) -> Vec<Vec<Cell>> {
     lines
 }
 
+/// Where a line's glyphs go in the copy text: the runs to add to, the selection to fill, and the copy-text offset of each
+/// of the line's cells (one more than the cells: the offset of its end).
+struct LineMap<'a> {
+    runs: &'a mut Vec<GlyphRun>,
+    selected: Option<&'a (Range<usize>, Hsla)>,
+    at: &'a [usize],
+}
+
+/// A selection's fill: a rectangle of `rect` in `color`.
+fn fill_rect(rect: gpui::Bounds<gpui::Pixels>, color: Hsla) -> AnyElement {
+    div()
+        .absolute()
+        .left(rect.origin.x)
+        .top(rect.origin.y)
+        .w(rect.size.width)
+        .h(rect.size.height)
+        .bg(color)
+        .into_any_element()
+}
+
 /// One line of cells as elements at (`x0`, `top`): glyph runs, code frames, pill fills, underlines and strikes, and a
-/// link's press area when the body acts (`frags` counts the lines each link has been drawn on so far).
+/// link's press area when the body acts (`frags` counts the lines each link has been drawn on so far). With `map`, the
+/// line's glyphs are added to it as runs (the spaces hung at its end too, as runs of no width) and the selection's part
+/// of each run is filled behind its glyphs.
 #[allow(clippy::too_many_arguments)]
 fn draw_line(
     out: &mut Vec<AnyElement>,
@@ -444,12 +502,14 @@ fn draw_line(
     group: u64,
     acts: Option<&Acts>,
     frags: &mut std::collections::HashMap<u16, usize>,
+    mut map: Option<LineMap<'_>>,
 ) {
     // Trailing spaces hang: nothing is drawn for them.
     let mut end = cells.len();
     while end > 0 && matches!(cells[end - 1], Cell::Ch(' ', _)) {
         end -= 1;
     }
+    let hung = cells.len() - end;
     let cells = &cells[..end];
     let parent_baseline = top + chromium_baseline(Face::Mono, flow.size, lh);
     let mut x = x0;
@@ -498,6 +558,26 @@ fn draw_line(
                 ascent + descent,
             ));
         }
+        if let Some(m) = map.as_mut() {
+            let len = text.chars().count();
+            if len > 0 {
+                let run = GlyphRun {
+                    start: m.at[i],
+                    len,
+                    x: x + pad_left,
+                    top,
+                    height: lh,
+                    advance: sz * MONO_ADVANCE,
+                    scroller: None,
+                };
+                if let Some((range, color)) = m.selected {
+                    for rect in selection_rects(std::slice::from_ref(&run), range) {
+                        out.push(fill_rect(rect, *color));
+                    }
+                }
+                m.runs.push(run);
+            }
+        }
         if !text.is_empty() {
             let own_lh = line_height(gpui::px(sz), 1.55);
             let own_top = parent_baseline - chromium_baseline(Face::Mono, sz, own_lh);
@@ -543,6 +623,17 @@ fn draw_line(
         }
         x += width;
         i = j;
+    }
+    if let (Some(m), true) = (map, hung > 0) {
+        m.runs.push(GlyphRun {
+            start: m.at[end],
+            len: hung,
+            x,
+            top,
+            height: lh,
+            advance: 0.0,
+            scroller: None,
+        });
     }
 }
 
@@ -606,6 +697,14 @@ struct Draw<'a> {
     tables: usize,
     /// The number the next heading's node takes.
     headings: usize,
+    /// The copy text so far and its length in chars, and where its glyphs are drawn.
+    text: String,
+    chars: usize,
+    runs: Vec<GlyphRun>,
+    /// The chars to fill behind their glyphs, and the fill.
+    selected: Option<(Range<usize>, Hsla)>,
+    /// Whether the text drawn is added to the copy text (a table's cells are too).
+    mapping: bool,
 }
 
 impl<'a> Draw<'a> {
@@ -616,11 +715,32 @@ impl<'a> Draw<'a> {
             cards: 0,
             tables: 0,
             headings: 0,
+            text: String::new(),
+            chars: 0,
+            runs: Vec::new(),
+            selected: None,
+            mapping: true,
+        }
+    }
+
+    /// Ends the line the copy text is on, unless it is empty or already at the start of one: blocks are separated by one
+    /// `\n`.
+    fn sep(&mut self) {
+        if self.mapping && !self.text.is_empty() && !self.text.ends_with('\n') {
+            self.push_text("\n");
+        }
+    }
+
+    fn push_text(&mut self, s: &str) {
+        if self.mapping {
+            self.text.push_str(s);
+            self.chars += s.chars().count();
         }
     }
 }
 
-/// The inline run's lines at `top`: elements pushed, the height answered.
+/// The inline run's lines at `top`: elements pushed, the height answered. The run's text is added to the copy text where it
+/// ends: the caller separates it from the block before.
 fn layout_inline(
     out: &mut Vec<AnyElement>,
     flow: &Flow,
@@ -634,18 +754,29 @@ fn layout_inline(
     // The inline run's lines are one wrapped text: its spans share a group in the automation build's text report.
     let group = dilla_desktop_ui::text::next_group();
     let mut frags = std::collections::HashMap::new();
+    let at = flow.offsets(d.chars);
     for (n, l) in lines.iter().enumerate() {
+        let map = d.mapping.then(|| LineMap {
+            runs: &mut d.runs,
+            selected: d.selected.as_ref(),
+            at: &at[l.start..=l.end],
+        });
         draw_line(
             out,
             flow,
-            l,
+            &flow.cells[l.clone()],
             x,
             top + n as f32 * lh,
             lh,
             group,
             d.acts,
             &mut frags,
+            map,
         );
+    }
+    if d.mapping {
+        let text = flow.plain();
+        d.push_text(&text);
     }
     d.links += flow.hrefs.len();
     lines.len() as f32 * lh
@@ -666,6 +797,7 @@ fn layout_run(
     let base = Style::base(fg);
     let flush = |out: &mut Vec<AnyElement>, flow: &mut Flow, y: &mut f32, d: &mut Draw<'_>| {
         if !flow.cells.is_empty() {
+            d.sep();
             *y += layout_inline(out, flow, 0.0, *y, avail, d);
             *flow = Flow::new(d.links);
         }
@@ -676,10 +808,9 @@ fn layout_run(
             let mut qflow = Flow::new(d.links);
             add_inline(&mut qflow, children, Style::base(color::FG_2));
             let qavail = (avail - QUOTE_INDENT).max(1.0);
-            let before = out.len();
+            d.sep();
             let h = layout_inline(out, &qflow, QUOTE_INDENT, y + QUOTE_MARGIN, qavail, d);
             flow.first_link = d.links;
-            let _ = before;
             out.push(
                 div()
                     .absolute()
@@ -707,7 +838,7 @@ fn layout_run(
                     ordered,
                     start,
                     items,
-                } => layout_list(out, *ordered, *start, items, 0.0, y, avail, fg, d),
+                } => layout_list(out, *ordered, *start, items, 0, 0.0, y, avail, fg, d),
                 Body::Table { head, rows } => layout_table(out, head, rows, y, avail, fg, d),
                 _ => 0.0,
             };
@@ -761,6 +892,7 @@ fn layout_heading(
         ..Style::base(fg)
     };
     add_inline(&mut flow, children, base);
+    d.sep();
     let height = layout_inline(out, &flow, 0.0, top, avail, d);
     if let Some(acts) = d.acts {
         // The heading is a node a reader can jump to, at its level.
@@ -777,14 +909,16 @@ fn layout_heading(
     height
 }
 
-/// A list at `x`: each item's marker (a bullet, or its number) in a gutter, its text hanging beside it, and a nested list
-/// one gutter further in. Its height.
+/// A list at `x`, `level` lists deep: each item's marker (a bullet, or its number) in a gutter, its text hanging beside it,
+/// and a nested list one gutter further in. Its height. The copy text has each item on its line, two spaces a level
+/// before its marker.
 #[allow(clippy::too_many_arguments)]
 fn layout_list(
     out: &mut Vec<AnyElement>,
     ordered: bool,
     start: u32,
     items: &[super::markdown::BodyItem],
+    level: usize,
     x: f32,
     top: f32,
     avail: f32,
@@ -806,6 +940,39 @@ fn layout_list(
     let inner = (avail - gutter).max(1.0);
     let mut y = top;
     for (item, marker) in items.iter().zip(markers) {
+        if d.mapping {
+            d.sep();
+            // The indent is the text of the gutter before the marker: it takes no room, then the marker and its space.
+            let indent = level * 2;
+            let marker_chars = marker.chars().count();
+            let shown = format!("{}{marker} ", " ".repeat(indent));
+            let start_at = d.chars;
+            d.push_text(&shown);
+            let adv = body_size() * MONO_ADVANCE;
+            let run = GlyphRun {
+                start: start_at + indent,
+                len: marker_chars + 1,
+                x,
+                top: y,
+                height: lh,
+                advance: adv,
+                scroller: None,
+            };
+            if indent > 0 {
+                d.runs.push(GlyphRun {
+                    start: start_at,
+                    len: indent,
+                    advance: 0.0,
+                    ..run
+                });
+            }
+            if let Some((range, c)) = &d.selected {
+                for rect in selection_rects(std::slice::from_ref(&run), range) {
+                    out.push(fill_rect(rect, *c));
+                }
+            }
+            d.runs.push(run);
+        }
         out.push(line(marker, px(body_size()), lh, color::FG_2).exact(x, y));
         let mut flow = Flow::new(d.links);
         add_inline(&mut flow, &item.children, Style::base(fg));
@@ -816,7 +983,18 @@ fn layout_list(
             items,
         }) = item.nested.as_deref()
         {
-            y += layout_list(out, *ordered, *start, items, x + gutter, y, inner, fg, d);
+            y += layout_list(
+                out,
+                *ordered,
+                *start,
+                items,
+                level + 1,
+                x + gutter,
+                y,
+                inner,
+                fg,
+                d,
+            );
         }
     }
     y - top
@@ -888,6 +1066,11 @@ fn layout_table(
         acts.in_table(Some(k));
     }
     let mut kids: Vec<AnyElement> = Vec::new();
+    // The table's text is its cells, a tab between the cells of a row and a line a row. Its runs are laid in the table's
+    // content (where the selection fill goes, so it scrolls and clips with the cells) and then moved to the body: the
+    // table box's top, and the scroller they sit in.
+    let box_top = top.round();
+    d.sep();
     let fill = |x: f32, y: f32, w: f32, h: f32, c: Hsla| {
         div()
             .absolute()
@@ -923,9 +1106,16 @@ fn layout_table(
         };
         let y = r as f32 * b.row + 1.0 + CELL_PAD_Y;
         let mut left = 0.0;
-        for (k, w) in b.cols.iter().enumerate() {
-            if let Some(cell) = row.get(k) {
+        if r > 0 {
+            d.sep();
+        }
+        for (c, w) in b.cols.iter().enumerate() {
+            if c > 0 {
+                d.push_text("\t");
+            }
+            if let Some(cell) = row.get(c) {
                 let flow = cell_flow(cell, d.links, base);
+                let first = d.runs.len();
                 layout_inline(
                     &mut kids,
                     &flow,
@@ -934,6 +1124,10 @@ fn layout_table(
                     f32::MAX / 4.0,
                     d,
                 );
+                for run in &mut d.runs[first..] {
+                    run.scroller = Some(k);
+                    run.top += box_top;
+                }
             }
             left += w;
         }
@@ -950,7 +1144,7 @@ fn layout_table(
     let boxed = div()
         .absolute()
         .left(len(0.))
-        .top(px(top.round()))
+        .top(px(box_top))
         .w(px(b.view))
         .h(px(b.height));
     d.tables += 1;
@@ -967,7 +1161,7 @@ fn layout_table(
         return b.height;
     }
     // A table wider than the column has a horizontal scrollbar under it (Jonas 2026-12-07).
-    let bar_top = top.round() + b.height + links::TABLE_BAR_GAP;
+    let bar_top = box_top + b.height + links::TABLE_BAR_GAP;
     out.push(match d.acts {
         Some(acts) => acts.table_bar(k, bar_top, b.view, b.width),
         None => links::bar(bar_top, b.view, b.width, 0.0, None).into_any_element(),
@@ -1108,6 +1302,10 @@ fn code_height(lines: usize) -> f32 {
 
 /// A fenced code card at (`x`, `top`) (README §6.4): the language, the line count, Copy, and the numbered, highlighted
 /// lines. When the body acts, Copy copies `code` and says "Copied" for a moment (card `card` of the body).
+///
+/// With `map` (the body's drawing state and the card's `top` in the body), the card's lines are added to the copy text, one
+/// run a token (a whitespace token too), and the selection is filled behind them. The head and the gutter are not text.
+#[allow(clippy::too_many_arguments)]
 fn code_card(
     lang: Option<&str>,
     code: &str,
@@ -1115,6 +1313,7 @@ fn code_card(
     card: usize,
     acts: Option<&Acts>,
     cx: Option<&gpui::App>,
+    mut map: Option<(&mut Draw<'_>, f32)>,
 ) -> (AnyElement, f32) {
     let rows = highlight_cached(lang, code);
     let height = code_height(rows.len());
@@ -1194,7 +1393,25 @@ fn code_card(
         .len()
         .min((CARD_BODY_MAX / CARD_LINE).floor() as usize + 1);
     let body_top = CARD_HEAD + CARD_BODY_PAD;
-    for (r, toks) in rows.iter().take(visible).enumerate() {
+    if let Some((d, _)) = map.as_mut() {
+        d.sep();
+        for (r, toks) in rows.iter().enumerate() {
+            if r > 0 {
+                d.push_text("\n");
+            }
+            for tok in toks {
+                d.push_text(&tok.text);
+            }
+        }
+    }
+    // The copy-text offset of the line being drawn's first char: the text was added above, so count back from its end.
+    let mut at = map.as_ref().map_or(0, |(d, _)| d.chars - code_chars(&rows));
+    // Where the last drawn line ends: the rows past the card's height are text with no room, mapped there (R29).
+    let mut last_end = (CARD_GUTTER, body_top);
+    for (r, toks) in rows.iter().enumerate() {
+        if r >= visible {
+            break;
+        }
         let top = body_top + r as f32 * CARD_LINE;
         let no = (r + 1).to_string();
         let no_w = no.chars().count() as f32 * ui_adv;
@@ -1202,7 +1419,36 @@ fn code_card(
         let mut x = CARD_GUTTER;
         for tok in toks {
             let (c, weight) = token_color(tok.kind);
-            let w = tok.text.chars().count() as f32 * ui_adv;
+            let n = tok.text.chars().count();
+            let w = n as f32 * ui_adv;
+            if let (Some((d, at_y)), true) = (map.as_mut(), n > 0) {
+                // The card's 1px frame is outside its children's origin.
+                let run = GlyphRun {
+                    start: at,
+                    len: n,
+                    x: 1.0 + x,
+                    top: *at_y + 1.0 + top,
+                    height: ui_lh,
+                    advance: ui_adv,
+                    scroller: None,
+                };
+                if let Some((range, fill)) = &d.selected {
+                    for rect in selection_rects(std::slice::from_ref(&run), range) {
+                        kids.push(fill_rect(
+                            gpui::Bounds {
+                                origin: gpui::point(
+                                    rect.origin.x - gpui::Pixels::from(1.0_f32),
+                                    rect.origin.y - px(*at_y + 1.0),
+                                ),
+                                size: rect.size,
+                            },
+                            *fill,
+                        ));
+                    }
+                }
+                d.runs.push(run);
+            }
+            at += n;
             if tok.kind != TokenKind::Text || !tok.text.trim().is_empty() {
                 kids.push(
                     line(tok.text.clone(), ui, ui_lh, c)
@@ -1212,7 +1458,27 @@ fn code_card(
             }
             x += w;
         }
+        last_end = (x, top);
+        // The line ends with a `\n` in the copy text.
+        at += 1;
         let _ = CARD_RIGHT;
+    }
+    if let Some((d, at_y)) = map.as_mut() {
+        for toks in rows.iter().skip(visible) {
+            let n: usize = toks.iter().map(|t| t.text.chars().count()).sum();
+            if n > 0 {
+                d.runs.push(GlyphRun {
+                    start: at,
+                    len: n,
+                    x: 1.0 + last_end.0,
+                    top: *at_y + 1.0 + last_end.1,
+                    height: ui_lh,
+                    advance: 0.0,
+                    scroller: None,
+                });
+            }
+            at += n + 1;
+        }
     }
     let card = div()
         .absolute()
@@ -1237,6 +1503,15 @@ fn code_card(
         .children(kids)
         .into_any_element();
     (card, height)
+}
+
+/// The chars of the code's lines as the copy text joins them.
+fn code_chars(rows: &[Vec<super::highlight::Token>]) -> usize {
+    let text: usize = rows
+        .iter()
+        .flat_map(|toks| toks.iter().map(|t| t.text.chars().count()))
+        .sum();
+    text + rows.len().saturating_sub(1)
 }
 
 fn token_color(kind: TokenKind) -> (Hsla, FontWeight) {
@@ -1378,15 +1653,33 @@ pub fn layout_entering(
     entered: Option<std::time::Duration>,
     acts: Option<(&Acts, &gpui::App)>,
 ) -> Laid {
+    layout_selecting(parts, width, fg, y0, entered, acts, None)
+}
+
+/// The body's plain text as shown (Decision D3): the text of [`layout`] at no width limit, so what is copied is what is
+/// laid out.
+pub fn copy_text(parts: &[Body]) -> String {
+    layout(parts, f32::MAX / 4.0, color::FG_BODY).map.text
+}
+
+/// [`layout_entering`] that also draws `selected` (a char range of the copy text) as a fill of its colour behind the
+/// glyphs, and returns the copy text with where its glyphs are.
+pub fn layout_selecting(
+    parts: &[Body],
+    width: f32,
+    fg: Hsla,
+    y0: f32,
+    entered: Option<std::time::Duration>,
+    acts: Option<(&Acts, &gpui::App)>,
+    selected: Option<(Range<usize>, Hsla)>,
+) -> Laid {
     let mut out: Vec<AnyElement> = Vec::new();
     let (acts, cx) = (acts.map(|(a, _)| a), acts.map(|(_, cx)| cx));
     let mut d = Draw::new(acts);
+    d.selected = selected;
     if !parts.iter().any(|p| matches!(p, Body::CodeBlock { .. })) {
         let h = layout_run(&mut out, parts, y0, width, fg, &mut d);
-        return Laid {
-            height: h,
-            elements: out,
-        };
+        return finish(h, out, d);
     }
     // A grid of runs and cards with a 6px gap.
     let mut y = y0;
@@ -1421,6 +1714,7 @@ pub fn layout_entering(
                 d.cards,
                 d.acts,
                 cx,
+                Some((&mut d, y.round())),
             );
             d.cards += 1;
             let mut slot = div().absolute().left(len(0.)).top(px(y.round()));
@@ -1436,9 +1730,26 @@ pub fn layout_entering(
         }
     }
     flush_run(&mut out, &mut run, &mut y, &mut first, &mut d);
+    finish(y - y0, out, d)
+}
+
+/// The laid body: its copy text ends without the line break a block leaves.
+fn finish(height: f32, elements: Vec<AnyElement>, d: Draw<'_>) -> Laid {
+    let mut text = d.text;
+    let mut chars = d.chars;
+    // Only separators are cut: no run points at a `\n`.
+    while text.ends_with('\n') {
+        text.pop();
+        chars -= 1;
+    }
     Laid {
-        height: y - y0,
-        elements: out,
+        height,
+        elements,
+        map: TextMap {
+            text,
+            chars,
+            runs: d.runs,
+        },
     }
 }
 
@@ -1745,6 +2056,251 @@ mod tests {
         layout_run(&mut out, &body, 0.0, 400.0, color::FG_BODY, &mut d);
         assert_eq!(d.links, crate::screens::messages::links::hrefs(&body).len());
         assert_eq!(d.links, 8);
+    }
+
+    fn copy_of(s: &str) -> String {
+        copy_text(&parts(s))
+    }
+
+    #[test]
+    fn copy_text_is_the_shown_text() {
+        assert_eq!(
+            copy_of("**b** `c` [t](https://e.x)"),
+            "b c t (e.x)",
+            "styles drop their marks and a named link shows its host"
+        );
+        let pill = Body::Mention(Pill {
+            label: "@Mira".to_owned(),
+            me: false,
+            broadcast: false,
+            user: None,
+        });
+        assert_eq!(copy_text(&[pill]), "@Mira");
+        assert_eq!(copy_of("> a quote"), "a quote", "a quote has no marker");
+        assert_eq!(copy_of("# Title"), "Title");
+        assert_eq!(copy_of("- one\n- two"), "\u{2022} one\n\u{2022} two");
+        assert_eq!(
+            copy_of("- a\n  - b"),
+            "\u{2022} a\n  \u{2022} b",
+            "a nested item is indented two spaces a level"
+        );
+        assert_eq!(copy_of("1. one\n2. two"), "1. one\n2. two");
+        assert_eq!(copy_of("x\n```\necho hi\n```\ny"), "x\necho hi\ny");
+        assert_eq!(copy_of("\u{1F44D}\u{1F3FD} ok"), "\u{1F44D}\u{1F3FD} ok");
+    }
+
+    const CORPUS: [&str; 16] = [
+        "\u{1F469}\u{200D}\u{1F4BB} codes",
+        "```\nl1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\nl13\nl14\nl15\nl16\nl17\nl18\nl19\nl20\n```",
+        "plain words and more words to wrap around the width of the box",
+        "**b** `c` [t](https://e.x) after",
+        "a  b  c  d  e  f  g  h  i  j  k  l  m  n  o  p  q  r  s  t",
+        "> a quote that is long enough to wrap onto a second line\nsome text",
+        "# A heading that is long enough to wrap\ntext below",
+        "- one\n- two\n  - nested item with more words to wrap around",
+        "1. first\n2. second\n10. tenth",
+        "x\n```rust\nfn main() {\n    echo();\n}\n```\ny",
+        "\u{1F44D}\u{1F3FD} ok \u{1F1F8}\u{1F1EA}",
+        "https://example.com/a/very/long/path/that/never/ends/at/all",
+        "[named](https://example.com/p) and `code span` with more",
+        "~~struck~~ _em_ trailing spaces   \nnext line",
+        "x\n| a | **b** |\n|---|---|\n| 1 |  |\n| `c` | [d](https://e.x) |\ny",
+        "| first | second |\n|---|---|\n| a b c | d |",
+    ];
+
+    #[test]
+    fn every_drawn_glyph_maps_to_its_own_char_of_the_copy_text() {
+        for width in [80.0, 600.0] {
+            for src in CORPUS {
+                let mut bodies = vec![parts(src)];
+                if src == CORPUS[0] {
+                    bodies.push(vec![
+                        Body::Text("hi ".to_owned()),
+                        Body::Mention(Pill {
+                            label: "@Mira".to_owned(),
+                            me: true,
+                            broadcast: false,
+                            user: None,
+                        }),
+                    ]);
+                }
+                for body in bodies {
+                    let map = layout(&body, width, color::FG_BODY).map;
+                    assert_eq!(map.chars, map.text.chars().count());
+                    let mut covered = vec![0u8; map.chars];
+                    for r in &map.runs {
+                        assert!(r.start + r.len <= map.chars, "a run past the text");
+                        for c in &mut covered[r.start..r.start + r.len] {
+                            *c += 1;
+                        }
+                    }
+                    for (c, ch) in covered.iter().zip(map.text.chars()) {
+                        let want = u8::from(ch != '\n' && ch != '\t');
+                        assert_eq!(*c, want, "every char but the separators in exactly one run");
+                    }
+                    for r in &map.runs {
+                        assert!(r.advance >= 0.0 && r.height > 0.0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_table_copies_cells_with_tabs_and_rows_on_lines() {
+        let t = |src: &str| copy_text(&parts(src));
+        assert_eq!(t("| a | b |\n|---|---|\n| 1 | 2 |"), "a\tb\n1\t2");
+        // An empty cell adds nothing between its tabs; a row short of cells keeps its columns.
+        assert_eq!(
+            t("| a | b | c |\n|---|---|---|\n| 1 |  | 3 |"),
+            "a\tb\tc\n1\t\t3"
+        );
+        assert_eq!(t("| a | b | c |\n|---|---|---|\n| 1 |"), "a\tb\tc\n1\t\t");
+        // A table is a block: a line before it and a line after it.
+        assert_eq!(
+            t("x\n| a | b |\n|---|---|\n| 1 | 2 |\ny"),
+            "x\na\tb\n1\t2\ny"
+        );
+    }
+
+    #[test]
+    fn a_table_runs_sit_in_the_body_and_in_their_scroller() {
+        let laid = layout(
+            &parts("| a | b |\n|---|---|\n| 1 | 2 |\n\n| c |\n|---|\n| 3 |"),
+            600.0,
+            color::FG_BODY,
+        );
+        let text = &laid.map.text;
+        let run_of = |ch: char| {
+            let at = text.chars().position(|c| c == ch).expect("the cell");
+            *laid
+                .map
+                .runs
+                .iter()
+                .find(|r| r.start == at)
+                .expect("a run for the cell")
+        };
+        let (a, b, one, c) = (run_of('a'), run_of('b'), run_of('1'), run_of('c'));
+        assert_eq!((a.scroller, c.scroller), (Some(0), Some(1)));
+        assert!(b.x > a.x, "the second column is to the right");
+        assert_eq!(a.x, one.x, "a column's cells line up");
+        assert!(one.top > a.top, "a row is under the one before");
+        assert!(c.top > one.top, "the second table is under the first");
+    }
+
+    #[test]
+    fn a_selection_in_a_table_fills_inside_the_table_not_beside_it() {
+        let body = parts("| a | b |\n|---|---|\n| 1 | 2 |");
+        let fill = gpui::hsla(0.6, 0.5, 0.5, 0.4);
+        let plain = layout(&body, 600.0, color::FG_BODY);
+        let all = plain.map.chars;
+        let sel = layout_selecting(
+            &body,
+            600.0,
+            color::FG_BODY,
+            0.0,
+            None,
+            None,
+            Some((0..all, fill)),
+        );
+        assert_eq!(
+            sel.elements.len(),
+            plain.elements.len(),
+            "the fills are the table's own children"
+        );
+        let rects = super::super::selection::selection_rects(&sel.map.runs, &(0..all));
+        assert_eq!(rects.len(), 4, "one for each cell");
+        assert_eq!(sel.height, plain.height);
+    }
+
+    #[test]
+    fn a_soft_wrap_adds_no_newline() {
+        let long = "word ".repeat(40);
+        let laid = layout(&parts(long.trim()), 80.0, color::FG_BODY);
+        assert!(laid.height > 3.0 * body_line(), "it wrapped");
+        assert!(!laid.map.text.contains('\n'));
+        assert_eq!(laid.map.text, long.trim());
+    }
+
+    #[test]
+    fn a_hung_space_is_a_zero_width_run_at_the_end_of_its_line() {
+        // 10 columns: "aaaaaaaaaa" fills the line, so the space after it hangs.
+        let w = 10.0 * 7.8;
+        let map = layout(&parts("aaaaaaaaaa bb"), w, color::FG_BODY).map;
+        assert_eq!(map.text, "aaaaaaaaaa bb");
+        let hung = map.runs.iter().find(|r| r.start == 10).expect("the space");
+        assert_eq!((hung.len, hung.advance), (1, 0.0));
+        let first = map.runs.iter().find(|r| r.start == 0).expect("the word");
+        assert_eq!(hung.top, first.top);
+        assert!((hung.x - (first.x + 10.0 * first.advance)).abs() < 0.01);
+    }
+
+    #[test]
+    fn no_selection_draws_the_same_elements() {
+        // The counts the layout drew before it could select.
+        for (src, count) in [
+            ("hello brave new", 1),
+            ("a **b** `c` [t](https://e.x) @mir", 10),
+            (
+                "> q\n- one\n- two\n```rust\nfn main() {}\n```\n# H\ntail",
+                9,
+            ),
+        ] {
+            let laid = layout_selecting(&parts(src), 600.0, color::FG_BODY, 0.0, None, None, None);
+            assert_eq!(laid.elements.len(), count, "{src}");
+        }
+    }
+
+    #[test]
+    fn a_selection_fills_behind_its_glyphs() {
+        let body = parts("hello brave new");
+        let fill = gpui::hsla(0.6, 0.5, 0.5, 0.4);
+        let laid = layout_selecting(
+            &body,
+            600.0,
+            color::FG_BODY,
+            0.0,
+            None,
+            None,
+            Some((6..11, fill)),
+        );
+        assert_eq!(laid.elements.len(), 2, "one fill and the line");
+        let rects = super::super::selection::selection_rects(&laid.map.runs, &(6..11));
+        assert_eq!(rects.len(), 1);
+        let adv = body_size() * MONO_ADVANCE;
+        assert!((f32::from(rects[0].origin.x) - 6.0 * adv).abs() < 0.01);
+        assert!((f32::from(rects[0].size.width) - 5.0 * adv).abs() < 0.01);
+        assert!((f32::from(rects[0].size.height) - body_line()).abs() < 0.01);
+        // A range past the text, or a hung space alone, fills nothing.
+        let none = layout_selecting(
+            &body,
+            600.0,
+            color::FG_BODY,
+            0.0,
+            None,
+            None,
+            Some((15..20, fill)),
+        );
+        assert_eq!(none.elements.len(), 1);
+    }
+
+    #[test]
+    fn a_selection_fills_code_lines_and_a_list_marker_too() {
+        let fill = gpui::hsla(0.6, 0.5, 0.5, 0.4);
+        let body = parts("- one\n```\necho hi\n```");
+        let plain = layout(&body, 600.0, color::FG_BODY);
+        let all = plain.map.chars;
+        let sel = layout_selecting(
+            &body,
+            600.0,
+            color::FG_BODY,
+            0.0,
+            None,
+            None,
+            Some((0..all, fill)),
+        );
+        assert!(sel.elements.len() > plain.elements.len());
+        assert_eq!(plain.map.text, "\u{2022} one\necho hi");
     }
 
     #[test]

@@ -813,14 +813,31 @@ impl Session {
             fixture,
             _platform: platform,
         };
+        let window = session.window;
+        session.activate(window);
         session.frame();
         session
     }
 
-    /// The window the session drives: the one it opened, or the window that took over its client since.
+    /// The window the session drives: the one it opened, or the window that took over its client since. A window that
+    /// took over is activated, as a desktop activates a window it opens.
     fn window(&mut self) -> AnyWindowHandle {
-        self.window = followed(self.window);
+        let now = followed(self.window);
+        if now != self.window {
+            self.window = now;
+            self.activate(now);
+        }
         self.window
+    }
+
+    /// Makes `window` the active one. A shown window is the active one: GPUI's focus-in listeners (the message ring's
+    /// keyboard latch) run only for an active window, and what follows the active window (Ctrl+K's palette,
+    /// `search::request_open`) must find this one. The test platform opens windows inactive and keeps a closed window
+    /// as the active one, so a window that took over the client would otherwise leave Ctrl+K opening nothing.
+    fn activate(&mut self, window: AnyWindowHandle) {
+        let _ = self
+            .cx
+            .update_window(window, |_, window, _| window.activate_window());
     }
 
     /// Lets pending work run, then repaints so the registries describe the current frame.
@@ -929,6 +946,75 @@ impl Session {
         }));
     }
 
+    /// The window point of char `offset` of the log's message `key`, from the last frame.
+    fn text_point(&mut self, key: &str, offset: usize) -> Result<Point<Pixels>, String> {
+        self.frame();
+        let window = self.window();
+        self.cx
+            .update_window(window, |_, window, cx| {
+                crate::screens::messages::selection::window_point_of(window, cx, key, offset)
+            })
+            .ok()
+            .flatten()
+            .ok_or_else(|| format!("no text in row {key}"))
+    }
+
+    /// A drag with the left button from char `from.1` of row `from.0` to char `to.1` of row `to.0`: a selection.
+    fn select_text(&mut self, from: (&str, usize), to: (&str, usize)) -> Result<(), String> {
+        let a = self.text_point(from.0, from.1)?;
+        let b = self.text_point(to.0, to.1)?;
+        let modifiers = Modifiers::default();
+        self.event(PlatformInput::MouseMove(MouseMoveEvent {
+            position: a,
+            pressed_button: None,
+            modifiers,
+        }));
+        self.event(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: a,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }));
+        self.event(PlatformInput::MouseMove(MouseMoveEvent {
+            position: b,
+            pressed_button: Some(MouseButton::Left),
+            modifiers,
+        }));
+        self.event(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: b,
+            modifiers,
+            click_count: 1,
+        }));
+        Ok(())
+    }
+
+    /// A right-click on char `offset` of row `key`.
+    fn right_click_text(&mut self, key: &str, offset: usize) -> Result<(), String> {
+        let position = self.text_point(key, offset)?;
+        let modifiers = Modifiers::default();
+        self.event(PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers,
+        }));
+        self.event(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Right,
+            position,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }));
+        self.event(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Right,
+            position,
+            modifiers,
+            click_count: 1,
+        }));
+        Ok(())
+    }
+
     fn click(&mut self, id: &str) -> Result<(), String> {
         let position = self.centre(id)?;
         self.click_at(position);
@@ -977,14 +1063,14 @@ impl Session {
 
     fn key(&mut self, chord: &str) -> Result<(), String> {
         let keystroke = parse_chord(chord)?;
-        let window = self.window();
         let up = keystroke.clone();
-        self.cx
-            .update_window(window, |_, window, cx| {
-                window.dispatch_keystroke(keystroke, cx);
-            })
-            .map_err(|e| e.to_string())?;
-        self.frame();
+        // A key-down event, as the platform sends it: `dispatch_keystroke` skips the window's input modality, so GPUI
+        // would not see keyboard input (the message ring's keyboard latch reads it).
+        self.event(PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        }));
         // A press is a key down and its key up (as Playwright's `press`): GPUI clicks a focused element on the key up of
         // Enter or Space, so a menu item chosen from the keyboard needs both.
         self.event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: up }));
@@ -1266,6 +1352,20 @@ fn demo_notification() -> dilla_client::features::notify::Notification {
 fn handle(session: &mut Session, line: &str) -> Option<String> {
     let mut parts = line.split_whitespace();
     let reply = match (parts.next(), parts.next(), parts.next()) {
+        // `select-text <key> <offset> <key> <offset>`
+        (Some("select-text"), Some(from), Some(from_offset)) => {
+            match (from_offset.parse::<usize>(), parts.next(), parts.next()) {
+                (Ok(a), Some(to), Some(b)) => match b.parse::<usize>() {
+                    Ok(b) => done(session.select_text((from, a), (to, b))),
+                    Err(_) => "err bad offset".to_owned(),
+                },
+                _ => "err bad select-text".to_owned(),
+            }
+        }
+        (Some("right-click-text"), Some(key), Some(offset)) => match offset.parse::<usize>() {
+            Ok(offset) => done(session.right_click_text(key, offset)),
+            Err(_) => "err bad offset".to_owned(),
+        },
         (Some("element"), Some(id), None) => match session.element(id) {
             Some(b) => format!("ok {}", rect(&b)),
             None => "none".to_owned(),

@@ -2021,7 +2021,7 @@ impl Render for ShellView {
             Some(_) if takeover.is_some() => {
                 // The web unmounts the log under a stage: it mounts anew (and enters again) when the stage goes.
                 let ui = crate::screens::messages::ui::ui(window, cx);
-                ui.update(cx, |u, _| u.log.unmount());
+                ui.update(cx, |u, _| u.unmount_log());
                 div().into_any_element()
             }
             Some(c) => {

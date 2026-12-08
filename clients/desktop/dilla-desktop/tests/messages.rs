@@ -257,6 +257,28 @@ mod driven {
         .unwrap_or_else(|e| panic!("messages/pins differs from its golden shot: {e}"));
     }
 
+    /// A GPUI-only reference (`native/messages-selection`, the docs' text selection): a drag from the middle of Ada's first
+    /// message to the middle of Björn's second, then a right-click on the selection: the highlight over both messages and
+    /// the message menu with Copy and Copy text.
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn native_messages_selection() {
+        dilla_parity::screen::assert_native_screen_focused(
+            &fixture("selection"),
+            "messages-selection",
+            |app| {
+                app.rest();
+                app.select_text("s1", 6, "s2", 6);
+                app.right_click_text("s2", 3);
+                app.wait_idle();
+            },
+        )
+        .unwrap_or_else(|e| panic!("messages/selection differs from its golden shot: {e}"));
+    }
+
     /// A GPUI-only reference (`native/messages-webhook-post`, the docs' webhook post): the pinned Bot's post that ends in a
     /// webhook label reads "via webhook CI" in its head, with the label line gone from its text. No avatar is fetched (the
     /// fixture has no instance), so the row shows the Bot's placeholder.

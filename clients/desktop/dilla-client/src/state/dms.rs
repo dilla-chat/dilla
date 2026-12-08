@@ -154,6 +154,19 @@ pub(crate) fn decode_opt_ins(raw: &[u8]) -> Result<Vec<OptIn>, DecodeError> {
         .collect()
 }
 
+/// What the DM's switch shows for this device's history opt-in that it queued and the instance has not stored yet: the
+/// last type 8 of the group's outbox that is queued or in flight (`Some(true)` for "on"), `None` when there is none.
+/// The core's `history_opt_ins` knows a type 8 only once the instance stored it. A failed row is left out: the switch
+/// shows the core's word again, so the person sees that the press did not take. Display only: the sharer reads any
+/// unsent "off" as off, whatever its order or state (`history::share::withdraw_unsent`).
+pub(crate) fn queued_opt_in(outbox: &[super::messages::OutboxRow]) -> Option<bool> {
+    outbox
+        .iter()
+        .rev()
+        .find(|r| r.kind == 8 && r.state != 2)
+        .map(|r| r.body == "on")
+}
+
 /// The DM's name (controller.ts `publishDms`): the other members' names joined by ", ", else `own_name` (a DM with
 /// oneself).
 pub fn dm_name(
