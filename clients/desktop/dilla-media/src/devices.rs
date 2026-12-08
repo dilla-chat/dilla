@@ -1387,8 +1387,16 @@ mod slot_tests {
 
     #[cfg(target_os = "linux")]
     fn alsa_conn(fell_back: bool) -> Option<Conn> {
-        // libasound is linked, so the host builds on any Linux runner; a machine without ALSA gives nothing to check.
-        let host = cpal::host_from_id(cpal::HostId::Alsa).ok()?;
+        // libasound is linked, but the host also needs alsa-lib's config (`alsa.conf`), which a minimal container can
+        // lack: such a machine gives nothing to check and says so. CI installs the full package, so there it must build.
+        let host = match cpal::host_from_id(cpal::HostId::Alsa) {
+            Ok(host) => host,
+            Err(e) if std::env::var_os("CI").is_some() => panic!("ALSA host on CI: {e}"),
+            Err(_) => {
+                eprintln!("skipped: no ALSA host on this machine (alsa-lib's config is missing)");
+                return None;
+            }
+        };
         Some(Conn {
             host,
             fell_back,
@@ -1420,6 +1428,7 @@ mod slot_tests {
                     .collect()
             })
             .unwrap_or_default();
+        assert!(!ids.is_empty(), "ALSA listed nothing");
         let list = c.listing().unwrap().list;
         ids.extend(
             list.inputs
