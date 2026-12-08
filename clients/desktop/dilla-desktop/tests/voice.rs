@@ -4009,6 +4009,24 @@ fn native_voice_speaking() {
     not(any(target_os = "linux", target_os = "macos")),
     ignore = "references are Linux and macOS only"
 )]
+fn native_user_panel_speaking() {
+    // This device speaks: the user panel's avatar shows the ring and, on top of it, the whole status dot.
+    dilla_parity::screen::assert_native_screen(
+        &parity_fixture("stage-group"),
+        "user-panel-speaking",
+        |driver| {
+            let reply = driver.request("own-speaking on");
+            assert_eq!(reply, "ok", "own-speaking on: {reply}");
+        },
+    )
+    .unwrap_or_else(|e| panic!("native/user-panel-speaking differs from its golden shot: {e}"));
+}
+
+#[test]
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    ignore = "references are Linux and macOS only"
+)]
 fn native_voice_camera_tile() {
     shoot_group(
         "voice-camera-tile",

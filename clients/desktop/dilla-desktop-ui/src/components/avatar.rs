@@ -148,6 +148,10 @@ impl Presence {
     }
 }
 
+/// The speaking ring (`.d-user-panel__avatar[data-speaking]`): 2px of the surface between the avatar and the 1.5px `--ok` ring.
+pub const SPEAKING_GAP: f32 = 2.0;
+pub const SPEAKING_RING: f32 = 1.5;
+
 #[derive(IntoElement)]
 pub struct Avatar {
     id: ElementId,
@@ -155,6 +159,7 @@ pub struct Avatar {
     initials: Option<SharedString>,
     hue: Option<u16>,
     presence: Option<Presence>,
+    speaking: bool,
     size: AvatarSize,
     shape: AvatarShape,
     /// The density `Md` steps by; the window's ([`Density::of`]) when none is given.
@@ -170,6 +175,7 @@ impl Avatar {
             initials: None,
             hue: None,
             presence: None,
+            speaking: false,
             size: AvatarSize::Md,
             shape: AvatarShape::Circle,
             density: None,
@@ -190,6 +196,13 @@ impl Avatar {
 
     pub fn presence(mut self, presence: Presence) -> Self {
         self.presence = Some(presence);
+        self
+    }
+
+    /// Lights the speaking ring: 2px of the surface (`--bg-2`), then 1.5px of `--ok`, drawn round the avatar and under the
+    /// presence dot, so the dot stays whole on top of it. It takes no room.
+    pub fn speaking(mut self, speaking: bool) -> Self {
+        self.speaking = speaking;
         self
     }
 
@@ -259,6 +272,23 @@ impl RenderOnce for Avatar {
                 )
                 .weight(font::WEIGHT_DISPLAY),
             );
+        if self.speaking {
+            // The ring comes before the dot among the children, so the dot paints over it.
+            let ring = |inset: f32, width: f32, colour: Hsla| {
+                div()
+                    .absolute()
+                    .top(px(-inset))
+                    .left(px(-inset))
+                    .right(px(-inset))
+                    .bottom(px(-inset))
+                    .rounded(corner + px(inset))
+                    .border(px(width))
+                    .border_color(colour)
+            };
+            root = root
+                .child(ring(SPEAKING_GAP, SPEAKING_GAP, color::BG_2))
+                .child(ring(SPEAKING_GAP + SPEAKING_RING, SPEAKING_RING, color::OK));
+        }
         if let Some(presence) = self.presence {
             // The 9px dot sits 1px outside the corner inside a 2px ring in --bg-2.
             root = root.child(

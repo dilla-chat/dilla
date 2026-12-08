@@ -65,9 +65,6 @@ mod m {
     pub const STATE_WORD_GAP: f32 = 4.0;
     /// A person's row gap.
     pub const PERSON_GAP: f32 = 8.0;
-    /// The speaking ring: 2px of the sidebar between the avatar and the 1.5px `--ok` ring.
-    pub const RING_GAP: f32 = 2.0;
-    pub const RING: f32 = 1.5;
     /// The camera, muted and deafened glyphs of a row and a tile caption.
     pub const GLYPH: f32 = 12.0;
     /// A moderator marker's gap between its lock and its mute or deafen glyph.
@@ -3060,34 +3057,13 @@ fn person_row(p: &Person, nav: Option<RowNav>) -> gpui::Stateful<Div> {
         p.name.clone(),
     )
     .size(AvatarSize::Voice)
+    .speaking(p.speaking)
     .shape(if p.bot {
         AvatarShape::Bot
     } else {
         AvatarShape::Circle
     });
     // Speaking is only a ring on the avatar: 2px of the sidebar, then 1.5px of --ok.
-    let ring = div()
-        .flex_none()
-        .rounded(radius::AVATAR)
-        .border(px(m::RING_GAP))
-        .border_color(if p.speaking {
-            color::BG_2
-        } else {
-            gpui::transparent_black()
-        })
-        .m(px(-m::RING_GAP))
-        .child(avatar);
-    let ring = div()
-        .flex_none()
-        .rounded(radius::AVATAR)
-        .border(px(m::RING))
-        .border_color(if p.speaking {
-            color::OK
-        } else {
-            gpui::transparent_black()
-        })
-        .m(px(-m::RING))
-        .child(ring);
     // A moderator's server mute or deafen: the marker says so (and what), in the place of the person's own glyph.
     let marker = moderator_marker_element(
         format!("voice-person-moderated-{}", p.user.hex()),
@@ -3114,7 +3090,7 @@ fn person_row(p: &Person, nav: Option<RowNav>) -> gpui::Stateful<Div> {
             let selector = format!("voice-person-row-{}", p.user.hex());
             move || selector.clone()
         })
-        .child(div().flex_none().opacity(dim).child(ring))
+        .child(div().flex_none().opacity(dim).child(avatar))
         .child(
             div()
                 .flex_initial()
