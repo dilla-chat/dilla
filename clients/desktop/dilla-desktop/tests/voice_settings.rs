@@ -954,9 +954,10 @@ fn keyboard_picks_a_server_device(cx: &mut gpui::TestAppContext) {
     );
     assert_eq!(window::focused_name(cx).as_deref(), Some("Input device"));
 
-    // Escape closes an open list and leaves the choice alone.
+    // Escape closes an open list and leaves the choice alone, with the highlight moved off the saved row first (Task 4
+    // review M2: Down would stay on the last row, so an Escape that picked the highlight would go unseen).
     window::press(cx, "enter");
-    window::press(cx, "down");
+    window::press(cx, "up");
     assert_eq!(window::nodes(cx, Role::ListBox).len(), 1);
     window::press(cx, "escape");
     assert!(window::nodes(cx, Role::ListBox).is_empty());
@@ -965,13 +966,14 @@ fn keyboard_picks_a_server_device(cx: &mut gpui::TestAppContext) {
 }
 
 /// A sound server's description can be long: its row keeps the whole text as its name and is drawn no wider than any
-/// other row of the list, the text cut inside.
+/// other row of the list, the text cut inside. Task 4 review M1: the text's own box is pinned too, with a name longer
+/// than the list is wide.
 #[gpui::test]
 fn a_long_device_name_truncates_and_keeps_its_name(cx: &mut gpui::TestAppContext) {
     use gpui::accesskit::Role;
     let _turn = window::SERIAL.lock().unwrap_or_else(|p| p.into_inner());
-    let long = "Razer Seiren Elite Professional Studio Condenser Microphone Digital Stereo (IEC958) Port 1";
-    assert_eq!(long.chars().count(), 90);
+    let long = "Razer Seiren Elite Professional Studio Condenser Microphone Digital Stereo (IEC958) Port 1, Pro Audio profile, USB Audio Class 2 (Hardware Monitoring, 24-bit 96 kHz) Front Panel Jack";
+    assert_eq!(long.chars().count(), 182);
     let fake = FakeHost::with_lists(
         &[("pulseaudio:long", long), ("pulseaudio:short", "Mic")],
         &[],
@@ -996,6 +998,17 @@ fn a_long_device_name_truncates_and_keeps_its_name(cx: &mut gpui::TestAppContext
     // The text is cut inside its row: the long row is no wider than a short one, and neither passes the list.
     assert_eq!(long_row, short_row, "the long row does not grow");
     assert!(long_row < list[0].2, "the row stays inside the list");
+    // And the text itself. The tree's bounds are in device pixels, a line's box in logical ones. The whole name (a mono
+    // face: the short name's width per character, 182 times) would not fit its row; its box is cut inside the row.
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    let mut text_width = |selector: &'static str| {
+        let bounds = cx.debug_bounds(selector).expect("the option's line");
+        f64::from(f32::from(bounds.size.width)) * scale
+    };
+    let whole = text_width("select-option-pulseaudio:short") / 3.0 * 182.0;
+    let cut = text_width("select-option-pulseaudio:long");
+    assert!(whole > long_row, "the whole name would not fit its row");
+    assert!(cut < long_row, "the long name is cut inside its row");
 }
 
 // ---- parity: the Voice section against the web client's frame (standard procedure S3 and S4) ---------
