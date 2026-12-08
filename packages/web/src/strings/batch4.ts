@@ -51,4 +51,7 @@ export const batch4 = {
   'messages.link.open': 'Open link',
   'messages.link.copy': 'Copy link',
   'messages.link.menu': 'Link menu',
+  'messages.menu.copy': 'Copy',
+  'messages.menu.copyText': 'Copy text',
+  'messages.menu.label': 'Message actions',
 } as const;
