@@ -9,14 +9,6 @@
 # never has to start a new server against the GitHub cache.
 set -u
 
-# The sccache step may fail to download sccache at all (2026-12-08: the macOS runner timed out connecting to GitHub, and
-# every later step failed with exit 127). Then this job compiles without a wrapper: slower, but it still tests the code.
-if ! command -v sccache >/dev/null 2>&1; then
-  echo "::warning::sccache is not installed (its download failed); this job compiles without a compiler cache"
-  echo "RUSTC_WRAPPER=" >> "$GITHUB_ENV"
-  exit 0
-fi
-
 for try in 1 2 3; do
   if SCCACHE_IDLE_TIMEOUT=0 sccache --start-server; then
     exit 0

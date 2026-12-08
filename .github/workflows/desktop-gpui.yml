@@ -229,8 +229,6 @@ jobs:
       - run: node --test scripts/behaviour-gates.test.mjs
       - name: sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        # A failed download of sccache (the runner cannot reach GitHub) must not fail the job: the next step builds without it.
-        continue-on-error: true
       - name: sccache server, with a local-only fallback
         shell: bash
         run: bash scripts/ci-sccache-start.sh
@@ -329,8 +327,7 @@ jobs:
         run: cargo test -p dilla-desktop --features webrtc-sys/dilla-video-toolbox --locked --lib -- --exact screens::attachments::video::tests::every_inline_format_decodes_its_frames_in_presentation_order
       - name: sccache statistics
         if: always()
-        shell: bash
-        run: if command -v sccache >/dev/null 2>&1; then sccache --show-stats; else echo "sccache is not installed in this job"; fi
+        run: sccache --show-stats
   # dilla's real-server, Bot, parity and call tests (the #[ignore]d ones a plain `cargo test` skips), Linux only, in four
   # parallel shards: one after another they took 50 minutes of a 76-minute job. Each shard builds what its tests need
   # itself, compiling through sccache (the cargo registry is the only cache the shards share with the gpui job).
@@ -403,8 +400,6 @@ jobs:
           key: desktop-gpui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        # A failed download of sccache (the runner cannot reach GitHub) must not fail the job: the next step builds without it.
-        continue-on-error: true
       - name: sccache server, with a local-only fallback
         shell: bash
         run: bash scripts/ci-sccache-start.sh
@@ -570,8 +565,7 @@ jobs:
           cargo test -p dilla-media --test call --locked -- --ignored --exact --test-threads=1 bot_play_from_enter_to_first_audio_frame_meets_g3 bot_next_queued_track_gap_is_under_150_ms bot_repeated_track_starts_within_500_ms_at_p95 a_new_device_uses_play_within_its_first_session
       - name: sccache statistics
         if: always()
-        shell: bash
-        run: if command -v sccache >/dev/null 2>&1; then sccache --show-stats; else echo "sccache is not installed in this job"; fi
+        run: sccache --show-stats
   # The macOS bundle, unsigned (no secrets in a PR): the release binary goes through scripts/desktop-gpui-package-mac.sh,
   # which signs ad hoc without CSC_LINK, and the DMG is opened and the app inside it run. The signed and notarized build
   # is desktop-gpui-sign.yml's (release plan, Tasks 12 and 14); this proves the bundle's shape on every PR.
@@ -613,8 +607,6 @@ jobs:
           key: desktop-gpui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
       - name: sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        # A failed download of sccache (the runner cannot reach GitHub) must not fail the job: the next step builds without it.
-        continue-on-error: true
       - name: sccache server, with a local-only fallback
         shell: bash
         run: bash scripts/ci-sccache-start.sh
@@ -704,8 +696,7 @@ jobs:
           if-no-files-found: error
       - name: sccache statistics
         if: always()
-        shell: bash
-        run: if command -v sccache >/dev/null 2>&1; then sccache --show-stats; else echo "sccache is not installed in this job"; fi
+        run: sccache --show-stats
   # The Windows installer (GPUI release plan, Task 13, D10), built and exercised on a clean windows-latest runner, keyless:
   # beta.5's NSIS installer goes on first (pinned by SHA-256), then the new setup takes it over silently; the release
   # binary is the static-CRT build the plan names. Independent of the gpui jobs' results.
@@ -781,8 +772,6 @@ jobs:
           Set-Content -Path (Join-Path $data 'takeover-sentinel.txt') -Value 'kept'
       - name: sccache
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-        # A failed download of sccache (the runner cannot reach GitHub) must not fail the job: the next step builds without it.
-        continue-on-error: true
       - name: sccache server, with a local-only fallback
         shell: bash
         run: bash scripts/ci-sccache-start.sh
@@ -860,8 +849,7 @@ jobs:
           if (-not (Test-Path (Join-Path $env:APPDATA 'Dilla\takeover-sentinel.txt'))) { throw 'the uninstall deleted user data' }
       - name: sccache statistics
         if: always()
-        shell: bash
-        run: if command -v sccache >/dev/null 2>&1; then sccache --show-stats; else echo "sccache is not installed in this job"; fi
+        run: sccache --show-stats
   # A red nightly opens the one tracking issue (a second comments on it), a green one closes it; the release gate refuses while it is open.
   # It runs only in the nightly tier (the job `if` cannot read `env`, so it repeats TIER's schedule/dispatch test) and after every other job.
   nightly-report:
