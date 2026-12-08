@@ -976,8 +976,6 @@ mod tests {
         );
     }
 
-    /// A hint of 45 columns at 12.5px is 337.5px wide: laid out at that width it is one line, and the box the layout snap paints
-    /// (337px) must not break it, whichever order the measure calls came in.
     /// The corpus' lines are the ranges' substrings: the drawn lines and a map built from the ranges share one break rule.
     #[test]
     fn wrap_mono_ranges_rebuild_wrap_mono() {
@@ -1011,6 +1009,8 @@ mod tests {
         assert_eq!(wrap_mono_ranges("a\nb", 9), [0..1, 2..3]);
     }
 
+    /// A hint of 45 columns at 12.5px is 337.5px wide: laid out at that width it is one line, and the box the layout snap paints
+    /// (337px) must not break it, whichever order the measure calls came in.
     #[test]
     fn a_snapped_box_wraps_at_the_width_it_was_measured_at() {
         let text = "The Bot joins this channel and can post here.";

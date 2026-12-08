@@ -1214,21 +1214,9 @@ fn pane_row(vcx: &mut VisualTestContext, key: &str) -> Point<Pixels> {
 
 /// The accessible name of the node that holds the keyboard focus, when it is an article.
 fn focused_article(vcx: &mut VisualTestContext) -> Option<String> {
-    vcx.update(|window, cx| {
-        window.activate_a11y_for_test();
-        window.refresh();
-        window.draw(cx).clear(cx);
-        window.refresh();
-        window.draw(cx).clear(cx);
-        let tree = window
-            .a11y_tree_update()
-            .expect("a frame with accessibility on");
-        let focus = tree.focus;
-        tree.nodes
-            .iter()
-            .find(|(id, n)| *id == focus && n.role() == gpui::accesskit::Role::Article)
-            .and_then(|(_, n)| n.label().map(str::to_owned))
-    })
+    focused_node(vcx)
+        .filter(|(role, _)| *role == gpui::accesskit::Role::Article)
+        .and_then(|(_, name)| name)
 }
 
 /// Whether the focused article's name has `author` first and `body` last.
@@ -1268,12 +1256,35 @@ fn the_pane_is_one_tab_stop_and_the_arrows_move_between_its_rows(cx: &mut TestAp
     press(vcx, "up");
     assert!(focused_is(vcx, "Ada", ROOT), "the arrows stop at the ends");
     press(vcx, "shift-tab");
-    let on = focused_article(vcx);
-    assert!(
-        on.as_deref()
-            .is_none_or(|n| !n.ends_with(T1) && !n.contains("shipped")),
-        "one more Shift+Tab leaves the pane's rows"
+    let (role, name) = focused_node(vcx).expect("the focus is on a drawn element");
+    assert_eq!(
+        role,
+        gpui::accesskit::Role::Button,
+        "one more Shift+Tab leaves the pane's rows for the close button: {name:?}"
     );
+    assert!(
+        name.as_deref().is_some_and(|n| !n.ends_with(T1)),
+        "a named control, not t1: {name:?}"
+    );
+}
+
+/// The accessibility node that holds the focus: its role and name.
+fn focused_node(vcx: &mut VisualTestContext) -> Option<(gpui::accesskit::Role, Option<String>)> {
+    vcx.update(|window, cx| {
+        window.activate_a11y_for_test();
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let tree = window
+            .a11y_tree_update()
+            .expect("a frame with accessibility on");
+        let focus = tree.focus;
+        tree.nodes
+            .iter()
+            .find(|(id, _)| *id == focus)
+            .map(|(_, n)| (n.role(), n.label().map(str::to_owned)))
+    })
 }
 
 #[gpui::test]

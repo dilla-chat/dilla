@@ -2984,8 +2984,7 @@ mod tests {
     use super::*;
     use dilla_client::state::{DeviceId, TimelineItemState, UserId};
 
-    /// A jump's flash beats everything else on the row, a pointer over the row included (a CSS animation beats `:hover`):
-    /// only a row with nothing else to show gets a hover style, and a flashing row never does.
+    /// The focus ring shows only for focus in the row that the keyboard put there (`:focus-visible`).
     #[test]
     fn the_ring_needs_keyboard_focus() {
         assert!(shows_ring(true, true));
@@ -2993,6 +2992,8 @@ mod tests {
         assert!(!shows_ring(false, true));
     }
 
+    /// A jump's flash beats everything else on the row, a pointer over the row included (a CSS animation beats `:hover`):
+    /// only a row with nothing else to show gets a hover style, and a flashing row never does.
     #[test]
     fn the_flash_beats_the_hover_and_every_other_fill() {
         for replying in [false, true] {

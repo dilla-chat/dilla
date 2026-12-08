@@ -38,7 +38,7 @@ fn time_line() -> f32 {
 }
 /// The body's line height, for a caller that maps the paragraph.
 pub fn body_line() -> f32 {
-    line_height(text::SM, 1.5)
+    line_height(BODY_SIZE, 1.5)
 }
 
 /// The body's text size.
@@ -181,7 +181,7 @@ impl ThreadRow {
     pub fn lines(body: &str, pane_width: f32) -> usize {
         paragraph(
             body,
-            text::SM,
+            BODY_SIZE,
             body_line(),
             color::FG_BODY,
             body_width(pane_width),
@@ -215,7 +215,7 @@ impl RenderOnce for ThreadRow {
                         .into_any_element()
                 }))
                 .children(
-                    paragraph(&self.body, text::SM, body_line(), tone, self.width)
+                    paragraph(&self.body, BODY_SIZE, body_line(), tone, self.width)
                         .into_iter()
                         .map(IntoElement::into_any_element),
                 ),

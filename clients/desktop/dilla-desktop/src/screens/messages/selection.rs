@@ -1465,13 +1465,13 @@ mod tests {
         assert!(s.prints_changed(|k| (k == "a").then_some(1)));
     }
 
-    /// A row of `pane` at window (`x`, `y`), 200 wide and 30 high, its body 10px under its top: one line "hello" of
-    /// 10px cells.
     /// A window point at (`x`, `y`) px.
     fn wp(x: f32, y: f32) -> Point<Pixels> {
         point(px(x), px(y))
     }
 
+    /// A row of `pane` at window (`x`, `y`), 200 wide and 30 high, its body 10px under its top: one line "hello" of
+    /// 10px cells.
     fn geom(pane: Pane, key: &str, x: f32, y: f32) -> RowGeom {
         let b = |x: f32, y: f32, w: f32, h: f32| Bounds {
             origin: point(px(x), px(y)),

@@ -282,7 +282,8 @@ fn keyboard_threads_focus_order() {
     app.press("shift-tab");
     let row = app.focused();
     assert!(
-        !matches!(row.as_deref(), Some("thread-close" | "thread-composer")),
+        row.as_deref()
+            .is_some_and(|r| !matches!(r, "thread-close" | "thread-composer")),
         "the pane's messages come between the close button and the composer: {row:?}"
     );
     app.press("shift-tab");
