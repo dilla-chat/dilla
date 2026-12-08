@@ -60,6 +60,20 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
   host is shown as `xn--...`. Right-click a link (or press the menu key or Shift+F10 on it) for **Open link** and
   **Copy link**. From a message, Tab reaches its links and Enter opens one. A code block's **Copy** copies the code and
   says **Copied** for a moment.
+- **Selecting and copying message text.** Drag over a message to select its text, double-click for a word,
+  triple-click for a line, and Shift+click to extend the selection. A drag can run across several messages. Press
+  Control+C (⌘+C on macOS, or Edit → Copy) to copy it. Selecting alone copies nothing, and there is no middle-click
+  paste on Linux. A copy from one message is just the text. A copy across messages puts "Author, time" on its own line
+  before each message's text, and when the messages are from different days the head adds the day. A table copies with
+  tabs between its cells. Right-click a message, or press Shift+F10 or the menu key on it, for its menu: **Copy**
+  (while text is selected in it), **Copy text** (the whole message) and the message's other actions. Dilla says
+  **Copied** to screen readers. A message shows a focus ring only when the keyboard reached it. Escape clears the
+  selection first; the next Escape goes to the message box. The thread pane works the same way: its messages select,
+  copy and have the menu, and a selection stays in the pane where it started. There, Escape closes an open menu first,
+  then clears the selection, then closes the thread; Escape typed in the thread's message box also clears a selection
+  in the pane first.
+
+  ![Two messages selected, and the message menu open with Copy, Copy text and the other actions](screenshots/gpui-message-selection.png)
 - A table wider than the message scrolls sideways: Shift+wheel, a sideways swipe, the arrow keys or the thin scrollbar
   under it. The mouse wheel over a table scrolls the conversation, as anywhere else.
 - **Load earlier** at the top of a channel or a direct message fetches older messages (a long thread's pane has it too). A search result older
@@ -273,6 +287,8 @@ Control+/ stay Control there).
 | Page Up, Page Down | the same | Scrolls the message log |
 | Shift+Page Up | Shift+Page Up | Jumps to the first unread message |
 | Up, in an empty composer | the same | Edits your newest message |
+| Control+C | ⌘+C | Copies the selected message text (in the message box it copies that field's selection) |
+| Shift+F10 or the menu key on a message | the same | Opens the message's menu (Copy, Copy text and its other actions) |
 | Enter on a link; Shift+F10 or the menu key on a link | the same | Opens the link; opens its menu (Open link, Copy link) |
 | Enter, Shift+Enter | the same | Sends, starts a new line |
 | Tab, Shift+Tab | the same | Next and previous control; a dialog keeps them inside |
@@ -336,7 +352,8 @@ what the client still does not do.
   its landmarks (servers, channels, the message log, the call controls), messages are read with their author and time,
   and new messages, rings, joining or leaving a call and the microphone and sound switches are announced. Tab reaches
   the newest message; Up, Down, Home and End step through the messages, Tab reaches the focused message's actions and
-  Escape goes back to the composer. The recovery key and an authenticator's setup key are read out only on request: Tab to "Read aloud" beside them
+  Escape goes back to the composer. A message's focus ring shows when the keyboard reaches it, and its menu has **Copy text**. A
+  thread's messages are one Tab stop: Up, Down, Home and End move between them, and Shift+F10 opens a message's menu. The recovery key and an authenticator's setup key are read out only on request: Tab to "Read aloud" beside them
   (shown while it has the focus) and press it; the key is read once, in groups of four.
 - **Shortcuts in other apps:** the **Shortcuts work in other apps** switch in Settings → Keyboard (per device, off by
   default) makes mute, deafen and push to talk work while another window has focus. On X11, Windows and macOS Dilla
