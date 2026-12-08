@@ -65,6 +65,9 @@ pub enum VoiceNotice {
     MicSwitched,
     /// The speaker went away and System default took over (`DevicesChanged(Side::Output)`).
     SpeakerSwitched,
+    /// The speaker the person picked could not be opened (at the join or on a pick during the call), and System default
+    /// plays instead (dilla-media `SpeakerNotOpened`): nothing went away.
+    SpeakerNotOpened,
     MicLost,
     /// The OS denies the app the microphone: the call joined listen-only (Package 7, `voice.micDenied`).
     MicDenied,
