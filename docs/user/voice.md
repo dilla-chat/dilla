@@ -203,8 +203,10 @@ Settings → Voice has four groups:
   moves at once. If the system refuses, the call panel says "The output device did not change. Call sound plays where it
   did before." On Linux, Input device and Output device list what your desktop's sound settings list (PipeWire or
   PulseAudio), by the same names. System default follows the default you set there, even during a call. Without
-  PipeWire or PulseAudio, Dilla lists one entry per sound card. If a device you picked is unplugged, Dilla tells you
-  and uses System default.
+  PipeWire or PulseAudio, Dilla lists one entry per sound card. If a device you picked is unplugged, Dilla says which
+  one ("Your microphone was disconnected. Dilla switched to System default.", or the same for your speaker), in a call
+  and during Let’s check, and uses System default. If the sound server restarts, Dilla goes back to the device you
+  picked and says nothing.
 - **Mic test**: **Let’s check** plays your microphone back to you live for up to ten seconds, through the same chain a
   call sends (echo cancellation and automatic gain, noise suppression, input volume and the sensitivity gate), on the
   output device you chose; wear headphones, or your speakers feed back into the microphone. Nothing is recorded or
