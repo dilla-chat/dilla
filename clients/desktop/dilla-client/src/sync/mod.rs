@@ -76,6 +76,8 @@ pub(crate) const SHARE_WITHDRAWN: &str = "withdrawn";
 /// queued, so it never leaves the device. A row in flight (state 1) cannot be recalled: the instance may already hold
 /// it, so it is left alone, and that share completes or fails on its own. A failed row whose sharer is gone (the app
 /// restarted between the queue and the withdrawal) stays failed and unsent: a type 7 has no timeline item.
+/// Another device of this account that already queued a share is not withdrawn: it withdraws only the shares it queues
+/// after it reads this "off".
 fn fail_queued_shares(c: &mut dilla_core::client::ClientCore, g: &Gid) -> Result<(), CoreError> {
     let rows = crate::state::messages::decode_outbox(&c.outbox(g)?).map_err(|_| CoreError {
         code: "E_CORE_STORAGE",
@@ -2282,7 +2284,8 @@ impl Engine {
 
     /// [`Engine::send_with_trust_retry`] for a history opt-in "off" (type 8): the same core call that queues it first
     /// fails every share of `g` still queued on this device ([`fail_queued_shares`]). The leaf-verdict retry withdraws
-    /// again, which changes nothing the first pass did.
+    /// again, which changes nothing the first pass did. Between the passes the gate is released while the leaves are
+    /// read; a share queued then meets the same leaf verdict, and the retry fails it if it is still queued.
     pub(crate) async fn send_opt_out(
         self: &Arc<Self>,
         g: Gid,

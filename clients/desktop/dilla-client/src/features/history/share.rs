@@ -821,8 +821,8 @@ fn opt_ins_now(c: &ClientCore, g: &[u8; 16]) -> Result<Vec<OptIn>, ()> {
 /// This account's opt-in is off while any type 8 of this device's outbox says anything but "on", in any state (queued,
 /// in flight or failed) and in any order: the outbox reads in insertion order (core `queue_seq`; rows from an older
 /// client sort first), but this check stays order-free on purpose, and a failed withdrawal stays the person's word
-/// until they retry or discard it. "Off" then "on",
-/// both unsent, blocks a share until the "on" is stored. A queued "on" turns nothing on.
+/// until they retry or discard it. "Off" then "on", both unsent, blocks a share until the "on" is stored. A queued
+/// "on" turns nothing on.
 fn withdraw_unsent(opt_ins: &mut [OptIn], own: UserId, outbox: &[OutboxRow]) {
     if outbox.iter().any(|r| r.kind == 8 && r.body != "on") {
         for o in opt_ins.iter_mut().filter(|o| o.user == own) {

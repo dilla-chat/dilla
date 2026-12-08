@@ -829,6 +829,25 @@ async fn outbox_rows(client: &Client, group: [u8; 16]) -> Vec<(u64, u64, String)
     .unwrap()
 }
 
+/// Waits until `group`'s outbox on `client`'s device holds no row of type `kind`, on its state changes.
+async fn outbox_without_kind(client: &Client, group: [u8; 16], kind: u64) {
+    let mut rx = client.state();
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        rx.borrow_and_update();
+        let rows = outbox_rows(client, group).await;
+        if rows.iter().all(|r| r.0 != kind) {
+            return;
+        }
+        if tokio::time::timeout_at(deadline, rx.changed())
+            .await
+            .is_err()
+        {
+            panic!("a type {kind} never left the outbox: {rows:?}");
+        }
+    }
+}
+
 /// R1: the type 7 is queued and a drain already picked it (held before it seals it) when the sharer withdraws its
 /// opt-in. The "off" fails the queued share in the same core call, so the drain never sends it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -865,6 +884,17 @@ async fn a_withdrawal_fails_a_queued_unsent_share() {
         .collect();
     assert_eq!(queued.len(), 1, "{queued:?}");
     assert_eq!(queued[0].1, 0, "the type 7 is queued, not in flight");
+    let queued_kinds: Vec<u64> = outbox_rows(a, group)
+        .await
+        .iter()
+        .filter(|r| r.1 == 0)
+        .map(|r| r.0)
+        .collect();
+    assert_eq!(
+        queued_kinds,
+        vec![7],
+        "the type 7 is the only queued row, so it is the one the drain holds"
+    );
 
     a.dms()
         .set_history_opt_in(dm, false)
@@ -888,6 +918,7 @@ async fn a_withdrawal_fails_a_queued_unsent_share() {
         BTreeMap::from([("OPT_IN_WITHDRAWN".to_owned(), 1)]),
         "nothing was sent"
     );
+    outbox_without_kind(a, group, 8).await;
     a.dms()
         .send_text(dm, "after the withdrawal".into())
         .await
