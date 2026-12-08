@@ -246,6 +246,47 @@ pub struct MessageUi {
     pub rows: RowMemo,
     /// Live bug T11: the bodies' links (their focus, their open menu) and the code cards' "Copied".
     pub links: super::links::LinkUi,
+    /// The focus in the log arrived by keyboard (latched; GPUI's own modality flips to Mouse on every mouse move). Only
+    /// the log's: the thread pane keeps its own.
+    pub log_keyboard_focus: bool,
+    /// The row the last frame drew with the focus ring (test seam; no text).
+    pub ringed: Option<String>,
+    /// The subscriptions of [`MessageUi::latch_on_focus_in`].
+    focus_in: Vec<Subscription>,
+}
+
+/// Writers (b) and (c) of a surface's keyboard-focus latch (`field`) on `el`: a navigation key sets it, a mouse press
+/// clears it. Any other key (Ctrl+C, a letter) leaves it as it is.
+pub(crate) fn latch_modality<E: gpui::InteractiveElement>(
+    el: E,
+    ui: &Entity<MessageUi>,
+    field: fn(&mut MessageUi) -> &mut bool,
+) -> E {
+    let (down, press) = (ui.clone(), ui.clone());
+    el.capture_key_down(move |event, window, cx| {
+        let k = &event.keystroke;
+        let m = k.modifiers;
+        let nav = matches!(
+            k.key.as_str(),
+            "tab" | "up" | "down" | "home" | "end" | "escape"
+        ) && !(m.control || m.alt || m.platform);
+        if nav {
+            set_latch(&down, field, true, window, cx);
+        }
+    })
+    .capture_any_mouse_down(move |_, window, cx| set_latch(&press, field, false, window, cx))
+}
+
+fn set_latch(
+    ui: &Entity<MessageUi>,
+    field: fn(&mut MessageUi) -> &mut bool,
+    on: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if ui.update(cx, |u, _| std::mem::replace(field(u), on) != on) {
+        window.refresh();
+    }
 }
 
 /// A row's remembered body: its parts and its height, and what they were made from. The row is found by `item.key`; the
@@ -589,6 +630,26 @@ pub fn handle(window: &Window, cx: &App) -> Option<Entity<MessageUi>> {
 }
 
 impl MessageUi {
+    /// Writer (a) of a surface's latch (`field`): focus arriving in `focus` by keyboard (Tab from the composer, a
+    /// keyboard jump) turns it on, by anything else off. Made once per surface.
+    pub(crate) fn latch_on_focus_in(
+        &mut self,
+        focus: &gpui::FocusHandle,
+        field: fn(&mut MessageUi) -> &mut bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_in
+            .push(cx.on_focus_in(focus, window, move |u, window, cx| {
+                let keyboard = window.last_input_was_keyboard();
+                // The row's draw read the latch before this focus-in wrote it: draw again.
+                if std::mem::replace(field(u), keyboard) != keyboard {
+                    // Focus listeners run inside the draw, which ends by clearing any refresh asked for in it.
+                    window.defer(cx, |window, _| window.refresh());
+                }
+            }));
+    }
+
     /// Whether the row `key` is the flashing one (a jump to it that has not run its course).
     pub fn flashing(&self, key: &str) -> bool {
         self.flash

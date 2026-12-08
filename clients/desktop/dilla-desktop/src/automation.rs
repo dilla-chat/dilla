@@ -813,6 +813,12 @@ impl Session {
             fixture,
             _platform: platform,
         };
+        // A shown window is the active one: GPUI's focus-in listeners (the message ring's keyboard latch) run only for an
+        // active window, and the test platform opens windows inactive.
+        let window = session.window();
+        let _ = session
+            .cx
+            .update_window(window, |_, window, _| window.activate_window());
         session.frame();
         session
     }
@@ -977,14 +983,14 @@ impl Session {
 
     fn key(&mut self, chord: &str) -> Result<(), String> {
         let keystroke = parse_chord(chord)?;
-        let window = self.window();
         let up = keystroke.clone();
-        self.cx
-            .update_window(window, |_, window, cx| {
-                window.dispatch_keystroke(keystroke, cx);
-            })
-            .map_err(|e| e.to_string())?;
-        self.frame();
+        // A key-down event, as the platform sends it: `dispatch_keystroke` skips the window's input modality, so GPUI
+        // would not see keyboard input (the message ring's keyboard latch reads it).
+        self.event(PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        }));
         // A press is a key down and its key up (as Playwright's `press`): GPUI clicks a focused element on the key up of
         // Enter or Space, so a menu item chosen from the keyboard needs both.
         self.event(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: up }));

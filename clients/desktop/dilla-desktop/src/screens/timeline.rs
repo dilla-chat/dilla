@@ -1803,7 +1803,16 @@ fn draw_row(
             motion::rise_after_at(elapsed, delay, token::ENTER, token::EASE_OUT);
         row = row.top(px(base + offset)).opacity(opacity);
     }
-    if focused_in {
+    // MessageRow.css `:focus-visible`: a press on the row focuses it but draws no ring.
+    let ring = shows_ring(focused_in, ui.read(cx).log_keyboard_focus);
+    ui.update(cx, |u, _| {
+        if ring {
+            u.ringed = Some(item.key.clone());
+        } else if u.ringed.as_deref() == Some(item.key.as_str()) {
+            u.ringed = None;
+        }
+    });
+    if ring {
         row = row.shadow(inset_ring());
     }
     if collapsed && !gap {
@@ -1948,6 +1957,11 @@ pub fn arrow_target(key: &str, from: usize, count: usize) -> Option<usize> {
         "end" => Some(count - 1),
         _ => None,
     }
+}
+
+/// MessageRow.css `:focus-visible`: the ring shows for focus in the row that the keyboard put there.
+pub(crate) fn shows_ring(focused_in: bool, keyboard_focus: bool) -> bool {
+    focused_in && keyboard_focus
 }
 
 /// MessageRow.css `:focus-visible { outline-offset: -2px }`: the focus ring drawn inside the row.
@@ -2449,7 +2463,12 @@ pub fn render(
     }
     let pager = scroll.clone();
     let focus = ui.update(cx, |u, cx| {
-        u.log_focus.get_or_insert_with(|| cx.focus_handle()).clone()
+        if u.log_focus.is_none() {
+            let made = cx.focus_handle();
+            u.latch_on_focus_in(&made, |u| &mut u.log_keyboard_focus, window, cx);
+            u.log_focus = Some(made);
+        }
+        u.log_focus.clone().expect("made above")
     });
     let to_focus = focus.clone();
     // MessageLog.tsx: `role="log"` named "messages in #general" (a DM's by its name). A new message from someone else
@@ -2492,7 +2511,7 @@ pub fn render(
             ))
     });
     let jump_unread = (focus.clone(), ui.clone());
-    let log = log
+    let log = super::messages::ui::latch_modality(log, &ui, |u| &mut u.log_keyboard_focus)
         .key_context("MessageLog")
         .track_focus(&focus)
         .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
@@ -2632,6 +2651,13 @@ mod tests {
 
     /// A jump's flash beats everything else on the row, a pointer over the row included (a CSS animation beats `:hover`):
     /// only a row with nothing else to show gets a hover style, and a flashing row never does.
+    #[test]
+    fn the_ring_needs_keyboard_focus() {
+        assert!(shows_ring(true, true));
+        assert!(!shows_ring(true, false));
+        assert!(!shows_ring(false, true));
+    }
+
     #[test]
     fn the_flash_beats_the_hover_and_every_other_fill() {
         for replying in [false, true] {
