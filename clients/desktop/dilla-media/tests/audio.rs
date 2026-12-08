@@ -1256,3 +1256,23 @@ fn device_frames_carry_their_voice_probability() {
         }
     }
 }
+
+/// Opt-in, on a Linux desktop with a sound server: the list is the server's, with no monitor source. Prints counts only.
+#[test]
+#[ignore = "needs a running PipeWire or PulseAudio server: run it by hand on a desktop"]
+#[cfg(target_os = "linux")]
+fn real_server_lists_no_monitors() {
+    let inputs = dilla_media::devices::inputs().expect("the sound server lists inputs");
+    let outputs = dilla_media::devices::outputs().expect("the sound server lists outputs");
+    for d in inputs.iter().chain(&outputs) {
+        assert!(
+            d.id.starts_with("pulseaudio:"),
+            "a device from another host"
+        );
+    }
+    assert!(
+        inputs.iter().all(|d| !d.id.ends_with(".monitor")),
+        "a monitor source is listed"
+    );
+    println!("inputs: {}, outputs: {}", inputs.len(), outputs.len());
+}

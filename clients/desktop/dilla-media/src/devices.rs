@@ -6,14 +6,16 @@
 //! Listing opens no device. [`watch`] polls, because cpal reports no device-change events.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use crate::MediaError;
+#[cfg(any(test, target_os = "linux"))]
+mod linux;
 use crate::noise::{FRAME_SAMPLES, RATE};
 
 /// A device's stable id as the platform gives it (cpal's `DeviceId`, in its string form).
@@ -93,7 +95,9 @@ pub trait AudioHost: Send + Sync + 'static {
 
 /// The system's audio host (cpal's default host).
 pub fn system() -> Arc<dyn AudioHost> {
-    Arc::new(CpalHost)
+    Arc::new(CpalHost {
+        slot: Mutex::new(None),
+    })
 }
 
 /// The microphones. Empty on a machine without any (a headless CI runner).
@@ -172,7 +176,113 @@ pub fn watch_host(host: Arc<dyn AudioHost>, every: Duration) -> DeviceWatch {
 
 // ---- cpal ---------------------------------------------------------------------------------------
 
-struct CpalHost;
+/// The system host and, on the sound server's host, our own client for listing. Created on first use and again after
+/// the connection died (`pipewire-pulse` restarted), so a list never sticks empty.
+struct CpalHost {
+    slot: Mutex<Option<Conn>>,
+}
+
+struct Conn {
+    host: cpal::Host,
+    #[cfg(target_os = "linux")]
+    server: Option<linux::Server>,
+}
+
+fn connect() -> Result<Conn, MediaError> {
+    let host = cpal::default_host();
+    #[cfg(target_os = "linux")]
+    let server = if host.id() == cpal::HostId::PulseAudio {
+        Some(linux::Server::connect().map_err(|e| audio_kind(e.kind()))?)
+    } else {
+        None
+    };
+    Ok(Conn {
+        host,
+        #[cfg(target_os = "linux")]
+        server,
+    })
+}
+
+/// Runs `use_` on the connection in `slot`, making one first when there is none. A `HostUnavailable` or
+/// `StreamInvalidated` failure empties the slot, so the next call reconnects. The error carries the kind only.
+fn refresh<H, T>(
+    slot: &mut Option<H>,
+    make: impl FnOnce() -> Result<H, MediaError>,
+    use_: impl FnOnce(&H) -> Result<T, cpal::ErrorKind>,
+) -> Result<T, MediaError> {
+    if slot.is_none() {
+        *slot = Some(make()?);
+    }
+    let conn = slot.as_ref().expect("filled above");
+    use_(conn).map_err(|kind| {
+        if matches!(
+            kind,
+            cpal::ErrorKind::HostUnavailable | cpal::ErrorKind::StreamInvalidated
+        ) {
+            *slot = None;
+        }
+        audio_kind(kind)
+    })
+}
+
+fn audio_kind(kind: cpal::ErrorKind) -> MediaError {
+    MediaError::Audio(format!("audio host: {kind:?}"))
+}
+
+impl CpalHost {
+    fn with<T>(
+        &self,
+        use_: impl FnOnce(&Conn) -> Result<T, cpal::ErrorKind>,
+    ) -> Result<T, MediaError> {
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        refresh(&mut slot, connect, use_)
+    }
+}
+
+impl Conn {
+    fn list(&self) -> Result<DeviceList, cpal::ErrorKind> {
+        let host = &self.host;
+        let default_input = host.default_input_device().and_then(|d| describe(&d));
+        let default_output = host.default_output_device().and_then(|d| describe(&d));
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(server) = &self.server {
+                let nodes = |input| server.nodes(input).map_err(|e| e.kind());
+                return Ok(DeviceList {
+                    inputs: linux::visible(&nodes(true)?),
+                    outputs: linux::visible(&nodes(false)?),
+                    default_input,
+                    default_output,
+                });
+            }
+        }
+        let list = |devices: Result<_, cpal::Error>| -> Vec<Device> {
+            let devices: Vec<cpal::Device> = devices.map(Iterator::collect).unwrap_or_default();
+            devices.iter().filter_map(describe).collect()
+        };
+        #[allow(unused_mut)]
+        let (mut inputs, mut outputs) = (list(host.input_devices()), list(host.output_devices()));
+        #[cfg(target_os = "linux")]
+        {
+            // No sound server: raw ALSA, one entry per card ("System default" already stands for `default`).
+            for devices in [&mut inputs, &mut outputs] {
+                devices.retain(|d| {
+                    let pcm = d.id.strip_prefix("alsa:").unwrap_or(&d.id);
+                    pcm != "default" && linux::keep_alsa_pcm(pcm)
+                });
+                for d in devices.iter_mut() {
+                    d.name = linux::alsa_label(&d.name);
+                }
+            }
+        }
+        Ok(DeviceList {
+            inputs,
+            outputs,
+            default_input,
+            default_output,
+        })
+    }
+}
 
 fn audio_err(e: impl std::fmt::Display) -> MediaError {
     MediaError::Audio(e.to_string())
@@ -313,19 +423,7 @@ fn on_error(
 
 impl AudioHost for CpalHost {
     fn list(&self) -> DeviceList {
-        let host = cpal::default_host();
-        DeviceList {
-            inputs: host
-                .input_devices()
-                .map(|d| d.filter_map(|d| describe(&d)).collect())
-                .unwrap_or_default(),
-            outputs: host
-                .output_devices()
-                .map(|d| d.filter_map(|d| describe(&d)).collect())
-                .unwrap_or_default(),
-            default_input: host.default_input_device().and_then(|d| describe(&d)),
-            default_output: host.default_output_device().and_then(|d| describe(&d)),
-        }
+        self.with(Conn::list).unwrap_or_default()
     }
 
     fn open_input(
@@ -334,13 +432,20 @@ impl AudioHost for CpalHost {
         mut sink: InputSink,
         on_lost: OnLost,
     ) -> Result<Box<dyn Running>, MediaError> {
-        let host = cpal::default_host();
-        let dev = match device {
-            Some(id) => find(&host, id).ok_or_else(|| audio_err("microphone not found"))?,
-            None => host
-                .default_input_device()
-                .ok_or_else(|| audio_err("no microphone"))?,
-        };
+        let dev = self
+            .with(|c| {
+                Ok(match device {
+                    Some(id) => find(&c.host, id),
+                    None => c.host.default_input_device(),
+                })
+            })?
+            .ok_or_else(|| {
+                audio_err(if device.is_some() {
+                    "microphone not found"
+                } else {
+                    "no microphone"
+                })
+            })?;
         let supported = dev.default_input_config().map_err(audio_err)?;
         let config = supported.config();
         let channels = usize::from(config.channels.max(1));
@@ -419,13 +524,20 @@ impl AudioHost for CpalHost {
         mut source: OutputSource,
         on_lost: OnLost,
     ) -> Result<Box<dyn Running>, MediaError> {
-        let host = cpal::default_host();
-        let dev = match device {
-            Some(id) => find(&host, id).ok_or_else(|| audio_err("speaker not found"))?,
-            None => host
-                .default_output_device()
-                .ok_or_else(|| audio_err("no speaker"))?,
-        };
+        let dev = self
+            .with(|c| {
+                Ok(match device {
+                    Some(id) => find(&c.host, id),
+                    None => c.host.default_output_device(),
+                })
+            })?
+            .ok_or_else(|| {
+                audio_err(if device.is_some() {
+                    "speaker not found"
+                } else {
+                    "no speaker"
+                })
+            })?;
         let supported = dev.default_output_config().map_err(audio_err)?;
         let config = supported.config();
         let channels = usize::from(config.channels.max(1));
@@ -532,5 +644,42 @@ mod lost_tests {
             assert!(!lost_kind(k, "No such device"), "{k:?}");
         }
         assert!(!lost_kind(K::BackendError, "underrun occurred"));
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+
+    struct Fake(u32);
+
+    #[test]
+    fn a_dead_connection_is_replaced() {
+        let mut slot: Option<Fake> = None;
+        let mut made = 0;
+        let mut make = || {
+            made += 1;
+            Ok(Fake(made))
+        };
+        // The first call connects; the server then answers "gone" once.
+        let first = refresh(&mut slot, &mut make, |_| -> Result<u32, _> {
+            Err(cpal::ErrorKind::HostUnavailable)
+        });
+        assert!(first.is_err());
+        assert!(slot.is_none(), "a dead connection is dropped");
+        // The next call reconnects and works.
+        let second = refresh(&mut slot, &mut make, |h| Ok(h.0));
+        assert_eq!(second.unwrap(), 2);
+        // A failure that is not about the connection keeps it.
+        let third = refresh(&mut slot, &mut make, |_| -> Result<u32, _> {
+            Err(cpal::ErrorKind::DeviceBusy)
+        });
+        assert!(third.is_err());
+        assert_eq!(refresh(&mut slot, &mut make, |h| Ok(h.0)).unwrap(), 2);
+        // A stream the server invalidated is replaced too.
+        let _ = refresh(&mut slot, &mut make, |_| -> Result<u32, _> {
+            Err(cpal::ErrorKind::StreamInvalidated)
+        });
+        assert!(slot.is_none());
     }
 }
