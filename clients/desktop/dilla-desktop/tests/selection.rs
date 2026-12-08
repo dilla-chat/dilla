@@ -1360,3 +1360,321 @@ fn tab_from_a_pane_row_reaches_its_toolbar(cx: &mut TestAppContext) {
         "Tab from the row reaches the first button of its toolbar"
     );
 }
+
+// Task 11: selection in the thread pane, confined to it (Decision D11).
+
+/// t2's body as the pane draws it: plain text, the markdown raw (R38).
+const T2: &str = "**bold** start, then a [link](https://example.com/docs) and `inline code` too\nsecond line with more words so it wraps in the pane\n```\nlet x = 1;\n```";
+const PANE_ORDER: [&str; 4] = ["m1", "t1", "t2", "t3"];
+const LOG_ORDER: [&str; 3] = ["m1", "m2", "m3"];
+
+/// The window point of char `offset` of the thread pane's row `key`.
+fn pat(vcx: &mut VisualTestContext, key: &str, offset: usize) -> Point<Pixels> {
+    vcx.update(|window, cx| selection::pane_point_of(window, cx, key, offset))
+        .unwrap_or_else(|| panic!("pane row {key} is drawn"))
+}
+
+fn in_pane(s: &LogSelection) -> bool {
+    matches!(s.pane, Pane::Thread(_))
+}
+
+/// The time in the name of the article by `author` whose text starts with `body`.
+fn time_in(names: &[String], author: &str, body: &str) -> String {
+    let name = names
+        .iter()
+        .find(|n| n.starts_with(&format!("{author}, ")) && n.contains(&format!(": {body}")))
+        .unwrap_or_else(|| panic!("a row by {author}"));
+    let rest = &name[author.len() + 2..];
+    rest[..rest.find(": ").expect("a time before the body")].to_owned()
+}
+
+#[gpui::test]
+fn dragging_in_the_pane_selects_and_ctrl_c_copies(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let (from, to) = (pat(vcx, "t1", 0), pat(vcx, "t1", 6));
+    drag(vcx, from, to);
+    let s = sel(vcx).expect("a selection");
+    assert!(in_pane(&s), "the pane's own");
+    assert_eq!(
+        ends(vcx, &PANE_ORDER),
+        (("t1".to_owned(), 0), ("t1".to_owned(), 6))
+    );
+    copy(vcx);
+    assert_eq!(clipboard(vcx).as_deref(), Some("friday"));
+    assert_eq!(announced(vcx).as_deref(), Some("Copied"));
+}
+
+#[gpui::test]
+fn a_pane_selection_across_two_replies_has_author_and_time_heads(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let (from, to) = (pat(vcx, "t1", 7), pat(vcx, "t2", 5));
+    drag(vcx, from, to);
+    copy(vcx);
+    let names = article_names(vcx);
+    let (t1, t2) = (
+        time_in(&names, "Björn", "friday"),
+        time_in(&names, "Ada", "**bold**"),
+    );
+    assert_eq!(
+        clipboard(vcx),
+        Some(format!(
+            "Björn, {t1}\nworks for me, I will watch the macos run\nAda, {t2}\n**bol"
+        ))
+    );
+}
+
+#[gpui::test]
+fn a_drag_from_the_root_into_the_replies_spans_both(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let (from, to) = (pat(vcx, "m1", 14), pat(vcx, "t1", 6));
+    drag(vcx, from, to);
+    let s = sel(vcx).expect("a selection");
+    assert!(in_pane(&s));
+    assert_eq!(
+        ends(vcx, &PANE_ORDER),
+        (("m1".to_owned(), 14), ("t1".to_owned(), 6))
+    );
+    copy(vcx);
+    let copied = clipboard(vcx).expect("copied");
+    assert!(copied.starts_with("Ada, "), "{copied}");
+    assert!(
+        copied.contains("\ncut on friday, voice e2e on all three platforms first\nBjörn, "),
+        "{copied}"
+    );
+    assert!(copied.ends_with("\nfriday"), "{copied}");
+}
+
+#[gpui::test]
+fn a_double_click_in_the_pane_selects_a_word(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let p = pat(vcx, "t1", 2);
+    down(vcx, p, Modifiers::none(), 1);
+    up(vcx, p, 1);
+    down(vcx, p, Modifiers::none(), 2);
+    up(vcx, p, 2);
+    let s = sel(vcx).expect("a selection");
+    assert!(in_pane(&s));
+    assert_eq!(
+        s.range_in("t1", &keys(&PANE_ORDER), T1.chars().count()),
+        Some(0..6)
+    );
+    assert_eq!(s.unit, Unit::Word);
+}
+
+#[gpui::test]
+fn a_triple_click_in_the_pane_selects_the_wrapped_paragraph(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    // Char 40 is on t2's second drawn line: its first paragraph wraps in the pane.
+    let (first, p) = (pat(vcx, "t2", 0), pat(vcx, "t2", 40));
+    assert!(p.y > first.y, "a wrapped line");
+    down(vcx, p, Modifiers::none(), 3);
+    up(vcx, p, 3);
+    let s = sel(vcx).expect("a selection");
+    let paragraph = T2[..T2.find('\n').expect("a hard break")].chars().count();
+    assert_eq!(
+        s.range_in("t2", &keys(&PANE_ORDER), T2.chars().count()),
+        Some(0..paragraph),
+        "the whole paragraph, across its wrap, up to the hard break"
+    );
+    assert_eq!(s.unit, Unit::Line);
+}
+
+#[gpui::test]
+fn shift_click_extends_in_the_pane(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let (first, then) = (pat(vcx, "t1", 0), pat(vcx, "t2", 3));
+    down(vcx, first, Modifiers::none(), 1);
+    up(vcx, first, 1);
+    down(vcx, then, Modifiers::shift(), 1);
+    up(vcx, then, 1);
+    assert!(in_pane(&sel(vcx).expect("a selection")));
+    assert_eq!(
+        ends(vcx, &PANE_ORDER),
+        (("t1".to_owned(), 0), ("t2".to_owned(), 3))
+    );
+}
+
+#[gpui::test]
+fn escape_clears_the_panes_selection_first(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let (from, to) = (pat(vcx, "t1", 0), pat(vcx, "t1", 6));
+    drag(vcx, from, to);
+    assert!(focused_is(vcx, "Björn", T1), "the press took the row");
+    press(vcx, "escape");
+    assert!(sel(vcx).is_none(), "Escape clears the selection");
+    assert!(
+        vcx.debug_bounds("thread-row-t1").is_some(),
+        "the pane is still open"
+    );
+    assert!(focused_is(vcx, "Björn", T1), "the row keeps the focus");
+    press(vcx, "escape");
+    assert!(
+        vcx.debug_bounds("thread-row-t1").is_none(),
+        "with no selection, Escape closes the thread"
+    );
+}
+
+#[gpui::test]
+fn a_right_click_on_a_pane_selection_offers_copy(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let (from, to) = (pat(vcx, "t1", 0), pat(vcx, "t1", 6));
+    drag(vcx, from, to);
+    let before = ends(vcx, &PANE_ORDER);
+    let inside = pat(vcx, "t1", 3);
+    right_click(vcx, inside);
+    assert!(has_item(vcx, "copy"), "Copy is offered");
+    assert!(has_item(vcx, "copy-text"));
+    let item = vcx.debug_bounds("menu-item-copy").expect("Copy is drawn");
+    click(vcx, item.center());
+    assert_eq!(clipboard(vcx).as_deref(), Some("friday"));
+    assert_eq!(announced(vcx).as_deref(), Some("Copied"));
+    assert_eq!(ends(vcx, &PANE_ORDER), before, "the selection is kept");
+    assert!(!has_item(vcx, "copy"), "the menu closed");
+}
+
+#[gpui::test]
+fn a_drag_from_the_log_into_the_thread_pane_stays_in_the_log(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let (from, over) = (at(vcx, "m2", 0), pat(vcx, "t1", 3));
+    down(vcx, from, Modifiers::none(), 1);
+    drag_move(vcx, over);
+    up(vcx, over, 1);
+    let s = sel(vcx).expect("a selection");
+    assert_eq!(s.pane, Pane::Log, "the log's own");
+    assert!(
+        s.ordered(&keys(&LOG_ORDER)).is_some(),
+        "both ends are log rows"
+    );
+    assert!(!s.is_empty(), "the drag selected in the log");
+    copy(vcx);
+    let copied = clipboard(vcx).expect("copied");
+    assert!(!copied.contains("works for me"), "no pane text: {copied}");
+}
+
+#[gpui::test]
+fn a_drag_from_the_pane_into_the_log_stays_in_the_pane(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let (from, over) = (pat(vcx, "t1", 0), at(vcx, "m3", 3));
+    down(vcx, from, Modifiers::none(), 1);
+    drag_move(vcx, over);
+    up(vcx, over, 1);
+    let s = sel(vcx).expect("a selection");
+    assert!(in_pane(&s), "the pane's own");
+    for end in [&s.anchor, &s.head] {
+        assert!(PANE_ORDER.contains(&end.key.as_str()), "a pane row");
+    }
+    assert!(s.ordered(&keys(&PANE_ORDER)).is_some());
+}
+
+#[gpui::test]
+fn a_press_in_the_pane_clears_the_logs_selection(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let (from, to) = (at(vcx, "m2", 0), at(vcx, "m2", 5));
+    drag(vcx, from, to);
+    assert_eq!(sel(vcx).expect("a log selection").pane, Pane::Log);
+    let p = pat(vcx, "t1", 3);
+    click(vcx, p);
+    let s = sel(vcx).expect("the press starts one in the pane");
+    assert!(in_pane(&s), "one selection a window: the log's is gone");
+    assert!(s.is_empty());
+    assert_eq!(
+        s.range_in("m2", &keys(&LOG_ORDER), 44),
+        None,
+        "no log row has a range"
+    );
+}
+
+#[gpui::test]
+fn closing_the_thread_clears_its_selection(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let (from, to) = (pat(vcx, "t1", 0), pat(vcx, "t1", 6));
+    drag(vcx, from, to);
+    // Closed with no press first (the close action, as a key or a menu runs it).
+    vcx.update(dilla_desktop::screens::threads::close_thread);
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("thread-row-t1").is_none(), "closed");
+    assert!(sel(vcx).is_none(), "the close cleared the selection");
+    copy(vcx);
+    assert_eq!(clipboard(vcx), None, "Ctrl+C writes nothing");
+    // And by its close button.
+    let chip = probed(vcx, "thread-chip").center();
+    click(vcx, chip);
+    let (from, to) = (pat(vcx, "t1", 0), pat(vcx, "t1", 6));
+    drag(vcx, from, to);
+    let close = probed(vcx, "thread-close").center();
+    click(vcx, close);
+    assert!(vcx.debug_bounds("thread-row-t1").is_none(), "closed");
+    assert!(sel(vcx).is_none());
+    copy(vcx);
+    assert_eq!(clipboard(vcx), None);
+}
+
+#[gpui::test]
+fn ctrl_c_in_the_thread_composer_copies_its_own_text(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let (from, to) = (pat(vcx, "t1", 0), pat(vcx, "t1", 6));
+    drag(vcx, from, to);
+    let field = probed(vcx, "thread-composer");
+    click(vcx, field.center());
+    vcx.simulate_input("xyz");
+    vcx.simulate_keystrokes(SELECT_ALL);
+    copy(vcx);
+    assert_eq!(clipboard(vcx).as_deref(), Some("xyz"));
+}
+
+#[gpui::test]
+fn the_panes_toolbar_buttons_still_act_and_start_no_selection(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let row = pane_row(vcx, "t2");
+    vcx.simulate_mouse_move(row, None, Modifiers::none());
+    vcx.run_until_parked();
+    // `pat` is half a line down into the first line: the buttons reach into that line's box.
+    let body = pat(vcx, "t2", 0);
+    for id in ["thread-mark-unread-t2", "thread-edit-t2"] {
+        let button = vcx.debug_bounds(id).expect("the toolbar shows on hover");
+        assert!(button.bottom() > body.y - px(4.), "over t2's first line");
+        // Its lowest point, over the text, moved a little with the button held: no drag selects.
+        let p = point(button.center().x, button.bottom() - px(2.));
+        down(vcx, p, Modifiers::none(), 1);
+        drag_move(vcx, p + point(px(2.), px(1.)));
+        assert!(
+            sel(vcx).is_none(),
+            "a press on a button starts no selection"
+        );
+        up(vcx, p + point(px(2.), px(1.)), 1);
+        assert!(sel(vcx).is_none(), "no selection");
+    }
+    let editing = vcx.update(|window, cx| {
+        ui::handle(window, cx).is_some_and(|ui| ui.read(cx).editing.is_some())
+    });
+    assert!(editing, "Edit still opens the editor");
+}
+
+#[gpui::test]
+fn a_blocked_replys_line_shows_it_on_a_click_and_selects_nothing(cx: &mut TestAppContext) {
+    let vcx = app_of(cx, "threads/selection-pane-blocked");
+    let chip = probed(vcx, "thread-chip").center();
+    click(vcx, chip);
+    assert!(
+        vcx.update(|window, cx| selection::pane_point_of(window, cx, "t1", 0))
+            .is_none(),
+        "the blocked reply is one line, no text"
+    );
+    let row = pane_row(vcx, "t1");
+    click(vcx, row);
+    assert!(sel(vcx).is_none(), "a press on the line selects nothing");
+    assert!(
+        vcx.update(|window, cx| selection::pane_point_of(window, cx, "t1", 0))
+            .is_some(),
+        "the click showed the reply"
+    );
+}
+
+#[gpui::test]
+fn a_pane_selection_alone_writes_no_clipboard(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let (from, to) = (pat(vcx, "t1", 0), pat(vcx, "t1", 6));
+    drag(vcx, from, to);
+    assert!(sel(vcx).is_some_and(|s| !s.is_empty()));
+    assert_eq!(clipboard(vcx), None);
+}

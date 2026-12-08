@@ -6,9 +6,10 @@ use std::rc::Rc;
 
 use dilla_client::state::{ChannelId, MessageId};
 use gpui::{
-    App, Bounds, ClipboardItem, DispatchPhase, Entity, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollHandle, Styled as _, Window,
-    canvas, point, px, size,
+    AnyElement, App, Bounds, ClipboardItem, DispatchPhase, Entity, Hsla, InteractiveElement as _,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Pixels, Point, ScrollHandle, Styled as _, Window, canvas, div, point, px,
+    size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -413,10 +414,10 @@ pub struct Geometry {
     /// The open row menu's painted box ([`menu_bounds`]): a left press in it clears no selection. Only a menu that
     /// paints records one, so a closed menu leaves nothing behind.
     pub menus: Vec<Bounds<Pixels>>,
-    /// Each thread-pane row's box (window px) as the last frame painted it, by row key: where the keyboard menu opens
-    /// ([`Geometry::thread_row`]). Task 11 grows this into the pane's full geometry (`PaneGeom`, `RowGeom`) rather than
-    /// keeping a second record.
-    pub thread_rows: Vec<(String, Bounds<Pixels>)>,
+    /// This frame's [`press_clearer`] and [`drag_tracker`] have registered their window listeners: the log and the thread
+    /// pane each add both, and only the first of each to paint listens (one clearer, one tracker a window).
+    clearing: bool,
+    tracking: bool,
 }
 
 impl std::fmt::Debug for Geometry {
@@ -446,21 +447,21 @@ impl Geometry {
         self.rows.clear();
         self.covers.clear();
         self.menus.clear();
-        self.thread_rows.clear();
+        self.clearing = false;
+        self.tracking = false;
     }
 
-    /// Records thread-pane row `key`'s box for this frame (a row painted twice keeps its last box).
-    pub fn record_thread_row(&mut self, key: &str, bounds: Bounds<Pixels>) {
-        self.thread_rows.retain(|(k, _)| k != key);
-        self.thread_rows.push((key.to_owned(), bounds));
-    }
-
-    /// Thread-pane row `key`'s box from the last frame.
-    pub fn thread_row(&self, key: &str) -> Option<Bounds<Pixels>> {
-        self.thread_rows
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, b)| *b)
+    /// Sets the row box of row `key` of `pane`, recorded by its body ([`underlay`]) earlier in this frame: a thread-pane
+    /// row's box is its wrapper's, which paints after the body inside it.
+    pub fn set_row_box(&mut self, pane: Pane, key: &str, bounds: Bounds<Pixels>) {
+        if let Some(r) = self
+            .rows
+            .iter_mut()
+            .rev()
+            .find(|r| r.pane == pane && r.key == key)
+        {
+            r.row = bounds;
+        }
     }
 
     /// `pane`'s selectable order as of the last frame that painted it: for building an element, before this frame paints.
@@ -678,12 +679,17 @@ pub fn clear_on_press(
 
 /// A window-level capture of the left press (Decisions D7, R14): any left press in the window, in the log's text or out of
 /// it (the composer, the sidebar, the header), clears `ui`'s selection before any widget sees the press; a press on a
-/// body's text then starts a new one ([`press`]). Returned as a `canvas` element for a pane's root to add once.
+/// body's text then starts a new one ([`press`]). Returned as a `canvas` element for a pane's root to add once: the log
+/// and the thread pane both add it, so it listens while either is drawn, and only the first to paint in a frame listens.
+/// It clears a selection of either pane, so a press in the log clears the pane's and a press in the pane the log's.
 pub fn press_clearer(ui: &Entity<MessageUi>) -> impl IntoElement {
     let ui = ui.clone();
     canvas(
         |_, _, _| (),
-        move |_, _, window, _| {
+        move |_, _, window, cx| {
+            if first_this_frame(&ui, cx, |g| &mut g.clearing) {
+                return;
+            }
             let ui = ui.clone();
             window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
@@ -696,6 +702,17 @@ pub fn press_clearer(ui: &Entity<MessageUi>) -> impl IntoElement {
     .top_0()
     .left_0()
     .size_0()
+}
+
+/// Whether this frame's listener flag `flag` was set already (another pane's copy listens); sets it.
+fn first_this_frame(
+    ui: &Entity<MessageUi>,
+    cx: &App,
+    flag: impl FnOnce(&mut Geometry) -> &mut bool,
+) -> bool {
+    let g = ui.read(cx).geometry.clone();
+    let mut g = g.borrow_mut();
+    std::mem::replace(flag(&mut g), true)
 }
 
 /// The autoscroll of a drag `d` px past a pane's edge, a frame: a quarter of it, 2 to 24 px.
@@ -767,13 +784,16 @@ fn autoscroll(ui: &Entity<MessageUi>, window: &mut Window, cx: &mut App) {
 /// The window-level drag listeners, shared by the log and the thread pane (T11): while `ui`'s selection is dragging,
 /// moves extend it through [`point_at`] in its own pane, autoscroll that pane's `PaneGeom.scroll`, and the up ends the
 /// drag. Returned as a `canvas` element for the pane's root to add once. Unlike `div`'s `on_mouse_move` they are not
-/// hover-gated: a drag goes on over the head, a divider, another pane, or outside the window.
+/// hover-gated: a drag goes on over the head, a divider, another pane, or outside the window. The log and the thread pane
+/// both add it; only the first to paint in a frame listens (two would double the autoscroll).
 pub fn drag_tracker(ui: &Entity<MessageUi>) -> impl IntoElement {
     let ui = ui.clone();
     canvas(
         |_, _, _| (),
         move |_, _, window, cx| {
-            if !ui.read(cx).selection.as_ref().is_some_and(|s| s.dragging) {
+            if !ui.read(cx).selection.as_ref().is_some_and(|s| s.dragging)
+                || first_this_frame(&ui, cx, |g| &mut g.tracking)
+            {
                 return;
             }
             autoscroll(&ui, window, cx);
@@ -825,10 +845,32 @@ pub fn window_point_of(
     key: &str,
     offset: usize,
 ) -> Option<Point<Pixels>> {
+    point_in_row(window, cx, |r| r.key == key, offset)
+}
+
+/// Test seam (automation builds): [`window_point_of`] for row `key` of the thread pane (the root is a row of the log
+/// too).
+#[cfg(feature = "automation")]
+pub fn pane_point_of(window: &Window, cx: &App, key: &str, offset: usize) -> Option<Point<Pixels>> {
+    point_in_row(
+        window,
+        cx,
+        |r| r.key == key && matches!(r.pane, Pane::Thread(_)),
+        offset,
+    )
+}
+
+#[cfg(feature = "automation")]
+fn point_in_row(
+    window: &Window,
+    cx: &App,
+    which: impl Fn(&RowGeom) -> bool,
+    offset: usize,
+) -> Option<Point<Pixels>> {
     let ui = super::ui::handle(window, cx)?;
     let g = ui.read(cx).geometry.clone();
     let g = g.borrow();
-    let r = g.rows.iter().find(|r| r.key == key)?;
+    let r = g.rows.iter().find(|r| which(r))?;
     let visible = || r.map.runs.iter().filter(|run| run.advance > 0.0);
     let (run, x) = match visible().find(|run| (run.start..run.start + run.len).contains(&offset)) {
         Some(run) => (
@@ -890,7 +932,17 @@ pub fn escape_clears(
     if k.key != "escape" || k.modifiers.modified() {
         return false;
     }
-    let cleared = ui.update(cx, |u, _| {
+    let cleared = clear_in(ui, pane, cx);
+    if cleared {
+        cx.stop_propagation();
+    }
+    cleared
+}
+
+/// Clears a non-empty selection in `pane` (the first Escape there: the log's [`escape_clears`], the thread pane's close
+/// action, R28); `false` when there was none.
+pub fn clear_in(ui: &Entity<MessageUi>, pane: Pane, cx: &mut App) -> bool {
+    ui.update(cx, |u, cx| {
         let held = u
             .selection
             .as_ref()
@@ -898,13 +950,67 @@ pub fn escape_clears(
         if held {
             u.selection = None;
             u.drag_at = None;
+            cx.notify();
         }
         held
-    });
-    if cleared {
-        cx.stop_propagation();
-    }
-    cleared
+    })
+}
+
+/// What a thread-pane row draws behind its body's lines (Task 11, `ThreadRow::underlay`): the fill of the selected chars
+/// `range` in `fill` (the theme's selection colour), a recorder of the row's [`RowGeom`] in `pane` (its body box, `map`
+/// and `print`; the row's wrapper sets the row box, [`Geometry::set_row_box`]), and the left press that starts a
+/// selection ([`press`], the log's own).
+#[allow(clippy::too_many_arguments)]
+pub fn underlay(
+    ui: &Entity<MessageUi>,
+    channel: ChannelId,
+    pane: Pane,
+    key: &str,
+    map: Rc<TextMap>,
+    print: u64,
+    range: Option<Range<usize>>,
+    fill: Hsla,
+    cx: &App,
+) -> AnyElement {
+    let rects = range.map(|r| map.fill_rects(r)).unwrap_or_default();
+    let geometry = ui.read(cx).geometry.clone();
+    let key = key.to_owned();
+    let recorder = canvas(
+        move |bounds, _, _| {
+            geometry.borrow_mut().rows.push(RowGeom {
+                pane,
+                key,
+                row: bounds,
+                body: bounds,
+                map,
+                scrollers: Vec::new(),
+                print,
+            });
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+    let ui = ui.clone();
+    div()
+        .relative()
+        .size_full()
+        .children(rects.into_iter().map(|r| {
+            div()
+                .absolute()
+                .left(r.origin.x)
+                .top(r.origin.y)
+                .w(r.size.width)
+                .h(r.size.height)
+                .bg(fill)
+        }))
+        .child(recorder)
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            press(&ui, pane, channel, event, window, cx);
+        })
+        .into_any_element()
 }
 
 /// One row of a pane as a copy reads it (Task 11 gives the thread pane its own source of these).

@@ -28,7 +28,7 @@ use gpui_component::input::{Enter, InputEvent, Textarea, TextareaState};
 use super::{close_thread, current, name_of, open_of, time_of};
 use crate::screens::messages::composing::{self, Blocked};
 use crate::screens::messages::row_menu;
-use crate::screens::messages::selection::Pane;
+use crate::screens::messages::selection::{self, LogSelection, Pane, TextMap};
 use crate::screens::timeline::{UnreadAt, unread_among};
 use crate::strings::{t, tf};
 use crate::{tracked_box, tracked_focus};
@@ -462,10 +462,12 @@ impl PaneView {
 
     /// The pane's readable rows as one roving stop ([`PaneRows`]): their focus handles are made and kept while the row is in
     /// the pane, and the row that holds the focus becomes the active one.
+    #[allow(clippy::too_many_arguments)]
     fn pane_rows(
         &mut self,
         data: Option<&ThreadData>,
         lead: usize,
+        thread: MessageId,
         ctx: &crate::slots::SlotCx,
         ui: Option<&Entity<crate::screens::messages::ui::MessageUi>>,
         window: &mut Window,
@@ -510,8 +512,25 @@ impl PaneView {
                     .collect()
             })
             .unwrap_or_default();
+        // The rows with text to select: what the rows draw (`row_text`), less the one whose editor stands in its body.
+        let editing = ui.and_then(|ui| ui.read(cx).editing.as_ref().map(|e| e.key.clone()));
+        let select = data
+            .map(|d| {
+                d.root
+                    .iter()
+                    .chain(d.replies.iter())
+                    .filter(|i| keys.contains(&i.key) && editing.as_deref() != Some(i.key.as_str()))
+                    .filter(|i| {
+                        let (kind, body) = row_text(i, ctx, Some(thread));
+                        copyable(kind, &body)
+                    })
+                    .map(|i| i.key.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
         PaneRows {
             order: Rc::new(order),
+            select: Rc::new(select),
             stop,
             scroll: self.scroll.clone(),
             at: Rc::new(at),
@@ -570,7 +589,39 @@ impl PaneView {
         let spoken_body = body.clone();
         let time = time_of(item.ts, ctx.clock);
         let spoken = crate::screens::timeline::spoken_row(&author, &time, &body);
-        let pane_width = f32::from(dilla_desktop_ui::tokens::layout::THREAD);
+        // The pane's width as drawn (`pane::width`): the rows wrap their bodies in it, and so does their text map.
+        let pane_width = f32::from(dilla_desktop_ui::components::threads::pane::width());
+        // Task 11: a row with text to select draws the selection behind its body, records where its glyphs are and takes
+        // the press that starts a selection (in the pane's own `Pane::Thread`, never the log's).
+        let underlay = match (&ui, thread, ctx.channel) {
+            (Some(ui), Some(root), Some(channel)) if rows.select.contains(&item.key) => {
+                let map = Rc::new(TextMap::paragraph(
+                    &body,
+                    thread_row::BODY_SIZE,
+                    thread_row::body_line(),
+                    thread_row::body_width(pane_width),
+                ));
+                let pane = Pane::Thread(root);
+                let range = ui
+                    .read(cx)
+                    .selection
+                    .as_ref()
+                    .filter(|s| s.pane == pane && !s.is_empty())
+                    .and_then(|s| s.range_in(&item.key, &rows.select, map.chars));
+                Some(selection::underlay(
+                    ui,
+                    channel,
+                    pane,
+                    &item.key,
+                    map,
+                    crate::screens::messages::ui::RowMemo::body_print(item),
+                    range,
+                    gpui_component::Theme::global(cx).selection,
+                    cx,
+                ))
+            }
+            _ => None,
+        };
         let mut row = ThreadRow::new(
             SharedString::from(format!("thread-row-{}", item.key)),
             author,
@@ -582,6 +633,9 @@ impl PaneView {
         .spaced(spaced)
         .kind(kind)
         .bot(bot);
+        if let Some(underlay) = underlay {
+            row = row.underlay(underlay);
+        }
         // A Bot's poll post has its card under the body (MessageItem mounts `PollCard` in a thread as in the log).
         let column = dilla_desktop_ui::components::threads::thread_row::body_width(pane_width);
         if let Some(e) =
@@ -702,7 +756,8 @@ impl PaneView {
                     }),
                 ));
             }
-            toolbar
+            // Over the body's first line: a press on a button is the button's, not a selection's.
+            toolbar.child(selection::not_text(&ui, cx))
         });
         let selector = format!("thread-row-{}", item.key);
         let key = item.key.clone();
@@ -718,12 +773,26 @@ impl PaneView {
             .on_key_down(pane_keys(key.clone(), offers, root, rows, ui.clone()))
             .relative()
             .child(row)
-            // Where the row is, for the keyboard menu's anchor (a minimal record; Task 11 grows it).
+            // The row's box in its `RowGeom` (its body recorded it first): the keyboard menu's anchor and the press's
+            // rows. The spacing gap above it is between rows (Decision D5: the end of the row above).
             .child(
                 gpui::canvas(
                     {
                         let key = key.clone();
-                        move |bounds, _, _| geometry.borrow_mut().record_thread_row(&key, bounds)
+                        let gap = if spaced {
+                            px(thread_row::ROW_GAP)
+                        } else {
+                            gpui::Pixels::ZERO
+                        };
+                        move |bounds, _, _| {
+                            let row = gpui::Bounds::from_corners(
+                                bounds.origin + gpui::point(gpui::Pixels::ZERO, gap),
+                                bounds.bottom_right(),
+                            );
+                            geometry
+                                .borrow_mut()
+                                .set_row_box(Pane::Thread(root), &key, row)
+                        }
                     },
                     |_, _, _, _| {},
                 )
@@ -867,6 +936,9 @@ fn hidden_as_blocked(
 /// replies), which of them the Tab key reaches, and where the replies sit in the scroll.
 struct PaneRows {
     order: Rc<Vec<(String, FocusHandle)>>,
+    /// The rows that hold text to select, in the pane's order (Task 11, the pane's `PaneGeom.order`): the readable rows
+    /// less a note, an empty body and the row being edited (Decision D1).
+    select: Rc<Vec<String>>,
     /// The row that is the one tab stop: the one last focused, else the newest reply, else the root.
     stop: Option<String>,
     scroll: ScrollHandle,
@@ -901,10 +973,16 @@ fn pane_keys(
             && !(m.alt || m.control || m.platform)
         {
             cx.stop_propagation();
-            let place = ui.read(cx).geometry.borrow().thread_row(&key).map_or_else(
-                || window.mouse_position(),
-                crate::screens::channel_list::keyboard_menu_at,
-            );
+            let place = ui
+                .read(cx)
+                .geometry
+                .borrow()
+                .row(Pane::Thread(root), &key)
+                .map(|r| r.row)
+                .map_or_else(
+                    || window.mouse_position(),
+                    crate::screens::channel_list::keyboard_menu_at,
+                );
             row_menu::open(&ui, Pane::Thread(root), &key, place, true, cx);
             return;
         }
@@ -938,6 +1016,99 @@ pub(super) fn forget_revealed(window: &Window, cx: &mut gpui::App) {
             u.revealed.retain(|k| !k.starts_with(THREAD_REVEAL));
         });
     }
+}
+
+/// A selection in the thread pane goes when the pane closes (Ruling R27): the close action, and the shell's draw that
+/// finds no thread open (any other close). The log's selection stays.
+pub(super) fn forget_selection(window: &Window, cx: &mut gpui::App) {
+    if let Some(ui) = crate::screens::messages::ui::handle(window, cx) {
+        ui.update(cx, |u, cx| {
+            if u.selection
+                .as_ref()
+                .is_some_and(|s| matches!(s.pane, Pane::Thread(_)))
+            {
+                u.selection = None;
+                u.drag_at = None;
+                cx.notify();
+            }
+        });
+    }
+}
+
+/// The pane's message area (the root, the rule and the replies) as a selection surface, Task 11: it records the pane's
+/// `PaneGeom` (its box, the replies' `scroll` for a drag's autoscroll, the text rows `select` in order), adds the window's
+/// drag tracker and press clearer (one each a window, shared with the log), and copies a non-empty selection of the
+/// thread `root` on `CopySelection` (Ctrl/Cmd+C, the row menu's Copy); with none, the action goes on.
+fn selection_area(
+    area: gpui::Div,
+    ui: &Entity<crate::screens::messages::ui::MessageUi>,
+    geometry: Rc<std::cell::RefCell<selection::Geometry>>,
+    root: MessageId,
+    scroll: ScrollHandle,
+    select: Rc<Vec<String>>,
+    ctx: crate::slots::SlotCx,
+) -> gpui::Div {
+    let pane = Pane::Thread(root);
+    let order = select.clone();
+    let recorder = gpui::canvas(
+        move |bounds, _, _| {
+            geometry.borrow_mut().panes.push(selection::PaneGeom {
+                pane,
+                bounds,
+                scroll,
+                order,
+            });
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+    let copier = ui.clone();
+    area.relative()
+        .child(recorder)
+        .child(selection::drag_tracker(ui))
+        .child(selection::press_clearer(ui))
+        .on_action(
+            move |_: &crate::screens::timeline::CopySelection, window, cx| {
+                let text = copier
+                    .read(cx)
+                    .selection
+                    .as_ref()
+                    .filter(|s| s.pane == pane)
+                    .and_then(|s| pane_selection_text(s, &select, &ctx, root));
+                match text {
+                    Some(text) => selection::copy_and_announce(text, window, cx),
+                    None => cx.propagate(),
+                }
+            },
+        )
+}
+
+/// The pane's selection text (Decision D1, R4: the log's assembly, [`selection::selection_copy`]): the rows of `order`
+/// (the root, then the replies) the selection spans, each with its author, time, day and the text it draws
+/// ([`super::pane_copy_text`], the raw body: the pane draws plain text, R38); a note row is left out.
+fn pane_selection_text(
+    sel: &LogSelection,
+    order: &[String],
+    ctx: &crate::slots::SlotCx,
+    root: MessageId,
+) -> Option<String> {
+    let data = ctx.state.threads.threads.get(&root)?;
+    selection::selection_copy(sel, order, |key| {
+        let item = data
+            .root
+            .iter()
+            .chain(data.replies.iter())
+            .find(|i| i.key == key)?;
+        Some(selection::RowSource {
+            author: name_of(&ctx.state, ctx.community, item.sender_user),
+            when: time_of(item.ts, ctx.clock),
+            day: crate::screens::timeline::day_label(item.ts, ctx.clock),
+            text: super::pane_copy_text(item, ctx, Some(root))?,
+        })
+    })
 }
 
 /// The prefix of a thread row's key in `MessageUi::revealed`, so showing a blocked message in the pane does not show it in
@@ -1091,7 +1262,7 @@ impl Render for PaneView {
         // The replies' children are the "load earlier" button, the note, then the replies.
         let lead = usize::from(earlier_shown(data, self.loading_earlier).is_some())
             + usize::from(data.is_some_and(|d| d.replies.is_empty()));
-        let rows = self.pane_rows(data, lead, &ctx, ui.as_ref(), window, cx);
+        let rows = self.pane_rows(data, lead, open.root, &ctx, ui.as_ref(), window, cx);
         if !self.latched
             && let Some(ui) = &ui
         {
@@ -1099,6 +1270,34 @@ impl Render for PaneView {
             let focus = self.rows_focus.clone();
             ui.update(cx, |u, cx| {
                 u.latch_on_focus_in(&focus, |u| &mut u.pane_keyboard_focus, window, cx)
+            });
+        }
+        // Task 11 (Decision D7): a pane selection of another thread (the pane switched), or one whose endpoint row left the
+        // pane's text rows or changed its body (an edit, a delete), goes before any row is drawn. A close clears it in
+        // the close itself ([`forget_selection`]): a closed pane draws nothing.
+        let pane_select = rows.select.clone();
+        if let Some(ui) = &ui {
+            let items: Vec<&TimelineItem> = data
+                .map(|d| d.root.iter().chain(d.replies.iter()).collect())
+                .unwrap_or_default();
+            ui.update(cx, |u, _| {
+                let stale = u.selection.as_ref().is_some_and(|s| match s.pane {
+                    Pane::Thread(r) => {
+                        r != open.root
+                            || s.ordered(&pane_select).is_none()
+                            || s.prints_changed(|k| {
+                                items
+                                    .iter()
+                                    .find(|i| i.key == k)
+                                    .map(|i| crate::screens::messages::ui::RowMemo::body_print(i))
+                            })
+                    }
+                    Pane::Log => false,
+                });
+                if stale {
+                    u.selection = None;
+                    u.drag_at = None;
+                }
             });
         }
         let unread = ctx
@@ -1534,26 +1733,45 @@ impl Render for PaneView {
             // The message area: the rows' key context, their focus container and the pane's input modality.
             area: Some(Box::new({
                 let focus = self.rows_focus.clone();
+                let (scroll, select, ctx) = (self.scroll.clone(), pane_select, ctx.clone());
+                let ui = ui.clone().map(|u| {
+                    let geometry = u.read(cx).geometry.clone();
+                    (u, geometry)
+                });
                 move |area| {
                     let area = area.key_context("ThreadPaneLog").track_focus(&focus);
                     match ui {
-                        Some(ui) => crate::screens::messages::ui::latch_modality(area, &ui, |u| {
-                            &mut u.pane_keyboard_focus
-                        }),
+                        Some((ui, geometry)) => {
+                            let area =
+                                crate::screens::messages::ui::latch_modality(area, &ui, |u| {
+                                    &mut u.pane_keyboard_focus
+                                });
+                            selection_area(area, &ui, geometry, open.root, scroll, select, ctx)
+                        }
                         None => area,
                     }
                 }
             })),
         };
+        let root_id = open.root;
         div()
             .key_context("ThreadPane")
-            .on_action(cx.listener(|this, _: &super::keys::ClosePane, window, cx| {
-                // Escape in an open row menu closes the menu only; the focus goes back to its row.
-                if this.close_row_menu(window, cx) {
-                    return;
-                }
-                close_thread(window, cx);
-            }))
+            .on_action(
+                cx.listener(move |this, _: &super::keys::ClosePane, window, cx| {
+                    // Escape with a selection in the pane clears it first (Ruling R28); the focus stays where it is.
+                    if let Some(ui) = crate::screens::messages::ui::handle(window, cx)
+                        && selection::clear_in(&ui, Pane::Thread(root_id), cx)
+                    {
+                        window.refresh();
+                        return;
+                    }
+                    // Escape in an open row menu closes the menu only; the focus goes back to its row.
+                    if this.close_row_menu(window, cx) {
+                        return;
+                    }
+                    close_thread(window, cx);
+                }),
+            )
             .h_full()
             .child(pane(parts))
             .child(crate::screens::messages::probe("thread-pane-box"))

@@ -284,6 +284,8 @@ pub fn close_thread(window: &mut Window, cx: &mut App) {
     let Some(open) = open_of(&ctx, cx) else {
         return;
     };
+    // Its selection goes with it (Ruling R27).
+    view::forget_selection(window, cx);
     match &ctx.client {
         Some(client) => client.threads().close(),
         None => ui(cx).local_open = None,
@@ -551,6 +553,7 @@ pub fn pane(_route: &Route, window: &mut Window, cx: &mut App) -> Option<AnyElem
         if let Some(view) = existing {
             view.update(cx, |view, cx| view.closed(cx));
             view::forget_revealed(window, cx);
+            view::forget_selection(window, cx);
         }
         return None;
     }
