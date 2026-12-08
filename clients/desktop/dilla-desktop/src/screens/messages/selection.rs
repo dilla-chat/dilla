@@ -1,5 +1,6 @@
 //! Text selection in a message body: where a body's glyphs are, in the copy text's own char offsets.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use dilla_client::state::{ChannelId, MessageId};
@@ -148,22 +149,26 @@ impl LogSelection {
         Some(start..end)
     }
 
-    /// Moves the head to `p`, widened to `unit` (the anchor side keeps `anchor_span`). `text_of(key)` is a row's copy
-    /// text. When a row is unknown or has left `order`, the head just moves to `p`.
-    pub fn extend_to(
+    /// Moves the head to `p`, widened to `unit` (the anchor side keeps `anchor_span`). `row_of(key)` is a row's copy
+    /// text with its current `body_print` (R31), `None` for an unknown row. The head's print is set on every path
+    /// that finds the row, so `prints_changed` stays false after a drag into another row. An unknown row leaves
+    /// `head_print` as it was: `prints_changed` reports that row as gone anyway. A row that has left `order` just
+    /// takes the head at `p`.
+    pub fn extend_to<'r>(
         &mut self,
         p: TextPoint,
-        text_of: impl Fn(&str) -> Option<String>,
+        row_of: impl Fn(&str) -> Option<(Cow<'r, str>, u64)>,
         order: &[String],
     ) {
+        let Some((text, print)) = row_of(&p.key) else {
+            self.head = p;
+            return;
+        };
+        self.head_print = print;
         if self.unit == Unit::Char {
             self.head = p;
             return;
         }
-        let Some(text) = text_of(&p.key) else {
-            self.head = p;
-            return;
-        };
         let span = match self.unit {
             Unit::Word => word_at(&text, p.offset),
             _ => line_at(&text, p.offset),
@@ -569,7 +574,7 @@ mod tests {
     #[test]
     fn a_word_drag_keeps_the_anchor_word_and_widens_the_head() {
         let order = keys(&["a"]);
-        let text = |_: &str| Some("one two three".to_string());
+        let text = |_: &str| Some((Cow::Borrowed("one two three"), 0));
         let mut s = sel(pt("a", 4), pt("a", 7));
         s.unit = Unit::Word;
         s.anchor_span = 4..7;
@@ -585,14 +590,12 @@ mod tests {
     fn a_line_drag_across_rows_widens_to_whole_lines() {
         let order = keys(&["a", "b"]);
         let text = |k: &str| {
-            Some(
-                if k == "a" {
-                    "x\nfirst line"
-                } else {
-                    "p\nsecond"
-                }
-                .to_string(),
-            )
+            let t = if k == "a" {
+                "x\nfirst line"
+            } else {
+                "p\nsecond"
+            };
+            Some((Cow::Borrowed(t), 0))
         };
         let mut s = sel(pt("a", 3), pt("a", 12));
         s.unit = Unit::Line;
@@ -614,9 +617,29 @@ mod tests {
         let order = keys(&["a", "b"]);
         let mut s = sel(pt("a", 1), pt("a", 1));
         assert!(s.is_empty());
-        s.extend_to(pt("b", 4), |_| None, &order);
+        s.extend_to(pt("b", 4), |_| None::<(Cow<str>, u64)>, &order);
         assert_eq!(s.head, pt("b", 4));
         assert!(!s.is_empty());
+    }
+
+    #[test]
+    fn a_drag_into_another_row_keeps_the_selection_and_its_prints() {
+        let order = keys(&["a", "b"]);
+        let print = |k: &str| Some(if k == "a" { 1 } else { 77 });
+        let row = |k: &str| Some((Cow::Borrowed("some text"), print(k).unwrap()));
+        for unit in [Unit::Char, Unit::Word, Unit::Line] {
+            let mut s = sel(pt("a", 2), pt("a", 2));
+            s.unit = unit;
+            s.anchor_span = 2..2;
+            s.extend_to(pt("b", 4), row, &order);
+            assert_eq!(s.head.key, "b");
+            assert!(!s.is_empty());
+            assert!(!s.prints_changed(print), "{unit:?}");
+        }
+        // The row changing afterwards clears it.
+        let mut s = sel(pt("a", 2), pt("a", 2));
+        s.extend_to(pt("b", 4), row, &order);
+        assert!(s.prints_changed(|k| Some(if k == "a" { 1 } else { 78 })));
     }
 
     #[test]
