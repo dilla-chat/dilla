@@ -64,6 +64,8 @@ struct State {
     followed_out: bool,
     /// Told `in:<device>` / `out:<device>` on every stream opened ([`Fake::opens`]).
     opens: Option<std::sync::mpsc::Sender<String>>,
+    /// Told `in:<device>` / `out:<device>` on every open that failed ([`Fake::refusals`]).
+    refusals: Option<std::sync::mpsc::Sender<String>>,
 }
 
 #[derive(Clone)]
@@ -145,6 +147,7 @@ impl Fake {
             followed_in: false,
             followed_out: false,
             opens: None,
+            refusals: None,
         })))
     }
 
@@ -152,6 +155,14 @@ impl Fake {
     fn opens(&self) -> std::sync::mpsc::Receiver<String> {
         let (tx, rx) = std::sync::mpsc::channel();
         self.0.lock().unwrap().opens = Some(tx);
+        rx
+    }
+
+    /// From now on, the device asked for by every open that failed (`in:<id>` / `out:<id>`, `default` for System
+    /// default), in order: a retry of a picked device that is gone shows here, not in [`Fake::opens`].
+    fn refusals(&self) -> std::sync::mpsc::Receiver<String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.0.lock().unwrap().refusals = Some(tx);
         rx
     }
 
@@ -365,6 +376,9 @@ impl AudioHost for Fake {
                 .unwrap_or("")
         });
         if name.is_empty() {
+            if let Some(tx) = &s.refusals {
+                let _ = tx.send(format!("in:{}", device.map_or("default", |d| d.as_str())));
+            }
             return Err(MediaError::Audio("microphone not found".into()));
         }
         let id = s.next;
@@ -399,6 +413,9 @@ impl AudioHost for Fake {
             None => Some(s.default_output),
         };
         let Some(name) = name.filter(|_| !s.no_output) else {
+            if let Some(tx) = &s.refusals {
+                let _ = tx.send(format!("out:{}", device.map_or("default", |d| d.as_str())));
+            }
             return Err(MediaError::Audio("speaker not found".into()));
         };
         let id = s.next;
@@ -515,6 +532,20 @@ fn events(rx: &mut UnboundedReceiver<MediaEvent>) -> Vec<MediaEvent> {
         v.push(e);
     }
     v
+}
+
+/// The next event, or `None` when none comes within 5 s (a notice that is never sent fails the test, not hangs it).
+fn next_event(ev: &mut UnboundedReceiver<MediaEvent>) -> Option<MediaEvent> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), ev.recv())
+                .await
+                .ok()
+                .flatten()
+        })
 }
 
 // ---- tests ---------------------------------------------------------------------------------------
@@ -1318,7 +1349,15 @@ fn device_hot_unplug_switches_to_default() {
     host.push(&Noise(1).frame(800.0));
     assert_eq!(collect(&mut rx, FRAME_SAMPLES).len(), FRAME_SAMPLES);
 
+    // Review I1: a microphone in use for a while (it ran `SETTLED`) is pulled out: it is tried again, and the
+    // default takes over with one notice. The young case is `a_picked_device_that_dies_young_falls_back_and_says_so`.
+    let refusals = host.refusals();
+    host.advance(SETTLED);
     host.unplug("usb");
+    assert_eq!(
+        refusals.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "in:usb"
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     while host.capturing_from().as_deref() != Some("builtin") && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
@@ -1413,14 +1452,23 @@ fn a_restart_reopens_a_picked_microphone_silently_and_an_unplug_still_says_so() 
         "in:usb",
         "back on the picked microphone"
     );
+    // Review I1: the microphone then runs for minutes and is pulled out. The picked one is tried again (it ran
+    // `SETTLED`), that fails, and the call falls back to System default and says so.
+    let refusals = host.refusals();
+    host.advance(SETTLED);
     host.unplug("usb");
     assert_eq!(
         opens.recv_timeout(Duration::from_secs(5)).unwrap(),
         "in:builtin"
     );
+    assert_eq!(
+        refusals.try_recv().ok().as_deref(),
+        Some("in:usb"),
+        "the settled microphone was tried again first"
+    );
     // The first event is the unplug's: the restart said nothing.
     assert_eq!(
-        ev.blocking_recv(),
+        next_event(&mut ev),
         Some(MediaEvent::DevicesChanged(Side::Input))
     );
 }
@@ -1450,14 +1498,21 @@ fn a_restart_reopens_a_picked_speaker_silently_and_an_unplug_still_says_so() {
         "out:headset",
         "back on the picked speaker"
     );
+    let refusals = host.refusals();
+    host.advance(SETTLED);
     host.unplug_speaker("headset");
     assert_eq!(
         opens.recv_timeout(Duration::from_secs(5)).unwrap(),
         "out:speakers"
     );
+    assert_eq!(
+        refusals.try_recv().ok().as_deref(),
+        Some("out:headset"),
+        "the settled speaker was tried again first"
+    );
     assert_eq!(host.playing_on().as_deref(), Some("speakers"));
     assert_eq!(
-        ev.blocking_recv(),
+        next_event(&mut ev),
         Some(MediaEvent::DevicesChanged(Side::Output))
     );
 }
@@ -1479,6 +1534,7 @@ fn a_picked_device_that_dies_young_falls_back_and_says_so() {
         opens.recv_timeout(Duration::from_secs(5)).unwrap(),
         "in:usb"
     );
+    let refusals = host.refusals();
     host.advance(SETTLED - Duration::from_millis(100));
     host.restart();
     assert_eq!(
@@ -1486,6 +1542,7 @@ fn a_picked_device_that_dies_young_falls_back_and_says_so() {
         "in:builtin",
         "a short-lived picked microphone falls back"
     );
+    assert!(refusals.try_recv().is_err(), "and is not tried again");
     assert_eq!(
         ev.blocking_recv(),
         Some(MediaEvent::DevicesChanged(Side::Input))
@@ -1623,7 +1680,8 @@ fn a_call_speaker_opens_the_saved_output_or_falls_back_once() {
     drop(speaker);
     assert_eq!(
         events(&mut ev),
-        vec![MediaEvent::DevicesChanged(Side::Output)]
+        vec![MediaEvent::SpeakerNotOpened],
+        "a speaker that never opened was not disconnected"
     );
 }
 
@@ -1640,17 +1698,17 @@ fn a_call_speaker_switch_moves_playout_and_the_echo_reference() {
     let (tx, mut ev) = tokio::sync::mpsc::unbounded_channel();
     let speaker =
         Speaker::open_waiting(Arc::new(host.clone()), apm.clone(), Some(tx), None).unwrap();
-    let _mic =
+    let mut mic =
         Mic::open_with(config(&host, apm.clone(), embedded()), None, NoiseMode::Off).unwrap();
-    let delay_is = |ms: u32| {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while apm.applied_delay_ms() != Some(ms) && Instant::now() < deadline {
-            host.push(&vec![0i16; FRAME_SAMPLES]);
-            std::thread::sleep(Duration::from_millis(10));
-        }
+    let mut frames = mic.take_frames().unwrap();
+    // The delay the APM applied to one microphone frame, once that frame is out: the speaker gives the APM its
+    // device's latency when the device opens, before the open (or the switch) returns, so no wait is needed.
+    let mut delay_after_a_frame = || {
+        host.push(&vec![0i16; FRAME_SAMPLES]);
+        frames.blocking_recv().expect("the frame is processed");
         apm.applied_delay_ms()
     };
-    assert_eq!(delay_is(35), Some(35));
+    assert_eq!(delay_after_a_frame(), Some(35));
     let mut first = vec![opens.try_recv().unwrap(), opens.try_recv().unwrap()];
     first.sort();
     assert_eq!(first, vec!["in:builtin", "out:speakers"]);
@@ -1660,18 +1718,19 @@ fn a_call_speaker_switch_moves_playout_and_the_echo_reference() {
     assert_eq!(host.playing_on().as_deref(), Some("headset"));
     speaker.sink().push("a", &[3000; 480]);
     assert!(host.pull(480).contains(&3000), "the call plays on the pick");
-    assert_eq!(delay_is(60), Some(60), "the reference is the pick's");
+    assert_eq!(
+        delay_after_a_frame(),
+        Some(60),
+        "the reference is the pick's"
+    );
 
     speaker
         .switch(Some(DeviceId("gone".into())))
         .expect("a pick that cannot open gives way to the default");
     assert_eq!(opens.try_recv().unwrap(), "out:speakers");
     assert!(speaker.is_playing());
-    assert_eq!(delay_is(35), Some(35));
-    assert_eq!(
-        events(&mut ev),
-        vec![MediaEvent::DevicesChanged(Side::Output)]
-    );
+    assert_eq!(delay_after_a_frame(), Some(35));
+    assert_eq!(events(&mut ev), vec![MediaEvent::SpeakerNotOpened]);
 }
 
 #[test]

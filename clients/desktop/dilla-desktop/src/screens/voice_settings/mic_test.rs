@@ -433,7 +433,9 @@ fn run(
                 MediaEvent::DevicesChanged(_) => {
                     on_event(TestEvent::Notice(AudioNotice::MicSwitched))
                 }
-                MediaEvent::DefaultFollowed | MediaEvent::SpeakerLost => {}
+                MediaEvent::DefaultFollowed
+                | MediaEvent::SpeakerLost
+                | MediaEvent::SpeakerNotOpened => {}
             }
         }
         while let Ok(event) = speaker_rx.try_recv() {

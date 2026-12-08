@@ -5809,13 +5809,16 @@ fn notice_box(kind: NoticeKind, text: String, action: Option<(AnyElement, f32)>)
 /// ("The output device did not change") is for a requested output switch the browser refused, which the desktop never
 /// shows.
 fn notice_text(notice: VoiceNotice) -> &'static str {
-    use crate::screens::voice_settings::{MIC_SWITCHED, SPEAKER_LOST, SPEAKER_SWITCHED};
+    use crate::screens::voice_settings::{
+        MIC_SWITCHED, SPEAKER_LOST, SPEAKER_NOT_OPENED, SPEAKER_SWITCHED,
+    };
     match notice {
         VoiceNotice::MicLost => t("voice.micMissing"),
         VoiceNotice::MicDenied => t("voice.micDenied"),
         VoiceNotice::SpeakerLost => SPEAKER_LOST,
         VoiceNotice::MicSwitched => MIC_SWITCHED,
         VoiceNotice::SpeakerSwitched => SPEAKER_SWITCHED,
+        VoiceNotice::SpeakerNotOpened => SPEAKER_NOT_OPENED,
         VoiceNotice::EnhancedUnavailable
         | VoiceNotice::EnhancedFailed
         | VoiceNotice::MicNotRepublished => t("voice.micFailed"),
@@ -6779,10 +6782,16 @@ mod tests {
             notice_text(VoiceNotice::SpeakerSwitched),
             "Your speaker was disconnected. Dilla switched to System default."
         );
+        // Task 6 review Minor 1: a picked speaker that could not be opened was not disconnected.
+        assert_eq!(
+            notice_text(VoiceNotice::SpeakerNotOpened),
+            "Your speaker could not be opened. Dilla is using System default."
+        );
         let refused = crate::strings::t("voice.outputFailed");
         for n in [
             VoiceNotice::MicSwitched,
             VoiceNotice::SpeakerSwitched,
+            VoiceNotice::SpeakerNotOpened,
             VoiceNotice::SpeakerLost,
         ] {
             assert_ne!(notice_text(n), refused);

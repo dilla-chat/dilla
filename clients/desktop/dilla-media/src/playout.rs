@@ -17,7 +17,7 @@
 //! sooner falls back to System default with a notice.
 //!
 //! A call's speaker ([`Speaker::open_waiting`]) never fails for want of a device: a picked one that cannot be opened
-//! (at the join or on a switch) gives way to the system default with one [`MediaEvent::DevicesChanged`]; with none (a
+//! (at the join or on a switch) gives way to the system default with one [`MediaEvent::SpeakerNotOpened`]; with none (a
 //! machine with no output, or one that lost its last), it plays nowhere as beta.5's call did, keeps every source
 //! drained so nothing queues up, and opens the system default as soon as one appears. Whichever device plays feeds the
 //! call's echo canceller its reference.
@@ -323,19 +323,21 @@ impl Worker {
         });
         let opened = self.host.open_output(device, source, on_lost);
         self.playing.store(opened.is_ok(), Ordering::Release);
-        self.stream = Some(opened?);
+        let stream = self.stream.insert(opened?);
+        // The echo canceller reads this device's latency from now on, before the open (or the switch) returns.
+        self.apm.set_render_latency_ms(stream.latency_ms());
         self.opened_at = self.host.now();
         Ok(())
     }
 
     /// A call's speaker on `device`: one that cannot be opened gives way to the system default, which says so
-    /// ([`MediaEvent::DevicesChanged`]). Fails only when the default cannot be opened either.
+    /// ([`MediaEvent::SpeakerNotOpened`]). Fails only when the default cannot be opened either.
     fn open_or_default(&mut self, device: Option<&DeviceId>) -> Result<(), MediaError> {
         match self.open(device) {
             Err(e) if device.is_some() => {
                 log::warn!("dilla-media: speaker unavailable ({e}); using the default");
                 self.open(None)?;
-                self.send(MediaEvent::DevicesChanged(Side::Output));
+                self.send(MediaEvent::SpeakerNotOpened);
                 Ok(())
             }
             other => other,

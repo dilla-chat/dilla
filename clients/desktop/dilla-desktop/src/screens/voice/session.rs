@@ -279,7 +279,15 @@ impl CallMic for Call {
         Some(Box::pin(switch.switch(id, noise)))
     }
     fn switch_speaker(&self, id: Option<String>) -> Option<SpeakerSwitchTask> {
-        Some(Box::pin(self.speaker_switch(id.as_deref()).ok()?))
+        match self.speaker_switch(id.as_deref()) {
+            Ok(task) => Some(Box::pin(task)),
+            // A call that plays nothing has no speaker to move.
+            Err(dilla_media::MediaError::Unsupported(_)) => None,
+            Err(e) => {
+                log::warn!("voice: the speaker could not switch: {e}");
+                None
+            }
+        }
     }
 }
 
@@ -2340,6 +2348,7 @@ fn notice_of(e: MediaEvent) -> Option<VoiceNotice> {
         MediaEvent::EnhancedUnavailable => VoiceNotice::EnhancedUnavailable,
         MediaEvent::DevicesChanged(Side::Input) => VoiceNotice::MicSwitched,
         MediaEvent::DevicesChanged(Side::Output) => VoiceNotice::SpeakerSwitched,
+        MediaEvent::SpeakerNotOpened => VoiceNotice::SpeakerNotOpened,
         MediaEvent::DefaultFollowed => return None,
         MediaEvent::MicLost => VoiceNotice::MicLost,
         MediaEvent::SpeakerLost => VoiceNotice::SpeakerLost,
@@ -2376,6 +2385,11 @@ mod tests {
             Some(VoiceNotice::SpeakerSwitched)
         );
         assert_eq!(notice_of(MediaEvent::MicLost), Some(VoiceNotice::MicLost));
+        // Task 6 review Minor 1: a picked speaker that never opened has a notice of its own.
+        assert_eq!(
+            notice_of(MediaEvent::SpeakerNotOpened),
+            Some(VoiceNotice::SpeakerNotOpened)
+        );
     }
 
     /// Final review M3 (ruling R30): a mute that lands while the join is under way refuses its microphone publish. The

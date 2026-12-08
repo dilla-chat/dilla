@@ -1094,8 +1094,9 @@ fn a_join_without_an_output_device_gets_past_the_speaker() {
     }
 }
 
-/// An audio host that records the output device of every speaker opened and plays on nothing (each open succeeds).
-struct Outputs(std::sync::Mutex<Vec<Option<String>>>);
+/// An audio host that records the output device of every speaker asked for and plays on nothing: each open succeeds but
+/// one on the device it refuses.
+struct Outputs(std::sync::Mutex<Vec<Option<String>>>, Option<&'static str>);
 
 struct Silent;
 
@@ -1125,15 +1126,29 @@ impl dilla_media::devices::AudioHost for Outputs {
             .lock()
             .unwrap()
             .push(device.map(|d| d.as_str().to_owned()));
+        if device.is_some_and(|d| Some(d.as_str()) == self.1) {
+            return Err(dilla_media::MediaError::Audio("speaker not found".into()));
+        }
         Ok(Box::new(Silent))
     }
 }
 
 /// Task 6: a call plays on the saved Output device (`CallOptions::speaker`), not on System default. Before, the call's
-/// speaker always opened `None`. The room is not there, so the join ends with the room's error after the speaker.
+/// speaker always opened `None`. A saved output that cannot be opened gives way to System default and the join goes
+/// on (review Minor 3). The room is not there, so each join ends with the room's error after the speaker.
 #[test]
 fn a_call_opens_its_speaker_on_the_saved_output() {
     let _s = serial();
+    assert_eq!(join_playing_on(None), vec![Some("headset".to_owned())]);
+    assert_eq!(
+        join_playing_on(Some("headset")),
+        vec![Some("headset".to_owned()), None],
+        "refused: System default, and the join reached the room"
+    );
+}
+
+/// Joins a call that plays on "headset" through a host refusing `refuse`; answers every output asked for.
+fn join_playing_on(refuse: Option<&'static str>) -> Vec<Option<String>> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -1151,7 +1166,7 @@ fn a_call_opens_its_speaker_on_the_saved_output() {
         .local_addr()
         .unwrap()
         .port();
-    let host = std::sync::Arc::new(Outputs(std::sync::Mutex::new(Vec::new())));
+    let host = std::sync::Arc::new(Outputs(std::sync::Mutex::new(Vec::new()), refuse));
     let joined = rt.block_on(dilla_media::Call::join_on(
         dilla_media::LiveKitToken {
             url: format!("ws://127.0.0.1:{port}"),
@@ -1172,7 +1187,7 @@ fn a_call_opens_its_speaker_on_the_saved_output() {
         matches!(joined, Err(dilla_media::MediaError::Room(_))),
         "the join got past the speaker"
     );
-    assert_eq!(*host.0.lock().unwrap(), vec![Some("headset".to_owned())]);
+    host.0.lock().unwrap().clone()
 }
 
 // ---- A call that ends releases its PeerConnections ----

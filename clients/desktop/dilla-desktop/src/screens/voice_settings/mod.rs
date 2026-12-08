@@ -74,6 +74,11 @@ pub const MIC_SWITCHED: &str =
 pub const SPEAKER_SWITCHED: &str =
     "Your speaker was disconnected. Dilla switched to System default.";
 
+/// Native-only copy: the speaker the person picked could not be opened, at a call's join or on a pick during the call,
+/// and System default plays instead (`MediaEvent::SpeakerNotOpened`). Nothing was disconnected.
+pub const SPEAKER_NOT_OPENED: &str =
+    "Your speaker could not be opened. Dilla is using System default.";
+
 /// App-wide by design (final review sweep): the audio host is the machine's devices, one per process; it holds no client.
 static HOST: Mutex<Option<Arc<dyn AudioHost>>> = Mutex::new(None);
 

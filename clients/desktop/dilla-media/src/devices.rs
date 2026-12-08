@@ -1127,7 +1127,7 @@ impl AudioHost for CpalHost {
             denied,
             followed: follow.followed,
             _follow: follow.token,
-            opened,
+            opened: reported(pulse, device, opened),
         }))
     }
 
@@ -1224,8 +1224,36 @@ impl AudioHost for CpalHost {
             denied,
             followed: follow.followed,
             _follow: follow.token,
-            opened,
+            opened: reported(pulse, device, opened),
         }))
+    }
+}
+
+/// The id a stream reports as the device it opened on ([`Running::opened`]). Without a sound server, "System default"
+/// opens a constant name (ALSA's `default` PCM) whatever card is behind it, which says nothing about the device: then
+/// none (review Minor 4), so a loss there is never taken for a return to the same device.
+fn reported(pulse: bool, device: Option<&DeviceId>, opened: Option<String>) -> Option<String> {
+    opened.filter(|_| pulse || device.is_some())
+}
+
+#[cfg(test)]
+mod reported_tests {
+    use super::{DeviceId, reported};
+
+    #[test]
+    fn system_default_without_a_sound_server_reports_no_device() {
+        let id = || Some("alsa:default".to_owned());
+        assert_eq!(reported(false, None, id()), None);
+        assert_eq!(
+            reported(false, Some(&DeviceId("alsa:hw:1,0".into())), id()),
+            id(),
+            "a picked device is its own id"
+        );
+        assert_eq!(
+            reported(true, None, Some("pulseaudio:sink".into())).as_deref(),
+            Some("pulseaudio:sink"),
+            "the sound server resolves the default to its node"
+        );
     }
 }
 

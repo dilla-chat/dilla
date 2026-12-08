@@ -103,7 +103,7 @@ pub struct CallOptions {
     pub playout: bool,
     /// The output device the call plays on (`id` from [`crate::devices::outputs`], `None`: the system default): the
     /// person's saved Output device. One that cannot be opened falls back to the system default, with one
-    /// [`MediaEvent::DevicesChanged`] for the output, and never fails the join. [`Call::set_speaker`] changes it during
+    /// [`MediaEvent::SpeakerNotOpened`], and never fails the join. [`Call::set_speaker`] changes it during
     /// the call.
     pub speaker: Option<String>,
     /// How long the join waits for the first epoch key before it gives up (nothing published).
@@ -1517,7 +1517,7 @@ impl Call {
     }
 
     /// Plays on another output device (`None`: the system default). One that cannot be opened gives way to the
-    /// system default with a [`MediaEvent::DevicesChanged`] for the output. The echo canceller's reference is whatever
+    /// system default with a [`MediaEvent::SpeakerNotOpened`]. The echo canceller's reference is whatever
     /// plays.
     pub async fn set_speaker(&self, id: Option<&str>) -> Result<(), MediaError> {
         self.speaker_switch(id)?.await
