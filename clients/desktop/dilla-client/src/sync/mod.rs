@@ -1102,6 +1102,12 @@ impl Engine {
 
     /// engine.ts `catchUpNow`: true only when it read the group to the end with the group still active.
     pub fn catch_up_now(self: Arc<Self>, g: Gid, source: Source) -> BoxFut<bool> {
+        Box::pin(async move { self.catch_up_ended(g, source).await == CatchUpEnd::Read })
+    }
+
+    /// [`Self::catch_up_now`], saying how it ended: read to the end, refused because this device holds no leaf of the
+    /// group (`engine.ts` `membershipLost`), or ended otherwise.
+    pub fn catch_up_ended(self: Arc<Self>, g: Gid, source: Source) -> BoxFut<CatchUpEnd> {
         Box::pin(async move {
             #[cfg(feature = "testing")]
             {
@@ -1170,7 +1176,7 @@ impl Engine {
                         self.report_membership(g, Membership::Member);
                     }
                     self.cursor_step(g).await;
-                    true
+                    CatchUpEnd::Read
                 }
                 Err(e) => {
                     // Visible, by the failure's status and code only (never a group id): a catch-up that keeps failing
@@ -1195,7 +1201,11 @@ impl Engine {
                     } else if lost {
                         self.relost(g);
                     }
-                    false
+                    if lost {
+                        CatchUpEnd::NotMember
+                    } else {
+                        CatchUpEnd::Failed
+                    }
                 }
             }
         })
@@ -2842,6 +2852,18 @@ impl Engine {
         self.trust.lock().await.forget_group(&g);
         self.refresh_trust().await;
     }
+}
+
+/// How a catch-up ([`Engine::catch_up_ended`]) ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatchUpEnd {
+    /// The group was read to the instance's end and is still active.
+    Read,
+    /// The instance refused a read of the active group 404 `E_NOT_FOUND`: this device holds no leaf of it (a Remove of
+    /// its leaf was committed, which the instance no longer sends this device).
+    NotMember,
+    /// Any other end: a failed read or apply, a group no longer active, a stopped engine.
+    Failed,
 }
 
 /// engine.ts `applyHook`'s `source`.
