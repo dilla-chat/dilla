@@ -120,7 +120,7 @@ pub fn speaking_set(
 
 /// The call's microphone from Task 19's voice values: the chosen input, its noise choice (Automatic is the enhanced
 /// suppressor where it runs, Lightweight libwebrtc's), echo cancellation and gain control as set, and the input stage
-/// (the input volume and the sensitivity gate, which push to talk turns off).
+/// (the input volume and the sensitivity gate, which push to talk turns off). The call plays on the chosen output device.
 pub fn call_options(v: VoiceValues) -> CallOptions {
     let mic = MicSettings::of(&v);
     CallOptions {
@@ -128,16 +128,20 @@ pub fn call_options(v: VoiceValues) -> CallOptions {
             id: mic.input,
             noise: mic.noise,
         },
+        speaker: mic.output,
         apm_flags: mic.apm,
         input: mic.stage,
         ..CallOptions::default()
     }
 }
 
-/// What the call's microphone runs, from the voice values: read on every pass of the call's loop, so a change in
-/// Settings -> Voice reaches the call at once ([`MicSettings::changes`]), not at the next join.
+/// What the call's microphone runs, and the output device it plays on, from the voice values: read on every pass of the
+/// call's loop, so a change in Settings -> Voice reaches the call at once ([`MicSettings::changes`]), not at the next
+/// join.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MicSettings {
+    /// The chosen output device (`None`: the system default): the call's speaker ([`Call::set_speaker`]).
+    pub output: Option<String>,
     /// The chosen microphone (`None`: the system default).
     pub input: Option<String>,
     /// What the person chose, and the mode asked of the capture for it.
@@ -158,17 +162,20 @@ pub struct MicChanges {
     pub apm: bool,
     /// The input volume, the sensitivity or the mode ([`Call::set_input`]).
     pub stage: bool,
+    /// The output device: the call's speaker switches ([`Call::set_speaker`]).
+    pub speaker: bool,
 }
 
 impl MicChanges {
     pub fn any(self) -> bool {
-        self.capture || self.apm || self.stage
+        self.capture || self.apm || self.stage || self.speaker
     }
 }
 
 impl MicSettings {
     pub fn of(v: &VoiceValues) -> Self {
         Self {
+            output: v.output.clone(),
             input: v.input.clone(),
             asked: v.noise,
             noise: match v.noise {
@@ -196,6 +203,7 @@ impl MicSettings {
             capture: (&self.input, self.noise) != (&now.input, now.noise),
             apm: self.apm != now.apm,
             stage: self.stage != now.stage,
+            speaker: self.output != now.output,
         }
     }
 
@@ -228,6 +236,11 @@ pub type MicSwitchTask = std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<NoiseMode, dilla_media::MediaError>> + Send>,
 >;
 
+/// A speaker switch as a task of its own.
+pub type SpeakerSwitchTask = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<(), dilla_media::MediaError>> + Send>,
+>;
+
 /// The microphone controls of a call the loop uses ([`Call`]'s; a fake in tests).
 pub trait CallMic {
     fn set_muted(&self, muted: bool);
@@ -240,6 +253,9 @@ pub trait CallMic {
     /// queued with the capture when this is called and the task only waits for it, so switches apply in the order the
     /// loop asked for them, whichever task runs first (final fix wave C2).
     fn switch_mic(&self, id: Option<String>, noise: NoiseMode) -> Option<MicSwitchTask>;
+    /// The call's speaker to `id` (`None`: the system default), to run apart from the loop, queued as
+    /// [`switch_mic`](CallMic::switch_mic) is; `None` for a call that plays nothing.
+    fn switch_speaker(&self, id: Option<String>) -> Option<SpeakerSwitchTask>;
 }
 
 impl CallMic for Call {
@@ -261,6 +277,9 @@ impl CallMic for Call {
     fn switch_mic(&self, id: Option<String>, noise: NoiseMode) -> Option<MicSwitchTask> {
         let switch = self.mic_switch()?;
         Some(Box::pin(switch.switch(id, noise)))
+    }
+    fn switch_speaker(&self, id: Option<String>) -> Option<SpeakerSwitchTask> {
+        Some(Box::pin(self.speaker_switch(id.as_deref()).ok()?))
     }
 }
 
@@ -322,7 +341,21 @@ impl MicApplied {
                     let _ = switched.send(task.await);
                 });
             }
-            None => log::info!("{}", now.log_line(call.mic_mode())),
+            None if changes.capture || changes.apm || changes.stage => {
+                log::info!("{}", now.log_line(call.mic_mode()))
+            }
+            None => {}
+        }
+        // The output device: the speaker switches apart as the microphone does. One that cannot be opened gives way to
+        // System default and the call's events say so; only a call that plays nothing has no speaker to move.
+        if changes.speaker
+            && let Some(task) = call.switch_speaker(now.output.clone())
+        {
+            tokio::spawn(async move {
+                if let Err(e) = task.await {
+                    log::warn!("voice: the speaker could not switch: {e}");
+                }
+            });
         }
         self.settings = now;
     }
@@ -3393,6 +3426,9 @@ mod tests {
             self.switches.fetch_add(1, Ordering::SeqCst);
             Some(Box::pin(std::future::pending()))
         }
+        fn switch_speaker(&self, _: Option<String>) -> Option<SpeakerSwitchTask> {
+            Some(Box::pin(std::future::pending()))
+        }
     }
 
     /// Task 7 fix round 1 (review I1): a device or noise switch runs apart from the call's loop. While one hangs, the
@@ -3432,6 +3468,7 @@ mod tests {
     #[derive(Default)]
     struct OrderedMic {
         asked: Mutex<Vec<Option<String>>>,
+        speakers: Mutex<Vec<Option<String>>>,
     }
 
     impl CallMic for OrderedMic {
@@ -3444,6 +3481,10 @@ mod tests {
         }
         fn switch_mic(&self, id: Option<String>, _: NoiseMode) -> Option<MicSwitchTask> {
             self.asked.lock().unwrap().push(id);
+            Some(Box::pin(std::future::pending()))
+        }
+        fn switch_speaker(&self, id: Option<String>) -> Option<SpeakerSwitchTask> {
+            self.speakers.lock().unwrap().push(id);
             Some(Box::pin(std::future::pending()))
         }
     }
@@ -3471,6 +3512,48 @@ mod tests {
             vec![Some("usb".to_owned()), Some("builtin".to_owned())]
         );
         assert_eq!(mic.settings().input.as_deref(), Some("builtin"));
+    }
+
+    /// Task 6: the call joins on the saved Output device, and a pick of Output device during the call moves its speaker:
+    /// two quick picks are asked of the call in order, a pass with the same output asks nothing, and no microphone
+    /// switch comes with them.
+    #[tokio::test]
+    async fn the_call_plays_on_the_output_device_and_follows_a_pick() {
+        let on = |device: Option<&str>| VoiceValues {
+            output: device.map(str::to_owned),
+            ..VoiceValues::default()
+        };
+        assert_eq!(
+            call_options(on(Some("headset"))).speaker.as_deref(),
+            Some("headset")
+        );
+        assert_eq!(call_options(on(None)).speaker, None);
+
+        let call = OrderedMic::default();
+        let (switched_tx, _switched) = mpsc::unbounded_channel();
+        let mut mic = MicApplied::new(MicSettings::of(&VoiceValues::default()));
+        for device in [Some("headset"), Some("speakers"), Some("speakers"), None] {
+            mic.pass(
+                &call,
+                (false, false),
+                MicSettings::of(&on(device)),
+                &switched_tx,
+            )
+            .await;
+        }
+        assert_eq!(
+            *call.speakers.lock().unwrap(),
+            vec![
+                Some("headset".to_owned()),
+                Some("speakers".to_owned()),
+                None
+            ]
+        );
+        assert!(
+            call.asked.lock().unwrap().is_empty(),
+            "the microphone stays"
+        );
+        assert_eq!(mic.settings().output, None);
     }
 
     /// Review I2 (session.ts `setMode` applies live): what the call's mic does is read from the settings on every pass
