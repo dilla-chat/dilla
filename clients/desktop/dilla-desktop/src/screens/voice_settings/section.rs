@@ -37,7 +37,10 @@ use gpui::{
 
 use super::devices::{DeviceMonitor, POLL};
 use super::mic_test::{MicTest, OnEvent, TestEvent, TestSettings};
-use super::{INPUT_RESET, OUTPUT_RESET, SPEAKER_LOST, audio_host, audio_host_is_set, sounds};
+use super::{
+    INPUT_RESET, MIC_SWITCHED, OUTPUT_RESET, SPEAKER_LOST, SPEAKER_SWITCHED, audio_host,
+    audio_host_is_set, sounds,
+};
 use crate::screens::user_settings::keyboard;
 use crate::screens::voice::keys::{self as voice_keys, Refusal, VoiceAction, VoiceKeys};
 use crate::slots::SlotCx;
@@ -330,11 +333,18 @@ impl VoiceSection {
                 if matches!(setting, Setting::Output(_)) {
                     sounds::set_output_device(self.local.values.output.clone());
                     self.local.notices.retain(|n| {
-                        !matches!(n, AudioNotice::SpeakerLost | AudioNotice::OutputReset)
+                        !matches!(
+                            n,
+                            AudioNotice::SpeakerLost
+                                | AudioNotice::OutputReset
+                                | AudioNotice::SpeakerSwitched
+                        )
                     });
                 }
                 if matches!(setting, Setting::Input(_)) {
-                    self.local.notices.retain(|n| *n != AudioNotice::InputReset);
+                    self.local.notices.retain(|n| {
+                        !matches!(n, AudioNotice::InputReset | AudioNotice::MicSwitched)
+                    });
                 }
                 // A change of device or processing ends the test (the web closes it); volume, threshold and mode apply at
                 // once.
@@ -456,6 +466,8 @@ fn notice_text(notice: AudioNotice) -> &'static str {
         AudioNotice::SpeakerLost => SPEAKER_LOST,
         AudioNotice::InputReset => INPUT_RESET,
         AudioNotice::OutputReset => OUTPUT_RESET,
+        AudioNotice::MicSwitched => MIC_SWITCHED,
+        AudioNotice::SpeakerSwitched => SPEAKER_SWITCHED,
     }
 }
 

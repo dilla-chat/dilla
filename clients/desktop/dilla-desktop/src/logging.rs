@@ -24,9 +24,9 @@ use log::{LevelFilter, Log, Metadata, Record};
 /// refused frame (`dilla: PassUnchanged refused`), so only its errors reach the user's log.
 ///
 /// The `pulseaudio` client crate (Linux device lists) is off: it logs an ERROR each time one of its connections closes,
-/// which is every closed Settings → Voice, call end and sound-server restart, and at debug it logs whole server replies,
-/// device names included. A set `RUST_LOG` replaces this filter altogether, so `RUST_LOG=debug` turns that crate on
-/// again, names and all: add `pulseaudio=off` to it unless the replies are what is being debugged.
+/// which is every closed Settings → Voice, call end and sound-server restart, and at debug it logs whole server
+/// replies, device names included. A set `RUST_LOG` replaces this filter altogether, so `RUST_LOG=debug` turns that
+/// crate on again, names and all: add `pulseaudio=off` to it unless the replies are what is being debugged.
 pub const DEFAULT_FILTER: &str = "warn,dilla=info,libwebrtc=error,pulseaudio=off";
 /// The file's size at which it is moved to `<name>.1` and a new one started.
 pub const ROTATE_BYTES: u64 = 5 * 1024 * 1024;
@@ -361,7 +361,10 @@ mod tests {
         assert_eq!(f.level_for("pulseaudio::client::reactor"), LevelFilter::Off);
         assert_eq!(f.level_for("dilla_media::devices"), LevelFilter::Info);
         let set = Filter::from_env_value(Some("debug"));
-        assert_eq!(set.level_for("pulseaudio::client::reactor"), LevelFilter::Debug);
+        assert_eq!(
+            set.level_for("pulseaudio::client::reactor"),
+            LevelFilter::Debug
+        );
     }
 
     #[test]

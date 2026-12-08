@@ -5805,22 +5805,30 @@ fn notice_box(kind: NoticeKind, text: String, action: Option<(AnyElement, f32)>)
         .children(action.map(|(a, base)| div().flex_none().mt(px(lowest - base)).child(a)))
 }
 
+/// What a media notice says. A device that went names its side, in native-only copy: the web's `voice.outputFailed`
+/// ("The output device did not change") is for a requested output switch the browser refused, which the desktop never
+/// shows.
+fn notice_text(notice: VoiceNotice) -> &'static str {
+    use crate::screens::voice_settings::{MIC_SWITCHED, SPEAKER_LOST, SPEAKER_SWITCHED};
+    match notice {
+        VoiceNotice::MicLost => t("voice.micMissing"),
+        VoiceNotice::MicDenied => t("voice.micDenied"),
+        VoiceNotice::SpeakerLost => SPEAKER_LOST,
+        VoiceNotice::MicSwitched => MIC_SWITCHED,
+        VoiceNotice::SpeakerSwitched => SPEAKER_SWITCHED,
+        VoiceNotice::EnhancedUnavailable
+        | VoiceNotice::EnhancedFailed
+        | VoiceNotice::MicNotRepublished => t("voice.micFailed"),
+        VoiceNotice::ShareCancelled => t("voice.why.noShare"),
+        VoiceNotice::ShareWithoutSound => t("voice.shareAudio.none.application"),
+        VoiceNotice::MediaFailed => t("voice.failed"),
+    }
+}
+
 /// The media notice over the tiles, until dismissed.
 fn notice(state: &AppState) -> AnyElement {
-    let key = match state.voice.notice {
-        None => return div().into_any_element(),
-        Some(VoiceNotice::MicLost) => "voice.micMissing",
-        Some(VoiceNotice::MicDenied) => "voice.micDenied",
-        Some(VoiceNotice::SpeakerLost) => "voice.outputFailed",
-        Some(VoiceNotice::DevicesChanged) => "voice.outputFailed",
-        Some(
-            VoiceNotice::EnhancedUnavailable
-            | VoiceNotice::EnhancedFailed
-            | VoiceNotice::MicNotRepublished,
-        ) => "voice.micFailed",
-        Some(VoiceNotice::ShareCancelled) => "voice.why.noShare",
-        Some(VoiceNotice::ShareWithoutSound) => "voice.shareAudio.none.application",
-        Some(VoiceNotice::MediaFailed) => "voice.failed",
+    let Some(text) = state.voice.notice.map(notice_text) else {
+        return div().into_any_element();
     };
     // A transient notice (`info`); the close button is the desktop's own, an icon-only control whose baseline Chromium
     // would put at its bottom edge.
@@ -5837,11 +5845,11 @@ fn notice(state: &AppState) -> AnyElement {
     });
     notice_box(
         NoticeKind::Info,
-        t(key).to_owned(),
+        text.to_owned(),
         Some((close.into_any_element(), m::NOTICE_CLOSE)),
     )
     .id("voice-notice")
-    .a11y(Role::Status, t(key))
+    .a11y(Role::Status, text)
     .live(dilla_desktop_ui::a11y::Live::Polite)
     .into_any_element()
 }
@@ -6758,6 +6766,29 @@ fn count_label(n: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Final review I1: a device that went names its side, and "did not change" (a refused output switch) is never
+    /// shown for a device that went.
+    #[test]
+    fn a_lost_device_s_notice_names_its_side() {
+        use super::{VoiceNotice, notice_text};
+        assert_eq!(
+            notice_text(VoiceNotice::MicSwitched),
+            "Your microphone was disconnected. Dilla switched to System default."
+        );
+        assert_eq!(
+            notice_text(VoiceNotice::SpeakerSwitched),
+            "Your speaker was disconnected. Dilla switched to System default."
+        );
+        let refused = crate::strings::t("voice.outputFailed");
+        for n in [
+            VoiceNotice::MicSwitched,
+            VoiceNotice::SpeakerSwitched,
+            VoiceNotice::SpeakerLost,
+        ] {
+            assert_ne!(notice_text(n), refused);
+        }
+    }
+
     /// A video's picture carries its tile's rounded corners itself, at the border's inside (GPUI clips no child to its
     /// parent's corners): a stage tile's (`xl` less its edge, 1 or 2px) and a DM call tile's (`md`, no border).
     #[gpui::test]

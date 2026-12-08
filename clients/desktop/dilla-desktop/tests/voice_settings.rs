@@ -472,6 +472,41 @@ fn a_lost_microphone_ends_the_test_and_says_so() {
     drop(test);
 }
 
+/// Final review I1: a picked microphone or speaker pulled out during the test moves it to System default, and the test
+/// says which device went instead of nothing; it goes on.
+#[test]
+fn a_device_pulled_out_during_the_test_says_which() {
+    let host = FakeHost::new();
+    let events = Events::default();
+    let (loader, _) = no_model();
+    let picked = TestSettings {
+        input: Some("usb-headset".into()),
+        output: Some("usb-headset".into()),
+        ..settings()
+    };
+    let test = start(&host, picked, loader, &events);
+    wait_until("the devices", || {
+        host.capturing_from().as_deref() == Some("usb-headset")
+            && host.playing_on().as_deref() == Some("usb-headset")
+    });
+    host.unplug_input("usb-headset");
+    wait_until("the microphone notice", || {
+        events
+            .all()
+            .contains(&TestEvent::Notice(AudioNotice::MicSwitched))
+    });
+    assert_eq!(host.capturing_from().as_deref(), Some("builtin-mic"));
+    host.unplug_output("usb-headset");
+    wait_until("the speaker notice", || {
+        events
+            .all()
+            .contains(&TestEvent::Notice(AudioNotice::SpeakerSwitched))
+    });
+    assert_eq!(host.playing_on().as_deref(), Some("speakers"));
+    assert!(!events.ended(), "the test goes on");
+    test.stop();
+}
+
 /// The sounds reach the speaker: a join tick rises, a leave tick falls, the ring pings and stops, and nothing plays between.
 #[test]
 fn sounds_reach_the_speaker() {

@@ -25,7 +25,7 @@ use dilla_media::sources::OpenError;
 use dilla_media::sources::desktop::{self, DesktopSource};
 use dilla_media::{
     Call, CallOptions, CaptureSource, EpochFeed, IceServer, LiveKitToken, LocalVideos, MediaEvent,
-    Mic, RemoteVideos, ShareKind, ShareOptions,
+    Mic, RemoteVideos, ShareKind, ShareOptions, Side,
 };
 use tokio::sync::{mpsc, watch};
 use zeroize::Zeroizing;
@@ -2305,7 +2305,8 @@ impl Regrant {
 fn notice_of(e: MediaEvent) -> Option<VoiceNotice> {
     Some(match e {
         MediaEvent::EnhancedUnavailable => VoiceNotice::EnhancedUnavailable,
-        MediaEvent::DevicesChanged => VoiceNotice::DevicesChanged,
+        MediaEvent::DevicesChanged(Side::Input) => VoiceNotice::MicSwitched,
+        MediaEvent::DevicesChanged(Side::Output) => VoiceNotice::SpeakerSwitched,
         MediaEvent::DefaultFollowed => return None,
         MediaEvent::MicLost => VoiceNotice::MicLost,
         MediaEvent::SpeakerLost => VoiceNotice::SpeakerLost,
@@ -2329,13 +2330,17 @@ mod tests {
     use super::*;
 
     /// Linux audio devices, fix round 1: "System default" following a moved default shows no notice (nothing failed);
-    /// a picked device that was lost still says so.
+    /// a picked device that was lost still says so, naming the side that went (final review I1).
     #[test]
     fn a_followed_default_shows_no_notice_and_a_loss_still_does() {
         assert_eq!(notice_of(MediaEvent::DefaultFollowed), None);
         assert_eq!(
-            notice_of(MediaEvent::DevicesChanged),
-            Some(VoiceNotice::DevicesChanged)
+            notice_of(MediaEvent::DevicesChanged(Side::Input)),
+            Some(VoiceNotice::MicSwitched)
+        );
+        assert_eq!(
+            notice_of(MediaEvent::DevicesChanged(Side::Output)),
+            Some(VoiceNotice::SpeakerSwitched)
         );
         assert_eq!(notice_of(MediaEvent::MicLost), Some(VoiceNotice::MicLost));
     }

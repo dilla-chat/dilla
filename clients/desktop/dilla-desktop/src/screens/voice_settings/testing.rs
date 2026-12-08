@@ -21,6 +21,7 @@ struct OutputSlot {
     id: u64,
     device: String,
     source: Arc<Mutex<OutputSource>>,
+    lost: Option<OnLost>,
 }
 
 struct State {
@@ -183,6 +184,21 @@ impl FakeHost {
         }
     }
 
+    /// Pulls an output device out: it leaves the list and a stream on it fails.
+    pub fn unplug_output(&self, id: &str) {
+        let lost = {
+            let mut s = self.lock();
+            s.outputs.retain(|d| d != id);
+            match s.output.as_mut() {
+                Some(o) if o.device == id => o.lost.take(),
+                _ => None,
+            }
+        };
+        if let Some(f) = lost {
+            f();
+        }
+    }
+
     /// The machine has no default microphone any more.
     pub fn remove_default_input(&self) {
         self.lock().default_input.clear();
@@ -286,7 +302,7 @@ impl AudioHost for FakeHost {
         &self,
         device: Option<&DeviceId>,
         source: OutputSource,
-        _on_lost: OnLost,
+        on_lost: OnLost,
     ) -> Result<Box<dyn Running>, MediaError> {
         let mut s = self.lock();
         s.output_attempts += 1;
@@ -304,6 +320,7 @@ impl AudioHost for FakeHost {
             id,
             device: name,
             source: Arc::new(Mutex::new(source)),
+            lost: Some(on_lost),
         });
         Ok(Box::new(Token {
             state: self.0.clone(),
