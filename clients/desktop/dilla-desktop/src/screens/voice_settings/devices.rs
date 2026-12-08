@@ -33,7 +33,7 @@ pub fn to_state(list: &DeviceList) -> AudioDevices {
 /// Judges the saved microphone and speaker against the host's list once, off the calling thread, so a choice saved under
 /// the old raw-ALSA list is reset to System default before a call reads it (the Voice section may never be opened). A
 /// stopgap or empty list resets nothing. The notices go into the client's state, where the section picks them up.
-/// `judge` is the client's `VoicePrefs::set_devices`; the handle answers what it answered (a test joins it).
+/// `judge` is the client's `VoicePrefs::migrate_devices`; the handle answers what it answered (a test joins it).
 pub fn check_saved<T: Send + 'static>(
     host: Arc<dyn AudioHost>,
     judge: impl FnOnce(AudioDevices) -> T + Send + 'static,
