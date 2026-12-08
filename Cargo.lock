@@ -2292,6 +2292,7 @@ dependencies = [
  "sys-locale",
  "tokio",
  "tray-icon",
+ "unicode-segmentation",
  "url",
  "webrtc-sys",
  "windows-sys 0.61.2",
