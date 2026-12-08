@@ -389,6 +389,18 @@ impl std::fmt::Debug for RowGeom {
     }
 }
 
+impl RowGeom {
+    /// The part of the row's box that is shown: the box within its clip (`None`: scrolled wholly out of view). What
+    /// [`point_at`] hits, sorts and compares rows by, so a row laid out under something else never stands in for it.
+    pub fn visible(&self) -> Option<Bounds<Pixels>> {
+        let shown = match self.clip {
+            Some(clip) => self.row.intersect(&clip),
+            None => self.row,
+        };
+        (!shown.is_empty()).then_some(shown)
+    }
+}
+
 /// One pane's visible box and the scroll its drag autoscrolls (the log's scroll; the thread pane's replies, T11), with
 /// the keys of its selectable rows in order (collapsed rows, the history gap and an open editor left out, Decision D1).
 pub struct PaneGeom {
@@ -501,20 +513,22 @@ impl Geometry {
 /// In a row: the body's nearest offset (above the body, the head: 0; below it, the extras: the end). Between rows: the
 /// end of the row above. Above every row: the first row's start; below every row: the last row's end.
 pub fn point_at(g: &Geometry, pane: Pane, p: Point<Pixels>) -> Option<TextPoint> {
-    // Rows scrolled wholly out of view are not there; a row partly in view is hit only where it is shown.
-    let mut rows: Vec<&RowGeom> = g
+    // Each row as shown ([`RowGeom::visible`]): a row scrolled wholly out of view is not there, and one partly in view
+    // is hit, sorted and compared by its shown part only, never by where it is laid out under something else.
+    let mut rows: Vec<(&RowGeom, Bounds<Pixels>)> = g
         .rows
         .iter()
-        .filter(|r| r.pane == pane && r.clip.is_none_or(|c| c.intersects(&r.row)))
+        .filter(|r| r.pane == pane)
+        .filter_map(|r| Some((r, r.visible()?)))
         .collect();
-    rows.sort_by_key(|r| r.row.top());
-    let first = rows.first()?;
+    rows.sort_by_key(|(_, shown)| shown.top());
+    let &(first, first_shown) = rows.first()?;
     let at = |r: &RowGeom, offset: usize| TextPoint {
         key: r.key.clone(),
         offset,
     };
-    if let Some(r) = rows.iter().find(|r| {
-        p.y >= r.row.top() && p.y < r.row.bottom() && r.clip.is_none_or(|c| c.contains(&p))
+    if let Some((r, _)) = rows.iter().find(|(r, shown)| {
+        p.y >= shown.top() && p.y < shown.bottom() && r.clip.is_none_or(|c| c.contains(&p))
     }) {
         let scroll: Vec<(f32, f32)> = r
             .scrollers
@@ -528,14 +542,14 @@ pub fn point_at(g: &Geometry, pane: Pane, p: Point<Pixels>) -> Option<TextPoint>
                 .offset_at(f32::from(local.x), f32::from(local.y), &scroll),
         ));
     }
-    if p.y < first.row.top() {
+    if p.y < first_shown.top() {
         return Some(at(first, 0));
     }
     let above = rows
         .iter()
         .rev()
-        .find(|r| r.row.bottom() <= p.y)
-        .unwrap_or(first);
+        .find(|(_, shown)| shown.bottom() <= p.y)
+        .map_or(first, |(r, _)| r);
     Some(at(above, above.map.chars))
 }
 
@@ -866,6 +880,24 @@ pub fn pane_point_of(window: &Window, cx: &App, key: &str, offset: usize) -> Opt
         |r| r.key == key && matches!(r.pane, Pane::Thread(_)),
         offset,
     )
+}
+
+/// A row's shown box and its clip ([`pane_row_boxes`]).
+#[cfg(feature = "automation")]
+pub type RowBoxes = (Option<Bounds<Pixels>>, Option<Bounds<Pixels>>);
+
+/// Test seam (automation builds): thread-pane row `key`'s shown box ([`RowGeom::visible`]) and its clip, from the last
+/// frame.
+#[cfg(feature = "automation")]
+pub fn pane_row_boxes(window: &Window, cx: &App, key: &str) -> Option<RowBoxes> {
+    let ui = super::ui::handle(window, cx)?;
+    let g = ui.read(cx).geometry.clone();
+    let g = g.borrow();
+    let r = g
+        .rows
+        .iter()
+        .find(|r| r.key == key && matches!(r.pane, Pane::Thread(_)))?;
+    Some((r.visible(), r.clip))
 }
 
 #[cfg(feature = "automation")]
@@ -1497,6 +1529,36 @@ mod tests {
         // Its shown part, and a row in view, are hit as before.
         assert_eq!(point_at(&g, thread, wp(20.0, 65.0)), Some(pt("half", 2)));
         assert_eq!(point_at(&g, thread, wp(20.0, 105.0)), Some(pt("shown", 2)));
+    }
+
+    #[test]
+    fn point_at_orders_rows_by_what_is_shown_of_them() {
+        let thread = Pane::Thread(MessageId([3; 16]));
+        let b = |top: f32, h: f32| Bounds {
+            origin: point(Pixels::ZERO, Pixels::from(top)),
+            size: size(Pixels::from(200.0_f32), Pixels::from(h)),
+        };
+        // The root's row at 30..60 (its body 40..60) in its box 0..80; a tall reply laid out at 10..200, shown only in the
+        // replies' box from 120: its laid-out top is above the root's.
+        let mut root = geom(thread, "root", 0.0, 30.0);
+        root.clip = Some(b(0.0, 80.0));
+        let mut tall = geom(thread, "tall", 0.0, 10.0);
+        tall.row = b(10.0, 190.0);
+        tall.clip = Some(b(120.0, 280.0));
+        assert_eq!(tall.visible(), Some(b(120.0, 80.0)));
+        let g = Geometry {
+            rows: vec![tall, root],
+            ..Geometry::default()
+        };
+        // Above the root (its author line, the pane's top edge): the root's start, not the reply's.
+        assert_eq!(point_at(&g, thread, wp(20.0, 20.0)), Some(pt("root", 0)));
+        // Between the root's bottom and the replies' box: the end of the root, the row above.
+        assert_eq!(point_at(&g, thread, wp(20.0, 90.0)), Some(pt("root", 5)));
+        // In the reply's shown part: the reply.
+        assert_eq!(
+            point_at(&g, thread, wp(20.0, 150.0)).map(|p| p.key),
+            Some("tall".into())
+        );
     }
 
     #[test]

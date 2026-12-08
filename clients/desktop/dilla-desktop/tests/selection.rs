@@ -1724,18 +1724,61 @@ fn a_press_on_the_root_never_lands_in_a_scrolled_out_reply(cx: &mut TestAppConte
 fn a_drag_over_the_rule_picks_no_scrolled_out_reply(cx: &mut TestAppContext) {
     let vcx = long_pane_at_end(cx);
     let from = pat(vcx, "m1", 0);
-    let end = pat(vcx, "m1", ROOT.chars().count());
-    // Under the root's last line: the root's bottom padding and the rule.
-    let over = point(end.x, end.y + px(24.));
+    // The rule: between the root's box (its clip) and the replies' box.
+    let root_clip = boxes(vcx, "m1").1.expect("the root is clipped by its box");
+    let replies_clip = boxes(vcx, "r24")
+        .1
+        .expect("a reply is clipped by the replies' box");
+    assert!(
+        root_clip.bottom() < replies_clip.top(),
+        "the rule lies between"
+    );
+    let over = point(from.x, (root_clip.bottom() + replies_clip.top()) / 2.);
+    assert!(over.y > root_clip.bottom() && over.y < replies_clip.top());
     down(vcx, from, Modifiers::none(), 1);
     drag_move(vcx, over);
     up(vcx, over, 1);
     let head = sel(vcx).expect("a selection").head;
-    let shown_below = head.key != "m1" && pat(vcx, &head.key, 0).y > over.y;
+    let shown_below = head.key != "m1"
+        && boxes(vcx, &head.key)
+            .0
+            .is_some_and(|shown| shown.top() > over.y);
     assert!(
         head.key == "m1" || shown_below,
-        "the head is the root or a reply in view under the pointer"
+        "the head is the root or a reply shown under the pointer"
     );
+}
+
+/// Thread-pane row `key`'s shown box and its clip.
+fn boxes(vcx: &mut VisualTestContext, key: &str) -> selection::RowBoxes {
+    vcx.update(|window, cx| selection::pane_row_boxes(window, cx, key))
+        .unwrap_or_else(|| panic!("pane row {key} is recorded"))
+}
+
+#[gpui::test]
+fn a_drag_up_from_the_roots_middle_stays_in_the_root(cx: &mut TestAppContext) {
+    let vcx = long_pane_at_end(cx);
+    let from = pat(vcx, "m1", 30);
+    let pane = probed(vcx, "thread-pane-box");
+    let start = pat(vcx, "m1", 0);
+    // Up over the root's author line, then to the pane's top edge (the head bar: the drag clamps into the area).
+    for over in [
+        point(start.x, start.y - px(16.)),
+        point(start.x, pane.top() + px(4.)),
+    ] {
+        down(vcx, from, Modifiers::none(), 1);
+        drag_move(vcx, over);
+        up(vcx, over, 1);
+        let s = sel(vcx).expect("a selection");
+        assert_eq!(
+            (s.anchor.key.as_str(), s.head.key.as_str()),
+            ("m1", "m1"),
+            "both ends in the root"
+        );
+        copy(vcx);
+        let copied = clipboard(vcx).expect("copied");
+        assert!(ROOT.starts_with(&copied), "a prefix of the root: {copied}");
+    }
 }
 
 #[gpui::test]
