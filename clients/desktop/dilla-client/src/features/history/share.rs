@@ -41,8 +41,9 @@ use crate::features::roles::{perm, viewer_channel_bits};
 use crate::features::server_admin::history_depth_of;
 use crate::gateway::frames::{HistoryWantedFrame, Value};
 use crate::http::routes::{self as r, NoBody, Raw};
-use crate::state::dms::{OptIn, decode_opt_ins};
-use crate::state::{ChannelId, hex};
+use crate::state::dms::{OptIn, decode_opt_ins, queued_opt_in};
+use crate::state::messages::decode_outbox;
+use crate::state::{ChannelId, UserId, hex};
 use crate::sync::api::with_core;
 use crate::sync::requests::random_idem;
 use crate::sync::value::{Rows, at_least, bin16, uint};
@@ -605,7 +606,8 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
     if !reached(&engine, g, w.join_epoch).await {
         return Outcome::EpochBehind;
     }
-    // Check 5 again, the last step before the type 7 is queued: a member who withdrew stops a share not yet sent.
+    // Check 5 again, the last step before the type 7 is queued: a member who withdrew stops a share not yet sent, this
+    // account's withdrawal included while it still waits in the outbox.
     if dm {
         let Ok(again) = read_facts(inner, g, w, true).await else {
             return Outcome::OptInWithdrawn;
@@ -733,26 +735,35 @@ struct FactsRead {
 /// read: the caller fails closed.
 async fn read_facts(inner: &Inner, g: [u8; 16], w: &Wanted, dm: bool) -> Result<FactsRead, ()> {
     let (joiner, device, epoch) = (w.joiner_user, w.joiner_device, w.join_epoch);
-    let (list, trust, opt_ins, leaves, joined) = with_core(inner.engine().core(), move |c| {
-        (
-            c.trusted_device_list(&joiner),
-            c.trust_state(),
-            dm.then(|| c.history_opt_ins(&g)),
-            dm.then(|| c.pending_leaves()),
-            dm.then(|| c.history_joined_at(&g, &joiner, &device, epoch)),
-        )
-    })
-    .await;
+    // A DM's opt-ins and this device's outbox are read in one core call: the instance storing a queued type 8 moves it
+    // from the outbox to the opt-ins in one write, so the two reads never miss it between them.
+    let (list, trust, opt_ins, outbox, leaves, joined) =
+        with_core(inner.engine().core(), move |c| {
+            (
+                c.trusted_device_list(&joiner),
+                c.trust_state(),
+                dm.then(|| c.history_opt_ins(&g)),
+                dm.then(|| c.outbox(&g)),
+                dm.then(|| c.pending_leaves()),
+                dm.then(|| c.history_joined_at(&g, &joiner, &device, epoch)),
+            )
+        })
+        .await;
     let joiner_new = match joined {
         Some(raw) => joined_new(&raw.map_err(|_| ())?)?,
         None => false,
     };
     let list = list.map_err(|_| ())?;
     let trust = trust_row(&trust.map_err(|_| ())?, &joiner)?;
-    let opt_ins = match opt_ins {
+    let mut opt_ins = match opt_ins {
         Some(raw) => decode_opt_ins(&raw.map_err(|_| ())?).map_err(|_| ())?,
         None => Vec::new(),
     };
+    if let Some(raw) = outbox {
+        let outbox = decode_outbox(&raw.map_err(|_| ())?).map_err(|_| ())?;
+        let own = inner.snapshot().account.user_id.ok_or(())?;
+        withdraw_queued(&mut opt_ins, own, queued_opt_in(&outbox));
+    }
     let leaves = match leaves {
         Some(raw) => leaf_users(&raw.map_err(|_| ())?, &g)?,
         None => Vec::new(),
@@ -764,6 +775,17 @@ async fn read_facts(inner: &Inner, g: [u8; 16], w: &Wanted, dm: bool) -> Result<
         leaf_users: leaves,
         joiner_new,
     })
+}
+
+/// This account's opt-in as the DM's switch shows it: a withdrawal this device queued and the instance has not stored
+/// yet turns it off, as the person pressed it ([`queued_opt_in`]). A queued "on" turns nothing on: the opt-ins the
+/// core read stand until the instance stored it.
+fn withdraw_queued(opt_ins: &mut [OptIn], own: UserId, queued: Option<bool>) {
+    if queued == Some(false) {
+        for o in opt_ins.iter_mut().filter(|o| o.user == own) {
+            o.on = false;
+        }
+    }
 }
 
 /// The core's `history_joined_at` answer `[added_at_epoch, held_before, joined_after]`: the joiner is new only on
@@ -1399,5 +1421,41 @@ mod tests {
         let read = parts(&e.into_vec()).expect("parts");
         assert_eq!(read, vec![(vec![0; 20], [1; 32]), (vec![1; 20], [2; 32])]);
         assert!(parts(&Value::Uint(1).encode()).is_none());
+    }
+
+    /// A withdrawal this device queued turns its own opt-in off for the sharer, as the switch shows it; a queued "on"
+    /// turns nothing on, and nobody else's row changes.
+    #[test]
+    fn a_queued_withdrawal_reads_as_off() {
+        let (me, other) = ([1; 16], [2; 16]);
+        let rows = |me_on: bool| {
+            vec![
+                OptIn {
+                    user: UserId(me),
+                    on: me_on,
+                    seq: 3,
+                },
+                OptIn {
+                    user: UserId(other),
+                    on: true,
+                    seq: 4,
+                },
+            ]
+        };
+        let required: BTreeSet<[u8; 16]> = [me, other].into();
+        let mut r = rows(true);
+        withdraw_queued(&mut r, UserId(me), None);
+        assert!(all_opted_in(&required, &r), "nothing queued");
+        withdraw_queued(&mut r, UserId(me), Some(true));
+        assert!(all_opted_in(&required, &r), "a queued on");
+        withdraw_queued(&mut r, UserId(me), Some(false));
+        assert!(!all_opted_in(&required, &r), "a queued withdrawal");
+        assert!(r[1].on, "the other member's row stands");
+        let mut off = rows(false);
+        withdraw_queued(&mut off, UserId(me), Some(true));
+        assert!(
+            !all_opted_in(&required, &off),
+            "a queued on is not stored yet"
+        );
     }
 }

@@ -26,7 +26,7 @@ use crate::seams::{Gateway, InstanceConfig, Keychain};
 use crate::state::channels::{
     channel_group, channel_group_state, decode_channels, decode_communities,
 };
-use crate::state::dms::decode_opt_ins;
+use crate::state::dms::{decode_opt_ins, queued_opt_in};
 use crate::state::members::decode_members;
 use crate::state::messages::{TimelineItemState, TimelineUnavailable};
 use crate::state::messages::{build_timeline, decode_outbox, decode_timeline};
@@ -3122,15 +3122,12 @@ impl Publisher {
                     Some(Ok(mut rows)) => {
                         // A type 8 this device queued and has not sent yet is what its switch shows meanwhile, so a
                         // second press never repeats the first one's envelope.
-                        let queued =
-                            outbox
-                                .and_then(|raw| decode_outbox(&raw).ok())
-                                .and_then(|o| {
-                                    o.into_iter().rev().find(|r| r.kind == 8 && r.state != 2)
-                                });
-                        if let Some(queued) = queued {
+                        // The sharer reads the same fact before it queues a type 7 (`history::share::read_facts`).
+                        let queued = outbox
+                            .and_then(|raw| decode_outbox(&raw).ok())
+                            .and_then(|o| queued_opt_in(&o));
+                        if let Some(on) = queued {
                             let user = crate::state::UserId(self.own_user);
-                            let on = queued.body == "on";
                             match rows.iter_mut().find(|r| r.user == user) {
                                 Some(r) => r.on = on,
                                 None => rows.push(crate::state::dms::OptIn { user, on, seq: 0 }),
