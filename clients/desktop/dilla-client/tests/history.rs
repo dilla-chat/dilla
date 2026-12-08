@@ -806,6 +806,103 @@ async fn a_withdrawn_opt_in_stops_an_unsent_share() {
     );
 }
 
+/// `[(type, state, error)]` of every row in `group`'s outbox on `client`'s device.
+async fn outbox_rows(client: &Client, group: [u8; 16]) -> Vec<(u64, u64, String)> {
+    let core = client.core_handle();
+    tokio::task::spawn_blocking(move || {
+        let core = core.lock().unwrap();
+        let v = Cbor::decode(&core.outbox(&group).unwrap()).unwrap();
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let a = r.as_array().unwrap();
+                (
+                    a[5].as_uint().unwrap(),
+                    a[1].as_uint().unwrap(),
+                    a[2].as_text().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    })
+    .await
+    .unwrap()
+}
+
+/// R1: the type 7 is queued and a drain already picked it (held before it seals it) when the sharer withdraws its
+/// opt-in. The "off" fails the queued share in the same core call, so the drain never sends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_withdrawal_fails_a_queued_unsent_share() {
+    let g = group_dm("t25-queued", true).await;
+    let (a, e, dm, pa) = (&g.a, &g.e, g.dm, &g.pa);
+    let before = a.history().hold_before_send();
+    add_eir(&g).await;
+    if tokio::time::timeout(WAIT, before.reached()).await.is_err() {
+        let open = a
+            .history()
+            .socket_request("GET", "/v1/history/requests".into(), None)
+            .await
+            .unwrap()
+            .unwrap();
+        panic!(
+            "the share never reached the hold: {:?}; open list {} {}",
+            shares(a),
+            open.0,
+            hex(&open.1)
+        );
+    }
+    let group = group_of(a, dm).await;
+    let mut drain = dilla_client::client::read_faults::hold_drain(pa.device_id, group);
+    before.release();
+    tokio::time::timeout(WAIT, drain.engaged())
+        .await
+        .expect("a drain picked the type 7");
+    let queued: Vec<_> = outbox_rows(a, group)
+        .await
+        .into_iter()
+        .filter(|r| r.0 == 7)
+        .collect();
+    assert_eq!(queued.len(), 1, "{queued:?}");
+    assert_eq!(queued[0].1, 0, "the type 7 is queued, not in flight");
+
+    a.dms()
+        .set_history_opt_in(dm, false)
+        .await
+        .unwrap()
+        .expect("opted out");
+    let shares_left: Vec<_> = outbox_rows(a, group)
+        .await
+        .into_iter()
+        .filter(|r| r.0 == 7)
+        .collect();
+    assert!(
+        shares_left.iter().all(|r| r.1 == 2 && r.2 == "withdrawn"),
+        "the queued type 7 failed as withdrawn (or was discarded): {shares_left:?}"
+    );
+
+    drop(drain);
+    let counts = outcome(a, "OPT_IN_WITHDRAWN").await;
+    assert_eq!(
+        counts,
+        BTreeMap::from([("OPT_IN_WITHDRAWN".to_owned(), 1)]),
+        "nothing was sent"
+    );
+    a.dms()
+        .send_text(dm, "after the withdrawal".into())
+        .await
+        .unwrap()
+        .expect("the DM post");
+    wait_for(e, WAIT, "the post after the withdrawal", |s| {
+        shows(s, dm, "after the withdrawal")
+    })
+    .await;
+    assert!(
+        offers(e, dm).await.is_empty(),
+        "no type 7 reached the newcomer"
+    );
+}
+
 /// A plain member holds the channel's history too, but no `share_history`: the owner's device answers, and the member's
 /// never looks at the request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

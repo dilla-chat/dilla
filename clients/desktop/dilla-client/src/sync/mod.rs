@@ -64,6 +64,29 @@ use value::{DecodeError, Rows, arr, bin16, opt, u53, uint};
 type BoxFut<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 type Gid = [u8; 16];
 
+/// The outbox error of a type 7 (history share) failed because this account withdrew its DM history opt-in
+/// ([`fail_queued_shares`]): the sharer counts it as a withdrawal, not a failed send.
+pub(crate) const SHARE_WITHDRAWN: &str = "withdrawn";
+
+/// Fails every type 7 (history share) of `g` still queued (state 0) on this device, with [`SHARE_WITHDRAWN`].
+///
+/// It runs in the core call that queues the opt-in "off", under the prepare gate ([`Engine::send_opt_out`]), so no
+/// type 7 is written between the two: the sharer's last check (`queue_history`, under the same gate) reads the "off".
+/// A drain that already picked the row is refused by `send_encrypt` (`E_CORE_STATE`), because the row is no longer
+/// queued, so it never leaves the device. A row in flight (state 1) cannot be recalled: the instance may already hold
+/// it, so it is left alone, and that share completes or fails on its own. A failed row whose sharer is gone (the app
+/// restarted between the queue and the withdrawal) stays failed and unsent: a type 7 has no timeline item.
+fn fail_queued_shares(c: &mut dilla_core::client::ClientCore, g: &Gid) -> Result<(), CoreError> {
+    let rows = crate::state::messages::decode_outbox(&c.outbox(g)?).map_err(|_| CoreError {
+        code: "E_CORE_STORAGE",
+        detail: "outbox".to_owned(),
+    })?;
+    for row in rows.iter().filter(|r| r.kind == 7 && r.state == 0) {
+        c.send_fail(&row.msg_id, SHARE_WITHDRAWN)?;
+    }
+    Ok(())
+}
+
 /// engine.ts `SYNC`.
 pub const COMMIT_RETRY_MAX: u32 = 5;
 pub const COMMIT_JITTER_MS: u64 = 400;
@@ -2254,12 +2277,35 @@ impl Engine {
         g: Gid,
         request: zeroize::Zeroizing<Vec<u8>>,
     ) -> Result<Gid, SyncError> {
-        match self.send_prepared(g, request.clone()).await {
+        self.send_retrying(g, request, false).await
+    }
+
+    /// [`Engine::send_with_trust_retry`] for a history opt-in "off" (type 8): the same core call that queues it first
+    /// fails every share of `g` still queued on this device ([`fail_queued_shares`]). The leaf-verdict retry withdraws
+    /// again, which changes nothing the first pass did.
+    pub(crate) async fn send_opt_out(
+        self: &Arc<Self>,
+        g: Gid,
+        request: zeroize::Zeroizing<Vec<u8>>,
+    ) -> Result<Gid, SyncError> {
+        self.send_retrying(g, request, true).await
+    }
+
+    async fn send_retrying(
+        self: &Arc<Self>,
+        g: Gid,
+        request: zeroize::Zeroizing<Vec<u8>>,
+        withdraw_shares: bool,
+    ) -> Result<Gid, SyncError> {
+        match self
+            .send_prepared(g, request.clone(), withdraw_shares)
+            .await
+        {
             Err(SyncError::Core(e)) if LEAF_VERDICTS.contains(&e.code) => {
                 self.trust_retries
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 self.refresh_group_trust(g).await;
-                self.send_prepared(g, request).await
+                self.send_prepared(g, request, withdraw_shares).await
             }
             other => other,
         }
@@ -2313,11 +2359,13 @@ impl Engine {
         Ok(msg)
     }
 
-    /// send.ts `sendRequest`'s queueing: the core's refusal is answered at once and nothing else runs.
+    /// send.ts `sendRequest`'s queueing: the core's refusal is answered at once and nothing else runs. With
+    /// `withdraw_shares`, the queued shares of `g` are failed first, in the same core call ([`fail_queued_shares`]).
     async fn send_prepared(
         self: &Arc<Self>,
         g: Gid,
         request: zeroize::Zeroizing<Vec<u8>>,
+        withdraw_shares: bool,
     ) -> Result<Gid, SyncError> {
         if self.stopped() {
             return Err(SyncError::Stopped);
@@ -2325,6 +2373,9 @@ impl Engine {
         let now = now_s();
         let msg = self
             .queue_prepared(with_core(&self.core, move |c| {
+                if withdraw_shares {
+                    fail_queued_shares(c, &g)?;
+                }
                 c.send_prepare(&g, &request, now)
             }))
             .await?;
@@ -2561,6 +2612,14 @@ impl Engine {
         let reframe = (g, msg);
         if self.st().trust_retried.get(&reframe) == Some(&true) {
             return;
+        }
+        // The gate is not held here: a held drain never blocks a send being queued.
+        #[cfg(feature = "testing")]
+        {
+            let device = self.st().ready.as_ref().map(|r| r.device_id);
+            if let Some(device) = device {
+                crate::client::read_faults::drain(device, g).await;
+            }
         }
         let sealed = with_core(&self.core, move |c| c.send_encrypt(&msg)).await;
         let body = match sealed {

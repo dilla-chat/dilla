@@ -250,6 +250,8 @@ impl Dms {
     /// Part C wave 4: says this account shares (`on`) or no longer shares the DM's history with people added later,
     /// as exactly one type-8 envelope queued in the DM's group (opening it first). It is never shown in the timeline;
     /// the DM's switch reads the core's opt-ins again as the group changes ([`crate::state::dms::DmState::opt_ins`]).
+    /// An "off" also fails this device's queued, unsent history shares of the group, in the same core call, so none
+    /// leaves the device after it (a share already in flight cannot be recalled).
     pub fn set_history_opt_in(
         &self,
         channel: ChannelId,
@@ -258,10 +260,12 @@ impl Dms {
         let inner = self.inner.clone();
         self.inner.spawn_send(async move {
             let g = open_group(&inner, channel).await?;
-            let msg = inner
-                .engine()
-                .send_with_trust_retry(g, zeroize::Zeroizing::new(opt_in_request(on)))
-                .await?;
+            let request = zeroize::Zeroizing::new(opt_in_request(on));
+            let msg = if on {
+                inner.engine().send_with_trust_retry(g, request).await?
+            } else {
+                inner.engine().send_opt_out(g, request).await?
+            };
             Ok(MessageId(msg))
         })
     }
