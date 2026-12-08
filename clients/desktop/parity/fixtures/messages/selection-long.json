@@ -1,0 +1,479 @@
+{
+  "name": "messages/selection-long",
+  "window": [
+    1280,
+    800
+  ],
+  "viewer": "mira",
+  "route": "/c/{midgard}/{midgard/general}",
+  "clock": 1794473660,
+  "world": {
+    "people": [
+      {
+        "id": "ada",
+        "display": "Ada"
+      },
+      {
+        "id": "mira",
+        "display": "Mira"
+      },
+      {
+        "id": "bjorn",
+        "display": "Björn"
+      }
+    ],
+    "servers": [
+      {
+        "id": "midgard",
+        "name": "Midgard Crew",
+        "owner": "ada",
+        "members": [
+          "ada",
+          "mira",
+          "bjorn"
+        ],
+        "channels": [
+          {
+            "id": "general",
+            "kind": "text",
+            "name": "general"
+          },
+          {
+            "id": "afk",
+            "kind": "voice",
+            "name": "AFK",
+            "system": true,
+            "position": 1073741824
+          }
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "key": "l01",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794470060,
+        "body": "line 01"
+      },
+      {
+        "key": "l02",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794470120,
+        "body": "line 02"
+      },
+      {
+        "key": "l03",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794470180,
+        "body": "line 03"
+      },
+      {
+        "key": "l04",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794470240,
+        "body": "line 04"
+      },
+      {
+        "key": "l05",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794470300,
+        "body": "line 05"
+      },
+      {
+        "key": "l06",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794470360,
+        "body": "line 06"
+      },
+      {
+        "key": "l07",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794470420,
+        "body": "line 07"
+      },
+      {
+        "key": "l08",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794470480,
+        "body": "line 08"
+      },
+      {
+        "key": "l09",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794470540,
+        "body": "line 09"
+      },
+      {
+        "key": "l10",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794470600,
+        "body": "line 10"
+      },
+      {
+        "key": "l11",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794470660,
+        "body": "line 11"
+      },
+      {
+        "key": "l12",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794470720,
+        "body": "line 12"
+      },
+      {
+        "key": "l13",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794470780,
+        "body": "line 13"
+      },
+      {
+        "key": "l14",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794470840,
+        "body": "line 14"
+      },
+      {
+        "key": "l15",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794470900,
+        "body": "line 15"
+      },
+      {
+        "key": "l16",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794470960,
+        "body": "line 16"
+      },
+      {
+        "key": "l17",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794471020,
+        "body": "line 17"
+      },
+      {
+        "key": "l18",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794471080,
+        "body": "line 18"
+      },
+      {
+        "key": "l19",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794471140,
+        "body": "line 19"
+      },
+      {
+        "key": "l20",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794471200,
+        "body": "line 20"
+      },
+      {
+        "key": "l21",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794471260,
+        "body": "line 21"
+      },
+      {
+        "key": "l22",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794471320,
+        "body": "line 22"
+      },
+      {
+        "key": "l23",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794471380,
+        "body": "line 23"
+      },
+      {
+        "key": "l24",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794471440,
+        "body": "line 24"
+      },
+      {
+        "key": "l25",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794471500,
+        "body": "line 25"
+      },
+      {
+        "key": "l26",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794471560,
+        "body": "line 26"
+      },
+      {
+        "key": "l27",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794471620,
+        "body": "line 27"
+      },
+      {
+        "key": "l28",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794471680,
+        "body": "line 28"
+      },
+      {
+        "key": "l29",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794471740,
+        "body": "line 29"
+      },
+      {
+        "key": "l30",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794471800,
+        "body": "line 30"
+      },
+      {
+        "key": "l31",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794471860,
+        "body": "line 31"
+      },
+      {
+        "key": "l32",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794471920,
+        "body": "line 32"
+      },
+      {
+        "key": "l33",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794471980,
+        "body": "line 33"
+      },
+      {
+        "key": "l34",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794472040,
+        "body": "line 34"
+      },
+      {
+        "key": "l35",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794472100,
+        "body": "line 35"
+      },
+      {
+        "key": "l36",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794472160,
+        "body": "line 36"
+      },
+      {
+        "key": "l37",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794472220,
+        "body": "line 37"
+      },
+      {
+        "key": "l38",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794472280,
+        "body": "line 38"
+      },
+      {
+        "key": "l39",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794472340,
+        "body": "line 39"
+      },
+      {
+        "key": "l40",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794472400,
+        "body": "line 40"
+      },
+      {
+        "key": "l41",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794472460,
+        "body": "line 41"
+      },
+      {
+        "key": "l42",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794472520,
+        "body": "line 42"
+      },
+      {
+        "key": "l43",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794472580,
+        "body": "line 43"
+      },
+      {
+        "key": "l44",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794472640,
+        "body": "line 44"
+      },
+      {
+        "key": "l45",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794472700,
+        "body": "line 45"
+      },
+      {
+        "key": "l46",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794472760,
+        "body": "line 46"
+      },
+      {
+        "key": "l47",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794472820,
+        "body": "line 47"
+      },
+      {
+        "key": "l48",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794472880,
+        "body": "line 48"
+      },
+      {
+        "key": "l49",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794472940,
+        "body": "line 49"
+      },
+      {
+        "key": "l50",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794473000,
+        "body": "line 50"
+      },
+      {
+        "key": "l51",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794473060,
+        "body": "line 51"
+      },
+      {
+        "key": "l52",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794473120,
+        "body": "line 52"
+      },
+      {
+        "key": "l53",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794473180,
+        "body": "line 53"
+      },
+      {
+        "key": "l54",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794473240,
+        "body": "line 54"
+      },
+      {
+        "key": "l55",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794473300,
+        "body": "line 55"
+      },
+      {
+        "key": "l56",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794473360,
+        "body": "line 56"
+      },
+      {
+        "key": "l57",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794473420,
+        "body": "line 57"
+      },
+      {
+        "key": "l58",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794473480,
+        "body": "line 58"
+      },
+      {
+        "key": "l59",
+        "channel": "midgard/general",
+        "sender": "ada",
+        "ts": 1794473540,
+        "body": "line 59"
+      },
+      {
+        "key": "l60",
+        "channel": "midgard/general",
+        "sender": "bjorn",
+        "ts": 1794473600,
+        "body": "line 60"
+      }
+    ]
+  },
+  "steps": [
+    {
+      "do": "settle"
+    }
+  ]
+}

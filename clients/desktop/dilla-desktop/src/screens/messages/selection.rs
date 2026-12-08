@@ -2,10 +2,16 @@
 
 use std::borrow::Cow;
 use std::ops::Range;
+use std::rc::Rc;
 
 use dilla_client::state::{ChannelId, MessageId};
-use gpui::{Bounds, Pixels, point, px, size};
+use gpui::{
+    App, Bounds, DispatchPhase, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollHandle, Styled as _, Window, canvas, point, px, size,
+};
 use unicode_segmentation::UnicodeSegmentation;
+
+use super::ui::MessageUi;
 
 /// A run of glyphs that are text: chars `start..start + len` of the copy text, one `advance` apart from `x`, on a line
 /// box `top..top + height` (body-local px). `scroller`: the index of the scroll box it sits in (T8), `None` in the body.
@@ -315,6 +321,391 @@ impl TextMap {
 /// How far `y` is outside a line box: 0 inside.
 fn gap(top: f32, height: f32, y: f32) -> f32 {
     (top - y).max(y - (top + height)).max(0.0)
+}
+
+/// A drawn row of a pane in the last frame: its key, its row box and body box (window px), its body's copy text and map,
+/// the scroll boxes its runs sit in (T8), and its `RowMemo::body_print`. `Debug` prints counts only.
+pub struct RowGeom {
+    pub pane: Pane,
+    pub key: String,
+    pub row: Bounds<Pixels>,
+    pub body: Bounds<Pixels>,
+    pub map: Rc<TextMap>,
+    pub scrollers: Vec<ScrollHandle>,
+    pub print: u64,
+}
+
+impl std::fmt::Debug for RowGeom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "RowGeom({:?}, {} runs)", self.pane, self.map.runs.len())
+    }
+}
+
+/// One pane's visible box and the scroll its drag autoscrolls (the log's scroll; the thread pane's replies, T11), with
+/// the keys of its selectable rows in order (collapsed rows, the history gap and an open editor left out, Decision D1).
+pub struct PaneGeom {
+    pub pane: Pane,
+    pub bounds: Bounds<Pixels>,
+    pub scroll: ScrollHandle,
+    pub order: Rc<Vec<String>>,
+}
+
+impl std::fmt::Debug for PaneGeom {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PaneGeom({:?}, {} rows)", self.pane, self.order.len())
+    }
+}
+
+/// What the last frame drew of the panes that select text: rows in each pane's order, refilled each frame.
+#[derive(Default)]
+pub struct Geometry {
+    pub panes: Vec<PaneGeom>,
+    pub rows: Vec<RowGeom>,
+}
+
+impl std::fmt::Debug for Geometry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Geometry({} panes, {} rows)",
+            self.panes.len(),
+            self.rows.len()
+        )
+    }
+}
+
+impl Geometry {
+    /// Called once a frame, from the log's `render` (the pane is drawn only beside its channel's log, so the log always
+    /// draws when the pane does): forgets the last frame's panes and rows. A closed pane records nothing again.
+    pub fn begin_frame(&mut self) {
+        self.panes.clear();
+        self.rows.clear();
+    }
+
+    /// The pane's box from the last frame.
+    pub fn pane(&self, pane: Pane) -> Option<&PaneGeom> {
+        self.panes.iter().find(|p| p.pane == pane)
+    }
+
+    /// Row `key` of `pane` from the last frame.
+    pub fn row(&self, pane: Pane, key: &str) -> Option<&RowGeom> {
+        self.rows.iter().find(|r| r.pane == pane && r.key == key)
+    }
+
+    /// Row `key`'s copy text and print (`extend_to`'s row view, R31), from the last frame.
+    pub fn text_of(&self, pane: Pane, key: &str) -> Option<(Cow<'_, str>, u64)> {
+        self.row(pane, key)
+            .map(|r| (Cow::Borrowed(r.map.text.as_str()), r.print))
+    }
+}
+
+/// Decision D5 within `pane` (D11): the text point under window point `p` among `pane`'s rows only; `None` when that pane
+/// drew no row. Rows of other panes are never considered, even under `p`.
+///
+/// In a row: the body's nearest offset (above the body, the head: 0; below it, the extras: the end). Between rows: the
+/// end of the row above. Above every row: the first row's start; below every row: the last row's end.
+pub fn point_at(g: &Geometry, pane: Pane, p: Point<Pixels>) -> Option<TextPoint> {
+    let mut rows: Vec<&RowGeom> = g.rows.iter().filter(|r| r.pane == pane).collect();
+    rows.sort_by_key(|r| r.row.top());
+    let first = rows.first()?;
+    let at = |r: &RowGeom, offset: usize| TextPoint {
+        key: r.key.clone(),
+        offset,
+    };
+    if let Some(r) = rows
+        .iter()
+        .find(|r| p.y >= r.row.top() && p.y < r.row.bottom())
+    {
+        let scroll: Vec<(f32, f32)> = r
+            .scrollers
+            .iter()
+            .map(|s| (-f32::from(s.offset().x), -f32::from(s.offset().y)))
+            .collect();
+        let local = p - r.body.origin;
+        return Some(at(
+            r,
+            r.map
+                .offset_at(f32::from(local.x), f32::from(local.y), &scroll),
+        ));
+    }
+    if p.y < first.row.top() {
+        return Some(at(first, 0));
+    }
+    let above = rows
+        .iter()
+        .rev()
+        .find(|r| r.row.bottom() <= p.y)
+        .unwrap_or(first);
+    Some(at(above, above.map.chars))
+}
+
+/// `p` held inside `bounds` (the last px row and column in): a pointer outside a pane, or over another pane, resolves
+/// to this pane's edge, so a drag only ever selects in its own pane.
+fn clamp_into(bounds: &Bounds<Pixels>, p: Point<Pixels>) -> Point<Pixels> {
+    let inside = |v: Pixels, lo: Pixels, hi: Pixels| v.max(lo).min((hi - px(1.)).max(lo));
+    point(
+        inside(p.x, bounds.left(), bounds.right()),
+        inside(p.y, bounds.top(), bounds.bottom()),
+    )
+}
+
+/// The unit a press of `click_count` selects by (Decision D6): 1 a char, 2 a word, 3 or more a line.
+fn unit_of(click_count: usize) -> Unit {
+    match click_count {
+        0 | 1 => Unit::Char,
+        2 => Unit::Word,
+        _ => Unit::Line,
+    }
+}
+
+/// A left press on a body's text in `pane` of `channel` (R4: the log's body box, and the thread pane's rows in T11). A
+/// plain press starts a selection there, by the unit of its click count, widened to the word or line for a double or
+/// triple press; with Shift and a selection of this pane and channel before the press, it extends that one instead.
+/// The drag that follows is [`drag_tracker`]'s. The press goes on to the row (it still takes the focus).
+pub fn press(
+    ui: &Entity<MessageUi>,
+    pane: Pane,
+    channel: ChannelId,
+    event: &MouseDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    ui.update(cx, |u, _| {
+        let before = u.shift_from.take();
+        let g = u.geometry.clone();
+        let g = g.borrow();
+        let Some(p) = point_at(&g, pane, event.position) else {
+            return;
+        };
+        let Some((text, print)) = g.text_of(pane, &p.key) else {
+            return;
+        };
+        let order = g.pane(pane).map(|p| p.order.clone()).unwrap_or_default();
+        if event.modifiers.shift
+            && let Some(mut s) = before.filter(|s| s.channel == channel && s.pane == pane)
+        {
+            s.extend_to(p, |k| g.text_of(pane, k), &order);
+            s.dragging = true;
+            u.selection = Some(s);
+        } else {
+            let unit = unit_of(event.click_count);
+            let span = match unit {
+                Unit::Char => p.offset..p.offset,
+                Unit::Word => word_at(&text, p.offset),
+                Unit::Line => line_at(&text, p.offset),
+            };
+            u.selection = Some(LogSelection {
+                channel,
+                pane,
+                anchor: TextPoint {
+                    key: p.key.clone(),
+                    offset: span.start,
+                },
+                head: TextPoint {
+                    key: p.key,
+                    offset: span.end,
+                },
+                unit,
+                dragging: true,
+                anchor_span: span,
+                anchor_print: print,
+                head_print: print,
+            });
+        }
+        u.drag_at = None;
+    });
+    window.refresh();
+}
+
+/// The left press's capture on a pane's root (Decision D7): any left press clears the selection before the press
+/// reaches the rows. With Shift held the selection is kept aside for [`press`] to extend.
+pub fn clear_on_press(
+    ui: &Entity<MessageUi>,
+    event: &MouseDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if event.button != MouseButton::Left {
+        return;
+    }
+    let had = ui.update(cx, |u, _| {
+        let s = u.selection.take();
+        let had = s.is_some();
+        u.shift_from = s.filter(|_| event.modifiers.shift);
+        u.drag_at = None;
+        had
+    });
+    if had {
+        window.refresh();
+    }
+}
+
+/// The autoscroll of a drag `d` px past a pane's edge, a frame: a quarter of it, 2 to 24 px.
+fn autoscroll_step(d: f32) -> f32 {
+    (d / 4.0).clamp(2.0, 24.0)
+}
+
+/// Moves the dragging selection's head to window point `at` (held inside its pane), as the last pointer position. The
+/// caller asks for the redraw.
+fn drag_to(ui: &Entity<MessageUi>, at: Point<Pixels>, cx: &mut App) {
+    ui.update(cx, |u, _| {
+        let Some(pane) = u.selection.as_ref().filter(|s| s.dragging).map(|s| s.pane) else {
+            return;
+        };
+        u.drag_at = Some(at);
+        let g = u.geometry.clone();
+        let g = g.borrow();
+        let Some(pg) = g.pane(pane) else {
+            return;
+        };
+        let Some(p) = point_at(&g, pane, clamp_into(&pg.bounds, at)) else {
+            return;
+        };
+        let order = pg.order.clone();
+        if let Some(s) = u.selection.as_mut() {
+            s.extend_to(p, |k| g.text_of(pane, k), &order);
+        }
+    });
+}
+
+/// While the pointer of a drag is past its pane's top or bottom: that pane's scroll moves toward it by
+/// [`autoscroll_step`] and the head is resolved again at the pointer; another frame is asked for while it moves.
+fn autoscroll(ui: &Entity<MessageUi>, window: &mut Window, cx: &mut App) {
+    let (pane, at) = {
+        let u = ui.read(cx);
+        match (u.selection.as_ref().filter(|s| s.dragging), u.drag_at) {
+            (Some(s), Some(at)) => (s.pane, at),
+            _ => return,
+        }
+    };
+    let Some((bounds, scroll)) = ui
+        .read(cx)
+        .geometry
+        .borrow()
+        .pane(pane)
+        .map(|p| (p.bounds, p.scroll.clone()))
+    else {
+        return;
+    };
+    let by = if at.y < bounds.top() {
+        autoscroll_step(f32::from(bounds.top() - at.y))
+    } else if at.y >= bounds.bottom() {
+        -autoscroll_step(f32::from(at.y - bounds.bottom()))
+    } else {
+        return;
+    };
+    let now = scroll.offset();
+    let max = f32::from(scroll.max_offset().y);
+    let y = (f32::from(now.y) + by).clamp(-max, 0.0);
+    if y == f32::from(now.y) {
+        return;
+    }
+    scroll.set_offset(point(now.x, px(y)));
+    ui.update(cx, |u, _| u.drag_scrolled = true);
+    drag_to(ui, at, cx);
+    window.request_animation_frame();
+}
+
+/// The window-level drag listeners, shared by the log and the thread pane (T11): while `ui`'s selection is dragging,
+/// moves extend it through [`point_at`] in its own pane, autoscroll that pane's `PaneGeom.scroll`, and the up ends the
+/// drag. Returned as a `canvas` element for the pane's root to add once. Unlike `div`'s `on_mouse_move` they are not
+/// hover-gated: a drag goes on over the head, a divider, another pane, or outside the window.
+pub fn drag_tracker(ui: &Entity<MessageUi>) -> impl IntoElement {
+    let ui = ui.clone();
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, cx| {
+            if !ui.read(cx).selection.as_ref().is_some_and(|s| s.dragging) {
+                return;
+            }
+            autoscroll(&ui, window, cx);
+            let moves = ui.clone();
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                if e.pressed_button != Some(MouseButton::Left) {
+                    // The up was missed (released outside the window): the drag is over.
+                    end_drag(&moves, window, cx);
+                    return;
+                }
+                drag_to(&moves, e.position, cx);
+                window.refresh();
+            });
+            let ups = ui.clone();
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || e.button != MouseButton::Left {
+                    return;
+                }
+                drag_to(&ups, e.position, cx);
+                end_drag(&ups, window, cx);
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_0()
+}
+
+fn end_drag(ui: &Entity<MessageUi>, window: &mut Window, cx: &mut App) {
+    ui.update(cx, |u, _| {
+        if let Some(s) = u.selection.as_mut() {
+            s.dragging = false;
+        }
+        u.drag_at = None;
+    });
+    window.refresh();
+}
+
+/// Test seam (automation builds): the window point of char `offset` of row `key`, from the last frame: a quarter cell
+/// into the char's glyph (half a line down), or just after the last glyph for the end.
+#[cfg(feature = "automation")]
+pub fn window_point_of(
+    window: &Window,
+    cx: &App,
+    key: &str,
+    offset: usize,
+) -> Option<Point<Pixels>> {
+    let ui = super::ui::handle(window, cx)?;
+    let g = ui.read(cx).geometry.clone();
+    let g = g.borrow();
+    let r = g.rows.iter().find(|r| r.key == key)?;
+    let visible = || r.map.runs.iter().filter(|run| run.advance > 0.0);
+    let (run, x) = match visible().find(|run| (run.start..run.start + run.len).contains(&offset)) {
+        Some(run) => (
+            run,
+            run.x + ((offset - run.start) as f32 + 0.25) * run.advance,
+        ),
+        None => {
+            let run = visible()
+                .filter(|run| run.start + run.len <= offset)
+                .max_by_key(|run| run.start)?;
+            (
+                run,
+                run.x + run.len as f32 * run.advance + 0.25 * run.advance,
+            )
+        }
+    };
+    Some(r.body.origin + point(px(x), px(run.top + run.height / 2.0)))
+}
+
+/// Test seam (automation builds): `pane`'s visible box in the last frame.
+#[cfg(feature = "automation")]
+pub fn pane_bounds(window: &Window, cx: &App, pane: Pane) -> Option<Bounds<Pixels>> {
+    let ui = super::ui::handle(window, cx)?;
+    let g = ui.read(cx).geometry.clone();
+    g.borrow().pane(pane).map(|p| p.bounds)
+}
+
+/// Test seam (automation builds): the keys of the rows the last frame drew, in every pane.
+#[cfg(feature = "automation")]
+pub fn drawn_rows(window: &Window, cx: &App) -> Vec<String> {
+    let Some(ui) = super::ui::handle(window, cx) else {
+        return Vec::new();
+    };
+    let g = ui.read(cx).geometry.clone();
+    g.borrow().rows.iter().map(|r| r.key.clone()).collect()
 }
 
 /// One row of a copy: who wrote it, when, on which day, its copy text and the chars selected in it.
@@ -648,6 +1039,119 @@ mod tests {
         assert!(!s.prints_changed(|k| Some(if k == "a" { 1 } else { 2 })));
         assert!(s.prints_changed(|k| Some(if k == "a" { 1 } else { 9 })));
         assert!(s.prints_changed(|k| (k == "a").then_some(1)));
+    }
+
+    /// A row of `pane` at window (`x`, `y`), 200 wide and 30 high, its body 10px under its top: one line "hello" of
+    /// 10px cells.
+    fn geom(pane: Pane, key: &str, x: f32, y: f32) -> RowGeom {
+        let b = |x: f32, y: f32, w: f32, h: f32| Bounds {
+            origin: point(px(x), px(y)),
+            size: size(px(w), px(h)),
+        };
+        RowGeom {
+            pane,
+            key: key.into(),
+            row: b(x, y, 200.0, 30.0),
+            body: b(x, y + 10.0, 200.0, 20.0),
+            map: Rc::new(TextMap {
+                text: "hello".into(),
+                chars: 5,
+                runs: vec![GlyphRun {
+                    start: 0,
+                    len: 5,
+                    x: 0.0,
+                    top: 0.0,
+                    height: 20.0,
+                    advance: 10.0,
+                    scroller: None,
+                }],
+            }),
+            scrollers: Vec::new(),
+            print: 0,
+        }
+    }
+
+    #[test]
+    fn point_at_only_sees_the_drags_pane() {
+        let thread = Pane::Thread(MessageId([3; 16]));
+        let g = Geometry {
+            panes: Vec::new(),
+            rows: vec![
+                geom(Pane::Log, "log-a", 0.0, 0.0),
+                geom(Pane::Log, "log-b", 0.0, 30.0),
+                geom(thread, "reply", 300.0, 30.0),
+            ],
+        };
+        // Inside the thread row: the log clamps to its own row at that height (the line's end), never the reply.
+        let p = point(px(320.0), px(45.0));
+        assert_eq!(point_at(&g, Pane::Log, p), Some(pt("log-b", 5)));
+        assert_eq!(point_at(&g, thread, p), Some(pt("reply", 2)));
+        // Above the thread pane's only row: its start; below it: its end; no row of a pane: nothing.
+        assert_eq!(
+            point_at(&g, thread, point(px(320.0), px(0.0))),
+            Some(pt("reply", 0))
+        );
+        assert_eq!(
+            point_at(&g, thread, point(px(320.0), px(99.0))),
+            Some(pt("reply", 5))
+        );
+        assert_eq!(point_at(&g, Pane::Thread(MessageId([4; 16])), p), None);
+        // The head above a body is its start; between and below the rows, the end of the row above.
+        assert_eq!(
+            point_at(&g, Pane::Log, point(px(30.0), px(33.0))),
+            Some(pt("log-b", 0))
+        );
+        assert_eq!(
+            point_at(&g, Pane::Log, point(px(30.0), px(70.0))),
+            Some(pt("log-b", 5))
+        );
+        assert_eq!(
+            point_at(&g, Pane::Log, point(px(26.0), px(15.0))),
+            Some(pt("log-a", 3))
+        );
+    }
+
+    #[test]
+    fn begin_frame_forgets_a_closed_panes_rows() {
+        let thread = Pane::Thread(MessageId([3; 16]));
+        let mut g = Geometry::default();
+        g.rows.push(geom(thread, "reply", 300.0, 0.0));
+        g.panes.push(PaneGeom {
+            pane: thread,
+            bounds: Bounds::default(),
+            scroll: ScrollHandle::new(),
+            order: Rc::new(vec!["reply".into()]),
+        });
+        assert!(point_at(&g, thread, point(px(310.0), px(15.0))).is_some());
+        g.begin_frame();
+        // The pane closed: this frame records nothing of it.
+        g.rows.push(geom(Pane::Log, "log-a", 0.0, 0.0));
+        assert!(g.pane(thread).is_none());
+        assert_eq!(point_at(&g, thread, point(px(310.0), px(15.0))), None);
+        assert_eq!(format!("{g:?}"), "Geometry(0 panes, 1 rows)");
+    }
+
+    #[test]
+    fn a_press_unit_follows_the_click_count_and_the_autoscroll_steps_are_bounded() {
+        assert_eq!(unit_of(1), Unit::Char);
+        assert_eq!(unit_of(2), Unit::Word);
+        assert_eq!(unit_of(3), Unit::Line);
+        assert_eq!(unit_of(5), Unit::Line);
+        assert_eq!(autoscroll_step(40.0), 10.0);
+        assert_eq!(autoscroll_step(1.0), 2.0);
+        assert_eq!(autoscroll_step(400.0), 24.0);
+        let b = Bounds {
+            origin: point(px(10.0), px(20.0)),
+            size: size(px(100.0), px(50.0)),
+        };
+        assert_eq!(
+            clamp_into(&b, point(px(500.0), px(90.0))),
+            point(px(109.0), px(69.0))
+        );
+        assert_eq!(
+            clamp_into(&b, point(px(0.0), px(0.0))),
+            point(px(10.0), px(20.0))
+        );
     }
 
     #[test]

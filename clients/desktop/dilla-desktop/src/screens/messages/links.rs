@@ -584,6 +584,18 @@ impl Acts {
             .debug_selector(move || selector.clone())
             .a11y(Role::Button, label.to_owned())
             .cursor_pointer()
+            // The press is the button's, as a link's is: the body under it starts no selection (Task 5). The button still
+            // takes the focus as GPUI gives it on a press (its own focus listener runs after this one, so it is given here).
+            .on_mouse_down(MouseButton::Left, {
+                let focus = self.copy_handles.get(card).cloned();
+                move |_, window, cx| {
+                    if let Some(focus) = &focus {
+                        window.focus(focus, cx);
+                        window.prevent_default();
+                    }
+                    cx.stop_propagation();
+                }
+            })
             // The pointer's click; Enter and Space are the key handler's (one copy a press).
             .on_click(move |e: &gpui::ClickEvent, window, cx| {
                 if e.is_keyboard() {

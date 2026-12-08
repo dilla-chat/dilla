@@ -8,8 +8,9 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{Bounds, Modifiers, Pixels, TestAppContext, VisualTestContext};
+use gpui::{Bounds, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, px};
 
+use dilla_desktop::screens::messages::selection::{self, LogSelection, Pane, Unit};
 use dilla_desktop::screens::messages::ui;
 
 fn fixture(name: &str) -> PathBuf {
@@ -161,4 +162,372 @@ fn a_copy_key_after_a_click_does_not_bring_the_ring_back(cx: &mut TestAppContext
     vcx.run_until_parked();
     assert_eq!(focused_row(vcx).as_deref(), Some("s1"));
     assert_eq!(ringed(vcx), None, "Ctrl+C is not navigation");
+}
+
+// Task 5: pointer selection in the log.
+
+/// The window point of char `offset` of row `key`, from the last frame.
+fn at(vcx: &mut VisualTestContext, key: &str, offset: usize) -> gpui::Point<Pixels> {
+    vcx.update(|window, cx| selection::window_point_of(window, cx, key, offset))
+        .expect("the row is drawn")
+}
+
+/// The window's selection.
+fn sel(vcx: &mut VisualTestContext) -> Option<LogSelection> {
+    vcx.update(|window, cx| ui::handle(window, cx).and_then(|ui| ui.read(cx).selection.clone()))
+}
+
+fn keys(order: &[&str]) -> Vec<String> {
+    order.iter().map(|k| (*k).to_owned()).collect()
+}
+
+/// The selection's endpoints in the order `order`, as (key, offset).
+fn ends(vcx: &mut VisualTestContext, order: &[&str]) -> ((String, usize), (String, usize)) {
+    let order = keys(order);
+    let s = sel(vcx).expect("a selection");
+    let (a, b) = s.ordered(&order).expect("both ends in the log");
+    ((a.key.clone(), a.offset), (b.key.clone(), b.offset))
+}
+
+const ORDER: [&str; 5] = ["s1", "s2", "s3", "s4", "s5"];
+
+fn down(vcx: &mut VisualTestContext, p: Point<Pixels>, modifiers: Modifiers, clicks: usize) {
+    vcx.simulate_event(gpui::MouseDownEvent {
+        position: p,
+        modifiers,
+        button: MouseButton::Left,
+        click_count: clicks,
+        first_mouse: false,
+    });
+    vcx.run_until_parked();
+}
+
+fn up(vcx: &mut VisualTestContext, p: Point<Pixels>, clicks: usize) {
+    vcx.simulate_event(gpui::MouseUpEvent {
+        position: p,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: clicks,
+    });
+    vcx.run_until_parked();
+}
+
+/// A move with the left button held.
+fn drag_move(vcx: &mut VisualTestContext, p: Point<Pixels>) {
+    vcx.simulate_mouse_move(p, Some(MouseButton::Left), Modifiers::none());
+    vcx.run_until_parked();
+}
+
+fn drag(vcx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
+    down(vcx, from, Modifiers::none(), 1);
+    drag_move(vcx, to);
+    up(vcx, to, 1);
+}
+
+fn clipboard(vcx: &mut VisualTestContext) -> Option<String> {
+    vcx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()))
+}
+
+fn log_bounds(vcx: &mut VisualTestContext) -> Bounds<Pixels> {
+    vcx.update(|window, cx| selection::pane_bounds(window, cx, Pane::Log))
+        .expect("the log is drawn")
+}
+
+#[gpui::test]
+fn dragging_selects_within_a_message(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s1", 6), at(vcx, "s1", 11));
+    drag(vcx, from, to);
+    assert_eq!(
+        ends(vcx, &ORDER),
+        (("s1".to_owned(), 6), ("s1".to_owned(), 11))
+    );
+    assert!(!sel(vcx).unwrap().dragging, "the up ends the drag");
+}
+
+#[gpui::test]
+fn a_drag_across_two_messages_spans_both(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s1", 6), at(vcx, "s2", 6));
+    drag(vcx, from, to);
+    let s = sel(vcx).expect("a selection");
+    let order = keys(&ORDER);
+    assert_eq!(s.range_in("s1", &order, 21), Some(6..21));
+    assert_eq!(s.range_in("s2", &order, 18), Some(0..6));
+    assert_eq!(s.range_in("s3", &order, 9), None);
+}
+
+#[gpui::test]
+fn a_double_click_selects_a_word(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let p = at(vcx, "s1", 8);
+    down(vcx, p, Modifiers::none(), 1);
+    up(vcx, p, 1);
+    down(vcx, p, Modifiers::none(), 2);
+    up(vcx, p, 2);
+    let s = sel(vcx).expect("a selection");
+    assert_eq!(s.range_in("s1", &keys(&ORDER), 21), Some(6..11));
+    assert_eq!(s.unit, Unit::Word);
+}
+
+#[gpui::test]
+fn a_triple_click_selects_the_line(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let p = at(vcx, "s4", 2);
+    down(vcx, p, Modifiers::none(), 3);
+    up(vcx, p, 3);
+    let s = sel(vcx).expect("a selection");
+    assert_eq!(s.range_in("s4", &keys(&ORDER), 7), Some(0..7), "echo hi");
+    assert_eq!(s.unit, Unit::Line);
+}
+
+#[gpui::test]
+fn shift_click_extends_the_selection(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (first, then) = (at(vcx, "s1", 0), at(vcx, "s2", 6));
+    down(vcx, first, Modifiers::none(), 1);
+    up(vcx, first, 1);
+    down(vcx, then, Modifiers::shift(), 1);
+    up(vcx, then, 1);
+    assert_eq!(
+        ends(vcx, &ORDER),
+        (("s1".to_owned(), 0), ("s2".to_owned(), 6))
+    );
+}
+
+#[gpui::test]
+fn a_link_still_opens_on_a_single_click(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let link = vcx
+        .debug_bounds("message-link-s3-0-0")
+        .expect("the link is drawn");
+    click(vcx, link.center());
+    assert_eq!(vcx.opened_url().as_deref(), Some("https://example.com/a"));
+    assert!(sel(vcx).is_none(), "a link press starts no selection");
+}
+
+#[gpui::test]
+fn a_drag_that_ends_on_a_link_opens_nothing(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let from = at(vcx, "s3", 0);
+    let link = vcx
+        .debug_bounds("message-link-s3-0-0")
+        .expect("the link is drawn")
+        .center();
+    down(vcx, from, Modifiers::none(), 1);
+    drag_move(vcx, link);
+    up(vcx, link, 1);
+    assert_eq!(vcx.opened_url(), None);
+    assert!(!sel(vcx).expect("a selection").is_empty());
+}
+
+#[gpui::test]
+fn the_code_copy_and_the_toolbar_still_act_and_start_no_selection(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let copy = vcx.debug_bounds("code-copy-s4-0").expect("the card's Copy");
+    click(vcx, copy.center());
+    assert_eq!(clipboard(vcx).as_deref(), Some("echo hi"));
+    assert!(sel(vcx).is_none(), "Copy starts no selection");
+    let hover = row_centre(vcx, 1);
+    vcx.simulate_mouse_move(hover, None, Modifiers::none());
+    vcx.run_until_parked();
+    let reply = probed(vcx, "message-action-reply-1");
+    click(vcx, reply.center());
+    assert!(
+        vcx.debug_bounds("reply-bar").is_some(),
+        "the reply bar opens"
+    );
+    assert!(sel(vcx).is_none(), "a toolbar press starts no selection");
+}
+
+#[gpui::test]
+fn a_click_elsewhere_clears_the_selection(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s1", 6), at(vcx, "s1", 11));
+    drag(vcx, from, to);
+    assert!(sel(vcx).is_some());
+    let log = log_bounds(vcx);
+    click(vcx, gpui::point(log.center().x, log.top() + px(8.)));
+    assert!(sel(vcx).is_none());
+}
+
+#[gpui::test]
+fn a_channel_switch_clears_the_selection(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s1", 6), at(vcx, "s1", 11));
+    drag(vcx, from, to);
+    assert!(sel(vcx).is_some());
+    vcx.simulate_keystrokes("alt-down");
+    vcx.run_until_parked();
+    assert!(
+        vcx.update(|window, cx| selection::window_point_of(window, cx, "s1", 0))
+            .is_none(),
+        "on #random"
+    );
+    // The row that held the focus left with its channel: the composer takes it back for the shell's keys.
+    let field = probed(vcx, "composer");
+    click(vcx, field.center());
+    vcx.simulate_keystrokes("alt-up");
+    vcx.run_until_parked();
+    assert!(
+        vcx.update(|window, cx| selection::window_point_of(window, cx, "s1", 0))
+            .is_some(),
+        "back on #general"
+    );
+    assert!(sel(vcx).is_none());
+}
+
+#[gpui::test]
+fn a_selection_alone_writes_no_clipboard(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    assert_eq!(clipboard(vcx), None);
+    let (from, to) = (at(vcx, "s1", 0), at(vcx, "s2", 6));
+    drag(vcx, from, to);
+    assert!(!sel(vcx).unwrap().is_empty());
+    assert_eq!(clipboard(vcx), None);
+}
+
+#[gpui::test]
+fn selecting_keeps_the_rows_accessible_name(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s1", 6), at(vcx, "s1", 11));
+    drag(vcx, from, to);
+    let names: Vec<String> = vcx.update(|window, cx| {
+        window.activate_a11y_for_test();
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window
+            .a11y_tree_update()
+            .expect("a frame with accessibility on")
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == gpui::accesskit::Role::Article)
+            .filter_map(|(_, n)| n.label().map(str::to_owned))
+            .collect()
+    });
+    assert!(
+        !sel(vcx).expect("still selected").is_empty(),
+        "still selected"
+    );
+    assert!(
+        names
+            .iter()
+            .any(|n| n.starts_with("Ada, ") && n.ends_with(": hello brave new world")),
+        "{} article names",
+        names.len()
+    );
+}
+
+#[gpui::test]
+fn a_drag_past_the_bottom_edge_scrolls_and_keeps_earlier_rows_selected(cx: &mut TestAppContext) {
+    let vcx = app_of(cx, "messages/selection-long");
+    let log = log_bounds(vcx);
+    // To the top: the wheel leaves the end.
+    vcx.simulate_mouse_move(log.center(), None, Modifiers::none());
+    vcx.run_until_parked();
+    for _ in 0..20 {
+        vcx.simulate_event(gpui::ScrollEvent {
+            position: log.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(300.))),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+    }
+    let first = at(vcx, "l01", 0);
+    down(vcx, first, Modifiers::none(), 1);
+    let below = gpui::point(log.center().x, log.bottom() + px(40.));
+    drag_move(vcx, below);
+    // Ruling R13: frames until the last row is drawn in view, bounded by the log's rows. Each frame scrolls 10px here
+    // (40px / 4) and a one-line row is under 80px, so eight frames a row scroll past all of them.
+    let rows = 60;
+    let mut frames = 0;
+    let in_view = |vcx: &mut VisualTestContext| {
+        vcx.update(|window, cx| selection::window_point_of(window, cx, "l60", 0))
+            .is_some_and(|p| p.y < log.bottom())
+    };
+    while !in_view(vcx) {
+        assert!(
+            frames < rows * 8,
+            "the drag scrolled the last row into view"
+        );
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(16));
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        vcx.run_until_parked();
+        frames += 1;
+    }
+    up(vcx, below, 1);
+    let order: Vec<String> = (1..=60).map(|i| format!("l{i:02}")).collect();
+    let order: Vec<&str> = order.iter().map(String::as_str).collect();
+    assert_eq!(
+        ends(vcx, &order),
+        (("l01".to_owned(), 0), ("l60".to_owned(), 7))
+    );
+    // Line 01 took the focus on the press, and the focused (active) row is always drawn; line 02 is the earliest row
+    // that left the drawn window, and the selection still covers it whole.
+    let drawn = vcx.update(|window, cx| selection::drawn_rows(window, cx));
+    assert!(
+        !drawn.iter().any(|k| k == "l02"),
+        "line 02 scrolled out of the drawn rows"
+    );
+    let order: Vec<String> = order.iter().map(|k| (*k).to_owned()).collect();
+    assert_eq!(
+        sel(vcx).expect("a selection").range_in("l02", &order, 7),
+        Some(0..7)
+    );
+}
+
+/// Ruling R12: opening the editor on a row that holds an endpoint clears the selection.
+#[gpui::test]
+fn an_edit_of_a_selected_row_clears_the_selection(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s4", 0), at(vcx, "s4", 4));
+    drag(vcx, from, to);
+    assert!(sel(vcx).is_some());
+    vcx.update(|window, cx| {
+        let ui = ui::handle(window, cx).expect("the log");
+        let ctx = ui.read(cx).ctx.clone().expect("drawn");
+        let channel = ctx.channel.expect("a channel");
+        let item = ctx.state.timelines[&channel]
+            .items
+            .iter()
+            .find(|i| i.key == "s4")
+            .cloned()
+            .expect("s4");
+        ui.update(cx, |u, cx| u.begin_edit(&ctx, &item, window, cx));
+    });
+    vcx.run_until_parked();
+    assert!(sel(vcx).is_none());
+}
+
+/// Ruling R12: asking to delete a row that holds an endpoint clears the selection; another row's delete keeps it.
+#[gpui::test]
+fn a_delete_of_a_selected_row_clears_the_selection(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s1", 0), at(vcx, "s1", 4));
+    drag(vcx, from, to);
+    let ask = |vcx: &mut VisualTestContext, key: &str| {
+        vcx.update(|window, cx| {
+            let ui = ui::handle(window, cx).expect("the log");
+            let ctx = ui.read(cx).ctx.clone().expect("drawn");
+            let channel = ctx.channel.expect("a channel");
+            let msg = ctx.state.timelines[&channel]
+                .items
+                .iter()
+                .find(|i| i.key == key)
+                .and_then(|i| i.msg_id)
+                .expect("a message");
+            ui.update(cx, |u, cx| {
+                u.ask_delete(channel, msg, cx);
+                u.cancel_delete(cx);
+            });
+        });
+        vcx.run_until_parked();
+    };
+    ask(vcx, "s2");
+    assert!(sel(vcx).is_some(), "another row's delete keeps it");
+    ask(vcx, "s1");
+    assert!(sel(vcx).is_none());
 }

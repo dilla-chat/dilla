@@ -39,6 +39,11 @@
             "name": "general"
           },
           {
+            "id": "random",
+            "kind": "text",
+            "name": "random"
+          },
+          {
             "id": "afk",
             "kind": "voice",
             "name": "AFK",
