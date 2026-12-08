@@ -483,7 +483,8 @@ history". Nothing is shared with a person added later unless every person alread
 
 A person you have never compared safety numbers with still receives history, but a person whose safety number has
 changed, or is still waiting to be accepted, does not
-([Contacts and safety numbers](#contacts-and-safety-numbers)).
+([Contacts and safety numbers](#contacts-and-safety-numbers)). Turning your switch off also cancels a share your device
+has prepared but not sent yet; a share already on its way cannot be called back.
 
 ### A channel you cannot post in
 

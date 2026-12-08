@@ -19,3 +19,9 @@ runner = "wasm-bindgen-test-runner"
 # app would stop in dyld on macOS 13. Ignored on every other target. desktop-gpui.yml checks the built binary.
 [env]
 MACOSX_DEPLOYMENT_TARGET = "13.0"
+# aws-lc-sys 0.47 builds AWS-LC from source unless it auto-detects a system install. On a host with one (Arch's
+# libcrypto-awslc: /usr/lib/aws-lc/libcrypto.so plus unprefixed bindings in /usr/share/rust), it switches to
+# `-lcrypto` with `-L /usr/lib/aws-lc`. Another crate puts `-L /usr/lib` first, so the linker takes OpenSSL's
+# libcrypto, and dilla-media's binaries fail with undefined CBB_init, FIPS_mode and EVP_aead_*. "0" pins the
+# vendored, prefixed build on every host. A value already set in the environment wins.
+AWS_LC_SYS_USE_SYSTEM = "0"

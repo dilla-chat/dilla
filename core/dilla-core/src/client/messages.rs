@@ -2002,8 +2002,8 @@ impl ClientCore {
         self.write(|_, u| {
             u.with_conn(|c| {
                 c.execute(
-                    "INSERT INTO app_outbox(msg_id,group_id,envelope,created,state) \
-                     VALUES(?1,?2,?3,?4,0)",
+                    "INSERT INTO app_outbox(msg_id,group_id,envelope,created,state,queue_seq) \
+                     VALUES(?1,?2,?3,?4,0,(SELECT COALESCE(MAX(queue_seq),0)+1 FROM app_outbox))",
                     params![msg_id.as_slice(), id.as_slice(), bytes, now],
                 )?;
                 Ok(())
@@ -2358,7 +2358,7 @@ impl ClientCore {
                 }
                 let mut s = c.prepare(
                     "SELECT msg_id,state,error,created,envelope FROM app_outbox \
-                     WHERE group_id=?1 ORDER BY created,msg_id",
+                     WHERE group_id=?1 ORDER BY queue_seq,created,msg_id",
                 )?;
                 let it = s.query_map([id.as_slice()], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
@@ -3045,6 +3045,38 @@ mod bot_send_intent_tests {
             .text("persist exactly once")
             .array(0);
         e.into_vec()
+    }
+
+    #[test]
+    fn rows_queued_in_one_second_read_back_in_insertion_order() {
+        let mut core = bot(connection());
+        let queued: Vec<[u8; 16]> = (0..8)
+            .map(|_| {
+                let raw = core
+                    .send_prepare(&GROUP, &request(), 1_800_000_002)
+                    .expect("queued");
+                decode_strict(&raw, |d| {
+                    d.array(1)?;
+                    d.bytes_exact::<16>()
+                })
+                .expect("msg id")
+            })
+            .collect();
+        let raw = core.outbox(&GROUP).expect("outbox");
+        let listed: Vec<[u8; 16]> = decode_strict(&raw, |d| {
+            let n = d.array_len()?;
+            let mut ids = Vec::new();
+            for _ in 0..n {
+                d.array(8)?;
+                ids.push(d.bytes_exact::<16>()?);
+                for _ in 1..8 {
+                    d.skip()?;
+                }
+            }
+            Ok(ids)
+        })
+        .expect("listed");
+        assert_eq!(listed, queued, "insertion order");
     }
 
     fn upload_from_output(output: &[u8]) -> ([u8; 16], Vec<u8>) {

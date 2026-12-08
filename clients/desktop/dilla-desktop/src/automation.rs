@@ -1544,6 +1544,28 @@ fn handle(session: &mut Session, line: &str) -> Option<String> {
                 Err(e) => format!("err {e}"),
             }
         }
+        (Some("own-speaking"), Some(on @ ("on" | "off")), None) => {
+            let on = on == "on";
+            let window = session.window();
+            let done = session
+                .cx
+                .update_window(window, |root, _: &mut Window, cx: &mut App| {
+                    let app = root
+                        .downcast::<crate::app::AppView>()
+                        .map_err(|_| "the window is not the app's".to_owned())?;
+                    let shell = app
+                        .read(cx)
+                        .shell()
+                        .ok_or_else(|| "the window shows no shell".to_owned())?;
+                    shell.update(cx, |shell, cx| shell.simulate_own_speaking(on, cx))
+                });
+            session.frame();
+            match done {
+                Ok(Ok(())) => "ok".to_owned(),
+                Ok(Err(why)) => format!("err {why}"),
+                Err(e) => format!("err {e}"),
+            }
+        }
         (Some("rest"), None, None) => {
             session.rest();
             "ok".to_owned()

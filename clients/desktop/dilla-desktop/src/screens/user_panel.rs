@@ -41,9 +41,6 @@ pub mod css {
     pub const PTT_OUT: f32 = -2.0;
     pub const PTT_PAD_X: f32 = 3.0;
     pub const PTT_LINE: f32 = 16.0;
-    /// `.d-user-panel__avatar[data-speaking]`: 2px of the panel, then 1.5px of `--ok`.
-    pub const RING_GAP: f32 = 2.0;
-    pub const RING: f32 = 1.5;
     /// `.d-user-panel__menu .d-action-menu__popup`: the status menu floats 7px above the block.
     pub const MENU_GAP: f32 = 7.0;
     /// `.dw-panel-error`: padding 4px 8px.
@@ -251,31 +248,9 @@ pub fn ring_lit(model: &PanelModel<'_>) -> bool {
 fn who(model: &PanelModel<'_>) -> impl IntoElement {
     let avatar = Avatar::new("user-panel-avatar", model.name.to_owned())
         .size(AvatarSize::Panel)
+        .speaking(ring_lit(model))
         .presence(dot_of(model.shown));
-    // Push to talk held, or this device speaking: the speaking ring, 2px of the panel and 1.5px of `--ok`.
-    let lit = ring_lit(model);
-    let inner = div()
-        .flex_none()
-        .rounded(radius::AVATAR)
-        .border(Pixels::from(css::RING_GAP))
-        .border_color(if lit {
-            color::BG_2
-        } else {
-            gpui::transparent_black()
-        })
-        .m(Pixels::from(-css::RING_GAP))
-        .child(avatar);
-    let ring = div()
-        .flex_none()
-        .rounded(radius::AVATAR)
-        .border(Pixels::from(css::RING))
-        .border_color(if lit {
-            color::OK
-        } else {
-            gpui::transparent_black()
-        })
-        .m(Pixels::from(-css::RING))
-        .child(inner);
+    // Push to talk held, or this device speaking: the avatar's speaking ring, under its status dot.
     let text_line = status_line(model.shown, model.status_msg, model.in_room);
     let sub = |colour| {
         line(
@@ -317,7 +292,7 @@ fn who(model: &PanelModel<'_>) -> impl IntoElement {
         .flex()
         .items_center()
         .gap(Pixels::from(css::WHO_GAP))
-        .child(ring)
+        .child(avatar)
         .child(
             div()
                 .min_w_0()

@@ -241,13 +241,15 @@ pub enum Item<'a> {
     Channel(&'a Channel),
 }
 
-/// ChannelList.tsx `entriesOf`: the entries in display order. A folded category still shows the children that are the
-/// selected one or that have unread or mentions; the AFK channel is never folded away.
+/// ChannelList.tsx `entriesOf`: the entries in display order. A folded category hides all its channels except the one
+/// being viewed (`selected`; the first one only when it is that one) and those whose row would show an unread count or a
+/// mention (a muted channel's unread is not shown, so it does not count); the AFK channel is never folded away.
 pub fn items<'a>(
     state: &'a AppState,
     community: CommunityId,
     selected: Option<ChannelId>,
     collapsed: &HashSet<String>,
+    settings: &dyn SettingsSource,
 ) -> Vec<Item<'a>> {
     let mut out = Vec::new();
     let mut folded = false;
@@ -260,10 +262,9 @@ pub fn items<'a>(
             continue;
         }
         let in_folded = folded && c.parent_id == parent && !is_afk(state, c);
-        let busy = state
-            .unread
-            .get(&c.id)
-            .is_some_and(|b| b.unread + b.mentions > 0);
+        // What the row would show: a muted channel's unread is hidden (mentions are not), so it cannot hold the row open.
+        let (unread, mentions) = notify::row_counts(state, settings, c.id);
+        let busy = unread + mentions > 0;
         if in_folded && selected != Some(c.id) && !busy {
             continue;
         }
@@ -841,7 +842,7 @@ pub fn render(
             &[("n", &model.in_voice.to_string())],
         )));
     let entries = community.map_or_else(Vec::new, |c| {
-        items(state, c.id, model.selected, model.collapsed)
+        items(state, c.id, model.selected, model.collapsed, model.settings)
     });
     // One tab stop: the selected entry, else the first.
     let handles = focus_handles("channel-list-focus", entries.len(), window, cx);
@@ -966,6 +967,9 @@ mod tests {
         s
     }
 
+    /// No stored notify settings: nothing is muted.
+    const NO_PREFS: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+
     fn names(items: &[Item<'_>]) -> Vec<String> {
         items
             .iter()
@@ -1080,7 +1084,7 @@ mod tests {
     #[test]
     fn afk_is_listed_last_whatever_its_position() {
         let s = world();
-        let list = items(&s, CommunityId([1; 16]), None, &HashSet::new());
+        let list = items(&s, CommunityId([1; 16]), None, &HashSet::new(), &NO_PREFS);
         assert_eq!(
             names(&list),
             ["general", "[raids]", "loot", "harbour", "AFK"]
@@ -1092,9 +1096,9 @@ mod tests {
         let mut s = world();
         let folded: HashSet<String> = [ChannelId([3; 16]).hex()].into();
         let community = CommunityId([1; 16]);
-        let list = items(&s, community, None, &folded);
+        let list = items(&s, community, None, &folded, &NO_PREFS);
         assert_eq!(names(&list), ["general", "[raids-]", "AFK"]);
-        let list = items(&s, community, Some(ChannelId([4; 16])), &folded);
+        let list = items(&s, community, Some(ChannelId([4; 16])), &folded, &NO_PREFS);
         assert_eq!(names(&list), ["general", "[raids-]", "loot", "AFK"]);
         s.unread.insert(
             ChannelId([5; 16]),
@@ -1103,8 +1107,63 @@ mod tests {
                 mentions: 2,
             },
         );
-        let list = items(&s, community, None, &folded);
+        let list = items(&s, community, None, &folded, &NO_PREFS);
         assert_eq!(names(&list), ["general", "[raids-]", "harbour", "AFK"]);
+    }
+
+    /// Jonas, 2026-12-08: "the first text channel in a category is always visible when closing a category". A folded
+    /// category with several text channels hides every one of them while the open channel is outside it, however many
+    /// there are and whichever comes first.
+    #[test]
+    fn a_folded_category_hides_all_its_text_channels_when_the_open_one_is_elsewhere() {
+        let mut s = world();
+        s.channels.push(ch(7, 0, "bank", Some(3), 2));
+        s.channels.push(ch(8, 0, "gear", Some(3), 3));
+        let folded: HashSet<String> = [ChannelId([3; 16]).hex()].into();
+        let community = CommunityId([1; 16]);
+        let general = Some(ChannelId([2; 16]));
+        let list = items(&s, community, general, &folded, &NO_PREFS);
+        assert_eq!(names(&list), ["general", "[raids-]", "AFK"]);
+        // The open channel is inside: only that one stays, not the first.
+        let list = items(&s, community, Some(ChannelId([8; 16])), &folded, &NO_PREFS);
+        assert_eq!(names(&list), ["general", "[raids-]", "gear", "AFK"]);
+        // Unfolded: all of them.
+        let list = items(&s, community, general, &HashSet::new(), &NO_PREFS);
+        assert_eq!(
+            names(&list),
+            [
+                "general", "[raids]", "loot", "harbour", "bank", "gear", "AFK"
+            ]
+        );
+    }
+
+    /// A muted channel shows no unread count (`notify::row_counts`), so its unread must not hold a folded category's row
+    /// open either: a row that stays with nothing on it reads as "the first channel never folds". Mentions still do.
+    #[test]
+    fn a_muted_channels_unread_does_not_keep_it_out_of_a_folded_category() {
+        let mut s = world();
+        let folded: HashSet<String> = [ChannelId([3; 16]).hex()].into();
+        let community = CommunityId([1; 16]);
+        let unread = |s: &mut AppState, unread, mentions| {
+            s.unread
+                .insert(ChannelId([4; 16]), BadgeState { unread, mentions });
+        };
+        unread(&mut s, 5, 0);
+        let mut prefs = std::collections::BTreeMap::<String, String>::new();
+        let list = items(&s, community, None, &folded, &prefs);
+        assert_eq!(names(&list), ["general", "[raids-]", "loot", "AFK"]);
+        prefs.insert(notify::key_channel_mute(ChannelId([4; 16])), "1".into());
+        let list = items(&s, community, None, &folded, &prefs);
+        assert_eq!(names(&list), ["general", "[raids-]", "AFK"]);
+        unread(&mut s, 5, 1);
+        let list = items(&s, community, None, &folded, &prefs);
+        assert_eq!(names(&list), ["general", "[raids-]", "loot", "AFK"]);
+        // A muted server mutes its channels too.
+        prefs.remove(&notify::key_channel_mute(ChannelId([4; 16])));
+        prefs.insert(notify::key_community_mute(community), "1".into());
+        unread(&mut s, 5, 0);
+        let list = items(&s, community, None, &folded, &prefs);
+        assert_eq!(names(&list), ["general", "[raids-]", "AFK"]);
     }
 
     #[test]

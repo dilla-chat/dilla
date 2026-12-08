@@ -20,10 +20,10 @@
 //!
 //! Then, in order: claim, build, `PUT` every part as a history blob, read the group up to the joiner's join epoch, read
 //! the opt-ins again as the last step (5: a withdrawal stops a share not yet sent), queue the type 7, wait until the
-//! instance stored it, and
-//! report the request done. A 429 anywhere (the claim, a part, the type 7) drops the request until the next signal or
-//! ready pass: nothing sleeps and nothing retries. Any failure past the claim leaves the claim to lapse, and a share
-//! whose parts were not all stored never queues a type 7.
+//! instance stored it, and report the request done. A withdrawal also fails a type 7 that is queued but not yet sent
+//! (the "off" fails it in the core call that queues it), and the share counts as withdrawn. A 429 anywhere (the claim,
+//! a part, the type 7) drops the request until the next signal or ready pass: nothing sleeps and nothing retries. Any
+//! failure past the claim leaves the claim to lapse, and a share whose parts were not all stored never queues a type 7.
 //!
 //! Part keys stay in the core's zeroized answer and are never decoded here; errors and diagnostics carry codes only.
 
@@ -665,8 +665,8 @@ async fn finish(
     expires: u64,
     parts_bytes: u64,
 ) -> Outcome {
-    if !stored(inner, sharer, g, msg, expires).await {
-        return Outcome::SendFailed;
+    if let Err(no) = stored(inner, sharer, g, msg, expires).await {
+        return no;
     }
     #[cfg(feature = "testing")]
     sharer.done_hold.wait().await;
@@ -819,9 +819,10 @@ fn opt_ins_now(c: &ClientCore, g: &[u8; 16]) -> Result<Vec<OptIn>, ()> {
 }
 
 /// This account's opt-in is off while any type 8 of this device's outbox says anything but "on", in any state (queued,
-/// in flight or failed) and in any order: the outbox's order is not the order of the presses (rows of one second sort
-/// by a random id), and a failed withdrawal stays the person's word until they retry or discard it. "Off" then "on",
-/// both unsent, blocks a share until the "on" is stored. A queued "on" turns nothing on.
+/// in flight or failed) and in any order: the outbox reads in insertion order (core `queue_seq`; rows from an older
+/// client sort first), but this check stays order-free on purpose, and a failed withdrawal stays the person's word
+/// until they retry or discard it. "Off" then "on", both unsent, blocks a share until the "on" is stored. A queued
+/// "on" turns nothing on.
 fn withdraw_unsent(opt_ins: &mut [OptIn], own: UserId, outbox: &[OutboxRow]) {
     if outbox.iter().any(|r| r.kind == 8 && r.body != "on") {
         for o in opt_ins.iter_mut().filter(|o| o.user == own) {
@@ -1012,9 +1013,16 @@ async fn upload(inner: &Inner, w: &Wanted, built: &[u8]) -> Result<u64, Outcome>
     Ok(bytes)
 }
 
-/// Waits until the type 7 `msg` left `g`'s outbox stored, at most until the claim expires: `false` when it failed or
-/// was not stored in time (a row still queued then is discarded, so it never goes out after the claim lapsed).
-async fn stored(inner: &Inner, sharer: &Sharer, g: [u8; 16], msg: [u8; 16], expires: u64) -> bool {
+/// Waits until the type 7 `msg` left `g`'s outbox stored, at most until the claim expires: `Ok` once it was stored. A
+/// failed row is discarded and answers its [`failed_outcome`]; one not stored in time answers `SendFailed` (a row
+/// still queued then is discarded, so it never goes out after the claim lapsed).
+async fn stored(
+    inner: &Inner,
+    sharer: &Sharer,
+    g: [u8; 16],
+    msg: [u8; 16],
+    expires: u64,
+) -> Result<(), Outcome> {
     let engine = inner.engine();
     let left = expires.saturating_sub(inner.api().server_now_s());
     let deadline = tokio::time::Instant::now() + Duration::from_secs(left).max(STORE_WAIT_FLOOR);
@@ -1023,10 +1031,10 @@ async fn stored(inner: &Inner, sharer: &Sharer, g: [u8; 16], msg: [u8; 16], expi
         tokio::pin!(changed);
         changed.as_mut().enable();
         match engine.outbox(g).await.into_iter().find(|r| r.msg_id == msg) {
-            None => return true,
+            None => return Ok(()),
             Some(row) if row.state == 2 => {
                 let _ = engine.discard_send(msg).await;
-                return false;
+                return Err(failed_outcome(&row));
             }
             Some(_) => {}
         }
@@ -1039,8 +1047,18 @@ async fn stored(inner: &Inner, sharer: &Sharer, g: [u8; 16], msg: [u8; 16], expi
             {
                 let _ = engine.discard_send(msg).await;
             }
-            return false;
+            return Err(Outcome::SendFailed);
         }
+    }
+}
+
+/// A failed type 7: this account's withdrawal failed it while it was queued ([`crate::sync::SHARE_WITHDRAWN`]), else
+/// the send failed.
+fn failed_outcome(row: &OutboxRow) -> Outcome {
+    if row.error == crate::sync::SHARE_WITHDRAWN {
+        Outcome::OptInWithdrawn
+    } else {
+        Outcome::SendFailed
     }
 }
 
@@ -1529,5 +1547,25 @@ mod tests {
             "an unsent on keeps an on"
         );
         assert!(!all_on_with(false, &[on]), "an unsent on is not stored yet");
+    }
+
+    /// R1: a type 7 failed by this account's withdrawal counts as a withdrawal; any other failure as a failed send.
+    #[test]
+    fn a_withdrawn_share_counts_as_a_withdrawal() {
+        let mut row = outbox_row(7, 2, "");
+        row.error = crate::sync::SHARE_WITHDRAWN.to_owned();
+        assert_eq!(failed_outcome(&row), Outcome::OptInWithdrawn);
+        row.error = "E_FORBIDDEN".to_owned();
+        assert_eq!(failed_outcome(&row), Outcome::SendFailed);
+    }
+
+    /// Check 5 fails closed: a store that does not hold the group reads no opt-ins.
+    #[test]
+    fn opt_ins_fail_closed_on_a_store_without_the_group() {
+        let core = ClientCore::open(Arc::new(Mutex::new(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        )))
+        .unwrap();
+        assert!(opt_ins_now(&core, &[7; 16]).is_err());
     }
 }

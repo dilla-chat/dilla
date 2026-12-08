@@ -428,7 +428,7 @@ impl ClientCore {
     /// the group's channel and the entry count (`check_header`, else `E_CORE_INPUT`): every
     /// member of the group receives the part keys. `send_encrypt` uploads the row as class 2 and
     /// `send_confirm` stores it out of sight like any type 7; `send_prepare` still refuses type 7.
-    /// The row is queued after the group's queued rows: its `created` is the newest of theirs.
+    /// The row is queued after the group's queued rows (`queue_seq`); its `created` is the newest of theirs.
     pub fn history_envelope(
         &mut self,
         group_id: &[u8; 16],
@@ -501,9 +501,9 @@ impl ClientCore {
         self.write(|_, u| {
             u.with_conn(|c| {
                 c.execute(
-                    "INSERT INTO app_outbox(msg_id,group_id,envelope,created,state) \
+                    "INSERT INTO app_outbox(msg_id,group_id,envelope,created,state,queue_seq) \
                      VALUES(?1,?2,?3,(SELECT COALESCE(MAX(created),0) FROM app_outbox \
-                     WHERE group_id=?2),0)",
+                     WHERE group_id=?2),0,(SELECT COALESCE(MAX(queue_seq),0)+1 FROM app_outbox))",
                     params![msg_id.as_slice(), group_id.as_slice(), bytes.as_slice()],
                 )?;
                 Ok(())

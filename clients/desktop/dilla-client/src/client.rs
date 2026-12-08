@@ -1540,7 +1540,8 @@ pub mod structure_faults {
 /// Test-only fault injection (feature `testing`): an automatic read waits, after it took the store's head and before it
 /// marks anything, until the test lets it go, so a test can move the focus (or close the thread pane) while a message
 /// that landed is not marked yet (the mention flake of the gpui9 release run). A hold is a guard: dropping it (a test
-/// that panics included) lets every read it held go.
+/// that panics included) lets every read it held go. The hold also covers a drain that picked an outbox row, held before
+/// it seals it, so a test can change the outbox between the pick and the send.
 #[cfg(feature = "testing")]
 pub mod read_faults {
     use std::collections::HashMap;
@@ -1554,6 +1555,7 @@ pub mod read_faults {
         ChannelRefresh,
         ThreadRead,
         CatchUp,
+        Drain,
     }
 
     /// The point, the device, and the channel or the thread root.
@@ -1626,6 +1628,12 @@ pub mod read_faults {
         Hold::new((Point::CatchUp, device, [0; 16]), 0)
     }
 
+    /// Every drain of `group` by `device`'s engine waits once it picked a queued row and before it seals it, until the
+    /// hold is dropped.
+    pub fn hold_drain(device: [u8; 16], group: [u8; 16]) -> Hold {
+        Hold::new((Point::Drain, device, group), 0)
+    }
+
     async fn pass(key: Key, head: u64) {
         let rx = held_map().as_ref().and_then(|m| {
             m.get(&key).filter(|e| head > e.after).map(|e| {
@@ -1645,6 +1653,10 @@ pub mod read_faults {
 
     pub(crate) async fn thread_read(device: [u8; 16], root: [u8; 16], head: u64) {
         pass((Point::ThreadRead, device, root), head).await;
+    }
+
+    pub(crate) async fn drain(device: [u8; 16], group: [u8; 16]) {
+        pass((Point::Drain, device, group), 1).await;
     }
 
     /// Whether `client`'s engine still waits for `channel`'s backlog (the last ready's catch-up of its group); a

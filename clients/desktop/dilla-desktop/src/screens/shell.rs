@@ -296,6 +296,39 @@ impl ShellView {
         Ok(())
     }
 
+    /// Tests (the automation command `own-speaking on|off`): this device is in the voice slice's speaking set, so the user
+    /// panel's avatar draws its speaking ring as while the microphone is heard.
+    #[cfg(feature = "test-hooks")]
+    pub fn simulate_own_speaking(
+        &mut self,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let mut state = (*self.state).clone();
+        // A fixture signs in no device: the call's own participant is this one.
+        let own = state.voice.call.channel.and_then(|c| {
+            state
+                .voice
+                .participants(c)
+                .iter()
+                .find(|p| p.own)
+                .map(|p| p.device_id)
+        });
+        let device = state
+            .account
+            .device_id
+            .or(own)
+            .ok_or_else(|| "this window has no device".to_owned())?;
+        state.account.device_id = Some(device);
+        if on {
+            state.voice.speaking.insert(device);
+        } else {
+            state.voice.speaking.remove(&device);
+        }
+        self.set_state(Arc::new(state), cx);
+        Ok(())
+    }
+
     /// Tests (the automation command `attach <name> <bytes>`): a file of `bytes` bytes joins the open channel's tray as the
     /// pick of a person would in a window with no client: a file over the cap (attachments `ATTACHMENT_CAP`) is refused in the
     /// tray (its card says "Over 25 MB") and raises the toast, as `attachments::ui::attach` does with a client.
