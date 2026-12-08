@@ -145,11 +145,15 @@ impl VoicePrefs {
     }
 }
 
-/// The notices a choice of device answers (a reset one, a lost speaker).
+/// The notices a choice of device answers (a reset one, a lost or switched device).
 pub(crate) fn answered_by(setting: &Setting) -> &'static [AudioNotice] {
     match setting {
-        Setting::Input(_) => &[AudioNotice::InputReset],
-        Setting::Output(_) => &[AudioNotice::OutputReset, AudioNotice::SpeakerLost],
+        Setting::Input(_) => &[AudioNotice::InputReset, AudioNotice::MicSwitched],
+        Setting::Output(_) => &[
+            AudioNotice::OutputReset,
+            AudioNotice::SpeakerLost,
+            AudioNotice::SpeakerSwitched,
+        ],
         _ => &[],
     }
 }

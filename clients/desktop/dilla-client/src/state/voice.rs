@@ -61,7 +61,10 @@ pub struct VoiceCall {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VoiceNotice {
     EnhancedUnavailable,
-    DevicesChanged,
+    /// The microphone went away and System default took over (dilla-media `DevicesChanged(Side::Input)`).
+    MicSwitched,
+    /// The speaker went away and System default took over (`DevicesChanged(Side::Output)`).
+    SpeakerSwitched,
     MicLost,
     /// The OS denies the app the microphone: the call joined listen-only (Package 7, `voice.micDenied`).
     MicDenied,

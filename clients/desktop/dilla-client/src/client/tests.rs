@@ -2238,7 +2238,8 @@ fn a_foreign_saved_speaker_resets_with_its_own_notice() {
 }
 
 /// Picking a device through `VoicePrefs::set` answers its reset notice in the client's state, so it does not return when
-/// Settings reopens; the same for a lost speaker. Other settings answer nothing.
+/// Settings reopens; the same for a lost speaker and for a device that fell back to System default. Other settings
+/// answer nothing.
 #[test]
 fn picking_a_device_answers_its_notice() {
     use crate::features::voice_prefs::Setting;
@@ -2260,16 +2261,29 @@ fn picking_a_device_answers_its_notice() {
         }
         state.voice_prefs.notices.clone()
     };
-    for notice in [InputReset, OutputReset, SpeakerLost, MicLost] {
+    for notice in [
+        InputReset,
+        OutputReset,
+        SpeakerLost,
+        MicLost,
+        MicSwitched,
+        SpeakerSwitched,
+    ] {
         voice.note(notice);
     }
-    assert_eq!(apply(&mut rx).len(), 4);
+    assert_eq!(apply(&mut rx).len(), 6);
     voice
         .set(Setting::Input(Some("pulseaudio:a".into())))
         .unwrap();
-    assert_eq!(apply(&mut rx), [OutputReset, SpeakerLost, MicLost]);
+    assert_eq!(
+        apply(&mut rx),
+        [OutputReset, SpeakerLost, MicLost, SpeakerSwitched]
+    );
     voice.set(Setting::InputVolume(100)).unwrap();
-    assert_eq!(apply(&mut rx), [OutputReset, SpeakerLost, MicLost]);
+    assert_eq!(
+        apply(&mut rx),
+        [OutputReset, SpeakerLost, MicLost, SpeakerSwitched]
+    );
     voice.set(Setting::Output(None)).unwrap();
     assert_eq!(apply(&mut rx), [MicLost]);
 }

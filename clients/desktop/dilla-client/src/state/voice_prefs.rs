@@ -92,6 +92,10 @@ pub enum AudioNotice {
     InputReset,
     /// The saved speaker was chosen under a sound host this build no longer lists: System default is used now.
     OutputReset,
+    /// The microphone went away and System default took over.
+    MicSwitched,
+    /// The speaker went away and System default took over.
+    SpeakerSwitched,
 }
 
 /// Task 19's slice.
