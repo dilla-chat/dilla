@@ -6,9 +6,9 @@
 //! Listing opens no device. [`watch`] polls, because cpal reports no device-change events.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -99,11 +99,13 @@ pub trait AudioHost: Send + Sync + 'static {
 
 /// The system's audio host (cpal's default host).
 pub fn system() -> Arc<dyn AudioHost> {
-    Arc::new(CpalHost {
+    Arc::new_cyclic(|me| CpalHost {
         slot: Mutex::new(Slot {
             conn: None,
             backoff: FIRST_RETRY,
         }),
+        follower: DefaultFollower::default(),
+        me: me.clone(),
     })
 }
 
@@ -187,6 +189,10 @@ pub fn watch_host(host: Arc<dyn AudioHost>, every: Duration) -> DeviceWatch {
 /// the connection died (`pipewire-pulse` restarted), so a list never sticks empty.
 struct CpalHost {
     slot: Mutex<Slot>,
+    /// The streams opened on "System default" through the sound server, moved when the default moves.
+    follower: DefaultFollower,
+    /// For the follower's poller, which must not keep the host alive.
+    me: Weak<CpalHost>,
 }
 
 struct Slot {
@@ -367,6 +373,270 @@ impl Conn {
         }
         Ok(())
     }
+
+    /// This is the sound server's host: its default is resolved when a stream opens, and it takes a fixed buffer.
+    fn pulse(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.server.is_some();
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+}
+
+// ---- "System default" follows the default -------------------------------------------------------
+
+/// A stream's "lost" callback, shared by its own error callback and the [`DefaultFollower`]: whichever comes first
+/// calls it, and the other finds it spent. The lock is taken once, by that first caller only, so the error callback
+/// never waits on it.
+pub(crate) struct LostOnce {
+    spent: AtomicBool,
+    f: Mutex<Option<OnLost>>,
+}
+
+impl LostOnce {
+    fn new(f: OnLost) -> Arc<Self> {
+        Arc::new(Self {
+            spent: AtomicBool::new(false),
+            f: Mutex::new(Some(f)),
+        })
+    }
+
+    /// Calls the callback unless it was called. `first` runs before it, on the call that calls it only.
+    fn fire(&self, first: impl FnOnce()) {
+        if self.spent.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        first();
+        let f = self.f.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(f) = f {
+            f();
+        }
+    }
+}
+
+/// The sound server resolves "the default" to one source or sink when a stream opens, so a stream opened on "System
+/// default" stays where it was when the default moves (ALSA's `default` follows it on its own). The follower reports
+/// such a stream lost when a listed default no longer has the id it opened on; the worker's "lost → open(None)" path
+/// then opens the new default. An explicitly chosen device is never tracked.
+#[derive(Default)]
+pub(crate) struct DefaultFollower {
+    inner: Mutex<Following>,
+}
+
+#[derive(Default)]
+struct Following {
+    streams: Vec<Followed>,
+    /// A poller runs (or is being started) for this follower.
+    polling: bool,
+    #[cfg(test)]
+    tracked: u32,
+}
+
+struct Followed {
+    input: bool,
+    opened: String,
+    /// The stream's generation token: dead once the stream is dropped.
+    alive: Weak<()>,
+    on_change: OnLost,
+}
+
+impl DefaultFollower {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Following> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Registers a stream opened on the default whose id was `opened_default`. Returns the token the stream keeps
+    /// (dropping it deregisters) and whether a poller must be started because none runs.
+    pub(crate) fn track(
+        &self,
+        input: bool,
+        opened_default: String,
+        on_change: OnLost,
+    ) -> (Arc<()>, bool) {
+        let token = Arc::new(());
+        let mut g = self.lock();
+        g.streams.push(Followed {
+            input,
+            opened: opened_default,
+            alive: Arc::downgrade(&token),
+            on_change,
+        });
+        #[cfg(test)]
+        {
+            g.tracked += 1;
+        }
+        let start = !std::mem::replace(&mut g.polling, true);
+        (token, start)
+    }
+
+    /// Calls, once, every live stream's callback whose default moved. A list without a default (a failed listing) or
+    /// from the ALSA fallback says nothing about the sound server's default and moves nothing. The callbacks run after
+    /// the lock is released.
+    pub(crate) fn observe(&self, list: &DeviceList) {
+        if list.fallback {
+            return;
+        }
+        let moved: Vec<Followed> = {
+            let mut g = self.lock();
+            let (moved, kept) = std::mem::take(&mut g.streams)
+                .into_iter()
+                .filter(|s| s.alive.strong_count() > 0)
+                .partition(|s| {
+                    let now = if s.input {
+                        &list.default_input
+                    } else {
+                        &list.default_output
+                    };
+                    now.as_ref().is_some_and(|d| d.id != s.opened)
+                });
+            g.streams = kept;
+            moved
+        };
+        for s in moved {
+            (s.on_change)();
+        }
+    }
+
+    /// Whether the poller goes on: some tracked stream is alive. When none is, the poller is marked stopped in the
+    /// same step, so the next [`track`](Self::track) starts a new one.
+    pub(crate) fn keep_polling(&self) -> bool {
+        let mut g = self.lock();
+        g.streams.retain(|s| s.alive.strong_count() > 0);
+        g.polling = !g.streams.is_empty();
+        g.polling
+    }
+
+    #[cfg(test)]
+    fn tracked(&self) -> u32 {
+        self.lock().tracked
+    }
+}
+
+/// A stream's shared "lost" callback and, when it follows the default, its token and whether to start the poller.
+struct Follow {
+    once: Arc<LostOnce>,
+    token: Option<Arc<()>>,
+    poll: bool,
+}
+
+/// Wraps `on_lost` for a stream about to open, and tracks it when it opens on the sound server's default (`device` is
+/// `None`, `opened_default` the id the default had).
+fn follow(
+    follower: &DefaultFollower,
+    input: bool,
+    device: Option<&DeviceId>,
+    pulse: bool,
+    opened_default: Option<String>,
+    on_lost: OnLost,
+) -> Follow {
+    let once = LostOnce::new(on_lost);
+    match (device, pulse, opened_default) {
+        (None, true, Some(opened)) => {
+            let shared = once.clone();
+            let (token, poll) = follower.track(input, opened, Box::new(move || shared.fire(|| {})));
+            Follow {
+                once,
+                token: Some(token),
+                poll,
+            }
+        }
+        _ => Follow {
+            once,
+            token: None,
+            poll: false,
+        },
+    }
+}
+
+/// How often the poller reads the defaults while a stream follows them: the settings' device list polls as often.
+const FOLLOW_EVERY: Duration = Duration::from_secs(1);
+
+impl CpalHost {
+    /// Lists every [`FOLLOW_EVERY`] while a tracked stream lives (a call runs with no settings screen listing), so the
+    /// follower sees the default move. Holds the host weakly: a dropped host ends it.
+    fn start_following(&self) {
+        let me = self.me.clone();
+        let spawned = std::thread::Builder::new()
+            .name("dilla-default-follow".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(FOLLOW_EVERY);
+                    let Some(host) = me.upgrade() else { return };
+                    if !host.follower.keep_polling() {
+                        return;
+                    }
+                    host.list();
+                }
+            });
+        if let Err(e) = spawned {
+            log::warn!("dilla-media: the default follower did not start: {e}");
+            self.follower.lock().polling = false;
+        }
+    }
+}
+
+/// Builds a stream with a 10 ms buffer ([`FRAME_SAMPLES`] frames) on the sound server, whose own default buffers far
+/// more, and once more with the server's default when it refuses that. Other hosts keep their default. No device is
+/// named in the log.
+fn with_buffer<S>(
+    pulse: bool,
+    mut config: cpal::StreamConfig,
+    mut build: impl FnMut(cpal::StreamConfig) -> Result<S, cpal::Error>,
+) -> Result<S, cpal::Error> {
+    if pulse {
+        config.buffer_size = cpal::BufferSize::Fixed(FRAME_SAMPLES as u32);
+        match build(config) {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    cpal::ErrorKind::UnsupportedConfig | cpal::ErrorKind::InvalidInput
+                ) =>
+            {
+                log::info!(
+                    "dilla-media: the sound server refused a 10 ms buffer ({:?}); using its default",
+                    e.kind()
+                );
+                config.buffer_size = cpal::BufferSize::Default;
+            }
+            other => return other,
+        }
+    }
+    build(config)
+}
+
+/// A data callback's state, held until the callback of the build that succeeded first runs: a failed build drops its
+/// closure but not the state, so the retry gets it.
+struct Handoff<T>(Arc<Mutex<Option<T>>>);
+
+impl<T> Handoff<T> {
+    fn new(state: T) -> Self {
+        Self(Arc::new(Mutex::new(Some(state))))
+    }
+
+    fn taker(&self) -> Taker<T> {
+        Taker {
+            from: self.0.clone(),
+            mine: None,
+        }
+    }
+}
+
+/// One build's claim on a [`Handoff`]. `get` takes the state on its first call, with `try_lock` (nothing else holds
+/// the lock by then), so the real-time callback never waits.
+struct Taker<T> {
+    from: Arc<Mutex<Option<T>>>,
+    mine: Option<T>,
+}
+
+impl<T> Taker<T> {
+    fn get(&mut self) -> Option<&mut T> {
+        if self.mine.is_none()
+            && let Ok(mut g) = self.from.try_lock()
+        {
+            self.mine = g.take();
+        }
+        self.mine.as_mut()
+    }
 }
 
 fn audio_err(e: impl std::fmt::Display) -> MediaError {
@@ -492,7 +762,9 @@ fn to_i16(x: f32) -> i16 {
 struct Stream {
     _stream: cpal::Stream,
     latency_ms: Arc<AtomicU32>,
-    denied: Arc<std::sync::atomic::AtomicBool>,
+    denied: Arc<AtomicBool>,
+    /// The [`DefaultFollower`]'s token for a stream that follows the default: dropping it deregisters the stream.
+    _follow: Option<Arc<()>>,
 }
 
 impl Running for Stream {
@@ -509,27 +781,90 @@ fn ms(d: Duration) -> u32 {
     d.as_millis().min(u128::from(u32::MAX)) as u32
 }
 
-/// Wraps the one-shot "lost" callback as a cpal error callback; `denied` records a loss by withdrawn access.
+/// Wraps the stream's shared "lost" callback as a cpal error callback; `denied` records a loss by withdrawn access,
+/// only when this loss is the one reported (a default change reported first is not withdrawn access).
 fn on_error(
-    on_lost: OnLost,
-    denied: Arc<std::sync::atomic::AtomicBool>,
+    once: Arc<LostOnce>,
+    denied: Arc<AtomicBool>,
 ) -> impl FnMut(cpal::Error) + Send + 'static {
-    let mut on_lost = Some(on_lost);
     move |e| {
-        if lost(&e)
-            && let Some(f) = on_lost.take()
-        {
-            if e.kind() == cpal::ErrorKind::PermissionDenied {
-                denied.store(true, Ordering::Release);
-            }
-            f();
+        if lost(&e) {
+            once.fire(|| {
+                if e.kind() == cpal::ErrorKind::PermissionDenied {
+                    denied.store(true, Ordering::Release);
+                }
+            });
         }
+    }
+}
+
+/// The two sample formats the adapters convert; anything else fails the open before a build is tried.
+fn float_format(format: cpal::SampleFormat, what: &str) -> Result<bool, MediaError> {
+    match format {
+        cpal::SampleFormat::F32 => Ok(true),
+        cpal::SampleFormat::I16 => Ok(false),
+        other => Err(audio_err(format!("{what} sample format {other:?}"))),
+    }
+}
+
+impl CpalHost {
+    /// The device to open, whether it is the sound server's, and the id the default had when it is the default.
+    fn pick(
+        &self,
+        device: Option<&DeviceId>,
+        input: bool,
+    ) -> Result<(Option<cpal::Device>, bool, Option<String>), MediaError> {
+        self.with(|c| {
+            let dev = match device {
+                Some(id) => find(&c.host, id)?,
+                None => {
+                    c.probe()?;
+                    if input {
+                        c.host.default_input_device()
+                    } else {
+                        c.host.default_output_device()
+                    }
+                }
+            };
+            let opened_default = match (device, &dev) {
+                (None, Some(d)) => d.id().ok().map(|i| i.to_string()),
+                _ => None,
+            };
+            Ok((dev, c.pulse(), opened_default))
+        })
+    }
+
+    /// Wraps `on_lost` and, for a stream on the sound server's default, tracks it and starts the poller if none runs.
+    fn follow(
+        &self,
+        input: bool,
+        device: Option<&DeviceId>,
+        pulse: bool,
+        opened_default: Option<String>,
+        on_lost: OnLost,
+    ) -> Follow {
+        let f = follow(
+            &self.follower,
+            input,
+            device,
+            pulse,
+            opened_default,
+            on_lost,
+        );
+        // Started before the build: a build that fails drops the token, and the poller then ends on its next tick.
+        if f.poll {
+            self.start_following();
+        }
+        f
     }
 }
 
 impl AudioHost for CpalHost {
     fn list(&self) -> DeviceList {
-        self.with(Conn::list).unwrap_or_default()
+        let list = self.with(Conn::list).unwrap_or_default();
+        // Outside the connection's lock: the callbacks only send to their worker.
+        self.follower.observe(&list);
+        list
     }
 
     fn open_input(
@@ -538,22 +873,16 @@ impl AudioHost for CpalHost {
         mut sink: InputSink,
         on_lost: OnLost,
     ) -> Result<Box<dyn Running>, MediaError> {
-        let dev = self
-            .with(|c| match device {
-                Some(id) => find(&c.host, id),
-                None => {
-                    c.probe()?;
-                    Ok(c.host.default_input_device())
-                }
-            })?
-            .ok_or_else(|| {
-                audio_err(if device.is_some() {
-                    "microphone not found"
-                } else {
-                    "no microphone"
-                })
-            })?;
+        let (dev, pulse, opened_default) = self.pick(device, true)?;
+        let dev = dev.ok_or_else(|| {
+            audio_err(if device.is_some() {
+                "microphone not found"
+            } else {
+                "no microphone"
+            })
+        })?;
         let supported = dev.default_input_config().map_err(audio_err)?;
+        let float = float_format(supported.sample_format(), "microphone")?;
         let config = supported.config();
         let channels = usize::from(config.channels.max(1));
         let mut resampler =
@@ -561,9 +890,9 @@ impl AudioHost for CpalHost {
         let mut mono: Vec<f32> = Vec::with_capacity(SCRATCH);
         let mut resampled: Vec<f32> = Vec::with_capacity(SCRATCH);
         let mut out: Vec<i16> = Vec::with_capacity(SCRATCH);
-        let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let denied = Arc::new(AtomicBool::new(false));
         let latency = Arc::new(AtomicU32::new(0));
-        let mut deliver = move |samples: &mut dyn Iterator<Item = f32>| {
+        let deliver = Handoff::new(move |samples: &mut dyn Iterator<Item = f32>| {
             mono.clear();
             let (mut acc, mut n) = (0.0f32, 0usize);
             for s in samples {
@@ -586,42 +915,47 @@ impl AudioHost for CpalHost {
             if !out.is_empty() {
                 sink(&out);
             }
-        };
-        let stream = match supported.sample_format() {
-            cpal::SampleFormat::F32 => dev.build_input_stream::<f32, _, _>(
-                config,
-                {
-                    let latency = latency.clone();
+        });
+        let follow = self.follow(true, device, pulse, opened_default, on_lost);
+        let stream = with_buffer(pulse, config, |config| {
+            let mut deliver = deliver.taker();
+            let latency = latency.clone();
+            let on_err = on_error(follow.once.clone(), denied.clone());
+            if float {
+                dev.build_input_stream::<f32, _, _>(
+                    config,
                     move |data: &[f32], info: &cpal::InputCallbackInfo| {
                         let t = info.timestamp();
                         latency.store(ms(t.callback.duration_since(t.capture)), Ordering::Relaxed);
-                        deliver(&mut data.iter().copied());
-                    }
-                },
-                on_error(on_lost, denied.clone()),
-                None,
-            ),
-            cpal::SampleFormat::I16 => dev.build_input_stream::<i16, _, _>(
-                config,
-                {
-                    let latency = latency.clone();
+                        if let Some(deliver) = deliver.get() {
+                            deliver(&mut data.iter().copied());
+                        }
+                    },
+                    on_err,
+                    None,
+                )
+            } else {
+                dev.build_input_stream::<i16, _, _>(
+                    config,
                     move |data: &[i16], info: &cpal::InputCallbackInfo| {
                         let t = info.timestamp();
                         latency.store(ms(t.callback.duration_since(t.capture)), Ordering::Relaxed);
-                        deliver(&mut data.iter().map(|s| f32::from(*s) / 32768.0));
-                    }
-                },
-                on_error(on_lost, denied.clone()),
-                None,
-            ),
-            other => return Err(audio_err(format!("microphone sample format {other:?}"))),
-        }
+                        if let Some(deliver) = deliver.get() {
+                            deliver(&mut data.iter().map(|s| f32::from(*s) / 32768.0));
+                        }
+                    },
+                    on_err,
+                    None,
+                )
+            }
+        })
         .map_err(audio_err)?;
         stream.play().map_err(audio_err)?;
         Ok(Box::new(Stream {
             _stream: stream,
             latency_ms: latency,
             denied,
+            _follow: follow.token,
         }))
     }
 
@@ -631,34 +965,27 @@ impl AudioHost for CpalHost {
         mut source: OutputSource,
         on_lost: OnLost,
     ) -> Result<Box<dyn Running>, MediaError> {
-        let dev = self
-            .with(|c| match device {
-                Some(id) => find(&c.host, id),
-                None => {
-                    c.probe()?;
-                    Ok(c.host.default_output_device())
-                }
-            })?
-            .ok_or_else(|| {
-                audio_err(if device.is_some() {
-                    "speaker not found"
-                } else {
-                    "no speaker"
-                })
-            })?;
+        let (dev, pulse, opened_default) = self.pick(device, false)?;
+        let dev = dev.ok_or_else(|| {
+            audio_err(if device.is_some() {
+                "speaker not found"
+            } else {
+                "no speaker"
+            })
+        })?;
         let supported = dev.default_output_config().map_err(audio_err)?;
+        let float = float_format(supported.sample_format(), "speaker")?;
         let config = supported.config();
         let channels = usize::from(config.channels.max(1));
         let mut resampler =
             (config.sample_rate != RATE).then(|| Linear::new(RATE, config.sample_rate));
-        let mut pending: VecDeque<f32> = VecDeque::with_capacity(SCRATCH);
         let mut chunk = vec![0i16; FRAME_SAMPLES];
         let mut tmp: Vec<f32> = Vec::with_capacity(SCRATCH);
         let mut resampled: Vec<f32> = Vec::with_capacity(SCRATCH);
-        let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let denied = Arc::new(AtomicBool::new(false));
         let latency = Arc::new(AtomicU32::new(0));
         // Makes sure `pending` holds `frames` device-rate mono samples.
-        let mut produce = move |frames: usize, pending: &mut VecDeque<f32>| {
+        let produce = move |frames: usize, pending: &mut VecDeque<f32>| {
             while pending.len() < frames {
                 source(&mut chunk);
                 tmp.clear();
@@ -673,47 +1000,57 @@ impl AudioHost for CpalHost {
                 }
             }
         };
-        let stream = match supported.sample_format() {
-            cpal::SampleFormat::F32 => dev.build_output_stream::<f32, _, _>(
-                config,
-                {
-                    let latency = latency.clone();
+        let state = Handoff::new((produce, VecDeque::<f32>::with_capacity(SCRATCH)));
+        let follow = self.follow(false, device, pulse, opened_default, on_lost);
+        let stream = with_buffer(pulse, config, |config| {
+            let mut state = state.taker();
+            let latency = latency.clone();
+            let on_err = on_error(follow.once.clone(), denied.clone());
+            if float {
+                dev.build_output_stream::<f32, _, _>(
+                    config,
                     move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
                         let t = info.timestamp();
                         latency.store(ms(t.playback.duration_since(t.callback)), Ordering::Relaxed);
-                        produce(data.len() / channels, &mut pending);
+                        let Some((produce, pending)) = state.get() else {
+                            data.fill(0.0);
+                            return;
+                        };
+                        produce(data.len() / channels, pending);
                         for frame in data.chunks_mut(channels) {
                             frame.fill(pending.pop_front().unwrap_or(0.0));
                         }
-                    }
-                },
-                on_error(on_lost, denied.clone()),
-                None,
-            ),
-            cpal::SampleFormat::I16 => dev.build_output_stream::<i16, _, _>(
-                config,
-                {
-                    let latency = latency.clone();
+                    },
+                    on_err,
+                    None,
+                )
+            } else {
+                dev.build_output_stream::<i16, _, _>(
+                    config,
                     move |data: &mut [i16], info: &cpal::OutputCallbackInfo| {
                         let t = info.timestamp();
                         latency.store(ms(t.playback.duration_since(t.callback)), Ordering::Relaxed);
-                        produce(data.len() / channels, &mut pending);
+                        let Some((produce, pending)) = state.get() else {
+                            data.fill(0);
+                            return;
+                        };
+                        produce(data.len() / channels, pending);
                         for frame in data.chunks_mut(channels) {
                             frame.fill(to_i16(pending.pop_front().unwrap_or(0.0)));
                         }
-                    }
-                },
-                on_error(on_lost, denied.clone()),
-                None,
-            ),
-            other => return Err(audio_err(format!("speaker sample format {other:?}"))),
-        }
+                    },
+                    on_err,
+                    None,
+                )
+            }
+        })
         .map_err(audio_err)?;
         stream.play().map_err(audio_err)?;
         Ok(Box::new(Stream {
             _stream: stream,
             latency_ms: latency,
             denied,
+            _follow: follow.token,
         }))
     }
 }
@@ -988,6 +1325,231 @@ mod slot_tests {
                 "alsa:hw:CARD=CardA"
             ),
             None
+        );
+    }
+}
+
+#[cfg(test)]
+mod default_follower {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    fn list(default_input: &str, default_output: &str) -> DeviceList {
+        let d = |id: &str| Device {
+            id: id.to_owned(),
+            name: String::new(),
+        };
+        DeviceList {
+            inputs: vec![d(default_input)],
+            outputs: vec![d(default_output)],
+            default_input: Some(d(default_input)),
+            default_output: Some(d(default_output)),
+            fallback: false,
+        }
+    }
+
+    fn counting() -> (OnLost, Arc<AtomicUsize>) {
+        let n = Arc::new(AtomicUsize::new(0));
+        let m = n.clone();
+        (
+            Box::new(move || {
+                m.fetch_add(1, Ordering::SeqCst);
+            }),
+            n,
+        )
+    }
+
+    #[test]
+    fn system_default_follows_a_default_change() {
+        let f = DefaultFollower::default();
+        let (on_lost, fired) = counting();
+        let (_token, _) = f.track(true, "pulseaudio:a".into(), on_lost);
+        f.observe(&list("pulseaudio:a", "pulseaudio:x"));
+        assert_eq!(fired.load(Ordering::SeqCst), 0, "the default did not move");
+        // The output default moving is not the input's business.
+        f.observe(&list("pulseaudio:a", "pulseaudio:y"));
+        assert_eq!(fired.load(Ordering::SeqCst), 0);
+        f.observe(&list("pulseaudio:b", "pulseaudio:y"));
+        assert_eq!(fired.load(Ordering::SeqCst), 1);
+        f.observe(&list("pulseaudio:b", "pulseaudio:y"));
+        f.observe(&list("pulseaudio:c", "pulseaudio:y"));
+        assert_eq!(fired.load(Ordering::SeqCst), 1, "once per stream");
+    }
+
+    #[test]
+    fn an_output_follows_the_output_default() {
+        let f = DefaultFollower::default();
+        let (on_lost, fired) = counting();
+        let (_token, _) = f.track(false, "pulseaudio:x".into(), on_lost);
+        f.observe(&list("pulseaudio:b", "pulseaudio:x"));
+        assert_eq!(fired.load(Ordering::SeqCst), 0);
+        f.observe(&list("pulseaudio:b", "pulseaudio:y"));
+        assert_eq!(fired.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn an_explicit_device_ignores_default_changes() {
+        let f = DefaultFollower::default();
+        let (on_lost, fired) = counting();
+        let chosen = DeviceId("pulseaudio:a".into());
+        let followed = follow(
+            &f,
+            true,
+            Some(&chosen),
+            true,
+            Some("pulseaudio:a".into()),
+            on_lost,
+        );
+        assert_eq!(f.tracked(), 0, "an explicit choice is never tracked");
+        assert!(followed.token.is_none() && !followed.poll);
+        f.observe(&list("pulseaudio:b", "pulseaudio:y"));
+        assert_eq!(fired.load(Ordering::SeqCst), 0);
+        // Another host (ALSA's `default` follows the default on its own) is not tracked either.
+        let (on_lost, _) = counting();
+        let alsa = follow(&f, true, None, false, Some("alsa:default".into()), on_lost);
+        assert_eq!(f.tracked(), 0);
+        assert!(alsa.token.is_none());
+        // System default on the sound server is, and the first one starts the poller.
+        let (on_lost, fired) = counting();
+        let default = follow(&f, true, None, true, Some("pulseaudio:a".into()), on_lost);
+        assert_eq!(f.tracked(), 1);
+        assert!(default.poll);
+        f.observe(&list("pulseaudio:b", "pulseaudio:y"));
+        assert_eq!(fired.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_dropped_stream_is_not_called() {
+        let f = DefaultFollower::default();
+        let (on_lost, fired) = counting();
+        let (token, poll) = f.track(true, "pulseaudio:a".into(), on_lost);
+        assert!(poll, "the first tracked stream starts the poller");
+        drop(token);
+        f.observe(&list("pulseaudio:b", "pulseaudio:y"));
+        assert_eq!(fired.load(Ordering::SeqCst), 0);
+        assert!(!f.keep_polling(), "nothing left to follow: the poller ends");
+        let (on_lost, _) = counting();
+        let (_token, poll) = f.track(true, "pulseaudio:b".into(), on_lost);
+        assert!(poll, "and the next stream starts it again");
+    }
+
+    #[test]
+    fn a_list_without_a_default_or_from_the_fallback_moves_nothing() {
+        let f = DefaultFollower::default();
+        let (on_lost, fired) = counting();
+        let (_token, _) = f.track(true, "pulseaudio:a".into(), on_lost);
+        // A failed listing reads as an empty list; a fallback list carries ALSA ids.
+        f.observe(&DeviceList::default());
+        let mut alsa = list("alsa:default", "alsa:default");
+        alsa.fallback = true;
+        f.observe(&alsa);
+        assert_eq!(fired.load(Ordering::SeqCst), 0);
+        assert!(f.keep_polling());
+    }
+
+    #[test]
+    fn a_loss_and_a_default_change_fire_once_in_total() {
+        let f = DefaultFollower::default();
+        let (on_lost, fired) = counting();
+        let denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let followed = follow(&f, true, None, true, Some("pulseaudio:a".into()), on_lost);
+        // The default moves first: the stream's own loss afterwards is not reported again, and is no withdrawn access.
+        f.observe(&list("pulseaudio:b", "pulseaudio:y"));
+        let mut on_err = on_error(followed.once.clone(), denied.clone());
+        on_err(cpal::Error::new(cpal::ErrorKind::PermissionDenied));
+        assert_eq!(fired.load(Ordering::SeqCst), 1);
+        assert!(
+            !denied.load(Ordering::Acquire),
+            "a default change is not withdrawn access"
+        );
+
+        // The other order: a real loss first, then the default moves.
+        let (on_lost, fired) = counting();
+        let followed = follow(&f, true, None, true, Some("pulseaudio:a".into()), on_lost);
+        let mut on_err = on_error(followed.once.clone(), denied.clone());
+        on_err(cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
+        f.observe(&list("pulseaudio:c", "pulseaudio:y"));
+        assert_eq!(fired.load(Ordering::SeqCst), 1);
+        assert!(!denied.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn the_sound_server_gets_a_10ms_buffer_and_falls_back_to_its_default() {
+        let config = cpal::StreamConfig {
+            channels: 1,
+            sample_rate: RATE,
+            buffer_size: cpal::BufferSize::Default,
+        };
+        let mut asked = Vec::new();
+        let built = with_buffer(true, config, |c| {
+            asked.push(c.buffer_size);
+            Ok::<_, cpal::Error>(())
+        });
+        assert!(built.is_ok());
+        assert_eq!(asked, [cpal::BufferSize::Fixed(FRAME_SAMPLES as u32)]);
+
+        for refused in [
+            cpal::ErrorKind::UnsupportedConfig,
+            cpal::ErrorKind::InvalidInput,
+        ] {
+            let mut asked = Vec::new();
+            let built = with_buffer(true, config, |c| {
+                asked.push(c.buffer_size);
+                if c.buffer_size == cpal::BufferSize::Default {
+                    Ok(())
+                } else {
+                    Err(cpal::Error::new(refused))
+                }
+            });
+            assert!(built.is_ok(), "{refused:?}");
+            assert_eq!(
+                asked,
+                [
+                    cpal::BufferSize::Fixed(FRAME_SAMPLES as u32),
+                    cpal::BufferSize::Default
+                ]
+            );
+        }
+
+        // Any other failure is the failure; a refused default is not retried again.
+        let mut tries = 0;
+        let busy = with_buffer(true, config, |_| {
+            tries += 1;
+            Err::<(), _>(cpal::Error::new(cpal::ErrorKind::DeviceBusy))
+        });
+        assert!(busy.is_err());
+        assert_eq!(tries, 1);
+        let mut tries = 0;
+        let refused = with_buffer(true, config, |_| {
+            tries += 1;
+            Err::<(), _>(cpal::Error::new(cpal::ErrorKind::UnsupportedConfig))
+        });
+        assert!(refused.is_err());
+        assert_eq!(tries, 2);
+
+        // Other hosts keep their own default.
+        let mut asked = Vec::new();
+        with_buffer(false, config, |c| {
+            asked.push(c.buffer_size);
+            Ok::<_, cpal::Error>(())
+        })
+        .unwrap();
+        assert_eq!(asked, [cpal::BufferSize::Default]);
+    }
+
+    #[test]
+    fn a_handoff_gives_its_state_to_the_build_that_runs() {
+        let h = Handoff::new(7u32);
+        let mut idle = h.taker();
+        drop(h.taker()); // a build that failed never ran its callback
+        let mut ran = h.taker();
+        assert_eq!(ran.get().copied(), Some(7));
+        *ran.get().unwrap() += 1;
+        assert_eq!(ran.get().copied(), Some(8));
+        assert_eq!(
+            idle.get(),
+            None,
+            "the state went to the first callback that ran"
         );
     }
 }
