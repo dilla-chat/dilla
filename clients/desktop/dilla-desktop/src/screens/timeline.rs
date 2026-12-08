@@ -37,6 +37,7 @@ use dilla_desktop_ui::components::tag::{Tag, TagKind, look};
 use dilla_desktop_ui::components::{Avatar, AvatarShape, AvatarSize};
 use dilla_desktop_ui::metrics::Density;
 use dilla_desktop_ui::motion;
+use dilla_desktop_ui::roving::opens_context_menu;
 use dilla_desktop_ui::text::{
     Face, Line, MONO_ADVANCE, chromium_baseline, line, line_height, paragraph,
 };
@@ -45,12 +46,13 @@ use dilla_desktop_ui::{Icon, IconName};
 
 use crate::format;
 use crate::screens::LABEL_TRACKING_WIDE;
+use crate::screens::channel_list::keyboard_menu_at;
 use crate::screens::messages::body::{self, Laid};
 use crate::screens::messages::css::len;
 use crate::screens::messages::markdown::{self, Body, Pill};
 use crate::screens::messages::selection::{self, LogSelection, Pane, PaneGeom, RowGeom};
 use crate::screens::messages::ui::{self, MessageUi};
-use crate::screens::messages::{editor, links, toolbar};
+use crate::screens::messages::{actions, editor, links, row_menu, toolbar};
 use crate::screens::shell::Clock;
 use crate::slots::{self, SlotCx};
 use crate::strings::{t, tf};
@@ -1805,11 +1807,24 @@ fn draw_row(
             parts.as_deref().map(Vec::as_slice),
         )
     };
+    // A readable text row has a context menu (not a collapsed row, the gap marker or the inline editor's row).
+    let text_row = !collapsed && parts.is_some();
     let keys = {
         let (order, ui, own) = (cx_row.order.clone(), ui.clone(), handle.clone());
         move |event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App| {
             let k = &event.keystroke;
             let m = &k.modifiers;
+            if text_row && opens_context_menu(k) && !(m.alt || m.control || m.platform) {
+                cx.stop_propagation();
+                let at = ui
+                    .read(cx)
+                    .geometry
+                    .borrow()
+                    .row(Pane::Log, &key)
+                    .map_or_else(|| window.mouse_position(), |g| keyboard_menu_at(g.row));
+                row_menu::open(&ui, Pane::Log, &key, at, true, cx);
+                return;
+            }
             if m.alt || m.control || m.platform || m.shift || m.function {
                 return;
             }
@@ -1860,7 +1875,7 @@ fn draw_row(
             },
             spoken,
         )
-        .track_focus(&handle.tab_stop(stop))
+        .track_focus(&handle.clone().tab_stop(stop))
         .on_key_down(keys)
         .absolute()
         .left(len(0.))
@@ -1960,6 +1975,33 @@ fn draw_row(
     // A link's menu (right-click, or the context-menu key on it) floats from its row.
     if let Some(menu) = links::menu(ui, &item.key, cx) {
         row = row.child(menu);
+    }
+    if text_row {
+        // Right-click on the row (a link's own handler stops it first): the pointer's menu. It keeps the selection (D7)
+        // and gives the row the focus, so Copy reaches the log.
+        let (ui_menu, key_menu, focus) = (ui.clone(), item.key.clone(), handle.clone());
+        row = row.on_mouse_down(gpui::MouseButton::Right, move |e, window, cx| {
+            window.focus(&focus, cx);
+            cx.stop_propagation();
+            row_menu::open(&ui_menu, Pane::Log, &key_menu, e.position, false, cx);
+        });
+        let open_here = ui
+            .read(cx)
+            .row_menu
+            .as_ref()
+            .is_some_and(|m| m.pane == Pane::Log && m.row == item.key);
+        if open_here
+            && let Some(menu) = row_menu::menu(
+                ui,
+                Pane::Log,
+                &item.key,
+                log_entries(item, ctx),
+                Some(&handle),
+                cx,
+            )
+        {
+            row = row.child(menu);
+        }
     }
     row.children(placer.out).into_any_element()
 }
@@ -2385,6 +2427,12 @@ pub fn render(
     let active = ui.update(cx, |u, _| {
         u.row_focus.retain(|k, _| order.contains(k));
         u.links.retain(&order);
+        if u.row_menu
+            .as_ref()
+            .is_some_and(|m| m.pane == Pane::Log && !order.contains(&m.row))
+        {
+            u.row_menu = None;
+        }
         u.active
             .clone()
             .filter(|k| order.contains(k))
@@ -2630,7 +2678,7 @@ pub fn render(
             ))
     });
     let jump_unread = (focus.clone(), ui.clone());
-    let copier = (ui.clone(), state.clone(), channel.clone(), clock, live);
+    let copier: Copier = (ui.clone(), state.clone(), channel.clone(), clock, live);
     let escaper = ui.clone();
     let log = super::messages::ui::latch_modality(log, &ui, |u| &mut u.log_keyboard_focus)
         // Decision D7 (R14): a window-level capture clears the selection on any left press (`press_clearer`, below).
@@ -2682,38 +2730,19 @@ pub fn render(
             }
         })
         .on_action(move |_: &PageUp, _, _| page(&pager, -1.0))
-        // Ctrl/Cmd+C with a selection in this log copies it (Decision D9); without one the chord goes on.
-        .on_action(move |_: &CopySelection, window, cx| {
-            let (ui, state, channel, clock, live) = &copier;
-            let text = {
-                let u = ui.read(cx);
-                let g = u.geometry.borrow();
-                u.selection
-                    .as_ref()
-                    .filter(|s| s.pane == Pane::Log && s.channel == channel.id)
-                    .and_then(|s| {
-                        let order = g.pane(Pane::Log)?.order.clone();
-                        let book = author_book(state, channel);
-                        let items: Vec<&TimelineItem> = state
-                            .timelines
-                            .get(&channel.id)
-                            .map(|t| t.items.iter().collect())
-                            .unwrap_or_default();
-                        selection_text(
-                            s,
-                            &order,
-                            state,
-                            &book,
-                            channel.community_id,
-                            &items,
-                            *clock,
-                            *live,
-                        )
-                    })
-            };
-            match text {
-                Some(text) => selection::copy_and_announce(text, window, cx),
-                None => cx.propagate(),
+        // Ctrl/Cmd+C with a selection in this log copies it (Decision D9); without one the chord goes on. The macOS Edit
+        // menu's Copy (`input::Copy`) does the same (R35), and the row menu's Copy dispatches `CopySelection`.
+        .on_action({
+            let copier = copier.clone();
+            move |_: &CopySelection, window, cx| {
+                if !copy_log_selection(&copier, window, cx) {
+                    cx.propagate();
+                }
+            }
+        })
+        .on_action(move |_: &gpui_component::input::Copy, window, cx| {
+            if !copy_log_selection(&copier, window, cx) {
+                cx.propagate();
             }
         })
         // Shift+PageUp: the first unread message, from the log or a row of it (not from a field inside the log).
@@ -2823,6 +2852,81 @@ gpui::actions!(
         CopySelection
     ]
 );
+
+/// What the log's copy needs: the window's message state, the open channel, the clock and whether a client runs.
+type Copier = (gpui::Entity<MessageUi>, Arc<AppState>, Channel, Clock, bool);
+
+/// Copies a non-empty selection of this log's channel as [`selection_text`] makes it and announces "Copied"
+/// ([`selection::copy_and_announce`]). `false` when there is nothing to copy (the key goes on).
+fn copy_log_selection(copier: &Copier, window: &mut Window, cx: &mut App) -> bool {
+    let (ui, state, channel, clock, live) = copier;
+    let text = {
+        let u = ui.read(cx);
+        let g = u.geometry.borrow();
+        u.selection
+            .as_ref()
+            .filter(|s| s.pane == Pane::Log && s.channel == channel.id)
+            .and_then(|s| {
+                let order = g.pane(Pane::Log)?.order.clone();
+                let book = author_book(state, channel);
+                let items: Vec<&TimelineItem> = state
+                    .timelines
+                    .get(&channel.id)
+                    .map(|t| t.items.iter().collect())
+                    .unwrap_or_default();
+                selection_text(
+                    s,
+                    &order,
+                    state,
+                    &book,
+                    channel.community_id,
+                    &items,
+                    *clock,
+                    *live,
+                )
+            })
+    };
+    match text {
+        Some(text) => {
+            selection::copy_and_announce(text, window, cx);
+            true
+        }
+        None => false,
+    }
+}
+
+/// `item`'s whole body as the log shows it (names for mentions, markdown as shown; [`body::copy_text`]): what Copy text
+/// copies. `None` when the channel is not known or the copy is empty.
+pub(crate) fn item_copy_text(ctx: &SlotCx, item: &TimelineItem) -> Option<String> {
+    let channel = ctx.state.channel(ctx.channel?)?;
+    let book = author_book(&ctx.state, channel);
+    let zone = zone_for(ctx.clock);
+    let parts = body_parts(
+        &ctx.state,
+        &book,
+        channel.community_id,
+        item,
+        ctx.client.is_some(),
+        &zone,
+    );
+    Some(body::copy_text(&parts)).filter(|t| !t.is_empty())
+}
+
+/// The log's row menu entries for `item`: every [`slots::message_actions`] entry, in order (Copy text first).
+fn log_entries(item: &TimelineItem, ctx: &SlotCx) -> Vec<row_menu::Entry> {
+    slots::message_actions(item, ctx)
+        .into_iter()
+        .map(|a| {
+            let (run, ctx) = (a.run.clone(), ctx.clone());
+            row_menu::Entry {
+                danger: a.id == "delete" || a.id == actions::MODERATE_REMOVE,
+                label: t(a.label).into(),
+                id: a.id,
+                run: std::rc::Rc::new(move |window, cx| run(&ctx, window, cx)),
+            }
+        })
+        .collect()
+}
 
 /// The selection's text (Decision D1) from the model: every row in the span, drawn or not. `order` is the pane's
 /// selectable rows ([`selection::PaneGeom::order`]); each row's author, time, day and copy text are made from `items` as

@@ -366,6 +366,9 @@ pub struct Geometry {
     /// Boxes drawn over the text that are not text (a row's hover toolbar, [`not_text`]): a press in one starts no
     /// selection. Recorded at paint, so only what is shown counts.
     pub covers: Vec<Bounds<Pixels>>,
+    /// The panes' selectable orders of the last frame that drew any: a row's element is built (before the frame's panes
+    /// are recorded at paint), so an element that needs the order reads this one ([`Geometry::drawn_order`]).
+    drawn: Vec<(Pane, Rc<Vec<String>>)>,
 }
 
 impl std::fmt::Debug for Geometry {
@@ -384,9 +387,26 @@ impl Geometry {
     /// Called once a frame, from the log's `render` (the pane is drawn only beside its channel's log, so the log always
     /// draws when the pane does): forgets the last frame's panes and rows. A closed pane records nothing again.
     pub fn begin_frame(&mut self) {
+        if !self.panes.is_empty() {
+            self.drawn = self
+                .panes
+                .iter()
+                .map(|p| (p.pane, p.order.clone()))
+                .collect();
+        }
         self.panes.clear();
         self.rows.clear();
         self.covers.clear();
+    }
+
+    /// `pane`'s selectable order as of the last frame that painted it: for building an element, before this frame paints.
+    pub fn drawn_order(&self, pane: Pane) -> Option<Rc<Vec<String>>> {
+        self.pane(pane).map(|p| p.order.clone()).or_else(|| {
+            self.drawn
+                .iter()
+                .find(|(p, _)| *p == pane)
+                .map(|(_, o)| o.clone())
+        })
     }
 
     /// The pane's box from the last frame.
@@ -558,6 +578,11 @@ pub fn clear_on_press(
     let had = ui.update(cx, |u, _| {
         let s = u.selection.take();
         let had = s.is_some();
+        // An open row menu may be what this press lands on (its Copy): the selection waits aside for it, and comes back
+        // when an entry is chosen (`row_menu`). A press outside closes the menu, which drops it.
+        if u.row_menu.is_some() {
+            u.menu_selection = s.clone();
+        }
         u.shift_from = s.filter(|_| event.modifiers.shift);
         u.drag_at = None;
         had
@@ -1230,6 +1255,7 @@ mod tests {
                 geom(thread, "reply", 300.0, 30.0),
             ],
             covers: Vec::new(),
+            ..Geometry::default()
         };
         // Inside the thread row: the log clamps to its own row at that height (the line's end), never the reply.
         let p = wp(320.0, 45.0);

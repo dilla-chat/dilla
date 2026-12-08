@@ -71,6 +71,13 @@ fn press(vcx: &mut VisualTestContext, keys: &'static str) {
     vcx.run_until_parked();
 }
 
+/// The key-up that follows `press`.
+fn release(vcx: &mut VisualTestContext, key: &'static str) {
+    let keystroke = gpui::Keystroke::parse(key).expect("a valid key");
+    vcx.simulate_event(gpui::KeyUpEvent { keystroke });
+    vcx.run_until_parked();
+}
+
 /// The row whose own focus handle holds the focus.
 fn focused_row(vcx: &mut VisualTestContext) -> Option<String> {
     vcx.update(|window, cx| {
@@ -790,4 +797,144 @@ fn ctrl_c_in_the_inline_editor_copies_the_editors_text(cx: &mut TestAppContext) 
     vcx.simulate_keystrokes(SELECT_ALL);
     copy(vcx);
     assert_eq!(clipboard(vcx), Some(value));
+}
+
+// Task 7: the row context menu, Shift+F10 and Copy text.
+
+/// A right-click at `p`.
+fn right_click(vcx: &mut VisualTestContext, p: Point<Pixels>) {
+    vcx.simulate_mouse_down(p, MouseButton::Right, Modifiers::none());
+    vcx.simulate_mouse_up(p, MouseButton::Right, Modifiers::none());
+    vcx.run_until_parked();
+}
+
+/// Whether the menu entry `id` is drawn.
+fn has_item(vcx: &mut VisualTestContext, id: &str) -> bool {
+    let id: &'static str = Box::leak(format!("menu-item-{id}").into_boxed_str());
+    vcx.debug_bounds(id).is_some()
+}
+
+/// Click s1, then Down: s2's row holds the focus.
+fn on_s2(vcx: &mut VisualTestContext) {
+    let first = row_centre(vcx, 0);
+    click(vcx, first);
+    press(vcx, "down");
+    assert_eq!(focused_row(vcx).as_deref(), Some("s2"));
+}
+
+#[gpui::test]
+fn copy_text_from_the_message_menu_by_keyboard(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    on_s2(vcx);
+    press(vcx, "shift-f10");
+    assert!(has_item(vcx, "copy-text"), "the menu offers Copy text");
+    // Enter activates the focused entry on its key-up: a whole key press.
+    press(vcx, "enter");
+    release(vcx, "enter");
+    assert_eq!(clipboard(vcx).as_deref(), Some("second bold line"));
+    assert_eq!(announced(vcx).as_deref(), Some("Copied"));
+    assert!(!has_item(vcx, "copy-text"), "the menu closed");
+    assert_eq!(
+        focused_row(vcx).as_deref(),
+        Some("s2"),
+        "the row has the focus"
+    );
+}
+
+#[gpui::test]
+fn the_menu_key_opens_it_too(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    on_s2(vcx);
+    press(vcx, "menu");
+    assert!(has_item(vcx, "copy-text"));
+    assert!(!has_item(vcx, "copy"), "no selection, no Copy");
+}
+
+#[gpui::test]
+fn a_right_click_on_a_selection_offers_copy(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s1", 6), at(vcx, "s1", 11));
+    drag(vcx, from, to);
+    let before = ends(vcx, &ORDER);
+    let inside = at(vcx, "s1", 8);
+    right_click(vcx, inside);
+    assert_eq!(ends(vcx, &ORDER), before, "a right press keeps it");
+    assert!(has_item(vcx, "copy"));
+    assert!(has_item(vcx, "copy-text"));
+    let copy = vcx.debug_bounds("menu-item-copy").expect("Copy is drawn");
+    click(vcx, copy.center());
+    assert_eq!(clipboard(vcx).as_deref(), Some("brave"));
+    assert_eq!(announced(vcx).as_deref(), Some("Copied"));
+    assert_eq!(ends(vcx, &ORDER), before, "the selection is kept");
+    assert!(!has_item(vcx, "copy"), "the menu closed");
+}
+
+#[gpui::test]
+fn a_right_click_with_no_selection_offers_no_copy(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let inside = at(vcx, "s1", 8);
+    right_click(vcx, inside);
+    assert!(!has_item(vcx, "copy"));
+    assert!(has_item(vcx, "copy-text"));
+    let text = vcx.debug_bounds("menu-item-copy-text").expect("drawn");
+    click(vcx, text.center());
+    assert_eq!(clipboard(vcx).as_deref(), Some("hello brave new world"));
+}
+
+#[gpui::test]
+fn a_click_outside_the_menu_closes_it_and_clears_the_selection(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s1", 6), at(vcx, "s1", 11));
+    drag(vcx, from, to);
+    let inside = at(vcx, "s1", 8);
+    right_click(vcx, inside);
+    let field = probed(vcx, "composer");
+    click(vcx, field.center());
+    assert!(!has_item(vcx, "copy-text"), "the press outside closed it");
+    assert!(sel(vcx).is_none(), "and cleared the selection");
+}
+
+#[gpui::test]
+fn the_toolbar_more_menu_has_copy_text(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let second = row_centre(vcx, 1);
+    vcx.simulate_mouse_move(second, None, Modifiers::none());
+    vcx.run_until_parked();
+    let more = probed(vcx, "message-more-1");
+    click(vcx, more.center());
+    assert!(has_item(vcx, "copy-text"));
+}
+
+#[gpui::test]
+fn a_right_click_on_a_link_still_opens_the_link_menu(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let link = vcx
+        .debug_bounds("message-link-s3-0-0")
+        .expect("the link is drawn");
+    right_click(vcx, link.center());
+    assert!(has_item(vcx, "open"), "the link's own menu");
+    assert!(!has_item(vcx, "copy-text"), "not the row's");
+}
+
+/// R35: the macOS Edit menu's Copy is `input::Copy`: with a log selection it copies it.
+#[gpui::test]
+fn the_edit_menus_copy_copies_a_log_selection(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s1", 6), at(vcx, "s1", 11));
+    drag(vcx, from, to);
+    // The focus goes to a row without a press (a press clears the selection).
+    vcx.update(|window, cx| {
+        let ui = ui::handle(window, cx).expect("the log");
+        let h = ui
+            .read(cx)
+            .row_focus
+            .get("s1")
+            .cloned()
+            .expect("s1's handle");
+        window.focus(&h, cx);
+    });
+    vcx.run_until_parked();
+    vcx.dispatch_action(gpui_component::input::Copy);
+    vcx.run_until_parked();
+    assert_eq!(clipboard(vcx).as_deref(), Some("brave"));
 }

@@ -16,6 +16,7 @@ pub mod links;
 pub mod markdown;
 pub mod mentions;
 pub mod moderation;
+pub mod row_menu;
 pub mod selection;
 pub mod send_state;
 pub mod slow;
@@ -102,8 +103,12 @@ pub fn probe(_id: &'static str) -> gpui::AnyElement {
 
 /// This area's entries in the message toolbar and context menu (`slots::message_actions`), for a reader with the
 /// channel's permission `bits` (`None`: not resolved yet).
-pub fn message_actions(item: &TimelineItem, bits: Option<u64>) -> Vec<MessageAction> {
-    actions::message_actions(item, bits)
+pub fn message_actions(
+    item: &TimelineItem,
+    bits: Option<u64>,
+    copyable: bool,
+) -> Vec<MessageAction> {
+    actions::message_actions(item, bits, copyable)
 }
 
 /// A moderated removal's result that the dialog was closed on before it settled, with its retry (the composer's leading

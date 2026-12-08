@@ -76,14 +76,36 @@ pub fn report_failure(window: gpui::WindowId, code: Option<String>, cx: &mut gpu
     }
 }
 
+/// The id of the "copy text" action (`message-action-copy-text-<n>`, `menu-item-copy-text`).
+pub const COPY_TEXT: &str = "copy-text";
+
+/// Copies `item`'s whole body as the log shows it (`timeline::item_copy_text`, `body::copy_text`) and announces "Copied"
+/// (`selection::copy_and_announce`: no toast, no primary selection). An empty copy does nothing.
+fn copy_text(
+    ctx: &crate::slots::SlotCx,
+    item: &TimelineItem,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) {
+    if let Some(text) = crate::screens::timeline::item_copy_text(ctx, item) {
+        super::selection::copy_and_announce(text, window, cx);
+    }
+}
+
 /// The id of the "mark unread" action (`message-action-mark-unread-<n>`).
 pub const MARK_UNREAD: &str = "mark-unread";
 
 /// The `pin_messages` bit of a channel's permission bits (internal/server/permissions.go, `roles::perm::PIN_MESSAGES`).
 const PIN_MESSAGES: u64 = dilla_client::features::roles::perm::PIN_MESSAGES as u64;
 
-/// The actions of `item` for a reader with the channel's permission `bits` (`None`: not resolved yet).
-pub fn message_actions(item: &TimelineItem, bits: Option<u64>) -> Vec<MessageAction> {
+/// The actions of `item` for a reader with the channel's permission `bits` (`None`: not resolved yet). `copyable` is the
+/// caller's fact that the row has text to copy (not a collapsed row, the gap marker or an empty body): then **Copy text**
+/// is the first entry.
+pub fn message_actions(
+    item: &TimelineItem,
+    bits: Option<u64>,
+    copyable: bool,
+) -> Vec<MessageAction> {
     let (Some(msg), Some(seq)) = (item.msg_id, item.seq) else {
         return Vec::new();
     };
@@ -91,6 +113,16 @@ pub fn message_actions(item: &TimelineItem, bits: Option<u64>) -> Vec<MessageAct
         return Vec::new();
     }
     let mut out = Vec::new();
+    if copyable {
+        let item = item.clone();
+        out.push(MessageAction {
+            id: SharedString::from(COPY_TEXT),
+            label: "messages.menu.copyText",
+            icon: IconName::Copy,
+            area: Area::Messages,
+            run: Rc::new(move |ctx, window, cx| copy_text(ctx, &item, window, cx)),
+        });
+    }
     if item.own {
         let item = item.clone();
         out.push(MessageAction {
@@ -304,6 +336,37 @@ mod tests {
         let sent: Result<Result<MessageId, dilla_client::ClientError>, ()> =
             Ok(Ok(MessageId([1; 16])));
         assert_eq!(failure_code(&sent), None);
+    }
+
+    /// The entries of a row the caller did not mark copyable (the older tests' view).
+    fn message_actions(item: &TimelineItem, bits: Option<u64>) -> Vec<MessageAction> {
+        super::message_actions(item, bits, false)
+    }
+
+    #[test]
+    fn copy_text_is_the_first_action_of_a_readable_message() {
+        for own in [false, true] {
+            let a = super::message_actions(&item(own, false, TimelineItemState::Ok), None, true);
+            assert_eq!(a[0].id, COPY_TEXT);
+            assert_eq!(a[0].label, "messages.menu.copyText");
+            assert_eq!(a[0].icon, IconName::Copy);
+            assert_eq!(a[0].area, Area::Messages);
+        }
+    }
+
+    #[test]
+    fn a_collapsed_or_gap_row_offers_no_copy_text() {
+        // The caller (`slots::message_actions`) says `copyable: false` for a gap or an empty body; none is offered then.
+        let a = message_actions(&item(false, false, TimelineItemState::Ok), None);
+        assert!(a.iter().all(|a| a.id != COPY_TEXT));
+        // An unreadable or unstored message offers nothing at all, copyable or not.
+        let pending = item(false, false, TimelineItemState::Pending);
+        assert!(super::message_actions(&pending, None, true).is_empty());
+        // The caller's own rule: an empty body is not copyable.
+        let mut empty = item(false, false, TimelineItemState::Ok);
+        empty.body.clear();
+        let offered = crate::slots::message_actions(&empty, &Default::default());
+        assert!(offered.iter().all(|a| a.id != COPY_TEXT));
     }
 
     fn ids(item: &TimelineItem) -> Vec<String> {

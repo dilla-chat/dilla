@@ -87,6 +87,11 @@ impl LinkUi {
         }
     }
 
+    /// Closes the open link menu (another menu opens).
+    pub fn close_menu(&mut self) {
+        self.menu = None;
+    }
+
     /// Which of row `row`'s links holds the focus.
     pub fn focused(&self, row: &str, window: &Window) -> Option<usize> {
         self.focus
