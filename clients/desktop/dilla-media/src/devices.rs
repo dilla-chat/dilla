@@ -463,9 +463,15 @@ struct Following {
 enum Watch {
     /// "System default", opened on the node `opened`: the listed default for its direction no longer being it.
     Default { input: bool, opened: String },
-    /// An explicitly picked node: the server no longer having it.
-    Picked { id: String },
+    /// An explicitly picked node: the server no longer having it on [`VANISHED_AFTER`] listings in a row (`missed`
+    /// counts them; a listing that has the node starts over).
+    Picked { id: String, missed: u8 },
 }
+
+/// How many successful listings in a row must lack a picked node before its stream is reported lost: a node the server
+/// recreates under the same name (WirePlumber restarting) is missing from one listing only, and the stream goes back to
+/// it. A real unplug costs one more poll; the server has already moved the audio to its fallback meanwhile.
+const VANISHED_AFTER: u8 = 2;
 
 struct Followed {
     watch: Watch,
@@ -503,7 +509,7 @@ impl DefaultFollower {
     /// Registers a stream opened on the explicitly picked node `id`; `on_gone` is called once when the server no longer
     /// has it. Returns the same as [`track`](Self::track).
     pub(crate) fn watch_picked(&self, id: String, on_gone: OnLost) -> (Arc<()>, bool) {
-        self.register(Watch::Picked { id }, on_gone)
+        self.register(Watch::Picked { id, missed: 0 }, on_gone)
     }
 
     fn register(&self, watch: Watch, on_change: OnLost) -> (Arc<()>, bool) {
@@ -524,10 +530,10 @@ impl DefaultFollower {
         self.observe_with(list, None);
     }
 
-    /// Calls, once, every live stream's callback whose default moved, or whose picked node is not in `present`. A list
-    /// without a default (a failed listing) or from the ALSA fallback says nothing about the sound server's default
-    /// and moves nothing; `present: None` says nothing about which nodes exist. The callbacks run after the lock is
-    /// released.
+    /// Calls, once, every live stream's callback whose default moved, or whose picked node has been missing from
+    /// `present` [`VANISHED_AFTER`] times in a row. A list without a default (a failed listing) or from the ALSA fallback
+    /// says nothing about the sound server's default and moves nothing; `present: None` says nothing about which nodes
+    /// exist, so it neither counts as a miss nor starts the count over. The callbacks run after the lock is released.
     pub(crate) fn observe_with(
         &self,
         list: &DeviceList,
@@ -541,19 +547,33 @@ impl DefaultFollower {
             let (moved, kept) = std::mem::take(&mut g.streams)
                 .into_iter()
                 .filter(|s| s.alive.strong_count() > 0)
-                .partition(|s| match &s.watch {
-                    Watch::Default { input, opened } => {
-                        let now = if *input {
-                            &list.default_input
-                        } else {
-                            &list.default_output
-                        };
-                        now.as_ref().is_some_and(|d| d.id != *opened)
-                    }
-                    Watch::Picked { id } => present.is_some_and(|p| !p.contains(id)),
-                });
-            g.streams = kept;
-            moved
+                .map(|mut s| {
+                    let fires = match &mut s.watch {
+                        Watch::Default { input, opened } => {
+                            let now = if *input {
+                                &list.default_input
+                            } else {
+                                &list.default_output
+                            };
+                            now.as_ref().is_some_and(|d| d.id != *opened)
+                        }
+                        Watch::Picked { id, missed } => match present {
+                            None => false,
+                            Some(p) if p.contains(id.as_str()) => {
+                                *missed = 0;
+                                false
+                            }
+                            Some(_) => {
+                                *missed += 1;
+                                *missed >= VANISHED_AFTER
+                            }
+                        },
+                    };
+                    (fires, s)
+                })
+                .partition::<Vec<_>, _>(|(fires, _)| *fires);
+            g.streams = kept.into_iter().map(|(_, s)| s).collect();
+            moved.into_iter().map(|(_, s)| s).collect()
         };
         for s in moved {
             (s.on_change)();
@@ -1741,20 +1761,63 @@ mod default_follower {
         let ticker = Ticker::start(&host);
         ticker.step();
         assert!(fired.try_recv().is_err(), "present: nothing fires");
-        // The server moved the stream elsewhere when its node went (it reports no error): the poller tells.
+        // The server moved the stream elsewhere when its node went (it reports no error): the poller tells, once the
+        // node has been missing from two listings in a row.
         *host.present.lock().unwrap() = Some(vec!["pulseaudio:a"]);
+        ticker.step();
+        assert!(fired.try_recv().is_err(), "absent once: nothing fires yet");
         ticker.step();
         assert!(fired.try_recv().is_ok(), "a vanished picked node is a loss");
         assert!(
             !watched.followed.load(Ordering::Acquire),
             "a vanish is a real loss, not a follow: the notice shows"
         );
-        // Spent and dropped from the follower: the poller had nothing left and ended, and a later listing calls nothing.
+        // Spent and dropped from the follower: once the ticker has ended the poller, a later listing calls nothing.
         ticker.stop();
         let gone: std::collections::HashSet<String> = ["pulseaudio:a".to_owned()].into();
-        host.follower
-            .observe_with(&list("pulseaudio:a", "pulseaudio:x"), Some(&gone));
+        for _ in 0..2 {
+            host.follower
+                .observe_with(&list("pulseaudio:a", "pulseaudio:x"), Some(&gone));
+        }
         assert!(fired.try_recv().is_err(), "once");
+    }
+
+    /// Task 2 review N1: a node the server recreates under the same name (WirePlumber restarting) is missing from one
+    /// listing only. That is no loss: a listing that has it again starts the count over, and only two listings in a row
+    /// without it fire, once.
+    #[test]
+    fn a_picked_node_missing_from_one_listing_is_no_loss() {
+        let host = scripted(false);
+        *host.present.lock().unwrap() = Some(vec!["pulseaudio:a", "pulseaudio:probe"]);
+        let (on_lost, fired) = sending();
+        let picked = DeviceId("pulseaudio:probe".into());
+        let _watched = follow(
+            &host.follower,
+            true,
+            Some(&picked),
+            true,
+            Some("pulseaudio:probe".into()),
+            on_lost,
+        );
+        let ticker = Ticker::start(&host);
+        let present = |ids: Option<Vec<&'static str>>| *host.present.lock().unwrap() = ids;
+        // Absent, back, absent: never two in a row.
+        present(Some(vec!["pulseaudio:a"]));
+        ticker.step();
+        present(Some(vec!["pulseaudio:a", "pulseaudio:probe"]));
+        ticker.step();
+        present(Some(vec!["pulseaudio:a"]));
+        ticker.step();
+        assert!(fired.try_recv().is_err(), "absent once at a time: nothing fires");
+        // A listing that says nothing about presence neither counts nor starts over; the next absent one is the second.
+        present(None);
+        ticker.step();
+        assert!(fired.try_recv().is_err());
+        present(Some(vec!["pulseaudio:a"]));
+        ticker.step();
+        assert!(fired.try_recv().is_ok(), "absent twice in a row: one loss");
+        assert!(fired.try_recv().is_err(), "one");
+        ticker.stop();
     }
 
     #[test]
