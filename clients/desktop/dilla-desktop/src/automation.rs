@@ -935,6 +935,75 @@ impl Session {
         }));
     }
 
+    /// The window point of char `offset` of the log's message `key`, from the last frame.
+    fn text_point(&mut self, key: &str, offset: usize) -> Result<Point<Pixels>, String> {
+        self.frame();
+        let window = self.window();
+        self.cx
+            .update_window(window, |_, window, cx| {
+                crate::screens::messages::selection::window_point_of(window, cx, key, offset)
+            })
+            .ok()
+            .flatten()
+            .ok_or_else(|| format!("no text in row {key}"))
+    }
+
+    /// A drag with the left button from char `from.1` of row `from.0` to char `to.1` of row `to.0`: a selection.
+    fn select_text(&mut self, from: (&str, usize), to: (&str, usize)) -> Result<(), String> {
+        let a = self.text_point(from.0, from.1)?;
+        let b = self.text_point(to.0, to.1)?;
+        let modifiers = Modifiers::default();
+        self.event(PlatformInput::MouseMove(MouseMoveEvent {
+            position: a,
+            pressed_button: None,
+            modifiers,
+        }));
+        self.event(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: a,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }));
+        self.event(PlatformInput::MouseMove(MouseMoveEvent {
+            position: b,
+            pressed_button: Some(MouseButton::Left),
+            modifiers,
+        }));
+        self.event(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: b,
+            modifiers,
+            click_count: 1,
+        }));
+        Ok(())
+    }
+
+    /// A right-click on char `offset` of row `key`.
+    fn right_click_text(&mut self, key: &str, offset: usize) -> Result<(), String> {
+        let position = self.text_point(key, offset)?;
+        let modifiers = Modifiers::default();
+        self.event(PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: None,
+            modifiers,
+        }));
+        self.event(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Right,
+            position,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }));
+        self.event(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Right,
+            position,
+            modifiers,
+            click_count: 1,
+        }));
+        Ok(())
+    }
+
     fn click(&mut self, id: &str) -> Result<(), String> {
         let position = self.centre(id)?;
         self.click_at(position);
@@ -1272,6 +1341,20 @@ fn demo_notification() -> dilla_client::features::notify::Notification {
 fn handle(session: &mut Session, line: &str) -> Option<String> {
     let mut parts = line.split_whitespace();
     let reply = match (parts.next(), parts.next(), parts.next()) {
+        // `select-text <key> <offset> <key> <offset>`
+        (Some("select-text"), Some(from), Some(from_offset)) => {
+            match (from_offset.parse::<usize>(), parts.next(), parts.next()) {
+                (Ok(a), Some(to), Some(b)) => match b.parse::<usize>() {
+                    Ok(b) => done(session.select_text((from, a), (to, b))),
+                    Err(_) => "err bad offset".to_owned(),
+                },
+                _ => "err bad select-text".to_owned(),
+            }
+        }
+        (Some("right-click-text"), Some(key), Some(offset)) => match offset.parse::<usize>() {
+            Ok(offset) => done(session.right_click_text(key, offset)),
+            Err(_) => "err bad offset".to_owned(),
+        },
         (Some("element"), Some(id), None) => match session.element(id) {
             Some(b) => format!("ok {}", rect(&b)),
             None => "none".to_owned(),
