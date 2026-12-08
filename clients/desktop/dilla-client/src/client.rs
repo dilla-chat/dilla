@@ -3122,7 +3122,8 @@ impl Publisher {
                     Some(Ok(mut rows)) => {
                         // A type 8 this device queued and has not sent yet is what its switch shows meanwhile, so a
                         // second press never repeats the first one's envelope.
-                        // The sharer reads the same fact before it queues a type 7 (`history::share::read_facts`).
+                        // Display only: the sharer is stricter, any unsent "off" stops a share
+                        // (`history::share::withdraw_unsent`).
                         let queued = outbox
                             .and_then(|raw| decode_outbox(&raw).ok())
                             .and_then(|o| queued_opt_in(&o));

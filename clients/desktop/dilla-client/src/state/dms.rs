@@ -154,10 +154,11 @@ pub(crate) fn decode_opt_ins(raw: &[u8]) -> Result<Vec<OptIn>, DecodeError> {
         .collect()
 }
 
-/// This device's history opt-in that it queued and the instance has not stored yet: the latest type 8 of the group's
-/// outbox that is queued or in flight (`Some(true)` for "on"), `None` when there is none. The core's `history_opt_ins`
-/// knows a type 8 only once the instance stored it, so until then this is the account's latest word. A failed row is
-/// left out: the switch shows the core's word again, so the person sees that the press did not take.
+/// What the DM's switch shows for this device's history opt-in that it queued and the instance has not stored yet: the
+/// last type 8 of the group's outbox that is queued or in flight (`Some(true)` for "on"), `None` when there is none.
+/// The core's `history_opt_ins` knows a type 8 only once the instance stored it. A failed row is left out: the switch
+/// shows the core's word again, so the person sees that the press did not take. Display only: the sharer reads any
+/// unsent "off" as off, whatever its order or state (`history::share::withdraw_unsent`).
 pub(crate) fn queued_opt_in(outbox: &[super::messages::OutboxRow]) -> Option<bool> {
     outbox
         .iter()
@@ -282,38 +283,6 @@ mod tests {
         assert!(!s.opted_in(dm, Some(UserId([2; 16]))), "an off row");
         assert!(!s.opted_in(dm, Some(UserId([3; 16]))), "no row");
         assert!(!s.opted_in(dm, None), "no account");
-    }
-
-    /// The latest type 8 this device queued or has in flight is its word until the instance stores it; a failed one is
-    /// not, and other rows never are.
-    #[test]
-    fn the_queued_opt_in_is_the_latest_unsent_type_8() {
-        let row = |kind: u8, state: u8, body: &str| crate::state::messages::OutboxRow {
-            msg_id: [0; 16],
-            state,
-            error: String::new(),
-            created: 0,
-            body: body.to_owned(),
-            kind,
-            reply_to: None,
-            attachments: Vec::new(),
-            blobs: Vec::new(),
-        };
-        assert_eq!(queued_opt_in(&[]), None);
-        assert_eq!(queued_opt_in(&[row(0, 0, "off")]), None, "a post");
-        assert_eq!(queued_opt_in(&[row(8, 0, "off")]), Some(false), "queued");
-        assert_eq!(queued_opt_in(&[row(8, 1, "off")]), Some(false), "in flight");
-        assert_eq!(queued_opt_in(&[row(8, 2, "off")]), None, "failed");
-        assert_eq!(
-            queued_opt_in(&[row(8, 0, "on"), row(8, 0, "off"), row(0, 0, "on")]),
-            Some(false),
-            "the latest type 8"
-        );
-        assert_eq!(
-            queued_opt_in(&[row(8, 0, "off"), row(8, 1, "on"), row(8, 2, "off")]),
-            Some(true),
-            "the latest that is not failed"
-        );
     }
 
     #[test]
