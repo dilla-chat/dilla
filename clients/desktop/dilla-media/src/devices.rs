@@ -239,7 +239,9 @@ fn fallback_retry(backoff: &mut Duration, fell_back: bool) -> Duration {
     keep
 }
 
-/// ALSA while the sound server's socket exists: cpal fell back because the server did not answer.
+/// ALSA while the sound server's socket exists: cpal fell back because the server did not answer. Linux only: other
+/// hosts never fall back.
+#[cfg(target_os = "linux")]
 fn is_fallback(pulse_host: bool, socket_exists: bool) -> bool {
     !pulse_host && socket_exists
 }
@@ -1448,6 +1450,7 @@ mod slot_tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_fallback_is_only_an_alsa_host_while_the_socket_exists() {
         assert!(is_fallback(false, true));
