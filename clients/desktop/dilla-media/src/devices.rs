@@ -14,9 +14,10 @@ use std::time::Duration;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use crate::MediaError;
+use crate::noise::{FRAME_SAMPLES, RATE};
+
 #[cfg(any(test, target_os = "linux"))]
 mod linux;
-use crate::noise::{FRAME_SAMPLES, RATE};
 
 /// A device's stable id as the platform gives it (cpal's `DeviceId`, in its string form).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -184,6 +185,9 @@ struct CpalHost {
 
 struct Conn {
     host: cpal::Host,
+    /// The sound server's socket exists but this host is not its host: cpal fell back to ALSA while the server was down
+    /// or slow. Such a connection is made again on the next call.
+    fell_back: bool,
     #[cfg(target_os = "linux")]
     server: Option<linux::Server>,
 }
@@ -196,33 +200,54 @@ fn connect() -> Result<Conn, MediaError> {
     } else {
         None
     };
+    #[cfg(target_os = "linux")]
+    let fell_back =
+        host.id() != cpal::HostId::PulseAudio && pulseaudio::socket_path_from_env().is_some();
+    #[cfg(not(target_os = "linux"))]
+    let fell_back = false;
     Ok(Conn {
         host,
+        fell_back,
         #[cfg(target_os = "linux")]
         server,
     })
 }
 
-/// Runs `use_` on the connection in `slot`, making one first when there is none. A `HostUnavailable` or
-/// `StreamInvalidated` failure empties the slot, so the next call reconnects. The error carries the kind only.
+/// Runs `use_` on the connection in `slot`, making one first when there is none or when `stale` says the one there is a
+/// fallback. A `HostUnavailable` or `StreamInvalidated` failure empties the slot and runs `use_` once more on a fresh
+/// connection (a restarted server); a second one fails the call and leaves the slot empty for the next. The error
+/// carries the kind only.
 fn refresh<H, T>(
     slot: &mut Option<H>,
-    make: impl FnOnce() -> Result<H, MediaError>,
-    use_: impl FnOnce(&H) -> Result<T, cpal::ErrorKind>,
+    mut make: impl FnMut() -> Result<H, MediaError>,
+    stale: impl Fn(&H) -> bool,
+    mut use_: impl FnMut(&H) -> Result<T, cpal::ErrorKind>,
 ) -> Result<T, MediaError> {
-    if slot.is_none() {
-        *slot = Some(make()?);
+    if slot.as_ref().is_some_and(&stale) {
+        *slot = None;
     }
-    let conn = slot.as_ref().expect("filled above");
-    use_(conn).map_err(|kind| {
-        if matches!(
+    let mut retried = false;
+    loop {
+        if slot.is_none() {
+            *slot = Some(make()?);
+        }
+        let conn = slot.as_ref().expect("filled above");
+        let kind = match use_(conn) {
+            Ok(v) => return Ok(v),
+            Err(kind) => kind,
+        };
+        if !matches!(
             kind,
             cpal::ErrorKind::HostUnavailable | cpal::ErrorKind::StreamInvalidated
         ) {
-            *slot = None;
+            return Err(audio_kind(kind));
         }
-        audio_kind(kind)
-    })
+        *slot = None;
+        if retried {
+            return Err(audio_kind(kind));
+        }
+        retried = true;
+    }
 }
 
 fn audio_kind(kind: cpal::ErrorKind) -> MediaError {
@@ -232,10 +257,10 @@ fn audio_kind(kind: cpal::ErrorKind) -> MediaError {
 impl CpalHost {
     fn with<T>(
         &self,
-        use_: impl FnOnce(&Conn) -> Result<T, cpal::ErrorKind>,
+        use_: impl FnMut(&Conn) -> Result<T, cpal::ErrorKind>,
     ) -> Result<T, MediaError> {
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-        refresh(&mut slot, connect, use_)
+        refresh(&mut slot, connect, |c| c.fell_back, use_)
     }
 }
 
@@ -297,9 +322,30 @@ fn describe(d: &cpal::Device) -> Option<Device> {
     Some(Device { id, name })
 }
 
-fn find(host: &cpal::Host, id: &DeviceId) -> Option<cpal::Device> {
-    let id: cpal::DeviceId = id.as_str().parse().ok()?;
-    host.device_by_id(&id)
+/// The device whose id is exactly `wanted`. cpal's own `device_by_id` rewrites an ALSA `sysdefault:CARD=X` to
+/// `sysdefault:CARD=X,DEV=0`, which no listed device has, so the exact match over the listing comes first.
+fn find_exact<I: IntoIterator>(
+    devices: I,
+    id_of: impl Fn(&I::Item) -> Option<String>,
+    wanted: &str,
+) -> Option<I::Item> {
+    devices
+        .into_iter()
+        .find(|d| id_of(d).is_some_and(|id| id == wanted))
+}
+
+/// The device for `id`; the error is the host's own failure to list (a dead connection), so the caller can reconnect
+/// instead of reading "not found".
+fn find(host: &cpal::Host, id: &DeviceId) -> Result<Option<cpal::Device>, cpal::ErrorKind> {
+    let listed = host.devices().map_err(|e| e.kind())?;
+    if let Some(d) = find_exact(listed, |d| d.id().ok().map(|i| i.to_string()), id.as_str()) {
+        return Ok(Some(d));
+    }
+    Ok(id
+        .as_str()
+        .parse::<cpal::DeviceId>()
+        .ok()
+        .and_then(|id| host.device_by_id(&id)))
 }
 
 /// A failure that means "this device is gone": the device was disconnected, the stream was
@@ -434,10 +480,14 @@ impl AudioHost for CpalHost {
     ) -> Result<Box<dyn Running>, MediaError> {
         let dev = self
             .with(|c| {
-                Ok(match device {
+                match device {
                     Some(id) => find(&c.host, id),
-                    None => c.host.default_input_device(),
-                })
+                    None => {
+                        // `default_*_device` reads a dead connection as "none": list first to see it.
+                        c.host.devices().map_err(|e| e.kind())?;
+                        Ok(c.host.default_input_device())
+                    }
+                }
             })?
             .ok_or_else(|| {
                 audio_err(if device.is_some() {
@@ -526,10 +576,14 @@ impl AudioHost for CpalHost {
     ) -> Result<Box<dyn Running>, MediaError> {
         let dev = self
             .with(|c| {
-                Ok(match device {
+                match device {
                     Some(id) => find(&c.host, id),
-                    None => c.host.default_output_device(),
-                })
+                    None => {
+                        // `default_*_device` reads a dead connection as "none": list first to see it.
+                        c.host.devices().map_err(|e| e.kind())?;
+                        Ok(c.host.default_output_device())
+                    }
+                }
             })?
             .ok_or_else(|| {
                 audio_err(if device.is_some() {
@@ -651,35 +705,122 @@ mod lost_tests {
 mod slot_tests {
     use super::*;
 
+    #[derive(Debug)]
     struct Fake(u32);
+
+    /// A `make` that numbers its connections, and a never-stale predicate.
+    fn counter() -> (
+        impl FnMut() -> Result<Fake, MediaError>,
+        std::rc::Rc<std::cell::Cell<u32>>,
+    ) {
+        let made = std::rc::Rc::new(std::cell::Cell::new(0));
+        let m = made.clone();
+        (
+            move || {
+                m.set(m.get() + 1);
+                Ok(Fake(m.get()))
+            },
+            made,
+        )
+    }
 
     #[test]
     fn a_dead_connection_is_replaced() {
         let mut slot: Option<Fake> = None;
-        let mut made = 0;
-        let mut make = || {
-            made += 1;
-            Ok(Fake(made))
-        };
-        // The first call connects; the server then answers "gone" once.
-        let first = refresh(&mut slot, &mut make, |_| -> Result<u32, _> {
-            Err(cpal::ErrorKind::HostUnavailable)
-        });
-        assert!(first.is_err());
-        assert!(slot.is_none(), "a dead connection is dropped");
-        // The next call reconnects and works.
-        let second = refresh(&mut slot, &mut make, |h| Ok(h.0));
-        assert_eq!(second.unwrap(), 2);
-        // A failure that is not about the connection keeps it.
-        let third = refresh(&mut slot, &mut make, |_| -> Result<u32, _> {
-            Err(cpal::ErrorKind::DeviceBusy)
-        });
-        assert!(third.is_err());
-        assert_eq!(refresh(&mut slot, &mut make, |h| Ok(h.0)).unwrap(), 2);
-        // A stream the server invalidated is replaced too.
-        let _ = refresh(&mut slot, &mut make, |_| -> Result<u32, _> {
-            Err(cpal::ErrorKind::StreamInvalidated)
-        });
+        let (mut make, made) = counter();
+        // The server answers "gone" to the first connection only: the same call reconnects and succeeds.
+        let got = refresh(
+            &mut slot,
+            &mut make,
+            |_| false,
+            |h| {
+                if h.0 == 1 {
+                    Err(cpal::ErrorKind::StreamInvalidated)
+                } else {
+                    Ok(h.0)
+                }
+            },
+        );
+        assert_eq!(got.unwrap(), 2);
+        assert_eq!(made.get(), 2);
+        // A server that stays down fails after one retry, and the slot is empty for the next call.
+        let down = refresh(
+            &mut slot,
+            &mut make,
+            |_| false,
+            |_| -> Result<u32, _> { Err(cpal::ErrorKind::HostUnavailable) },
+        );
+        assert!(down.is_err());
+        assert_eq!(made.get(), 3, "one retry, not a loop");
         assert!(slot.is_none());
+        // The next call reconnects.
+        assert_eq!(
+            refresh(&mut slot, &mut make, |_| false, |h| Ok(h.0)).unwrap(),
+            4
+        );
+    }
+
+    #[test]
+    fn a_failure_that_is_not_the_connection_keeps_it() {
+        let mut slot: Option<Fake> = None;
+        let (mut make, made) = counter();
+        let busy = refresh(
+            &mut slot,
+            &mut make,
+            |_| false,
+            |_| -> Result<u32, _> { Err(cpal::ErrorKind::DeviceBusy) },
+        );
+        assert!(busy.is_err());
+        assert_eq!(made.get(), 1);
+        assert_eq!(
+            refresh(&mut slot, &mut make, |_| false, |h| Ok(h.0)).unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_fallback_connection_is_retried() {
+        // Connection 1 is the ALSA fallback made while the server was down (stale); connection 2 is the real one.
+        let mut slot: Option<Fake> = None;
+        let (mut make, made) = counter();
+        let stale = |h: &Fake| h.0 == 1;
+        assert_eq!(
+            refresh(&mut slot, &mut make, stale, |h| Ok(h.0)).unwrap(),
+            1
+        );
+        assert_eq!(
+            refresh(&mut slot, &mut make, stale, |h| Ok(h.0)).unwrap(),
+            2
+        );
+        // A sound connection stays.
+        assert_eq!(
+            refresh(&mut slot, &mut make, stale, |h| Ok(h.0)).unwrap(),
+            2
+        );
+        assert_eq!(made.get(), 2);
+    }
+
+    #[test]
+    fn an_exact_id_beats_cpals_canonical_form() {
+        // cpal's own lookup would rewrite `sysdefault:CARD=CardA` to `...,DEV=0`, which no listed device has.
+        let listed = [
+            "alsa:default",
+            "alsa:sysdefault:CARD=CardA",
+            "alsa:sysdefault:CARD=CardB",
+        ];
+        let found = find_exact(
+            listed.iter(),
+            |d| Some((**d).to_owned()),
+            "alsa:sysdefault:CARD=CardA",
+        );
+        assert_eq!(found, Some(&"alsa:sysdefault:CARD=CardA"));
+        assert_eq!(
+            find_exact(
+                listed.iter(),
+                |d| Some((**d).to_owned()),
+                "alsa:hw:CARD=CardA"
+            ),
+            None
+        );
     }
 }

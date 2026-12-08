@@ -1264,6 +1264,10 @@ fn device_frames_carry_their_voice_probability() {
 fn real_server_lists_no_monitors() {
     let inputs = dilla_media::devices::inputs().expect("the sound server lists inputs");
     let outputs = dilla_media::devices::outputs().expect("the sound server lists outputs");
+    assert!(
+        !inputs.is_empty() && !outputs.is_empty(),
+        "no devices: is a sound server running?"
+    );
     for d in inputs.iter().chain(&outputs) {
         assert!(
             d.id.starts_with("pulseaudio:"),
