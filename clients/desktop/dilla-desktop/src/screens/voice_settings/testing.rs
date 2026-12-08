@@ -207,6 +207,7 @@ impl AudioHost for FakeHost {
             outputs: s.outputs.iter().map(|d| dev(d)).collect(),
             default_input: (!s.default_input.is_empty()).then(|| dev(&s.default_input)),
             default_output: (!s.default_output.is_empty()).then(|| dev(&s.default_output)),
+            ..DeviceList::default()
         }
     }
 

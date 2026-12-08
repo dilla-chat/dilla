@@ -216,6 +216,7 @@ impl AudioHost for Fake {
             outputs: vec![dev("speakers")],
             default_input: Some(dev(s.default_input)),
             default_output: Some(dev("speakers")),
+            ..DeviceList::default()
         }
     }
 

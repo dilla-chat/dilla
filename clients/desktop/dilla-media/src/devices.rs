@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
@@ -49,6 +49,9 @@ pub struct DeviceList {
     pub outputs: Vec<Device>,
     pub default_input: Option<Device>,
     pub default_output: Option<Device>,
+    /// The list came from ALSA while the sound server's socket exists (the server was down or slow when the host was made).
+    /// Its ids carry a foreign host tag for that moment only: a caller must not read them as the user's host changing.
+    pub fallback: bool,
 }
 
 /// A running stream; dropping it stops the stream. Not `Send`: cpal's streams are not on every
@@ -97,7 +100,10 @@ pub trait AudioHost: Send + Sync + 'static {
 /// The system's audio host (cpal's default host).
 pub fn system() -> Arc<dyn AudioHost> {
     Arc::new(CpalHost {
-        slot: Mutex::new(None),
+        slot: Mutex::new(Slot {
+            conn: None,
+            backoff: FIRST_RETRY,
+        }),
     })
 }
 
@@ -180,7 +186,34 @@ pub fn watch_host(host: Arc<dyn AudioHost>, every: Duration) -> DeviceWatch {
 /// The system host and, on the sound server's host, our own client for listing. Created on first use and again after
 /// the connection died (`pipewire-pulse` restarted), so a list never sticks empty.
 struct CpalHost {
-    slot: Mutex<Option<Conn>>,
+    slot: Mutex<Slot>,
+}
+
+struct Slot {
+    conn: Option<Conn>,
+    /// How long the next fallback connection is kept before pulse is tried again.
+    backoff: Duration,
+}
+
+/// A fallback to ALSA is tried against the sound server again after 10 s, then 20 s, 40 s, up to 60 s: a socket that
+/// accepts but never answers costs cpal a 2 s wait and a leaked handshake thread per attempt.
+const FIRST_RETRY: Duration = Duration::from_secs(10);
+const MAX_RETRY: Duration = Duration::from_secs(60);
+
+/// The time a new connection is kept when it is a fallback (zero otherwise), and the backoff for the one after it.
+fn fallback_retry(backoff: &mut Duration, fell_back: bool) -> Duration {
+    if !fell_back {
+        *backoff = FIRST_RETRY;
+        return Duration::ZERO;
+    }
+    let keep = *backoff;
+    *backoff = (keep * 2).min(MAX_RETRY);
+    keep
+}
+
+/// ALSA while the sound server's socket exists: cpal fell back because the server did not answer.
+fn is_fallback(pulse_host: bool, socket_exists: bool) -> bool {
+    !pulse_host && socket_exists
 }
 
 struct Conn {
@@ -188,11 +221,14 @@ struct Conn {
     /// The sound server's socket exists but this host is not its host: cpal fell back to ALSA while the server was down
     /// or slow. Such a connection is made again on the next call.
     fell_back: bool,
+    made: Instant,
+    /// A fallback is stale this long after `made`.
+    retry_after: Duration,
     #[cfg(target_os = "linux")]
     server: Option<linux::Server>,
 }
 
-fn connect() -> Result<Conn, MediaError> {
+fn connect(backoff: &mut Duration) -> Result<Conn, MediaError> {
     let host = cpal::default_host();
     #[cfg(target_os = "linux")]
     let server = if host.id() == cpal::HostId::PulseAudio {
@@ -201,29 +237,34 @@ fn connect() -> Result<Conn, MediaError> {
         None
     };
     #[cfg(target_os = "linux")]
-    let fell_back =
-        host.id() != cpal::HostId::PulseAudio && pulseaudio::socket_path_from_env().is_some();
+    let fell_back = is_fallback(
+        host.id() == cpal::HostId::PulseAudio,
+        pulseaudio::socket_path_from_env().is_some(),
+    );
     #[cfg(not(target_os = "linux"))]
     let fell_back = false;
     Ok(Conn {
         host,
         fell_back,
+        made: Instant::now(),
+        retry_after: fallback_retry(backoff, fell_back),
         #[cfg(target_os = "linux")]
         server,
     })
 }
 
-/// Runs `use_` on the connection in `slot`, making one first when there is none or when `stale` says the one there is a
-/// fallback. A `HostUnavailable` or `StreamInvalidated` failure empties the slot and runs `use_` once more on a fresh
+/// Runs `use_` on the connection in `slot`, making one first when there is none or when `stale` (given `now`) says the one there
+/// is a fallback past its backoff. A `HostUnavailable` or `StreamInvalidated` failure empties the slot and runs `use_` once more on a fresh
 /// connection (a restarted server); a second one fails the call and leaves the slot empty for the next. The error
 /// carries the kind only.
 fn refresh<H, T>(
     slot: &mut Option<H>,
+    now: Instant,
     mut make: impl FnMut() -> Result<H, MediaError>,
-    stale: impl Fn(&H) -> bool,
+    stale: impl Fn(&H, Instant) -> bool,
     mut use_: impl FnMut(&H) -> Result<T, cpal::ErrorKind>,
 ) -> Result<T, MediaError> {
-    if slot.as_ref().is_some_and(&stale) {
+    if slot.as_ref().is_some_and(|h| stale(h, now)) {
         *slot = None;
     }
     let mut retried = false;
@@ -259,8 +300,15 @@ impl CpalHost {
         &self,
         use_: impl FnMut(&Conn) -> Result<T, cpal::ErrorKind>,
     ) -> Result<T, MediaError> {
-        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-        refresh(&mut slot, connect, |c| c.fell_back, use_)
+        let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        let Slot { conn, backoff } = &mut *guard;
+        refresh(
+            conn,
+            Instant::now(),
+            || connect(backoff),
+            |c, now| c.fell_back && now.duration_since(c.made) >= c.retry_after,
+            use_,
+        )
     }
 }
 
@@ -278,6 +326,7 @@ impl Conn {
                     outputs: linux::visible(&nodes(false)?),
                     default_input,
                     default_output,
+                    fallback: false,
                 });
             }
         }
@@ -305,7 +354,18 @@ impl Conn {
             outputs,
             default_input,
             default_output,
+            fallback: self.fell_back,
         })
+    }
+
+    /// A dead connection reads as "no device" through cpal's `default_*_device`: list once to see it. Only the sound
+    /// server's host can die this way; the others behave as they did before.
+    fn probe(&self) -> Result<(), cpal::ErrorKind> {
+        #[cfg(target_os = "linux")]
+        if self.server.is_some() {
+            self.host.devices().map_err(|e| e.kind())?;
+        }
+        Ok(())
     }
 }
 
@@ -479,14 +539,11 @@ impl AudioHost for CpalHost {
         on_lost: OnLost,
     ) -> Result<Box<dyn Running>, MediaError> {
         let dev = self
-            .with(|c| {
-                match device {
-                    Some(id) => find(&c.host, id),
-                    None => {
-                        // `default_*_device` reads a dead connection as "none": list first to see it.
-                        c.host.devices().map_err(|e| e.kind())?;
-                        Ok(c.host.default_input_device())
-                    }
+            .with(|c| match device {
+                Some(id) => find(&c.host, id),
+                None => {
+                    c.probe()?;
+                    Ok(c.host.default_input_device())
                 }
             })?
             .ok_or_else(|| {
@@ -575,14 +632,11 @@ impl AudioHost for CpalHost {
         on_lost: OnLost,
     ) -> Result<Box<dyn Running>, MediaError> {
         let dev = self
-            .with(|c| {
-                match device {
-                    Some(id) => find(&c.host, id),
-                    None => {
-                        // `default_*_device` reads a dead connection as "none": list first to see it.
-                        c.host.devices().map_err(|e| e.kind())?;
-                        Ok(c.host.default_output_device())
-                    }
+            .with(|c| match device {
+                Some(id) => find(&c.host, id),
+                None => {
+                    c.probe()?;
+                    Ok(c.host.default_output_device())
                 }
             })?
             .ok_or_else(|| {
@@ -704,6 +758,7 @@ mod lost_tests {
 #[cfg(test)]
 mod slot_tests {
     use super::*;
+    use std::time::Instant;
 
     #[derive(Debug)]
     struct Fake(u32);
@@ -731,8 +786,9 @@ mod slot_tests {
         // The server answers "gone" to the first connection only: the same call reconnects and succeeds.
         let got = refresh(
             &mut slot,
+            Instant::now(),
             &mut make,
-            |_| false,
+            |_, _| false,
             |h| {
                 if h.0 == 1 {
                     Err(cpal::ErrorKind::StreamInvalidated)
@@ -746,8 +802,9 @@ mod slot_tests {
         // A server that stays down fails after one retry, and the slot is empty for the next call.
         let down = refresh(
             &mut slot,
+            Instant::now(),
             &mut make,
-            |_| false,
+            |_, _| false,
             |_| -> Result<u32, _> { Err(cpal::ErrorKind::HostUnavailable) },
         );
         assert!(down.is_err());
@@ -755,7 +812,14 @@ mod slot_tests {
         assert!(slot.is_none());
         // The next call reconnects.
         assert_eq!(
-            refresh(&mut slot, &mut make, |_| false, |h| Ok(h.0)).unwrap(),
+            refresh(
+                &mut slot,
+                Instant::now(),
+                &mut make,
+                |_, _| false,
+                |h| Ok(h.0)
+            )
+            .unwrap(),
             4
         );
     }
@@ -766,38 +830,141 @@ mod slot_tests {
         let (mut make, made) = counter();
         let busy = refresh(
             &mut slot,
+            Instant::now(),
             &mut make,
-            |_| false,
+            |_, _| false,
             |_| -> Result<u32, _> { Err(cpal::ErrorKind::DeviceBusy) },
         );
         assert!(busy.is_err());
         assert_eq!(made.get(), 1);
         assert_eq!(
-            refresh(&mut slot, &mut make, |_| false, |h| Ok(h.0)).unwrap(),
+            refresh(
+                &mut slot,
+                Instant::now(),
+                &mut make,
+                |_, _| false,
+                |h| Ok(h.0)
+            )
+            .unwrap(),
             1
         );
     }
 
     #[test]
     fn a_fallback_connection_is_retried() {
-        // Connection 1 is the ALSA fallback made while the server was down (stale); connection 2 is the real one.
+        // Connection 1 is the ALSA fallback made while the server was down; connection 2 is the real one. The fallback
+        // is stale only 10 s after it was made: the clock is passed in, nothing sleeps.
+        let t0 = Instant::now();
         let mut slot: Option<Fake> = None;
         let (mut make, made) = counter();
-        let stale = |h: &Fake| h.0 == 1;
+        let stale =
+            |h: &Fake, now: Instant| h.0 == 1 && now.duration_since(t0) >= Duration::from_secs(10);
         assert_eq!(
-            refresh(&mut slot, &mut make, stale, |h| Ok(h.0)).unwrap(),
+            refresh(&mut slot, t0, &mut make, stale, |h| Ok(h.0)).unwrap(),
             1
         );
+        let early = t0 + Duration::from_secs(9);
         assert_eq!(
-            refresh(&mut slot, &mut make, stale, |h| Ok(h.0)).unwrap(),
+            refresh(&mut slot, early, &mut make, stale, |h| Ok(h.0)).unwrap(),
+            1
+        );
+        assert_eq!(made.get(), 1, "not before the backoff");
+        let due = t0 + Duration::from_secs(10);
+        assert_eq!(
+            refresh(&mut slot, due, &mut make, stale, |h| Ok(h.0)).unwrap(),
             2
         );
         // A sound connection stays.
         assert_eq!(
-            refresh(&mut slot, &mut make, stale, |h| Ok(h.0)).unwrap(),
+            refresh(
+                &mut slot,
+                due + Duration::from_secs(600),
+                &mut make,
+                stale,
+                |h| Ok(h.0)
+            )
+            .unwrap(),
             2
         );
         assert_eq!(made.get(), 2);
+    }
+
+    #[test]
+    fn the_fallback_backoff_doubles_to_a_cap_and_resets() {
+        let mut backoff = FIRST_RETRY;
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            seen.push(fallback_retry(&mut backoff, true).as_secs());
+        }
+        assert_eq!(seen, [10, 20, 40, 60, 60]);
+        assert_eq!(
+            fallback_retry(&mut backoff, false),
+            Duration::ZERO,
+            "the server answered"
+        );
+        assert_eq!(
+            fallback_retry(&mut backoff, true),
+            FIRST_RETRY,
+            "and the backoff starts over"
+        );
+    }
+
+    #[test]
+    fn a_fallback_is_only_an_alsa_host_while_the_socket_exists() {
+        assert!(is_fallback(false, true));
+        assert!(!is_fallback(true, true));
+        assert!(
+            !is_fallback(false, false),
+            "no server: ALSA is the real host"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn alsa_conn(fell_back: bool) -> Option<Conn> {
+        // libasound is linked, so the host builds on any Linux runner; a machine without ALSA gives nothing to check.
+        let host = cpal::host_from_id(cpal::HostId::Alsa).ok()?;
+        Some(Conn {
+            host,
+            fell_back,
+            made: Instant::now(),
+            retry_after: FIRST_RETRY,
+            server: None,
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_list_from_a_fallback_says_so() {
+        let Some(c) = alsa_conn(true) else { return };
+        assert!(c.list().unwrap().fallback);
+        let Some(c) = alsa_conn(false) else { return };
+        assert!(!c.list().unwrap().fallback);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn every_listed_alsa_id_is_found() {
+        let Some(c) = alsa_conn(false) else { return };
+        // Every hint the host enumerates (`null` and `default` exist with no card) and everything our list offers.
+        let mut ids: Vec<String> = c
+            .host
+            .devices()
+            .map(|d| {
+                d.filter_map(|d| d.id().ok().map(|i| i.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let list = c.list().unwrap();
+        ids.extend(
+            list.inputs
+                .iter()
+                .chain(&list.outputs)
+                .map(|d| d.id.clone()),
+        );
+        for id in ids {
+            let found = find(&c.host, &DeviceId(id)).expect("listing works");
+            assert!(found.is_some(), "a listed id that find cannot open");
+        }
     }
 
     #[test]
