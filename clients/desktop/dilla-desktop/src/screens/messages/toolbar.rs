@@ -172,7 +172,9 @@ pub fn toolbar(
         .top(len(-12.))
         .right(len(16.))
         .child(bar)
-        .child(super::probe(super::id_of("message-toolbar", index)));
+        .child(super::probe(super::id_of("message-toolbar", index)))
+        // Task 5: the bar lies over a follow-up's first line; while shown, a press on it starts no selection.
+        .child(super::selection::not_text(ui, cx));
     let _ = ui::handle;
     Some(if menu_open || focused {
         shown.into_any_element()

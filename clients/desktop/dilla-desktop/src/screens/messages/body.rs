@@ -1424,7 +1424,7 @@ fn code_card(
                         kids.push(fill_rect(
                             gpui::Bounds {
                                 origin: gpui::point(
-                                    rect.origin.x - px(1.0),
+                                    rect.origin.x - gpui::Pixels::from(1.0_f32),
                                     rect.origin.y - px(*at_y + 1.0),
                                 ),
                                 size: rect.size,

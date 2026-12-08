@@ -1,6 +1,7 @@
 //! The log's message text selection (plan 2026-12-07). Task 1: a message draws its inset focus ring only while the focus
 //! in it arrived by keyboard; a press shows none. The fixture is `parity/fixtures/messages/selection.json`: s1 ada
-//! `hello brave new world`, s2 bjorn `second **bold** line`, s3 ada a link, s4 mira a code card, s5 ada an emoji.
+//! `hello brave new world`, s2 bjorn `second **bold** line`, s3 ada a link, s4 mira a code card, s5 ada an emoji,
+//! s6 ada a grouped follow-up of s5 (its body under the hover toolbar).
 //!
 //! Run with `cargo test -p dilla-desktop --features automation --test selection`.
 
@@ -328,11 +329,22 @@ fn the_code_copy_and_the_toolbar_still_act_and_start_no_selection(cx: &mut TestA
     click(vcx, copy.center());
     assert_eq!(clipboard(vcx).as_deref(), Some("echo hi"));
     assert!(sel(vcx).is_none(), "Copy starts no selection");
-    let hover = row_centre(vcx, 1);
+    // s6 is a grouped follow-up: its body starts 1px under its top, so the hover toolbar (12px above the row's top,
+    // about 30px tall) lies over the body's first line.
+    let hover = row_centre(vcx, 5);
     vcx.simulate_mouse_move(hover, None, Modifiers::none());
     vcx.run_until_parked();
-    let reply = probed(vcx, "message-action-reply-1");
-    click(vcx, reply.center());
+    let reply = probed(vcx, "message-action-reply-5");
+    let body_top = at(vcx, "s6", 0).y;
+    assert!(
+        reply.bottom() > body_top,
+        "the button lies over the follow-up's text"
+    );
+    // A press with a little jitter while held, then the release on the button.
+    let jitter = gpui::point(reply.center().x + px(2.), reply.center().y + px(1.));
+    down(vcx, reply.center(), Modifiers::none(), 1);
+    drag_move(vcx, jitter);
+    up(vcx, jitter, 1);
     assert!(
         vcx.debug_bounds("reply-bar").is_some(),
         "the reply bar opens"

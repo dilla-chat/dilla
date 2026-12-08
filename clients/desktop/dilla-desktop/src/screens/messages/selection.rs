@@ -361,15 +361,19 @@ impl std::fmt::Debug for PaneGeom {
 pub struct Geometry {
     pub panes: Vec<PaneGeom>,
     pub rows: Vec<RowGeom>,
+    /// Boxes drawn over the text that are not text (a row's hover toolbar, [`not_text`]): a press in one starts no
+    /// selection. Recorded at paint, so only what is shown counts.
+    pub covers: Vec<Bounds<Pixels>>,
 }
 
 impl std::fmt::Debug for Geometry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Geometry({} panes, {} rows)",
+            "Geometry({} panes, {} rows, {} covers)",
             self.panes.len(),
-            self.rows.len()
+            self.rows.len(),
+            self.covers.len()
         )
     }
 }
@@ -380,6 +384,7 @@ impl Geometry {
     pub fn begin_frame(&mut self) {
         self.panes.clear();
         self.rows.clear();
+        self.covers.clear();
     }
 
     /// The pane's box from the last frame.
@@ -442,7 +447,8 @@ pub fn point_at(g: &Geometry, pane: Pane, p: Point<Pixels>) -> Option<TextPoint>
 /// `p` held inside `bounds` (the last px row and column in): a pointer outside a pane, or over another pane, resolves
 /// to this pane's edge, so a drag only ever selects in its own pane.
 fn clamp_into(bounds: &Bounds<Pixels>, p: Point<Pixels>) -> Point<Pixels> {
-    let inside = |v: Pixels, lo: Pixels, hi: Pixels| v.max(lo).min((hi - px(1.)).max(lo));
+    let inside =
+        |v: Pixels, lo: Pixels, hi: Pixels| v.max(lo).min((hi - Pixels::from(1.0_f32)).max(lo));
     point(
         inside(p.x, bounds.left(), bounds.right()),
         inside(p.y, bounds.top(), bounds.bottom()),
@@ -474,6 +480,10 @@ pub fn press(
         let before = u.shift_from.take();
         let g = u.geometry.clone();
         let g = g.borrow();
+        // A toolbar over the text takes its own press (its button acts on the click).
+        if g.covers.iter().any(|b| b.contains(&event.position)) {
+            return;
+        }
         let Some(p) = point_at(&g, pane, event.position) else {
             return;
         };
@@ -515,6 +525,21 @@ pub fn press(
         u.drag_at = None;
     });
     window.refresh();
+}
+
+/// An overlay for a box drawn over a body's text that is not text (a row's hover toolbar): while it is shown (painted:
+/// a hidden box paints nothing), a press in it starts no selection ([`press`]). GPUI's `occlude` cannot do this here:
+/// it blocks only hitboxes inserted before it, and the body box comes after the toolbar in its row.
+pub fn not_text(ui: &Entity<MessageUi>, cx: &App) -> impl IntoElement {
+    let geometry = ui.read(cx).geometry.clone();
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, _, _| geometry.borrow_mut().covers.push(bounds),
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// The left press's capture on a pane's root (Decision D7): any left press clears the selection before the press
@@ -1043,6 +1068,11 @@ mod tests {
 
     /// A row of `pane` at window (`x`, `y`), 200 wide and 30 high, its body 10px under its top: one line "hello" of
     /// 10px cells.
+    /// A window point at (`x`, `y`) px.
+    fn wp(x: f32, y: f32) -> Point<Pixels> {
+        point(px(x), px(y))
+    }
+
     fn geom(pane: Pane, key: &str, x: f32, y: f32) -> RowGeom {
         let b = |x: f32, y: f32, w: f32, h: f32| Bounds {
             origin: point(px(x), px(y)),
@@ -1081,32 +1111,27 @@ mod tests {
                 geom(Pane::Log, "log-b", 0.0, 30.0),
                 geom(thread, "reply", 300.0, 30.0),
             ],
+            covers: Vec::new(),
         };
         // Inside the thread row: the log clamps to its own row at that height (the line's end), never the reply.
-        let p = point(px(320.0), px(45.0));
+        let p = wp(320.0, 45.0);
         assert_eq!(point_at(&g, Pane::Log, p), Some(pt("log-b", 5)));
         assert_eq!(point_at(&g, thread, p), Some(pt("reply", 2)));
         // Above the thread pane's only row: its start; below it: its end; no row of a pane: nothing.
-        assert_eq!(
-            point_at(&g, thread, point(px(320.0), px(0.0))),
-            Some(pt("reply", 0))
-        );
-        assert_eq!(
-            point_at(&g, thread, point(px(320.0), px(99.0))),
-            Some(pt("reply", 5))
-        );
+        assert_eq!(point_at(&g, thread, wp(320.0, 0.0)), Some(pt("reply", 0)));
+        assert_eq!(point_at(&g, thread, wp(320.0, 99.0)), Some(pt("reply", 5)));
         assert_eq!(point_at(&g, Pane::Thread(MessageId([4; 16])), p), None);
         // The head above a body is its start; between and below the rows, the end of the row above.
         assert_eq!(
-            point_at(&g, Pane::Log, point(px(30.0), px(33.0))),
+            point_at(&g, Pane::Log, wp(30.0, 33.0)),
             Some(pt("log-b", 0))
         );
         assert_eq!(
-            point_at(&g, Pane::Log, point(px(30.0), px(70.0))),
+            point_at(&g, Pane::Log, wp(30.0, 70.0)),
             Some(pt("log-b", 5))
         );
         assert_eq!(
-            point_at(&g, Pane::Log, point(px(26.0), px(15.0))),
+            point_at(&g, Pane::Log, wp(26.0, 15.0)),
             Some(pt("log-a", 3))
         );
     }
@@ -1122,13 +1147,14 @@ mod tests {
             scroll: ScrollHandle::new(),
             order: Rc::new(vec!["reply".into()]),
         });
-        assert!(point_at(&g, thread, point(px(310.0), px(15.0))).is_some());
+        assert!(point_at(&g, thread, wp(310.0, 15.0)).is_some());
+        g.covers.push(Bounds::default());
         g.begin_frame();
         // The pane closed: this frame records nothing of it.
         g.rows.push(geom(Pane::Log, "log-a", 0.0, 0.0));
         assert!(g.pane(thread).is_none());
-        assert_eq!(point_at(&g, thread, point(px(310.0), px(15.0))), None);
-        assert_eq!(format!("{g:?}"), "Geometry(0 panes, 1 rows)");
+        assert_eq!(point_at(&g, thread, wp(310.0, 15.0)), None);
+        assert_eq!(format!("{g:?}"), "Geometry(0 panes, 1 rows, 0 covers)");
     }
 
     #[test]
@@ -1141,17 +1167,11 @@ mod tests {
         assert_eq!(autoscroll_step(1.0), 2.0);
         assert_eq!(autoscroll_step(400.0), 24.0);
         let b = Bounds {
-            origin: point(px(10.0), px(20.0)),
-            size: size(px(100.0), px(50.0)),
+            origin: wp(10.0, 20.0),
+            size: size(Pixels::from(100.0_f32), Pixels::from(50.0_f32)),
         };
-        assert_eq!(
-            clamp_into(&b, point(px(500.0), px(90.0))),
-            point(px(109.0), px(69.0))
-        );
-        assert_eq!(
-            clamp_into(&b, point(px(0.0), px(0.0))),
-            point(px(10.0), px(20.0))
-        );
+        assert_eq!(clamp_into(&b, wp(500.0, 90.0)), wp(109.0, 69.0));
+        assert_eq!(clamp_into(&b, wp(0.0, 0.0)), wp(10.0, 20.0));
     }
 
     #[test]
