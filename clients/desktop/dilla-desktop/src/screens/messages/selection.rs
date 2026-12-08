@@ -413,6 +413,10 @@ pub struct Geometry {
     /// The open row menu's painted box ([`menu_bounds`]): a left press in it clears no selection. Only a menu that
     /// paints records one, so a closed menu leaves nothing behind.
     pub menus: Vec<Bounds<Pixels>>,
+    /// Each thread-pane row's box (window px) as the last frame painted it, by row key: where the keyboard menu opens
+    /// ([`Geometry::thread_row`]). Task 11 grows this into the pane's full geometry (`PaneGeom`, `RowGeom`) rather than
+    /// keeping a second record.
+    pub thread_rows: Vec<(String, Bounds<Pixels>)>,
 }
 
 impl std::fmt::Debug for Geometry {
@@ -442,6 +446,21 @@ impl Geometry {
         self.rows.clear();
         self.covers.clear();
         self.menus.clear();
+        self.thread_rows.clear();
+    }
+
+    /// Records thread-pane row `key`'s box for this frame (a row painted twice keeps its last box).
+    pub fn record_thread_row(&mut self, key: &str, bounds: Bounds<Pixels>) {
+        self.thread_rows.retain(|(k, _)| k != key);
+        self.thread_rows.push((key.to_owned(), bounds));
+    }
+
+    /// Thread-pane row `key`'s box from the last frame.
+    pub fn thread_row(&self, key: &str) -> Option<Bounds<Pixels>> {
+        self.thread_rows
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, b)| *b)
     }
 
     /// `pane`'s selectable order as of the last frame that painted it: for building an element, before this frame paints.

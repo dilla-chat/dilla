@@ -26,6 +26,7 @@ use gpui::{
 };
 
 use crate::router::Route;
+use crate::screens::messages::row_menu;
 use crate::screens::shell::Clock;
 use crate::slots::{Extra, MessageAction, SlotCx};
 use crate::strings::{t, tf};
@@ -564,6 +565,91 @@ pub fn pane(_route: &Route, window: &mut Window, cx: &mut App) -> Option<AnyElem
     Some(view.into_any_element())
 }
 
+/// The pane row's copy text: [`view::thread_body`] for a stored row, the body for a pending or failed one, `None` for a note
+/// row (deleted, cannot be read) and for a row with nothing to copy.
+pub(crate) fn pane_copy_text(
+    item: &TimelineItem,
+    ctx: &SlotCx,
+    thread: Option<MessageId>,
+) -> Option<String> {
+    let (kind, body) = view::row_text(item, ctx, thread);
+    view::copyable(kind, &body).then_some(body)
+}
+
+/// The pane row's context menu entries (Decision D11): **Copy text** when the row has text, then the toolbar's own
+/// actions ([`view::row_actions`]) in the toolbar's order, each running the code of its IconButton ([`view::mark_unread_row`],
+/// [`view::edit_row`], [`view::delete_row`], `ask_moderate_remove`). The root row has no Mark unread.
+pub(crate) fn pane_entries(
+    item: &TimelineItem,
+    ctx: &SlotCx,
+    thread: Option<MessageId>,
+) -> Vec<row_menu::Entry> {
+    use crate::screens::messages::actions::{self, MARK_UNREAD, MODERATE_REMOVE};
+    let entry = |id: &str, label: &str, danger: bool, run: row_menu::Run| row_menu::Entry {
+        id: id.to_owned().into(),
+        label: t(label).into(),
+        danger,
+        run,
+    };
+    let mut out = Vec::new();
+    if pane_copy_text(item, ctx, thread).is_some() {
+        let (item, ctx) = (item.clone(), ctx.clone());
+        out.push(entry(
+            actions::COPY_TEXT,
+            "messages.menu.copyText",
+            false,
+            Rc::new(move |window, cx| {
+                if let Some(text) = pane_copy_text(&item, &ctx, thread) {
+                    crate::screens::messages::selection::copy_and_announce(text, window, cx);
+                }
+            }),
+        ));
+    }
+    let offered = view::pane_actions(item, ctx, thread);
+    let Some(channel) = ctx.channel else {
+        return out;
+    };
+    for id in [MARK_UNREAD, "edit", "delete", MODERATE_REMOVE] {
+        if !offered.contains(&id) {
+            continue;
+        }
+        let (item, ctx) = (item.clone(), ctx.clone());
+        out.push(match id {
+            MARK_UNREAD => entry(
+                id,
+                "shell.message.markUnread",
+                false,
+                Rc::new(move |window, cx| {
+                    if let Some(root) = thread {
+                        view::mark_unread_row(&ctx, root, &item, window, cx);
+                    }
+                }),
+            ),
+            "edit" => entry(
+                id,
+                "shell.message.edit",
+                false,
+                Rc::new(move |window, cx| view::edit_row(&ctx, &item, window, cx)),
+            ),
+            "delete" => entry(
+                id,
+                "shell.message.delete",
+                true,
+                Rc::new(move |window, cx| view::delete_row(channel, &item, window, cx)),
+            ),
+            _ => entry(
+                id,
+                "shell.message.moderateRemove",
+                true,
+                Rc::new(move |window, cx| {
+                    crate::screens::messages::actions::ask_moderate_remove(&ctx, &item, window, cx)
+                }),
+            ),
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -695,6 +781,73 @@ mod tests {
                 "Björn"
             );
         });
+    }
+
+    fn ids_of(entries: &[row_menu::Entry]) -> Vec<String> {
+        entries.iter().map(|e| e.id.to_string()).collect()
+    }
+
+    /// Ruling R22: a reply's menu is Copy text, then the toolbar's actions in its order (Mark unread first, no Mark unread on
+    /// the root row); another person's message for a moderator offers Remove for everyone.
+    #[test]
+    fn pane_entries_start_with_copy_text_then_the_toolbar_actions() {
+        let root = MessageId([9; 16]);
+        let mut own = item(TimelineItemState::Ok, "hello there");
+        own.own = true;
+        let (ctx, _) = channel_ctx(None);
+        assert_eq!(
+            ids_of(&pane_entries(&own, &ctx, Some(root))),
+            ["copy-text", "mark-unread", "edit", "delete"]
+        );
+        // The root row (the thread's own message) has no Mark unread.
+        assert_eq!(
+            ids_of(&pane_entries(&own, &ctx, Some(MessageId([7; 16])))),
+            ["copy-text", "edit", "delete"]
+        );
+        let other = item(TimelineItemState::Ok, "hello there");
+        assert_eq!(
+            ids_of(&pane_entries(&other, &ctx, Some(root))),
+            ["copy-text", "mark-unread"]
+        );
+        // The community's owner holds every bit, manage_messages included.
+        let (mut moderator, _) = channel_ctx(None);
+        let mut state = (*moderator.state).clone();
+        state.account.user_id = Some(UserId([5; 16]));
+        state.communities.push(dilla_client::state::Community {
+            id: CommunityId([1; 16]),
+            name: "Midgard".into(),
+            owner: UserId([5; 16]),
+            policy_version: 0,
+        });
+        moderator.state = Arc::new(state);
+        assert_eq!(
+            ids_of(&pane_entries(&other, &moderator, Some(root))),
+            ["copy-text", "mark-unread", "moderateRemove"]
+        );
+        // Copy text is the row's text; a pending row offers only that.
+        assert_eq!(
+            pane_copy_text(&other, &ctx, Some(root)).as_deref(),
+            Some("hello there")
+        );
+        let pending = item(TimelineItemState::Pending, "on its way");
+        assert_eq!(
+            ids_of(&pane_entries(&pending, &ctx, Some(root))),
+            ["copy-text"]
+        );
+    }
+
+    #[test]
+    fn a_note_row_offers_no_copy_text() {
+        let (ctx, _) = channel_ctx(None);
+        let root = Some(MessageId([9; 16]));
+        for state in [TimelineItemState::Deleted, TimelineItemState::CannotRead] {
+            let note = item(state, "");
+            assert_eq!(pane_copy_text(&note, &ctx, root), None);
+            assert!(pane_entries(&note, &ctx, root).is_empty());
+        }
+        // A stored row with no text has nothing to copy either.
+        let blank = item(TimelineItemState::Ok, "  ");
+        assert_eq!(pane_copy_text(&blank, &ctx, root), None);
     }
 
     fn channel_ctx(bits: Option<u64>) -> (SlotCx, ChannelId) {

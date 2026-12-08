@@ -1133,3 +1133,230 @@ fn a_press_on_the_table_scrollbar_starts_no_selection(cx: &mut TestAppContext) {
     assert!(sel(vcx).is_none());
     assert!(t2_offset(vcx) < 0.0, "the bar still scrolls the table");
 }
+
+// Task 10: the thread pane's rows are one keyboard stop with the keyboard-only ring and a context menu.
+
+const T1: &str = "friday works for me, I will watch the macos run";
+const ROOT: &str = "release plan: cut on friday, voice e2e on all three platforms first";
+
+/// The pane's app: fixture `threads/selection-pane` with the pane opened by its chip (m1 ada, t1 bjorn, t2 ada, t3 mira).
+fn pane_app(cx: &mut TestAppContext) -> &mut VisualTestContext {
+    let vcx = app_of(cx, "threads/selection-pane");
+    let chip = probed(vcx, "thread-chip").center();
+    click(vcx, chip);
+    vcx.run_until_parked();
+    vcx
+}
+
+/// The centre of pane row `key` (`thread-row-<key>`).
+fn pane_row(vcx: &mut VisualTestContext, key: &str) -> Point<Pixels> {
+    let id: &'static str = Box::leak(format!("thread-row-{key}").into_boxed_str());
+    vcx.debug_bounds(id)
+        .unwrap_or_else(|| panic!("pane row {key} is drawn"))
+        .center()
+}
+
+/// The accessible name of the node that holds the keyboard focus, when it is an article.
+fn focused_article(vcx: &mut VisualTestContext) -> Option<String> {
+    vcx.update(|window, cx| {
+        window.activate_a11y_for_test();
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let tree = window
+            .a11y_tree_update()
+            .expect("a frame with accessibility on");
+        let focus = tree.focus;
+        tree.nodes
+            .iter()
+            .find(|(id, n)| *id == focus && n.role() == gpui::accesskit::Role::Article)
+            .and_then(|(_, n)| n.label().map(str::to_owned))
+    })
+}
+
+/// Whether the focused article's name has `author` first and `body` last.
+fn focused_is(vcx: &mut VisualTestContext, author: &str, body: &str) -> bool {
+    focused_article(vcx)
+        .is_some_and(|n| n.starts_with(&format!("{author}, ")) && n.ends_with(&format!(": {body}")))
+}
+
+fn pane_ringed(vcx: &mut VisualTestContext) -> Option<String> {
+    vcx.update(|window, cx| ui::handle(window, cx).and_then(|ui| ui.read(cx).pane_ringed.clone()))
+}
+
+#[gpui::test]
+fn the_pane_is_one_tab_stop_and_the_arrows_move_between_its_rows(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let field = probed(vcx, "thread-composer");
+    click(vcx, field.center());
+    press(vcx, "shift-tab");
+    // The newest reply (t3, mira) is the stop; the toolbars of the other rows are skipped.
+    assert!(
+        focused_is(
+            vcx,
+            "Mira",
+            "shipped 👩\u{200d}💻 on time, see you  all there"
+        ),
+        "Shift+Tab from the composer lands on the newest reply"
+    );
+    press(vcx, "up");
+    assert!(
+        focused_article(vcx).is_some_and(|n| n.starts_with("Ada, ") && !n.contains("release plan")),
+        "t2"
+    );
+    press(vcx, "up");
+    assert!(focused_is(vcx, "Björn", T1), "t1");
+    press(vcx, "up");
+    assert!(focused_is(vcx, "Ada", ROOT), "the root");
+    press(vcx, "up");
+    assert!(focused_is(vcx, "Ada", ROOT), "the arrows stop at the ends");
+    press(vcx, "shift-tab");
+    let on = focused_article(vcx);
+    assert!(
+        on.as_deref()
+            .is_none_or(|n| !n.ends_with(T1) && !n.contains("shipped")),
+        "one more Shift+Tab leaves the pane's rows"
+    );
+}
+
+#[gpui::test]
+fn a_click_on_a_pane_row_draws_no_ring(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let at = pane_row(vcx, "t1");
+    click(vcx, at);
+    assert!(focused_is(vcx, "Björn", T1), "the press took the row");
+    assert_eq!(pane_ringed(vcx), None);
+}
+
+#[gpui::test]
+fn arrowing_in_the_pane_draws_the_ring(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let at = pane_row(vcx, "t1");
+    click(vcx, at);
+    press(vcx, "down");
+    assert_eq!(pane_ringed(vcx).as_deref(), Some("t2"));
+    assert_eq!(ringed(vcx), None, "the log's ring is its own");
+}
+
+#[gpui::test]
+fn a_click_after_keyboard_use_clears_the_panes_ring(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let at = pane_row(vcx, "t1");
+    click(vcx, at);
+    press(vcx, "down");
+    assert_eq!(pane_ringed(vcx).as_deref(), Some("t2"));
+    let at = pane_row(vcx, "t3");
+    click(vcx, at);
+    assert_eq!(pane_ringed(vcx), None, "the press clears the ring");
+}
+
+#[gpui::test]
+fn copy_text_from_the_panes_menu_by_keyboard(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let at = pane_row(vcx, "t1");
+    click(vcx, at);
+    press(vcx, "down");
+    press(vcx, "up");
+    assert!(focused_is(vcx, "Björn", T1), "t1 by keyboard");
+    press(vcx, "shift-f10");
+    assert!(has_item(vcx, "copy-text"), "the menu offers Copy text");
+    assert!(!has_item(vcx, "copy"), "no selection, no Copy");
+    press(vcx, "enter");
+    release(vcx, "enter");
+    assert_eq!(clipboard(vcx).as_deref(), Some(T1));
+    assert_eq!(announced(vcx).as_deref(), Some("Copied"));
+    assert!(!has_item(vcx, "copy-text"), "the menu closed");
+    assert!(focused_is(vcx, "Björn", T1), "the row has the focus again");
+}
+
+#[gpui::test]
+fn escape_closes_the_panes_menu_and_not_the_pane(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let at = pane_row(vcx, "t1");
+    click(vcx, at);
+    press(vcx, "menu");
+    assert!(has_item(vcx, "copy-text"));
+    press(vcx, "escape");
+    assert!(!has_item(vcx, "copy-text"), "Escape closed the menu");
+    assert!(
+        vcx.debug_bounds("thread-row-t1").is_some(),
+        "the pane is still open"
+    );
+    assert!(focused_is(vcx, "Björn", T1));
+}
+
+#[gpui::test]
+fn a_right_click_on_a_pane_row_offers_copy_text_and_its_actions(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let at = pane_row(vcx, "t2");
+    right_click(vcx, at);
+    for id in ["copy-text", "mark-unread", "edit", "delete"] {
+        assert!(has_item(vcx, id), "{id}");
+    }
+    assert!(!has_item(vcx, "copy"), "no selection, no Copy");
+    // Choosing Edit opens the inline editor in the pane, as the toolbar's Edit does.
+    let edit = vcx
+        .debug_bounds("menu-item-edit")
+        .expect("Edit is drawn")
+        .center();
+    click(vcx, edit);
+    let editing = vcx.update(|window, cx| {
+        ui::handle(window, cx).is_some_and(|ui| ui.read(cx).editing.is_some())
+    });
+    assert!(editing, "the editor opened");
+}
+
+#[gpui::test]
+fn another_persons_pane_row_offers_copy_text_and_mark_unread_only(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let at = pane_row(vcx, "t1");
+    right_click(vcx, at);
+    assert!(has_item(vcx, "copy-text"));
+    assert!(has_item(vcx, "mark-unread"));
+    assert!(!has_item(vcx, "edit") && !has_item(vcx, "delete"));
+}
+
+#[gpui::test]
+fn the_pane_rows_are_named_articles(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let names = article_names(vcx);
+    let time = time_of(&names, "Björn");
+    let wanted = format!("Björn, {time}: {T1}");
+    // The log shows no thread reply: t1's article is the pane's. The root is in both.
+    assert_eq!(
+        names.iter().filter(|n| **n == wanted).count(),
+        1,
+        "{names:?}"
+    );
+    let root = format!("Ada, {}: {ROOT}", time_of(&names, "Ada"));
+    assert_eq!(names.iter().filter(|n| **n == root).count(), 2, "{names:?}");
+}
+
+#[gpui::test]
+fn tab_from_a_pane_row_reaches_its_toolbar(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let at = pane_row(vcx, "t2");
+    click(vcx, at);
+    press(vcx, "tab");
+    let label = vcx.update(|window, cx| {
+        window.activate_a11y_for_test();
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let tree = window
+            .a11y_tree_update()
+            .expect("a frame with accessibility on");
+        let focus = tree.focus;
+        tree.nodes
+            .iter()
+            .find(|(id, n)| *id == focus && n.role() == gpui::accesskit::Role::Button)
+            .and_then(|(_, n)| n.label().map(str::to_owned))
+    });
+    assert_eq!(
+        label.as_deref(),
+        Some("mark unread"),
+        "Tab from the row reaches the first button of its toolbar"
+    );
+}

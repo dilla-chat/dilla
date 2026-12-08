@@ -905,7 +905,7 @@ pub fn spoken_body(parts: &[Body]) -> String {
 
 /// A message row's accessible name: MessageRow.tsx labels the `<article>` by its head (the author and the time), then
 /// the body follows; here both are the name, as the row's text has no nodes of its own.
-fn spoken_row(name: &str, time: &str, body: &str) -> String {
+pub(crate) fn spoken_row(name: &str, time: &str, body: &str) -> String {
     format!("{name}, {time}: {body}")
 }
 
@@ -2086,7 +2086,7 @@ pub(crate) fn shows_ring(focused_in: bool, keyboard_focus: bool) -> bool {
 }
 
 /// MessageRow.css `:focus-visible { outline-offset: -2px }`: the focus ring drawn inside the row.
-fn inset_ring() -> Vec<gpui::BoxShadow> {
+pub(crate) fn inset_ring() -> Vec<gpui::BoxShadow> {
     let mut ring = dilla_desktop_ui::metrics::focus_ring();
     for s in &mut ring {
         s.inset = true;

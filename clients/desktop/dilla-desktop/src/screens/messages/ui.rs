@@ -252,8 +252,12 @@ pub struct MessageUi {
     /// The focus in the log arrived by keyboard (latched; GPUI's own modality flips to Mouse on every mouse move). Only
     /// the log's: the thread pane keeps its own.
     pub log_keyboard_focus: bool,
+    /// The same latch for the thread pane's rows (Ruling R7: neither surface writes the other's).
+    pub pane_keyboard_focus: bool,
     /// The row the last frame drew with the focus ring (test seam; no text).
     pub ringed: Option<String>,
+    /// The thread pane's row the last frame drew with the focus ring (test seam; no text).
+    pub pane_ringed: Option<String>,
     /// The subscriptions of [`MessageUi::latch_on_focus_in`].
     focus_in: Vec<Subscription>,
     /// The window's one text selection (Decisions D7, D11), in the log or a thread pane. It holds keys and offsets, no

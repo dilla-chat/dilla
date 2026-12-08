@@ -3,7 +3,7 @@
 //! column in the shell's aside, `--thread-w` wide on `--bg-2`.
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
     div, px, relative,
 };
@@ -80,10 +80,14 @@ pub struct PaneParts {
     /// A note over an empty reply list ("No replies yet.").
     pub empty: Option<SharedString>,
     pub composer: AnyElement,
+    /// Dresses the message area (the root, the rule and the replies; not the head or the composer): the screen gives it
+    /// the rows' key context, focus container and input modality.
+    pub area: Option<Box<dyn FnOnce(Div) -> Div>>,
 }
 
 /// The pane.
 pub fn pane(parts: PaneParts) -> impl IntoElement {
+    let area = parts.area.unwrap_or_else(|| Box::new(|d| d));
     let ui = text::UI;
     let head = div()
         .flex()
@@ -233,12 +237,7 @@ pub fn pane(parts: PaneParts) -> impl IntoElement {
         .bg(color::BG_2)
         .child(head)
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
+            area(div().flex().flex_col().flex_1().min_h_0().min_w_0())
                 .children(root)
                 .children(rule)
                 .child(
