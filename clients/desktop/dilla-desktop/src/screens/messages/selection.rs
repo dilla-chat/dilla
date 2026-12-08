@@ -369,6 +369,9 @@ pub struct Geometry {
     /// The panes' selectable orders of the last frame that drew any: a row's element is built (before the frame's panes
     /// are recorded at paint), so an element that needs the order reads this one ([`Geometry::drawn_order`]).
     drawn: Vec<(Pane, Rc<Vec<String>>)>,
+    /// The open row menu's painted box ([`menu_bounds`]): a left press in it clears no selection. Only a menu that
+    /// paints records one, so a closed menu leaves nothing behind.
+    pub menus: Vec<Bounds<Pixels>>,
 }
 
 impl std::fmt::Debug for Geometry {
@@ -397,6 +400,7 @@ impl Geometry {
         self.panes.clear();
         self.rows.clear();
         self.covers.clear();
+        self.menus.clear();
     }
 
     /// `pane`'s selectable order as of the last frame that painted it: for building an element, before this frame paints.
@@ -564,6 +568,20 @@ pub fn not_text(ui: &Entity<MessageUi>, cx: &App) -> impl IntoElement {
     .size_full()
 }
 
+/// Put as the `head` of a row menu's popup: records the popup's painted box in [`Geometry::menus`] (R37), so
+/// [`clear_on_press`] leaves the selection alone for a press on the menu.
+pub fn menu_bounds(ui: &Entity<MessageUi>, cx: &App) -> impl IntoElement {
+    let geometry = ui.read(cx).geometry.clone();
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, _, _| geometry.borrow_mut().menus.push(bounds),
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
 /// The left press's capture on a pane's root (Decision D7): any left press clears the selection before the press
 /// reaches the rows. With Shift held the selection is kept aside for [`press`] to extend.
 pub fn clear_on_press(
@@ -575,14 +593,20 @@ pub fn clear_on_press(
     if event.button != MouseButton::Left {
         return;
     }
+    // A press on the open row menu (its Copy) is the menu's: the selection it copies stays, highlight and all.
+    let on_menu = ui
+        .read(cx)
+        .geometry
+        .borrow()
+        .menus
+        .iter()
+        .any(|b| b.contains(&event.position));
+    if on_menu {
+        return;
+    }
     let had = ui.update(cx, |u, _| {
         let s = u.selection.take();
         let had = s.is_some();
-        // An open row menu may be what this press lands on (its Copy): the selection waits aside for it, and comes back
-        // when an entry is chosen (`row_menu`). A press outside closes the menu, which drops it.
-        if u.row_menu.is_some() {
-            u.menu_selection = s.clone();
-        }
         u.shift_from = s.filter(|_| event.modifiers.shift);
         u.drag_at = None;
         had

@@ -63,7 +63,6 @@ pub fn open(
 
 fn close(ui: &Entity<MessageUi>, cx: &mut App) {
     ui.update(cx, |u, cx| {
-        u.menu_selection = None;
         if u.row_menu.take().is_some() {
             cx.notify();
         }
@@ -73,9 +72,7 @@ fn close(ui: &Entity<MessageUi>, cx: &mut App) {
 /// Whether the window's selection is in `pane`, is not empty and reaches row `row`.
 fn selection_touches(ui: &MessageUi, pane: Pane, row: &str) -> bool {
     let g = ui.geometry.borrow();
-    // A press on the menu itself took the selection aside (`selection::clear_on_press`); it still counts.
-    let held = ui.selection.as_ref().or(ui.menu_selection.as_ref());
-    let (Some(sel), Some(order)) = (held, g.drawn_order(pane)) else {
+    let (Some(sel), Some(order)) = (ui.selection.as_ref(), g.drawn_order(pane)) else {
         return false;
     };
     sel.pane == pane
@@ -111,15 +108,11 @@ pub fn menu(
     let (pick, change) = (ui.clone(), ui.clone());
     let back_to = back.cloned();
     let menu = ActionMenu::new("message-menu", t("messages.menu.label"), items)
+        .head(super::selection::menu_bounds(ui, cx))
         .open(true)
         .at(open.at)
         .no_trigger(if open.keyboard { back } else { None })
         .on_select(move |id, window, cx| {
-            pick.update(cx, |u, _| {
-                if let Some(sel) = u.menu_selection.take() {
-                    u.selection.get_or_insert(sel);
-                }
-            });
             close(&pick, cx);
             if id == COPY {
                 // The focus goes back to the row first, so the action reaches the pane that holds the selection.

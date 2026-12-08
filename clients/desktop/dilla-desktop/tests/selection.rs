@@ -938,3 +938,93 @@ fn the_edit_menus_copy_copies_a_log_selection(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     assert_eq!(clipboard(vcx).as_deref(), Some("brave"));
 }
+
+// Task 7 fix round 1 (R37): the menu's own bounds guard the selection, no stash.
+
+#[gpui::test]
+fn the_selection_stays_between_the_press_and_the_click_on_copy(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s1", 6), at(vcx, "s1", 11));
+    drag(vcx, from, to);
+    let inside = at(vcx, "s1", 8);
+    right_click(vcx, inside);
+    let copy = vcx.debug_bounds("menu-item-copy").expect("Copy is drawn");
+    down(vcx, copy.center(), Modifiers::none(), 1);
+    assert!(
+        sel(vcx).is_some(),
+        "the highlight stays while Copy is pressed"
+    );
+    assert!(
+        has_item(vcx, "copy"),
+        "and Copy is still there to release on"
+    );
+    up(vcx, copy.center(), 1);
+    assert_eq!(clipboard(vcx).as_deref(), Some("brave"));
+    assert!(sel(vcx).is_some(), "kept after the copy");
+}
+
+#[gpui::test]
+fn escape_closes_the_row_menu_and_returns_the_focus_to_the_row(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    on_s2(vcx);
+    press(vcx, "shift-f10");
+    assert!(has_item(vcx, "copy-text"));
+    press(vcx, "escape");
+    assert!(!has_item(vcx, "copy-text"), "Escape closed the menu");
+    assert_eq!(
+        focused_row(vcx).as_deref(),
+        Some("s2"),
+        "the row has the focus"
+    );
+}
+
+#[gpui::test]
+fn shift_f10_on_a_row_with_a_selection_offers_copy_and_copies(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s2", 0), at(vcx, "s2", 6));
+    drag(vcx, from, to);
+    assert_eq!(
+        focused_row(vcx).as_deref(),
+        Some("s2"),
+        "the drag focused the row"
+    );
+    press(vcx, "shift-f10");
+    assert!(has_item(vcx, "copy"), "the keyboard menu offers Copy");
+    assert!(has_item(vcx, "copy-text"));
+    // Copy is first and holds the focus: Enter activates it on its key-up.
+    press(vcx, "enter");
+    release(vcx, "enter");
+    assert_eq!(clipboard(vcx).as_deref(), Some("second"));
+    assert!(sel(vcx).is_some(), "the selection is kept");
+    assert!(!has_item(vcx, "copy"), "the menu closed");
+}
+
+/// A menu that ends without `row_menu::close` (here: dropped outright) leaves nothing behind for the next one.
+#[gpui::test]
+fn a_menu_that_ended_leaks_no_copy_into_the_next(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s1", 6), at(vcx, "s1", 11));
+    drag(vcx, from, to);
+    let inside = at(vcx, "s1", 8);
+    right_click(vcx, inside);
+    assert!(has_item(vcx, "copy"));
+    vcx.update(|window, cx| {
+        let ui = ui::handle(window, cx).expect("the log");
+        ui.update(cx, |u, cx| {
+            u.row_menu = None;
+            cx.notify();
+        });
+    });
+    vcx.run_until_parked();
+    assert!(!has_item(vcx, "copy-text"), "the menu is gone");
+    let field = probed(vcx, "composer");
+    click(vcx, field.center());
+    assert!(sel(vcx).is_none());
+    let second = at(vcx, "s2", 3);
+    right_click(vcx, second);
+    assert!(has_item(vcx, "copy-text"));
+    assert!(
+        !has_item(vcx, "copy"),
+        "no selection, no Copy, whatever came before"
+    );
+}

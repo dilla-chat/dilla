@@ -249,8 +249,6 @@ pub struct MessageUi {
     pub links: super::links::LinkUi,
     /// A message row's open context menu (right-click, Shift+F10): the row and where it floats.
     pub row_menu: Option<super::row_menu::RowMenu>,
-    /// The selection a left press took aside while the row menu was open, for its Copy (`selection::clear_on_press`).
-    pub(crate) menu_selection: Option<LogSelection>,
     /// The focus in the log arrived by keyboard (latched; GPUI's own modality flips to Mouse on every mouse move). Only
     /// the log's: the thread pane keeps its own.
     pub log_keyboard_focus: bool,
