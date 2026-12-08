@@ -75,7 +75,18 @@ pub trait Running {
     fn followed(&self) -> bool {
         false
     }
+
+    /// The id of the device the stream opened on, as [`DeviceId`] holds it: for "System default", the device the host
+    /// resolved the default to when the stream opened. `None` when the host does not say. Never logged.
+    fn opened(&self) -> Option<&str> {
+        None
+    }
 }
+
+/// How long a stream must have run before its loss is taken for a restarted sound server rather than a failing device:
+/// only then is the device opened again without a word. A stream that dies sooner falls back to System default and the
+/// person is told, so a device whose streams keep failing settles there instead of reopening on every loss.
+pub const SETTLED: Duration = Duration::from_secs(5);
 
 /// Receives 48 kHz mono samples as the device delivers them (any chunk size). Runs in the device's
 /// real-time callback: it must not allocate or take a lock a non-real-time thread takes.
@@ -101,6 +112,11 @@ pub trait AudioHost: Send + Sync + 'static {
         source: OutputSource,
         on_lost: OnLost,
     ) -> Result<Box<dyn Running>, MediaError>;
+
+    /// The clock the capture and playout workers judge a stream's life by ([`SETTLED`]); a fake host moves it in tests.
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
 }
 
 /// The system's audio host (cpal's default host).
@@ -919,6 +935,8 @@ struct Stream {
     followed: Arc<AtomicBool>,
     /// The [`DefaultFollower`]'s token for a stream that follows the default: dropping it deregisters the stream.
     _follow: Option<Arc<()>>,
+    /// The id of the device it opened on ([`Running::opened`]).
+    opened: Option<String>,
 }
 
 impl Running for Stream {
@@ -932,6 +950,10 @@ impl Running for Stream {
 
     fn followed(&self) -> bool {
         self.followed.load(Ordering::Acquire)
+    }
+
+    fn opened(&self) -> Option<&str> {
+        self.opened.as_deref()
     }
 }
 
@@ -1064,7 +1086,7 @@ impl AudioHost for CpalHost {
                 sink(&out);
             }
         });
-        let follow = self.follow(true, device, pulse, opened, on_lost);
+        let follow = self.follow(true, device, pulse, opened.clone(), on_lost);
         let stream = with_buffer(pulse, config, |config| {
             let mut deliver = deliver.taker();
             let latency = latency.clone();
@@ -1105,6 +1127,7 @@ impl AudioHost for CpalHost {
             denied,
             followed: follow.followed,
             _follow: follow.token,
+            opened,
         }))
     }
 
@@ -1150,7 +1173,7 @@ impl AudioHost for CpalHost {
             }
         };
         let state = Handoff::new((produce, VecDeque::<f32>::with_capacity(SCRATCH)));
-        let follow = self.follow(false, device, pulse, opened, on_lost);
+        let follow = self.follow(false, device, pulse, opened.clone(), on_lost);
         let stream = with_buffer(pulse, config, |config| {
             let mut state = state.taker();
             let latency = latency.clone();
@@ -1201,6 +1224,7 @@ impl AudioHost for CpalHost {
             denied,
             followed: follow.followed,
             _follow: follow.token,
+            opened,
         }))
     }
 }

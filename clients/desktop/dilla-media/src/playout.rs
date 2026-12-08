@@ -11,12 +11,16 @@
 //!
 //! The device stream lives on the worker thread (cpal's streams are not `Send` everywhere). When
 //! the output device goes away the worker moves to the system default and sends
-//! [`MediaEvent::DevicesChanged`], or [`MediaEvent::SpeakerLost`] when there is none. A picked device whose stream
-//! failed while it is still there (a restarted sound server) is opened again, and nothing is said.
+//! [`MediaEvent::DevicesChanged`], or [`MediaEvent::SpeakerLost`] when there is none. A stream that failed after it
+//! ran [`SETTLED`](devices::SETTLED) while its device is still there (a restarted sound server) is opened again, and
+//! nothing is said: a picked device on itself, System default when it opens on the device it was on. One that dies
+//! sooner falls back to System default with a notice.
 //!
-//! A call's speaker ([`Speaker::open_waiting`]) never fails for want of a device: with none (a
-//! machine with no output, or one that lost its last), it plays nowhere as beta.5's call did, keeps
-//! every source drained so nothing queues up, and opens the system default as soon as one appears.
+//! A call's speaker ([`Speaker::open_waiting`]) never fails for want of a device: a picked one that cannot be opened
+//! (at the join or on a switch) gives way to the system default with one [`MediaEvent::DevicesChanged`]; with none (a
+//! machine with no output, or one that lost its last), it plays nowhere as beta.5's call did, keeps every source
+//! drained so nothing queues up, and opens the system default as soon as one appears. Whichever device plays feeds the
+//! call's echo canceller its reference.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -29,6 +33,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::MediaError;
 use crate::apm::Apm;
+use crate::capture::{same_device, settled};
 use crate::devices::{self, AudioHost, DeviceId, Running};
 use crate::noise::{FRAME_SAMPLES, RATE};
 use crate::ring::Ring;
@@ -287,6 +292,9 @@ struct Worker {
     picked: Option<DeviceId>,
     generation: u64,
     stream: Option<Box<dyn Running>>,
+    /// When the current stream opened, on the host's clock: a loss after [`SETTLED`](devices::SETTLED) may reopen
+    /// silently.
+    opened_at: Instant,
     /// What the callback rendered, waiting to become the APM's echo reference.
     reference: Arc<Ring>,
     /// A device stream is open.
@@ -316,7 +324,22 @@ impl Worker {
         let opened = self.host.open_output(device, source, on_lost);
         self.playing.store(opened.is_ok(), Ordering::Release);
         self.stream = Some(opened?);
+        self.opened_at = self.host.now();
         Ok(())
+    }
+
+    /// A call's speaker on `device`: one that cannot be opened gives way to the system default, which says so
+    /// ([`MediaEvent::DevicesChanged`]). Fails only when the default cannot be opened either.
+    fn open_or_default(&mut self, device: Option<&DeviceId>) -> Result<(), MediaError> {
+        match self.open(device) {
+            Err(e) if device.is_some() => {
+                log::warn!("dilla-media: speaker unavailable ({e}); using the default");
+                self.open(None)?;
+                self.send(MediaEvent::DevicesChanged(Side::Output));
+                Ok(())
+            }
+            other => other,
+        }
     }
 
     /// With no device: the sources are drained as a device would (nothing queues up, nothing is
@@ -370,7 +393,11 @@ impl Worker {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Ok(Ctl::Switch(device, reply)) => {
                     self.picked = device.clone();
-                    let opened = self.open(device.as_ref());
+                    let opened = if waits {
+                        self.open_or_default(device.as_ref())
+                    } else {
+                        self.open(device.as_ref())
+                    };
                     if opened.is_ok() {
                         self.retry = None;
                     } else if waits && self.retry.is_none() {
@@ -380,14 +407,29 @@ impl Worker {
                 }
                 Ok(Ctl::Lost(g)) if g == self.generation => {
                     // The device is gone, or the default it was on moved (no failure, no notice): the system default
-                    // takes over. A picked speaker is opened again first (a restarted sound server fails every stream
-                    // while every device stays): back on it, nothing failed and nothing is said.
+                    // takes over. A restarted sound server fails every stream while every device stays: a picked
+                    // speaker that ran `SETTLED` is opened again first, and back on it nothing failed and nothing is
+                    // said. One that died sooner is not tried again (final re-review M-A). System default that opens
+                    // again on the device it was on is the same return, and says nothing either.
                     let followed = self.stream.as_ref().is_some_and(|s| s.followed());
-                    let picked = if followed { None } else { self.picked.clone() };
+                    let before = self
+                        .stream
+                        .as_ref()
+                        .and_then(|s| s.opened().map(str::to_owned));
+                    let settled = settled(self.host.now(), self.opened_at);
+                    let picked = if followed || !settled {
+                        None
+                    } else {
+                        self.picked.clone()
+                    };
                     let reopened = picked.is_some_and(|d| self.open(Some(&d)).is_ok());
                     if !reopened {
                         match self.open(None) {
                             Ok(()) if followed => self.send(MediaEvent::DefaultFollowed),
+                            Ok(())
+                                if self.picked.is_none()
+                                    && settled
+                                    && same_device(before.as_deref(), self.stream.as_deref()) => {}
                             Ok(()) => self.send(MediaEvent::DevicesChanged(Side::Output)),
                             Err(e) => {
                                 log::warn!("dilla-media: no speaker after a device loss: {e}");
@@ -463,11 +505,17 @@ impl Speaker {
                     picked: device.clone(),
                     generation: 0,
                     stream: None,
+                    opened_at: Instant::now(),
                     reference: Arc::new(Ring::new(2)),
                     playing: worker_playing,
                     retry: None,
                 };
-                let opened = match worker.open(device.as_ref()) {
+                let first = if waits {
+                    worker.open_or_default(device.as_ref())
+                } else {
+                    worker.open(device.as_ref())
+                };
+                let opened = match first {
                     Err(e) if waits => {
                         log::warn!("dilla-media: no output device ({e}): playing nowhere");
                         worker.retry = Some((Instant::now(), false));
@@ -504,13 +552,33 @@ impl Speaker {
     }
 
     /// Plays on another output device (`None`: the system default). Blocks until the worker has
-    /// switched: call it from a blocking context.
+    /// switched: call it from a blocking context. A call's speaker ([`open_waiting`](Speaker::open_waiting)) gives
+    /// way to the system default when `device` cannot be opened, and says so.
     pub fn switch(&self, device: Option<DeviceId>) -> Result<(), MediaError> {
+        self.request_switch(device)?.wait()
+    }
+
+    /// Queues a switch with the worker now, without waiting for it: switches apply in the order they were requested,
+    /// however late their callers wait. [`SpeakerSwitchReply::wait`] blocks until it is done.
+    pub fn request_switch(
+        &self,
+        device: Option<DeviceId>,
+    ) -> Result<SpeakerSwitchReply, MediaError> {
         let (tx, rx) = mpsc::sync_channel(1);
         self.ctl
             .send(Ctl::Switch(device, tx))
             .map_err(|_| MediaError::Closed)?;
-        rx.recv().map_err(|_| MediaError::Closed)?
+        Ok(SpeakerSwitchReply(rx))
+    }
+}
+
+/// A queued switch's answer ([`Speaker::request_switch`]).
+pub struct SpeakerSwitchReply(mpsc::Receiver<Result<(), MediaError>>);
+
+impl SpeakerSwitchReply {
+    /// Blocks until the worker switched.
+    pub fn wait(self) -> Result<(), MediaError> {
+        self.0.recv().map_err(|_| MediaError::Closed)?
     }
 }
 

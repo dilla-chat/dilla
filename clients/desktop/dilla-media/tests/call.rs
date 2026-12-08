@@ -1094,6 +1094,87 @@ fn a_join_without_an_output_device_gets_past_the_speaker() {
     }
 }
 
+/// An audio host that records the output device of every speaker opened and plays on nothing (each open succeeds).
+struct Outputs(std::sync::Mutex<Vec<Option<String>>>);
+
+struct Silent;
+
+impl dilla_media::devices::Running for Silent {}
+
+impl dilla_media::devices::AudioHost for Outputs {
+    fn list(&self) -> dilla_media::devices::DeviceList {
+        dilla_media::devices::DeviceList::default()
+    }
+
+    fn open_input(
+        &self,
+        _: Option<&dilla_media::devices::DeviceId>,
+        _: dilla_media::devices::InputSink,
+        _: dilla_media::devices::OnLost,
+    ) -> Result<Box<dyn dilla_media::devices::Running>, dilla_media::MediaError> {
+        Err(dilla_media::MediaError::Audio("no microphone".into()))
+    }
+
+    fn open_output(
+        &self,
+        device: Option<&dilla_media::devices::DeviceId>,
+        _: dilla_media::devices::OutputSource,
+        _: dilla_media::devices::OnLost,
+    ) -> Result<Box<dyn dilla_media::devices::Running>, dilla_media::MediaError> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(device.map(|d| d.as_str().to_owned()));
+        Ok(Box::new(Silent))
+    }
+}
+
+/// Task 6: a call plays on the saved Output device (`CallOptions::speaker`), not on System default. Before, the call's
+/// speaker always opened `None`. The room is not there, so the join ends with the room's error after the speaker.
+#[test]
+fn a_call_opens_its_speaker_on_the_saved_output() {
+    let _s = serial();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let feed = EpochFeed::new();
+    feed.publish(MediaEpoch {
+        epoch: 1,
+        base_key: zeroize::Zeroizing::new([7; 16]),
+        roster: vec![(0, [1; 16])],
+        own_leaf: 0,
+    });
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let host = std::sync::Arc::new(Outputs(std::sync::Mutex::new(Vec::new())));
+    let joined = rt.block_on(dilla_media::Call::join_on(
+        dilla_media::LiveKitToken {
+            url: format!("ws://127.0.0.1:{port}"),
+            token: zeroize::Zeroizing::new("t".into()),
+            ice_servers: Vec::new(),
+        },
+        feed as std::sync::Arc<dyn EpochKeys>,
+        dilla_media::CallOptions {
+            mic: dilla_media::Mic::None,
+            playout: true,
+            speaker: Some("headset".into()),
+            key_timeout: std::time::Duration::from_secs(5),
+            ..dilla_media::CallOptions::default()
+        },
+        host.clone(),
+    ));
+    assert!(
+        matches!(joined, Err(dilla_media::MediaError::Room(_))),
+        "the join got past the speaker"
+    );
+    assert_eq!(*host.0.lock().unwrap(), vec![Some("headset".to_owned())]);
+}
+
 // ---- A call that ends releases its PeerConnections ----
 //
 // Every sender and receiver of a PeerConnection holds one frame transformer, so the process's live transformer count

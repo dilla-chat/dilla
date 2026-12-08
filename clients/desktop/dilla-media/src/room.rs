@@ -101,6 +101,11 @@ pub struct CallOptions {
     /// its reference). Off for a headless participant. With no output device the call still joins
     /// and plays nowhere until one appears ([`Speaker::open_waiting`]).
     pub playout: bool,
+    /// The output device the call plays on (`id` from [`crate::devices::outputs`], `None`: the system default): the
+    /// person's saved Output device. One that cannot be opened falls back to the system default, with one
+    /// [`MediaEvent::DevicesChanged`] for the output, and never fails the join. [`Call::set_speaker`] changes it during
+    /// the call.
+    pub speaker: Option<String>,
     /// How long the join waits for the first epoch key before it gives up (nothing published).
     pub key_timeout: Duration,
     /// Echo cancellation and gain control of a device microphone (the person's voice settings).
@@ -160,6 +165,7 @@ impl Default for CallOptions {
                 noise: NoiseMode::Standard,
             },
             playout: true,
+            speaker: None,
             key_timeout: Duration::from_secs(10),
             apm_flags: ApmFlags::default(),
             input: InputConfig::OPEN,
@@ -1162,15 +1168,16 @@ impl Call {
 
         let apm = Apm::default();
         let (events_tx, events_rx) = mpsc::unbounded_channel();
-        // The speaker first: it gives the microphone's echo canceller its reference. No output
-        // device does not fail the join (beta.5 joined and played nowhere): the speaker waits for
-        // one, and the person can still talk and be heard.
+        // The speaker first: it gives the microphone's echo canceller its reference. It opens the saved output; one
+        // that cannot be opened gives way to the system default with a notice. No output device does not fail the
+        // join (beta.5 joined and played nowhere): the speaker waits for one, and the person can still talk and be
+        // heard.
         let speaker = if options.playout {
             Some(Arc::new(Speaker::open_waiting(
                 host.clone(),
                 apm.clone(),
                 Some(events_tx.clone()),
-                None,
+                options.speaker.map(DeviceId),
             )?))
         } else {
             None
@@ -1509,16 +1516,32 @@ impl Call {
         self.input.send_replace(input);
     }
 
-    /// Plays on another output device (`None`: the system default).
+    /// Plays on another output device (`None`: the system default). One that cannot be opened gives way to the
+    /// system default with a [`MediaEvent::DevicesChanged`] for the output. The echo canceller's reference is whatever
+    /// plays.
     pub async fn set_speaker(&self, id: Option<&str>) -> Result<(), MediaError> {
+        self.speaker_switch(id)?.await
+    }
+
+    /// [`set_speaker`](Self::set_speaker) queued with the speaker now and waited for apart: switches apply in the
+    /// order they were asked for, whichever wait runs first.
+    pub fn speaker_switch(
+        &self,
+        id: Option<&str>,
+    ) -> Result<
+        impl std::future::Future<Output = Result<(), MediaError>> + Send + 'static,
+        MediaError,
+    > {
         let speaker = self
             .speaker
-            .clone()
+            .as_ref()
             .ok_or_else(|| MediaError::Unsupported("this call does not play audio".into()))?;
-        let device = id.map(|i| DeviceId(i.to_owned()));
-        tokio::task::spawn_blocking(move || speaker.switch(device))
-            .await
-            .map_err(|e| MediaError::Audio(e.to_string()))?
+        let reply = speaker.request_switch(id.map(|i| DeviceId(i.to_owned())))?;
+        Ok(async move {
+            tokio::task::spawn_blocking(move || reply.wait())
+                .await
+                .map_err(|e| MediaError::Audio(e.to_string()))?
+        })
     }
 
     /// Plays `device`'s (hex) voice, or its screen share's sound with `stream`, at `gain` (the
