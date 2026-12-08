@@ -1741,6 +1741,11 @@ fn draw_row(
             let geometry = ui.read(cx).geometry.clone();
             let (key, print) = (item.key.clone(), ui::RowMemo::body_print(item));
             let map = std::rc::Rc::new(laid.map);
+            // The tables' scroll handles: a run in a table is hit-tested at where the table is scrolled to (Task 8).
+            let scrollers = acts
+                .as_ref()
+                .map(links::Acts::scrollers)
+                .unwrap_or_default();
             // The row box, from the body box: the body sits `snap_px(body_top)` under the row's top, at `CONTENT_X`.
             let (body_y, row_w, row_h) = (
                 snap_px(body_top),
@@ -1760,7 +1765,7 @@ fn draw_row(
                             row,
                             body: bounds,
                             map,
-                            scrollers: Vec::new(),
+                            scrollers,
                             print,
                         });
                     },

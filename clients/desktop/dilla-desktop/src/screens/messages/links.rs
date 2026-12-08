@@ -292,6 +292,12 @@ impl Acts {
         }
     }
 
+    /// The row's tables' scroll handles, in the body's order: a glyph run's `scroller` indexes them (a table's offset is
+    /// 0, or negative once scrolled sideways).
+    pub fn scrollers(&self) -> Vec<ScrollHandle> {
+        self.tables.iter().map(|t| t.scroll.clone()).collect()
+    }
+
     /// The links drawn from now on are in table `table` (`None`: in none).
     pub(super) fn in_table(&self, table: Option<usize>) {
         self.in_table.set(table);

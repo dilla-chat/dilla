@@ -785,7 +785,12 @@ pub fn window_point_of(
             )
         }
     };
-    Some(r.body.origin + point(px(x), px(run.top + run.height / 2.0)))
+    // A run in a scrolled table sits where the table is scrolled to (its offset is 0 or negative).
+    let shift = run
+        .scroller
+        .and_then(|k| r.scrollers.get(k))
+        .map_or(0.0, |s| f32::from(s.offset().x));
+    Some(r.body.origin + point(px(x + shift), px(run.top + run.height / 2.0)))
 }
 
 /// Test seam (automation builds): `pane`'s visible box in the last frame.

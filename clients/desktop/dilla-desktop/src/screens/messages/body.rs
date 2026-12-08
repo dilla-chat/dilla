@@ -703,7 +703,7 @@ struct Draw<'a> {
     runs: Vec<GlyphRun>,
     /// The chars to fill behind their glyphs, and the fill.
     selected: Option<(Range<usize>, Hsla)>,
-    /// Whether the text drawn is added to the copy text (a table's cells are not, yet).
+    /// Whether the text drawn is added to the copy text (a table's cells are too).
     mapping: bool,
 }
 
@@ -1066,8 +1066,11 @@ fn layout_table(
         acts.in_table(Some(k));
     }
     let mut kids: Vec<AnyElement> = Vec::new();
-    // Task 8 maps a table's cells: until then they add no text and no runs.
-    let mapped = std::mem::replace(&mut d.mapping, false);
+    // The table's text is its cells, a tab between the cells of a row and a line a row. Its runs are laid in the table's
+    // content (where the selection fill goes, so it scrolls and clips with the cells) and then moved to the body: the
+    // table box's top, and the scroller they sit in.
+    let box_top = top.round();
+    d.sep();
     let fill = |x: f32, y: f32, w: f32, h: f32, c: Hsla| {
         div()
             .absolute()
@@ -1103,9 +1106,16 @@ fn layout_table(
         };
         let y = r as f32 * b.row + 1.0 + CELL_PAD_Y;
         let mut left = 0.0;
-        for (k, w) in b.cols.iter().enumerate() {
-            if let Some(cell) = row.get(k) {
+        if r > 0 {
+            d.sep();
+        }
+        for (c, w) in b.cols.iter().enumerate() {
+            if c > 0 {
+                d.push_text("\t");
+            }
+            if let Some(cell) = row.get(c) {
                 let flow = cell_flow(cell, d.links, base);
+                let first = d.runs.len();
                 layout_inline(
                     &mut kids,
                     &flow,
@@ -1114,11 +1124,14 @@ fn layout_table(
                     f32::MAX / 4.0,
                     d,
                 );
+                for run in &mut d.runs[first..] {
+                    run.scroller = Some(k);
+                    run.top += box_top;
+                }
             }
             left += w;
         }
     }
-    d.mapping = mapped;
     if let Some(acts) = d.acts {
         acts.in_table(None);
     }
@@ -1131,7 +1144,7 @@ fn layout_table(
     let boxed = div()
         .absolute()
         .left(len(0.))
-        .top(px(top.round()))
+        .top(px(box_top))
         .w(px(b.view))
         .h(px(b.height));
     d.tables += 1;
@@ -1148,7 +1161,7 @@ fn layout_table(
         return b.height;
     }
     // A table wider than the column has a horizontal scrollbar under it (Jonas 2026-12-07).
-    let bar_top = top.round() + b.height + links::TABLE_BAR_GAP;
+    let bar_top = box_top + b.height + links::TABLE_BAR_GAP;
     out.push(match d.acts {
         Some(acts) => acts.table_bar(k, bar_top, b.view, b.width),
         None => links::bar(bar_top, b.view, b.width, 0.0, None).into_any_element(),
@@ -2076,7 +2089,7 @@ mod tests {
         assert_eq!(copy_of("\u{1F44D}\u{1F3FD} ok"), "\u{1F44D}\u{1F3FD} ok");
     }
 
-    const CORPUS: [&str; 14] = [
+    const CORPUS: [&str; 16] = [
         "\u{1F469}\u{200D}\u{1F4BB} codes",
         "```\nl1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\nl13\nl14\nl15\nl16\nl17\nl18\nl19\nl20\n```",
         "plain words and more words to wrap around the width of the box",
@@ -2091,6 +2104,8 @@ mod tests {
         "https://example.com/a/very/long/path/that/never/ends/at/all",
         "[named](https://example.com/p) and `code span` with more",
         "~~struck~~ _em_ trailing spaces   \nnext line",
+        "x\n| a | **b** |\n|---|---|\n| 1 |  |\n| `c` | [d](https://e.x) |\ny",
+        "| first | second |\n|---|---|\n| a b c | d |",
     ];
 
     #[test]
@@ -2120,7 +2135,7 @@ mod tests {
                         }
                     }
                     for (c, ch) in covered.iter().zip(map.text.chars()) {
-                        let want = u8::from(ch != '\n');
+                        let want = u8::from(ch != '\n' && ch != '\t');
                         assert_eq!(*c, want, "every char but the separators in exactly one run");
                     }
                     for r in &map.runs {
@@ -2129,6 +2144,73 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_table_copies_cells_with_tabs_and_rows_on_lines() {
+        let t = |src: &str| copy_text(&parts(src));
+        assert_eq!(t("| a | b |\n|---|---|\n| 1 | 2 |"), "a\tb\n1\t2");
+        // An empty cell adds nothing between its tabs; a row short of cells keeps its columns.
+        assert_eq!(
+            t("| a | b | c |\n|---|---|---|\n| 1 |  | 3 |"),
+            "a\tb\tc\n1\t\t3"
+        );
+        assert_eq!(t("| a | b | c |\n|---|---|---|\n| 1 |"), "a\tb\tc\n1\t\t");
+        // A table is a block: a line before it and a line after it.
+        assert_eq!(
+            t("x\n| a | b |\n|---|---|\n| 1 | 2 |\ny"),
+            "x\na\tb\n1\t2\ny"
+        );
+    }
+
+    #[test]
+    fn a_table_runs_sit_in_the_body_and_in_their_scroller() {
+        let laid = layout(
+            &parts("| a | b |\n|---|---|\n| 1 | 2 |\n\n| c |\n|---|\n| 3 |"),
+            600.0,
+            color::FG_BODY,
+        );
+        let text = &laid.map.text;
+        let run_of = |ch: char| {
+            let at = text.chars().position(|c| c == ch).expect("the cell");
+            *laid
+                .map
+                .runs
+                .iter()
+                .find(|r| r.start == at)
+                .expect("a run for the cell")
+        };
+        let (a, b, one, c) = (run_of('a'), run_of('b'), run_of('1'), run_of('c'));
+        assert_eq!((a.scroller, c.scroller), (Some(0), Some(1)));
+        assert!(b.x > a.x, "the second column is to the right");
+        assert_eq!(a.x, one.x, "a column's cells line up");
+        assert!(one.top > a.top, "a row is under the one before");
+        assert!(c.top > one.top, "the second table is under the first");
+    }
+
+    #[test]
+    fn a_selection_in_a_table_fills_inside_the_table_not_beside_it() {
+        let body = parts("| a | b |\n|---|---|\n| 1 | 2 |");
+        let fill = gpui::hsla(0.6, 0.5, 0.5, 0.4);
+        let plain = layout(&body, 600.0, color::FG_BODY);
+        let all = plain.map.chars;
+        let sel = layout_selecting(
+            &body,
+            600.0,
+            color::FG_BODY,
+            0.0,
+            None,
+            None,
+            Some((0..all, fill)),
+        );
+        assert_eq!(
+            sel.elements.len(),
+            plain.elements.len(),
+            "the fills are the table's own children"
+        );
+        let rects = super::super::selection::selection_rects(&sel.map.runs, &(0..all));
+        assert_eq!(rects.len(), 4, "one for each cell");
+        assert_eq!(sel.height, plain.height);
     }
 
     #[test]

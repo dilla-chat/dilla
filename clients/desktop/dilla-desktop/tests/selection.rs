@@ -9,7 +9,9 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{Bounds, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, px};
+use gpui::{
+    Bounds, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px,
+};
 
 use dilla_desktop::screens::messages::selection::{self, LogSelection, Pane, Unit};
 use dilla_desktop::screens::messages::ui;
@@ -1027,4 +1029,107 @@ fn a_menu_that_ended_leaks_no_copy_into_the_next(cx: &mut TestAppContext) {
         !has_item(vcx, "copy"),
         "no selection, no Copy, whatever came before"
     );
+}
+
+// Task 8: tables. The fixture `messages/selection-table`: t1 ada a 2x2 table, t2 mira a wide table of a short first
+// column (`aaaaaaaa`), a long second (`b` x 108) and a long third, that scrolls sideways.
+
+fn table_app(cx: &mut TestAppContext) -> &mut VisualTestContext {
+    app_of(cx, "messages/selection-table")
+}
+
+/// How far t2's table is scrolled (0, or negative), in px.
+fn t2_offset(vcx: &mut VisualTestContext) -> f32 {
+    vcx.update(|window, cx| {
+        ui::handle(window, cx).map_or(0.0, |ui| ui.read(cx).links.table_offset("t2", 0))
+    })
+}
+
+/// Focuses t2's table: a press above it takes the row, then Tab until the table is the stop.
+fn focus_t2_table(vcx: &mut VisualTestContext) {
+    let table = vcx
+        .debug_bounds("message-table-t2-0")
+        .expect("the scroll box");
+    click(
+        vcx,
+        point(table.origin.x + px(10.0), table.origin.y - px(12.0)),
+    );
+    let on_table = |vcx: &mut VisualTestContext| {
+        vcx.update(|window, cx| {
+            ui::handle(window, cx)
+                .is_some_and(|ui| ui.read(cx).links.table_focused("t2", window) == Some(0))
+        })
+    };
+    let mut presses = 0;
+    while !on_table(vcx) && presses < 12 {
+        vcx.simulate_keystrokes("tab");
+        vcx.run_until_parked();
+        presses += 1;
+    }
+    assert!(on_table(vcx), "Tab reached the table");
+}
+
+#[gpui::test]
+fn table_cells_copied_with_tabs(cx: &mut TestAppContext) {
+    let vcx = table_app(cx);
+    let (from, to) = (at(vcx, "t1", 0), at(vcx, "t1", 7));
+    drag(vcx, from, to);
+    copy(vcx);
+    assert_eq!(clipboard(vcx).as_deref(), Some("a\tb\n1\t2"));
+}
+
+#[gpui::test]
+fn a_double_click_in_a_table_cell_copies_that_cell_alone(cx: &mut TestAppContext) {
+    let vcx = table_app(cx);
+    // A word stops at the tab: the cell's text, not its neighbours'.
+    let p = at(vcx, "t1", 4);
+    down(vcx, p, Modifiers::none(), 1);
+    up(vcx, p, 1);
+    down(vcx, p, Modifiers::none(), 2);
+    up(vcx, p, 2);
+    copy(vcx);
+    assert_eq!(clipboard(vcx).as_deref(), Some("1"));
+}
+
+#[gpui::test]
+fn a_scrolled_wide_table_hit_tests_its_shifted_cells(cx: &mut TestAppContext) {
+    let vcx = table_app(cx);
+    focus_t2_table(vcx);
+    vcx.simulate_keystrokes("right right right");
+    vcx.run_until_parked();
+    assert!(t2_offset(vcx) < 0.0, "the table scrolled sideways");
+    // The first visible cell of the first data row: past the scroll the short first column is gone.
+    let table = vcx
+        .debug_bounds("message-table-t2-0")
+        .expect("the scroll box");
+    let p = point(
+        table.origin.x + px(20.0),
+        table.origin.y + table.size.height * 0.75,
+    );
+    down(vcx, p, Modifiers::none(), 1);
+    up(vcx, p, 1);
+    down(vcx, p, Modifiers::none(), 2);
+    up(vcx, p, 2);
+    copy(vcx);
+    let want = "b".repeat(108);
+    assert_eq!(
+        clipboard(vcx).as_deref(),
+        Some(want.as_str()),
+        "the word under the pointer is the shifted cell's, not the `aaaaaaaa` that sat there before the scroll"
+    );
+}
+
+#[gpui::test]
+fn a_press_on_the_table_scrollbar_starts_no_selection(cx: &mut TestAppContext) {
+    let vcx = table_app(cx);
+    let bar = vcx
+        .debug_bounds("message-table-bar-t2-0")
+        .expect("the scrollbar");
+    // Near the right end, past the thumb (which starts at the left): the press centres the thumb there.
+    let p = point(bar.origin.x + bar.size.width * 0.9, bar.center().y);
+    down(vcx, p, Modifiers::none(), 1);
+    assert!(sel(vcx).is_none(), "a press on the bar selects no text");
+    up(vcx, p, 1);
+    assert!(sel(vcx).is_none());
+    assert!(t2_offset(vcx) < 0.0, "the bar still scrolls the table");
 }
