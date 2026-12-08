@@ -200,13 +200,14 @@ Settings → Voice has four groups:
 - **Devices**: **Input device** and **Output device** ("System default" unless you pick one), each with its **Volume**
   (0 to 200 %, 100 % unless you change it). The input volume is applied on this device before your voice is encrypted;
   the output volume scales everyone you hear. A call plays on the output device you picked: change it during a call and
-  the sound moves at once. If that device cannot be opened, the call plays on System default and says so. On Linux, Input device and Output device list what your desktop's sound settings list (PipeWire or
-  PulseAudio), by the same names. System default follows the default you set there, even during a call. Without
-  PipeWire or PulseAudio, Dilla lists one entry per sound card. If a device you picked is unplugged, Dilla says which
-  one ("Your microphone was disconnected. Dilla switched to System default.", or the same for your speaker), in a call
-  and during Let’s check, and uses System default. If the sound server restarts, Dilla goes back to the device you
-  picked, or to the same System default device, and says nothing. A device that fails again within five seconds of
-  opening is not tried again: Dilla uses System default and says so.
+  the sound moves at once. If that device cannot be opened, the call plays on System default and says "Your speaker
+  could not be opened. Dilla is using System default." On Linux, Input device and Output device list what your
+  desktop's sound settings list (PipeWire or PulseAudio), by the same names. System default follows the default you set
+  there, even during a call. Without PipeWire or PulseAudio, Dilla lists one entry per sound card. If a device you
+  picked is unplugged, Dilla says which one ("Your microphone was disconnected. Dilla switched to System default.", or
+  the same for your speaker), in a call and during Let’s check, and uses System default. If the sound server restarts,
+  Dilla goes back to the device you picked, or to the same System default device, and says nothing. If it fails again
+  within five seconds, Dilla does not try it again: it uses System default and says so.
 - **Mic test**: **Let’s check** plays your microphone back to you live for up to ten seconds, through the same chain a
   call sends (echo cancellation and automatic gain, noise suppression, input volume and the sensitivity gate), on the
   output device you chose; wear headphones, or your speakers feed back into the microphone. Nothing is recorded or
