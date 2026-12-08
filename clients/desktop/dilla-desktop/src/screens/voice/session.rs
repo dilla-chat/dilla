@@ -1603,7 +1603,9 @@ async fn in_call(
                     }
                 }
                 Some(e) = async { match events.as_mut() { Some(rx) => rx.recv().await, None => std::future::pending().await } } => {
-                    ctx.voice.set_notice(Some(notice_of(e)));
+                    if let Some(notice) = notice_of(e) {
+                        ctx.voice.set_notice(Some(notice));
+                    }
                 }
                 Some(kind) = async { match ended.as_mut() { Some(rx) => rx.recv().await, None => std::future::pending().await } } => {
                     // Client review M1: a replaced share's end can land after its replacement went live (its feeder
@@ -2298,14 +2300,17 @@ impl Regrant {
     }
 }
 
-fn notice_of(e: MediaEvent) -> VoiceNotice {
-    match e {
+/// The notice a media event shows; `None` for a "System default" stream that moved with the system default, which
+/// failed nothing (as in Discord, the sound simply follows).
+fn notice_of(e: MediaEvent) -> Option<VoiceNotice> {
+    Some(match e {
         MediaEvent::EnhancedUnavailable => VoiceNotice::EnhancedUnavailable,
         MediaEvent::DevicesChanged => VoiceNotice::DevicesChanged,
+        MediaEvent::DefaultFollowed => return None,
         MediaEvent::MicLost => VoiceNotice::MicLost,
         MediaEvent::SpeakerLost => VoiceNotice::SpeakerLost,
         MediaEvent::EnhancedFailed => VoiceNotice::EnhancedFailed,
-    }
+    })
 }
 
 fn unhex(h: &str) -> Option<[u8; 16]> {
@@ -2322,6 +2327,18 @@ fn unhex(h: &str) -> Option<[u8; 16]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Linux audio devices, fix round 1: "System default" following a moved default shows no notice (nothing failed);
+    /// a picked device that was lost still says so.
+    #[test]
+    fn a_followed_default_shows_no_notice_and_a_loss_still_does() {
+        assert_eq!(notice_of(MediaEvent::DefaultFollowed), None);
+        assert_eq!(
+            notice_of(MediaEvent::DevicesChanged),
+            Some(VoiceNotice::DevicesChanged)
+        );
+        assert_eq!(notice_of(MediaEvent::MicLost), Some(VoiceNotice::MicLost));
+    }
 
     /// Final review M3 (ruling R30): a mute that lands while the join is under way refuses its microphone publish. The
     /// failed join reads the moderation list again and, when the member is server-muted now, joins once more with the

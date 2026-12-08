@@ -49,6 +49,9 @@ struct State {
     no_output: bool,
     /// Microphone access was withdrawn.
     denied: bool,
+    /// The open input / output stream was moved because the system default moved (a follow, not a failure).
+    followed_in: bool,
+    followed_out: bool,
 }
 
 #[derive(Clone)]
@@ -63,6 +66,15 @@ struct Token {
 impl Running for Token {
     fn denied(&self) -> bool {
         self.input && self.state.lock().unwrap().denied
+    }
+
+    fn followed(&self) -> bool {
+        let s = self.state.lock().unwrap();
+        if self.input {
+            s.followed_in
+        } else {
+            s.followed_out
+        }
     }
 
     fn latency_ms(&self) -> u32 {
@@ -106,6 +118,8 @@ impl Fake {
             out_latency: 0,
             no_output: false,
             denied: false,
+            followed_in: false,
+            followed_out: false,
         })))
     }
 
@@ -165,6 +179,37 @@ impl Fake {
             let mut s = self.0.lock().unwrap();
             s.denied = true;
             s.input.as_mut().and_then(|i| i.lost.take())
+        };
+        if let Some(f) = lost {
+            f();
+        }
+    }
+
+    /// The system default microphone moves to `to` while a stream on "System default" runs: the host reports it as
+    /// followed (as `CpalHost`'s follower does).
+    fn move_default_input(&self, to: &'static str) {
+        let lost = {
+            let mut s = self.0.lock().unwrap();
+            s.default_input = to;
+            s.followed_in = true;
+            s.input.as_mut().and_then(|i| i.lost.take())
+        };
+        if let Some(f) = lost {
+            f();
+        }
+    }
+
+    /// The default microphone changes with no stream to follow it (the next `open(None)` opens `to`).
+    fn set_default_input(&self, to: &'static str) {
+        self.0.lock().unwrap().default_input = to;
+    }
+
+    /// The system default speaker moves while a stream on it runs.
+    fn move_default_output(&self) {
+        let lost = {
+            let mut s = self.0.lock().unwrap();
+            s.followed_out = true;
+            s.output.as_mut().and_then(|o| o.lost.take())
         };
         if let Some(f) = lost {
             f();
@@ -239,6 +284,7 @@ impl AudioHost for Fake {
         }
         let id = s.next;
         s.next += 1;
+        s.followed_in = false;
         s.input = Some(InputSlot {
             id,
             device: name.into(),
@@ -264,6 +310,7 @@ impl AudioHost for Fake {
         }
         let id = s.next;
         s.next += 1;
+        s.followed_out = false;
         s.output = Some(OutputSlot {
             id,
             source: Arc::new(Mutex::new(source)),
@@ -1193,6 +1240,38 @@ fn device_hot_unplug_switches_to_default() {
     );
 }
 
+/// Fix round 1 (Important 1): "System default" following a moved default is silent (no notice: nothing failed), and a
+/// real loss still says `DevicesChanged`. Each loss gives exactly one event, so the test waits for it, not for time.
+#[test]
+fn a_followed_default_is_silent_and_a_real_loss_still_says_so() {
+    let host = Fake::new();
+    let mut mic = Mic::open_with(
+        config(&host, Apm::default(), embedded()),
+        None,
+        NoiseMode::Off,
+    )
+    .unwrap();
+    let mut ev = mic.take_events().unwrap();
+    assert_eq!(host.capturing_from().as_deref(), Some("builtin"));
+    host.move_default_input("usb");
+    assert_eq!(ev.blocking_recv(), Some(MediaEvent::DefaultFollowed));
+    assert_eq!(host.capturing_from().as_deref(), Some("usb"));
+    // Now the device itself goes, with the default back on the built-in one: that is a failure the person sees.
+    host.set_default_input("builtin");
+    host.unplug("usb");
+    assert_eq!(ev.blocking_recv(), Some(MediaEvent::DevicesChanged));
+    assert_eq!(host.capturing_from().as_deref(), Some("builtin"));
+
+    let (tx, mut ev) = tokio::sync::mpsc::unbounded_channel();
+    let _speaker =
+        Speaker::open_with(Arc::new(host.clone()), Apm::default(), Some(tx), None).unwrap();
+    host.move_default_output();
+    assert_eq!(ev.blocking_recv(), Some(MediaEvent::DefaultFollowed));
+    assert!(host.output_open());
+    host.unplug_output(false);
+    assert_eq!(ev.blocking_recv(), Some(MediaEvent::DevicesChanged));
+}
+
 #[test]
 fn watch_reports_the_list_and_its_changes() {
     let host = Fake::new();
@@ -1327,6 +1406,11 @@ fn real_server_capture_latency_is_voice_grade() {
     let got = callbacks(&rx, 150);
     let took = started.elapsed();
     assert!(got >= 150, "{got} callbacks in {took:?}");
+    // A modest server default (20-60 ms fragments) would also reach 150 within the failure bound: 10 ms ones take 1.5 s.
+    assert!(
+        took < Duration::from_secs(2),
+        "150 callbacks took {took:?}: not 10 ms buffers"
+    );
     let latency = stream.latency_ms();
     println!(
         "capture latency: {latency} ms, 150 callbacks in {} ms",

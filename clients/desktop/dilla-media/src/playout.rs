@@ -374,8 +374,11 @@ impl Worker {
                     let _ = reply.send(opened);
                 }
                 Ok(Ctl::Lost(g)) if g == self.generation => {
-                    // The device is gone: the system default takes over.
+                    // The device is gone, or the default it was on moved (no failure, no notice): the system default
+                    // takes over.
+                    let followed = self.stream.as_ref().is_some_and(|s| s.followed());
                     match self.open(None) {
+                        Ok(()) if followed => self.send(MediaEvent::DefaultFollowed),
                         Ok(()) => self.send(MediaEvent::DevicesChanged),
                         Err(e) => {
                             log::warn!("dilla-media: no speaker after a device loss: {e}");

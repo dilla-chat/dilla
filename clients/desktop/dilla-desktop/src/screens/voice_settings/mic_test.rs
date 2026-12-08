@@ -429,7 +429,9 @@ fn run(
                     on_event(TestEvent::Notice(AudioNotice::MicLost));
                     break 'test;
                 }
-                MediaEvent::DevicesChanged | MediaEvent::SpeakerLost => {}
+                MediaEvent::DevicesChanged
+                | MediaEvent::DefaultFollowed
+                | MediaEvent::SpeakerLost => {}
             }
         }
         while let Ok(event) = speaker_rx.try_recv() {

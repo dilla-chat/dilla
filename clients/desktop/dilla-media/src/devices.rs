@@ -69,6 +69,12 @@ pub trait Running {
     fn denied(&self) -> bool {
         false
     }
+
+    /// The stream was reported lost because the system default it was opened on moved (see [`DefaultFollower`]):
+    /// nothing failed, so the caller re-opens the default without a notice.
+    fn followed(&self) -> bool {
+        false
+    }
 }
 
 /// Receives 48 kHz mono samples as the device delivers them (any chunk size). Runs in the device's
@@ -515,6 +521,8 @@ impl DefaultFollower {
 /// A stream's shared "lost" callback and, when it follows the default, its token and whether to start the poller.
 struct Follow {
     once: Arc<LostOnce>,
+    /// Set when the follower is the one that reported the stream lost.
+    followed: Arc<AtomicBool>,
     token: Option<Arc<()>>,
     poll: bool,
 }
@@ -530,18 +538,25 @@ fn follow(
     on_lost: OnLost,
 ) -> Follow {
     let once = LostOnce::new(on_lost);
+    let followed = Arc::new(AtomicBool::new(false));
     match (device, pulse, opened_default) {
         (None, true, Some(opened)) => {
-            let shared = once.clone();
-            let (token, poll) = follower.track(input, opened, Box::new(move || shared.fire(|| {})));
+            let (shared, flag) = (once.clone(), followed.clone());
+            let (token, poll) = follower.track(
+                input,
+                opened,
+                Box::new(move || shared.fire(|| flag.store(true, Ordering::Release))),
+            );
             Follow {
                 once,
+                followed,
                 token: Some(token),
                 poll,
             }
         }
         _ => Follow {
             once,
+            followed,
             token: None,
             poll: false,
         },
@@ -551,22 +566,68 @@ fn follow(
 /// How often the poller reads the defaults while a stream follows them: the settings' device list polls as often.
 const FOLLOW_EVERY: Duration = Duration::from_secs(1);
 
+/// A host the follower's poller lists: [`CpalHost`], or a scripted one under test.
+trait Follows: Send + Sync + 'static {
+    fn follower(&self) -> &DefaultFollower;
+    /// The host's current list, without observing it.
+    fn list_now(&self) -> DeviceList;
+}
+
+/// Lists and lets the follower see the list: the one path both [`AudioHost::list`] and the poller take.
+fn list_and_observe(host: &impl Follows) -> DeviceList {
+    let list = host.list_now();
+    // Outside the connection's lock: the callbacks only send to their worker.
+    host.follower().observe(&list);
+    list
+}
+
+/// Clears `polling` when the poller unwinds (a panicking list or callback), so the next tracked stream starts one. A
+/// normal exit leaves it alone: `keep_polling` already cleared it, and a new poller may own it by now.
+struct Unpoll<'a>(&'a DefaultFollower);
+
+impl Drop for Unpoll<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.lock().polling = false;
+        }
+    }
+}
+
+/// The poller's loop: after each `wait` that says go on, lists while a tracked stream lives. Holds the host weakly
+/// between ticks, so a dropped host ends it.
+fn poll_while<H: Follows>(me: Weak<H>, mut wait: impl FnMut() -> bool) {
+    while wait() {
+        let Some(host) = me.upgrade() else { return };
+        let _unpoll = Unpoll(host.follower());
+        if !host.follower().keep_polling() {
+            return;
+        }
+        list_and_observe(&*host);
+    }
+}
+
+impl Follows for CpalHost {
+    fn follower(&self) -> &DefaultFollower {
+        &self.follower
+    }
+
+    fn list_now(&self) -> DeviceList {
+        self.with(Conn::list).unwrap_or_default()
+    }
+}
+
 impl CpalHost {
     /// Lists every [`FOLLOW_EVERY`] while a tracked stream lives (a call runs with no settings screen listing), so the
-    /// follower sees the default move. Holds the host weakly: a dropped host ends it.
+    /// follower sees the default move.
     fn start_following(&self) {
         let me = self.me.clone();
         let spawned = std::thread::Builder::new()
             .name("dilla-default-follow".into())
             .spawn(move || {
-                loop {
+                poll_while(me, || {
                     std::thread::sleep(FOLLOW_EVERY);
-                    let Some(host) = me.upgrade() else { return };
-                    if !host.follower.keep_polling() {
-                        return;
-                    }
-                    host.list();
-                }
+                    true
+                })
             });
         if let Err(e) = spawned {
             log::warn!("dilla-media: the default follower did not start: {e}");
@@ -575,7 +636,7 @@ impl CpalHost {
     }
 }
 
-/// Builds a stream with a 10 ms buffer ([`FRAME_SAMPLES`] frames) on the sound server, whose own default buffers far
+/// Builds a stream with a 10 ms buffer (a hundredth of the node's rate, in device frames) on the sound server, whose own default buffers far
 /// more, and once more with the server's default when it refuses that. Other hosts keep their default. No device is
 /// named in the log.
 fn with_buffer<S>(
@@ -584,7 +645,7 @@ fn with_buffer<S>(
     mut build: impl FnMut(cpal::StreamConfig) -> Result<S, cpal::Error>,
 ) -> Result<S, cpal::Error> {
     if pulse {
-        config.buffer_size = cpal::BufferSize::Fixed(FRAME_SAMPLES as u32);
+        config.buffer_size = cpal::BufferSize::Fixed((config.sample_rate / 100).max(1));
         match build(config) {
             Err(e)
                 if matches!(
@@ -763,6 +824,7 @@ struct Stream {
     _stream: cpal::Stream,
     latency_ms: Arc<AtomicU32>,
     denied: Arc<AtomicBool>,
+    followed: Arc<AtomicBool>,
     /// The [`DefaultFollower`]'s token for a stream that follows the default: dropping it deregisters the stream.
     _follow: Option<Arc<()>>,
 }
@@ -774,6 +836,10 @@ impl Running for Stream {
 
     fn denied(&self) -> bool {
         self.denied.load(Ordering::Acquire)
+    }
+
+    fn followed(&self) -> bool {
+        self.followed.load(Ordering::Acquire)
     }
 }
 
@@ -861,10 +927,7 @@ impl CpalHost {
 
 impl AudioHost for CpalHost {
     fn list(&self) -> DeviceList {
-        let list = self.with(Conn::list).unwrap_or_default();
-        // Outside the connection's lock: the callbacks only send to their worker.
-        self.follower.observe(&list);
-        list
+        list_and_observe(self)
     }
 
     fn open_input(
@@ -955,6 +1018,7 @@ impl AudioHost for CpalHost {
             _stream: stream,
             latency_ms: latency,
             denied,
+            followed: follow.followed,
             _follow: follow.token,
         }))
     }
@@ -1050,6 +1114,7 @@ impl AudioHost for CpalHost {
             _stream: stream,
             latency_ms: latency,
             denied,
+            followed: follow.followed,
             _follow: follow.token,
         }))
     }
@@ -1455,6 +1520,10 @@ mod default_follower {
         let followed = follow(&f, true, None, true, Some("pulseaudio:a".into()), on_lost);
         // The default moves first: the stream's own loss afterwards is not reported again, and is no withdrawn access.
         f.observe(&list("pulseaudio:b", "pulseaudio:y"));
+        assert!(
+            followed.followed.load(Ordering::Acquire),
+            "the worker reads a follow as no failure"
+        );
         let mut on_err = on_error(followed.once.clone(), denied.clone());
         on_err(cpal::Error::new(cpal::ErrorKind::PermissionDenied));
         assert_eq!(fired.load(Ordering::SeqCst), 1);
@@ -1471,6 +1540,115 @@ mod default_follower {
         f.observe(&list("pulseaudio:c", "pulseaudio:y"));
         assert_eq!(fired.load(Ordering::SeqCst), 1);
         assert!(!denied.load(Ordering::Acquire));
+        assert!(
+            !followed.followed.load(Ordering::Acquire),
+            "a real loss is not a follow"
+        );
+    }
+
+    /// A host for the poller: its default input is whatever the test set, and a list can panic.
+    struct Scripted {
+        follower: DefaultFollower,
+        default_input: Mutex<&'static str>,
+        panics: bool,
+    }
+
+    impl Follows for Scripted {
+        fn follower(&self) -> &DefaultFollower {
+            &self.follower
+        }
+
+        fn list_now(&self) -> DeviceList {
+            assert!(!self.panics, "a list that panics");
+            let d = *self.default_input.lock().unwrap();
+            list(d, "pulseaudio:x")
+        }
+    }
+
+    fn scripted(panics: bool) -> Arc<Scripted> {
+        Arc::new(Scripted {
+            follower: DefaultFollower::default(),
+            default_input: Mutex::new("pulseaudio:a"),
+            panics,
+        })
+    }
+
+    /// Runs the poller on a thread; each `()` sent is one tick, and dropping the sender ends it.
+    fn poller(host: &Arc<Scripted>) -> (mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+        let (tick, ticks) = mpsc::channel::<()>();
+        let me = Arc::downgrade(host);
+        let t = std::thread::spawn(move || poll_while(me, move || ticks.recv().is_ok()));
+        (tick, t)
+    }
+
+    #[test]
+    fn the_poller_lists_and_moves_a_followed_stream() {
+        let host = scripted(false);
+        let (tx, fired) = mpsc::channel();
+        let (_token, start) = host.follower.track(
+            true,
+            "pulseaudio:a".into(),
+            Box::new(move || {
+                let _ = tx.send(());
+            }),
+        );
+        assert!(start);
+        let (tx_tick, ticks) = mpsc::channel::<()>();
+        let (tx_ready, ready) = mpsc::channel::<()>();
+        let me = Arc::downgrade(&host);
+        // The poller says when it waits for a tick: then the tick before it has run to its end.
+        let t = std::thread::spawn(move || {
+            poll_while(me, move || {
+                let _ = tx_ready.send(());
+                ticks.recv().is_ok()
+            })
+        });
+        ready.recv().unwrap();
+        tx_tick.send(()).unwrap();
+        ready.recv().unwrap();
+        assert!(
+            fired.try_recv().is_err(),
+            "the default did not move: nothing fires"
+        );
+        *host.default_input.lock().unwrap() = "pulseaudio:b";
+        tx_tick.send(()).unwrap();
+        ready.recv().unwrap();
+        // The only way the callback runs is the poller's list reaching `observe`.
+        assert!(fired.try_recv().is_ok(), "the default move is followed");
+        drop(tx_tick);
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn a_poller_with_nothing_to_follow_ends_and_the_next_stream_starts_one() {
+        let host = scripted(false);
+        let (token, _) = host
+            .follower
+            .track(true, "pulseaudio:a".into(), Box::new(|| {}));
+        let (tick, t) = poller(&host);
+        drop(token);
+        tick.send(()).unwrap();
+        t.join().unwrap();
+        let (_token, start) = host
+            .follower
+            .track(true, "pulseaudio:a".into(), Box::new(|| {}));
+        assert!(start);
+    }
+
+    #[test]
+    fn a_poller_that_panics_lets_the_next_stream_start_one() {
+        let host = scripted(true);
+        let (_token, start) = host
+            .follower
+            .track(true, "pulseaudio:a".into(), Box::new(|| {}));
+        assert!(start);
+        let (tick, t) = poller(&host);
+        tick.send(()).unwrap();
+        assert!(t.join().is_err(), "the scripted list panicked");
+        let (_token2, start) = host
+            .follower
+            .track(true, "pulseaudio:a".into(), Box::new(|| {}));
+        assert!(start, "a panicked poller does not leave `polling` set");
     }
 
     #[test]
@@ -1487,6 +1665,23 @@ mod default_follower {
         });
         assert!(built.is_ok());
         assert_eq!(asked, [cpal::BufferSize::Fixed(FRAME_SAMPLES as u32)]);
+        // 10 ms at the node's own rate: the frames are device frames.
+        for (rate, frames) in [(44_100, 441), (96_000, 960), (192_000, 1920)] {
+            let mut asked = Vec::new();
+            with_buffer(
+                true,
+                cpal::StreamConfig {
+                    sample_rate: rate,
+                    ..config
+                },
+                |c| {
+                    asked.push(c.buffer_size);
+                    Ok::<_, cpal::Error>(())
+                },
+            )
+            .unwrap();
+            assert_eq!(asked, [cpal::BufferSize::Fixed(frames)], "{rate} Hz");
+        }
 
         for refused in [
             cpal::ErrorKind::UnsupportedConfig,

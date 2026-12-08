@@ -250,8 +250,11 @@ impl Worker {
                     self.event(MediaEvent::MicLost);
                 }
                 Ok(Msg::Lost(g)) if g == self.generation => {
-                    // The device is gone: the system default takes over, once.
+                    // The device is gone, or the default it was on moved: the system default takes over, once. A move
+                    // is no failure, so it says so without a notice.
+                    let followed = self.stream.as_ref().is_some_and(|s| s.followed());
                     match self.open(None) {
+                        Ok(()) if followed => self.event(MediaEvent::DefaultFollowed),
                         Ok(()) => self.event(MediaEvent::DevicesChanged),
                         Err(e) => {
                             log::warn!("dilla-media: no microphone after a device loss: {e}");

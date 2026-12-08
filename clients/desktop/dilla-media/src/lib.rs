@@ -51,6 +51,9 @@ pub enum MediaEvent {
     EnhancedUnavailable,
     /// A microphone or speaker went away (or was never there) and the system default took over.
     DevicesChanged,
+    /// A stream on "System default" moved with the system default (the person picked another default in the desktop's
+    /// sound settings). Nothing failed: no notice is shown.
+    DefaultFollowed,
     /// The microphone is gone and there is no default to take over: nothing is captured.
     MicLost,
     /// The speaker is gone and there is no default to take over: nothing is played.
