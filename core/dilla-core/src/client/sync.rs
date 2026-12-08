@@ -201,7 +201,7 @@ fn unresolved_with(
     served: &[u8; 32],
 ) -> Result<Option<OutboxEntry>, StorageError> {
     let mut stmt = c.prepare(
-        "SELECT msg_id,envelope FROM app_outbox WHERE group_id=?1 ORDER BY created,msg_id",
+        "SELECT msg_id,envelope FROM app_outbox WHERE group_id=?1 ORDER BY queue_seq,created,msg_id",
     )?;
     let rows = stmt
         .query_map([id.as_slice()], |r| {

@@ -142,6 +142,9 @@ pub(super) const ARCHIVE_V1: &str = "archive_v1";
 /// - `app_authority`, `app_authority_known`, `app_authority_mentionable`: see `APP_AUTHORITY`.
 /// - `app_outbox.state`: 0 queued, 1 in_flight, 2 failed.
 /// - `app_outbox.epoch`: the epoch send_encrypt framed the message in; read by send_confirm.
+/// - `app_outbox.queue_seq`: insertion order, global and only rising (MAX + 1 in the inserting statement);
+///   every outbox read orders by `queue_seq, created, msg_id`. 0 for rows from before the column or queued by an
+///   older client (after a downgrade), which sort first.
 /// - `app_read_state`: the device-local read marker of a group's top-level rows; `mark_read`
 ///   never lowers it, `set_read_marker` may ("Mark unread").
 /// - `app_thread_read_state` (`THREAD_READ_SCHEMA`): the device-local read marker of one thread,
@@ -240,7 +243,8 @@ CREATE TABLE IF NOT EXISTS app_outbox (
   created  INTEGER NOT NULL,
   state    INTEGER NOT NULL,
   error    TEXT    NOT NULL DEFAULT '',
-  epoch    INTEGER NOT NULL DEFAULT 0
+  epoch    INTEGER NOT NULL DEFAULT 0,
+  queue_seq INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS app_outbox_by_group ON app_outbox (group_id, created, msg_id);
 CREATE TABLE IF NOT EXISTS app_read_state (
@@ -929,6 +933,11 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     c.execute_batch(LEAF_SEEN_SCHEMA)?;
     // Fix round 2: the add events beside the first sightings (`LEAF_ADDED_SCHEMA`), additive the same way.
     c.execute_batch(LEAF_ADDED_SCHEMA)?;
+    // The outbox's insertion order (`app_outbox.queue_seq`): additive, no schema bump, no index (a group's outbox
+    // is a few rows, found by `app_outbox_by_group`). Older rows keep 0 and sort first.
+    if !has_column(c, "app_outbox", "queue_seq")? {
+        c.execute_batch("ALTER TABLE app_outbox ADD COLUMN queue_seq INTEGER NOT NULL DEFAULT 0")?;
+    }
     if found < 13 {
         meta_put(c, SCHEMA, &[13])?;
     }

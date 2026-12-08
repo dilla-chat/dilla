@@ -501,9 +501,9 @@ impl ClientCore {
         self.write(|_, u| {
             u.with_conn(|c| {
                 c.execute(
-                    "INSERT INTO app_outbox(msg_id,group_id,envelope,created,state) \
+                    "INSERT INTO app_outbox(msg_id,group_id,envelope,created,state,queue_seq) \
                      VALUES(?1,?2,?3,(SELECT COALESCE(MAX(created),0) FROM app_outbox \
-                     WHERE group_id=?2),0)",
+                     WHERE group_id=?2),0,(SELECT COALESCE(MAX(queue_seq),0)+1 FROM app_outbox))",
                     params![msg_id.as_slice(), group_id.as_slice(), bytes.as_slice()],
                 )?;
                 Ok(())

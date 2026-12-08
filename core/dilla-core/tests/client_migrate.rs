@@ -647,6 +647,32 @@ fn app_indexes(c: &rusqlite::Connection) -> Vec<String> {
         .expect("names")
 }
 
+/// An outbox from before `queue_seq` gains the column; its rows read `0`, which sorts them first.
+#[test]
+fn an_older_store_gains_the_queue_column() {
+    let (path, conn) = fixture_copy("queue-seq");
+    {
+        let c = conn.lock().expect("lock");
+        assert!(!columns(&c, "app_outbox").iter().any(|n| n == "queue_seq"));
+    }
+    let core = ClientCore::open(Arc::clone(&conn)).expect("open the older store");
+    drop(core);
+    {
+        let c = conn.lock().expect("lock");
+        assert!(columns(&c, "app_outbox").iter().any(|n| n == "queue_seq"));
+        let seqs: Vec<i64> = c
+            .prepare("SELECT queue_seq FROM app_outbox")
+            .expect("prepare")
+            .query_map([], |r| r.get(0))
+            .expect("query")
+            .collect::<Result<_, _>>()
+            .expect("seqs");
+        assert_eq!(seqs, vec![0], "the pre-existing row reads 0");
+    }
+    drop(conn);
+    let _ = std::fs::remove_file(path);
+}
+
 #[test]
 fn a_v1_store_opens_as_v4_with_every_column_backfilled() {
     let (path, conn) = fixture_copy("open");
