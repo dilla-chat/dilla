@@ -813,20 +813,31 @@ impl Session {
             fixture,
             _platform: platform,
         };
-        // A shown window is the active one: GPUI's focus-in listeners (the message ring's keyboard latch) run only for an
-        // active window, and the test platform opens windows inactive.
-        let window = session.window();
-        let _ = session
-            .cx
-            .update_window(window, |_, window, _| window.activate_window());
+        let window = session.window;
+        session.activate(window);
         session.frame();
         session
     }
 
-    /// The window the session drives: the one it opened, or the window that took over its client since.
+    /// The window the session drives: the one it opened, or the window that took over its client since. A window that
+    /// took over is activated, as a desktop activates a window it opens.
     fn window(&mut self) -> AnyWindowHandle {
-        self.window = followed(self.window);
+        let now = followed(self.window);
+        if now != self.window {
+            self.window = now;
+            self.activate(now);
+        }
         self.window
+    }
+
+    /// Makes `window` the active one. A shown window is the active one: GPUI's focus-in listeners (the message ring's
+    /// keyboard latch) run only for an active window, and what follows the active window (Ctrl+K's palette,
+    /// `search::request_open`) must find this one. The test platform opens windows inactive and keeps a closed window
+    /// as the active one, so a window that took over the client would otherwise leave Ctrl+K opening nothing.
+    fn activate(&mut self, window: AnyWindowHandle) {
+        let _ = self
+            .cx
+            .update_window(window, |_, window, _| window.activate_window());
     }
 
     /// Lets pending work run, then repaints so the registries describe the current frame.
