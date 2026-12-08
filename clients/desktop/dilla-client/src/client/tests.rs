@@ -2201,3 +2201,50 @@ fn a_foreign_saved_speaker_resets_with_its_own_notice() {
     assert_eq!(raised, [AudioNotice::OutputReset]);
     assert_eq!(voice.values().output, None);
 }
+
+/// Picking a device answers its reset notice in the client's state (the set path dismisses these), so it does not
+/// return when Settings reopens; the same for a lost speaker. Other settings answer nothing.
+#[test]
+fn picking_a_device_answers_its_notice() {
+    use crate::features::voice_prefs::{Setting, answered_by};
+    use crate::state::voice_prefs::AudioNotice::*;
+    assert_eq!(answered_by(&Setting::Input(None)), [InputReset]);
+    assert_eq!(
+        answered_by(&Setting::Output(Some("a:b".into()))),
+        [OutputReset, SpeakerLost]
+    );
+    assert!(answered_by(&Setting::InputVolume(100)).is_empty());
+}
+
+#[test]
+fn host_tags_are_whole_and_a_colonless_id_has_none() {
+    use crate::features::voice_prefs::values::host_tag;
+    assert_eq!(host_tag("alsa:hw:CARD=X"), Some("alsa"));
+    assert_eq!(host_tag("builtin"), None);
+}
+
+/// No colon in the saved id resets against a list of tagged ids; a tag that only starts alike does not match; one
+/// shared host among mixed hosts keeps the choice.
+#[test]
+fn saved_ids_are_judged_by_whole_tag_against_mixed_lists() {
+    use crate::features::voice_prefs::Setting;
+    use crate::state::voice_prefs::{AudioDevices, AudioNotice};
+    let judge = |saved: &str, ids: &[&str]| {
+        let (client, _dir, _conn) = client_holding(&[]);
+        let voice = client.voice_prefs();
+        voice.set(Setting::Input(Some(saved.into()))).unwrap();
+        voice.set_devices(AudioDevices {
+            inputs: listed(ids),
+            ..AudioDevices::default()
+        })
+    };
+    assert_eq!(
+        judge("legacy-id", &["pulseaudio:a"]),
+        [AudioNotice::InputReset]
+    );
+    assert_eq!(
+        judge("pulse:a", &["pulseaudio:a"]),
+        [AudioNotice::InputReset]
+    );
+    assert!(judge("alsa:a", &["pulseaudio:a", "alsa:b"]).is_empty());
+}

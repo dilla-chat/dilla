@@ -192,7 +192,7 @@ impl VoiceSection {
     }
 
     /// A saved device of the old sound host was reset to System default: show what the client now holds and say so.
-    fn on_reset(&mut self, values: VoiceValues, raised: Vec<AudioNotice>) {
+    pub fn on_reset(&mut self, values: VoiceValues, raised: Vec<AudioNotice>) {
         let before = TestSettings::of(&self.local.values);
         self.local.values = values;
         sounds::set_output_device(self.local.values.output.clone());

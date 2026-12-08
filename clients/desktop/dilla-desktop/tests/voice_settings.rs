@@ -557,6 +557,30 @@ mod window {
         (host, cx, fake)
     }
 
+    /// The notices the app state holds for the section when it is next built (what a reset raised before it opened).
+    pub fn hold_notices(
+        host: &Entity<Host>,
+        cx: &mut VisualTestContext,
+        notices: Vec<dilla_client::state::voice_prefs::AudioNotice>,
+    ) {
+        host.update(cx, |h, _| {
+            let mut state = (*h.ctx.state).clone();
+            state.voice_prefs.notices = notices;
+            h.ctx.state = Arc::new(state);
+        });
+    }
+
+    /// The section is left and opened again: built anew from the app state.
+    pub fn reopen(host: &Entity<Host>, cx: &mut VisualTestContext) {
+        for show in [false, true] {
+            host.update(cx, |h, cx| {
+                h.show = show;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+    }
+
     pub fn section(host: &Entity<Host>, cx: &mut VisualTestContext) -> Entity<VoiceSection> {
         host.read_with(cx, |h, _| h.view.clone().expect("the section is drawn"))
     }
@@ -979,4 +1003,54 @@ fn a_hung_device_never_freezes_stop() {
     wait_until("the late device to be released", || {
         host.inputs_open() == 0 && host.outputs_open() == 0
     });
+}
+
+/// A saved device of the old sound host that was reset shows its notice, in the section opened later too, and picking a
+/// device in that list clears it.
+#[gpui::test]
+fn a_reset_device_shows_its_notice_until_one_is_picked(cx: &mut gpui::TestAppContext) {
+    let _turn = window::SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let (host, cx, _fake) = window::open(cx);
+    let section = window::section(&host, cx);
+    // The reset happened while the section was open: it shows what the client now holds, and says so.
+    section.update(cx, |s, _| {
+        s.on_reset(
+            VoiceValues::default(),
+            vec![AudioNotice::InputReset, AudioNotice::OutputReset],
+        );
+    });
+    let has = |cx: &mut gpui::VisualTestContext, n: AudioNotice| {
+        window::section(&host, cx).read_with(cx, |s, _| s.local.notices.contains(&n))
+    };
+    assert!(has(cx, AudioNotice::InputReset) && has(cx, AudioNotice::OutputReset));
+    section.update(cx, |s, cx| {
+        s.set(Setting::Input(Some("pulseaudio:builtin-mic".into())), cx);
+    });
+    assert!(!has(cx, AudioNotice::InputReset));
+    assert!(has(cx, AudioNotice::OutputReset));
+
+    // Reset before the section was ever opened: the app state carries the notice into the section built later.
+    window::hold_notices(&host, cx, vec![AudioNotice::InputReset]);
+    window::reopen(&host, cx);
+    assert!(has(cx, AudioNotice::InputReset));
+    window::section(&host, cx).update(cx, |s, cx| {
+        s.set(Setting::Input(Some("pulseaudio:builtin-mic".into())), cx);
+    });
+    assert!(!has(cx, AudioNotice::InputReset));
+}
+
+/// The start-up check lists the host once on a thread of its own, with no section open, and hands the list (and whether
+/// it is a stopgap) to the client's judgement.
+#[test]
+fn the_startup_check_lists_the_host_and_judges_it_without_a_section() {
+    use dilla_desktop::screens::voice_settings::devices::check_saved;
+    let fake = FakeHost::new();
+    let caller = std::thread::current().id();
+    let seen = check_saved(Arc::new(fake), move |devices| {
+        (std::thread::current().id() != caller, devices)
+    })
+    .join()
+    .unwrap();
+    assert!(seen.0, "the listing is not on the calling thread");
+    assert!(!seen.1.inputs.is_empty() && !seen.1.fallback);
 }

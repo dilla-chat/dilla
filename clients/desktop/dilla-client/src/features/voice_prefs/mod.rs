@@ -52,7 +52,12 @@ impl VoicePrefs {
     /// (it syncs); every other voice setting stays on this device.
     pub fn set(&self, setting: Setting) -> Result<VoiceValues, VoiceError> {
         if !matches!(setting, Setting::PttChord(_)) {
-            return write(&self.inner, &setting);
+            let values = write(&self.inner, &setting)?;
+            // A choice answers the notice about the device it replaces: it does not come back when the section reopens.
+            for notice in answered_by(&setting) {
+                self.dismiss(*notice);
+            }
+            return Ok(values);
         }
         let mut values = None;
         crate::features::sync::write_recorded(&self.inner, values::PTT_CHORD, || {
@@ -88,11 +93,20 @@ impl VoicePrefs {
         let Some((input, output)) = reset else {
             return raised;
         };
-        if input && write(&self.inner, &Setting::Input(None)).is_ok() {
-            raised.push(AudioNotice::InputReset);
-        }
-        if output && write(&self.inner, &Setting::Output(None)).is_ok() {
-            raised.push(AudioNotice::OutputReset);
+        for (wanted, setting, notice) in [
+            (input, Setting::Input(None), AudioNotice::InputReset),
+            (output, Setting::Output(None), AudioNotice::OutputReset),
+        ] {
+            if !wanted {
+                continue;
+            }
+            match write(&self.inner, &setting) {
+                Ok(_) => raised.push(notice),
+                // No id or name in the line; the next list change tries again.
+                Err(_) => {
+                    log::warn!("dilla: a saved sound device could not be reset to System default")
+                }
+            }
         }
         for notice in &raised {
             self.note(*notice);
@@ -118,6 +132,15 @@ impl VoicePrefs {
     pub fn dismiss(&self, notice: AudioNotice) {
         self.inner
             .publish(move |s| s.voice_prefs.notices.retain(|n| *n != notice));
+    }
+}
+
+/// The notices a choice of device answers (a reset one, a lost speaker).
+pub(crate) fn answered_by(setting: &Setting) -> &'static [AudioNotice] {
+    match setting {
+        Setting::Input(_) => &[AudioNotice::InputReset],
+        Setting::Output(_) => &[AudioNotice::OutputReset, AudioNotice::SpeakerLost],
+        _ => &[],
     }
 }
 
