@@ -1678,3 +1678,139 @@ fn a_pane_selection_alone_writes_no_clipboard(cx: &mut TestAppContext) {
     assert!(sel(vcx).is_some_and(|s| !s.is_empty()));
     assert_eq!(clipboard(vcx), None);
 }
+
+// Task 11 fix round 1.
+
+/// Fixture `threads/selection-pane-long` (m1 with 24 replies) with the pane open and its replies scrolled to the newest.
+fn long_pane_at_end(cx: &mut TestAppContext) -> &mut VisualTestContext {
+    let vcx = app_of(cx, "threads/selection-pane-long");
+    let chip = probed(vcx, "thread-chip").center();
+    click(vcx, chip);
+    let pane = probed(vcx, "thread-pane-box");
+    let field = probed(vcx, "thread-composer");
+    // Over the replies, just above the composer: the wheel scrolls them to the end.
+    vcx.simulate_event(gpui::ScrollEvent {
+        position: point(field.center().x, field.top() - px(40.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-20000.))),
+        modifiers: Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    let (first, last) = (pat(vcx, "t1", 0), pat(vcx, "r24", 0));
+    assert!(last.y < field.top(), "the newest reply is in view");
+    assert!(
+        first.y < pane.top() + px(200.),
+        "the first replies are scrolled out above"
+    );
+    vcx
+}
+
+#[gpui::test]
+fn a_press_on_the_root_never_lands_in_a_scrolled_out_reply(cx: &mut TestAppContext) {
+    let vcx = long_pane_at_end(cx);
+    for offset in [0, 20, 40, 60, ROOT.chars().count() - 1] {
+        let p = pat(vcx, "m1", offset);
+        click(vcx, p);
+        let s = sel(vcx).expect("a press selects");
+        assert!(in_pane(&s));
+        assert_eq!(s.anchor.key, "m1", "the press on m1@{offset} is m1's");
+    }
+}
+
+#[gpui::test]
+fn a_drag_over_the_rule_picks_no_scrolled_out_reply(cx: &mut TestAppContext) {
+    let vcx = long_pane_at_end(cx);
+    let from = pat(vcx, "m1", 0);
+    let end = pat(vcx, "m1", ROOT.chars().count());
+    // Under the root's last line: the root's bottom padding and the rule.
+    let over = point(end.x, end.y + px(24.));
+    down(vcx, from, Modifiers::none(), 1);
+    drag_move(vcx, over);
+    up(vcx, over, 1);
+    let head = sel(vcx).expect("a selection").head;
+    let shown_below = head.key != "m1" && pat(vcx, &head.key, 0).y > over.y;
+    assert!(
+        head.key == "m1" || shown_below,
+        "the head is the root or a reply in view under the pointer"
+    );
+}
+
+#[gpui::test]
+fn the_edit_menus_copy_copies_a_pane_selection(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let (from, to) = (pat(vcx, "t1", 0), pat(vcx, "t1", 6));
+    drag(vcx, from, to);
+    assert!(focused_is(vcx, "Björn", T1), "the pane row holds the focus");
+    vcx.dispatch_action(gpui_component::input::Copy);
+    vcx.run_until_parked();
+    assert_eq!(clipboard(vcx).as_deref(), Some("friday"));
+    assert_eq!(announced(vcx).as_deref(), Some("Copied"));
+}
+
+#[gpui::test]
+fn escape_in_the_pane_closes_the_menu_then_the_selection_then_the_thread(cx: &mut TestAppContext) {
+    let vcx = pane_app(cx);
+    let (from, to) = (pat(vcx, "t1", 0), pat(vcx, "t1", 6));
+    drag(vcx, from, to);
+    let inside = pat(vcx, "t1", 3);
+    right_click(vcx, inside);
+    assert!(has_item(vcx, "copy"));
+    press(vcx, "escape");
+    assert!(
+        !has_item(vcx, "copy-text"),
+        "the first Escape closes the menu"
+    );
+    assert!(
+        sel(vcx).is_some_and(|s| !s.is_empty()),
+        "and keeps the selection"
+    );
+    press(vcx, "escape");
+    assert!(sel(vcx).is_none(), "the second clears the selection");
+    assert!(
+        vcx.debug_bounds("thread-row-t1").is_some(),
+        "the pane is open"
+    );
+    press(vcx, "escape");
+    assert!(
+        vcx.debug_bounds("thread-row-t1").is_none(),
+        "the third closes the thread"
+    );
+}
+
+/// Opens the thread rooted at message `key` of fixture `threads/selection-pane-two`'s channel.
+fn open_thread_of(vcx: &mut VisualTestContext, key: &str) {
+    vcx.update(|window, cx| {
+        let ui = ui::handle(window, cx).expect("the log");
+        let ctx = ui.read(cx).ctx.clone().expect("drawn");
+        let channel = ctx.channel.expect("a channel");
+        let root = ctx.state.timelines[&channel]
+            .items
+            .iter()
+            .find(|i| i.key == key)
+            .and_then(|i| i.msg_id)
+            .expect("the root's id");
+        dilla_desktop::screens::threads::open_thread(channel, root, &ctx, cx);
+    });
+    vcx.run_until_parked();
+}
+
+#[gpui::test]
+fn switching_threads_clears_the_panes_selection(cx: &mut TestAppContext) {
+    let vcx = app_of(cx, "threads/selection-pane-two");
+    open_thread_of(vcx, "m1");
+    let (from, to) = (pat(vcx, "t1", 0), pat(vcx, "t1", 6));
+    drag(vcx, from, to);
+    assert!(sel(vcx).is_some_and(|s| in_pane(&s) && !s.is_empty()));
+    open_thread_of(vcx, "m2");
+    assert!(
+        vcx.update(|window, cx| selection::pane_point_of(window, cx, "u1", 0))
+            .is_some(),
+        "m2's thread is shown"
+    );
+    assert!(sel(vcx).is_none(), "the switch cleared the selection");
+    copy(vcx);
+    assert_eq!(clipboard(vcx), None);
+}

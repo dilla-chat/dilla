@@ -1065,25 +1065,30 @@ fn selection_area(
     .top_0()
     .left_0()
     .size_full();
-    let copier = ui.clone();
+    // Ctrl/Cmd+C and the row menu's Copy (`CopySelection`), and the macOS Edit menu's Copy (`input::Copy`, R35 and R41):
+    // one copy of the pane's selection; with none, the action goes on.
+    let copy: row_menu::Run = {
+        let ui = ui.clone();
+        Rc::new(move |window, cx| {
+            let text = ui
+                .read(cx)
+                .selection
+                .as_ref()
+                .filter(|s| s.pane == pane)
+                .and_then(|s| pane_selection_text(s, &select, &ctx, root));
+            match text {
+                Some(text) => selection::copy_and_announce(text, window, cx),
+                None => cx.propagate(),
+            }
+        })
+    };
+    let edit_copy = copy.clone();
     area.relative()
         .child(recorder)
         .child(selection::drag_tracker(ui))
         .child(selection::press_clearer(ui))
-        .on_action(
-            move |_: &crate::screens::timeline::CopySelection, window, cx| {
-                let text = copier
-                    .read(cx)
-                    .selection
-                    .as_ref()
-                    .filter(|s| s.pane == pane)
-                    .and_then(|s| pane_selection_text(s, &select, &ctx, root));
-                match text {
-                    Some(text) => selection::copy_and_announce(text, window, cx),
-                    None => cx.propagate(),
-                }
-            },
-        )
+        .on_action(move |_: &crate::screens::timeline::CopySelection, window, cx| copy(window, cx))
+        .on_action(move |_: &gpui_component::input::Copy, window, cx| edit_copy(window, cx))
 }
 
 /// The pane's selection text (Decision D1, R4: the log's assembly, [`selection::selection_copy`]): the rows of `order`
@@ -1758,15 +1763,15 @@ impl Render for PaneView {
             .key_context("ThreadPane")
             .on_action(
                 cx.listener(move |this, _: &super::keys::ClosePane, window, cx| {
-                    // Escape with a selection in the pane clears it first (Ruling R28); the focus stays where it is.
+                    // Escape dismisses the topmost layer first (Ruling R40): an open row menu (the focus goes back to its
+                    // row), then a selection in the pane (R28; the focus stays), then the thread.
+                    if this.close_row_menu(window, cx) {
+                        return;
+                    }
                     if let Some(ui) = crate::screens::messages::ui::handle(window, cx)
                         && selection::clear_in(&ui, Pane::Thread(root_id), cx)
                     {
                         window.refresh();
-                        return;
-                    }
-                    // Escape in an open row menu closes the menu only; the focus goes back to its row.
-                    if this.close_row_menu(window, cx) {
                         return;
                     }
                     close_thread(window, cx);

@@ -377,6 +377,10 @@ pub struct RowGeom {
     pub map: Rc<TextMap>,
     pub scrollers: Vec<ScrollHandle>,
     pub print: u64,
+    /// The part of the window the row is drawn in (its scroll boxes' clip, window px); `None`: not clipped apart from its
+    /// pane. A row scrolled out of view is laid out where it would be, under whatever is shown there: [`point_at`] never
+    /// resolves a point to the part of a row outside its clip.
+    pub clip: Option<Bounds<Pixels>>,
 }
 
 impl std::fmt::Debug for RowGeom {
@@ -497,17 +501,21 @@ impl Geometry {
 /// In a row: the body's nearest offset (above the body, the head: 0; below it, the extras: the end). Between rows: the
 /// end of the row above. Above every row: the first row's start; below every row: the last row's end.
 pub fn point_at(g: &Geometry, pane: Pane, p: Point<Pixels>) -> Option<TextPoint> {
-    let mut rows: Vec<&RowGeom> = g.rows.iter().filter(|r| r.pane == pane).collect();
+    // Rows scrolled wholly out of view are not there; a row partly in view is hit only where it is shown.
+    let mut rows: Vec<&RowGeom> = g
+        .rows
+        .iter()
+        .filter(|r| r.pane == pane && r.clip.is_none_or(|c| c.intersects(&r.row)))
+        .collect();
     rows.sort_by_key(|r| r.row.top());
     let first = rows.first()?;
     let at = |r: &RowGeom, offset: usize| TextPoint {
         key: r.key.clone(),
         offset,
     };
-    if let Some(r) = rows
-        .iter()
-        .find(|r| p.y >= r.row.top() && p.y < r.row.bottom())
-    {
+    if let Some(r) = rows.iter().find(|r| {
+        p.y >= r.row.top() && p.y < r.row.bottom() && r.clip.is_none_or(|c| c.contains(&p))
+    }) {
         let scroll: Vec<(f32, f32)> = r
             .scrollers
             .iter()
@@ -976,7 +984,7 @@ pub fn underlay(
     let geometry = ui.read(cx).geometry.clone();
     let key = key.to_owned();
     let recorder = canvas(
-        move |bounds, _, _| {
+        move |bounds, window, _| {
             geometry.borrow_mut().rows.push(RowGeom {
                 pane,
                 key,
@@ -985,6 +993,8 @@ pub fn underlay(
                 map,
                 scrollers: Vec::new(),
                 print,
+                // The root's and the replies' scroll boxes clip their rows (prepaint runs inside their content masks).
+                clip: Some(window.content_mask().bounds),
             });
         },
         |_, _, _, _| {},
@@ -1455,7 +1465,38 @@ mod tests {
             }),
             scrollers: Vec::new(),
             print: 0,
+            clip: None,
         }
+    }
+
+    #[test]
+    fn point_at_skips_what_a_scroll_box_hides() {
+        let thread = Pane::Thread(MessageId([3; 16]));
+        let clip = |top: f32, h: f32| Bounds {
+            origin: point(Pixels::ZERO, Pixels::from(top)),
+            size: size(Pixels::from(400.0_f32), Pixels::from(h)),
+        };
+        // The root in its own box at 0..40; the replies' box shows 60..200. "early" is scrolled up out of it, laid out
+        // over the root; "half" is cut by the box's top edge; "shown" is in view.
+        let mut root = geom(thread, "root", 0.0, 0.0);
+        root.clip = Some(clip(0.0, 40.0));
+        let mut early = geom(thread, "early", 0.0, 5.0);
+        early.clip = Some(clip(60.0, 140.0));
+        let mut half = geom(thread, "half", 0.0, 45.0);
+        half.clip = Some(clip(60.0, 140.0));
+        let mut shown = geom(thread, "shown", 0.0, 90.0);
+        shown.clip = Some(clip(60.0, 140.0));
+        let g = Geometry {
+            rows: vec![early, root, half, shown],
+            ..Geometry::default()
+        };
+        // On the root's text: the root, not the hidden reply laid out under it.
+        assert_eq!(point_at(&g, thread, wp(20.0, 15.0)), Some(pt("root", 2)));
+        // Over the hidden top of "half" (the rule): between rows, the end of the root above.
+        assert_eq!(point_at(&g, thread, wp(20.0, 50.0)), Some(pt("root", 5)));
+        // Its shown part, and a row in view, are hit as before.
+        assert_eq!(point_at(&g, thread, wp(20.0, 65.0)), Some(pt("half", 2)));
+        assert_eq!(point_at(&g, thread, wp(20.0, 105.0)), Some(pt("shown", 2)));
     }
 
     #[test]

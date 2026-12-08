@@ -1767,6 +1767,8 @@ fn draw_row(
                             map,
                             scrollers,
                             print,
+                            // The log draws its rows in its one scroll box: a point in the log is in view.
+                            clip: None,
                         });
                     },
                     |_, _, _, _| {},
