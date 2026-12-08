@@ -324,8 +324,16 @@ impl CpalHost {
     }
 }
 
+/// A [`DeviceList`] and, from the sound server, the id of every node it has before the picker's filters (monitors,
+/// unplugged ports and virtual nodes included), so a picked node is "gone" only when the server no longer has it.
+/// `None` when the listing says nothing about presence (no server, or a failed listing).
+pub(crate) struct Listing {
+    pub list: DeviceList,
+    pub present: Option<std::collections::HashSet<String>>,
+}
+
 impl Conn {
-    fn list(&self) -> Result<DeviceList, cpal::ErrorKind> {
+    fn listing(&self) -> Result<Listing, cpal::ErrorKind> {
         let host = &self.host;
         let default_input = host.default_input_device().and_then(|d| describe(&d));
         let default_output = host.default_output_device().and_then(|d| describe(&d));
@@ -333,12 +341,17 @@ impl Conn {
         {
             if let Some(server) = &self.server {
                 let nodes = |input| server.nodes(input).map_err(|e| e.kind());
-                return Ok(DeviceList {
-                    inputs: linux::visible(&nodes(true)?),
-                    outputs: linux::visible(&nodes(false)?),
-                    default_input,
-                    default_output,
-                    fallback: false,
+                let (sources, sinks) = (nodes(true)?, nodes(false)?);
+                let present = sources.iter().chain(&sinks).map(|n| n.id.clone()).collect();
+                return Ok(Listing {
+                    list: DeviceList {
+                        inputs: linux::visible(&sources),
+                        outputs: linux::visible(&sinks),
+                        default_input,
+                        default_output,
+                        fallback: false,
+                    },
+                    present: Some(present),
                 });
             }
         }
@@ -361,12 +374,15 @@ impl Conn {
                 }
             }
         }
-        Ok(DeviceList {
-            inputs,
-            outputs,
-            default_input,
-            default_output,
-            fallback: self.fell_back,
+        Ok(Listing {
+            list: DeviceList {
+                inputs,
+                outputs,
+                default_input,
+                default_output,
+                fallback: self.fell_back,
+            },
+            present: None,
         })
     }
 
@@ -423,7 +439,12 @@ impl LostOnce {
 /// The sound server resolves "the default" to one source or sink when a stream opens, so a stream opened on "System
 /// default" stays where it was when the default moves (ALSA's `default` follows it on its own). The follower reports
 /// such a stream lost when a listed default no longer has the id it opened on; the worker's "lost → open(None)" path
-/// then opens the new default. An explicitly chosen device is never tracked.
+/// then opens the new default.
+///
+/// It also watches an explicitly picked node: the sound server moves a stream whose node went away (an unplugged
+/// headset) to its fallback node and tells cpal nothing (the `pulseaudio` crate drops "stream moved" and "stream
+/// killed"), so the follower reports the stream lost, as a real loss, when the server no longer lists that node. An
+/// explicitly picked node never follows the default.
 #[derive(Default)]
 pub(crate) struct DefaultFollower {
     inner: Mutex<Following>,
@@ -438,9 +459,16 @@ struct Following {
     tracked: u32,
 }
 
+/// What a tracked stream waits for.
+enum Watch {
+    /// "System default", opened on the node `opened`: the listed default for its direction no longer being it.
+    Default { input: bool, opened: String },
+    /// An explicitly picked node: the server no longer having it.
+    Picked { id: String },
+}
+
 struct Followed {
-    input: bool,
-    opened: String,
+    watch: Watch,
     /// The stream's generation token: dead once the stream is dropped.
     alive: Weak<()>,
     on_change: OnLost,
@@ -459,26 +487,52 @@ impl DefaultFollower {
         opened_default: String,
         on_change: OnLost,
     ) -> (Arc<()>, bool) {
+        #[cfg(test)]
+        {
+            self.lock().tracked += 1;
+        }
+        self.register(
+            Watch::Default {
+                input,
+                opened: opened_default,
+            },
+            on_change,
+        )
+    }
+
+    /// Registers a stream opened on the explicitly picked node `id`; `on_gone` is called once when the server no longer
+    /// has it. Returns the same as [`track`](Self::track).
+    pub(crate) fn watch_picked(&self, id: String, on_gone: OnLost) -> (Arc<()>, bool) {
+        self.register(Watch::Picked { id }, on_gone)
+    }
+
+    fn register(&self, watch: Watch, on_change: OnLost) -> (Arc<()>, bool) {
         let token = Arc::new(());
         let mut g = self.lock();
         g.streams.push(Followed {
-            input,
-            opened: opened_default,
+            watch,
             alive: Arc::downgrade(&token),
             on_change,
         });
-        #[cfg(test)]
-        {
-            g.tracked += 1;
-        }
         let start = !std::mem::replace(&mut g.polling, true);
         (token, start)
     }
 
-    /// Calls, once, every live stream's callback whose default moved. A list without a default (a failed listing) or
-    /// from the ALSA fallback says nothing about the sound server's default and moves nothing. The callbacks run after
-    /// the lock is released.
+    /// [`observe_with`](Self::observe_with) a list that says nothing about presence.
+    #[cfg(test)]
     pub(crate) fn observe(&self, list: &DeviceList) {
+        self.observe_with(list, None);
+    }
+
+    /// Calls, once, every live stream's callback whose default moved, or whose picked node is not in `present`. A list
+    /// without a default (a failed listing) or from the ALSA fallback says nothing about the sound server's default
+    /// and moves nothing; `present: None` says nothing about which nodes exist. The callbacks run after the lock is
+    /// released.
+    pub(crate) fn observe_with(
+        &self,
+        list: &DeviceList,
+        present: Option<&std::collections::HashSet<String>>,
+    ) {
         if list.fallback {
             return;
         }
@@ -487,13 +541,16 @@ impl DefaultFollower {
             let (moved, kept) = std::mem::take(&mut g.streams)
                 .into_iter()
                 .filter(|s| s.alive.strong_count() > 0)
-                .partition(|s| {
-                    let now = if s.input {
-                        &list.default_input
-                    } else {
-                        &list.default_output
-                    };
-                    now.as_ref().is_some_and(|d| d.id != s.opened)
+                .partition(|s| match &s.watch {
+                    Watch::Default { input, opened } => {
+                        let now = if *input {
+                            &list.default_input
+                        } else {
+                            &list.default_output
+                        };
+                        now.as_ref().is_some_and(|d| d.id != *opened)
+                    }
+                    Watch::Picked { id } => present.is_some_and(|p| !p.contains(id)),
                 });
             g.streams = kept;
             moved
@@ -527,19 +584,30 @@ struct Follow {
     poll: bool,
 }
 
-/// Wraps `on_lost` for a stream about to open, and tracks it when it opens on the sound server's default (`device` is
-/// `None`, `opened_default` the id the default had).
+/// Wraps `on_lost` for a stream about to open on the sound server, whose node is `opened`: tracks it as following the
+/// default when `device` is `None`, and watches the picked node's presence otherwise.
 fn follow(
     follower: &DefaultFollower,
     input: bool,
     device: Option<&DeviceId>,
     pulse: bool,
-    opened_default: Option<String>,
+    opened: Option<String>,
     on_lost: OnLost,
 ) -> Follow {
     let once = LostOnce::new(on_lost);
     let followed = Arc::new(AtomicBool::new(false));
-    match (device, pulse, opened_default) {
+    match (device, pulse, opened) {
+        (Some(_), true, Some(opened)) => {
+            // A vanished node is a real loss: `followed` stays false, so the person is told.
+            let shared = once.clone();
+            let (token, poll) = follower.watch_picked(opened, Box::new(move || shared.fire(|| {})));
+            Follow {
+                once,
+                followed,
+                token: Some(token),
+                poll,
+            }
+        }
         (None, true, Some(opened)) => {
             let (shared, flag) = (once.clone(), followed.clone());
             let (token, poll) = follower.track(
@@ -569,15 +637,15 @@ const FOLLOW_EVERY: Duration = Duration::from_secs(1);
 /// A host the follower's poller lists: [`CpalHost`], or a scripted one under test.
 trait Follows: Send + Sync + 'static {
     fn follower(&self) -> &DefaultFollower;
-    /// The host's current list, without observing it.
-    fn list_now(&self) -> DeviceList;
+    /// The host's current listing, without observing it.
+    fn list_now(&self) -> Listing;
 }
 
-/// Lists and lets the follower see the list: the one path both [`AudioHost::list`] and the poller take.
+/// Lists and lets the follower see the listing: the one path both [`AudioHost::list`] and the poller take.
 fn list_and_observe(host: &impl Follows) -> DeviceList {
-    let list = host.list_now();
+    let Listing { list, present } = host.list_now();
     // Outside the connection's lock: the callbacks only send to their worker.
-    host.follower().observe(&list);
+    host.follower().observe_with(&list, present.as_ref());
     list
 }
 
@@ -611,14 +679,17 @@ impl Follows for CpalHost {
         &self.follower
     }
 
-    fn list_now(&self) -> DeviceList {
-        self.with(Conn::list).unwrap_or_default()
+    fn list_now(&self) -> Listing {
+        self.with(Conn::listing).unwrap_or(Listing {
+            list: DeviceList::default(),
+            present: None,
+        })
     }
 }
 
 impl CpalHost {
     /// Lists every [`FOLLOW_EVERY`] while a tracked stream lives (a call runs with no settings screen listing), so the
-    /// follower sees the default move.
+    /// follower sees the default move and a picked node go.
     fn start_following(&self) {
         let me = self.me.clone();
         let spawned = std::thread::Builder::new()
@@ -874,7 +945,7 @@ fn float_format(format: cpal::SampleFormat, what: &str) -> Result<bool, MediaErr
 }
 
 impl CpalHost {
-    /// The device to open, whether it is the sound server's, and the id the default had when it is the default.
+    /// The device to open, whether it is the sound server's, and the id of the node it is.
     fn pick(
         &self,
         device: Option<&DeviceId>,
@@ -892,31 +963,24 @@ impl CpalHost {
                     }
                 }
             };
-            let opened_default = match (device, &dev) {
-                (None, Some(d)) => d.id().ok().map(|i| i.to_string()),
-                _ => None,
-            };
-            Ok((dev, c.pulse(), opened_default))
+            let opened = dev
+                .as_ref()
+                .and_then(|d| d.id().ok())
+                .map(|i| i.to_string());
+            Ok((dev, c.pulse(), opened))
         })
     }
 
-    /// Wraps `on_lost` and, for a stream on the sound server's default, tracks it and starts the poller if none runs.
+    /// Wraps `on_lost` and, for a stream on the sound server, tracks it and starts the poller if none runs.
     fn follow(
         &self,
         input: bool,
         device: Option<&DeviceId>,
         pulse: bool,
-        opened_default: Option<String>,
+        opened: Option<String>,
         on_lost: OnLost,
     ) -> Follow {
-        let f = follow(
-            &self.follower,
-            input,
-            device,
-            pulse,
-            opened_default,
-            on_lost,
-        );
+        let f = follow(&self.follower, input, device, pulse, opened, on_lost);
         // Started before the build: a build that fails drops the token, and the poller then ends on its next tick.
         if f.poll {
             self.start_following();
@@ -936,7 +1000,7 @@ impl AudioHost for CpalHost {
         mut sink: InputSink,
         on_lost: OnLost,
     ) -> Result<Box<dyn Running>, MediaError> {
-        let (dev, pulse, opened_default) = self.pick(device, true)?;
+        let (dev, pulse, opened) = self.pick(device, true)?;
         let dev = dev.ok_or_else(|| {
             audio_err(if device.is_some() {
                 "microphone not found"
@@ -979,7 +1043,7 @@ impl AudioHost for CpalHost {
                 sink(&out);
             }
         });
-        let follow = self.follow(true, device, pulse, opened_default, on_lost);
+        let follow = self.follow(true, device, pulse, opened, on_lost);
         let stream = with_buffer(pulse, config, |config| {
             let mut deliver = deliver.taker();
             let latency = latency.clone();
@@ -1029,7 +1093,7 @@ impl AudioHost for CpalHost {
         mut source: OutputSource,
         on_lost: OnLost,
     ) -> Result<Box<dyn Running>, MediaError> {
-        let (dev, pulse, opened_default) = self.pick(device, false)?;
+        let (dev, pulse, opened) = self.pick(device, false)?;
         let dev = dev.ok_or_else(|| {
             audio_err(if device.is_some() {
                 "speaker not found"
@@ -1065,7 +1129,7 @@ impl AudioHost for CpalHost {
             }
         };
         let state = Handoff::new((produce, VecDeque::<f32>::with_capacity(SCRATCH)));
-        let follow = self.follow(false, device, pulse, opened_default, on_lost);
+        let follow = self.follow(false, device, pulse, opened, on_lost);
         let stream = with_buffer(pulse, config, |config| {
             let mut state = state.taker();
             let latency = latency.clone();
@@ -1338,9 +1402,9 @@ mod slot_tests {
     #[test]
     fn a_list_from_a_fallback_says_so() {
         let Some(c) = alsa_conn(true) else { return };
-        assert!(c.list().unwrap().fallback);
+        assert!(c.listing().unwrap().list.fallback);
         let Some(c) = alsa_conn(false) else { return };
-        assert!(!c.list().unwrap().fallback);
+        assert!(!c.listing().unwrap().list.fallback);
     }
 
     #[cfg(target_os = "linux")]
@@ -1356,7 +1420,7 @@ mod slot_tests {
                     .collect()
             })
             .unwrap_or_default();
-        let list = c.list().unwrap();
+        let list = c.listing().unwrap().list;
         ids.extend(
             list.inputs
                 .iter()
@@ -1465,8 +1529,13 @@ mod default_follower {
             Some("pulseaudio:a".into()),
             on_lost,
         );
-        assert_eq!(f.tracked(), 0, "an explicit choice is never tracked");
-        assert!(followed.token.is_none() && !followed.poll);
+        assert_eq!(
+            f.tracked(),
+            0,
+            "an explicit choice never follows the default"
+        );
+        // It is watched for presence (fix round 2), so it holds a token and starts the poller.
+        assert!(followed.token.is_some() && followed.poll);
         f.observe(&list("pulseaudio:b", "pulseaudio:y"));
         assert_eq!(fired.load(Ordering::SeqCst), 0);
         // Another host (ALSA's `default` follows the default on its own) is not tracked either.
@@ -1478,7 +1547,7 @@ mod default_follower {
         let (on_lost, fired) = counting();
         let default = follow(&f, true, None, true, Some("pulseaudio:a".into()), on_lost);
         assert_eq!(f.tracked(), 1);
-        assert!(default.poll);
+        assert!(default.token.is_some() && !default.poll, "one poller runs");
         f.observe(&list("pulseaudio:b", "pulseaudio:y"));
         assert_eq!(fired.load(Ordering::SeqCst), 1);
     }
@@ -1546,22 +1615,36 @@ mod default_follower {
         );
     }
 
-    /// A host for the poller: its default input is whatever the test set, and a list can panic.
+    /// A host for the poller: its default input and the server's nodes are whatever the test set, and a list can
+    /// panic.
     struct Scripted {
         follower: DefaultFollower,
         default_input: Mutex<&'static str>,
+        /// Every node the server has, before the picker's filters (`None`: the listing said nothing about presence).
+        present: Mutex<Option<Vec<&'static str>>>,
         panics: bool,
     }
+
+    /// The panic the scripted list raises: the quiet hook swallows this one only.
+    const SCRIPTED_PANIC: &str = "a scripted list that panics";
 
     impl Follows for Scripted {
         fn follower(&self) -> &DefaultFollower {
             &self.follower
         }
 
-        fn list_now(&self) -> DeviceList {
-            assert!(!self.panics, "a list that panics");
+        fn list_now(&self) -> Listing {
+            assert!(!self.panics, "{SCRIPTED_PANIC}");
             let d = *self.default_input.lock().unwrap();
-            list(d, "pulseaudio:x")
+            Listing {
+                list: list(d, "pulseaudio:x"),
+                present: self
+                    .present
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|ids| ids.iter().map(|i| (*i).to_owned()).collect()),
+            }
         }
     }
 
@@ -1569,8 +1652,176 @@ mod default_follower {
         Arc::new(Scripted {
             follower: DefaultFollower::default(),
             default_input: Mutex::new("pulseaudio:a"),
+            present: Mutex::new(Some(vec!["pulseaudio:a", "pulseaudio:x"])),
             panics,
         })
+    }
+
+    /// Runs the poller tick by tick: `step` sends one tick and returns once the poller waits again, so that tick (and
+    /// every callback it fired) has run to its end. Dropping the ticker ends the poller.
+    struct Ticker {
+        tick: Option<mpsc::Sender<()>>,
+        ready: mpsc::Receiver<()>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Ticker {
+        fn start(host: &Arc<Scripted>) -> Ticker {
+            let (tick, ticks) = mpsc::channel::<()>();
+            let (tx_ready, ready) = mpsc::channel::<()>();
+            let me = Arc::downgrade(host);
+            let thread = std::thread::spawn(move || {
+                poll_while(me, move || {
+                    let _ = tx_ready.send(());
+                    ticks.recv().is_ok()
+                })
+            });
+            ready.recv().unwrap();
+            Ticker {
+                tick: Some(tick),
+                ready,
+                thread: Some(thread),
+            }
+        }
+
+        fn step(&self) {
+            self.tick.as_ref().unwrap().send(()).unwrap();
+            self.ready.recv().unwrap();
+        }
+
+        fn stop(mut self) {
+            self.tick = None;
+            self.thread.take().unwrap().join().unwrap();
+        }
+    }
+
+    impl Drop for Ticker {
+        fn drop(&mut self) {
+            self.tick = None;
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    fn sending() -> (OnLost, mpsc::Receiver<()>) {
+        let (tx, rx) = mpsc::channel();
+        (
+            Box::new(move || {
+                let _ = tx.send(());
+            }),
+            rx,
+        )
+    }
+
+    #[test]
+    fn a_picked_node_that_vanishes_is_a_loss_once() {
+        let host = scripted(false);
+        *host.present.lock().unwrap() = Some(vec!["pulseaudio:a", "pulseaudio:probe"]);
+        let (on_lost, fired) = sending();
+        let picked = DeviceId("pulseaudio:probe".into());
+        let watched = follow(
+            &host.follower,
+            true,
+            Some(&picked),
+            true,
+            Some("pulseaudio:probe".into()),
+            on_lost,
+        );
+        assert!(watched.poll);
+        let ticker = Ticker::start(&host);
+        ticker.step();
+        assert!(fired.try_recv().is_err(), "present: nothing fires");
+        // The server moved the stream elsewhere when its node went (it reports no error): the poller tells.
+        *host.present.lock().unwrap() = Some(vec!["pulseaudio:a"]);
+        ticker.step();
+        assert!(fired.try_recv().is_ok(), "a vanished picked node is a loss");
+        assert!(
+            !watched.followed.load(Ordering::Acquire),
+            "a vanish is a real loss, not a follow: the notice shows"
+        );
+        // Spent and dropped from the follower: the poller had nothing left and ended, and a later listing calls nothing.
+        ticker.stop();
+        let gone: std::collections::HashSet<String> = ["pulseaudio:a".to_owned()].into();
+        host.follower
+            .observe_with(&list("pulseaudio:a", "pulseaudio:x"), Some(&gone));
+        assert!(fired.try_recv().is_err(), "once");
+    }
+
+    #[test]
+    fn a_present_picked_node_never_fires() {
+        let host = scripted(false);
+        let (on_lost, fired) = sending();
+        let picked = DeviceId("pulseaudio:a".into());
+        let _watched = follow(
+            &host.follower,
+            true,
+            Some(&picked),
+            true,
+            Some("pulseaudio:a".into()),
+            on_lost,
+        );
+        let ticker = Ticker::start(&host);
+        ticker.step();
+        // The default moves away from the picked node: an explicit choice stays.
+        *host.default_input.lock().unwrap() = "pulseaudio:b";
+        ticker.step();
+        // A listing that says nothing about presence (failed, or the ALSA fallback) moves nothing either.
+        *host.present.lock().unwrap() = None;
+        ticker.step();
+        assert!(fired.try_recv().is_err());
+        ticker.stop();
+    }
+
+    #[test]
+    fn a_followed_stream_on_a_vanished_node_is_still_a_follow_or_a_loss_not_both() {
+        // "System default" on a node that goes: the default moves too, so the follow reports it, silently, once.
+        let host = scripted(false);
+        let (on_lost, fired) = sending();
+        let followed = follow(
+            &host.follower,
+            true,
+            None,
+            true,
+            Some("pulseaudio:a".into()),
+            on_lost,
+        );
+        let ticker = Ticker::start(&host);
+        *host.default_input.lock().unwrap() = "pulseaudio:b";
+        *host.present.lock().unwrap() = Some(vec!["pulseaudio:b", "pulseaudio:x"]);
+        ticker.step();
+        assert!(fired.try_recv().is_ok());
+        assert!(followed.followed.load(Ordering::Acquire));
+        ticker.stop();
+        host.follower.observe(&list("pulseaudio:c", "pulseaudio:x"));
+        assert!(fired.try_recv().is_err(), "once");
+    }
+
+    /// Serialises the tests that swap the process-wide panic hook.
+    static HOOK: Mutex<()> = Mutex::new(());
+
+    /// Runs `f` with a panic hook that swallows the panic whose message is `expected` and hands any other to the hook
+    /// that was installed, then puts that hook back. The hook is process-wide, so a panic of a test running in
+    /// parallel still reaches the previous hook and prints as before; only `expected` is silenced.
+    fn quietly<T>(expected: &'static str, f: impl FnOnce() -> T) -> T {
+        let _serial = HOOK.lock().unwrap_or_else(|e| e.into_inner());
+        let previous: Arc<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send> =
+            Arc::from(std::panic::take_hook());
+        let forward = previous.clone();
+        std::panic::set_hook(Box::new(move |info| {
+            let message = info
+                .payload()
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| info.payload().downcast_ref::<&str>().copied());
+            if message != Some(expected) {
+                forward(info);
+            }
+        }));
+        let out = f();
+        drop(std::panic::take_hook());
+        std::panic::set_hook(Box::new(move |info| previous(info)));
+        out
     }
 
     /// Runs the poller on a thread; each `()` sent is one tick, and dropping the sender ends it.
@@ -1593,30 +1844,17 @@ mod default_follower {
             }),
         );
         assert!(start);
-        let (tx_tick, ticks) = mpsc::channel::<()>();
-        let (tx_ready, ready) = mpsc::channel::<()>();
-        let me = Arc::downgrade(&host);
-        // The poller says when it waits for a tick: then the tick before it has run to its end.
-        let t = std::thread::spawn(move || {
-            poll_while(me, move || {
-                let _ = tx_ready.send(());
-                ticks.recv().is_ok()
-            })
-        });
-        ready.recv().unwrap();
-        tx_tick.send(()).unwrap();
-        ready.recv().unwrap();
+        let ticker = Ticker::start(&host);
+        ticker.step();
         assert!(
             fired.try_recv().is_err(),
             "the default did not move: nothing fires"
         );
         *host.default_input.lock().unwrap() = "pulseaudio:b";
-        tx_tick.send(()).unwrap();
-        ready.recv().unwrap();
+        ticker.step();
         // The only way the callback runs is the poller's list reaching `observe`.
         assert!(fired.try_recv().is_ok(), "the default move is followed");
-        drop(tx_tick);
-        t.join().unwrap();
+        ticker.stop();
     }
 
     #[test]
@@ -1643,8 +1881,11 @@ mod default_follower {
             .track(true, "pulseaudio:a".into(), Box::new(|| {}));
         assert!(start);
         let (tick, t) = poller(&host);
-        tick.send(()).unwrap();
-        assert!(t.join().is_err(), "the scripted list panicked");
+        let panicked = quietly(SCRIPTED_PANIC, || {
+            tick.send(()).unwrap();
+            t.join().is_err()
+        });
+        assert!(panicked, "the scripted list panicked");
         let (_token2, start) = host
             .follower
             .track(true, "pulseaudio:a".into(), Box::new(|| {}));
