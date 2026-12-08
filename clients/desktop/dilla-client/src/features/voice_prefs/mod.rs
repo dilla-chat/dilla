@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use crate::client::{Client, Inner};
-use crate::state::voice_prefs::{AudioDevices, AudioNotice, MicTestState};
+use crate::state::voice_prefs::{AudioDevice, AudioDevices, AudioNotice, MicTestState};
 
 pub mod ptt;
 pub mod speaking;
@@ -66,9 +66,38 @@ impl VoicePrefs {
         self.inner.publish(move |s| s.voice_prefs.values = values);
     }
 
-    /// The devices the host lists now.
-    pub fn set_devices(&self, devices: AudioDevices) {
+    /// The devices the host lists now. A saved microphone or speaker chosen under another sound host than the one now
+    /// listing (an id of the old raw-ALSA list, once the sound server lists) is reset to System default, persisted, with
+    /// one notice (returned, so the caller showing its own notices adds it). A stopgap list, an empty list and a device of the same host that is merely unplugged reset nothing.
+    pub fn set_devices(&self, devices: AudioDevices) -> Vec<AudioNotice> {
+        let reset = (!devices.fallback).then(|| {
+            let values = self.values();
+            (
+                values
+                    .input
+                    .as_deref()
+                    .is_some_and(|saved| foreign(saved, &devices.inputs)),
+                values
+                    .output
+                    .as_deref()
+                    .is_some_and(|saved| foreign(saved, &devices.outputs)),
+            )
+        });
         self.inner.publish(move |s| s.voice_prefs.devices = devices);
+        let mut raised = Vec::new();
+        let Some((input, output)) = reset else {
+            return raised;
+        };
+        if input && write(&self.inner, &Setting::Input(None)).is_ok() {
+            raised.push(AudioNotice::InputReset);
+        }
+        if output && write(&self.inner, &Setting::Output(None)).is_ok() {
+            raised.push(AudioNotice::OutputReset);
+        }
+        for notice in &raised {
+            self.note(*notice);
+        }
+        raised
     }
 
     /// The microphone test's state.
@@ -90,6 +119,13 @@ impl VoicePrefs {
         self.inner
             .publish(move |s| s.voice_prefs.notices.retain(|n| *n != notice));
     }
+}
+
+/// Whether `saved` was chosen under a sound host that `listed` does not use: `listed` is not empty (a headless machine,
+/// or a server that is restarting, lists nothing and judges nothing) and none of its ids shares `saved`'s host.
+fn foreign(saved: &str, listed: &[AudioDevice]) -> bool {
+    let tag = values::host_tag(saved);
+    !listed.is_empty() && !listed.iter().any(|d| values::host_tag(&d.id) == tag)
 }
 
 /// Writes one setting (checked) and publishes the values after it: [`VoicePrefs::set`]'s path, and the path a synced

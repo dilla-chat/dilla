@@ -2108,3 +2108,96 @@ fn a_failed_write_does_not_supersede_a_waiting_record() {
         "the waiting change is recorded"
     );
 }
+
+fn listed(ids: &[&str]) -> Vec<crate::state::voice_prefs::AudioDevice> {
+    ids.iter()
+        .map(|id| crate::state::voice_prefs::AudioDevice {
+            id: (*id).into(),
+            name: "Device".into(),
+        })
+        .collect()
+}
+
+/// Upgrade from a build that listed raw ALSA: a saved `alsa:` microphone resets to System default when the sound server
+/// lists, is persisted, and says so once.
+#[test]
+fn a_foreign_saved_device_resets_once() {
+    use crate::features::voice_prefs::{Setting, VoiceValues};
+    use crate::state::voice_prefs::{AudioDevices, AudioNotice};
+    let (client, _dir, _conn) = client_holding(&[]);
+    let voice = client.voice_prefs();
+    voice
+        .set(Setting::Input(Some("alsa:sysdefault:CARD=CardA".into())))
+        .unwrap();
+    let list = || AudioDevices {
+        inputs: listed(&["pulseaudio:node-a"]),
+        ..AudioDevices::default()
+    };
+    assert_eq!(voice.set_devices(list()), [AudioNotice::InputReset]);
+    assert_eq!(voice.values().input, None);
+    assert_eq!(VoiceValues::read(&client.prefs()).input, None);
+    // Once: the same list again raises nothing.
+    assert!(voice.set_devices(list()).is_empty());
+}
+
+/// A device of the same host that is merely unplugged stays saved, so the choice comes back when it is plugged in.
+#[test]
+fn an_unplugged_device_of_the_same_host_is_kept() {
+    use crate::features::voice_prefs::Setting;
+    use crate::state::voice_prefs::AudioDevices;
+    let (client, _dir, _conn) = client_holding(&[]);
+    let voice = client.voice_prefs();
+    voice
+        .set(Setting::Input(Some("pulseaudio:gone".into())))
+        .unwrap();
+    let raised = voice.set_devices(AudioDevices {
+        inputs: listed(&["pulseaudio:node-a"]),
+        ..AudioDevices::default()
+    });
+    assert!(raised.is_empty());
+    assert_eq!(voice.values().input.as_deref(), Some("pulseaudio:gone"));
+}
+
+/// A failed listing (empty) and a stopgap ALSA list (the sound server is restarting) judge nothing.
+#[test]
+fn an_empty_or_stopgap_list_resets_nothing() {
+    use crate::features::voice_prefs::Setting;
+    use crate::state::voice_prefs::AudioDevices;
+    let (client, _dir, _conn) = client_holding(&[]);
+    let voice = client.voice_prefs();
+    voice
+        .set(Setting::Input(Some("pulseaudio:mic".into())))
+        .unwrap();
+    voice
+        .set(Setting::Output(Some("pulseaudio:spk".into())))
+        .unwrap();
+    assert!(voice.set_devices(AudioDevices::default()).is_empty());
+    let stopgap = AudioDevices {
+        inputs: listed(&["alsa:default"]),
+        outputs: listed(&["alsa:default"]),
+        fallback: true,
+    };
+    assert!(voice.set_devices(stopgap).is_empty());
+    let v = voice.values();
+    assert_eq!(v.input.as_deref(), Some("pulseaudio:mic"));
+    assert_eq!(v.output.as_deref(), Some("pulseaudio:spk"));
+}
+
+/// The speaker resets on its own list, with its own notice.
+#[test]
+fn a_foreign_saved_speaker_resets_with_its_own_notice() {
+    use crate::features::voice_prefs::Setting;
+    use crate::state::voice_prefs::{AudioDevices, AudioNotice};
+    let (client, _dir, _conn) = client_holding(&[]);
+    let voice = client.voice_prefs();
+    voice
+        .set(Setting::Output(Some("alsa:hw:CARD=B".into())))
+        .unwrap();
+    let raised = voice.set_devices(AudioDevices {
+        inputs: listed(&["pulseaudio:a"]),
+        outputs: listed(&["pulseaudio:b"]),
+        fallback: false,
+    });
+    assert_eq!(raised, [AudioNotice::OutputReset]);
+    assert_eq!(voice.values().output, None);
+}

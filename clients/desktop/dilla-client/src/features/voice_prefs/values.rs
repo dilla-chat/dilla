@@ -331,6 +331,11 @@ pub fn is_device_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)
 }
 
+/// The sound host a device id names: the part before its first `:` (`alsa` in `alsa:hw:CARD=…`).
+pub fn host_tag(id: &str) -> Option<&str> {
+    id.split_once(':').map(|(tag, _)| tag)
+}
+
 impl VoiceValues {
     /// The values `prefs` holds; every one it does not hold, or holds in a form its key does not admit, is the default.
     pub fn read(prefs: &Prefs) -> Self {

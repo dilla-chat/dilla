@@ -72,6 +72,7 @@ async fn voice_prefs_publish_and_survive_a_restart() {
             name: "USB headset".into(),
         }],
         outputs: vec![],
+        fallback: false,
     });
     voice.set_test(MicTestState {
         testing: true,

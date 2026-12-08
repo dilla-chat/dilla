@@ -26,6 +26,7 @@ pub fn to_state(list: &DeviceList) -> AudioDevices {
     AudioDevices {
         inputs: state_of(&list.inputs),
         outputs: state_of(&list.outputs),
+        fallback: list.fallback,
     }
 }
 

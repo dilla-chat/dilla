@@ -20,6 +20,9 @@ pub struct AudioDevice {
 pub struct AudioDevices {
     pub inputs: Vec<AudioDevice>,
     pub outputs: Vec<AudioDevice>,
+    /// The list is a stopgap from a host that is not the machine's usual one (the sound server was down for a moment):
+    /// no saved choice is judged against it.
+    pub fallback: bool,
 }
 
 /// What the microphone test (Let's check) shows.
@@ -85,6 +88,10 @@ pub enum AudioNotice {
     SpeakerLost,
     /// The enhanced noise processor failed on a frame (that frame was silenced).
     EnhancedFailed,
+    /// The saved microphone was chosen under a sound host this build no longer lists: System default is used now.
+    InputReset,
+    /// The saved speaker was chosen under a sound host this build no longer lists: System default is used now.
+    OutputReset,
 }
 
 /// Task 19's slice.
