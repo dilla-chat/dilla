@@ -742,6 +742,62 @@ fn escape_clears_the_selection_then_goes_to_the_composer(cx: &mut TestAppContext
     assert_eq!(clipboard(vcx).as_deref(), Some("q"));
 }
 
+/// R44: Escape dismisses the topmost layer first. The row menu opened over a selection closes on the first Escape and
+/// leaves the selection; the second clears it.
+#[gpui::test]
+fn escape_with_a_selection_closes_the_row_menu_first(cx: &mut TestAppContext) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s2", 0), at(vcx, "s2", 6));
+    drag(vcx, from, to);
+    assert_eq!(focused_row(vcx).as_deref(), Some("s2"));
+    press(vcx, "shift-f10");
+    assert!(has_item(vcx, "copy-text"), "the menu is open");
+    press(vcx, "escape");
+    assert!(
+        !has_item(vcx, "copy-text"),
+        "the first Escape closed the menu"
+    );
+    assert!(sel(vcx).is_some(), "and kept the selection");
+    press(vcx, "escape");
+    assert!(sel(vcx).is_none(), "the second Escape clears it");
+}
+
+/// Whether the log's inline editor is open.
+fn editing(vcx: &mut VisualTestContext) -> bool {
+    vcx.update(|window, cx| {
+        let ui = ui::handle(window, cx).expect("the log");
+        ui.read(cx).editing.is_some()
+    })
+}
+
+/// R44: the inline editor's Escape cancels the edit even while the log holds a selection.
+#[gpui::test]
+fn escape_in_the_inline_editor_cancels_the_edit_while_a_log_selection_exists(
+    cx: &mut TestAppContext,
+) {
+    let vcx = app(cx);
+    let (from, to) = (at(vcx, "s1", 6), at(vcx, "s1", 11));
+    drag(vcx, from, to);
+    assert!(sel(vcx).is_some());
+    vcx.update(|window, cx| {
+        let ui = ui::handle(window, cx).expect("the log");
+        let ctx = ui.read(cx).ctx.clone().expect("drawn");
+        let channel = ctx.channel.expect("a channel");
+        let item = ctx.state.timelines[&channel]
+            .items
+            .iter()
+            .find(|i| i.key == "s4")
+            .cloned()
+            .expect("s4");
+        ui.update(cx, |u, cx| u.begin_edit(&ctx, &item, window, cx));
+    });
+    vcx.run_until_parked();
+    assert!(editing(vcx), "the editor is open");
+    assert!(sel(vcx).is_some(), "the selection is still held");
+    press(vcx, "escape");
+    assert!(!editing(vcx), "Escape cancelled the edit");
+}
+
 #[gpui::test]
 fn ctrl_c_in_the_composer_copies_the_composers_text(cx: &mut TestAppContext) {
     let vcx = app(cx);

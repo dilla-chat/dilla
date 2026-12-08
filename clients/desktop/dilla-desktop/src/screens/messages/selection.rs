@@ -960,8 +960,8 @@ pub fn copy_and_announce(text: String, window: &mut Window, cx: &mut App) {
     dilla_desktop_ui::a11y::announce(t("shell.code.copied"), window, cx);
 }
 
-/// Escape with a non-empty selection in `pane`: clears it, and stops the key so the row's own Escape (to the composer)
-/// does not run; `false` (the key goes on) otherwise. For a pane root's `capture_key_down`.
+/// Escape with a non-empty selection in `pane`: clears it and stops the key; `false` (the key goes on) otherwise. For a
+/// pane root's bubble-phase `on_key_down` (R44), so a menu or editor deeper in the path takes its Escape first.
 pub fn escape_clears(
     ui: &Entity<MessageUi>,
     pane: Pane,

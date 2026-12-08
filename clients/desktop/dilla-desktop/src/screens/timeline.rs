@@ -1837,6 +1837,11 @@ fn draw_row(
             }
             if k.key == "escape" {
                 cx.stop_propagation();
+                // R44: a menu or the inline editor took its Escape on the way here (they sit deeper in the path); a
+                // held selection goes next, and only then the composer (D7).
+                if selection::clear_in(&ui, Pane::Log, cx) {
+                    return;
+                }
                 if own.is_focused(window) {
                     window.dispatch_action(Box::new(FocusComposer), cx);
                 } else {
@@ -2689,8 +2694,9 @@ pub fn render(
     let escaper = ui.clone();
     let log = super::messages::ui::latch_modality(log, &ui, |u| &mut u.log_keyboard_focus)
         // Decision D7 (R14): a window-level capture clears the selection on any left press (`press_clearer`, below).
-        // Escape with a selection clears it first; the row's Escape (to the composer) runs only without one.
-        .capture_key_down(move |event, _, cx| {
+        // R44: Escape clears a selection in the bubble path, after a menu or the inline editor took theirs. A row's own
+        // key handler does it before its Escape to the composer; this one covers the log itself holding the focus.
+        .on_key_down(move |event, _, cx| {
             selection::escape_clears(&escaper, Pane::Log, event, cx);
         })
         .key_context("MessageLog")
