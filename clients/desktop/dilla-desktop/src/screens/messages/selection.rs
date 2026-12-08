@@ -259,6 +259,47 @@ pub fn line_at(text: &str, offset: usize) -> Range<usize> {
 }
 
 impl TextMap {
+    /// The map of a plain paragraph as `text::paragraph` draws it: `text` is the copy text, and each wrapped line is one
+    /// run at `top = k * lh`, `x = 0`, `advance = size * MONO_ADVANCE`. Spaces hung at a soft wrap are in the copy text
+    /// and are a run of no advance at the end of their line (R9), as in the log.
+    pub fn paragraph(text: &str, size: Pixels, lh: f32, width: f32) -> TextMap {
+        use dilla_desktop_ui::text::{MONO_ADVANCE, columns, wrap_mono_ranges};
+        let chars: Vec<char> = text.chars().collect();
+        let advance = f32::from(size) * MONO_ADVANCE;
+        let mut runs = Vec::new();
+        for (k, line) in wrap_mono_ranges(text, columns(size, width))
+            .into_iter()
+            .enumerate()
+        {
+            let run = |start: usize, len: usize, advance: f32| GlyphRun {
+                start,
+                len,
+                x: 0.0,
+                top: k as f32 * lh,
+                height: lh,
+                advance,
+                scroller: None,
+            };
+            if !line.is_empty() {
+                runs.push(run(line.start, line.len(), advance));
+            }
+            let hung = chars[line.end..].iter().take_while(|c| **c == ' ').count();
+            if hung > 0 {
+                runs.push(run(line.end, hung, 0.0));
+            }
+        }
+        TextMap {
+            text: text.to_owned(),
+            chars: chars.len(),
+            runs,
+        }
+    }
+
+    /// The fill rects (body-local) of `range` on this map, for a caller that draws its own highlight (the pane).
+    pub fn fill_rects(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+        selection_rects(&self.runs, &range)
+    }
+
     /// The offset nearest body-local (`x`, `y`): the nearest line box, then half-cell rounding, then grapheme snap.
     /// `scroll[k]` is scroller k's current offset (T8; empty before): a run in scroller k sits `scroll[k]` earlier.
     ///
@@ -965,6 +1006,25 @@ mod tests {
         }
     }
 
+    /// The body of the pane fixture's reply `key`.
+    fn pane_body(key: &str) -> String {
+        let raw = include_str!("../../../../parity/fixtures/threads/selection-pane.json");
+        let doc: serde_json::Value = serde_json::from_str(raw).expect("fixture parses");
+        doc["world"]["messages"]
+            .as_array()
+            .and_then(|m| m.iter().find(|m| m["key"] == key))
+            .and_then(|m| m["body"].as_str())
+            .expect("reply in the fixture")
+            .to_owned()
+    }
+
+    const PANE_SIZE: Pixels = dilla_desktop_ui::components::threads::thread_row::BODY_SIZE;
+
+    fn pane_map(text: &str) -> TextMap {
+        use dilla_desktop_ui::components::threads::thread_row::{body_line, body_width};
+        TextMap::paragraph(text, PANE_SIZE, body_line(), body_width(340.0))
+    }
+
     fn keys(ks: &[&str]) -> Vec<String> {
         ks.iter().map(|k| (*k).to_string()).collect()
     }
@@ -1356,5 +1416,83 @@ mod tests {
         let thread = format!("{:?}", Pane::Thread(MessageId([7; 16])));
         assert_eq!(thread, "Thread(..)");
         assert_eq!(format!("{:?}", pt("secretkey", 5)), "TextPoint(5)");
+    }
+
+    #[test]
+    fn the_paragraph_map_matches_wrap_mono_lines() {
+        use dilla_desktop_ui::components::threads::thread_row::body_width;
+        use dilla_desktop_ui::text::{columns, wrap_mono};
+        for key in ["t1", "t2", "t3"] {
+            let body = pane_body(key);
+            let map = pane_map(&body);
+            assert_eq!(map.text, body);
+            assert_eq!(map.chars, body.chars().count());
+            let chars: Vec<char> = body.chars().collect();
+            let visible: Vec<String> = map
+                .runs
+                .iter()
+                .filter(|r| r.advance > 0.0)
+                .map(|r| chars[r.start..r.start + r.len].iter().collect())
+                .collect();
+            let lines: Vec<String> = wrap_mono(&body, columns(PANE_SIZE, body_width(340.0)))
+                .into_iter()
+                .filter(|l| !l.is_empty())
+                .collect();
+            assert_eq!(visible, lines, "{key}");
+            // Every char but a hard break is in exactly one run, hung spaces included.
+            let mut seen = vec![0; chars.len()];
+            for r in &map.runs {
+                for n in seen.iter_mut().skip(r.start).take(r.len) {
+                    *n += 1;
+                }
+            }
+            for (i, c) in chars.iter().enumerate() {
+                assert_eq!(seen[i], usize::from(*c != '\n'), "{key} char {i}");
+            }
+        }
+        // The viewer's reply wraps in the pane, so the test covers a wrap.
+        assert!(pane_map(&pane_body("t2")).runs.len() > 4);
+    }
+
+    #[test]
+    fn a_paragraph_hit_test_finds_the_second_line() {
+        let text = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda";
+        let lh = 18.0;
+        let width = 12.0 * 7.5 + 0.5; // 12 columns at 12.5px
+        let map = TextMap::paragraph(text, PANE_SIZE, lh, width);
+        // Line 1 is "alpha beta " (11 chars, 1 hung): y inside the second line, x over its third cell.
+        let adv = map.runs[0].advance;
+        let second = map.runs.iter().find(|r| r.top == lh && r.advance > 0.0);
+        let second = second.expect("a second line");
+        assert_eq!(map.offset_at(2.5 * adv, lh + 2.0, &[]), second.start + 3);
+        assert_eq!(map.offset_at(0.0, lh + 2.0, &[]), second.start);
+        // The first line's end, hung space included, lands after "beta".
+        assert_eq!(map.offset_at(500.0, 2.0, &[]), second.start - 1);
+    }
+
+    #[test]
+    fn fill_rects_split_at_the_wrap() {
+        let text = "alpha beta gamma delta";
+        let lh = 18.0;
+        let map = TextMap::paragraph(text, PANE_SIZE, lh, 12.0 * 7.5 + 0.5);
+        // "alpha beta " | "gamma delta": from "beta" across the wrap into "gamma".
+        let rects = map.fill_rects(6..13);
+        assert_eq!(rects.len(), 2, "{rects:?}");
+        assert_eq!(f32::from(rects[0].origin.y), 0.0);
+        assert_eq!(f32::from(rects[1].origin.y), lh);
+        let adv = map.runs[0].advance;
+        assert_eq!(f32::from(rects[0].size.width), 4.0 * adv);
+        assert_eq!(f32::from(rects[1].size.width), 2.0 * adv);
+        assert!(map.fill_rects(3..3).is_empty());
+    }
+
+    #[test]
+    fn a_hung_space_is_a_zero_width_run_in_the_paragraph_map() {
+        let map = TextMap::paragraph("ab  cd", PANE_SIZE, 18.0, 3.0 * 7.5 + 0.1);
+        let hung: Vec<_> = map.runs.iter().filter(|r| r.advance == 0.0).collect();
+        assert_eq!(hung.len(), 1);
+        assert_eq!((hung[0].start, hung[0].len), (2, 2));
+        // A point past the first line's glyphs lands after "b", not after the hung spaces.
+        assert_eq!(map.offset_at(100.0, 2.0, &[]), 2);
     }
 }
