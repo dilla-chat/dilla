@@ -26,6 +26,8 @@ struct OutputSlot {
 struct State {
     inputs: Vec<String>,
     outputs: Vec<String>,
+    /// The label a device lists under, where it is not its id (a sound server lists a description).
+    names: std::collections::HashMap<String, String>,
     default_input: String,
     default_output: String,
     input: Option<InputSlot>,
@@ -62,10 +64,11 @@ impl Drop for Token {
     }
 }
 
-fn dev(id: &str) -> Device {
+/// `id` as the machine lists it: under its label when it was plugged in with one.
+fn listed(s: &State, id: &str) -> Device {
     Device {
         id: id.into(),
-        name: id.into(),
+        name: s.names.get(id).cloned().unwrap_or_else(|| id.into()),
     }
 }
 
@@ -75,6 +78,7 @@ impl FakeHost {
         FakeHost(Arc::new(Mutex::new(State {
             inputs: vec!["usb-headset".into(), "builtin-mic".into()],
             outputs: vec!["usb-headset".into(), "speakers".into()],
+            names: Default::default(),
             default_input: "builtin-mic".into(),
             default_output: "speakers".into(),
             input: None,
@@ -184,6 +188,43 @@ impl FakeHost {
         self.lock().default_input.clear();
     }
 
+    /// A machine whose lists are exactly these: `(id, label)` pairs, the first input and output being the defaults.
+    pub fn with_lists(inputs: &[(&str, &str)], outputs: &[(&str, &str)]) -> FakeHost {
+        let host = FakeHost::new();
+        {
+            let mut s = host.lock();
+            s.inputs.clear();
+            s.outputs.clear();
+        }
+        for (id, name) in inputs {
+            host.plug_input_named(id, name);
+        }
+        for (id, name) in outputs {
+            host.plug_output_named(id, name);
+        }
+        {
+            let mut s = host.lock();
+            s.default_input = inputs.first().map(|d| d.0.into()).unwrap_or_default();
+            s.default_output = outputs.first().map(|d| d.0.into()).unwrap_or_default();
+        }
+        host
+    }
+
+    /// Plugs an input device in under a label (a sound server's description).
+    pub fn plug_input_named(&self, id: &str, name: &str) {
+        self.plug_input(id);
+        self.lock().names.insert(id.into(), name.into());
+    }
+
+    /// Plugs an output device in under a label.
+    pub fn plug_output_named(&self, id: &str, name: &str) {
+        let mut s = self.lock();
+        if !s.outputs.iter().any(|d| d == id) {
+            s.outputs.push(id.into());
+        }
+        s.names.insert(id.into(), name.into());
+    }
+
     /// Plugs an input device in.
     pub fn plug_input(&self, id: &str) {
         let mut s = self.lock();
@@ -203,10 +244,10 @@ impl AudioHost for FakeHost {
     fn list(&self) -> DeviceList {
         let s = self.lock();
         DeviceList {
-            inputs: s.inputs.iter().map(|d| dev(d)).collect(),
-            outputs: s.outputs.iter().map(|d| dev(d)).collect(),
-            default_input: (!s.default_input.is_empty()).then(|| dev(&s.default_input)),
-            default_output: (!s.default_output.is_empty()).then(|| dev(&s.default_output)),
+            inputs: s.inputs.iter().map(|d| listed(&s, d)).collect(),
+            outputs: s.outputs.iter().map(|d| listed(&s, d)).collect(),
+            default_input: (!s.default_input.is_empty()).then(|| listed(&s, &s.default_input)),
+            default_output: (!s.default_output.is_empty()).then(|| listed(&s, &s.default_output)),
             ..DeviceList::default()
         }
     }
