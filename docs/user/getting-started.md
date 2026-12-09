@@ -405,7 +405,7 @@ knows who is in it.
   settings (**edit channel** in its row menu), each role or person who can see the channel is a chip: a role shows
   how many members it has ("crew · 4"), a person shows their name, and the first chip, "Owner and admins · always",
   cannot be removed. A chip that says "1 can't see" has a member who is hidden by another rule; point at it for the
-  reason. A channel open to everyone has one chip, **Everyone**. **Add role or person** opens a list you can search
+  reason. A channel open to everyone has one chip, **Everyone**. **Add role or person** opens a list you can search (type, paste, or use your keyboard's input method)
   and pick from; the arrow keys move, Enter picks, and each add or remove is read out. Only roles below your own
   and people below you can be added, and a private channel can be opened to at most 98 roles at creation.
 ![Edit #dev, Permissions: the chips "Owner and admins · always", "crew · 1" and "Björn", then "Add role or
