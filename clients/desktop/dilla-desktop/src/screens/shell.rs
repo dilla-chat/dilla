@@ -33,10 +33,10 @@ pub mod keys;
 pub mod resize;
 pub mod window;
 
-/// A preference that could not be kept is reported on stderr (the layout still works for this run).
+/// A preference that could not be kept is logged (the layout still works for this run).
 fn warn(what: &str, result: Result<(), dilla_client::prefs::PrefsError>) {
     if let Err(e) = result {
-        eprintln!("dilla: {what} was not kept: {e}");
+        log::warn!("dilla: {what} was not kept: {e}");
     }
 }
 

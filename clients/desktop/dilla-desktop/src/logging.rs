@@ -154,13 +154,158 @@ pub fn timestamp(now: &jiff::Zoned) -> String {
     now.strftime("%Y-%m-%dT%H:%M:%S%.3f%:z").to_string()
 }
 
-/// One log line (without the newline).
+/// One log line (without the newline). The message goes through [`redact`], so no line of any crate holds a URL, a
+/// path or an id.
 pub fn format_line(time: &str, record: &Record<'_>) -> String {
     format!(
         "{time} {:<5} {}: {}",
         record.level(),
         record.target(),
-        record.args()
+        redact(&record.args().to_string())
+    )
+}
+
+/// The message with every URL (`<url>`), file path (`<path>`) and 32-or-more-digit hex id (`<id>`) replaced; whitespace and
+/// everything else stay as written. Trailing `.,:;)` stays outside the replaced token. Text without any of these is returned
+/// borrowed. Names (a device, a person) are not recognisable by shape: log a kind or a code for those.
+pub fn redact(message: &str) -> std::borrow::Cow<'_, str> {
+    let mut out: Option<String> = None;
+    let mut copied = 0;
+    let mut start = None;
+    // The sentinel closes the last token; whitespace between tokens is never touched.
+    for (i, c) in message
+        .char_indices()
+        .chain(std::iter::once((message.len(), ' ')))
+    {
+        match (c.is_whitespace(), start) {
+            (false, None) => start = Some(i),
+            (true, Some(s)) => {
+                if let std::borrow::Cow::Owned(r) = redact_token(&message[s..i]) {
+                    let o = out.get_or_insert_with(String::new);
+                    o.push_str(&message[copied..s]);
+                    o.push_str(&r);
+                    copied = i;
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    match out {
+        Some(mut o) => {
+            o.push_str(&message[copied..]);
+            std::borrow::Cow::Owned(o)
+        }
+        None => std::borrow::Cow::Borrowed(message),
+    }
+}
+
+const TRAILING: [char; 5] = ['.', ',', ':', ';', ')'];
+const LEADING: [char; 5] = ['(', '"', '\'', '<', '['];
+
+fn redact_token(token: &str) -> std::borrow::Cow<'_, str> {
+    if token.contains("://") {
+        return redact_urls(token);
+    }
+    let core = token.trim_end_matches(TRAILING);
+    let body = core.trim_start_matches(LEADING);
+    if is_path(body) {
+        let lead = &token[..core.len() - body.len()];
+        return std::borrow::Cow::Owned(format!("{lead}<path>{}", &token[core.len()..]));
+    }
+    redact_ids(token)
+}
+
+fn is_path(t: &str) -> bool {
+    let b = t.as_bytes();
+    (t.starts_with('/') && t[1..].contains('/'))
+        || t.starts_with("~/")
+        || t.starts_with('\\')
+        || (b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && (b[2] == b'\\' || b[2] == b'/'))
+}
+
+/// Each `scheme://...` up to whitespace or one of `"'<>()` becomes `<url>`; the rest of the token still loses its ids.
+fn redact_urls(token: &str) -> std::borrow::Cow<'_, str> {
+    let scheme_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-');
+    let mut out = String::new();
+    let mut rest = token;
+    let mut changed = false;
+    while let Some(at) = rest.find("://") {
+        let head = &rest[..at];
+        let run = head.len() - head.trim_end_matches(scheme_char).len();
+        let run_from = head.len() - run;
+        // A scheme starts with a letter: skip what the run swallowed before its first one.
+        let from = head[run_from..]
+            .find(|c: char| c.is_ascii_alphabetic())
+            .map_or(at, |k| run_from + k);
+        if from >= at {
+            out.push_str(&redact_ids(&rest[..at + 3]));
+            rest = &rest[at + 3..];
+            continue;
+        }
+        let end = rest[at + 3..]
+            .find(['"', '\'', '<', '>', '(', ')'])
+            .map_or(rest.len(), |e| at + 3 + e);
+        let url = rest[from..end].trim_end_matches(TRAILING);
+        out.push_str(&redact_ids(&rest[..from]));
+        out.push_str("<url>");
+        rest = &rest[from + url.len()..];
+        changed = true;
+    }
+    if !changed {
+        return redact_ids(token);
+    }
+    out.push_str(&redact_ids(rest));
+    std::borrow::Cow::Owned(out)
+}
+
+/// A run of 32 or more hex digits becomes `<id>`.
+fn redact_ids(text: &str) -> std::borrow::Cow<'_, str> {
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut run_start = None;
+    for (i, c) in text
+        .char_indices()
+        .chain(std::iter::once((text.len(), ' ')))
+    {
+        match (c.is_ascii_hexdigit(), run_start) {
+            (true, None) => run_start = Some(i),
+            (false, Some(s)) => {
+                if i - s >= 32 {
+                    out.push_str(&text[copied..s]);
+                    out.push_str("<id>");
+                    copied = i;
+                }
+                run_start = None;
+            }
+            _ => {}
+        }
+    }
+    if copied == 0 {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    out.push_str(&text[copied..]);
+    std::borrow::Cow::Owned(out)
+}
+
+/// The first line of a run, which names no file (the user docs say where it is).
+pub fn started_line(version: &str, file_in_use: bool) -> String {
+    let file = if file_in_use {
+        "log file on"
+    } else {
+        "no log file"
+    };
+    format!("Dilla {version} started; {file}")
+}
+
+/// Stderr's line when the log file would not open: the error's kind, never its path.
+fn unopened_line(e: &std::io::Error) -> String {
+    format!(
+        "dilla-desktop: the log file did not open ({:?}); logging to stderr only",
+        e.kind()
     )
 }
 
@@ -225,10 +370,7 @@ impl Logger {
         let file = path.and_then(|p| match FileSink::open(p) {
             Ok(sink) => Some(Mutex::new(sink)),
             Err(e) => {
-                eprintln!(
-                    "dilla-desktop: the log file {} did not open ({e}); logging to stderr only",
-                    p.display()
-                );
+                eprintln!("{}", unopened_line(&e));
                 None
             }
         });
@@ -276,10 +418,8 @@ pub fn install() -> Option<PathBuf> {
     if log::set_boxed_logger(Box::new(logger)).is_ok() {
         log::set_max_level(max);
         log::info!(
-            "Dilla {} started; log file {}",
-            env!("CARGO_PKG_VERSION"),
-            used.as_deref()
-                .map_or_else(|| "none".to_owned(), |p| p.display().to_string())
+            "{}",
+            started_line(env!("CARGO_PKG_VERSION"), used.is_some())
         );
     }
     used
@@ -483,5 +623,76 @@ mod tests {
         let logger = Logger::new(Filter::parse("info"), Some(&blocker.join(FILE_NAME)));
         assert!(logger.file.is_none());
         let _ = std::fs::remove_file(&blocker);
+    }
+
+    #[test]
+    fn redact_hides_urls_paths_and_ids() {
+        for (input, want) in [
+            (
+                "connect to wss://sfu.example.invalid:7880/rtc?access_token=abc failed",
+                "connect to <url> failed",
+            ),
+            (
+                "open /home/someone/.local/state/dilla/dilla-desktop.log: denied",
+                "open <path>: denied",
+            ),
+            (
+                r"open C:\Users\someone\AppData\Local\Dilla\logs\x.log",
+                "open <path>",
+            ),
+            ("read ~/notes/x failed", "read <path> failed"),
+            (
+                "group 0123456789abcdef0123456789abcdef left",
+                "group <id> left",
+            ),
+            ("status 404 code E_NOT_FOUND", "status 404 code E_NOT_FOUND"),
+            (
+                "Dilla 0.2.0-alpha.24 started; log file on",
+                "Dilla 0.2.0-alpha.24 started; log file on",
+            ),
+            ("10/20 frames, a/b", "10/20 frames, a/b"),
+            (
+                "took 250ms, 3 of 5, retry_after_ms Some(30)",
+                "took 250ms, 3 of 5, retry_after_ms Some(30)",
+            ),
+            ("failed (see https://x.invalid/a).", "failed (see <url>)."),
+            ("file /a/b, then /c/d.", "file <path>, then <path>."),
+            ("short deadbeef id", "short deadbeef id"),
+        ] {
+            assert_eq!(redact(input), want, "{input}");
+        }
+        assert!(matches!(
+            redact("nothing to hide"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn a_log_line_never_holds_a_path_or_url() {
+        let record = Record::builder()
+            .level(log::Level::Warn)
+            .target("dilla_client::calls")
+            .args(format_args!(
+                "the call's media did not start: E_ROOM: wss://sfu.example.invalid/rtc /home/someone/x"
+            ))
+            .build();
+        let line = format_line("2026-11-16T10:00:00.000+01:00", &record);
+        assert!(line.ends_with("E_ROOM: <url> <path>"), "{line}");
+    }
+
+    #[test]
+    fn the_start_line_names_no_file() {
+        assert_eq!(
+            started_line("0.2.0-alpha.24", true),
+            "Dilla 0.2.0-alpha.24 started; log file on"
+        );
+        assert_eq!(
+            started_line("0.2.0-alpha.24", false),
+            "Dilla 0.2.0-alpha.24 started; no log file"
+        );
+        assert!(
+            !unopened_line(&std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+                .contains('/')
+        );
     }
 }
