@@ -122,7 +122,7 @@ pub trait AudioHost: Send + Sync + 'static {
 /// The system's audio host (cpal's default host): one per process, shared by every caller (a call's capture and
 /// playout, Settings → Voice and its mic test). They share its connection to the sound server, its fallback backoff and
 /// its one poller, which alone counts a picked node's absence. Built on the first call, connecting nothing until the
-/// first listing or stream.
+/// first listing or stream; its sound-server connections then stay open until the process exits.
 pub fn system() -> Arc<dyn AudioHost> {
     static SYSTEM: OnceLock<Arc<CpalHost>> = OnceLock::new();
     SYSTEM
@@ -687,6 +687,15 @@ trait Follows: Send + Sync + 'static {
     fn follower(&self) -> &DefaultFollower;
     /// The host's current listing, without observing it.
     fn list_now(&self) -> Listing;
+
+    /// A listing outside the poller ([`AudioHost::list`], so Settings → Voice): it moves a System-default stream but
+    /// counts no picked node's absence and starts no count over ([`Presence::Ignore`]).
+    fn list_observed(&self) -> DeviceList
+    where
+        Self: Sized,
+    {
+        list_and_observe(self, Presence::Ignore)
+    }
 }
 
 /// Whether a listing counts toward a picked node's absence.
@@ -840,14 +849,9 @@ fn audio_err(e: impl std::fmt::Display) -> MediaError {
     MediaError::Audio(e.to_string())
 }
 
-/// A cpal error as its variant name only: its text can carry a backend's device name.
-fn cpal_err(e: impl std::fmt::Debug) -> MediaError {
-    let debug = format!("{e:?}");
-    let variant: String = debug
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .collect();
-    MediaError::Audio(format!("audio device error: {variant}"))
+/// A cpal error as its kind only: cpal 0.18's one error struct carries a backend's message, which can name a device.
+fn cpal_err(e: cpal::Error) -> MediaError {
+    MediaError::Audio(format!("audio device error: {:?}", e.kind()))
 }
 
 fn describe(d: &cpal::Device) -> Option<Device> {
@@ -1074,7 +1078,7 @@ impl AudioHost for CpalHost {
     /// Lists through the shared connection. Moves a System-default stream whose default moved, but counts no picked
     /// node's absence: that is the poller's alone ([`Presence::Ignore`]).
     fn list(&self) -> DeviceList {
-        list_and_observe(self, Presence::Ignore)
+        self.list_observed()
     }
 
     fn open_input(
@@ -2110,15 +2114,61 @@ mod default_follower {
         let ticker = Ticker::start(&host);
         *host.present.lock().unwrap() = Some(vec!["pulseaudio:a"]);
         for _ in 0..5 {
-            list_and_observe(&*host, Presence::Ignore);
+            host.list_observed();
         }
         assert!(fired.try_recv().is_err(), "outside listings count no miss");
         ticker.step();
         assert!(fired.try_recv().is_err(), "the poller's first miss");
+        // The node back in Settings' listings only: they start no count over, so the poller's next miss is its second.
+        *host.present.lock().unwrap() = Some(vec!["pulseaudio:a", "pulseaudio:probe"]);
+        for _ in 0..5 {
+            host.list_observed();
+        }
+        *host.present.lock().unwrap() = Some(vec!["pulseaudio:a"]);
+        assert!(
+            fired.try_recv().is_err(),
+            "outside listings with the node are no loss"
+        );
         ticker.step();
         assert!(fired.try_recv().is_ok(), "the poller's second miss: a loss");
         assert!(fired.try_recv().is_err(), "once");
         ticker.stop();
+    }
+
+    /// [`AudioHost::list`] (Settings → Voice's listing) goes through [`Follows::list_observed`], which counts no
+    /// picked node's absence however many listings miss it.
+    #[test]
+    fn the_hosts_own_listing_counts_no_miss() {
+        let host = scripted(false);
+        *host.present.lock().unwrap() = Some(vec!["pulseaudio:a", "pulseaudio:probe"]);
+        let (on_lost, fired) = sending();
+        let picked = DeviceId("pulseaudio:probe".into());
+        let _watched = follow(
+            &host.follower,
+            true,
+            Some(&picked),
+            true,
+            Some("pulseaudio:probe".into()),
+            on_lost,
+        );
+        *host.present.lock().unwrap() = Some(vec!["pulseaudio:a"]);
+        for _ in 0..usize::from(VANISHED_AFTER) * 3 {
+            host.list_observed();
+        }
+        assert!(
+            fired.try_recv().is_err(),
+            "the host's listings count no miss"
+        );
+    }
+
+    /// A cpal error logs its kind only: cpal 0.18's one error struct carries a backend's text, which can name a
+    /// device.
+    #[test]
+    fn a_cpal_error_names_its_kind_and_not_its_device() {
+        let e = cpal::Error::with_message(cpal::ErrorKind::DeviceNotAvailable, "Jonas's AirPods");
+        let text = cpal_err(e).to_string();
+        assert!(text.contains("DeviceNotAvailable"), "{text}");
+        assert!(!text.contains("AirPods"), "{text}");
     }
 
     /// A listing outside the poller still moves a System-default stream: the default it reads is current.
