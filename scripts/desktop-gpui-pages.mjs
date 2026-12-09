@@ -1,21 +1,17 @@
 #!/usr/bin/env node
-// The GitHub Pages site of the native Dilla desktop app's feed (GPUI release plan, Task 10; Review Focus 5).
+// The GitHub Pages site of the native Dilla desktop app's feeds (GPUI release plan, Task 10; Review Focus 5; reworked by
+// the release split, Task 9).
 //
-// A Pages deployment replaces the whole site, and the live `beta/` files still serve installed beta.5 Electron apps
-// and today's `dillad --desktop-downloads`. So a GPUI deploy rebuilds the site from:
-//   - the live `beta/` files, fetched from the site, checked under beta.5's pins and copied byte for byte;
-//   - the signed GPUI feed from Task 9 (`desktop-gpui-feed.mjs build`) under `gpui-<channel>/`; in a releases-only
-//     build (`build-releases`) the live `gpui-<channel>/` files instead, checked under the pinned keys and copied byte
-//     for byte (an authentic but expired feed is reported and kept, as beta's is);
-//   - the signed releases feed (releases channel plan, Task 13; `releases-feed.mjs build`) under `releases/`. Feed
-//     deploys run one at a time but not in signing order, so when the live `releases/` feed verifies and was signed
-//     later than this run's, the live one is kept: the site never goes back to an older list.
-//
-// What the live site serves (checked 2026-11-16): exactly beta/desktop-beta.json, beta/desktop-beta.json.sig and
-// beta/appcast-arm64.xml. The site root, a landing page, `stable/` and a custom 404 do not exist (Pages build_type
-// "workflow", custom_404 false). Every deployment so far came from beta.5's `desktop release` feed job, which built
-// the site from pages-feed.mjs's `channelFiles('beta')` only (no stable release was ever published). No workflow on
-// main deploys Pages, so nothing else owns any part of the site. A future landing page must be added to this build.
+// The site is the gh-pages branch, one folder per workflow (scripts/pages-branch.mjs): beta/ (beta.5's Electron feed,
+// frozen), gpui-alpha/ (the format-1 feed, desktop-sign.yml, desktop-gpui-v tags only), desktop/ (the format-2 feed,
+// desktop-sign.yml) and releases/ (releases-feed.yml). Each workflow commits only its own folder, so no job rebuilds
+// another's files. This script holds the checks of the live files, which pages-branch.mjs seed reuses, and the two steps
+// around a folder commit:
+//   - releases-folder: the releases feed to commit, this run's or, when it verifies and was signed later, the one the
+//     branch already holds. Feed jobs run one at a time but not in signing order, so the site never goes back to an
+//     older list.
+//   - verify: after the push, the live site serves the committed files of the caller's folders byte for byte and they
+//     verify; then they match the API's newest vetted releases (checkTruth).
 //
 // The beta files are checked, never trusted:
 //   - desktop-beta.json: the detached Ed25519 signature over the exact bytes under the metadata keys pinned in
@@ -25,20 +21,18 @@
 //     beta.5's job, not ours).
 //   - appcast-arm64.xml: its Sparkle signature block under beta.5's pinned Sparkle key, and its one enclosure must be
 //     the signed feed's macOS arm64 artifact (url, length, Sparkle signature) and version.
-// Anything else (a bad signature, a missing file, a redirect, a server error) refuses the build.
+// Anything else (a bad signature, a missing file, a redirect, a server error) refuses.
 //
 // Usage:
-//   desktop-gpui-pages.mjs build <signedDir> <siteDir>
-//       signedDir holds desktop-gpui-<channel>.json, releases.json and their .sig files; siteDir must be new or empty
-//   desktop-gpui-pages.mjs build-releases <signedDir> <siteDir>
-//       releases only: signedDir holds releases.json and .sig; gpui-<channel>/ is carried from the live site
-//   desktop-gpui-pages.mjs verify <signedDir> [<siteDir>]
-//       after the deploy: the live site serves the signed feeds, the live beta files still check out, and (given
-//       siteDir) every built file is served byte for byte
+//   desktop-gpui-pages.mjs releases-folder <signedDir> <branchFolder> <outDir>
+//       signedDir holds this run's releases.json and .sig; branchFolder is the branch's releases/ (it may not exist);
+//       outDir (new or empty) receives the feed to commit
+//   desktop-gpui-pages.mjs verify <pagesDir> <folder>...
+//       after the push: the live site serves pagesDir/<folder>/ byte for byte, its feeds verify, and they match the API
 import { createPublicKey, verify as ed25519Verify } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { feedName, loadTrust, verify as verifyGpuiFeed } from './desktop-gpui-feed.mjs';
 import { FEED_FILES as RELEASES_FILES, FEED_NAME as RELEASES_NAME, MAX_FEED_BYTES as MAX_RELEASES_BYTES, githubApi, sourceOfTruth, verify as verifyReleases } from './releases-feed.mjs';
@@ -181,110 +175,132 @@ export function checkLiveGpui(files, pins, now) {
   }
 }
 
-/** The signed releases feed to deploy: this run's, or the live one when it verifies and was signed later. */
-async function chooseReleases(built, pins, { fetchImpl, now }) {
-  const ours = verifyReleases(built.json, built.sig, pins, { now: new Date(now) });
-  const live = await fetchLive(RELEASES_FILES, { fetchImpl, now, optional: true });
-  const [json, sig] = RELEASES_FILES.map((path) => live.get(path));
-  if (json && sig) {
+/**
+ * The folders whose committed files verify checks, and how: each folder's file names (under the pinned channel) and the
+ * check of its live bytes, which returns the version it serves (gpui-alpha, desktop) or the releases list (releases).
+ * beta/ is nobody's, so no workflow verifies it after a commit (the seed checked it once).
+ */
+export const PAGES_FOLDERS = Object.freeze({
+  'gpui-alpha': {
+    files: (channel) => gpuiFiles(channel),
+    check: (live, pins, now) => ({ version: checkLiveGpui(live, pins, now).version }),
+  },
+  desktop: {
+    files: (channel) => [`desktop/${feedName(channel, 2)}`, `desktop/${feedName(channel, 2)}.sig`],
+    check: (live, pins, now) => {
+      const [json, sig] = PAGES_FOLDERS.desktop.files(pins.channel).map((path) => live.get(path));
+      return { version: verifyGpuiFeed(json, sig, pins, { channel: pins.channel, now: new Date(now), format: 2 }).version };
+    },
+  },
+  releases: {
+    files: () => [...RELEASES_FILES],
+    check: (live, pins, now) => {
+      const doc = verifyReleases(live.get(RELEASES_FILES[0]), live.get(RELEASES_FILES[1]), pins, { now: new Date(now) });
+      return { releaseTags: doc.releases.map((entry) => entry.tag), signedAt: doc.publishedAt };
+    },
+  },
+});
+
+/** A file's bytes, or null when it does not exist. */
+const readOptional = (path) => readFile(path).catch((error) => { if (error.code === 'ENOENT') return null; throw new Error(`cannot read a releases feed file (${error.code})`); });
+
+/**
+ * The releases feed to commit, written to `outDir` (new or empty): this run's (`signedDir`, which must verify), or the
+ * one the branch already holds (`branchFolder`, the checked-out releases/) when that verifies and was signed later, so
+ * the site never goes back to an older list. A branch feed that is missing, expired or broken is replaced.
+ * Returns `{ publishedAt, count, kept }`.
+ */
+export async function releasesFolder(signedDir, branchFolder, outDir, { trust, now = Date.now() } = {}) {
+  const pins = trust ?? (await loadTrust());
+  const names = [RELEASES_NAME, `${RELEASES_NAME}.sig`];
+  const [json, sig] = await Promise.all(names.map((name) => readOptional(join(signedDir, name))));
+  if (!json || !sig) throw new Error(`the signed directory lacks ${RELEASES_NAME} or its signature`);
+  const ours = verifyReleases(json, sig, pins, { now: new Date(now) });
+  let chosen = { json, sig, publishedAt: ours.publishedAt, count: ours.releases.length, kept: false };
+  const [theirJson, theirSig] = await Promise.all(names.map((name) => readOptional(join(branchFolder, name))));
+  if (theirJson && theirSig) {
     let theirs = null;
     try {
-      theirs = verifyReleases(json, sig, pins, { now: new Date(now) });
-    } catch { /* an expired or broken live feed is replaced by this run's */ }
+      theirs = verifyReleases(theirJson, theirSig, pins, { now: new Date(now) });
+    } catch { /* an expired or broken branch feed is replaced by this run's */ }
     if (theirs && Date.parse(theirs.publishedAt) > Date.parse(ours.publishedAt)) {
-      return { json, sig, report: { publishedAt: theirs.publishedAt, count: theirs.releases.length, live: true } };
+      chosen = { json: theirJson, sig: theirSig, publishedAt: theirs.publishedAt, count: theirs.releases.length, kept: true };
     }
   }
-  return { json: built.json, sig: built.sig, report: { publishedAt: ours.publishedAt, count: ours.releases.length, live: false } };
-}
-
-/** The signed GPUI feed of `channel` in signedDir, or (channel null) the signed releases feed. */
-async function readSigned(signedDir, channel) {
-  const name = channel === null ? RELEASES_NAME : feedName(channel);
-  const json = await readFile(join(signedDir, name)).catch(() => null);
-  const sig = await readFile(join(signedDir, name + '.sig')).catch(() => null);
-  if (!json || !sig) throw new Error(`the signed directory lacks ${name} or ${name}.sig`);
-  return { json, sig };
+  await mkdir(outDir, { recursive: true, mode: 0o755 });
+  if ((await readdir(outDir)).length) throw new Error('the releases folder build directory is not empty');
+  await writeFile(join(outDir, names[0]), chosen.json, { flag: 'wx', mode: 0o644 });
+  await writeFile(join(outDir, names[1]), chosen.sig, { flag: 'wx', mode: 0o644 });
+  return { publishedAt: chosen.publishedAt, count: chosen.count, kept: chosen.kept };
 }
 
 /**
- * Builds the site in `outSite` (new or empty): the live beta files, checked and copied byte for byte; the signed GPUI
- * feed from `signedDir` (or, `releasesOnly`, the live one, checked and copied byte for byte); and the signed releases
- * feed from `signedDir` (or the live one when it was signed later), all checked under the same pins. Writes nothing
- * unless every check passes.
- * Returns `{ beta: { version, expiresAt, expired }, gpui: { channel, version, carried, expired },
- * releases: { publishedAt, count, live }, files }`.
+ * After a push to gh-pages: the live site serves exactly the committed files of `folders` (read from `pagesDir`, the
+ * branch checkout) byte for byte, and each folder's feeds verify. Pages builds the branch and its CDN takes a moment,
+ * so it retries. Only the caller's folders are checked.
+ *
+ * Then, given `truth` (async () => releases-feed.mjs sourceOfTruth's answer, from the API now), what they serve must
+ * match it (checkTruth). Jobs that push the branch share one concurrency group, where a newly queued job cancels the
+ * pending one, so a feed can be dropped: a stale desktop/ (a desktop release's feed job was cancelled) or a short
+ * releases list (a releases-feed run's pages job was cancelled). That fails here, naming the recovery
+ * (clients/desktop/RELEASING.md), instead of passing silently.
+ * Returns `{ versions: { folder: version }, releaseTags, signedAt }` for what the live site serves.
  */
-export async function build(signedDir, outSite, { trust, fetchImpl = fetch, now = Date.now(), sparkleKey = BETA5_SPARKLE_KEY, releasesOnly = false } = {}) {
+export async function verify(pagesDir, folders, { trust, fetchImpl = fetch, attempts = 20, sleep = () => delay(15000), now, truth, warn = (line) => console.log(`::warning::${line}`) } = {}) {
   const pins = trust ?? (await loadTrust());
-  const gpuiPaths = gpuiFiles(pins.channel);
-  let gpuiBytes;
-  let gpui;
-  if (releasesOnly) {
-    gpuiBytes = await fetchLive(gpuiPaths, { fetchImpl, now });
-    gpui = { channel: pins.channel, ...checkLiveGpui(gpuiBytes, pins, now), carried: true };
-  } else {
-    const { json, sig } = await readSigned(signedDir, pins.channel);
-    const doc = verifyGpuiFeed(json, sig, pins, { channel: pins.channel, now: new Date(now) });
-    gpuiBytes = new Map([[gpuiPaths[0], json], [gpuiPaths[1], sig]]);
-    gpui = { channel: pins.channel, version: doc.version, carried: false, expired: false };
+  if (!Array.isArray(folders) || folders.length === 0) throw new Error('verify needs at least one folder');
+  const expected = new Map();
+  for (const folder of folders) {
+    if (!Object.hasOwn(PAGES_FOLDERS, folder)) throw new Error(`no workflow commits the folder ${JSON.stringify(folder)}`);
+    const files = PAGES_FOLDERS[folder].files(pins.channel);
+    const present = (await readdir(join(pagesDir, folder)).catch(() => [])).map((name) => `${folder}/${name}`).sort();
+    if (JSON.stringify(present) !== JSON.stringify([...files].sort())) throw new Error(`the committed ${folder}/ does not hold exactly ${files.join(', ')}`);
+    for (const path of files) expected.set(path, await readFile(join(pagesDir, path)));
   }
-  const signedReleases = await readSigned(signedDir, null);
-  const beta = await fetchLive(BETA_FILES, { fetchImpl, now });
-  const report = checkBeta(beta, { keys: pins.keys, sparkleKey, now });
-  const releases = await chooseReleases(signedReleases, pins, { fetchImpl, now });
-
-  const site = new Map(beta);
-  for (const [path, bytes] of gpuiBytes) site.set(path, bytes);
-  site.set(RELEASES_FILES[0], releases.json);
-  site.set(RELEASES_FILES[1], releases.sig);
-  await mkdir(outSite, { recursive: true, mode: 0o755 });
-  if ((await readdir(outSite)).length) throw new Error(`the site directory is not empty: ${outSite}`);
-  for (const [path, bytes] of site) {
-    await mkdir(dirname(join(outSite, path)), { recursive: true, mode: 0o755 });
-    await writeFile(join(outSite, path), bytes, { flag: 'wx', mode: 0o644 });
+  let served;
+  for (let attempt = 1; ; attempt++) {
+    let problem;
+    try {
+      const at = now ?? Date.now();
+      const live = await fetchLive([...expected.keys()], { fetchImpl, now: Date.now() + attempt });
+      const stale = [...expected].filter(([path, bytes]) => !live.get(path).equals(bytes)).map(([path]) => path);
+      if (stale.length === 0) {
+        served = { versions: {} };
+        for (const folder of folders) {
+          const { version, ...rest } = PAGES_FOLDERS[folder].check(live, pins, at);
+          if (version !== undefined) served.versions[folder] = version;
+          Object.assign(served, rest);
+        }
+        break;
+      }
+      problem = `the live site does not serve the committed ${stale.join(', ')}`;
+    } catch (error) {
+      problem = error.message;
+    }
+    if (attempt >= attempts) throw new Error(`GitHub Pages does not serve the committed files: ${problem}`);
+    await sleep();
   }
-  for (const [path, bytes] of site) {
-    if (!(await readFile(join(outSite, path))).equals(bytes)) throw new Error(`the built ${path} differs from its source`);
-  }
-  return { beta: report, gpui: { channel: gpui.channel, version: gpui.version, carried: gpui.carried, expired: gpui.expired }, releases: releases.report, files: [...site.keys()] };
-}
-
-/**
- * After the deploy: the live site serves the signed feeds, the live beta files still check out, and, given `siteDir`,
- * every built file is served byte for byte. Without `siteDir`, the GPUI and releases feeds in `signedDir` must be
- * served byte for byte. Pages and its CDN take a moment, so it retries.
- *
- * Then, given `truth` (async () => releases-feed.mjs sourceOfTruth's `{ releaseTags, desktopVersion }`, from the API
- * now), the deployed site must match it. Feed deploys share one concurrency group, where a newly queued job cancels
- * the pending one, so a run's deploy can lack a feed another run signed: a stale gpui-alpha (a desktop release's feed
- * job was cancelled) or a short releases list (a releases-only feed job was cancelled). That fails here, naming the
- * recovery (clients/desktop/RELEASING.md), instead of passing silently.
- *
- * A release published after the deployed list was signed (its publishedAt) is not a failure but a warning: a release
- * that lands mid-run has its own feed job queued after this one, and a feed job that cancels that one runs this same
- * check. Every other mismatch fails.
- */
-export async function verify(signedDir, { siteDir, trust, fetchImpl = fetch, attempts = 20, sleep = () => delay(15000), sparkleKey = BETA5_SPARKLE_KEY, now, truth, warn = (line) => console.log(`::warning::${line}`) } = {}) {
-  const served = await verifyServed(signedDir, { siteDir, trust, fetchImpl, attempts, sleep, sparkleKey, now });
   if (truth) checkTruth(served, await truth(), warn);
-  return served.report;
+  return served;
 }
 
 /**
- * The deployed site against the API: the newest vetted desktop version in gpui-alpha, the newest vetted releases listed.
- * `truth.publishedAt` maps a tag to its publication time; releases published after `signedAt` (the deployed list's
- * publishedAt) only warn. The deployed list may then end in as many older entries as such releases pushed out.
+ * What the site serves against the API. Each desktop folder in `versions` (desktop/, gpui-alpha/) must serve the newest
+ * vetted desktop version; given `releaseTags`, the releases list must hold the newest vetted releases. `truth.publishedAt`
+ * maps a tag to its publication time; releases published after `signedAt` (the served list's publishedAt) only warn,
+ * and the served list may then end in as many older entries as such releases pushed out. Every other mismatch fails.
  */
-export function checkTruth({ gpuiVersion, releaseTags, signedAt }, { releaseTags: want, desktopVersion, desktopTag, publishedAt = {} }, warn = () => {}) {
+export function checkTruth({ versions = {}, releaseTags, signedAt }, { releaseTags: want, desktopVersion, desktopTag, publishedAt = {} }, warn = () => {}) {
   const signed = Date.parse(signedAt);
   const after = (tag) => typeof tag === 'string' && Date.parse(publishedAt[tag]) > signed;
-  if (desktopVersion !== null && gpuiVersion !== desktopVersion) {
+  for (const [folder, version] of Object.entries(versions)) {
+    if (desktopVersion === null || version === desktopVersion) continue;
     if (!after(desktopTag)) {
-      throw new Error(`gpui-alpha serves ${gpuiVersion}, but the newest vetted desktop release is ${desktopVersion}: its feed was not deployed; re-run the cancelled feed job of that release's desktop-sign run (clients/desktop/RELEASING.md)`);
+      throw new Error(`${folder}/ serves ${version}, but the newest vetted desktop release is ${desktopVersion}: its feed was not committed; re-run the cancelled feed job of that release's desktop-sign run (clients/desktop/RELEASING.md)`);
     }
-    warn(`desktop release ${desktopVersion} was published after this run signed its releases list; its own feed job deploys and checks it`);
+    warn(`desktop release ${desktopVersion} was published after this run signed its releases list; its own feed job commits and checks it`);
   }
+  if (releaseTags === undefined) return;
   const newer = want.filter(after);
   const expected = want.filter((tag) => !after(tag));
   const pushedOut = releaseTags.length - expected.length;
@@ -292,65 +308,27 @@ export function checkTruth({ gpuiVersion, releaseTags, signedAt }, { releaseTags
     const missing = expected.filter((tag) => !releaseTags.includes(tag));
     const extra = releaseTags.filter((tag) => !want.includes(tag));
     const diff = [missing.length ? `missing ${missing.join(', ')}` : '', extra.length ? `not vetted or no longer newest: ${extra.join(', ')}` : ''].filter(Boolean).join('; ') || 'order differs';
-    throw new Error(`releases.json does not list the newest vetted releases (${diff}): re-sign the releases feed (clients/desktop/RELEASING.md)`);
+    throw new Error(`releases.json does not list the newest vetted releases (${diff}): re-run the releases feed workflow (clients/desktop/RELEASING.md)`);
   }
-  for (const tag of newer) warn(`${tag} was published after this run signed its releases list; the feed job queued after this one checks it`);
+  for (const tag of newer) warn(`${tag} was published after this run signed its releases list; the releases-feed run queued after this one checks it`);
 }
-
-async function verifyServed(signedDir, { siteDir, trust, fetchImpl, attempts, sleep, sparkleKey, now }) {
-  const pins = trust ?? (await loadTrust());
-  const [jsonPath, sigPath] = gpuiFiles(pins.channel);
-  const expected = new Map();
-  if (siteDir) {
-    for (const path of [...BETA_FILES, jsonPath, sigPath, ...RELEASES_FILES]) expected.set(path, await readFile(join(siteDir, path)));
-  } else {
-    const gpui = await readSigned(signedDir, pins.channel);
-    const releases = await readSigned(signedDir, null);
-    expected.set(jsonPath, gpui.json).set(sigPath, gpui.sig).set(RELEASES_FILES[0], releases.json).set(RELEASES_FILES[1], releases.sig);
-  }
-  for (let attempt = 1; ; attempt++) {
-    let problem;
-    try {
-      const at = now ?? Date.now();
-      const live = await fetchLive([...BETA_FILES, jsonPath, sigPath, ...RELEASES_FILES], { fetchImpl, now: Date.now() + attempt });
-      const report = checkBeta(live, { keys: pins.keys, sparkleKey, now: at });
-      const stale = [...expected].filter(([path, bytes]) => !live.get(path).equals(bytes)).map(([path]) => path);
-      if (stale.length === 0) {
-        const { version: gpuiVersion } = checkLiveGpui(live, pins, at);
-        const releases = verifyReleases(live.get(RELEASES_FILES[0]), live.get(RELEASES_FILES[1]), pins, { now: new Date(at) });
-        return { report, gpuiVersion, releaseTags: releases.releases.map((entry) => entry.tag), signedAt: releases.publishedAt };
-      }
-      problem = `the live site does not serve the built ${stale.join(', ')}`;
-    } catch (error) {
-      problem = error.message;
-    }
-    if (attempt >= attempts) throw new Error(`GitHub Pages does not serve the built site: ${problem}`);
-    await sleep();
-  }
-}
-
-const describeBeta = (beta) => `beta ${beta.version} (${beta.expired ? `EXPIRED at ${beta.expiresAt}, kept as it is` : `expires ${beta.expiresAt}`})`;
 
 // Run directly, on every OS: a Windows path (D:\a\...) or one with a space never equals `file://` + argv[1].
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const [command, ...args] = process.argv.slice(2);
   try {
-    if ((command === 'build' || command === 'build-releases') && args.length === 2) {
-      const result = await build(resolve(args[0]), resolve(args[1]), { releasesOnly: command === 'build-releases' });
-      if (result.beta.expired) console.log(`::warning::the live beta.5 feed expired at ${result.beta.expiresAt}; it is kept byte for byte`);
-      if (result.gpui.expired) console.log(`::warning::the live gpui-${result.gpui.channel} feed has expired; it is kept byte for byte`);
-      const gpui = `gpui-${result.gpui.channel} ${result.gpui.version}${result.gpui.carried ? ' (kept from the live site)' : ''}`;
-      const releases = `releases signed ${result.releases.publishedAt} (${result.releases.count} releases${result.releases.live ? ', the live feed, signed later than this run\'s' : ''})`;
-      console.log(`built the Pages site: ${describeBeta(result.beta)}, ${gpui}, ${releases}`);
-      for (const file of result.files) console.log(`  ${file}`);
-    } else if (command === 'verify' && (args.length === 1 || args.length === 2)) {
-      // The deploy is checked against the API (GH_TOKEN, GITHUB_REPOSITORY): a dropped feed fails here.
+    if (command === 'releases-folder' && args.length === 3) {
+      const result = await releasesFolder(resolve(args[0]), resolve(args[1]), resolve(args[2]));
+      console.log(`releases signed ${result.publishedAt} (${result.count} releases${result.kept ? ', the branch\'s, signed later than this run\'s' : ''})`);
+    } else if (command === 'verify' && args.length >= 2) {
+      // The push is checked against the API (GH_TOKEN, GITHUB_REPOSITORY): a dropped feed fails here.
       const api = githubApi({ token: process.env.GH_TOKEN });
       const truth = () => sourceOfTruth({ repo: process.env.GITHUB_REPOSITORY, api, warn: (line) => console.log(`::warning::${line}`) });
-      const beta = await verify(resolve(args[0]), { siteDir: args[1] && resolve(args[1]), truth });
-      console.log(`GitHub Pages serves the built site; ${describeBeta(beta)}`);
+      const served = await verify(resolve(args[0]), args.slice(1), { truth });
+      const parts = [...Object.entries(served.versions).map(([folder, version]) => `${folder}/ ${version}`), ...(served.releaseTags ? [`releases/ ${served.releaseTags.length} releases`] : [])];
+      console.log(`GitHub Pages serves the committed ${parts.join(', ')}`);
     } else {
-      console.error('usage: desktop-gpui-pages.mjs build|build-releases SIGNED_DIR SITE_DIR | verify SIGNED_DIR [SITE_DIR]');
+      console.error('usage: desktop-gpui-pages.mjs releases-folder SIGNED_DIR BRANCH_FOLDER OUT_DIR | verify PAGES_DIR FOLDER...');
       process.exit(2);
     }
   } catch (error) {

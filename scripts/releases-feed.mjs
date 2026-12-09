@@ -32,8 +32,8 @@
 // (internal/desktopdownload.Verify reads only "beta" and "alpha"), and the fields differ, so a desktop feed never
 // verifies as this one and this one never as a desktop feed.
 //
-// It is published at https://dilla-chat.github.io/dilla/releases/releases.json (+ .sig), a folder of its own, so the
-// beta/ and gpui-alpha/ files keep their bytes (desktop-gpui-pages.mjs).
+// It is published at https://dilla-chat.github.io/dilla/releases/releases.json (+ .sig), a folder of its own on the
+// Pages branch that only releases-feed.yml commits (scripts/pages-branch.mjs), so no other folder changes a byte.
 //
 // Usage (two steps, so the key and the network never meet):
 //   GH_TOKEN=... GITHUB_REPOSITORY=owner/name releases-feed.mjs fetch <listFile>
@@ -329,8 +329,8 @@ export async function fetchReleases({ repo, api }) {
 
 /**
  * What the live site must serve, from the API now: the tags of the newest 20 vetted releases and the newest vetted
- * desktop version and tag (null when none of the 20 is a desktop release), and each tag's publishedAt. desktop-gpui-pages.mjs verify checks the deploy
- * against it, so a feed a cancelled deploy dropped fails loudly.
+ * desktop version and tag (null when none of the 20 is a desktop release), and each tag's publishedAt. desktop-gpui-pages.mjs verify checks a
+ * Pages commit against it, so a feed a cancelled job dropped fails loudly.
  */
 export async function sourceOfTruth({ repo, api, warn }) {
   const entries = await vetReleases(await fetchReleases({ repo, api }), { repo, api, warn });
