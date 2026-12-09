@@ -73,8 +73,9 @@ jobs:
           [[ "$tag" =~ ^(desktop-gpui-v|desktop-v)((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-alpha\.(0|[1-9][0-9]*))$ ]] || { echo "desktop release tags look like desktop-v0.2.0-alpha.29, got: $tag"; exit 1; }
           version="${BASH_REMATCH[2]}"
           # 0.2.0 or later (desktop-v0.1.0-beta.5 was Electron's); the D9 dry run only as desktop-gpui-v0.0.0-alpha.0,
-          # since a desktop-v* tag cannot be deleted.
-          if [ "${BASH_REMATCH[3]}" -eq 0 ] && [ "${BASH_REMATCH[4]}" -lt 2 ] && [ "$tag" != desktop-gpui-v0.0.0-alpha.0 ]; then
+          # since a desktop-v* tag cannot be deleted. String comparisons (major 0, minor 0 or 1), as server-release.yml's
+          # tag job does: -eq/-lt on an unbounded digit string is not a number bash can compare.
+          if [ "${BASH_REMATCH[3]}" = 0 ] && [[ "${BASH_REMATCH[4]}" = [01] ]] && [ "$tag" != desktop-gpui-v0.0.0-alpha.0 ]; then
             echo "a desktop release is 0.2.0 or later, got: $tag"; exit 1
           fi
           test "$GITHUB_REF" = "refs/tags/$tag" || { echo "run the workflow from the tag $tag itself, not from $GITHUB_REF"; exit 1; }

@@ -180,8 +180,10 @@ test('the CLI builds from DESKTOP_METADATA_KEY_A and verifies against release-tr
   const { privateKey, trust } = testKey();
   const out = await tempDir();
   const env = { DESKTOP_METADATA_KEY_A: privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64') };
-  const file = await buildCommand(await assetsDir(), FIXTURE_VERSION, out, { env, trust, now: FIXTURE_NOW });
+  // Always a list of the written feeds, even for the one format-1 feed.
+  const [file, ...rest] = await buildCommand(await assetsDir(), FIXTURE_VERSION, out, { env, trust, now: FIXTURE_NOW });
   assert.equal(file, join(out, 'desktop-gpui-alpha.json'));
+  assert.deepEqual(rest, []);
   verify(await readFile(file), await readFile(file + '.sig'), trust, { now: FIXTURE_NOW });
   // Never overwrites an existing feed.
   await assert.rejects(buildCommand(await assetsDir(), FIXTURE_VERSION, out, { env, trust, now: FIXTURE_NOW }), /EEXIST/);
@@ -293,6 +295,12 @@ test('an old-format tag writes both feeds, a new-format tag only the format-2 fe
   await buildCommand(await assetsDir(NEW_VERSION), NEW_VERSION, only, { env, trust, now: FIXTURE_NOW, tag: `desktop-v${NEW_VERSION}` });
   assert.deepEqual(await listing(only), ['desktop-alpha.json', 'desktop-alpha.json.sig']);
   assert.equal(verify(await readFile(join(only, 'desktop-alpha.json')), await readFile(join(only, 'desktop-alpha.json.sig')), trust, { now: FIXTURE_NOW, format: 2 }).tag, `desktop-v${NEW_VERSION}`);
+
+  // Without a given clock, both feeds of one tag carry the same timestamps.
+  const clock = await tempDir();
+  await buildCommand(await assetsDir(NEW_VERSION), NEW_VERSION, clock, { env, trust, tag: `desktop-gpui-v${NEW_VERSION}` });
+  const dates = async (name) => { const { publishedAt, expiresAt } = JSON.parse(await readFile(join(clock, name), 'utf8')); return { publishedAt, expiresAt }; };
+  assert.deepEqual(await dates('desktop-alpha.json'), await dates('desktop-gpui-alpha.json'));
 
   // A tag that does not name the version writes nothing.
   const none = await tempDir();

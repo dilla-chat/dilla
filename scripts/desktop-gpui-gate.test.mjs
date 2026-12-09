@@ -107,16 +107,16 @@ test('the gate runs only as main\'s first workflow_run attempt, alone', async ()
   await refuses({ env: { GITHUB_EVENT_NAME: 'workflow_dispatch' } }, /only as main's workflow_run/);
   await refuses({ env: { GITHUB_REF: 'refs/tags/desktop-gpui-v0.2.0-alpha.3' } }, /only as main's workflow_run/);
   await refuses({ env: { GITHUB_WORKFLOW_REF: `${REPO}/.github/workflows/other.yml@refs/heads/main` } }, /only as main's workflow_run/);
-  await refuses({ signRuns: (r) => { r.queued = [{ id: 8 }]; } }, /another desktop-sign run \(8\) is queued/);
-  await refuses({ signRuns: (r) => { r.queued = [{ id: 8, event: 'workflow_run' }]; } }, /another desktop-sign run \(8\) is queued/);
+  await refuses({ signRuns: (r) => { r.queued = [{ id: 8 }]; } }, /another desktop-sign run is queued(?![^]*\b8\b)/);
+  await refuses({ signRuns: (r) => { r.queued = [{ id: 8, event: 'workflow_run' }]; } }, /another desktop-sign run is queued(?![^]*\b8\b)/);
 });
 
 // The release split moved the releases-only re-sign out of desktop-sign.yml (it has no dispatch now), so any other
 // active run of it blocks, a dispatch on main included.
 test('every other active desktop-sign run blocks a desktop release', async () => {
-  await refuses({ signRuns: (r) => { r.queued = [{ id: 9, event: 'workflow_dispatch', head_branch: 'main' }]; } }, /another desktop-sign run \(9\) is queued/);
-  await refuses({ signRuns: (r) => { r.in_progress.push({ id: 10, event: 'workflow_dispatch', head_branch: 'main' }); } }, /another desktop-sign run \(10\) is in_progress/);
-  await refuses({ signRuns: (r) => { r.queued = [{ id: 11, event: 'workflow_dispatch', head_branch: 'feature' }]; } }, /another desktop-sign run \(11\) is queued/);
+  await refuses({ signRuns: (r) => { r.queued = [{ id: 9, event: 'workflow_dispatch', head_branch: 'main' }]; } }, /another desktop-sign run is queued(?![^]*\b9\b)/);
+  await refuses({ signRuns: (r) => { r.in_progress.push({ id: 10, event: 'workflow_dispatch', head_branch: 'main' }); } }, /another desktop-sign run is in_progress(?![^]*\b10\b)/);
+  await refuses({ signRuns: (r) => { r.queued = [{ id: 11, event: 'workflow_dispatch', head_branch: 'feature' }]; } }, /another desktop-sign run is queued(?![^]*\b11\b)/);
 });
 
 test('the workflows are the renamed desktop-release.yml and desktop-sign.yml', () => {
@@ -163,7 +163,8 @@ test('the tag hint must be a GPUI alpha tag that resolves to the triggering run\
 
 test('the triggering run must be this repository\'s green desktop-release.yml run of the tag', async () => {
   for (const [field, value] of [['path', '.github/workflows/release.yml'], ['name', 'release'], ['path', '.github/workflows/desktop-gpui-release.yml'], ['name', 'desktop gpui release'], ['event', 'pull_request'], ['head_branch', 'main'], ['conclusion', 'failure'], ['status', 'in_progress'], ['head_repository', { full_name: 'fork/r' }]]) {
-    await refuses({ trigger: (t) => { t[field] = value; } }, /is not a green/, field);
+    // Never the run's id (privacy: no ids in a log line).
+    await refuses({ trigger: (t) => { t[field] = value; } }, new RegExp(`^(?![^]*\\b${RUN}\\b)[^]*is not a green`), field);
   }
   const w = world({ trigger: (t) => { t.event = 'workflow_dispatch'; } });
   await w.gate();

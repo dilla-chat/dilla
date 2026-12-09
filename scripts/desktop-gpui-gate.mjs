@@ -144,7 +144,7 @@ export async function runGate({ env, api, git, gh, downloadDir, greenRun = green
     const result = await api(`/repos/${repo}/actions/workflows/${SIGN_WORKFLOW.split('/').pop()}/runs?status=${status}&per_page=100`);
     if (!Array.isArray(result?.workflow_runs)) throw new Error('malformed workflow run list');
     const other = result.workflow_runs.find((r) => String(r?.id) !== env.GITHUB_RUN_ID);
-    if (other) throw new Error(`another desktop-sign run (${other.id}) is ${status}; one release at a time`);
+    if (other) throw new Error(`another desktop-sign run is ${status}; one release at a time`);
   }
 
   // 2. The tag hint is a name to look up; its commit comes from the API.
@@ -162,7 +162,7 @@ export async function runGate({ env, api, git, gh, downloadDir, greenRun = green
     || !['push', 'workflow_dispatch'].includes(trigger.event) || trigger.head_branch !== tag || trigger.head_sha !== sha
     || trigger.status !== 'completed' || trigger.conclusion !== 'success'
     || trigger.repository?.full_name !== repo || trigger.head_repository?.full_name !== repo) {
-    throw new Error(`run ${env.HINT_RUN} is not a green ${RELEASE_WORKFLOW} run of ${tag} at ${sha} in ${repo}`);
+    throw new Error(`the triggering run is not a green ${RELEASE_WORKFLOW} run of ${tag} at ${sha} in ${repo}`);
   }
 
   // 4. On main, and the version is the tagged Cargo version (read as data, never run).

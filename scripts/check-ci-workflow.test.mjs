@@ -1557,7 +1557,23 @@ test('server-release.yml must start no other workflow', () => {
   const problems = releaseProblems((t) => `${t.trimEnd()}${job}`);
   assert.ok(problems.some((p) => p.includes('job "releases-feed" does not belong') || p.includes('must start no other workflow')), problems.join('\n'));
   assert.ok(problems.some((p) => p.includes('asks for actions access')), problems.join('\n'));
+});
 
+// The release split (Task 9 review minor): nothing in server-release.yml can start a workflow by other means either: no
+// actions: write at the workflow or any job (nor write-all), and no action but the pinned checkout, artifact and setup ones.
+test('server-release.yml holds no actions: write and uses only the pinned checkout, artifact and setup actions', () => {
+  assert.deepEqual(checkReleaseWorkflow(REPO_ROOT), []);
+  assertReported(releaseProblems((t) => t.replace('permissions:\n  contents: read\nenv:', 'permissions:\n  contents: read\n  actions: write\nenv:')), 'server-release.yml: the workflow asks for actions: write');
+  assertReported(releaseProblems((t) => t.replace('      contents: read\n      actions: read\n', '      contents: read\n      actions: write\n')), 'server-release.yml: job "tag" asks for actions: write');
+  assertReported(releaseProblems((t) => t.replace('    permissions:\n      contents: read\n      actions: read\n', '    permissions: write-all\n')), 'server-release.yml: job "tag" asks for actions: write');
+  assertReported(releaseProblems((t) => t.replace('permissions:\n  contents: read\nenv:', 'permissions: write-all\nenv:')), 'server-release.yml: the workflow asks for actions: write');
+  const checkout = '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n';
+  assert.ok(REAL_RELEASE.includes(checkout));
+  for (const action of ['actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea', 'actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8', 'actions/cache-x@55cc8345863c7cc4c66a329aec7e433d2d1c52a9']) {
+    assertReported(releaseProblems((t) => t.replace(checkout, `${checkout}      - uses: ${action}\n`)), `job "tag" uses ${action}; server-release.yml uses only`);
+  }
+  // A setup action, an artifact action or the checkout by tag rather than a commit is not the pinned one.
+  assertReported(releaseProblems((t) => t.replace(checkout, `${checkout}      - uses: actions/setup-python@v6\n`)), 'job "tag" uses actions/setup-python@v6; server-release.yml uses only');
 });
 
 test('a build cache in the release workflow is reported', () => {
@@ -2337,6 +2353,11 @@ test('the GPUI release tag gate, permissions and triggers are enforced', () => {
   assertReported(gpuiReleaseProblems(inJob('build-linux', '      TAG: ${{ needs.tag.outputs.tag }}\n', '      TAG: desktop-gpui-v${{ needs.tag.outputs.version }}\n')), 'build-linux must set env TAG');
   // The dry run only under the old prefix: a desktop-v tag cannot be deleted.
   assertReported(gpuiReleaseProblems((t) => t.replace('[ "$tag" != desktop-gpui-v0.0.0-alpha.0 ]', '[ "$tag" != desktop-v0.0.0-alpha.0 ]')), 'job "tag"');
+  // The 0.2.0 floor compares strings, never -eq/-lt on unbounded digits (which bash refuses or wraps).
+  const floor = 'if [ "${BASH_REMATCH[3]}" = 0 ] && [[ "${BASH_REMATCH[4]}" = [01] ]] && [ "$tag" != desktop-gpui-v0.0.0-alpha.0 ]; then';
+  assert.ok(REAL_GPUI_RELEASE.includes(floor), floor);
+  assert.doesNotMatch(REAL_GPUI_RELEASE, /BASH_REMATCH\[\d\]}" -(?:eq|lt|le|gt|ge|ne) /);
+  assertReported(gpuiReleaseProblems((t) => t.replace(floor, 'if [ "${BASH_REMATCH[3]}" -eq 0 ] && [ "${BASH_REMATCH[4]}" -lt 2 ] && [ "$tag" != desktop-gpui-v0.0.0-alpha.0 ]; then')), 'job "tag"');
   assertReported(gpuiReleaseProblems((t) => t.replace('on:\n  push:\n', 'on:\n  pull_request:\n  push:\n')), 'runs only on a tag push');
   assertReported(gpuiReleaseProblems((t) => t.replace('    permissions:\n      contents: write\n', '    permissions:\n      contents: write\n      actions: write\n')), 'job "publish" permissions');
   assertReported(gpuiReleaseProblems((t) => t.replace('      id-token: write\n', '')), 'job "build-linux" permissions');

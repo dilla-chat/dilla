@@ -880,6 +880,10 @@ export const checkServerWorkflow = (root) => checkCiWorkflow(root, 'server');
 export const RELEASE_JOBS = ['tag', 'rust-wasi', 'bot-release', 'go-release', 'release'];
 /** The release split: a server release starts no other workflow (the releases feed re-signs on its own completion). */
 const STARTS_A_WORKFLOW = /\bgh\s+workflow\s+run\b|\/dispatches\b/;
+/** The only actions server-release.yml may use, each pinned to a commit: no action that could start a workflow. */
+const SERVER_RELEASE_ACTIONS = /^actions\/(?:checkout|upload-artifact|download-artifact|setup-[a-z]+)@[0-9a-f]{40}$/;
+/** A permissions block granting actions: write (write-all included). */
+const writesActions = (permissions) => permissions === 'write-all' || (permissions !== null && typeof permissions === 'object' && permissions.actions === 'write');
 /** The dry run (version 0.0.0-dryrun.<n>) creates its release as a draft: the one --draft the workflow may hold. */
 export const RELEASE_DRY_RUN_DRAFT = 'if [ "$DRY_RUN" = true ]; then flags="$flags --draft"; fi';
 export const RELEASE_ASSETS = ['dillad-linux-amd64', 'dillad-linux-arm64', 'dillabot-linux-amd64', 'dillabot-linux-arm64', 'dilla-bot-core-linux-amd64', 'dilla-bot-core-linux-arm64', 'dilla_core_wasi.wasm', 'install.sh', 'install-bot.sh'];
@@ -1082,8 +1086,17 @@ export function checkReleaseWorkflow(root) {
   }
   // The release split: a server release starts no other workflow (no `gh workflow run`, no dispatch). The releases feed
   // follows it on its own.
+  // Nor by any other means: no actions: write (at the workflow or a job) and no action but the pinned checkout,
+  // artifact and setup ones.
+  if (writesActions(doc?.permissions)) problems.push(`${file}: the workflow asks for actions: write; server-release.yml must start no other workflow`);
   for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
     if ((job?.steps ?? []).some((step) => STARTS_A_WORKFLOW.test(String(step?.run ?? '')))) problems.push(`${file}: job "${name}" starts a workflow; server-release.yml must start no other workflow`);
+    if (writesActions(job?.permissions)) problems.push(`${file}: job "${name}" asks for actions: write; server-release.yml must start no other workflow`);
+    for (const step of job?.steps ?? []) {
+      if (typeof step?.uses === 'string' && !SERVER_RELEASE_ACTIONS.test(step.uses)) {
+        problems.push(`${file}: job "${name}" uses ${step.uses}; server-release.yml uses only the pinned actions/checkout, upload-artifact, download-artifact and setup-* actions`);
+      }
+    }
   }
   // Releases are immutable once published: the release is created published, in one step, with every asset and
   // SHA256SUMS. A draft, or an edit or upload after the create, would be a second step that nothing can follow. The
@@ -1837,7 +1850,7 @@ export const GPUI_RELEASE_STEPS = {
   tag: [
     // Both tag formats from 0.2.0 on; the D9 dry run only as desktop-gpui-v0.0.0-alpha.0 (a desktop-v* tag cannot be deleted).
     '[[ "$tag" =~ ^(desktop-gpui-v|desktop-v)((0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)-alpha\\.(0|[1-9][0-9]*))$ ]]',
-    'if [ "${BASH_REMATCH[3]}" -eq 0 ] && [ "${BASH_REMATCH[4]}" -lt 2 ] && [ "$tag" != desktop-gpui-v0.0.0-alpha.0 ]; then',
+    'if [ "${BASH_REMATCH[3]}" = 0 ] && [[ "${BASH_REMATCH[4]}" = [01] ]] && [ "$tag" != desktop-gpui-v0.0.0-alpha.0 ]; then',
     'echo "tag=$tag" >> "$GITHUB_OUTPUT"',
     'test "$GITHUB_REF" = "refs/tags/$tag"',
     'git merge-base --is-ancestor "$GITHUB_SHA" origin/main',

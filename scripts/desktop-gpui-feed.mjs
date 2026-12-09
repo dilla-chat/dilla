@@ -34,7 +34,7 @@
 import { createHash, createPrivateKey, createPublicKey, KeyObject, sign, verify as ed25519Verify } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 
 export const TRUST_FILE = new URL('../clients/desktop/release-trust.json', import.meta.url);
 export const FEED_BASE = 'https://dilla-chat.github.io/dilla';
@@ -241,15 +241,16 @@ export function verify(json, sig, trust, { channel = trust?.channel, now = new D
 
 /**
  * CLI build: signs with DESKTOP_METADATA_KEY_A under the pinned trust and writes the feed and signature. Without
- * `tag` it writes the format-1 feed and returns its path. With `tag` it writes the format-2 feed, plus the format-1
- * feed when the tag is an old-format `desktop-gpui-v` tag, and returns their paths (format 2 first). Every feed is
- * built and verified before any file is written.
+ * `tag` it writes the format-1 feed. With `tag` it writes the format-2 feed, plus the format-1 feed when the tag is an
+ * old-format `desktop-gpui-v` tag. Returns the written feeds' paths, always a list (format 2 first). Every feed is
+ * built and verified before any file is written, and all of them share one clock reading, so their dates match.
  */
 export async function buildCommand(assetsDir, version, outDir, { env = process.env, trust, now, tag } = {}) {
   const pins = trust ?? (await loadTrust());
   const privateKey = privateKeyFrom(env.DESKTOP_METADATA_KEY_A);
   const dir = resolve(assetsDir);
   const formats = tag === undefined ? [1] : tag.startsWith('desktop-gpui-v') ? [2, 1] : [2];
+  now ??= new Date();
   const feeds = [];
   for (const format of formats) {
     const options = { privateKey, trust: pins, now, format, ...(format === 2 ? { tag } : {}) };
@@ -263,7 +264,7 @@ export async function buildCommand(assetsDir, version, outDir, { env = process.e
     await writeFile(out + '.sig', sig, { flag: 'wx' });
     written.push(out);
   }
-  return tag === undefined ? written[0] : written;
+  return written;
 }
 
 // Run directly, on every OS: a Windows path (D:\a\...) or one with a space never equals `file://` + argv[1].
@@ -272,7 +273,8 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   try {
     if (command === 'build' && (args.length === 3 || (args.length === 5 && args[3] === '--tag'))) {
       const out = await buildCommand(args[0], args[1], args[2], args.length === 5 ? { tag: args[4] } : {});
-      for (const file of [out].flat()) console.log(`signed ${file} (+ .sig)`);
+      // Feed names only, never a path.
+      for (const file of out) console.log(`signed ${basename(file)} (+ .sig)`);
     } else if (command === 'verify' && (args.length === 2 || (args.length === 4 && args[2] === '--format' && ['1', '2'].includes(args[3])))) {
       const trust = await loadTrust();
       const format = args.length === 4 ? Number(args[3]) : 1;
