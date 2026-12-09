@@ -85,10 +85,25 @@ pub fn with_advances<T>(a: std::rc::Rc<dyn Advances>, f: impl FnOnce() -> T) -> 
     f()
 }
 
-/// The char boundaries of `line` as drawn ([`Advances`]): `None` where the mono arithmetic is exact (every char is the
-/// mono face's, or a letter-spaced line, whose painter puts each char on its own mono cell) or when nothing is installed.
+/// Whether `c` is in a block of right-to-left letters (bidi class R or AL: Hebrew, Arabic, Syriac, Thaana, NKo,
+/// Samaritan, Mandaic, their presentation forms, and the historic RTL scripts of planes 1). A shaped RTL run is in visual
+/// order, so its inner boundaries do not map onto its chars ([`run_offsets`] leaves it to the mono arithmetic).
+pub fn strong_rtl(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF
+    )
+}
+
+/// The char boundaries of `line` as drawn ([`Advances`]): `None` where the mono arithmetic stands (every char is the
+/// mono face's; a letter-spaced line, whose painter puts each char on its own mono cell; a line holding right-to-left
+/// letters, [`strong_rtl`]) or when nothing is installed.
 pub fn run_offsets(line: &Line) -> Option<std::sync::Arc<[f32]>> {
-    if line.face != Face::Mono || line.spacing != 0.0 || line.text.chars().all(mono_covers) {
+    if line.face != Face::Mono
+        || line.spacing != 0.0
+        || line.text.chars().all(mono_covers)
+        || line.text.chars().any(strong_rtl)
+    {
         return None;
     }
     let a = ADVANCES.with(|s| s.borrow().clone())?;
@@ -1094,6 +1109,17 @@ mod tests {
     fn all_mono_text_needs_no_shaping() {
         with_advances(std::rc::Rc::new(Wide), || {
             assert_eq!(run_offsets(&line("hello", px(14.0), 20.0, FG)), None);
+        });
+    }
+
+    #[test]
+    fn right_to_left_text_keeps_the_mono_arithmetic() {
+        with_advances(std::rc::Rc::new(Wide), || {
+            for text in ["say שלום now", "say مرحبا now", "שלום", "مرحبا"] {
+                assert_eq!(run_offsets(&line(text, px(14.0), 20.0, FG)), None, "{text}");
+            }
+            // An emoji beside them still is shaped when no RTL letter is in the line.
+            assert!(run_offsets(&line("say 👍 now", px(14.0), 20.0, FG)).is_some());
         });
     }
 

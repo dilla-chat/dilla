@@ -13,7 +13,7 @@
 use gpui::{AnyElement, FontWeight, Hsla, IntoElement, ParentElement, Styled, div, px};
 
 use dilla_desktop_ui::text::{
-    Face, MONO_ADVANCE, ascent_descent, chromium_baseline, line, line_height, run_offsets,
+    Face, MONO_ADVANCE, ascent_descent, chromium_baseline, line, line_height,
 };
 use dilla_desktop_ui::tokens::{color, font, motion as token, radius, text};
 
@@ -24,7 +24,7 @@ use super::cache::{Lru, Shared};
 use super::highlight::{TokenKind, highlight_cached};
 use super::links::{self, Acts};
 use super::markdown::{Body, Pill};
-use super::selection::{GlyphRun, TextMap, selection_rects};
+use super::selection::{GlyphRun, TextMap, glyph_offsets, selection_rects};
 use crate::screens::messages::css::len;
 use crate::strings::{t, tf};
 
@@ -597,7 +597,7 @@ fn draw_line(
                     height: lh,
                     advance: sz * MONO_ADVANCE,
                     // Where the glyphs of the line drawn below are.
-                    offsets: run_offsets(&shown()),
+                    offsets: glyph_offsets(&shown()),
                     scroller: None,
                 };
                 if let Some((range, color)) = m.selected {
@@ -982,7 +982,7 @@ fn layout_list(
                 height: lh,
                 advance: adv,
                 // The marker as drawn below, and its space.
-                offsets: run_offsets(&line(
+                offsets: glyph_offsets(&line(
                     format!("{marker} "),
                     px(body_size()),
                     lh,
@@ -1463,7 +1463,7 @@ fn code_card(
                     top: *at_y + 1.0 + top,
                     height: ui_lh,
                     advance: ui_adv,
-                    offsets: run_offsets(&line(tok.text.clone(), ui, ui_lh, c).weight(weight)),
+                    offsets: glyph_offsets(&line(tok.text.clone(), ui, ui_lh, c).weight(weight)),
                     scroller: None,
                 };
                 if let Some((range, fill)) = &d.selected {

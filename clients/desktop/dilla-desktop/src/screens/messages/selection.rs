@@ -62,7 +62,9 @@ impl GlyphRun {
         self.width() > 0.0
     }
 
-    /// The boundary nearest `dx` px from the run's x; a tie goes to the later one (the mono half-cell rounding).
+    /// The boundary nearest `dx` px from the run's x; a tie goes to the later one (the mono half-cell rounding). Where
+    /// several boundaries share an x (the chars inside a grapheme cluster, [`cluster_offsets`]) the first of them: the
+    /// cluster's start.
     pub fn index_at(&self, dx: f32) -> usize {
         match &self.offsets {
             None => ((dx / self.advance + 0.5).floor().max(0.0) as usize).min(self.len),
@@ -71,17 +73,51 @@ impl GlyphRun {
                 let after = (0..=self.len)
                     .find(|&i| self.x_at(i) - self.x >= dx)
                     .unwrap_or(self.len);
-                if after > 0
+                let mut i = if after > 0
                     && dx - (self.x_at(after - 1) - self.x) < (self.x_at(after) - self.x) - dx
                 {
                     after - 1
                 } else {
                     after
+                };
+                while i > 0 && self.x_at(i - 1) == self.x_at(i) {
+                    i -= 1;
                 }
+                i
             }
         }
     }
 }
+
+/// `raw` boundaries (`text`'s chars + 1, as a shaper reports them) with each grapheme cluster given exactly one start
+/// and one end: a boundary inside a cluster takes the cluster's start x. A shaper draws a cluster (an emoji with a skin
+/// tone, a ZWJ family, a flag, a letter and its combining mark) as one glyph and puts its inner boundaries at either end;
+/// on the cluster's start, a point in its right half lands after it and one in its left half before it. `None` when
+/// `raw` does not have one boundary per char and one more (the mono arithmetic then).
+pub fn cluster_offsets(text: &str, raw: &[f32]) -> Option<Arc<[f32]>> {
+    if raw.len() != text.chars().count() + 1 {
+        return None;
+    }
+    let mut out = raw.to_vec();
+    let mut at = 0;
+    for g in text.graphemes(true) {
+        let n = g.chars().count();
+        for x in &mut out[at + 1..at + n] {
+            *x = raw[at];
+        }
+        at += n;
+    }
+    Some(out.into())
+}
+
+/// The boundaries of `line` as drawn, one start and one end per grapheme cluster ([`cluster_offsets`]); `None`: the mono
+/// arithmetic (`text::run_offsets`).
+pub fn glyph_offsets(line: &dilla_desktop_ui::text::Line) -> Option<Arc<[f32]>> {
+    let raw = dilla_desktop_ui::text::run_offsets(line)?;
+    cluster_offsets(line.text(), &raw)
+}
+
+impl GlyphRun {}
 
 /// A body's copy text and where its glyphs are. `Debug` prints the run count only: the text is a message's.
 #[derive(Clone, Default)]
@@ -318,7 +354,7 @@ impl TextMap {
     /// run at `top = k * lh`, `x = 0`, `advance = size * MONO_ADVANCE`, its offsets those of the line as drawn. Spaces
     /// hung at a soft wrap are in the copy text and are a run of no advance at the end of their line (R9), as in the log.
     pub fn paragraph(text: &str, size: Pixels, lh: f32, width: f32) -> TextMap {
-        use dilla_desktop_ui::text::{MONO_ADVANCE, columns, run_offsets, wrap_mono_ranges};
+        use dilla_desktop_ui::text::{MONO_ADVANCE, columns, wrap_mono_ranges};
         let chars: Vec<char> = text.chars().collect();
         let advance = f32::from(size) * MONO_ADVANCE;
         let mut runs = Vec::new();
@@ -339,7 +375,7 @@ impl TextMap {
             if !line.is_empty() {
                 // The line as `text::paragraph` draws it (its colour shapes nothing).
                 let shown: String = chars[line.clone()].iter().collect();
-                let offsets = run_offsets(&dilla_desktop_ui::text::line(
+                let offsets = glyph_offsets(&dilla_desktop_ui::text::line(
                     shown,
                     size,
                     lh,
@@ -822,30 +858,42 @@ fn drag_to(ui: &Entity<MessageUi>, at: Point<Pixels>, cx: &mut App) {
     });
 }
 
-/// While the pointer of a drag is above the top of its pane's scroll box (held inside the pane) or past the pane's bottom:
-/// that pane's scroll moves toward it by [`autoscroll_step`] and the head is resolved again at the pointer; another frame
-/// is asked for while it moves.
+/// While the pointer of a drag is above the top of its pane's scroll box (held inside the pane; only for a drag anchored
+/// in that box) or past the pane's bottom: that pane's scroll moves toward it by [`autoscroll_step`] and the head is
+/// resolved again at the pointer; another frame is asked for while it moves.
 fn autoscroll(ui: &Entity<MessageUi>, window: &mut Window, cx: &mut App) {
-    let (pane, at) = {
+    let (pane, at, anchor) = {
         let u = ui.read(cx);
         match (u.selection.as_ref().filter(|s| s.dragging), u.drag_at) {
-            (Some(s), Some(at)) => (s.pane, at),
+            (Some(s), Some(at)) => (s.pane, at, s.anchor.key.clone()),
             _ => return,
         }
     };
-    let Some((bounds, scroll)) = ui
-        .read(cx)
-        .geometry
-        .borrow()
-        .pane(pane)
-        .map(|p| (p.bounds, p.scroll.clone()))
-    else {
+    let Some((bounds, scroll, anchored_inside)) = ({
+        let u = ui.read(cx);
+        let g = u.geometry.borrow();
+        g.pane(pane).map(|p| {
+            let top = p.scroll.bounds().top();
+            // The anchor's row is in the scroll box: clipped by it (the log's rows: no clip of their own), or not drawn
+            // (scrolled out of it; the thread pane's root is always drawn).
+            let inside = g
+                .rows
+                .iter()
+                .find(|r| r.pane == pane && r.key == anchor)
+                .is_none_or(|r| r.clip.is_none_or(|c| c.top() >= top - px(0.5)));
+            (p.bounds, p.scroll.clone(), inside)
+        })
+    }) else {
         return;
     };
     // The upper edge is the top of the box that scrolls, held inside the pane: in the log both are one, in the thread pane
-    // the root sits above the replies' box, so a pointer over the root scrolls the replies up.
+    // the root sits above the replies' box, so a pointer over the root scrolls the replies up. Only a drag anchored in the
+    // scroll box scrolls it up: a selection wholly in the root never moves the replies.
     let top = bounds.top().max(scroll.bounds().top()).min(bounds.bottom());
     let by = if at.y < top {
+        if !anchored_inside {
+            return;
+        }
         autoscroll_step(f32::from(top - at.y))
     } else if at.y >= bounds.bottom() {
         -autoscroll_step(f32::from(at.y - bounds.bottom()))
@@ -975,8 +1023,15 @@ fn point_in_row(
     let visible = || r.map.runs.iter().filter(|run| run.takes_room());
     let (run, x) = match visible().find(|run| (run.start..run.start + run.len).contains(&offset)) {
         Some(run) => {
+            // A quarter into the char's glyph: for a char inside a cluster, a quarter into the cluster (its start x
+            // to the next boundary further right).
             let i = offset - run.start;
-            (run, run.x_at(i) + 0.25 * (run.x_at(i + 1) - run.x_at(i)))
+            let a = run.x_at(i);
+            let b = (i + 1..=run.len)
+                .map(|j| run.x_at(j))
+                .find(|&x| x > a)
+                .unwrap_or(a + run.advance);
+            (run, a + 0.25 * (b - a))
         }
         None => {
             let run = visible()
@@ -1921,5 +1976,109 @@ mod tests {
         });
         assert_eq!(ascii.runs[0].offsets, None);
         assert_eq!(ascii.runs[0].x_at(4), 4.0 * adv);
+    }
+
+    /// A one-run map over `text` at x 10 whose boundaries are `raw` (as a shaper reports them) given one start and one
+    /// end per cluster.
+    fn clustered(text: &str, raw: &[f32]) -> TextMap {
+        let chars = text.chars().count();
+        TextMap {
+            text: text.into(),
+            chars,
+            runs: vec![GlyphRun {
+                start: 0,
+                len: chars,
+                x: 10.0,
+                top: 0.0,
+                height: 10.0,
+                advance: 7.5,
+                offsets: Some(
+                    cluster_offsets(text, raw).expect("one boundary a char, and one more"),
+                ),
+                scroller: None,
+            }],
+        }
+    }
+
+    /// GPUI's `x_for_index` puts a boundary inside a shaped cluster at the cluster's end: each case below is collapsed
+    /// that way. A point in the cluster's right half lands after it, in its left half at its start.
+    #[test]
+    fn a_shaped_cluster_has_one_start_and_one_end() {
+        // A skin tone: "a👍🏽b", the emoji is chars 1..3, drawn 7.5..25.
+        let raw = [0.0, 7.5, 25.0, 25.0, 32.5];
+        assert_eq!(
+            &*cluster_offsets("a👍🏽b", &raw).unwrap(),
+            &[0.0, 7.5, 7.5, 25.0, 32.5]
+        );
+        let m = clustered("a👍🏽b", &raw);
+        assert_eq!(m.offset_at(10.0 + 7.5 + 2.0, 5.0, &[]), 1);
+        assert_eq!(m.offset_at(10.0 + 7.5 + 8.0, 5.0, &[]), 1);
+        assert_eq!(
+            m.offset_at(10.0 + 7.5 + 8.75, 5.0, &[]),
+            3,
+            "the middle goes later"
+        );
+        assert_eq!(m.offset_at(10.0 + 7.5 + 12.0, 5.0, &[]), 3);
+        assert_eq!(m.offset_at(10.0 + 7.5 + 17.0, 5.0, &[]), 3);
+        let r = &m.runs[0];
+        assert_eq!(
+            f32::from(selection_rects(&m.runs, &(1..3))[0].size.width),
+            17.5
+        );
+        assert_eq!((r.x_at(1), r.x_at(3)), (17.5, 35.0));
+        // A ZWJ family: "x👨‍👩‍👧y", the family is chars 1..6 (three people, two joiners), drawn 7.5..30.
+        let family = "x\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}y";
+        let raw = [0.0, 7.5, 30.0, 30.0, 30.0, 30.0, 30.0, 37.5];
+        assert_eq!(
+            &*cluster_offsets(family, &raw).unwrap(),
+            &[0.0, 7.5, 7.5, 7.5, 7.5, 7.5, 30.0, 37.5]
+        );
+        let m = clustered(family, &raw);
+        assert_eq!(m.offset_at(10.0 + 7.5 + 5.0, 5.0, &[]), 1);
+        assert_eq!(m.offset_at(10.0 + 7.5 + 15.0, 5.0, &[]), 6);
+        assert_eq!(m.offset_at(10.0 + 7.5 + 21.0, 5.0, &[]), 6);
+        // A combining mark: "ce\u{301}d", "é" is chars 1..3, drawn 7.5..15.
+        let raw = [0.0, 7.5, 15.0, 15.0, 22.5];
+        assert_eq!(
+            &*cluster_offsets("ce\u{301}d", &raw).unwrap(),
+            &[0.0, 7.5, 7.5, 15.0, 22.5]
+        );
+        let m = clustered("ce\u{301}d", &raw);
+        assert_eq!(m.offset_at(10.0 + 7.5 + 2.0, 5.0, &[]), 1);
+        assert_eq!(m.offset_at(10.0 + 7.5 + 5.0, 5.0, &[]), 3);
+        // Boundaries that are not one a char and one more are left to the mono arithmetic.
+        assert_eq!(cluster_offsets("ab", &[0.0, 1.0]), None);
+    }
+
+    /// Test advances shaped as GPUI reports them: each grapheme one glyph (two mono cells when the mono face lacks its
+    /// first char), its inner boundaries at its end.
+    struct Collapsing;
+
+    impl dilla_desktop_ui::text::Advances for Collapsing {
+        fn offsets(&self, line: &dilla_desktop_ui::text::Line) -> Option<std::sync::Arc<[f32]>> {
+            use dilla_desktop_ui::text::{MONO_ADVANCE, mono_covers};
+            let adv = line.size() * MONO_ADVANCE;
+            let mut x = 0.0;
+            let mut out = vec![0.0];
+            for g in line.text().graphemes(true) {
+                let first = g.chars().next().unwrap_or(' ');
+                x += if mono_covers(first) { adv } else { 2.0 * adv };
+                out.extend(std::iter::repeat_n(x, g.chars().count()));
+            }
+            Some(out.into())
+        }
+    }
+
+    #[test]
+    fn the_paragraph_map_puts_a_clusters_right_half_after_it() {
+        use dilla_desktop_ui::text::{MONO_ADVANCE, with_advances};
+        let adv = f32::from(PANE_SIZE) * MONO_ADVANCE;
+        let map = with_advances(Rc::new(Collapsing), || {
+            TextMap::paragraph("a👍🏽b", PANE_SIZE, 18.0, 400.0)
+        });
+        // The emoji is drawn adv..3 adv: chars 1 and 2.
+        assert_eq!(map.offset_at(adv + 0.4 * 2.0 * adv, 5.0, &[]), 1);
+        assert_eq!(map.offset_at(adv + 0.6 * 2.0 * adv, 5.0, &[]), 3);
+        assert!((f32::from(map.fill_rects(1..3)[0].size.width) - 2.0 * adv).abs() < 1e-4);
     }
 }
