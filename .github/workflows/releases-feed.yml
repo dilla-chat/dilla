@@ -12,7 +12,9 @@
 #
 # Secrets (Review Focus 3): DESKTOP_METADATA_KEY_A, the metadata key of the desktop-release environment (deployment
 # policy: main only), named in exactly one step's env: sign's "Sign the releases feed ...". desktop-sign.yml's sign job
-# is the only other holder. Pinned by scripts/check-ci-workflow.mjs (checkReleasesFeedWorkflow).
+# is the only other holder. GH_PAGES_DEPLOY_KEY, the gh-pages write deploy key of the same environment, is named only in
+# pages' "Push gh-pages with the deploy key ..." step (and desktop-sign.yml's feed push). Pinned by
+# scripts/check-ci-workflow.mjs (checkReleasesFeedWorkflow, checkPagesPushes, checkDeployKey).
 #
 # The jobs:
 #   sign   desktop-release: a keyless step vets the published releases through the API (made by github-actions[bot],
@@ -84,12 +86,12 @@ jobs:
     concurrency:
       group: pages
       cancel-in-progress: false
-    # contents: write pushes gh-pages; Pages builds the branch itself, so no pages or id-token permission. The push
-    # runs in desktop-release, the key's protected main-only environment, as every gh-pages push must
-    # (checkPagesPushes): a contents: write token outside it never publishes the served feeds.
+    # gh-pages is pushed with the deploy key GH_PAGES_DEPLOY_KEY, a secret of desktop-release (the protected main-only
+    # environment every gh-pages push runs in, checkPagesPushes), so the token only reads: contents: read, and no
+    # pages or id-token permission (Pages builds the branch itself).
     environment: desktop-release
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -120,14 +122,22 @@ jobs:
         run: node scripts/desktop-gpui-pages.mjs releases-folder "$RUNNER_TEMP/signed" "$RUNNER_TEMP/pages/releases" "$RUNNER_TEMP/folders/releases"
       - name: Commit releases/
         run: node scripts/pages-branch.mjs commit "$RUNNER_TEMP/pages" releases "$RUNNER_TEMP/folders/releases" "releases re-signed"
-      - name: Push gh-pages (a fast-forward, never --force)
+      # Only the deploy key can update gh-pages (the branch ruleset's one bypass): it lives in this environment, reaches
+      # only this step, is written under $RUNNER_TEMP with umask 077 and deleted when the step ends, and is never
+      # echoed. github.com's host keys are pinned (.github/github-known-hosts), never scanned at run time.
+      - name: Push gh-pages with the deploy key (a fast-forward, never --force)
         working-directory: ${{ runner.temp }}/pages
         env:
-          GH_TOKEN: ${{ github.token }}
-          GIT_CONFIG_COUNT: '1'
-          GIT_CONFIG_KEY_0: credential.helper
-          GIT_CONFIG_VALUE_0: '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'
-        run: git push origin HEAD:gh-pages
+          GH_PAGES_DEPLOY_KEY: ${{ secrets.GH_PAGES_DEPLOY_KEY }}
+        run: |
+          set +x
+          [ -n "$GH_PAGES_DEPLOY_KEY" ] || { echo "GH_PAGES_DEPLOY_KEY is not set (the desktop-release environment)"; exit 1; }
+          umask 077
+          key="$RUNNER_TEMP/gh-pages-deploy-key"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$GH_PAGES_DEPLOY_KEY" > "$key"
+          export GIT_SSH_COMMAND="ssh -F /dev/null -i \"$key\" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=\"$GITHUB_WORKSPACE/.github/github-known-hosts\""
+          git push git@github.com:dilla-chat/dilla.git HEAD:gh-pages
       # releases/ byte for byte and the newest vetted releases; and the live desktop feed it did not commit is the
       # newest vetted desktop release (a cancelled desktop-sign feed job is caught here).
       - name: The live site serves the committed releases feed, the newest vetted releases and the newest desktop feed

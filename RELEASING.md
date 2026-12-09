@@ -161,9 +161,10 @@ A desktop release has no server change, so no server upgrade follows it.
 | `DESKTOP_METADATA_KEY_A` | `desktop-release` environment | "desktop sign", job `sign`: "Sign the feed". "releases feed", job `sign`: "Sign the releases feed" |
 | `CSC_LINK`, `CSC_KEY_PASSWORD` | repository secrets today | "desktop sign", job `build-mac`: "Package, sign and notarize" |
 | `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` | repository secrets today | the same step |
+| `GH_PAGES_DEPLOY_KEY` | `desktop-release` environment | "desktop sign", job `feed`, and "releases feed", job `pages`: "Push gh-pages with the deploy key" |
 
 The jobs that sign, and the two that push to the Pages branch, enter `environment: desktop-release`, whose deployment
-policy admits `main` only. The signing key and the key `dillad` pins (`clients/desktop/release-trust.json`) never
+policy admits `main` only. `GH_PAGES_DEPLOY_KEY` is never in the same step as `DESKTOP_METADATA_KEY_A`. The signing key and the key `dillad` pins (`clients/desktop/release-trust.json`) never
 change. `scripts/check-ci-workflow.mjs` fails if a secret appears anywhere else, or if a tag workflow names a secret,
 enters an environment or publishes. Windows is unsigned for the alpha; `scripts/desktop-gpui-package-win.ps1` has a
 disabled `signtool` hook for later.
@@ -243,8 +244,60 @@ These feed URLs, and each one's `.sig`, never change:
 `gpui-alpha` download channel reads.
 
 A job that publishes a folder clones the branch, commits only its own folder as `github-actions[bot]`, pushes a plain
-fast-forward (never a force push; the branch has a rule that forbids it and forbids deleting it), and then waits for
-the live site to serve exactly those bytes. All of them run one at a time, in the `pages` concurrency group.
+fast-forward with the deploy key (below; never a force push, and the branch has rules that forbid it and forbid
+deleting it), and then waits for the live site to serve exactly those bytes. All of them run one at a time, in the
+`pages` concurrency group, so every push is a fast-forward and nothing retries.
+
+### The `gh-pages` deploy key
+
+Only one actor can update `gh-pages`: a write **deploy key** of the repository, whose private half is the secret
+`GH_PAGES_DEPLOY_KEY` of the `desktop-release` environment (deployment policy: `main` only). Two rulesets hold the
+branch:
+
+- "gh-pages: no deletion, no force push" (`deletion`, `non_fast_forward`), with no bypass at all, so not even the
+  deploy key or an admin can delete or rewrite the branch;
+- "gh-pages: only the deploy key updates" (`creation`, `update`), whose only bypass is deploy keys. A
+  `GITHUB_TOKEN` with `contents: write`, a maintainer's own credentials and any other workflow are refused.
+
+The two pushing jobs ("desktop sign" `feed`, "releases feed" `pages`) hold only `contents: read`. Their push step is
+the only step that names the secret: it writes the key with `umask 077` to a file under `$RUNNER_TEMP`, pushes over
+SSH to `git@github.com:dilla-chat/dilla.git` with github.com's host keys pinned in `.github/github-known-hosts`
+(never scanned at run time, and host-key checking is never switched off), and deletes the file when the step ends.
+`scripts/check-ci-workflow.mjs` fails if the secret appears anywhere else, if a pushing job holds `contents: write`,
+or if any workflow uses `StrictHostKeyChecking=no` or `ssh-keyscan`. If GitHub ever rotates its SSH host keys,
+replace the lines of `.github/github-known-hosts` and `GITHUB_KNOWN_HOSTS` in `scripts/check-ci-workflow.mjs` with
+the ones GitHub publishes, and check their fingerprints.
+
+#### Rotate the deploy key
+
+Do this whenever the key may have leaked, and otherwise once a year. Work in a fresh temporary directory and never
+copy the private key anywhere else:
+
+1. Generate a new key, with no passphrase (a workflow cannot type one):
+
+   ```sh
+   K=$(mktemp -d)
+   ssh-keygen -t ed25519 -N '' -C "gh-pages push $(date +%F)" -f "$K/key"
+   ```
+
+2. Add its public half as a deploy key **with write access**:
+
+   ```sh
+   gh repo deploy-key add "$K/key.pub" --repo dilla-chat/dilla --allow-write --title "gh-pages push $(date +%F)"
+   ```
+
+3. Replace the environment secret, then delete the private key:
+
+   ```sh
+   gh secret set GH_PAGES_DEPLOY_KEY --repo dilla-chat/dilla --env desktop-release < "$K/key"
+   rm -rf "$K"
+   ```
+
+4. Check that the new key pushes: run "releases feed" by hand on `main` (Actions, "releases feed", Run workflow) and
+   wait for its `pages` job to pass.
+5. Remove the old key: `gh repo deploy-key list --repo dilla-chat/dilla`, then
+   `gh repo deploy-key delete <old id> --repo dilla-chat/dilla`. There must be exactly one deploy key with write
+   access afterwards.
 
 GitHub builds the site from the branch as a deployment to the `github-pages` environment, so that environment's
 deployment-branch policy must include `gh-pages`; without it every build from the branch is refused and the live site
@@ -301,7 +354,7 @@ served. Find the message in the failed job and follow it:
   days. After that the only fix is the next desktop release.
 - **"gpui-alpha/ serves X, but after the bridge it is the frozen 0.2.0-alpha.28".** The old feed on the branch is not
   the bridge's. Nothing re-signs any other version: restore alpha.28's signed `gpui-alpha/` files from the branch's
-  history, as below, and the next desktop release re-signs them.
+  history (see "Fix a wrong file on `gh-pages` by hand"), and the next desktop release re-signs them.
 - **"releases.json does not list the newest vetted releases".** A "releases feed" run was cancelled, or a release
   landed in between. Run "releases feed" by hand on `main` as above. If it fails because a desktop `feed` job has not
   finished yet, run it again once that job is done.
@@ -313,14 +366,94 @@ served. Find the message in the failed job and follow it:
   gh api -X POST repos/dilla-chat/dilla/pages/builds
   ```
 
-- **The push is refused.** A branch rule is blocking a plain fast-forward push to `gh-pages`. The branch must carry
-  exactly two rules, "no deletion" and "no non-fast-forward": check them with
-  `gh api repos/dilla-chat/dilla/rules/branches/gh-pages --jq '[.[].type] | sort'`, which must print
-  `["deletion","non_fast_forward"]`.
+- **The push is refused.** Either the key is wrong or a rule blocks it.
+  - "GH_PAGES_DEPLOY_KEY is not set", or `Permission denied (publickey)`: the secret is missing from the
+    `desktop-release` environment or its deploy key was removed. Rotate the key (above), then re-run the failed job.
+  - `Host key verification failed`: GitHub changed its SSH host keys. Update `.github/github-known-hosts` (above).
+  - A rule refused it: the branch must carry exactly four rules, from the two rulesets above. Check them with
+    `gh api repos/dilla-chat/dilla/rules/branches/gh-pages --jq '[.[].type] | sort'`, which must print
+    `["creation","deletion","non_fast_forward","update"]`, and check that "gh-pages: only the deploy key updates"
+    still lists deploy keys as its bypass.
 - **Never** switch the site back to a workflow deploy, delete `gh-pages` or force-push it: nothing else deploys the
-  site any more, and the feeds are what keeps installed apps updating. Fix a wrong file by committing the right bytes
-  on top of the branch's tip with your own credentials, as a plain fast-forward, touching only the wrong files; then
-  ask for a build and re-check the live URLs.
+  site any more, and the feeds are what keeps installed apps updating.
+
+#### Fix a wrong file on `gh-pages` by hand
+
+Your own credentials cannot update `gh-pages`: only a deploy key can. Fix forward with a plain fast-forward commit that
+touches only the wrong files, in one of two ways.
+
+**With a temporary deploy key** (preferred: no ruleset changes):
+
+1. Make a temporary key and add it with write access:
+
+   ```sh
+   K=$(mktemp -d)
+   ssh-keygen -t ed25519 -N '' -C "gh-pages hand fix $(date +%F)" -f "$K/key"
+   gh repo deploy-key add "$K/key.pub" --repo dilla-chat/dilla --allow-write --title "gh-pages hand fix $(date +%F)"
+   ```
+
+2. Clone the tip, fix the files and commit:
+
+   ```sh
+   git clone --branch gh-pages --single-branch https://github.com/dilla-chat/dilla.git "$K/pages"
+   # fix only the wrong files under "$K/pages", then:
+   git -C "$K/pages" commit -am 'pages: fix <what>'
+   ```
+
+3. Push it with the temporary key, as a plain fast-forward:
+
+   ```sh
+   GIT_SSH_COMMAND="ssh -F /dev/null -i $K/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$PWD/.github/github-known-hosts" \
+     git -C "$K/pages" push git@github.com:dilla-chat/dilla.git HEAD:gh-pages
+   ```
+
+   Run it from the repository's top, so `$PWD/.github/github-known-hosts` is the pinned file.
+4. Remove the temporary key at once (`gh repo deploy-key list`, then `gh repo deploy-key delete <id>`), and delete
+   the private key: `rm -rf "$K"`.
+
+**With the ruleset lifted** (needs a repository admin):
+
+1. Find the ruleset's id:
+   `gh api repos/dilla-chat/dilla/rulesets --jq '.[] | select(.name == "gh-pages: only the deploy key updates") | .id'`.
+2. Disable it: `gh api -X PUT repos/dilla-chat/dilla/rulesets/<id> -f enforcement=disabled`.
+3. Clone, fix, commit and push the tip with your own credentials, as a plain fast-forward (`git push origin
+   HEAD:gh-pages`, never `--force`; the other ruleset refuses that anyway).
+4. Enable it again at once: `gh api -X PUT repos/dilla-chat/dilla/rulesets/<id> -f enforcement=active`, and check the
+   four rules as above.
+
+Either way, ask for a Pages build afterwards (`gh api -X POST repos/dilla-chat/dilla/pages/builds`) and re-check the
+live URLs.
 
 A "desktop sign" job that waits for a deployment reviewer or a wait timer would hold both pushing jobs; the
 `desktop-release` environment has neither today.
+
+### Setting up the Pages branch (once)
+
+These are the steps that moved the site to `gh-pages`, in order; the full commands and checks are in the release-split
+plan's Task 11 and its Task 9 landing steps. Do them all before the first release after the switch.
+
+1. Let the `github-pages` environment deploy from `gh-pages` (the deployment-branch policy above).
+2. Seed the branch: `node scripts/pages-branch.mjs seed "$SEED"` (it fetches and checks the live files), then commit
+   the seed and push it as the new orphan branch `gh-pages` **with your own credentials**, before any ruleset covers
+   the branch.
+3. Add the ruleset "gh-pages: no deletion, no force push" (`deletion`, `non_fast_forward`, no bypass).
+4. Create the deploy key: `ssh-keygen` into a temporary directory as in "Rotate the deploy key", add its public half
+   with **write access** (`gh repo deploy-key add ... --allow-write`), set it as the secret `GH_PAGES_DEPLOY_KEY` of the
+   `desktop-release` environment (`gh secret set GH_PAGES_DEPLOY_KEY --env desktop-release < key`), and delete the
+   local private key.
+5. Add the ruleset "gh-pages: only the deploy key updates" (`creation`, `update`), with deploy keys as its only
+   bypass:
+
+   ```sh
+   printf '%s' '{"name":"gh-pages: only the deploy key updates","target":"branch","enforcement":"active","conditions":{"ref_name":{"include":["refs/heads/gh-pages"],"exclude":[]}},"rules":[{"type":"creation"},{"type":"update"}],"bypass_actors":[{"actor_type":"DeployKey","bypass_mode":"always"}]}' | gh api -X POST repos/dilla-chat/dilla/rulesets --input -
+   gh api repos/dilla-chat/dilla/rules/branches/gh-pages --jq '[.[].type] | sort'
+   ```
+
+   The second command must print `["creation","deletion","non_fast_forward","update"]`.
+6. Switch Pages to the branch, and check that the live files did not change.
+7. A write deploy key can push any ref, so release tags get a `creation` rule that only a repository admin bypasses:
+   a ruleset "release tags: only admins create" on the same tags as the release-tag ruleset (`refs/tags/v*`,
+   `refs/tags/server-v*`, `refs/tags/desktop-v*`, `refs/tags/desktop-gpui-v*`, excluding `refs/tags/v0.0.0-dryrun.*`
+   and `refs/tags/desktop-gpui-v0.0.0-alpha.0`), with the rule `creation` and the bypass
+   `{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}` (5 is the admin role). It is a ruleset of its
+   own, so the admin bypass never lifts the release tags' deletion rule.

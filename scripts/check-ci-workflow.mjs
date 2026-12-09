@@ -2025,7 +2025,7 @@ export const PAGES_ENVIRONMENT = 'desktop-release';
 export const RELEASE_WORKFLOW_FILES = ['server-release.yml', 'desktop-release.yml', 'desktop-sign.yml', 'releases-feed.yml'];
 /** A permissions block granting contents: write (write-all included). */
 const writesContents = (permissions) => permissions === 'write-all' || (permissions !== null && typeof permissions === 'object' && permissions.contents === 'write');
-/** The env of the two steps that talk to the gh-pages remote: the token reaches git only through this credential helper. */
+/** The env of the steps that clone gh-pages over HTTPS: the read token reaches git only through this credential helper. */
 export const PAGES_GIT_ENV = {
   GH_TOKEN: '${{ github.token }}',
   GIT_CONFIG_COUNT: '1',
@@ -2033,8 +2033,38 @@ export const PAGES_GIT_ENV = {
   GIT_CONFIG_VALUE_0: '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f',
 };
 export const PAGES_CLONE = 'git clone --quiet --no-tags --single-branch --branch gh-pages --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$RUNNER_TEMP/pages"';
-export const PAGES_PUSH = 'git push origin HEAD:gh-pages';
+/**
+ * The gh-pages push (Jonas, 2026-12-09): over SSH with the write deploy key GH_PAGES_DEPLOY_KEY, the only actor the
+ * gh-pages ruleset lets update the branch. The key is a desktop-release environment secret, named only in this step's
+ * env; it is written under $RUNNER_TEMP with umask 077, removed when the step ends (trap), never echoed, and used with
+ * github.com's pinned host keys (GITHUB_KNOWN_HOSTS_FILE), never a run-time ssh-keyscan. A plain fast-forward, never
+ * --force: the jobs clone the tip and add one commit inside the pages concurrency group, so there is nothing to retry.
+ */
+export const PAGES_PUSH_STEP = 'Push gh-pages with the deploy key (a fast-forward, never --force)';
+export const PAGES_PUSH_TARGET = 'git push git@github.com:dilla-chat/dilla.git HEAD:gh-pages';
+export const PAGES_PUSH = [
+  'set +x',
+  '[ -n "$GH_PAGES_DEPLOY_KEY" ] || { echo "GH_PAGES_DEPLOY_KEY is not set (the desktop-release environment)"; exit 1; }',
+  'umask 077',
+  'key="$RUNNER_TEMP/gh-pages-deploy-key"',
+  `trap 'rm -f "$key"' EXIT`,
+  `printf '%s\\n' "$GH_PAGES_DEPLOY_KEY" > "$key"`,
+  'export GIT_SSH_COMMAND="ssh -F /dev/null -i \\"$key\\" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=\\"$GITHUB_WORKSPACE/.github/github-known-hosts\\""',
+  PAGES_PUSH_TARGET,
+  '',
+].join('\n');
+export const PAGES_DEPLOY_KEY = 'GH_PAGES_DEPLOY_KEY';
+export const PAGES_PUSH_ENV = { GH_PAGES_DEPLOY_KEY: '${{ secrets.GH_PAGES_DEPLOY_KEY }}' };
 export const PAGES_PUSH_DIR = '${{ runner.temp }}/pages';
+/** github.com's published SSH host keys (docs: "GitHub's SSH key fingerprints"), pinned for the deploy-key push. */
+export const GITHUB_KNOWN_HOSTS_FILE = '.github/github-known-hosts';
+export const GITHUB_KNOWN_HOSTS = [
+  'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl',
+  'github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=',
+  'github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=',
+];
+/** Host-key checks switched off, or keys fetched at run time: never, in any workflow. */
+const SSH_TRUST_ON_FIRST_USE = /StrictHostKeyChecking\s*[= ]\s*(?!yes\b)\S|ssh-keyscan/i;
 /** `file:job` -> the gh-pages folders it commits (beta/ is nobody's). */
 export const PAGES_PUSHERS = { 'desktop-sign.yml:feed': ['desktop', 'gpui-alpha'], 'releases-feed.yml:pages': ['releases'] };
 const PAGES_ACTION = /^actions\/(?:deploy-pages|upload-pages-artifact|configure-pages)@/;
@@ -2072,6 +2102,7 @@ const GPUI_APPLE_SECRETS = ['CSC_LINK', 'CSC_KEY_PASSWORD', 'APPLE_API_KEY', 'AP
 export const GPUI_SIGN_SECRET_STEPS = {
   'build-mac': { 'Package, sign and notarize Dilla.app and the DMG (the only step with the Apple secrets)': GPUI_APPLE_SECRETS },
   sign: { 'Sign the feed (the only step with DESKTOP_METADATA_KEY_A)': ['DESKTOP_METADATA_KEY_A'] },
+  feed: { [PAGES_PUSH_STEP]: [PAGES_DEPLOY_KEY] },
 };
 /** The jobs whose signing step names the metadata key, once each (P26). */
 export const GPUI_METADATA_KEY_JOBS = ['sign'];
@@ -2081,7 +2112,7 @@ const GPUI_SIGN_PERMISSIONS = {
   'build-win': { contents: 'read', 'id-token': 'write', attestations: 'write' },
   sign: { contents: 'read' },
   publish: { contents: 'write' },
-  feed: { contents: 'write' },
+  feed: { contents: 'read' },
 };
 /** feed's live check: desktop/ and gpui-alpha/ for every tag (gpui-alpha/ the frozen feed after the bridge). */
 export const GPUI_FEED_VERIFY = 'node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop gpui-alpha';
@@ -2095,7 +2126,7 @@ export const GPUI_FROZEN_FETCH = 'case "$TAG" in\n  desktop-gpui-v*) ;;\n  *)\n 
  */
 export const GPUI_SIGN_STEP_ENV = {
   sign: { [GPUI_SIGN_BUILD]: { DESKTOP_METADATA_KEY_A: '${{ secrets.DESKTOP_METADATA_KEY_A }}' }, [GPUI_FROZEN_FETCH]: PAGES_GIT_ENV },
-  feed: { [PAGES_CLONE]: PAGES_GIT_ENV, [PAGES_PUSH]: PAGES_GIT_ENV, [GPUI_FEED_VERIFY]: { GH_TOKEN: '${{ github.token }}' } },
+  feed: { [PAGES_CLONE]: PAGES_GIT_ENV, [PAGES_PUSH]: PAGES_PUSH_ENV, [GPUI_FEED_VERIFY]: { GH_TOKEN: '${{ github.token }}' } },
 };
 const GATED_SHA = '${{ needs.gate.outputs.sha }}';
 const FIRST_ATTEMPT = 'test "$GITHUB_RUN_ATTEMPT" = 1';
@@ -2165,7 +2196,7 @@ export const GPUI_SIGN_STEPS = {
     '*) node scripts/desktop-gpui-feed.mjs check-resign "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json" "$RUNNER_TEMP/pages/gpui-alpha/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" ;;',
     'node scripts/pages-branch.mjs commit "$RUNNER_TEMP/pages" desktop "$RUNNER_TEMP/folders/desktop" "desktop: $TAG"',
     'node scripts/pages-branch.mjs commit "$RUNNER_TEMP/pages" gpui-alpha "$RUNNER_TEMP/folders/gpui-alpha" "gpui-alpha: $TAG"',
-    `run: ${PAGES_PUSH}`,
+    PAGES_PUSH_TARGET,
     `run: ${GPUI_FEED_VERIFY}`,
   ],
 };
@@ -2301,10 +2332,14 @@ export function checkDesktopGpuiSignWorkflow(root) {
 /**
  * The release split (Task 9): Pages is served from the gh-pages branch, one folder per workflow (scripts/pages-branch.mjs).
  * A job that pushes the branch is one of PAGES_PUSHERS, commits only its own folders, holds the `pages` concurrency
- * group (pushes never overlap, so each is a fast-forward), asks for contents: write and nothing else, enters no
- * environment but desktop-release (the key's protected, main-only one), clones the branch into $RUNNER_TEMP/pages and pushes it with exactly PAGES_PUSH (never --force), the
- * token reaching git only through the credential helper of PAGES_GIT_ENV, then checks the live site. No workflow
- * deploys a Pages artifact any more.
+ * group (pushes never overlap, so each is a fast-forward), asks for contents: read and nothing else (never contents:
+ * write: only the deploy key updates the branch), enters no environment but desktop-release (the protected, main-only
+ * one that holds the deploy key), clones the branch into $RUNNER_TEMP/pages with the read token's credential helper
+ * (PAGES_GIT_ENV), pushes it with exactly PAGES_PUSH in the step PAGES_PUSH_STEP (SSH, the deploy key, pinned host
+ * keys, never --force) whose env is exactly PAGES_PUSH_ENV, then checks the live site. No workflow deploys a Pages
+ * artifact any more. Across every workflow: GH_PAGES_DEPLOY_KEY is named only in those push steps, never beside a
+ * DESKTOP_METADATA_KEY_* secret; no step switches off SSH host-key checking or runs ssh-keyscan; and the pinned
+ * known_hosts file holds exactly github.com's published keys.
  */
 
 export function checkPagesPushes(root) {
@@ -2327,12 +2362,12 @@ export function checkPagesPushes(root) {
       const owned = PAGES_PUSHERS[`${file}:${name}`];
       if (!owned) { fail(`pushes or commits gh-pages, but no gh-pages folder is its (${Object.keys(PAGES_PUSHERS).join(', ')} are the only ones)`); continue; }
       if (!drSame(job?.concurrency, PAGES_CONCURRENCY)) fail('pushes gh-pages outside the pages concurrency group (concurrency: { group: pages, cancel-in-progress: false })');
-      if (!drSame(job?.permissions, { contents: 'write' })) fail('pushes gh-pages; its permissions must be exactly {"contents":"write"}');
+      if (!drSame(job?.permissions, { contents: 'read' })) fail('pushes gh-pages; its permissions must be exactly {"contents":"read"} (only the deploy key updates gh-pages, never contents: write)');
       if (job?.environment !== PAGES_ENVIRONMENT) fail(`pushes gh-pages outside environment: ${PAGES_ENVIRONMENT} (the protected main-only environment every gh-pages push runs in)`);
       if (!drSame(folders, [...owned].sort())) fail(`commits ${folders.join(', ') || 'no folder'}; it owns exactly ${owned.join(', ')}`);
       const push = pushes.length === 1 ? steps.indexOf(pushes[0]) : -1;
-      if (push < 0 || pushes[0].run !== PAGES_PUSH || !drSame(pushes[0].env, PAGES_GIT_ENV) || pushes[0]['working-directory'] !== PAGES_PUSH_DIR) {
-        fail(`must push once, exactly \`${PAGES_PUSH}\` (never --force) in ${PAGES_PUSH_DIR}, with env ${JSON.stringify(PAGES_GIT_ENV)}`);
+      if (push < 0 || pushes[0].run !== PAGES_PUSH || pushes[0].name !== PAGES_PUSH_STEP || !drSame(pushes[0].env, PAGES_PUSH_ENV) || pushes[0]['working-directory'] !== PAGES_PUSH_DIR) {
+        fail(`must push once, in the step "${PAGES_PUSH_STEP}", exactly PAGES_PUSH (\`${PAGES_PUSH_TARGET}\` with the deploy key, never --force) in ${PAGES_PUSH_DIR}, with env ${JSON.stringify(PAGES_PUSH_ENV)}`);
       }
       const clone = steps.findIndex((s) => s?.run === PAGES_CLONE && drSame(s?.env, PAGES_GIT_ENV));
       const commit = steps.findIndex((s) => /pages-branch\.mjs commit /.test(String(s?.run ?? '')));
@@ -2340,6 +2375,40 @@ export function checkPagesPushes(root) {
       if (!(clone >= 0 && commit > clone && push > commit && verify > push)) fail(`must clone gh-pages (\`${PAGES_CLONE}\`), commit its folder, push, then verify the live site, in that order`);
     }
   }
+  return [...problems, ...checkDeployKey(root)];
+}
+
+/** Where a workflow names GH_PAGES_DEPLOY_KEY or switches off SSH host-key checks; and the pinned known_hosts file. */
+export function checkDeployKey(root) {
+  const problems = [];
+  const dir = join(root, '.github', 'workflows');
+  let files = [];
+  try { files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { return problems; }
+  const named = (value) => new RegExp(PAGES_DEPLOY_KEY).test(JSON.stringify(value ?? {}));
+  for (const file of files) {
+    let text, doc;
+    try { text = readFileSync(join(dir, file), 'utf8'); doc = yaml.load(text); } catch { continue; /* its own check reports invalid YAML */ }
+    text.split('\n').forEach((line, i) => {
+      if (SSH_TRUST_ON_FIRST_USE.test(line)) problems.push(`${file}:${i + 1}: switches off SSH host-key checking or scans host keys at run time; github.com's keys are pinned in ${GITHUB_KNOWN_HOSTS_FILE}`);
+    });
+    if (named({ ...doc, jobs: undefined })) problems.push(`${file}: names ${PAGES_DEPLOY_KEY} at workflow level; only the gh-pages push steps may`);
+    for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
+      const { steps = [], ...jobKeys } = job ?? {};
+      if (named(jobKeys)) problems.push(`${file}: job "${name}" names ${PAGES_DEPLOY_KEY} at job level; only its gh-pages push step may`);
+      for (const step of Array.isArray(steps) ? steps : []) {
+        if (!named(step)) continue;
+        const label = step?.name ?? step?.uses ?? String(step?.run ?? '').split('\n')[0];
+        const pusher = Object.hasOwn(PAGES_PUSHERS, `${file}:${name}`) && job?.environment === PAGES_ENVIRONMENT;
+        if (!pusher || step?.name !== PAGES_PUSH_STEP || step?.run !== PAGES_PUSH || !drSame(step?.env, PAGES_PUSH_ENV)) {
+          problems.push(`${file}: job "${name}" step "${label}" names ${PAGES_DEPLOY_KEY}; only the gh-pages push steps (${Object.keys(PAGES_PUSHERS).join(', ')}, in environment: ${PAGES_ENVIRONMENT}) may, exactly as PAGES_PUSH`);
+        }
+        if (/DESKTOP_METADATA_KEY/.test(JSON.stringify(step))) problems.push(`${file}: job "${name}" step "${label}" holds ${PAGES_DEPLOY_KEY} beside a DESKTOP_METADATA_KEY secret; the two keys never share a step`);
+      }
+    }
+  }
+  let hosts = null;
+  try { hosts = readFileSync(join(root, GITHUB_KNOWN_HOSTS_FILE), 'utf8'); } catch { /* reported below */ }
+  if (hosts !== GITHUB_KNOWN_HOSTS.join('\n') + '\n') problems.push(`${GITHUB_KNOWN_HOSTS_FILE}: must hold exactly github.com's published SSH host keys (ed25519, ecdsa, rsa), one line each`);
   return problems;
 }
 
@@ -2357,7 +2426,7 @@ export const RELEASES_FEED_JOBS = ['sign', 'pages'];
 export const RELEASES_FEED_SIGN_IF = "(github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')";
 /** The jobs, across every workflow, that may name DESKTOP_METADATA_KEY_A. */
 export const METADATA_KEY_HOLDERS = ['desktop-sign.yml:sign', 'releases-feed.yml:sign'];
-const RELEASES_FEED_PERMISSIONS = { sign: { contents: 'read' }, pages: { contents: 'write' } };
+const RELEASES_FEED_PERMISSIONS = { sign: { contents: 'read' }, pages: { contents: 'read' } };
 const RELEASES_FEED_KEY_STEP = 'Sign the releases feed (the only step with DESKTOP_METADATA_KEY_A)';
 export const RELEASES_FEED_STEP_ENV = {
   sign: {
@@ -2366,7 +2435,7 @@ export const RELEASES_FEED_STEP_ENV = {
   },
   pages: {
     [PAGES_CLONE]: PAGES_GIT_ENV,
-    [PAGES_PUSH]: PAGES_GIT_ENV,
+    [PAGES_PUSH]: PAGES_PUSH_ENV,
     'node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" releases --watch-desktop': { GH_TOKEN: '${{ github.token }}' },
   },
 };
@@ -2385,7 +2454,7 @@ export const RELEASES_FEED_STEPS = {
     `run: ${PAGES_CLONE}`,
     'run: node scripts/desktop-gpui-pages.mjs releases-folder "$RUNNER_TEMP/signed" "$RUNNER_TEMP/pages/releases" "$RUNNER_TEMP/folders/releases"',
     'run: node scripts/pages-branch.mjs commit "$RUNNER_TEMP/pages" releases "$RUNNER_TEMP/folders/releases" "releases re-signed"',
-    `run: ${PAGES_PUSH}`,
+    PAGES_PUSH_TARGET,
     // Also the live desktop feed it does not commit: a desktop-sign feed job cancelled in the pages group is caught here.
     'run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" releases --watch-desktop',
   ],
@@ -2469,8 +2538,10 @@ export function checkReleasesFeedWorkflow(root) {
       for (const [key, value] of Object.entries(env ?? {})) {
         for (const expr of expressions(String(value))) {
           if (!/\bsecrets\b/.test(expr)) continue;
-          if (!(name === 'sign' && step?.name === RELEASES_FEED_KEY_STEP && key === 'DESKTOP_METADATA_KEY_A' && /^\s*secrets\.DESKTOP_METADATA_KEY_A\s*$/.test(expr))) {
-            fail(`job "${name}" step "${label}" names a secret it may not (${key}: \${{${expr}}}); only sign's "${RELEASES_FEED_KEY_STEP}" holds DESKTOP_METADATA_KEY_A`);
+          const signing = name === 'sign' && step?.name === RELEASES_FEED_KEY_STEP && key === 'DESKTOP_METADATA_KEY_A' && /^\s*secrets\.DESKTOP_METADATA_KEY_A\s*$/.test(expr);
+          const pushing = name === 'pages' && step?.name === PAGES_PUSH_STEP && key === PAGES_DEPLOY_KEY && /^\s*secrets\.GH_PAGES_DEPLOY_KEY\s*$/.test(expr);
+          if (!signing && !pushing) {
+            fail(`job "${name}" step "${label}" names a secret it may not (${key}: \${{${expr}}}); only sign's "${RELEASES_FEED_KEY_STEP}" holds DESKTOP_METADATA_KEY_A and pages' "${PAGES_PUSH_STEP}" GH_PAGES_DEPLOY_KEY`);
           }
         }
       }

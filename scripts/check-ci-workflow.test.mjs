@@ -4,13 +4,14 @@ import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, 
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // Every fixture lives under one per-process root that is removed on exit, so test runs never pile up in the temp dir.
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
+import { checkDeployKey, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
 import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
 // A plain step of GOOD's server-scripts job, the anchor tests insert steps before.
@@ -521,7 +522,7 @@ function fixture(body, gated = GATED) {
   writeFileSync(join(dir, '.github', 'workflows', 'server-release.yml'), REAL_RELEASE);
   // ... and the other workflows the CLI checks.
   releaseRoots.push(dir);
-  for (const file of RELEASE_FILES.filter(path => !path.startsWith('.github/') || /ci-rerun-starved\.yml$|desktop-gpui\.yml$|desktop-(?:release|sign)\.yml$|releases-feed\.yml$/.test(path))) {
+  for (const file of RELEASE_FILES.filter(path => !path.startsWith('.github/') || /ci-rerun-starved\.yml$|desktop-gpui\.yml$|desktop-(?:release|sign)\.yml$|releases-feed\.yml$|github-known-hosts$/.test(path))) {
     mkdirSync(dirname(join(dir, file)), { recursive: true });
     writeFileSync(join(dir, file), readFileSync(join(REPO_ROOT, file), 'utf8'));
   }
@@ -1747,6 +1748,7 @@ const yaml = createRequire(import.meta.url)('js-yaml');
 const RELEASE_FILES = [
   ...readdirSync(join(REPO_ROOT, '.github', 'workflows')).map(name => `.github/workflows/${name}`),
   'scripts/ci-apt-install.sh',
+  '.github/github-known-hosts',
 ];
 /** A temporary root holding the real files with `changes` (path -> text => text) applied. */
 const releaseRoots = [];
@@ -2500,7 +2502,9 @@ test('the GPUI sign workflow signs no releases feed and commits a desktop releas
   // Task 9: no Pages artifact, no github-pages environment, no pages or id-token permission.
   assert.doesNotMatch(REAL_GPUI_SIGN, /deploy-pages|upload-pages-artifact|github-pages|pages: write/);
   assertReported(gpuiSignProblems(inJob('feed', '    environment: desktop-release\n', '    environment: github-pages\n')), 'job "feed" must run in environment: desktop-release');
-  assertReported(gpuiSignProblems(inJob('feed', '    permissions:\n      contents: write\n', '    permissions:\n      contents: write\n      pages: write\n      id-token: write\n')), 'job "feed" permissions must be exactly');
+  assertReported(gpuiSignProblems(inJob('feed', '    permissions:\n      contents: read\n', '    permissions:\n      contents: read\n      pages: write\n      id-token: write\n')), 'job "feed" permissions must be exactly');
+  // The deploy key pushes gh-pages: feed never holds contents: write.
+  assertReported(gpuiSignProblems(inJob('feed', '    permissions:\n      contents: read\n', '    permissions:\n      contents: write\n')), 'job "feed" permissions must be exactly');
   assertReported(gpuiSignProblems(inJob('feed', `      - name: Push gh-pages`, '      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1\n      - name: Push gh-pages')), 'deploys a Pages artifact');
   // gpui-alpha/ for every tag (final review I4): dropping its commit, or committing a desktop-v tag's without checking
   // it against the branch's frozen feed, is refused.
@@ -2609,6 +2613,7 @@ function workflowsRoot(edits = {}) {
     writeFileSync(join(root, '.github', 'workflows', file), edited);
   }
   for (const file of Object.keys(edits)) if (!existsSync(join(REPO_ROOT, '.github', 'workflows', file))) writeFileSync(join(root, '.github', 'workflows', file), edits[file](''));
+  writeFileSync(join(root, '.github', 'github-known-hosts'), readFileSync(join(REPO_ROOT, '.github', 'github-known-hosts'), 'utf8'));
   return root;
 }
 const releasesFeedProblems = (edit) => checkReleasesFeedWorkflow(workflowsRoot({ 'releases-feed.yml': edit }));
@@ -2638,13 +2643,16 @@ test('every job that pushes gh-pages is in the pages concurrency group', () => {
     const text = readFileSync(join(REPO_ROOT, '.github', 'workflows', file), 'utf8');
     const parsed = yaml.load(text).jobs[job];
     assert.deepEqual(parsed.concurrency, { group: 'pages', 'cancel-in-progress': false }, file);
-    assert.deepEqual(parsed.permissions, { contents: 'write' }, file);
+    assert.deepEqual(parsed.permissions, { contents: 'read' }, file);
+    // Only the deploy key updates gh-pages: a pushing job holding contents: write is reported.
+    assertReported(pagesProblems({ [file]: inJob(job, '    permissions:\n      contents: read\n', '    permissions:\n      contents: write\n') }), `${file}: job "${job}" pushes gh-pages; its permissions must be exactly {"contents":"read"}`);
     assert.equal(parsed.environment, 'desktop-release', file);
     // Security review: no gh-pages push outside the key's protected environment, or in another one.
     assertReported(pagesProblems({ [file]: inJob(job, '    environment: desktop-release\n', '') }), `${file}: job "${job}" pushes gh-pages outside environment: desktop-release`);
     assertReported(pagesProblems({ [file]: inJob(job, '    environment: desktop-release\n', '    environment: github-pages\n') }), `${file}: job "${job}" pushes gh-pages outside environment: desktop-release`);
     const push = parsed.steps.find((s) => s.run === PAGES_PUSH);
-    assert.deepEqual(push.env, PAGES_GIT_ENV, file);
+    assert.deepEqual(push.env, { GH_PAGES_DEPLOY_KEY: '${{ secrets.GH_PAGES_DEPLOY_KEY }}' }, file);
+    assert.equal(push.name, 'Push gh-pages with the deploy key (a fast-forward, never --force)', file);
     assert.ok(parsed.steps.some((s) => s.run === PAGES_CLONE), file);
     // Another group, none, or a cancelling one: reported.
     for (const to of ['      group: feed\n', '      group: pages-2\n']) {
@@ -2653,10 +2661,20 @@ test('every job that pushes gh-pages is in the pages concurrency group', () => {
     assertReported(pagesProblems({ [file]: inJob(job, '      cancel-in-progress: false\n', '      cancel-in-progress: true\n') }), `${file}: job "${job}" pushes gh-pages outside the pages concurrency group`);
     assertReported(pagesProblems({ [file]: inJob(job, '    concurrency:\n      group: pages\n      cancel-in-progress: false\n', '') }), `${file}: job "${job}" pushes gh-pages outside the pages concurrency group`);
     // Never --force, never a token in the push, always the clone's directory.
-    for (const run of ['git push --force origin HEAD:gh-pages', 'git push origin +HEAD:gh-pages', 'git push -f origin HEAD:gh-pages']) {
-      assertReported(pagesProblems({ [file]: inJob(job, `        run: ${PAGES_PUSH}\n`, `        run: ${run}\n`) }), `${file}: job "${job}" must push once`);
+    const target = '          git push git@github.com:dilla-chat/dilla.git HEAD:gh-pages\n';
+    for (const run of ['git push --force git@github.com:dilla-chat/dilla.git HEAD:gh-pages', 'git push git@github.com:dilla-chat/dilla.git +HEAD:gh-pages', 'git push -f git@github.com:dilla-chat/dilla.git HEAD:gh-pages', 'git push origin HEAD:gh-pages']) {
+      assertReported(pagesProblems({ [file]: inJob(job, target, `          ${run}\n`) }), `${file}: job "${job}" must push once`);
     }
-    assertReported(pagesProblems({ [file]: inJob(job, '          GIT_CONFIG_COUNT: \'1\'\n          GIT_CONFIG_KEY_0: credential.helper\n          GIT_CONFIG_VALUE_0: \'!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f\'\n        run: git push', '        run: git push') }), `${file}: job "${job}" must push once`);
+    // The old token push, or the token beside the key, is reported.
+    assertReported(pagesProblems({ [file]: inJob(job, '          GH_PAGES_DEPLOY_KEY: ${{ secrets.GH_PAGES_DEPLOY_KEY }}\n', '          GH_PAGES_DEPLOY_KEY: ${{ secrets.GH_PAGES_DEPLOY_KEY }}\n          GH_TOKEN: ${{ github.token }}\n') }), `${file}: job "${job}" must push once`);
+    // The key's file: umask 077 under $RUNNER_TEMP, removed when the step ends, pinned host keys.
+    for (const line of ['          umask 077\n', '          trap \'rm -f "$key"\' EXIT\n', '          set +x\n']) {
+      assertReported(pagesProblems({ [file]: inJob(job, line, '') }), `${file}: job "${job}" must push once`);
+    }
+    assertReported(pagesProblems({ [file]: inJob(job, '          key="$RUNNER_TEMP/gh-pages-deploy-key"\n', '          key="$HOME/.ssh/id_ed25519"\n') }), `${file}: job "${job}" must push once`);
+    assertReported(pagesProblems({ [file]: inJob(job, ' -o StrictHostKeyChecking=yes', ' -o StrictHostKeyChecking=no') }), 'switches off SSH host-key checking');
+    assertReported(pagesProblems({ [file]: inJob(job, ' -o StrictHostKeyChecking=yes', ' -o StrictHostKeyChecking=accept-new') }), 'switches off SSH host-key checking');
+    assertReported(pagesProblems({ [file]: inJob(job, '          umask 077\n', '          umask 077\n          ssh-keyscan github.com >> "$RUNNER_TEMP/hosts"\n') }), 'scans host keys at run time');
   }
   // A job in another workflow that pushes gh-pages, even in the group, owns no folder.
   const rogue = (t) => t.replace('\n  sign:\n', '\n  rogue:\n    runs-on: ubuntu-24.04\n    concurrency:\n      group: pages\n      cancel-in-progress: false\n    permissions:\n      contents: write\n    steps:\n      - run: git push origin HEAD:gh-pages\n  sign:\n');
@@ -2701,7 +2719,8 @@ test('releases-feed signs on either product\'s release and nothing else holds th
   assertReported(releasesFeedProblems(inFeedJob('pages', '      - name: Commit releases/\n', '      - name: Commit releases/\n        env:\n          DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_A }}\n')), 'names a secret it may not');
   assertReported(releasesFeedProblems(inFeedJob('pages', '      - name: Commit releases/\n', '      - name: Commit releases/\n        env:\n          DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_A }}\n')), 'DESKTOP_METADATA_KEY_A must be named only in desktop-sign.yml:sign and releases-feed.yml:sign');
   assertReported(releasesFeedProblems(inFeedJob('sign', '    permissions:\n      contents: read\n', '    permissions:\n      contents: write\n')), 'job "sign" permissions must be exactly');
-  assertReported(releasesFeedProblems(inFeedJob('pages', '    permissions:\n      contents: write\n', '    permissions:\n      contents: write\n      actions: write\n')), 'job "pages" permissions must be exactly');
+  assertReported(releasesFeedProblems(inFeedJob('pages', '    permissions:\n      contents: read\n', '    permissions:\n      contents: read\n      actions: write\n')), 'job "pages" permissions must be exactly');
+  assertReported(releasesFeedProblems(inFeedJob('pages', '    permissions:\n      contents: read\n', '    permissions:\n      contents: write\n')), 'job "pages" permissions must be exactly');
   assertReported(releasesFeedProblems((t) => t.replace('permissions: {}\n', 'permissions:\n  contents: read\n')), 'workflow permissions must be exactly {}');
   assertReported(releasesFeedProblems(inFeedJob('pages', '    environment: desktop-release\n', '')), 'job "pages" must run in environment: desktop-release');
   // Nothing else holds the key: not the server release, not desktop-release.yml, not another desktop-sign job.
@@ -2891,4 +2910,52 @@ test('the media shard runs the e2e media suite and the AV1 fail-closed spec, wit
     const problems = gpuiProblems((t) => t.replace(new RegExp(`\\n {10}[^\\n]*${dropped.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), ''));
     assert.ok(problems.some((p) => p.includes('the mediaE2e step')), `${dropped}: ${problems.join('|')}`);
   }
+});
+
+// Jonas, 2026-12-09: gh-pages is locked to a write deploy key, held only by the two push steps.
+test('only the gh-pages push steps name the deploy key, never beside the metadata key, and the host keys are pinned', () => {
+  assert.deepEqual(checkDeployKey(REPO_ROOT), []);
+  const KEY = '${{ secrets.GH_PAGES_DEPLOY_KEY }}';
+  // Another step of a pushing job, another job, job level, workflow level, another workflow: each is reported.
+  assertReported(pagesProblems({ 'desktop-sign.yml': inJob('feed', '      - name: Commit desktop/ and gpui-alpha/\n', `      - name: Commit desktop/ and gpui-alpha/\n        env:\n          GH_PAGES_DEPLOY_KEY: ${KEY}\n`) }), 'desktop-sign.yml: job "feed" step "Commit desktop/ and gpui-alpha/" names GH_PAGES_DEPLOY_KEY');
+  assertReported(pagesProblems({ 'desktop-sign.yml': inJob('publish', '      - name: First attempt only\n', `      - name: First attempt only\n        env:\n          GH_PAGES_DEPLOY_KEY: ${KEY}\n`) }), 'desktop-sign.yml: job "publish" step "First attempt only" names GH_PAGES_DEPLOY_KEY');
+  assertReported(pagesProblems({ 'releases-feed.yml': inFeedJob('pages', '    environment: desktop-release\n', `    environment: desktop-release\n    env:\n      GH_PAGES_DEPLOY_KEY: ${KEY}\n`) }), 'releases-feed.yml: job "pages" names GH_PAGES_DEPLOY_KEY at job level');
+  assertReported(pagesProblems({ 'releases-feed.yml': (t) => t.replace('permissions: {}\njobs:', `permissions: {}\nenv:\n  K: ${KEY}\njobs:`) }), 'releases-feed.yml: names GH_PAGES_DEPLOY_KEY at workflow level');
+  assertReported(pagesProblems({ 'server-release.yml': (t) => t.replace('\njobs:\n', `\njobs:\n  leak:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo hi\n        env:\n          K: ${KEY}\n`) }), 'server-release.yml: job "leak" step "echo hi" names GH_PAGES_DEPLOY_KEY');
+  // The push step outside desktop-release is reported here too.
+  assertReported(pagesProblems({ 'releases-feed.yml': inFeedJob('pages', '    environment: desktop-release\n', '') }), 'releases-feed.yml: job "pages" step "Push gh-pages with the deploy key (a fast-forward, never --force)" names GH_PAGES_DEPLOY_KEY');
+  // Never in the same step as the metadata key.
+  assertReported(pagesProblems({ 'desktop-sign.yml': inJob('sign', '          DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_A }}\n', `          DESKTOP_METADATA_KEY_A: \${{ secrets.DESKTOP_METADATA_KEY_A }}\n          GH_PAGES_DEPLOY_KEY: ${KEY}\n`) }), 'beside a DESKTOP_METADATA_KEY secret');
+  assertReported(gpuiSignProblems(inJob('feed', '          GH_PAGES_DEPLOY_KEY: ${{ secrets.GH_PAGES_DEPLOY_KEY }}\n', '          GH_PAGES_DEPLOY_KEY: ${{ secrets.GH_PAGES_DEPLOY_KEY }}\n          DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_A }}\n')), 'names a secret it may not');
+  assertReported(releasesFeedProblems(inFeedJob('pages', '          GH_PAGES_DEPLOY_KEY: ${{ secrets.GH_PAGES_DEPLOY_KEY }}\n', '          GH_PAGES_DEPLOY_KEY: ${{ secrets.GH_PAGES_DEPLOY_KEY }}\n          DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_A }}\n')), 'names a secret it may not');
+  // The sign jobs' own checks refuse the deploy key in the signing step.
+  assertReported(gpuiSignProblems(inJob('sign', '          DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_A }}\n', '          DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_A }}\n          GH_PAGES_DEPLOY_KEY: ${{ secrets.GH_PAGES_DEPLOY_KEY }}\n')), 'names a secret it may not');
+  // Anywhere in any workflow: no host-key checks switched off, no run-time key scan.
+  for (const run of ['ssh-keyscan github.com', 'ssh -o StrictHostKeyChecking=no git@github.com', 'ssh -o "StrictHostKeyChecking no" x']) {
+    assertReported(pagesProblems({ 'server-release.yml': (t) => t.replace('\njobs:\n', `\njobs:\n  scan:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: ${run}\n`) }), 'server-release.yml:');
+  }
+  // The pinned known_hosts: github.com's published keys, nothing else.
+  const root = workflowsRoot();
+  writeFileSync(join(root, '.github', 'github-known-hosts'), 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA\n');
+  assertReported(checkDeployKey(root), '.github/github-known-hosts: must hold exactly');
+  rmSync(join(root, '.github', 'github-known-hosts'));
+  assertReported(checkDeployKey(root), '.github/github-known-hosts: must hold exactly');
+});
+
+test('the pinned github.com host keys have GitHub\'s published SHA256 fingerprints', () => {
+  // https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
+  const published = {
+    'ssh-ed25519': 'SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU',
+    'ecdsa-sha2-nistp256': 'SHA256:p2QAMXNIC1TJYWeIOttrVc98/R1BUFWu3/LiyKgUfQM',
+    'ssh-rsa': 'SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s',
+  };
+  const lines = readFileSync(join(REPO_ROOT, '.github', 'github-known-hosts'), 'utf8').trimEnd().split('\n');
+  assert.deepEqual(lines, GITHUB_KNOWN_HOSTS);
+  const seen = {};
+  for (const line of lines) {
+    const [host, type, blob] = line.split(' ');
+    assert.equal(host, 'github.com');
+    seen[type] = 'SHA256:' + createHash('sha256').update(Buffer.from(blob, 'base64')).digest('base64').replace(/=+$/, '');
+  }
+  assert.deepEqual(seen, published);
 });
