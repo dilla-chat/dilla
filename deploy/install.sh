@@ -27,7 +27,7 @@
 # directory with stubs for useradd, chown, systemctl and runuser.
 set -eu
 
-# The release this copy installs by default. release.yml rewrites this exact
+# The release this copy installs by default. server-release.yml rewrites this exact
 # line to the tag it publishes; leave it empty in git.
 DILLA_RELEASE_TAG=""
 

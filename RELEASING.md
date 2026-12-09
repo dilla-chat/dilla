@@ -51,7 +51,9 @@ What the GitHub release shows:
 
 ### Cut a release
 
-1. Write `docs/releases/server/<version>.md` (with its `Wire:` line) and merge the pull request.
+1. Write `docs/releases/server/<version>.md` (with its `Wire:` line) and merge the pull request. A server tag
+   without its notes file still releases, but with only the generated change table and GitHub's list of changes, and
+   a published release cannot be edited: write the notes first.
 2. Tag the merge commit and push the tag, once:
 
    ```sh

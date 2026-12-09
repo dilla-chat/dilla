@@ -1071,9 +1071,9 @@ expect_refusal "a downloaded core is checked even when the binary is local" "che
 
 # I1: no "latest". An unstamped copy (the one in git) needs --version or --release-url.
 if [ "$(grep -c '^DILLA_RELEASE_TAG=""$' "$INSTALL")" = 1 ]; then
-	pass "install.sh carries exactly one DILLA_RELEASE_TAG placeholder for release.yml to stamp"
+	pass "install.sh carries exactly one DILLA_RELEASE_TAG placeholder for server-release.yml to stamp"
 else
-	fail "install.sh carries exactly one DILLA_RELEASE_TAG placeholder for release.yml to stamp"
+	fail "install.sh carries exactly one DILLA_RELEASE_TAG placeholder for server-release.yml to stamp"
 fi
 run $PUBLIC_ARGS
 expect_refusal "an unstamped install.sh without --version or --release-url is refused" "--version"

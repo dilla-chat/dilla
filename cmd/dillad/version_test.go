@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// release.yml stamps the tag (without its leading v) into dillad at link time:
+// server-release.yml stamps the tag (without its leading v) into dillad at link time:
 // -ldflags "-X main.Version=<version>". The linker sets only a package-level
 // string variable and silently ignores a constant, so this builds dillad the way
 // the release does and runs its version verb. Every other build, server.yml's

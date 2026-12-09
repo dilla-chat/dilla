@@ -15,7 +15,7 @@ import (
 )
 
 // Version is the release's tag without its leading v or server-v (releasefeed.ServerTag
-// maps it back), stamped at link time by release.yml
+// maps it back), stamped at link time by server-release.yml
 // (-ldflags "-X main.Version=<version>"). Every other build, server.yml's
 // included, keeps 0.0.0-dev. It is a variable because the linker sets only a
 // package-level string variable; it ignores a constant without a word.

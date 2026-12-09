@@ -329,15 +329,13 @@ what the client still does not do.
   uninstall). A second launch hands the link to the running app and exits. An AppImage registers it only through an
   integration tool such as AppImageLauncher or appimaged; the tar.gz does not register it. Passing the link on the
   command line works everywhere.
-- **Updater and packaging:** from the first signed alpha on, the app checks its signed update feed (published with each
-  release on the project's GitHub Pages site; alpha.28 and later read the current feed, and alpha.28 is the last
-  release the older feed points to, so an older alpha updates to alpha.28 first) at start, every 6
+- **Updater and packaging:** from the first signed alpha on, the app checks its signed update feed at start, every 6
   hours and on the tray's "Check for updates". An AppImage, the macOS app in a folder you can write to and the Windows
   per-user install download the update, check it (the feed's signature, the file's size and SHA-512, and on macOS the
   Developer ID signature) and offer "Restart to update"; the restart asks first when a call or unsent text would be
   lost. A deb, rpm, AUR or tar.gz install only says that a new version is available: update it with your package
   manager or from the release page. An alpha before the first signed one does not check: download the next alpha by
-  hand. Linux has an AppImage, a tar.gz, a deb, an rpm and an AUR recipe (a release file, not on the AUR).
+  hand. From alpha.28 on, Dilla gets its updates from the new feed. Older versions update to alpha.28 first. Linux has an AppImage, a tar.gz, a deb, an rpm and an AUR recipe (a release file, not on the AUR).
 - **Screen capture and camera:** sharing a screen or a window works. Share opens the share panel above the Share button
   (quality and frame rate); Go live opens Dilla's picker with a thumbnail of every screen and window. On KDE Plasma
   (Wayland) the picker is Dilla's own too: Plasma 6.8 or newer needs nothing, and Plasma 6.0 to 6.7 needs the deb, rpm

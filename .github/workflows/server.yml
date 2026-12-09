@@ -86,7 +86,7 @@ jobs:
       # The CI and release scripts' own tests (the checker above, the release gates, the area table, ci:local).
       - run: npm run test:ci-check
 
-  # The scripts release.yml ships (deploy/install.sh, deploy/install-bot.sh) and the Bot operation drift guard, with
+  # The scripts server-release.yml ships (deploy/install.sh, deploy/install-bot.sh) and the Bot operation drift guard, with
   # their tests, so a server release is cut only from a commit whose installers passed here; beside them the generated
   # desktop-auth bundle and profile-text tables, each against its sources. deploy/** is server, scripts/**
   # forces everything: a server or shared change runs it, a desktop-only change does not.
