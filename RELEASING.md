@@ -164,7 +164,10 @@ A desktop release has no server change, so no server upgrade follows it.
 | `GH_PAGES_DEPLOY_KEY` | `desktop-release` environment | "desktop sign", job `feed`, and "releases feed", job `pages`: "Push gh-pages with the deploy key" |
 
 The jobs that sign, and the two that push to the Pages branch, enter `environment: desktop-release`, whose deployment
-policy admits `main` only. `GH_PAGES_DEPLOY_KEY` is never in the same step as `DESKTOP_METADATA_KEY_A`. The signing key and the key `dillad` pins (`clients/desktop/release-trust.json`) never
+policy admits `main` only. `GH_PAGES_DEPLOY_KEY` is never in the same step as `DESKTOP_METADATA_KEY_A`. Planned,
+not done yet (Jonas's decision, pending): the `CSC_*` and `APPLE_API_*` secrets move from the repository into the
+`desktop-release` environment too, so no job outside it can read them; `build-mac` already runs there, so the move
+needs no workflow change. The signing key and the key `dillad` pins (`clients/desktop/release-trust.json`) never
 change. `scripts/check-ci-workflow.mjs` fails if a secret appears anywhere else, or if a tag workflow names a secret,
 enters an environment or publishes. Windows is unsigned for the alpha; `scripts/desktop-gpui-package-win.ps1` has a
 disabled `signtool` hook for later.
@@ -316,8 +319,10 @@ Cut the old key off first, then make a new one, then look at what it may have pu
      be a workflow's (`github-actions[bot]`, a `desktop:`, `gpui-alpha:` or `releases re-signed` message) or a hand
      fix you know of. Check the served feeds as in "Cut a release", step 6, and the releases feed with
      `node scripts/releases-feed.mjs verify`;
-   - every other ref: `git ls-remote origin` and compare branches and tags with what you expect; a deploy key could
-     have pushed any branch, and any tag that no tag ruleset covers;
+   - every other ref: `git ls-remote origin` and compare branches and tags with what you expect. The rulesets
+     "branches: only people create and update" and "tags: only admins create" should have refused the key everywhere
+     but `gh-pages`; check that both were active the whole time (`gh api repos/dilla-chat/dilla/rulesets`), and treat
+     any branch or tag you do not recognise as the key's;
    - tags: `gh api repos/dilla-chat/dilla/tags --paginate --jq '.[].name'`, and for each release tag since the leak,
      that its commit is on `main` and was tagged by you;
    - release assets: for each release published since the leak, `gh release download <tag> --dir check` and
@@ -494,3 +499,18 @@ plan's Task 11 and its Task 9 landing steps. Do them all before the first releas
 
    Read it back: the bypass list must be exactly one actor, `{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}`,
    the repository admin role. If it shows anything else, fix the ruleset before the next release.
+8. A write deploy key can also push any **branch**, and a branch's own workflow files run on its push with the
+   repository-level secrets. So every branch but `main` (its own protection) and `gh-pages` (above) gets the ruleset
+   "branches: only people create and update": the rules `creation` and `update`, bypassed only by the repository
+   roles maintain (2), write (4) and admin (5). People with write access push branches as before; a deploy key, or any
+   other actor without one of those roles, cannot:
+
+   ```sh
+   id=$(printf '%s' '{"name":"branches: only people create and update","target":"branch","enforcement":"active","conditions":{"ref_name":{"include":["~ALL"],"exclude":["refs/heads/main","refs/heads/gh-pages"]}},"rules":[{"type":"creation"},{"type":"update"}],"bypass_actors":[{"actor_id":2,"actor_type":"RepositoryRole","bypass_mode":"always"},{"actor_id":4,"actor_type":"RepositoryRole","bypass_mode":"always"},{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}]}' | gh api -X POST repos/dilla-chat/dilla/rulesets --input - --jq .id)
+   gh api "repos/dilla-chat/dilla/rulesets/$id" --jq '[.bypass_actors[] | {actor_id, actor_type, bypass_mode}]'
+   ```
+
+   Read it back: the bypass list must be exactly the three actors `{"actor_id":2,...}`, `{"actor_id":4,...}` and
+   `{"actor_id":5,...}`, each `"actor_type":"RepositoryRole","bypass_mode":"always"`. No bot or workflow pushes a branch
+   today; a future one that does (a GitHub App, a bot account) needs its own bypass entry here, and must not be a deploy
+   key.
