@@ -321,15 +321,12 @@ impl Worker {
         let on_lost = Box::new(move || {
             let _ = ctl.send(Ctl::Lost(generation));
         });
-        // The stream's life starts before the open: a loss, or a clock move, can come as soon as the stream runs, which
-        // is before the open returns.
-        let opened_at = self.host.now();
         let opened = self.host.open_output(device, source, on_lost);
         self.playing.store(opened.is_ok(), Ordering::Release);
         let stream = self.stream.insert(opened?);
         // The echo canceller reads this device's latency from now on, before the open (or the switch) returns.
         self.apm.set_render_latency_ms(stream.latency_ms());
-        self.opened_at = opened_at;
+        self.opened_at = self.host.now();
         Ok(())
     }
 

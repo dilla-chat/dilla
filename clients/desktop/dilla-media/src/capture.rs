@@ -141,11 +141,8 @@ impl Worker {
         let on_lost = Box::new(move || {
             let _ = tx.send(Msg::Lost(generation));
         });
-        // The stream's life starts before the open: a loss, or a clock move, can come as soon as the stream runs, which
-        // is before the open returns.
-        let opened_at = self.config.host.now();
         self.stream = Some(self.config.host.open_input(device, sink, on_lost)?);
-        self.opened_at = opened_at;
+        self.opened_at = self.config.host.now();
         self.ring = ring;
         Ok(())
     }
