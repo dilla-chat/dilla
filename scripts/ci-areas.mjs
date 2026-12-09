@@ -14,8 +14,9 @@ import { fileURLToPath } from 'node:url';
  * - server: the Go server (internal/, cmd/, deploy/), and the two desktop files Go tests read.
  * - shared: what both products build from: core/, testkit/, protocol/, the Cargo and npm manifests, the protocol vectors.
  * - desktop: the GPUI desktop client (clients/desktop/), packages/media and the e2e media suite.
- * - server-contract: the wire-facing server packages; a change there runs the desktop client's integration shard
- *   against the real server (gpuiLinuxShards).
+ * - server-contract: everything the test host (cmd/dilla-testhost) builds from: every Go package under internal/ and
+ *   the module files. A change there runs the desktop client's integration shard against the real server
+ *   (gpuiLinuxShards), never the macOS or Windows jobs.
  * - text: the profile-text tables: the generator, the tables and the rule, which the server-scripts step that
  *   regenerates them against unicode.org runs for.
  * `code` is true when anything other than docs changed. Docs-only changes (every file under docs/ or a *.md at any
@@ -51,12 +52,11 @@ export const PATH_RULES = [
   { areas: ['server'], patterns: ['internal/**', 'cmd/**', 'go.mod', 'go.sum', 'sqlc*', 'deploy/**', '.golangci.yml', 'third_party/**'] },
   { areas: ['shared'], patterns: ['core/**', 'testkit/**', 'protocol/**', 'Cargo.*', 'rust-toolchain.toml', 'deny.toml', '.cargo/**', 'package.json', 'package-lock.json', '.nvmrc', 'packages/protocol-vectors/**'] },
   { areas: ['desktop'], patterns: ['clients/desktop/**', 'packages/media/**', 'e2e/**', 'experiments/**'] },
-  // The server's wire-facing packages: cmd/dilla-testhost links all of them, and dilla-client's real-server suites run against it.
-  { areas: ['server-contract'], patterns: [
-    'internal/api/**', 'internal/auth/**', 'internal/gateway/**', 'internal/ds/**', 'internal/sfu/**', 'internal/cborx/**', 'internal/bot/protocol/**',
-    'internal/mlswasi/**', 'internal/desktopauth/**', 'internal/dillad/**', 'internal/server/**', 'internal/releasefeed/**', 'internal/desktopdownload/**',
-    'cmd/dilla-testhost/**', 'cmd/dilla-tlsproxy/**',
-  ] },
+  // What cmd/dilla-testhost builds from, which dilla-client's real-server suites run against. `go list -deps
+  // ./cmd/dilla-testhost` reaches far beyond the wire-facing packages (internal/store, internal/web, internal/bot/...,
+  // internal/ops, internal/obs and more) and no other cmd/ package, so every Go package under internal/ counts (fix
+  // round 1, ruling T4-a): a store migration that breaks the suites runs the client shard. Other cmd/ binaries stay server-only.
+  { areas: ['server-contract'], patterns: ['internal/**', 'cmd/dilla-testhost/**', 'go.mod', 'go.sum'] },
   // The generator, the tables it writes and the Go rule that reads them: `server-scripts`' "profile-text tables are current" step.
   { areas: ['text'], patterns: ['internal/auth/profile_tables.go', 'internal/auth/profile_text.go', 'internal/auth/testdata/rgi-zwj-sequences.txt'] },
   // Go tests read these two desktop files (internal/web/downloads_test.go: the brand tray icon; internal/api/invites_test.go: the tokens).

@@ -7,9 +7,11 @@ run-name: desktop-gpui [${{ github.event_name == 'schedule' && 'nightly' || gith
 # runs on every main push and in nightly and release, never in a pull request.
 # Area gating: the workflow triggers on every pull request and main push, so its one check, desktop-gpui-ok, always reports.
 # The changes job (scripts/ci-areas.mjs) narrows a pull request: gpui and the two package jobs run when the desktop area
-# changed (shared forces it), and gpui-linux runs the shards gpuiLinuxShards names (a server-contract change runs only the
-# client shard; a docs-only or server-only change runs none). Pushes, the nightly and the release tier turn every area on.
-# A main push that a green pull-request run already proved (same-tree) skips the rest but still runs the Bot shard.
+# changed (shared forces it), and gpui-linux runs the shards gpuiLinuxShards names: a Go change the test host builds from
+# (internal/, cmd/dilla-testhost, go.mod) runs only the client shard; a docs-only change, or one to deploy/ or another cmd/
+# binary, runs none. Pushes, the nightly and the release tier turn every area on.
+# A main push that a green pull-request run already proved (same-tree) skips the rest but still runs the Bot shard. That
+# shard shares the pr concurrency group of main, so the next main push can cancel it; the release tier runs Bot again.
 on:
   push:
     branches: [main]
@@ -317,6 +319,7 @@ jobs:
     name: gpui-linux-x64-${{ matrix.shard }}
     needs: [changes, same-tree]
     # A main push that same-tree skips still runs (the Bot shard alone, below); a pull request with no shard to run skips.
+    # If changes failed, linux_shards is empty: this job runs, errors on fromJSON(''), and desktop-gpui-ok goes red.
     if: ${{ !cancelled() && needs.changes.outputs.linux_shards != '[]' && (needs.same-tree.outputs.skip != 'true' || github.event_name == 'push') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90

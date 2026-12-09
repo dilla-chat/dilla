@@ -71,10 +71,18 @@ test('a desktop-only PR runs no server job', () => {
   }
 });
 
-test('a server-only PR runs no desktop job, and a wire-facing one only the Linux integration shard', () => {
+test('a Go server PR runs no desktop build, only the Linux integration shard', () => {
+  // The test host builds from every package under internal/ (go list -deps ./cmd/dilla-testhost), the store included.
   const store = areasFor(['internal/store/sqlite/messages.go']);
   assert.deepEqual(ranJobs('desktop-gpui', store), []);
-  assert.deepEqual(gpuiLinuxShards('pull_request', store), []);
+  assert.deepEqual(gpuiLinuxShards('pull_request', store), ['client']);
+  for (const file of ['internal/web/downloads.go', 'internal/ops/x.go', 'go.mod', 'go.sum', 'cmd/dilla-testhost/main.go']) {
+    assert.equal(areasFor([file])['server-contract'], true, file);
+  }
+  // Another cmd/ binary is not in the test host: server-only, no shard.
+  for (const file of ['cmd/dillad/main.go', 'cmd/dillabot/main.go', 'cmd/dilla-tlsproxy/main.go', 'deploy/install.sh']) {
+    assert.deepEqual(gpuiLinuxShards('pull_request', areasFor([file])), [], file);
+  }
   const api = areasFor(['internal/api/messages.go']);
   assert.deepEqual(ranJobs('desktop-gpui', api), []);
   assert.deepEqual(gpuiLinuxShards('pull_request', api), ['client']);
@@ -332,7 +340,7 @@ test('the CLI writes the Linux shards of the desktop workflow as JSON', () => {
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(readFileSync(out, 'utf8').split('\n').find((line) => line.startsWith('linux_shards=')).slice('linux_shards='.length));
   };
-  assert.deepEqual(shards({ EVENT_NAME: 'pull_request', BASE_SHA: base }), []);
+  assert.deepEqual(shards({ EVENT_NAME: 'pull_request', BASE_SHA: base }), ['client']);
   assert.deepEqual(shards({ EVENT_NAME: 'push', BASE_SHA: '' }), ['client', 'bot', 'desktop', 'media']);
 });
 
@@ -346,7 +354,7 @@ test('the CLI reads the diff against the base: docs-only, then code', () => {
   assert.deepEqual(runCli(dir, { EVENT_NAME: 'pull_request', BASE_SHA: base }), NONE);
   writeFileSync(join(dir, 'internal', 'a.go'), 'package b\n');
   git('commit', '-q', '-a', '-m', 'code');
-  assert.deepEqual(runCli(dir, { EVENT_NAME: 'pull_request', BASE_SHA: base }), out(['server']));
+  assert.deepEqual(runCli(dir, { EVENT_NAME: 'pull_request', BASE_SHA: base }), out(['server', 'server-contract']));
 });
 
 test('the CLI treats moving code into docs/ as a code change', () => {
@@ -354,7 +362,7 @@ test('the CLI treats moving code into docs/ as a code change', () => {
   mkdirSync(join(dir, 'docs'));
   git('mv', 'internal/a.go', 'docs/a.go');
   git('commit', '-q', '-m', 'move');
-  assert.deepEqual(runCli(dir, { EVENT_NAME: 'pull_request', BASE_SHA: base }), out(['server']));
+  assert.deepEqual(runCli(dir, { EVENT_NAME: 'pull_request', BASE_SHA: base }), out(['server', 'server-contract']));
 });
 
 test('the CLI keeps a path with a newline in one piece', () => {

@@ -105,18 +105,23 @@ const newestFirst = (a, b) => b.run_number - a.run_number || b.id - a.id;
 const duration = (ms) => (ms % 60000 === 0 ? `${ms / 60000} min` : `${ms / 1000} s`);
 const runsOf = (result) => (Array.isArray(result?.workflow_runs) ? result.workflow_runs : []);
 
-/** Whether any job of run `r` (every attempt, every page) is named SKIPPED_JOB; `api(path)` is a bound `request`. Throws when the list is incomplete. */
-export async function hasSkippedJob(api, repository, r) {
-  const names = [];
+/** Every job of run `r` (every attempt, every page), as GitHub lists them; `api(path)` is a bound `request`. Throws when the list is incomplete. */
+export async function runJobs(api, repository, r) {
+  const all = [];
   for (let page = 1; ; page++) {
     const result = await api(`/repos/${repository}/actions/runs/${r.id}/jobs?filter=all&per_page=100&page=${page}`);
     const jobs = Array.isArray(result?.jobs) ? result.jobs : null;
     if (!jobs || !Number.isSafeInteger(result.total_count)) throw new Error(`GitHub returned a malformed job list for run ${r.id}`);
-    names.push(...jobs.map((j) => j?.name));
-    if (names.length >= result.total_count) break;
+    all.push(...jobs);
+    if (all.length >= result.total_count) break;
     if (!jobs.length || page >= MAX_JOB_PAGES) throw new Error(`cannot list every job of run ${r.id}`);
   }
-  return names.includes(SKIPPED_JOB);
+  return all;
+}
+
+/** Whether any job of run `r` (every attempt, every page) is named SKIPPED_JOB. Throws when the list is incomplete. */
+export async function hasSkippedJob(api, repository, r) {
+  return (await runJobs(api, repository, r)).some((j) => j?.name === SKIPPED_JOB);
 }
 
 export async function run(env, sha, { fetchImpl = fetch, sleep = (ms) => delay(ms), log = (line) => console.log(line), now = () => Date.now(), pollMs = POLL_MS, boundMs = BOUND_MS, workflow = 'server' } = {}) {
