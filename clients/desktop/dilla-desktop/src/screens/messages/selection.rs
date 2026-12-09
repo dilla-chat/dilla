@@ -873,12 +873,13 @@ fn autoscroll(ui: &Entity<MessageUi>, window: &mut Window, cx: &mut App) {
         g.pane(pane).map(|p| {
             let top = p.scroll.bounds().top();
             // The anchor's row is in the scroll box: clipped by it (the log's rows: no clip of their own), or not drawn
-            // (scrolled out of it; the thread pane's root is always drawn).
+            // (scrolled out of it; the thread pane's root is always drawn). The root's clip ends above the replies' box
+            // (the rule lies between), a reply's below the box's top: no edges to match, so no slack.
             let inside = g
                 .rows
                 .iter()
                 .find(|r| r.pane == pane && r.key == anchor)
-                .is_none_or(|r| r.clip.is_none_or(|c| c.top() >= top - px(0.5)));
+                .is_none_or(|r| r.clip.is_none_or(|c| c.bottom() > top));
             (p.bounds, p.scroll.clone(), inside)
         })
     }) else {
