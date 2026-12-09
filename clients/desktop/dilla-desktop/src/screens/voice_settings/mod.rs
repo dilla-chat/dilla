@@ -59,6 +59,26 @@ pub fn settings_section(
 /// when the generator learns native-only copy (see the task report).
 pub const SPEAKER_LOST: &str = "The speaker was disconnected and no other is available. Nothing is played until one is connected.";
 
+/// Native-only copy: a saved microphone chosen under the old raw-ALSA list, reset once to System default (`AudioNotice::InputReset`).
+pub const INPUT_RESET: &str = "Your saved microphone isn’t available any more, so Dilla uses System default. Choose another in the list above.";
+
+/// Native-only copy: the same for a saved speaker (`AudioNotice::OutputReset`).
+pub const OUTPUT_RESET: &str = "Your saved speaker isn’t available any more, so Dilla uses System default. Choose another in the list above.";
+
+/// Native-only copy: the microphone went away and System default took over (`MediaEvent::DevicesChanged(Side::Input)`,
+/// in a call and in the microphone test).
+pub const MIC_SWITCHED: &str =
+    "Your microphone was disconnected. Dilla switched to System default.";
+
+/// Native-only copy: the same for the speaker (`MediaEvent::DevicesChanged(Side::Output)`).
+pub const SPEAKER_SWITCHED: &str =
+    "Your speaker was disconnected. Dilla switched to System default.";
+
+/// Native-only copy: the speaker the person picked could not be opened, at a call's join or on a pick during the call,
+/// and System default plays instead (`MediaEvent::SpeakerNotOpened`). Nothing was disconnected.
+pub const SPEAKER_NOT_OPENED: &str =
+    "Your speaker could not be opened. Dilla is using System default.";
+
 /// App-wide by design (final review sweep): the audio host is the machine's devices, one per process; it holds no client.
 static HOST: Mutex<Option<Arc<dyn AudioHost>>> = Mutex::new(None);
 

@@ -11,6 +11,7 @@
 use dilla_client::state::AppState;
 use dilla_client::state::DeviceId;
 use dilla_client::state::profile::DeviceEntry;
+use dilla_client::state::voice_prefs::{AudioDevice, AudioDevices};
 use dilla_client::testing::spec::{WorldSpec, derive_id};
 
 /// The docs' native fixtures, drawn as the native app is with no web reference behind them.
@@ -19,6 +20,29 @@ pub const DESKTOP_ONLY: [&str; 3] = [
     "user-settings/devices-sign-out-named",
     "members/profile-card-native",
 ];
+
+/// The fixture whose Voice section lists the machine's microphones and speakers, as a sound server names them.
+const AUDIO_DEVICES: &str = "voice-settings/input-open";
+
+/// The microphones and speakers a Voice section lists in the fixture that has any (the others list none: a shot has no
+/// sound card). The ids are a sound server's; the names are its descriptions.
+pub(super) fn apply_audio(name: &str, state: &mut AppState) {
+    if name != AUDIO_DEVICES {
+        return;
+    }
+    let device = |id: &str, name: &str| AudioDevice {
+        id: id.to_owned(),
+        name: name.to_owned(),
+    };
+    state.voice_prefs.devices = AudioDevices {
+        inputs: vec![
+            device("pulseaudio:a", "USB Headset Pro"),
+            device("pulseaudio:b", "Webcam Digital Stereo (IEC958)"),
+        ],
+        outputs: vec![device("pulseaudio:s", "Built-in Audio Analog Stereo")],
+        fallback: false,
+    };
+}
 
 /// Maps the facet into `state`.
 pub(super) fn apply(name: &str, _world: &WorldSpec, viewer: &str, state: &mut AppState) {

@@ -1476,10 +1476,19 @@ fn offline_client_with(
     rt: tokio::runtime::Runtime,
     conn: Arc<Mutex<rusqlite::Connection>>,
 ) -> (Client, tempfile::TempDir) {
+    let (client, dir, _rx) = offline_client_tapped(rt, conn);
+    (client, dir)
+}
+
+/// [`offline_client_with`], keeping the receiver of what the client publishes (nothing applies it unless a test does).
+fn offline_client_tapped(
+    rt: tokio::runtime::Runtime,
+    conn: Arc<Mutex<rusqlite::Connection>>,
+) -> (Client, tempfile::TempDir, mpsc::UnboundedReceiver<Update>) {
     let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = mpsc::unbounded_channel();
     let inner = {
         let _entered = rt.enter();
-        let (tx, _rx) = mpsc::unbounded_channel();
         let (core, api, engine) = offline_parts_on(conn, tx.clone());
         let (_state_tx, state_rx) = watch::channel(Arc::new(AppState::default()));
         Arc::new(Inner {
@@ -1509,7 +1518,7 @@ fn offline_client_with(
         },
         serial: 0,
     };
-    (client, dir)
+    (client, dir, rx)
 }
 
 /// `waited` reaches the task each of the client's spawns starts inside it, and only that task.
@@ -2107,4 +2116,246 @@ fn a_failed_write_does_not_supersede_a_waiting_record() {
         Some("everything"),
         "the waiting change is recorded"
     );
+}
+
+fn listed(ids: &[&str]) -> Vec<crate::state::voice_prefs::AudioDevice> {
+    ids.iter()
+        .map(|id| crate::state::voice_prefs::AudioDevice {
+            id: (*id).into(),
+            name: "Device".into(),
+        })
+        .collect()
+}
+
+/// Upgrade from a build that listed raw ALSA: a saved `alsa:` microphone resets to System default when the sound server
+/// lists, is persisted, and says so once.
+#[test]
+fn a_foreign_saved_device_resets_once() {
+    use crate::features::voice_prefs::{Setting, VoiceValues};
+    use crate::state::voice_prefs::{AudioDevices, AudioNotice};
+    let (client, _dir, _conn) = client_holding(&[]);
+    let voice = client.voice_prefs();
+    voice
+        .set(Setting::Input(Some("alsa:sysdefault:CARD=CardA".into())))
+        .unwrap();
+    let list = || AudioDevices {
+        inputs: listed(&["pulseaudio:node-a"]),
+        ..AudioDevices::default()
+    };
+    assert_eq!(voice.set_devices(list()), [AudioNotice::InputReset]);
+    assert_eq!(voice.values().input, None);
+    assert_eq!(VoiceValues::read(&client.prefs()).input, None);
+    // Once: the same list again raises nothing.
+    assert!(voice.set_devices(list()).is_empty());
+}
+
+/// A device of the same host that is merely unplugged stays saved, so the choice comes back when it is plugged in.
+#[test]
+fn an_unplugged_device_of_the_same_host_is_kept() {
+    use crate::features::voice_prefs::Setting;
+    use crate::state::voice_prefs::AudioDevices;
+    let (client, _dir, _conn) = client_holding(&[]);
+    let voice = client.voice_prefs();
+    voice
+        .set(Setting::Input(Some("pulseaudio:gone".into())))
+        .unwrap();
+    let raised = voice.set_devices(AudioDevices {
+        inputs: listed(&["pulseaudio:node-a"]),
+        ..AudioDevices::default()
+    });
+    assert!(raised.is_empty());
+    assert_eq!(voice.values().input.as_deref(), Some("pulseaudio:gone"));
+}
+
+/// A failed listing (empty) and a stopgap ALSA list (the sound server is restarting) judge nothing.
+#[test]
+fn an_empty_or_stopgap_list_resets_nothing() {
+    use crate::features::voice_prefs::Setting;
+    use crate::state::voice_prefs::AudioDevices;
+    let (client, _dir, _conn) = client_holding(&[]);
+    let voice = client.voice_prefs();
+    voice
+        .set(Setting::Input(Some("pulseaudio:mic".into())))
+        .unwrap();
+    voice
+        .set(Setting::Output(Some("pulseaudio:spk".into())))
+        .unwrap();
+    assert!(voice.set_devices(AudioDevices::default()).is_empty());
+    let stopgap = AudioDevices {
+        inputs: listed(&["alsa:default"]),
+        outputs: listed(&["alsa:default"]),
+        fallback: true,
+    };
+    assert!(voice.set_devices(stopgap).is_empty());
+    let v = voice.values();
+    assert_eq!(v.input.as_deref(), Some("pulseaudio:mic"));
+    assert_eq!(v.output.as_deref(), Some("pulseaudio:spk"));
+}
+
+/// Final review I2: the Voice section's list judges one way too. Without socket activation the sound server's socket is
+/// gone while it restarts, and the host lists raw ALSA without flagging a stopgap: a saved `pulseaudio:` choice stays,
+/// with no notice, for microphone and speaker alike.
+#[test]
+fn a_saved_sound_server_device_is_kept_against_an_alsa_list() {
+    use crate::features::voice_prefs::Setting;
+    use crate::state::voice_prefs::AudioDevices;
+    let (client, _dir, _conn) = client_holding(&[]);
+    let voice = client.voice_prefs();
+    voice
+        .set(Setting::Input(Some("pulseaudio:mic".into())))
+        .unwrap();
+    voice
+        .set(Setting::Output(Some("pulseaudio:spk".into())))
+        .unwrap();
+    let raised = voice.set_devices(AudioDevices {
+        inputs: listed(&["alsa:default", "alsa:sysdefault:CARD=A"]),
+        outputs: listed(&["alsa:default", "alsa:sysdefault:CARD=A"]),
+        fallback: false,
+    });
+    assert!(raised.is_empty());
+    let v = voice.values();
+    assert_eq!(v.input.as_deref(), Some("pulseaudio:mic"));
+    assert_eq!(v.output.as_deref(), Some("pulseaudio:spk"));
+}
+
+/// The speaker resets on its own list, with its own notice.
+#[test]
+fn a_foreign_saved_speaker_resets_with_its_own_notice() {
+    use crate::features::voice_prefs::Setting;
+    use crate::state::voice_prefs::{AudioDevices, AudioNotice};
+    let (client, _dir, _conn) = client_holding(&[]);
+    let voice = client.voice_prefs();
+    voice
+        .set(Setting::Output(Some("alsa:hw:CARD=B".into())))
+        .unwrap();
+    let raised = voice.set_devices(AudioDevices {
+        inputs: listed(&["pulseaudio:a"]),
+        outputs: listed(&["pulseaudio:b"]),
+        fallback: false,
+    });
+    assert_eq!(raised, [AudioNotice::OutputReset]);
+    assert_eq!(voice.values().output, None);
+}
+
+/// Picking a device through `VoicePrefs::set` answers its reset notice in the client's state, so it does not return when
+/// Settings reopens; the same for a lost speaker and for a device that fell back to System default. Other settings
+/// answer nothing.
+#[test]
+fn picking_a_device_answers_its_notice() {
+    use crate::features::voice_prefs::Setting;
+    use crate::state::voice_prefs::AudioNotice::*;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+    let (client, _dir, mut rx) = offline_client_tapped(rt, conn);
+    let voice = client.voice_prefs();
+    let mut state = AppState::default();
+    let mut apply = |rx: &mut mpsc::UnboundedReceiver<Update>| {
+        while let Ok(update) = rx.try_recv() {
+            if let Update::Apply(f) = update {
+                f(&mut state);
+            }
+        }
+        state.voice_prefs.notices.clone()
+    };
+    for notice in [
+        InputReset,
+        OutputReset,
+        SpeakerLost,
+        MicLost,
+        MicSwitched,
+        SpeakerSwitched,
+    ] {
+        voice.note(notice);
+    }
+    assert_eq!(apply(&mut rx).len(), 6);
+    voice
+        .set(Setting::Input(Some("pulseaudio:a".into())))
+        .unwrap();
+    assert_eq!(
+        apply(&mut rx),
+        [OutputReset, SpeakerLost, MicLost, SpeakerSwitched]
+    );
+    voice.set(Setting::InputVolume(100)).unwrap();
+    assert_eq!(
+        apply(&mut rx),
+        [OutputReset, SpeakerLost, MicLost, SpeakerSwitched]
+    );
+    voice.set(Setting::Output(None)).unwrap();
+    assert_eq!(apply(&mut rx), [MicLost]);
+}
+
+/// The start-up check is one-way: a saved raw-ALSA id resets when the sound server lists, and an ALSA list resets
+/// nothing. At login the server may not be up yet, so an ALSA list (not flagged a stopgap) must not wipe a
+/// `pulseaudio:` choice. It judges by the Voice section's rule (final review I2: one rule for both).
+#[test]
+fn the_startup_check_is_one_way() {
+    use crate::features::voice_prefs::Setting;
+    use crate::state::voice_prefs::{AudioDevices, AudioNotice};
+    let run = |saved: &str, ids: &[&str], fallback: bool| {
+        let (client, _dir, _conn) = client_holding(&[]);
+        let voice = client.voice_prefs();
+        voice.set(Setting::Input(Some(saved.into()))).unwrap();
+        let raised = voice.migrate_devices(&AudioDevices {
+            inputs: listed(ids),
+            fallback,
+            ..AudioDevices::default()
+        });
+        (raised, voice.values().input)
+    };
+    // The migration.
+    assert_eq!(
+        run("alsa:hw:CARD=A", &["pulseaudio:a"], false),
+        (vec![AudioNotice::InputReset], None)
+    );
+    // The server not up yet: ALSA listed, a saved pulseaudio choice stays.
+    assert_eq!(
+        run("pulseaudio:mic", &["alsa:default"], false),
+        (vec![], Some("pulseaudio:mic".into()))
+    );
+    // ALSA against ALSA, a stopgap and an empty list: nothing.
+    assert!(run("alsa:a", &["alsa:b"], false).0.is_empty());
+    assert!(run("alsa:a", &["pulseaudio:a"], true).0.is_empty());
+    assert!(run("alsa:a", &[], false).0.is_empty());
+    // Another host's id against the sound server's list resets, as in the Voice section.
+    assert_eq!(
+        run("coreaudio:x", &["pulseaudio:a"], false),
+        (vec![AudioNotice::InputReset], None)
+    );
+}
+
+#[test]
+fn host_tags_are_whole_and_a_colonless_id_has_none() {
+    use crate::features::voice_prefs::values::host_tag;
+    assert_eq!(host_tag("alsa:hw:CARD=X"), Some("alsa"));
+    assert_eq!(host_tag("builtin"), None);
+}
+
+/// No colon in the saved id resets against a list of tagged ids; a tag that only starts alike does not match; one
+/// shared host among mixed hosts keeps the choice.
+#[test]
+fn saved_ids_are_judged_by_whole_tag_against_mixed_lists() {
+    use crate::features::voice_prefs::Setting;
+    use crate::state::voice_prefs::{AudioDevices, AudioNotice};
+    let judge = |saved: &str, ids: &[&str]| {
+        let (client, _dir, _conn) = client_holding(&[]);
+        let voice = client.voice_prefs();
+        voice.set(Setting::Input(Some(saved.into()))).unwrap();
+        voice.set_devices(AudioDevices {
+            inputs: listed(ids),
+            ..AudioDevices::default()
+        })
+    };
+    assert_eq!(
+        judge("legacy-id", &["pulseaudio:a"]),
+        [AudioNotice::InputReset]
+    );
+    assert_eq!(
+        judge("pulse:a", &["pulseaudio:a"]),
+        [AudioNotice::InputReset]
+    );
+    assert!(judge("alsa:a", &["pulseaudio:a", "alsa:b"]).is_empty());
 }

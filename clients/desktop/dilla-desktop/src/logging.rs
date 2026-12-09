@@ -2,8 +2,9 @@
 //! to a file in the OS's log location, so a Dilla.app launched through `open` (stderr lost) still leaves a trace.
 //!
 //! - Filter: `RUST_LOG` when set (`level`, `target=level`, comma lists; a bare level sets the default, the longest
-//!   matching target prefix wins), else [`DEFAULT_FILTER`]: warn for everything, info for crates named `dilla*`, and
-//!   errors only from libwebrtc's own log (target `libwebrtc`, libwebrtc's `ensure_log_sink`).
+//!   matching target prefix wins), else [`DEFAULT_FILTER`]: warn for everything, info for crates named `dilla*`,
+//!   errors only from libwebrtc's own log (target `libwebrtc`, libwebrtc's `ensure_log_sink`), and nothing from the
+//!   `pulseaudio` crate.
 //! - File: [`log_path`] per OS; rotated to `<name>.1` past [`ROTATE_BYTES`] (one old file kept). When the file can't be
 //!   opened the logger keeps stderr alone.
 //! - Lines: `<RFC 3339 local time> <LEVEL> <target>: <message>`.
@@ -21,7 +22,12 @@ use log::{LevelFilter, Log, Metadata, Record};
 /// The filter when `RUST_LOG` is unset or empty. libwebrtc 0.4.1 forwards its own warnings at `warn` (they were all
 /// `debug` before): its ICE and network warnings can carry candidate IP addresses, and the C++ frame glue warns once per
 /// refused frame (`dilla: PassUnchanged refused`), so only its errors reach the user's log.
-pub const DEFAULT_FILTER: &str = "warn,dilla=info,libwebrtc=error";
+///
+/// The `pulseaudio` client crate (Linux device lists) is off: it logs an ERROR each time one of its connections closes,
+/// which is every closed Settings → Voice, call end and sound-server restart, and at debug it logs whole server
+/// replies, device names included. A set `RUST_LOG` replaces this filter altogether, so `RUST_LOG=debug` turns that
+/// crate on again, names and all: add `pulseaudio=off` to it unless the replies are what is being debugged.
+pub const DEFAULT_FILTER: &str = "warn,dilla=info,libwebrtc=error,pulseaudio=off";
 /// The file's size at which it is moved to `<name>.1` and a new one started.
 pub const ROTATE_BYTES: u64 = 5 * 1024 * 1024;
 /// The log file's name in [`log_dir`].
@@ -343,6 +349,22 @@ mod tests {
         assert_eq!(f.level_for("libwebrtc::native"), LevelFilter::Error);
         assert_eq!(f.level_for("livekit"), LevelFilter::Warn);
         assert_eq!(f.level_for("dilla_media"), LevelFilter::Info);
+    }
+
+    /// Linux audio devices, final review M1: the `pulseaudio` client crate logs an ERROR each time a connection closes
+    /// (every closed Settings → Voice, call end and sound-server restart), and at debug whole replies, device names
+    /// included. The default log takes none of it; a set `RUST_LOG` replaces the default and can turn it back on.
+    #[test]
+    fn default_filter_silences_the_pulseaudio_crate() {
+        let f = Filter::from_env_value(None);
+        assert_eq!(f.level_for("pulseaudio"), LevelFilter::Off);
+        assert_eq!(f.level_for("pulseaudio::client::reactor"), LevelFilter::Off);
+        assert_eq!(f.level_for("dilla_media::devices"), LevelFilter::Info);
+        let set = Filter::from_env_value(Some("debug"));
+        assert_eq!(
+            set.level_for("pulseaudio::client::reactor"),
+            LevelFilter::Debug
+        );
     }
 
     #[test]

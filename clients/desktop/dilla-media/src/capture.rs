@@ -18,21 +18,24 @@
 //! - an enhanced frame that fails is silenced (never passed on un-suppressed) and
 //!   [`MediaEvent::EnhancedFailed`] is sent once per mode;
 //! - a device that is gone (unplugged, or never there) moves capture to the system default and
-//!   sends one [`MediaEvent::DevicesChanged`]; with no default either, [`MediaEvent::MicLost`].
+//!   sends one [`MediaEvent::DevicesChanged`]; with no default either, [`MediaEvent::MicLost`]. A
+//!   stream that failed after it ran [`SETTLED`] while its device is still there (a restarted sound
+//!   server) is opened again, and nothing is said: a picked device on itself, System default when it
+//!   opens on the device it was on. One that dies sooner falls back to System default with a notice.
 
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc::{Receiver, UnboundedReceiver, UnboundedSender};
 
 use crate::MediaError;
-use crate::MediaEvent;
 use crate::apm::{Apm, ApmFlags};
-use crate::devices::{self, AudioHost, DeviceId, Running};
+use crate::devices::{self, AudioHost, DeviceId, Running, SETTLED};
 use crate::noise::{FRAME_SAMPLES, ModelLoader, NoiseMode, NoiseProcessor, embedded_model};
 use crate::ring::Ring;
 use crate::voice::{MicFrame, Voice, VoiceDetector};
+use crate::{MediaEvent, Side};
 
 /// Capacity of the device-to-worker ring: 1 s. Beyond it new samples are dropped (the worker fell
 /// behind) rather than the delay growing.
@@ -88,8 +91,13 @@ struct Worker {
     frames: tokio::sync::mpsc::Sender<MicFrame>,
     events: UnboundedSender<MediaEvent>,
     mode: Arc<Mutex<NoiseMode>>,
+    /// The microphone the person picked (`None`: System default), whether or not it is the one open now: after a loss
+    /// it is tried first.
+    picked: Option<DeviceId>,
     generation: u64,
     stream: Option<Box<dyn Running>>,
+    /// When the current stream opened, on the host's clock: a loss after [`SETTLED`] may reopen silently.
+    opened_at: Instant,
     /// The current stream's ring (a new stream gets a new one).
     ring: Arc<Ring>,
     dfn: Option<NoiseProcessor>,
@@ -113,7 +121,7 @@ impl Worker {
             Err(e) if device.is_some() => {
                 log::warn!("dilla-media: microphone unavailable ({e}); using the default");
                 self.try_open(None)?;
-                self.event(MediaEvent::DevicesChanged);
+                self.event(MediaEvent::DevicesChanged(Side::Input));
                 Ok(())
             }
             Err(e) => Err(e),
@@ -134,6 +142,7 @@ impl Worker {
             let _ = tx.send(Msg::Lost(generation));
         });
         self.stream = Some(self.config.host.open_input(device, sink, on_lost)?);
+        self.opened_at = self.config.host.now();
         self.ring = ring;
         Ok(())
     }
@@ -250,9 +259,31 @@ impl Worker {
                     self.event(MediaEvent::MicLost);
                 }
                 Ok(Msg::Lost(g)) if g == self.generation => {
-                    // The device is gone: the system default takes over, once.
-                    match self.open(None) {
-                        Ok(()) => self.event(MediaEvent::DevicesChanged),
+                    // The device is gone, or the default it was on moved: the system default takes over, once. A move
+                    // is no failure, so it says so without a notice. A restarted sound server fails every stream while
+                    // every device stays: a picked microphone that ran `SETTLED` is opened again first, and back on
+                    // it nothing failed and nothing is said; when it cannot be, `open` falls back to the default and
+                    // says so. One that died sooner is not tried again (final re-review M-A). System default that
+                    // opens again on the device it was on is the same return, and says nothing either.
+                    let followed = self.stream.as_ref().is_some_and(|s| s.followed());
+                    let before = self
+                        .stream
+                        .as_ref()
+                        .and_then(|s| s.opened().map(str::to_owned));
+                    let settled = settled(self.config.host.now(), self.opened_at);
+                    let picked = if followed || !settled {
+                        None
+                    } else {
+                        self.picked.clone()
+                    };
+                    match self.open(picked.as_ref()) {
+                        Ok(()) if followed => self.event(MediaEvent::DefaultFollowed),
+                        Ok(()) if picked.is_some() => {}
+                        Ok(())
+                            if self.picked.is_none()
+                                && settled
+                                && same_device(before.as_deref(), self.stream.as_deref()) => {}
+                        Ok(()) => self.event(MediaEvent::DevicesChanged(Side::Input)),
                         Err(e) => {
                             log::warn!("dilla-media: no microphone after a device loss: {e}");
                             self.event(MediaEvent::MicLost);
@@ -265,6 +296,7 @@ impl Worker {
                     mode,
                     reply,
                 }) => {
+                    self.picked = device.clone();
                     let result = self.open(device.as_ref()).map(|()| self.set_mode(mode));
                     let _ = reply.send(result);
                 }
@@ -272,6 +304,16 @@ impl Worker {
             behind = self.drain();
         }
     }
+}
+
+/// The lost stream that opened at `opened_at` ran [`SETTLED`] by `now`.
+pub(crate) fn settled(now: Instant, opened_at: Instant) -> bool {
+    now.saturating_duration_since(opened_at) >= SETTLED
+}
+
+/// The stream opened again is on the device the lost one was on, as far as the host says (`before` is that one's id).
+pub(crate) fn same_device(before: Option<&str>, now: Option<&dyn Running>) -> bool {
+    before.is_some() && before == now.and_then(|s| s.opened())
 }
 
 impl Mic {
@@ -302,8 +344,10 @@ impl Mic {
                     frames: frames_tx,
                     events: events_tx,
                     mode: worker_mode,
+                    picked: device.clone(),
                     generation: 0,
                     stream: None,
+                    opened_at: Instant::now(),
                     ring: Arc::new(Ring::new(2)),
                     dfn: None,
                     dfn_failed: false,

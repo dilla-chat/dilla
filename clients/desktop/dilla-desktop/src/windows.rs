@@ -199,6 +199,14 @@ pub fn keep_client(cx: &mut App, id: InstanceId, client: Rc<Client>) {
     let windowless = live.window.is_none();
     live.client = Some(client.clone());
     live.starting = None;
+    // Before any call reads the saved devices: a raw-ALSA choice from an older build resets now, not when Settings
+    // opens. One way only: the sound server may not be up yet at login, and an ALSA list resets nothing
+    // (`migrate_devices`).
+    let voice = client.voice_prefs();
+    drop(crate::screens::voice_settings::devices::check_saved(
+        crate::screens::voice_settings::audio_host(),
+        move |devices| voice.migrate_devices(&devices),
+    ));
     let prefs: Rc<dyn dilla_client::features::notify::SettingsSource> = Rc::new(client.prefs());
     crate::screens::ring::effects::watch_instance(id, key, state, prefs, cx);
     // A window's client starts its engine on the window's first frame (`notifier::attach`), already knowing the

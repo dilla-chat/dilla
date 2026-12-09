@@ -1526,7 +1526,7 @@ const GPUI_PIN_JOBS = { macParity: ['gpui'], macVideoToolbox: ['gpui'], tokens: 
 /** The GPUI crates' integration-test directories (relative to the repository root) and the `cargo test -p` crate each one's `--ignored` run names. */
 const GPUI_IGNORED_TEST_DIRS = [['clients/desktop/dilla-client/tests', 'dilla-client'], ['clients/desktop/dilla-desktop/tests', 'dilla-desktop'], ['clients/desktop/dilla-media/tests', 'dilla-media'], ['clients/desktop/dilla-desktop-ui/tests', 'dilla-desktop-ui'], ['clients/desktop/parity/tests', 'dilla-parity']];
 /** Test files whose #[ignore] needs something CI cannot give (the real OS keychain, a developer's desktop session). */
-const GPUI_IGNORED_BY_HAND = new Set(['clients/desktop/dilla-client/tests/store.rs']);
+const GPUI_IGNORED_BY_HAND = new Set(['clients/desktop/dilla-client/tests/store.rs', 'clients/desktop/dilla-media/tests/sound_server.rs']);
 /**
  * Parity tests parked by controller ruling R22 until the shared-component pass (`#[ignore = "parity after T6c: ..."]`, each carrying
  * its measured miss). They are known to fail, so no `--ignored` run may pick them up; any other ignore in the same file still counts.

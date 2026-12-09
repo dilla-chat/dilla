@@ -472,6 +472,41 @@ fn a_lost_microphone_ends_the_test_and_says_so() {
     drop(test);
 }
 
+/// Final review I1: a picked microphone or speaker pulled out during the test moves it to System default, and the test
+/// says which device went instead of nothing; it goes on.
+#[test]
+fn a_device_pulled_out_during_the_test_says_which() {
+    let host = FakeHost::new();
+    let events = Events::default();
+    let (loader, _) = no_model();
+    let picked = TestSettings {
+        input: Some("usb-headset".into()),
+        output: Some("usb-headset".into()),
+        ..settings()
+    };
+    let test = start(&host, picked, loader, &events);
+    wait_until("the devices", || {
+        host.capturing_from().as_deref() == Some("usb-headset")
+            && host.playing_on().as_deref() == Some("usb-headset")
+    });
+    host.unplug_input("usb-headset");
+    wait_until("the microphone notice", || {
+        events
+            .all()
+            .contains(&TestEvent::Notice(AudioNotice::MicSwitched))
+    });
+    assert_eq!(host.capturing_from().as_deref(), Some("builtin-mic"));
+    host.unplug_output("usb-headset");
+    wait_until("the speaker notice", || {
+        events
+            .all()
+            .contains(&TestEvent::Notice(AudioNotice::SpeakerSwitched))
+    });
+    assert_eq!(host.playing_on().as_deref(), Some("speakers"));
+    assert!(!events.ended(), "the test goes on");
+    test.stop();
+}
+
 /// The sounds reach the speaker: a join tick rises, a leave tick falls, the ring pings and stops, and nothing plays between.
 #[test]
 fn sounds_reach_the_speaker() {
@@ -544,8 +579,15 @@ mod window {
     pub static SERIAL: Mutex<()> = Mutex::new(());
 
     pub fn open(cx: &mut TestAppContext) -> (Entity<Host>, &mut VisualTestContext, FakeHost) {
+        open_on(cx, FakeHost::new())
+    }
+
+    /// [`open`] on a machine of the test's own making.
+    pub fn open_on(
+        cx: &mut TestAppContext,
+        fake: FakeHost,
+    ) -> (Entity<Host>, &mut VisualTestContext, FakeHost) {
         cx.update(dilla_desktop::install);
-        let fake = FakeHost::new();
         set_audio_host(Arc::new(fake.clone()));
         let (host, cx) = cx.add_window_view(|_, cx| Host {
             root: cx.focus_handle(),
@@ -557,8 +599,87 @@ mod window {
         (host, cx, fake)
     }
 
+    /// The notices the app state holds for the section when it is next built (what a reset raised before it opened).
+    pub fn hold_notices(
+        host: &Entity<Host>,
+        cx: &mut VisualTestContext,
+        notices: Vec<dilla_client::state::voice_prefs::AudioNotice>,
+    ) {
+        host.update(cx, |h, _| {
+            let mut state = (*h.ctx.state).clone();
+            state.voice_prefs.notices = notices;
+            h.ctx.state = Arc::new(state);
+        });
+    }
+
+    /// The section is left and opened again: built anew from the app state.
+    pub fn reopen(host: &Entity<Host>, cx: &mut VisualTestContext) {
+        for show in [false, true] {
+            host.update(cx, |h, cx| {
+                h.show = show;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+    }
+
     pub fn section(host: &Entity<Host>, cx: &mut VisualTestContext) -> Entity<VoiceSection> {
         host.read_with(cx, |h, _| h.view.clone().expect("the section is drawn"))
+    }
+
+    /// What the accessibility tree holds of one role, drawn now: `(name, value, width)` of each node.
+    pub fn nodes(
+        cx: &mut VisualTestContext,
+        role: gpui::accesskit::Role,
+    ) -> Vec<(String, Option<String>, f64)> {
+        cx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window
+                .a11y_tree_update()
+                .expect("a frame with accessibility on")
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == role)
+                .map(|(_, n)| {
+                    (
+                        n.label().unwrap_or_default().to_owned(),
+                        n.value().map(str::to_owned),
+                        n.bounds().map_or(0.0, |b| b.x1 - b.x0),
+                    )
+                })
+                .collect()
+        })
+    }
+
+    /// The name of the node that holds the keyboard focus, if the tree marks one.
+    pub fn focused_name(cx: &mut VisualTestContext) -> Option<String> {
+        cx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let update = window
+                .a11y_tree_update()
+                .expect("a frame with accessibility on");
+            update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .and_then(|(_, n)| n.label().map(str::to_owned))
+        })
+    }
+
+    /// Waits until the section lists `n` microphones: the device thread reports, and the section drains its report on its
+    /// own timer, advanced as the machine runs.
+    pub fn wait_for_inputs(section: &Entity<VoiceSection>, cx: &mut VisualTestContext, n: usize) {
+        super::wait_until("the microphones", || {
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+            section.read_with(cx, |s, _| s.local.devices.inputs.len()) == n
+        });
     }
 
     /// A key as a keyboard sends it: down, then up.
@@ -784,6 +905,112 @@ fn lets_check_in_the_window_shows_level_and_notices(cx: &mut gpui::TestAppContex
     assert_eq!(fake.inputs_open(), 0);
 }
 
+/// A machine the way a sound server lists it: ids of the server, names from their descriptions.
+fn server_host() -> FakeHost {
+    FakeHost::with_lists(
+        &[
+            ("pulseaudio:a", "USB Headset Pro"),
+            ("pulseaudio:b", "Webcam Digital Stereo (IEC958)"),
+        ],
+        &[("pulseaudio:s", "Built-in Audio Analog Stereo")],
+    )
+}
+
+/// Tab reaches the microphone list, Enter opens it, Down Down Enter picks the second device (saved under its server id,
+/// shown under its description, the focus still on the list's field); Escape on an open list closes it and changes nothing.
+#[gpui::test]
+fn keyboard_picks_a_server_device(cx: &mut gpui::TestAppContext) {
+    use gpui::accesskit::Role;
+    let _turn = window::SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let (host, cx, _fake) = window::open_on(cx, server_host());
+    let section = window::section(&host, cx);
+    let saved = |cx: &mut gpui::VisualTestContext| {
+        section.read_with(cx, |s, _| s.local.values.input.clone())
+    };
+    let shown = |cx: &mut gpui::VisualTestContext| {
+        window::nodes(cx, Role::ComboBox)
+            .into_iter()
+            .find(|(name, _, _)| name == "Input device")
+            .and_then(|(_, value, _)| value)
+    };
+    window::wait_for_inputs(&section, cx, 2);
+    assert_eq!(saved(cx), None);
+    assert_eq!(shown(cx).as_deref(), Some("System default"));
+
+    let root = host.read_with(cx, |h, _| h.root.clone());
+    cx.update(|w, cx| root.focus(w, cx));
+    window::press(cx, "tab");
+    assert_eq!(window::focused_name(cx).as_deref(), Some("Input device"));
+    window::press(cx, "enter");
+    assert_eq!(window::nodes(cx, Role::ListBox).len(), 1, "the list opens");
+    window::press(cx, "down");
+    window::press(cx, "down");
+    window::press(cx, "enter");
+    assert_eq!(saved(cx).as_deref(), Some("pulseaudio:b"));
+    assert_eq!(shown(cx).as_deref(), Some("Webcam Digital Stereo (IEC958)"));
+    assert!(
+        window::nodes(cx, Role::ListBox).is_empty(),
+        "the list closes"
+    );
+    assert_eq!(window::focused_name(cx).as_deref(), Some("Input device"));
+
+    // Escape closes an open list and leaves the choice alone, with the highlight moved off the saved row first (Task 4
+    // review M2: Down would stay on the last row, so an Escape that picked the highlight would go unseen).
+    window::press(cx, "enter");
+    window::press(cx, "up");
+    assert_eq!(window::nodes(cx, Role::ListBox).len(), 1);
+    window::press(cx, "escape");
+    assert!(window::nodes(cx, Role::ListBox).is_empty());
+    assert_eq!(saved(cx).as_deref(), Some("pulseaudio:b"));
+    assert_eq!(window::focused_name(cx).as_deref(), Some("Input device"));
+}
+
+/// A sound server's description can be long: its row keeps the whole text as its name and is drawn no wider than any
+/// other row of the list, the text cut inside. Task 4 review M1: the text's own box is pinned too, with a name longer
+/// than the list is wide.
+#[gpui::test]
+fn a_long_device_name_truncates_and_keeps_its_name(cx: &mut gpui::TestAppContext) {
+    use gpui::accesskit::Role;
+    let _turn = window::SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let long = "Razer Seiren Elite Professional Studio Condenser Microphone Digital Stereo (IEC958) Port 1, Pro Audio profile, USB Audio Class 2 (Hardware Monitoring, 24-bit 96 kHz) Front Panel Jack";
+    assert_eq!(long.chars().count(), 182);
+    let fake = FakeHost::with_lists(
+        &[("pulseaudio:long", long), ("pulseaudio:short", "Mic")],
+        &[],
+    );
+    let (host, cx, _fake) = window::open_on(cx, fake);
+    window::wait_for_inputs(&window::section(&host, cx), cx, 2);
+    let root = host.read_with(cx, |h, _| h.root.clone());
+    cx.update(|w, cx| root.focus(w, cx));
+    window::press(cx, "tab");
+    window::press(cx, "enter");
+    let list = window::nodes(cx, Role::ListBox);
+    assert_eq!(list.len(), 1);
+    let rows = window::nodes(cx, Role::ListBoxOption);
+    let width_of = |name: &str| {
+        rows.iter()
+            .find(|(n, _, _)| n == name)
+            .unwrap_or_else(|| panic!("a row named {name}"))
+            .2
+    };
+    let (long_row, short_row) = (width_of(long), width_of("Mic"));
+    assert!(long_row > 0.0, "the row is drawn");
+    // The text is cut inside its row: the long row is no wider than a short one, and neither passes the list.
+    assert_eq!(long_row, short_row, "the long row does not grow");
+    assert!(long_row < list[0].2, "the row stays inside the list");
+    // And the text itself. The tree's bounds are in device pixels, a line's box in logical ones. The whole name (a mono
+    // face: the short name's width per character, 182 times) would not fit its row; its box is cut inside the row.
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    let mut text_width = |selector: &'static str| {
+        let bounds = cx.debug_bounds(selector).expect("the option's line");
+        f64::from(f32::from(bounds.size.width)) * scale
+    };
+    let whole = text_width("select-option-pulseaudio:short") / 3.0 * 182.0;
+    let cut = text_width("select-option-pulseaudio:long");
+    assert!(whole > long_row, "the whole name would not fit its row");
+    assert!(cut < long_row, "the long name is cut inside its row");
+}
+
 // ---- parity: the Voice section against the web client's frame (standard procedure S3 and S4) ---------
 
 mod parity {
@@ -832,6 +1059,42 @@ mod parity {
         })
         .unwrap_or_else(|e| {
             panic!("voice-settings/section-b differs from its golden native/voice-settings-section-b: {e}")
+        });
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        ignore = "references are Linux and macOS only"
+    )]
+    fn parity_voice_settings_input_open() {
+        // The picker as the sound server lists it (the fixture's two microphones), the microphone list opened with
+        // the keyboard: System default and the two descriptions, no reset notice. A GPUI-only golden.
+        let path = fixture("input-open");
+        dilla_parity::screen::assert_native_screen_focused(
+            &path,
+            "voice-settings-input-open",
+            |app| {
+                app.rest();
+                // Tab to the input list (the sidebar's stops come first), then Enter opens it.
+                let mut seen = Vec::new();
+                loop {
+                    assert!(seen.len() < 80, "Tab never reached the input list: {seen:?}");
+                    app.press("tab");
+                    app.wait_idle();
+                    let tree = app.a11y_tree();
+                    let name = tree.focused().and_then(|n| n.name()).unwrap_or("-").to_owned();
+                    if name == "Input device" {
+                        break;
+                    }
+                    seen.push(name);
+                }
+                app.press("enter");
+                app.wait_idle();
+            },
+        )
+        .unwrap_or_else(|e| {
+            panic!("voice-settings/input-open differs from its golden native/voice-settings-input-open: {e}")
         });
     }
 
@@ -979,4 +1242,54 @@ fn a_hung_device_never_freezes_stop() {
     wait_until("the late device to be released", || {
         host.inputs_open() == 0 && host.outputs_open() == 0
     });
+}
+
+/// A saved device of the old sound host that was reset shows its notice, in the section opened later too, and picking a
+/// device in that list clears it.
+#[gpui::test]
+fn a_reset_device_shows_its_notice_until_one_is_picked(cx: &mut gpui::TestAppContext) {
+    let _turn = window::SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let (host, cx, _fake) = window::open(cx);
+    let section = window::section(&host, cx);
+    // The reset happened while the section was open: it shows what the client now holds, and says so.
+    section.update(cx, |s, _| {
+        s.on_reset(
+            VoiceValues::default(),
+            vec![AudioNotice::InputReset, AudioNotice::OutputReset],
+        );
+    });
+    let has = |cx: &mut gpui::VisualTestContext, n: AudioNotice| {
+        window::section(&host, cx).read_with(cx, |s, _| s.local.notices.contains(&n))
+    };
+    assert!(has(cx, AudioNotice::InputReset) && has(cx, AudioNotice::OutputReset));
+    section.update(cx, |s, cx| {
+        s.set(Setting::Input(Some("pulseaudio:builtin-mic".into())), cx);
+    });
+    assert!(!has(cx, AudioNotice::InputReset));
+    assert!(has(cx, AudioNotice::OutputReset));
+
+    // Reset before the section was ever opened: the app state carries the notice into the section built later.
+    window::hold_notices(&host, cx, vec![AudioNotice::InputReset]);
+    window::reopen(&host, cx);
+    assert!(has(cx, AudioNotice::InputReset));
+    window::section(&host, cx).update(cx, |s, cx| {
+        s.set(Setting::Input(Some("pulseaudio:builtin-mic".into())), cx);
+    });
+    assert!(!has(cx, AudioNotice::InputReset));
+}
+
+/// The start-up check lists the host once on a thread of its own, with no section open, and hands the list (and whether
+/// it is a stopgap) to the client's judgement.
+#[test]
+fn the_startup_check_lists_the_host_and_judges_it_without_a_section() {
+    use dilla_desktop::screens::voice_settings::devices::check_saved;
+    let fake = FakeHost::new();
+    let caller = std::thread::current().id();
+    let seen = check_saved(Arc::new(fake), move |devices| {
+        (std::thread::current().id() != caller, devices)
+    })
+    .join()
+    .unwrap();
+    assert!(seen.0, "the listing is not on the calling thread");
+    assert!(!seen.1.inputs.is_empty() && !seen.1.fallback);
 }

@@ -281,16 +281,21 @@ impl RenderOnce for Select {
                         .cursor_pointer()
                         .when_bg(on)
                         .hover(|s| s.bg(color::SURFACE_HI))
-                        .child(line(
-                            label.clone(),
-                            text::SM,
-                            crate::text::root_line_height(text::SM),
-                            if *value == self.value {
-                                color::ACCENT
-                            } else {
-                                color::FG
-                            },
-                        ))
+                        .child(
+                            line(
+                                label.clone(),
+                                text::SM,
+                                crate::text::root_line_height(text::SM),
+                                if *value == self.value {
+                                    color::ACCENT
+                                } else {
+                                    color::FG
+                                },
+                            )
+                            // A long label (a sound server's description) is cut inside its row, as the field's.
+                            .ellipsis()
+                            .probe(format!("select-option-{value}")),
+                        )
                         .on_click(move |_, window, cx| pick(i, window, cx)),
                 );
             }

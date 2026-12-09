@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use crate::client::{Client, Inner};
-use crate::state::voice_prefs::{AudioDevices, AudioNotice, MicTestState};
+use crate::state::voice_prefs::{AudioDevice, AudioDevices, AudioNotice, MicTestState};
 
 pub mod ptt;
 pub mod speaking;
@@ -52,7 +52,12 @@ impl VoicePrefs {
     /// (it syncs); every other voice setting stays on this device.
     pub fn set(&self, setting: Setting) -> Result<VoiceValues, VoiceError> {
         if !matches!(setting, Setting::PttChord(_)) {
-            return write(&self.inner, &setting);
+            let values = write(&self.inner, &setting)?;
+            // A choice answers the notice about the device it replaces: it does not come back when the section reopens.
+            for notice in answered_by(&setting) {
+                self.dismiss(*notice);
+            }
+            return Ok(values);
         }
         let mut values = None;
         crate::features::sync::write_recorded(&self.inner, values::PTT_CHORD, || {
@@ -66,9 +71,57 @@ impl VoicePrefs {
         self.inner.publish(move |s| s.voice_prefs.values = values);
     }
 
-    /// The devices the host lists now.
-    pub fn set_devices(&self, devices: AudioDevices) {
+    /// The devices the host lists now, published for the Voice section, and judged as [`migrate_devices`] judges them.
+    ///
+    /// [`migrate_devices`]: Self::migrate_devices
+    pub fn set_devices(&self, devices: AudioDevices) -> Vec<AudioNotice> {
+        let raised = self.migrate_devices(&devices);
         self.inner.publish(move |s| s.voice_prefs.devices = devices);
+        raised
+    }
+
+    /// The saved choices against the devices the host lists now, without publishing the list (the start-up check). A
+    /// saved microphone or speaker chosen under another sound host than the one now listing (an id of the old raw-ALSA
+    /// list, once the sound server lists) is reset to System default, persisted, with one notice (returned, so the
+    /// caller showing its own notices adds it). The rule is [`stale`]: a stopgap list, an empty list, a raw-ALSA list
+    /// and a device of the same host that is merely unplugged reset nothing.
+    pub fn migrate_devices(&self, devices: &AudioDevices) -> Vec<AudioNotice> {
+        if devices.fallback {
+            return Vec::new();
+        }
+        let values = self.values();
+        let input = values
+            .input
+            .as_deref()
+            .is_some_and(|saved| stale(saved, &devices.inputs));
+        let output = values
+            .output
+            .as_deref()
+            .is_some_and(|saved| stale(saved, &devices.outputs));
+        self.reset(input, output)
+    }
+
+    fn reset(&self, input: bool, output: bool) -> Vec<AudioNotice> {
+        let mut raised = Vec::new();
+        for (wanted, setting, notice) in [
+            (input, Setting::Input(None), AudioNotice::InputReset),
+            (output, Setting::Output(None), AudioNotice::OutputReset),
+        ] {
+            if !wanted {
+                continue;
+            }
+            match write(&self.inner, &setting) {
+                Ok(_) => raised.push(notice),
+                // No id or name in the line; the next list change tries again.
+                Err(_) => {
+                    log::warn!("dilla: a saved sound device could not be reset to System default")
+                }
+            }
+        }
+        for notice in &raised {
+            self.note(*notice);
+        }
+        raised
     }
 
     /// The microphone test's state.
@@ -90,6 +143,33 @@ impl VoicePrefs {
         self.inner
             .publish(move |s| s.voice_prefs.notices.retain(|n| *n != notice));
     }
+}
+
+/// The notices a choice of device answers (a reset one, a lost or switched device).
+pub(crate) fn answered_by(setting: &Setting) -> &'static [AudioNotice] {
+    match setting {
+        Setting::Input(_) => &[AudioNotice::InputReset, AudioNotice::MicSwitched],
+        Setting::Output(_) => &[
+            AudioNotice::OutputReset,
+            AudioNotice::SpeakerLost,
+            AudioNotice::SpeakerSwitched,
+        ],
+        _ => &[],
+    }
+}
+
+/// Whether `saved` was chosen under a sound host that `listed` does not use, and `listed` can tell: none of its ids
+/// shares `saved`'s host, and it is neither empty (a headless machine, or a server that is restarting, lists nothing)
+/// nor raw ALSA's. One way only: on Linux the raw-ALSA list is what the host falls back to while the sound server is
+/// not up (at login, or restarting without socket activation, when the list is not always flagged a stopgap), so it
+/// says nothing about a saved `pulseaudio:` choice; a saved `alsa:` id against the sound server's list is the
+/// migration from the old raw-ALSA picker.
+fn stale(saved: &str, listed: &[AudioDevice]) -> bool {
+    let tag = values::host_tag(saved);
+    let alsa = |d: &AudioDevice| values::host_tag(&d.id) == Some("alsa");
+    !listed.is_empty()
+        && !listed.iter().all(alsa)
+        && !listed.iter().any(|d| values::host_tag(&d.id) == tag)
 }
 
 /// Writes one setting (checked) and publishes the values after it: [`VoicePrefs::set`]'s path, and the path a synced

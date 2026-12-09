@@ -11,15 +11,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dilla_media::MediaError;
-use dilla_media::MediaEvent;
 use dilla_media::apm::{Apm, ApmFlags};
 use dilla_media::capture::{CaptureConfig, Mic};
 use dilla_media::devices::{
-    AudioHost, Device, DeviceId, DeviceList, InputSink, OnLost, OutputSource, Running, watch_host,
+    AudioHost, Device, DeviceId, DeviceList, InputSink, OnLost, OutputSource, Running, SETTLED,
+    watch_host,
 };
 use dilla_media::noise::{FRAME_SAMPLES, ModelLoader, NoiseMode, RATE, embedded_model};
 use dilla_media::playout::Speaker;
 use dilla_media::voice::{MicFrame, Voice};
+use dilla_media::{MediaEvent, Side};
 use tokio::sync::mpsc::{Receiver, UnboundedReceiver};
 
 // ---- a fake host ---------------------------------------------------------------------------------
@@ -33,6 +34,7 @@ struct InputSlot {
 
 struct OutputSlot {
     id: u64,
+    device: String,
     source: Arc<Mutex<OutputSource>>,
     lost: Option<OnLost>,
 }
@@ -40,6 +42,14 @@ struct OutputSlot {
 struct State {
     inputs: Vec<&'static str>,
     default_input: &'static str,
+    /// The speakers.
+    outputs: Vec<&'static str>,
+    /// What "System default" opens for output (`speakers` unless a test moves it).
+    default_output: &'static str,
+    /// How far the host's clock ([`AudioHost::now`]) runs ahead of the real one ([`Fake::advance`]).
+    skew: Duration,
+    /// An output's own latency, by device, over `out_latency`.
+    device_latency: Vec<(&'static str, u32)>,
     input: Option<InputSlot>,
     output: Option<OutputSlot>,
     next: u64,
@@ -49,6 +59,13 @@ struct State {
     no_output: bool,
     /// Microphone access was withdrawn.
     denied: bool,
+    /// The open input / output stream was moved because the system default moved (a follow, not a failure).
+    followed_in: bool,
+    followed_out: bool,
+    /// Told `in:<device>` / `out:<device>` on every stream opened ([`Fake::opens`]).
+    opens: Option<std::sync::mpsc::Sender<String>>,
+    /// Told `in:<device>` / `out:<device>` on every open that failed ([`Fake::refusals`]).
+    refusals: Option<std::sync::mpsc::Sender<String>>,
 }
 
 #[derive(Clone)]
@@ -58,6 +75,7 @@ struct Token {
     state: Arc<Mutex<State>>,
     id: u64,
     input: bool,
+    device: String,
 }
 
 impl Running for Token {
@@ -65,13 +83,29 @@ impl Running for Token {
         self.input && self.state.lock().unwrap().denied
     }
 
+    fn followed(&self) -> bool {
+        let s = self.state.lock().unwrap();
+        if self.input {
+            s.followed_in
+        } else {
+            s.followed_out
+        }
+    }
+
     fn latency_ms(&self) -> u32 {
         let s = self.state.lock().unwrap();
         if self.input {
             s.in_latency
         } else {
-            s.out_latency
+            s.device_latency
+                .iter()
+                .find(|(d, _)| *d == self.device)
+                .map_or(s.out_latency, |(_, ms)| *ms)
         }
+    }
+
+    fn opened(&self) -> Option<&str> {
+        Some(&self.device)
     }
 }
 
@@ -99,6 +133,10 @@ impl Fake {
         Fake(Arc::new(Mutex::new(State {
             inputs: vec!["usb", "builtin"],
             default_input: "builtin",
+            outputs: vec!["headset", "speakers"],
+            default_output: "speakers",
+            skew: Duration::ZERO,
+            device_latency: Vec::new(),
             input: None,
             output: None,
             next: 1,
@@ -106,7 +144,79 @@ impl Fake {
             out_latency: 0,
             no_output: false,
             denied: false,
+            followed_in: false,
+            followed_out: false,
+            opens: None,
+            refusals: None,
         })))
+    }
+
+    /// From now on, the device of every stream opened, as `in:<device>` or `out:<device>`, in order.
+    fn opens(&self) -> std::sync::mpsc::Receiver<String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.0.lock().unwrap().opens = Some(tx);
+        rx
+    }
+
+    /// From now on, the device asked for by every open that failed (`in:<id>` / `out:<id>`, `default` for System
+    /// default), in order: a retry of a picked device that is gone shows here, not in [`Fake::opens`].
+    fn refusals(&self) -> std::sync::mpsc::Receiver<String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.0.lock().unwrap().refusals = Some(tx);
+        rx
+    }
+
+    /// The host's clock moves on by `by`: every stream open now has run that much longer.
+    fn advance(&self, by: Duration) {
+        self.0.lock().unwrap().skew += by;
+    }
+
+    /// "System default" for output is `to` from the next open on (no stream is told: the default changed while
+    /// nothing followed it, as across a sound-server restart).
+    fn set_default_output(&self, to: &'static str) {
+        self.0.lock().unwrap().default_output = to;
+    }
+
+    /// `device` reports `ms` of latency from now on.
+    fn set_device_latency(&self, device: &'static str, ms: u32) {
+        self.0.lock().unwrap().device_latency.push((device, ms));
+    }
+
+    /// The sound server restarts: every stream fails (not a follow), and every device is still there afterwards.
+    fn restart(&self) {
+        let lost: Vec<OnLost> = {
+            let mut s = self.0.lock().unwrap();
+            let input = s.input.as_mut().and_then(|i| i.lost.take());
+            let output = s.output.as_mut().and_then(|o| o.lost.take());
+            input.into_iter().chain(output).collect()
+        };
+        for f in lost {
+            f();
+        }
+    }
+
+    fn playing_on(&self) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .output
+            .as_ref()
+            .map(|o| o.device.clone())
+    }
+
+    /// Pulls a speaker out: it leaves the list and a stream on it fails.
+    fn unplug_speaker(&self, id: &str) {
+        let lost = {
+            let mut s = self.0.lock().unwrap();
+            s.outputs.retain(|d| *d != id);
+            match s.output.as_mut() {
+                Some(o) if o.device == id => o.lost.take(),
+                _ => None,
+            }
+        };
+        if let Some(f) = lost {
+            f();
+        }
     }
 
     /// Delivers microphone samples to whoever is capturing.
@@ -171,6 +281,37 @@ impl Fake {
         }
     }
 
+    /// The system default microphone moves to `to` while a stream on "System default" runs: the host reports it as
+    /// followed (as `CpalHost`'s follower does).
+    fn move_default_input(&self, to: &'static str) {
+        let lost = {
+            let mut s = self.0.lock().unwrap();
+            s.default_input = to;
+            s.followed_in = true;
+            s.input.as_mut().and_then(|i| i.lost.take())
+        };
+        if let Some(f) = lost {
+            f();
+        }
+    }
+
+    /// The default microphone changes with no stream to follow it (the next `open(None)` opens `to`).
+    fn set_default_input(&self, to: &'static str) {
+        self.0.lock().unwrap().default_input = to;
+    }
+
+    /// The system default speaker moves while a stream on it runs.
+    fn move_default_output(&self) {
+        let lost = {
+            let mut s = self.0.lock().unwrap();
+            s.followed_out = true;
+            s.output.as_mut().and_then(|o| o.lost.take())
+        };
+        if let Some(f) = lost {
+            f();
+        }
+    }
+
     /// Pulls the speaker out; with `none_left` there is no default to take over either.
     fn unplug_output(&self, none_left: bool) {
         let lost = {
@@ -213,9 +354,10 @@ impl AudioHost for Fake {
         let s = self.0.lock().unwrap();
         DeviceList {
             inputs: s.inputs.iter().map(|d| dev(d)).collect(),
-            outputs: vec![dev("speakers")],
+            outputs: s.outputs.iter().map(|d| dev(d)).collect(),
             default_input: Some(dev(s.default_input)),
-            default_output: Some(dev("speakers")),
+            default_output: Some(dev(s.default_output)),
+            ..DeviceList::default()
         }
     }
 
@@ -234,10 +376,17 @@ impl AudioHost for Fake {
                 .unwrap_or("")
         });
         if name.is_empty() {
+            if let Some(tx) = &s.refusals {
+                let _ = tx.send(format!("in:{}", device.map_or("default", |d| d.as_str())));
+            }
             return Err(MediaError::Audio("microphone not found".into()));
         }
         let id = s.next;
         s.next += 1;
+        s.followed_in = false;
+        if let Some(tx) = &s.opens {
+            let _ = tx.send(format!("in:{name}"));
+        }
         s.input = Some(InputSlot {
             id,
             device: name.into(),
@@ -248,23 +397,36 @@ impl AudioHost for Fake {
             state: self.0.clone(),
             id,
             input: true,
+            device: name.into(),
         }))
     }
 
     fn open_output(
         &self,
-        _device: Option<&DeviceId>,
+        device: Option<&DeviceId>,
         source: OutputSource,
         on_lost: OnLost,
     ) -> Result<Box<dyn Running>, MediaError> {
         let mut s = self.0.lock().unwrap();
-        if s.no_output {
+        let name = match device {
+            Some(d) => s.outputs.iter().copied().find(|o| *o == d.as_str()),
+            None => Some(s.default_output),
+        };
+        let Some(name) = name.filter(|_| !s.no_output) else {
+            if let Some(tx) = &s.refusals {
+                let _ = tx.send(format!("out:{}", device.map_or("default", |d| d.as_str())));
+            }
             return Err(MediaError::Audio("speaker not found".into()));
-        }
+        };
         let id = s.next;
         s.next += 1;
+        s.followed_out = false;
+        if let Some(tx) = &s.opens {
+            let _ = tx.send(format!("out:{name}"));
+        }
         s.output = Some(OutputSlot {
             id,
+            device: name.into(),
             source: Arc::new(Mutex::new(source)),
             lost: Some(on_lost),
         });
@@ -272,7 +434,12 @@ impl AudioHost for Fake {
             state: self.0.clone(),
             id,
             input: false,
+            device: name.into(),
         }))
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now() + self.0.lock().unwrap().skew
     }
 }
 
@@ -365,6 +532,20 @@ fn events(rx: &mut UnboundedReceiver<MediaEvent>) -> Vec<MediaEvent> {
         v.push(e);
     }
     v
+}
+
+/// The next event, or `None` when none comes within 5 s (a notice that is never sent fails the test, not hangs it).
+fn next_event(ev: &mut UnboundedReceiver<MediaEvent>) -> Option<MediaEvent> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), ev.recv())
+                .await
+                .ok()
+                .flatten()
+        })
 }
 
 // ---- tests ---------------------------------------------------------------------------------------
@@ -813,7 +994,10 @@ fn a_speaker_unplugged_moves_to_the_default_or_says_it_is_lost() {
         seen
     };
     host.unplug_output(false);
-    assert_eq!(wait(&mut ev), vec![MediaEvent::DevicesChanged]);
+    assert_eq!(
+        wait(&mut ev),
+        vec![MediaEvent::DevicesChanged(Side::Output)]
+    );
     // The default took over: what is pushed plays again.
     speaker.sink().push("a", &[1000; 480]);
     assert!(host.pull(480).iter().any(|s| *s != 0));
@@ -894,7 +1078,7 @@ fn a_call_speaker_that_lost_its_last_device_plays_again_when_one_appears() {
         seen.extend(events(&mut ev));
         !seen.is_empty()
     }));
-    assert_eq!(seen, vec![MediaEvent::DevicesChanged]);
+    assert_eq!(seen, vec![MediaEvent::DevicesChanged(Side::Output)]);
     assert!(speaker.is_playing());
 }
 
@@ -1165,7 +1349,15 @@ fn device_hot_unplug_switches_to_default() {
     host.push(&Noise(1).frame(800.0));
     assert_eq!(collect(&mut rx, FRAME_SAMPLES).len(), FRAME_SAMPLES);
 
+    // Review I1: a microphone in use for a while (it ran `SETTLED`) is pulled out: it is tried again, and the
+    // default takes over with one notice. The young case is `a_picked_device_that_dies_young_falls_back_and_says_so`.
+    let refusals = host.refusals();
+    host.advance(SETTLED);
     host.unplug("usb");
+    assert_eq!(
+        refusals.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "in:usb"
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     while host.capturing_from().as_deref() != Some("builtin") && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
@@ -1175,7 +1367,10 @@ fn device_hot_unplug_switches_to_default() {
     host.push(&Noise(2).frame(800.0));
     assert_eq!(collect(&mut rx, FRAME_SAMPLES).len(), FRAME_SAMPLES);
     std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(events(&mut ev), vec![MediaEvent::DevicesChanged]);
+    assert_eq!(
+        events(&mut ev),
+        vec![MediaEvent::DevicesChanged(Side::Input)]
+    );
 
     // A device that was never there at open: the default, one event as well.
     let host = Fake::new();
@@ -1188,8 +1383,354 @@ fn device_hot_unplug_switches_to_default() {
     assert_eq!(host.capturing_from().as_deref(), Some("builtin"));
     assert_eq!(
         events(&mut mic.take_events().unwrap()),
-        vec![MediaEvent::DevicesChanged]
+        vec![MediaEvent::DevicesChanged(Side::Input)]
     );
+}
+
+/// Fix round 1 (Important 1): "System default" following a moved default is silent (no notice: nothing failed), and a
+/// real loss still says `DevicesChanged`. Each loss gives exactly one event, so the test waits for it, not for time.
+#[test]
+fn a_followed_default_is_silent_and_a_real_loss_still_says_so() {
+    let host = Fake::new();
+    let mut mic = Mic::open_with(
+        config(&host, Apm::default(), embedded()),
+        None,
+        NoiseMode::Off,
+    )
+    .unwrap();
+    let mut ev = mic.take_events().unwrap();
+    assert_eq!(host.capturing_from().as_deref(), Some("builtin"));
+    host.move_default_input("usb");
+    assert_eq!(ev.blocking_recv(), Some(MediaEvent::DefaultFollowed));
+    assert_eq!(host.capturing_from().as_deref(), Some("usb"));
+    // Now the device itself goes, with the default back on the built-in one: that is a failure the person sees.
+    host.set_default_input("builtin");
+    host.unplug("usb");
+    assert_eq!(
+        ev.blocking_recv(),
+        Some(MediaEvent::DevicesChanged(Side::Input))
+    );
+    assert_eq!(host.capturing_from().as_deref(), Some("builtin"));
+
+    let (tx, mut ev) = tokio::sync::mpsc::unbounded_channel();
+    let _speaker =
+        Speaker::open_with(Arc::new(host.clone()), Apm::default(), Some(tx), None).unwrap();
+    host.move_default_output();
+    assert_eq!(ev.blocking_recv(), Some(MediaEvent::DefaultFollowed));
+    assert!(host.output_open());
+    host.unplug_output(false);
+    assert_eq!(
+        ev.blocking_recv(),
+        Some(MediaEvent::DevicesChanged(Side::Output))
+    );
+}
+
+/// Final review M2 (controller ruling): a sound-server restart fails every stream although no device went. A picked
+/// microphone is opened again first, and the call stays on it with no notice; only a real loss, where the picked device
+/// cannot be opened again, falls back to System default and says so, naming the microphone (I1). Each step waits for
+/// the open it causes, not for time.
+#[test]
+fn a_restart_reopens_a_picked_microphone_silently_and_an_unplug_still_says_so() {
+    let host = Fake::new();
+    let opens = host.opens();
+    let mut mic = Mic::open_with(
+        config(&host, Apm::default(), embedded()),
+        Some(DeviceId("usb".into())),
+        NoiseMode::Off,
+    )
+    .unwrap();
+    let mut ev = mic.take_events().unwrap();
+    assert_eq!(
+        opens.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "in:usb"
+    );
+    // The microphone ran long enough for its loss to be a restart (final re-review M-A).
+    host.advance(SETTLED);
+    host.restart();
+    assert_eq!(
+        opens.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "in:usb",
+        "back on the picked microphone"
+    );
+    // Review I1: the microphone then runs for minutes and is pulled out. The picked one is tried again (it ran
+    // `SETTLED`), that fails, and the call falls back to System default and says so.
+    let refusals = host.refusals();
+    host.advance(SETTLED);
+    host.unplug("usb");
+    assert_eq!(
+        opens.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "in:builtin"
+    );
+    assert_eq!(
+        refusals.try_recv().ok().as_deref(),
+        Some("in:usb"),
+        "the settled microphone was tried again first"
+    );
+    // The first event is the unplug's: the restart said nothing.
+    assert_eq!(
+        next_event(&mut ev),
+        Some(MediaEvent::DevicesChanged(Side::Input))
+    );
+}
+
+/// The same for a picked speaker: a restart returns to it silently, an unplug moves to the default and names the
+/// speaker.
+#[test]
+fn a_restart_reopens_a_picked_speaker_silently_and_an_unplug_still_says_so() {
+    let host = Fake::new();
+    let opens = host.opens();
+    let (tx, mut ev) = tokio::sync::mpsc::unbounded_channel();
+    let _speaker = Speaker::open_with(
+        Arc::new(host.clone()),
+        Apm::default(),
+        Some(tx),
+        Some(DeviceId("headset".into())),
+    )
+    .unwrap();
+    assert_eq!(
+        opens.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "out:headset"
+    );
+    host.advance(SETTLED);
+    host.restart();
+    assert_eq!(
+        opens.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "out:headset",
+        "back on the picked speaker"
+    );
+    let refusals = host.refusals();
+    host.advance(SETTLED);
+    host.unplug_speaker("headset");
+    assert_eq!(
+        opens.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "out:speakers"
+    );
+    assert_eq!(
+        refusals.try_recv().ok().as_deref(),
+        Some("out:headset"),
+        "the settled speaker was tried again first"
+    );
+    assert_eq!(host.playing_on().as_deref(), Some("speakers"));
+    assert_eq!(
+        next_event(&mut ev),
+        Some(MediaEvent::DevicesChanged(Side::Output))
+    );
+}
+
+/// Final re-review M-A: a picked device whose stream dies before it ran [`SETTLED`] is not opened again (a device that
+/// keeps failing would reopen on every loss): it falls back to System default and says which side, once.
+#[test]
+fn a_picked_device_that_dies_young_falls_back_and_says_so() {
+    let host = Fake::new();
+    let opens = host.opens();
+    let mut mic = Mic::open_with(
+        config(&host, Apm::default(), embedded()),
+        Some(DeviceId("usb".into())),
+        NoiseMode::Off,
+    )
+    .unwrap();
+    let mut ev = mic.take_events().unwrap();
+    assert_eq!(
+        opens.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "in:usb"
+    );
+    let refusals = host.refusals();
+    host.advance(SETTLED - Duration::from_millis(100));
+    host.restart();
+    assert_eq!(
+        opens.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "in:builtin",
+        "a short-lived picked microphone falls back"
+    );
+    assert!(refusals.try_recv().is_err(), "and is not tried again");
+    assert_eq!(
+        ev.blocking_recv(),
+        Some(MediaEvent::DevicesChanged(Side::Input))
+    );
+    drop(mic);
+
+    let (tx, mut ev) = tokio::sync::mpsc::unbounded_channel();
+    let _speaker = Speaker::open_waiting(
+        Arc::new(host.clone()),
+        Apm::default(),
+        Some(tx),
+        Some(DeviceId("headset".into())),
+    )
+    .unwrap();
+    assert_eq!(
+        opens.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "out:headset"
+    );
+    host.restart();
+    assert_eq!(
+        opens.recv_timeout(Duration::from_secs(5)).unwrap(),
+        "out:speakers",
+        "a short-lived picked speaker falls back"
+    );
+    assert_eq!(
+        ev.blocking_recv(),
+        Some(MediaEvent::DevicesChanged(Side::Output))
+    );
+}
+
+/// Final re-review concern 2: on System default, a loss after which the default opens on the device it was on (a
+/// restarted sound server) says nothing; one after which the default is another device says so. Each side; the first
+/// event each one sends is the second loss's.
+#[test]
+fn a_restart_on_system_default_is_silent_on_the_same_device_and_says_so_on_another() {
+    let host = Fake::new();
+    let opens = host.opens();
+    let mut mic = Mic::open_with(
+        config(&host, Apm::default(), embedded()),
+        None,
+        NoiseMode::Off,
+    )
+    .unwrap();
+    let mut mic_ev = mic.take_events().unwrap();
+    let (tx, mut out_ev) = tokio::sync::mpsc::unbounded_channel();
+    let _speaker =
+        Speaker::open_waiting(Arc::new(host.clone()), Apm::default(), Some(tx), None).unwrap();
+    let next_two = || {
+        let mut two = vec![
+            opens.recv_timeout(Duration::from_secs(5)).unwrap(),
+            opens.recv_timeout(Duration::from_secs(5)).unwrap(),
+        ];
+        two.sort();
+        two
+    };
+    assert_eq!(next_two(), vec!["in:builtin", "out:speakers"]);
+
+    host.advance(SETTLED);
+    host.restart();
+    assert_eq!(
+        next_two(),
+        vec!["in:builtin", "out:speakers"],
+        "the same devices"
+    );
+
+    // The defaults moved while nothing followed them: the next loss lands elsewhere.
+    host.set_default_input("usb");
+    host.set_default_output("headset");
+    host.advance(SETTLED);
+    host.restart();
+    assert_eq!(next_two(), vec!["in:usb", "out:headset"]);
+
+    // Every device then goes, which each side says in a way of its own: what came before it is all each said.
+    host.remove_default_input();
+    host.unplug("usb");
+    host.unplug_output(true);
+    let until = |ev: &mut UnboundedReceiver<MediaEvent>, last: MediaEvent| {
+        let mut seen = Vec::new();
+        while seen.last() != Some(&last) {
+            seen.push(ev.blocking_recv().unwrap());
+        }
+        seen
+    };
+    assert_eq!(
+        until(&mut mic_ev, MediaEvent::MicLost),
+        vec![MediaEvent::DevicesChanged(Side::Input), MediaEvent::MicLost],
+        "the first restart said nothing, the second said so"
+    );
+    assert_eq!(
+        until(&mut out_ev, MediaEvent::SpeakerLost),
+        vec![
+            MediaEvent::DevicesChanged(Side::Output),
+            MediaEvent::SpeakerLost
+        ],
+        "the first restart said nothing, the second said so"
+    );
+}
+
+/// Task 6: a call's speaker opens the saved output; one that cannot be opened gives way to System default at once,
+/// with one notice for the output, and the speaker plays (no failed join, no wait for the retry).
+#[test]
+fn a_call_speaker_opens_the_saved_output_or_falls_back_once() {
+    let host = Fake::new();
+    let opens = host.opens();
+    let (tx, mut ev) = tokio::sync::mpsc::unbounded_channel();
+    let speaker = Speaker::open_waiting(
+        Arc::new(host.clone()),
+        Apm::default(),
+        Some(tx),
+        Some(DeviceId("headset".into())),
+    )
+    .unwrap();
+    assert_eq!(opens.try_recv().unwrap(), "out:headset");
+    assert!(speaker.is_playing());
+    drop(speaker);
+    assert!(
+        events(&mut ev).is_empty(),
+        "the saved output opened: nothing to say"
+    );
+
+    let (tx, mut ev) = tokio::sync::mpsc::unbounded_channel();
+    let speaker = Speaker::open_waiting(
+        Arc::new(host.clone()),
+        Apm::default(),
+        Some(tx),
+        Some(DeviceId("gone".into())),
+    )
+    .unwrap();
+    assert_eq!(
+        opens.try_recv().ok().as_deref(),
+        Some("out:speakers"),
+        "at once, not on the retry"
+    );
+    assert!(speaker.is_playing());
+    drop(speaker);
+    assert_eq!(
+        events(&mut ev),
+        vec![MediaEvent::SpeakerNotOpened],
+        "a speaker that never opened was not disconnected"
+    );
+}
+
+/// Task 6: a pick during the call moves the call's speaker to it, and the echo canceller's reference follows (the
+/// render latency it reads is the new device's). A pick that cannot be opened gives way to System default with one
+/// notice; the switch itself does not fail.
+#[test]
+fn a_call_speaker_switch_moves_playout_and_the_echo_reference() {
+    let host = Fake::new();
+    host.set_latency(20, 15);
+    host.set_device_latency("headset", 40);
+    let opens = host.opens();
+    let apm = Apm::default();
+    let (tx, mut ev) = tokio::sync::mpsc::unbounded_channel();
+    let speaker =
+        Speaker::open_waiting(Arc::new(host.clone()), apm.clone(), Some(tx), None).unwrap();
+    let mut mic =
+        Mic::open_with(config(&host, apm.clone(), embedded()), None, NoiseMode::Off).unwrap();
+    let mut frames = mic.take_frames().unwrap();
+    // The delay the APM applied to one microphone frame, once that frame is out: the speaker gives the APM its
+    // device's latency when the device opens, before the open (or the switch) returns, so no wait is needed.
+    let mut delay_after_a_frame = || {
+        host.push(&vec![0i16; FRAME_SAMPLES]);
+        frames.blocking_recv().expect("the frame is processed");
+        apm.applied_delay_ms()
+    };
+    assert_eq!(delay_after_a_frame(), Some(35));
+    let mut first = vec![opens.try_recv().unwrap(), opens.try_recv().unwrap()];
+    first.sort();
+    assert_eq!(first, vec!["in:builtin", "out:speakers"]);
+
+    speaker.switch(Some(DeviceId("headset".into()))).unwrap();
+    assert_eq!(opens.try_recv().unwrap(), "out:headset");
+    assert_eq!(host.playing_on().as_deref(), Some("headset"));
+    speaker.sink().push("a", &[3000; 480]);
+    assert!(host.pull(480).contains(&3000), "the call plays on the pick");
+    assert_eq!(
+        delay_after_a_frame(),
+        Some(60),
+        "the reference is the pick's"
+    );
+
+    speaker
+        .switch(Some(DeviceId("gone".into())))
+        .expect("a pick that cannot open gives way to the default");
+    assert_eq!(opens.try_recv().unwrap(), "out:speakers");
+    assert!(speaker.is_playing());
+    assert_eq!(delay_after_a_frame(), Some(35));
+    assert_eq!(events(&mut ev), vec![MediaEvent::SpeakerNotOpened]);
 }
 
 #[test]

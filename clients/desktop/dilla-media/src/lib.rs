@@ -44,13 +44,30 @@ pub use room::{
     gain_group, heard,
 };
 
+/// Which device an event is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// The microphone.
+    Input,
+    /// The speaker.
+    Output,
+}
+
 /// Something the audio devices did that the user should see (never swallowed).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaEvent {
     /// `NoiseMode::Enhanced` was asked for but its model did not load: `Standard` runs instead.
     EnhancedUnavailable,
-    /// A microphone or speaker went away (or was never there) and the system default took over.
-    DevicesChanged,
+    /// The microphone ([`Side::Input`]) or speaker ([`Side::Output`]) went away (or was never there) and the system
+    /// default took over.
+    DevicesChanged(Side),
+    /// The speaker the person picked could not be opened (a call's saved output at the join, or a pick during the
+    /// call): the system default plays instead. Nothing went away, so this is not
+    /// [`DevicesChanged`](Self::DevicesChanged).
+    SpeakerNotOpened,
+    /// A stream on "System default" moved with the system default (the person picked another default in the desktop's
+    /// sound settings). Nothing failed: no notice is shown.
+    DefaultFollowed,
     /// The microphone is gone and there is no default to take over: nothing is captured.
     MicLost,
     /// The speaker is gone and there is no default to take over: nothing is played.

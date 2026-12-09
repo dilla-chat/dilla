@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use dilla_client::features::voice_prefs::ptt::{self, Capture, HeldModifiers};
 use dilla_client::features::voice_prefs::values::NoisePreference as Noise;
-use dilla_client::features::voice_prefs::{InputMode, Setting, VoiceError};
+use dilla_client::features::voice_prefs::{InputMode, Setting, VoiceError, VoiceValues};
 use dilla_client::state::AppState;
 use dilla_client::state::voice_prefs::{
     AudioDevices, AudioNotice, MicTestState, Processor, ProcessorNote, VoicePrefsState,
@@ -37,7 +37,10 @@ use gpui::{
 
 use super::devices::{DeviceMonitor, POLL};
 use super::mic_test::{MicTest, OnEvent, TestEvent, TestSettings};
-use super::{SPEAKER_LOST, audio_host, audio_host_is_set, sounds};
+use super::{
+    INPUT_RESET, MIC_SWITCHED, OUTPUT_RESET, SPEAKER_LOST, SPEAKER_SWITCHED, audio_host,
+    audio_host_is_set, sounds,
+};
 use crate::screens::user_settings::keyboard;
 use crate::screens::voice::keys::{self as voice_keys, Refusal, VoiceAction, VoiceKeys};
 use crate::slots::SlotCx;
@@ -174,7 +177,11 @@ impl VoiceSection {
                 Inbound::Devices(list) => {
                     self.local.devices = list.clone();
                     if let Some(c) = &self.ctx.client {
-                        c.voice_prefs().set_devices(list);
+                        let voice = c.voice_prefs();
+                        let raised = voice.set_devices(list);
+                        if !raised.is_empty() {
+                            self.on_reset(voice.values(), raised);
+                        }
                     }
                 }
                 Inbound::Test(generation, event) => {
@@ -185,6 +192,21 @@ impl VoiceSection {
             }
         }
         cx.notify();
+    }
+
+    /// A saved device of the old sound host was reset to System default: show what the client now holds and say so.
+    pub fn on_reset(&mut self, values: VoiceValues, raised: Vec<AudioNotice>) {
+        let before = TestSettings::of(&self.local.values);
+        self.local.values = values;
+        sounds::set_output_device(self.local.values.output.clone());
+        for notice in raised {
+            if !self.local.notices.contains(&notice) {
+                self.local.notices.push(notice);
+            }
+        }
+        if self.test.is_some() && !before.same_chain(&TestSettings::of(&self.local.values)) {
+            self.stop_test();
+        }
     }
 
     fn mirror_test(&self) {
@@ -254,9 +276,12 @@ impl VoiceSection {
         if self.in_call() {
             return;
         }
-        self.local
-            .notices
-            .retain(|n| *n == AudioNotice::SpeakerLost);
+        self.local.notices.retain(|n| {
+            matches!(
+                n,
+                AudioNotice::SpeakerLost | AudioNotice::InputReset | AudioNotice::OutputReset
+            )
+        });
         self.local.test = MicTestState {
             testing: true,
             auto_db: self.local.test.auto_db,
@@ -307,9 +332,19 @@ impl VoiceSection {
                 let after = TestSettings::of(&self.local.values);
                 if matches!(setting, Setting::Output(_)) {
                     sounds::set_output_device(self.local.values.output.clone());
-                    self.local
-                        .notices
-                        .retain(|n| *n != AudioNotice::SpeakerLost);
+                    self.local.notices.retain(|n| {
+                        !matches!(
+                            n,
+                            AudioNotice::SpeakerLost
+                                | AudioNotice::OutputReset
+                                | AudioNotice::SpeakerSwitched
+                        )
+                    });
+                }
+                if matches!(setting, Setting::Input(_)) {
+                    self.local.notices.retain(|n| {
+                        !matches!(n, AudioNotice::InputReset | AudioNotice::MicSwitched)
+                    });
                 }
                 // A change of device or processing ends the test (the web closes it); volume, threshold and mode apply at
                 // once.
@@ -429,6 +464,10 @@ fn notice_text(notice: AudioNotice) -> &'static str {
         AudioNotice::MicLost => t("settings.voice.fallback.fallback-failed"),
         AudioNotice::EnhancedFailed => t("settings.voice.fallback.processor-error"),
         AudioNotice::SpeakerLost => SPEAKER_LOST,
+        AudioNotice::InputReset => INPUT_RESET,
+        AudioNotice::OutputReset => OUTPUT_RESET,
+        AudioNotice::MicSwitched => MIC_SWITCHED,
+        AudioNotice::SpeakerSwitched => SPEAKER_SWITCHED,
     }
 }
 

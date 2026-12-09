@@ -429,12 +429,22 @@ fn run(
                     on_event(TestEvent::Notice(AudioNotice::MicLost));
                     break 'test;
                 }
-                MediaEvent::DevicesChanged | MediaEvent::SpeakerLost => {}
+                // The test goes on, on System default: the person is told which device went, as in a call.
+                MediaEvent::DevicesChanged(_) => {
+                    on_event(TestEvent::Notice(AudioNotice::MicSwitched))
+                }
+                MediaEvent::DefaultFollowed
+                | MediaEvent::SpeakerLost
+                | MediaEvent::SpeakerNotOpened => {}
             }
         }
         while let Ok(event) = speaker_rx.try_recv() {
-            if event == MediaEvent::SpeakerLost {
-                on_event(TestEvent::Notice(AudioNotice::SpeakerLost));
+            match event {
+                MediaEvent::SpeakerLost => on_event(TestEvent::Notice(AudioNotice::SpeakerLost)),
+                MediaEvent::DevicesChanged(_) => {
+                    on_event(TestEvent::Notice(AudioNotice::SpeakerSwitched))
+                }
+                _ => {}
             }
         }
         match frames.try_recv() {
