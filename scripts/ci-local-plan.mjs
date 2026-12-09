@@ -37,7 +37,7 @@ export const JOB_MAP = {
     'server-work-complete': { kind: 'aggregate', weight: 0 },
     // ci-areas.test.mjs's reader scan skips targets that do not exist: on a runner no build output does when it runs.
     docs: { weight: 1, cleanTree: ['npm run test:ci-check'] },
-    'server-scripts': { weight: 1 },
+    'server-scripts': { weight: 1, locks: ['tracked-tree'] },
     'rust-native': SHARED_JOBS['rust-native'],
     'rust-wasi': SHARED_JOBS['rust-wasi'],
     vectors: { weight: 2, locks: ['tracked-tree'] },

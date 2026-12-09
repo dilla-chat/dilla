@@ -133,8 +133,10 @@ const REQUIRED_STEPS = {
   // internal/desktopauth/browser/*.ts, and a stale copy would ship passkey code its sources no longer have.
   // The profile-text tables step regenerates them against the pinned Unicode inputs; it and their cache need the text area.
   'server-scripts': [
-    'npm run test:bot-ops-check', 'npm run check:bot-ops', 'npm run test:install', 'bash deploy/install_bot_test.sh', 'npm run check:desktop-auth',
+    'npm run test:bot-ops-check', 'npm run check:bot-ops', 'npm run test:socket-routes-check', 'npm run check:socket-routes',
+    'npm run test:install', 'bash deploy/install_bot_test.sh', 'npm run check:desktop-auth',
     'npm test -w @dilla/protocol-vectors',
+    'name: vectors are up to date\n        run: |\n          npm run vectors\n          git diff --exit-code -- protocol/vectors\n          test -z "$(git status --porcelain -- protocol/vectors)"',
     "uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        if: needs.changes.outputs.text != 'false'",
     "name: profile-text tables are current\n        if: needs.changes.outputs.text != 'false'\n        run: node scripts/gen-profile-text-tables.mjs --download --check \"$RUNNER_TEMP/ucd\"",
   ],
@@ -1246,6 +1248,26 @@ export const GPUI_PINNED_STEPS = {
     '    npm run test:wasm -w @dilla/media',
     '    npm run check:schema -w @dilla/media',
     '    npm test -w @dilla/e2e',
+  ].join('\n'),
+  // The e2e media suite and the AV1 fail-closed spec, which ran in the removed browser-media job: Chromium against
+  // dilla-testhost's in-process SFU, with the release testkit and the media bot the driver reads, and its evidence upload.
+  mediaE2e: [
+    '- name: The e2e media suite (Linux, media)',
+    "  if: matrix.shard == 'media' && !cancelled()",
+    '  shell: bash',
+    '  run: |',
+    '    cargo build -p dilla-testkit --bin dilla-testkit --release --locked',
+    '    go build -o target/dilla-mediabot ./cmd/dilla-mediabot',
+    '    node packages/media/scripts/extract-rnnoise-wasm.mjs',
+    '    export DILLA_TESTKIT="$GITHUB_WORKSPACE/target/release/dilla-testkit"',
+    '    npm run test:e2e:media -w @dilla/e2e',
+    '    DILLA_MEDIA_SFU_AV1=1 npx playwright test --config e2e/playwright.media.config.ts --project=chromium-media unsupported-sfu-codec.spec.ts',
+    '- uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7',
+    "  if: matrix.shard == 'media' && failure() && hashFiles('e2e/test-results/**') != ''",
+    '  with:',
+    '    name: gpui-media-e2e-results',
+    '    path: e2e/test-results',
+    '    if-no-files-found: error',
   ].join('\n'),
   // The runner has no sound card (a call's media opens the default speaker): a null one for the ignored step. The
   // media tests' web peer reads the git-ignored WASI core from internal/mlswasi/testdata.

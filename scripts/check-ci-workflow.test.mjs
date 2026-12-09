@@ -184,10 +184,17 @@ jobs:
       - run: npm ci
       - run: npm run test:bot-ops-check
       - run: npm run check:bot-ops
+      - run: npm run test:socket-routes-check
+      - run: npm run check:socket-routes
       - run: npm run test:install
       - run: bash deploy/install_bot_test.sh
       - run: npm run check:desktop-auth
       - run: npm test -w @dilla/protocol-vectors
+      - name: vectors are up to date
+        run: |
+          npm run vectors
+          git diff --exit-code -- protocol/vectors
+          test -z "$(git status --porcelain -- protocol/vectors)"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: needs.changes.outputs.text != 'false'
         with:
@@ -775,6 +782,10 @@ test('a server-scripts job that stopped checking the embedded desktop auth scrip
 test('a server-scripts job that lost the protocol-vectors tests or the profile-text tables step is reported', () => {
   for (const [what, edit] of [
     ['npm test -w @dilla/protocol-vectors', (t) => t.replace('      - run: npm test -w @dilla/protocol-vectors\n', '')],
+    // The old node job ran these through the root npm test; server-scripts is where they run now.
+    ['npm run test:socket-routes-check', (t) => t.replace('      - run: npm run test:socket-routes-check\n', '')],
+    ['npm run check:socket-routes', (t) => t.replace('      - run: npm run check:socket-routes\n', '')],
+    ['vectors are up to date', (t) => t.replace('          git diff --exit-code -- protocol/vectors\n', '')],
     ['profile-text tables are current', (t) => t.replace(/      - name: profile-text tables are current\n(?:        .*\n){2}/, '')],
     ['profile-text tables are current', (t) => t.replace("name: profile-text tables are current\n        if: needs.changes.outputs.text != 'false'", 'name: profile-text tables are current\n        if: false')],
     ['actions/cache', (t) => t.replace("        if: needs.changes.outputs.text != 'false'\n        with:\n          path: ${{ runner.temp }}/ucd", '        with:\n          path: ${{ runner.temp }}/ucd')],
@@ -2623,4 +2634,25 @@ test('ci-apt-install.sh without DILLA_APT_FETCH_TIMEOUT runs the plain unbounded
   const { r, calls } = runAptScript({ fetchTimeout: undefined, viaRetry: false });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(calls, ['sudo apt-get update', 'sudo apt-get install -y somepkg']);
+});
+
+test('the media shard runs the e2e media suite and the AV1 fail-closed spec, with the release testkit and the media bot', () => {
+  const step = GPUI_PINNED_STEPS.mediaE2e;
+  for (const line of [
+    "if: matrix.shard == 'media' && !cancelled()",
+    'cargo build -p dilla-testkit --bin dilla-testkit --release --locked',
+    'go build -o target/dilla-mediabot ./cmd/dilla-mediabot',
+    'export DILLA_TESTKIT="$GITHUB_WORKSPACE/target/release/dilla-testkit"',
+    'npm run test:e2e:media -w @dilla/e2e',
+    'DILLA_MEDIA_SFU_AV1=1 npx playwright test --config e2e/playwright.media.config.ts --project=chromium-media unsupported-sfu-codec.spec.ts',
+  ]) assert.ok(step.includes(line), line);
+  // The suite runs after Chromium and the PipeWire session are set up in the same job.
+  const text = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'desktop-gpui.yml'), 'utf8');
+  const at = text.indexOf('- name: The e2e media suite (Linux, media)');
+  assert.ok(at > text.indexOf('- name: Playwright Chromium (Linux)') && at > text.indexOf('- name: A PipeWire session for the application-audio tests (Linux)'));
+  // Dropping the AV1 run or the suite is reported.
+  for (const dropped of ['npm run test:e2e:media -w @dilla/e2e', 'unsupported-sfu-codec.spec.ts']) {
+    const problems = gpuiProblems((t) => t.replace(new RegExp(`\\n {10}[^\\n]*${dropped.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), ''));
+    assert.ok(problems.some((p) => p.includes('the mediaE2e step')), `${dropped}: ${problems.join('|')}`);
+  }
 });

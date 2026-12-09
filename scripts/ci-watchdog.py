@@ -33,10 +33,6 @@ def NEVER_STARTED(job):
             not job.get("runner_name") and not job.get("steps"))
 
 
-# Desktop e2e shards are flaky enough that one failure must not abort the other shards. The workflow's ok
-# check still fails on a failed shard, so letting the run finish hides nothing.
-E2E_SHARD = re.compile(r"^desktop / desktop-(client|voice)-")
-
 # The watcher itself and each workflow's aggregate check, which waits for the watcher: never watched.
 UNWATCHED = frozenset({"ci-watchdog", "server-ok", "desktop-gpui-ok"})
 JOB_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
@@ -53,7 +49,7 @@ def completion_jobs(value):
 
 
 def failure_state(job):
-    if NEVER_STARTED(job) or E2E_SHARD.match(job["name"]):
+    if NEVER_STARTED(job):
         return False, False
     acceptable = {"success", "skipped", "neutral"}
     completed_failure = (job["status"] == "completed" and

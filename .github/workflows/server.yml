@@ -102,6 +102,10 @@ jobs:
       - run: npm ci
       - run: npm run test:bot-ops-check
       - run: npm run check:bot-ops
+      # The app's socket route manifest (protocol/socket-routes.ts) and the Bot's SocketRoutes against dillad's
+      # Socket registrations, and the checker's own tests.
+      - run: npm run test:socket-routes-check
+      - run: npm run check:socket-routes
       - run: npm run test:install
       - run: bash deploy/install_bot_test.sh
       # internal/desktopauth/browser.js (go:embed) is generated from internal/desktopauth/browser/*.ts; a stale copy
@@ -109,6 +113,13 @@ jobs:
       - run: npm run check:desktop-auth
       # protocol/vectors' TypeScript generator's own tests.
       - run: npm test -w @dilla/protocol-vectors
+      # The committed protocol/vectors are what the TypeScript generator writes (the vectors job checks them only for a
+      # core change; a change to the generator alone is not one).
+      - name: vectors are up to date
+        run: |
+          npm run vectors
+          git diff --exit-code -- protocol/vectors
+          test -z "$(git status --porcelain -- protocol/vectors)"
       # The Unicode inputs are cached under a key of the generator file, which holds their pinned checksums: they are
       # downloaded once per pin change, so the tables step below reaches unicode.org only on a cache miss.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
